@@ -54,6 +54,7 @@ pub mod protocol;
 pub mod sessions;
 #[cfg(any(test, feature = "test-support"))]
 pub mod testing;
+mod turbo;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -189,6 +190,11 @@ fn check_choice(
         }
     }
     if let Some(wanted) = permission {
+        // Droppen's own, offered beside whatever modes the agent has: the
+        // agent is switched to one of those ([`Driver::configure`]).
+        if turbo::is(wanted) && (option_for(offered, category::MODE).is_some() || modes.is_some()) {
+            return Ok(());
+        }
         if let Some(option) = option_for(offered, category::MODE) {
             if !option.accepts(wanted) {
                 return Err(InjectError::message(format!(
@@ -518,8 +524,9 @@ impl Provider for Acp {
     }
 
     /// Tool permission requests (`session/request_permission`) are held open
-    /// for the user to approve or reject on any connected device. Its sessions
-    /// are conversations only: no instant chats, and no scheduled tasks.
+    /// for the user to approve or reject on any connected device — or, in a
+    /// session the user put in Turbo, answered at once ([`crate::turbo`]). Its
+    /// sessions are conversations only: no instant chats, and no scheduled tasks.
     fn capabilities(&self) -> Capabilities {
         Capabilities {
             permissions: true,
@@ -1181,6 +1188,7 @@ impl AcpRuns {
             interrupted: false,
             interrupt_since: None,
             recorded_choice: None,
+            turbo: false,
         };
         tokio::spawn(driver.run());
     }
@@ -1316,6 +1324,12 @@ mod tests {
         assert!(refused_legacy.to_string().contains("has no permission mode \"auto\""), "{refused_legacy}");
         assert!(check_choice(agent, &[], legacy.as_ref(), None, None, Some("plan")).is_ok());
         assert!(check_choice(agent, &[], legacy.as_ref(), None, None, Some("bad")).is_err());
+        // Turbo is Droppen's, beside the agent's own modes, whichever way it
+        // publishes them; an agent with no modes has no Turbo either.
+        assert!(check_choice(agent, &offered, None, None, None, Some("turbo")).is_ok());
+        assert!(check_choice(agent, model_only, legacy.as_ref(), None, None, Some("turbo")).is_ok());
+        let no_turbo = check_choice(agent, model_only, None, None, None, Some("turbo")).expect_err("no modes, no Turbo");
+        assert!(no_turbo.to_string().contains("offers no permission mode"), "{no_turbo}");
         // Switching away from a model with no effort ladder to another model
         // defers effort validation until `Driver::configure` receives the new
         // model's updated `configOptions`.

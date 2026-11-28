@@ -180,6 +180,44 @@ impl Permissions {
         }
     }
 
+    /// Write down a permission prompt that was answered as it arrived, without
+    /// a person: settled already as `resolved` with `selected_option_id`, and
+    /// `by` saying what answered it. It is never `pending`, so no device shows
+    /// it as a question and nothing is told it is asking. `true` when it is new.
+    pub fn record_answered(&self, spec: &PermissionSpec, selected_option_id: &str, by: &str, now: i64) -> bool {
+        self.prune_now_and_then(now);
+        let options = serde_json::to_string(&spec.options).unwrap_or_else(|_| "[]".to_string());
+        let inserted = self.db.write(|tx| {
+            tx.execute(
+                "INSERT OR IGNORE INTO session_permissions
+                     (request_id, session_id, tool_call_id, title, tool_name, reason, input, options, state,
+                      selected_option_id, answered_by, answered_ms, created_ms, updated_ms)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?12, ?12)",
+                rusqlite::params![
+                    spec.request_id,
+                    spec.session_id,
+                    spec.tool_call_id,
+                    spec.title,
+                    spec.tool_name,
+                    spec.reason,
+                    spec.input,
+                    options,
+                    PermissionState::Resolved.as_str(),
+                    selected_option_id,
+                    by,
+                    now
+                ],
+            )
+        });
+        match inserted {
+            Ok(changed) => changed > 0,
+            Err(error) => {
+                tracing::warn!(path = %self.db.path().display(), request_id = %spec.request_id, %error, "cannot record an answered permission prompt");
+                false
+            }
+        }
+    }
+
     /// One permission prompt, by request id.
     pub fn get(&self, request_id: &str) -> Option<Stored> {
         self.db

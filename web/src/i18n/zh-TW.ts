@@ -553,6 +553,9 @@ export const zhTW: Record<string, string> = {
   "model fallback": "模型降級",
   "switched to": "已切換到",
   "from the CLI, not from the model": "這是 CLI 寫的，不是模型說的",
+  /* Turbo, Droppen's own permission mode for an ACP session (composer-controls.tsx) */
+  "auto-approves every tool call": "自動核准所有工具呼叫",
+  "auto-approves every tool call, terminal commands included": "自動核准所有工具呼叫，包括終端機指令",
   /* the model picker's list is a guess, and the session is running the wrong model */
   "model list is a static fallback — the CLI's own list could not be read":
     "模型清單來自靜態備援，CLI 資料無法讀取",

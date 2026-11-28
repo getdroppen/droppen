@@ -553,6 +553,9 @@ export const zhCN: Record<string, string> = {
   "model fallback": "模型降级",
   "switched to": "已切换到",
   "from the CLI, not from the model": "这是 CLI 写的，不是模型说的",
+  /* Turbo, Droppen's own permission mode for an ACP session (composer-controls.tsx) */
+  "auto-approves every tool call": "自动批准所有工具调用",
+  "auto-approves every tool call, terminal commands included": "自动批准所有工具调用，包括终端命令",
   /* the model picker's list is a guess, and the session is running the wrong model */
   "model list is a static fallback — the CLI's own list could not be read":
     "模型列表来自静态兜底，CLI 数据不可用",

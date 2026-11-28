@@ -717,6 +717,12 @@ pub(super) struct Driver {
     /// The model, effort and permission mode the transcript last recorded the
     /// session running on, so a `config` record is written only when they change.
     pub(super) recorded_choice: Option<(Option<String>, Option<String>, Option<String>)>,
+    /// The session runs in Turbo ([`crate::turbo`]): its permission requests
+    /// are answered here, at once. Set by the message that picked it, and
+    /// cleared by one that picked another mode; a message that picks none
+    /// leaves it as it is, as it leaves the agent's own mode. A new process
+    /// starts without it, and takes it again from the next message that picks it.
+    pub(super) turbo: bool,
 }
 
 impl Driver {
@@ -796,7 +802,7 @@ impl Driver {
                     }
                 },
                 Some(incoming) = self.perm_rx.recv() => {
-                    self.open_permission(incoming);
+                    self.open_permission(incoming).await;
                 }
                 cmd = self.rx.recv() => match cmd {
                     Some(Cmd::Stop(reply)) => {
@@ -1018,28 +1024,66 @@ impl Driver {
                 return Err(Unset::Refused(format!("{name} offers no effort to choose")));
             }
         }
-        if let Some(wanted) = message.permission.as_deref() {
-            if let Some(option) = option_for(&self.state.options, category::MODE).cloned() {
-                if option.current_value.as_deref() != Some(wanted) {
-                    if !option.accepts(wanted) {
-                        return Err(Unset::Refused(format!("{name} has no permission mode \"{wanted}\"")));
+        let mut turbo = None;
+        if let Some(picked) = message.permission.as_deref() {
+            // Turbo is this server's own: the agent is switched to its most
+            // permissive mode short of planning, and what it still asks is
+            // answered here ([`Driver::open_permission`]).
+            let picked_turbo = crate::turbo::is(picked);
+            let wanted = if picked_turbo { self.turbo_mode() } else { Some(picked.to_string()) };
+            let has_modes = option_for(&self.state.options, category::MODE).is_some() || self.state.modes.is_some();
+            match wanted.as_deref() {
+                Some(wanted) => {
+                    if let Some(option) = option_for(&self.state.options, category::MODE).cloned() {
+                        if option.current_value.as_deref() != Some(wanted) {
+                            if !option.accepts(wanted) {
+                                return Err(Unset::Refused(format!("{name} has no permission mode \"{wanted}\"")));
+                            }
+                            self.set_option(&name, "permission mode", &option.id, wanted).await?;
+                        }
+                    } else if let Some(modes) = self.state.modes.clone() {
+                        if modes.current_mode_id != wanted {
+                            if !modes.accepts(wanted) {
+                                return Err(Unset::Refused(format!("{name} has no permission mode \"{wanted}\"")));
+                            }
+                            self.set_mode(&name, wanted).await?;
+                        }
+                    } else {
+                        return Err(Unset::Refused(format!("{name} offers no permission mode to choose")));
                     }
-                    self.set_option(&name, "permission mode", &option.id, wanted).await?;
                 }
-            } else if let Some(modes) = self.state.modes.clone() {
-                if modes.current_mode_id != wanted {
-                    if !modes.accepts(wanted) {
-                        return Err(Unset::Refused(format!("{name} has no permission mode \"{wanted}\"")));
-                    }
-                    self.set_mode(&name, wanted).await?;
-                }
-            } else {
-                return Err(Unset::Refused(format!("{name} offers no permission mode to choose")));
+                // Every mode it has only plans: Turbo leaves it in the one it is in.
+                None if has_modes => {}
+                None => return Err(Unset::Refused(format!("{name} offers no permission mode to choose"))),
             }
+            turbo = Some(picked_turbo);
+        }
+        // Only once every switch the message asked for was made: a message
+        // that failed changes nothing about how the session runs.
+        if let Some(turbo) = turbo {
+            self.turbo = turbo;
         }
         // Published with the turn's start or its failure, not here: the session
         // reads as starting in between ([`State::preparing`]).
         Ok(())
+    }
+
+    /// The agent's own mode a session in Turbo runs in, of those it offers
+    /// now ([`crate::turbo::agent_mode`]); `None` when it offers none, or
+    /// only planning ones. Its default is the mode a fresh session of the agent
+    /// started in, as it last said ([`super::AcpRuns::acp_options`]).
+    fn turbo_mode(&self) -> Option<String> {
+        let offered: Vec<&str> = match (option_for(&self.state.options, category::MODE), &self.state.modes) {
+            (Some(option), _) => option.values().into_iter().map(|value| value.value.as_str()).collect(),
+            (None, Some(modes)) => modes.available_modes.iter().map(|mode| mode.id.as_str()).collect(),
+            (None, None) => return None,
+        };
+        let fresh = self.runs.acp_options.lock().unwrap().get(&self.agent.id).and_then(|fresh| {
+            option_for(&fresh.options, category::MODE)
+                .and_then(|option| option.current_value.clone())
+                .or_else(|| fresh.modes.as_ref().map(|modes| modes.current_mode_id.clone()))
+        });
+        crate::turbo::agent_mode(&offered, fresh.as_deref()).map(str::to_owned)
     }
 
     async fn set_option(&mut self, name: &str, what: &str, option_id: &str, wanted: &str) -> Result<(), Unset> {
@@ -1102,10 +1146,16 @@ impl Driver {
                 .and_then(|option| option.current_value.clone())
                 .filter(|value| self.runs.acp_id_shown(value))
         };
-        let permission = option_for(&self.state.options, category::MODE)
-            .and_then(|option| option.current_value.clone())
-            .or_else(|| self.state.modes.as_ref().map(|modes| modes.current_mode_id.clone()))
-            .filter(|value| droppen_provider::models::valid_permission(value) && self.runs.acp_id_shown(value));
+        // A session in Turbo runs in Turbo, whichever of its own modes the
+        // agent was switched to for it.
+        let permission = if self.turbo {
+            Some(crate::turbo::ID.to_string())
+        } else {
+            option_for(&self.state.options, category::MODE)
+                .and_then(|option| option.current_value.clone())
+                .or_else(|| self.state.modes.as_ref().map(|modes| modes.current_mode_id.clone()))
+                .filter(|value| droppen_provider::models::valid_permission(value) && self.runs.acp_id_shown(value))
+        };
         let choice = (current(category::MODEL), current(category::THOUGHT_LEVEL), permission);
         if choice == (None, None, None) || self.recorded_choice.as_ref() == Some(&choice) {
             return;
@@ -1229,7 +1279,10 @@ impl Driver {
         self.process.end(Duration::from_secs(10)).await;
     }
 
-    fn open_permission(&mut self, incoming: IncomingPermission) {
+    /// A `session/request_permission` the agent sent: held open for the user,
+    /// or answered at once when the session runs in Turbo and the agent
+    /// offers an allow option ([`Driver::turbo_answer`]).
+    async fn open_permission(&mut self, incoming: IncomingPermission) {
         let request_id = droppen_provider::common::new_uuid();
         let tool = incoming.params.tool_call.as_ref();
         let tool_call_id = tool.map(|t| t.tool_call_id.clone()).filter(|id| !id.is_empty());
@@ -1292,6 +1345,14 @@ impl Driver {
             input,
             options: options.clone(),
         };
+        let mut reply = incoming.reply;
+        // Not after a Stop: the turn it would let go on is being ended.
+        if self.turbo && !self.interrupted {
+            match self.turbo_answer(&spec, reply).await {
+                Some(unanswered) => reply = unanswered,
+                None => return,
+            }
+        }
         let fresh = self.runs.host.permissions().open(&spec, permissions::now_ms());
         if fresh {
             if let Some(alerts) = self.runs.host.alerts.get() {
@@ -1303,14 +1364,44 @@ impl Driver {
                 );
             }
         }
-        self.pending_permissions.push(OpenPermission {
-            request_id,
-            options,
-            reply: incoming.reply,
-        });
+        self.pending_permissions.push(OpenPermission { request_id, options, reply });
         self.sync_permission_state();
         self.publish();
         self.runs.host.announce(Source::Acp, &self.id);
+    }
+
+    /// Answer a permission request as Turbo does ([`crate::turbo`]): with the
+    /// agent's allow option, at once, written down as answered by Turbo in the
+    /// session's permission list and its transcript — and never shown to
+    /// anybody as a question. `reply` comes back unused when the agent offers
+    /// no allow option: the request goes to the user then.
+    async fn turbo_answer(
+        &mut self,
+        spec: &PermissionSpec,
+        reply: oneshot::Sender<RequestPermissionOutcome>,
+    ) -> Option<oneshot::Sender<RequestPermissionOutcome>> {
+        let Some(allow) = crate::turbo::allow_option(&spec.options).cloned() else {
+            return Some(reply);
+        };
+        self.runs
+            .host
+            .permissions()
+            .record_answered(spec, &allow.id, crate::turbo::ANSWERED_BY, permissions::now_ms());
+        let _ = reply.send(RequestPermissionOutcome::Selected(SelectedPermissionOutcome::new(allow.id.clone())));
+        // After whatever the agent was saying, as a tool call is.
+        let mut records = self.translator.flush();
+        records.push(
+            Record::Permission {
+                title: &spec.title,
+                option: &allow.name,
+                tool_call_id: spec.tool_call_id.as_deref(),
+                by: crate::turbo::ID,
+            }
+            .stamped(),
+        );
+        self.transcript.append(&records).await;
+        self.runs.host.poke_feed(Source::Acp, &self.id);
+        None
     }
 
     fn respond_permission(&mut self, request_id: &str, reply: PermissionReply, by: Option<String>) -> PermissionOutcome {

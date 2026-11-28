@@ -1375,6 +1375,7 @@ async fn permission_modes_are_advertised_applied_switched_and_validated() {
             {"id": "accept-edits", "label": "Accept edits"},
             {"id": "auto", "label": "Auto"},
             {"id": "plan", "label": "Plan"},
+            turbo_mode(),
         ]),
         "{models:#}"
     );
@@ -1491,6 +1492,7 @@ async fn legacy_modes_agent_switches_via_session_set_mode() {
             {"id": "accept-edits", "label": "Accept edits"},
             {"id": "auto", "label": "Auto"},
             {"id": "plan", "label": "Plan"},
+            turbo_mode(),
         ]),
         "{models:#}"
     );
@@ -1543,6 +1545,154 @@ async fn legacy_modes_agent_switches_via_session_set_mode() {
     assert_eq!(status, 409, "{body}");
     assert!(body.contains("nope"), "{body}");
     assert_eq!(calls(&workdir).len(), before);
+
+    // Turbo through the legacy method: out of plan, into the agent's `auto`.
+    let (status, body) = server
+        .json(
+            "POST",
+            &format!("/api/sessions/acp/{id}/message"),
+            &json!({"text": "go fast", "permission": "turbo"}),
+        )
+        .await;
+    assert_eq!(status, 200, "{body}");
+    wait_for(&server, &id, "the legacy turbo turn's items", |d| texts(d).len() == 15).await;
+    let detail = wait_for(&server, &id, "the legacy turbo turn", finished).await;
+    assert_eq!(detail["cliChoice"]["permission"], "turbo", "{detail:#}");
+    let mode_calls: Vec<Value> = calls(&workdir).into_iter().filter(|c| c["method"] == "session/set_mode").collect();
+    assert_eq!(mode_calls.len(), 3, "{mode_calls:#?}");
+    assert_eq!(mode_calls[2]["params"], json!({"sessionId": SESSION, "modeId": "auto"}));
+
+    server.stop().await;
+}
+
+/// Turbo, as the `/api/models` list of every agent with modes ends with it.
+fn turbo_mode() -> Value {
+    json!({"id": "turbo", "label": "Turbo", "description": "Auto-approves every tool call, terminal commands included"})
+}
+
+/// The session's permission prompts, as the API lists them.
+async fn permissions_of(server: &TestServer, id: &str) -> Vec<Value> {
+    server.get_json(&format!("/api/sessions/acp/{id}/permissions")).await["permissions"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+}
+
+/// The first of the session's prompts that is still waiting for somebody.
+async fn pending_permission(server: &TestServer, id: &str) -> Value {
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        let listed = permissions_of(server, id).await;
+        if let Some(pending) = listed.iter().find(|permission| permission["state"] == "pending") {
+            return pending.clone();
+        }
+        assert!(std::time::Instant::now() < deadline, "timed out waiting for a permission prompt: {listed:#?}");
+        tokio::time::sleep(Duration::from_millis(30)).await;
+    }
+}
+
+/// What the stand-in in `workdir` was answered, prompt by prompt.
+fn permission_answers(workdir: &Path) -> Vec<Value> {
+    std::fs::read_to_string(workdir.join("permission-answers.jsonl"))
+        .unwrap_or_default()
+        .lines()
+        .map(|line| serde_json::from_str(line).expect("an answer"))
+        .collect()
+}
+
+/// Turbo answers the agent's permission requests itself: at once, with its
+/// allow-once option rather than allow-always, written down as Turbo's and
+/// never put to anybody, with the agent itself switched to `auto`. Leaving it
+/// hands the next request back to the user, and going back into it mid-session
+/// takes them over again — except one with nothing to allow, which the user
+/// still decides.
+#[tokio::test]
+async fn turbo_answers_the_agents_permissions_and_leaving_it_hands_them_back() {
+    let home = tempfile::tempdir().expect("tempdir");
+    let program = install_fake(home.path());
+    let workdir = workdirs(home.path(), &["work-turbo"]).remove(0);
+    let server = TestServer::start_at(home.path(), None).await;
+    configure(&server, &program).await;
+
+    let models = server.get_json("/api/models?source=acp&acpAgent=fake").await;
+    assert_eq!(models["permissions"].as_array().and_then(|list| list.last()), Some(&turbo_mode()), "{models:#}");
+    assert_eq!(models["defaultPermission"], "default", "never Turbo: {models:#}");
+
+    let (status, body) = server
+        .json(
+            "POST",
+            "/api/sessions/new",
+            &json!({"source": "acp", "acpAgent": "fake", "cwd": workdir, "text": "ask permission", "permission": "turbo"}),
+        )
+        .await;
+    assert_eq!(status, 200, "{body}");
+    let id = serde_json::from_str::<Value>(&body).expect("json")["id"].as_str().expect("id").to_string();
+    let detail = wait_for(&server, &id, "the Turbo turn", finished).await;
+    assert_eq!(detail["injection"]["state"], "ok", "{detail:#}");
+    assert_eq!(detail["cliChoice"]["permission"], "turbo", "{detail:#}");
+    assert_eq!(detail["summary"]["asking"], false);
+    let modes: Vec<Value> = calls(&workdir).into_iter().filter(|c| c["method"] == "session/set_config_option").collect();
+    assert_eq!(modes.len(), 1, "{modes:#?}");
+    assert_eq!(modes[0]["params"], json!({"sessionId": SESSION, "configId": "mode", "value": "auto"}));
+    assert_eq!(permission_answers(&workdir), [json!({"outcome": {"outcome": "selected", "optionId": "once"}})]);
+    let listed = permissions_of(&server, &id).await;
+    assert_eq!(listed.len(), 1, "{listed:#?}");
+    assert_eq!(
+        (&listed[0]["state"], &listed[0]["selectedOptionId"], &listed[0]["answeredBy"], &listed[0]["title"]),
+        (&json!("resolved"), &json!("once"), &json!("Turbo"), &json!("write notes.txt")),
+        "{listed:#?}"
+    );
+    assert!(
+        texts(&detail).contains(&item("system", "text", "Turbo auto-approved: write notes.txt (Allow once)")),
+        "{:#?}",
+        texts(&detail)
+    );
+
+    // Out of Turbo, into the agent's own `auto` it already runs in: the next
+    // request is the user's again.
+    let (status, body) = server
+        .json("POST", &format!("/api/sessions/acp/{id}/message"), &json!({"text": "ask permission", "permission": "auto"}))
+        .await;
+    assert_eq!(status, 200, "{body}");
+    let asked = pending_permission(&server, &id).await;
+    assert_eq!(asked["title"], "write notes.txt");
+    assert_eq!(server.get_json(&format!("/api/sessions/acp/{id}")).await["summary"]["asking"], true);
+    let perm_id = asked["requestId"].as_str().expect("requestId");
+    let (status, body) = server
+        .json("POST", &format!("/api/sessions/acp/{id}/permissions/{perm_id}"), &json!({"optionId": "reject"}))
+        .await;
+    assert_eq!(status, 200, "{body}");
+    let detail = wait_for(&server, &id, "the turn out of Turbo", finished).await;
+    assert_eq!(detail["cliChoice"]["permission"], "auto", "{detail:#}");
+    assert_eq!(permission_answers(&workdir)[1], json!({"outcome": {"outcome": "selected", "optionId": "reject"}}));
+    assert_eq!(
+        calls(&workdir).iter().filter(|c| c["method"] == "session/set_config_option").count(),
+        1,
+        "already in auto: nothing to switch"
+    );
+
+    // Back into Turbo: answered again; a request with nothing to allow still
+    // goes to the user, and only that one.
+    let (status, body) = server
+        .json("POST", &format!("/api/sessions/acp/{id}/message"), &json!({"text": "ask permission", "permission": "turbo"}))
+        .await;
+    assert_eq!(status, 200, "{body}");
+    wait_for(&server, &id, "the third turn", |d| finished(d) && permission_answers(&workdir).len() == 3).await;
+    assert_eq!(permission_answers(&workdir)[2], json!({"outcome": {"outcome": "selected", "optionId": "once"}}));
+    let (status, body) = server
+        .json("POST", &format!("/api/sessions/acp/{id}/message"), &json!({"text": "ask without allow", "permission": "turbo"}))
+        .await;
+    assert_eq!(status, 200, "{body}");
+    let asked = pending_permission(&server, &id).await;
+    let perm_id = asked["requestId"].as_str().expect("requestId");
+    let (status, body) = server
+        .json("POST", &format!("/api/sessions/acp/{id}/permissions/{perm_id}"), &json!({"cancel": true}))
+        .await;
+    assert_eq!(status, 200, "{body}");
+    wait_for(&server, &id, "the fourth turn", |d| finished(d) && permission_answers(&workdir).len() == 4).await;
+    assert_eq!(permission_answers(&workdir)[3], json!({"outcome": {"outcome": "cancelled"}}));
+    let by: Vec<Value> = permissions_of(&server, &id).await.iter().map(|p| p["answeredBy"].clone()).collect();
+    assert_eq!(by, [json!("Turbo"), Value::Null, json!("Turbo"), Value::Null], "only Turbo's own are Turbo's");
 
     server.stop().await;
 }

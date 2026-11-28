@@ -4528,8 +4528,13 @@ export interface components {
          * @enum {string}
          */
         PathRead: "ok" | "timeout" | "failed" | "unknown";
-        /** @description One permission/session mode an ACP agent publishes. */
+        /**
+         * @description One permission/session mode an ACP agent publishes, or Droppen's own Turbo
+         *     (`turbo`), which every ACP agent that publishes modes is offered after its own.
+         */
         PermissionModeInfo: {
+            /** @description What choosing it means, in a short sentence; absent when nothing says. */
+            description?: string;
             /** @description The id passed back to the agent when chosen. */
             id: string;
             /** @description Human-facing label, when the agent publishes one that differs from `id`. */

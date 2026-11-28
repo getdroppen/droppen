@@ -553,6 +553,9 @@ export const ja: Record<string, string> = {
   "model fallback": "モデルのフォールバック",
   "switched to": "切り替え先",
   "from the CLI, not from the model": "モデルではなく CLI が書いたものです",
+  /* Turbo, Droppen's own permission mode for an ACP session (composer-controls.tsx) */
+  "auto-approves every tool call": "すべてのツール呼び出しを自動承認",
+  "auto-approves every tool call, terminal commands included": "すべてのツール呼び出しを自動承認（ターミナルコマンドも含む）",
   /* the model picker's list is a guess, and the session is running the wrong model */
   "model list is a static fallback — the CLI's own list could not be read":
     "モデル一覧は静的なフォールバックです — CLI 自身の一覧を読めませんでした",

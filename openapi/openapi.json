@@ -3455,8 +3455,12 @@
         "type": "string"
       },
       "PermissionModeInfo": {
-        "description": "One permission/session mode an ACP agent publishes.",
+        "description": "One permission/session mode an ACP agent publishes, or Droppen's own Turbo\n(`turbo`), which every ACP agent that publishes modes is offered after its own.",
         "properties": {
+          "description": {
+            "description": "What choosing it means, in a short sentence; absent when nothing says.",
+            "type": "string"
+          },
           "id": {
             "description": "The id passed back to the agent when chosen.",
             "type": "string"

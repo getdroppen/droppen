@@ -12,7 +12,11 @@ reads, answers included, goes as it came to `agent-stdin.jsonl` beside the call
 log. A prompt containing "ask the client" makes it ask the client for a
 permission, a file, a terminal and a method nobody offers, waiting for each
 answer, and then write one file under each form a request id may take, and some
-it may not. A prompt containing "wait" holds
+it may not. A prompt containing "ask permission" announces a file write and
+asks the client's permission for it, offering allow-always, allow-once and
+reject-once in that order; one containing "ask without allow" offers only the
+two rejections. Either writes the answer it got to `permission-answers.jsonl`
+in its working directory before it ends the turn. A prompt containing "wait" holds
 its turn open until it is cancelled; one containing "fail" streams a little
 and is answered with an error. A prompt containing "terse" announces a tool
 call with only its tool name and sends the title and input in the first
@@ -177,12 +181,35 @@ def ask_the_client(session):
         answers.pop("null", None)
 
 
+def ask_permission(session, options):
+    """Announce a file write, ask the client's permission for it, and note the answer."""
+    tool = {"toolCallId": "call-write", "title": "write notes.txt", "kind": "edit", "status": "pending"}
+    update(session, {"sessionUpdate": "tool_call", **tool, "rawInput": {"path": "notes.txt"}})
+    got = ask("session/request_permission", {"sessionId": session, "toolCall": tool, "options": options})
+    with lock, (cwd / "permission-answers.jsonl").open("a") as out:
+        out.write(json.dumps(got.get("result")) + "\n")
+    update(session, {"sessionUpdate": "tool_call_update", "toolCallId": "call-write", "status": "completed",
+                     "content": [{"type": "content", "content": {"type": "text", "text": "written"}}]})
+    update(session, chunk("agent_message_chunk", "Done"))
+
+
 def run_turn(request):
     params = request["params"]
     session = params["sessionId"]
     text = params["prompt"][0]["text"]
     if "ask the client" in text:
         ask_the_client(session)
+        answer(request, {"stopReason": "end_turn"})
+        return
+    if "ask permission" in text:
+        ask_permission(session, [{"optionId": "always", "name": "Always allow", "kind": "allow_always"},
+                                 {"optionId": "once", "name": "Allow once", "kind": "allow_once"},
+                                 {"optionId": "reject", "name": "Reject", "kind": "reject_once"}])
+        answer(request, {"stopReason": "end_turn"})
+        return
+    if "ask without allow" in text:
+        ask_permission(session, [{"optionId": "reject", "name": "Reject", "kind": "reject_once"},
+                                 {"optionId": "never", "name": "Always reject", "kind": "reject_always"}])
         answer(request, {"stopReason": "end_turn"})
         return
     if "wait" in text:

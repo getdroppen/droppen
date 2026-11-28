@@ -381,6 +381,57 @@ test("ComposerChoiceChips renders ACP permission select with labels, hides it wh
   assert.equal(onlyModel[0]!.getAttribute("aria-label"), "model");
 });
 
+test("Turbo is offered last in an ACP session's permission picker, says what it does, and draws in the danger colour once picked", async () => {
+  const picked: string[] = [];
+  const agy = [
+    { value: "default", label: "Default" },
+    { value: "accept-edits", label: "Accept edits" },
+    { value: "auto", label: "Auto" },
+    { value: "plan", label: "Plan" },
+    // As the server sends it: the page puts it in its own words.
+    { value: "turbo", label: "turbo", hint: "Auto-approves every tool call, terminal commands included", about: "Auto-approves every tool call, terminal commands included" },
+  ];
+  const choice = {
+    models: [] as { id: string; label: string | null; efforts: string[] | null; defaultEffort: string | null }[],
+    activeModel: { id: "", label: null, efforts: [] as string[], defaultEffort: null },
+    customModel: null,
+    effortOptions: [] as string[],
+    activeEffort: null as string | null,
+    modelsAreFallback: false,
+    modelsHidden: 0,
+    pickModel: () => {},
+    setEffort: () => {},
+    permissionOptions: agy,
+    activePermission: "default",
+    setPermission: (v: string) => void picked.push(v),
+  };
+  await render(<ComposerChoiceChips source="acp" choice={choice} />);
+  const safe = trigger();
+  assert.equal(safe.getAttribute("data-signal"), null, "the agent's default is no danger");
+  assert.equal(safe.getAttribute("title"), "permission");
+  await press(safe);
+  assert.deepEqual(
+    options().map((o) => o.textContent),
+    ["Default", "Accept edits", "Auto", "Plan", "Turboauto-approves every tool call"],
+  );
+  const turbo = options().at(-1)!;
+  assert.equal(turbo.getAttribute("title"), "auto-approves every tool call, terminal commands included", "in full in the tooltip");
+  const hint = turbo.querySelector<HTMLElement>("[data-option-hint]");
+  assert.ok(hint, "what it does, beside its name");
+  assert.match(hint.className, /text-muted/);
+  assert.ok(!options().slice(0, -1).some((o) => o.querySelector("[data-option-hint]")), "the agent's modes say nothing more");
+  await pick(turbo);
+  assert.deepEqual(picked, ["turbo"], "the id goes back, not the words");
+
+  await render(<ComposerChoiceChips source="acp" choice={{ ...choice, activePermission: "turbo" }} />);
+  const fast = trigger();
+  assert.equal(fast.textContent, "Turbo");
+  assert.equal(fast.getAttribute("data-signal"), "danger", "as bypassPermissions is");
+  assert.match(fast.className, /text-danger/);
+  assert.match(fast.className, /bg-danger\/10/);
+  assert.equal(fast.getAttribute("title"), "permission: auto-approves every tool call, terminal commands included");
+});
+
 test("the model picker's last entry opens the box to type an id into", async () => {
   const models = ["opus", "sonnet"].map((id) => ({ id, label: null, efforts: ["low"], defaultEffort: "low" }));
   await render(<ModelSelect ghost models={models} value="opus" customId={null} onChange={() => {}} />);

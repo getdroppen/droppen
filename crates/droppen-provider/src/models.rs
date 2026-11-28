@@ -61,7 +61,8 @@ pub enum ModelListSource {
     AccountEnv,
 }
 
-/// One permission/session mode an ACP agent publishes.
+/// One permission/session mode an ACP agent publishes, or Droppen's own Turbo
+/// (`turbo`), which every ACP agent that publishes modes is offered after its own.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schematic)]
 #[serde(rename_all = "camelCase")]
 pub struct PermissionModeInfo {
@@ -70,7 +71,17 @@ pub struct PermissionModeInfo {
     /// Human-facing label, when the agent publishes one that differs from `id`.
     #[serde(default, skip_serializing_if = "Optional::is_none")]
     pub label: Optional<String>,
+    /// What choosing it means, in a short sentence; absent when nothing says.
+    #[serde(default, skip_serializing_if = "Optional::is_none")]
+    pub description: Optional<String>,
 }
+
+/// Droppen's own permission mode for an ACP session: the server answers every
+/// tool permission the agent asks for itself, at once, with the agent's own
+/// allow option, while the agent runs in its most permissive mode short of
+/// planning. Never a default, and never adopted for a session that did not
+/// pick it: it is one of the modes that drop the guard rails.
+pub const TURBO_PERMISSION: &str = "turbo";
 
 /// The `GET /api/models` response.
 #[derive(Debug, Clone, Serialize, Deserialize, Schematic)]

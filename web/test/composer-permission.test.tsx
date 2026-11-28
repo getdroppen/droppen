@@ -38,7 +38,7 @@ type Prefs = { defaults: Record<string, Record<string, string>>; sessions: Recor
 type AcpModels = {
   models: { id: string; label: string | null; efforts: string[] | null; defaultEffort: string | null }[];
   source: "cache";
-  permissions?: { id: string; label?: string }[];
+  permissions?: { id: string; label?: string; description?: string }[];
   defaultPermission?: string;
 };
 
@@ -69,7 +69,7 @@ const queryChoice = (
   doc: Prefs,
   cliChoice?: Choice | null,
   acp?: { agent: string; models?: AcpModels },
-): { permission: string; options: { value: string; label: string }[] } => {
+): { permission: string; options: { value: string; label: string; hint?: string; about?: string }[] } => {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, retryOnMount: false, gcTime: Infinity } } });
   client.setQueryData(mq(LOCAL, "composer-prefs"), doc);
   if (source === "acp" && acp?.models) {
@@ -85,7 +85,7 @@ const queryChoice = (
   client.clear();
   const permission = /data-permission="([^"]*)"/.exec(html)?.[1] ?? "";
   const rawOptions = /data-options="([^"]*)"/.exec(html)?.[1] ?? "[]";
-  const options = JSON.parse(rawOptions.replaceAll("&quot;", '"')) as { value: string; label: string }[];
+  const options = JSON.parse(rawOptions.replaceAll("&quot;", '"')) as { value: string; label: string; hint?: string; about?: string }[];
   return { permission, options };
 };
 
@@ -376,4 +376,47 @@ test("switching between ACP agents on a new session falls back to the new agent'
     }),
     "ask",
   );
+});
+
+/** Antigravity's modes as the server lists them: the agent's own, then Droppen's Turbo. */
+const agyModes: AcpModels = {
+  models: [],
+  source: "cache",
+  permissions: [
+    { id: "default", label: "Default" },
+    { id: "accept-edits", label: "Accept edits" },
+    { id: "auto", label: "Auto" },
+    { id: "plan", label: "Plan" },
+    { id: "turbo", label: "Turbo", description: "Auto-approves every tool call, terminal commands included" },
+  ],
+  defaultPermission: "default",
+};
+
+test("Turbo is offered after the agent's own modes, with what it does, and never starts a session by itself", () => {
+  const empty: Prefs = { defaults: {}, sessions: {} };
+  const acp = { agent: "agy", models: agyModes };
+  const fresh = queryChoice("acp", undefined, empty, null, acp);
+  assert.equal(fresh.permission, "default", "the agent's own default, not Turbo");
+  assert.deepEqual(fresh.options.at(-1), {
+    value: "turbo",
+    label: "Turbo",
+    hint: "Auto-approves every tool call, terminal commands included",
+    about: "Auto-approves every tool call, terminal commands included",
+  });
+  assert.equal(fresh.options.filter((option) => "hint" in option).length, 1, "only a mode that says what it does has a hint");
+  // Picked on the new-session screen it is that screen's default: an explicit pick.
+  assert.equal(answer("acp", undefined, { defaults: { acp: { permission: "turbo", updatedAt: at } }, sessions: {} }, null, acp), "turbo");
+});
+
+test("Turbo is a session's only when that session picked it (#563)", () => {
+  const acp = { agent: "agy", models: agyModes };
+  const pickedInA: Prefs = { defaults: { acp: { permission: "turbo", updatedAt: at } }, sessions: { "acp/A": { permission: "turbo", updatedAt: at } } };
+  assert.equal(answer("acp", "A", pickedInA, null, acp), "turbo", "the session that picked it keeps it");
+  assert.equal(answer("acp", "B", pickedInA, null, acp), "default", "another session never inherits it");
+  // A transcript that says the last turn ran in Turbo does not put a session back in it.
+  const ranInTurbo = { model: null, effort: null, permission: "turbo", at };
+  assert.equal(answer("acp", "B", { defaults: {}, sessions: {} }, ranInTurbo, acp), "default");
+  // Leaving it is a pick like any other.
+  const leftIt: Prefs = { defaults: {}, sessions: { "acp/A": { permission: "auto", updatedAt: at } } };
+  assert.equal(answer("acp", "A", leftIt, ranInTurbo, acp), "auto");
 });

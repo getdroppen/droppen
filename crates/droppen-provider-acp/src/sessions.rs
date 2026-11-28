@@ -41,6 +41,11 @@
 //! * `config` — the `model` and `effort` the session runs on from here, written
 //!   when they change.
 //! * `turn_end` — `stopReason`, as ACP spells it; `error` — `message`.
+//! * `permission` — a tool permission this server answered itself, as Turbo
+//!   does ([`crate::turbo`]): `title`, `option` (the agent's label for the
+//!   option it was answered with), `toolCallId` and `by` (`turbo`). Shown as a
+//!   line saying so; a permission a person answered is in the session's
+//!   permission list instead, not here.
 //!
 //! Every session in an agent's directory was started by this server instance,
 //! so every one is owned: there is no external ACP session to browse yet.
@@ -281,12 +286,24 @@ pub(crate) enum Record<'a> {
     },
     /// `error`.
     Error { message: &'a str },
+    /// `permission`: a tool permission this server answered itself, without
+    /// asking anybody: what the agent called it, the option it was answered
+    /// with (the agent's own label for it), the call it was for when the agent
+    /// named one, and what answered it (`turbo`, [`crate::turbo`]).
+    Permission {
+        title: &'a str,
+        option: &'a str,
+        #[serde(rename = "toolCallId", skip_serializing_if = "Option::is_none")]
+        tool_call_id: Option<&'a str>,
+        by: &'a str,
+    },
 }
 
 impl Record<'_> {
     /// Its `type`.
     fn kind(&self) -> &'static str {
         match self {
+            Record::Permission { .. } => "permission",
             Record::Session { .. } => "session",
             Record::User { .. } | Record::ReplayedUser { .. } => "user",
             Record::Delta { .. } => "delta",
@@ -772,6 +789,15 @@ fn parse_lines<'a>(lines: impl Iterator<Item = &'a str>) -> Vec<TranscriptItem> 
                         let mut item = make_item(Role::System, ItemKind::Text, field("message"), at);
                         item.is_error = true;
                         items.push(item);
+                    }
+                    "permission" => {
+                        let by = if field("by") == crate::turbo::ID { crate::turbo::LABEL } else { "Droppen" };
+                        let title = first_line_of(field("title"), LINE);
+                        let text = match field("option") {
+                            "" => format!("{by} auto-approved: {title}"),
+                            option => format!("{by} auto-approved: {title} ({option})"),
+                        };
+                        items.push(make_item(Role::System, ItemKind::Text, &text, at));
                     }
                     // A record a newer build wrote: shown as nothing, and it
                     // still ends the answer before it, which is the safe side.
@@ -1400,6 +1426,41 @@ pub(crate) mod tests {
         );
         assert_eq!(items[1].text, "Interrupted");
         assert!(items[2].is_error);
+    }
+
+    /// A permission Turbo answered is a line of the session's own, beside the
+    /// call it let run, written as every other record is.
+    #[test]
+    fn a_permission_turbo_answered_is_said_where_it_was_asked() {
+        let written = unstamped(
+            &Record::Permission {
+                title: "rm -rf build",
+                option: "Allow once",
+                tool_call_id: Some("call-2"),
+                by: "turbo",
+            }
+            .stamped()
+            .to_string(),
+        );
+        assert_eq!(
+            written,
+            r#"{"title":"rm -rf build","option":"Allow once","toolCallId":"call-2","by":"turbo","type":"permission","timestamp":"<timestamp>"}"#
+        );
+        let mut translator = Translator::default();
+        let mut records = translator.update(&update(
+            json!({"sessionUpdate": "tool_call", "toolCallId": "call-2", "title": "rm -rf build", "kind": "execute", "status": "pending"}),
+        ));
+        records.push(record("permission", json!({"title": "rm -rf build", "option": "Allow once", "toolCallId": "call-2", "by": "turbo"})));
+        records.push(record("permission", json!({"title": "write notes.txt", "by": "turbo"})));
+        let items = parse(&records);
+        assert_eq!(
+            items.iter().map(|item| (item.role, item.kind, item.text.as_str(), item.is_error)).collect::<Vec<_>>(),
+            vec![
+                (Role::Assistant, ItemKind::ToolUse, "rm -rf build", false),
+                (Role::System, ItemKind::Text, "Turbo auto-approved: rm -rf build (Allow once)", false),
+                (Role::System, ItemKind::Text, "Turbo auto-approved: write notes.txt", false),
+            ]
+        );
     }
 
     #[test]

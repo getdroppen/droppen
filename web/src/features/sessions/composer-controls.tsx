@@ -75,8 +75,15 @@ export const PERMISSION_DEFAULT: Record<"claude" | "codex", string> = {
   codex: "auto",
 };
 
+/**
+ * Droppen's own permission mode for an ACP session: the server answers every
+ * tool permission the agent asks for itself, terminal commands included. The
+ * server offers it after the agent's own modes; it is never the default.
+ */
+export const TURBO_PERMISSION = "turbo";
+
 /** Permission modes that drop the guard rails, drawn in the danger colour wherever they are picked. */
-export const DANGER_PERMISSIONS = new Set(["bypassPermissions", "full-access", "danger-full-access", "bypass-all"]);
+export const DANGER_PERMISSIONS = new Set(["bypassPermissions", "full-access", "danger-full-access", "bypass-all", TURBO_PERMISSION]);
 
 /**
  * A mode adopted from somewhere other than the session's own pick.
@@ -503,10 +510,14 @@ export function useComposerChoice(
       // trip makes a just-made pick look older than the last turn, which snaps
       // the select back to the running model and flashes the drift badge.
       const stamped = { ...patch, updatedAt: new Date().toISOString() };
+      // Turbo picked in a session is that session's alone, as the server
+      // keeps it: every ACP agent offers it, and they share one default.
+      const { permission: _sessionOnly, ...withoutPermission } = stamped;
+      const forDefault = prefsKey && stamped.permission === TURBO_PERMISSION ? withoutPermission : stamped;
       queryClient.setQueryData<ComposerPrefs>(mq(machine, "composer-prefs"), (old) => {
         const doc = old ?? { defaults: {}, sessions: {} };
         return {
-          defaults: { ...doc.defaults, [source]: { ...doc.defaults[source], ...stamped } },
+          defaults: { ...doc.defaults, [source]: { ...doc.defaults[source], ...forDefault } },
           sessions: prefsKey
             ? { ...doc.sessions, [prefsKey]: { ...doc.sessions[prefsKey], ...stamped } }
             : doc.sessions,
@@ -625,6 +636,7 @@ export function useComposerChoice(
     const acpPermissionOptions = (modelData?.permissions ?? []).map((p) => ({
       value: p.id,
       label: p.label || p.id,
+      ...(p.description ? { hint: p.description, about: p.description } : {}),
     }));
     const acpActivePermission = resolveAcpPermission({
       existing: !!scope,
@@ -841,13 +853,28 @@ export function ComposerChoiceChips({
           ghost
           label={t("permission")}
           value={choice.activePermission}
-          options={choice.permissionOptions}
+          options={acp ? choice.permissionOptions.map((option) => turboWords(option, t)) : choice.permissionOptions}
           onChange={choice.setPermission}
           danger={DANGER_PERMISSIONS.has(choice.activePermission)}
         />
       )}
     </>
   );
+}
+
+/**
+ * Turbo in this page's language: it is Droppen's own mode, not the agent's, so
+ * its name and what it does are Droppen's words. Every other mode is as the
+ * agent published it.
+ */
+function turboWords<O extends { value: string; label: string; hint?: string; about?: string }>(option: O, t: (key: string) => string): O {
+  if (option.value !== TURBO_PERMISSION) return option;
+  return {
+    ...option,
+    label: t("Turbo"),
+    hint: t("auto-approves every tool call"),
+    about: t("auto-approves every tool call, terminal commands included"),
+  };
 }
 
 /**
@@ -1246,8 +1273,12 @@ export function autoGrowTextarea(el: HTMLTextAreaElement | null): void {
   el.style.height = `${el.scrollHeight + 2}px`;
 }
 
-/** A bare string is its own label; the object form separates the two. */
-export type ComposerOption = string | { value: string; label: string; glyph?: Glyph };
+/**
+ * A bare string is its own label; the object form separates the two, and may
+ * say what picking it means: in a few words muted after the label in the list
+ * (`hint`), and in full as its tooltip (`about`, else the hint).
+ */
+export type ComposerOption = string | { value: string; label: string; glyph?: Glyph; hint?: string; about?: string };
 
 type ComposerSelectProps = {
   value: string;
@@ -1278,7 +1309,9 @@ const ComposerSelectView = memo(function ComposerSelectView({
   ghost = false,
   className,
   label,
-}: Omit<ComposerSelectProps, "options"> & { items: readonly { value: string; label: string; glyph?: Glyph }[] }) {
+}: Omit<ComposerSelectProps, "options"> & { items: readonly { value: string; label: string; glyph?: Glyph; hint?: string; about?: string }[] }) {
+  const active = items.find((o) => o.value === value);
+  const activeAbout = active?.about ?? active?.hint;
   return (
     <Select
       value={value}
@@ -1290,7 +1323,7 @@ const ComposerSelectView = memo(function ComposerSelectView({
       <SelectTrigger
         variant={ghost ? "chip" : "field"}
         aria-label={label}
-        title={label}
+        title={label && activeAbout ? `${label}: ${activeAbout}` : label}
         data-signal={danger ? "danger" : undefined}
         iconClassName={danger ? "text-danger" : undefined}
         className={
@@ -1313,8 +1346,15 @@ const ComposerSelectView = memo(function ComposerSelectView({
           composer opens upward, over the message box. */}
       <SelectContent variant={ghost ? "chip" : "field"}>
         {items.map((o) => (
-          <SelectItem key={o.value} value={o.value}>
+          <SelectItem key={o.value} value={o.value} title={o.about ?? o.hint}>
             <OptionLabel label={o.label} glyph={o.glyph} />
+            {/* One line, as every row is: cut short where the list is too
+                narrow for it, and whole in the tooltip. */}
+            {o.hint && (
+              <span data-option-hint="" className="ml-2 font-normal text-muted">
+                {o.hint}
+              </span>
+            )}
           </SelectItem>
         ))}
       </SelectContent>
