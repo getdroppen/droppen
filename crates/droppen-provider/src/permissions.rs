@@ -287,7 +287,7 @@ impl Permissions {
         let rewound = self.db.write(|tx| {
             tx.execute(
                 "UPDATE session_permissions
-                    SET state = 'pending', selected_option_id = NULL, delivery = NULL, answered_by = NULL, answered_ms = NULL, updated_ms = ?3
+                    SET state = 'pending', selected_option_id = NULL, delivery = NULL, answered_by = NULL, answered_by_mode = NULL, answered_ms = NULL, updated_ms = ?3
                   WHERE request_id = ?1 AND state = ?2",
                 rusqlite::params![request_id, from.as_str(), now],
             )

@@ -3,7 +3,7 @@
 
 use std::collections::VecDeque;
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -116,6 +116,10 @@ pub(super) struct Message {
     pub(super) effort: Option<String>,
     /// The permission/session mode it is to run in, when the user picked one.
     pub(super) permission: Option<String>,
+    /// The session's Turbo pick generation when it was handed over
+    /// ([`Handle::turbo_picks`]): a Turbo message sent before a later pick
+    /// left Turbo does not turn it back on when its turn comes.
+    pub(super) turbo_picks: u64,
 }
 
 /// What the send path and the routes hold on to.
@@ -134,6 +138,9 @@ pub(crate) struct Handle {
     /// permission requests. Shared, so that leaving Turbo ([`Handle::leave_turbo`])
     /// takes effect at once, whatever the driver is doing.
     turbo: Arc<AtomicBool>,
+    /// How many times the session has left Turbo, or picked or sent another
+    /// mode: the generation a message is handed over under ([`Message::turbo_picks`]).
+    turbo_picks: Arc<AtomicU64>,
 }
 
 /// A message on its way to the driver: what its sender waits on.
@@ -177,6 +184,7 @@ impl Handle {
             in_flight: Arc::default(),
             retire: Arc::default(),
             turbo: Arc::default(),
+            turbo_picks: Arc::default(),
         }
     }
 
@@ -204,7 +212,8 @@ impl Handle {
     /// Send the driver its next message, counted as in flight until the
     /// driver has it in its queue. A driver that is gone drops it, which
     /// [`Delivery::taken`] says.
-    pub(super) fn deliver(&self, message: Message) -> Delivery {
+    pub(super) fn deliver(&self, mut message: Message) -> Delivery {
+        message.turbo_picks = self.turbo_picks.load(Ordering::Acquire);
         self.in_flight.fetch_add(1, Ordering::AcqRel);
         let counted = InFlight(self.in_flight.clone());
         let (reply, taken) = oneshot::channel();
@@ -242,17 +251,20 @@ impl Handle {
     }
 
     /// Whether the session runs in Turbo, which the driver sets and reads
-    /// ([`Driver::turbo`]).
-    pub(super) fn turbo_flag(&self) -> Arc<AtomicBool> {
-        self.turbo.clone()
+    /// ([`Driver::turbo`]), and the generation of its picks ([`Driver::turbo_picks`]).
+    pub(super) fn turbo_state(&self) -> (Arc<AtomicBool>, Arc<AtomicU64>) {
+        (self.turbo.clone(), self.turbo_picks.clone())
     }
 
     /// Leave Turbo now: the next permission request goes to the user, whether a
     /// turn is running or not — a background task or a sub-agent may ask
     /// between turns. Going into Turbo waits for a message that picks it; going
     /// out is always safe, so it does not. The driver then writes down the mode
-    /// the session runs in, which is what the composer shows.
+    /// the session runs in, which is what the composer shows. A Turbo message
+    /// already on its way — queued, being prepared, or waiting for its
+    /// process — does not turn it back on ([`Message::turbo_picks`]).
     pub(crate) fn leave_turbo(&self) {
+        self.turbo_picks.fetch_add(1, Ordering::AcqRel);
         if self.turbo.swap(false, Ordering::AcqRel) {
             let _ = self.tx.send(Cmd::LeftTurbo);
         }
@@ -750,6 +762,9 @@ pub(super) struct Driver {
     /// the process ends: a new process starts without it, and takes it again
     /// from the next message that picks it. Its handle's, shared.
     pub(super) turbo: Arc<AtomicBool>,
+    /// Its handle's pick generation ([`Handle::leave_turbo`]): a message picks
+    /// Turbo only if no pick left it after the message was handed over.
+    pub(super) turbo_picks: Arc<AtomicU64>,
 }
 
 impl Driver {
@@ -1071,8 +1086,18 @@ impl Driver {
             // Turbo is this server's own: the agent is switched to its most
             // permissive mode short of planning, and what it still asks is
             // answered here ([`Driver::open_permission`]).
-            let picked_turbo = crate::turbo::is(picked);
-            let wanted = if picked_turbo { self.turbo_mode() } else { Some(picked.to_string()) };
+            // A Turbo message the session left Turbo after it was sent — a pick
+            // of another mode while it was queued — is not Turbo any more: it
+            // switches nothing, and the session stays out of it.
+            let stale = crate::turbo::is(picked) && message.turbo_picks != self.turbo_picks.load(Ordering::Acquire);
+            let picked_turbo = crate::turbo::is(picked) && !stale;
+            let wanted = if stale {
+                None
+            } else if picked_turbo {
+                self.turbo_mode()
+            } else {
+                Some(picked.to_string())
+            };
             let has_modes = option_for(&self.state.options, category::MODE).is_some() || self.state.modes.is_some();
             match wanted.as_deref() {
                 Some(wanted) => {
@@ -1094,8 +1119,9 @@ impl Driver {
                         return Err(Unset::Refused(format!("{name} offers no permission mode to choose")));
                     }
                 }
-                // Every mode it has only plans: Turbo leaves it in the one it is in.
-                None if has_modes => {}
+                // Left since it was sent; or every mode the agent has only
+                // plans: the agent stays in the one it is in.
+                None if stale || has_modes => {}
                 None => return Err(Unset::Refused(format!("{name} offers no permission mode to choose"))),
             }
             turbo = Some(picked_turbo);
@@ -1103,7 +1129,10 @@ impl Driver {
         // Only once every switch the message asked for was made: a message
         // that failed changes nothing about how the session runs.
         if let Some(turbo) = turbo {
-            self.turbo.store(turbo, Ordering::Release);
+            // Checked again after the switches, which can take a while: a pick
+            // that left Turbo meanwhile wins.
+            let current = message.turbo_picks == self.turbo_picks.load(Ordering::Acquire);
+            self.turbo.store(turbo && current, Ordering::Release);
         }
         // Published with the turn's start or its failure, not here: the session
         // reads as starting in between ([`State::preparing`]).
@@ -1611,6 +1640,7 @@ mod tests {
             model: None,
             effort: None,
             permission: None,
+            turbo_picks: 0,
         };
 
         // Agent with both image and embedded_context capabilities:

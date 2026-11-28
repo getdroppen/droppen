@@ -95,9 +95,10 @@ pub const TURBO_PERMISSION: &str = "turbo";
 /// `yolo` some ACP agents offer (Gemini CLI's); and Droppen's own Turbo.
 pub const DANGEROUS_PERMISSIONS: [&str; 6] = ["bypassPermissions", "full-access", "danger-full-access", "bypass-all", "yolo", TURBO_PERMISSION];
 
-/// Whether `permission` is one of [`DANGEROUS_PERMISSIONS`].
+/// Whether `permission` is one of [`DANGEROUS_PERMISSIONS`], in any case: an
+/// agent's `YOLO` skips its checks as surely as `yolo` does.
 pub fn is_dangerous_permission(permission: &str) -> bool {
-    DANGEROUS_PERMISSIONS.contains(&permission)
+    DANGEROUS_PERMISSIONS.iter().any(|dangerous| dangerous.eq_ignore_ascii_case(permission))
 }
 
 /// The `GET /api/models` response.
@@ -306,5 +307,22 @@ impl ModelsState {
         ModelsState: FromRef<S>,
     {
         router.get("/api/models", list_models)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A mode that skips an agent's checks is one however the agent spells
+    /// its case; a mode that only looks like one is not.
+    #[test]
+    fn a_dangerous_mode_is_one_in_any_case() {
+        for dangerous in ["yolo", "YOLO", "Yolo", "bypassPermissions", "BYPASSPERMISSIONS", "Full-Access", "danger-full-access", "bypass-all", "turbo", "Turbo"] {
+            assert!(is_dangerous_permission(dangerous), "{dangerous}");
+        }
+        for safe in ["default", "auto", "accept-edits", "plan", "yolo-ish", "full", "bypass"] {
+            assert!(!is_dangerous_permission(safe), "{safe}");
+        }
     }
 }

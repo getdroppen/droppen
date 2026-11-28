@@ -123,6 +123,8 @@ fn message(text: &str, options: &SendOptions) -> Message {
         model: picked(&options.model),
         effort: picked(&options.effort),
         permission: picked(&options.permission),
+        // Set as it is handed over ([`Handle::deliver`]).
+        turbo_picks: 0,
     }
 }
 
@@ -1184,6 +1186,7 @@ impl AcpRuns {
             options,
             modes,
         } = open;
+        let (turbo, turbo_picks) = starting.handle.turbo_state();
         let (perm_tx, perm_rx) = mpsc::unbounded_channel();
         client.attach_permissions(perm_tx);
         let driver = Driver {
@@ -1207,7 +1210,8 @@ impl AcpRuns {
             interrupted: false,
             interrupt_since: None,
             recorded_choice: None,
-            turbo: starting.handle.turbo_flag(),
+            turbo,
+            turbo_picks,
         };
         tokio::spawn(driver.run());
     }

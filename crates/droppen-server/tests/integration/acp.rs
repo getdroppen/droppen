@@ -1770,6 +1770,56 @@ async fn leaving_turbo_takes_effect_at_once_even_between_turns() {
     server.stop().await;
 }
 
+/// A Turbo message that waited in the queue while the pick left Turbo runs
+/// without it: the pick is the newer word, and nothing would take it back.
+#[tokio::test]
+async fn a_turbo_message_queued_before_turbo_was_left_runs_without_it() {
+    let home = tempfile::tempdir().expect("tempdir");
+    let program = install_fake(home.path());
+    let workdir = workdirs(home.path(), &["work-queued"]).remove(0);
+    let server = TestServer::start_at(home.path(), None).await;
+    configure(&server, &program).await;
+
+    let (status, body) = server
+        .json(
+            "POST",
+            "/api/sessions/new",
+            &json!({"source": "acp", "acpAgent": "fake", "cwd": workdir, "text": "wait", "permission": "turbo"}),
+        )
+        .await;
+    assert_eq!(status, 200, "{body}");
+    let id = serde_json::from_str::<Value>(&body).expect("json")["id"].as_str().expect("id").to_string();
+    wait_for(&server, &id, "the Turbo turn running", |d| d["injection"]["state"] == "running").await;
+
+    // Queued behind it, in Turbo; then the pick leaves Turbo.
+    let (status, body) = server
+        .json("POST", &format!("/api/sessions/acp/{id}/message"), &json!({"text": "ask permission", "permission": "turbo"}))
+        .await;
+    assert_eq!(status, 200, "{body}");
+    let (status, body) = server
+        .json("PUT", &format!("/api/composer-prefs/acp/{id}"), &json!({"permission": "default"}))
+        .await;
+    assert_eq!(status, 200, "{body}");
+
+    // The first turn ends; the queued one runs, and its request is the user's.
+    let (status, body) = server.json("POST", &format!("/api/sessions/acp/{id}/interrupt"), &json!({})).await;
+    assert_eq!(status, 200, "{body}");
+    let asked = pending_permission(&server, &id).await;
+    let perm_id = asked["requestId"].as_str().expect("requestId");
+    let detail = server.get_json(&format!("/api/sessions/acp/{id}")).await;
+    assert_eq!(detail["cliChoice"]["permission"], "auto", "out of Turbo while it asks: {detail:#}");
+    let (status, body) = server
+        .json("POST", &format!("/api/sessions/acp/{id}/permissions/{perm_id}"), &json!({"optionId": "reject"}))
+        .await;
+    assert_eq!(status, 200, "{body}");
+    wait_for(&server, &id, "the queued turn", |d| finished(d) && permission_answers(&workdir).len() == 1).await;
+    assert_eq!(permission_answers(&workdir)[0], json!({"outcome": {"outcome": "selected", "optionId": "reject"}}));
+    let by: Vec<Value> = permissions_of(&server, &id).await.iter().map(|p| p["answeredByMode"].clone()).collect();
+    assert_eq!(by, [Value::Null], "nothing answered by Turbo");
+
+    server.stop().await;
+}
+
 /// A message whose switches fail leaves the session out of Turbo, even one
 /// that picked Turbo: its turn never starts, and what the agent asks next goes
 /// to the user.

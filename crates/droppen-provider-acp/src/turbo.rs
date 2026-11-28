@@ -111,6 +111,9 @@ mod tests {
         for skip_all in ["bypassPermissions", "full-access", "danger-full-access", "bypass-all", "yolo", "turbo"] {
             assert_eq!(agent_mode(&[skip_all, "plan"], Some(skip_all)), None, "{skip_all}: nothing safe, left alone");
         }
+        // A skip-all is one in any case.
+        assert_eq!(agent_mode(&["YOLO", "Bypass-All", "ask"], Some("YOLO")), Some("ask"));
+        assert_eq!(agent_mode(&["Yolo", "plan"], Some("Yolo")), None);
         // Gemini CLI's modes: its accept-edits spelling, never `yolo`.
         assert_eq!(agent_mode(&["default", "autoEdit", "yolo"], Some("default")), Some("autoEdit"));
         assert_eq!(agent_mode(&["default", "yolo"], Some("yolo")), Some("default"));
