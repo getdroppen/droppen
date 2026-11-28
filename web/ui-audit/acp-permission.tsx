@@ -4,14 +4,17 @@
  * Antigravity, whose modes the device lists as `GET /api/models` does — the
  * agent's own, as its ACP handshake publishes them, then Droppen's Turbo.
  * `&permission=<id>` is the session's stored pick (none by default: the
- * agent's default), `&lang=` the page's language. The runner opens the
- * permission picker. The device answers the composer's reads with synthetic
- * data only.
+ * agent's default), `&lang=` the page's language. In Turbo the transcript above
+ * the composer holds a call Turbo approved, with the line that says so. The
+ * runner opens the permission picker. The device answers the composer's reads
+ * with synthetic data only.
  */
 import { createRoot } from "react-dom/client";
 import { useTranslation } from "react-i18next";
 import { ComposerBox, type ComposerAttachments } from "@/features/sessions/composer-box";
 import { ComposerChoiceChips, useComposerChoice } from "@/features/sessions/composer-controls";
+import { ItemBlock } from "@/features/sessions/transcript-rows";
+import type { components } from "@/api/schema";
 import { applyLanguage, type LanguagePref } from "@/i18n";
 import { MachineProvider } from "@/lib/machines/context";
 import { LOCAL } from "@/lib/machines/key";
@@ -36,7 +39,7 @@ const AGY_MODELS = {
     { id: "accept-edits", label: "Accept edits" },
     { id: "auto", label: "Auto" },
     { id: "plan", label: "Plan" },
-    { id: "turbo", label: "Turbo", description: "Auto-approves every tool call, terminal commands included" },
+    { id: "turbo", label: "Turbo", description: "Auto-approves every tool call, terminal commands included", dangerous: true },
   ],
   defaultPermission: "default",
 };
@@ -60,11 +63,43 @@ function device(permission: string | null): Transport {
   };
 }
 
-function AcpPermissionFixture() {
+type TranscriptItem = components["schemas"]["TranscriptItem"];
+const row = (over: Partial<TranscriptItem>): TranscriptItem => ({
+  role: "assistant",
+  kind: "text",
+  text: "",
+  detail: null,
+  isError: false,
+  meta: null,
+  question: null,
+  timestamp: "2026-11-28T09:12:00.000Z",
+  toolName: null,
+  truncated: false,
+  ...over,
+});
+/** A file write the agent asked to make, and Turbo approved, as the transcript draws it. */
+const TRACE: TranscriptItem[] = [
+  row({ kind: "tool_use", toolName: "edit", text: "write notes.txt", toolUseId: "call-write", detail: '{\n  "path": "notes.txt"\n}' }),
+  row({
+    role: "system",
+    text: "Turbo auto-approved: write notes.txt (Allow once)",
+    autoApproval: { by: "turbo", title: "write notes.txt", option: "Allow once" },
+  }),
+  row({ role: "assistant", text: "Done." }),
+];
+
+function AcpPermissionFixture({ trace }: { trace: boolean }) {
   const { t } = useTranslation();
   const choice = useComposerChoice("acp", SESSION, null, null, null, AGENT);
   return (
     <div data-fixture-root="" className="flex h-full min-h-0 flex-col justify-end">
+      {trace && (
+        <div data-audit-row="transcript">
+          {TRACE.map((item, n) => (
+            <ItemBlock key={n} item={item} />
+          ))}
+        </div>
+      )}
       <div data-audit-row="composer" className="pb-safe shrink-0 border-t border-border bg-panel">
         <div className="px-3 pt-0 pb-3 max-md:px-2 max-md:pb-2">
           <ComposerBox
@@ -95,7 +130,7 @@ export async function mountAcpPermission(query: URLSearchParams): Promise<void> 
   createRoot(document.getElementById("root")!).render(
     <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
       <MachineProvider machine={LOCAL}>
-        <AcpPermissionFixture />
+        <AcpPermissionFixture trace={query.get("permission") === "turbo"} />
       </MachineProvider>
     </QueryClientProvider>,
   );
