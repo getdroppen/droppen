@@ -224,6 +224,11 @@ pub trait Run: Send + Sync {
         Box::pin(std::future::ready(PermissionOutcome::NoResident))
     }
 
+    /// The session's permission mode was picked as `permission`, before any
+    /// message carries it. Most CLIs take a mode with the next message and do
+    /// nothing here; an ACP session in Turbo leaves it at once.
+    fn permission_picked(&self, _id: &str, _permission: &str) {}
+
     /// Put the session away, so it leaves the list; or why not, in the words
     /// the archive route refuses with. Each CLI keeps its archive its own way,
     /// so every provider answers. Under `gate` where the CLI must not start
@@ -543,6 +548,13 @@ impl ProviderRegistry {
         match self.run(source) {
             Some(run) => run.respond_permission(id, request_id, reply, by).await,
             None => PermissionOutcome::NoResident,
+        }
+    }
+
+    /// See [`Run::permission_picked`]. Nothing for a source no provider runs.
+    pub fn permission_picked(&self, source: Source, id: &str, permission: &str) {
+        if let Some(run) = self.run(source) {
+            run.permission_picked(id, permission);
         }
     }
 

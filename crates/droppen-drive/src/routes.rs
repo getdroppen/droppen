@@ -47,7 +47,7 @@ pub use interactive::*;
 pub use transcript::*;
 pub use types::*;
 #[cfg(test)]
-use interactive::{already_settled, expired_answer_options, settle_question};
+use interactive::{already_settled, expired_answer_options, permission_already_settled, settle_question};
 #[cfg(test)]
 use transcript::{FIRST_UNREAD_MAX_LAG_BYTES, FIRST_UNREAD_MAX_LAG_MS};
 
@@ -885,6 +885,12 @@ pub async fn put_composer_session(
 ) -> Result<Json<ComposerPrefs>, ApiError> {
     if id.chars().count() > 200 {
         return Err(ApiError::bad_request("session id is too long"));
+    }
+    // Told to the session's process before the pick is stored: leaving a mode
+    // that answers for the user (an ACP session's Turbo) takes effect at once,
+    // and going out of one is safe whatever the store says.
+    if let Some(permission) = body.permission.as_deref() {
+        state.drive.providers.permission_picked(source, &id, permission);
     }
     state
         .drive

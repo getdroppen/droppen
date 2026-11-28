@@ -554,6 +554,9 @@ export const zhTW: Record<string, string> = {
   "switched to": "已切換到",
   "from the CLI, not from the model": "這是 CLI 寫的，不是模型說的",
   /* Turbo, Droppen's own permission mode for an ACP session (composer-controls.tsx) */
+  "Turbo auto-approved": "Turbo 已自動核准",
+  "auto-approved": "已自動核准",
+  "Turbo is still on until the agent takes the change": "Turbo 仍然開著，直到 agent 接收這次變更",
   "auto-approves every tool call": "自動核准所有工具呼叫",
   "auto-approves every tool call, terminal commands included": "自動核准所有工具呼叫，包括終端機指令",
   /* the model picker's list is a guess, and the session is running the wrong model */

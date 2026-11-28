@@ -430,6 +430,20 @@ test("Turbo is offered last in an ACP session's permission picker, says what it 
   assert.match(fast.className, /text-danger/);
   assert.match(fast.className, /bg-danger\/10/);
   assert.equal(fast.getAttribute("title"), "permission: auto-approves every tool call, terminal commands included");
+
+  // A mode the agent's own list marks as dropping the guard rails, by an id
+  // this page has never heard of: the same danger style.
+  const flagged = [...agy.slice(0, 4), { value: "skip-everything", label: "Skip everything", danger: true }];
+  await render(<ComposerChoiceChips source="acp" choice={{ ...choice, permissionOptions: flagged, activePermission: "skip-everything" }} />);
+  assert.equal(trigger().getAttribute("data-signal"), "danger");
+
+  // The pick left Turbo but the session's process has not yet: still drawn as
+  // Turbo's danger, and said so, though what is shown and sent is the pick.
+  await render(<ComposerChoiceChips source="acp" choice={{ ...choice, activePermission: "default", turboStillOn: true }} />);
+  const leaving = trigger();
+  assert.equal(leaving.textContent, "Default");
+  assert.equal(leaving.getAttribute("data-signal"), "danger");
+  assert.equal(leaving.getAttribute("title"), "permission: Turbo is still on until the agent takes the change");
 });
 
 test("the model picker's last entry opens the box to type an id into", async () => {

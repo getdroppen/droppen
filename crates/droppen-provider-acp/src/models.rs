@@ -203,6 +203,7 @@ fn build_permissions(
                 id: id.to_string(),
                 label: Optional(label),
                 description: Optional(None),
+                dangerous: Optional(droppen_provider::models::is_dangerous_permission(id).then_some(true)),
             }
         })
         .collect();
@@ -215,6 +216,7 @@ fn build_permissions(
             id: crate::turbo::ID.to_string(),
             label: Optional(Some(crate::turbo::LABEL.to_string())),
             description: Optional(Some(crate::turbo::DESCRIPTION.to_string())),
+            dangerous: Optional(Some(true)),
         });
     }
     (permissions, default_permission)
@@ -388,6 +390,7 @@ mod tests {
             id: id.into(),
             label: Optional(label.map(str::to_owned)),
             description: Optional(None),
+            dangerous: Optional(None),
         }
     }
 
@@ -396,6 +399,7 @@ mod tests {
             id: "turbo".into(),
             label: Optional(Some("Turbo".into())),
             description: Optional(Some("Auto-approves every tool call, terminal commands included".into())),
+            dangerous: Optional(Some(true)),
         }
     }
 
@@ -440,6 +444,27 @@ mod tests {
         let (perms, def) = build_permissions(&[], crate::protocol::session_modes(&own).as_ref(), str::to_owned, |_| true);
         assert_eq!(perms, vec![mode("careful", Some("Careful")), turbo()]);
         assert_eq!(def.as_deref(), Some("careful"), "the first of the agent's own, never Turbo");
+
+        // An agent's own skip-all mode is marked as dropping the guard rails,
+        // as Turbo is, so a client styles it without a list of its own.
+        let claude = json!({"modes": {"currentModeId": "default", "availableModes": [
+            {"id": "default", "name": "Default"},
+            {"id": "bypassPermissions", "name": "Bypass"},
+        ]}});
+        let (perms, _) = build_permissions(&[], crate::protocol::session_modes(&claude).as_ref(), str::to_owned, |_| true);
+        assert_eq!(
+            perms,
+            vec![mode("default", Some("Default")), PermissionModeInfo { dangerous: Optional(Some(true)), ..mode("bypassPermissions", Some("Bypass")) }, turbo()]
+        );
+        assert_eq!(
+            serde_json::to_value(&perms).unwrap(),
+            json!([
+                {"id": "default", "label": "Default"},
+                {"id": "bypassPermissions", "label": "Bypass", "dangerous": true},
+                {"id": "turbo", "label": "Turbo", "description": "Auto-approves every tool call, terminal commands included", "dangerous": true},
+            ]),
+            "`dangerous` is said only where it is true"
+        );
 
         // Only a mode the composer would leave out: no list, so no Turbo.
         let hidden = json!({"modes": {"currentModeId": "-x", "availableModes": [{"id": "-x", "name": "Flag-like"}]}});

@@ -232,6 +232,10 @@ pub struct SessionPermission {
     pub selected_option_id: Nullable<String>,
     /// Who decided, when authentication is enabled.
     pub answered_by: Nullable<String>,
+    /// The permission mode that decided it without a person — `turbo`, an ACP
+    /// session's own auto-approval — or `null` when a person did, or nobody.
+    /// Never a username, and never in `answeredBy`.
+    pub answered_by_mode: Nullable<String>,
     /// When it was decided, ISO-8601.
     pub answered_at: Nullable<String>,
     /// When the agent asked, ISO-8601.

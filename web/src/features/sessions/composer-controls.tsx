@@ -78,12 +78,17 @@ export const PERMISSION_DEFAULT: Record<"claude" | "codex", string> = {
 /**
  * Droppen's own permission mode for an ACP session: the server answers every
  * tool permission the agent asks for itself, terminal commands included. The
- * server offers it after the agent's own modes; it is never the default.
+ * server offers it after the agent's own modes. It is never a default: not the
+ * agent's, and not the latest pick a new session starts from.
  */
 export const TURBO_PERMISSION = "turbo";
 
-/** Permission modes that drop the guard rails, drawn in the danger colour wherever they are picked. */
-export const DANGER_PERMISSIONS = new Set(["bypassPermissions", "full-access", "danger-full-access", "bypass-all", TURBO_PERMISSION]);
+/**
+ * Permission modes that drop the guard rails, drawn in the danger colour wherever they are picked.
+ * An ACP agent's list also says so itself (`PermissionModeInfo.dangerous`); this set is what
+ * Claude and Codex offer, and what an older server's list did not mark.
+ */
+export const DANGER_PERMISSIONS = new Set(["bypassPermissions", "full-access", "danger-full-access", "bypass-all", "yolo", TURBO_PERMISSION]);
 
 /**
  * A mode adopted from somewhere other than the session's own pick.
@@ -94,8 +99,8 @@ export const DANGER_PERMISSIONS = new Set(["bypassPermissions", "full-access", "
  * Adopting that reading back would make the escalation permanent; it has to
  * fall through to the CLI default instead.
  */
-function unlessDangerous(value: string | null | undefined): string | undefined {
-  return value && !DANGER_PERMISSIONS.has(value) ? value : undefined;
+function unlessDangerous(value: string | null | undefined, dangerous: (value: string) => boolean = (v) => DANGER_PERMISSIONS.has(v)): string | undefined {
+  return value && !dangerous(value) ? value : undefined;
 }
 
 /**
@@ -125,10 +130,14 @@ function pickPermissionCandidate(input: {
   observed?: string | null;
   sourceDefault?: string | null;
   legacy?: string;
+  dangerous?: (value: string) => boolean;
 }): string | undefined {
+  // Turbo is never where a new session starts: a default holding it is one an
+  // older build wrote, and every ACP agent reads the same one.
+  const notTurbo = (value: string | null | undefined) => (value === TURBO_PERMISSION ? undefined : (value ?? undefined));
   return input.existing
-    ? (input.stored ?? unlessDangerous(input.observed) ?? unlessDangerous(input.legacy))
-    : (input.sourceDefault ?? input.legacy);
+    ? (input.stored ?? unlessDangerous(input.observed, input.dangerous) ?? unlessDangerous(input.legacy, input.dangerous))
+    : (notTurbo(input.sourceDefault) ?? notTurbo(input.legacy));
 }
 
 export function resolvePermission(input: {
@@ -160,11 +169,14 @@ export function resolveAcpPermission(input: {
   observed?: string | null;
   sourceDefault?: string | null;
   legacy?: string;
-  options: readonly { value: string; label: string }[];
+  options: readonly { value: string; label: string; danger?: boolean }[];
   defaultPermission?: string | null;
 }): string {
   if (input.options.length === 0) return "";
-  const chosen = pickPermissionCandidate(input);
+  // A mode the agent's own list marks as dropping the guard rails is as
+  // dangerous as the ones this page knows by name.
+  const dangerous = (value: string) => DANGER_PERMISSIONS.has(value) || input.options.some((o) => o.value === value && o.danger);
+  const chosen = pickPermissionCandidate({ ...input, dangerous });
   if (chosen && input.options.some((o) => o.value === chosen)) return chosen;
   if (input.defaultPermission && input.options.some((o) => o.value === input.defaultPermission)) {
     return input.defaultPermission;
@@ -510,10 +522,10 @@ export function useComposerChoice(
       // trip makes a just-made pick look older than the last turn, which snaps
       // the select back to the running model and flashes the drift badge.
       const stamped = { ...patch, updatedAt: new Date().toISOString() };
-      // Turbo picked in a session is that session's alone, as the server
-      // keeps it: every ACP agent offers it, and they share one default.
-      const { permission: _sessionOnly, ...withoutPermission } = stamped;
-      const forDefault = prefsKey && stamped.permission === TURBO_PERMISSION ? withoutPermission : stamped;
+      // Turbo is never a default, as the server keeps it: every ACP agent
+      // offers it, and they share one.
+      const { permission: _neverDefault, ...withoutPermission } = stamped;
+      const forDefault = stamped.permission === TURBO_PERMISSION ? withoutPermission : stamped;
       queryClient.setQueryData<ComposerPrefs>(mq(machine, "composer-prefs"), (old) => {
         const doc = old ?? { defaults: {}, sessions: {} };
         return {
@@ -545,6 +557,8 @@ export function useComposerChoice(
   // Guarded by the session key rather than by `updatedAt`, because the fresh
   // default-updating write is exactly the case that must not suppress it.
   const askedForSession = useRef<string | null>(null);
+  // Turbo picked on the new-session screen (no `scope`): this screen's own.
+  const [turboHere, setTurboHere] = useState(false);
   useEffect(() => {
     if (!prefsKey || prefs === undefined || entry !== undefined || askedForSession.current === prefsKey) return;
     askedForSession.current = prefsKey;
@@ -637,8 +651,9 @@ export function useComposerChoice(
       value: p.id,
       label: p.label || p.id,
       ...(p.description ? { hint: p.description, about: p.description } : {}),
+      ...(p.dangerous ? { danger: true } : {}),
     }));
-    const acpActivePermission = resolveAcpPermission({
+    const resolvedPermission = resolveAcpPermission({
       existing: !!scope,
       stored: entry?.permission,
       observed: cliChoice?.permission,
@@ -647,6 +662,18 @@ export function useComposerChoice(
       options: acpPermissionOptions,
       defaultPermission: modelData?.defaultPermission,
     });
+    // Turbo picked on the new-session screen is the session it starts, and
+    // nobody else's: held here rather than stored as the default every ACP
+    // agent's next session would start from.
+    const acpActivePermission =
+      !scope && turboHere && acpPermissionOptions.some((o) => o.value === TURBO_PERMISSION) ? TURBO_PERMISSION : resolvedPermission;
+    const pickAcpPermission = (v: string) => {
+      if (!scope) {
+        setTurboHere(v === TURBO_PERMISSION);
+        if (v === TURBO_PERMISSION) return;
+      }
+      save.mutate({ permission: v });
+    };
     // Nothing to send while the agent's model or permission list is unknown or
     // empty: an empty choice is "send none", which the composers leave out of
     // the request.
@@ -662,7 +689,11 @@ export function useComposerChoice(
       setEffort: (v: string) => save.mutate({ effort: v }),
       permissionOptions: acpPermissionOptions,
       activePermission: acpActivePermission,
-      setPermission: acpPermissionOptions.length ? (v: string) => save.mutate({ permission: v }) : () => {},
+      setPermission: acpPermissionOptions.length ? pickAcpPermission : () => {},
+      // The session's process still answers its permissions in Turbo, as its
+      // transcript says, though the pick has left it: said, in the danger
+      // colour, until the transcript says it is out (the server leaves at once).
+      turboStillOn: !!scope && cliChoice?.permission === TURBO_PERMISSION && acpActivePermission !== TURBO_PERMISSION,
     };
   }
   return {
@@ -684,6 +715,8 @@ export function useComposerChoice(
     permissionOptions: PERMISSION_OPTIONS[cli].map((p) => ({ value: p, label: p })),
     activePermission,
     setPermission: (v: string) => save.mutate({ permission: v }),
+    /** Only an ACP session runs in Turbo. */
+    turboStillOn: false,
   };
 }
 
@@ -825,6 +858,12 @@ export function ComposerChoiceChips({
   // publishes; with none of them available there is nothing to pick at all.
   const acp = source === "acp";
   const showPermission = permission && choice.permissionOptions.length > 0;
+  // A mode that drops the guard rails, by name or as the agent's own list
+  // marks it — or Turbo still on in the session's process after the pick left it.
+  const activeOption = choice.permissionOptions.find((o) => o.value === choice.activePermission);
+  const turboStillOn = choice.turboStillOn === true;
+  const permissionDanger =
+    DANGER_PERMISSIONS.has(choice.activePermission) || (activeOption !== undefined && "danger" in activeOption && activeOption.danger === true) || turboStillOn;
   if (acp && choice.models.length === 0 && !showPermission) {
     // Every model left out still says why there is no picker.
     return choice.modelsHidden > 0 ? <ModelSourceHint fallback={false} hidden={choice.modelsHidden} /> : null;
@@ -855,7 +894,8 @@ export function ComposerChoiceChips({
           value={choice.activePermission}
           options={acp ? choice.permissionOptions.map((option) => turboWords(option, t)) : choice.permissionOptions}
           onChange={choice.setPermission}
-          danger={DANGER_PERMISSIONS.has(choice.activePermission)}
+          danger={permissionDanger}
+          note={turboStillOn ? t("Turbo is still on until the agent takes the change") : undefined}
         />
       )}
     </>
@@ -1291,6 +1331,8 @@ type ComposerSelectProps = {
   className?: string;
   /** What the control picks, for screen readers and the tooltip; a form's `<label>` can name it instead. */
   label?: string;
+  /** Said after the label in the tooltip, in place of what the picked option means. */
+  note?: string;
 };
 
 export function ComposerSelect({ options, onChange, ...rest }: ComposerSelectProps) {
@@ -1309,9 +1351,10 @@ const ComposerSelectView = memo(function ComposerSelectView({
   ghost = false,
   className,
   label,
+  note,
 }: Omit<ComposerSelectProps, "options"> & { items: readonly { value: string; label: string; glyph?: Glyph; hint?: string; about?: string }[] }) {
   const active = items.find((o) => o.value === value);
-  const activeAbout = active?.about ?? active?.hint;
+  const activeAbout = note ?? active?.about ?? active?.hint;
   return (
     <Select
       value={value}

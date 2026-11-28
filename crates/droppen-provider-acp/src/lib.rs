@@ -635,6 +635,17 @@ impl Run for Acp {
         Box::pin(self.runs.acp_respond_permission(id, request_id, reply, by))
     }
 
+    /// A pick of any mode but Turbo leaves Turbo at once, on the process the
+    /// session runs in ([`Handle::leave_turbo`]); a pick of Turbo waits for the
+    /// message that carries it.
+    fn permission_picked(&self, id: &str, permission: &str) {
+        if !turbo::is(permission) {
+            if let Some(handle) = self.runs.acp_handle(id) {
+                handle.leave_turbo();
+            }
+        }
+    }
+
     // The transcript moves out of the agent's list (`archive_acp`).
     fn archive<'a>(&'a self, gate: &'a SpawnGate, id: &'a str) -> BoxFuture<'a, Result<(), String>> {
         Box::pin(async move { self.runs.archive_acp(gate, id).await.map_err(|error| error.to_string()) })
@@ -934,6 +945,14 @@ impl AcpRuns {
         check_options(&agent, options)?;
         let message = message(text, options);
         let current = self.acp_handle(id).filter(Handle::alive);
+        // A message in another mode leaves Turbo now, not when its turn comes:
+        // the turn in flight, and whatever asks before it, is not answered
+        // for the user any more. Going out is always safe.
+        if message.permission.as_deref().is_some_and(|permission| !turbo::is(permission)) {
+            if let Some(handle) = &current {
+                handle.leave_turbo();
+            }
+        }
         // Its configuration changed while it had work: that work ends on the
         // process it started on, and nothing more is given to it. One with
         // nothing left is on its way out, and a new one is started.
@@ -1188,7 +1207,7 @@ impl AcpRuns {
             interrupted: false,
             interrupt_since: None,
             recorded_choice: None,
-            turbo: false,
+            turbo: starting.handle.turbo_flag(),
         };
         tokio::spawn(driver.run());
     }

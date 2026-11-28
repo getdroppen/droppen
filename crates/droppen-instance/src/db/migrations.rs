@@ -403,6 +403,11 @@ pub const SCHEMA: &[&str] = &[
      ) STRICT;
      CREATE INDEX IF NOT EXISTS session_permissions_by_session ON session_permissions (session_id, created_ms);
      CREATE INDEX IF NOT EXISTS session_permissions_by_state ON session_permissions (state)",
+    // 13 — what answered a permission prompt when no person did: the
+    // permission mode (`turbo`, an ACP session's own auto-approval). Its own
+    // column rather than `answered_by`, which holds usernames. Null for every
+    // row a person, or nobody, settled.
+    "ALTER TABLE session_permissions ADD COLUMN answered_by_mode TEXT",
 ];
 
 /// Bring `conn` up to the newest step, and say nothing if it is already there.

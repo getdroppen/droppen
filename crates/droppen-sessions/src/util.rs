@@ -211,12 +211,30 @@ pub struct TranscriptItem {
     /// the words.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+    /// A tool permission the server answered itself, without asking anybody:
+    /// set only on the system line that says so (an ACP session in Turbo).
+    /// `text` says the same in English, for a client that does not read this.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub auto_approval: Option<AutoApproval>,
     /// The item as its transcript wrote it, kept when the mentioned-file
     /// chips changed it: what its fingerprint hashes
     /// ([`TranscriptItem::as_transcribed`]). Never on the wire: a client reads
     /// the chips themselves.
     #[serde(skip)]
     pub(crate) transcribed: Option<Box<TranscriptItem>>,
+}
+
+/// A tool permission the server answered itself, without asking anybody.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schematic)]
+#[serde(rename_all = "camelCase")]
+pub struct AutoApproval {
+    /// The permission mode that answered it: `turbo`.
+    pub by: String,
+    /// What the agent asked to do, as it put it.
+    pub title: String,
+    /// The agent's own label for the option it was answered with.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub option: Option<String>,
 }
 
 /// What a tool call or its result should look like on screen.
@@ -289,6 +307,7 @@ pub fn make_item(role: Role, kind: ItemKind, raw_text: &str, timestamp: Option<&
         task_status: None,
         synthetic: None,
         model: None,
+        auto_approval: None,
         transcribed: None,
     }
 }
@@ -320,6 +339,7 @@ pub fn make_tool_item(role: Role, kind: ItemKind, display: ToolDisplay, timestam
         task_status: None,
         synthetic: None,
         model: None,
+        auto_approval: None,
         transcribed: None,
     }
 }

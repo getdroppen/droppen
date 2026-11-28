@@ -554,6 +554,9 @@ export const ja: Record<string, string> = {
   "switched to": "切り替え先",
   "from the CLI, not from the model": "モデルではなく CLI が書いたものです",
   /* Turbo, Droppen's own permission mode for an ACP session (composer-controls.tsx) */
+  "Turbo auto-approved": "Turbo が自動承認",
+  "auto-approved": "自動承認済み",
+  "Turbo is still on until the agent takes the change": "エージェントが変更を受け取るまで Turbo は有効のままです",
   "auto-approves every tool call": "すべてのツール呼び出しを自動承認",
   "auto-approves every tool call, terminal commands included": "すべてのツール呼び出しを自動承認（ターミナルコマンドも含む）",
   /* the model picker's list is a guess, and the session is running the wrong model */

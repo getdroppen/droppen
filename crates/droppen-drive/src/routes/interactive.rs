@@ -128,6 +128,10 @@ struct PermissionSettled<'a> {
 
 pub(super) fn permission_already_settled(permission: SessionPermission) -> ApiError {
     let hint = match (permission.state, permission.answered_by.0.as_deref()) {
+        // Answered by a permission mode, not a person: said as the mode.
+        (PermissionState::Resolved, _) if permission.answered_by_mode.0.as_deref() == Some(droppen_provider::models::TURBO_PERMISSION) => {
+            "Turbo already approved this permission".to_string()
+        }
         (PermissionState::Resolved, Some(by)) => format!("{by} already decided this permission"),
         (PermissionState::Resolved, None) => "this permission was already decided".to_string(),
         (PermissionState::Cancelled, _) => "this permission prompt is no longer waiting".to_string(),

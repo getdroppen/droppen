@@ -49,26 +49,15 @@ use droppen_base::time::iso8601;
 /// year is not worth carrying through that for the life of the install.
 pub const MAX_SESSION_ENTRIES: usize = 300;
 
-/// Modes that drop a CLI's guard rails.
+/// Whether `permission` drops a CLI's guard rails
+/// ([`droppen_provider::models::DANGEROUS_PERMISSIONS`]).
 ///
 /// Kept in step with `DANGER_PERMISSIONS` in
 /// `web/src/features/sessions/composer-controls.tsx`: the composer draws these
 /// in the danger colour and will not adopt one for a session that did not pick
 /// it, and a message must not quietly make one a session's stored choice.
-/// `danger-full-access` is codex's alias for `full-access` in `codex exec`;
-/// `turbo` is Droppen's own for an ACP session, which answers every tool
-/// permission the agent asks for ([`droppen_provider::models::TURBO_PERMISSION`]).
-const DANGEROUS_PERMISSIONS: [&str; 5] = [
-    "bypassPermissions",
-    "full-access",
-    "danger-full-access",
-    "bypass-all",
-    droppen_provider::models::TURBO_PERMISSION,
-];
-
-/// Whether `permission` is one of [`DANGEROUS_PERMISSIONS`].
 fn is_dangerous(permission: &str) -> bool {
-    DANGEROUS_PERMISSIONS.contains(&permission)
+    droppen_provider::models::is_dangerous_permission(permission)
 }
 
 /// The row the per-source defaults live in.
@@ -235,11 +224,12 @@ impl ComposerPrefsStore {
     /// that could read as a flag leaves no trace at all — not a row, not a file,
     /// not a database where there was none.
     ///
-    /// Turbo picked in a session is that session's alone: the default keeps the
-    /// permission it had. Turbo is offered on every ACP agent and the `acp`
-    /// default is shared by all of them, so a pick in one would start every
-    /// agent's next session in it. Picked where there is no session — on the
-    /// new-session screen — it is an explicit default, and stored as one.
+    /// Turbo is never a default: the default keeps the permission it had. Turbo
+    /// is offered on every ACP agent and the `acp` default is shared by all of
+    /// them, so a Turbo default would start every agent's next session in it.
+    /// Picked in a session it is that session's; picked on the new-session
+    /// screen it is the session that screen starts
+    /// ([`Self::record_start_permission`]), and nobody else's.
     pub async fn update(&self, source: Source, rule: ModelRule, session_id: Option<&str>, patch: &ComposerChoice) -> Result<ComposerPrefs, ComposerPrefsError> {
         validate(rule, patch)?;
         let _guard = self.write_lock.lock().await;
@@ -247,10 +237,8 @@ impl ComposerPrefsStore {
         let mut prefs = self.read_stored().await;
         let stamp = iso8601(std::time::SystemTime::now());
 
-        let turbo_in_a_session =
-            session_id.is_some() && patch.permission.as_deref() == Some(droppen_provider::models::TURBO_PERMISSION);
         let for_default = ComposerChoice {
-            permission: Optional(patch.permission.0.clone().filter(|_| !turbo_in_a_session)),
+            permission: Optional(patch.permission.0.clone().filter(|permission| permission != droppen_provider::models::TURBO_PERMISSION)),
             ..patch.clone()
         };
         let merged = merge(prefs.defaults.get(source.as_str()), &for_default, &stamp);
@@ -662,9 +650,9 @@ mod tests {
     }
 
     /// Turbo is a session's own: picked in one, it is that session's choice
-    /// and moves no default, so no other session of any ACP agent starts in it.
-    /// Picked on the new-session screen it is the default that screen starts
-    /// from, as an explicit pick. A message carrying it stores nothing, like
+    /// and moves no default, so no other session of any ACP agent starts in
+    /// it — nor when it is picked on the new-session screen, where it is the
+    /// started session's alone. A message carrying it stores nothing, like
     /// every mode that drops the guard rails, and a start records it.
     #[tokio::test]
     async fn turbo_is_only_ever_the_choice_of_whoever_picked_it() {
@@ -685,7 +673,7 @@ mod tests {
         assert_eq!(store.session(Source::Acp, "started").unwrap().permission.as_deref(), Some("turbo"));
 
         let prefs = store.update(Source::Acp, ModelRule::NAMED, None, &permission("turbo")).await.expect("pick");
-        assert_eq!(prefs.defaults["acp"].permission.as_deref(), Some("turbo"), "an explicit default");
+        assert_eq!(prefs.defaults["acp"].permission.as_deref(), Some("auto"), "never a default, even picked as one");
     }
 
     #[tokio::test]

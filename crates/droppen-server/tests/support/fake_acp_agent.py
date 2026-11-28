@@ -15,8 +15,13 @@ answer, and then write one file under each form a request id may take, and some
 it may not. A prompt containing "ask permission" announces a file write and
 asks the client's permission for it, offering allow-always, allow-once and
 reject-once in that order; one containing "ask without allow" offers only the
-two rejections. Either writes the answer it got to `permission-answers.jsonl`
-in its working directory before it ends the turn. A prompt containing "wait" holds
+two rejections, and "ask always only" allow-always and reject-once. Each writes
+the answer it got to `permission-answers.jsonl` in its working directory before
+it ends the turn. A prompt containing "ask later" ends its turn at once and
+leaves a task behind that, between turns, asks the same once a test creates
+`ask-1`, `ask-2`, … in the working directory, as a background task of a real
+agent may. `FAKE_AGENT_REFUSE=<configId>=<value>,...` refuses those switches.
+A prompt containing "wait" holds
 its turn open until it is cancelled; one containing "fail" streams a little
 and is answered with an error. A prompt containing "terse" announces a tool
 call with only its tool name and sends the title and input in the first
@@ -90,6 +95,8 @@ def pauses(variable):
 
 slow = pauses("FAKE_AGENT_SLOW")
 deaf = pauses("FAKE_AGENT_DEAF")
+refused = {tuple(pair.split("=", 1)) for pair in os.environ.get("FAKE_AGENT_REFUSE", "").split(",") if "=" in pair}
+asking_later = []
 
 
 def session_state(session):
@@ -193,6 +200,21 @@ def ask_permission(session, options):
     update(session, chunk("agent_message_chunk", "Done"))
 
 
+ALLOW_ONCE_OR_REJECT = [{"optionId": "once", "name": "Allow once", "kind": "allow_once"},
+                        {"optionId": "reject", "name": "Reject", "kind": "reject_once"}]
+
+
+def ask_later(session):
+    """Between turns, ask for a permission each time a test makes the next `ask-<n>`."""
+    n = 1
+    while True:
+        trigger = cwd / f"ask-{n}"
+        while not trigger.exists():
+            nap(0.05)
+        ask_permission(session, ALLOW_ONCE_OR_REJECT)
+        n += 1
+
+
 def run_turn(request):
     params = request["params"]
     session = params["sessionId"]
@@ -205,6 +227,18 @@ def run_turn(request):
         ask_permission(session, [{"optionId": "always", "name": "Always allow", "kind": "allow_always"},
                                  {"optionId": "once", "name": "Allow once", "kind": "allow_once"},
                                  {"optionId": "reject", "name": "Reject", "kind": "reject_once"}])
+        answer(request, {"stopReason": "end_turn"})
+        return
+    if "ask always only" in text:
+        ask_permission(session, [{"optionId": "always", "name": "Always allow", "kind": "allow_always"},
+                                 {"optionId": "reject", "name": "Reject", "kind": "reject_once"}])
+        answer(request, {"stopReason": "end_turn"})
+        return
+    if "ask later" in text:
+        if not asking_later:
+            asking_later.append(threading.Thread(target=ask_later, args=(session,), daemon=True))
+            asking_later[0].start()
+        update(session, chunk("agent_message_chunk", "Later"))
         answer(request, {"stopReason": "end_turn"})
         return
     if "ask without allow" in text:
@@ -285,7 +319,7 @@ for raw in sys.stdin:
         if not NO_MODES and not LEGACY_MODES:
             allowed["mode"] = [v for v, _ in MODES]
         choices = allowed.get(config)
-        if choices is None or value not in choices:
+        if choices is None or value not in choices or (config, value) in refused:
             emit({"jsonrpc": "2.0", "id": request["id"], "error": {"code": -32602, "message": f"invalid {config}: {value}"}})
         else:
             session_state(session)[config] = value

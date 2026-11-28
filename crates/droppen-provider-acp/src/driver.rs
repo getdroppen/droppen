@@ -130,6 +130,10 @@ pub(crate) struct Handle {
     /// The agent's command line or environment changed: the process ends
     /// once it has nothing to do, and the next message starts a new one.
     retire: Arc<AtomicBool>,
+    /// The session runs in Turbo ([`crate::turbo`]): the driver answers its
+    /// permission requests. Shared, so that leaving Turbo ([`Handle::leave_turbo`])
+    /// takes effect at once, whatever the driver is doing.
+    turbo: Arc<AtomicBool>,
 }
 
 /// A message on its way to the driver: what its sender waits on.
@@ -172,6 +176,7 @@ impl Handle {
             agent: agent.into(),
             in_flight: Arc::default(),
             retire: Arc::default(),
+            turbo: Arc::default(),
         }
     }
 
@@ -234,6 +239,23 @@ impl Handle {
     /// What the driver reads of its handle.
     pub(super) fn counters(&self) -> (Arc<AtomicUsize>, Arc<AtomicBool>) {
         (self.in_flight.clone(), self.retire.clone())
+    }
+
+    /// Whether the session runs in Turbo, which the driver sets and reads
+    /// ([`Driver::turbo`]).
+    pub(super) fn turbo_flag(&self) -> Arc<AtomicBool> {
+        self.turbo.clone()
+    }
+
+    /// Leave Turbo now: the next permission request goes to the user, whether a
+    /// turn is running or not — a background task or a sub-agent may ask
+    /// between turns. Going into Turbo waits for a message that picks it; going
+    /// out is always safe, so it does not. The driver then writes down the mode
+    /// the session runs in, which is what the composer shows.
+    pub(crate) fn leave_turbo(&self) {
+        if self.turbo.swap(false, Ordering::AcqRel) {
+            let _ = self.tx.send(Cmd::LeftTurbo);
+        }
     }
 
     /// The session's configuration options as they stand.
@@ -372,6 +394,9 @@ pub(crate) enum Cmd {
     /// End the process if nothing is in flight — no turn, no queue, no message
     /// on its way; `false` when something is.
     Stop(oneshot::Sender<bool>),
+    /// The session left Turbo ([`Handle::leave_turbo`]): write down the mode it
+    /// runs in now.
+    LeftTurbo,
 }
 
 /// One `session/request_permission` currently awaiting the user's choice.
@@ -718,11 +743,13 @@ pub(super) struct Driver {
     /// session running on, so a `config` record is written only when they change.
     pub(super) recorded_choice: Option<(Option<String>, Option<String>, Option<String>)>,
     /// The session runs in Turbo ([`crate::turbo`]): its permission requests
-    /// are answered here, at once. Set by the message that picked it, and
-    /// cleared by one that picked another mode; a message that picks none
-    /// leaves it as it is, as it leaves the agent's own mode. A new process
-    /// starts without it, and takes it again from the next message that picks it.
-    pub(super) turbo: bool,
+    /// are answered here, at once. Set by the message that picked it, once its
+    /// switches are made; a message that picks none leaves it as it is, as it
+    /// leaves the agent's own mode. Cleared at once by anything that leaves it
+    /// ([`Handle::leave_turbo`]), by a message whose switches failed, and when
+    /// the process ends: a new process starts without it, and takes it again
+    /// from the next message that picks it. Its handle's, shared.
+    pub(super) turbo: Arc<AtomicBool>,
 }
 
 impl Driver {
@@ -898,9 +925,22 @@ impl Driver {
                     .host.note_receipt(Source::Acp, &self.id, &dropped.id, droppen_sessions::delivery::ReceiptStatus::Failed);
                 let _ = reply.send(QueueOutcome::Done);
             }
+            Cmd::LeftTurbo => {
+                self.record_choice().await;
+                self.runs.host.poke_feed(Source::Acp, &self.id);
+            }
             Cmd::Stop(_) => unreachable!("handled by the loop"),
         }
         Ok(())
+    }
+
+    /// Leave Turbo, if the session is in it, and write down the mode it runs in
+    /// now: a message whose switches failed, or a process that is ending.
+    async fn leave_turbo(&mut self) {
+        if self.turbo.swap(false, Ordering::AcqRel) {
+            self.record_choice().await;
+            self.runs.host.poke_feed(Source::Acp, &self.id);
+        }
     }
 
     async fn submit(&mut self, message: Message) -> Result<(), InjectError> {
@@ -914,7 +954,9 @@ impl Driver {
             .await;
         if let Err(unset) = self.configure(&message).await {
             // The turn never starts: the session would have run on a model or
-            // at an effort nobody asked for.
+            // at an effort nobody asked for. Nor does it stay in Turbo: a
+            // session whose switches failed is not known to be where it was.
+            self.leave_turbo().await;
             self.runs
                 .host.note_receipt(Source::Acp, &self.id, &message.id, droppen_sessions::delivery::ReceiptStatus::Failed);
             return match unset {
@@ -1061,7 +1103,7 @@ impl Driver {
         // Only once every switch the message asked for was made: a message
         // that failed changes nothing about how the session runs.
         if let Some(turbo) = turbo {
-            self.turbo = turbo;
+            self.turbo.store(turbo, Ordering::Release);
         }
         // Published with the turn's start or its failure, not here: the session
         // reads as starting in between ([`State::preparing`]).
@@ -1148,7 +1190,7 @@ impl Driver {
         };
         // A session in Turbo runs in Turbo, whichever of its own modes the
         // agent was switched to for it.
-        let permission = if self.turbo {
+        let permission = if self.turbo.load(Ordering::Acquire) {
             Some(crate::turbo::ID.to_string())
         } else {
             option_for(&self.state.options, category::MODE)
@@ -1240,6 +1282,8 @@ impl Driver {
     /// was waiting for it.
     async fn died(&mut self, reason: &str) {
         self.cancel_permissions();
+        // No process, no Turbo: said so, as the composer reads it.
+        self.leave_turbo().await;
         self.client.kill_all();
         self.process.kill().await;
         let tail = self.stderr.settled().await;
@@ -1273,6 +1317,8 @@ impl Driver {
     /// closes.
     async fn exit(&mut self) {
         self.cancel_permissions();
+        // No process, no Turbo: said so, as the composer reads it.
+        self.leave_turbo().await;
         self.rx.close();
         self.client.kill_all();
         self.conn.close().await;
@@ -1347,7 +1393,7 @@ impl Driver {
         };
         let mut reply = incoming.reply;
         // Not after a Stop: the turn it would let go on is being ended.
-        if self.turbo && !self.interrupted {
+        if self.turbo.load(Ordering::Acquire) && !self.interrupted {
             match self.turbo_answer(&spec, reply).await {
                 Some(unanswered) => reply = unanswered,
                 None => return,
@@ -1386,7 +1432,7 @@ impl Driver {
         self.runs
             .host
             .permissions()
-            .record_answered(spec, &allow.id, crate::turbo::ANSWERED_BY, permissions::now_ms());
+            .record_answered(spec, &allow.id, crate::turbo::ID, permissions::now_ms());
         let _ = reply.send(RequestPermissionOutcome::Selected(SelectedPermissionOutcome::new(allow.id.clone())));
         // After whatever the agent was saying, as a tool call is.
         let mut records = self.translator.flush();
@@ -1401,6 +1447,8 @@ impl Driver {
         );
         self.transcript.append(&records).await;
         self.runs.host.poke_feed(Source::Acp, &self.id);
+        // The session's permission list changed: said now, not at the next poll.
+        self.runs.host.announce(Source::Acp, &self.id);
         None
     }
 

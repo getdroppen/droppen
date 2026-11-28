@@ -63,7 +63,7 @@ use serde_json::{Map, Value};
 
 use droppen_sessions::context::ContextUsage;
 use droppen_sessions::util::{
-    first_line_of, make_item, make_tool_item, read_head_lines, read_tail_lines, title_line, try_parse, FileRef, ItemKind, Role, ToolDisplay,
+    first_line_of, AutoApproval, make_item, make_tool_item, read_head_lines, read_tail_lines, title_line, try_parse, FileRef, ItemKind, Role, ToolDisplay,
     TranscriptItem,
 };
 use droppen_sessions::{Purged, SessionActivity, SessionScope, SessionStatus, SessionSummary, Source};
@@ -793,11 +793,18 @@ fn parse_lines<'a>(lines: impl Iterator<Item = &'a str>) -> Vec<TranscriptItem> 
                     "permission" => {
                         let by = if field("by") == crate::turbo::ID { crate::turbo::LABEL } else { "Droppen" };
                         let title = first_line_of(field("title"), LINE);
-                        let text = match field("option") {
-                            "" => format!("{by} auto-approved: {title}"),
-                            option => format!("{by} auto-approved: {title} ({option})"),
+                        let option = Some(field("option")).filter(|option| !option.is_empty());
+                        let text = match option {
+                            None => format!("{by} auto-approved: {title}"),
+                            Some(option) => format!("{by} auto-approved: {title} ({option})"),
                         };
-                        items.push(make_item(Role::System, ItemKind::Text, &text, at));
+                        let mut item = make_item(Role::System, ItemKind::Text, &text, at);
+                        item.auto_approval = Some(AutoApproval {
+                            by: field("by").to_string(),
+                            title,
+                            option: option.map(str::to_owned),
+                        });
+                        items.push(item);
                     }
                     // A record a newer build wrote: shown as nothing, and it
                     // still ends the answer before it, which is the safe side.
@@ -1461,6 +1468,17 @@ pub(crate) mod tests {
                 (Role::System, ItemKind::Text, "Turbo auto-approved: write notes.txt", false),
             ]
         );
+        // What a client draws it from, in its own words.
+        assert_eq!(items[0].auto_approval, None);
+        assert_eq!(
+            items[1].auto_approval,
+            Some(AutoApproval { by: "turbo".into(), title: "rm -rf build".into(), option: Some("Allow once".into()) })
+        );
+        assert_eq!(
+            serde_json::to_value(&items[2]).unwrap()["autoApproval"],
+            json!({"by": "turbo", "title": "write notes.txt"})
+        );
+        assert!(serde_json::to_value(&items[0]).unwrap().get("autoApproval").is_none(), "absent elsewhere");
     }
 
     #[test]

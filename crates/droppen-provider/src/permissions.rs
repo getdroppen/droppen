@@ -84,6 +84,8 @@ pub struct Stored {
     pub delivery: Option<Value>,
     /// User who answered, when authentication is enabled.
     pub answered_by: Option<String>,
+    /// The permission mode that answered it without a person (`turbo`).
+    pub answered_by_mode: Option<String>,
     /// Decision timestamp in epoch milliseconds.
     pub answered_ms: Option<i64>,
     /// Creation timestamp in epoch milliseconds.
@@ -104,6 +106,7 @@ impl Stored {
             state: self.state,
             selected_option_id: Nullable(self.selected_option_id.clone()),
             answered_by: Nullable(self.answered_by.clone()),
+            answered_by_mode: Nullable(self.answered_by_mode.clone()),
             answered_at: Nullable(self.answered_ms.map(droppen_accounts::rest::iso_ms)),
             created_at: droppen_accounts::rest::iso_ms(self.created_ms),
         }
@@ -117,7 +120,7 @@ pub struct Permissions {
     prune_gate: droppen_instance::db::PruneGate,
 }
 
-const COLUMNS: &str = "request_id, session_id, tool_call_id, title, tool_name, reason, input, options, state, selected_option_id, delivery, answered_by, answered_ms, created_ms";
+const COLUMNS: &str = "request_id, session_id, tool_call_id, title, tool_name, reason, input, options, state, selected_option_id, delivery, answered_by, answered_ms, created_ms, answered_by_mode";
 
 fn stored_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Stored> {
     let options_raw: String = row.get(7)?;
@@ -137,6 +140,7 @@ fn stored_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Stored> {
         answered_by: row.get(11)?,
         answered_ms: row.get(12)?,
         created_ms: row.get(13)?,
+        answered_by_mode: row.get(14)?,
     })
 }
 
@@ -182,16 +186,18 @@ impl Permissions {
 
     /// Write down a permission prompt that was answered as it arrived, without
     /// a person: settled already as `resolved` with `selected_option_id`, and
-    /// `by` saying what answered it. It is never `pending`, so no device shows
-    /// it as a question and nothing is told it is asking. `true` when it is new.
-    pub fn record_answered(&self, spec: &PermissionSpec, selected_option_id: &str, by: &str, now: i64) -> bool {
+    /// `mode` — the permission mode that answered it — in `answered_by_mode`,
+    /// never in `answered_by`, which holds usernames. It is never `pending`, so
+    /// no device shows it as a question and nothing is told it is asking.
+    /// `true` when it is new.
+    pub fn record_answered(&self, spec: &PermissionSpec, selected_option_id: &str, mode: &str, now: i64) -> bool {
         self.prune_now_and_then(now);
         let options = serde_json::to_string(&spec.options).unwrap_or_else(|_| "[]".to_string());
         let inserted = self.db.write(|tx| {
             tx.execute(
                 "INSERT OR IGNORE INTO session_permissions
                      (request_id, session_id, tool_call_id, title, tool_name, reason, input, options, state,
-                      selected_option_id, answered_by, answered_ms, created_ms, updated_ms)
+                      selected_option_id, answered_by_mode, answered_ms, created_ms, updated_ms)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?12, ?12)",
                 rusqlite::params![
                     spec.request_id,
@@ -204,7 +210,7 @@ impl Permissions {
                     options,
                     PermissionState::Resolved.as_str(),
                     selected_option_id,
-                    by,
+                    mode,
                     now
                 ],
             )

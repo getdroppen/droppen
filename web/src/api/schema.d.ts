@@ -3381,6 +3381,15 @@ export interface components {
              */
             user: string | null;
         };
+        /** @description A tool permission the server answered itself, without asking anybody. */
+        AutoApproval: {
+            /** @description The permission mode that answered it: `turbo`. */
+            by: string;
+            /** @description The agent's own label for the option it was answered with. */
+            option?: string;
+            /** @description What the agent asked to do, as it put it. */
+            title: string;
+        };
         /**
          * @description One piece of work claude started and left running behind its turn.
          *
@@ -4533,6 +4542,13 @@ export interface components {
          *     (`turbo`), which every ACP agent that publishes modes is offered after its own.
          */
         PermissionModeInfo: {
+            /**
+             * @description `true` when it drops the guard rails — every tool call goes ahead
+             *     without a person seeing it — so a client draws it in its danger style,
+             *     and adopts it for a session only when that session picked it. Absent
+             *     for every other mode.
+             */
+            dangerous?: boolean;
             /** @description What choosing it means, in a short sentence; absent when nothing says. */
             description?: string;
             /** @description The id passed back to the agent when chosen. */
@@ -5728,6 +5744,12 @@ export interface components {
             answeredAt: string | null;
             /** @description Who decided, when authentication is enabled. */
             answeredBy: string | null;
+            /**
+             * @description The permission mode that decided it without a person — `turbo`, an ACP
+             *     session's own auto-approval — or `null` when a person did, or nobody.
+             *     Never a username, and never in `answeredBy`.
+             */
+            answeredByMode: string | null;
             /** @description When the agent asked, ISO-8601. */
             createdAt: string;
             /** @description Redacted preview of the tool input / command. */
@@ -6567,6 +6589,12 @@ export interface components {
         TranscriptItem: {
             /** @description Subagent id on the Task tool_use that spawned it (claude only). */
             agent?: string;
+            /**
+             * @description A tool permission the server answered itself, without asking anybody:
+             *     set only on the system line that says so (an ACP session in Turbo).
+             *     `text` says the same in English, for a client that does not read this.
+             */
+            autoApproval?: components["schemas"]["AutoApproval"];
             /** @description Background work: a `run_in_background` launch, or its completion notice. */
             background?: boolean;
             /** @description Expanded content for tool items (command source, diff, full output). */

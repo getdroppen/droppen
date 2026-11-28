@@ -38,7 +38,7 @@ type Prefs = { defaults: Record<string, Record<string, string>>; sessions: Recor
 type AcpModels = {
   models: { id: string; label: string | null; efforts: string[] | null; defaultEffort: string | null }[];
   source: "cache";
-  permissions?: { id: string; label?: string; description?: string }[];
+  permissions?: { id: string; label?: string; description?: string; dangerous?: boolean }[];
   defaultPermission?: string;
 };
 
@@ -69,7 +69,7 @@ const queryChoice = (
   doc: Prefs,
   cliChoice?: Choice | null,
   acp?: { agent: string; models?: AcpModels },
-): { permission: string; options: { value: string; label: string; hint?: string; about?: string }[] } => {
+): { permission: string; options: { value: string; label: string; hint?: string; about?: string; danger?: boolean }[] } => {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, retryOnMount: false, gcTime: Infinity } } });
   client.setQueryData(mq(LOCAL, "composer-prefs"), doc);
   if (source === "acp" && acp?.models) {
@@ -85,7 +85,7 @@ const queryChoice = (
   client.clear();
   const permission = /data-permission="([^"]*)"/.exec(html)?.[1] ?? "";
   const rawOptions = /data-options="([^"]*)"/.exec(html)?.[1] ?? "[]";
-  const options = JSON.parse(rawOptions.replaceAll("&quot;", '"')) as { value: string; label: string; hint?: string; about?: string }[];
+  const options = JSON.parse(rawOptions.replaceAll("&quot;", '"')) as { value: string; label: string; hint?: string; about?: string; danger?: boolean }[];
   return { permission, options };
 };
 
@@ -387,7 +387,7 @@ const agyModes: AcpModels = {
     { id: "accept-edits", label: "Accept edits" },
     { id: "auto", label: "Auto" },
     { id: "plan", label: "Plan" },
-    { id: "turbo", label: "Turbo", description: "Auto-approves every tool call, terminal commands included" },
+    { id: "turbo", label: "Turbo", description: "Auto-approves every tool call, terminal commands included", dangerous: true },
   ],
   defaultPermission: "default",
 };
@@ -402,10 +402,27 @@ test("Turbo is offered after the agent's own modes, with what it does, and never
     label: "Turbo",
     hint: "Auto-approves every tool call, terminal commands included",
     about: "Auto-approves every tool call, terminal commands included",
+    danger: true,
   });
   assert.equal(fresh.options.filter((option) => "hint" in option).length, 1, "only a mode that says what it does has a hint");
-  // Picked on the new-session screen it is that screen's default: an explicit pick.
-  assert.equal(answer("acp", undefined, { defaults: { acp: { permission: "turbo", updatedAt: at } }, sessions: {} }, null, acp), "turbo");
+  // Never where a new session starts, even from a default an older build stored.
+  assert.equal(answer("acp", undefined, { defaults: { acp: { permission: "turbo", updatedAt: at } }, sessions: {} }, null, acp), "default");
+});
+
+test("a mode an ACP agent's list marks as dangerous gets the #563 rules too", () => {
+  const acp = {
+    agent: "gemini",
+    models: {
+      models: [],
+      source: "cache" as const,
+      permissions: [{ id: "default" }, { id: "autoEdit" }, { id: "skip-everything", dangerous: true }],
+      defaultPermission: "default",
+    },
+  };
+  const ranUnguarded = { model: null, effort: null, permission: "skip-everything", at };
+  assert.equal(answer("acp", "B", { defaults: {}, sessions: {} }, ranUnguarded, acp), "default", "a transcript reading is not adopted");
+  const picked: Prefs = { defaults: {}, sessions: { "acp/B": { permission: "skip-everything", updatedAt: at } } };
+  assert.equal(answer("acp", "B", picked, ranUnguarded, acp), "skip-everything", "the session's own pick is");
 });
 
 test("Turbo is a session's only when that session picked it (#563)", () => {

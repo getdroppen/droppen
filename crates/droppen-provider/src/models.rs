@@ -74,6 +74,12 @@ pub struct PermissionModeInfo {
     /// What choosing it means, in a short sentence; absent when nothing says.
     #[serde(default, skip_serializing_if = "Optional::is_none")]
     pub description: Optional<String>,
+    /// `true` when it drops the guard rails — every tool call goes ahead
+    /// without a person seeing it — so a client draws it in its danger style,
+    /// and adopts it for a session only when that session picked it. Absent
+    /// for every other mode.
+    #[serde(default, skip_serializing_if = "Optional::is_none")]
+    pub dangerous: Optional<bool>,
 }
 
 /// Droppen's own permission mode for an ACP session: the server answers every
@@ -82,6 +88,17 @@ pub struct PermissionModeInfo {
 /// planning. Never a default, and never adopted for a session that did not
 /// pick it: it is one of the modes that drop the guard rails.
 pub const TURBO_PERMISSION: &str = "turbo";
+
+/// Permission modes that drop the guard rails: every tool call goes ahead
+/// without a person seeing it. Claude's `bypassPermissions`; Codex's
+/// `full-access`, its `danger-full-access` spelling and `bypass-all`; the
+/// `yolo` some ACP agents offer (Gemini CLI's); and Droppen's own Turbo.
+pub const DANGEROUS_PERMISSIONS: [&str; 6] = ["bypassPermissions", "full-access", "danger-full-access", "bypass-all", "yolo", TURBO_PERMISSION];
+
+/// Whether `permission` is one of [`DANGEROUS_PERMISSIONS`].
+pub fn is_dangerous_permission(permission: &str) -> bool {
+    DANGEROUS_PERMISSIONS.contains(&permission)
+}
 
 /// The `GET /api/models` response.
 #[derive(Debug, Clone, Serialize, Deserialize, Schematic)]

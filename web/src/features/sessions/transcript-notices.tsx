@@ -1,4 +1,4 @@
-import { ArrowRightIcon, WarningIcon } from "@phosphor-icons/react";
+import { ArrowRightIcon, LightningIcon, WarningIcon } from "@phosphor-icons/react";
 import { useTranslation } from "react-i18next";
 import type { components } from "@/api/schema";
 import { Markdown } from "@/components/markdown";
@@ -149,6 +149,36 @@ export function ModelFallbackNotice({
         </>
       )}
       <span className="min-w-0 truncate font-bold">{fallback.to}</span>
+    </div>
+  );
+}
+
+/**
+ * A tool permission Turbo approved on the user's behalf (`autoApproval`): the
+ * one trace of a request nobody saw, beside the call it let run. Drawn in the
+ * danger colour, as Turbo itself is in the composer, and in the page's
+ * language; what the agent asked and its label for the answer stay its own.
+ */
+export function AutoApprovalNotice({
+  approval,
+  rowClass,
+}: {
+  approval: NonNullable<TranscriptItem["autoApproval"]>;
+  rowClass: string;
+}) {
+  const { t } = useTranslation();
+  const said = approval.option ? `${approval.title} (${approval.option})` : approval.title;
+  return (
+    <div
+      data-auto-approval={approval.by}
+      data-signal="danger"
+      title={said}
+      className={cn(rowClass, "flex min-w-0 items-center gap-1.5 font-mono text-2xs text-danger")}
+    >
+      <LightningIcon className="size-3 shrink-0" />
+      <span className="shrink-0">{approval.by === "turbo" ? t("Turbo auto-approved") : t("auto-approved")}</span>
+      <span className="min-w-0 truncate">{approval.title}</span>
+      {approval.option && <span className="shrink-0 text-danger/70">{approval.option}</span>}
     </div>
   );
 }

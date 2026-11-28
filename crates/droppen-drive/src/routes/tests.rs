@@ -6,6 +6,33 @@ use crate::{fake, Drive};
 use droppen_instance::paths::Paths;
 use std::sync::Arc;
 
+/// A permission a mode answered (Turbo) is said as the mode, never as a
+/// person: `answeredBy` holds usernames and stays empty for it.
+#[test]
+fn a_permission_turbo_answered_is_refused_as_turbos() {
+    let permission = |answered_by: Option<&str>, answered_by_mode: Option<&str>| droppen_sessions::delivery::SessionPermission {
+        request_id: "p-1".into(),
+        tool_call_id: Nullable(None),
+        title: "write notes.txt".into(),
+        tool_name: Nullable(None),
+        reason: Nullable(None),
+        input: Nullable(None),
+        options: Vec::new(),
+        state: droppen_sessions::delivery::PermissionState::Resolved,
+        selected_option_id: Nullable(Some("once".into())),
+        answered_by: Nullable(answered_by.map(str::to_owned)),
+        answered_by_mode: Nullable(answered_by_mode.map(str::to_owned)),
+        answered_at: Nullable(None),
+        created_at: "2026-01-01T00:00:00.000Z".into(),
+    };
+    let hint = |refusal: ApiError| serde_json::from_str::<serde_json::Value>(&refusal.body().to_string()).expect("json")["hint"].clone();
+    assert_eq!(hint(permission_already_settled(permission(None, Some("turbo")))), "Turbo already approved this permission");
+    assert_eq!(hint(permission_already_settled(permission(Some("alice"), None))), "alice already decided this permission");
+    let settled = permission_already_settled(permission(None, Some("turbo")));
+    let body: serde_json::Value = serde_json::from_str(&settled.body().to_string()).expect("json");
+    assert_eq!((&body["permission"]["answeredBy"], &body["permission"]["answeredByMode"]), (&serde_json::Value::Null, &serde_json::json!("turbo")));
+}
+
 /// The routes' own refusals, byte for byte: clients act on `error`, show
 /// `hint`, and the settled question's screen reads `question`.
 #[test]
