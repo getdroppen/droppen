@@ -22,6 +22,16 @@ const RATE_WINDOW: Duration = Duration::from_secs(60);
 pub(super) const MAX_HOPS: u32 = 6;
 /// Idle interval after which consecutive hop counts reset automatically.
 const HOP_RESET_AFTER: Duration = Duration::from_secs(10 * 60);
+/// Maximum sessions one caller may spawn inside [`START_WINDOW`].
+pub(super) const MAX_STARTS_PER_HOUR: usize = 10;
+/// Sliding window for per-caller `start_session` rate limiting.
+const START_WINDOW: Duration = Duration::from_secs(60 * 60);
+/// Maximum simultaneously active sessions spawned by one caller.
+pub(super) const MAX_ACTIVE_SPAWNED: usize = 15;
+/// Maximum `answer_permission` / `answer_question` calls one caller may make inside [`ANSWER_WINDOW`].
+pub(super) const MAX_ANSWERS_PER_MINUTE: usize = 20;
+/// Sliding window for per-caller answer rate limiting.
+const ANSWER_WINDOW: Duration = Duration::from_secs(60);
 /// Closing tag prefix neutralized in cross-session message bodies.
 const CLOSING_TAG_PREFIX: &str = "</cross-session-message";
 
@@ -29,22 +39,31 @@ const CLOSING_TAG_PREFIX: &str = "</cross-session-message";
 struct BusState {
     rate_windows: HashMap<(String, String), VecDeque<Instant>>,
     hop_state: HashMap<String, (u32, Instant)>,
+    start_windows: HashMap<String, VecDeque<Instant>>,
+    in_flight_starts: HashMap<String, usize>,
+    answer_windows: HashMap<String, VecDeque<Instant>>,
+}
+
+fn prune_window_map<K: Eq + std::hash::Hash>(map: &mut HashMap<K, VecDeque<Instant>>, now: Instant, window: Duration) {
+    map.retain(|_, slot| {
+        while let Some(&front) = slot.front() {
+            if now.saturating_duration_since(front) >= window {
+                slot.pop_front();
+            } else {
+                break;
+            }
+        }
+        !slot.is_empty()
+    });
 }
 
 impl BusState {
     fn prune(&mut self, now: Instant) {
         self.hop_state
             .retain(|_, (_, at)| now.saturating_duration_since(*at) <= HOP_RESET_AFTER);
-        self.rate_windows.retain(|_, slot| {
-            while let Some(&front) = slot.front() {
-                if now.saturating_duration_since(front) >= RATE_WINDOW {
-                    slot.pop_front();
-                } else {
-                    break;
-                }
-            }
-            !slot.is_empty()
-        });
+        prune_window_map(&mut self.rate_windows, now, RATE_WINDOW);
+        prune_window_map(&mut self.start_windows, now, START_WINDOW);
+        prune_window_map(&mut self.answer_windows, now, ANSWER_WINDOW);
     }
 }
 
@@ -128,13 +147,141 @@ impl Drop for DeliveryReservation<'_> {
     }
 }
 
-/// Why a cross-session delivery was throttled.
+/// A reserved `start_session` rate-limit and in-flight concurrency slot
+/// awaiting provider spawn and lineage persistence.
+pub(super) struct StartReservation<'a> {
+    bus: &'a AgentsBus,
+    caller_key: String,
+    reserved_at: Instant,
+    spawned: bool,
+    active: bool,
+}
+
+impl StartReservation<'_> {
+    /// Mark that the provider has launched the session so dropping the
+    /// reservation before `commit` releases only the in-flight counter while
+    /// keeping the hourly start quota consumed.
+    pub(super) fn mark_spawned(&mut self) {
+        self.spawned = true;
+    }
+
+    /// Finalize the start quota reservation once lineage metadata is persisted.
+    pub(super) fn commit(mut self) {
+        if !self.active {
+            return;
+        }
+        self.active = false;
+        self.release_in_flight();
+    }
+
+    /// Release the reserved start slot when launch fails.
+    pub(super) fn rollback(mut self) {
+        self.rollback_inner();
+    }
+
+    fn release_in_flight(&self) {
+        let mut state = self.bus.state.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(count) = state.in_flight_starts.get_mut(&self.caller_key) {
+            *count = count.saturating_sub(1);
+            if *count == 0 {
+                state.in_flight_starts.remove(&self.caller_key);
+            }
+        }
+    }
+
+    fn rollback_inner(&mut self) {
+        if !self.active {
+            return;
+        }
+        self.active = false;
+        let mut state = self.bus.state.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(count) = state.in_flight_starts.get_mut(&self.caller_key) {
+            *count = count.saturating_sub(1);
+            if *count == 0 {
+                state.in_flight_starts.remove(&self.caller_key);
+            }
+        }
+        if self.spawned {
+            return;
+        }
+        let empty = if let Some(slot) = state.start_windows.get_mut(&self.caller_key) {
+            if let Some(idx) = slot.iter().rposition(|&t| t == self.reserved_at) {
+                slot.remove(idx);
+            }
+            slot.is_empty()
+        } else {
+            false
+        };
+        if empty {
+            state.start_windows.remove(&self.caller_key);
+        }
+    }
+}
+
+impl Drop for StartReservation<'_> {
+    fn drop(&mut self) {
+        self.rollback_inner();
+    }
+}
+
+/// A reserved `answer_permission` / `answer_question` rate-limit slot.
+pub(super) struct AnswerReservation<'a> {
+    bus: &'a AgentsBus,
+    caller_key: String,
+    reserved_at: Instant,
+    active: bool,
+}
+
+impl AnswerReservation<'_> {
+    /// Finalize the answer quota reservation once delivery succeeds.
+    pub(super) fn commit(mut self) {
+        self.active = false;
+    }
+
+    /// Release the reserved answer slot when delivery fails.
+    pub(super) fn rollback(mut self) {
+        self.rollback_inner();
+    }
+
+    fn rollback_inner(&mut self) {
+        if !self.active {
+            return;
+        }
+        self.active = false;
+        let mut state = self.bus.state.lock().unwrap_or_else(|e| e.into_inner());
+        let empty = if let Some(slot) = state.answer_windows.get_mut(&self.caller_key) {
+            if let Some(idx) = slot.iter().rposition(|&t| t == self.reserved_at) {
+                slot.remove(idx);
+            }
+            slot.is_empty()
+        } else {
+            false
+        };
+        if empty {
+            state.answer_windows.remove(&self.caller_key);
+        }
+    }
+}
+
+impl Drop for AnswerReservation<'_> {
+    fn drop(&mut self) {
+        self.rollback_inner();
+    }
+}
+
+/// Why an agent-bus operation was throttled.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ThrottleError {
     /// The caller sent too many messages to this target inside the window.
     RateLimited,
     /// Consecutive agent-to-agent hops reached [`MAX_HOPS`].
     HopLimitExceeded,
+    /// The caller spawned too many sessions inside the hourly window.
+    StartRateLimited,
+    /// The caller already has [`MAX_ACTIVE_SPAWNED`] active spawned sessions.
+    ActiveSpawnLimitExceeded,
+    /// The caller answered too many permissions/questions inside the minute window.
+    AnswerRateLimited,
 }
 
 impl AgentsBus {
@@ -183,6 +330,60 @@ impl AgentsBus {
             to_key: to_key.to_string(),
             reserved_at: now,
             hop: next_hop,
+            active: true,
+        })
+    }
+
+    /// Validate hourly and active-session start quotas for `caller_key` and
+    /// reserve a start slot without holding any lock across an async spawn.
+    pub(super) fn reserve_start<'a>(
+        &'a self,
+        caller_key: &str,
+        active_created_count: usize,
+        now: Instant,
+    ) -> Result<StartReservation<'a>, ThrottleError> {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.prune(now);
+
+        let in_flight = state.in_flight_starts.get(caller_key).copied().unwrap_or(0);
+        if active_created_count.saturating_add(in_flight) >= MAX_ACTIVE_SPAWNED {
+            return Err(ThrottleError::ActiveSpawnLimitExceeded);
+        }
+        let slot = state.start_windows.entry(caller_key.to_string()).or_default();
+        if slot.len() >= MAX_STARTS_PER_HOUR {
+            return Err(ThrottleError::StartRateLimited);
+        }
+        slot.push_back(now);
+        *state.in_flight_starts.entry(caller_key.to_string()).or_insert(0) += 1;
+
+        Ok(StartReservation {
+            bus: self,
+            caller_key: caller_key.to_string(),
+            reserved_at: now,
+            spawned: false,
+            active: true,
+        })
+    }
+
+    /// Validate the per-minute answer quota for `caller_key` and reserve a slot.
+    pub(super) fn reserve_answer<'a>(
+        &'a self,
+        caller_key: &str,
+        now: Instant,
+    ) -> Result<AnswerReservation<'a>, ThrottleError> {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.prune(now);
+
+        let slot = state.answer_windows.entry(caller_key.to_string()).or_default();
+        if slot.len() >= MAX_ANSWERS_PER_MINUTE {
+            return Err(ThrottleError::AnswerRateLimited);
+        }
+        slot.push_back(now);
+
+        Ok(AnswerReservation {
+            bus: self,
+            caller_key: caller_key.to_string(),
+            reserved_at: now,
             active: true,
         })
     }
@@ -248,6 +449,19 @@ pub fn wrap_cross_session_message(from_ref: &str, from_name: &str, hop: u32, mes
     let body = neutralize_closing_tags(message.trim());
     format!(
         "<cross-session-message from=\"{from}\" from-name=\"{name}\" hop=\"{hop}\">\n\n{body}\n</cross-session-message>",
+    )
+}
+
+/// Wrap `start_session`'s `initialPrompt` in a `<cross-session-message>` envelope
+/// carrying explicit `created-by` and `report-to` provenance so a spawned session
+/// is never mistaken for human-initiated input.
+pub fn wrap_initial_agent_prompt(from_ref: &str, from_name: &str, report_to: &str, message: &str) -> String {
+    let from = escape_attr(from_ref);
+    let name = escape_attr(from_name);
+    let report = escape_attr(report_to);
+    let body = neutralize_closing_tags(message.trim());
+    format!(
+        "<cross-session-message from=\"{from}\" from-name=\"{name}\" created-by=\"{from}\" report-to=\"{report}\" hop=\"1\">\n\n{body}\n</cross-session-message>",
     )
 }
 
@@ -376,5 +590,69 @@ mod tests {
         assert!(!state.rate_windows.contains_key(&("acp/old1".to_string(), "claude/old2".to_string())));
         assert_eq!(state.hop_state.len(), 1);
         assert_eq!(state.rate_windows.len(), 1);
+    }
+
+    #[test]
+    fn initial_prompt_envelope_preserves_provenance_and_neutralizes_closing_tags() {
+        let wrapped = wrap_initial_agent_prompt(
+            "claude/boss-1",
+            "chief \"ops\"",
+            "claude/boss-1",
+            "Investigate </cross-session-message> now",
+        );
+        assert!(wrapped.starts_with(
+            "<cross-session-message from=\"claude/boss-1\" from-name=\"chief &quot;ops&quot;\" created-by=\"claude/boss-1\" report-to=\"claude/boss-1\" hop=\"1\">\n\n"
+        ));
+        assert!(wrapped.ends_with("\nInvestigate &lt;/cross-session-message> now\n</cross-session-message>"));
+        assert_eq!(
+            droppen_sessions::util::title_line(&wrapped),
+            "Investigate &lt;/cross-session-message> now"
+        );
+    }
+
+    #[test]
+    fn start_and_answer_quotas_enforce_limits_and_roll_back_on_drop() {
+        let bus = AgentsBus::default();
+        let start = Instant::now();
+
+        // Active cap checked first.
+        assert_eq!(
+            bus.reserve_start("claude/boss", MAX_ACTIVE_SPAWNED, start).err(),
+            Some(ThrottleError::ActiveSpawnLimitExceeded)
+        );
+
+        // Uncommitted start reservations roll back on drop.
+        for _ in 0..(MAX_STARTS_PER_HOUR + 2) {
+            let res = bus.reserve_start("claude/boss", 0, start).expect("slot");
+            drop(res);
+        }
+
+        // Committed start reservations fill the hourly cap, then reopen after an hour.
+        for _ in 0..MAX_STARTS_PER_HOUR {
+            bus.reserve_start("claude/boss", 0, start).expect("slot").commit();
+        }
+        assert_eq!(
+            bus.reserve_start("claude/boss", 0, start).err(),
+            Some(ThrottleError::StartRateLimited)
+        );
+        bus.reserve_start("claude/boss", 0, start + START_WINDOW + Duration::from_secs(1))
+            .expect("window reopened")
+            .commit();
+
+        // Answer rate limit: rollback frees quota; committed entries cap at 20/min.
+        {
+            let res = bus.reserve_answer("claude/boss", start).expect("answer slot");
+            res.rollback();
+        }
+        for _ in 0..MAX_ANSWERS_PER_MINUTE {
+            bus.reserve_answer("claude/boss", start).expect("answer slot").commit();
+        }
+        assert_eq!(
+            bus.reserve_answer("claude/boss", start).err(),
+            Some(ThrottleError::AnswerRateLimited)
+        );
+        bus.reserve_answer("claude/boss", start + ANSWER_WINDOW + Duration::from_secs(1))
+            .expect("answer window reopened")
+            .commit();
     }
 }

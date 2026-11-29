@@ -305,6 +305,20 @@ impl Questions {
             .unwrap_or_default()
     }
 
+    /// All currently pending questions across all sessions, oldest first.
+    pub fn all_pending(&self) -> Vec<Stored> {
+        self.db
+            .read(|conn| {
+                let mut stmt = conn.prepare_cached(&format!(
+                    "SELECT {COLUMNS} FROM session_questions
+                      WHERE state = 'pending' ORDER BY created_ms ASC, request_id ASC"
+                ))?;
+                let rows = stmt.query_map([], stored_row)?;
+                rows.collect::<rusqlite::Result<Vec<_>>>()
+            })
+            .unwrap_or_default()
+    }
+
     /// Expire every pending question whose session has no process behind it in
     /// `held`. Run once a boot has re-attached to what survived it: a question
     /// whose process did not survive can no longer be answered in its turn.
@@ -1238,5 +1252,21 @@ mod tests {
         .expect("json");
         assert_eq!(answered_tool_uses(&line), vec!["toolu_1".to_string()]);
         assert!(answered_tool_uses(&json!({"type": "assistant"})).is_empty());
+    }
+
+    #[test]
+    fn all_pending_returns_every_pending_question_oldest_first() {
+        let (_dir, store) = store();
+        store.open("q-later", "sess-b", None, &colours(), 2_000);
+        store.open("q-earlier", "sess-a", None, &colours(), 1_000);
+        store.open("q-settled", "sess-a", None, &colours(), 500);
+        store.close("q-settled", QuestionState::Dismissed, 600);
+
+        let pending = store.all_pending();
+        let ids: Vec<(&str, &str)> = pending
+            .iter()
+            .map(|q| (q.request_id.as_str(), q.session_id.as_str()))
+            .collect();
+        assert_eq!(ids, vec![("q-earlier", "sess-a"), ("q-later", "sess-b")]);
     }
 }

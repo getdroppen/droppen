@@ -1328,7 +1328,22 @@ impl Driver {
                     RequestPermissionOutcome::Selected(SelectedPermissionOutcome::new(option_id)),
                 )
             }
-            PermissionReply::Cancel => (PermissionState::Cancelled, None, RequestPermissionOutcome::Cancelled),
+            PermissionReply::DenyWithReason { option_id: Some(option_id), .. } => {
+                let Some(option) = self.pending_permissions[at].options.iter().find(|opt| opt.id == option_id) else {
+                    return PermissionOutcome::Invalid(format!("unknown permission option: {option_id}"));
+                };
+                if matches!(option.kind, PermissionOptionKind::AllowOnce | PermissionOptionKind::AllowAlways) {
+                    return PermissionOutcome::Invalid(format!("cannot deny with allow option: {option_id}"));
+                }
+                (
+                    PermissionState::Resolved,
+                    Some(option_id.clone()),
+                    RequestPermissionOutcome::Selected(SelectedPermissionOutcome::new(option_id)),
+                )
+            }
+            PermissionReply::DenyWithReason { option_id: None, .. } | PermissionReply::Cancel => {
+                (PermissionState::Cancelled, None, RequestPermissionOutcome::Cancelled)
+            }
         };
         let store = self.runs.host.permissions();
         let now = permissions::now_ms();
