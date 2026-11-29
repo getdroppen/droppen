@@ -83,6 +83,9 @@ pub struct Drive {
     pub auth: Arc<Auth>,
     /// In-memory rate-limit and hop-depth guardrails for the local MCP agent bus.
     pub agents: agents::AgentsBus,
+    /// What the agent bus's status receipts remember between events
+    /// ([`agents::status`]).
+    pub agent_status: agents::StatusReceipts,
 }
 
 impl Drive {
@@ -111,6 +114,7 @@ impl Drive {
         Arc::new(Self {
             auth,
             agents: agents::AgentsBus::default(),
+            agent_status: agents::StatusReceipts::default(),
             providers: ProviderRegistry::new(injections.clone(), providers),
             injections,
             accounts,

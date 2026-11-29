@@ -95,6 +95,10 @@ pub struct AgentsSettings {
     /// Maximum `answer_permission` / `answer_question` calls per caller per minute (`0` = unlimited, default `20`).
     #[serde(default)]
     pub max_answers_per_minute: Option<u32>,
+    /// Minutes a session may wait on a permission prompt or a question before
+    /// the sessions watching it get a `waiting` status receipt (`0` = never, default `5`).
+    #[serde(default)]
+    pub status_waiting_minutes: Option<u32>,
 }
 
 /// Default `start_session` hourly cap (`0` = unlimited).
@@ -103,6 +107,8 @@ pub const DEFAULT_AGENT_MAX_STARTS_PER_HOUR: u32 = 10;
 pub const DEFAULT_AGENT_MAX_ACTIVE_SPAWNED: u32 = 15;
 /// Default `answer_*` per-minute cap (`0` = unlimited).
 pub const DEFAULT_AGENT_MAX_ANSWERS_PER_MINUTE: u32 = 20;
+/// Default minutes on a pending prompt before a `waiting` status receipt (`0` = never).
+pub const DEFAULT_AGENT_STATUS_WAITING_MINUTES: u32 = 5;
 
 impl AgentsSettings {
     /// Configured per-caller hourly `start_session` cap, or `None` when unlimited.
@@ -121,6 +127,13 @@ impl AgentsSettings {
     pub fn max_answers_per_minute(&self) -> Option<usize> {
         let value = self.max_answers_per_minute.unwrap_or(DEFAULT_AGENT_MAX_ANSWERS_PER_MINUTE);
         (value > 0).then_some(value as usize)
+    }
+
+    /// How long a pending prompt waits before a `waiting` status receipt, or
+    /// `None` when those receipts are off.
+    pub fn status_waiting_after(&self) -> Option<std::time::Duration> {
+        let value = self.status_waiting_minutes.unwrap_or(DEFAULT_AGENT_STATUS_WAITING_MINUTES);
+        (value > 0).then(|| std::time::Duration::from_secs(u64::from(value) * 60))
     }
 }
 
@@ -305,6 +318,7 @@ struct AgentsDefaults {
     max_starts_per_hour: u32,
     max_active_spawned: u32,
     max_answers_per_minute: u32,
+    status_waiting_minutes: u32,
 }
 
 /// The numeric auth defaults, typed so the environment can override them.
@@ -343,6 +357,7 @@ impl Default for Defaults {
                 max_starts_per_hour: DEFAULT_AGENT_MAX_STARTS_PER_HOUR,
                 max_active_spawned: DEFAULT_AGENT_MAX_ACTIVE_SPAWNED,
                 max_answers_per_minute: DEFAULT_AGENT_MAX_ANSWERS_PER_MINUTE,
+                status_waiting_minutes: DEFAULT_AGENT_STATUS_WAITING_MINUTES,
             },
         }
     }
@@ -790,28 +805,36 @@ mod tests {
         assert_eq!(default.max_starts_per_hour(), Some(DEFAULT_AGENT_MAX_STARTS_PER_HOUR as usize));
         assert_eq!(default.max_active_spawned(), Some(DEFAULT_AGENT_MAX_ACTIVE_SPAWNED as usize));
         assert_eq!(default.max_answers_per_minute(), Some(DEFAULT_AGENT_MAX_ANSWERS_PER_MINUTE as usize));
+        assert_eq!(
+            default.status_waiting_after(),
+            Some(std::time::Duration::from_secs(u64::from(DEFAULT_AGENT_STATUS_WAITING_MINUTES) * 60))
+        );
 
         let unlimited = AgentsSettings {
             max_starts_per_hour: Some(0),
             max_active_spawned: Some(0),
             max_answers_per_minute: Some(0),
+            status_waiting_minutes: Some(0),
         };
         assert_eq!(unlimited.max_starts_per_hour(), None);
         assert_eq!(unlimited.max_active_spawned(), None);
         assert_eq!(unlimited.max_answers_per_minute(), None);
+        assert_eq!(unlimited.status_waiting_after(), None, "0 turns waiting receipts off");
 
         let capped = AgentsSettings {
             max_starts_per_hour: Some(25),
             max_active_spawned: Some(40),
             max_answers_per_minute: Some(15),
+            status_waiting_minutes: Some(2),
         };
         assert_eq!(capped.max_starts_per_hour(), Some(25));
         assert_eq!(capped.max_active_spawned(), Some(40));
         assert_eq!(capped.max_answers_per_minute(), Some(15));
+        assert_eq!(capped.status_waiting_after(), Some(std::time::Duration::from_secs(120)));
 
         let value = defaults_value();
         let agents = value.get("agents").expect("agents section");
-        for key in ["max_starts_per_hour", "max_active_spawned", "max_answers_per_minute"] {
+        for key in ["max_starts_per_hour", "max_active_spawned", "max_answers_per_minute", "status_waiting_minutes"] {
             assert!(agents.get(key).is_some_and(Value::is_integer), "{key} is a typed integer");
         }
     }

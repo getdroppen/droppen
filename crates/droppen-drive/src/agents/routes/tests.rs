@@ -31,6 +31,9 @@ use crate::composer_prefs::ComposerChoice;
 use crate::routes::{answer_question, send_message, AnswerQuestion, AnswerValue, QuestionPath, SendMessage};
 use crate::Drive;
 
+/// Status receipts, on this harness.
+mod status;
+
 struct NoNotify;
 impl NotifyCredential for NoNotify {
     fn is_notify_request(&self, _: &gotcha::axum::http::Method, _: &str) -> bool {
@@ -219,8 +222,14 @@ impl Transcripts for MockReader {
     fn context<'a>(&'a self, _: &'a Path) -> BoxFuture<'a, Option<ContextUsage>> {
         Box::pin(std::future::ready(None))
     }
-    fn spoken_texts(&self, _: &Map<String, Value>) -> Vec<String> {
-        Vec::new()
+    /// A line `{"assistant": "<text>"}` is the assistant speaking; every other
+    /// line, the plain text the harness writes above all, says nothing.
+    fn spoken_texts(&self, entry: &Map<String, Value>) -> Vec<String> {
+        entry
+            .get("assistant")
+            .and_then(Value::as_str)
+            .map(|text| vec![text.to_string()])
+            .unwrap_or_default()
     }
     fn external_reason(&self) -> String {
         "external".to_string()
@@ -1280,6 +1289,7 @@ async fn start_session_enforces_permission_non_escalation_cwd_idempotency_quotas
             permission: Some("bypassPermissions".to_string()),
             report_to: None,
             idempotency_key: Some("job-001".to_string()),
+            status_receipts: None,
         }),
     )
     .await
@@ -1367,6 +1377,7 @@ async fn start_session_enforces_permission_non_escalation_cwd_idempotency_quotas
             permission: Some("bypassPermissions".to_string()),
             report_to: None,
             idempotency_key: Some("job-001".to_string()),
+            status_receipts: None,
         }),
     )
     .await
@@ -1394,6 +1405,7 @@ async fn start_session_enforces_permission_non_escalation_cwd_idempotency_quotas
             permission: None,
             report_to: None,
             idempotency_key: None,
+            status_receipts: None,
         }),
     )
     .await
@@ -1417,6 +1429,7 @@ async fn start_session_enforces_permission_non_escalation_cwd_idempotency_quotas
             permission: Some("danger-full-access".to_string()),
             report_to: None,
             idempotency_key: None,
+            status_receipts: None,
         }),
     )
     .await
@@ -1447,6 +1460,7 @@ async fn start_session_enforces_permission_non_escalation_cwd_idempotency_quotas
             permission: Some("--dangerously-skip-permissions".to_string()),
             report_to: None,
             idempotency_key: None,
+            status_receipts: None,
         }),
     )
     .await
@@ -1473,6 +1487,7 @@ async fn start_session_enforces_permission_non_escalation_cwd_idempotency_quotas
                 permission: None,
                 report_to: None,
                 idempotency_key: None,
+                status_receipts: None,
             }),
         )
         .await
@@ -1508,6 +1523,7 @@ async fn start_session_enforces_permission_non_escalation_cwd_idempotency_quotas
                 permission: None,
                 report_to: None,
                 idempotency_key: None,
+                status_receipts: None,
             }),
         )
         .await
@@ -1532,6 +1548,7 @@ async fn start_session_enforces_permission_non_escalation_cwd_idempotency_quotas
                 permission: None,
                 report_to: None,
                 idempotency_key: None,
+                status_receipts: None,
             }),
         )
         .await
@@ -1551,6 +1568,7 @@ async fn start_session_enforces_permission_non_escalation_cwd_idempotency_quotas
             permission: None,
             report_to: None,
             idempotency_key: None,
+            status_receipts: None,
         }),
     )
     .await

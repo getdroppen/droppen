@@ -23,6 +23,7 @@ use super::routes::{
     AGENTS_LIST_PATH, AGENTS_PENDING_PATH, AGENTS_PERMISSIONS_ANSWER_PATH, AGENTS_QUESTIONS_ANSWER_PATH,
     AGENTS_QUEUE_CANCEL_PATH, AGENTS_SEND_PATH, AGENTS_SESSIONS_PATH, AGENTS_TRANSCRIPT_QUERY_PATH,
 };
+use super::status::{AGENTS_STATUS_RECEIPTS_PATH, AGENTS_STATUS_SUBSCRIBE_PATH};
 
 /// Domain-separated token prefix, distinct from `rh-notify`'s `rhn1`.
 const TOKEN_PREFIX: &str = "rha1";
@@ -103,6 +104,8 @@ pub fn is_agents_request(method: &Method, path: &str) -> bool {
                 | AGENTS_SESSIONS_PATH
                 | AGENTS_PERMISSIONS_ANSWER_PATH
                 | AGENTS_QUESTIONS_ANSWER_PATH
+                | AGENTS_STATUS_SUBSCRIBE_PATH
+                | AGENTS_STATUS_RECEIPTS_PATH
         )
     {
         return true;
@@ -232,6 +235,9 @@ mod tests {
         assert!(is_agents_request(&Method::POST, "/api/agents/permissions/answer"));
         assert!(is_agents_request(&Method::POST, "/api/agents/questions/answer"));
         assert!(is_agents_request(&Method::POST, "/api/agents/queue/cancel"));
+        assert!(is_agents_request(&Method::POST, "/api/agents/status/subscribe"));
+        assert!(is_agents_request(&Method::POST, "/api/agents/status/receipts"));
+        assert!(!is_agents_request(&Method::GET, "/api/agents/status/subscribe"));
         assert!(!is_agents_request(&Method::GET, "/api/agents/queue/cancel"));
         assert!(is_agents_request(&Method::GET, "/api/agents/claude/abc-123/transcript"));
         assert!(is_agents_request(&Method::GET, "/api/agents/acp/9711/transcript"));

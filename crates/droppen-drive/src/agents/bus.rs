@@ -24,6 +24,10 @@ const RATE_LIMIT_MAX: usize = 6;
 const RATE_WINDOW: Duration = Duration::from_secs(60);
 /// Maximum consecutive cross-session hops before human intervention is required.
 pub(super) const MAX_HOPS: u32 = 6;
+/// Highest hop a status receipt may carry; see [`AgentsBus::reserve_status`].
+pub(super) const MAX_STATUS_HOP: u32 = MAX_HOPS + 1;
+/// What a status receipt's rate window is keyed by, ahead of its subject.
+const STATUS_RATE_PREFIX: &str = "droppen-status:";
 /// Idle interval after which consecutive hop counts reset automatically.
 const HOP_RESET_AFTER: Duration = Duration::from_secs(10 * 60);
 /// Sliding window for per-caller `start_session` rate limiting.
@@ -448,6 +452,57 @@ impl AgentsBus {
         })
     }
 
+    /// Reserve a status receipt about `subject_key` for `receiver_key`.
+    ///
+    /// A receipt is the automatic form of the reply the subject would have
+    /// sent, so it is one hop past the subject's own streak, exactly as that
+    /// reply would be, and it moves the receiver's streak the same way. Two
+    /// sessions that watch each other therefore stop where two that message
+    /// each other do. The ceiling is one higher, [`MAX_STATUS_HOP`]: the
+    /// receipt answering the last message the ceiling let through still
+    /// lands, so a session whose last send was accepted always hears back,
+    /// and everything after it is refused. The pair's rate window is its own,
+    /// apart from the subject's messages to the same receiver.
+    pub(super) fn reserve_status<'a>(
+        &'a self,
+        subject_key: &str,
+        receiver_key: &str,
+        now: Instant,
+    ) -> Result<DeliveryReservation<'a>, ThrottleError> {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.prune(now);
+
+        let subject_hop = state
+            .hop_state
+            .get(subject_key)
+            .filter(|(_, at)| now.saturating_duration_since(*at) <= HOP_RESET_AFTER)
+            .map(|(h, _)| *h)
+            .unwrap_or(0);
+        let next_hop = subject_hop.saturating_add(1);
+        if next_hop > MAX_STATUS_HOP {
+            return Err(ThrottleError::HopLimitExceeded);
+        }
+
+        let from_key = format!("{STATUS_RATE_PREFIX}{subject_key}");
+        let slot = state
+            .rate_windows
+            .entry((from_key.clone(), receiver_key.to_string()))
+            .or_default();
+        if slot.len() >= RATE_LIMIT_MAX {
+            return Err(ThrottleError::RateLimited);
+        }
+        slot.push_back(now);
+
+        Ok(DeliveryReservation {
+            bus: self,
+            from_key,
+            to_key: receiver_key.to_string(),
+            reserved_at: now,
+            hop: next_hop,
+            active: true,
+        })
+    }
+
     #[cfg(test)]
     pub(crate) fn hop_for(&self, key: &str) -> Option<u32> {
         let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
@@ -461,7 +516,7 @@ impl AgentsBus {
     }
 }
 
-fn escape_attr(raw: &str) -> String {
+pub(super) fn escape_attr(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len());
     for ch in raw.chars() {
         match ch {
@@ -478,7 +533,7 @@ fn escape_attr(raw: &str) -> String {
 
 /// Neutralize any case variant of `</cross-session-message` inside a peer body
 /// so a message cannot break out of the outer XML envelope.
-fn neutralize_closing_tags(raw: &str) -> String {
+pub(super) fn neutralize_closing_tags(raw: &str) -> String {
     let needle_len = CLOSING_TAG_PREFIX.len();
     if raw.len() < needle_len {
         return raw.to_string();

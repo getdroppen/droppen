@@ -462,6 +462,10 @@ pub struct StartAgentSessionBody {
     /// Optional idempotency key to prevent duplicate launches on retry.
     #[serde(default)]
     pub idempotency_key: Option<String>,
+    /// Whether Droppen sends `reportTo` automatic status receipts for this
+    /// session (default `true`; see `agents::status`).
+    #[serde(default)]
+    pub status_receipts: Option<bool>,
 }
 
 /// Response of `POST /api/agents/sessions`.
@@ -671,11 +675,11 @@ fn is_chat_path(paths: &Paths, candidate: &Path) -> bool {
     }
 }
 
-fn is_chat(paths: &Paths, summary: &SessionSummary) -> bool {
+pub(super) fn is_chat(paths: &Paths, summary: &SessionSummary) -> bool {
     summary.cwd.0.as_deref().map(Path::new).is_some_and(|p| is_chat_path(paths, p))
 }
 
-fn can_receive(drive: &crate::Drive, summary: &SessionSummary) -> bool {
+pub(super) fn can_receive(drive: &crate::Drive, summary: &SessionSummary) -> bool {
     if summary.scope != SessionScope::Owned || is_chat(&drive.paths, summary) {
         return false;
     }
@@ -750,7 +754,7 @@ fn live_state(status: SessionStatus, pending_permission: bool, pending_question:
 /// None of this answers anything: delivering a message never routes through
 /// `answer_question`, so it can never approve a tool permission or answer a
 /// question meant for a person.
-fn bus_send_options(drive: &crate::Drive, source: Source, id: &str) -> SendOptions {
+pub(super) fn bus_send_options(drive: &crate::Drive, source: Source, id: &str) -> SendOptions {
     let picked = drive.composer.session(source, id).unwrap_or_default();
     SendOptions {
         picks: Picks {
@@ -850,7 +854,7 @@ fn sender_display_name(caller: &AgentsCaller, summary: Option<&SessionSummary>) 
 }
 
 /// Target resolved across listed sessions or freshly spawned live residents.
-enum ResolvedTarget {
+pub(super) enum ResolvedTarget {
     Summary(Box<SessionSummary>),
     FreshResident {
         source: Source,
@@ -874,7 +878,7 @@ impl ResolvedTarget {
         }
     }
 
-    fn key(&self) -> String {
+    pub(super) fn key(&self) -> String {
         key_of(self.source(), self.id())
     }
 
@@ -888,7 +892,7 @@ impl ResolvedTarget {
 
 /// Unified target resolver supporting `<source>/<id>`, `agentName`, `@agentName`,
 /// and freshly spawned live residents whose transcript has not hit disk yet.
-async fn resolve_target(
+pub(super) async fn resolve_target(
     drive: &crate::Drive,
     target: &str,
     sessions: &[&SessionSummary],
@@ -990,7 +994,7 @@ async fn resolve_target(
 
 /// Verify that the authenticated caller belongs to an active, owned, non-chat
 /// session on this Droppen instance.
-async fn validate_caller(
+pub(super) async fn validate_caller(
     drive: &crate::Drive,
     caller: &AgentsCaller,
     listed: Option<&[SessionSummary]>,
@@ -1819,6 +1823,7 @@ pub async fn start_agent_session(
         effort,
         permission,
         report_to,
+        status_receipts: body.status_receipts.unwrap_or(true),
     };
 
     let Some(key_raw) = idempotency_key else {
@@ -1915,6 +1920,7 @@ struct StartSessionCtx {
     effort: Option<String>,
     permission: Option<String>,
     report_to: String,
+    status_receipts: bool,
 }
 
 async fn count_active_spawned(
@@ -2095,6 +2101,11 @@ async fn execute_start_session(
 
     let created_at = iso8601(std::time::SystemTime::now());
     let session_ref = key_of(ctx.source, &id);
+    // Before the lineage, which is what makes the `reportTo` a watcher: a turn
+    // that ends in between must already find the receipts off.
+    if !ctx.status_receipts {
+        super::status::set_receipts(&drive.paths, &session_ref, false);
+    }
     store::save_meta(
         &drive.paths,
         ctx.source,
@@ -2129,6 +2140,7 @@ async fn execute_start_session(
         &audit_payload,
     );
     ctx.state.global.request_refresh(Some((ctx.source, &id)));
+    super::status::adopt(drive, ctx.source, &id).await;
 
     Ok(StartAgentSessionResponse {
         session_ref,
