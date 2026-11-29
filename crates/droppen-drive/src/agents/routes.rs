@@ -425,12 +425,43 @@ pub struct ReadAgentTranscriptResponse {
     pub items: Vec<AgentTranscriptItem>,
 }
 
+/// How the effective permission mode of a `start_session` launch was chosen.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StartPermissionSource {
+    /// Caller explicitly passed `permission` in the `start_session` request.
+    Explicit,
+    /// Caller omitted `permission`; the server applied the provider's safe default (`auto` or closest non-dangerous auto mode).
+    #[default]
+    Default,
+}
+
+impl StartPermissionSource {
+    /// Canonical lowercase representation stored in audit logs and provenance envelopes.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Explicit => "explicit",
+            Self::Default => "default",
+        }
+    }
+
+    fn from_meta(raw: Option<&str>, fallback_explicit: bool) -> Self {
+        match raw {
+            Some("explicit") => Self::Explicit,
+            Some("default") => Self::Default,
+            _ if fallback_explicit => Self::Explicit,
+            _ => Self::Default,
+        }
+    }
+}
+
 /// Request body of `POST /api/agents/sessions`.
 ///
 /// Mirrors Droppen's "New Session" UI options (`source`, `acpAgent`, `cwd`,
 /// `title`, `model`, `effort`, `permission`, `initialPrompt`). Omitted
-/// `model`/`effort`/`permission` inherit the UI's stored composer defaults for
-/// the selected CLI source.
+/// `model`/`effort` inherit the UI's stored composer defaults for CLI sources;
+/// omitted `permission` defaults to the provider's safe `auto` mode (never
+/// inheriting UI defaults, dangerous or otherwise).
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StartAgentSessionBody {
@@ -453,7 +484,7 @@ pub struct StartAgentSessionBody {
     /// Optional reasoning effort (validated against flag rules; defaults to UI composer default).
     #[serde(default)]
     pub effort: Option<String>,
-    /// Optional permission/sandbox mode (validated against flag rules, dangerous modes allowed; defaults to UI composer default).
+    /// Optional permission/sandbox mode (validated against flag rules, dangerous modes allowed when passed explicitly; defaults to the provider's non-dangerous `auto` mode when omitted).
     #[serde(default, alias = "permissionMode")]
     pub permission: Option<String>,
     /// Optional session ref this session should report back to (defaults to caller ref).
@@ -495,6 +526,9 @@ pub struct StartAgentSessionResponse {
     /// Effective permission/sandbox mode passed at launch, if any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub permission: Option<String>,
+    /// Whether `permission` was explicitly passed (`explicit`) or defaulted (`default`).
+    #[serde(default)]
+    pub permission_source: StartPermissionSource,
     /// Calling session ref recorded as creator.
     pub created_by: String,
     /// Designated reporting target ref.
@@ -1886,7 +1920,11 @@ pub async fn start_agent_session(
             permission: meta
                 .as_ref()
                 .and_then(|m| m.permission.clone())
-                .or(fallback_permission),
+                .or_else(|| fallback_permission.clone()),
+            permission_source: StartPermissionSource::from_meta(
+                meta.as_ref().and_then(|m| m.permission_source.as_deref()),
+                fallback_permission.is_some(),
+            ),
             created_by: meta
                 .as_ref()
                 .map(|m| m.created_by.clone())
@@ -1953,6 +1991,53 @@ async fn count_active_spawned(
     active
 }
 
+/// Select the safe default permission mode when `start_session` omits `permission`.
+///
+/// - CLI providers (`claude`, `codex`): pick `"auto"` whenever the provider knows it
+///   (Claude `--permission-mode auto`, Codex `--sandbox workspace-write` via its `"auto"` mode).
+/// - ACP agents: inspect the agent's published non-dangerous modes and pick `"auto"`
+///   (e.g. `agy`), falling back to the closest non-dangerous auto-edit mode
+///   (`auto-edit` / `accept-edits`), or `None` if the agent publishes none so it runs
+///   under its own safe built-in default.
+///
+/// Never reads `composer_prefs.defaults`, so a dangerous or restrictive UI default
+/// (e.g. `bypassPermissions`, `danger-full-access`, `plan`) can never silently alter
+/// an agent-spawned session (#563).
+async fn default_start_permission(drive: &crate::Drive, source: Source, acp_agent: Option<&str>) -> Option<String> {
+    let models = drive.providers.models(source)?;
+    if let Some(agent) = acp_agent {
+        let query = droppen_provider::models::ModelsQuery {
+            source,
+            account_id: None,
+            acp_agent: Some(agent.to_string()),
+        };
+        let list = models.list(&query).await.ok()?;
+        let modes = list.permissions.0?;
+        let safe_modes: Vec<&str> = modes
+            .iter()
+            .map(|m| m.id.as_str())
+            .filter(|id| {
+                !id.is_empty()
+                    && droppen_provider::models::valid_permission(id)
+                    && !crate::composer_prefs::is_dangerous(id)
+            })
+            .collect();
+        if let Some(exact) = safe_modes.iter().find(|id| id.eq_ignore_ascii_case("auto")) {
+            return Some((*exact).to_string());
+        }
+        const FALLBACK_AUTO_MODES: [&str; 4] = ["auto-edit", "autoedit", "accept-edits", "acceptedits"];
+        for candidate in FALLBACK_AUTO_MODES {
+            if let Some(matched) = safe_modes.iter().find(|id| id.eq_ignore_ascii_case(candidate)) {
+                return Some((*matched).to_string());
+            }
+        }
+        return None;
+    }
+    models
+        .permission_is_known("auto")
+        .then(|| "auto".to_string())
+}
+
 async fn execute_start_session(
     ctx: StartSessionCtx,
     qid: Option<String>,
@@ -1961,9 +2046,10 @@ async fn execute_start_session(
     let caller_ref = ctx.caller.key();
 
     // Full-featured parity with Droppen's New Session UI: any valid permission
-    // mode (including dangerous modes) is accepted when explicitly provided, and
-    // omitted model/effort/permission fall back to the UI's stored composer
-    // defaults for CLI sources (ACP agents use their own per-agent defaults).
+    // mode (including dangerous modes) is accepted when explicitly provided.
+    // Omitted model/effort inherit the UI's stored composer defaults for CLI
+    // sources; omitted permission defaults to the provider's safe `auto` mode
+    // (never inheriting stored UI defaults, dangerous or otherwise, #563).
     let model_rule = drive.providers.model_rule(ctx.source);
     let ui_default = if ctx.acp_agent.is_none() {
         drive.composer.read().await.defaults.get(ctx.source.as_str()).cloned()
@@ -1982,12 +2068,13 @@ async fn execute_start_session(
             .and_then(|d| d.effort.0.clone())
             .filter(|e| !e.is_empty() && validate_flags(model_rule, None, Some(e), None).is_ok())
     });
-    let effective_permission = ctx.permission.or_else(|| {
-        ui_default
-            .as_ref()
-            .and_then(|d| d.permission.0.clone())
-            .filter(|p| !p.is_empty() && droppen_provider::models::valid_permission(p))
-    });
+    let (effective_permission, permission_source) = match ctx.permission {
+        Some(explicit) => (Some(explicit), StartPermissionSource::Explicit),
+        None => (
+            default_start_permission(drive, ctx.source, ctx.acp_agent.as_deref()).await,
+            StartPermissionSource::Default,
+        ),
+    };
 
     let all_meta = store::all_meta(&drive.paths);
     let active_created = count_active_spawned(drive, &caller_ref, &ctx.owned_sessions, &all_meta).await;
@@ -2020,6 +2107,7 @@ async fn execute_start_session(
         &from_name,
         &ctx.report_to,
         effective_permission.as_deref(),
+        permission_source.as_str(),
         &ctx.initial_prompt,
     );
 
@@ -2106,13 +2194,15 @@ async fn execute_start_session(
             cwd: Some(ctx.resolved_cwd.clone()),
             agent_name: agent_name.clone(),
             permission: effective_permission.clone(),
+            permission_source: Some(permission_source.as_str().to_string()),
         },
     );
     reservation.commit();
 
     let perm_label = effective_permission.as_deref().unwrap_or("default");
+    let perm_source = permission_source.as_str();
     let audit_payload = format!(
-        "source={}\ncwd={}\npermission={perm_label}\nprompt={}",
+        "source={}\ncwd={}\npermission={perm_label}\npermission_source={perm_source}\nprompt={}",
         ctx.source, ctx.resolved_cwd, ctx.initial_prompt
     );
     store::record_audit(
@@ -2122,7 +2212,7 @@ async fn execute_start_session(
         Some(&session_ref),
         None,
         &format!(
-            "started {} session in {} (permission={perm_label})",
+            "started {} session in {} (permission={perm_label}, permission_source={perm_source})",
             ctx.source, ctx.resolved_cwd
         ),
         None,
@@ -2141,6 +2231,7 @@ async fn execute_start_session(
         model: effective_model,
         effort: effective_effort,
         permission: effective_permission,
+        permission_source,
         created_by: caller_ref,
         report_to: ctx.report_to,
         duplicate: false,

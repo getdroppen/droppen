@@ -26,7 +26,7 @@ pub use routes::{
     PendingAgentPermission, PendingAgentQuestion, ReadAgentTranscriptByTargetQuery,
     ReadAgentTranscriptQuery, ReadAgentTranscriptResponse, SendAgentMessageBody,
     SendAgentMessageResponse, SendDeliveryMode, SendDeliveryStatus, StartAgentSessionBody,
-    StartAgentSessionResponse, AGENTS_LIST_PATH, AGENTS_PENDING_PATH,
+    StartAgentSessionResponse, StartPermissionSource, AGENTS_LIST_PATH, AGENTS_PENDING_PATH,
     AGENTS_PERMISSIONS_ANSWER_PATH, AGENTS_QUESTIONS_ANSWER_PATH, AGENTS_QUEUE_CANCEL_PATH,
     AGENTS_SEND_PATH, AGENTS_SESSIONS_PATH, AGENTS_TRANSCRIPT_PATH, AGENTS_TRANSCRIPT_QUERY_PATH,
 };

@@ -13,7 +13,7 @@ use droppen_http::identity::{AgentsGrant, NotifyGrant};
 use droppen_http::openapi_ext::Optional;
 use droppen_instance::instance::{InstanceDirs, DEFAULT_INSTANCE};
 use droppen_instance::paths::ClaudeRoot;
-use droppen_provider::models::{ModelList, ModelRule, Models, ModelsQuery};
+use droppen_provider::models::{ModelList, ModelListSource, ModelRule, Models, ModelsQuery, PermissionModeInfo};
 use droppen_provider::permissions::{PermissionSpec, CLAUDE_ALLOW, CLAUDE_ALLOW_ALWAYS, CLAUDE_DENY};
 use droppen_provider::{
     AnswerOutcome, Capabilities, ContinueError, DriverStatesBuilder, InjectError, InjectionRegistry,
@@ -117,6 +117,7 @@ struct HarnessConfig {
     queues: HashMap<(Source, String), Vec<droppen_sessions::QueuedMessage>>,
     refuse_steer_for: HashMap<(Source, String), String>,
     interrupted_sessions: Vec<(Source, String)>,
+    acp_permissions: HashMap<String, Vec<String>>,
     open_questions: HashMap<String, String>,
     fail_send: bool,
     fail_start: bool,
@@ -312,7 +313,26 @@ impl Provider for MockProvider {
 }
 
 impl Models for MockProvider {
-    fn list<'a>(&'a self, _: &'a ModelsQuery) -> BoxFuture<'a, Result<ModelList, String>> {
+    fn list<'a>(&'a self, query: &'a ModelsQuery) -> BoxFuture<'a, Result<ModelList, String>> {
+        if let Some(agent) = query.acp_agent.as_deref() {
+            let cfg = self.cfg.lock().unwrap();
+            if let Some(modes) = cfg.acp_permissions.get(agent) {
+                let permissions = modes
+                    .iter()
+                    .map(|id| PermissionModeInfo {
+                        id: id.clone(),
+                        label: Optional(None),
+                    })
+                    .collect();
+                return Box::pin(std::future::ready(Ok(ModelList {
+                    models: Vec::new(),
+                    source: ModelListSource::Cache,
+                    hidden: None.into(),
+                    permissions: Some(permissions).into(),
+                    default_permission: None.into(),
+                })));
+            }
+        }
         Box::pin(std::future::ready(Err("none".into())))
     }
     fn ids<'a>(&'a self, _: Option<&'a str>) -> BoxFuture<'a, Vec<String>> {
@@ -333,6 +353,14 @@ impl Models for MockProvider {
 }
 
 impl Run for MockProvider {
+    fn check_start(&self, acp_agent: Option<&str>) -> Result<(), ApiError> {
+        match (self.source, acp_agent) {
+            (Source::Acp, Some(a)) if !a.trim().is_empty() => Ok(()),
+            (Source::Acp, _) => Err(ApiError::bad_request("acpAgent is required for ACP sessions")),
+            (_, None) => Ok(()),
+            (_, Some(_)) => Err(ApiError::bad_request("acpAgent is only for ACP sessions")),
+        }
+    }
     fn send<'a>(&'a self, _: &'a SpawnGate, to: SendTo<'a>) -> BoxFuture<'a, Result<Sent, InjectError>> {
         let mut cfg = self.cfg.lock().unwrap();
         if cfg.fail_send {
@@ -563,7 +591,7 @@ fn register_mock(providers: &mut ProviderRegistry, registry: &Arc<InjectionRegis
     let cfg = PENDING_CFG
         .with(|slot| slot.borrow_mut().take())
         .expect("test harness cfg installed before Drive::new");
-    for source in [Source::Claude, Source::Codex] {
+    for source in [Source::Claude, Source::Codex, Source::Acp] {
         providers.register(Arc::new(MockProvider {
             source,
             runs: Arc::new(MockRuns {
@@ -582,7 +610,7 @@ fn build_harness() -> (tempfile::TempDir, DriveState, Arc<Mutex<HarnessConfig>>)
     let auth = Auth::new(&paths, &instance, &AuthSettings::default(), false, Arc::new(NoNotify), Arc::new(NoAgents));
     let cfg = Arc::new(Mutex::new(HarnessConfig::default()));
     let mut sources = TranscriptSources::default();
-    for source in [Source::Claude, Source::Codex] {
+    for source in [Source::Claude, Source::Codex, Source::Acp] {
         sources.register(Arc::new(MockReader {
             source,
             cfg: cfg.clone(),
@@ -1074,6 +1102,7 @@ async fn list_agents_paginates_over_60_sessions_and_annotates_pending_and_lineag
             cwd: Some("/repo".to_string()),
             agent_name: None,
             permission: None,
+            permission_source: None,
         },
     );
 
@@ -1292,6 +1321,7 @@ async fn start_session_enforces_permission_non_escalation_cwd_idempotency_quotas
     assert_eq!(started.model.as_deref(), Some("sonnet"));
     assert_eq!(started.effort.as_deref(), Some("high"));
     assert_eq!(started.permission.as_deref(), Some("bypassPermissions"));
+    assert_eq!(started.permission_source, StartPermissionSource::Explicit);
     assert!(!started.duplicate);
     assert_eq!(
         state
@@ -1308,6 +1338,12 @@ async fn start_session_enforces_permission_non_escalation_cwd_idempotency_quotas
             .as_deref(),
         Some("bypassPermissions")
     );
+    assert_eq!(
+        store::get_meta(&state.paths, Source::Claude, &started.id)
+            .and_then(|m| m.permission_source)
+            .as_deref(),
+        Some("explicit")
+    );
 
     {
         let guard = cfg.lock().unwrap();
@@ -1318,7 +1354,7 @@ async fn start_session_enforces_permission_non_escalation_cwd_idempotency_quotas
             "explicit dangerous permission mode must pass through"
         );
         assert!(guard.starts[0].text.starts_with("<cross-session-message from=\"claude/boss\""));
-        assert!(guard.starts[0].text.contains("permission=\"bypassPermissions\""));
+        assert!(guard.starts[0].text.contains("permission=\"bypassPermissions\" permission-source=\"explicit\""));
         assert!(guard.starts_with_created_by("claude/boss"));
     }
 
@@ -1377,9 +1413,8 @@ async fn start_session_enforces_permission_non_escalation_cwd_idempotency_quotas
     assert_eq!(replay.permission.as_deref(), Some("bypassPermissions"));
     assert_eq!(cfg.lock().unwrap().starts.len(), 1);
 
-    // 3. Omitted model/effort/permission inherit UI composer defaults for the target source
-    //    (including dangerous defaults if that is the UI default), while another source with
-    //    no stored UI default uses None.
+    // 3. Omitted model/effort inherit UI composer defaults for the target CLI source,
+    //    while omitted permission defaults to `auto` (never inheriting stored UI defaults).
     let claude_defaulted = start_agent_session(
         State(state.clone()),
         caller_of("boss"),
@@ -1401,7 +1436,8 @@ async fn start_session_enforces_permission_non_escalation_cwd_idempotency_quotas
     .0;
     assert_eq!(claude_defaulted.model.as_deref(), Some("opus"));
     assert_eq!(claude_defaulted.effort.as_deref(), Some("medium"));
-    assert_eq!(claude_defaulted.permission.as_deref(), Some("plan"));
+    assert_eq!(claude_defaulted.permission.as_deref(), Some("auto"));
+    assert_eq!(claude_defaulted.permission_source, StartPermissionSource::Default);
 
     let codex_start = start_agent_session(
         State(state.clone()),
@@ -1424,12 +1460,19 @@ async fn start_session_enforces_permission_non_escalation_cwd_idempotency_quotas
     .0;
     assert_eq!(codex_start.source, Source::Codex);
     assert_eq!(codex_start.permission.as_deref(), Some("danger-full-access"));
+    assert_eq!(codex_start.permission_source, StartPermissionSource::Explicit);
     {
         let guard = cfg.lock().unwrap();
         assert_eq!(guard.starts[1].model.as_deref(), Some("opus"));
         assert_eq!(guard.starts[1].effort.as_deref(), Some("medium"));
-        assert_eq!(guard.starts[1].permission.as_deref(), Some("plan"));
+        assert_eq!(guard.starts[1].permission.as_deref(), Some("auto"));
+        assert!(guard.starts[1].text.contains("permission=\"auto\" permission-source=\"default\""));
         assert_eq!(guard.starts[2].permission.as_deref(), Some("danger-full-access"));
+        assert!(
+            guard.starts[2]
+                .text
+                .contains("permission=\"danger-full-access\" permission-source=\"explicit\"")
+        );
     }
 
     // Reject CLI flag injection in permission mode.
@@ -1557,12 +1600,12 @@ async fn start_session_enforces_permission_non_escalation_cwd_idempotency_quotas
     .expect_err("configured hourly quota exceeded");
     assert_eq!(rate_err.status(), StatusCode::TOO_MANY_REQUESTS);
 
-    // Verify audit log recorded start_session with permission and SHA-256.
+    // Verify audit log recorded start_session with permission, permission_source, and SHA-256.
     let audit = store::list_audit(&state.paths, Some("claude/spawned-1"), 10);
     let start_entry = audit.iter().find(|e| e.action == "start_session").expect("start audit");
-    assert!(start_entry.summary.contains("permission=bypassPermissions"));
+    assert!(start_entry.summary.contains("permission=bypassPermissions, permission_source=explicit"));
     let expected_payload = format!(
-        "source=claude\ncwd={}\npermission=bypassPermissions\nprompt=Audit the service",
+        "source=claude\ncwd={}\npermission=bypassPermissions\npermission_source=explicit\nprompt=Audit the service",
         repo_dir.to_string_lossy()
     );
     assert_eq!(start_entry.content_sha256, sha256_hex(expected_payload.as_bytes()));
@@ -2182,5 +2225,288 @@ async fn cancel_queued_message_enforces_guardrails_and_updates_read_session() {
         e.action == "cancel_queued_message"
             && e.request_id.as_deref() == Some(queued.qid.as_str())
             && e.reason.as_deref() == Some("superseded")
+    }));
+}
+
+#[tokio::test]
+async fn start_session_defaults_to_auto_never_inherits_dangerous_default_and_audits_provenance() {
+    let (dir, state, cfg) = build_harness();
+    let repo_dir = dir.path().join("repo");
+    std::fs::create_dir_all(&repo_dir).expect("mkdir");
+    add_session(dir.path(), &cfg, "boss", SessionScope::Owned, &repo_dir.to_string_lossy());
+
+    // Configure mock ACP agents with varying published permission lists.
+    {
+        let mut guard = cfg.lock().unwrap();
+        guard.acp_permissions.insert(
+            "agy".to_string(),
+            vec!["default".into(), "accept-edits".into(), "auto".into(), "plan".into()],
+        );
+        guard.acp_permissions.insert(
+            "gemini".to_string(),
+            vec!["default".into(), "accept-edits".into(), "yolo".into(), "plan".into()],
+        );
+        guard.acp_permissions.insert(
+            "minimal".to_string(),
+            vec!["default".into(), "plan".into()],
+        );
+    }
+
+    // 1. A Claude session picks `bypassPermissions`, moving the Claude UI default.
+    //    An agent calling `start_session` without `permission` must default to `auto`
+    //    (NEVER inherit `bypassPermissions`) while still inheriting `model` and `effort`.
+    state
+        .drive
+        .composer
+        .update(
+            Source::Claude,
+            ModelRule::NAMED,
+            Some("other-session"),
+            &ComposerChoice {
+                model: Optional(Some("opus".to_string())),
+                effort: Optional(Some("high".to_string())),
+                permission: Optional(Some("bypassPermissions".to_string())),
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("store claude dangerous default");
+
+    let claude_omitted = start_agent_session(
+        State(state.clone()),
+        caller_of("boss"),
+        ApiJson(StartAgentSessionBody {
+            cwd: repo_dir.to_string_lossy().into_owned(),
+            initial_prompt: "do work without explicit permission".to_string(),
+            source: Some(Source::Claude),
+            acp_agent: None,
+            title: None,
+            model: None,
+            effort: None,
+            permission: None,
+            report_to: None,
+            idempotency_key: None,
+        }),
+    )
+    .await
+    .expect("start claude with omitted permission")
+    .0;
+    assert_eq!(claude_omitted.model.as_deref(), Some("opus"));
+    assert_eq!(claude_omitted.effort.as_deref(), Some("high"));
+    assert_eq!(claude_omitted.permission.as_deref(), Some("auto"));
+    assert_eq!(claude_omitted.permission_source, StartPermissionSource::Default);
+
+    // 2. Codex dangerous default (`danger-full-access`) is never inherited; omitted
+    //    permission defaults to `auto` (Codex workspace-write), while explicit passes through.
+    state
+        .drive
+        .composer
+        .update(
+            Source::Codex,
+            ModelRule::NAMED,
+            Some("codex-session"),
+            &ComposerChoice {
+                permission: Optional(Some("danger-full-access".to_string())),
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("store codex dangerous default");
+
+    let codex_omitted = start_agent_session(
+        State(state.clone()),
+        caller_of("boss"),
+        ApiJson(StartAgentSessionBody {
+            cwd: repo_dir.to_string_lossy().into_owned(),
+            initial_prompt: "codex omitted".to_string(),
+            source: Some(Source::Codex),
+            acp_agent: None,
+            title: None,
+            model: None,
+            effort: None,
+            permission: None,
+            report_to: None,
+            idempotency_key: None,
+        }),
+    )
+    .await
+    .expect("start codex with omitted permission")
+    .0;
+    assert_eq!(codex_omitted.permission.as_deref(), Some("auto"));
+    assert_eq!(codex_omitted.permission_source, StartPermissionSource::Default);
+
+    // 3. Explicit dangerous modes (`bypassPermissions`, `danger-full-access`, `turbo`) still pass.
+    let claude_explicit = start_agent_session(
+        State(state.clone()),
+        caller_of("boss"),
+        ApiJson(StartAgentSessionBody {
+            cwd: repo_dir.to_string_lossy().into_owned(),
+            initial_prompt: "claude explicit".to_string(),
+            source: Some(Source::Claude),
+            acp_agent: None,
+            title: None,
+            model: None,
+            effort: None,
+            permission: Some("bypassPermissions".to_string()),
+            report_to: None,
+            idempotency_key: None,
+        }),
+    )
+    .await
+    .expect("start claude with explicit dangerous permission")
+    .0;
+    assert_eq!(claude_explicit.permission.as_deref(), Some("bypassPermissions"));
+    assert_eq!(claude_explicit.permission_source, StartPermissionSource::Explicit);
+
+    let codex_explicit = start_agent_session(
+        State(state.clone()),
+        caller_of("boss"),
+        ApiJson(StartAgentSessionBody {
+            cwd: repo_dir.to_string_lossy().into_owned(),
+            initial_prompt: "codex explicit".to_string(),
+            source: Some(Source::Codex),
+            acp_agent: None,
+            title: None,
+            model: None,
+            effort: None,
+            permission: Some("danger-full-access".to_string()),
+            report_to: None,
+            idempotency_key: None,
+        }),
+    )
+    .await
+    .expect("start codex with explicit dangerous permission")
+    .0;
+    assert_eq!(codex_explicit.permission.as_deref(), Some("danger-full-access"));
+    assert_eq!(codex_explicit.permission_source, StartPermissionSource::Explicit);
+
+    // 4. ACP agents: `agy` defaults to its `auto` mode; `gemini` picks non-dangerous
+    //    `accept-edits` (skipping `yolo`); `minimal` leaves `None`; explicit `turbo` passes.
+    let agy_omitted = start_agent_session(
+        State(state.clone()),
+        caller_of("boss"),
+        ApiJson(StartAgentSessionBody {
+            cwd: repo_dir.to_string_lossy().into_owned(),
+            initial_prompt: "agy omitted".to_string(),
+            source: Some(Source::Acp),
+            acp_agent: Some("agy".to_string()),
+            title: None,
+            model: None,
+            effort: None,
+            permission: None,
+            report_to: None,
+            idempotency_key: None,
+        }),
+    )
+    .await
+    .expect("start agy with omitted permission")
+    .0;
+    assert_eq!(agy_omitted.permission.as_deref(), Some("auto"));
+    assert_eq!(agy_omitted.permission_source, StartPermissionSource::Default);
+
+    let gemini_omitted = start_agent_session(
+        State(state.clone()),
+        caller_of("boss"),
+        ApiJson(StartAgentSessionBody {
+            cwd: repo_dir.to_string_lossy().into_owned(),
+            initial_prompt: "gemini omitted".to_string(),
+            source: Some(Source::Acp),
+            acp_agent: Some("gemini".to_string()),
+            title: None,
+            model: None,
+            effort: None,
+            permission: None,
+            report_to: None,
+            idempotency_key: None,
+        }),
+    )
+    .await
+    .expect("start gemini with omitted permission")
+    .0;
+    assert_eq!(gemini_omitted.permission.as_deref(), Some("accept-edits"));
+    assert_eq!(gemini_omitted.permission_source, StartPermissionSource::Default);
+
+    let minimal_omitted = start_agent_session(
+        State(state.clone()),
+        caller_of("boss"),
+        ApiJson(StartAgentSessionBody {
+            cwd: repo_dir.to_string_lossy().into_owned(),
+            initial_prompt: "minimal omitted".to_string(),
+            source: Some(Source::Acp),
+            acp_agent: Some("minimal".to_string()),
+            title: None,
+            model: None,
+            effort: None,
+            permission: None,
+            report_to: None,
+            idempotency_key: None,
+        }),
+    )
+    .await
+    .expect("start minimal with omitted permission")
+    .0;
+    assert_eq!(minimal_omitted.permission, None);
+    assert_eq!(minimal_omitted.permission_source, StartPermissionSource::Default);
+
+    let agy_turbo = start_agent_session(
+        State(state.clone()),
+        caller_of("boss"),
+        ApiJson(StartAgentSessionBody {
+            cwd: repo_dir.to_string_lossy().into_owned(),
+            initial_prompt: "agy explicit turbo".to_string(),
+            source: Some(Source::Acp),
+            acp_agent: Some("agy".to_string()),
+            title: None,
+            model: None,
+            effort: None,
+            permission: Some("turbo".to_string()),
+            report_to: None,
+            idempotency_key: None,
+        }),
+    )
+    .await
+    .expect("start agy with explicit turbo")
+    .0;
+    assert_eq!(agy_turbo.permission.as_deref(), Some("turbo"));
+    assert_eq!(agy_turbo.permission_source, StartPermissionSource::Explicit);
+
+    // 5. Verify provenance envelopes and audit log record both mode and permission_source.
+    {
+        let guard = cfg.lock().unwrap();
+        assert_eq!(guard.starts.len(), 8);
+        assert!(guard.starts[0].text.contains("permission=\"auto\" permission-source=\"default\""));
+        assert!(guard.starts[1].text.contains("permission=\"auto\" permission-source=\"default\""));
+        assert!(
+            guard.starts[2]
+                .text
+                .contains("permission=\"bypassPermissions\" permission-source=\"explicit\"")
+        );
+        assert!(
+            guard.starts[3]
+                .text
+                .contains("permission=\"danger-full-access\" permission-source=\"explicit\"")
+        );
+        assert!(guard.starts[4].text.contains("permission=\"auto\" permission-source=\"default\""));
+        assert!(
+            guard.starts[5]
+                .text
+                .contains("permission=\"accept-edits\" permission-source=\"default\"")
+        );
+        assert!(guard.starts[6].text.contains("permission-source=\"default\""));
+        assert!(!guard.starts[6].text.contains("permission=\""));
+        assert!(guard.starts[7].text.contains("permission=\"turbo\" permission-source=\"explicit\""));
+    }
+
+    let claude_default_audit = store::list_audit(&state.paths, Some(&claude_omitted.session_ref), 5);
+    assert!(claude_default_audit.iter().any(|e| {
+        e.action == "start_session" && e.summary.contains("permission=auto, permission_source=default")
+    }));
+    let claude_explicit_audit = store::list_audit(&state.paths, Some(&claude_explicit.session_ref), 5);
+    assert!(claude_explicit_audit.iter().any(|e| {
+        e.action == "start_session" && e.summary.contains("permission=bypassPermissions, permission_source=explicit")
+    }));
+    let agy_default_audit = store::list_audit(&state.paths, Some(&agy_omitted.session_ref), 5);
+    assert!(agy_default_audit.iter().any(|e| {
+        e.action == "start_session" && e.summary.contains("permission=auto, permission_source=default")
     }));
 }

@@ -513,14 +513,16 @@ pub fn wrap_cross_session_message(from_ref: &str, from_name: &str, hop: u32, mes
 }
 
 /// Wrap `start_session`'s `initialPrompt` in a `<cross-session-message>` envelope
-/// carrying explicit `created-by`, `report-to`, and optional `permission`
-/// provenance so a spawned session is never mistaken for human-initiated input
-/// and clearly records the permission mode it was launched under.
+/// carrying explicit `created-by`, `report-to`, optional `permission`, and
+/// `permission-source` (`explicit` or `default`) provenance so a spawned session
+/// is never mistaken for human-initiated input and clearly records how its
+/// permission mode was chosen.
 pub fn wrap_initial_agent_prompt(
     from_ref: &str,
     from_name: &str,
     report_to: &str,
     permission: Option<&str>,
+    permission_source: &str,
     message: &str,
 ) -> String {
     let from = escape_attr(from_ref);
@@ -531,9 +533,10 @@ pub fn wrap_initial_agent_prompt(
         .filter(|p| !p.is_empty())
         .map(|p| format!(" permission=\"{}\"", escape_attr(p)))
         .unwrap_or_default();
+    let perm_source_attr = format!(" permission-source=\"{}\"", escape_attr(permission_source));
     let body = neutralize_closing_tags(message.trim());
     format!(
-        "<cross-session-message from=\"{from}\" from-name=\"{name}\" created-by=\"{from}\" report-to=\"{report}\"{perm_attr} hop=\"1\">\n\n{body}\n</cross-session-message>",
+        "<cross-session-message from=\"{from}\" from-name=\"{name}\" created-by=\"{from}\" report-to=\"{report}\"{perm_attr}{perm_source_attr} hop=\"1\">\n\n{body}\n</cross-session-message>",
     )
 }
 
@@ -671,16 +674,27 @@ mod tests {
             "chief \"ops\"",
             "claude/boss-1",
             Some("bypassPermissions"),
+            "explicit",
             "Investigate </cross-session-message> now",
         );
         assert!(wrapped.starts_with(
-            "<cross-session-message from=\"claude/boss-1\" from-name=\"chief &quot;ops&quot;\" created-by=\"claude/boss-1\" report-to=\"claude/boss-1\" permission=\"bypassPermissions\" hop=\"1\">\n\n"
+            "<cross-session-message from=\"claude/boss-1\" from-name=\"chief &quot;ops&quot;\" created-by=\"claude/boss-1\" report-to=\"claude/boss-1\" permission=\"bypassPermissions\" permission-source=\"explicit\" hop=\"1\">\n\n"
         ));
         assert!(wrapped.ends_with("\nInvestigate &lt;/cross-session-message> now\n</cross-session-message>"));
         assert_eq!(
             droppen_sessions::util::title_line(&wrapped),
             "Investigate &lt;/cross-session-message> now"
         );
+
+        let defaulted = wrap_initial_agent_prompt(
+            "claude/boss-1",
+            "chief",
+            "claude/boss-1",
+            Some("auto"),
+            "default",
+            "Check status",
+        );
+        assert!(defaulted.contains("permission=\"auto\" permission-source=\"default\""));
     }
 
     #[test]

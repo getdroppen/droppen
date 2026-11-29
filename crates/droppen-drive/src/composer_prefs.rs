@@ -56,11 +56,20 @@ pub const MAX_SESSION_ENTRIES: usize = 300;
 /// in the danger colour and will not adopt one for a session that did not pick
 /// it, and a message must not quietly make one a session's stored choice.
 /// `danger-full-access` is codex's alias for `full-access` in `codex exec`.
-const DANGEROUS_PERMISSIONS: [&str; 4] = ["bypassPermissions", "full-access", "danger-full-access", "bypass-all"];
+const DANGEROUS_PERMISSIONS: [&str; 6] = [
+    "bypassPermissions",
+    "full-access",
+    "danger-full-access",
+    "bypass-all",
+    "yolo",
+    "turbo",
+];
 
-/// Whether `permission` is one of [`DANGEROUS_PERMISSIONS`].
-fn is_dangerous(permission: &str) -> bool {
-    DANGEROUS_PERMISSIONS.contains(&permission)
+/// Whether `permission` is one of [`DANGEROUS_PERMISSIONS`], matched case-insensitively.
+pub(crate) fn is_dangerous(permission: &str) -> bool {
+    DANGEROUS_PERMISSIONS
+        .iter()
+        .any(|dangerous| dangerous.eq_ignore_ascii_case(permission))
 }
 
 /// The row the per-source defaults live in.
