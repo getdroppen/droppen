@@ -22,7 +22,7 @@ use droppen_instance::paths::Paths;
 use droppen_provider::permissions::{self, Stored as StoredPermission};
 use droppen_provider::questions::{self, Answer, Stored as StoredQuestion};
 use droppen_provider::receipts::Kind;
-use droppen_provider::{AnswerOutcome, PermissionOutcome, PermissionReply, Reply, SendOptions};
+use droppen_provider::{AnswerOutcome, PermissionOutcome, PermissionReply, Picks, Reply, SendOptions};
 use droppen_sessions::attention::seen::key_of;
 use droppen_sessions::delivery::{
     PermissionOption, PermissionOptionKind, PermissionState, QuestionState, SessionPermission, SessionQuestion,
@@ -617,6 +617,31 @@ fn live_state(status: SessionStatus, pending_permission: bool, pending_question:
     }
 }
 
+/// What a cross-session message asks of the session it goes to.
+///
+/// No setting of its own: an unset one is "as it runs", which a running
+/// process keeps through any replacement. What it does carry is the session's
+/// own composer picks, for a provider that has no process to deliver to and
+/// would otherwise start its CLI under the CLI's defaults
+/// ([`SendOptions::picks`]). Only the session's own: the source default is the
+/// latest pick from *some* session, and handing that to one that never chose
+/// it is how a bypass picked in one session reached every other (#563).
+///
+/// None of this answers anything: delivering a message never routes through
+/// `answer_question`, so it can never approve a tool permission or answer a
+/// question meant for a person.
+fn bus_send_options(drive: &crate::Drive, source: Source, id: &str) -> SendOptions {
+    let picked = drive.composer.session(source, id).unwrap_or_default();
+    SendOptions {
+        picks: Picks {
+            model: picked.model.0,
+            effort: picked.effort.0,
+            permission: picked.permission.0,
+        },
+        ..SendOptions::default()
+    }
+}
+
 fn to_peer(
     drive: &crate::Drive,
     summary: &SessionSummary,
@@ -1125,6 +1150,8 @@ pub async fn send_agent_message(
     let from_name = sender_display_name(&caller, caller_summary.as_ref());
     let wrapped = wrap_cross_session_message(&caller_ref, &from_name, hop, message);
 
+    // The target's own account, model and permission mode, untouched; see
+    // `bus_send_options`.
     let sent = match drive
         .providers
         .send_to_session(
@@ -1132,7 +1159,7 @@ pub async fn send_agent_message(
             &target_id,
             resolved.cwd(),
             &wrapped,
-            &SendOptions::default(),
+            &bus_send_options(drive, target_source, &target_id),
         )
         .await
     {

@@ -501,6 +501,20 @@ impl Probe {
         value
     }
 
+    /// A request on the agent bus from the claude session `caller`, carrying
+    /// the `rha1` token its own `droppen-agents` server would be handed.
+    pub async fn send_as_agent(&self, caller: &str, method: &str, path: &str, body: Value) -> (u16, Value) {
+        let secret = droppen_notify::notify::store::secret(&self.server.paths).await.expect("the bus's secret");
+        let token = droppen_drive::agents::mint_token_with_secret(&secret, &self.instance, droppen_sessions::Source::Claude, caller);
+        let bearer = format!("Bearer {token}");
+        let encoded = serde_json::to_vec(&body).expect("encode body");
+        let (status, raw) = self
+            .server
+            .request(method, path, &[("Content-Type", "application/json"), ("Authorization", &bearer)], &encoded)
+            .await;
+        (status, parse(&raw))
+    }
+
     /// `POST /api/uploads` with a one-field multipart body, asserting `200`
     /// and returning the `Attachment` the route answered — the path a message
     /// then attaches, exactly as the composer gets it.

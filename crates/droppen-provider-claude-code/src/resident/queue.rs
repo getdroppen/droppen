@@ -657,7 +657,11 @@ impl Driver {
     /// * the **recipe**, which is what a re-attached driver has no other way to
     ///   get: the journal remembers the settings but cannot hold an environment
     ///   (it carries the account's token), so until a message brings one the
-    ///   recovery ladder has nothing to spawn;
+    ///   recovery ladder has nothing to spawn. Equivalent only in what it
+    ///   *names*: a message that fits by naming no model, effort or permission
+    ///   mode — every cross-session message does — brings a command line without
+    ///   them, and [`Driver::relink`] fills them back in from `live` before
+    ///   anything is spawned from it;
     /// * the **fingerprint**, when the record this driver adopted predates the
     ///   field. Unknown accepted this message rather than judging it, and the
     ///   message is now the best evidence there is about what the process will
@@ -1366,7 +1370,17 @@ impl Driver {
     /// keeps the two from drifting: both have to retire the outgoing journal
     /// record, drop the outgoing sidecars, and go back to `Starting` with
     /// nothing writable until the replacement says `init`.
+    ///
+    /// Also the one place a setting the recipe leaves open is filled in from
+    /// the process being replaced, for every caller at once: a message that
+    /// named no permission mode asked for the session as it runs, not for the
+    /// CLI's default. See [`super::spawn::with_open_settings_from`].
     pub(super) async fn relink(&mut self, recipe: &Recipe, selector: Selector) -> Result<(), InjectError> {
+        let settled = match &self.live {
+            Some(live) => super::spawn::with_open_settings_from(recipe, live),
+            None => recipe.clone(),
+        };
+        let recipe = &settled;
         // Nothing is steered into a process this driver is replacing: whatever
         // was written to the outgoing one's stdin is going nowhere, and the
         // record about to be written names the *new* process. Keeping that

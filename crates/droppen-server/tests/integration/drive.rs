@@ -655,6 +655,47 @@ async fn a_send_never_overwrites_a_sessions_stored_permission() {
     probe.stop().await;
 }
 
+/// A cross-session message to a Claude session with no process starts one in
+/// the permission mode the user picked for that session.
+///
+/// The message names no settings, so that a running process keeps its own;
+/// with nothing running it is the message that starts claude, and an open
+/// permission mode was claude's `default` — a prompt for every command the
+/// user's `auto` lets through.
+#[tokio::test]
+async fn a_cross_session_message_starts_an_idle_session_in_its_picked_permission_mode() {
+    const CALLER_ID: &str = "bbbbbbbb-2222-4222-8222-bbbbbbbbbbbb";
+    let probe = Probe::start().await;
+    let workspace = probe.workspace();
+    let elsewhere = probe.home.join("elsewhere");
+    std::fs::create_dir_all(&elsewhere).expect("the caller's directory");
+    probe.seed_session(&probe.managed_root(), CALLER_ID, &elsewhere);
+    probe.seed_session(&probe.managed_root(), SESSION_ID, &workspace);
+    probe
+        .send_ok(
+            "PUT",
+            &format!("/api/composer-prefs/claude/{SESSION_ID}"),
+            json!({"permission": "auto"}),
+            200,
+        )
+        .await;
+
+    let (status, sent) = probe
+        .send_as_agent(
+            CALLER_ID,
+            "POST",
+            "/api/agents/send",
+            json!({"target": format!("claude/{SESSION_ID}"), "message": "please take a look"}),
+        )
+        .await;
+    assert_eq!(status, 200, "{sent}");
+    let spawn = probe.wait_for_spawn(&workspace).await;
+    assert_eq!(spawn.flag("--permission-mode"), Some("auto"), "the session's own pick, not claude's default");
+
+    probe.wait_for_injection("claude", SESSION_ID).await;
+    probe.stop().await;
+}
+
 /// A dangerous mode a message carries — the value the bug put in every
 /// session's next send — is never stored as the session's choice.
 #[tokio::test]

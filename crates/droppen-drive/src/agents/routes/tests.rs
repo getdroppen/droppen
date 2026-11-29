@@ -102,6 +102,12 @@ struct RecordedQuestionReply {
     by: Option<String>,
 }
 
+/// The model, effort and permission a send asked for.
+type Settings = (Option<String>, Option<String>, Option<String>);
+
+/// What a send asked for, and the picks it carried for a start.
+type Delivered = (String, Settings, droppen_provider::Picks);
+
 #[derive(Default)]
 struct HarnessConfig {
     sessions: HashMap<(Source, String), MockSession>,
@@ -114,6 +120,8 @@ struct HarnessConfig {
     spawn_creates_transcript: bool,
     spawn_agent_name: Option<String>,
     delivered_texts: Vec<(String, String)>,
+    /// What each delivered send asked for, by session.
+    delivered_settings: Vec<Delivered>,
     starts: Vec<RecordedStart>,
     permission_replies: Vec<RecordedPermissionReply>,
     question_replies: Vec<RecordedQuestionReply>,
@@ -327,6 +335,11 @@ impl Run for MockProvider {
             return Box::pin(std::future::ready(Err(InjectError::message("simulated send failure"))));
         }
         cfg.delivered_texts.push((to.id.to_string(), to.text.to_string()));
+        cfg.delivered_settings.push((
+            to.id.to_string(),
+            (to.options.model.clone(), to.options.effort.clone(), to.options.permission.clone()),
+            to.options.picks.clone(),
+        ));
         Box::pin(std::future::ready(Ok(Sent { queued: false })))
     }
     fn start<'a>(&'a self, _: &'a SpawnGate, at: StartAt<'a>) -> BoxFuture<'a, Result<String, InjectError>> {
@@ -733,6 +746,63 @@ async fn cwd_prefix_uses_path_boundaries_and_chat_targets_return_404() {
     .await
     .expect_err("chat read rejected");
     assert_eq!(read_err.status(), StatusCode::NOT_FOUND);
+}
+
+/// A cross-session message names no settings, so a running process keeps
+/// its own, and carries the session's own composer picks for a provider
+/// that has to start one. The source default is nobody's pick for the
+/// session and is never among them.
+#[tokio::test]
+async fn a_cross_session_message_carries_the_sessions_own_picks_and_names_no_settings() {
+    use droppen_provider::Picks;
+
+    let (dir, state, cfg) = build_harness();
+    for id in ["caller", "picked", "unpicked"] {
+        add_session(dir.path(), &cfg, id, SessionScope::Owned, "/repo");
+    }
+    let composer = &state.drive.composer;
+    let picks = ComposerChoice {
+        effort: Optional(Some("xhigh".into())),
+        permission: Optional(Some("auto".into())),
+        ..Default::default()
+    };
+    composer.update(Source::Claude, ModelRule::NAMED, Some("picked"), &picks).await.expect("pick");
+    // The latest pick anywhere, which `unpicked` never made.
+    let elsewhere = ComposerChoice {
+        model: Optional(Some("opus".into())),
+        permission: Optional(Some("bypassPermissions".into())),
+        ..Default::default()
+    };
+    composer.update(Source::Claude, ModelRule::NAMED, None, &elsewhere).await.expect("default");
+
+    for target in ["picked", "unpicked"] {
+        send_agent_message(
+            State(state.clone()),
+            caller_of("caller"),
+            ApiJson(SendAgentMessageBody {
+                target: format!("claude/{target}"),
+                message: "hi".to_string(),
+            }),
+        )
+        .await
+        .unwrap_or_else(|_| panic!("send to {target}"));
+    }
+    let delivered = cfg.lock().unwrap().delivered_settings.clone();
+    assert_eq!(
+        delivered,
+        vec![
+            (
+                "picked".to_string(),
+                (None, None, None),
+                Picks {
+                    model: None,
+                    effort: Some("xhigh".into()),
+                    permission: Some("auto".into()),
+                }
+            ),
+            ("unpicked".to_string(), (None, None, None), Picks::default()),
+        ]
+    );
 }
 
 #[tokio::test]

@@ -77,16 +77,7 @@ fn claude_prompt_and_attachments(text: &str, options: &SendOptions) -> (String, 
 /// [`resident::Fingerprint`] exists to compare: a message wanting a different
 /// model needs a different process, not a different argument.
 fn claude_resident_flags(paths: &Paths, options: &SendOptions) -> Vec<String> {
-    let mut args = Vec::new();
-    if let Some(model) = &options.model {
-        args.extend(["--model".to_string(), model.clone()]);
-    }
-    if let Some(effort) = &options.effort {
-        args.extend(["--effort".to_string(), effort.clone()]);
-    }
-    if let Some(permission) = &options.permission {
-        args.extend(["--permission-mode".to_string(), permission.clone()]);
-    }
+    let mut args = setting_flags(options.model.as_deref(), options.effort.as_deref(), options.permission.as_deref());
     // Where claude sends what it would otherwise have asked a terminal: back
     // down the stream, as a `control_request` the driver answers. This is what
     // makes `AskUserQuestion` exist at all for a `-p` process — and it routes
@@ -105,6 +96,69 @@ fn claude_resident_flags(paths: &Paths, options: &SendOptions) -> Vec<String> {
         args.extend(RESIDENT_DISALLOWED_TOOLS.iter().map(|tool| (*tool).to_string()));
     }
     args
+}
+
+/// `--model`, `--effort` and `--permission-mode`, for the ones that are set.
+///
+/// The head of every resident's command line, and nothing after them depends
+/// on them — which is what lets [`with_open_settings_from`] put the missing
+/// ones in front of a line that was built without them.
+fn setting_flags(model: Option<&str>, effort: Option<&str>, permission: Option<&str>) -> Vec<String> {
+    let mut args = Vec::new();
+    for (flag, value) in [("--model", model), ("--effort", effort), ("--permission-mode", permission)] {
+        if let Some(value) = value {
+            args.extend([flag.to_string(), value.to_string()]);
+        }
+    }
+    args
+}
+
+/// `recipe`, with every setting its message left open taken from `live`, the
+/// process the recipe is about to replace.
+///
+/// A send that names no model, effort or permission mode asks for the session
+/// as it runs ([`resident::Fingerprint::satisfied_by`]), and while the process
+/// lives that is honoured by simply delivering to it. A replacement is a new
+/// command line, though — an account rotation, a recovery, a restart for some
+/// other setting — and building it from such a message's recipe alone started
+/// claude with none of those flags: the CLI's own defaults. For the permission
+/// mode that is `default`, which asks about every command `auto` would have let
+/// through. The message that did it in practice was a cross-session one from
+/// the agent bus, which names no settings at all: it became the first recipe a
+/// re-attached driver held, and the next account rotation copied its argv.
+///
+/// The settings the message did name are kept, and so is everything else it
+/// carries — the login, the environment, the working directory. A chat takes
+/// no permission mode from anything; one that differs from `live` in being a
+/// chat at all is a different kind of process, and nothing is taken.
+pub(super) fn with_open_settings_from(recipe: &resident::Recipe, live: &resident::Fingerprint) -> resident::Recipe {
+    let asked = &recipe.fingerprint;
+    if asked.chat != live.chat {
+        return recipe.clone();
+    }
+    let open = |asked: &Option<String>, running: &Option<String>| match asked {
+        Some(_) => None,
+        None => running.clone(),
+    };
+    let model = open(&asked.model, &live.model);
+    let effort = open(&asked.effort, &live.effort);
+    let permission = if asked.chat { None } else { open(&asked.permission, &live.permission) };
+    let mut args = setting_flags(model.as_deref(), effort.as_deref(), permission.as_deref());
+    if args.is_empty() {
+        return recipe.clone();
+    }
+    args.extend(recipe.args.iter().cloned());
+    resident::Recipe {
+        args,
+        env: recipe.env.clone(),
+        workdir: recipe.workdir.clone(),
+        fingerprint: resident::Fingerprint {
+            model: asked.model.clone().or(model),
+            effort: asked.effort.clone().or(effort),
+            permission: asked.permission.clone().or(permission),
+            ..asked.clone()
+        },
+    }
 }
 
 /// Insert `--mcp-config <path>` ahead of `--permission-prompt-tool` so the
@@ -422,6 +476,19 @@ impl super::ClaudeCodeRuns {
     /// Hand a message to claude for an existing session.
     pub(super) async fn claude_send(self: &Arc<Self>, gate: &SpawnGate, to: SendTo<'_>) -> Result<Sent, InjectError> {
         let SendTo { id, cwd, text, options } = to;
+        // A setting this send leaves open is "as it runs" for a resident, which
+        // keeps it (see `with_open_settings_from`). With none, this send starts
+        // one, and open would be claude's own default — `default` for the
+        // permission mode, a prompt for everything `auto` lets through — so the
+        // session's picks stand in ([`SendOptions::picks`]). A resident that
+        // exits between this look and the delivery is started as before.
+        let starting;
+        let options = if self.residents.lock().expect("residents poisoned").contains_key(id) {
+            options
+        } else {
+            starting = options.starting();
+            &starting
+        };
         // Resolved before anything is built: an unusable account must not spawn.
         let (mut env, login) = self.resume_claude_env(id, options).await?;
         self.notify_decorate(id, &mut env).await;
@@ -650,6 +717,85 @@ mod tests {
         // And the attachment still reaches claude, through the prompt text the
         // driver writes rather than through a flag.
         assert!(with_claude_attachments("hello", &options).starts_with("hello\n\n[1 attached file(s)"));
+    }
+
+    /// A replacement takes what its message left open from the process it
+    /// replaces, and keeps everything the message did say — the settings it
+    /// named, its login, its environment and where it runs.
+    #[test]
+    fn a_replacement_takes_the_settings_its_message_left_open_from_the_running_process() {
+        let login = ClaudeLogin {
+            account: Some("acct-b".into()),
+            credential: Some("hash-b".into()),
+        };
+        let env = env_of(&[("CLAUDE_CODE_OAUTH_TOKEN", "token-b")]);
+        let live = resident::Fingerprint {
+            model: Some("opus".into()),
+            resolved: Some("claude-opus-5-5".into()),
+            effort: Some("xhigh".into()),
+            permission: Some("auto".into()),
+            account: Some("acct-a".into()),
+            ..Default::default()
+        };
+
+        // A cross-session message: no settings at all.
+        let bus = claude_recipe(&paths(), Some("/work"), &options(), env.clone(), login.clone());
+        let settled = with_open_settings_from(&bus, &live);
+        assert_eq!(
+            settled.args,
+            claude_resident_flags(
+                &paths(),
+                &SendOptions {
+                    model: Some("opus".into()),
+                    effort: Some("xhigh".into()),
+                    permission: Some("auto".into()),
+                    ..options()
+                }
+            ),
+            "exactly the line a send naming all three would have built"
+        );
+        assert_eq!(
+            (settled.fingerprint.model.as_deref(), settled.fingerprint.effort.as_deref(), settled.fingerprint.permission.as_deref()),
+            (Some("opus"), Some("xhigh"), Some("auto"))
+        );
+        assert_eq!(settled.fingerprint.resolved, None, "only the CLI can say what it calls the model");
+        assert_eq!(settled.fingerprint.account.as_deref(), Some("acct-b"), "the message's login, not the old process'");
+        assert_eq!(settled.fingerprint.credential.as_deref(), Some("hash-b"));
+        assert_eq!(settled.env, env);
+        assert_eq!(settled.workdir, bus.workdir);
+
+        // A message that named a setting keeps it; the rest still come along.
+        let named = SendOptions {
+            permission: Some("acceptEdits".into()),
+            ..options()
+        };
+        let named = with_open_settings_from(&claude_recipe(&paths(), None, &named, Env::new(), ClaudeLogin::default()), &live);
+        assert_eq!(named.fingerprint.permission.as_deref(), Some("acceptEdits"));
+        assert_eq!(named.fingerprint.model.as_deref(), Some("opus"));
+        assert_eq!(named.args.iter().filter(|arg| *arg == "--permission-mode").count(), 1, "{:?}", named.args);
+
+        // Nothing open, nothing to take: the recipe is the one it was.
+        let full = SendOptions {
+            model: Some("sonnet".into()),
+            effort: Some("low".into()),
+            permission: Some("plan".into()),
+            ..options()
+        };
+        let full = claude_recipe(&paths(), None, &full, Env::new(), ClaudeLogin::default());
+        let kept = with_open_settings_from(&full, &live);
+        assert_eq!((kept.args, kept.fingerprint), (full.args, full.fingerprint));
+
+        // A chat takes no permission mode from anything.
+        let chat_live = resident::Fingerprint {
+            chat: true,
+            permission: None,
+            ..live.clone()
+        };
+        let chat = claude_recipe(&paths(), None, &SendOptions { chat: true, ..options() }, Env::new(), ClaudeLogin::default());
+        let chat = with_open_settings_from(&chat, &chat_live);
+        assert_eq!(chat.fingerprint.permission, None);
+        assert!(!chat.args.contains(&"--permission-mode".to_string()), "{:?}", chat.args);
+        assert_eq!(chat.fingerprint.model.as_deref(), Some("opus"));
     }
 
     /// Both chats and sessions keep queued prompt text clean (no baked-in
