@@ -186,15 +186,24 @@ async fn an_inbox_hears_only_the_events_it_subscribed_to() {
     probe.stop().await;
 }
 
-/// Inbox → Leader → Worker, round after round, over the real bus: each round
-/// the Worker's turn ends, its receipt wakes the Leader, the Leader hands the
-/// Worker its next task, and the Leader's turn's end reaches the Inbox. A
-/// receipt is no hop, so the Leader's sends are never refused for the hops
-/// its receipts would otherwise have piled up, and the Inbox hears every round.
-/// (Four rounds: with the leader's two opening turns that is six receipts to
-/// the inbox, a pair's rate window in a minute; real rounds take longer.)
+/// How many messages wait at `session`'s resident, as `read_session` says.
+async fn queued_at(probe: &Probe, reader: &str, session: &str) -> usize {
+    let (status, read) = probe
+        .send_as_agent(reader, "GET", &format!("/api/agents/transcript?target=claude/{session}"), json!({}))
+        .await;
+    assert_eq!(status, 200, "{read}");
+    read["queuedMessages"].as_array().map_or(0, Vec::len)
+}
+
+/// R1 over the real bus: Inbox → Leader → Worker, four rounds and a last one.
+/// Each round the Worker's turn ends, its receipt starts a Leader turn, and
+/// inside that turn — held, so the test can act as the Leader's tools would —
+/// the Leader hands the Worker its next task; the Worker's next receipt queues
+/// behind it. In the last round the Leader hands out nothing. The Inbox hears
+/// the Leader's opening turn, from before it had a Worker, and then exactly
+/// once more: after the last round. The Leader's sends are never refused.
 #[tokio::test]
-async fn an_inbox_hears_from_its_leader_in_every_round_of_a_three_level_chain() {
+async fn an_inbox_hears_its_leader_once_after_the_last_round_of_a_three_level_chain() {
     let probe = Probe::start().await;
     let inbox_dir = own_dir(&probe, "inbox");
     let leader_dir = own_dir(&probe, "leader");
@@ -210,20 +219,13 @@ async fn an_inbox_hears_from_its_leader_in_every_round_of_a_three_level_chain() 
         .await;
     assert_eq!(status, 200, "{started}");
     let leader = started["id"].as_str().expect("leader id").to_string();
-    // The leader's own first turn.
     wait_for_prompts(&inbox_dir, 1).await;
 
+    plan_held_cli(&leader_dir);
     let worker = start_worker(&probe, &leader).await;
     for round in 1..=4 {
-        // The worker's turn (its start, then each task) ends: the leader hears,
-        // and its turn on that receipt ends too: the inbox hears.
+        // The leader's turn on the worker's latest receipt is running.
         wait_for_prompts(&leader_dir, round + 1).await;
-        let heard = wait_for_prompts(&inbox_dir, round + 1).await;
-        assert!(
-            heard[round].contains(&format!(" event=\"turn_end\" subject=\"claude/{leader}\"")),
-            "round {round}: {}",
-            heard[round]
-        );
         let (status, sent) = probe
             .send_as_agent(
                 &leader,
@@ -232,13 +234,30 @@ async fn an_inbox_hears_from_its_leader_in_every_round_of_a_three_level_chain() 
                 json!({ "target": format!("claude/{worker}"), "message": format!("task {round}") }),
             )
             .await;
-        assert_eq!(
-            status, 200,
-            "round {round}: the leader's send is never refused for receipts' hops: {sent}"
-        );
+        assert_eq!(status, 200, "round {round}: {sent}");
         assert_eq!(sent["hop"], 1, "the leader's streak is its own: {sent}");
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while queued_at(&probe, INBOX_ID, &leader).await < 1 {
+            assert!(std::time::Instant::now() < deadline, "round {round}: the worker's receipt never queued");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        release_turn(&leader_dir);
     }
-    let heard = wait_for_prompts(&inbox_dir, 6).await;
-    assert!(heard[5].contains(&format!(" subject=\"claude/{leader}\"")), "{}", heard[5]);
+    // The last round: the leader's turn on the fourth receipt hands out nothing.
+    wait_for_prompts(&leader_dir, 6).await;
+    assert_eq!(
+        prompts(&inbox_dir).len(),
+        1,
+        "nothing reached the inbox while the worker had work in hand"
+    );
+    release_turn(&leader_dir);
+
+    let heard = wait_for_prompts(&inbox_dir, 2).await;
+    assert!(
+        heard[1].contains(&format!(" event=\"turn_end\" subject=\"claude/{leader}\"")),
+        "{}",
+        heard[1]
+    );
+    assert_eq!(settled_prompts(&inbox_dir).await.len(), 2, "once, after the last round");
     probe.stop().await;
 }

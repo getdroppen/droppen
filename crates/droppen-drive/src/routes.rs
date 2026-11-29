@@ -401,6 +401,7 @@ async fn deliver_message(
             {
                 // A human answer clears any consecutive cross-session hop streak on this session.
                 drive.agents.reset_hops(source, &id);
+                drive.agent_status.note_user_input(source, &id, None);
                 let sent_uploads: Vec<String> = images.iter().chain(attachments.iter()).cloned().collect();
                 if !sent_uploads.is_empty() {
                     droppen_files::FileRoots::of(&drive.paths).mark_uploads_sent(&sent_uploads).await;
@@ -438,6 +439,7 @@ async fn deliver_message(
         .map_err(|error| spawn_refusal(error, "failed to start the CLI"))?;
     // A human turn clears any consecutive cross-session hop streak on this session.
     drive.agents.reset_hops(source, &id);
+    drive.agent_status.note_user_input(source, &id, qid.as_deref());
     let sent_uploads: Vec<String> = options.images.iter().chain(options.files.iter()).cloned().collect();
     if !sent_uploads.is_empty() {
         droppen_files::FileRoots::of(&drive.paths).mark_uploads_sent(&sent_uploads).await;

@@ -99,6 +99,11 @@ pub struct AgentsSettings {
     /// the sessions watching it get a `waiting` status receipt (`0` = never, default `5`).
     #[serde(default)]
     pub status_waiting_minutes: Option<u32>,
+    /// How many automatic steps — status receipts and the agent messages they
+    /// lead to — a chain may take with no person in it before Droppen stops
+    /// passing receipts on (`0` = only the per-pair rate limit, default `20`).
+    #[serde(default)]
+    pub status_receipt_max_depth: Option<u32>,
 }
 
 /// Default `start_session` hourly cap (`0` = unlimited).
@@ -109,6 +114,8 @@ pub const DEFAULT_AGENT_MAX_ACTIVE_SPAWNED: u32 = 15;
 pub const DEFAULT_AGENT_MAX_ANSWERS_PER_MINUTE: u32 = 20;
 /// Default minutes on a pending prompt before a `waiting` status receipt (`0` = never).
 pub const DEFAULT_AGENT_STATUS_WAITING_MINUTES: u32 = 5;
+/// Default depth an automatic receipt chain may reach (`0` = rate limit only).
+pub const DEFAULT_AGENT_STATUS_RECEIPT_MAX_DEPTH: u32 = 20;
 
 impl AgentsSettings {
     /// Configured per-caller hourly `start_session` cap, or `None` when unlimited.
@@ -134,6 +141,13 @@ impl AgentsSettings {
     pub fn status_waiting_after(&self) -> Option<std::time::Duration> {
         let value = self.status_waiting_minutes.unwrap_or(DEFAULT_AGENT_STATUS_WAITING_MINUTES);
         (value > 0).then(|| std::time::Duration::from_secs(u64::from(value) * 60))
+    }
+
+    /// The deepest automatic receipt chain Droppen passes on, or `None` when
+    /// only the rate limit applies.
+    pub fn status_receipt_max_depth(&self) -> Option<u32> {
+        let value = self.status_receipt_max_depth.unwrap_or(DEFAULT_AGENT_STATUS_RECEIPT_MAX_DEPTH);
+        (value > 0).then_some(value)
     }
 }
 
@@ -319,6 +333,7 @@ struct AgentsDefaults {
     max_active_spawned: u32,
     max_answers_per_minute: u32,
     status_waiting_minutes: u32,
+    status_receipt_max_depth: u32,
 }
 
 /// The numeric auth defaults, typed so the environment can override them.
@@ -358,6 +373,7 @@ impl Default for Defaults {
                 max_active_spawned: DEFAULT_AGENT_MAX_ACTIVE_SPAWNED,
                 max_answers_per_minute: DEFAULT_AGENT_MAX_ANSWERS_PER_MINUTE,
                 status_waiting_minutes: DEFAULT_AGENT_STATUS_WAITING_MINUTES,
+                status_receipt_max_depth: DEFAULT_AGENT_STATUS_RECEIPT_MAX_DEPTH,
             },
         }
     }
@@ -815,26 +831,37 @@ mod tests {
             max_active_spawned: Some(0),
             max_answers_per_minute: Some(0),
             status_waiting_minutes: Some(0),
+            status_receipt_max_depth: Some(0),
         };
         assert_eq!(unlimited.max_starts_per_hour(), None);
         assert_eq!(unlimited.max_active_spawned(), None);
         assert_eq!(unlimited.max_answers_per_minute(), None);
         assert_eq!(unlimited.status_waiting_after(), None, "0 turns waiting receipts off");
+        assert_eq!(unlimited.status_receipt_max_depth(), None, "0 leaves only the rate limit");
+        assert_eq!(default.status_receipt_max_depth(), Some(DEFAULT_AGENT_STATUS_RECEIPT_MAX_DEPTH));
 
         let capped = AgentsSettings {
             max_starts_per_hour: Some(25),
             max_active_spawned: Some(40),
             max_answers_per_minute: Some(15),
             status_waiting_minutes: Some(2),
+            status_receipt_max_depth: Some(7),
         };
         assert_eq!(capped.max_starts_per_hour(), Some(25));
         assert_eq!(capped.max_active_spawned(), Some(40));
         assert_eq!(capped.max_answers_per_minute(), Some(15));
         assert_eq!(capped.status_waiting_after(), Some(std::time::Duration::from_secs(120)));
+        assert_eq!(capped.status_receipt_max_depth(), Some(7));
 
         let value = defaults_value();
         let agents = value.get("agents").expect("agents section");
-        for key in ["max_starts_per_hour", "max_active_spawned", "max_answers_per_minute", "status_waiting_minutes"] {
+        for key in [
+            "max_starts_per_hour",
+            "max_active_spawned",
+            "max_answers_per_minute",
+            "status_waiting_minutes",
+            "status_receipt_max_depth",
+        ] {
             assert!(agents.get(key).is_some_and(Value::is_integer), "{key} is a typed integer");
         }
     }

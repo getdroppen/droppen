@@ -316,6 +316,7 @@ pub(super) async fn settle_question(
     if let Ok(result) = &settled {
         if result.delivered != QuestionDelivery::None {
             drive.agents.reset_hops(source, id);
+            drive.agent_status.note_user_input(source, id, None);
         }
         drive.injections.host.announce(source, id);
     }

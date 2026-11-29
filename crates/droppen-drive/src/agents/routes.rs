@@ -1329,6 +1329,8 @@ pub async fn send_agent_message(
             ));
         }
     };
+    // The message carries the depth of the caller's turn into the target's.
+    super::status::note_bus_input(drive, target_source, &target_id, Some(&qid), &caller_ref);
 
     let (delivery_status, steer_note) = if !sent.queued {
         (SendDeliveryStatus::Delivered, None)
@@ -1459,7 +1461,7 @@ pub async fn cancel_agent_queued_message(
         .drop_queued_message(target_source, &target_id, qid)
         .await
     {
-        QueueOutcome::Done => {}
+        QueueOutcome::Done => drive.agent_status.forget_input(&target_ref, qid),
         QueueOutcome::NoResident => {
             return Err(ApiError::not_found("this server holds no queue for that session"));
         }
@@ -2068,6 +2070,7 @@ async fn execute_start_session(
             return Err(spawn_refusal(error, "cannot start session"));
         }
     };
+    super::status::note_bus_input(drive, ctx.source, &id, options.message_id.as_deref(), &caller_ref);
 
     if let Some(ref title) = ctx.title {
         if let Err(error) = drive.titles.set(ctx.source, &id, title).await {
@@ -2157,7 +2160,12 @@ async fn execute_start_session(
         &audit_payload,
     );
     ctx.state.global.request_refresh(Some((ctx.source, &id)));
-    super::status::adopt(drive, ctx.source, &id).await;
+    // Off the response path: a first turn that hit a limit may wait for the
+    // rotation's decision.
+    tokio::spawn({
+        let (drive, source, id) = (drive.clone(), ctx.source, id.clone());
+        async move { super::status::adopt(&drive, source, &id).await }
+    });
 
     Ok(StartAgentSessionResponse {
         session_ref,
@@ -2491,6 +2499,7 @@ pub async fn answer_agent_permission(
     let permission = match outcome {
         PermissionOutcome::Delivered(permission) => {
             reservation.commit();
+            super::status::note_bus_input(drive, target_source, &target_id, None, &caller_ref);
             permission
         }
         PermissionOutcome::Resolved(permission) => {
@@ -2661,6 +2670,7 @@ pub async fn answer_agent_question(
     let question = match outcome {
         AnswerOutcome::Delivered(question) => {
             reservation.commit();
+            super::status::note_bus_input(drive, target_source, &target_id, None, &caller_ref);
             question
         }
         AnswerOutcome::Resolved(question) => {
