@@ -22,7 +22,7 @@ use droppen_instance::paths::Paths;
 use droppen_provider::permissions::{self, Stored as StoredPermission};
 use droppen_provider::questions::{self, Answer, Stored as StoredQuestion};
 use droppen_provider::receipts::Kind;
-use droppen_provider::{AnswerOutcome, PermissionOutcome, PermissionReply, Picks, Reply, SendOptions};
+use droppen_provider::{AnswerOutcome, PermissionOutcome, PermissionReply, Picks, QueueOutcome, Reply, SendOptions};
 use droppen_sessions::attention::seen::key_of;
 use droppen_sessions::delivery::{
     PermissionOption, PermissionOptionKind, PermissionState, QuestionState, SessionPermission, SessionQuestion,
@@ -32,7 +32,6 @@ use droppen_sessions::{
     chats_cwd, file_signature, ScopeFilter, SessionActivity, SessionScope, SessionStatus, SessionSummary, Source,
 };
 
-use crate::composer_prefs::is_dangerous;
 use crate::feed;
 use crate::idempotent::{self, Begun, Key};
 use crate::routes::{
@@ -40,10 +39,7 @@ use crate::routes::{
     DriveState,
 };
 
-use super::bus::{
-    wrap_cross_session_message, wrap_initial_agent_prompt, ThrottleError, MAX_ACTIVE_SPAWNED, MAX_ANSWERS_PER_MINUTE,
-    MAX_HOPS, MAX_STARTS_PER_HOUR,
-};
+use super::bus::{wrap_cross_session_message, wrap_initial_agent_prompt, ThrottleError, MAX_HOPS};
 use super::store::{self, AgentSessionMeta};
 use super::token::AgentsCaller;
 
@@ -51,6 +47,8 @@ use super::token::AgentsCaller;
 pub const AGENTS_LIST_PATH: &str = "/api/agents";
 /// Deliver a cross-session message to another session.
 pub const AGENTS_SEND_PATH: &str = "/api/agents/send";
+/// Cancel a queued cross-session message before the target session starts it.
+pub const AGENTS_QUEUE_CANCEL_PATH: &str = "/api/agents/queue/cancel";
 /// Legacy path-addressed transcript read endpoint.
 pub const AGENTS_TRANSCRIPT_PATH: &str = "/api/agents/{source}/{id}/transcript";
 /// Query-addressed transcript read endpoint supporting `<source>/<id>` and `agentName`.
@@ -207,6 +205,53 @@ pub struct ListAgentsResponse {
     pub has_more: bool,
 }
 
+/// How `send_message` should deliver a message when the target session is busy.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SendDeliveryMode {
+    /// Default: deliver immediately if idle, otherwise append to the target's queue.
+    #[default]
+    Queue,
+    /// Deliver immediately if idle; if queued behind an in-flight turn, ask the
+    /// provider to steer it ahead of the turn in flight (falls back to `queued`
+    /// with `steerNote` when the provider refuses mid-turn steering, e.g. ACP).
+    Steer,
+    /// Interrupt any in-flight turn first, then deliver the message immediately.
+    Interrupt,
+}
+
+impl SendDeliveryMode {
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::Queue => "queue",
+            Self::Steer => "steer",
+            Self::Interrupt => "interrupt",
+        }
+    }
+}
+
+/// Effective delivery outcome reported by `POST /api/agents/send`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SendDeliveryStatus {
+    /// Delivered directly to the session with no queue wait.
+    Delivered,
+    /// Queued behind an in-flight turn and steered ahead of it into the running CLI.
+    Steered,
+    /// Waiting in the target session's queue behind an in-flight turn.
+    Queued,
+}
+
+impl SendDeliveryStatus {
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::Delivered => "delivered",
+            Self::Steered => "steered",
+            Self::Queued => "queued",
+        }
+    }
+}
+
 /// Request body of `POST /api/agents/send`.
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -215,6 +260,12 @@ pub struct SendAgentMessageBody {
     pub target: String,
     /// Plain-text message to deliver.
     pub message: String,
+    /// Delivery mode when the target session is busy (`queue`, `steer`, or `interrupt`).
+    #[serde(default)]
+    pub delivery: SendDeliveryMode,
+    /// Optional explanation recorded in the audit log (recommended for `steer` and `interrupt`).
+    #[serde(default)]
+    pub reason: Option<String>,
 }
 
 /// Response of `POST /api/agents/send`.
@@ -223,12 +274,64 @@ pub struct SendAgentMessageBody {
 pub struct SendAgentMessageResponse {
     /// Always `true` on HTTP 200.
     pub accepted: bool,
-    /// Whether the message was queued behind an in-flight turn.
+    /// Whether the message is still waiting in the target's queue (`deliveryStatus == queued`).
     pub queued: bool,
+    /// Effective delivery status (`delivered`, `steered`, or `queued`).
+    pub delivery_status: SendDeliveryStatus,
+    /// Queue identifier assigned to this message (pass to `cancel_queued_message` while queued).
+    pub qid: String,
+    /// 1-based position in the target's queue when `deliveryStatus == queued`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub queue_position: Option<usize>,
+    /// Whether an in-flight turn was interrupted before delivering (`delivery == interrupt`).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub interrupted: bool,
+    /// Explanation when `delivery == steer` was refused by the provider and left queued.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub steer_note: Option<String>,
     /// Resolved target `<source>/<id>` ref.
     pub target: String,
     /// Consecutive cross-session hop count stamped on this delivery.
     pub hop: u32,
+}
+
+/// One queued message waiting on a target session, surfaced by `read_session`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentQueuedMessage {
+    /// Queue identifier (pass to `cancel_queued_message` while `steered == false`).
+    pub qid: String,
+    /// 1-based position in the queue (steered messages first, then oldest queued first).
+    pub position: usize,
+    /// Preview of the queued prompt text.
+    pub text: String,
+    /// Whether the message was already steered into the running CLI and can no longer be cancelled.
+    pub steered: bool,
+}
+
+/// Request body of `POST /api/agents/queue/cancel`.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CancelQueuedMessageBody {
+    /// Target `<source>/<id>` ref or unique Claude `agentName` / `@agentName`.
+    pub target: String,
+    /// Queue identifier returned by `send_message` or `read_session`.
+    pub qid: String,
+    /// Optional explanation recorded in the audit log.
+    #[serde(default)]
+    pub reason: Option<String>,
+}
+
+/// Response of `POST /api/agents/queue/cancel`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CancelQueuedMessageResponse {
+    /// Always `true` on HTTP 200.
+    pub cancelled: bool,
+    /// Resolved target `<source>/<id>` ref.
+    pub target: String,
+    /// Queue identifier that was removed.
+    pub qid: String,
 }
 
 /// Query parameters for `GET /api/agents/{source}/{id}/transcript`.
@@ -315,14 +418,19 @@ pub struct ReadAgentTranscriptResponse {
     pub pending_permission_count: usize,
     /// Count of currently pending questions on this session.
     pub pending_question_count: usize,
+    /// Queued messages currently waiting on this session's resident process.
+    #[serde(default)]
+    pub queued_messages: Vec<AgentQueuedMessage>,
     /// Recent trimmed transcript items in chronological order.
     pub items: Vec<AgentTranscriptItem>,
 }
 
 /// Request body of `POST /api/agents/sessions`.
 ///
-/// Intentionally omits any `permissionMode` / `permission` parameter so an
-/// agent can never escalate or bypass permissions when spawning another session.
+/// Mirrors Droppen's "New Session" UI options (`source`, `acpAgent`, `cwd`,
+/// `title`, `model`, `effort`, `permission`, `initialPrompt`). Omitted
+/// `model`/`effort`/`permission` inherit the UI's stored composer defaults for
+/// the selected CLI source.
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StartAgentSessionBody {
@@ -331,7 +439,7 @@ pub struct StartAgentSessionBody {
     /// Initial prompt wrapped in `<cross-session-message>` provenance (1..=16 KiB).
     pub initial_prompt: String,
     /// Provider source (`claude`, `codex`, `acp`). Defaults to `claude`.
-    #[serde(default)]
+    #[serde(default, alias = "provider")]
     pub source: Option<Source>,
     /// Configured ACP agent id; required when `source == acp`, refused otherwise.
     #[serde(default)]
@@ -339,12 +447,15 @@ pub struct StartAgentSessionBody {
     /// Optional display title (<= 200 characters).
     #[serde(default)]
     pub title: Option<String>,
-    /// Optional model id (validated against the provider's model rule).
+    /// Optional model id (validated against the provider's model rule; defaults to UI composer default).
     #[serde(default)]
     pub model: Option<String>,
-    /// Optional reasoning effort (validated against flag rules).
+    /// Optional reasoning effort (validated against flag rules; defaults to UI composer default).
     #[serde(default)]
     pub effort: Option<String>,
+    /// Optional permission/sandbox mode (validated against flag rules, dangerous modes allowed; defaults to UI composer default).
+    #[serde(default, alias = "permissionMode")]
+    pub permission: Option<String>,
     /// Optional session ref this session should report back to (defaults to caller ref).
     #[serde(default)]
     pub report_to: Option<String>,
@@ -375,6 +486,15 @@ pub struct StartAgentSessionResponse {
     /// Git branch, if discovered.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub git_branch: Option<String>,
+    /// Effective model id passed at launch, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// Effective reasoning effort passed at launch, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+    /// Effective permission/sandbox mode passed at launch, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub permission: Option<String>,
     /// Calling session ref recorded as creator.
     pub created_by: String,
     /// Designated reporting target ref.
@@ -1096,6 +1216,20 @@ pub async fn send_agent_message(
         )));
     }
 
+    let reason = body
+        .reason
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    if let Some(ref r) = reason {
+        if r.chars().count() > MAX_REASON_CHARS {
+            return Err(ApiError::bad_request(format!(
+                "reason exceeds the {MAX_REASON_CHARS} character limit"
+            )));
+        }
+    }
+
     let eligible_targets: Vec<&SessionSummary> = sessions.iter().filter(|s| !is_chat(&drive.paths, s)).collect();
     let all_meta = store::all_meta(&drive.paths);
     let resolved = resolve_target(drive, &body.target, &eligible_targets, &all_meta).await?;
@@ -1149,18 +1283,20 @@ pub async fn send_agent_message(
 
     let from_name = sender_display_name(&caller, caller_summary.as_ref());
     let wrapped = wrap_cross_session_message(&caller_ref, &from_name, hop, message);
+    let qid = uuid::Uuid::new_v4().to_string();
+    let interrupted = if body.delivery == SendDeliveryMode::Interrupt {
+        drive.providers.interrupt(target_source, &target_id)
+    } else {
+        false
+    };
 
     // The target's own account, model and permission mode, untouched; see
     // `bus_send_options`.
+    let mut options = bus_send_options(drive, target_source, &target_id);
+    options.message_id = Some(qid.clone());
     let sent = match drive
         .providers
-        .send_to_session(
-            target_source,
-            &target_id,
-            resolved.cwd(),
-            &wrapped,
-            &bus_send_options(drive, target_source, &target_id),
-        )
+        .send_to_session(target_source, &target_id, resolved.cwd(), &wrapped, &options)
         .await
     {
         Ok(sent) => {
@@ -1175,24 +1311,184 @@ pub async fn send_agent_message(
         }
     };
 
+    let (delivery_status, steer_note) = if !sent.queued {
+        (SendDeliveryStatus::Delivered, None)
+    } else if body.delivery == SendDeliveryMode::Steer {
+        match drive.providers.steer_queued_message(target_source, &target_id, &qid).await {
+            QueueOutcome::Done | QueueOutcome::AlreadySteered => (SendDeliveryStatus::Steered, None),
+            QueueOutcome::Unknown => (SendDeliveryStatus::Delivered, None),
+            QueueOutcome::Refused { reason } => (
+                SendDeliveryStatus::Queued,
+                Some(format!(
+                    "{reason}; message remains queued (use delivery='interrupt' to cancel the active turn first)"
+                )),
+            ),
+            QueueOutcome::NeedsRestart { .. } => (
+                SendDeliveryStatus::Queued,
+                Some("session requires a restart before steering; message remains queued".to_string()),
+            ),
+            QueueOutcome::NoResident | QueueOutcome::Unreachable => (
+                SendDeliveryStatus::Queued,
+                Some("target session resident is unavailable for steering; message remains queued".to_string()),
+            ),
+        }
+    } else {
+        (SendDeliveryStatus::Queued, None)
+    };
+    let queued = delivery_status == SendDeliveryStatus::Queued;
+    let queue_position = if queued {
+        drive.providers.resident_info(target_source, &target_id).and_then(|info| {
+            info.queued_messages
+                .iter()
+                .position(|msg| msg.id == qid)
+                .map(|idx| idx + 1)
+        })
+    } else {
+        None
+    };
+
     store::record_audit(
         &drive.paths,
         &caller_ref,
         "send_message",
         Some(&target_ref),
-        None,
-        &format!("sent cross-session message (hop {hop}, queued={})", sent.queued),
-        None,
+        Some(&qid),
+        &format!(
+            "sent cross-session message (delivery={}, status={}, hop={hop}, interrupted={interrupted})",
+            body.delivery.as_str(),
+            delivery_status.as_str(),
+        ),
+        reason.as_deref(),
         message,
     );
     state.global.request_refresh(Some((target_source, &target_id)));
-    tracing::info!(from = %caller_ref, to = %target_ref, hop, queued = sent.queued, "agents: delivered cross-session message");
+    tracing::info!(
+        from = %caller_ref,
+        to = %target_ref,
+        hop,
+        delivery = body.delivery.as_str(),
+        delivery_status = delivery_status.as_str(),
+        interrupted,
+        qid = %qid,
+        "agents: delivered cross-session message"
+    );
 
     Ok(Json(SendAgentMessageResponse {
         accepted: true,
-        queued: sent.queued,
+        queued,
+        delivery_status,
+        qid,
+        queue_position,
+        interrupted,
+        steer_note,
         target: target_ref,
         hop,
+    }))
+}
+
+/// `POST /api/agents/queue/cancel` — cancel an unsteered queued message on another owned session.
+pub async fn cancel_agent_queued_message(
+    State(state): State<DriveState>,
+    caller: AgentsCaller,
+    ApiJson(body): ApiJson<CancelQueuedMessageBody>,
+) -> Result<Json<CancelQueuedMessageResponse>, ApiError> {
+    let drive = &state.drive;
+    let bindings = drive.accounts.session_account_map().await;
+    let drivers = drive.providers.driver_states();
+    let sessions = drive
+        .transcripts
+        .list_and_filter(&drive.paths, &bindings, &drivers, None, None, ScopeFilter::Owned)
+        .await;
+
+    validate_caller(drive, &caller, Some(&sessions)).await?;
+
+    let qid = body.qid.trim();
+    if qid.is_empty() {
+        return Err(ApiError::bad_request("qid is required"));
+    }
+
+    let reason = body
+        .reason
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    if let Some(ref r) = reason {
+        if r.chars().count() > MAX_REASON_CHARS {
+            return Err(ApiError::bad_request(format!(
+                "reason exceeds the {MAX_REASON_CHARS} character limit"
+            )));
+        }
+    }
+
+    let eligible_targets: Vec<&SessionSummary> = sessions.iter().filter(|s| !is_chat(&drive.paths, s)).collect();
+    let all_meta = store::all_meta(&drive.paths);
+    let resolved = resolve_target(drive, &body.target, &eligible_targets, &all_meta).await?;
+    let target_source = resolved.source();
+    let target_id = resolved.id().to_string();
+    let target_ref = resolved.key();
+    let caller_ref = caller.key();
+
+    if target_source == caller.source() && target_id == caller.id() {
+        return Err(ApiError::bad_request(
+            "cannot cancel queued messages on your own session",
+        ));
+    }
+
+    match drive
+        .providers
+        .drop_queued_message(target_source, &target_id, qid)
+        .await
+    {
+        QueueOutcome::Done => {}
+        QueueOutcome::NoResident => {
+            return Err(ApiError::not_found("this server holds no queue for that session"));
+        }
+        QueueOutcome::Unknown => {
+            return Err(ApiError::not_found(
+                "no such queued message; it may already have started",
+            ));
+        }
+        QueueOutcome::AlreadySteered => {
+            return Err(ApiError::conflict(
+                "that message was already steered into the running session and cannot be cancelled",
+            ));
+        }
+        QueueOutcome::Refused { reason } => return Err(ApiError::conflict(reason)),
+        QueueOutcome::NeedsRestart { .. } => {
+            return Err(ApiError::conflict(
+                "target session requires a restart before modifying its queue",
+            ));
+        }
+        QueueOutcome::Unreachable => {
+            return Err(ApiError::conflict(
+                "target session is temporarily unreachable; retry shortly",
+            ));
+        }
+    }
+
+    store::record_audit(
+        &drive.paths,
+        &caller_ref,
+        "cancel_queued_message",
+        Some(&target_ref),
+        Some(qid),
+        "cancelled queued cross-session message",
+        reason.as_deref(),
+        qid,
+    );
+    state.global.request_refresh(Some((target_source, &target_id)));
+    tracing::info!(
+        caller = %caller_ref,
+        target = %target_ref,
+        qid = %qid,
+        "agents: cancelled queued message"
+    );
+
+    Ok(Json(CancelQueuedMessageResponse {
+        cancelled: true,
+        target: target_ref,
+        qid: qid.to_string(),
     }))
 }
 
@@ -1272,6 +1568,7 @@ async fn read_transcript_common(
             } else {
                 0
             };
+            let queued_messages = queued_messages_from(resident.as_ref());
             let title = drive
                 .titles
                 .read()
@@ -1296,6 +1593,7 @@ async fn read_transcript_common(
                 pending_question: pending_question_count > 0,
                 pending_permission_count,
                 pending_question_count,
+                queued_messages,
                 items: Vec::new(),
             }));
         }
@@ -1361,6 +1659,8 @@ async fn read_transcript_common(
         .iter()
         .filter(|q| q.state == QuestionState::Pending)
         .count();
+    let resident = drive.providers.resident_info(source, &id);
+    let queued_messages = queued_messages_from(resident.as_ref());
 
     Ok(Json(ReadAgentTranscriptResponse {
         target: target_ref,
@@ -1382,8 +1682,25 @@ async fn read_transcript_common(
         pending_question: pending_question_count > 0,
         pending_permission_count,
         pending_question_count,
+        queued_messages,
         items: kept_rev,
     }))
+}
+
+fn queued_messages_from(resident: Option<&droppen_sessions::ResidentInfo>) -> Vec<AgentQueuedMessage> {
+    let Some(info) = resident else {
+        return Vec::new();
+    };
+    info.queued_messages
+        .iter()
+        .enumerate()
+        .map(|(idx, msg)| AgentQueuedMessage {
+            qid: msg.id.clone(),
+            position: idx + 1,
+            text: truncate_chars(&msg.text, MAX_ITEM_CHARS),
+            steered: msg.steered,
+        })
+        .collect()
 }
 
 /// `POST /api/agents/sessions` — spawn a new owned session without escalating permissions.
@@ -1430,12 +1747,20 @@ pub async fn start_agent_session(
     let source = body
         .source
         .unwrap_or_else(|| Source::parse("claude").expect("default claude source"));
+    let model = body.model.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
+    let effort = body.effort.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
+    let permission = body
+        .permission
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
     drive.providers.check_start(source, body.acp_agent.as_deref())?;
     validate_flags(
         drive.providers.model_rule(source),
-        body.model.as_deref(),
-        body.effort.as_deref(),
-        None,
+        model.as_deref(),
+        effort.as_deref(),
+        permission.as_deref(),
     )
     .map_err(ApiError::bad_request)?;
 
@@ -1490,8 +1815,9 @@ pub async fn start_agent_session(
         initial_prompt: initial_prompt.to_string(),
         acp_agent: body.acp_agent,
         title,
-        model: body.model,
-        effort: body.effort,
+        model,
+        effort,
+        permission,
         report_to,
     };
 
@@ -1502,6 +1828,9 @@ pub async fn start_agent_session(
     let fallback_cwd = ctx.resolved_cwd.clone();
     let fallback_report_to = ctx.report_to.clone();
     let fallback_title = ctx.title.clone();
+    let fallback_model = ctx.model.clone();
+    let fallback_effort = ctx.effort.clone();
+    let fallback_permission = ctx.permission.clone();
     let namespaced = format!("agent-start:{caller_ref}:{key_raw}");
     let receipts = drive.injections.host.receipts().clone();
     let claim_key = Key {
@@ -1552,6 +1881,12 @@ pub async fn start_agent_session(
                 .or_else(|| meta.as_ref().and_then(|m| m.cwd.clone()))
                 .unwrap_or(fallback_cwd),
             git_branch: summary.and_then(|s| s.git_branch.0),
+            model: fallback_model,
+            effort: fallback_effort,
+            permission: meta
+                .as_ref()
+                .and_then(|m| m.permission.clone())
+                .or(fallback_permission),
             created_by: meta
                 .as_ref()
                 .map(|m| m.created_by.clone())
@@ -1578,6 +1913,7 @@ struct StartSessionCtx {
     title: Option<String>,
     model: Option<String>,
     effort: Option<String>,
+    permission: Option<String>,
     report_to: String,
 }
 
@@ -1624,27 +1960,38 @@ async fn execute_start_session(
     let drive = &ctx.state.drive;
     let caller_ref = ctx.caller.key();
 
-    // Non-escalation rule: inherit caller's permission mode ONLY when same
-    // source (and matching ACP agent id whenever either side names one),
-    // valid, and strictly non-dangerous. Never inherit bypass modes.
-    let caller_acp_agent = ctx.caller_summary.as_ref().and_then(|s| s.acp_agent.as_deref());
-    let same_provider_and_agent = ctx.source == ctx.caller.source()
-        && ((ctx.acp_agent.is_none() && caller_acp_agent.is_none())
-            || caller_acp_agent == ctx.acp_agent.as_deref());
-    let inherited_permission = if same_provider_and_agent {
-        drive
-            .composer
-            .session(ctx.caller.source(), ctx.caller.id())
-            .and_then(|choice| choice.permission.0)
-            .filter(|perm| {
-                !perm.is_empty() && droppen_provider::models::valid_permission(perm) && !is_dangerous(perm)
-            })
+    // Full-featured parity with Droppen's New Session UI: any valid permission
+    // mode (including dangerous modes) is accepted when explicitly provided, and
+    // omitted model/effort/permission fall back to the UI's stored composer
+    // defaults for CLI sources (ACP agents use their own per-agent defaults).
+    let model_rule = drive.providers.model_rule(ctx.source);
+    let ui_default = if ctx.acp_agent.is_none() {
+        drive.composer.read().await.defaults.get(ctx.source.as_str()).cloned()
     } else {
         None
     };
+    let effective_model = ctx.model.or_else(|| {
+        ui_default
+            .as_ref()
+            .and_then(|d| d.model.0.clone())
+            .filter(|m| !m.is_empty() && model_rule.admits(m))
+    });
+    let effective_effort = ctx.effort.or_else(|| {
+        ui_default
+            .as_ref()
+            .and_then(|d| d.effort.0.clone())
+            .filter(|e| !e.is_empty() && validate_flags(model_rule, None, Some(e), None).is_ok())
+    });
+    let effective_permission = ctx.permission.or_else(|| {
+        ui_default
+            .as_ref()
+            .and_then(|d| d.permission.0.clone())
+            .filter(|p| !p.is_empty() && droppen_provider::models::valid_permission(p))
+    });
 
     let all_meta = store::all_meta(&drive.paths);
     let active_created = count_active_spawned(drive, &caller_ref, &ctx.owned_sessions, &all_meta).await;
+    let limits = drive.agents.limits();
 
     let mut reservation = drive
         .agents
@@ -1652,22 +1999,34 @@ async fn execute_start_session(
         .map_err(|err| match err {
             ThrottleError::StartRateLimited => ApiError::new(
                 StatusCode::TOO_MANY_REQUESTS,
-                format!("start_session hourly limit ({MAX_STARTS_PER_HOUR}/hour) reached"),
+                format!(
+                    "start_session hourly limit ({}/hour) reached",
+                    limits.max_starts_per_hour.unwrap_or(0)
+                ),
             ),
             ThrottleError::ActiveSpawnLimitExceeded => ApiError::new(
                 StatusCode::TOO_MANY_REQUESTS,
-                format!("active spawned session limit ({MAX_ACTIVE_SPAWNED}) reached"),
+                format!(
+                    "active spawned session limit ({}) reached",
+                    limits.max_active_spawned.unwrap_or(0)
+                ),
             ),
             _ => ApiError::new(StatusCode::TOO_MANY_REQUESTS, "start_session rate limit reached"),
         })?;
 
     let from_name = sender_display_name(&ctx.caller, ctx.caller_summary.as_ref());
-    let wrapped = wrap_initial_agent_prompt(&caller_ref, &from_name, &ctx.report_to, &ctx.initial_prompt);
+    let wrapped = wrap_initial_agent_prompt(
+        &caller_ref,
+        &from_name,
+        &ctx.report_to,
+        effective_permission.as_deref(),
+        &ctx.initial_prompt,
+    );
 
     let options = SendOptions {
-        model: ctx.model,
-        effort: ctx.effort,
-        permission: inherited_permission.clone(),
+        model: effective_model.clone(),
+        effort: effective_effort.clone(),
+        permission: effective_permission.clone(),
         use_default_account: true,
         message_id: qid,
         acp_agent: ctx.acp_agent,
@@ -1694,10 +2053,10 @@ async fn execute_start_session(
             tracing::warn!(session = %id, %error, "agents: cannot set title on spawned session");
         }
     }
-    if let Some(permission) = inherited_permission.as_deref() {
+    if let Some(permission) = effective_permission.as_deref() {
         if let Err(error) = drive
             .composer
-            .record_start_permission(ctx.source, drive.providers.model_rule(ctx.source), &id, permission)
+            .record_start_permission(ctx.source, model_rule, &id, permission)
             .await
         {
             tracing::warn!(session = %id, %error, "agents: cannot record start permission on spawned session");
@@ -1746,19 +2105,28 @@ async fn execute_start_session(
             created_at,
             cwd: Some(ctx.resolved_cwd.clone()),
             agent_name: agent_name.clone(),
+            permission: effective_permission.clone(),
         },
     );
     reservation.commit();
 
+    let perm_label = effective_permission.as_deref().unwrap_or("default");
+    let audit_payload = format!(
+        "source={}\ncwd={}\npermission={perm_label}\nprompt={}",
+        ctx.source, ctx.resolved_cwd, ctx.initial_prompt
+    );
     store::record_audit(
         &drive.paths,
         &caller_ref,
         "start_session",
         Some(&session_ref),
         None,
-        &format!("started {} session in {}", ctx.source, ctx.resolved_cwd),
+        &format!(
+            "started {} session in {} (permission={perm_label})",
+            ctx.source, ctx.resolved_cwd
+        ),
         None,
-        &ctx.initial_prompt,
+        &audit_payload,
     );
     ctx.state.global.request_refresh(Some((ctx.source, &id)));
 
@@ -1770,6 +2138,9 @@ async fn execute_start_session(
         title: ctx.title.or(discovered_title),
         cwd: ctx.resolved_cwd,
         git_branch,
+        model: effective_model,
+        effort: effective_effort,
+        permission: effective_permission,
         created_by: caller_ref,
         report_to: ctx.report_to,
         duplicate: false,
@@ -2054,13 +2425,14 @@ pub async fn answer_agent_permission(
         (false, reject_id)
     };
 
+    let answer_cap = drive.agents.limits().max_answers_per_minute.unwrap_or(0);
     let reservation = drive
         .agents
         .reserve_answer(&caller_ref, Instant::now())
         .map_err(|_| {
             ApiError::new(
                 StatusCode::TOO_MANY_REQUESTS,
-                format!("agent answer rate limit ({MAX_ANSWERS_PER_MINUTE}/minute) reached"),
+                format!("agent answer rate limit ({answer_cap}/minute) reached"),
             )
         })?;
 
@@ -2234,13 +2606,14 @@ pub async fn answer_agent_question(
     });
     questions::check_answer_size(&delivered_answer).map_err(ApiError::bad_request)?;
 
+    let answer_cap = drive.agents.limits().max_answers_per_minute.unwrap_or(0);
     let reservation = drive
         .agents
         .reserve_answer(&caller_ref, Instant::now())
         .map_err(|_| {
             ApiError::new(
                 StatusCode::TOO_MANY_REQUESTS,
-                format!("agent answer rate limit ({MAX_ANSWERS_PER_MINUTE}/minute) reached"),
+                format!("agent answer rate limit ({answer_cap}/minute) reached"),
             )
         })?;
 
