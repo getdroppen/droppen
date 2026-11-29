@@ -224,7 +224,7 @@ export function Composer({
 
   // The models offered are the ones the account this session is *bound to* may
   // run — the same value `ComposerQuota` below is given, for the same reason.
-  const choice = useComposerChoice(source, id, detail.cliChoice, detail.account?.id ?? null, undefined, detail.summary.acpAgent);
+  const choice = useComposerChoice(source, id, detail.cliChoice, detail.account?.id ?? null, undefined, detail.summary.acpAgent, detail.summary.resident?.turbo ?? null);
   const { activeModel, activeEffort, activePermission } = choice;
   // Without the machine's own state (`useMachineStateIn`) what the session
   // last ran with is not known, and the choice above stands on the defaults.

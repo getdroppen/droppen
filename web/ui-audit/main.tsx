@@ -24,7 +24,9 @@
  * each Start at Login state: `desktop-app.tsx`), `?fixture=welcome` (the
  * desktop app's first-run guide and its server's setup page, on each system
  * the app runs on: `welcome.tsx`) or `?fixture=updates` (the desktop app's
- * update page where it cannot update itself, `&place=`: `updates.tsx`), plus
+ * update page where it cannot update itself, `&place=`: `updates.tsx`),
+ * `?fixture=acp-permission` (an ACP session's composer and its permission
+ * modes, `&permission=` the session's pick: `acp-permission.tsx`), plus
  * `?theme=dark`. `?fixture=session-audit` is a synthetic transcript for
  * display audits (wide table and code, a failed step, statuses, a question,
  * compaction, an interruption, a cross-session title) with `&phase=after` and
@@ -87,6 +89,7 @@ import { AgentsTabStrip } from "@/features/settings/agents/agents-section";
 import { acpStatus, acpSignal, type AcpCheck } from "@/features/settings/agents/agents-tabs";
 import { SettingRow, SettingsSection } from "@/features/settings/layout";
 import { applyLanguage, type LanguagePref } from "@/i18n";
+import { mountAcpPermission } from "./acp-permission";
 import { mountDesktopApp } from "./desktop-app";
 import { mountSessionList } from "./session-list";
 import { mountUpdates } from "./updates";
@@ -1517,6 +1520,8 @@ function LandingFixture() {
 // language.
 if (fixture === "new-chat") {
   await mountNewChat();
+} else if (fixture === "acp-permission") {
+  await mountAcpPermission(query);
 } else if (fixture === "session-list") {
   await mountSessionList();
 } else if (fixture === "cloud-bar") {

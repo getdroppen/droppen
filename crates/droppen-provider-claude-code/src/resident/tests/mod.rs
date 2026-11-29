@@ -693,6 +693,7 @@ async fn the_registry_reads_claude_code_s_runs_for_the_list_and_the_boot_pass() 
         question: None,
         permission: None,
         model: None,
+        turbo: None,
     }));
     claude.residents.lock().expect("residents").insert(HELD.to_string(), Handle { tx, shared });
 

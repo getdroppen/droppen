@@ -1,4 +1,4 @@
-import { ArrowRightIcon, WarningIcon } from "@phosphor-icons/react";
+import { ArrowRightIcon, LightningIcon, WarningIcon } from "@phosphor-icons/react";
 import { useTranslation } from "react-i18next";
 import type { components } from "@/api/schema";
 import { Markdown } from "@/components/markdown";
@@ -149,6 +149,29 @@ export function ModelFallbackNotice({
         </>
       )}
       <span className="min-w-0 truncate font-bold">{fallback.to}</span>
+    </div>
+  );
+}
+
+/**
+ * The session's agent process going into Turbo — it runs with the agent's own
+ * skip-all-permissions flag from here — or out of it (`turbo`). Going in is
+ * drawn in the danger colour, as Turbo is in the composer; coming out, muted.
+ * In the page's language; the flag is the agent's own spelling.
+ */
+export function TurboNotice({ change, rowClass }: { change: NonNullable<TranscriptItem["turbo"]>; rowClass: string }) {
+  const { t } = useTranslation();
+  return (
+    <div
+      data-turbo={change.on ? "on" : "off"}
+      data-signal={change.on ? "danger" : undefined}
+      className={cn(rowClass, "flex min-w-0 items-center gap-1.5 font-mono text-2xs", change.on ? "text-danger" : "text-muted")}
+    >
+      <LightningIcon className="size-3 shrink-0" />
+      <span className="shrink-0">{change.on ? t("Turbo on") : t("Turbo off")}</span>
+      <span className={cn("min-w-0 truncate", change.on ? "text-danger/70" : "text-faint")}>
+        {change.on && change.mode ? `${change.flag} + mode ${change.mode}` : change.flag}
+      </span>
     </div>
   );
 }

@@ -2,8 +2,8 @@
 //!
 //! Spawned as a child by ACP agents, Claude Code, or Codex to expose Droppen's
 //! local cross-session agent bus (`list_agents`, `send_message`,
-//! `cancel_queued_message`, `read_session`, `start_session`, `list_pending`,
-//! `answer_permission`, `answer_question`).
+//! `cancel_queued_message`, `read_session`, `start_session`, `archive_session`,
+//! `unarchive_session`, `list_pending`, `answer_permission`, `answer_question`).
 //! Stdout carries nothing but line-delimited JSON-RPC 2.0 frames; no logs or
 //! diagnostics are ever written there.
 
@@ -20,7 +20,8 @@ use droppen_base::process_env::{AGENTS_CONFIG_ENV, AGENTS_TOKEN_ENV, AGENTS_URL_
 
 use super::routes::{
     AGENTS_LIST_PATH, AGENTS_PENDING_PATH, AGENTS_PERMISSIONS_ANSWER_PATH, AGENTS_QUESTIONS_ANSWER_PATH,
-    AGENTS_QUEUE_CANCEL_PATH, AGENTS_SEND_PATH, AGENTS_SESSIONS_PATH, AGENTS_TRANSCRIPT_QUERY_PATH,
+    AGENTS_QUEUE_CANCEL_PATH, AGENTS_SEND_PATH, AGENTS_SESSIONS_ARCHIVE_PATH, AGENTS_SESSIONS_PATH,
+    AGENTS_SESSIONS_UNARCHIVE_PATH, AGENTS_TRANSCRIPT_QUERY_PATH,
 };
 use super::token::MCP_SERVER_NAME;
 
@@ -188,6 +189,7 @@ struct ListAgentsArgs {
     updated_since: Option<String>,
     activity: Option<String>,
     include_external: Option<bool>,
+    include_archived: Option<bool>,
     offset: Option<u64>,
     limit: Option<u64>,
 }
@@ -241,6 +243,23 @@ struct StartSessionArgs {
     report_to: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     idempotency_key: Option<String>,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ArchiveSessionArgs {
+    target: String,
+    reason: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    force: Option<bool>,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct UnarchiveSessionArgs {
+    target: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    reason: Option<String>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -589,6 +608,7 @@ fn tool_definitions() -> Vec<ToolDef> {
                     "updatedSince": { "type": "string", "description": "Optional ISO-8601 / RFC-3339 lower bound on updatedAt." },
                     "activity": { "type": "string", "enum": ["working", "queued", "background", "idle"], "description": "Optional activity filter." },
                     "includeExternal": { "type": "boolean", "description": "Include read-only external (non-chat) sessions started outside Droppen (default false)." },
+                    "includeArchived": { "type": "boolean", "description": "Include archived sessions (marked with archived: true; default false)." },
                     "offset": { "type": "integer", "minimum": 0, "description": "Pagination offset (default 0)." },
                     "limit": { "type": "integer", "minimum": 1, "maximum": 200, "description": "Maximum number of sessions to return (default 50, max 200)." }
                 }
@@ -651,6 +671,31 @@ fn tool_definitions() -> Vec<ToolDef> {
                     "permission": { "type": "string", "description": "Optional permission/sandbox mode (e.g. 'auto', 'acceptEdits', 'plan', 'dontAsk', 'bypassPermissions', 'read-only', 'full-access', 'danger-full-access', 'bypass-all', or an ACP agent permission mode id). When omitted, defaults to the provider's safe 'auto' mode (Claude 'auto', Codex 'auto'/workspace-write, ACP agent's 'auto' or closest non-dangerous auto-edit mode) and never inherits UI defaults." },
                     "reportTo": { "type": "string", "description": "Optional session ref the new session should report back to (defaults to caller ref)." },
                     "idempotencyKey": { "type": "string", "description": "Optional caller-scoped idempotency key to prevent duplicate starts on retries." }
+                }
+            }),
+        },
+        ToolDef {
+            name: "archive_session",
+            description: "Archive any owned non-chat Droppen session (matching the UI Archive action). Refuses self-archiving (400) and refuses sessions that are running, have queued messages, or have pending permissions/questions (409) unless force=true (which interrupts first and clears queued messages). Recorded in agent_audit_log with caller, target, reason, and force.",
+            input_schema: json!({
+                "type": "object",
+                "required": ["target", "reason"],
+                "properties": {
+                    "target": { "type": "string", "description": "Target session ref ('<source>/<id>') or unique Claude agentName / @agentName." },
+                    "reason": { "type": "string", "description": "Required explanation for archiving (1..=1000 chars), recorded in agent_audit_log." },
+                    "force": { "type": "boolean", "description": "Optional (default false): interrupt an active turn and clear queued messages before archiving." }
+                }
+            }),
+        },
+        ToolDef {
+            name: "unarchive_session",
+            description: "Restore an archived owned non-chat Droppen session back to the active session list. Recorded in agent_audit_log.",
+            input_schema: json!({
+                "type": "object",
+                "required": ["target"],
+                "properties": {
+                    "target": { "type": "string", "description": "Target archived session ref ('<source>/<id>') or unique Claude agentName / @agentName." },
+                    "reason": { "type": "string", "description": "Optional explanation recorded in agent_audit_log (max 1000 chars)." }
                 }
             }),
         },
@@ -748,6 +793,9 @@ async fn call_tool(
             if let Some(include_external) = args.include_external {
                 params.push(("includeExternal", include_external.to_string()));
             }
+            if let Some(include_archived) = args.include_archived {
+                params.push(("includeArchived", include_archived.to_string()));
+            }
             if let Some(offset) = args.offset {
                 params.push(("offset", offset.to_string()));
             }
@@ -798,6 +846,22 @@ async fn call_tool(
                 Err(error) => return ToolCallResult::text(format!("invalid arguments: {error}"), true),
             };
             let url = format!("{base_url}{AGENTS_SESSIONS_PATH}");
+            execute_request(client.post(&url).bearer_auth(token).json(&args)).await
+        }
+        "archive_session" => {
+            let args: ArchiveSessionArgs = match serde_json::from_value(args) {
+                Ok(parsed) => parsed,
+                Err(error) => return ToolCallResult::text(format!("invalid arguments: {error}"), true),
+            };
+            let url = format!("{base_url}{AGENTS_SESSIONS_ARCHIVE_PATH}");
+            execute_request(client.post(&url).bearer_auth(token).json(&args)).await
+        }
+        "unarchive_session" => {
+            let args: UnarchiveSessionArgs = match serde_json::from_value(args) {
+                Ok(parsed) => parsed,
+                Err(error) => return ToolCallResult::text(format!("invalid arguments: {error}"), true),
+            };
+            let url = format!("{base_url}{AGENTS_SESSIONS_UNARCHIVE_PATH}");
             execute_request(client.post(&url).bearer_auth(token).json(&args)).await
         }
         "list_pending" => {
@@ -897,15 +961,16 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn stdio_mcp_handles_handshake_and_proxies_all_eight_tools_over_loopback() {
+    async fn stdio_mcp_handles_handshake_and_proxies_all_ten_tools_over_loopback() {
         let app = Router::new()
             .route(
                 "/api/agents",
-                get(|headers: gotcha::axum::http::HeaderMap| async move {
+                get(|headers: gotcha::axum::http::HeaderMap, Query(q): Query<HashMap<String, String>>| async move {
                     assert_eq!(
                         headers.get("authorization").and_then(|v| v.to_str().ok()),
                         Some("Bearer rha1.test-token")
                     );
+                    assert_eq!(q.get("includeArchived").map(String::as_str), Some("true"));
                     Json(json!({
                         "self": { "ref": "acp/s1" },
                         "agents": [{ "ref": "claude/c1" }],
@@ -958,6 +1023,23 @@ mod tests {
                 }),
             )
             .route(
+                "/api/agents/sessions/archive",
+                post(|Json(body): Json<Value>| async move {
+                    assert_eq!(body["target"], "worker-a");
+                    assert_eq!(body["reason"], "task complete");
+                    assert_eq!(body["force"], true);
+                    Json(json!({ "archived": true, "target": "claude/c1", "force": true, "interrupted": true }))
+                }),
+            )
+            .route(
+                "/api/agents/sessions/unarchive",
+                post(|Json(body): Json<Value>| async move {
+                    assert_eq!(body["target"], "claude/c1");
+                    assert_eq!(body["reason"], "reopen for follow-up");
+                    Json(json!({ "unarchived": true, "target": "claude/c1" }))
+                }),
+            )
+            .route(
                 "/api/agents/pending",
                 get(|| async move { Json(json!({ "permissions": [], "questions": [], "total": 0 })) }),
             )
@@ -988,25 +1070,27 @@ mod tests {
             json!({"jsonrpc":"2.0","id":2,"method":"initialize","params":{"protocolVersion":"2025-11-25"}}).to_string(),
             json!({"jsonrpc":"2.0","method":"notifications/initialized","params":{}}).to_string(),
             json!({"jsonrpc":"2.0","id":3,"method":"tools/list","params":{}}).to_string(),
-            json!({"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"list_agents","arguments":{"needsUser":true,"limit":100}}}).to_string(),
+            json!({"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"list_agents","arguments":{"needsUser":true,"includeArchived":true,"limit":100}}}).to_string(),
             json!({"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"send_message","arguments":{"target":"worker-a","message":"switch plan","delivery":"steer","reason":"updated spec"}}}).to_string(),
             json!({"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"cancel_queued_message","arguments":{"target":"worker-a","qid":"q-999","reason":"obsolete"}}}).to_string(),
             json!({"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"read_session","arguments":{"target":"worker-a"}}}).to_string(),
             json!({"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"start_session","arguments":{"cwd":"/repo","initialPrompt":"do work"}}}).to_string(),
-            json!({"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"list_pending","arguments":{}}}).to_string(),
-            json!({"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"answer_permission","arguments":{"target":"worker-a","requestId":"p1","decision":"allow","reason":"safe test"}}}).to_string(),
-            json!({"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"answer_question","arguments":{"target":"worker-a","requestId":"q1","response":"Option A","reason":"user approved"}}}).to_string(),
+            json!({"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"archive_session","arguments":{"target":"worker-a","reason":"task complete","force":true}}}).to_string(),
+            json!({"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"unarchive_session","arguments":{"target":"claude/c1","reason":"reopen for follow-up"}}}).to_string(),
+            json!({"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"list_pending","arguments":{}}}).to_string(),
+            json!({"jsonrpc":"2.0","id":12,"method":"tools/call","params":{"name":"answer_permission","arguments":{"target":"worker-a","requestId":"p1","decision":"allow","reason":"safe test"}}}).to_string(),
+            json!({"jsonrpc":"2.0","id":13,"method":"tools/call","params":{"name":"answer_question","arguments":{"target":"worker-a","requestId":"q1","response":"Option A","reason":"user approved"}}}).to_string(),
         ];
         let joined = format!("{}\n", inputs.join("\n"));
         let lines = run_framed_lines(joined.as_bytes(), MAX_LINE_BYTES, &format!("http://{addr}")).await;
         server.abort();
 
-        assert_eq!(lines.len(), 11, "notification produces no response");
+        assert_eq!(lines.len(), 13, "notification produces no response");
         assert_eq!(lines[0]["id"], 1);
         assert_eq!(lines[1]["result"]["protocolVersion"], "2025-11-25");
         assert_eq!(lines[1]["result"]["serverInfo"]["name"], "droppen-agents");
         let tools = lines[2]["result"]["tools"].as_array().expect("tools array");
-        assert_eq!(tools.len(), 8);
+        assert_eq!(tools.len(), 10);
         let names: Vec<&str> = tools.iter().filter_map(|t| t["name"].as_str()).collect();
         assert_eq!(
             names,
@@ -1016,12 +1100,16 @@ mod tests {
                 "cancel_queued_message",
                 "read_session",
                 "start_session",
+                "archive_session",
+                "unarchive_session",
                 "list_pending",
                 "answer_permission",
                 "answer_question",
             ]
         );
-        // Verify send_message exposes delivery & reason and start_session exposes full New Session options.
+        // Verify list_agents exposes includeArchived, send_message exposes delivery & reason,
+        // start_session exposes full New Session options, and archive_session exposes reason & force.
+        assert!(tools[0]["inputSchema"]["properties"].get("includeArchived").is_some());
         let send_props = &tools[1]["inputSchema"]["properties"];
         assert!(send_props.get("delivery").is_some());
         assert!(send_props.get("reason").is_some());
@@ -1029,8 +1117,11 @@ mod tests {
         assert!(start_props.get("permission").is_some());
         assert!(start_props.get("model").is_some());
         assert!(start_props.get("effort").is_some());
+        let archive_props = &tools[5]["inputSchema"]["properties"];
+        assert!(archive_props.get("reason").is_some());
+        assert!(archive_props.get("force").is_some());
 
-        for (offset, line) in lines[3..11].iter().enumerate() {
+        for (offset, line) in lines[3..13].iter().enumerate() {
             let idx = offset + 3;
             assert_eq!(line["result"]["isError"], false, "line {idx}: {line}");
         }
@@ -1038,6 +1129,8 @@ mod tests {
         assert!(lines[4]["result"]["content"][0]["text"].as_str().unwrap().contains("steered"));
         assert!(lines[5]["result"]["content"][0]["text"].as_str().unwrap().contains("q-999"));
         assert!(lines[7]["result"]["content"][0]["text"].as_str().unwrap().contains("claude/new-1"));
+        assert!(lines[8]["result"]["content"][0]["text"].as_str().unwrap().contains("\"archived\":true"));
+        assert!(lines[9]["result"]["content"][0]["text"].as_str().unwrap().contains("\"unarchived\":true"));
     }
 
     #[tokio::test]
@@ -1142,7 +1235,7 @@ mod tests {
         .unwrap();
         assert_eq!(init["result"]["serverInfo"]["name"], "droppen-agents");
         let list = serde_json::to_value(dispatch(&client, &creds, json!(2), "tools/list", json!({})).await).unwrap();
-        assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 8);
+        assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 10);
 
         let before = serde_json::to_value(
             dispatch(&client, &creds, json!(3), "tools/call", json!({ "name": "list_agents", "arguments": {} })).await,

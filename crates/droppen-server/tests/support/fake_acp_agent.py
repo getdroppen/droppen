@@ -30,9 +30,21 @@ import sys
 import threading
 import time
 
-# Started with the arguments the settings give it, and only those.
-if sys.argv[1:] != ["--acp", "--stdio"]:
+# Started with the arguments the settings give it, and only those — or with
+# Turbo's skip-all flag after them, which Droppen adds for a session in Turbo
+# when the stand-in is configured as `agy`. Every start is appended to
+# `$FAKE_AGENT_SPAWNS`, when set, with its arguments and working directory;
+# `FAKE_AGENT_FAIL_WITH_FLAG=1` makes a start with the flag fail, and
+# `FAKE_AGENT_SLOW_WITH_FLAG=<seconds>` makes one take that long to answer
+# `initialize`. `FAKE_AGENT_REFUSE=<configId>=<value>,...` refuses those switches.
+SKIP_FLAG = "--dangerously-skip-permissions"
+if sys.argv[1:] not in (["--acp", "--stdio"], ["--acp", "--stdio", SKIP_FLAG]):
     sys.exit(2)
+if os.environ.get("FAKE_AGENT_SPAWNS"):
+    with open(os.environ["FAKE_AGENT_SPAWNS"], "a") as out:
+        out.write(json.dumps({"argv": sys.argv[1:], "cwd": os.getcwd(), "mark": os.environ.get("FAKE_AGENT_MARK")}) + "\n")
+if SKIP_FLAG in sys.argv and os.environ.get("FAKE_AGENT_FAIL_WITH_FLAG") == "1":
+    sys.exit(3)
 
 # A plugin that prints to the wrong stream: not the protocol, and the client
 # has to read past it.
@@ -86,6 +98,9 @@ def pauses(variable):
 
 slow = pauses("FAKE_AGENT_SLOW")
 deaf = pauses("FAKE_AGENT_DEAF")
+if SKIP_FLAG in sys.argv and os.environ.get("FAKE_AGENT_SLOW_WITH_FLAG"):
+    slow["initialize"] = float(os.environ["FAKE_AGENT_SLOW_WITH_FLAG"])
+refused = {tuple(pair.split("=", 1)) for pair in os.environ.get("FAKE_AGENT_REFUSE", "").split(",") if "=" in pair}
 
 
 def session_state(session):
@@ -258,7 +273,7 @@ for raw in sys.stdin:
         if not NO_MODES and not LEGACY_MODES:
             allowed["mode"] = [v for v, _ in MODES]
         choices = allowed.get(config)
-        if choices is None or value not in choices:
+        if choices is None or value not in choices or (config, value) in refused:
             emit({"jsonrpc": "2.0", "id": request["id"], "error": {"code": -32602, "message": f"invalid {config}: {value}"}})
         else:
             session_state(session)[config] = value

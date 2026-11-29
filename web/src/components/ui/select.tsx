@@ -142,8 +142,8 @@ export function glyphValue(options: readonly { value: string; label: string; gly
   };
 }
 
-export function useStableOptions<T extends { value: string; label: string; disabled?: boolean; glyph?: Glyph }>(options: readonly T[]): readonly T[] {
-  const key = options.map((o) => `${o.value}\u0000${o.label}\u0000${o.disabled ? 1 : 0}\u0000${o.glyph?.id ?? ""}`).join("\u0001");
+export function useStableOptions<T extends { value: string; label: string; disabled?: boolean; glyph?: Glyph; hint?: string; about?: string }>(options: readonly T[]): readonly T[] {
+  const key = options.map((o) => `${o.value}\u0000${o.label}\u0000${o.disabled ? 1 : 0}\u0000${o.glyph?.id ?? ""}\u0000${o.hint ?? ""}\u0000${o.about ?? ""}`).join("\u0001");
   return useMemo(() => options, [key]);
 }
 

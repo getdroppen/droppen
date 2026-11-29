@@ -139,8 +139,13 @@ struct MockReader {
 
 impl MockReader {
     fn summary(&self, id: &str) -> Option<SessionSummary> {
+        self.summary_filtered(id, false)
+    }
+
+    fn summary_filtered(&self, id: &str, only_archived: bool) -> Option<SessionSummary> {
         let cfg = self.cfg.lock().unwrap();
-        if cfg.archived.contains(&(self.source, id.to_string())) {
+        let is_archived = cfg.archived.contains(&(self.source, id.to_string()));
+        if is_archived != only_archived {
             return None;
         }
         let s = cfg.sessions.get(&(self.source, id.to_string()))?;
@@ -196,6 +201,22 @@ impl Transcripts for MockReader {
             .map(|(_, id)| id.clone())
             .collect();
         let out = ids.into_iter().filter_map(|id| self.summary(&id)).collect();
+        Box::pin(std::future::ready(out))
+    }
+    fn list_archived<'a>(&'a self, _: &'a Paths, _: &'a BTreeMap<String, String>) -> BoxFuture<'a, Vec<SessionSummary>> {
+        let ids: Vec<String> = self
+            .cfg
+            .lock()
+            .unwrap()
+            .sessions
+            .keys()
+            .filter(|(src, _)| *src == self.source)
+            .map(|(_, id)| id.clone())
+            .collect();
+        let out = ids
+            .into_iter()
+            .filter_map(|id| self.summary_filtered(&id, true))
+            .collect();
         Box::pin(std::future::ready(out))
     }
     fn find<'a>(&'a self, _: &'a Paths, id: &'a str) -> BoxFuture<'a, Option<SessionSummary>> {
@@ -322,6 +343,8 @@ impl Models for MockProvider {
                     .map(|id| PermissionModeInfo {
                         id: id.clone(),
                         label: Optional(None),
+                        description: Optional(None),
+                        dangerous: Optional(droppen_provider::models::is_dangerous_permission(id).then_some(true)),
                     })
                     .collect();
                 return Box::pin(std::future::ready(Ok(ModelList {
@@ -450,6 +473,7 @@ impl Run for MockProvider {
                 question: None,
                 permission: None,
                 model: None,
+                turbo: None,
             }
         })
     }
@@ -578,8 +602,27 @@ impl Run for MockProvider {
             false
         }
     }
-    fn archive<'a>(&'a self, _: &'a SpawnGate, _: &'a str) -> BoxFuture<'a, Result<(), String>> {
+    fn archive<'a>(&'a self, _: &'a SpawnGate, id: &'a str) -> BoxFuture<'a, Result<(), String>> {
+        let mut cfg = self.cfg.lock().unwrap();
+        let key = (self.source, id.to_string());
+        if cfg.busy_sessions.contains(&key)
+            || cfg.queues.get(&key).is_some_and(|q| !q.is_empty())
+        {
+            return Box::pin(std::future::ready(Err(
+                "session is running or has queued messages".to_string(),
+            )));
+        }
+        cfg.archived.insert(key);
         Box::pin(std::future::ready(Ok(())))
+    }
+    fn unarchive<'a>(&'a self, _: &'a SpawnGate, id: &'a str) -> BoxFuture<'a, Result<(), String>> {
+        let mut cfg = self.cfg.lock().unwrap();
+        let key = (self.source, id.to_string());
+        if cfg.archived.remove(&key) {
+            Box::pin(std::future::ready(Ok(())))
+        } else {
+            Box::pin(std::future::ready(Err("session is not archived".to_string())))
+        }
     }
 }
 
@@ -2240,7 +2283,8 @@ async fn start_session_defaults_to_auto_never_inherits_dangerous_default_and_aud
         let mut guard = cfg.lock().unwrap();
         guard.acp_permissions.insert(
             "agy".to_string(),
-            vec!["default".into(), "accept-edits".into(), "auto".into(), "plan".into()],
+            // Turbo last, as the ACP provider appends it for agy (#735).
+            vec!["default".into(), "accept-edits".into(), "auto".into(), "plan".into(), "turbo".into()],
         );
         guard.acp_permissions.insert(
             "gemini".to_string(),
@@ -2508,5 +2552,280 @@ async fn start_session_defaults_to_auto_never_inherits_dangerous_default_and_aud
     let agy_default_audit = store::list_audit(&state.paths, Some(&agy_omitted.session_ref), 5);
     assert!(agy_default_audit.iter().any(|e| {
         e.action == "start_session" && e.summary.contains("permission=auto, permission_source=default")
+    }));
+}
+
+#[tokio::test]
+async fn archive_and_unarchive_session_enforce_guardrails_list_archived_and_audit() {
+    let (dir, state, cfg) = build_harness();
+    add_session(dir.path(), &cfg, "boss", SessionScope::Owned, "/repo");
+    add_session_full(
+        dir.path(),
+        &cfg,
+        Source::Claude,
+        "peer-idle",
+        SessionScope::Owned,
+        "/repo",
+        Some("worker-idle"),
+        SessionStatus::Idle,
+        "2026-10-10T01:00:00.000Z",
+    );
+    add_session_full(
+        dir.path(),
+        &cfg,
+        Source::Claude,
+        "peer-busy",
+        SessionScope::Owned,
+        "/repo",
+        Some("worker-busy"),
+        SessionStatus::Idle,
+        "2026-10-10T02:00:00.000Z",
+    );
+    add_session_full(
+        dir.path(),
+        &cfg,
+        Source::Claude,
+        "peer-pending",
+        SessionScope::Owned,
+        "/repo",
+        Some("worker-pending"),
+        SessionStatus::Idle,
+        "2026-10-10T03:00:00.000Z",
+    );
+    add_session(dir.path(), &cfg, "ext-1", SessionScope::External, "/repo");
+
+    // 1. Self-archiving is rejected with 400 Bad Request.
+    let self_err = archive_agent_session(
+        State(state.clone()),
+        caller_of("boss"),
+        ApiJson(ArchiveAgentSessionBody {
+            target: "claude/boss".to_string(),
+            reason: "clean up".to_string(),
+            force: false,
+        }),
+    )
+    .await
+    .expect_err("self archive rejected");
+    assert_eq!(self_err.status(), StatusCode::BAD_REQUEST);
+
+    // Empty reason is rejected with 400 Bad Request.
+    let no_reason = archive_agent_session(
+        State(state.clone()),
+        caller_of("boss"),
+        ApiJson(ArchiveAgentSessionBody {
+            target: "claude/peer-idle".to_string(),
+            reason: "   ".to_string(),
+            force: false,
+        }),
+    )
+    .await
+    .expect_err("empty reason rejected");
+    assert_eq!(no_reason.status(), StatusCode::BAD_REQUEST);
+
+    // External session cannot be archived (404).
+    let ext_err = archive_agent_session(
+        State(state.clone()),
+        caller_of("boss"),
+        ApiJson(ArchiveAgentSessionBody {
+            target: "claude/ext-1".to_string(),
+            reason: "cannot touch external".to_string(),
+            force: false,
+        }),
+    )
+    .await
+    .expect_err("external session rejected");
+    assert_eq!(ext_err.status(), StatusCode::NOT_FOUND);
+
+    // 2. Normal archive of any owned session (not created by caller) succeeds.
+    let archived = archive_agent_session(
+        State(state.clone()),
+        caller_of("boss"),
+        ApiJson(ArchiveAgentSessionBody {
+            target: "worker-idle".to_string(),
+            reason: "PR merged and done".to_string(),
+            force: false,
+        }),
+    )
+    .await
+    .expect("archive idle owned session")
+    .0;
+    assert!(archived.archived);
+    assert_eq!(archived.target, "claude/peer-idle");
+    assert!(!archived.force);
+    assert!(!archived.interrupted);
+
+    // Default `list_agents` omits archived sessions.
+    let default_list = list_agents(
+        State(state.clone()),
+        caller_of("boss"),
+        ApiQuery(ListAgentsQuery::default()),
+    )
+    .await
+    .expect("default list")
+    .0;
+    assert!(default_list.agents.iter().all(|p| p.id != "peer-idle"));
+
+    // `list_agents(includeArchived: true)` includes the archived session marked `archived: true`.
+    let with_archived = list_agents(
+        State(state.clone()),
+        caller_of("boss"),
+        ApiQuery(ListAgentsQuery {
+            include_archived: Some(true),
+            ..Default::default()
+        }),
+    )
+    .await
+    .expect("list with archived")
+    .0;
+    let archived_row = with_archived
+        .agents
+        .iter()
+        .find(|p| p.id == "peer-idle")
+        .expect("archived peer listed");
+    assert!(archived_row.archived);
+    assert!(!archived_row.can_receive);
+
+    // `activeOnly: true` excludes archived sessions even with `includeArchived: true`.
+    let active_only = list_agents(
+        State(state.clone()),
+        caller_of("boss"),
+        ApiQuery(ListAgentsQuery {
+            include_archived: Some(true),
+            active_only: Some(true),
+            ..Default::default()
+        }),
+    )
+    .await
+    .expect("active only list")
+    .0;
+    assert!(active_only.agents.iter().all(|p| p.id != "peer-idle"));
+
+    // 3. Busy session (running turn + queued message) is rejected with 409 unless `force: true`.
+    {
+        let mut guard = cfg.lock().unwrap();
+        let key = (Source::Claude, "peer-busy".to_string());
+        guard.busy_sessions.insert(key.clone());
+        guard.residents.insert(key.clone());
+        guard.queues.entry(key).or_default().push(droppen_sessions::QueuedMessage {
+            id: "q-pending-1".to_string(),
+            text: "waiting turn".to_string(),
+            steered: false,
+        });
+    }
+    let busy_err = archive_agent_session(
+        State(state.clone()),
+        caller_of("boss"),
+        ApiJson(ArchiveAgentSessionBody {
+            target: "claude/peer-busy".to_string(),
+            reason: "stop busy worker".to_string(),
+            force: false,
+        }),
+    )
+    .await
+    .expect_err("busy session refused without force");
+    assert_eq!(busy_err.status(), StatusCode::CONFLICT);
+
+    // Pending permission prompt also blocks archiving without `force: true`.
+    state
+        .drive
+        .injections
+        .host
+        .permissions()
+        .open(&make_perm_spec("perm-block-1", "peer-pending", "Bash: ls"), 100);
+    let pending_err = archive_agent_session(
+        State(state.clone()),
+        caller_of("boss"),
+        ApiJson(ArchiveAgentSessionBody {
+            target: "claude/peer-pending".to_string(),
+            reason: "pending check".to_string(),
+            force: false,
+        }),
+    )
+    .await
+    .expect_err("pending permission refused without force");
+    assert_eq!(pending_err.status(), StatusCode::CONFLICT);
+
+    // 4. `force: true` interrupts the active turn, drops unsteered queue, and archives cleanly.
+    let forced = archive_agent_session(
+        State(state.clone()),
+        caller_of("boss"),
+        ApiJson(ArchiveAgentSessionBody {
+            target: "claude/peer-busy".to_string(),
+            reason: "superseded task".to_string(),
+            force: true,
+        }),
+    )
+    .await
+    .expect("force archive busy session")
+    .0;
+    assert!(forced.archived);
+    assert!(forced.force);
+    assert!(forced.interrupted);
+    assert_eq!(
+        cfg.lock().unwrap().interrupted_sessions,
+        vec![(Source::Claude, "peer-busy".to_string())]
+    );
+
+    // 5. `unarchive_session` restores archived session and rejects active (non-archived) ones.
+    let not_archived_err = unarchive_agent_session(
+        State(state.clone()),
+        caller_of("boss"),
+        ApiJson(UnarchiveAgentSessionBody {
+            target: "claude/peer-pending".to_string(),
+            reason: None,
+        }),
+    )
+    .await
+    .expect_err("unarchive active session returns 409");
+    assert_eq!(not_archived_err.status(), StatusCode::CONFLICT);
+
+    let restored = unarchive_agent_session(
+        State(state.clone()),
+        caller_of("boss"),
+        ApiJson(UnarchiveAgentSessionBody {
+            target: "worker-idle".to_string(),
+            reason: Some("follow-up requested".to_string()),
+        }),
+    )
+    .await
+    .expect("unarchive archived session")
+    .0;
+    assert!(restored.unarchived);
+    assert_eq!(restored.target, "claude/peer-idle");
+
+    let after_restore = list_agents(
+        State(state.clone()),
+        caller_of("boss"),
+        ApiQuery(ListAgentsQuery::default()),
+    )
+    .await
+    .expect("list after restore")
+    .0;
+    let restored_row = after_restore
+        .agents
+        .iter()
+        .find(|p| p.id == "peer-idle")
+        .expect("restored session back in default list");
+    assert!(!restored_row.archived);
+
+    // 6. Verify audit log records archive (normal & force) and unarchive with caller, target, reason.
+    let idle_audit = store::list_audit(&state.paths, Some("claude/peer-idle"), 10);
+    assert!(idle_audit.iter().any(|e| {
+        e.action == "archive_session"
+            && e.caller_ref == "claude/boss"
+            && e.reason.as_deref() == Some("PR merged and done")
+            && e.summary.contains("force=false")
+    }));
+    assert!(idle_audit.iter().any(|e| {
+        e.action == "unarchive_session"
+            && e.caller_ref == "claude/boss"
+            && e.reason.as_deref() == Some("follow-up requested")
+    }));
+    let busy_audit = store::list_audit(&state.paths, Some("claude/peer-busy"), 10);
+    assert!(busy_audit.iter().any(|e| {
+        e.action == "archive_session"
+            && e.caller_ref == "claude/boss"
+            && e.reason.as_deref() == Some("superseded task")
+            && e.summary.contains("force=true, interrupted=true")
     }));
 }
