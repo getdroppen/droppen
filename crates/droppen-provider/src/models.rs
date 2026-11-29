@@ -61,8 +61,8 @@ pub enum ModelListSource {
     AccountEnv,
 }
 
-/// One permission/session mode an ACP agent publishes, or Droppen's own Turbo
-/// (`turbo`), which every ACP agent that publishes modes is offered after its own.
+/// One permission/session mode an ACP agent publishes, or Turbo (`turbo`),
+/// which an agent with a known skip-all-permissions flag is offered after its own.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schematic)]
 #[serde(rename_all = "camelCase")]
 pub struct PermissionModeInfo {
@@ -82,17 +82,16 @@ pub struct PermissionModeInfo {
     pub dangerous: Optional<bool>,
 }
 
-/// Droppen's own permission mode for an ACP session: the server answers every
-/// tool permission the agent asks for itself, at once, with the agent's own
-/// allow option, while the agent runs in its most permissive mode short of
-/// planning. Never a default, and never adopted for a session that did not
-/// pick it: it is one of the modes that drop the guard rails.
+/// Turbo, for an ACP session: its agent process runs with the agent's own
+/// skip-all-permissions flag (Antigravity's `--dangerously-skip-permissions`),
+/// on that session's process alone. Never a default, and never adopted for a
+/// session that did not pick it: it is one of the modes that drop the guard rails.
 pub const TURBO_PERMISSION: &str = "turbo";
 
 /// Permission modes that drop the guard rails: every tool call goes ahead
 /// without a person seeing it. Claude's `bypassPermissions`; Codex's
 /// `full-access`, its `danger-full-access` spelling and `bypass-all`; the
-/// `yolo` some ACP agents offer (Gemini CLI's); and Droppen's own Turbo.
+/// `yolo` some ACP agents offer (Gemini CLI's); and Turbo.
 pub const DANGEROUS_PERMISSIONS: [&str; 6] = ["bypassPermissions", "full-access", "danger-full-access", "bypass-all", "yolo", TURBO_PERMISSION];
 
 /// Whether `permission` is one of [`DANGEROUS_PERMISSIONS`], in any case: an

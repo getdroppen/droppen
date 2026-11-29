@@ -41,11 +41,9 @@
 //! * `config` — the `model` and `effort` the session runs on from here, written
 //!   when they change.
 //! * `turn_end` — `stopReason`, as ACP spells it; `error` — `message`.
-//! * `permission` — a tool permission this server answered itself, as Turbo
-//!   does ([`crate::turbo`]): `title`, `option` (the agent's label for the
-//!   option it was answered with), `toolCallId` and `by` (`turbo`). Shown as a
-//!   line saying so; a permission a person answered is in the session's
-//!   permission list instead, not here.
+//! * `turbo` — the session's agent process went into Turbo (`on`: it runs
+//!   with the agent's skip-all-permissions `flag`) or out of it
+//!   ([`crate::turbo`]).
 //!
 //! Every session in an agent's directory was started by this server instance,
 //! so every one is owned: there is no external ACP session to browse yet.
@@ -63,7 +61,7 @@ use serde_json::{Map, Value};
 
 use droppen_sessions::context::ContextUsage;
 use droppen_sessions::util::{
-    first_line_of, AutoApproval, make_item, make_tool_item, read_head_lines, read_tail_lines, title_line, try_parse, FileRef, ItemKind, Role, ToolDisplay,
+    first_line_of, TurboChange, make_item, make_tool_item, read_head_lines, read_tail_lines, title_line, try_parse, FileRef, ItemKind, Role, ToolDisplay,
     TranscriptItem,
 };
 use droppen_sessions::{Purged, SessionActivity, SessionScope, SessionStatus, SessionSummary, Source};
@@ -286,24 +284,14 @@ pub(crate) enum Record<'a> {
     },
     /// `error`.
     Error { message: &'a str },
-    /// `permission`: a tool permission this server answered itself, without
-    /// asking anybody: what the agent called it, the option it was answered
-    /// with (the agent's own label for it), the call it was for when the agent
-    /// named one, and what answered it (`turbo`, [`crate::turbo`]).
-    Permission {
-        title: &'a str,
-        option: &'a str,
-        #[serde(rename = "toolCallId", skip_serializing_if = "Option::is_none")]
-        tool_call_id: Option<&'a str>,
-        by: &'a str,
-    },
+    /// `turbo`: the process went into Turbo (`on`) or out of it.
+    Turbo { on: bool, flag: &'a str },
 }
 
 impl Record<'_> {
     /// Its `type`.
     fn kind(&self) -> &'static str {
         match self {
-            Record::Permission { .. } => "permission",
             Record::Session { .. } => "session",
             Record::User { .. } | Record::ReplayedUser { .. } => "user",
             Record::Delta { .. } => "delta",
@@ -316,6 +304,7 @@ impl Record<'_> {
             Record::Config { .. } => "config",
             Record::TurnEnd { .. } => "turn_end",
             Record::Error { .. } => "error",
+            Record::Turbo { .. } => "turbo",
         }
     }
 
@@ -790,20 +779,16 @@ fn parse_lines<'a>(lines: impl Iterator<Item = &'a str>) -> Vec<TranscriptItem> 
                         item.is_error = true;
                         items.push(item);
                     }
-                    "permission" => {
-                        let by = if field("by") == crate::turbo::ID { crate::turbo::LABEL } else { "Droppen" };
-                        let title = first_line_of(field("title"), LINE);
-                        let option = Some(field("option")).filter(|option| !option.is_empty());
-                        let text = match option {
-                            None => format!("{by} auto-approved: {title}"),
-                            Some(option) => format!("{by} auto-approved: {title} ({option})"),
+                    "turbo" => {
+                        let on = entry.get("on").and_then(Value::as_bool).unwrap_or(false);
+                        let flag = field("flag");
+                        let text = if on {
+                            format!("Turbo on: this session's agent runs with {flag}")
+                        } else {
+                            format!("Turbo off: this session's agent runs without {flag}")
                         };
                         let mut item = make_item(Role::System, ItemKind::Text, &text, at);
-                        item.auto_approval = Some(AutoApproval {
-                            by: field("by").to_string(),
-                            title,
-                            option: option.map(str::to_owned),
-                        });
+                        item.turbo = Some(TurboChange { on, flag: flag.to_string() });
                         items.push(item);
                     }
                     // A record a newer build wrote: shown as nothing, and it
@@ -1435,50 +1420,26 @@ pub(crate) mod tests {
         assert!(items[2].is_error);
     }
 
-    /// A permission Turbo answered is a line of the session's own, beside the
-    /// call it let run, written as every other record is.
+    /// The process going into Turbo and out of it is a line of the session's
+    /// own, written as every other record is, with what a client draws it from.
     #[test]
-    fn a_permission_turbo_answered_is_said_where_it_was_asked() {
-        let written = unstamped(
-            &Record::Permission {
-                title: "rm -rf build",
-                option: "Allow once",
-                tool_call_id: Some("call-2"),
-                by: "turbo",
-            }
-            .stamped()
-            .to_string(),
-        );
+    fn going_into_turbo_and_out_is_said() {
+        let on = Record::Turbo { on: true, flag: "--dangerously-skip-permissions" }.stamped();
         assert_eq!(
-            written,
-            r#"{"title":"rm -rf build","option":"Allow once","toolCallId":"call-2","by":"turbo","type":"permission","timestamp":"<timestamp>"}"#
+            unstamped(&on.to_string()),
+            r#"{"on":true,"flag":"--dangerously-skip-permissions","type":"turbo","timestamp":"<timestamp>"}"#
         );
-        let mut translator = Translator::default();
-        let mut records = translator.update(&update(
-            json!({"sessionUpdate": "tool_call", "toolCallId": "call-2", "title": "rm -rf build", "kind": "execute", "status": "pending"}),
-        ));
-        records.push(record("permission", json!({"title": "rm -rf build", "option": "Allow once", "toolCallId": "call-2", "by": "turbo"})));
-        records.push(record("permission", json!({"title": "write notes.txt", "by": "turbo"})));
-        let items = parse(&records);
+        let off = Record::Turbo { on: false, flag: "--dangerously-skip-permissions" }.stamped();
+        let items = parse(&[on, off]);
         assert_eq!(
-            items.iter().map(|item| (item.role, item.kind, item.text.as_str(), item.is_error)).collect::<Vec<_>>(),
+            items.iter().map(|item| (item.role, item.kind, item.text.as_str())).collect::<Vec<_>>(),
             vec![
-                (Role::Assistant, ItemKind::ToolUse, "rm -rf build", false),
-                (Role::System, ItemKind::Text, "Turbo auto-approved: rm -rf build (Allow once)", false),
-                (Role::System, ItemKind::Text, "Turbo auto-approved: write notes.txt", false),
+                (Role::System, ItemKind::Text, "Turbo on: this session's agent runs with --dangerously-skip-permissions"),
+                (Role::System, ItemKind::Text, "Turbo off: this session's agent runs without --dangerously-skip-permissions"),
             ]
         );
-        // What a client draws it from, in its own words.
-        assert_eq!(items[0].auto_approval, None);
-        assert_eq!(
-            items[1].auto_approval,
-            Some(AutoApproval { by: "turbo".into(), title: "rm -rf build".into(), option: Some("Allow once".into()) })
-        );
-        assert_eq!(
-            serde_json::to_value(&items[2]).unwrap()["autoApproval"],
-            json!({"by": "turbo", "title": "write notes.txt"})
-        );
-        assert!(serde_json::to_value(&items[0]).unwrap().get("autoApproval").is_none(), "absent elsewhere");
+        assert_eq!(items[0].turbo, Some(TurboChange { on: true, flag: "--dangerously-skip-permissions".into() }));
+        assert_eq!(serde_json::to_value(&items[1]).unwrap()["turbo"], json!({"on": false, "flag": "--dangerously-skip-permissions"}));
     }
 
     #[test]

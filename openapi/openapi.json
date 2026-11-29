@@ -1232,28 +1232,6 @@
         ],
         "type": "object"
       },
-      "AutoApproval": {
-        "description": "A tool permission the server answered itself, without asking anybody.",
-        "properties": {
-          "by": {
-            "description": "The permission mode that answered it: `turbo`.",
-            "type": "string"
-          },
-          "option": {
-            "description": "The agent's own label for the option it was answered with.",
-            "type": "string"
-          },
-          "title": {
-            "description": "What the agent asked to do, as it put it.",
-            "type": "string"
-          }
-        },
-        "required": [
-          "by",
-          "title"
-        ],
-        "type": "object"
-      },
       "BackgroundTask": {
         "description": "One piece of work claude started and left running behind its turn.\n\nThe stream says far more about these than a count can carry: every\n`system:task_started` names the task and says what kind it is, and every\n`system:background_tasks_changed` republishes the whole live list with the\nsame fields. Keeping only the count meant a session could say \"3 background\ntasks\" and nothing else — not what they are, not when they began — while the\nCLI had been describing each of them all along.\n\nEverything but the id is optional because the CLI's own shape is: a snapshot\nentry may carry a `task_type` and no `description`, and this parses\ntolerantly rather than dropping a task it cannot fully describe.",
         "properties": {
@@ -3477,7 +3455,7 @@
         "type": "string"
       },
       "PermissionModeInfo": {
-        "description": "One permission/session mode an ACP agent publishes, or Droppen's own Turbo\n(`turbo`), which every ACP agent that publishes modes is offered after its own.",
+        "description": "One permission/session mode an ACP agent publishes, or Turbo (`turbo`),\nwhich an agent with a known skip-all-permissions flag is offered after its own.",
         "properties": {
           "dangerous": {
             "description": "`true` when it drops the guard rails — every tool call goes ahead\nwithout a person seeing it — so a client draws it in its danger style,\nand adopts it for a session only when that session picked it. Absent\nfor every other mode.",
@@ -5694,11 +5672,6 @@
             "nullable": true,
             "type": "string"
           },
-          "answeredByMode": {
-            "description": "The permission mode that decided it without a person — `turbo`, an ACP\nsession's own auto-approval — or `null` when a person did, or nobody.\nNever a username, and never in `answeredBy`.",
-            "nullable": true,
-            "type": "string"
-          },
           "createdAt": {
             "description": "When the agent asked, ISO-8601.",
             "type": "string"
@@ -5759,7 +5732,6 @@
           "state",
           "selectedOptionId",
           "answeredBy",
-          "answeredByMode",
           "answeredAt",
           "createdAt"
         ],
@@ -7128,10 +7100,6 @@
             "description": "Subagent id on the Task tool_use that spawned it (claude only).",
             "type": "string"
           },
-          "autoApproval": {
-            "$ref": "#/components/schemas/AutoApproval",
-            "description": "A tool permission the server answered itself, without asking anybody:\nset only on the system line that says so (an ACP session in Turbo).\n`text` says the same in English, for a client that does not read this."
-          },
           "background": {
             "description": "Background work: a `run_in_background` launch, or its completion notice.",
             "type": "boolean"
@@ -7236,6 +7204,10 @@
           "truncated": {
             "description": "Whether the body hit one of the emergency limits.",
             "type": "boolean"
+          },
+          "turbo": {
+            "$ref": "#/components/schemas/TurboChange",
+            "description": "The session's agent process went into Turbo — it runs with the agent's\nown skip-all-permissions flag — or out of it: set only on the system\nline that says so. `text` says the same in English, for a client that\ndoes not read this."
           }
         },
         "required": [
@@ -7259,6 +7231,24 @@
           "bubble"
         ],
         "type": "string"
+      },
+      "TurboChange": {
+        "description": "A session's agent process going into Turbo or out of it.",
+        "properties": {
+          "flag": {
+            "description": "The flag, as the process was given it (`--dangerously-skip-permissions`).",
+            "type": "string"
+          },
+          "on": {
+            "description": "`true`: from here the process runs with the flag; `false`: without it.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "on",
+          "flag"
+        ],
+        "type": "object"
       },
       "UnlinkRequest": {
         "description": "`POST /api/cloud/unlink`.",

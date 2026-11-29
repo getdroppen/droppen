@@ -47,7 +47,7 @@ pub use interactive::*;
 pub use transcript::*;
 pub use types::*;
 #[cfg(test)]
-use interactive::{already_settled, expired_answer_options, permission_already_settled, settle_question};
+use interactive::{already_settled, expired_answer_options, settle_question};
 #[cfg(test)]
 use transcript::{FIRST_UNREAD_MAX_LAG_BYTES, FIRST_UNREAD_MAX_LAG_MS};
 

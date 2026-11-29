@@ -387,7 +387,7 @@ const agyModes: AcpModels = {
     { id: "accept-edits", label: "Accept edits" },
     { id: "auto", label: "Auto" },
     { id: "plan", label: "Plan" },
-    { id: "turbo", label: "Turbo", description: "Auto-approves every tool call, terminal commands included", dangerous: true },
+    { id: "turbo", label: "Turbo", description: "Runs the agent with its own skip-all-permissions flag: every tool call, terminal commands included, goes ahead unasked", dangerous: true },
   ],
   defaultPermission: "default",
 };
@@ -400,8 +400,8 @@ test("Turbo is offered after the agent's own modes, with what it does, and never
   assert.deepEqual(fresh.options.at(-1), {
     value: "turbo",
     label: "Turbo",
-    hint: "Auto-approves every tool call, terminal commands included",
-    about: "Auto-approves every tool call, terminal commands included",
+    hint: "Runs the agent with its own skip-all-permissions flag: every tool call, terminal commands included, goes ahead unasked",
+    about: "Runs the agent with its own skip-all-permissions flag: every tool call, terminal commands included, goes ahead unasked",
     danger: true,
   });
   assert.equal(fresh.options.filter((option) => "hint" in option).length, 1, "only a mode that says what it does has a hint");

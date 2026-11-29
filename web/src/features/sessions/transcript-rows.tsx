@@ -15,7 +15,7 @@ import { Spinner } from "@/components/ui/spinner";
 import { asyncLaunchAckOf, latchOutcome, subagentOutcome, type AgentOutcome } from "@/features/sessions/session-activity";
 import { QuestionCard } from "@/features/sessions/question-card";
 import type { SessionQuestion } from "@/features/sessions/session-questions";
-import { AutoApprovalNotice, CommandChip, CompactDivider, ModelFallbackNotice, modelFallbackOf, SyntheticNotice } from "@/features/sessions/transcript-notices";
+import { CommandChip, CompactDivider, ModelFallbackNotice, modelFallbackOf, SyntheticNotice, TurboNotice } from "@/features/sessions/transcript-notices";
 import { crossSessionOf, droppenNoticeOf } from "@/features/sessions/cross-session";
 import { countSteps, foldClassOf, modelOf, pairToolResults } from "@/features/sessions/transcript-groups";
 import { cn } from "@/lib/cn";
@@ -464,8 +464,8 @@ const ItemRow = memo(function ItemRow({
     // monospace line among all the other grey monospace lines.
     const fallback = item.kind === "text" ? modelFallbackOf(item.text) : null;
     if (fallback) return <ModelFallbackNotice fallback={fallback} rowClass={rowClass} />;
-    // A permission Turbo approved without asking anybody: not a quiet line.
-    if (item.autoApproval) return <AutoApprovalNotice approval={item.autoApproval} rowClass={rowClass} />;
+    // The session's process going into Turbo, or out: not a quiet line.
+    if (item.turbo) return <TurboNotice change={item.turbo} rowClass={rowClass} />;
     // Everything else — notifications, interrupts — stays one quiet line.
     return <SystemLine item={item} rowClass={rowClass} joined={noticeJoined} />;
   }

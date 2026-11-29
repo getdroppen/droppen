@@ -197,9 +197,7 @@ export function PermissionCardView({
               permission.state === "resolved"
                 ? chosen ?? t("decided")
                 : t("cancelled"),
-              // A mode that answered without a person is said as the mode,
-              // never as somebody's name.
-              permission.answeredByMode === "turbo" ? t("Turbo auto-approved") : permission.answeredBy,
+              permission.answeredBy,
               formatTime(permission.answeredAt),
             ]
               .filter((part): part is string => !!part)

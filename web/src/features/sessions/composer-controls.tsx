@@ -76,10 +76,11 @@ export const PERMISSION_DEFAULT: Record<"claude" | "codex", string> = {
 };
 
 /**
- * Droppen's own permission mode for an ACP session: the server answers every
- * tool permission the agent asks for itself, terminal commands included. The
- * server offers it after the agent's own modes. It is never a default: not the
- * agent's, and not the latest pick a new session starts from.
+ * Turbo, for an ACP session: the server restarts that session's agent process
+ * with the agent's own skip-all-permissions flag (Antigravity's
+ * `--dangerously-skip-permissions`). Offered only where that flag is known,
+ * after the agent's own modes. It is never a default: not the agent's, and not
+ * the latest pick a new session starts from.
  */
 export const TURBO_PERMISSION = "turbo";
 
@@ -690,10 +691,12 @@ export function useComposerChoice(
       permissionOptions: acpPermissionOptions,
       activePermission: acpActivePermission,
       setPermission: acpPermissionOptions.length ? pickAcpPermission : () => {},
-      // The session's process still answers its permissions in Turbo, as its
-      // transcript says, though the pick has left it: said, in the danger
-      // colour, until the transcript says it is out (the server leaves at once).
+      // A switch restarts the session's process with or without the flag
+      // once no turn is in flight: until its transcript says it did, the pick
+      // and the process differ. Still running with the flag is still drawn in
+      // the danger colour.
       turboStillOn: !!scope && cliChoice?.permission === TURBO_PERMISSION && acpActivePermission !== TURBO_PERMISSION,
+      turboPending: !!scope && !!cliChoice && cliChoice.permission !== TURBO_PERMISSION && acpActivePermission === TURBO_PERMISSION,
     };
   }
   return {
@@ -717,6 +720,7 @@ export function useComposerChoice(
     setPermission: (v: string) => save.mutate({ permission: v }),
     /** Only an ACP session runs in Turbo. */
     turboStillOn: false,
+    turboPending: false,
   };
 }
 
@@ -895,7 +899,13 @@ export function ComposerChoiceChips({
           options={acp ? choice.permissionOptions.map((option) => turboWords(option, t)) : choice.permissionOptions}
           onChange={choice.setPermission}
           danger={permissionDanger}
-          note={turboStillOn ? t("Turbo is still on until the agent takes the change") : undefined}
+          note={
+            turboStillOn
+              ? t("Turbo stays on until the current turn ends")
+              : choice.turboPending === true
+                ? t("Turbo applies after the current turn")
+                : undefined
+          }
         />
       )}
     </>
@@ -912,8 +922,8 @@ function turboWords<O extends { value: string; label: string; hint?: string; abo
   return {
     ...option,
     label: t("Turbo"),
-    hint: t("auto-approves every tool call"),
-    about: t("auto-approves every tool call, terminal commands included"),
+    hint: t("skips every permission prompt"),
+    about: t("restarts the agent with its skip-all-permissions flag: every tool call, terminal commands included, goes ahead unasked"),
   };
 }
 

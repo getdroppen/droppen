@@ -2,9 +2,8 @@
 // default. Picked on the new-session screen it is that screen's alone: held on
 // the page, sent with the start, and never stored as the `acp` default every
 // ACP agent's next session starts from. Picked in a session it is that
-// session's, and the default does not move. And a session whose process still
-// runs in Turbo after the pick left it says so, until its transcript says the
-// process took the change. Driven against a live DOM over a device that answers
+// session's, and the default does not move. And while the session's process
+// has not yet restarted with or without the flag, the composer says so. Driven against a live DOM over a device that answers
 // the composer's reads and records its writes.
 //
 // `import * as React` because the test directory is outside the tsconfig's
@@ -42,7 +41,7 @@ const AGY = {
     { id: "accept-edits", label: "Accept edits" },
     { id: "auto", label: "Auto" },
     { id: "plan", label: "Plan" },
-    { id: "turbo", label: "Turbo", description: "Auto-approves every tool call, terminal commands included", dangerous: true },
+    { id: "turbo", label: "Turbo", description: "Runs the agent with its own skip-all-permissions flag: every tool call, terminal commands included, goes ahead unasked", dangerous: true },
   ],
   defaultPermission: "default",
 };
@@ -78,7 +77,7 @@ let latest: Choice | null = null;
 function Probe({ scope, cliChoice }: { scope?: string; cliChoice?: CliChoice | null }) {
   const choice = useComposerChoice("acp", scope, cliChoice ?? null, null, null, "agy");
   latest = choice;
-  return <output data-permission={choice.activePermission} data-still-on={String(choice.turboStillOn)} />;
+  return <output data-permission={choice.activePermission} data-still-on={String(choice.turboStillOn)} data-pending={String(choice.turboPending)} />;
 }
 
 async function draw(doc: Doc, scope?: string, cliChoice?: CliChoice | null) {
@@ -105,6 +104,7 @@ async function draw(doc: Doc, scope?: string, cliChoice?: CliChoice | null) {
   return {
     shown: () => output()?.getAttribute("data-permission"),
     stillOn: () => output()?.getAttribute("data-still-on"),
+    pending: () => output()?.getAttribute("data-pending"),
     cachedDefault: () => client.getQueryData<Doc>(mq(LOCAL, "composer-prefs"))?.defaults.acp?.permission,
     writes,
     root,
@@ -137,7 +137,7 @@ test("Turbo picked in a session is that session's, and the default does not move
   page.root.unmount();
 });
 
-test("a session whose process still runs in Turbo says so until its transcript says it left", async () => {
+test("a session whose process has not yet taken a switch says so, either way", async () => {
   const at = "2026-11-28T10:00:00.000Z";
   const left: Doc = { defaults: {}, sessions: { "acp/S": { permission: "default", updatedAt: at } } };
   const still = await draw(left, "S", { model: null, effort: null, permission: "turbo", at });
@@ -153,5 +153,11 @@ test("a session whose process still runs in Turbo says so until its transcript s
   const on = await draw(picked, "S", { model: null, effort: null, permission: "turbo", at });
   assert.equal(on.shown(), "turbo");
   assert.equal(on.stillOn(), "false", "picked, it is simply on");
+  assert.equal(on.pending(), "false");
   on.root.unmount();
+
+  const waiting = await draw(picked, "S", { model: null, effort: null, permission: "default", at });
+  assert.equal(waiting.shown(), "turbo");
+  assert.equal(waiting.pending(), "true", "picked, and applied after the current turn");
+  waiting.root.unmount();
 });

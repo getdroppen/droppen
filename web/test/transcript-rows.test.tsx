@@ -429,24 +429,27 @@ test("the subagent's own receipt is folded onto its card, not left in the stream
 
 /* ── the CLI talking, and the model being swapped ───────────────────────── */
 
-test("a permission Turbo approved is drawn in the danger colour, in the page's words, not as a grey English line", () => {
-  const approved = item({
+test("the process going into Turbo is drawn in the danger colour, in the page's words; coming out, muted", () => {
+  const on = item({
     kind: "text",
     role: "system",
-    text: "Turbo auto-approved: rm -rf build (Allow once)",
-    autoApproval: { by: "turbo", title: "rm -rf build", option: "Allow once" },
+    text: "Turbo on: this session's agent runs with --dangerously-skip-permissions",
+    turbo: { on: true, flag: "--dangerously-skip-permissions" },
   });
-  const html = draw(<ItemBlock item={approved} />);
-  assert.match(html, /data-auto-approval="turbo"/);
+  const html = draw(<ItemBlock item={on} />);
+  assert.match(html, /data-turbo="on"/);
   assert.match(html, /data-signal="danger"/);
   assert.match(html, /text-danger/);
-  assert.equal(visibleText(html), "Turbo auto-approvedrm -rf buildAllow once", "its own words, then the agent's");
-  const zh = pageDraw(makeI18n({ lng: "zh-CN", resources: { "zh-CN": { translation: { "Turbo auto-approved": "Turbo 已自动批准" } } } }), (node) => (
+  assert.equal(visibleText(html), "Turbo on--dangerously-skip-permissions", "its own words, then the agent's flag");
+  const zh = pageDraw(makeI18n({ lng: "zh-CN", resources: { "zh-CN": { translation: { "Turbo on": "Turbo 已开启" } } } }), (node) => (
     <QueryClientProvider client={queryClient}>{node}</QueryClientProvider>
   ));
-  assert.match(visibleText(zh(<ItemBlock item={approved} />, "zh-CN")), /^Turbo 已自动批准rm -rf build/);
+  assert.match(visibleText(zh(<ItemBlock item={on} />, "zh-CN")), /^Turbo 已开启--dangerously/);
+  const off = draw(<ItemBlock item={{ ...on, text: "Turbo off: …", turbo: { on: false, flag: "--dangerously-skip-permissions" } }} />);
+  assert.match(off, /data-turbo="off"/);
+  assert.doesNotMatch(off, /data-signal="danger"/);
   // The same words without the structured part stay one quiet line.
-  assert.doesNotMatch(draw(<ItemBlock item={item({ kind: "text", role: "system", text: "Turbo auto-approved: rm -rf build" })} />), /data-auto-approval/);
+  assert.doesNotMatch(draw(<ItemBlock item={item({ kind: "text", role: "system", text: "Turbo on: x" })} />), /data-turbo/);
 });
 
 test("a model swap is drawn as news rather than as another grey line", () => {

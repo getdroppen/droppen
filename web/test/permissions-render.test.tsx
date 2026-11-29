@@ -51,7 +51,6 @@ const samplePermission = (overrides: Partial<SessionPermission> = {}): SessionPe
   state: "pending",
   selectedOptionId: null,
   answeredBy: null,
-  answeredByMode: null,
   answeredAt: null,
   createdAt: "2026-11-28T03:00:00.000Z",
   ...overrides,
@@ -180,33 +179,4 @@ test("409 permission_settled settles the card with the winning decision without 
   assert.deepEqual(sent[0]!.body, { cancel: true });
   assert.equal(document.querySelector('[data-signal="failed"]'), null, "race loss is not shown as an error");
   assert.match(document.querySelector('[data-settled="resolved"]')!.textContent!, /Allow once.*bob/);
-});
-
-test("a permission Turbo approved is said as Turbo's, never as somebody's name", async () => {
-  const sent: Sent[] = [];
-  const perm = samplePermission();
-  await mountWith(
-    sent,
-    () =>
-      Response.json(
-        {
-          error: "permission_settled",
-          hint: "Turbo already approved this permission",
-          permission: {
-            ...perm,
-            state: "resolved",
-            selectedOptionId: "once",
-            answeredBy: null,
-            answeredByMode: "turbo",
-            answeredAt: "2026-11-28T03:00:01.000Z",
-          },
-        },
-        { status: 409 },
-      ),
-    [perm],
-  );
-  await click(document.querySelector<HTMLElement>('[data-permission-option="once"]'));
-  await settle();
-  assert.equal(document.querySelector('[data-signal="failed"]'), null);
-  assert.match(document.querySelector('[data-settled="resolved"]')!.textContent!, /Allow once · Turbo auto-approved/);
 });

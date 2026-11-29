@@ -154,31 +154,22 @@ export function ModelFallbackNotice({
 }
 
 /**
- * A tool permission Turbo approved on the user's behalf (`autoApproval`): the
- * one trace of a request nobody saw, beside the call it let run. Drawn in the
- * danger colour, as Turbo itself is in the composer, and in the page's
- * language; what the agent asked and its label for the answer stay its own.
+ * The session's agent process going into Turbo — it runs with the agent's own
+ * skip-all-permissions flag from here — or out of it (`turbo`). Going in is
+ * drawn in the danger colour, as Turbo is in the composer; coming out, muted.
+ * In the page's language; the flag is the agent's own spelling.
  */
-export function AutoApprovalNotice({
-  approval,
-  rowClass,
-}: {
-  approval: NonNullable<TranscriptItem["autoApproval"]>;
-  rowClass: string;
-}) {
+export function TurboNotice({ change, rowClass }: { change: NonNullable<TranscriptItem["turbo"]>; rowClass: string }) {
   const { t } = useTranslation();
-  const said = approval.option ? `${approval.title} (${approval.option})` : approval.title;
   return (
     <div
-      data-auto-approval={approval.by}
-      data-signal="danger"
-      title={said}
-      className={cn(rowClass, "flex min-w-0 items-center gap-1.5 font-mono text-2xs text-danger")}
+      data-turbo={change.on ? "on" : "off"}
+      data-signal={change.on ? "danger" : undefined}
+      className={cn(rowClass, "flex min-w-0 items-center gap-1.5 font-mono text-2xs", change.on ? "text-danger" : "text-muted")}
     >
       <LightningIcon className="size-3 shrink-0" />
-      <span className="shrink-0">{approval.by === "turbo" ? t("Turbo auto-approved") : t("auto-approved")}</span>
-      <span className="min-w-0 truncate">{approval.title}</span>
-      {approval.option && <span className="shrink-0 text-danger/70">{approval.option}</span>}
+      <span className="shrink-0">{change.on ? t("Turbo on") : t("Turbo off")}</span>
+      <span className={cn("min-w-0 truncate", change.on ? "text-danger/70" : "text-faint")}>{change.flag}</span>
     </div>
   );
 }

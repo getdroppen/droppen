@@ -553,12 +553,13 @@ export const zhTW: Record<string, string> = {
   "model fallback": "模型降級",
   "switched to": "已切換到",
   "from the CLI, not from the model": "這是 CLI 寫的，不是模型說的",
-  /* Turbo, Droppen's own permission mode for an ACP session (composer-controls.tsx) */
-  "Turbo auto-approved": "Turbo 已自動核准",
-  "auto-approved": "已自動核准",
-  "Turbo is still on until the agent takes the change": "Turbo 仍然開著，直到 agent 接收這次變更",
-  "auto-approves every tool call": "自動核准所有工具呼叫",
-  "auto-approves every tool call, terminal commands included": "自動核准所有工具呼叫，包括終端機指令",
+  /* Turbo: an ACP session's agent run with its skip-all-permissions flag (composer-controls.tsx, transcript-notices.tsx) */
+  "skips every permission prompt": "略過所有權限確認",
+  "restarts the agent with its skip-all-permissions flag: every tool call, terminal commands included, goes ahead unasked": "以 agent 自帶的略過權限參數重新啟動它：所有工具呼叫（包括終端機指令）都不再詢問",
+  "Turbo stays on until the current turn ends": "Turbo 會保持開啟，直到目前這一輪結束",
+  "Turbo applies after the current turn": "Turbo 在目前這一輪結束後生效",
+  "Turbo on": "Turbo 已開啟",
+  "Turbo off": "Turbo 已關閉",
   /* the model picker's list is a guess, and the session is running the wrong model */
   "model list is a static fallback — the CLI's own list could not be read":
     "模型清單來自靜態備援，CLI 資料無法讀取",

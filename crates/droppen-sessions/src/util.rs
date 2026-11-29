@@ -211,11 +211,12 @@ pub struct TranscriptItem {
     /// the words.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
-    /// A tool permission the server answered itself, without asking anybody:
-    /// set only on the system line that says so (an ACP session in Turbo).
-    /// `text` says the same in English, for a client that does not read this.
+    /// The session's agent process went into Turbo — it runs with the agent's
+    /// own skip-all-permissions flag — or out of it: set only on the system
+    /// line that says so. `text` says the same in English, for a client that
+    /// does not read this.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub auto_approval: Option<AutoApproval>,
+    pub turbo: Option<TurboChange>,
     /// The item as its transcript wrote it, kept when the mentioned-file
     /// chips changed it: what its fingerprint hashes
     /// ([`TranscriptItem::as_transcribed`]). Never on the wire: a client reads
@@ -224,17 +225,14 @@ pub struct TranscriptItem {
     pub(crate) transcribed: Option<Box<TranscriptItem>>,
 }
 
-/// A tool permission the server answered itself, without asking anybody.
+/// A session's agent process going into Turbo or out of it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schematic)]
 #[serde(rename_all = "camelCase")]
-pub struct AutoApproval {
-    /// The permission mode that answered it: `turbo`.
-    pub by: String,
-    /// What the agent asked to do, as it put it.
-    pub title: String,
-    /// The agent's own label for the option it was answered with.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub option: Option<String>,
+pub struct TurboChange {
+    /// `true`: from here the process runs with the flag; `false`: without it.
+    pub on: bool,
+    /// The flag, as the process was given it (`--dangerously-skip-permissions`).
+    pub flag: String,
 }
 
 /// What a tool call or its result should look like on screen.
@@ -307,7 +305,7 @@ pub fn make_item(role: Role, kind: ItemKind, raw_text: &str, timestamp: Option<&
         task_status: None,
         synthetic: None,
         model: None,
-        auto_approval: None,
+        turbo: None,
         transcribed: None,
     }
 }
@@ -339,7 +337,7 @@ pub fn make_tool_item(role: Role, kind: ItemKind, display: ToolDisplay, timestam
         task_status: None,
         synthetic: None,
         model: None,
-        auto_approval: None,
+        turbo: None,
         transcribed: None,
     }
 }

@@ -3381,15 +3381,6 @@ export interface components {
              */
             user: string | null;
         };
-        /** @description A tool permission the server answered itself, without asking anybody. */
-        AutoApproval: {
-            /** @description The permission mode that answered it: `turbo`. */
-            by: string;
-            /** @description The agent's own label for the option it was answered with. */
-            option?: string;
-            /** @description What the agent asked to do, as it put it. */
-            title: string;
-        };
         /**
          * @description One piece of work claude started and left running behind its turn.
          *
@@ -4538,8 +4529,8 @@ export interface components {
          */
         PathRead: "ok" | "timeout" | "failed" | "unknown";
         /**
-         * @description One permission/session mode an ACP agent publishes, or Droppen's own Turbo
-         *     (`turbo`), which every ACP agent that publishes modes is offered after its own.
+         * @description One permission/session mode an ACP agent publishes, or Turbo (`turbo`),
+         *     which an agent with a known skip-all-permissions flag is offered after its own.
          */
         PermissionModeInfo: {
             /**
@@ -5744,12 +5735,6 @@ export interface components {
             answeredAt: string | null;
             /** @description Who decided, when authentication is enabled. */
             answeredBy: string | null;
-            /**
-             * @description The permission mode that decided it without a person — `turbo`, an ACP
-             *     session's own auto-approval — or `null` when a person did, or nobody.
-             *     Never a username, and never in `answeredBy`.
-             */
-            answeredByMode: string | null;
             /** @description When the agent asked, ISO-8601. */
             createdAt: string;
             /** @description Redacted preview of the tool input / command. */
@@ -6589,12 +6574,6 @@ export interface components {
         TranscriptItem: {
             /** @description Subagent id on the Task tool_use that spawned it (claude only). */
             agent?: string;
-            /**
-             * @description A tool permission the server answered itself, without asking anybody:
-             *     set only on the system line that says so (an ACP session in Turbo).
-             *     `text` says the same in English, for a client that does not read this.
-             */
-            autoApproval?: components["schemas"]["AutoApproval"];
             /** @description Background work: a `run_in_background` launch, or its completion notice. */
             background?: boolean;
             /** @description Expanded content for tool items (command source, diff, full output). */
@@ -6690,12 +6669,26 @@ export interface components {
             toolUseId?: string;
             /** @description Whether the body hit one of the emergency limits. */
             truncated: boolean;
+            /**
+             * @description The session's agent process went into Turbo — it runs with the agent's
+             *     own skip-all-permissions flag — or out of it: set only on the system
+             *     line that says so. `text` says the same in English, for a client that
+             *     does not read this.
+             */
+            turbo?: components["schemas"]["TurboChange"];
         };
         /**
          * @description How transcripts render.
          * @enum {string}
          */
         TranscriptStyle: "flat" | "bubble";
+        /** @description A session's agent process going into Turbo or out of it. */
+        TurboChange: {
+            /** @description The flag, as the process was given it (`--dangerously-skip-permissions`). */
+            flag: string;
+            /** @description `true`: from here the process runs with the flag; `false`: without it. */
+            on: boolean;
+        };
         /** @description `POST /api/cloud/unlink`. */
         UnlinkRequest: {
             /** @description Also delete this machine's encrypted copy on the hub. */

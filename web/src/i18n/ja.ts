@@ -553,12 +553,13 @@ export const ja: Record<string, string> = {
   "model fallback": "モデルのフォールバック",
   "switched to": "切り替え先",
   "from the CLI, not from the model": "モデルではなく CLI が書いたものです",
-  /* Turbo, Droppen's own permission mode for an ACP session (composer-controls.tsx) */
-  "Turbo auto-approved": "Turbo が自動承認",
-  "auto-approved": "自動承認済み",
-  "Turbo is still on until the agent takes the change": "エージェントが変更を受け取るまで Turbo は有効のままです",
-  "auto-approves every tool call": "すべてのツール呼び出しを自動承認",
-  "auto-approves every tool call, terminal commands included": "すべてのツール呼び出しを自動承認（ターミナルコマンドも含む）",
+  /* Turbo: an ACP session's agent run with its skip-all-permissions flag (composer-controls.tsx, transcript-notices.tsx) */
+  "skips every permission prompt": "すべての許可確認をスキップ",
+  "restarts the agent with its skip-all-permissions flag: every tool call, terminal commands included, goes ahead unasked": "エージェント自身の許可スキップフラグで再起動します。ターミナルコマンドを含むすべてのツール呼び出しが確認なしで実行されます",
+  "Turbo stays on until the current turn ends": "現在のターンが終わるまで Turbo は有効のままです",
+  "Turbo applies after the current turn": "Turbo は現在のターンの後に適用されます",
+  "Turbo on": "Turbo オン",
+  "Turbo off": "Turbo オフ",
   /* the model picker's list is a guess, and the session is running the wrong model */
   "model list is a static fallback — the CLI's own list could not be read":
     "モデル一覧は静的なフォールバックです — CLI 自身の一覧を読めませんでした",

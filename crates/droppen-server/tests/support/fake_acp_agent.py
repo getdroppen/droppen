@@ -12,16 +12,7 @@ reads, answers included, goes as it came to `agent-stdin.jsonl` beside the call
 log. A prompt containing "ask the client" makes it ask the client for a
 permission, a file, a terminal and a method nobody offers, waiting for each
 answer, and then write one file under each form a request id may take, and some
-it may not. A prompt containing "ask permission" announces a file write and
-asks the client's permission for it, offering allow-always, allow-once and
-reject-once in that order; one containing "ask without allow" offers only the
-two rejections, and "ask always only" allow-always and reject-once. Each writes
-the answer it got to `permission-answers.jsonl` in its working directory before
-it ends the turn. A prompt containing "ask later" ends its turn at once and
-leaves a task behind that, between turns, asks the same once a test creates
-`ask-1`, `ask-2`, … in the working directory, as a background task of a real
-agent may. `FAKE_AGENT_REFUSE=<configId>=<value>,...` refuses those switches.
-A prompt containing "wait" holds
+it may not. A prompt containing "wait" holds
 its turn open until it is cancelled; one containing "fail" streams a little
 and is answered with an error. A prompt containing "terse" announces a tool
 call with only its tool name and sends the title and input in the first
@@ -39,9 +30,19 @@ import sys
 import threading
 import time
 
-# Started with the arguments the settings give it, and only those.
-if sys.argv[1:] != ["--acp", "--stdio"]:
+# Started with the arguments the settings give it, and only those — or with
+# Turbo's skip-all flag after them, which Droppen adds for a session in Turbo
+# when the stand-in is configured as `agy`. Every start is appended to
+# `$FAKE_AGENT_SPAWNS`, when set, with its arguments and working directory;
+# `FAKE_AGENT_FAIL_WITH_FLAG=1` makes a start with the flag fail.
+SKIP_FLAG = "--dangerously-skip-permissions"
+if sys.argv[1:] not in (["--acp", "--stdio"], ["--acp", "--stdio", SKIP_FLAG]):
     sys.exit(2)
+if os.environ.get("FAKE_AGENT_SPAWNS"):
+    with open(os.environ["FAKE_AGENT_SPAWNS"], "a") as out:
+        out.write(json.dumps({"argv": sys.argv[1:], "cwd": os.getcwd()}) + "\n")
+if SKIP_FLAG in sys.argv and os.environ.get("FAKE_AGENT_FAIL_WITH_FLAG") == "1":
+    sys.exit(3)
 
 # A plugin that prints to the wrong stream: not the protocol, and the client
 # has to read past it.
@@ -95,8 +96,6 @@ def pauses(variable):
 
 slow = pauses("FAKE_AGENT_SLOW")
 deaf = pauses("FAKE_AGENT_DEAF")
-refused = {tuple(pair.split("=", 1)) for pair in os.environ.get("FAKE_AGENT_REFUSE", "").split(",") if "=" in pair}
-asking_later = []
 
 
 def session_state(session):
@@ -188,62 +187,12 @@ def ask_the_client(session):
         answers.pop("null", None)
 
 
-def ask_permission(session, options):
-    """Announce a file write, ask the client's permission for it, and note the answer."""
-    tool = {"toolCallId": "call-write", "title": "write notes.txt", "kind": "edit", "status": "pending"}
-    update(session, {"sessionUpdate": "tool_call", **tool, "rawInput": {"path": "notes.txt"}})
-    got = ask("session/request_permission", {"sessionId": session, "toolCall": tool, "options": options})
-    with lock, (cwd / "permission-answers.jsonl").open("a") as out:
-        out.write(json.dumps(got.get("result")) + "\n")
-    update(session, {"sessionUpdate": "tool_call_update", "toolCallId": "call-write", "status": "completed",
-                     "content": [{"type": "content", "content": {"type": "text", "text": "written"}}]})
-    update(session, chunk("agent_message_chunk", "Done"))
-
-
-ALLOW_ONCE_OR_REJECT = [{"optionId": "once", "name": "Allow once", "kind": "allow_once"},
-                        {"optionId": "reject", "name": "Reject", "kind": "reject_once"}]
-
-
-def ask_later(session):
-    """Between turns, ask for a permission each time a test makes the next `ask-<n>`."""
-    n = 1
-    while True:
-        trigger = cwd / f"ask-{n}"
-        while not trigger.exists():
-            nap(0.05)
-        ask_permission(session, ALLOW_ONCE_OR_REJECT)
-        n += 1
-
-
 def run_turn(request):
     params = request["params"]
     session = params["sessionId"]
     text = params["prompt"][0]["text"]
     if "ask the client" in text:
         ask_the_client(session)
-        answer(request, {"stopReason": "end_turn"})
-        return
-    if "ask permission" in text:
-        ask_permission(session, [{"optionId": "always", "name": "Always allow", "kind": "allow_always"},
-                                 {"optionId": "once", "name": "Allow once", "kind": "allow_once"},
-                                 {"optionId": "reject", "name": "Reject", "kind": "reject_once"}])
-        answer(request, {"stopReason": "end_turn"})
-        return
-    if "ask always only" in text:
-        ask_permission(session, [{"optionId": "always", "name": "Always allow", "kind": "allow_always"},
-                                 {"optionId": "reject", "name": "Reject", "kind": "reject_once"}])
-        answer(request, {"stopReason": "end_turn"})
-        return
-    if "ask later" in text:
-        if not asking_later:
-            asking_later.append(threading.Thread(target=ask_later, args=(session,), daemon=True))
-            asking_later[0].start()
-        update(session, chunk("agent_message_chunk", "Later"))
-        answer(request, {"stopReason": "end_turn"})
-        return
-    if "ask without allow" in text:
-        ask_permission(session, [{"optionId": "reject", "name": "Reject", "kind": "reject_once"},
-                                 {"optionId": "never", "name": "Always reject", "kind": "reject_always"}])
         answer(request, {"stopReason": "end_turn"})
         return
     if "wait" in text:
@@ -319,7 +268,7 @@ for raw in sys.stdin:
         if not NO_MODES and not LEGACY_MODES:
             allowed["mode"] = [v for v, _ in MODES]
         choices = allowed.get(config)
-        if choices is None or value not in choices or (config, value) in refused:
+        if choices is None or value not in choices:
             emit({"jsonrpc": "2.0", "id": request["id"], "error": {"code": -32602, "message": f"invalid {config}: {value}"}})
         else:
             session_state(session)[config] = value
