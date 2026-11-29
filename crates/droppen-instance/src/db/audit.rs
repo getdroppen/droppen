@@ -138,24 +138,6 @@ impl Db {
         })
         .unwrap_or_default()
     }
-
-    /// When `caller_ref` last recorded one of `actions`, epoch milliseconds;
-    /// `None` when it never did within the retained log.
-    pub fn last_agent_action_ms(&self, caller_ref: &str, actions: &[&str]) -> Option<i64> {
-        self.read(|conn| {
-            let mut stmt = conn.prepare(
-                "SELECT action, MAX(created_ms) FROM agent_audit_log WHERE caller_ref = ?1 GROUP BY action",
-            )?;
-            let rows = stmt.query_map([caller_ref], |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?)))?;
-            Ok(rows
-                .filter_map(Result::ok)
-                .filter(|(action, _)| actions.contains(&action.as_str()))
-                .map(|(_, at)| at)
-                .max())
-        })
-        .ok()
-        .flatten()
-    }
 }
 
 #[cfg(test)]
@@ -214,33 +196,6 @@ mod tests {
         let filtered = db.list_agent_audit(Some("claude/worker-1"), 10);
         assert_eq!(filtered.len(), 1);
         assert_eq!(filtered[0].summary, "allowed Bash");
-    }
-
-    #[test]
-    fn the_last_action_of_a_caller_is_found_among_the_named_ones() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let db = Db::open(dir.path().join("state.db"));
-        for (at, caller, action) in [
-            (10, "claude/a", "send_message"),
-            (30, "claude/a", "subscribe_status"),
-            (20, "claude/a", "start_session"),
-            (40, "claude/b", "send_message"),
-        ] {
-            db.record_agent_audit(&NewAgentAudit {
-                created_ms: 1_000_000 + at,
-                caller_ref: caller,
-                action,
-                target_ref: None,
-                request_id: None,
-                summary: "",
-                reason: None,
-                content_sha256: "00",
-            });
-        }
-        let sending = ["send_message", "start_session"];
-        assert_eq!(db.last_agent_action_ms("claude/a", &sending), Some(1_000_020));
-        assert_eq!(db.last_agent_action_ms("claude/a", &["send_message"]), Some(1_000_010));
-        assert_eq!(db.last_agent_action_ms("claude/c", &sending), None);
     }
 
     #[test]

@@ -341,6 +341,8 @@ pub const ROUTES: &[(&str, &str, RouteClass)] = {
         ("POST", "/api/agents/queue/cancel", Never),
         ("POST", "/api/agents/status/subscribe", Never),
         ("POST", "/api/agents/status/receipts", Never),
+        ("POST", "/api/agents/sessions/archive", Never),
+        ("POST", "/api/agents/sessions/unarchive", Never),
         ("GET", "/api/prefs", Use),
         ("PUT", "/api/prefs", Use),
         ("GET", "/api/push/vapid", Posture),

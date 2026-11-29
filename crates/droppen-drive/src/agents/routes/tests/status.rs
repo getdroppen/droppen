@@ -354,6 +354,100 @@ async fn an_exit_is_reported_only_for_a_process_that_went_with_work_in_flight() 
     assert!(sent[2].contains(" error=\"process_exit\" "), "{}", sent[2]);
 }
 
+/// A restart that keeps the session's handle — Turbo's switch respawns the
+/// agent and reopens the session with `session/load`, between turns — shows
+/// the session busy for a moment and never gone: no exit, no error. Archiving
+/// ends the process on purpose: no exit either, and the archived child counts
+/// as settled for its parent.
+#[tokio::test]
+async fn a_restart_under_the_same_handle_or_an_archive_is_no_exit() {
+    let (dir, state, cfg) = harness_with_inbox();
+    let leader = start_worker(&state, dir.path(), "inbox", Value::Null).await;
+    let worker = start_worker(&state, dir.path(), &leader, Value::Null).await;
+    let key = (Source::Claude, worker.clone());
+
+    status::tick(&state.drive, now_ms()).await;
+    cfg.lock().unwrap().busy_sessions.insert(key.clone());
+    status::tick(&state.drive, now_ms()).await;
+    cfg.lock().unwrap().busy_sessions.remove(&key);
+    status::tick(&state.drive, now_ms()).await;
+    assert!(sent_to(&cfg, &leader).is_empty(), "a respawn under one handle is no exit");
+
+    // Busy, then archived with its process gone.
+    send(&state, &leader, &format!("claude/{worker}"), "one more").await;
+    cfg.lock().unwrap().busy_sessions.insert(key.clone());
+    status::tick(&state.drive, now_ms()).await;
+    say(&cfg, &leader, "archived the worker");
+    ended(&state, &leader, InjectionRunState::Ok, None).await;
+    assert!(sent_to(&cfg, "inbox").is_empty(), "held while the worker works");
+    {
+        let mut guard = cfg.lock().unwrap();
+        guard.archived.insert(key.clone());
+        guard.residents.remove(&key);
+        guard.busy_sessions.remove(&key);
+    }
+    status::tick(&state.drive, now_ms()).await;
+    assert!(receipts_in(&sent_to(&cfg, &leader)).is_empty(), "no exit for an archived session");
+    let heard = sent_to(&cfg, "inbox");
+    assert_eq!(heard.len(), 1, "the archived worker is settled: {heard:#?}");
+    assert!(
+        heard[0].contains(&format!(" event=\"turn_end\" subject=\"claude/{leader}\" ")),
+        "{}",
+        heard[0]
+    );
+    assert!(heard[0].contains("\nlast message: archived the worker\n"), "{}", heard[0]);
+    assert!(!heard[0].contains(" held="), "settled, not sent at the cap: {}", heard[0]);
+}
+
+async fn force_archive(state: &DriveState, caller: &str, target: &str) {
+    let archived = archive_agent_session(
+        State(state.clone()),
+        caller_of(caller),
+        ApiJson(ArchiveAgentSessionBody {
+            target: format!("claude/{target}"),
+            reason: "superseded".to_string(),
+            force: true,
+        }),
+    )
+    .await
+    .expect("archive_session")
+    .0;
+    assert!(archived.interrupted, "the target was in a turn");
+}
+
+/// A forced `archive_session` interrupts its target's turn: that turn's end
+/// is no news to the session that asked, though it is to others watching. A
+/// `turn_end` held for the archived session goes at once, not at the next look.
+#[tokio::test]
+async fn a_forced_archive_is_no_news_to_the_archiver_and_settles_its_target_at_once() {
+    let (dir, state, cfg) = harness_with_inbox();
+    let leader = start_worker(&state, dir.path(), "inbox", Value::Null).await;
+
+    // The leader archives its own worker: the interrupted turn tells it nothing.
+    let first = start_worker(&state, dir.path(), &leader, Value::Null).await;
+    cfg.lock().unwrap().busy_sessions.insert((Source::Claude, first.clone()));
+    force_archive(&state, &leader, &first).await;
+    say(&cfg, &first, "cut short");
+    ended(&state, &first, InjectionRunState::Failed, Some("interrupted from Droppen")).await;
+    assert!(sent_to(&cfg, &leader).is_empty(), "the archiver asked for that stop");
+
+    // Someone else archives the worker the leader's report waits on.
+    let second = start_worker(&state, dir.path(), &leader, Value::Null).await;
+    cfg.lock().unwrap().busy_sessions.insert((Source::Claude, second.clone()));
+    say(&cfg, &leader, "waiting on the second worker");
+    ended(&state, &leader, InjectionRunState::Ok, None).await;
+    assert!(sent_to(&cfg, "inbox").is_empty(), "held while the second worker works");
+    force_archive(&state, "inbox", &second).await;
+    let heard = sent_to(&cfg, "inbox");
+    assert_eq!(heard.len(), 1, "no tick needed: {heard:#?}");
+    assert!(heard[0].contains(&format!(" subject=\"claude/{leader}\" ")), "{}", heard[0]);
+    say(&cfg, &second, "cut short too");
+    ended(&state, &second, InjectionRunState::Failed, Some("interrupted from Droppen")).await;
+    let told = sent_to(&cfg, &leader);
+    assert_eq!(told.len(), 1, "the leader did not ask for this stop: {told:#?}");
+    assert!(told[0].contains(" error=\"interrupted\" "), "{}", told[0]);
+}
+
 #[tokio::test]
 async fn a_long_wait_is_reported_once_per_prompt_after_the_threshold() {
     let (dir, state, cfg) = harness_with_boss();

@@ -896,6 +896,19 @@ impl Run for ClaudeCode {
             Ok(())
         })
     }
+
+    fn unarchive<'a>(&'a self, gate: &'a SpawnGate, id: &'a str) -> BoxFuture<'a, Result<(), String>> {
+        Box::pin(async move {
+            let _permit = gate.permit().await;
+            let restored = crate::sessions::claude::archive::unarchive_claude_session(&self.runs.host.paths, id)
+                .await
+                .map_err(|_| "unarchive failed".to_string())?;
+            if !restored {
+                return Err("Claude session is not archived".to_string());
+            }
+            Ok(())
+        })
+    }
 }
 
 impl ClaudeCode {
@@ -1119,6 +1132,7 @@ impl ClaudeCodeRuns {
             question: None,
             permission: None,
             model: recipe.fingerprint.running_name().map(str::to_owned),
+            turbo: None,
         }));
         let (tx, rx) = mpsc::unbounded_channel();
         self.residents.lock().expect("residents poisoned").insert(
@@ -1565,6 +1579,7 @@ impl ClaudeCodeRuns {
             question: None,
             permission: None,
             model: live.as_ref().and_then(Fingerprint::running_name).map(str::to_owned),
+            turbo: None,
         }));
         let (tx, rx) = mpsc::unbounded_channel();
         self.residents.lock().expect("residents poisoned").insert(

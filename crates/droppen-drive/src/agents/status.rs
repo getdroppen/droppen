@@ -13,7 +13,9 @@
 //!   dead process (`error`) — unless Droppen moved it to another account and
 //!   it carries on there;
 //! * loses its process while it still had work in flight (`exit`) — an idle
-//!   process closed for being idle is not news;
+//!   process closed for being idle, a process restarted under the same
+//!   session handle (Turbo's `session/load`), and an archived session's
+//!   process are not news;
 //! * has been waiting on a permission prompt or a question for longer than
 //!   `[agents] status_waiting_minutes` (`waiting`).
 //!
@@ -155,6 +157,9 @@ const ROTATION_POLL: Duration = Duration::from_millis(50);
 /// How long after a failed turn reported a dead process the exit it leaves is
 /// taken as the same news.
 const EXIT_ECHO_WINDOW_MS: i64 = 60_000;
+/// How long after `archive_session` interrupts a turn that turn's end is
+/// taken as the archive's doing ([`StatusReceipts::archiving`]).
+const ARCHIVE_ECHO: Duration = Duration::from_secs(60);
 /// How long a turn that ended before anyone watched its session is kept for the
 /// lineage that is about to land ([`adopt`]).
 const UNCLAIMED_TTL: Duration = Duration::from_secs(120);
@@ -643,6 +648,9 @@ struct Tracker {
     ticks: u64,
     /// The last input token handed out.
     tokens: u64,
+    /// Sessions a forced `archive_session` is stopping: the session that asked,
+    /// and when.
+    archiving: HashMap<String, (String, Instant)>,
 }
 
 impl Tracker {
@@ -859,6 +867,25 @@ impl StatusReceipts {
         }
     }
 
+    /// A forced `archive_session` from session `by` is about to interrupt
+    /// `subject`'s turn: that turn's end is no news to `by`, who asked for it.
+    pub(super) fn archiving(&self, subject: &str, by: &str) {
+        let now = Instant::now();
+        let mut tracker = self.tracker();
+        tracker.archiving.retain(|_, (_, at)| now.saturating_duration_since(*at) < ARCHIVE_ECHO);
+        tracker.archiving.insert(subject.to_string(), (by.to_string(), now));
+    }
+
+    /// The session whose forced archive interrupted `subject`'s turn just now.
+    fn archived_by(&self, subject: &str) -> Option<String> {
+        let now = Instant::now();
+        self.tracker()
+            .archiving
+            .get(subject)
+            .filter(|(_, at)| now.saturating_duration_since(*at) < ARCHIVE_ECHO)
+            .map(|(by, _)| by.clone())
+    }
+
     /// Who watches what changed on disk: the next look rebuilds the index.
     pub fn invalidate(&self) {
         self.tracker().index = None;
@@ -1051,9 +1078,13 @@ async fn report_turn(drive: &Arc<Drive>, source: Source, id: &str, subject: &str
     let notice = turn_notice(subject, event, kind, ended.at_ms, ended.error.as_deref(), facts, note);
     let wants = |w: &&Watcher| w.events.contains(&event);
     let hold = event == StatusEvent::TurnEnd && found.iter().filter(wants).any(|w| w.report_to) && !report_up_ready(drive, subject).await;
+    // A forced `archive_session` interrupted this turn: no news to whoever asked.
+    let archiver = (kind == Some(ErrorKind::Interrupted))
+        .then(|| drive.agent_status.archived_by(subject))
+        .flatten();
     let mut receivers = Vec::new();
     for watcher in found.iter().filter(wants) {
-        if hold && watcher.report_to {
+        if (hold && watcher.report_to) || archiver.as_deref() == Some(watcher.receiver.as_str()) {
             continue;
         }
         receivers.push(watcher.receiver.clone());
@@ -1215,6 +1246,12 @@ async fn flush_ancestors(drive: &Arc<Drive>, subject: &str) {
         fire_held(drive, &parent, held, None).await;
         current = parent;
     }
+}
+
+/// `subject` was archived: it has settled, so a `turn_end` held for it goes
+/// now rather than at the next look.
+pub(super) async fn archived(drive: &Arc<Drive>, subject: &str) {
+    flush_ancestors(drive, subject).await;
 }
 
 /// Every held `turn_end` that may go now, and every one held past the cap.
@@ -1426,7 +1463,12 @@ async fn report_exit(drive: &Arc<Drive>, subject: &str, found: &[Watcher], now: 
     if receivers.is_empty() {
         return;
     }
-    let archived = drive.transcripts.is_archived(&drive.paths, parsed.source(), parsed.id()).await;
+    // Archiving — `archive_session`, or a person — ends the process on
+    // purpose; a forced archive's interrupted turn has already said so.
+    if drive.transcripts.is_archived(&drive.paths, parsed.source(), parsed.id()).await {
+        tracing::debug!(session = %subject, "agents: an archived session's process went; no exit receipt");
+        return;
+    }
     let facts = Facts::read(drive, parsed.source(), parsed.id()).await;
     let notice = Notice {
         event: StatusEvent::Exit,
@@ -1434,11 +1476,7 @@ async fn report_exit(drive: &Arc<Drive>, subject: &str, found: &[Watcher], now: 
         name: facts.name,
         status: "exited".to_string(),
         error_kind: None,
-        headline: if archived {
-            "was archived while it still had work in flight, and its process is gone".to_string()
-        } else {
-            "lost its process while it still had work in flight; the next message starts it again".to_string()
-        },
+        headline: "lost its process while it still had work in flight; the next message starts it again".to_string(),
         detail: None,
         detail_label: String::new(),
         last: facts.last,

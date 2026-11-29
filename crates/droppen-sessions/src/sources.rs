@@ -36,6 +36,12 @@ pub trait Transcripts: Send + Sync {
     /// a reader whose sessions take accounts fills `account_id` from it.
     fn list<'a>(&'a self, paths: &'a Paths, bindings: &'a BTreeMap<String, String>) -> BoxFuture<'a, Vec<SessionSummary>>;
 
+    /// Archived sessions hidden from [`Self::list`], when a caller explicitly
+    /// asks to include archived sessions.
+    fn list_archived<'a>(&'a self, _paths: &'a Paths, _bindings: &'a BTreeMap<String, String>) -> BoxFuture<'a, Vec<SessionSummary>> {
+        Box::pin(std::future::ready(Vec::new()))
+    }
+
     /// One session's list row, or `None` when there is no such session.
     fn find<'a>(&'a self, paths: &'a Paths, id: &'a str) -> BoxFuture<'a, Option<SessionSummary>>;
 
@@ -281,6 +287,29 @@ impl TranscriptSources {
             .await
             .into_iter()
             .flatten()
+            .collect()
+    }
+
+    /// Archived sessions of `source` (or every source when `None`), filtered by
+    /// `scope` and excluding instant chats.
+    pub async fn list_archived(
+        &self,
+        paths: &Paths,
+        bindings: &BTreeMap<String, String>,
+        source: Option<Source>,
+        scope: super::ScopeFilter,
+    ) -> Vec<SessionSummary> {
+        let readers: Vec<&Arc<dyn Transcripts>> = match source {
+            Some(source) => self.0.get(&source).into_iter().collect(),
+            None => self.0.values().collect(),
+        };
+        let hidden = super::chats_cwd(paths).to_string_lossy().into_owned();
+        futures_util::future::join_all(readers.into_iter().map(|reader| reader.list_archived(paths, bindings)))
+            .await
+            .into_iter()
+            .flatten()
+            .filter(|session| session.cwd.as_ref().map(String::as_str) != Some(hidden.as_str()))
+            .filter(|session| scope.admits(session.scope))
             .collect()
     }
 

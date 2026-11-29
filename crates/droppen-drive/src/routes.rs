@@ -915,6 +915,12 @@ pub async fn put_composer_session(
     if id.chars().count() > 200 {
         return Err(ApiError::bad_request("session id is too long"));
     }
+    // Told to the session's process as well as stored: an ACP session going
+    // into Turbo or out of it restarts its process with or without the
+    // agent's skip-all flag, between turns, without waiting for a message.
+    if let Some(permission) = body.permission.as_deref() {
+        state.drive.providers.permission_picked(source, &id, permission);
+    }
     state
         .drive
         .composer
@@ -969,6 +975,8 @@ impl DriveState {
             .post("/api/agents/queue/cancel", crate::agents::cancel_agent_queued_message)
             .post("/api/agents/status/subscribe", crate::agents::subscribe_agent_status)
             .post("/api/agents/status/receipts", crate::agents::set_agent_status_receipts)
+            .post("/api/agents/sessions/archive", crate::agents::archive_agent_session)
+            .post("/api/agents/sessions/unarchive", crate::agents::unarchive_agent_session)
             .put("/api/sessions/{source}/{id}/account", bind_session_account)
             .post("/api/sessions/{source}/{id}/continue", continue_session_on_account)
     }
