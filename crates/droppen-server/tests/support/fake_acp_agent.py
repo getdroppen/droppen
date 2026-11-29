@@ -42,7 +42,7 @@ if sys.argv[1:] not in (["--acp", "--stdio"], ["--acp", "--stdio", SKIP_FLAG]):
     sys.exit(2)
 if os.environ.get("FAKE_AGENT_SPAWNS"):
     with open(os.environ["FAKE_AGENT_SPAWNS"], "a") as out:
-        out.write(json.dumps({"argv": sys.argv[1:], "cwd": os.getcwd()}) + "\n")
+        out.write(json.dumps({"argv": sys.argv[1:], "cwd": os.getcwd(), "mark": os.environ.get("FAKE_AGENT_MARK")}) + "\n")
 if SKIP_FLAG in sys.argv and os.environ.get("FAKE_AGENT_FAIL_WITH_FLAG") == "1":
     sys.exit(3)
 

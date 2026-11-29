@@ -854,12 +854,21 @@ impl Driver {
             }
             // Between turns, before the next one: a Turbo switch the latest
             // word asks for, picks that came during a start or a restart
-            // included. Never a turn cut short for it; never on a process that
-            // is retiring, which the next message replaces as configured now.
-            while !self.state.active && !self.retire.load(Ordering::Acquire) && self.wants_turbo() != self.state.turbo {
+            // included. Never a turn cut short for it. A process that is
+            // retiring goes into Turbo only by its replacement; but it never
+            // keeps the flag for a queued turn once Turbo is left
+            // ([`Driver::respawn`] restarts it as configured now).
+            while !self.state.active && self.wants_turbo() != self.state.turbo {
+                let leaving = self.state.turbo;
+                if !leaving && self.retire.load(Ordering::Acquire) {
+                    break;
+                }
                 if let Err(error) = self.respawn().await {
                     self.died(&error.to_string()).await;
                     return;
+                }
+                if self.retire.load(Ordering::Acquire) && !leaving {
+                    break;
                 }
             }
             if !self.state.active {
@@ -1137,8 +1146,12 @@ impl Driver {
                 // mode is Turbo's — which a mode that will not set leaves the
                 // session in Turbo for: the flag is what Turbo is.
                 if let Some(skip) = self.skip().filter(|_| self.state.turbo) {
-                    if let Err(Unset::Refused(reason)) = self.set_permission_mode(&name, skip.mode).await {
-                        self.turbo_mode_failed(&reason).await;
+                    match self.set_permission_mode(&name, skip.mode).await {
+                        Ok(()) => {}
+                        Err(Unset::Refused(reason)) => self.turbo_mode_failed(&reason).await,
+                        // An agent that does not answer is taken for dead, as
+                        // on every other switch.
+                        Err(silent @ Unset::Silent(_)) => return Err(silent),
                     }
                 }
             } else {
@@ -1413,19 +1426,46 @@ impl Driver {
             Some(gate) => Some(gate.permit().await),
             None => None,
         };
+        let leaving = self.state.turbo && !self.wants_turbo();
         let current = super::AcpAgentRegistry::of(&self.runs.host.paths).get(&self.agent.id);
-        if current.is_none_or(|current| !current.launches_like(&self.agent)) {
-            self.retire.store(true, Ordering::Release);
-            return Ok(());
+        match current {
+            // As configured: the process is restarted as it runs.
+            Some(current) if current.launches_like(&self.agent) && !self.retire.load(Ordering::Acquire) => {}
+            // Configured anew: leaving Turbo cannot wait for the replacement,
+            // as the turns queued meanwhile would run with the flag. The
+            // process is restarted as configured now, and is no longer one
+            // on its way out. Going in waits for the replacement.
+            Some(current) if leaving => {
+                self.agent = current;
+                self.retire.store(false, Ordering::Release);
+            }
+            Some(_) => {
+                self.retire.store(true, Ordering::Release);
+                return Ok(());
+            }
+            // Removed: nothing to restart; the process with the flag ends
+            // rather than run what is queued.
+            None if leaving => {
+                return Err(InjectError::message(format!(
+                    "{} left Turbo, and the agent is no longer configured to start without its flag",
+                    self.agent.name
+                )));
+            }
+            None => {
+                self.retire.store(true, Ordering::Release);
+                return Ok(());
+            }
         }
+        let want = self.wants_turbo();
+        // Said before the gate is let go: a removal or a reconfiguration that
+        // looks now sees the session busy, not idle.
+        self.state.preparing = true;
+        self.publish();
         // Nothing else may start this session's process meanwhile: its
         // handle is alive, so a send queues here; the gate is for removals.
         if let Some(permit) = permit.as_mut() {
             permit.ungate();
         }
-        let want = self.wants_turbo();
-        self.state.preparing = true;
-        self.publish();
         self.cancel_permissions();
         self.client.kill_all();
         self.conn.close().await;

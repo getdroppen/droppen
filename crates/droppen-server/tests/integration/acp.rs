@@ -1998,6 +1998,54 @@ async fn a_switch_out_of_turbo_waits_for_the_turn_in_flight() {
     server.stop().await;
 }
 
+/// The marks of the stand-in's starts that ran in `workdir`, in order.
+fn marks_in(log: &Path, workdir: &Path) -> Vec<Option<String>> {
+    let name = workdir.file_name().expect("a name").to_string_lossy().into_owned();
+    std::fs::read_to_string(log)
+        .unwrap_or_default()
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).expect("spawn"))
+        .filter(|spawn| spawn["cwd"].as_str().is_some_and(|cwd| cwd.ends_with(&name)))
+        .map(|spawn| spawn["mark"].as_str().map(str::to_owned))
+        .collect()
+}
+
+/// A process on its way out for a changed configuration does not keep the
+/// flag for what is queued once Turbo is left: it is restarted as configured
+/// now, without the flag, before the next turn.
+#[tokio::test]
+async fn leaving_turbo_on_a_retiring_process_restarts_it_before_the_queued_turn() {
+    let home = tempfile::tempdir().expect("tempdir");
+    let program = install_fake_agy(home.path());
+    let log = home.path().join("spawns.jsonl");
+    let workdir = workdirs(home.path(), &["work-retiring"]).remove(0);
+    let server = TestServer::start_at(home.path(), None).await;
+    configure_agy(&server, &program, &log, "FAKE_AGENT_MARK=one").await;
+
+    let id = start_in(&server, "agy", &workdir, "wait", "turbo").await;
+    wait_for(&server, &id, "the Turbo turn running", |d| d["injection"]["state"] == "running").await;
+    let (status, body) = server
+        .json("POST", &format!("/api/sessions/acp/{id}/message"), &json!({"text": "queued", "permission": "turbo"}))
+        .await;
+    assert_eq!(status, 200, "{body}");
+    // The agent is configured anew while its turn runs: the process retires.
+    configure_agy(&server, &program, &log, "FAKE_AGENT_MARK=two").await;
+    pick(&server, &id, "default").await;
+
+    let (status, body) = server.json("POST", &format!("/api/sessions/acp/{id}/interrupt"), &json!({})).await;
+    assert_eq!(status, 200, "{body}");
+    let detail = wait_for(&server, &id, "the queued turn", |d| finished(d) && texts(d).iter().any(|(_, _, text)| text == "queued")).await;
+    assert_eq!(detail["injection"]["state"], "ok", "{detail:#}");
+    assert_eq!(flagged_in(&log, &workdir), [true, false], "restarted without the flag before the turn");
+    assert_eq!(marks_in(&log, &workdir), [Some("one".to_string()), Some("two".to_string())], "as configured now");
+    assert_ne!(detail["cliChoice"]["permission"], "turbo", "{detail:#}");
+    let methods: Vec<String> = calls(&workdir).iter().map(|call| call["method"].as_str().unwrap_or_default().to_string()).collect();
+    let last_load = methods.iter().rposition(|method| method == "session/load").expect("reloaded");
+    let last_prompt = methods.iter().rposition(|method| method == "session/prompt").expect("prompted");
+    assert!(last_load < last_prompt, "the queued turn ran in the restarted process: {methods:?}");
+    server.stop().await;
+}
+
 /// A pick that comes while the process is restarting is taken before the next
 /// turn: the message queued meanwhile runs without the flag.
 #[tokio::test]
