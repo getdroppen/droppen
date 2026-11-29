@@ -113,6 +113,10 @@ struct HarnessConfig {
     sessions: HashMap<(Source, String), MockSession>,
     archived: HashSet<(Source, String)>,
     residents: HashSet<(Source, String)>,
+    busy_sessions: HashSet<(Source, String)>,
+    queues: HashMap<(Source, String), Vec<droppen_sessions::QueuedMessage>>,
+    refuse_steer_for: HashMap<(Source, String), String>,
+    interrupted_sessions: Vec<(Source, String)>,
     open_questions: HashMap<String, String>,
     fail_send: bool,
     fail_start: bool,
@@ -340,6 +344,21 @@ impl Run for MockProvider {
             (to.options.model.clone(), to.options.effort.clone(), to.options.permission.clone()),
             to.options.picks.clone(),
         ));
+        let key = (self.source, to.id.to_string());
+        if cfg.busy_sessions.contains(&key) {
+            cfg.residents.insert(key.clone());
+            let qid = to
+                .options
+                .message_id
+                .clone()
+                .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+            cfg.queues.entry(key).or_default().push(droppen_sessions::QueuedMessage {
+                id: qid,
+                text: to.text.to_string(),
+                steered: false,
+            });
+            return Box::pin(std::future::ready(Ok(Sent { queued: true })));
+        }
         Box::pin(std::future::ready(Ok(Sent { queued: false })))
     }
     fn start<'a>(&'a self, _: &'a SpawnGate, at: StartAt<'a>) -> BoxFuture<'a, Result<String, InjectError>> {
@@ -383,18 +402,27 @@ impl Run for MockProvider {
     }
     fn resident(&self, id: &str) -> Option<ResidentState> {
         let cfg = self.cfg.lock().unwrap();
-        cfg.residents.contains(&(self.source, id.to_string())).then(|| ResidentState {
-            phase: Phase::Idle,
-            stalled: false,
-            queued: 0,
-            queued_messages: Vec::new(),
-            background: 0,
-            tasks: Vec::new(),
-            awaiting_background: false,
-            turn_started_at: None,
-            question: None,
-            permission: None,
-            model: None,
+        let key = (self.source, id.to_string());
+        cfg.residents.contains(&key).then(|| {
+            let queued_messages = cfg.queues.get(&key).cloned().unwrap_or_default();
+            let phase = if cfg.busy_sessions.contains(&key) {
+                Phase::Working
+            } else {
+                Phase::Idle
+            };
+            ResidentState {
+                phase,
+                stalled: false,
+                queued: queued_messages.len(),
+                queued_messages,
+                background: 0,
+                tasks: Vec::new(),
+                awaiting_background: false,
+                turn_started_at: None,
+                question: None,
+                permission: None,
+                model: None,
+            }
         })
     }
     fn open_question(&self, id: &str) -> Option<String> {
@@ -471,14 +499,56 @@ impl Run for MockProvider {
     fn schedule_busy(&self, _: &str) -> Option<&'static str> {
         None
     }
-    fn drop_queued<'a>(&'a self, _: &'a str, _: &'a str) -> BoxFuture<'a, QueueOutcome> {
-        Box::pin(std::future::ready(QueueOutcome::NoResident))
+    fn drop_queued<'a>(&'a self, id: &'a str, qid: &'a str) -> BoxFuture<'a, QueueOutcome> {
+        let mut cfg = self.cfg.lock().unwrap();
+        let key = (self.source, id.to_string());
+        if !cfg.residents.contains(&key) {
+            return Box::pin(std::future::ready(QueueOutcome::NoResident));
+        }
+        let outcome = match cfg.queues.get_mut(&key) {
+            Some(queue) => match queue.iter().position(|msg| msg.id == qid) {
+                Some(idx) if queue[idx].steered => QueueOutcome::AlreadySteered,
+                Some(idx) => {
+                    queue.remove(idx);
+                    QueueOutcome::Done
+                }
+                None => QueueOutcome::Unknown,
+            },
+            None => QueueOutcome::Unknown,
+        };
+        Box::pin(std::future::ready(outcome))
     }
-    fn steer_queued<'a>(&'a self, _: &'a str, _: &'a str) -> BoxFuture<'a, QueueOutcome> {
-        Box::pin(std::future::ready(QueueOutcome::NoResident))
+    fn steer_queued<'a>(&'a self, id: &'a str, qid: &'a str) -> BoxFuture<'a, QueueOutcome> {
+        let mut cfg = self.cfg.lock().unwrap();
+        let key = (self.source, id.to_string());
+        if !cfg.residents.contains(&key) {
+            return Box::pin(std::future::ready(QueueOutcome::NoResident));
+        }
+        if let Some(reason) = cfg.refuse_steer_for.get(&key).cloned() {
+            return Box::pin(std::future::ready(QueueOutcome::Refused { reason }));
+        }
+        let outcome = match cfg.queues.get_mut(&key) {
+            Some(queue) => match queue.iter_mut().find(|msg| msg.id == qid) {
+                Some(msg) if msg.steered => QueueOutcome::AlreadySteered,
+                Some(msg) => {
+                    msg.steered = true;
+                    QueueOutcome::Done
+                }
+                None => QueueOutcome::Unknown,
+            },
+            None => QueueOutcome::Unknown,
+        };
+        Box::pin(std::future::ready(outcome))
     }
-    fn interrupt(&self, _: &str) -> bool {
-        false
+    fn interrupt(&self, id: &str) -> bool {
+        let mut cfg = self.cfg.lock().unwrap();
+        let key = (self.source, id.to_string());
+        if cfg.busy_sessions.remove(&key) {
+            cfg.interrupted_sessions.push(key);
+            true
+        } else {
+            false
+        }
     }
     fn archive<'a>(&'a self, _: &'a SpawnGate, _: &'a str) -> BoxFuture<'a, Result<(), String>> {
         Box::pin(std::future::ready(Ok(())))
@@ -660,6 +730,8 @@ async fn caller_validation_rejects_archived_deleted_chat_and_external_on_all_rou
             ApiJson(SendAgentMessageBody {
                 target: "claude/owned-b".to_string(),
                 message: "hi".to_string(),
+                delivery: SendDeliveryMode::Queue,
+                reason: None,
             }),
         )
         .await
@@ -731,6 +803,8 @@ async fn cwd_prefix_uses_path_boundaries_and_chat_targets_return_404() {
         ApiJson(SendAgentMessageBody {
             target: "claude/chat-target".to_string(),
             message: "hello".to_string(),
+            delivery: SendDeliveryMode::Queue,
+            reason: None,
         }),
     )
     .await
@@ -782,6 +856,8 @@ async fn a_cross_session_message_carries_the_sessions_own_picks_and_names_no_set
             ApiJson(SendAgentMessageBody {
                 target: format!("claude/{target}"),
                 message: "hi".to_string(),
+                delivery: SendDeliveryMode::Queue,
+                reason: None,
             }),
         )
         .await
@@ -819,6 +895,8 @@ async fn failed_send_rolls_back_rate_quota_and_hop_state() {
             ApiJson(SendAgentMessageBody {
                 target: "claude/target".to_string(),
                 message: "retry me".to_string(),
+                delivery: SendDeliveryMode::Queue,
+                reason: None,
             }),
         )
         .await
@@ -834,6 +912,8 @@ async fn failed_send_rolls_back_rate_quota_and_hop_state() {
         ApiJson(SendAgentMessageBody {
             target: "claude/target".to_string(),
             message: "now succeeds".to_string(),
+            delivery: SendDeliveryMode::Queue,
+            reason: None,
         }),
     )
     .await
@@ -1263,6 +1343,8 @@ async fn start_session_enforces_permission_non_escalation_cwd_idempotency_quotas
         ApiJson(SendAgentMessageBody {
             target: started.session_ref.clone(),
             message: "follow-up immediately".to_string(),
+            delivery: SendDeliveryMode::Queue,
+            reason: None,
         }),
     )
     .await
@@ -1805,4 +1887,300 @@ async fn answer_question_injects_attribution_preserves_hops_and_rate_limits() {
 
     let audit = store::list_audit(&state.paths, Some("claude/worker"), 30);
     assert!(audit.iter().any(|e| e.action == "answer_question" && e.request_id.as_deref() == Some("q-1")));
+}
+
+#[tokio::test]
+async fn send_message_delivery_modes_queue_steer_interrupt_and_audit() {
+    let (dir, state, cfg) = build_harness();
+    add_session(dir.path(), &cfg, "boss", SessionScope::Owned, "/repo");
+    add_session(dir.path(), &cfg, "worker", SessionScope::Owned, "/repo");
+    add_session(dir.path(), &cfg, "no-steer", SessionScope::Owned, "/repo");
+
+    // 1. Idle target -> immediate delivery (`delivered`, `queued == false`, no queuePosition).
+    let direct = send_agent_message(
+        State(state.clone()),
+        caller_of("boss"),
+        ApiJson(SendAgentMessageBody {
+            target: "claude/worker".to_string(),
+            message: "start initial task".to_string(),
+            delivery: SendDeliveryMode::Queue,
+            reason: None,
+        }),
+    )
+    .await
+    .expect("idle send")
+    .0;
+    assert!(direct.accepted);
+    assert!(!direct.queued);
+    assert_eq!(direct.delivery_status, SendDeliveryStatus::Delivered);
+    assert_eq!(direct.queue_position, None);
+    assert!(!direct.interrupted);
+    assert!(!direct.qid.is_empty());
+
+    // 2. Mark worker busy -> `delivery=queue` queues at position 1, second at position 2.
+    cfg.lock().unwrap().busy_sessions.insert((Source::Claude, "worker".to_string()));
+    let q1 = send_agent_message(
+        State(state.clone()),
+        caller_of("boss"),
+        ApiJson(SendAgentMessageBody {
+            target: "claude/worker".to_string(),
+            message: "queued message 1".to_string(),
+            delivery: SendDeliveryMode::Queue,
+            reason: None,
+        }),
+    )
+    .await
+    .expect("queued 1")
+    .0;
+    assert!(q1.queued);
+    assert_eq!(q1.delivery_status, SendDeliveryStatus::Queued);
+    assert_eq!(q1.queue_position, Some(1));
+
+    let q2 = send_agent_message(
+        State(state.clone()),
+        caller_of("boss"),
+        ApiJson(SendAgentMessageBody {
+            target: "claude/worker".to_string(),
+            message: "queued message 2".to_string(),
+            delivery: SendDeliveryMode::Queue,
+            reason: None,
+        }),
+    )
+    .await
+    .expect("queued 2")
+    .0;
+    assert!(q2.queued);
+    assert_eq!(q2.delivery_status, SendDeliveryStatus::Queued);
+    assert_eq!(q2.queue_position, Some(2));
+
+    // 3. `delivery=steer` succeeds on Claude/Codex -> `steered`, `queued == false`, audited with reason.
+    let steered = send_agent_message(
+        State(state.clone()),
+        caller_of("boss"),
+        ApiJson(SendAgentMessageBody {
+            target: "claude/worker".to_string(),
+            message: "urgent spec change".to_string(),
+            delivery: SendDeliveryMode::Steer,
+            reason: Some("boss changed requirements".to_string()),
+        }),
+    )
+    .await
+    .expect("steered")
+    .0;
+    assert!(!steered.queued);
+    assert_eq!(steered.delivery_status, SendDeliveryStatus::Steered);
+    assert_eq!(steered.queue_position, None);
+    assert!(steered.steer_note.is_none());
+
+    // 4. `read_session` surfaces queuedMessages (including steered flag and 1-based positions).
+    let read = read_agent_transcript_by_target(
+        State(state.clone()),
+        caller_of("boss"),
+        ApiQuery(ReadAgentTranscriptByTargetQuery {
+            target: "claude/worker".to_string(),
+            limit: None,
+            include_tools: None,
+        }),
+    )
+    .await
+    .expect("read queuedMessages")
+    .0;
+    assert_eq!(read.queued_messages.len(), 3);
+    assert_eq!(read.queued_messages[0].qid, q1.qid);
+    assert_eq!(read.queued_messages[0].position, 1);
+    assert!(!read.queued_messages[0].steered);
+    assert_eq!(read.queued_messages[1].qid, q2.qid);
+    assert_eq!(read.queued_messages[1].position, 2);
+    assert_eq!(read.queued_messages[2].qid, steered.qid);
+    assert_eq!(read.queued_messages[2].position, 3);
+    assert!(read.queued_messages[2].steered);
+
+    // 5. `delivery=steer` refused by provider (e.g. ACP) falls back safely to `queued` + `steerNote`.
+    {
+        let mut c = cfg.lock().unwrap();
+        c.busy_sessions.insert((Source::Claude, "no-steer".to_string()));
+        c.refuse_steer_for.insert(
+            (Source::Claude, "no-steer".to_string()),
+            "acp agent takes the next message when the turn in flight ends".to_string(),
+        );
+    }
+    let fallback = send_agent_message(
+        State(state.clone()),
+        caller_of("boss"),
+        ApiJson(SendAgentMessageBody {
+            target: "claude/no-steer".to_string(),
+            message: "try steering acp".to_string(),
+            delivery: SendDeliveryMode::Steer,
+            reason: Some("prefer immediate".to_string()),
+        }),
+    )
+    .await
+    .expect("steer refusal falls back to queued")
+    .0;
+    assert!(fallback.queued);
+    assert_eq!(fallback.delivery_status, SendDeliveryStatus::Queued);
+    assert_eq!(fallback.queue_position, Some(1));
+    assert!(
+        fallback
+            .steer_note
+            .as_deref()
+            .is_some_and(|n| n.contains("delivery='interrupt'")),
+        "expected steer_note explaining refusal and interrupt option: {:?}",
+        fallback.steer_note
+    );
+
+    // 6. `delivery=interrupt` interrupts the active turn before delivering and audits reason.
+    let interrupted = send_agent_message(
+        State(state.clone()),
+        caller_of("boss"),
+        ApiJson(SendAgentMessageBody {
+            target: "claude/no-steer".to_string(),
+            message: "abort old work, do this instead".to_string(),
+            delivery: SendDeliveryMode::Interrupt,
+            reason: Some("old instruction superseded".to_string()),
+        }),
+    )
+    .await
+    .expect("interrupt send")
+    .0;
+    assert!(interrupted.interrupted);
+    assert!(!interrupted.queued);
+    assert_eq!(interrupted.delivery_status, SendDeliveryStatus::Delivered);
+    assert_eq!(
+        cfg.lock().unwrap().interrupted_sessions,
+        vec![(Source::Claude, "no-steer".to_string())]
+    );
+
+    let worker_audit = store::list_audit(&state.paths, Some("claude/worker"), 10);
+    assert!(worker_audit.iter().any(|e| {
+        e.action == "send_message"
+            && e.request_id.as_deref() == Some(steered.qid.as_str())
+            && e.summary.contains("delivery=steer")
+            && e.summary.contains("status=steered")
+            && e.reason.as_deref() == Some("boss changed requirements")
+    }));
+    let no_steer_audit = store::list_audit(&state.paths, Some("claude/no-steer"), 10);
+    assert!(no_steer_audit.iter().any(|e| {
+        e.action == "send_message"
+            && e.request_id.as_deref() == Some(interrupted.qid.as_str())
+            && e.summary.contains("delivery=interrupt")
+            && e.summary.contains("interrupted=true")
+            && e.reason.as_deref() == Some("old instruction superseded")
+    }));
+}
+
+#[tokio::test]
+async fn cancel_queued_message_enforces_guardrails_and_updates_read_session() {
+    let (dir, state, cfg) = build_harness();
+    add_session(dir.path(), &cfg, "boss", SessionScope::Owned, "/repo");
+    add_session(dir.path(), &cfg, "worker", SessionScope::Owned, "/repo");
+    cfg.lock().unwrap().busy_sessions.insert((Source::Claude, "worker".to_string()));
+
+    let queued = send_agent_message(
+        State(state.clone()),
+        caller_of("boss"),
+        ApiJson(SendAgentMessageBody {
+            target: "claude/worker".to_string(),
+            message: "stale instruction".to_string(),
+            delivery: SendDeliveryMode::Queue,
+            reason: None,
+        }),
+    )
+    .await
+    .expect("queue message")
+    .0;
+    let steered = send_agent_message(
+        State(state.clone()),
+        caller_of("boss"),
+        ApiJson(SendAgentMessageBody {
+            target: "claude/worker".to_string(),
+            message: "already steered".to_string(),
+            delivery: SendDeliveryMode::Steer,
+            reason: None,
+        }),
+    )
+    .await
+    .expect("steer message")
+    .0;
+
+    // Self-cancel is rejected with 400.
+    let self_err = cancel_agent_queued_message(
+        State(state.clone()),
+        caller_of("worker"),
+        ApiJson(CancelQueuedMessageBody {
+            target: "claude/worker".to_string(),
+            qid: queued.qid.clone(),
+            reason: None,
+        }),
+    )
+    .await
+    .expect_err("self cancel rejected");
+    assert_eq!(self_err.status(), StatusCode::BAD_REQUEST);
+
+    // Cancelling an already-steered message returns 409 Conflict.
+    let steered_err = cancel_agent_queued_message(
+        State(state.clone()),
+        caller_of("boss"),
+        ApiJson(CancelQueuedMessageBody {
+            target: "claude/worker".to_string(),
+            qid: steered.qid.clone(),
+            reason: None,
+        }),
+    )
+    .await
+    .expect_err("already steered cannot be cancelled");
+    assert_eq!(steered_err.status(), StatusCode::CONFLICT);
+
+    // Cancelling an unsteered queued message succeeds, audits, and disappears from read_session.
+    let cancelled = cancel_agent_queued_message(
+        State(state.clone()),
+        caller_of("boss"),
+        ApiJson(CancelQueuedMessageBody {
+            target: "claude/worker".to_string(),
+            qid: queued.qid.clone(),
+            reason: Some("superseded".to_string()),
+        }),
+    )
+    .await
+    .expect("cancel queued message")
+    .0;
+    assert!(cancelled.cancelled);
+    assert_eq!(cancelled.target, "claude/worker");
+    assert_eq!(cancelled.qid, queued.qid);
+
+    // Second cancel of the same qid returns 404 Not Found.
+    let missing_err = cancel_agent_queued_message(
+        State(state.clone()),
+        caller_of("boss"),
+        ApiJson(CancelQueuedMessageBody {
+            target: "claude/worker".to_string(),
+            qid: queued.qid.clone(),
+            reason: None,
+        }),
+    )
+    .await
+    .expect_err("already removed");
+    assert_eq!(missing_err.status(), StatusCode::NOT_FOUND);
+
+    let read = read_agent_transcript_by_target(
+        State(state.clone()),
+        caller_of("boss"),
+        ApiQuery(ReadAgentTranscriptByTargetQuery {
+            target: "claude/worker".to_string(),
+            limit: None,
+            include_tools: None,
+        }),
+    )
+    .await
+    .expect("read after cancel")
+    .0;
+    assert_eq!(read.queued_messages.len(), 1);
+    assert_eq!(read.queued_messages[0].qid, steered.qid);
+
+    let audit = store::list_audit(&state.paths, Some("claude/worker"), 10);
+    assert!(audit.iter().any(|e| {
+        e.action == "cancel_queued_message"
+            && e.request_id.as_deref() == Some(queued.qid.as_str())
+            && e.reason.as_deref() == Some("superseded")
+    }));
 }
