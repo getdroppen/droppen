@@ -1,8 +1,9 @@
 //! Pure-Rust stdio JSON-RPC 2.0 MCP server (`droppen mcp-agents`).
 //!
 //! Spawned as a child by ACP agents, Claude Code, or Codex to expose Droppen's
-//! local cross-session agent bus (`list_agents`, `send_message`, `read_session`,
-//! `start_session`, `list_pending`, `answer_permission`, `answer_question`).
+//! local cross-session agent bus (`list_agents`, `send_message`,
+//! `cancel_queued_message`, `read_session`, `start_session`, `list_pending`,
+//! `answer_permission`, `answer_question`).
 //! Stdout carries nothing but line-delimited JSON-RPC 2.0 frames; no logs or
 //! diagnostics are ever written there.
 
@@ -19,7 +20,7 @@ use droppen_base::process_env::{AGENTS_CONFIG_ENV, AGENTS_TOKEN_ENV, AGENTS_URL_
 
 use super::routes::{
     AGENTS_LIST_PATH, AGENTS_PENDING_PATH, AGENTS_PERMISSIONS_ANSWER_PATH, AGENTS_QUESTIONS_ANSWER_PATH,
-    AGENTS_SEND_PATH, AGENTS_SESSIONS_PATH, AGENTS_TRANSCRIPT_QUERY_PATH,
+    AGENTS_QUEUE_CANCEL_PATH, AGENTS_SEND_PATH, AGENTS_SESSIONS_PATH, AGENTS_TRANSCRIPT_QUERY_PATH,
 };
 use super::token::MCP_SERVER_NAME;
 
@@ -191,10 +192,24 @@ struct ListAgentsArgs {
     limit: Option<u64>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
 struct SendMessageArgs {
     target: String,
     message: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    delivery: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    reason: Option<String>,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CancelQueuedMessageArgs {
+    target: String,
+    qid: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    reason: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -210,7 +225,7 @@ struct ReadSessionArgs {
 struct StartSessionArgs {
     cwd: String,
     initial_prompt: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, alias = "provider", skip_serializing_if = "Option::is_none")]
     source: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     acp_agent: Option<String>,
@@ -220,6 +235,8 @@ struct StartSessionArgs {
     model: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     effort: Option<String>,
+    #[serde(default, alias = "permissionMode", skip_serializing_if = "Option::is_none")]
+    permission: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     report_to: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -579,19 +596,34 @@ fn tool_definitions() -> Vec<ToolDef> {
         },
         ToolDef {
             name: "send_message",
-            description: "Send a cross-session message to another owned Droppen agent session (Claude Code, Codex, or ACP). Delivery is asynchronous; use read_session to inspect progress or wait for a reply.",
+            description: "Send a cross-session message to another owned Droppen agent session (Claude Code, Codex, or ACP). Supports delivery modes 'queue' (default), 'steer' (inject into an in-flight turn on Claude/Codex; ACP protocol does not support mid-turn steering and falls back to 'queued' with steerNote), and 'interrupt' (cancel the active turn first, then deliver). Returns deliveryStatus ('delivered' | 'steered' | 'queued'), qid, and 1-based queuePosition when queued; steer and interrupt actions are audited.",
             input_schema: json!({
                 "type": "object",
                 "required": ["target", "message"],
                 "properties": {
                     "target": { "type": "string", "description": "Target session ref (e.g. 'claude/<id>', 'acp/<id>', 'codex/<id>') or unique Claude agentName / @agentName." },
-                    "message": { "type": "string", "description": "Plain-text message to send (max 16 KiB)." }
+                    "message": { "type": "string", "description": "Plain-text message to send (max 16 KiB)." },
+                    "delivery": { "type": "string", "enum": ["queue", "steer", "interrupt"], "description": "Delivery mode when the target is busy: 'queue' (default), 'steer' (ahead of in-flight turn when supported), or 'interrupt' (cancel active turn first)." },
+                    "reason": { "type": "string", "description": "Optional reason recorded in the audit log (recommended for 'steer' and 'interrupt', max 1000 chars)." }
+                }
+            }),
+        },
+        ToolDef {
+            name: "cancel_queued_message",
+            description: "Withdraw an unsteered queued message on another owned session before it starts running. Use the qid returned by send_message or listed in read_session's queuedMessages; returns 404 if already started and 409 if already steered.",
+            input_schema: json!({
+                "type": "object",
+                "required": ["target", "qid"],
+                "properties": {
+                    "target": { "type": "string", "description": "Target session ref (e.g. 'claude/<id>', 'acp/<id>', 'codex/<id>') or unique Claude agentName / @agentName." },
+                    "qid": { "type": "string", "description": "Queue identifier returned by send_message or read_session." },
+                    "reason": { "type": "string", "description": "Optional explanation recorded in the audit log (max 1000 chars)." }
                 }
             }),
         },
         ToolDef {
             name: "read_session",
-            description: "Read recent trimmed transcript messages and live status (including pending permission/question status and lineage) from another Droppen agent session (including read-only external sessions).",
+            description: "Read recent trimmed transcript messages, queuedMessages, and live status (including pending permission/question status and lineage) from another Droppen agent session (including read-only external sessions).",
             input_schema: json!({
                 "type": "object",
                 "required": ["target"],
@@ -604,7 +636,7 @@ fn tool_definitions() -> Vec<ToolDef> {
         },
         ToolDef {
             name: "start_session",
-            description: "Start a new Droppen-managed AI session in an existing directory. Initial prompt is wrapped with agent provenance; permissions never escalate and bypass modes are never enabled.",
+            description: "Start a new Droppen-managed AI session in an existing directory with full New Session options (source/provider, acpAgent, title, model, effort, permission mode including dangerous modes). Omitted model/effort/permission fall back to Droppen's UI composer defaults; initial prompt is wrapped with agent lineage provenance and audited.",
             input_schema: json!({
                 "type": "object",
                 "required": ["cwd", "initialPrompt"],
@@ -614,8 +646,9 @@ fn tool_definitions() -> Vec<ToolDef> {
                     "source": { "type": "string", "enum": ["claude", "codex", "acp"], "description": "Provider to launch (default 'claude')." },
                     "acpAgent": { "type": "string", "description": "Configured ACP agent id (required when source is 'acp'; forbidden otherwise)." },
                     "title": { "type": "string", "description": "Optional custom display title (max 200 chars)." },
-                    "model": { "type": "string", "description": "Optional model id." },
-                    "effort": { "type": "string", "description": "Optional reasoning effort." },
+                    "model": { "type": "string", "description": "Optional model id (defaults to UI composer default for the provider)." },
+                    "effort": { "type": "string", "description": "Optional reasoning effort (defaults to UI composer default for the provider)." },
+                    "permission": { "type": "string", "description": "Optional permission/sandbox mode (e.g. 'acceptEdits', 'auto', 'plan', 'dontAsk', 'bypassPermissions', 'read-only', 'full-access', 'danger-full-access', 'bypass-all', or an ACP agent permission mode id; defaults to UI composer default for the provider)." },
                     "reportTo": { "type": "string", "description": "Optional session ref the new session should report back to (defaults to caller ref)." },
                     "idempotencyKey": { "type": "string", "description": "Optional caller-scoped idempotency key to prevent duplicate starts on retries." }
                 }
@@ -730,13 +763,15 @@ async fn call_tool(
                 Err(error) => return ToolCallResult::text(format!("invalid arguments: {error}"), true),
             };
             let url = format!("{base_url}{AGENTS_SEND_PATH}");
-            execute_request(
-                client
-                    .post(&url)
-                    .bearer_auth(token)
-                    .json(&json!({ "target": args.target, "message": args.message })),
-            )
-            .await
+            execute_request(client.post(&url).bearer_auth(token).json(&args)).await
+        }
+        "cancel_queued_message" => {
+            let args: CancelQueuedMessageArgs = match serde_json::from_value(args) {
+                Ok(parsed) => parsed,
+                Err(error) => return ToolCallResult::text(format!("invalid arguments: {error}"), true),
+            };
+            let url = format!("{base_url}{AGENTS_QUEUE_CANCEL_PATH}");
+            execute_request(client.post(&url).bearer_auth(token).json(&args)).await
         }
         "read_session" => {
             let args: ReadSessionArgs = match serde_json::from_value(args) {
@@ -862,7 +897,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn stdio_mcp_handles_handshake_and_proxies_all_seven_tools_over_loopback() {
+    async fn stdio_mcp_handles_handshake_and_proxies_all_eight_tools_over_loopback() {
         let app = Router::new()
             .route(
                 "/api/agents",
@@ -882,10 +917,36 @@ mod tests {
                 }),
             )
             .route(
+                "/api/agents/send",
+                post(|Json(body): Json<Value>| async move {
+                    assert_eq!(body["target"], "worker-a");
+                    assert_eq!(body["message"], "switch plan");
+                    assert_eq!(body["delivery"], "steer");
+                    assert_eq!(body["reason"], "updated spec");
+                    Json(json!({
+                        "accepted": true,
+                        "queued": false,
+                        "deliveryStatus": "steered",
+                        "qid": "q-123",
+                        "target": "claude/c1",
+                        "hop": 1
+                    }))
+                }),
+            )
+            .route(
+                "/api/agents/queue/cancel",
+                post(|Json(body): Json<Value>| async move {
+                    assert_eq!(body["target"], "worker-a");
+                    assert_eq!(body["qid"], "q-999");
+                    assert_eq!(body["reason"], "obsolete");
+                    Json(json!({ "cancelled": true, "target": "claude/c1", "qid": "q-999" }))
+                }),
+            )
+            .route(
                 "/api/agents/transcript",
                 get(|Query(q): Query<HashMap<String, String>>| async move {
                     assert_eq!(q.get("target").map(String::as_str), Some("worker-a"));
-                    Json(json!({ "target": "claude/c1", "items": [] }))
+                    Json(json!({ "target": "claude/c1", "queuedMessages": [], "items": [] }))
                 }),
             )
             .route(
@@ -928,28 +989,31 @@ mod tests {
             json!({"jsonrpc":"2.0","method":"notifications/initialized","params":{}}).to_string(),
             json!({"jsonrpc":"2.0","id":3,"method":"tools/list","params":{}}).to_string(),
             json!({"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"list_agents","arguments":{"needsUser":true,"limit":100}}}).to_string(),
-            json!({"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"read_session","arguments":{"target":"worker-a"}}}).to_string(),
-            json!({"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"start_session","arguments":{"cwd":"/repo","initialPrompt":"do work"}}}).to_string(),
-            json!({"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"list_pending","arguments":{}}}).to_string(),
-            json!({"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"answer_permission","arguments":{"target":"worker-a","requestId":"p1","decision":"allow","reason":"safe test"}}}).to_string(),
-            json!({"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"answer_question","arguments":{"target":"worker-a","requestId":"q1","response":"Option A","reason":"user approved"}}}).to_string(),
+            json!({"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"send_message","arguments":{"target":"worker-a","message":"switch plan","delivery":"steer","reason":"updated spec"}}}).to_string(),
+            json!({"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"cancel_queued_message","arguments":{"target":"worker-a","qid":"q-999","reason":"obsolete"}}}).to_string(),
+            json!({"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"read_session","arguments":{"target":"worker-a"}}}).to_string(),
+            json!({"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"start_session","arguments":{"cwd":"/repo","initialPrompt":"do work"}}}).to_string(),
+            json!({"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"list_pending","arguments":{}}}).to_string(),
+            json!({"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"answer_permission","arguments":{"target":"worker-a","requestId":"p1","decision":"allow","reason":"safe test"}}}).to_string(),
+            json!({"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"answer_question","arguments":{"target":"worker-a","requestId":"q1","response":"Option A","reason":"user approved"}}}).to_string(),
         ];
         let joined = format!("{}\n", inputs.join("\n"));
         let lines = run_framed_lines(joined.as_bytes(), MAX_LINE_BYTES, &format!("http://{addr}")).await;
         server.abort();
 
-        assert_eq!(lines.len(), 9, "notification produces no response");
+        assert_eq!(lines.len(), 11, "notification produces no response");
         assert_eq!(lines[0]["id"], 1);
         assert_eq!(lines[1]["result"]["protocolVersion"], "2025-11-25");
         assert_eq!(lines[1]["result"]["serverInfo"]["name"], "droppen-agents");
         let tools = lines[2]["result"]["tools"].as_array().expect("tools array");
-        assert_eq!(tools.len(), 7);
+        assert_eq!(tools.len(), 8);
         let names: Vec<&str> = tools.iter().filter_map(|t| t["name"].as_str()).collect();
         assert_eq!(
             names,
             vec![
                 "list_agents",
                 "send_message",
+                "cancel_queued_message",
                 "read_session",
                 "start_session",
                 "list_pending",
@@ -957,17 +1021,23 @@ mod tests {
                 "answer_question",
             ]
         );
-        // Verify start_session schema never exposes permissionMode.
-        let start_props = &tools[3]["inputSchema"]["properties"];
-        assert!(start_props.get("permissionMode").is_none());
-        assert!(start_props.get("permission").is_none());
+        // Verify send_message exposes delivery & reason and start_session exposes full New Session options.
+        let send_props = &tools[1]["inputSchema"]["properties"];
+        assert!(send_props.get("delivery").is_some());
+        assert!(send_props.get("reason").is_some());
+        let start_props = &tools[4]["inputSchema"]["properties"];
+        assert!(start_props.get("permission").is_some());
+        assert!(start_props.get("model").is_some());
+        assert!(start_props.get("effort").is_some());
 
-        for (offset, line) in lines[3..9].iter().enumerate() {
+        for (offset, line) in lines[3..11].iter().enumerate() {
             let idx = offset + 3;
             assert_eq!(line["result"]["isError"], false, "line {idx}: {line}");
         }
         assert!(lines[3]["result"]["content"][0]["text"].as_str().unwrap().contains("claude/c1"));
-        assert!(lines[5]["result"]["content"][0]["text"].as_str().unwrap().contains("claude/new-1"));
+        assert!(lines[4]["result"]["content"][0]["text"].as_str().unwrap().contains("steered"));
+        assert!(lines[5]["result"]["content"][0]["text"].as_str().unwrap().contains("q-999"));
+        assert!(lines[7]["result"]["content"][0]["text"].as_str().unwrap().contains("claude/new-1"));
     }
 
     #[tokio::test]
@@ -1072,7 +1142,7 @@ mod tests {
         .unwrap();
         assert_eq!(init["result"]["serverInfo"]["name"], "droppen-agents");
         let list = serde_json::to_value(dispatch(&client, &creds, json!(2), "tools/list", json!({})).await).unwrap();
-        assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 7);
+        assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 8);
 
         let before = serde_json::to_value(
             dispatch(&client, &creds, json!(3), "tools/call", json!({ "name": "list_agents", "arguments": {} })).await,

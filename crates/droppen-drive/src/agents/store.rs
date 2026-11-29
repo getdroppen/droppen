@@ -29,6 +29,9 @@ pub struct AgentSessionMeta {
     /// Claude CLI peer name (`@name`), when discovered at launch time.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_name: Option<String>,
+    /// Effective permission mode the session was launched with, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub permission: Option<String>,
 }
 
 /// The per-instance SQLite database backing agent lineage and audit logs.
@@ -115,6 +118,7 @@ mod tests {
             created_at: "2026-11-28T18:00:00.000Z".to_string(),
             cwd: Some("/repo".to_string()),
             agent_name: Some("worker-a".to_string()),
+            permission: Some("bypassPermissions".to_string()),
         };
         save_meta(&paths, Source::Claude, "w1", &meta);
         assert_eq!(get_meta(&paths, Source::Claude, "w1"), Some(meta.clone()));

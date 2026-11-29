@@ -155,6 +155,7 @@ impl RemoteHandApp {
         );
         let logins = logins();
         let drive = droppen_drive::Drive::new(paths.clone(), &instance, auth, transcript_sources(), register_providers, logins.clone(), NotifyDecoration::new(paths.clone(), instance.as_ref().clone()));
+        drive.agents.configure(&config.app.agents);
         let feeds = FeedRegistry::new();
         let global = GlobalFeed::new();
         // A session's driver changes things no file shows — an automatic

@@ -75,6 +75,53 @@ pub struct AppConfig {
     /// Plugins the configuration pins on or off: see [`PluginSettings`].
     #[serde(default)]
     pub plugins: PluginSettings,
+    /// Configurable quotas for the local MCP agent bus (`[agents]`, `APP_AGENTS__*`).
+    #[serde(default)]
+    pub agents: AgentsSettings,
+}
+
+/// `[agents]` — configurable limits for the local MCP agent bus (`APP_AGENTS__*`).
+///
+/// `0` disables a limit (unlimited). Defaults preserve the standard per-caller
+/// quotas (10 starts/hour, 15 active spawned sessions, 20 answers/minute).
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct AgentsSettings {
+    /// Maximum `start_session` launches per caller per hour (`0` = unlimited, default `10`).
+    #[serde(default)]
+    pub max_starts_per_hour: Option<u32>,
+    /// Maximum simultaneously active sessions spawned by one caller (`0` = unlimited, default `15`).
+    #[serde(default)]
+    pub max_active_spawned: Option<u32>,
+    /// Maximum `answer_permission` / `answer_question` calls per caller per minute (`0` = unlimited, default `20`).
+    #[serde(default)]
+    pub max_answers_per_minute: Option<u32>,
+}
+
+/// Default `start_session` hourly cap (`0` = unlimited).
+pub const DEFAULT_AGENT_MAX_STARTS_PER_HOUR: u32 = 10;
+/// Default active spawned sessions cap (`0` = unlimited).
+pub const DEFAULT_AGENT_MAX_ACTIVE_SPAWNED: u32 = 15;
+/// Default `answer_*` per-minute cap (`0` = unlimited).
+pub const DEFAULT_AGENT_MAX_ANSWERS_PER_MINUTE: u32 = 20;
+
+impl AgentsSettings {
+    /// Configured per-caller hourly `start_session` cap, or `None` when unlimited.
+    pub fn max_starts_per_hour(&self) -> Option<usize> {
+        let value = self.max_starts_per_hour.unwrap_or(DEFAULT_AGENT_MAX_STARTS_PER_HOUR);
+        (value > 0).then_some(value as usize)
+    }
+
+    /// Configured per-caller active spawned session cap, or `None` when unlimited.
+    pub fn max_active_spawned(&self) -> Option<usize> {
+        let value = self.max_active_spawned.unwrap_or(DEFAULT_AGENT_MAX_ACTIVE_SPAWNED);
+        (value > 0).then_some(value as usize)
+    }
+
+    /// Configured per-caller per-minute `answer_*` cap, or `None` when unlimited.
+    pub fn max_answers_per_minute(&self) -> Option<usize> {
+        let value = self.max_answers_per_minute.unwrap_or(DEFAULT_AGENT_MAX_ANSWERS_PER_MINUTE);
+        (value > 0).then_some(value as usize)
+    }
 }
 
 /// `[plugins]` — `enable = "a,b"`, `disable = "c"`, or `APP_PLUGINS__ENABLE` /
@@ -249,6 +296,15 @@ struct Defaults {
     server: ServerConfig,
     auth: AuthDefaults,
     plugins: PluginDefaults,
+    agents: AgentsDefaults,
+}
+
+/// The numeric agent-bus quota defaults, typed so `APP_AGENTS__*` env vars coerce cleanly.
+#[derive(Serialize)]
+struct AgentsDefaults {
+    max_starts_per_hour: u32,
+    max_active_spawned: u32,
+    max_answers_per_minute: u32,
 }
 
 /// The numeric auth defaults, typed so the environment can override them.
@@ -282,6 +338,11 @@ impl Default for Defaults {
             plugins: PluginDefaults {
                 enable: String::new(),
                 disable: String::new(),
+            },
+            agents: AgentsDefaults {
+                max_starts_per_hour: DEFAULT_AGENT_MAX_STARTS_PER_HOUR,
+                max_active_spawned: DEFAULT_AGENT_MAX_ACTIVE_SPAWNED,
+                max_answers_per_minute: DEFAULT_AGENT_MAX_ANSWERS_PER_MINUTE,
             },
         }
     }
@@ -721,5 +782,37 @@ mod tests {
         };
         assert_eq!(settings.session_ttl_days(), DEFAULT_SESSION_TTL_DAYS);
         assert_eq!(settings.lockout_minutes(), DEFAULT_LOCKOUT_MINUTES);
+    }
+
+    #[test]
+    fn agent_quotas_have_expected_defaults_and_support_zero_for_unlimited() {
+        let default = AgentsSettings::default();
+        assert_eq!(default.max_starts_per_hour(), Some(DEFAULT_AGENT_MAX_STARTS_PER_HOUR as usize));
+        assert_eq!(default.max_active_spawned(), Some(DEFAULT_AGENT_MAX_ACTIVE_SPAWNED as usize));
+        assert_eq!(default.max_answers_per_minute(), Some(DEFAULT_AGENT_MAX_ANSWERS_PER_MINUTE as usize));
+
+        let unlimited = AgentsSettings {
+            max_starts_per_hour: Some(0),
+            max_active_spawned: Some(0),
+            max_answers_per_minute: Some(0),
+        };
+        assert_eq!(unlimited.max_starts_per_hour(), None);
+        assert_eq!(unlimited.max_active_spawned(), None);
+        assert_eq!(unlimited.max_answers_per_minute(), None);
+
+        let capped = AgentsSettings {
+            max_starts_per_hour: Some(25),
+            max_active_spawned: Some(40),
+            max_answers_per_minute: Some(15),
+        };
+        assert_eq!(capped.max_starts_per_hour(), Some(25));
+        assert_eq!(capped.max_active_spawned(), Some(40));
+        assert_eq!(capped.max_answers_per_minute(), Some(15));
+
+        let value = defaults_value();
+        let agents = value.get("agents").expect("agents section");
+        for key in ["max_starts_per_hour", "max_active_spawned", "max_answers_per_minute"] {
+            assert!(agents.get(key).is_some_and(Value::is_integer), "{key} is a typed integer");
+        }
     }
 }

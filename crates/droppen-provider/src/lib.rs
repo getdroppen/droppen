@@ -183,6 +183,46 @@ pub struct SendOptions {
     /// (`acp::agents`). A message to an existing session always goes to
     /// the agent that session runs on.
     pub acp_agent: Option<String>,
+    /// The session's own composer picks, for a send that leaves a setting
+    /// open: what a process this send has to *start* is started under.
+    ///
+    /// The agent bus's messages name no settings, so that a running process
+    /// keeps the ones it runs under. With no process to deliver to, though,
+    /// open means the CLI's own default — for claude's permission mode, a
+    /// prompt for everything the user's `auto` would have let through. These
+    /// stand in for the composer the message did not come from. A provider
+    /// that delivers to a running process ignores them, and so does one whose
+    /// CLI keeps a session's settings by itself.
+    pub picks: Picks,
+}
+
+/// A model, an effort and a permission mode, any of them unpicked.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Picks {
+    /// The model id.
+    pub model: Option<String>,
+    /// The reasoning effort.
+    pub effort: Option<String>,
+    /// The permission mode.
+    pub permission: Option<String>,
+}
+
+impl SendOptions {
+    /// These options, with every setting they leave open taken from
+    /// [`SendOptions::picks`]: what a send that has to start a process starts
+    /// it under. A chat takes no permission mode from them.
+    pub fn starting(&self) -> SendOptions {
+        let permission = match (&self.permission, self.chat) {
+            (None, false) => self.picks.permission.clone(),
+            (asked, _) => asked.clone(),
+        };
+        SendOptions {
+            model: self.model.clone().or_else(|| self.picks.model.clone()),
+            effort: self.effort.clone().or_else(|| self.picks.effort.clone()),
+            permission,
+            ..self.clone()
+        }
+    }
 }
 
 /// The suffix that tells a CLI where its attachments are.
