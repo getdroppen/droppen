@@ -4,7 +4,7 @@
 //! local cross-session agent bus (`list_agents`, `send_message`,
 //! `cancel_queued_message`, `read_session`, `start_session`, `archive_session`,
 //! `unarchive_session`, `list_pending`, `answer_permission`, `answer_question`,
-//! `list_accounts`).
+//! `list_accounts`, `subscribe_status`, `set_status_receipts`).
 //! Stdout carries nothing but line-delimited JSON-RPC 2.0 frames; no logs or
 //! diagnostics are ever written there.
 
@@ -25,6 +25,7 @@ use super::routes::{
     AGENTS_QUESTIONS_ANSWER_PATH, AGENTS_QUEUE_CANCEL_PATH, AGENTS_SEND_PATH, AGENTS_SESSIONS_ARCHIVE_PATH,
     AGENTS_SESSIONS_PATH, AGENTS_SESSIONS_UNARCHIVE_PATH, AGENTS_TRANSCRIPT_QUERY_PATH,
 };
+use super::status::{AGENTS_STATUS_RECEIPTS_PATH, AGENTS_STATUS_SUBSCRIBE_PATH};
 use super::token::MCP_SERVER_NAME;
 
 const HTTP_TIMEOUT: Duration = Duration::from_secs(30);
@@ -253,6 +254,8 @@ struct StartSessionArgs {
     report_to: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     idempotency_key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    status_receipts: Option<bool>,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -303,6 +306,19 @@ struct AnswerQuestionArgs {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     response: Option<String>,
     reason: String,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SubscribeStatusArgs {
+    target: String,
+    events: Vec<String>,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct StatusReceiptsArgs {
+    enabled: bool,
 }
 
 /// Read one `\n`-terminated line up to `limit` bytes. Oversized lines are
@@ -666,13 +682,14 @@ fn tool_definitions() -> Vec<ToolDef> {
         },
         ToolDef {
             name: "start_session",
-            description: "Start a new Droppen-managed AI session in an existing directory with full New Session options (source/provider, acpAgent, title, model, effort, permission mode including dangerous modes when passed explicitly). Omitted model/effort fall back to Droppen's UI composer defaults for CLI providers; omitted permission defaults to the provider's non-dangerous 'auto' mode (never inheriting stored UI defaults, dangerous or otherwise). Initial prompt is wrapped with agent lineage provenance (including account, permission and permission-source) and audited. Pick the Claude Code / Codex account (login profile, e.g. an API gateway) with 'account'; list_accounts names them.",
+            description: "Start a new Droppen-managed AI session in an existing directory with full New Session options (source/provider, acpAgent, title, model, effort, permission mode including dangerous modes when passed explicitly). Omitted model/effort fall back to Droppen's UI composer defaults for CLI providers; omitted permission defaults to the provider's non-dangerous 'auto' mode (never inheriting stored UI defaults, dangerous or otherwise). Initial prompt is wrapped with agent lineage provenance (including account, permission and permission-source) and audited. Pick the Claude Code / Codex account (login profile, e.g. an API gateway) with 'account'; list_accounts names them. 'statusReceipts': false turns off the automatic status receipts Droppen sends reportTo about the new session.",
             input_schema: json!({
                 "type": "object",
                 "required": ["cwd", "initialPrompt"],
                 "properties": {
                     "cwd": { "type": "string", "description": "Existing working directory inside home (must not be the chats directory)." },
                     "initialPrompt": { "type": "string", "description": "First prompt for the new session (1..=16 KiB)." },
+                    "statusReceipts": { "type": "boolean", "description": "Whether Droppen sends the reportTo session automatic status receipts (turn_end, error, exit, waiting) for this session (default true). reportTo may name any owned session, the same reach send_message has." },
                     "source": { "type": "string", "enum": ["claude", "codex", "acp"], "description": "Provider to launch (default 'claude')." },
                     "acpAgent": { "type": "string", "description": "Configured ACP agent id (required when source is 'acp'; forbidden otherwise)." },
                     "account": { "type": "string", "description": "Optional account (login profile) to run under, as New Session's account picker: an account id or its unique name from list_accounts, or 'local' (or null) for the CLI's own login. Omitted uses New Session's default (the default account, else the local login, or a rotation-pool account while the local login is signed out); an empty string is refused. An account labelled 'local' is picked by its id. Claude and Codex only; ACP agents refuse a named account. Alias: 'profile'." },
@@ -763,6 +780,33 @@ fn tool_definitions() -> Vec<ToolDef> {
             name: "list_accounts",
             description: "List the Claude Code and Codex accounts (login profiles) start_session can run a new session under: id, name and provider only, never a credential. 'defaults' names, per provider, the account a start_session without 'account' uses right now.",
             input_schema: json!({ "type": "object", "properties": {} }),
+        },
+        ToolDef {
+            name: "subscribe_status",
+            description: "Choose exactly which status events of another session you receive. Droppen then sends you a <cross-session-message from=\"droppen\" kind=\"status\" event=\"…\" subject=\"<ref>\"> receipt, once per state change, when that session ends a turn and is idle (turn_end), stops on an error such as an API, usage/quota, auth or rate limit error (error), loses its process with work in flight (exit), or waits on a permission or question for several minutes (waiting). Subscribers get every turn_end; a reportTo's default turn_end waits until the sessions reporting to the target have settled. A chain of automatic receipts and agent messages with no person in it stops at [agents] status_receipt_max_depth (default 20) with one loop_limit notice. Replaces your earlier choice for that session, including the default every reportTo session gets; an empty events list unsubscribes. Only sessions you could read_session and that Droppen drives can be watched (not external ones), never yourself.",
+            input_schema: json!({
+                "type": "object",
+                "required": ["target", "events"],
+                "properties": {
+                    "target": { "type": "string", "description": "Session to watch: ref (e.g. 'claude/<id>', 'acp/<id>', 'codex/<id>') or unique Claude agentName / @agentName." },
+                    "events": {
+                        "type": "array",
+                        "items": { "type": "string", "enum": ["turn_end", "error", "exit", "waiting"] },
+                        "description": "The events to receive; [] to unsubscribe."
+                    }
+                }
+            }),
+        },
+        ToolDef {
+            name: "set_status_receipts",
+            description: "Turn off (or back on) the automatic status receipts Droppen sends you from sessions whose reportTo is you (on by default). Subscriptions you made with subscribe_status are unaffected.",
+            input_schema: json!({
+                "type": "object",
+                "required": ["enabled"],
+                "properties": {
+                    "enabled": { "type": "boolean", "description": "false: don't notify me; true: send them again." }
+                }
+            }),
         },
     ]
 }
@@ -918,6 +962,22 @@ async fn call_tool(
         "list_accounts" => {
             let url = format!("{base_url}{AGENTS_ACCOUNTS_PATH}");
             execute_request(client.get(&url).bearer_auth(token)).await
+        }
+        "subscribe_status" => {
+            let args: SubscribeStatusArgs = match serde_json::from_value(args) {
+                Ok(parsed) => parsed,
+                Err(error) => return ToolCallResult::text(format!("invalid arguments: {error}"), true),
+            };
+            let url = format!("{base_url}{AGENTS_STATUS_SUBSCRIBE_PATH}");
+            execute_request(client.post(&url).bearer_auth(token).json(&args)).await
+        }
+        "set_status_receipts" => {
+            let args: StatusReceiptsArgs = match serde_json::from_value(args) {
+                Ok(parsed) => parsed,
+                Err(error) => return ToolCallResult::text(format!("invalid arguments: {error}"), true),
+            };
+            let url = format!("{base_url}{AGENTS_STATUS_RECEIPTS_PATH}");
+            execute_request(client.post(&url).bearer_auth(token).json(&args)).await
         }
         other => ToolCallResult::text(format!("unknown tool: {other}"), true),
     }
@@ -1129,7 +1189,7 @@ mod tests {
         assert_eq!(lines[1]["result"]["protocolVersion"], "2025-11-25");
         assert_eq!(lines[1]["result"]["serverInfo"]["name"], "droppen-agents");
         let tools = lines[2]["result"]["tools"].as_array().expect("tools array");
-        assert_eq!(tools.len(), 11);
+        assert_eq!(tools.len(), 13);
         let names: Vec<&str> = tools.iter().filter_map(|t| t["name"].as_str()).collect();
         assert_eq!(
             names,
@@ -1145,6 +1205,8 @@ mod tests {
                 "answer_permission",
                 "answer_question",
                 "list_accounts",
+                "subscribe_status",
+                "set_status_receipts",
             ]
         );
         // Verify list_agents exposes includeArchived, send_message exposes delivery & reason,
@@ -1177,6 +1239,56 @@ mod tests {
         assert!(text(13).contains("Gateway") && text(13).contains("defaults"), "{}", text(13));
         assert!(text(14).contains(r#""sentAccount":"Gateway""#), "{}", text(14));
         assert!(text(15).contains(r#""sentAccount":"null""#), "{}", text(15));
+    }
+
+    #[tokio::test]
+    async fn the_status_tools_proxy_their_arguments_and_start_session_carries_the_opt_out() {
+        let app = Router::new()
+            .route(
+                "/api/agents/status/subscribe",
+                post(|Json(body): Json<Value>| async move {
+                    assert_eq!(body["target"], "worker-a");
+                    assert_eq!(body["events"], json!(["error", "exit"]));
+                    Json(json!({ "target": "claude/c1", "events": ["error", "exit"], "reportTo": true }))
+                }),
+            )
+            .route(
+                "/api/agents/status/receipts",
+                post(|Json(body): Json<Value>| async move {
+                    assert_eq!(body, json!({ "enabled": false }));
+                    Json(json!({ "enabled": false }))
+                }),
+            )
+            .route(
+                "/api/agents/sessions",
+                post(|Json(body): Json<Value>| async move {
+                    assert_eq!(body["statusReceipts"], false);
+                    Json(json!({ "ref": "claude/new-2", "id": "new-2", "duplicate": false }))
+                }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let server = tokio::spawn(async move {
+            let _ = gotcha::axum::serve(listener, app).await;
+        });
+
+        let inputs = [
+            json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"subscribe_status","arguments":{"target":"worker-a","events":["error","exit"]}}}).to_string(),
+            json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"set_status_receipts","arguments":{"enabled":false}}}).to_string(),
+            json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"start_session","arguments":{"cwd":"/repo","initialPrompt":"do work","statusReceipts":false}}}).to_string(),
+            json!({"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"subscribe_status","arguments":{"target":"worker-a"}}}).to_string(),
+        ];
+        let joined = format!("{}\n", inputs.join("\n"));
+        let lines = run_framed_lines(joined.as_bytes(), MAX_LINE_BYTES, &format!("http://{addr}")).await;
+        server.abort();
+
+        assert_eq!(lines.len(), 4);
+        for line in &lines[..3] {
+            assert_eq!(line["result"]["isError"], false, "{line}");
+        }
+        assert!(lines[0]["result"]["content"][0]["text"].as_str().unwrap().contains("\"reportTo\":true"));
+        assert!(lines[2]["result"]["content"][0]["text"].as_str().unwrap().contains("claude/new-2"));
+        assert_eq!(lines[3]["result"]["isError"], true, "events is required: {}", lines[3]);
     }
 
     #[tokio::test]
@@ -1281,7 +1393,7 @@ mod tests {
         .unwrap();
         assert_eq!(init["result"]["serverInfo"]["name"], "droppen-agents");
         let list = serde_json::to_value(dispatch(&client, &creds, json!(2), "tools/list", json!({})).await).unwrap();
-        assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 11);
+        assert_eq!(list["result"]["tools"].as_array().unwrap().len(), tool_definitions().len());
 
         let before = serde_json::to_value(
             dispatch(&client, &creds, json!(3), "tools/call", json!({ "name": "list_agents", "arguments": {} })).await,

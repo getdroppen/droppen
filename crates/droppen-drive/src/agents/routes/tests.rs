@@ -31,6 +31,9 @@ use crate::composer_prefs::ComposerChoice;
 use crate::routes::{answer_question, send_message, AnswerQuestion, AnswerValue, QuestionPath, SendMessage};
 use crate::Drive;
 
+/// Status receipts, on this harness.
+mod status;
+
 struct NoNotify;
 impl NotifyCredential for NoNotify {
     fn is_notify_request(&self, _: &gotcha::axum::http::Method, _: &str) -> bool {
@@ -131,6 +134,10 @@ struct HarnessConfig {
     starts: Vec<RecordedStart>,
     permission_replies: Vec<RecordedPermissionReply>,
     question_replies: Vec<RecordedQuestionReply>,
+    /// Whether the provider moves sessions between accounts on a limit.
+    rotations: bool,
+    /// Sessions minding a background task between turns.
+    background: HashSet<(Source, String)>,
 }
 
 struct MockReader {
@@ -242,8 +249,14 @@ impl Transcripts for MockReader {
     fn context<'a>(&'a self, _: &'a Path) -> BoxFuture<'a, Option<ContextUsage>> {
         Box::pin(std::future::ready(None))
     }
-    fn spoken_texts(&self, _: &Map<String, Value>) -> Vec<String> {
-        Vec::new()
+    /// A line `{"assistant": "<text>"}` is the assistant speaking; every other
+    /// line, the plain text the harness writes above all, says nothing.
+    fn spoken_texts(&self, entry: &Map<String, Value>) -> Vec<String> {
+        entry
+            .get("assistant")
+            .and_then(Value::as_str)
+            .map(|text| vec![text.to_string()])
+            .unwrap_or_default()
     }
     fn external_reason(&self) -> String {
         "external".to_string()
@@ -314,6 +327,7 @@ impl Provider for MockProvider {
         Capabilities {
             questions: self.source == Source::Claude,
             permissions: matches!(self.source, Source::Claude | Source::Acp),
+            rotations: self.cfg.lock().unwrap().rotations,
             ..Capabilities::default()
         }
     }
@@ -468,7 +482,7 @@ impl Run for MockProvider {
                 stalled: false,
                 queued: queued_messages.len(),
                 queued_messages,
-                background: 0,
+                background: usize::from(cfg.background.contains(&key)),
                 tasks: Vec::new(),
                 awaiting_background: false,
                 turn_started_at: None,
@@ -1022,6 +1036,7 @@ async fn human_answers_to_pending_and_expired_questions_reset_hops() {
     let resp = send_message(
         State(state.clone()),
         droppen_auth::MaybeIdentity(None),
+        None,
         ApiPath((Source::Claude, "sess-1".to_string())),
         ApiJson(SendMessage {
             text: "Yes, go ahead".to_string(),

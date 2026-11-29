@@ -248,6 +248,7 @@ async fn a_message_with_an_attachment_that_is_gone_is_refused() {
     let error = send_message(
         State(state.clone()),
         MaybeIdentity(None),
+        None,
         ApiPath((fake::SOURCE, id.clone())),
         ApiJson(body(vec![gone])),
     )
@@ -265,6 +266,7 @@ async fn a_message_with_an_attachment_that_is_gone_is_refused() {
     let error = send_message(
         State(state.clone()),
         MaybeIdentity(None),
+        None,
         ApiPath((fake::SOURCE, id)),
         ApiJson(body(vec![path.to_string_lossy().into_owned()])),
     )

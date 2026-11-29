@@ -8,10 +8,13 @@
 //! (`rha1`). Every peer message goes through the ordinary provider delivery
 //! path in a `<cross-session-message>` envelope so it appears in the target's
 //! transcript and obeys the same turn queue and stop controls as user input.
+//! Droppen itself writes into the same envelope when a watched session stops
+//! ([`status`]), so a session waiting on another always hears back.
 
 pub mod bus;
 pub mod mcp;
 pub mod routes;
+pub mod status;
 pub mod store;
 pub mod token;
 
@@ -34,6 +37,11 @@ pub use routes::{
     AGENTS_SESSIONS_UNARCHIVE_PATH, AGENTS_TRANSCRIPT_PATH, AGENTS_TRANSCRIPT_QUERY_PATH,
 };
 pub use store::{AgentAccount, AgentSessionMeta};
+pub use status::{
+    set_agent_status_receipts, subscribe_agent_status, StatusEvent, StatusReceipts, StatusReceiptsBody,
+    StatusReceiptsResponse, SubscribeStatusBody, SubscribeStatusResponse, AGENTS_STATUS_RECEIPTS_PATH,
+    AGENTS_STATUS_SUBSCRIBE_PATH,
+};
 pub use token::{
     caller, is_agents_request, mcp_server_for, mint_token_with_secret, pending_mcp_server_for,
     verify_token_with_secret, AgentsCaller, MCP_SERVER_NAME,
