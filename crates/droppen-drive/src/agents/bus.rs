@@ -311,7 +311,8 @@ pub enum ThrottleError {
     HopLimitExceeded,
     /// The caller spawned too many sessions inside the hourly window.
     StartRateLimited,
-    /// The caller already has [`MAX_ACTIVE_SPAWNED`] active spawned sessions.
+    /// The caller already reached the configured active spawned sessions limit
+    /// ([`AgentsLimits::max_active_spawned`]).
     ActiveSpawnLimitExceeded,
     /// The caller answered too many permissions/questions inside the minute window.
     AnswerRateLimited,
