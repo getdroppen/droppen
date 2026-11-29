@@ -336,6 +336,7 @@ pub const ROUTES: &[(&str, &str, RouteClass)] = {
         ("GET", "/api/agents/transcript", Never),
         ("POST", "/api/agents/sessions", Never),
         ("GET", "/api/agents/pending", Never),
+        ("GET", "/api/agents/accounts", Never),
         ("POST", "/api/agents/permissions/answer", Never),
         ("POST", "/api/agents/questions/answer", Never),
         ("POST", "/api/agents/queue/cancel", Never),
@@ -1045,6 +1046,7 @@ mod tests {
             ("GET", "/api/agents/claude/abc/transcript"),
             ("POST", "/api/agents/status/subscribe"),
             ("POST", "/api/agents/status/receipts"),
+            ("GET", "/api/agents/accounts"),
         ] {
             assert_eq!(refusal(method, path, ADMIN), Some(Refusal::NotFromCloud), "{method} {path}");
             assert_eq!(refusal(method, path, PLAIN), Some(Refusal::NotFromCloud), "{method} {path}");
