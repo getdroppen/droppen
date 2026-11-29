@@ -12,6 +12,7 @@ pub use support::common;
 
 mod accounts;
 mod acp;
+mod agents_status;
 mod apps;
 mod attention;
 mod auth;

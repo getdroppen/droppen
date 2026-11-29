@@ -540,6 +540,11 @@ pub struct StartAgentSessionBody {
     /// Optional idempotency key to prevent duplicate launches on retry.
     #[serde(default)]
     pub idempotency_key: Option<String>,
+    /// Whether Droppen sends the `reportTo` automatic status receipts for this
+    /// session (default `true`; see `agents::status`). `reportTo` may name any
+    /// owned session, the same reach `send_message` has.
+    #[serde(default)]
+    pub status_receipts: Option<bool>,
 }
 
 /// Response of `POST /api/agents/sessions`.
@@ -777,11 +782,11 @@ fn is_chat_path(paths: &Paths, candidate: &Path) -> bool {
     }
 }
 
-fn is_chat(paths: &Paths, summary: &SessionSummary) -> bool {
+pub(super) fn is_chat(paths: &Paths, summary: &SessionSummary) -> bool {
     summary.cwd.0.as_deref().map(Path::new).is_some_and(|p| is_chat_path(paths, p))
 }
 
-fn can_receive(drive: &crate::Drive, summary: &SessionSummary) -> bool {
+pub(super) fn can_receive(drive: &crate::Drive, summary: &SessionSummary) -> bool {
     if summary.scope != SessionScope::Owned || is_chat(&drive.paths, summary) {
         return false;
     }
@@ -856,7 +861,7 @@ fn live_state(status: SessionStatus, pending_permission: bool, pending_question:
 /// None of this answers anything: delivering a message never routes through
 /// `answer_question`, so it can never approve a tool permission or answer a
 /// question meant for a person.
-fn bus_send_options(drive: &crate::Drive, source: Source, id: &str) -> SendOptions {
+pub(super) fn bus_send_options(drive: &crate::Drive, source: Source, id: &str) -> SendOptions {
     let picked = drive.composer.session(source, id).unwrap_or_default();
     SendOptions {
         picks: Picks {
@@ -964,7 +969,21 @@ fn fallback_self_peer(
     }
 }
 
+/// The `from-name` a session's messages carry: its own name, never Droppen's.
+///
+/// `Droppen` is the name Droppen's own status receipts go by
+/// ([`super::status`]), so a session that calls itself that — by agent name or
+/// title — is named by its ref instead.
 fn sender_display_name(caller: &AgentsCaller, summary: Option<&SessionSummary>) -> String {
+    let name = chosen_display_name(caller, summary);
+    if super::status::is_reserved_name(&name) {
+        caller.key()
+    } else {
+        name
+    }
+}
+
+fn chosen_display_name(caller: &AgentsCaller, summary: Option<&SessionSummary>) -> String {
     if let Some(summary) = summary {
         if let Some(name) = summary.agent_name.as_deref().filter(|s| !s.is_empty()) {
             return name.to_string();
@@ -985,7 +1004,7 @@ fn sender_display_name(caller: &AgentsCaller, summary: Option<&SessionSummary>) 
 }
 
 /// Target resolved across listed sessions or freshly spawned live residents.
-enum ResolvedTarget {
+pub(super) enum ResolvedTarget {
     Summary(Box<SessionSummary>),
     FreshResident {
         source: Source,
@@ -1009,7 +1028,7 @@ impl ResolvedTarget {
         }
     }
 
-    fn key(&self) -> String {
+    pub(super) fn key(&self) -> String {
         key_of(self.source(), self.id())
     }
 
@@ -1023,7 +1042,7 @@ impl ResolvedTarget {
 
 /// Unified target resolver supporting `<source>/<id>`, `agentName`, `@agentName`,
 /// and freshly spawned live residents whose transcript has not hit disk yet.
-async fn resolve_target(
+pub(super) async fn resolve_target(
     drive: &crate::Drive,
     target: &str,
     sessions: &[&SessionSummary],
@@ -1125,7 +1144,7 @@ async fn resolve_target(
 
 /// Verify that the authenticated caller belongs to an active, owned, non-chat
 /// session on this Droppen instance.
-async fn validate_caller(
+pub(super) async fn validate_caller(
     drive: &crate::Drive,
     caller: &AgentsCaller,
     listed: Option<&[SessionSummary]>,
@@ -1570,6 +1589,10 @@ pub async fn send_agent_message(
     // `bus_send_options`.
     let mut options = bus_send_options(drive, target_source, &target_id);
     options.message_id = Some(qid.clone());
+    // On record before it is handed over, so a turn that takes it at once
+    // finds it: the message carries the depth of the caller's turn into the
+    // target's.
+    let input = super::status::note_bus_input(drive, target_source, &target_id, Some(&qid), &caller_ref);
     let sent = match drive
         .providers
         .send_to_session(target_source, &target_id, resolved.cwd(), &wrapped, &options)
@@ -1581,6 +1604,7 @@ pub async fn send_agent_message(
         }
         Err(error) => {
             reservation.rollback();
+            drive.agent_status.forget_token(target_source, &target_id, input);
             return Err(ApiError::conflict(
                 error.client_message("failed to deliver cross-session message"),
             ));
@@ -1716,7 +1740,7 @@ pub async fn cancel_agent_queued_message(
         .drop_queued_message(target_source, &target_id, qid)
         .await
     {
-        QueueOutcome::Done => {}
+        QueueOutcome::Done => drive.agent_status.forget_input(&target_ref, qid),
         QueueOutcome::NoResident => {
             return Err(ApiError::not_found("this server holds no queue for that session"));
         }
@@ -2097,6 +2121,7 @@ pub async fn start_agent_session(
         permission,
         account,
         report_to,
+        status_receipts: body.status_receipts.unwrap_or(true),
     };
 
     let Some(key_raw) = idempotency_key else {
@@ -2195,6 +2220,7 @@ struct StartSessionCtx {
     permission: Option<String>,
     account: AccountPick,
     report_to: String,
+    status_receipts: bool,
 }
 
 async fn count_active_spawned(
@@ -2362,6 +2388,10 @@ async fn execute_start_session(
             return Err(spawn_refusal(error, "cannot start session"));
         }
     };
+    // The new session's id is known only now, so its opening prompt goes on
+    // record after the spawn; a first turn that ends before this is the one
+    // `status::adopt` reports, and takes the record with it.
+    super::status::note_bus_input(drive, ctx.source, &id, options.message_id.as_deref(), &caller_ref);
 
     if let Some(ref title) = ctx.title {
         if let Err(error) = drive.titles.set(ctx.source, &id, title).await {
@@ -2410,6 +2440,13 @@ async fn execute_start_session(
 
     let created_at = iso8601(std::time::SystemTime::now());
     let session_ref = key_of(ctx.source, &id);
+    // Before the lineage, which is what makes the `reportTo` a watcher, so a
+    // turn that ends in between finds both. Only sessions started from here
+    // on are watched by default: lineage written before status receipts
+    // existed has no such row.
+    if ctx.status_receipts {
+        super::status::set_receipts(&drive.paths, &session_ref, true);
+    }
     store::save_meta(
         &drive.paths,
         ctx.source,
@@ -2453,6 +2490,13 @@ async fn execute_start_session(
         &audit_payload,
     );
     ctx.state.global.request_refresh(Some((ctx.source, &id)));
+    drive.agent_status.invalidate();
+    // Off the response path: a first turn that hit a limit may wait for the
+    // rotation's decision.
+    tokio::spawn({
+        let (drive, source, id) = (drive.clone(), ctx.source, id.clone());
+        async move { super::status::adopt(&drive, source, &id).await }
+    });
 
     Ok(StartAgentSessionResponse {
         session_ref,
@@ -2822,6 +2866,7 @@ pub async fn answer_agent_permission(
     let permission = match outcome {
         PermissionOutcome::Delivered(permission) => {
             reservation.commit();
+            super::status::note_bus_input(drive, target_source, &target_id, None, &caller_ref);
             permission
         }
         PermissionOutcome::Resolved(permission) => {
@@ -2992,6 +3037,7 @@ pub async fn answer_agent_question(
     let question = match outcome {
         AnswerOutcome::Delivered(question) => {
             reservation.commit();
+            super::status::note_bus_input(drive, target_source, &target_id, None, &caller_ref);
             question
         }
         AnswerOutcome::Resolved(question) => {
@@ -3121,6 +3167,7 @@ pub async fn archive_agent_session(
 
     let mut interrupted = false;
     if body.force {
+        drive.agent_status.archiving(&target_ref, &caller_ref);
         interrupted = drive.providers.interrupt(target_source, &target_id);
         if let Some(info) = drive.providers.resident_info(target_source, &target_id) {
             for msg in info.queued_messages.iter().filter(|m| !m.steered) {
@@ -3146,6 +3193,7 @@ pub async fn archive_agent_session(
         .await
         .map_err(ApiError::conflict)?;
     droppen_sessions::chat_delivery::prune_session(&drive.paths, target_source, &target_id);
+    super::status::archived(drive, &target_ref).await;
 
     let audit_payload = format!(
         "target={target_ref}\nforce={}\ninterrupted={interrupted}\nreason={reason}",

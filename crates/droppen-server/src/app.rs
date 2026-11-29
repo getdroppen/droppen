@@ -156,6 +156,7 @@ impl RemoteHandApp {
         let logins = logins();
         let drive = droppen_drive::Drive::new(paths.clone(), &instance, auth, transcript_sources(), register_providers, logins.clone(), NotifyDecoration::new(paths.clone(), instance.as_ref().clone()));
         drive.agents.configure(&config.app.agents);
+        drive.agent_status.configure(&config.app.agents);
         let feeds = FeedRegistry::new();
         let global = GlobalFeed::new();
         // A session's driver changes things no file shows — an automatic
@@ -163,9 +164,16 @@ impl RemoteHandApp {
         // two feeds that would otherwise only notice on their next poll.
         let refresh = droppen_http::refresh::Refresh::new(global.clone());
         drive.injections.host.attach_listeners(feeds.clone(), refresh.clone());
-        drive.injections.host.attach_alerts(Arc::new(PushAlerts {
-            transcripts: drive.transcripts.clone(),
-        }));
+        // The phone's alerts, untouched, with the agent bus's status receipts
+        // beside them: a session that stops tells the sessions watching it.
+        drive.injections.host.attach_alerts(droppen_drive::agents::status::alerts(
+            Arc::new(PushAlerts {
+                transcripts: drive.transcripts.clone(),
+            }),
+            &drive,
+        ));
+        // Exits and long waits raise no alert; they are looked for.
+        droppen_drive::agents::status::watch(&drive, cancel.clone());
         // Found once, here: an entry that registers no ACP provider fails
         // to start rather than on the first request for an agent.
         let acp_agents = droppen_provider_acp::agents::AcpAgentState::new(drive.providers.clone())

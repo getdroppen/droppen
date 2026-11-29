@@ -39,6 +39,10 @@ chrono = "0.4"
 flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
 futures-util = "0.3"
 gotcha = { workspace = true }
+# NFKC for the agent bus's envelope-tag neutralizer (`agents::bus`): the
+# mathematical, fullwidth and compatibility letters a reader takes for ASCII
+# fold to it. Already in the tree through `idna`, so no new crate.
+icu_normalizer = { version = "2.3", default-features = false, features = ["compiled_data"] }
 regex = "1"
 # The BYO-API chat's outbound HTTP (`chats`). `default-features = false` drops
 # `default-tls` (native-tls/OpenSSL) so the binary keeps linking nothing but
