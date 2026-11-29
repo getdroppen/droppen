@@ -55,6 +55,10 @@ pub const AGENTS_TRANSCRIPT_PATH: &str = "/api/agents/{source}/{id}/transcript";
 pub const AGENTS_TRANSCRIPT_QUERY_PATH: &str = "/api/agents/transcript";
 /// Spawn a new session under the caller's supervision without escalating permissions.
 pub const AGENTS_SESSIONS_PATH: &str = "/api/agents/sessions";
+/// Archive an owned session on the local agent bus.
+pub const AGENTS_SESSIONS_ARCHIVE_PATH: &str = "/api/agents/sessions/archive";
+/// Restore an archived owned session on the local agent bus.
+pub const AGENTS_SESSIONS_UNARCHIVE_PATH: &str = "/api/agents/sessions/unarchive";
 /// List pending permission prompts and questions across owned sessions.
 pub const AGENTS_PENDING_PATH: &str = "/api/agents/pending";
 /// Answer a pending tool permission prompt on another owned session.
@@ -126,6 +130,8 @@ pub struct ListAgentsQuery {
     pub activity: Option<SessionActivity>,
     /// Include non-chat external sessions (read-only; default `false`).
     pub include_external: Option<bool>,
+    /// Include archived sessions (default `false`).
+    pub include_archived: Option<bool>,
     /// Pagination offset (default 0).
     pub offset: Option<usize>,
     /// Maximum number of peers returned (default 50, max 200).
@@ -182,6 +188,9 @@ pub struct AgentPeer {
     pub report_to: Option<String>,
     /// Whether this session can currently accept a cross-session message.
     pub can_receive: bool,
+    /// Whether this session is currently archived (present only when `includeArchived` is true).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub archived: bool,
     /// Last updated timestamp (ISO-8601).
     pub updated_at: String,
 }
@@ -307,6 +316,55 @@ pub struct AgentQueuedMessage {
     pub text: String,
     /// Whether the message was already steered into the running CLI and can no longer be cancelled.
     pub steered: bool,
+}
+
+/// Request body of `POST /api/agents/sessions/archive`.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ArchiveAgentSessionBody {
+    /// Target `<source>/<id>` ref or unique Claude `agentName` / `@agentName`.
+    pub target: String,
+    /// Required explanation recorded in the audit log (1..=1000 chars).
+    pub reason: String,
+    /// When `true`, interrupt an active turn and clear queued messages before archiving.
+    #[serde(default)]
+    pub force: bool,
+}
+
+/// Response of `POST /api/agents/sessions/archive`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ArchiveAgentSessionResponse {
+    /// Always `true` on HTTP 200.
+    pub archived: bool,
+    /// Resolved target `<source>/<id>` ref.
+    pub target: String,
+    /// Whether `force` was requested.
+    pub force: bool,
+    /// Whether an in-flight turn was interrupted before archiving.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub interrupted: bool,
+}
+
+/// Request body of `POST /api/agents/sessions/unarchive`.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UnarchiveAgentSessionBody {
+    /// Target `<source>/<id>` ref or unique Claude `agentName` / `@agentName` of an archived owned session.
+    pub target: String,
+    /// Optional explanation recorded in the audit log (max 1000 chars).
+    #[serde(default)]
+    pub reason: Option<String>,
+}
+
+/// Response of `POST /api/agents/sessions/unarchive`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UnarchiveAgentSessionResponse {
+    /// Always `true` on HTTP 200.
+    pub unarchived: bool,
+    /// Resolved target `<source>/<id>` ref.
+    pub target: String,
 }
 
 /// Request body of `POST /api/agents/queue/cancel`.
@@ -791,9 +849,37 @@ fn to_peer(
         created_by: meta.map(|m| m.created_by.clone()),
         report_to: meta.map(|m| m.report_to.clone()),
         can_receive: can_receive(drive, summary),
+        archived: false,
         updated_at: summary.updated_at.clone(),
     };
     (peer, waiting_ms)
+}
+
+fn to_archived_peer(summary: &SessionSummary, meta: Option<&AgentSessionMeta>) -> (AgentPeer, Option<i64>) {
+    let peer = AgentPeer {
+        peer_ref: key_of(summary.source, &summary.id),
+        source: summary.source,
+        id: summary.id.clone(),
+        scope: summary.scope,
+        acp_agent: summary.acp_agent.clone(),
+        agent_name: summary.agent_name.clone().or_else(|| meta.and_then(|m| m.agent_name.clone())),
+        title: summary.title.clone(),
+        cwd: summary.cwd.0.clone().or_else(|| meta.and_then(|m| m.cwd.clone())),
+        git_branch: summary.git_branch.0.clone(),
+        status: SessionStatus::Idle,
+        activity: SessionActivity::Idle,
+        state: AgentLiveState::Idle,
+        pending_permission: false,
+        pending_question: false,
+        needs_user: false,
+        waiting_since: None,
+        created_by: meta.map(|m| m.created_by.clone()),
+        report_to: meta.map(|m| m.report_to.clone()),
+        can_receive: false,
+        archived: true,
+        updated_at: summary.updated_at.clone(),
+    };
+    (peer, None)
 }
 
 fn fallback_self_peer(
@@ -825,6 +911,7 @@ fn fallback_self_peer(
         created_by: meta.map(|m| m.created_by.clone()),
         report_to: meta.map(|m| m.report_to.clone()),
         can_receive: true,
+        archived: false,
         updated_at: meta.map(|m| m.created_at.clone()).unwrap_or_default(),
     }
 }
@@ -1147,13 +1234,64 @@ pub async fn list_agents(
         .filter(|(peer, _)| created_by_filter.is_none_or(|wanted| peer.created_by.as_deref() == Some(wanted)))
         .collect();
 
+    if query.include_archived.unwrap_or(false) && !active_only {
+        let active_keys: HashSet<(Source, String)> = sessions.iter().map(|s| (s.source, s.id.clone())).collect();
+        let archived = drive
+            .transcripts
+            .list_archived(&drive.paths, &bindings, query.source, scope_filter)
+            .await;
+        for s in archived {
+            if s.source == caller.source() && s.id == caller.id() {
+                continue;
+            }
+            if active_keys.contains(&(s.source, s.id.clone())) || is_chat(&drive.paths, &s) {
+                continue;
+            }
+            if query
+                .cwd
+                .as_deref()
+                .filter(|c| !c.is_empty())
+                .is_some_and(|prefix| {
+                    !s.cwd
+                        .0
+                        .as_deref()
+                        .is_some_and(|cwd| Path::new(cwd).starts_with(Path::new(prefix)))
+                })
+            {
+                continue;
+            }
+            if query.activity.is_some_and(|wanted| wanted != SessionActivity::Idle) {
+                continue;
+            }
+            if updated_since.is_some_and(|since| {
+                !chrono::DateTime::parse_from_rfc3339(&s.updated_at)
+                    .map(|ts| ts >= since)
+                    .unwrap_or_else(|_| s.updated_at.as_str() >= since.to_rfc3339().as_str())
+            }) {
+                continue;
+            }
+            let k = key_of(s.source, &s.id);
+            let (peer, wait) = to_archived_peer(&s, all_meta.get(&k));
+            if query.needs_user.is_some_and(|wanted| peer.needs_user != wanted) {
+                continue;
+            }
+            if created_by_filter.is_some_and(|wanted| peer.created_by.as_deref() != Some(wanted)) {
+                continue;
+            }
+            rows.push((peer, wait));
+        }
+    }
+
     // Sort priority:
     // 0: needs_user (oldest waiting_since first)
     // 1: active (status != Idle or activity != Idle), newest updated_at first
     // 2: idle, newest updated_at first
+    // 3: archived, newest updated_at first
     rows.sort_by(|(a, a_wait), (b, b_wait)| {
         let rank = |p: &AgentPeer| -> u8 {
-            if p.needs_user {
+            if p.archived {
+                3
+            } else if p.needs_user {
                 0
             } else if p.status != SessionStatus::Idle || p.activity != SessionActivity::Idle {
                 1
@@ -2684,6 +2822,285 @@ pub async fn answer_agent_question(
         target: target_ref,
         question,
         answered_by: by,
+    }))
+}
+
+#[cfg(not(test))]
+const FORCE_ARCHIVE_SETTLE_ATTEMPTS: usize = 20;
+#[cfg(not(test))]
+const FORCE_ARCHIVE_SETTLE_STEP: Duration = Duration::from_millis(50);
+#[cfg(test)]
+const FORCE_ARCHIVE_SETTLE_ATTEMPTS: usize = 2;
+#[cfg(test)]
+const FORCE_ARCHIVE_SETTLE_STEP: Duration = Duration::from_millis(5);
+
+/// `POST /api/agents/sessions/archive` — archive any owned non-chat session.
+///
+/// Mirrors the UI's `POST /api/sessions/{source}/{id}/archive` path. Refuses
+/// self-archiving (`400`) and refuses busy sessions or sessions with pending
+/// permissions/questions (`409`) unless `force: true` is passed (in which case
+/// any active turn is interrupted and unsteered queued messages are cleared
+/// before calling the provider's archive hook).
+pub async fn archive_agent_session(
+    State(state): State<DriveState>,
+    caller: AgentsCaller,
+    ApiJson(body): ApiJson<ArchiveAgentSessionBody>,
+) -> Result<Json<ArchiveAgentSessionResponse>, ApiError> {
+    let drive = &state.drive;
+    let bindings = drive.accounts.session_account_map().await;
+    let drivers = drive.providers.driver_states();
+    let owned_sessions = drive
+        .transcripts
+        .list_and_filter(&drive.paths, &bindings, &drivers, None, None, ScopeFilter::Owned)
+        .await;
+
+    validate_caller(drive, &caller, Some(&owned_sessions)).await?;
+    let reason = validate_reason(&body.reason)?;
+
+    let eligible_targets: Vec<&SessionSummary> = owned_sessions.iter().filter(|s| !is_chat(&drive.paths, s)).collect();
+    let all_meta = store::all_meta(&drive.paths);
+    let resolved = resolve_target(drive, &body.target, &eligible_targets, &all_meta).await?;
+    let target_source = resolved.source();
+    let target_id = resolved.id().to_string();
+    let target_ref = resolved.key();
+    let caller_ref = caller.key();
+
+    if target_source == caller.source() && target_id == caller.id() {
+        return Err(ApiError::bad_request("cannot archive your own session"));
+    }
+
+    let resident = drive.providers.resident_info(target_source, &target_id);
+    let queued_count = resident.as_ref().map_or(0, |r| r.queued as usize);
+    let running = drive.providers.is_running(target_source, &target_id)
+        || matches!(
+            &resolved,
+            ResolvedTarget::Summary(s)
+                if s.status == SessionStatus::Running
+                    || matches!(s.activity, SessionActivity::Working | SessionActivity::Queued)
+        );
+    let caps = drive.providers.capabilities(target_source);
+    let pending_permissions = if caps.permissions {
+        drive.injections.host.permissions().pending_for(&target_id).len()
+    } else {
+        0
+    };
+    let pending_questions = if caps.questions {
+        drive.injections.host.questions().pending_for(&target_id).len()
+    } else {
+        0
+    };
+
+    let is_busy = running || queued_count > 0 || pending_permissions > 0 || pending_questions > 0;
+    if is_busy && !body.force {
+        return Err(ApiError::conflict(format!(
+            "target session {target_ref} is busy (running={running}, queued={queued_count}, pendingPermissions={pending_permissions}, pendingQuestions={pending_questions}); pass force=true to interrupt and archive"
+        )));
+    }
+
+    let mut interrupted = false;
+    if body.force {
+        interrupted = drive.providers.interrupt(target_source, &target_id);
+        if let Some(info) = drive.providers.resident_info(target_source, &target_id) {
+            for msg in info.queued_messages.iter().filter(|m| !m.steered) {
+                let _ = drive
+                    .providers
+                    .drop_queued_message(target_source, &target_id, &msg.id)
+                    .await;
+            }
+        }
+        if interrupted {
+            for _ in 0..FORCE_ARCHIVE_SETTLE_ATTEMPTS {
+                if !drive.providers.is_running(target_source, &target_id) {
+                    break;
+                }
+                tokio::time::sleep(FORCE_ARCHIVE_SETTLE_STEP).await;
+            }
+        }
+    }
+
+    drive
+        .providers
+        .archive(target_source, &target_id)
+        .await
+        .map_err(ApiError::conflict)?;
+    droppen_sessions::chat_delivery::prune_session(&drive.paths, target_source, &target_id);
+
+    let audit_payload = format!(
+        "target={target_ref}\nforce={}\ninterrupted={interrupted}\nreason={reason}",
+        body.force
+    );
+    store::record_audit(
+        &drive.paths,
+        &caller_ref,
+        "archive_session",
+        Some(&target_ref),
+        None,
+        &format!(
+            "archived session (force={}, interrupted={interrupted})",
+            body.force
+        ),
+        Some(&reason),
+        &audit_payload,
+    );
+    state.global.request_refresh(None);
+    tracing::info!(
+        caller = %caller_ref,
+        target = %target_ref,
+        force = body.force,
+        interrupted,
+        "agents: archived session"
+    );
+
+    Ok(Json(ArchiveAgentSessionResponse {
+        archived: true,
+        target: target_ref,
+        force: body.force,
+        interrupted,
+    }))
+}
+
+/// Resolve an archived owned target by `<source>/<id>`, `agentName`, or `@agentName`.
+fn resolve_archived_target(
+    raw: &str,
+    archived: &[SessionSummary],
+    all_meta: &HashMap<String, AgentSessionMeta>,
+) -> Result<(Source, String), ApiError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(ApiError::bad_request("target is required"));
+    }
+    if let Some(parsed) = AgentsCaller::parse(trimmed) {
+        if let Some(found) = archived
+            .iter()
+            .find(|s| s.source == parsed.source() && s.id == parsed.id())
+        {
+            return Ok((found.source, found.id.clone()));
+        }
+        return Err(ApiError::not_found(format!(
+            "archived session not found: {trimmed}"
+        )));
+    }
+
+    let name = trimmed.strip_prefix('@').unwrap_or(trimmed);
+    if name.is_empty() {
+        return Err(ApiError::bad_request("target is required"));
+    }
+
+    let mut matches: Vec<(Source, String)> = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
+    for s in archived {
+        let key = key_of(s.source, &s.id);
+        let matches_name = s.agent_name.as_deref() == Some(name)
+            || all_meta
+                .get(&key)
+                .and_then(|m| m.agent_name.as_deref())
+                == Some(name);
+        if matches_name && seen.insert(key) {
+            matches.push((s.source, s.id.clone()));
+        }
+    }
+
+    match matches.len() {
+        1 => Ok(matches.into_iter().next().expect("one archived match")),
+        0 => Err(ApiError::not_found(format!(
+            "archived agent not found: {trimmed}"
+        ))),
+        _ => {
+            let mut refs: Vec<String> = matches.iter().map(|(s, id)| key_of(*s, id)).collect();
+            refs.sort();
+            Err(ApiError::conflict(format!(
+                "multiple archived sessions share agent name '{name}'; specify one of: {}",
+                refs.join(", ")
+            )))
+        }
+    }
+}
+
+/// `POST /api/agents/sessions/unarchive` — restore an archived owned non-chat session.
+pub async fn unarchive_agent_session(
+    State(state): State<DriveState>,
+    caller: AgentsCaller,
+    ApiJson(body): ApiJson<UnarchiveAgentSessionBody>,
+) -> Result<Json<UnarchiveAgentSessionResponse>, ApiError> {
+    let drive = &state.drive;
+    let bindings = drive.accounts.session_account_map().await;
+    let drivers = drive.providers.driver_states();
+    let owned_sessions = drive
+        .transcripts
+        .list_and_filter(&drive.paths, &bindings, &drivers, None, None, ScopeFilter::Owned)
+        .await;
+
+    validate_caller(drive, &caller, Some(&owned_sessions)).await?;
+
+    let reason = body
+        .reason
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    if let Some(ref r) = reason {
+        if r.chars().count() > MAX_REASON_CHARS {
+            return Err(ApiError::bad_request(format!(
+                "reason exceeds the {MAX_REASON_CHARS} character limit"
+            )));
+        }
+    }
+
+    let archived_owned: Vec<SessionSummary> = drive
+        .transcripts
+        .list_archived(&drive.paths, &bindings, None, ScopeFilter::Owned)
+        .await
+        .into_iter()
+        .filter(|s| !is_chat(&drive.paths, s))
+        .collect();
+    let all_meta = store::all_meta(&drive.paths);
+
+    let (target_source, target_id) = match resolve_archived_target(&body.target, &archived_owned, &all_meta) {
+        Ok(found) => found,
+        Err(err) => {
+            if let Some(parsed) = AgentsCaller::parse(body.target.trim()) {
+                let is_active_owned = owned_sessions
+                    .iter()
+                    .any(|s| s.source == parsed.source() && s.id == parsed.id() && !is_chat(&drive.paths, s));
+                if is_active_owned {
+                    return Err(ApiError::conflict(format!(
+                        "session {} is not archived",
+                        parsed.key()
+                    )));
+                }
+            }
+            return Err(err);
+        }
+    };
+    let target_ref = key_of(target_source, &target_id);
+    let caller_ref = caller.key();
+
+    drive
+        .providers
+        .unarchive(target_source, &target_id)
+        .await
+        .map_err(ApiError::conflict)?;
+
+    let audit_payload = format!(
+        "target={target_ref}\nreason={}",
+        reason.as_deref().unwrap_or("")
+    );
+    store::record_audit(
+        &drive.paths,
+        &caller_ref,
+        "unarchive_session",
+        Some(&target_ref),
+        None,
+        "unarchived session",
+        reason.as_deref(),
+        &audit_payload,
+    );
+    state.global.request_refresh(None);
+    tracing::info!(caller = %caller_ref, target = %target_ref, "agents: unarchived session");
+
+    Ok(Json(UnarchiveAgentSessionResponse {
+        unarchived: true,
+        target: target_ref,
     }))
 }
 

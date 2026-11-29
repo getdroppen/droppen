@@ -625,6 +625,11 @@ impl Run for Codex {
     fn archive<'a>(&'a self, gate: &'a SpawnGate, id: &'a str) -> BoxFuture<'a, Result<(), String>> {
         Box::pin(async move { self.runs.archive_codex(gate, id).await.map_err(|error| error.to_string()) })
     }
+
+    // Restore an archived thread through `codex unarchive`.
+    fn unarchive<'a>(&'a self, gate: &'a SpawnGate, id: &'a str) -> BoxFuture<'a, Result<(), String>> {
+        Box::pin(async move { self.runs.unarchive_codex(gate, id).await.map_err(|error| error.to_string()) })
+    }
 }
 
 impl Codex {
@@ -892,6 +897,24 @@ impl CodexRuns {
             self.remove_mcp_config(record.shim.as_deref());
             self.host.journal.remove(&record.run_id);
         }
+        Ok(())
+    }
+
+    /// Restore an archived Codex thread through `codex unarchive` and clear any
+    /// archived placeholder handle so subsequent sends can attach cleanly.
+    pub(crate) async fn unarchive_codex(self: &Arc<Self>, gate: &SpawnGate, id: &str) -> Result<(), droppen_sessions::archive::ArchiveError> {
+        let mut permit = gate.permit().await;
+        if let Some(handle) = self.codex_handle(id) {
+            if handle.alive() {
+                return Err(ArchiveError("Codex session is already active".into()));
+            }
+        }
+        permit
+            .claim(Source::Codex, id)
+            .map_err(|error| ArchiveError(claim_refusal(error).to_string()))?;
+        permit.ungate();
+        unarchive_codex_session(&permit, &self.host.paths, id).await?;
+        self.codex_servers.lock().unwrap().remove(id);
         Ok(())
     }
 
@@ -1323,8 +1346,16 @@ const CODEX_ARCHIVE_TIMEOUT: Duration = Duration::from_secs(15);
 /// `codex archive` writes the session, so it is started only under a permit
 /// that holds the gate and the session's claim.
 async fn archive_codex_session(_permit: &SpawnPermit<'_>, paths: &Arc<droppen_instance::paths::Paths>, id: &str) -> Result<(), ArchiveError> {
+    run_codex_archive_cli(paths, "archive", id).await
+}
+
+async fn unarchive_codex_session(_permit: &SpawnPermit<'_>, paths: &Arc<droppen_instance::paths::Paths>, id: &str) -> Result<(), ArchiveError> {
+    run_codex_archive_cli(paths, "unarchive", id).await
+}
+
+async fn run_codex_archive_cli(paths: &Arc<droppen_instance::paths::Paths>, subcommand: &str, id: &str) -> Result<(), ArchiveError> {
     let mut command = tokio::process::Command::new("codex");
-    command.args(["archive", id]).current_dir(&paths.home).kill_on_drop(true);
+    command.args([subcommand, id]).current_dir(&paths.home).kill_on_drop(true);
     apply_env(&mut command, &clean_env_bare());
 
     let output: Result<std::io::Result<std::process::Output>, _> = tokio::time::timeout(CODEX_ARCHIVE_TIMEOUT, command.output()).await;

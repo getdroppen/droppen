@@ -668,6 +668,11 @@ impl Run for Acp {
     fn archive<'a>(&'a self, gate: &'a SpawnGate, id: &'a str) -> BoxFuture<'a, Result<(), String>> {
         Box::pin(async move { self.runs.archive_acp(gate, id).await.map_err(|error| error.to_string()) })
     }
+
+    // Move the transcript back out of the agent's `archived/` directory (`unarchive_acp`).
+    fn unarchive<'a>(&'a self, gate: &'a SpawnGate, id: &'a str) -> BoxFuture<'a, Result<(), String>> {
+        Box::pin(async move { self.runs.unarchive_acp(gate, id).await.map_err(|error| error.to_string()) })
+    }
 }
 
 impl AcpRuns {
@@ -1121,6 +1126,26 @@ impl AcpRuns {
         if let Ok(file) = std::fs::File::open(&moved) {
             let _ = file.set_modified(std::time::SystemTime::now());
         }
+        Ok(())
+    }
+
+    /// Restore an archived ACP transcript back into its agent directory so it
+    /// returns to the active session list.
+    pub(crate) async fn unarchive_acp(&self, gate: &SpawnGate, id: &str) -> Result<(), droppen_sessions::archive::ArchiveError> {
+        use droppen_sessions::archive::ArchiveError;
+        let _permit = gate.permit().await;
+        let transcripts = AcpTranscripts::of(&self.host.paths);
+        let (agent_id, archived_file) = transcripts
+            .locate_archived(id)
+            .await
+            .ok_or_else(|| ArchiveError("ACP session is not archived".to_string()))?;
+        let dest = transcripts.dir().join(&agent_id).join(format!("{id}.jsonl"));
+        if tokio::fs::try_exists(&dest).await.unwrap_or(false) {
+            return Err(ArchiveError("ACP session is already active".to_string()));
+        }
+        tokio::fs::rename(&archived_file, &dest)
+            .await
+            .map_err(|error| ArchiveError(format!("cannot unarchive the ACP session: {error}")))?;
         Ok(())
     }
 

@@ -236,6 +236,14 @@ pub trait Run: Send + Sync {
     /// so every provider answers. Under `gate` where the CLI must not start
     /// meanwhile.
     fn archive<'a>(&'a self, gate: &'a SpawnGate, id: &'a str) -> BoxFuture<'a, Result<(), String>>;
+
+    /// Restore an archived session so it returns to the session list, or explain
+    /// why it could not be restored.
+    fn unarchive<'a>(&'a self, _gate: &'a SpawnGate, _id: &'a str) -> BoxFuture<'a, Result<(), String>> {
+        Box::pin(std::future::ready(Err(
+            "unarchive is not supported for this provider".to_string(),
+        )))
+    }
 }
 
 /// Every provider, keyed by the [`Source`] it runs.
@@ -565,6 +573,15 @@ impl ProviderRegistry {
     pub async fn archive(&self, source: Source, id: &str) -> Result<(), String> {
         match self.run(source) {
             Some(run) => run.archive(&self.gate, id).await,
+            None => Err(format!("no provider runs {source} sessions")),
+        }
+    }
+
+    /// See [`Run::unarchive`]. A source no provider runs is refused: nothing
+    /// knows how to restore it.
+    pub async fn unarchive(&self, source: Source, id: &str) -> Result<(), String> {
+        match self.run(source) {
+            Some(run) => run.unarchive(&self.gate, id).await,
             None => Err(format!("no provider runs {source} sessions")),
         }
     }
