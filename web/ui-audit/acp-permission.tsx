@@ -5,7 +5,7 @@
  * agent's own, as its ACP handshake publishes them, then Droppen's Turbo.
  * `&permission=<id>` is the session's stored pick (none by default: the
  * agent's default), `&lang=` the page's language. In Turbo the transcript above
- * the composer holds a call Turbo approved, with the line that says so. The
+ * the composer says the session's process restarted with the skip-all flag. The
  * runner opens the permission picker. The device answers the composer's reads
  * with synthetic data only.
  */
@@ -39,7 +39,7 @@ const AGY_MODELS = {
     { id: "accept-edits", label: "Accept edits" },
     { id: "auto", label: "Auto" },
     { id: "plan", label: "Plan" },
-    { id: "turbo", label: "Turbo", description: "Auto-approves every tool call, terminal commands included", dangerous: true },
+    { id: "turbo", label: "Turbo", description: "Runs the agent with its own skip-all-permissions flag: every tool call, terminal commands included, goes ahead unasked", dangerous: true },
   ],
   defaultPermission: "default",
 };
@@ -77,14 +77,14 @@ const row = (over: Partial<TranscriptItem>): TranscriptItem => ({
   truncated: false,
   ...over,
 });
-/** A file write the agent asked to make, and Turbo approved, as the transcript draws it. */
+/** The session's process restarted in Turbo, and a command it then ran unasked, as the transcript draws them. */
 const TRACE: TranscriptItem[] = [
-  row({ kind: "tool_use", toolName: "edit", text: "write notes.txt", toolUseId: "call-write", detail: '{\n  "path": "notes.txt"\n}' }),
   row({
     role: "system",
-    text: "Turbo auto-approved: write notes.txt (Allow once)",
-    autoApproval: { by: "turbo", title: "write notes.txt", option: "Allow once" },
+    text: "Turbo on: this session's agent runs with --dangerously-skip-permissions",
+    turbo: { on: true, flag: "--dangerously-skip-permissions" },
   }),
+  row({ kind: "tool_use", toolName: "shell", text: "rm -rf build", toolUseId: "call-rm", detail: "rm -rf build" }),
   row({ role: "assistant", text: "Done." }),
 ];
 

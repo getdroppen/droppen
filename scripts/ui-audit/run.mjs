@@ -1997,8 +1997,8 @@ async function auditSessionList(theme, view, context) {
  * opened: the session in the agent's default and in Turbo. The picker's rows
  * keep the list's height and the list its width; Turbo is offered last, with
  * what it does beside its name, and a session in it draws the picker in the
- * danger colour, as a bypass does. In Turbo the call it approved is followed
- * by a line that says so, in the danger colour too.
+ * danger colour, as a bypass does. In Turbo the transcript says the process
+ * runs with the skip-all flag, in the danger colour too.
  */
 async function auditAcpPermission(theme, view, context) {
   const page = await context.newPage();
@@ -2014,7 +2014,7 @@ async function auditAcpPermission(theme, view, context) {
     await trigger.waitFor();
     const closed = await trigger.evaluate((el) => ({ text: el.textContent, signal: el.getAttribute("data-signal") }));
     const trace = await page.evaluate(() => {
-      const line = document.querySelector("[data-auto-approval]");
+      const line = document.querySelector("[data-turbo]");
       return line ? { text: line.textContent, signal: line.getAttribute("data-signal"), color: getComputedStyle(line).color } : null;
     });
     await snap(page, { path: `${out}/acp-permission-${state}-${theme}-${view.name}.png`, clip: foot, animations: "disabled" });
@@ -2033,8 +2033,8 @@ async function auditAcpPermission(theme, view, context) {
     await snap(page, { path: `${out}/acp-permission-${state}-open-${theme}-${view.name}.png`, clip: foot, animations: "disabled" });
     await page.keyboard.press("Escape");
     results.push({ mode: "acp-permission", state, theme, viewport: view.name, closed, open, trace });
-    if (permission === "turbo" && (trace?.signal !== "danger" || !trace.text?.startsWith("Turbo auto-approved")))
-      fail("acp-permission.trace", trace, "the approved call's line, in the danger colour");
+    if (permission === "turbo" && (trace?.signal !== "danger" || !trace.text?.startsWith("Turbo on")))
+      fail("acp-permission.trace", trace, "the Turbo-on line, in the danger colour");
     for (const o of open.options) if (Math.round(o.h) !== rowH) fail("acp-permission.row-height", o, `${rowH}px`);
     if (!open.popup || open.popup.w > 320.5) fail("acp-permission.popup-width", open.popup, "<= 20rem");
     const last = open.options.at(-1);
