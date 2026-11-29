@@ -391,6 +391,17 @@ fn list_from_state_db(db: &Path) -> Option<Vec<ThreadRow>> {
     Some(rows.filter_map(Result::ok).collect())
 }
 
+fn list_archived_from_state_db(db: &Path) -> Option<Vec<ThreadRow>> {
+    let connection = open_state_db(db)?;
+    let mut statement = connection
+        .prepare(&format!(
+            "{THREAD_COLUMNS} WHERE archived != 0 AND source NOT LIKE '{{%' ORDER BY updated_at DESC"
+        ))
+        .ok()?;
+    let rows = statement.query_map([], read_thread_row).ok()?;
+    Some(rows.filter_map(Result::ok).collect())
+}
+
 /// `None` means the database is unavailable (fall back to scanning); `Some(None)`
 /// means the thread exists but must stay hidden, or is simply unknown.
 fn query_thread_row(db: &Path, id: &str) -> Option<Option<ThreadRow>> {
@@ -763,6 +774,29 @@ pub async fn list_codex_sessions(paths: &Paths) -> Vec<SessionSummary> {
     summaries
 }
 
+/// Every archived Codex session still present on disk, preferring the state database.
+pub async fn list_archived_codex_sessions(paths: &Paths) -> Vec<SessionSummary> {
+    droppen_sessions::index::install(paths);
+    let rows = CodexHome::of(paths).on_state_db(list_archived_from_state_db).await.flatten();
+    let mut summaries = match rows {
+        Some(rows) => {
+            let mut out = Vec::with_capacity(rows.len());
+            for row in rows {
+                let Some(size) = rollout_len(&row).await else {
+                    continue;
+                };
+                let (summary, updated_ms) = row_to_summary(&row, size);
+                out.push(with_codex_status(summary, updated_ms).await);
+            }
+            out
+        }
+        None => list_archived_by_scanning(paths).await,
+    };
+
+    summaries.finish(paths, Claims::all(paths).await).await;
+    summaries
+}
+
 /// Every thread id with a rollout file, or `None` when there is no corpus.
 ///
 /// Scans both `~/.codex/sessions` and `~/.codex/archived_sessions`, and accepts
@@ -860,7 +894,15 @@ async fn apply_ownership(paths: &Paths, summaries: &mut Vec<SessionSummary>, cla
 
 /// The fallback path: every rollout file under `~/.codex/sessions`.
 async fn list_by_scanning(paths: &Paths) -> Vec<SessionSummary> {
-    let files = collect_session_files(&paths.codex_sessions()).await;
+    list_by_scanning_dir(paths, &paths.codex_sessions()).await
+}
+
+async fn list_archived_by_scanning(paths: &Paths) -> Vec<SessionSummary> {
+    list_by_scanning_dir(paths, &paths.codex_dir().join("archived_sessions")).await
+}
+
+async fn list_by_scanning_dir(paths: &Paths, dir: &Path) -> Vec<SessionSummary> {
+    let files = collect_session_files(dir).await;
     let names = CodexHome::of(paths).thread_names().await;
     let mut out = Vec::with_capacity(files.len());
     for (name, path) in files {
@@ -911,6 +953,16 @@ impl droppen_sessions::Transcripts for CodexSessions {
             // Either way the field means the same thing and is filled from the same
             // table — a client reading `accountId` must not have to ask which CLI wrote
             // the row.
+            for session in &mut sessions {
+                session.account_id = bindings.get(&session.id).cloned();
+            }
+            sessions
+        })
+    }
+
+    fn list_archived<'a>(&'a self, paths: &'a Paths, bindings: &'a BTreeMap<String, String>) -> BoxFuture<'a, Vec<SessionSummary>> {
+        Box::pin(async move {
+            let mut sessions = list_archived_codex_sessions(paths).await;
             for session in &mut sessions {
                 session.account_id = bindings.get(&session.id).cloned();
             }

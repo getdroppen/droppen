@@ -108,6 +108,10 @@ impl Drive {
         let accounts = Arc::new(AccountsStore::new(paths.clone(), logins.clone()));
         let quota = Arc::new(QuotaCache::new(paths.clone(), logins));
         let injections = InjectionRegistry::new(paths.clone(), instance, accounts.clone(), quota.clone(), decoration);
+        let composer = composer_prefs::ComposerPrefsStore::new(paths.clone());
+        // A session whose picked mode would not run (an ACP session's Turbo)
+        // has its pick put back by its driver.
+        injections.host.attach_picks(Arc::new(composer.clone()));
         Arc::new(Self {
             auth,
             agents: agents::AgentsBus::default(),
@@ -115,7 +119,7 @@ impl Drive {
             injections,
             accounts,
             quota,
-            composer: composer_prefs::ComposerPrefsStore::new(paths.clone()),
+            composer,
             titles: titles::TitlesStore::new(paths.clone()),
             gone_dirs: Default::default(),
             paths,

@@ -21,8 +21,8 @@ use droppen_sessions::Source;
 
 use super::routes::{
     AGENTS_ACCOUNTS_PATH, AGENTS_LIST_PATH, AGENTS_PENDING_PATH, AGENTS_PERMISSIONS_ANSWER_PATH,
-    AGENTS_QUESTIONS_ANSWER_PATH, AGENTS_QUEUE_CANCEL_PATH, AGENTS_SEND_PATH, AGENTS_SESSIONS_PATH,
-    AGENTS_TRANSCRIPT_QUERY_PATH,
+    AGENTS_QUESTIONS_ANSWER_PATH, AGENTS_QUEUE_CANCEL_PATH, AGENTS_SEND_PATH, AGENTS_SESSIONS_ARCHIVE_PATH,
+    AGENTS_SESSIONS_PATH, AGENTS_SESSIONS_UNARCHIVE_PATH, AGENTS_TRANSCRIPT_QUERY_PATH,
 };
 
 /// Domain-separated token prefix, distinct from `rh-notify`'s `rhn1`.
@@ -102,6 +102,8 @@ pub fn is_agents_request(method: &Method, path: &str) -> bool {
             AGENTS_SEND_PATH
                 | AGENTS_QUEUE_CANCEL_PATH
                 | AGENTS_SESSIONS_PATH
+                | AGENTS_SESSIONS_ARCHIVE_PATH
+                | AGENTS_SESSIONS_UNARCHIVE_PATH
                 | AGENTS_PERMISSIONS_ANSWER_PATH
                 | AGENTS_QUESTIONS_ANSWER_PATH
         )
@@ -235,6 +237,10 @@ mod tests {
         assert!(is_agents_request(&Method::POST, "/api/agents/questions/answer"));
         assert!(is_agents_request(&Method::POST, "/api/agents/queue/cancel"));
         assert!(!is_agents_request(&Method::GET, "/api/agents/queue/cancel"));
+        assert!(is_agents_request(&Method::POST, "/api/agents/sessions/archive"));
+        assert!(!is_agents_request(&Method::GET, "/api/agents/sessions/archive"));
+        assert!(is_agents_request(&Method::POST, "/api/agents/sessions/unarchive"));
+        assert!(!is_agents_request(&Method::GET, "/api/agents/sessions/unarchive"));
         assert!(is_agents_request(&Method::GET, "/api/agents/claude/abc-123/transcript"));
         assert!(is_agents_request(&Method::GET, "/api/agents/acp/9711/transcript"));
         assert!(is_agents_request(&Method::GET, "/api/agents/codex/t1/transcript"));

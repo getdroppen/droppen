@@ -142,6 +142,9 @@ pub struct ResidentState {
     /// reading was taken against (`droppen_sessions::context::ContextUsage::run_by`).
     /// Not on the wire.
     pub model: Option<String>,
+    /// An ACP session's Turbo as its process runs it ([`droppen_sessions::TurboLive`]);
+    /// `None` for every other driver, and an agent that offers no Turbo.
+    pub turbo: Option<droppen_sessions::TurboLive>,
 }
 
 impl ResidentState {
@@ -170,6 +173,7 @@ impl From<ResidentState> for droppen_sessions::ResidentInfo {
             stalled: state.stalled,
             turn_started_at: droppen_http::openapi_ext::Nullable(state.turn_started_at),
             asking: state.question.is_some() || state.permission.is_some(),
+            turbo: state.turbo,
         }
     }
 }

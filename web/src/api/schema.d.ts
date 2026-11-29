@@ -4528,8 +4528,20 @@ export interface components {
          * @enum {string}
          */
         PathRead: "ok" | "timeout" | "failed" | "unknown";
-        /** @description One permission/session mode an ACP agent publishes. */
+        /**
+         * @description One permission/session mode an ACP agent publishes, or Turbo (`turbo`),
+         *     which an agent with a known skip-all-permissions flag is offered after its own.
+         */
         PermissionModeInfo: {
+            /**
+             * @description `true` when it drops the guard rails — every tool call goes ahead
+             *     without a person seeing it — so a client draws it in its danger style,
+             *     and adopts it for a session only when that session picked it. Absent
+             *     for every other mode.
+             */
+            dangerous?: boolean;
+            /** @description What choosing it means, in a short sentence; absent when nothing says. */
+            description?: string;
             /** @description The id passed back to the agent when chosen. */
             id: string;
             /** @description Human-facing label, when the agent publishes one that differs from `id`. */
@@ -5085,6 +5097,13 @@ export interface components {
              *     driver publishes — see `droppen_provider_claude_code::resident::TASKS_ON_THE_WIRE`.
              */
             tasks: components["schemas"]["BackgroundTask"][];
+            /**
+             * @description Turbo, as the session's agent process runs it right now: present only
+             *     for an ACP session whose agent has a known skip-all-permissions flag.
+             *     The process's own word, so a client shows Turbo from it rather than from
+             *     the transcript, whose last `config` record may be far behind.
+             */
+            turbo?: components["schemas"]["TurboLive"];
             /**
              * @description When the turn in flight began, by this server's clock, ISO-8601; `null`
              *     between turns.
@@ -6657,12 +6676,45 @@ export interface components {
             toolUseId?: string;
             /** @description Whether the body hit one of the emergency limits. */
             truncated: boolean;
+            /**
+             * @description The session's agent process went into Turbo — it runs with the agent's
+             *     own skip-all-permissions flag — or out of it: set only on the system
+             *     line that says so. `text` says the same in English, for a client that
+             *     does not read this.
+             */
+            turbo?: components["schemas"]["TurboChange"];
         };
         /**
          * @description How transcripts render.
          * @enum {string}
          */
         TranscriptStyle: "flat" | "bubble";
+        /** @description A session's agent process going into Turbo or out of it. */
+        TurboChange: {
+            /** @description The flag, as the process was given it (`--dangerously-skip-permissions`). */
+            flag: string;
+            /** @description The agent's own mode Turbo sets with it (`auto`), when going in. */
+            mode?: string;
+            /** @description `true`: from here the process runs with the flag; `false`: without it. */
+            on: boolean;
+        };
+        /** @description An ACP session's Turbo, live ([`ResidentInfo::turbo`]). */
+        TurboLive: {
+            /** @description The agent's own mode now (`auto` in Turbo), when it publishes one. */
+            mode: string | null;
+            /** @description The process runs with the agent's skip-all flag now. */
+            on: boolean;
+            /**
+             * @description The last try to run with the flag failed: the session runs without it
+             *     until Turbo is picked again.
+             */
+            unavailable: boolean;
+            /**
+             * @description The session's latest pick wants it. Differing from `on`, a restart with
+             *     or without the flag waits for the turn in flight.
+             */
+            wanted: boolean;
+        };
         /** @description `POST /api/cloud/unlink`. */
         UnlinkRequest: {
             /** @description Also delete this machine's encrypted copy on the hub. */

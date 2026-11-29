@@ -844,6 +844,7 @@ mod tests {
             stalled: false,
             turn_started_at: droppen_http::openapi_ext::Nullable(None),
             asking: false,
+            turbo: None,
         }
     }
 
