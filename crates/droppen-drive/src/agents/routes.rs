@@ -1400,7 +1400,9 @@ pub async fn start_agent_session(
         }
     }
 
-    let source = body.source.unwrap_or(Source::Claude);
+    let source = body
+        .source
+        .unwrap_or_else(|| Source::parse("claude").expect("default claude source"));
     drive.providers.check_start(source, body.acp_agent.as_deref())?;
     validate_flags(
         drive.providers.model_rule(source),
@@ -1596,16 +1598,12 @@ async fn execute_start_session(
     let caller_ref = ctx.caller.key();
 
     // Non-escalation rule: inherit caller's permission mode ONLY when same
-    // source (and same ACP agent id for ACP sessions), valid, and strictly
-    // non-dangerous. Never inherit bypass modes.
+    // source (and matching ACP agent id whenever either side names one),
+    // valid, and strictly non-dangerous. Never inherit bypass modes.
+    let caller_acp_agent = ctx.caller_summary.as_ref().and_then(|s| s.acp_agent.as_deref());
     let same_provider_and_agent = ctx.source == ctx.caller.source()
-        && (ctx.source != Source::Acp
-            || ctx
-                .caller_summary
-                .as_ref()
-                .and_then(|s| s.acp_agent.as_deref())
-                .zip(ctx.acp_agent.as_deref())
-                .is_some_and(|(caller_agent, target_agent)| caller_agent == target_agent));
+        && ((ctx.acp_agent.is_none() && caller_acp_agent.is_none())
+            || caller_acp_agent == ctx.acp_agent.as_deref());
     let inherited_permission = if same_provider_and_agent {
         drive
             .composer
@@ -1684,7 +1682,7 @@ async fn execute_start_session(
     let mut agent_name: Option<String> = None;
     let mut git_branch: Option<String> = None;
     let mut discovered_title: Option<String> = None;
-    if ctx.source == Source::Claude {
+    if drive.providers.capabilities(ctx.source).questions {
         for attempt in 0..AGENT_NAME_POLL_ATTEMPTS {
             if let Some(summary) = drive.transcripts.find_summary(&drive.paths, ctx.source, &id).await {
                 if git_branch.is_none() {
@@ -2290,5 +2288,4 @@ pub async fn answer_agent_question(
 }
 
 #[cfg(test)]
-#[path = "routes_tests.rs"]
 mod tests;
