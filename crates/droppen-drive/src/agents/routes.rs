@@ -466,7 +466,9 @@ pub struct StartAgentSessionBody {
     /// `accountId`: a stored account's id (or its name, while exactly one
     /// account of the CLI has it), `null` or `"local"` for the CLI's own login.
     /// Absent starts where New Session does with nothing picked: the default
-    /// account, moved off a rest, else the local login. Claude and Codex only.
+    /// account (moved off a rest), else the local login, or an account in the
+    /// rotation pool standing in while the local login is signed out. Claude
+    /// and Codex only.
     #[serde(
         default,
         alias = "profile",
@@ -544,8 +546,9 @@ pub struct AgentAccountEntry {
 pub struct ListAgentAccountsResponse {
     /// Every stored account, in the order the settings page lists them.
     pub accounts: Vec<AgentAccountEntry>,
-    /// Per CLI (`claude`, `codex`): the login a `start_session` that names no
-    /// account (and no model) starts on right now.
+    /// Per CLI (`claude`, `codex`): the login a `start_session` that names
+    /// neither an account nor a model (so runs New Session's default model)
+    /// starts on right now.
     pub defaults: BTreeMap<String, AgentAccount>,
 }
 
@@ -1137,23 +1140,45 @@ async fn account_pick(drive: &crate::Drive, source: Source, raw: Option<Option<&
         Some(None) => return Ok(AccountPick::Local),
         Some(Some(raw)) => raw.trim(),
     };
+    // An empty pick is a malformed one, as the UI's `accountId` schema has it:
+    // the default is asked for by leaving `account` out.
     if wanted.is_empty() {
-        return Ok(AccountPick::Unset);
+        return Err(ApiError::bad_request(
+            "account is empty: leave it out for the default account, or pass \"local\" or null for the CLI's own login",
+        ));
     }
-    if wanted.eq_ignore_ascii_case(LOCAL_ACCOUNT) {
+    let provider = AccountProvider::of(source);
+    let local = wanted.eq_ignore_ascii_case(LOCAL_ACCOUNT);
+    let Some(provider) = provider else {
+        return if local {
+            Ok(AccountPick::Local)
+        } else {
+            Err(ApiError::bad_request(
+                "an ACP agent runs on its own configuration: account is only for claude and codex sessions",
+            ))
+        };
+    };
+    let stored = drive.accounts.list().await;
+    if local {
+        // "local" is the CLI's own login; an account somebody labelled so is
+        // reachable by its id, never by a name that already means something else.
+        let labelled: Vec<&str> = stored
+            .iter()
+            .filter(|account| account.provider == provider && account.label.trim().eq_ignore_ascii_case(LOCAL_ACCOUNT))
+            .map(|account| account.id.as_str())
+            .collect();
+        if !labelled.is_empty() {
+            return Err(ApiError::bad_request(format!(
+                "\"local\" is ambiguous: it is the CLI's own login and also the name of {} account {}; pick that account by its id, or pass null for the CLI's own login",
+                provider.label(),
+                labelled.join(", ")
+            )));
+        }
         return Ok(AccountPick::Local);
     }
-    let Some(provider) = AccountProvider::of(source) else {
-        return Err(ApiError::bad_request(
-            "an ACP agent runs on its own configuration: account is only for claude and codex sessions",
-        ));
-    };
     let shown = truncate_chars(wanted, MAX_TITLE_CHARS);
     let by_id = droppen_accounts::store::is_uuid(wanted);
-    let (own, other): (Vec<_>, Vec<_>) = drive
-        .accounts
-        .list()
-        .await
+    let (own, other): (Vec<_>, Vec<_>) = stored
         .into_iter()
         .filter(|account| {
             if by_id {
@@ -2070,6 +2095,21 @@ async fn count_active_spawned(
     active
 }
 
+/// The model a `start_session` that names none starts with on a CLI source:
+/// New Session's stored default for it, when the CLI would take it. Also what
+/// `list_accounts` places its defaults with, so that both name one login.
+async fn ui_default_model(drive: &crate::Drive, source: Source) -> Option<String> {
+    let rule = drive.providers.model_rule(source);
+    drive
+        .composer
+        .read()
+        .await
+        .defaults
+        .get(source.as_str())
+        .and_then(|d| d.model.0.clone())
+        .filter(|m| !m.is_empty() && rule.admits(m))
+}
+
 async fn execute_start_session(
     ctx: StartSessionCtx,
     qid: Option<String>,
@@ -2087,12 +2127,11 @@ async fn execute_start_session(
     } else {
         None
     };
-    let effective_model = ctx.model.or_else(|| {
-        ui_default
-            .as_ref()
-            .and_then(|d| d.model.0.clone())
-            .filter(|m| !m.is_empty() && model_rule.admits(m))
-    });
+    let effective_model = match ctx.model {
+        Some(model) => Some(model),
+        None if ctx.acp_agent.is_none() => ui_default_model(drive, ctx.source).await,
+        None => None,
+    };
     let effective_effort = ctx.effort.or_else(|| {
         ui_default
             .as_ref()
@@ -2253,9 +2292,13 @@ async fn execute_start_session(
         .as_ref()
         .map(|account| format!(", account={}", account.describe()))
         .unwrap_or_default();
+    let account_line = account
+        .as_ref()
+        .map(|account| format!("account={}\n", account.id.as_deref().unwrap_or(LOCAL_ACCOUNT)))
+        .unwrap_or_default();
     let perm_label = effective_permission.as_deref().unwrap_or("default");
     let audit_payload = format!(
-        "source={}\ncwd={}\npermission={perm_label}\nprompt={}",
+        "source={}\ncwd={}\npermission={perm_label}\n{account_line}prompt={}",
         ctx.source, ctx.resolved_cwd, ctx.initial_prompt
     );
     store::record_audit(
@@ -2301,7 +2344,8 @@ pub async fn list_agent_accounts(
     let stored = drive.accounts.list().await;
     let mut defaults = BTreeMap::new();
     for provider in [AccountProvider::Claude, AccountProvider::Codex] {
-        let start = droppen_accounts::rotation::start_for(&drive.accounts, &drive.quota, provider, None).await;
+        let model = ui_default_model(drive, provider.source()).await;
+        let start = droppen_accounts::rotation::start_for(&drive.accounts, &drive.quota, provider, model.as_deref()).await;
         let account = match start.account_id.0 {
             Some(id) => AgentAccount {
                 name: stored

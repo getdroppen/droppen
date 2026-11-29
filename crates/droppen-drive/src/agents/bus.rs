@@ -18,7 +18,7 @@ use droppen_http::config::{
 use droppen_sessions::attention::seen::key_of;
 use droppen_sessions::Source;
 
-use super::store::AgentAccount;
+use super::store::{AgentAccount, LOCAL_LOGIN_MARKER};
 
 /// Maximum messages one caller may send to the same target inside [`RATE_WINDOW`].
 const RATE_LIMIT_MAX: usize = 6;
@@ -530,14 +530,12 @@ pub fn wrap_initial_agent_prompt(
     let from = escape_attr(from_ref);
     let name = escape_attr(from_name);
     let report = escape_attr(report_to);
+    // A stored account always by its own label and id; the CLI's own login by
+    // a marker no label is mistaken for.
     let account_attr = account
-        .map(|account| {
-            let id = account
-                .id
-                .as_deref()
-                .map(|id| format!(" account-id=\"{}\"", escape_attr(id)))
-                .unwrap_or_default();
-            format!(" account=\"{}\"{id}", escape_attr(&account.name))
+        .map(|account| match account.id.as_deref() {
+            Some(id) => format!(" account=\"{}\" account-id=\"{}\"", escape_attr(&account.name), escape_attr(id)),
+            None => format!(" account=\"{LOCAL_LOGIN_MARKER}\""),
         })
         .unwrap_or_default();
     let perm_attr = permission
@@ -785,7 +783,15 @@ mod tests {
         ));
 
         let local = wrap_initial_agent_prompt("claude/boss-1", "chief", "claude/boss-1", Some(&AgentAccount::local()), None, "Go");
-        assert!(local.contains(" report-to=\"claude/boss-1\" account=\"local\" hop=\"1\">"));
+        assert!(local.contains(" report-to=\"claude/boss-1\" account=\"(local login)\" hop=\"1\">"));
         assert!(!local.contains("account-id"));
+
+        // A stored account labelled `local` keeps its label and id, unlike the local login.
+        let labelled = AgentAccount {
+            id: Some("6c0e4b39-0000-4000-8000-000000000001".to_string()),
+            name: "local".to_string(),
+        };
+        let wrapped = wrap_initial_agent_prompt("claude/boss-1", "chief", "claude/boss-1", Some(&labelled), None, "Go");
+        assert!(wrapped.contains(" account=\"local\" account-id=\"6c0e4b39-0000-4000-8000-000000000001\" hop=\"1\">"));
     }
 }

@@ -1283,7 +1283,7 @@ async fn start_session_enforces_permission_non_escalation_cwd_idempotency_quotas
             permission: Some("bypassPermissions".to_string()),
             report_to: None,
             idempotency_key: Some("job-001".to_string()),
-            account: None,
+            ..Default::default()
         }),
     )
     .await
@@ -1371,7 +1371,7 @@ async fn start_session_enforces_permission_non_escalation_cwd_idempotency_quotas
             permission: Some("bypassPermissions".to_string()),
             report_to: None,
             idempotency_key: Some("job-001".to_string()),
-            account: None,
+            ..Default::default()
         }),
     )
     .await
@@ -1399,7 +1399,7 @@ async fn start_session_enforces_permission_non_escalation_cwd_idempotency_quotas
             permission: None,
             report_to: None,
             idempotency_key: None,
-            account: None,
+            ..Default::default()
         }),
     )
     .await
@@ -1423,7 +1423,7 @@ async fn start_session_enforces_permission_non_escalation_cwd_idempotency_quotas
             permission: Some("danger-full-access".to_string()),
             report_to: None,
             idempotency_key: None,
-            account: None,
+            ..Default::default()
         }),
     )
     .await
@@ -1454,7 +1454,7 @@ async fn start_session_enforces_permission_non_escalation_cwd_idempotency_quotas
             permission: Some("--dangerously-skip-permissions".to_string()),
             report_to: None,
             idempotency_key: None,
-            account: None,
+            ..Default::default()
         }),
     )
     .await
@@ -1481,7 +1481,7 @@ async fn start_session_enforces_permission_non_escalation_cwd_idempotency_quotas
                 permission: None,
                 report_to: None,
                 idempotency_key: None,
-                account: None,
+                ..Default::default()
             }),
         )
         .await
@@ -1517,7 +1517,7 @@ async fn start_session_enforces_permission_non_escalation_cwd_idempotency_quotas
                 permission: None,
                 report_to: None,
                 idempotency_key: None,
-                account: None,
+                ..Default::default()
             }),
         )
         .await
@@ -1542,7 +1542,7 @@ async fn start_session_enforces_permission_non_escalation_cwd_idempotency_quotas
                 permission: None,
                 report_to: None,
                 idempotency_key: None,
-                account: None,
+                ..Default::default()
             }),
         )
         .await
@@ -1562,7 +1562,7 @@ async fn start_session_enforces_permission_non_escalation_cwd_idempotency_quotas
             permission: None,
             report_to: None,
             idempotency_key: None,
-            account: None,
+            ..Default::default()
         }),
     )
     .await
@@ -1574,7 +1574,7 @@ async fn start_session_enforces_permission_non_escalation_cwd_idempotency_quotas
     let start_entry = audit.iter().find(|e| e.action == "start_session").expect("start audit");
     assert!(start_entry.summary.contains("permission=bypassPermissions"));
     let expected_payload = format!(
-        "source=claude\ncwd={}\npermission=bypassPermissions\nprompt=Audit the service",
+        "source=claude\ncwd={}\npermission=bypassPermissions\naccount=local\nprompt=Audit the service",
         repo_dir.to_string_lossy()
     );
     assert_eq!(start_entry.content_sha256, sha256_hex(expected_payload.as_bytes()));
@@ -2304,6 +2304,12 @@ async fn start_session_runs_on_the_account_it_names_refuses_unknown_ones_and_rec
         "{}",
         entry.summary
     );
+    let expected_payload = format!(
+        "source=claude\ncwd={}\npermission=default\naccount={}\nprompt=check in",
+        repo_dir.to_string_lossy(),
+        gateway.id
+    );
+    assert_eq!(entry.content_sha256, sha256_hex(expected_payload.as_bytes()), "the hashed payload names the account");
     let response = serde_json::to_string(&started).expect("encode");
     assert!(response.contains(r#""account":{"id":""#), "{response}");
     assert!(secrets.iter().all(|secret| !response.contains(secret) && !entry.summary.contains(secret)));
@@ -2351,7 +2357,7 @@ async fn start_session_runs_on_the_account_it_names_refuses_unknown_ones_and_rec
         let guard = cfg.lock().unwrap();
         let spawned = guard.starts.last().expect("start");
         assert_eq!(spawned.account, AccountChoice::Local);
-        assert!(spawned.text.contains(" account=\"local\""), "{}", spawned.text);
+        assert!(spawned.text.contains(" account=\"(local login)\""), "{}", spawned.text);
         assert!(!spawned.text.contains("account-id"));
     }
 
@@ -2392,6 +2398,8 @@ async fn start_session_runs_on_the_account_it_names_refuses_unknown_ones_and_rec
     // 5. Unknown, ambiguous and other-CLI accounts are refused before anything starts.
     let starts_before = cfg.lock().unwrap().starts.len();
     for (named, wanted) in [
+        ("", "account is empty"),
+        ("   ", "account is empty"),
         ("6c0e4b39-0000-4000-8000-000000000000", "unknown account"),
         ("No Such Gateway", "unknown account"),
         ("Twin", "more than one claude account"),
@@ -2450,7 +2458,68 @@ async fn start_session_runs_on_the_account_it_names_refuses_unknown_ones_and_rec
         .any(|a| a.id == codex.id && a.provider == AccountProvider::Codex));
     assert_eq!(listed.defaults.get("claude"), Some(&gateway_named));
     assert_eq!(listed.defaults.get("codex"), Some(&AgentAccount::local()));
+    // Both place with New Session's stored default model, so the default
+    // list_accounts names is where a start naming no account goes.
+    state
+        .drive
+        .composer
+        .update(
+            Source::Claude,
+            ModelRule::NAMED,
+            None,
+            &ComposerChoice {
+                model: Optional(Some("opus".to_string())),
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("stored default model");
+    let listed = list_agent_accounts(State(state.clone()), caller_of("boss"))
+        .await
+        .expect("list accounts")
+        .0;
+    let absent = start_on(&state, &repo_dir, Source::Claude, None)
+        .await
+        .expect("start naming no account");
+    assert_eq!(absent.model.as_deref(), Some("opus"));
+    assert_eq!(absent.account.as_ref(), listed.defaults.get("claude"));
     let encoded = serde_json::to_string(&listed).expect("encode");
     assert!(secrets.iter().all(|secret| !encoded.contains(secret)), "{encoded}");
     assert!(!encoded.contains("ANTHROPIC_") && !encoded.contains("gateway.invalid"), "{encoded}");
+
+    // 9. An account labelled "local" is reached by its id and shown by its own
+    //    label and id; the name "local" is then ambiguous and refused.
+    let labelled = accounts
+        .create("Local", AccountProvider::Claude, env("ANTHROPIC_AUTH_TOKEN=labelled-local-secret"))
+        .await
+        .expect("account labelled local");
+    let err = start_on(&state, &repo_dir, Source::Claude, Some(Some("local")))
+        .await
+        .expect_err("\"local\" is ambiguous");
+    assert_eq!(err.status(), StatusCode::BAD_REQUEST);
+    assert!(err.body().to_string().contains(&labelled.id), "{}", err.body());
+    let started = start_on(&state, &repo_dir, Source::Claude, Some(Some(labelled.id.as_str())))
+        .await
+        .expect("start on the account labelled local");
+    assert_eq!(
+        started.account,
+        Some(AgentAccount {
+            id: Some(labelled.id.clone()),
+            name: "Local".to_string(),
+        })
+    );
+    {
+        let guard = cfg.lock().unwrap();
+        let spawned = guard.starts.last().expect("start");
+        assert_eq!(spawned.account, AccountChoice::Account(labelled.id.clone()));
+        assert!(
+            spawned.text.contains(&format!(" account=\"Local\" account-id=\"{}\"", labelled.id)),
+            "{}",
+            spawned.text
+        );
+    }
+    let local = start_on(&state, &repo_dir, Source::Claude, Some(None))
+        .await
+        .expect("null is still the local login");
+    assert_eq!(local.account, Some(AgentAccount::local()));
 }

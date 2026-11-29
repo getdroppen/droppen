@@ -49,8 +49,12 @@ pub struct AgentAccount {
     pub name: String,
 }
 
-/// What `start_session` and its records call the CLI's own login.
+/// What `start_session` takes for, and its records call, the CLI's own login.
 pub const LOCAL_ACCOUNT: &str = "local";
+
+/// How the envelope and the audit log name the CLI's own login: in brackets,
+/// so that a stored account somebody labelled `local` is never mistaken for it.
+pub const LOCAL_LOGIN_MARKER: &str = "(local login)";
 
 impl AgentAccount {
     /// The CLI's own login.
@@ -61,12 +65,12 @@ impl AgentAccount {
         }
     }
 
-    /// `name (id)` for a stored account, `local` for the CLI's own login: how
-    /// the audit log names it.
+    /// `name (id)` for a stored account, [`LOCAL_LOGIN_MARKER`] for the CLI's
+    /// own login: how the audit log names it.
     pub fn describe(&self) -> String {
         match &self.id {
             Some(id) => format!("{} ({id})", self.name),
-            None => self.name.clone(),
+            None => LOCAL_LOGIN_MARKER.to_string(),
         }
     }
 }
