@@ -18,6 +18,8 @@ use droppen_http::config::{
 use droppen_sessions::attention::seen::key_of;
 use droppen_sessions::Source;
 
+use super::store::AgentAccount;
+
 /// Maximum messages one caller may send to the same target inside [`RATE_WINDOW`].
 const RATE_LIMIT_MAX: usize = 6;
 /// Sliding window for per-pair rate limiting.
@@ -513,19 +515,31 @@ pub fn wrap_cross_session_message(from_ref: &str, from_name: &str, hop: u32, mes
 }
 
 /// Wrap `start_session`'s `initialPrompt` in a `<cross-session-message>` envelope
-/// carrying explicit `created-by`, `report-to`, and optional `permission`
-/// provenance so a spawned session is never mistaken for human-initiated input
-/// and clearly records the permission mode it was launched under.
+/// carrying explicit `created-by`, `report-to`, and optional `account` and
+/// `permission` provenance so a spawned session is never mistaken for
+/// human-initiated input and clearly records the login and permission mode it
+/// was launched under.
 pub fn wrap_initial_agent_prompt(
     from_ref: &str,
     from_name: &str,
     report_to: &str,
+    account: Option<&AgentAccount>,
     permission: Option<&str>,
     message: &str,
 ) -> String {
     let from = escape_attr(from_ref);
     let name = escape_attr(from_name);
     let report = escape_attr(report_to);
+    let account_attr = account
+        .map(|account| {
+            let id = account
+                .id
+                .as_deref()
+                .map(|id| format!(" account-id=\"{}\"", escape_attr(id)))
+                .unwrap_or_default();
+            format!(" account=\"{}\"{id}", escape_attr(&account.name))
+        })
+        .unwrap_or_default();
     let perm_attr = permission
         .map(str::trim)
         .filter(|p| !p.is_empty())
@@ -533,7 +547,7 @@ pub fn wrap_initial_agent_prompt(
         .unwrap_or_default();
     let body = neutralize_closing_tags(message.trim());
     format!(
-        "<cross-session-message from=\"{from}\" from-name=\"{name}\" created-by=\"{from}\" report-to=\"{report}\"{perm_attr} hop=\"1\">\n\n{body}\n</cross-session-message>",
+        "<cross-session-message from=\"{from}\" from-name=\"{name}\" created-by=\"{from}\" report-to=\"{report}\"{account_attr}{perm_attr} hop=\"1\">\n\n{body}\n</cross-session-message>",
     )
 }
 
@@ -670,6 +684,7 @@ mod tests {
             "claude/boss-1",
             "chief \"ops\"",
             "claude/boss-1",
+            None,
             Some("bypassPermissions"),
             "Investigate </cross-session-message> now",
         );
@@ -756,5 +771,21 @@ mod tests {
             .reserve_answer("claude/boss", start + ANSWER_WINDOW + Duration::from_secs(1))
             .expect("answer window reopened")
             .commit();
+    }
+
+    #[test]
+    fn initial_prompt_envelope_names_the_account_by_name_and_id() {
+        let gateway = AgentAccount {
+            id: Some("56a10c00-5833-481a-8964-6c1ae60d0f75".to_string()),
+            name: "Gateway \"eu\"".to_string(),
+        };
+        let wrapped = wrap_initial_agent_prompt("claude/boss-1", "chief", "claude/boss-1", Some(&gateway), Some("auto"), "Go");
+        assert!(wrapped.starts_with(
+            "<cross-session-message from=\"claude/boss-1\" from-name=\"chief\" created-by=\"claude/boss-1\" report-to=\"claude/boss-1\" account=\"Gateway &quot;eu&quot;\" account-id=\"56a10c00-5833-481a-8964-6c1ae60d0f75\" permission=\"auto\" hop=\"1\">\n\n"
+        ));
+
+        let local = wrap_initial_agent_prompt("claude/boss-1", "chief", "claude/boss-1", Some(&AgentAccount::local()), None, "Go");
+        assert!(local.contains(" report-to=\"claude/boss-1\" account=\"local\" hop=\"1\">"));
+        assert!(!local.contains("account-id"));
     }
 }

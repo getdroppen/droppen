@@ -15,14 +15,18 @@ use gotcha::{Json, State};
 use serde::{Deserialize, Serialize};
 
 use droppen_accounts::rest::iso_ms;
+use droppen_accounts::store::AccountProvider;
 use droppen_base::time::iso8601;
 use droppen_http::error::ApiError;
 use droppen_http::extract::{ApiJson, ApiPath, ApiQuery};
+use droppen_http::openapi_ext::double_option;
 use droppen_instance::paths::Paths;
 use droppen_provider::permissions::{self, Stored as StoredPermission};
 use droppen_provider::questions::{self, Answer, Stored as StoredQuestion};
 use droppen_provider::receipts::Kind;
-use droppen_provider::{AnswerOutcome, PermissionOutcome, PermissionReply, Picks, QueueOutcome, Reply, SendOptions};
+use droppen_provider::{
+    AccountChoice, AnswerOutcome, PermissionOutcome, PermissionReply, Picks, QueueOutcome, Reply, SendOptions,
+};
 use droppen_sessions::attention::seen::key_of;
 use droppen_sessions::delivery::{
     PermissionOption, PermissionOptionKind, PermissionState, QuestionState, SessionPermission, SessionQuestion,
@@ -40,7 +44,7 @@ use crate::routes::{
 };
 
 use super::bus::{wrap_cross_session_message, wrap_initial_agent_prompt, ThrottleError, MAX_HOPS};
-use super::store::{self, AgentSessionMeta};
+use super::store::{self, AgentAccount, AgentSessionMeta, LOCAL_ACCOUNT};
 use super::token::AgentsCaller;
 
 /// List sessions visible on the local agent bus.
@@ -61,6 +65,8 @@ pub const AGENTS_PENDING_PATH: &str = "/api/agents/pending";
 pub const AGENTS_PERMISSIONS_ANSWER_PATH: &str = "/api/agents/permissions/answer";
 /// Answer a pending `AskUserQuestion` on another owned session.
 pub const AGENTS_QUESTIONS_ANSWER_PATH: &str = "/api/agents/questions/answer";
+/// List the stored logins `start_session` can run a session under (ids and names only).
+pub const AGENTS_ACCOUNTS_PATH: &str = "/api/agents/accounts";
 
 /// Maximum body size of one cross-session message or initial prompt in bytes.
 const MAX_MESSAGE_BYTES: usize = 16 * 1024;
@@ -431,7 +437,7 @@ pub struct ReadAgentTranscriptResponse {
 /// `title`, `model`, `effort`, `permission`, `initialPrompt`). Omitted
 /// `model`/`effort`/`permission` inherit the UI's stored composer defaults for
 /// the selected CLI source.
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StartAgentSessionBody {
     /// Working directory for the new session (must be an existing directory inside home, not `chats_cwd`).
@@ -456,6 +462,18 @@ pub struct StartAgentSessionBody {
     /// Optional permission/sandbox mode (validated against flag rules, dangerous modes allowed; defaults to UI composer default).
     #[serde(default, alias = "permissionMode")]
     pub permission: Option<String>,
+    /// Optional login to run under, as New Session's account picker sends
+    /// `accountId`: a stored account's id (or its name, while exactly one
+    /// account of the CLI has it), `null` or `"local"` for the CLI's own login.
+    /// Absent starts where New Session does with nothing picked: the default
+    /// account, moved off a rest, else the local login. Claude and Codex only.
+    #[serde(
+        default,
+        alias = "profile",
+        deserialize_with = "double_option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub account: Option<Option<String>>,
     /// Optional session ref this session should report back to (defaults to caller ref).
     #[serde(default)]
     pub report_to: Option<String>,
@@ -486,6 +504,10 @@ pub struct StartAgentSessionResponse {
     /// Git branch, if discovered.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub git_branch: Option<String>,
+    /// The login the session was started under (`id: null` is the CLI's own);
+    /// absent for an ACP agent, which runs on its own configuration.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account: Option<AgentAccount>,
     /// Effective model id passed at launch, if any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
@@ -502,6 +524,29 @@ pub struct StartAgentSessionResponse {
     /// `true` when this response is an idempotent replay of an earlier call.
     #[serde(default)]
     pub duplicate: bool,
+}
+
+/// One stored login `start_session` can run a session under.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentAccountEntry {
+    /// Account id, to pass as `start_session`'s `account`.
+    pub id: String,
+    /// The account's label, which `account` also takes while it is unique.
+    pub name: String,
+    /// The CLI it logs in (`claude` or `codex`).
+    pub provider: AccountProvider,
+}
+
+/// Response of `GET /api/agents/accounts`: names, never a credential.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ListAgentAccountsResponse {
+    /// Every stored account, in the order the settings page lists them.
+    pub accounts: Vec<AgentAccountEntry>,
+    /// Per CLI (`claude`, `codex`): the login a `start_session` that names no
+    /// account (and no model) starts on right now.
+    pub defaults: BTreeMap<String, AgentAccount>,
 }
 
 /// Query parameters for `GET /api/agents/pending`.
@@ -1065,6 +1110,74 @@ fn validate_idempotency_key(raw: &str) -> Result<String, ApiError> {
         ));
     }
     Ok(trimmed.to_string())
+}
+
+/// What `start_session`'s `account` asked for, checked against the stored accounts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum AccountPick {
+    /// Absent: wherever New Session starts a session that names no account.
+    Unset,
+    /// `null` or `"local"`: the CLI's own login.
+    Local,
+    /// A stored account of the session's CLI.
+    Account { id: String, name: String },
+}
+
+/// `start_session`'s `account`, read the way `POST /api/sessions/new` reads
+/// `accountId` — absent, `null` for the local login, or an account — and
+/// refused up front for what that route's spawn would refuse: an account
+/// nothing names, or one that logs in the other CLI. Refused before a start
+/// slot is taken, so a typo costs the caller nothing.
+///
+/// A name stands for the id while exactly one account of the session's CLI
+/// carries it; `local` always means the CLI's own login.
+async fn account_pick(drive: &crate::Drive, source: Source, raw: Option<Option<&str>>) -> Result<AccountPick, ApiError> {
+    let wanted = match raw {
+        None => return Ok(AccountPick::Unset),
+        Some(None) => return Ok(AccountPick::Local),
+        Some(Some(raw)) => raw.trim(),
+    };
+    if wanted.is_empty() {
+        return Ok(AccountPick::Unset);
+    }
+    if wanted.eq_ignore_ascii_case(LOCAL_ACCOUNT) {
+        return Ok(AccountPick::Local);
+    }
+    let Some(provider) = AccountProvider::of(source) else {
+        return Err(ApiError::bad_request(
+            "an ACP agent runs on its own configuration: account is only for claude and codex sessions",
+        ));
+    };
+    let shown = truncate_chars(wanted, MAX_TITLE_CHARS);
+    let by_id = droppen_accounts::store::is_uuid(wanted);
+    let (own, other): (Vec<_>, Vec<_>) = drive
+        .accounts
+        .list()
+        .await
+        .into_iter()
+        .filter(|account| {
+            if by_id {
+                account.id.eq_ignore_ascii_case(wanted)
+            } else {
+                account.label.trim().eq_ignore_ascii_case(wanted)
+            }
+        })
+        .partition(|account| account.provider == provider);
+    match own.as_slice() {
+        [account] => Ok(AccountPick::Account {
+            id: account.id.clone(),
+            name: account.label.clone(),
+        }),
+        [] if !other.is_empty() => Err(droppen_accounts::provider_mismatch()),
+        [] => Err(ApiError::bad_request(format!(
+            "unknown account: {shown}; list_accounts names the accounts start_session can use"
+        ))),
+        several => Err(ApiError::bad_request(format!(
+            "more than one {} account is named {shown}; pass its id instead: {}",
+            provider.label(),
+            several.iter().map(|account| account.id.as_str()).collect::<Vec<_>>().join(", ")
+        ))),
+    }
 }
 
 // ------------------------------------------------------------------ handlers
@@ -1763,6 +1876,7 @@ pub async fn start_agent_session(
         permission.as_deref(),
     )
     .map_err(ApiError::bad_request)?;
+    let account = account_pick(drive, source, body.account.as_ref().map(Option::as_deref)).await?;
 
     let cwd_raw = body.cwd.trim();
     if cwd_raw.is_empty() {
@@ -1818,6 +1932,7 @@ pub async fn start_agent_session(
         model,
         effort,
         permission,
+        account,
         report_to,
     };
 
@@ -1881,6 +1996,7 @@ pub async fn start_agent_session(
                 .or_else(|| meta.as_ref().and_then(|m| m.cwd.clone()))
                 .unwrap_or(fallback_cwd),
             git_branch: summary.and_then(|s| s.git_branch.0),
+            account: meta.as_ref().and_then(|m| m.account.clone()),
             model: fallback_model,
             effort: fallback_effort,
             permission: meta
@@ -1914,6 +2030,7 @@ struct StartSessionCtx {
     model: Option<String>,
     effort: Option<String>,
     permission: Option<String>,
+    account: AccountPick,
     report_to: String,
 }
 
@@ -2014,11 +2131,31 @@ async fn execute_start_session(
             _ => ApiError::new(StatusCode::TOO_MANY_REQUESTS, "start_session rate limit reached"),
         })?;
 
+    // The login is settled before the envelope is written, so that what the
+    // session is told, what is recorded and what it starts on are one login.
+    // Absent, it is where New Session starts with nothing picked
+    // (`RunHost::start_account`, the spawn's own rule), asked here rather than
+    // left to the spawn. An ACP agent has no account; `null` asks for none.
+    let (account_choice, account) = match (ctx.account, AccountProvider::of(ctx.source)) {
+        (AccountPick::Unset, None) => (AccountChoice::Unset, None),
+        (AccountPick::Local, None) => (AccountChoice::Local, None),
+        (AccountPick::Local, Some(_)) => (AccountChoice::Local, Some(AgentAccount::local())),
+        (AccountPick::Account { id, name }, _) => (AccountChoice::Account(id.clone()), Some(AgentAccount { id: Some(id), name })),
+        (AccountPick::Unset, Some(provider)) => match drive.injections.host.start_account(provider, effective_model.as_deref()).await {
+            Some(id) => {
+                let name = drive.accounts.get(&id).await.map_or_else(|| id.clone(), |found| found.label);
+                (AccountChoice::Account(id.clone()), Some(AgentAccount { id: Some(id), name }))
+            }
+            None => (AccountChoice::Local, Some(AgentAccount::local())),
+        },
+    };
+
     let from_name = sender_display_name(&ctx.caller, ctx.caller_summary.as_ref());
     let wrapped = wrap_initial_agent_prompt(
         &caller_ref,
         &from_name,
         &ctx.report_to,
+        account.as_ref(),
         effective_permission.as_deref(),
         &ctx.initial_prompt,
     );
@@ -2028,6 +2165,7 @@ async fn execute_start_session(
         effort: effective_effort.clone(),
         permission: effective_permission.clone(),
         use_default_account: true,
+        account: account_choice,
         message_id: qid,
         acp_agent: ctx.acp_agent,
         ..SendOptions::default()
@@ -2105,11 +2243,16 @@ async fn execute_start_session(
             created_at,
             cwd: Some(ctx.resolved_cwd.clone()),
             agent_name: agent_name.clone(),
+            account: account.clone(),
             permission: effective_permission.clone(),
         },
     );
     reservation.commit();
 
+    let account_note = account
+        .as_ref()
+        .map(|account| format!(", account={}", account.describe()))
+        .unwrap_or_default();
     let perm_label = effective_permission.as_deref().unwrap_or("default");
     let audit_payload = format!(
         "source={}\ncwd={}\npermission={perm_label}\nprompt={}",
@@ -2122,7 +2265,7 @@ async fn execute_start_session(
         Some(&session_ref),
         None,
         &format!(
-            "started {} session in {} (permission={perm_label})",
+            "started {} session in {} (permission={perm_label}{account_note})",
             ctx.source, ctx.resolved_cwd
         ),
         None,
@@ -2138,6 +2281,7 @@ async fn execute_start_session(
         title: ctx.title.or(discovered_title),
         cwd: ctx.resolved_cwd,
         git_branch,
+        account,
         model: effective_model,
         effort: effective_effort,
         permission: effective_permission,
@@ -2145,6 +2289,40 @@ async fn execute_start_session(
         report_to: ctx.report_to,
         duplicate: false,
     })
+}
+
+/// `GET /api/agents/accounts` — the stored logins `start_session` can name, by id and name only.
+pub async fn list_agent_accounts(
+    State(state): State<DriveState>,
+    caller: AgentsCaller,
+) -> Result<Json<ListAgentAccountsResponse>, ApiError> {
+    let drive = &state.drive;
+    validate_caller(drive, &caller, None).await?;
+    let stored = drive.accounts.list().await;
+    let mut defaults = BTreeMap::new();
+    for provider in [AccountProvider::Claude, AccountProvider::Codex] {
+        let start = droppen_accounts::rotation::start_for(&drive.accounts, &drive.quota, provider, None).await;
+        let account = match start.account_id.0 {
+            Some(id) => AgentAccount {
+                name: stored
+                    .iter()
+                    .find(|account| account.id == id)
+                    .map_or_else(|| id.clone(), |account| account.label.clone()),
+                id: Some(id),
+            },
+            None => AgentAccount::local(),
+        };
+        defaults.insert(provider.source().as_str().to_string(), account);
+    }
+    let accounts = stored
+        .into_iter()
+        .map(|account| AgentAccountEntry {
+            id: account.id,
+            name: account.label,
+            provider: account.provider,
+        })
+        .collect();
+    Ok(Json(ListAgentAccountsResponse { accounts, defaults }))
 }
 
 /// `GET /api/agents/pending` — list pending permission prompts and questions across owned sessions.

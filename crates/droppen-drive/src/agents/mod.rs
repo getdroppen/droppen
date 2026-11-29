@@ -17,20 +17,20 @@ pub mod token;
 
 pub use bus::{wrap_cross_session_message, wrap_initial_agent_prompt, AgentsBus, AgentsLimits, ThrottleError};
 pub use routes::{
-    answer_agent_permission, answer_agent_question, cancel_agent_queued_message, list_agents,
-    list_pending, read_agent_transcript, read_agent_transcript_by_target, send_agent_message,
-    start_agent_session, AgentLiveState, AgentPeer, AgentQueuedMessage, AgentTranscriptItem,
+    answer_agent_permission, answer_agent_question, cancel_agent_queued_message, list_agent_accounts,
+    list_agents, list_pending, read_agent_transcript, read_agent_transcript_by_target, send_agent_message,
+    start_agent_session, AgentAccountEntry, AgentLiveState, AgentPeer, AgentQueuedMessage, AgentTranscriptItem,
     AnswerAgentPermissionBody, AnswerAgentPermissionResponse, AnswerAgentQuestionBody,
     AnswerAgentQuestionResponse, CancelQueuedMessageBody, CancelQueuedMessageResponse,
-    ListAgentsQuery, ListAgentsResponse, ListPendingQuery, ListPendingResponse,
+    ListAgentAccountsResponse, ListAgentsQuery, ListAgentsResponse, ListPendingQuery, ListPendingResponse,
     PendingAgentPermission, PendingAgentQuestion, ReadAgentTranscriptByTargetQuery,
     ReadAgentTranscriptQuery, ReadAgentTranscriptResponse, SendAgentMessageBody,
     SendAgentMessageResponse, SendDeliveryMode, SendDeliveryStatus, StartAgentSessionBody,
-    StartAgentSessionResponse, AGENTS_LIST_PATH, AGENTS_PENDING_PATH,
+    StartAgentSessionResponse, AGENTS_ACCOUNTS_PATH, AGENTS_LIST_PATH, AGENTS_PENDING_PATH,
     AGENTS_PERMISSIONS_ANSWER_PATH, AGENTS_QUESTIONS_ANSWER_PATH, AGENTS_QUEUE_CANCEL_PATH,
     AGENTS_SEND_PATH, AGENTS_SESSIONS_PATH, AGENTS_TRANSCRIPT_PATH, AGENTS_TRANSCRIPT_QUERY_PATH,
 };
-pub use store::AgentSessionMeta;
+pub use store::{AgentAccount, AgentSessionMeta};
 pub use token::{
     caller, is_agents_request, mcp_server_for, mint_token_with_secret, pending_mcp_server_for,
     verify_token_with_secret, AgentsCaller, MCP_SERVER_NAME,

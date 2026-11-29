@@ -3,7 +3,7 @@
 //! Spawned as a child by ACP agents, Claude Code, or Codex to expose Droppen's
 //! local cross-session agent bus (`list_agents`, `send_message`,
 //! `cancel_queued_message`, `read_session`, `start_session`, `list_pending`,
-//! `answer_permission`, `answer_question`).
+//! `answer_permission`, `answer_question`, `list_accounts`).
 //! Stdout carries nothing but line-delimited JSON-RPC 2.0 frames; no logs or
 //! diagnostics are ever written there.
 
@@ -17,10 +17,12 @@ use serde_json::{json, Value};
 use tokio::sync::mpsc;
 
 use droppen_base::process_env::{AGENTS_CONFIG_ENV, AGENTS_TOKEN_ENV, AGENTS_URL_ENV};
+use droppen_http::openapi_ext::double_option;
 
 use super::routes::{
-    AGENTS_LIST_PATH, AGENTS_PENDING_PATH, AGENTS_PERMISSIONS_ANSWER_PATH, AGENTS_QUESTIONS_ANSWER_PATH,
-    AGENTS_QUEUE_CANCEL_PATH, AGENTS_SEND_PATH, AGENTS_SESSIONS_PATH, AGENTS_TRANSCRIPT_QUERY_PATH,
+    AGENTS_ACCOUNTS_PATH, AGENTS_LIST_PATH, AGENTS_PENDING_PATH, AGENTS_PERMISSIONS_ANSWER_PATH,
+    AGENTS_QUESTIONS_ANSWER_PATH, AGENTS_QUEUE_CANCEL_PATH, AGENTS_SEND_PATH, AGENTS_SESSIONS_PATH,
+    AGENTS_TRANSCRIPT_QUERY_PATH,
 };
 use super::token::MCP_SERVER_NAME;
 
@@ -237,6 +239,14 @@ struct StartSessionArgs {
     effort: Option<String>,
     #[serde(default, alias = "permissionMode", skip_serializing_if = "Option::is_none")]
     permission: Option<String>,
+    /// Three states, forwarded as they came: absent, `null` (the local login), or a name/id.
+    #[serde(
+        default,
+        alias = "profile",
+        deserialize_with = "double_option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    account: Option<Option<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     report_to: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -636,7 +646,7 @@ fn tool_definitions() -> Vec<ToolDef> {
         },
         ToolDef {
             name: "start_session",
-            description: "Start a new Droppen-managed AI session in an existing directory with full New Session options (source/provider, acpAgent, title, model, effort, permission mode including dangerous modes). Omitted model/effort/permission fall back to Droppen's UI composer defaults; initial prompt is wrapped with agent lineage provenance and audited.",
+            description: "Start a new Droppen-managed AI session in an existing directory with full New Session options (source/provider, acpAgent, title, model, effort, permission mode including dangerous modes). Omitted model/effort/permission fall back to Droppen's UI composer defaults; initial prompt is wrapped with agent lineage provenance and audited. Pick the Claude Code / Codex account (login profile, e.g. an API gateway) with 'account'; list_accounts names them.",
             input_schema: json!({
                 "type": "object",
                 "required": ["cwd", "initialPrompt"],
@@ -645,6 +655,7 @@ fn tool_definitions() -> Vec<ToolDef> {
                     "initialPrompt": { "type": "string", "description": "First prompt for the new session (1..=16 KiB)." },
                     "source": { "type": "string", "enum": ["claude", "codex", "acp"], "description": "Provider to launch (default 'claude')." },
                     "acpAgent": { "type": "string", "description": "Configured ACP agent id (required when source is 'acp'; forbidden otherwise)." },
+                    "account": { "type": "string", "description": "Optional account (login profile) to run under, as New Session's account picker: an account id or its unique name from list_accounts, or 'local' (or null) for the CLI's own login. Omitted uses New Session's default (the default account, else the local login). Claude and Codex only; ACP agents refuse a named account. Alias: 'profile'." },
                     "title": { "type": "string", "description": "Optional custom display title (max 200 chars)." },
                     "model": { "type": "string", "description": "Optional model id (defaults to UI composer default for the provider)." },
                     "effort": { "type": "string", "description": "Optional reasoning effort (defaults to UI composer default for the provider)." },
@@ -702,6 +713,11 @@ fn tool_definitions() -> Vec<ToolDef> {
                     "reason": { "type": "string", "description": "Required explanation for answering on behalf of the user (1..=1000 chars)." }
                 }
             }),
+        },
+        ToolDef {
+            name: "list_accounts",
+            description: "List the Claude Code and Codex accounts (login profiles) start_session can run a new session under: id, name and provider only, never a credential. 'defaults' names, per provider, the account a start_session without 'account' uses right now.",
+            input_schema: json!({ "type": "object", "properties": {} }),
         },
     ]
 }
@@ -835,6 +851,10 @@ async fn call_tool(
             let url = format!("{base_url}{AGENTS_QUESTIONS_ANSWER_PATH}");
             execute_request(client.post(&url).bearer_auth(token).json(&args)).await
         }
+        "list_accounts" => {
+            let url = format!("{base_url}{AGENTS_ACCOUNTS_PATH}");
+            execute_request(client.get(&url).bearer_auth(token)).await
+        }
         other => ToolCallResult::text(format!("unknown tool: {other}"), true),
     }
 }
@@ -897,7 +917,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn stdio_mcp_handles_handshake_and_proxies_all_eight_tools_over_loopback() {
+    async fn stdio_mcp_handles_handshake_and_proxies_all_nine_tools_over_loopback() {
         let app = Router::new()
             .route(
                 "/api/agents",
@@ -954,7 +974,23 @@ mod tests {
                 post(|Json(body): Json<Value>| async move {
                     assert_eq!(body["cwd"], "/repo");
                     assert_eq!(body["initialPrompt"], "do work");
-                    Json(json!({ "ref": "claude/new-1", "id": "new-1", "duplicate": false }))
+                    assert!(body.get("profile").is_none(), "the alias travels as `account`");
+                    // Absent, null and a name each arrive as they were sent.
+                    let account = match body.get("account") {
+                        None => "absent".to_string(),
+                        Some(Value::Null) => "null".to_string(),
+                        Some(other) => other.as_str().expect("account is a string").to_string(),
+                    };
+                    Json(json!({ "ref": "claude/new-1", "id": "new-1", "duplicate": false, "sentAccount": account }))
+                }),
+            )
+            .route(
+                "/api/agents/accounts",
+                get(|| async move {
+                    Json(json!({
+                        "accounts": [{ "id": "56a10c00-5833-481a-8964-6c1ae60d0f75", "name": "Gateway", "provider": "claude" }],
+                        "defaults": { "claude": { "id": null, "name": "local" } }
+                    }))
                 }),
             )
             .route(
@@ -996,17 +1032,20 @@ mod tests {
             json!({"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"list_pending","arguments":{}}}).to_string(),
             json!({"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"answer_permission","arguments":{"target":"worker-a","requestId":"p1","decision":"allow","reason":"safe test"}}}).to_string(),
             json!({"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"answer_question","arguments":{"target":"worker-a","requestId":"q1","response":"Option A","reason":"user approved"}}}).to_string(),
+            json!({"jsonrpc":"2.0","id":12,"method":"tools/call","params":{"name":"list_accounts","arguments":{}}}).to_string(),
+            json!({"jsonrpc":"2.0","id":13,"method":"tools/call","params":{"name":"start_session","arguments":{"cwd":"/repo","initialPrompt":"do work","profile":"Gateway"}}}).to_string(),
+            json!({"jsonrpc":"2.0","id":14,"method":"tools/call","params":{"name":"start_session","arguments":{"cwd":"/repo","initialPrompt":"do work","account":null}}}).to_string(),
         ];
         let joined = format!("{}\n", inputs.join("\n"));
         let lines = run_framed_lines(joined.as_bytes(), MAX_LINE_BYTES, &format!("http://{addr}")).await;
         server.abort();
 
-        assert_eq!(lines.len(), 11, "notification produces no response");
+        assert_eq!(lines.len(), 14, "notification produces no response");
         assert_eq!(lines[0]["id"], 1);
         assert_eq!(lines[1]["result"]["protocolVersion"], "2025-11-25");
         assert_eq!(lines[1]["result"]["serverInfo"]["name"], "droppen-agents");
         let tools = lines[2]["result"]["tools"].as_array().expect("tools array");
-        assert_eq!(tools.len(), 8);
+        assert_eq!(tools.len(), 9);
         let names: Vec<&str> = tools.iter().filter_map(|t| t["name"].as_str()).collect();
         assert_eq!(
             names,
@@ -1019,6 +1058,7 @@ mod tests {
                 "list_pending",
                 "answer_permission",
                 "answer_question",
+                "list_accounts",
             ]
         );
         // Verify send_message exposes delivery & reason and start_session exposes full New Session options.
@@ -1029,8 +1069,9 @@ mod tests {
         assert!(start_props.get("permission").is_some());
         assert!(start_props.get("model").is_some());
         assert!(start_props.get("effort").is_some());
+        assert!(start_props.get("account").is_some());
 
-        for (offset, line) in lines[3..11].iter().enumerate() {
+        for (offset, line) in lines[3..14].iter().enumerate() {
             let idx = offset + 3;
             assert_eq!(line["result"]["isError"], false, "line {idx}: {line}");
         }
@@ -1038,6 +1079,11 @@ mod tests {
         assert!(lines[4]["result"]["content"][0]["text"].as_str().unwrap().contains("steered"));
         assert!(lines[5]["result"]["content"][0]["text"].as_str().unwrap().contains("q-999"));
         assert!(lines[7]["result"]["content"][0]["text"].as_str().unwrap().contains("claude/new-1"));
+        let text = |i: usize| lines[i]["result"]["content"][0]["text"].as_str().unwrap().to_string();
+        assert!(text(7).contains(r#""sentAccount":"absent""#), "{}", text(7));
+        assert!(text(11).contains("Gateway") && text(11).contains("defaults"), "{}", text(11));
+        assert!(text(12).contains(r#""sentAccount":"Gateway""#), "{}", text(12));
+        assert!(text(13).contains(r#""sentAccount":"null""#), "{}", text(13));
     }
 
     #[tokio::test]
@@ -1142,7 +1188,7 @@ mod tests {
         .unwrap();
         assert_eq!(init["result"]["serverInfo"]["name"], "droppen-agents");
         let list = serde_json::to_value(dispatch(&client, &creds, json!(2), "tools/list", json!({})).await).unwrap();
-        assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 8);
+        assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 9);
 
         let before = serde_json::to_value(
             dispatch(&client, &creds, json!(3), "tools/call", json!({ "name": "list_agents", "arguments": {} })).await,
