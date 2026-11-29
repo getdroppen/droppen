@@ -822,6 +822,7 @@ async fn r4_a_leader_nagging_its_worker_stops_at_the_depth_cap_and_a_person_rest
     send_message(
         State(state.clone()),
         droppen_auth::MaybeIdentity(None),
+        None,
         ApiPath((Source::Claude, leader.clone())),
         ApiJson(SendMessage {
             text: "carry on, one more".to_string(),
@@ -891,6 +892,211 @@ async fn r4_two_sessions_watching_each_other_stop_by_source_and_at_the_depth_cap
         .filter(|e| e.action == "status_loop_limit")
         .count();
     assert_eq!(limits, 1);
+}
+
+/// The same instance, after a restart: a new drive over the same home and
+/// database, with the CLIs (the harness's sessions) still where they were.
+fn restart(dir: &Path, cfg: &Arc<Mutex<HarnessConfig>>) -> DriveState {
+    let paths = Arc::new(Paths::new(dir.to_path_buf()));
+    let instance = InstanceDirs::new(&paths.data_dir(), DEFAULT_INSTANCE).expect("instance");
+    let auth = Auth::new(&paths, &instance, &AuthSettings::default(), false, Arc::new(NoNotify), Arc::new(NoAgents));
+    let mut sources = TranscriptSources::default();
+    for source in [Source::Claude, Source::Codex] {
+        sources.register(Arc::new(MockReader { source, cfg: cfg.clone() }));
+    }
+    PENDING_CFG.with(|slot| *slot.borrow_mut() = Some(cfg.clone()));
+    let drive = Drive::new(
+        paths.clone(),
+        &instance,
+        auth,
+        sources,
+        register_mock,
+        Logins::stand_ins(),
+        droppen_provider::testing::no_decoration(),
+    );
+    let global = feed::global::GlobalFeed::new();
+    DriveState {
+        paths: drive.paths.clone(),
+        drive,
+        refresh: droppen_http::refresh::Refresh::new(global.clone()),
+        global,
+    }
+}
+
+/// A Leader with a Worker still on the task it was handed: the Leader's
+/// turn_end is held. Answers the leader and the worker.
+async fn leader_waiting_on_a_busy_worker(state: &DriveState, dir: &Path, cfg: &Arc<Mutex<HarnessConfig>>) -> (String, String) {
+    let leader = start_worker(state, dir, "inbox", Value::Null).await;
+    let worker = start_worker(state, dir, &leader, Value::Null).await;
+    send(state, &leader, &format!("claude/{worker}"), "the long task").await;
+    cfg.lock().unwrap().busy_sessions.insert((Source::Claude, worker.clone()));
+    say(cfg, &leader, "handed it out");
+    ended(state, &leader, InjectionRunState::Ok, None).await;
+    (leader, worker)
+}
+
+/// The reviewer's repro: one child the Leader has not touched for longer than
+/// the fade window, still busy, and one that just finished. The stale one does
+/// not count, so the Leader's final report reaches the Inbox at once.
+#[tokio::test]
+async fn a_child_left_untouched_past_the_fade_window_does_not_hold_the_report() {
+    let (dir, state, cfg) = harness_with_inbox();
+    let leader = start_worker(&state, dir.path(), "inbox", Value::Null).await;
+    let stale = start_worker(&state, dir.path(), &leader, Value::Null).await;
+    let fresh = start_worker(&state, dir.path(), &leader, Value::Null).await;
+    cfg.lock().unwrap().busy_sessions.insert((Source::Claude, stale.clone()));
+    state.drive.agent_status.age_link(
+        &format!("claude/{leader}"),
+        &format!("claude/{stale}"),
+        status::DEPTH_FADES_AFTER + Duration::from_secs(60),
+    );
+    say(&cfg, &fresh, "done");
+    ended(&state, &fresh, InjectionRunState::Ok, None).await;
+    say(&cfg, &leader, "FINAL REPORT");
+    ended(&state, &leader, InjectionRunState::Ok, None).await;
+    for _ in 0..5 {
+        status::tick(&state.drive, now_ms()).await;
+    }
+    let heard = sent_to(&cfg, "inbox");
+    assert_eq!(heard.len(), 1, "{heard:#?}");
+    assert!(heard[0].contains("FINAL REPORT"), "{}", heard[0]);
+    assert!(!heard[0].contains(" held="), "not held at all: {}", heard[0]);
+}
+
+/// Background work alone — a dev server, a background shell — settles a
+/// session: the child's, and the Leader's own.
+#[tokio::test]
+async fn background_work_alone_holds_nothing() {
+    let (dir, state, cfg) = harness_with_inbox();
+    let leader = start_worker(&state, dir.path(), "inbox", Value::Null).await;
+    let worker = start_worker(&state, dir.path(), &leader, Value::Null).await;
+    {
+        let mut guard = cfg.lock().unwrap();
+        guard.background.insert((Source::Claude, worker.clone()));
+        guard.background.insert((Source::Claude, leader.clone()));
+    }
+    say(&cfg, &worker, "dev server is up");
+    ended(&state, &worker, InjectionRunState::Ok, None).await;
+    say(&cfg, &leader, "the worker's dev server is running; done");
+    ended(&state, &leader, InjectionRunState::Ok, None).await;
+    let heard = sent_to(&cfg, "inbox");
+    assert_eq!(heard.len(), 1, "{heard:#?}");
+    assert!(heard[0].contains("\nnote: 1 background task still running\n"), "{}", heard[0]);
+}
+
+/// A child blocked on a person settles its parent: the Inbox hears the
+/// Leader's turn at once, and the Leader hears of the wait in time.
+#[tokio::test]
+async fn a_child_waiting_on_a_permission_prompt_does_not_hold_the_leader() {
+    let (dir, state, cfg) = harness_with_inbox();
+    state.drive.agent_status.set_waiting_after(Some(Duration::from_secs(5 * 60)));
+    let leader = start_worker(&state, dir.path(), "inbox", Value::Null).await;
+    let worker = start_worker(&state, dir.path(), &leader, Value::Null).await;
+    send(&state, &leader, &format!("claude/{worker}"), "deploy it").await;
+    cfg.lock().unwrap().busy_sessions.insert((Source::Claude, worker.clone()));
+    let t0 = now_ms();
+    assert!(state
+        .drive
+        .injections
+        .host
+        .permissions()
+        .open(&make_perm_spec("perm-deploy", &worker, "Bash: ./deploy.sh"), t0));
+    say(&cfg, &leader, "the worker needs approval to deploy");
+    ended(&state, &leader, InjectionRunState::Ok, None).await;
+    let heard = sent_to(&cfg, "inbox");
+    assert_eq!(heard.len(), 1, "a person has to act, so nothing is held: {heard:#?}");
+    assert!(heard[0].contains("needs approval"), "{}", heard[0]);
+
+    status::tick(&state.drive, t0 + 5 * MINUTE).await;
+    let told = receipts_in(&sent_to(&cfg, &leader)).into_iter().cloned().collect::<Vec<_>>();
+    assert_eq!(told.len(), 1, "{told:#?}");
+    assert!(told[0].contains(" event=\"waiting\" "), "{}", told[0]);
+}
+
+/// The hold is capped: past `status_waiting_minutes`, the held turn_end goes
+/// anyway, saying how long it waited and for how many sessions.
+#[tokio::test]
+async fn a_held_turn_end_goes_at_the_hold_cap() {
+    let (dir, state, cfg) = harness_with_inbox();
+    let (leader, _worker) = leader_waiting_on_a_busy_worker(&state, dir.path(), &cfg).await;
+    assert!(sent_to(&cfg, "inbox").is_empty(), "held while the worker works");
+    let t0 = now_ms();
+    status::tick(&state.drive, t0 + 4 * MINUTE).await;
+    assert!(sent_to(&cfg, "inbox").is_empty(), "under the cap");
+    status::tick(&state.drive, t0 + 5 * MINUTE + 1_000).await;
+    let heard = sent_to(&cfg, "inbox");
+    assert_eq!(heard.len(), 1, "{heard:#?}");
+    assert!(heard[0].contains(&format!(" subject=\"claude/{leader}\" ")), "{}", heard[0]);
+    assert!(heard[0].contains(" held=\"5m\" busy-children=\"1\">"), "{}", heard[0]);
+    assert!(
+        heard[0].contains("\nheld: 5m for 1 session it started, still at work; sent at the hold limit\n"),
+        "{}",
+        heard[0]
+    );
+    assert!(heard[0].contains("\nlast message: handed it out\n"), "{}", heard[0]);
+    status::tick(&state.drive, t0 + 10 * MINUTE).await;
+    assert_eq!(sent_to(&cfg, "inbox").len(), 1, "once");
+}
+
+/// A held turn_end survives a restart, cap and all, and its key is only
+/// written once it went.
+#[tokio::test]
+async fn a_held_turn_end_survives_a_restart() {
+    let (dir, state, cfg) = harness_with_inbox();
+    let (leader, worker) = leader_waiting_on_a_busy_worker(&state, dir.path(), &cfg).await;
+    let last = store::db(&state.paths).kv_get(droppen_instance::db::scope::AGENT_STATUS_LAST, &format!("claude/{leader}"));
+    assert!(
+        last.as_deref().is_none_or(|raw| !raw.contains("turn_end")),
+        "no key while the receipt is held: {last:?}"
+    );
+    drop(state);
+
+    let state = restart(dir.path(), &cfg);
+    status::restore(&state.drive).await;
+    cfg.lock().unwrap().busy_sessions.remove(&(Source::Claude, worker.clone()));
+    status::tick(&state.drive, now_ms()).await;
+    let heard = sent_to(&cfg, "inbox");
+    assert_eq!(heard.len(), 1, "{heard:#?}");
+    assert!(heard[0].contains(&format!(" subject=\"claude/{leader}\" ")), "{}", heard[0]);
+    assert!(heard[0].contains("\nlast message: handed it out\n"), "{}", heard[0]);
+    let last = store::db(&state.paths)
+        .kv_get(droppen_instance::db::scope::AGENT_STATUS_LAST, &format!("claude/{leader}"))
+        .unwrap_or_default();
+    assert!(last.contains("turn_end"), "the key once it went: {last}");
+    status::restore(&state.drive).await;
+    status::tick(&state.drive, now_ms()).await;
+    assert_eq!(sent_to(&cfg, "inbox").len(), 1, "once");
+}
+
+/// A receipt whose retries a shutdown cut off goes after the restart, once.
+#[tokio::test]
+async fn a_receipt_cut_off_by_shutdown_goes_once_after_the_restart() {
+    let (dir, state, cfg) = harness_with_boss();
+    state
+        .drive
+        .agent_status
+        .set_timings(Duration::from_secs(5), vec![Duration::from_secs(30)]);
+    let shutdown = tokio_util::sync::CancellationToken::new();
+    status::watch(&state.drive, shutdown.clone());
+    let worker = start_worker(&state, dir.path(), "boss", Value::Null).await;
+    say(&cfg, &worker, "done before the restart");
+    cfg.lock().unwrap().fail_send = true;
+    ended(&state, &worker, InjectionRunState::Ok, None).await;
+    assert!(sent_to(&cfg, "boss").is_empty());
+    shutdown.cancel();
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    drop(state);
+    cfg.lock().unwrap().fail_send = false;
+
+    let state = restart(dir.path(), &cfg);
+    status::restore(&state.drive).await;
+    let sent = sent_to(&cfg, "boss");
+    assert_eq!(sent.len(), 1, "{sent:#?}");
+    assert!(sent[0].contains("\nlast message: done before the restart\n"), "{}", sent[0]);
+    status::restore(&state.drive).await;
+    ended(&state, &worker, InjectionRunState::Ok, None).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(sent_to(&cfg, "boss").len(), 1, "settled: never again");
 }
 
 #[tokio::test]

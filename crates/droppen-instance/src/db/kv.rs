@@ -90,6 +90,10 @@ pub mod scope {
     /// The last status receipt each session's state produced, so a restart does
     /// not send it again (`<source>/<id>` -> `{ turn, turnAt, waiting }`).
     pub const AGENT_STATUS_LAST: &str = "agent-status-last";
+    /// Status receipts not yet handed over, kept across a restart: a held
+    /// `turn_end` by its subject (`held/<source>/<id>`), and a receipt being
+    /// retried by its delivery (`send/<subject>|<state>`).
+    pub const AGENT_STATUS_PENDING: &str = "agent-status-pending";
     /// Not a store: the record of which JSON files have already been drained.
     pub const IMPORTED: &str = "imported";
 }

@@ -1313,6 +1313,10 @@ pub async fn send_agent_message(
     // `bus_send_options`.
     let mut options = bus_send_options(drive, target_source, &target_id);
     options.message_id = Some(qid.clone());
+    // On record before it is handed over, so a turn that takes it at once
+    // finds it: the message carries the depth of the caller's turn into the
+    // target's.
+    let input = super::status::note_bus_input(drive, target_source, &target_id, Some(&qid), &caller_ref);
     let sent = match drive
         .providers
         .send_to_session(target_source, &target_id, resolved.cwd(), &wrapped, &options)
@@ -1324,13 +1328,12 @@ pub async fn send_agent_message(
         }
         Err(error) => {
             reservation.rollback();
+            drive.agent_status.forget_token(target_source, &target_id, input);
             return Err(ApiError::conflict(
                 error.client_message("failed to deliver cross-session message"),
             ));
         }
     };
-    // The message carries the depth of the caller's turn into the target's.
-    super::status::note_bus_input(drive, target_source, &target_id, Some(&qid), &caller_ref);
 
     let (delivery_status, steer_note) = if !sent.queued {
         (SendDeliveryStatus::Delivered, None)
@@ -2070,6 +2073,9 @@ async fn execute_start_session(
             return Err(spawn_refusal(error, "cannot start session"));
         }
     };
+    // The new session's id is known only now, so its opening prompt goes on
+    // record after the spawn; a first turn that ends before this is the one
+    // `status::adopt` reports, and takes the record with it.
     super::status::note_bus_input(drive, ctx.source, &id, options.message_id.as_deref(), &caller_ref);
 
     if let Some(ref title) = ctx.title {
@@ -2160,6 +2166,7 @@ async fn execute_start_session(
         &audit_payload,
     );
     ctx.state.global.request_refresh(Some((ctx.source, &id)));
+    drive.agent_status.invalidate();
     // Off the response path: a first turn that hit a limit may wait for the
     // rotation's decision.
     tokio::spawn({

@@ -134,6 +134,8 @@ struct HarnessConfig {
     question_replies: Vec<RecordedQuestionReply>,
     /// Whether the provider moves sessions between accounts on a limit.
     rotations: bool,
+    /// Sessions minding a background task between turns.
+    background: HashSet<(Source, String)>,
 }
 
 struct MockReader {
@@ -427,7 +429,7 @@ impl Run for MockProvider {
                 stalled: false,
                 queued: queued_messages.len(),
                 queued_messages,
-                background: 0,
+                background: usize::from(cfg.background.contains(&key)),
                 tasks: Vec::new(),
                 awaiting_background: false,
                 turn_started_at: None,
@@ -961,6 +963,7 @@ async fn human_answers_to_pending_and_expired_questions_reset_hops() {
     let resp = send_message(
         State(state.clone()),
         droppen_auth::MaybeIdentity(None),
+        None,
         ApiPath((Source::Claude, "sess-1".to_string())),
         ApiJson(SendMessage {
             text: "Yes, go ahead".to_string(),
