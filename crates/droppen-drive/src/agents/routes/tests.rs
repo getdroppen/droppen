@@ -132,6 +132,11 @@ struct HarnessConfig {
     starts: Vec<RecordedStart>,
     permission_replies: Vec<RecordedPermissionReply>,
     question_replies: Vec<RecordedQuestionReply>,
+    /// Whether the provider moves sessions between accounts on a limit.
+    rotations: bool,
+    /// Whether a delivered message is written into the receiving session's
+    /// transcript as its CLI would (`{"user": <text>}`).
+    echo_deliveries: bool,
 }
 
 struct MockReader {
@@ -213,7 +218,20 @@ impl Transcripts for MockReader {
     fn parse<'a>(&'a self, _: &'a Paths, file_path: &'a Path) -> BoxFuture<'a, std::io::Result<Vec<TranscriptItem>>> {
         Box::pin(async move {
             let text = tokio::fs::read_to_string(file_path).await?;
-            Ok(text.lines().map(|l| TranscriptItem::user_text(l, None)).collect())
+            // `{"user": …}` and `{"assistant": …}` lines are those speakers'
+            // messages; every other line is a user line of its own.
+            Ok(text
+                .lines()
+                .map(|line| {
+                    let entry = serde_json::from_str::<Value>(line).ok();
+                    let said = |who: &str| entry.as_ref().and_then(|e| e.get(who)).and_then(Value::as_str).map(str::to_owned);
+                    match (said("user"), said("assistant")) {
+                        (Some(text), _) => TranscriptItem::user_text(&text, None),
+                        (None, Some(text)) => droppen_sessions::util::make_item(Role::Assistant, ItemKind::Text, &text, None),
+                        (None, None) => TranscriptItem::user_text(line, None),
+                    }
+                })
+                .collect())
         })
     }
     fn cli_choice<'a>(&'a self, _: &'a Path) -> BoxFuture<'a, Option<CliChoice>> {
@@ -300,6 +318,7 @@ impl Provider for MockProvider {
         Capabilities {
             questions: self.source == Source::Claude,
             permissions: matches!(self.source, Source::Claude | Source::Acp),
+            rotations: self.cfg.lock().unwrap().rotations,
             ..Capabilities::default()
         }
     }
@@ -348,6 +367,13 @@ impl Run for MockProvider {
             return Box::pin(std::future::ready(Err(InjectError::message("simulated send failure"))));
         }
         cfg.delivered_texts.push((to.id.to_string(), to.text.to_string()));
+        if cfg.echo_deliveries {
+            if let Some(session) = cfg.sessions.get(&(self.source, to.id.to_string())) {
+                let line = serde_json::json!({ "user": to.text }).to_string();
+                let mut file = std::fs::OpenOptions::new().append(true).open(&session.file).expect("transcript");
+                std::io::Write::write_all(&mut file, format!("{line}\n").as_bytes()).expect("echo the delivery");
+            }
+        }
         cfg.delivered_settings.push((
             to.id.to_string(),
             (to.options.model.clone(), to.options.effort.clone(), to.options.permission.clone()),
@@ -1289,7 +1315,7 @@ async fn start_session_enforces_permission_non_escalation_cwd_idempotency_quotas
             permission: Some("bypassPermissions".to_string()),
             report_to: None,
             idempotency_key: Some("job-001".to_string()),
-            status_receipts: None,
+            ..Default::default()
         }),
     )
     .await
@@ -1377,7 +1403,7 @@ async fn start_session_enforces_permission_non_escalation_cwd_idempotency_quotas
             permission: Some("bypassPermissions".to_string()),
             report_to: None,
             idempotency_key: Some("job-001".to_string()),
-            status_receipts: None,
+            ..Default::default()
         }),
     )
     .await
@@ -1405,7 +1431,7 @@ async fn start_session_enforces_permission_non_escalation_cwd_idempotency_quotas
             permission: None,
             report_to: None,
             idempotency_key: None,
-            status_receipts: None,
+            ..Default::default()
         }),
     )
     .await
@@ -1429,7 +1455,7 @@ async fn start_session_enforces_permission_non_escalation_cwd_idempotency_quotas
             permission: Some("danger-full-access".to_string()),
             report_to: None,
             idempotency_key: None,
-            status_receipts: None,
+            ..Default::default()
         }),
     )
     .await
@@ -1460,7 +1486,7 @@ async fn start_session_enforces_permission_non_escalation_cwd_idempotency_quotas
             permission: Some("--dangerously-skip-permissions".to_string()),
             report_to: None,
             idempotency_key: None,
-            status_receipts: None,
+            ..Default::default()
         }),
     )
     .await
@@ -1487,7 +1513,7 @@ async fn start_session_enforces_permission_non_escalation_cwd_idempotency_quotas
                 permission: None,
                 report_to: None,
                 idempotency_key: None,
-                status_receipts: None,
+                ..Default::default()
             }),
         )
         .await
@@ -1523,7 +1549,7 @@ async fn start_session_enforces_permission_non_escalation_cwd_idempotency_quotas
                 permission: None,
                 report_to: None,
                 idempotency_key: None,
-                status_receipts: None,
+                ..Default::default()
             }),
         )
         .await
@@ -1548,7 +1574,7 @@ async fn start_session_enforces_permission_non_escalation_cwd_idempotency_quotas
                 permission: None,
                 report_to: None,
                 idempotency_key: None,
-                status_receipts: None,
+                ..Default::default()
             }),
         )
         .await
@@ -1568,7 +1594,7 @@ async fn start_session_enforces_permission_non_escalation_cwd_idempotency_quotas
             permission: None,
             report_to: None,
             idempotency_key: None,
-            status_receipts: None,
+            ..Default::default()
         }),
     )
     .await

@@ -431,7 +431,7 @@ pub struct ReadAgentTranscriptResponse {
 /// `title`, `model`, `effort`, `permission`, `initialPrompt`). Omitted
 /// `model`/`effort`/`permission` inherit the UI's stored composer defaults for
 /// the selected CLI source.
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StartAgentSessionBody {
     /// Working directory for the new session (must be an existing directory inside home, not `chats_cwd`).
@@ -462,8 +462,9 @@ pub struct StartAgentSessionBody {
     /// Optional idempotency key to prevent duplicate launches on retry.
     #[serde(default)]
     pub idempotency_key: Option<String>,
-    /// Whether Droppen sends `reportTo` automatic status receipts for this
-    /// session (default `true`; see `agents::status`).
+    /// Whether Droppen sends the `reportTo` automatic status receipts for this
+    /// session (default `true`; see `agents::status`). `reportTo` may name any
+    /// owned session, the same reach `send_message` has.
     #[serde(default)]
     pub status_receipts: Option<bool>,
 }
@@ -833,7 +834,21 @@ fn fallback_self_peer(
     }
 }
 
+/// The `from-name` a session's messages carry: its own name, never Droppen's.
+///
+/// `Droppen` is the name Droppen's own status receipts go by
+/// ([`super::status`]), so a session that calls itself that — by agent name or
+/// title — is named by its ref instead.
 fn sender_display_name(caller: &AgentsCaller, summary: Option<&SessionSummary>) -> String {
+    let name = chosen_display_name(caller, summary);
+    if super::status::is_reserved_name(&name) {
+        caller.key()
+    } else {
+        name
+    }
+}
+
+fn chosen_display_name(caller: &AgentsCaller, summary: Option<&SessionSummary>) -> String {
     if let Some(summary) = summary {
         if let Some(name) = summary.agent_name.as_deref().filter(|s| !s.is_empty()) {
             return name.to_string();
@@ -2101,10 +2116,12 @@ async fn execute_start_session(
 
     let created_at = iso8601(std::time::SystemTime::now());
     let session_ref = key_of(ctx.source, &id);
-    // Before the lineage, which is what makes the `reportTo` a watcher: a turn
-    // that ends in between must already find the receipts off.
-    if !ctx.status_receipts {
-        super::status::set_receipts(&drive.paths, &session_ref, false);
+    // Before the lineage, which is what makes the `reportTo` a watcher, so a
+    // turn that ends in between finds both. Only sessions started from here
+    // on are watched by default: lineage written before status receipts
+    // existed has no such row.
+    if ctx.status_receipts {
+        super::status::set_receipts(&drive.paths, &session_ref, true);
     }
     store::save_meta(
         &drive.paths,

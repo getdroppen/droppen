@@ -185,3 +185,60 @@ async fn an_inbox_hears_only_the_events_it_subscribed_to() {
     assert_eq!(settled_prompts(&inbox_dir).await.len(), 1);
     probe.stop().await;
 }
+
+/// Inbox → Leader → Worker, round after round, over the real bus: each round
+/// the Worker's turn ends, its receipt wakes the Leader, the Leader hands the
+/// Worker its next task, and the Leader's turn's end reaches the Inbox. A
+/// receipt is no hop, so the Leader's sends are never refused for the hops
+/// its receipts would otherwise have piled up, and the Inbox hears every round.
+/// (Four rounds: with the leader's two opening turns that is six receipts to
+/// the inbox, a pair's rate window in a minute; real rounds take longer.)
+#[tokio::test]
+async fn an_inbox_hears_from_its_leader_in_every_round_of_a_three_level_chain() {
+    let probe = Probe::start().await;
+    let inbox_dir = own_dir(&probe, "inbox");
+    let leader_dir = own_dir(&probe, "leader");
+    probe.seed_session(&probe.managed_root(), INBOX_ID, &inbox_dir);
+
+    let (status, started) = probe
+        .send_as_agent(
+            INBOX_ID,
+            "POST",
+            "/api/agents/sessions",
+            json!({ "cwd": leader_dir.to_string_lossy(), "initialPrompt": "Lead the build fix" }),
+        )
+        .await;
+    assert_eq!(status, 200, "{started}");
+    let leader = started["id"].as_str().expect("leader id").to_string();
+    // The leader's own first turn.
+    wait_for_prompts(&inbox_dir, 1).await;
+
+    let worker = start_worker(&probe, &leader).await;
+    for round in 1..=4 {
+        // The worker's turn (its start, then each task) ends: the leader hears,
+        // and its turn on that receipt ends too: the inbox hears.
+        wait_for_prompts(&leader_dir, round + 1).await;
+        let heard = wait_for_prompts(&inbox_dir, round + 1).await;
+        assert!(
+            heard[round].contains(&format!(" event=\"turn_end\" subject=\"claude/{leader}\"")),
+            "round {round}: {}",
+            heard[round]
+        );
+        let (status, sent) = probe
+            .send_as_agent(
+                &leader,
+                "POST",
+                "/api/agents/send",
+                json!({ "target": format!("claude/{worker}"), "message": format!("task {round}") }),
+            )
+            .await;
+        assert_eq!(
+            status, 200,
+            "round {round}: the leader's send is never refused for receipts' hops: {sent}"
+        );
+        assert_eq!(sent["hop"], 1, "the leader's streak is its own: {sent}");
+    }
+    let heard = wait_for_prompts(&inbox_dir, 6).await;
+    assert!(heard[5].contains(&format!(" subject=\"claude/{leader}\"")), "{}", heard[5]);
+    probe.stop().await;
+}

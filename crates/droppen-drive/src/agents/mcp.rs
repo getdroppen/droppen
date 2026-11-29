@@ -660,7 +660,7 @@ fn tool_definitions() -> Vec<ToolDef> {
                 "properties": {
                     "cwd": { "type": "string", "description": "Existing working directory inside home (must not be the chats directory)." },
                     "initialPrompt": { "type": "string", "description": "First prompt for the new session (1..=16 KiB)." },
-                    "statusReceipts": { "type": "boolean", "description": "Whether Droppen sends the reportTo session automatic status receipts (turn_end, error, exit, waiting) for this session (default true)." },
+                    "statusReceipts": { "type": "boolean", "description": "Whether Droppen sends the reportTo session automatic status receipts (turn_end, error, exit, waiting) for this session (default true). reportTo may name any owned session, the same reach send_message has." },
                     "source": { "type": "string", "enum": ["claude", "codex", "acp"], "description": "Provider to launch (default 'claude')." },
                     "acpAgent": { "type": "string", "description": "Configured ACP agent id (required when source is 'acp'; forbidden otherwise)." },
                     "title": { "type": "string", "description": "Optional custom display title (max 200 chars)." },
@@ -723,7 +723,7 @@ fn tool_definitions() -> Vec<ToolDef> {
         },
         ToolDef {
             name: "subscribe_status",
-            description: "Choose exactly which status events of another session you receive. Droppen then sends you a <cross-session-message from=\"droppen\" kind=\"status\" event=\"…\" subject=\"<ref>\"> receipt, once per state change, when that session ends a turn and is idle (turn_end), stops on an error such as an API, usage/quota, auth or rate limit error (error), loses its process (exit), or waits on a permission or question for several minutes (waiting). Replaces your earlier choice for that session, including the default every reportTo session gets; an empty events list unsubscribes. Only sessions you could read_session can be watched, never yourself.",
+            description: "Choose exactly which status events of another session you receive. Droppen then sends you a <cross-session-message from=\"droppen\" kind=\"status\" event=\"…\" subject=\"<ref>\"> receipt, once per state change, when that session ends a turn and is idle (turn_end), stops on an error such as an API, usage/quota, auth or rate limit error (error), loses its process with work in flight (exit), or waits on a permission or question for several minutes (waiting). A turn that only receipts started and in which the session sent nothing reports no turn_end. Replaces your earlier choice for that session, including the default every reportTo session gets; an empty events list unsubscribes. Only sessions you could read_session and that Droppen drives can be watched (not external ones), never yourself.",
             input_schema: json!({
                 "type": "object",
                 "required": ["target", "events"],
