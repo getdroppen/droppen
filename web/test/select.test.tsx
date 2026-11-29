@@ -412,10 +412,10 @@ test("Turbo is offered last in an ACP session's permission picker, says what it 
   await press(safe);
   assert.deepEqual(
     options().map((o) => o.textContent),
-    ["Default", "Accept edits", "Auto", "Plan", "Turboskips every permission prompt"],
+    ["Default", "Accept edits", "Auto", "Plan", "Turborestarts agent, skips all prompts"],
   );
   const turbo = options().at(-1)!;
-  assert.equal(turbo.getAttribute("title"), "restarts the agent with its skip-all-permissions flag: every tool call, terminal commands included, goes ahead unasked", "in full in the tooltip");
+  assert.equal(turbo.getAttribute("title"), "restarts this session's agent with its skip-all-permissions flag and its most permissive mode: every tool call, terminal commands included, goes ahead unasked. Switching it on or off restarts the agent, which stops its background tasks (dev servers, sub-agents)", "in full in the tooltip");
   const hint = turbo.querySelector<HTMLElement>("[data-option-hint]");
   assert.ok(hint, "what it does, beside its name");
   assert.match(hint.className, /text-muted/);
@@ -429,7 +429,7 @@ test("Turbo is offered last in an ACP session's permission picker, says what it 
   assert.equal(fast.getAttribute("data-signal"), "danger", "as bypassPermissions is");
   assert.match(fast.className, /text-danger/);
   assert.match(fast.className, /bg-danger\/10/);
-  assert.equal(fast.getAttribute("title"), "permission: restarts the agent with its skip-all-permissions flag: every tool call, terminal commands included, goes ahead unasked");
+  assert.equal(fast.getAttribute("title"), "permission: restarts this session's agent with its skip-all-permissions flag and its most permissive mode: every tool call, terminal commands included, goes ahead unasked. Switching it on or off restarts the agent, which stops its background tasks (dev servers, sub-agents)");
 
   // A mode the agent's own list marks as dropping the guard rails, by an id
   // this page has never heard of: the same danger style.
@@ -449,6 +449,11 @@ test("Turbo is offered last in an ACP session's permission picker, says what it 
   await render(<ComposerChoiceChips source="acp" choice={{ ...choice, activePermission: "turbo", turboPending: true }} />);
   assert.equal(trigger().getAttribute("data-signal"), "danger");
   assert.equal(trigger().getAttribute("title"), "permission: Turbo applies after the current turn");
+
+  // The agent would not start with its flag: said, and not as Turbo's danger.
+  await render(<ComposerChoiceChips source="acp" choice={{ ...choice, activePermission: "default", turboUnavailable: true }} />);
+  assert.equal(trigger().getAttribute("data-signal"), null);
+  assert.equal(trigger().getAttribute("title"), "permission: Turbo unavailable: the agent would not start with its skip-all flag");
 });
 
 test("the model picker's last entry opens the box to type an id into", async () => {

@@ -66,7 +66,7 @@ impl AcpModels {
         let shown = |text: &str| droppen_base::text::clip(&runs.redact_acp(&agent, text), crate::agents::MAX_AGENT_WORD);
         let usable = |id: &str| runs.acp_id_shown(id);
         let (models, hidden) = build_models(&options.options, &options.available_models, shown, usable);
-        let (permissions, default_permission) = build_permissions(&options.options, options.modes.as_ref(), crate::turbo::skip_flag(&agent.id).is_some(), shown, usable);
+        let (permissions, default_permission) = build_permissions(&options.options, options.modes.as_ref(), crate::turbo::skip(&agent).is_some(), shown, usable);
         ModelList {
             models,
             source: ModelListSource::Cache,
@@ -162,7 +162,7 @@ fn build_models(
 /// top-level `modes` block — into the composer's [`PermissionModeInfo`] list
 /// and default mode id.
 ///
-/// An agent whose skip-all flag is known (`turbo`, [`crate::turbo::skip_flag`])
+/// An agent whose skip-all flag is known (`turbo`, [`crate::turbo::skip`])
 /// is offered Turbo after its own modes; one of the agent's own that is spelled
 /// the same is left out, as it could not be told apart. Every other agent shows
 /// no Turbo. Turbo is never the default: that is the agent's own mode, as a

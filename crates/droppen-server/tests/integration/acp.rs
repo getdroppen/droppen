@@ -1782,8 +1782,28 @@ fn flagged_in(log: &Path, workdir: &Path) -> Vec<bool> {
         .collect()
 }
 
-/// The stand-in configured as `agy`, the one agent whose skip-all flag is
-/// known, writing every start to `log`, with `more` variables.
+/// The modes the stand-in in `workdir` was switched to, in order.
+fn modes_set(workdir: &Path) -> Vec<String> {
+    calls(workdir)
+        .iter()
+        .filter(|call| call["method"] == "session/set_config_option" && call["params"]["configId"] == "mode")
+        .map(|call| call["params"]["value"].as_str().expect("a mode").to_string())
+        .collect()
+}
+
+/// The stand-in installed as a program called `agy`: Turbo's flag is known for
+/// the agent `agy` running `agy`, and no other.
+fn install_fake_agy(home: &Path) -> PathBuf {
+    let bin = home.join("agy-bin");
+    std::fs::create_dir_all(&bin).expect("bin dir");
+    let path = bin.join("agy");
+    std::fs::write(&path, FAKE_AGENT).expect("fake agent");
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    path
+}
+
+/// The stand-in configured as `agy`, writing every start to `log`, with
+/// `more` variables.
 async fn configure_agy(server: &TestServer, program: &Path, log: &Path, more: &str) {
     configure_env(server, "agy", program, &format!("FAKE_AGENT_SPAWNS={}\n{more}", log.display())).await;
 }
@@ -1792,29 +1812,56 @@ fn turbo_mode() -> Value {
     json!({
         "id": "turbo",
         "label": "Turbo",
-        "description": "Runs the agent with its own skip-all-permissions flag: every tool call, terminal commands included, goes ahead unasked",
+        "description": "Restarts this session's agent with its skip-all-permissions flag and its most permissive mode: every tool call, terminal commands included, goes ahead unasked. Switching it on or off restarts the agent, which stops its background tasks",
         "dangerous": true,
     })
 }
 
-/// Turbo is offered only where the agent's skip-all flag is known — Antigravity's —
-/// and refused for any other agent; the probe that reads an agent's modes never
-/// runs with the flag.
+/// The session's live Turbo, as its process runs it.
+fn live(detail: &Value) -> &Value {
+    &detail["summary"]["resident"]["turbo"]
+}
+
+/// Start a session on `agent` in `workdir` with the permission `permission`.
+async fn start_in(server: &TestServer, agent: &str, workdir: &Path, text: &str, permission: &str) -> String {
+    let (status, body) = server
+        .json(
+            "POST",
+            "/api/sessions/new",
+            &json!({"source": "acp", "acpAgent": agent, "cwd": workdir, "text": text, "permission": permission}),
+        )
+        .await;
+    assert_eq!(status, 200, "{body}");
+    serde_json::from_str::<Value>(&body).expect("json")["id"].as_str().expect("id").to_string()
+}
+
+/// Pick `permission` for the session `id`, as the composer does.
+async fn pick(server: &TestServer, id: &str, permission: &str) {
+    let (status, body) = server
+        .json("PUT", &format!("/api/composer-prefs/acp/{id}"), &json!({"permission": permission}))
+        .await;
+    assert_eq!(status, 200, "{body}");
+}
+
+/// Turbo is offered only where the agent's skip-all flag is known — the agent
+/// `agy` running the program `agy` — and refused for any other agent; the probe
+/// that reads an agent's modes never runs with the flag.
 #[tokio::test]
-async fn turbo_is_offered_only_to_an_agent_with_a_known_skip_flag() {
+async fn turbo_is_offered_only_to_agy_running_agy() {
     let home = tempfile::tempdir().expect("tempdir");
     let program = install_fake(home.path());
+    let agy = install_fake_agy(home.path());
     let log = home.path().join("spawns.jsonl");
     let workdir = workdirs(home.path(), &["work-other"]).remove(0);
     let server = TestServer::start_at(home.path(), None).await;
     configure(&server, &program).await;
-    configure_agy(&server, &program, &log, "").await;
+    configure_agy(&server, &agy, &log, "").await;
 
     let other = server.get_json("/api/models?source=acp&acpAgent=fake").await;
     assert!(other["permissions"].as_array().expect("modes").iter().all(|mode| mode["id"] != "turbo"), "{other:#}");
-    let agy = server.get_json("/api/models?source=acp&acpAgent=agy").await;
-    assert_eq!(agy["permissions"].as_array().and_then(|list| list.last()), Some(&turbo_mode()), "{agy:#}");
-    assert_eq!(agy["defaultPermission"], "default", "never Turbo: {agy:#}");
+    let listed = server.get_json("/api/models?source=acp&acpAgent=agy").await;
+    assert_eq!(listed["permissions"].as_array().and_then(|list| list.last()), Some(&turbo_mode()), "{listed:#}");
+    assert_eq!(listed["defaultPermission"], "default", "never Turbo: {listed:#}");
     assert!(spawns(&log).iter().all(|(argv, _)| argv == &["--acp", "--stdio"]), "the probe runs as configured: {:?}", spawns(&log));
 
     let (status, body) = server
@@ -1827,54 +1874,55 @@ async fn turbo_is_offered_only_to_an_agent_with_a_known_skip_flag() {
     assert_eq!(status, 409, "{body}");
     assert!(body.contains("has no Turbo"), "{body}");
     assert!(calls(&workdir).is_empty(), "nothing was started");
+
+    // The agent `agy` pointed at another program: no flag known for it.
+    configure_agy(&server, &program, &log, "").await;
+    let pointed = server.get_json("/api/models?source=acp&acpAgent=agy").await;
+    assert!(pointed["permissions"].as_array().expect("modes").iter().all(|mode| mode["id"] != "turbo"), "{pointed:#}");
     server.stop().await;
 }
 
-/// Turbo puts the skip-all flag on this session's process and no other's;
-/// a pick out of it restarts the process without the flag and reopens the
-/// session, and a message in it restarts it with the flag again. The
-/// transcript says each time.
+/// A start in Turbo — as `POST /api/sessions/new` with it, or any explicit
+/// start — runs this session's process with the flag from its first spawn and
+/// sets the agent to `auto`; no other session's process has it. Leaving Turbo
+/// restarts without the flag, reopens the session and sets the picked mode
+/// back; a message in Turbo restarts with the flag and sets `auto` again. The
+/// transcript says each time, and the session's live state says it throughout.
 #[tokio::test]
-async fn turbo_runs_this_sessions_process_with_the_flag_and_a_switch_restarts_and_reloads_it() {
+async fn turbo_runs_this_sessions_process_with_the_flag_and_auto_and_a_switch_restarts_and_reloads_it() {
     let home = tempfile::tempdir().expect("tempdir");
-    let program = install_fake(home.path());
+    let program = install_fake_agy(home.path());
     let log = home.path().join("spawns.jsonl");
     let dirs = workdirs(home.path(), &["work-turbo", "work-plain"]);
     let server = TestServer::start_at(home.path(), None).await;
     configure_agy(&server, &program, &log, "").await;
 
-    let (status, body) = server
-        .json(
-            "POST",
-            "/api/sessions/new",
-            &json!({"source": "acp", "acpAgent": "agy", "cwd": dirs[0], "text": "hi", "permission": "turbo"}),
-        )
-        .await;
-    assert_eq!(status, 200, "{body}");
-    let id = serde_json::from_str::<Value>(&body).expect("json")["id"].as_str().expect("id").to_string();
+    let id = start_in(&server, "agy", &dirs[0], "hi", "turbo").await;
     let detail = wait_for(&server, &id, "the Turbo turn", finished).await;
     assert_eq!(detail["injection"]["state"], "ok", "{detail:#}");
     assert_eq!(detail["cliChoice"]["permission"], "turbo", "{detail:#}");
+    assert_eq!(live(&detail), &json!({"on": true, "wanted": true, "unavailable": false, "mode": "auto"}), "{detail:#}");
     assert_eq!(flagged_in(&log, &dirs[0]), [true]);
+    assert_eq!(modes_set(&dirs[0]), ["auto"], "the flag and the mode");
     assert!(
-        texts(&detail).contains(&item("system", "text", "Turbo on: this session's agent runs with --dangerously-skip-permissions")),
+        texts(&detail).contains(&item("system", "text", "Turbo on: this session's agent runs with --dangerously-skip-permissions + mode auto")),
         "{:#?}",
         texts(&detail)
     );
-    assert!(!calls(&dirs[0]).iter().any(|call| call["method"] == "session/set_config_option"), "the flag, not a mode");
 
     // Another session of the same agent runs as configured.
     let other = start(&server, "agy", &dirs[1], "hi").await;
-    wait_for(&server, &other, "the plain turn", finished).await;
+    let plain = wait_for(&server, &other, "the plain turn", finished).await;
     assert_eq!(flagged_in(&log, &dirs[1]), [false]);
+    assert_eq!(live(&plain)["on"], false, "{plain:#}");
 
-    // A pick out of Turbo, between turns: restarted without the flag, reopened.
-    let (status, body) = server
-        .json("PUT", &format!("/api/composer-prefs/acp/{id}"), &json!({"permission": "default"}))
-        .await;
-    assert_eq!(status, 200, "{body}");
-    let detail = wait_for(&server, &id, "the session out of Turbo", |d| d["cliChoice"]["permission"] == "default").await;
+    // A pick out of Turbo, between turns: restarted without the flag,
+    // reopened, and the picked mode set back.
+    pick(&server, &id, "accept-edits").await;
+    let detail = wait_for(&server, &id, "the session out of Turbo", |d| d["cliChoice"]["permission"] == "accept-edits").await;
+    assert_eq!(live(&detail), &json!({"on": false, "wanted": false, "unavailable": false, "mode": "accept-edits"}), "{detail:#}");
     assert_eq!(flagged_in(&log, &dirs[0]), [true, false]);
+    assert_eq!(modes_set(&dirs[0]), ["auto", "accept-edits"]);
     assert!(calls(&dirs[0]).iter().any(|call| call["method"] == "session/load"), "reopened in the new process");
     assert!(
         texts(&detail).contains(&item("system", "text", "Turbo off: this session's agent runs without --dangerously-skip-permissions")),
@@ -1882,15 +1930,43 @@ async fn turbo_runs_this_sessions_process_with_the_flag_and_a_switch_restarts_an
         texts(&detail)
     );
 
-    // A message in Turbo: restarted with the flag before its turn.
+    // A message in Turbo: restarted with the flag and `auto` before its turn.
     let (status, body) = server
         .json("POST", &format!("/api/sessions/acp/{id}/message"), &json!({"text": "again", "permission": "turbo"}))
         .await;
     assert_eq!(status, 200, "{body}");
     let detail = wait_for(&server, &id, "the second Turbo turn", |d| finished(d) && d["cliChoice"]["permission"] == "turbo").await;
     assert_eq!(detail["injection"]["state"], "ok", "{detail:#}");
+    assert_eq!(live(&detail)["on"], true, "{detail:#}");
     assert_eq!(flagged_in(&log, &dirs[0]), [true, false, true]);
     assert_eq!(calls(&dirs[0]).iter().filter(|call| call["method"] == "session/load").count(), 2);
+    assert_eq!(modes_set(&dirs[0]), ["auto", "accept-edits", "auto"], "set again after the reload");
+    server.stop().await;
+}
+
+/// The live state, not the transcript, says the session is in Turbo: with the
+/// last `config` record pushed out of the window a reader looks at, the process
+/// still runs with the flag and the session still says so.
+#[tokio::test]
+async fn a_long_turbo_session_still_says_turbo_when_its_config_record_is_far_back() {
+    let home = tempfile::tempdir().expect("tempdir");
+    let program = install_fake_agy(home.path());
+    let log = home.path().join("spawns.jsonl");
+    let workdir = workdirs(home.path(), &["work-long"]).remove(0);
+    let server = TestServer::start_at(home.path(), None).await;
+    configure_agy(&server, &program, &log, "").await;
+
+    let id = start_in(&server, "agy", &workdir, "hi", "turbo").await;
+    wait_for(&server, &id, "the Turbo turn", finished).await;
+    let long = "x".repeat(90_000);
+    let (status, body) = server
+        .json("POST", &format!("/api/sessions/acp/{id}/message"), &json!({"text": long, "permission": "turbo"}))
+        .await;
+    assert_eq!(status, 200, "{body}");
+    let detail = wait_for(&server, &id, "the long turn", |d| finished(d) && texts(d).len() >= 10).await;
+    assert_ne!(detail["cliChoice"]["permission"], "turbo", "the transcript's tail no longer says so: {:#}", detail["cliChoice"]);
+    assert_eq!(live(&detail)["on"], true, "{detail:#}");
+    assert_eq!(flagged_in(&log, &workdir), [true]);
     server.stop().await;
 }
 
@@ -1899,31 +1975,21 @@ async fn turbo_runs_this_sessions_process_with_the_flag_and_a_switch_restarts_an
 #[tokio::test]
 async fn a_switch_out_of_turbo_waits_for_the_turn_in_flight() {
     let home = tempfile::tempdir().expect("tempdir");
-    let program = install_fake(home.path());
+    let program = install_fake_agy(home.path());
     let log = home.path().join("spawns.jsonl");
     let workdir = workdirs(home.path(), &["work-busy"]).remove(0);
     let server = TestServer::start_at(home.path(), None).await;
     configure_agy(&server, &program, &log, "").await;
 
-    let (status, body) = server
-        .json(
-            "POST",
-            "/api/sessions/new",
-            &json!({"source": "acp", "acpAgent": "agy", "cwd": workdir, "text": "wait", "permission": "turbo"}),
-        )
-        .await;
-    assert_eq!(status, 200, "{body}");
-    let id = serde_json::from_str::<Value>(&body).expect("json")["id"].as_str().expect("id").to_string();
+    let id = start_in(&server, "agy", &workdir, "wait", "turbo").await;
     wait_for(&server, &id, "the Turbo turn running", |d| d["injection"]["state"] == "running").await;
 
-    let (status, body) = server
-        .json("PUT", &format!("/api/composer-prefs/acp/{id}"), &json!({"permission": "default"}))
-        .await;
-    assert_eq!(status, 200, "{body}");
+    pick(&server, &id, "default").await;
     tokio::time::sleep(Duration::from_millis(500)).await;
     assert_eq!(flagged_in(&log, &workdir), [true], "not while the turn runs");
     let detail = server.get_json(&format!("/api/sessions/acp/{id}")).await;
     assert_eq!(detail["injection"]["state"], "running", "{detail:#}");
+    assert_eq!(live(&detail), &json!({"on": true, "wanted": false, "unavailable": false, "mode": "auto"}), "the switch waits: {detail:#}");
 
     let (status, body) = server.json("POST", &format!("/api/sessions/acp/{id}/interrupt"), &json!({})).await;
     assert_eq!(status, 200, "{body}");
@@ -1932,50 +1998,110 @@ async fn a_switch_out_of_turbo_waits_for_the_turn_in_flight() {
     server.stop().await;
 }
 
+/// A pick that comes while the process is restarting is taken before the next
+/// turn: the message queued meanwhile runs without the flag.
+#[tokio::test]
+async fn a_pick_during_a_turbo_restart_is_taken_before_the_next_turn() {
+    let home = tempfile::tempdir().expect("tempdir");
+    let program = install_fake_agy(home.path());
+    let log = home.path().join("spawns.jsonl");
+    let workdir = workdirs(home.path(), &["work-restart"]).remove(0);
+    let server = TestServer::start_at(home.path(), None).await;
+    configure_agy(&server, &program, &log, "FAKE_AGENT_SLOW_WITH_FLAG=1.5").await;
+
+    let id = start(&server, "agy", &workdir, "hi").await;
+    wait_for(&server, &id, "the plain turn", finished).await;
+    pick(&server, &id, "turbo").await;
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while flagged_in(&log, &workdir) != [false, true] {
+        assert!(std::time::Instant::now() < deadline, "the flagged restart: {:?}", spawns(&log));
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    // Mid-restart: a message in `auto` goes into the queue.
+    let (status, body) = server
+        .json("POST", &format!("/api/sessions/acp/{id}/message"), &json!({"text": "queued", "permission": "auto"}))
+        .await;
+    assert_eq!(status, 200, "{body}");
+    let detail = wait_for(&server, &id, "the queued turn", |d| finished(d) && texts(d).iter().any(|(_, _, text)| text == "queued")).await;
+    assert_eq!(detail["injection"]["state"], "ok", "{detail:#}");
+    assert_eq!(flagged_in(&log, &workdir), [false, true, false], "out of Turbo before the turn");
+    assert_eq!(detail["cliChoice"]["permission"], "auto", "{detail:#}");
+    let methods: Vec<String> = calls(&workdir).iter().map(|call| call["method"].as_str().unwrap_or_default().to_string()).collect();
+    let last_load = methods.iter().rposition(|method| method == "session/load").expect("reloaded");
+    let last_prompt = methods.iter().rposition(|method| method == "session/prompt").expect("prompted");
+    assert!(last_load < last_prompt, "the turn ran in the process restarted without the flag: {methods:?}");
+    server.stop().await;
+}
+
 /// A process that will not start with the flag is started without it — at a
-/// session's start and at a switch — and the session is told; the turn runs.
+/// session's start and at a switch — and the session is told, its stored pick
+/// goes back to the mode it runs in, and a later message's stale pick of Turbo
+/// does not try again; only a pick of Turbo does.
 #[tokio::test]
 async fn an_agent_that_will_not_start_with_the_flag_runs_without_it_and_says_so() {
     let home = tempfile::tempdir().expect("tempdir");
-    let program = install_fake(home.path());
+    let program = install_fake_agy(home.path());
     let log = home.path().join("spawns.jsonl");
     let dirs = workdirs(home.path(), &["work-refuses", "work-switch"]);
     let server = TestServer::start_at(home.path(), None).await;
     configure_agy(&server, &program, &log, "FAKE_AGENT_FAIL_WITH_FLAG=1").await;
 
-    let (status, body) = server
-        .json(
-            "POST",
-            "/api/sessions/new",
-            &json!({"source": "acp", "acpAgent": "agy", "cwd": dirs[0], "text": "hi", "permission": "turbo"}),
-        )
-        .await;
-    assert_eq!(status, 200, "{body}");
-    let id = serde_json::from_str::<Value>(&body).expect("json")["id"].as_str().expect("id").to_string();
+    let id = start_in(&server, "agy", &dirs[0], "hi", "turbo").await;
     let detail = wait_for(&server, &id, "the turn without Turbo", finished).await;
     assert_eq!(detail["injection"]["state"], "ok", "{detail:#}");
     assert_ne!(detail["cliChoice"]["permission"], "turbo", "{detail:#}");
+    assert_eq!(live(&detail), &json!({"on": false, "wanted": false, "unavailable": true, "mode": "default"}), "{detail:#}");
     assert_eq!(flagged_in(&log, &dirs[0]), [true, false]);
     let said = texts(&detail);
     assert!(said.iter().any(|(role, _, text)| role == "system" && text.starts_with("Turbo could not start")), "{said:#?}");
     assert!(said.contains(&item("system", "text", "Turbo off: this session's agent runs without --dangerously-skip-permissions")), "{said:#?}");
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        let prefs = server.get_json("/api/composer-prefs").await;
+        if prefs["sessions"][format!("acp/{id}")]["permission"] == "default" {
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "the stored pick put back: {prefs:#}");
+        tokio::time::sleep(Duration::from_millis(30)).await;
+    }
 
-    // A switch into Turbo that fails the same way stays on the safe side.
-    let other = start(&server, "agy", &dirs[1], "hi").await;
-    wait_for(&server, &other, "the plain turn", finished).await;
+    // A stale message in Turbo does not try the flag again.
     let (status, body) = server
-        .json("PUT", &format!("/api/composer-prefs/acp/{other}"), &json!({"permission": "turbo"}))
+        .json("POST", &format!("/api/sessions/acp/{id}/message"), &json!({"text": "stale", "permission": "turbo"}))
         .await;
     assert_eq!(status, 200, "{body}");
-    let detail = wait_for(&server, &other, "the failed switch said", |d| {
-        texts(d).iter().any(|(_, _, text)| text.starts_with("Turbo could not start"))
-    })
-    .await;
+    wait_for(&server, &id, "the stale turn", |d| finished(d) && texts(d).iter().any(|(_, _, text)| text == "stale")).await;
+    assert_eq!(flagged_in(&log, &dirs[0]), [true, false], "no retry");
+
+    // A pick of Turbo does — and falls back again, between turns.
+    pick(&server, &id, "turbo").await;
+    let detail = wait_for(&server, &id, "the second failed try", |d| live(d)["unavailable"] == true && flagged_in(&log, &dirs[0]).len() == 4).await;
+    assert_eq!(flagged_in(&log, &dirs[0]), [true, false, true, false]);
     assert_ne!(detail["cliChoice"]["permission"], "turbo", "{detail:#}");
-    assert_eq!(flagged_in(&log, &dirs[1]), [false, true, false]);
-    let (status, body) = server.json("POST", &format!("/api/sessions/acp/{other}/message"), &json!({"text": "still here"})).await;
-    assert_eq!(status, 200, "{body}");
-    let detail = wait_for(&server, &other, "a turn after the failed switch", |d| finished(d) && texts(d).iter().any(|(_, _, text)| text == "still here")).await;
-    assert_eq!(detail["injection"]["state"], "ok", "{detail:#}");
+    server.stop().await;
+}
+
+/// Turbo's mode that will not set leaves the session in Turbo — the flag is
+/// what Turbo is — and says so, in the transcript and the live state.
+#[tokio::test]
+async fn a_mode_that_will_not_set_leaves_turbo_on_and_says_so() {
+    let home = tempfile::tempdir().expect("tempdir");
+    let program = install_fake_agy(home.path());
+    let log = home.path().join("spawns.jsonl");
+    let workdir = workdirs(home.path(), &["work-mode"]).remove(0);
+    let server = TestServer::start_at(home.path(), None).await;
+    configure_agy(&server, &program, &log, "FAKE_AGENT_REFUSE=mode=auto").await;
+
+    let id = start_in(&server, "agy", &workdir, "hi", "turbo").await;
+    let detail = wait_for(&server, &id, "the Turbo turn", finished).await;
+    assert_eq!(detail["injection"]["state"], "ok", "the turn runs: {detail:#}");
+    assert_eq!(detail["cliChoice"]["permission"], "turbo", "{detail:#}");
+    assert_eq!(live(&detail), &json!({"on": true, "wanted": true, "unavailable": false, "mode": "default"}), "{detail:#}");
+    assert_eq!(flagged_in(&log, &workdir), [true]);
+    let said = texts(&detail);
+    assert!(
+        said.iter().any(|(role, _, text)| role == "system" && text.starts_with("Turbo is on, but the agent's mode could not be set to auto")),
+        "{said:#?}"
+    );
     server.stop().await;
 }

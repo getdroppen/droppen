@@ -42,8 +42,8 @@
 //!   when they change.
 //! * `turn_end` — `stopReason`, as ACP spells it; `error` — `message`.
 //! * `turbo` — the session's agent process went into Turbo (`on`: it runs
-//!   with the agent's skip-all-permissions `flag`) or out of it
-//!   ([`crate::turbo`]).
+//!   with the agent's skip-all-permissions `flag`, and the agent is set to
+//!   `mode`) or out of it ([`crate::turbo`]).
 //!
 //! Every session in an agent's directory was started by this server instance,
 //! so every one is owned: there is no external ACP session to browse yet.
@@ -284,8 +284,14 @@ pub(crate) enum Record<'a> {
     },
     /// `error`.
     Error { message: &'a str },
-    /// `turbo`: the process went into Turbo (`on`) or out of it.
-    Turbo { on: bool, flag: &'a str },
+    /// `turbo`: the process went into Turbo (`on`: it runs with `flag`, and
+    /// the agent is set to `mode`) or out of it.
+    Turbo {
+        on: bool,
+        flag: &'a str,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        mode: Option<&'a str>,
+    },
 }
 
 impl Record<'_> {
@@ -782,13 +788,14 @@ fn parse_lines<'a>(lines: impl Iterator<Item = &'a str>) -> Vec<TranscriptItem> 
                     "turbo" => {
                         let on = entry.get("on").and_then(Value::as_bool).unwrap_or(false);
                         let flag = field("flag");
-                        let text = if on {
-                            format!("Turbo on: this session's agent runs with {flag}")
-                        } else {
-                            format!("Turbo off: this session's agent runs without {flag}")
+                        let mode = Some(field("mode")).filter(|mode| !mode.is_empty());
+                        let text = match (on, mode) {
+                            (true, Some(mode)) => format!("Turbo on: this session's agent runs with {flag} + mode {mode}"),
+                            (true, None) => format!("Turbo on: this session's agent runs with {flag}"),
+                            (false, _) => format!("Turbo off: this session's agent runs without {flag}"),
                         };
                         let mut item = make_item(Role::System, ItemKind::Text, &text, at);
-                        item.turbo = Some(TurboChange { on, flag: flag.to_string() });
+                        item.turbo = Some(TurboChange { on, flag: flag.to_string(), mode: mode.map(str::to_owned) });
                         items.push(item);
                     }
                     // A record a newer build wrote: shown as nothing, and it
@@ -1424,21 +1431,21 @@ pub(crate) mod tests {
     /// own, written as every other record is, with what a client draws it from.
     #[test]
     fn going_into_turbo_and_out_is_said() {
-        let on = Record::Turbo { on: true, flag: "--dangerously-skip-permissions" }.stamped();
+        let on = Record::Turbo { on: true, flag: "--dangerously-skip-permissions", mode: Some("auto") }.stamped();
         assert_eq!(
             unstamped(&on.to_string()),
-            r#"{"on":true,"flag":"--dangerously-skip-permissions","type":"turbo","timestamp":"<timestamp>"}"#
+            r#"{"on":true,"flag":"--dangerously-skip-permissions","mode":"auto","type":"turbo","timestamp":"<timestamp>"}"#
         );
-        let off = Record::Turbo { on: false, flag: "--dangerously-skip-permissions" }.stamped();
+        let off = Record::Turbo { on: false, flag: "--dangerously-skip-permissions", mode: None }.stamped();
         let items = parse(&[on, off]);
         assert_eq!(
             items.iter().map(|item| (item.role, item.kind, item.text.as_str())).collect::<Vec<_>>(),
             vec![
-                (Role::System, ItemKind::Text, "Turbo on: this session's agent runs with --dangerously-skip-permissions"),
+                (Role::System, ItemKind::Text, "Turbo on: this session's agent runs with --dangerously-skip-permissions + mode auto"),
                 (Role::System, ItemKind::Text, "Turbo off: this session's agent runs without --dangerously-skip-permissions"),
             ]
         );
-        assert_eq!(items[0].turbo, Some(TurboChange { on: true, flag: "--dangerously-skip-permissions".into() }));
+        assert_eq!(items[0].turbo, Some(TurboChange { on: true, flag: "--dangerously-skip-permissions".into(), mode: Some("auto".into()) }));
         assert_eq!(serde_json::to_value(&items[1]).unwrap()["turbo"], json!({"on": false, "flag": "--dangerously-skip-permissions"}));
     }
 

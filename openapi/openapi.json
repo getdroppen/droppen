@@ -4577,6 +4577,10 @@
             },
             "type": "array"
           },
+          "turbo": {
+            "$ref": "#/components/schemas/TurboLive",
+            "description": "Turbo, as the session's agent process runs it right now: present only\nfor an ACP session whose agent has a known skip-all-permissions flag.\nThe process's own word, so a client shows Turbo from it rather than from\nthe transcript, whose last `config` record may be far behind."
+          },
           "turnStartedAt": {
             "description": "When the turn in flight began, by this server's clock, ISO-8601; `null`\nbetween turns.\n\nThe moment the resident left `idle` for `starting` or `working`, so a\nlist row can say how long a session has been at it. Kept across a\nrecovery inside one turn, and cleared when the turn ends. Null for a\ndriver that does not track it (codex's app-server).",
             "nullable": true,
@@ -7239,6 +7243,10 @@
             "description": "The flag, as the process was given it (`--dangerously-skip-permissions`).",
             "type": "string"
           },
+          "mode": {
+            "description": "The agent's own mode Turbo sets with it (`auto`), when going in.",
+            "type": "string"
+          },
           "on": {
             "description": "`true`: from here the process runs with the flag; `false`: without it.",
             "type": "boolean"
@@ -7247,6 +7255,35 @@
         "required": [
           "on",
           "flag"
+        ],
+        "type": "object"
+      },
+      "TurboLive": {
+        "description": "An ACP session's Turbo, live ([`ResidentInfo::turbo`]).",
+        "properties": {
+          "mode": {
+            "description": "The agent's own mode now (`auto` in Turbo), when it publishes one.",
+            "nullable": true,
+            "type": "string"
+          },
+          "on": {
+            "description": "The process runs with the agent's skip-all flag now.",
+            "type": "boolean"
+          },
+          "unavailable": {
+            "description": "The last try to run with the flag failed: the session runs without it\nuntil Turbo is picked again.",
+            "type": "boolean"
+          },
+          "wanted": {
+            "description": "The session's latest pick wants it. Differing from `on`, a restart with\nor without the flag waits for the turn in flight.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "on",
+          "wanted",
+          "unavailable",
+          "mode"
         ],
         "type": "object"
       },

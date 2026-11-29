@@ -1119,6 +1119,7 @@ impl ClaudeCodeRuns {
             question: None,
             permission: None,
             model: recipe.fingerprint.running_name().map(str::to_owned),
+            turbo: None,
         }));
         let (tx, rx) = mpsc::unbounded_channel();
         self.residents.lock().expect("residents poisoned").insert(
@@ -1565,6 +1566,7 @@ impl ClaudeCodeRuns {
             question: None,
             permission: None,
             model: live.as_ref().and_then(Fingerprint::running_name).map(str::to_owned),
+            turbo: None,
         }));
         let (tx, rx) = mpsc::unbounded_channel();
         self.residents.lock().expect("residents poisoned").insert(

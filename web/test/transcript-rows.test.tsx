@@ -433,14 +433,14 @@ test("the process going into Turbo is drawn in the danger colour, in the page's 
   const on = item({
     kind: "text",
     role: "system",
-    text: "Turbo on: this session's agent runs with --dangerously-skip-permissions",
-    turbo: { on: true, flag: "--dangerously-skip-permissions" },
+    text: "Turbo on: this session's agent runs with --dangerously-skip-permissions + mode auto",
+    turbo: { on: true, flag: "--dangerously-skip-permissions", mode: "auto" },
   });
   const html = draw(<ItemBlock item={on} />);
   assert.match(html, /data-turbo="on"/);
   assert.match(html, /data-signal="danger"/);
   assert.match(html, /text-danger/);
-  assert.equal(visibleText(html), "Turbo on--dangerously-skip-permissions", "its own words, then the agent's flag");
+  assert.equal(visibleText(html), "Turbo on--dangerously-skip-permissions + mode auto", "its own words, then the agent's flag and mode");
   const zh = pageDraw(makeI18n({ lng: "zh-CN", resources: { "zh-CN": { translation: { "Turbo on": "Turbo 已开启" } } } }), (node) => (
     <QueryClientProvider client={queryClient}>{node}</QueryClientProvider>
   ));

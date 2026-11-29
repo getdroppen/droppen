@@ -226,7 +226,9 @@ pub trait Run: Send + Sync {
 
     /// The session's permission mode was picked as `permission`, before any
     /// message carries it. Most CLIs take a mode with the next message and do
-    /// nothing here; an ACP session in Turbo leaves it at once.
+    /// nothing here. An ACP session whose agent offers Turbo restarts its
+    /// process with or without the agent's skip-all flag — going into Turbo or
+    /// out of it — once no turn is in flight.
     fn permission_picked(&self, _id: &str, _permission: &str) {}
 
     /// Put the session away, so it leaves the list; or why not, in the words

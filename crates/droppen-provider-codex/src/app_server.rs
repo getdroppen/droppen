@@ -243,6 +243,7 @@ impl Handle {
             permission: None,
             // Codex states each turn's window itself.
             model: None,
+            turbo: None,
         }
     }
     pub(crate) fn info(&self) -> droppen_sessions::ResidentInfo {

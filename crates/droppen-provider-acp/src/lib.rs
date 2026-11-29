@@ -126,12 +126,6 @@ fn message(text: &str, options: &SendOptions) -> Message {
     }
 }
 
-/// Whether `message` picks Turbo: the session's process is to run with the
-/// agent's skip-all flag. No pick is no Turbo.
-fn picks_turbo(message: &Message) -> bool {
-    message.permission.as_deref().is_some_and(turbo::is)
-}
-
 /// Refuse what an ACP session cannot do differently per message.
 ///
 /// An ACP agent has no accounts here and cannot run instant chats; a request
@@ -169,10 +163,10 @@ fn check_choice(
     permission: Option<&str>,
 ) -> Result<(), InjectError> {
     // Turbo is not one of the agent's modes but a flag on the session's
-    // process, offered only where that flag is known ([`turbo::skip_flag`]).
+    // process, offered only where that flag is known ([`turbo::skip`]).
     let permission = match permission {
         Some(wanted) if turbo::is(wanted) => {
-            if turbo::skip_flag(&agent.id).is_none() {
+            if turbo::skip(agent).is_none() {
                 return Err(InjectError::message(format!(
                     "{} has no Turbo: no flag to skip its permission prompts is known for it",
                     agent.name
@@ -275,7 +269,7 @@ struct Started {
 /// permit, which a start takes under the spawn gate.
 ///
 /// `extra` goes after the agent's own arguments, on this process only: Turbo's
-/// skip-all flag ([`turbo::skip_flag`]), never written into the agent's settings.
+/// skip-all flag ([`turbo::skip`]), never written into the agent's settings.
 async fn start(agent: &AcpAgent, workdir: &Path, home: &Path, _permit: &SpawnPermit<'_>, extra: &[&str]) -> Result<Started, InjectError> {
     launch(agent, workdir, home, extra).await
 }
@@ -404,6 +398,8 @@ struct Open {
     workdir: PathBuf,
     /// Its process runs with Turbo's skip-all flag.
     turbo: bool,
+    /// Turbo was asked for and its flag would not run: the process runs without.
+    turbo_failed: bool,
 }
 
 /// A scratch directory for an agent that is only asked something: removed
@@ -659,11 +655,12 @@ impl Run for Acp {
 
     /// A pick into or out of Turbo restarts the session's running process
     /// with or without the agent's skip-all flag, once no turn is in flight
-    /// ([`Handle::want_turbo`]). With no process running, the next message
-    /// starts one as it picks.
+    /// ([`Handle::pick`]); a pick of Turbo also tries the flag again after it
+    /// failed. With no process running, the next message starts one as it
+    /// picks.
     fn permission_picked(&self, id: &str, permission: &str) {
         if let Some(handle) = self.runs.acp_handle(id).filter(Handle::alive) {
-            handle.want_turbo(turbo::is(permission));
+            handle.pick(permission, true);
         }
     }
 
@@ -942,14 +939,13 @@ impl AcpRuns {
         )?;
         let name = agent.name.clone();
         let id = new_uuid();
-        let turbo = picks_turbo(&message);
-        let first = message.id.clone();
         let (starting, delivery) = self.acp_starting(&agent, &id, message);
+        let turbo = starting.handle.wants_turbo();
         #[cfg(test)]
         self.host.step("agent placeholder", Source::Acp, Some(&id));
         permit.ungate();
         let open = self.acp_open(&permit, &agent, &id, None, Some(cwd), turbo).await?;
-        self.acp_attach(starting, agent, &id, open, first);
+        self.acp_attach(starting, agent, &id, open);
         delivery.taken(&name).await?;
         Ok(id)
     }
@@ -1000,14 +996,19 @@ impl AcpRuns {
         )?;
         let name = agent.name.clone();
         if let Some(handle) = running {
+            // Its pick of a mode is the session's latest word on Turbo, from
+            // now: a message queued behind a turn changes Turbo before any
+            // message queued ahead of it runs.
+            if let Some(permission) = message.permission.as_deref() {
+                handle.pick(permission, false);
+            }
             let delivery = handle.deliver(message);
             permit.ungate();
             return delivery.taken(&name).await;
         }
         // A session reopened with no pick of a mode starts without Turbo.
-        let turbo = picks_turbo(&message);
-        let first = message.id.clone();
         let (starting, delivery) = self.acp_starting(&agent, id, message);
+        let turbo = starting.handle.wants_turbo();
         #[cfg(test)]
         self.host.step("agent placeholder", Source::Acp, Some(id));
         permit.ungate();
@@ -1021,7 +1022,7 @@ impl AcpRuns {
             cwd: header.cwd,
         };
         let open = self.acp_open(&permit, &agent, id, Some(recorded), None, turbo).await?;
-        self.acp_attach(starting, agent, id, open, first);
+        self.acp_attach(starting, agent, id, open);
         delivery.taken(&name).await
     }
 
@@ -1035,6 +1036,11 @@ impl AcpRuns {
         let key = self.host.key_of(Source::Acp, id);
         let mut servers = self.acp_servers.lock().unwrap();
         let handle = Handle::new(tx, &agent.id, servers.get(&key));
+        // The message's pick of a mode decides whether the process starts in
+        // Turbo; a session reopened with no pick starts without it.
+        if let Some(permission) = message.permission.as_deref() {
+            handle.pick(permission, false);
+        }
         let delivery = handle.deliver(message);
         let replaced = servers.insert(key, handle.clone());
         drop(servers);
@@ -1130,9 +1136,9 @@ impl AcpRuns {
         // whatever directory the request names.
         let workdir = session_workdir(&self.host.paths, recorded.as_ref().and_then(|recorded| recorded.cwd.as_deref()).or(cwd));
         let reopen = recorded.as_ref().map(|recorded| recorded.agent_session.as_str());
-        let flag = turbo.then(|| turbo::skip_flag(&agent.id)).flatten();
-        let (started, opened, turbo_failed) = match flag {
-            Some(flag) => match self.start_and_open(permit, agent, id, &workdir, reopen, flag).await {
+        let skip = turbo.then(|| turbo::skip(agent)).flatten();
+        let (started, opened, turbo_failed) = match skip {
+            Some(skip) => match self.start_and_open(permit, agent, id, &workdir, reopen, skip.args).await {
                 Ok((started, opened)) => (started, opened, None),
                 Err(error) => {
                     let (started, opened) = self.start_and_open(permit, agent, id, &workdir, reopen, &[]).await?;
@@ -1183,13 +1189,15 @@ impl AcpRuns {
             records.extend(translator.flush());
             transcript.append(&records).await;
         }
-        let on = flag.is_some() && turbo_failed.is_none();
+        let on = skip.is_some() && turbo_failed.is_none();
         let mut said = Vec::new();
-        if let Some(error) = &turbo_failed {
-            said.push(Record::Error { message: &driver::turbo_failed(&self.redact_acp(agent, error), flag.unwrap_or_default()) }.stamped());
-        }
-        if let Some(flag) = flag {
-            said.push(Record::Turbo { on, flag: &flag.join(" ") }.stamped());
+        if let Some(skip) = skip {
+            let flag = skip.args.join(" ");
+            if let Some(error) = &turbo_failed {
+                said.push(Record::Error { message: &driver::turbo_failed(&self.redact_acp(agent, error), &flag) }.stamped());
+            }
+            // Turbo's mode is set once the first message is taken ([`Driver::configure`]).
+            said.push(Record::Turbo { on, flag: &flag, mode: on.then_some(skip.mode) }.stamped());
         }
         transcript.append(&said).await;
         Ok(Open {
@@ -1200,6 +1208,7 @@ impl AcpRuns {
             modes: opened.modes,
             workdir,
             turbo: on,
+            turbo_failed: turbo_failed.is_some(),
         })
     }
 
@@ -1234,10 +1243,7 @@ impl AcpRuns {
     /// `starting` put in the map. The messages on their way are in its channel
     /// already, so the driver takes them first; one whose agent was edited
     /// meanwhile is retiring, and ends once it has run them.
-    ///
-    /// `first` is the message the process was started for: its pick of Turbo
-    /// was honoured, or tried, by the start ([`AcpRuns::acp_open`]).
-    fn acp_attach(self: &Arc<Self>, mut starting: Starting<'_>, agent: AcpAgent, id: &str, open: Open, first: String) {
+    fn acp_attach(self: &Arc<Self>, mut starting: Starting<'_>, agent: AcpAgent, id: &str, open: Open) {
         let rx = starting.rx.take().expect("a session is attached once");
         let (in_flight, retire) = starting.handle.counters();
         let Open {
@@ -1248,10 +1254,12 @@ impl AcpRuns {
             modes,
             workdir,
             turbo,
+            turbo_failed,
         } = open;
         let (perm_tx, perm_rx) = mpsc::unbounded_channel();
         client.attach_permissions(perm_tx);
-        let driver = Driver {
+        let offered = turbo::skip(&agent).is_some();
+        let mut driver = Driver {
             runs: self.clone(),
             agent,
             id: id.to_string(),
@@ -1262,7 +1270,7 @@ impl AcpRuns {
             stderr,
             transcript,
             translator: Translator::default(),
-            state: State::opened(options, modes, starting.handle.injection()),
+            state: State::opened(options, modes, starting.handle.injection()).with_turbo(turbo, offered),
             shared: starting.handle.shared(),
             rx,
             perm_rx,
@@ -1273,10 +1281,11 @@ impl AcpRuns {
             interrupt_since: None,
             recorded_choice: None,
             workdir,
-            turbo,
-            wanted_turbo: turbo,
-            started_for: Some(first),
+            word: starting.handle.turbo_word(),
         };
+        if turbo_failed {
+            driver.turbo_unavailable();
+        }
         tokio::spawn(driver.run());
     }
 }
@@ -1416,7 +1425,7 @@ mod tests {
         let no_turbo = check_choice(agent, &offered, None, None, None, Some("turbo")).expect_err("no flag known for it");
         assert!(no_turbo.to_string().contains("has no Turbo"), "{no_turbo}");
         assert!(check_choice(agent, &[], None, None, None, Some("turbo")).is_err());
-        let agy = &AcpAgent { id: "agy".into(), ..agent.clone() };
+        let agy = &AcpAgent { id: "agy".into(), command: "agy".into(), ..agent.clone() };
         assert!(check_choice(agy, &offered, None, None, None, Some("turbo")).is_ok());
         assert!(check_choice(agy, &[], None, None, None, Some("turbo")).is_ok());
         // Switching away from a model with no effort ladder to another model

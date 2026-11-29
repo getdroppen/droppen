@@ -31,6 +31,7 @@ type Doc = { defaults: Record<string, Record<string, string>>; sessions: Record<
 type Transport = import("../src/lib/transport/index.js").Transport;
 type Choice = ReturnType<typeof useComposerChoice>;
 type CliChoice = { model: string | null; effort: string | null; permission: string | null; at: string | null };
+type TurboLive = { on: boolean; wanted: boolean; unavailable: boolean; mode: string | null };
 
 /** Antigravity's modes as the server lists them: its own, then Turbo, marked as dropping the guard rails. */
 const AGY = {
@@ -47,10 +48,11 @@ const AGY = {
 };
 
 /** A device whose composer-prefs document is `doc`, recording every write with its body. */
-function device(doc: Doc, writes: { path: string; body: Record<string, string> }[]): Transport {
+function device(doc: Doc, writes: { path: string; body: Record<string, string> }[], reads: string[] = []): Transport {
   return {
     fetch: async (request: Request) => {
       const url = new URL(request.url);
+      reads.push(`${request.method} ${url.pathname}`);
       if (request.method === "PUT" && url.pathname.startsWith("/api/composer-prefs")) {
         const body = (await request.json()) as Record<string, string>;
         writes.push({ path: url.pathname, body });
@@ -74,16 +76,24 @@ function device(doc: Doc, writes: { path: string; body: Record<string, string> }
 let latest: Choice | null = null;
 
 /** The composer's choice for `scope` (none: the new-session screen), on display. */
-function Probe({ scope, cliChoice }: { scope?: string; cliChoice?: CliChoice | null }) {
-  const choice = useComposerChoice("acp", scope, cliChoice ?? null, null, null, "agy");
+function Probe({ scope, cliChoice, liveTurbo }: { scope?: string; cliChoice?: CliChoice | null; liveTurbo?: TurboLive | null }) {
+  const choice = useComposerChoice("acp", scope, cliChoice ?? null, null, null, "agy", liveTurbo ?? null);
   latest = choice;
-  return <output data-permission={choice.activePermission} data-still-on={String(choice.turboStillOn)} data-pending={String(choice.turboPending)} />;
+  return (
+    <output
+      data-permission={choice.activePermission}
+      data-still-on={String(choice.turboStillOn)}
+      data-pending={String(choice.turboPending)}
+      data-unavailable={String(choice.turboUnavailable)}
+    />
+  );
 }
 
-async function draw(doc: Doc, scope?: string, cliChoice?: CliChoice | null) {
+async function draw(doc: Doc, scope?: string, cliChoice?: CliChoice | null, liveTurbo?: TurboLive | null) {
   const writes: { path: string; body: Record<string, string> }[] = [];
+  const reads: string[] = [];
   registry.setShell("local", LOCAL);
-  registry.openMachine(LOCAL, device(doc, writes), {
+  registry.openMachine(LOCAL, device(doc, writes, reads), {
     info: constantStore({ key: LOCAL, name: "studio", state: "online" as const, since: 0, canManage: true, live: "live" as const }),
     ensureLive: () => undefined,
     hold: () => () => undefined,
@@ -95,7 +105,7 @@ async function draw(doc: Doc, scope?: string, cliChoice?: CliChoice | null) {
   root.render(
     <QueryClientProvider client={client}>
       <MachineProvider machine={LOCAL}>
-        <Probe scope={scope} cliChoice={cliChoice} />
+        <Probe scope={scope} cliChoice={cliChoice} liveTurbo={liveTurbo} />
       </MachineProvider>
     </QueryClientProvider>,
   );
@@ -105,6 +115,8 @@ async function draw(doc: Doc, scope?: string, cliChoice?: CliChoice | null) {
     shown: () => output()?.getAttribute("data-permission"),
     stillOn: () => output()?.getAttribute("data-still-on"),
     pending: () => output()?.getAttribute("data-pending"),
+    unavailable: () => output()?.getAttribute("data-unavailable"),
+    reads,
     cachedDefault: () => client.getQueryData<Doc>(mq(LOCAL, "composer-prefs"))?.defaults.acp?.permission,
     writes,
     root,
@@ -160,4 +172,29 @@ test("a session whose process has not yet taken a switch says so, either way", a
   assert.equal(waiting.shown(), "turbo");
   assert.equal(waiting.pending(), "true", "picked, and applied after the current turn");
   waiting.root.unmount();
+});
+
+test("the process's own word wins over the transcript's: a long session still says Turbo, and a failed one says so", async () => {
+  const at = "2026-11-28T10:00:00.000Z";
+  // The stored pick is gone (evicted) and the transcript's tail no longer
+  // holds a config record; the process still runs with the flag.
+  const nothing: Doc = { defaults: {}, sessions: {} };
+  const long = await draw(nothing, "S", null, { on: true, wanted: true, unavailable: false, mode: "auto" });
+  assert.equal(long.stillOn(), "true", "drawn in Turbo's danger though the pick reads as the default");
+  long.root.unmount();
+
+  // The process left Turbo though the transcript still says it is in it.
+  const picked: Doc = { defaults: {}, sessions: { "acp/S": { permission: "default", updatedAt: at } } };
+  const left = await draw(picked, "S", { model: null, effort: null, permission: "turbo", at }, { on: false, wanted: false, unavailable: false, mode: "default" });
+  assert.equal(left.stillOn(), "false");
+  left.root.unmount();
+
+  // The flag would not run: said, and the stored pick, which the server put
+  // back, is asked for again.
+  const stale: Doc = { defaults: {}, sessions: { "acp/S": { permission: "turbo", updatedAt: at } } };
+  const failed = await draw(stale, "S", null, { on: false, wanted: false, unavailable: true, mode: "default" });
+  assert.equal(failed.unavailable(), "true");
+  assert.equal(failed.pending(), "false", "not \"applies after the current turn\"");
+  await until("the stored pick asked for again", () => failed.reads.filter((read) => read === "GET /api/composer-prefs").length >= 1);
+  failed.root.unmount();
 });

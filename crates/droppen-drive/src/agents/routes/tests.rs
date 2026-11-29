@@ -382,6 +382,7 @@ impl Run for MockProvider {
             question: None,
             permission: None,
             model: None,
+            turbo: None,
         })
     }
     fn open_question(&self, id: &str) -> Option<String> {

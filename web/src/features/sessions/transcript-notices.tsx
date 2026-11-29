@@ -169,7 +169,9 @@ export function TurboNotice({ change, rowClass }: { change: NonNullable<Transcri
     >
       <LightningIcon className="size-3 shrink-0" />
       <span className="shrink-0">{change.on ? t("Turbo on") : t("Turbo off")}</span>
-      <span className={cn("min-w-0 truncate", change.on ? "text-danger/70" : "text-faint")}>{change.flag}</span>
+      <span className={cn("min-w-0 truncate", change.on ? "text-danger/70" : "text-faint")}>
+        {change.on && change.mode ? `${change.flag} + mode ${change.mode}` : change.flag}
+      </span>
     </div>
   );
 }

@@ -554,8 +554,9 @@ export const zhCN: Record<string, string> = {
   "switched to": "已切换到",
   "from the CLI, not from the model": "这是 CLI 写的，不是模型说的",
   /* Turbo: an ACP session's agent run with its skip-all-permissions flag (composer-controls.tsx, transcript-notices.tsx) */
-  "skips every permission prompt": "跳过所有权限确认",
-  "restarts the agent with its skip-all-permissions flag: every tool call, terminal commands included, goes ahead unasked": "以 agent 自带的跳过权限参数重启它：所有工具调用（包括终端命令）都不再询问",
+  "restarts agent, skips all prompts": "重启 agent，跳过所有确认",
+  "restarts this session's agent with its skip-all-permissions flag and its most permissive mode: every tool call, terminal commands included, goes ahead unasked. Switching it on or off restarts the agent, which stops its background tasks (dev servers, sub-agents)": "以跳过权限参数和最宽松的模式重启这个会话的 agent：所有工具调用（包括终端命令）都不再询问。开关 Turbo 会重启 agent，并停止它的后台任务（开发服务器、子 agent）",
+  "Turbo unavailable: the agent would not start with its skip-all flag": "Turbo 不可用：agent 无法带跳过权限参数启动",
   "Turbo stays on until the current turn ends": "Turbo 会保持开启，直到当前这一轮结束",
   "Turbo applies after the current turn": "Turbo 在当前这一轮结束后生效",
   "Turbo on": "Turbo 已开启",

@@ -554,8 +554,9 @@ export const ja: Record<string, string> = {
   "switched to": "切り替え先",
   "from the CLI, not from the model": "モデルではなく CLI が書いたものです",
   /* Turbo: an ACP session's agent run with its skip-all-permissions flag (composer-controls.tsx, transcript-notices.tsx) */
-  "skips every permission prompt": "すべての許可確認をスキップ",
-  "restarts the agent with its skip-all-permissions flag: every tool call, terminal commands included, goes ahead unasked": "エージェント自身の許可スキップフラグで再起動します。ターミナルコマンドを含むすべてのツール呼び出しが確認なしで実行されます",
+  "restarts agent, skips all prompts": "エージェントを再起動し、確認をすべて省略",
+  "restarts this session's agent with its skip-all-permissions flag and its most permissive mode: every tool call, terminal commands included, goes ahead unasked. Switching it on or off restarts the agent, which stops its background tasks (dev servers, sub-agents)": "許可スキップフラグと最も緩いモードでこのセッションのエージェントを再起動します。ターミナルコマンドを含むすべてのツール呼び出しが確認なしで実行されます。オン／オフの切り替えでエージェントが再起動し、バックグラウンドのタスク（開発サーバー、サブエージェント）は停止します",
+  "Turbo unavailable: the agent would not start with its skip-all flag": "Turbo は使用できません：エージェントが許可スキップフラグ付きで起動しませんでした",
   "Turbo stays on until the current turn ends": "現在のターンが終わるまで Turbo は有効のままです",
   "Turbo applies after the current turn": "Turbo は現在のターンの後に適用されます",
   "Turbo on": "Turbo オン",

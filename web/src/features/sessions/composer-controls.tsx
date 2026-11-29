@@ -28,6 +28,7 @@ type ModelInfo = components["schemas"]["ModelInfo"];
 type ComposerChoice = components["schemas"]["ComposerChoice"];
 type ComposerPrefs = components["schemas"]["ComposerPrefs"];
 type CliChoice = components["schemas"]["CliChoice"];
+type TurboLive = components["schemas"]["TurboLive"];
 type Source = components["schemas"]["Source"];
 
 /**
@@ -484,6 +485,12 @@ export function useComposerChoice(
   startModel?: string | null,
   /** An ACP session's agent, by id: whose models, efforts and permission modes are offered. */
   acpAgent?: string | null,
+  /**
+   * An ACP session's Turbo as its process runs it now (`resident.turbo`): what
+   * the composer shows, rather than the transcript's last `config` record,
+   * which a long session leaves far behind. Absent when no process runs.
+   */
+  liveTurbo?: TurboLive | null,
 ) {
   const api = useApi();
   const machine = useMachine();
@@ -558,6 +565,15 @@ export function useComposerChoice(
   // Guarded by the session key rather than by `updatedAt`, because the fresh
   // default-updating write is exactly the case that must not suppress it.
   const askedForSession = useRef<string | null>(null);
+  // Turbo, as the session's process runs it when one does; else as the
+  // transcript last said.
+  const turboOn = liveTurbo ? liveTurbo.on : cliChoice?.permission === TURBO_PERMISSION;
+  // The agent would not start with its flag: the server put the session's
+  // pick back to the mode it runs in, which this cache has not seen yet.
+  const turboFellBack = !!scope && liveTurbo?.unavailable === true;
+  useEffect(() => {
+    if (turboFellBack) void refetchPrefs();
+  }, [turboFellBack, refetchPrefs]);
   // Turbo picked on the new-session screen (no `scope`): this screen's own.
   const [turboHere, setTurboHere] = useState(false);
   useEffect(() => {
@@ -692,11 +708,11 @@ export function useComposerChoice(
       activePermission: acpActivePermission,
       setPermission: acpPermissionOptions.length ? pickAcpPermission : () => {},
       // A switch restarts the session's process with or without the flag
-      // once no turn is in flight: until its transcript says it did, the pick
-      // and the process differ. Still running with the flag is still drawn in
-      // the danger colour.
-      turboStillOn: !!scope && cliChoice?.permission === TURBO_PERMISSION && acpActivePermission !== TURBO_PERMISSION,
-      turboPending: !!scope && !!cliChoice && cliChoice.permission !== TURBO_PERMISSION && acpActivePermission === TURBO_PERMISSION,
+      // once no turn is in flight: until it has, the pick and the process
+      // differ. Still running with the flag is still drawn in the danger colour.
+      turboStillOn: !!scope && turboOn && acpActivePermission !== TURBO_PERMISSION,
+      turboPending: !!scope && !turboOn && !turboFellBack && acpActivePermission === TURBO_PERMISSION && (liveTurbo ? true : !!cliChoice),
+      turboUnavailable: turboFellBack,
     };
   }
   return {
@@ -721,6 +737,7 @@ export function useComposerChoice(
     /** Only an ACP session runs in Turbo. */
     turboStillOn: false,
     turboPending: false,
+    turboUnavailable: false,
   };
 }
 
@@ -866,6 +883,7 @@ export function ComposerChoiceChips({
   // marks it — or Turbo still on in the session's process after the pick left it.
   const activeOption = choice.permissionOptions.find((o) => o.value === choice.activePermission);
   const turboStillOn = choice.turboStillOn === true;
+  const turboUnavailable = choice.turboUnavailable === true;
   const permissionDanger =
     DANGER_PERMISSIONS.has(choice.activePermission) || (activeOption !== undefined && "danger" in activeOption && activeOption.danger === true) || turboStillOn;
   if (acp && choice.models.length === 0 && !showPermission) {
@@ -900,11 +918,13 @@ export function ComposerChoiceChips({
           onChange={choice.setPermission}
           danger={permissionDanger}
           note={
-            turboStillOn
-              ? t("Turbo stays on until the current turn ends")
-              : choice.turboPending === true
-                ? t("Turbo applies after the current turn")
-                : undefined
+            turboUnavailable
+              ? t("Turbo unavailable: the agent would not start with its skip-all flag")
+              : turboStillOn
+                ? t("Turbo stays on until the current turn ends")
+                : choice.turboPending === true
+                  ? t("Turbo applies after the current turn")
+                  : undefined
           }
         />
       )}
@@ -922,8 +942,10 @@ function turboWords<O extends { value: string; label: string; hint?: string; abo
   return {
     ...option,
     label: t("Turbo"),
-    hint: t("skips every permission prompt"),
-    about: t("restarts the agent with its skip-all-permissions flag: every tool call, terminal commands included, goes ahead unasked"),
+    hint: t("restarts agent, skips all prompts"),
+    about: t(
+      "restarts this session's agent with its skip-all-permissions flag and its most permissive mode: every tool call, terminal commands included, goes ahead unasked. Switching it on or off restarts the agent, which stops its background tasks (dev servers, sub-agents)",
+    ),
   };
 }
 

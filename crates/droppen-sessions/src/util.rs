@@ -233,6 +233,9 @@ pub struct TurboChange {
     pub on: bool,
     /// The flag, as the process was given it (`--dangerously-skip-permissions`).
     pub flag: String,
+    /// The agent's own mode Turbo sets with it (`auto`), when going in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<String>,
 }
 
 /// What a tool call or its result should look like on screen.
