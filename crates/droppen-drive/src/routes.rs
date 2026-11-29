@@ -942,6 +942,7 @@ impl DriveState {
             .get("/api/agents/{source}/{id}/transcript", crate::agents::read_agent_transcript)
             .post("/api/agents/sessions", crate::agents::start_agent_session)
             .get("/api/agents/pending", crate::agents::list_pending)
+            .get("/api/agents/accounts", crate::agents::list_agent_accounts)
             .post("/api/agents/permissions/answer", crate::agents::answer_agent_permission)
             .post("/api/agents/questions/answer", crate::agents::answer_agent_question)
             .post("/api/agents/queue/cancel", crate::agents::cancel_agent_queued_message)

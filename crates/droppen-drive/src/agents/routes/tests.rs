@@ -82,6 +82,7 @@ struct RecordedStart {
     permission: Option<String>,
     model: Option<String>,
     effort: Option<String>,
+    account: droppen_provider::AccountChoice,
 }
 
 #[derive(Clone, Debug)]
@@ -426,6 +427,7 @@ impl Run for MockProvider {
             permission: at.options.permission.clone(),
             model: at.options.model.clone(),
             effort: at.options.effort.clone(),
+            account: at.options.account.clone(),
         });
         cfg.residents.insert((self.source, id.clone()));
         if cfg.spawn_creates_transcript {
@@ -1144,6 +1146,7 @@ async fn list_agents_paginates_over_60_sessions_and_annotates_pending_and_lineag
             created_at: "2026-10-10T00:00:00.000Z".to_string(),
             cwd: Some("/repo".to_string()),
             agent_name: None,
+            account: None,
             permission: None,
             permission_source: None,
         },
@@ -1352,6 +1355,7 @@ async fn start_session_enforces_permission_non_escalation_cwd_idempotency_quotas
             permission: Some("bypassPermissions".to_string()),
             report_to: None,
             idempotency_key: Some("job-001".to_string()),
+            ..Default::default()
         }),
     )
     .await
@@ -1446,6 +1450,7 @@ async fn start_session_enforces_permission_non_escalation_cwd_idempotency_quotas
             permission: Some("bypassPermissions".to_string()),
             report_to: None,
             idempotency_key: Some("job-001".to_string()),
+            ..Default::default()
         }),
     )
     .await
@@ -1472,6 +1477,7 @@ async fn start_session_enforces_permission_non_escalation_cwd_idempotency_quotas
             permission: None,
             report_to: None,
             idempotency_key: None,
+            ..Default::default()
         }),
     )
     .await
@@ -1496,6 +1502,7 @@ async fn start_session_enforces_permission_non_escalation_cwd_idempotency_quotas
             permission: Some("danger-full-access".to_string()),
             report_to: None,
             idempotency_key: None,
+            ..Default::default()
         }),
     )
     .await
@@ -1533,6 +1540,7 @@ async fn start_session_enforces_permission_non_escalation_cwd_idempotency_quotas
             permission: Some("--dangerously-skip-permissions".to_string()),
             report_to: None,
             idempotency_key: None,
+            ..Default::default()
         }),
     )
     .await
@@ -1559,6 +1567,7 @@ async fn start_session_enforces_permission_non_escalation_cwd_idempotency_quotas
                 permission: None,
                 report_to: None,
                 idempotency_key: None,
+                ..Default::default()
             }),
         )
         .await
@@ -1594,6 +1603,7 @@ async fn start_session_enforces_permission_non_escalation_cwd_idempotency_quotas
                 permission: None,
                 report_to: None,
                 idempotency_key: None,
+                ..Default::default()
             }),
         )
         .await
@@ -1618,6 +1628,7 @@ async fn start_session_enforces_permission_non_escalation_cwd_idempotency_quotas
                 permission: None,
                 report_to: None,
                 idempotency_key: None,
+                ..Default::default()
             }),
         )
         .await
@@ -1637,6 +1648,7 @@ async fn start_session_enforces_permission_non_escalation_cwd_idempotency_quotas
             permission: None,
             report_to: None,
             idempotency_key: None,
+            ..Default::default()
         }),
     )
     .await
@@ -1648,7 +1660,7 @@ async fn start_session_enforces_permission_non_escalation_cwd_idempotency_quotas
     let start_entry = audit.iter().find(|e| e.action == "start_session").expect("start audit");
     assert!(start_entry.summary.contains("permission=bypassPermissions, permission_source=explicit"));
     let expected_payload = format!(
-        "source=claude\ncwd={}\npermission=bypassPermissions\npermission_source=explicit\nprompt=Audit the service",
+        "source=claude\ncwd={}\npermission=bypassPermissions\npermission_source=explicit\naccount=local\nprompt=Audit the service",
         repo_dir.to_string_lossy()
     );
     assert_eq!(start_entry.content_sha256, sha256_hex(expected_payload.as_bytes()));
@@ -2271,6 +2283,333 @@ async fn cancel_queued_message_enforces_guardrails_and_updates_read_session() {
     }));
 }
 
+/// One `start_session` from `boss` in `cwd`, naming `account` as the wire would.
+async fn start_on(
+    state: &DriveState,
+    cwd: &Path,
+    source: Source,
+    account: Option<Option<&str>>,
+) -> Result<StartAgentSessionResponse, ApiError> {
+    start_agent_session(
+        State(state.clone()),
+        caller_of("boss"),
+        ApiJson(StartAgentSessionBody {
+            cwd: cwd.to_string_lossy().into_owned(),
+            initial_prompt: "check in".to_string(),
+            source: Some(source),
+            account: account.map(|named| named.map(str::to_string)),
+            ..Default::default()
+        }),
+    )
+    .await
+    .map(|started| started.0)
+}
+
+#[tokio::test]
+async fn start_session_runs_on_the_account_it_names_refuses_unknown_ones_and_records_it() {
+    use droppen_accounts::store::Credential;
+
+    let (dir, state, cfg) = build_harness();
+    let repo_dir = dir.path().join("project");
+    std::fs::create_dir_all(&repo_dir).expect("mkdir");
+    add_session_full(
+        dir.path(),
+        &cfg,
+        Source::Claude,
+        "boss",
+        SessionScope::Owned,
+        &repo_dir.to_string_lossy(),
+        Some("chief"),
+        SessionStatus::Running,
+        "2026-10-10T00:00:00.000Z",
+    );
+    state.drive.agents.set_limits(crate::agents::AgentsLimits {
+        max_starts_per_hour: None,
+        max_active_spawned: None,
+        max_answers_per_minute: None,
+    });
+    let env = |block: &str| Credential::Env(droppen_base::env_block::parse_env_block(block).expect("env block"));
+    let accounts = &state.drive.accounts;
+    let gateway = accounts
+        .create(
+            "Opencolo Deepseek",
+            AccountProvider::Claude,
+            env("ANTHROPIC_BASE_URL=https://gateway.invalid\nANTHROPIC_AUTH_TOKEN=gw-secret-token"),
+        )
+        .await
+        .expect("gateway account");
+    let work = accounts
+        .create("Work", AccountProvider::Claude, Credential::Oauth("sk-ant-oat01-work-secret".to_string()))
+        .await
+        .expect("work account");
+    let codex = accounts
+        .create("Codex key", AccountProvider::Codex, env("OPENAI_API_KEY=sk-codex-secret"))
+        .await
+        .expect("codex account");
+    for token in ["twin-a-secret", "twin-b-secret"] {
+        accounts
+            .create("Twin", AccountProvider::Claude, env(&format!("ANTHROPIC_AUTH_TOKEN={token}")))
+            .await
+            .expect("twin account");
+    }
+    let secrets = ["gw-secret-token", "sk-ant-oat01-work-secret", "sk-codex-secret", "twin-a-secret"];
+    let gateway_named = AgentAccount {
+        id: Some(gateway.id.clone()),
+        name: "Opencolo Deepseek".to_string(),
+    };
+
+    // 1. An explicit id starts on that account, and every record names it by id and name.
+    let started = start_on(&state, &repo_dir, Source::Claude, Some(Some(gateway.id.as_str())))
+        .await
+        .expect("start on the gateway account");
+    assert_eq!(started.account.as_ref(), Some(&gateway_named));
+    {
+        let guard = cfg.lock().unwrap();
+        let spawned = guard.starts.last().expect("one start");
+        assert_eq!(spawned.account, AccountChoice::Account(gateway.id.clone()));
+        assert!(
+            spawned.text.contains(&format!(
+                " account=\"Opencolo Deepseek\" account-id=\"{}\"",
+                gateway.id
+            )),
+            "{}",
+            spawned.text
+        );
+        assert!(secrets.iter().all(|secret| !spawned.text.contains(secret)));
+    }
+    assert_eq!(
+        store::get_meta(&state.paths, Source::Claude, &started.id).and_then(|meta| meta.account),
+        Some(gateway_named.clone())
+    );
+    let audit = store::list_audit(&state.paths, Some(started.session_ref.as_str()), 10);
+    let entry = audit.iter().find(|e| e.action == "start_session").expect("start audit");
+    assert!(
+        entry
+            .summary
+            .contains(&format!("account=Opencolo Deepseek ({})", gateway.id)),
+        "{}",
+        entry.summary
+    );
+    let expected_payload = format!(
+        "source=claude\ncwd={}\npermission=auto\npermission_source=default\naccount={}\nprompt=check in",
+        repo_dir.to_string_lossy(),
+        gateway.id
+    );
+    assert_eq!(entry.content_sha256, sha256_hex(expected_payload.as_bytes()), "the hashed payload names the account");
+    let response = serde_json::to_string(&started).expect("encode");
+    assert!(response.contains(r#""account":{"id":""#), "{response}");
+    assert!(secrets.iter().all(|secret| !response.contains(secret) && !entry.summary.contains(secret)));
+
+    // 2. The account's name (any case) stands for its id, also under the `profile` alias.
+    let by_name: StartAgentSessionBody = serde_json::from_value(serde_json::json!({
+        "cwd": repo_dir.to_string_lossy(),
+        "initialPrompt": "check in",
+        "profile": "opencolo deepseek",
+    }))
+    .expect("profile alias");
+    assert_eq!(by_name.account, Some(Some("opencolo deepseek".to_string())));
+    let started = start_on(&state, &repo_dir, Source::Claude, Some(Some(" opencolo DEEPSEEK ")))
+        .await
+        .expect("start by name");
+    assert_eq!(started.account.as_ref(), Some(&gateway_named));
+    assert_eq!(
+        cfg.lock().unwrap().starts.last().map(|s| s.account.clone()),
+        Some(AccountChoice::Account(gateway.id.clone()))
+    );
+
+    // 3. `null` and "local" are the CLI's own login, even with a default configured.
+    let null_body: StartAgentSessionBody = serde_json::from_value(serde_json::json!({
+        "cwd": repo_dir.to_string_lossy(),
+        "initialPrompt": "check in",
+        "account": null,
+    }))
+    .expect("null account");
+    assert_eq!(null_body.account, Some(None));
+    let absent_body: StartAgentSessionBody = serde_json::from_value(serde_json::json!({
+        "cwd": repo_dir.to_string_lossy(),
+        "initialPrompt": "check in",
+    }))
+    .expect("absent account");
+    assert_eq!(absent_body.account, None);
+    accounts
+        .set_default(Some(work.id.as_str()), AccountProvider::Claude)
+        .await
+        .expect("default account");
+    for local in [None, Some("local"), Some("LOCAL")] {
+        let started = start_on(&state, &repo_dir, Source::Claude, Some(local))
+            .await
+            .expect("start on the local login");
+        assert_eq!(started.account, Some(AgentAccount::local()));
+        let guard = cfg.lock().unwrap();
+        let spawned = guard.starts.last().expect("start");
+        assert_eq!(spawned.account, AccountChoice::Local);
+        assert!(spawned.text.contains(" account=\"(local login)\""), "{}", spawned.text);
+        assert!(!spawned.text.contains("account-id"));
+    }
+
+    // 4. Absent is New Session's default: the configured default account, else the local login.
+    let defaulted = start_on(&state, &repo_dir, Source::Claude, None)
+        .await
+        .expect("start on the default account");
+    let work_named = AgentAccount {
+        id: Some(work.id.clone()),
+        name: "Work".to_string(),
+    };
+    assert_eq!(defaulted.account.as_ref(), Some(&work_named));
+    assert_eq!(
+        cfg.lock().unwrap().starts.last().map(|s| s.account.clone()),
+        Some(AccountChoice::Account(work.id.clone()))
+    );
+    assert_eq!(
+        store::get_meta(&state.paths, Source::Claude, &defaulted.id).and_then(|meta| meta.account),
+        Some(work_named.clone())
+    );
+    let audit = store::list_audit(&state.paths, Some(defaulted.session_ref.as_str()), 10);
+    assert!(audit
+        .iter()
+        .any(|e| e.action == "start_session" && e.summary.contains(&format!("account=Work ({})", work.id))));
+    accounts
+        .clear_default(AccountProvider::Claude)
+        .await
+        .expect("clear default");
+    let undefaulted = start_on(&state, &repo_dir, Source::Claude, None)
+        .await
+        .expect("start with no default");
+    assert_eq!(undefaulted.account, Some(AgentAccount::local()));
+    assert_eq!(
+        cfg.lock().unwrap().starts.last().map(|s| s.account.clone()),
+        Some(AccountChoice::Local)
+    );
+
+    // 5. Unknown, ambiguous and other-CLI accounts are refused before anything starts.
+    let starts_before = cfg.lock().unwrap().starts.len();
+    for (named, wanted) in [
+        ("", "account is empty"),
+        ("   ", "account is empty"),
+        ("6c0e4b39-0000-4000-8000-000000000000", "unknown account"),
+        ("No Such Gateway", "unknown account"),
+        ("Twin", "more than one claude account"),
+        (codex.id.as_str(), "provider_mismatch"),
+        ("Codex key", "provider_mismatch"),
+    ] {
+        let err = start_on(&state, &repo_dir, Source::Claude, Some(Some(named)))
+            .await
+            .expect_err(&format!("{named} refused"));
+        assert_eq!(err.status(), StatusCode::BAD_REQUEST, "{named}");
+        assert!(err.body().to_string().contains(wanted), "{named}: {}", err.body());
+    }
+    assert_eq!(cfg.lock().unwrap().starts.len(), starts_before, "no refused start reached the provider");
+
+    // 6. Codex takes its own accounts the same way.
+    let codex_started = start_on(&state, &repo_dir, Source::Codex, Some(Some("Codex key")))
+        .await
+        .expect("codex start on its account");
+    assert_eq!(
+        codex_started.account,
+        Some(AgentAccount {
+            id: Some(codex.id.clone()),
+            name: "Codex key".to_string(),
+        })
+    );
+    assert_eq!(
+        cfg.lock().unwrap().starts.last().map(|s| s.account.clone()),
+        Some(AccountChoice::Account(codex.id.clone()))
+    );
+
+    // 7. An ACP agent runs on its own configuration: no named account, `null` is no choice.
+    let acp = account_pick(&state.drive, Source::Acp, Some(Some(gateway.id.as_str())))
+        .await
+        .expect_err("acp refuses an account");
+    assert_eq!(acp.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(account_pick(&state.drive, Source::Acp, Some(None)).await.expect("null"), AccountPick::Local);
+    assert_eq!(account_pick(&state.drive, Source::Acp, None).await.expect("absent"), AccountPick::Unset);
+
+    // 8. list_accounts names every account by id and name, and where an unnamed start goes.
+    accounts
+        .set_default(Some(gateway.id.as_str()), AccountProvider::Claude)
+        .await
+        .expect("default account");
+    let listed = list_agent_accounts(State(state.clone()), caller_of("boss"))
+        .await
+        .expect("list accounts")
+        .0;
+    assert_eq!(listed.accounts.len(), 5);
+    assert!(listed
+        .accounts
+        .iter()
+        .any(|a| a.id == gateway.id && a.name == "Opencolo Deepseek" && a.provider == AccountProvider::Claude));
+    assert!(listed
+        .accounts
+        .iter()
+        .any(|a| a.id == codex.id && a.provider == AccountProvider::Codex));
+    assert_eq!(listed.defaults.get("claude"), Some(&gateway_named));
+    assert_eq!(listed.defaults.get("codex"), Some(&AgentAccount::local()));
+    // Both place with New Session's stored default model, so the default
+    // list_accounts names is where a start naming no account goes.
+    state
+        .drive
+        .composer
+        .update(
+            Source::Claude,
+            ModelRule::NAMED,
+            None,
+            &ComposerChoice {
+                model: Optional(Some("opus".to_string())),
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("stored default model");
+    let listed = list_agent_accounts(State(state.clone()), caller_of("boss"))
+        .await
+        .expect("list accounts")
+        .0;
+    let absent = start_on(&state, &repo_dir, Source::Claude, None)
+        .await
+        .expect("start naming no account");
+    assert_eq!(absent.model.as_deref(), Some("opus"));
+    assert_eq!(absent.account.as_ref(), listed.defaults.get("claude"));
+    let encoded = serde_json::to_string(&listed).expect("encode");
+    assert!(secrets.iter().all(|secret| !encoded.contains(secret)), "{encoded}");
+    assert!(!encoded.contains("ANTHROPIC_") && !encoded.contains("gateway.invalid"), "{encoded}");
+
+    // 9. An account labelled "local" is reached by its id and shown by its own
+    //    label and id; the name "local" is then ambiguous and refused.
+    let labelled = accounts
+        .create("Local", AccountProvider::Claude, env("ANTHROPIC_AUTH_TOKEN=labelled-local-secret"))
+        .await
+        .expect("account labelled local");
+    let err = start_on(&state, &repo_dir, Source::Claude, Some(Some("local")))
+        .await
+        .expect_err("\"local\" is ambiguous");
+    assert_eq!(err.status(), StatusCode::BAD_REQUEST);
+    assert!(err.body().to_string().contains(&labelled.id), "{}", err.body());
+    let started = start_on(&state, &repo_dir, Source::Claude, Some(Some(labelled.id.as_str())))
+        .await
+        .expect("start on the account labelled local");
+    assert_eq!(
+        started.account,
+        Some(AgentAccount {
+            id: Some(labelled.id.clone()),
+            name: "Local".to_string(),
+        })
+    );
+    {
+        let guard = cfg.lock().unwrap();
+        let spawned = guard.starts.last().expect("start");
+        assert_eq!(spawned.account, AccountChoice::Account(labelled.id.clone()));
+        assert!(
+            spawned.text.contains(&format!(" account=\"Local\" account-id=\"{}\"", labelled.id)),
+            "{}",
+            spawned.text
+        );
+    }
+    let local = start_on(&state, &repo_dir, Source::Claude, Some(None))
+        .await
+        .expect("null is still the local login");
+    assert_eq!(local.account, Some(AgentAccount::local()));
+}
+
 #[tokio::test]
 async fn start_session_defaults_to_auto_never_inherits_dangerous_default_and_audits_provenance() {
     let (dir, state, cfg) = build_harness();
@@ -2323,13 +2662,7 @@ async fn start_session_defaults_to_auto_never_inherits_dangerous_default_and_aud
             cwd: repo_dir.to_string_lossy().into_owned(),
             initial_prompt: "do work without explicit permission".to_string(),
             source: Some(Source::Claude),
-            acp_agent: None,
-            title: None,
-            model: None,
-            effort: None,
-            permission: None,
-            report_to: None,
-            idempotency_key: None,
+            ..Default::default()
         }),
     )
     .await
@@ -2364,13 +2697,7 @@ async fn start_session_defaults_to_auto_never_inherits_dangerous_default_and_aud
             cwd: repo_dir.to_string_lossy().into_owned(),
             initial_prompt: "codex omitted".to_string(),
             source: Some(Source::Codex),
-            acp_agent: None,
-            title: None,
-            model: None,
-            effort: None,
-            permission: None,
-            report_to: None,
-            idempotency_key: None,
+            ..Default::default()
         }),
     )
     .await
@@ -2387,13 +2714,8 @@ async fn start_session_defaults_to_auto_never_inherits_dangerous_default_and_aud
             cwd: repo_dir.to_string_lossy().into_owned(),
             initial_prompt: "claude explicit".to_string(),
             source: Some(Source::Claude),
-            acp_agent: None,
-            title: None,
-            model: None,
-            effort: None,
             permission: Some("bypassPermissions".to_string()),
-            report_to: None,
-            idempotency_key: None,
+            ..Default::default()
         }),
     )
     .await
@@ -2409,13 +2731,8 @@ async fn start_session_defaults_to_auto_never_inherits_dangerous_default_and_aud
             cwd: repo_dir.to_string_lossy().into_owned(),
             initial_prompt: "codex explicit".to_string(),
             source: Some(Source::Codex),
-            acp_agent: None,
-            title: None,
-            model: None,
-            effort: None,
             permission: Some("danger-full-access".to_string()),
-            report_to: None,
-            idempotency_key: None,
+            ..Default::default()
         }),
     )
     .await
@@ -2434,12 +2751,7 @@ async fn start_session_defaults_to_auto_never_inherits_dangerous_default_and_aud
             initial_prompt: "agy omitted".to_string(),
             source: Some(Source::Acp),
             acp_agent: Some("agy".to_string()),
-            title: None,
-            model: None,
-            effort: None,
-            permission: None,
-            report_to: None,
-            idempotency_key: None,
+            ..Default::default()
         }),
     )
     .await
@@ -2456,12 +2768,7 @@ async fn start_session_defaults_to_auto_never_inherits_dangerous_default_and_aud
             initial_prompt: "gemini omitted".to_string(),
             source: Some(Source::Acp),
             acp_agent: Some("gemini".to_string()),
-            title: None,
-            model: None,
-            effort: None,
-            permission: None,
-            report_to: None,
-            idempotency_key: None,
+            ..Default::default()
         }),
     )
     .await
@@ -2478,12 +2785,7 @@ async fn start_session_defaults_to_auto_never_inherits_dangerous_default_and_aud
             initial_prompt: "minimal omitted".to_string(),
             source: Some(Source::Acp),
             acp_agent: Some("minimal".to_string()),
-            title: None,
-            model: None,
-            effort: None,
-            permission: None,
-            report_to: None,
-            idempotency_key: None,
+            ..Default::default()
         }),
     )
     .await
@@ -2500,12 +2802,8 @@ async fn start_session_defaults_to_auto_never_inherits_dangerous_default_and_aud
             initial_prompt: "agy explicit turbo".to_string(),
             source: Some(Source::Acp),
             acp_agent: Some("agy".to_string()),
-            title: None,
-            model: None,
-            effort: None,
             permission: Some("turbo".to_string()),
-            report_to: None,
-            idempotency_key: None,
+            ..Default::default()
         }),
     )
     .await

@@ -20,9 +20,9 @@ use droppen_sessions::attention::seen::key_of;
 use droppen_sessions::Source;
 
 use super::routes::{
-    AGENTS_LIST_PATH, AGENTS_PENDING_PATH, AGENTS_PERMISSIONS_ANSWER_PATH, AGENTS_QUESTIONS_ANSWER_PATH,
-    AGENTS_QUEUE_CANCEL_PATH, AGENTS_SEND_PATH, AGENTS_SESSIONS_ARCHIVE_PATH, AGENTS_SESSIONS_PATH,
-    AGENTS_SESSIONS_UNARCHIVE_PATH, AGENTS_TRANSCRIPT_QUERY_PATH,
+    AGENTS_ACCOUNTS_PATH, AGENTS_LIST_PATH, AGENTS_PENDING_PATH, AGENTS_PERMISSIONS_ANSWER_PATH,
+    AGENTS_QUESTIONS_ANSWER_PATH, AGENTS_QUEUE_CANCEL_PATH, AGENTS_SEND_PATH, AGENTS_SESSIONS_ARCHIVE_PATH,
+    AGENTS_SESSIONS_PATH, AGENTS_SESSIONS_UNARCHIVE_PATH, AGENTS_TRANSCRIPT_QUERY_PATH,
 };
 
 /// Domain-separated token prefix, distinct from `rh-notify`'s `rhn1`.
@@ -91,7 +91,7 @@ pub fn is_agents_request(method: &Method, path: &str) -> bool {
     if method == Method::GET
         && matches!(
             path,
-            AGENTS_LIST_PATH | AGENTS_TRANSCRIPT_QUERY_PATH | AGENTS_PENDING_PATH
+            AGENTS_LIST_PATH | AGENTS_TRANSCRIPT_QUERY_PATH | AGENTS_PENDING_PATH | AGENTS_ACCOUNTS_PATH
         )
     {
         return true;
@@ -232,6 +232,7 @@ mod tests {
         assert!(is_agents_request(&Method::GET, "/api/agents/transcript"));
         assert!(is_agents_request(&Method::POST, "/api/agents/sessions"));
         assert!(is_agents_request(&Method::GET, "/api/agents/pending"));
+        assert!(is_agents_request(&Method::GET, "/api/agents/accounts"));
         assert!(is_agents_request(&Method::POST, "/api/agents/permissions/answer"));
         assert!(is_agents_request(&Method::POST, "/api/agents/questions/answer"));
         assert!(is_agents_request(&Method::POST, "/api/agents/queue/cancel"));
@@ -249,6 +250,7 @@ mod tests {
         assert!(!is_agents_request(&Method::POST, "/api/agents/transcript"));
         assert!(!is_agents_request(&Method::GET, "/api/agents/sessions"));
         assert!(!is_agents_request(&Method::POST, "/api/agents/pending"));
+        assert!(!is_agents_request(&Method::POST, "/api/agents/accounts"));
         assert!(!is_agents_request(&Method::GET, "/api/agents/permissions/answer"));
         assert!(!is_agents_request(&Method::GET, "/api/agents/questions/answer"));
         assert!(!is_agents_request(&Method::GET, "/api/agents/unknown/abc/transcript"));

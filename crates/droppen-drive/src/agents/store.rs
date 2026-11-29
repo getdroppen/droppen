@@ -29,12 +29,53 @@ pub struct AgentSessionMeta {
     /// Claude CLI peer name (`@name`), when discovered at launch time.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_name: Option<String>,
+    /// The login the session was launched under; absent for an ACP agent,
+    /// which runs on its own configuration.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account: Option<AgentAccount>,
     /// Effective permission mode the session was launched with, if any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub permission: Option<String>,
     /// How `permission` was chosen (`explicit` or `default`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub permission_source: Option<String>,
+}
+
+/// Which login a `start_session` launch runs under: the account's id and
+/// display name, never anything of its credential.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentAccount {
+    /// Stored account uuid; `null` is the CLI's own local login.
+    pub id: Option<String>,
+    /// The account's label, or [`LOCAL_ACCOUNT`] for the CLI's own login.
+    pub name: String,
+}
+
+/// What `start_session` takes for, and its records call, the CLI's own login.
+pub const LOCAL_ACCOUNT: &str = "local";
+
+/// How the envelope and the audit log name the CLI's own login: in brackets,
+/// so that a stored account somebody labelled `local` is never mistaken for it.
+pub const LOCAL_LOGIN_MARKER: &str = "(local login)";
+
+impl AgentAccount {
+    /// The CLI's own login.
+    pub fn local() -> Self {
+        Self {
+            id: None,
+            name: LOCAL_ACCOUNT.to_string(),
+        }
+    }
+
+    /// `name (id)` for a stored account, [`LOCAL_LOGIN_MARKER`] for the CLI's
+    /// own login: how the audit log names it.
+    pub fn describe(&self) -> String {
+        match &self.id {
+            Some(id) => format!("{} ({id})", self.name),
+            None => LOCAL_LOGIN_MARKER.to_string(),
+        }
+    }
 }
 
 /// The per-instance SQLite database backing agent lineage and audit logs.
@@ -121,6 +162,10 @@ mod tests {
             created_at: "2026-11-28T18:00:00.000Z".to_string(),
             cwd: Some("/repo".to_string()),
             agent_name: Some("worker-a".to_string()),
+            account: Some(AgentAccount {
+                id: Some("56a10c00-5833-481a-8964-6c1ae60d0f75".to_string()),
+                name: "Gateway".to_string(),
+            }),
             permission: Some("bypassPermissions".to_string()),
             permission_source: Some("explicit".to_string()),
         };
