@@ -39,7 +39,7 @@ const AGY_MODELS = {
     { id: "accept-edits", label: "Accept edits" },
     { id: "auto", label: "Auto" },
     { id: "plan", label: "Plan" },
-    { id: "turbo", label: "Turbo", description: "Runs the agent with its own skip-all-permissions flag: every tool call, terminal commands included, goes ahead unasked", dangerous: true },
+    { id: "turbo", label: "Turbo", description: "Restarts this session's agent with its skip-all-permissions flag and its most permissive mode: every tool call, terminal commands included, goes ahead unasked. Switching it on or off restarts the agent, which stops its background tasks", dangerous: true },
   ],
   defaultPermission: "default",
 };
@@ -81,8 +81,8 @@ const row = (over: Partial<TranscriptItem>): TranscriptItem => ({
 const TRACE: TranscriptItem[] = [
   row({
     role: "system",
-    text: "Turbo on: this session's agent runs with --dangerously-skip-permissions",
-    turbo: { on: true, flag: "--dangerously-skip-permissions" },
+    text: "Turbo on: this session's agent runs with --dangerously-skip-permissions + mode auto",
+    turbo: { on: true, flag: "--dangerously-skip-permissions", mode: "auto" },
   }),
   row({ kind: "tool_use", toolName: "shell", text: "rm -rf build", toolUseId: "call-rm", detail: "rm -rf build" }),
   row({ role: "assistant", text: "Done." }),
