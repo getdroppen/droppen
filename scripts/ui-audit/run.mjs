@@ -86,6 +86,7 @@ const runDesktopApp = which === "both" || which === "desktop-app";
 const runSessionList = which === "both" || which === "session-list";
 const runUpdates = which === "both" || which === "updates";
 const runAcpPermission = which === "both" || which === "acp-permission";
+const runStructuredMessages = which === "both" || which === "structured-messages";
 
 await fs.mkdir(out, { recursive: true });
 
@@ -2045,6 +2046,72 @@ async function auditAcpPermission(theme, view, context) {
   await page.close();
 }
 
+/**
+ * Structured user-role messages (`?fixture=structured-messages`):
+ * verifies all 3 structured message types (dont-do `<decision>`, peer
+ * `<cross-session-message>`, `#743` `kind="status"` receipt) render cleanly on
+ * desktop and mobile with zero horizontal overflow, proper sender labels (never
+ * "USER"), clickable decision link, and working "view raw" toggle.
+ */
+async function auditStructuredMessages(theme, view, context) {
+  const page = await context.newPage();
+  const fail = (id, actual, expected) => failures.push({ theme, viewport: view.name, fixture: "structured-messages", id, actual, expected });
+  await page.goto(`${base}ui-audit/index.html?fixture=structured-messages&lang=zh-CN&theme=${theme}`);
+  await page.evaluate(() => document.fonts.ready);
+  await page.waitForSelector('[data-structured-message="decision"]');
+  await page.waitForTimeout(150);
+
+  const root = page.locator("[data-fixture-root]");
+  await snap(root, { path: `${out}/structured-messages-${theme}-${view.name}.png`, animations: "disabled" });
+
+  const initial = await page.evaluate(() => {
+    const structured = [...document.querySelectorAll("[data-structured-message]")];
+    const senderLabels = structured.map((el) => el.querySelector("[data-label]")?.textContent?.trim() ?? null);
+    const link = document.querySelector('[data-structured-message="decision"] a[href]');
+    const overflow = document.documentElement.scrollWidth - window.innerWidth;
+    return {
+      overflow,
+      kinds: structured.map((el) => el.getAttribute("data-structured-message")),
+      senderLabels,
+      decisionLink: link ? { href: link.getAttribute("href"), target: link.getAttribute("target") } : null,
+      rawCountBefore: document.querySelectorAll("[data-raw-source]").length,
+    };
+  });
+
+  const toggle = page.locator('[data-structured-message="decision"] button[aria-expanded]').first();
+  await toggle.click();
+  await page.waitForSelector('[data-structured-message="decision"] [data-raw-source]');
+  const expanded = await page.evaluate(() => ({
+    rawText: document.querySelector('[data-structured-message="decision"] [data-raw-source]')?.textContent ?? null,
+    overflowAfterExpand: document.documentElement.scrollWidth - window.innerWidth,
+  }));
+  await snap(page.locator('[data-audit-row="decision"]'), {
+    path: `${out}/structured-messages-raw-open-${theme}-${view.name}.png`,
+    animations: "disabled",
+  });
+  await toggle.click();
+
+  results.push({ mode: "structured-messages", theme, viewport: view.name, initial, expanded });
+  if (initial.overflow > 1) fail("structured-messages.overflow", initial.overflow, "<= 1px");
+  if (expanded.overflowAfterExpand > 1) fail("structured-messages.overflow-raw", expanded.overflowAfterExpand, "<= 1px");
+  if (initial.kinds.join(",") !== "decision,cross-session,status,status") {
+    fail("structured-messages.kinds", initial.kinds, "decision,cross-session,status,status");
+  }
+  if (initial.senderLabels.some((label) => label === "USER")) {
+    fail("structured-messages.sender-not-user", initial.senderLabels, "no structured message labelled USER");
+  }
+  if (!initial.decisionLink?.href?.startsWith("https://") || initial.decisionLink.target !== "_blank") {
+    fail("structured-messages.decision-link", initial.decisionLink, "clickable https link with target=_blank");
+  }
+  if (initial.rawCountBefore !== 0) {
+    fail("structured-messages.raw-collapsed", initial.rawCountBefore, "0 expanded raw blocks initially");
+  }
+  if (!expanded.rawText?.includes("<decision")) {
+    fail("structured-messages.raw-expand", expanded.rawText, "raw <decision> XML shown when toggled");
+  }
+  await page.close();
+}
+
 try {
   if (liveUrl) {
     for (const view of views) await auditLive(view);
@@ -2075,6 +2142,7 @@ try {
             if (runSessionList) await auditSessionList(theme, view, context);
             if (runUpdates) await auditUpdates(theme, view, context);
             if (runAcpPermission) await auditAcpPermission(theme, view, context);
+            if (runStructuredMessages) await auditStructuredMessages(theme, view, context);
           } finally {
             await context.close();
           }

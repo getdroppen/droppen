@@ -468,3 +468,15 @@ test("a user turn is untouched by any of this", () => {
   const runs = bubbleRuns(chunkItems([text("user", "fix CI"), said("claude-opus-5", { text: "on it" })]));
   assert.deepEqual(runs.map((r) => [r.role, r.model]), [["user", null], ["assistant", "claude-opus-5"]]);
 });
+
+test("structured API deliveries stand outside USER bubbles in bubble mode", () => {
+  const decision = text("user", '<decision issue="DD-1"><question>Ship it?</question><choice>Yes</choice></decision>');
+  const cross = text("user", '<cross-session-message from="claude/a" from-name="peer">\n\nHi\n</cross-session-message>');
+  const status = text("user", '<cross-session-message from="droppen" from-name="Droppen" kind="status" event="turn_end">\n\n[status] done\n</cross-session-message>');
+  const human = text("user", "regular human message");
+  const runs = bubbleRuns(chunkItems([decision, cross, status, human]));
+  assert.deepEqual(
+    runs.map((r) => r.role),
+    ["system", "system", "system", "user"],
+  );
+});

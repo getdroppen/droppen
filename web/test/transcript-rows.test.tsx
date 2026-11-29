@@ -610,11 +610,58 @@ test("a cross-session message names its sender instead of showing its envelope",
       item={item({
         kind: "text",
         role: "user",
-        text: '<cross-session-message from="uds:/tmp/ff.sock" from-name="droppen-ff">\n\nRun the soak again.\n</cross-session-message>',
+        text: '<cross-session-message from="uds:/tmp/ff.sock" from-name="droppen-ff" hop="2">\n\nRun the soak again.\n</cross-session-message>',
       })}
     />,
   );
   assert.doesNotMatch(html, /&lt;cross-session-message/);
+  assert.doesNotMatch(html, />USER</);
   assert.match(html, /cross-session message from droppen-ff/);
+  assert.match(html, /uds:\/tmp\/ff\.sock/);
+  assert.match(html, /hop 2/);
   assert.match(html, /Run the soak again\./);
+  assert.match(html, /view raw/);
+});
+
+test("a standalone <decision> receipt renders as a card with external delivery sender and clickable link", () => {
+  const raw = `<decision id="dec-1" issue="DD-473" answered_by="user" answered_at="2026-11-29T12:56:39.421Z">
+  <question>Pick gateway owner</question>
+  <choice>apex-edge-gateway-d5</choice>
+  <reply>Line one
+Line two</reply>
+  <worker_or_pr>steward (PR #744)</worker_or_pr>
+  <link>https://dont-do-production.up.railway.app/all?todo=abc</link>
+</decision>`;
+  const html = draw(<ItemBlock item={item({ kind: "text", role: "user", text: raw })} />);
+  assert.doesNotMatch(html, />USER</, "API-delivered decision must never be labelled USER");
+  assert.match(html, /data-structured-message="decision"/);
+  assert.match(html, /external delivery/);
+  assert.match(html, /dont-do · Owner decision/);
+  assert.match(html, /DD-473/);
+  assert.match(html, /Pick gateway owner/);
+  assert.match(html, /apex-edge-gateway-d5/);
+  assert.match(html, /Line one\nLine two/);
+  assert.match(html, /steward \(PR #744\)/);
+  assert.match(html, /<a[^>]+href="https:\/\/dont-do-production\.up\.railway\.app\/all\?todo=abc"[^>]+target="_blank"/);
+  assert.match(html, /view raw/);
+  assert.doesNotMatch(html, /data-raw-source/, "raw source starts collapsed");
+});
+
+test("a #743 status receipt renders as a compact status bar labelled by Droppen", () => {
+  const raw = `<cross-session-message from="droppen" from-name="Droppen" kind="status" event="turn_end" subject="claude/w1" subject-name="@worker-a" status="idle" sent="2026-11-29T12:00:00.000Z">
+
+[status] claude/w1 (@worker-a) finished its turn.
+last message: All checks passed.
+An automatic receipt from Droppen, not a message from the session.
+</cross-session-message>`;
+  const html = draw(<ItemBlock item={item({ kind: "text", role: "user", text: raw })} />);
+  assert.doesNotMatch(html, />USER</);
+  assert.match(html, /data-structured-message="status"/);
+  assert.match(html, /data-status-event="turn_end"/);
+  assert.match(html, /data-signal="ok"/);
+  assert.match(html, /Droppen/);
+  assert.match(html, /@worker-a/);
+  assert.match(html, /finished its turn\./);
+  assert.match(html, /All checks passed\./);
+  assert.match(html, /view raw/);
 });

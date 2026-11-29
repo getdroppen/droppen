@@ -1,4 +1,6 @@
 import type { components } from "@/api/schema";
+import { droppenNoticeOf } from "@/features/sessions/cross-session";
+import { structuredUserMessageOf } from "@/features/sessions/structured-messages";
 
 type TranscriptItem = components["schemas"]["TranscriptItem"];
 
@@ -272,6 +274,13 @@ export function bubbleRoleOf(chunk: Chunk): BubbleRole {
   // tool_result carries role "user" but is agent activity, so key on kind first.
   if (item.kind === "tool_use" || item.kind === "tool_result" || item.kind === "thinking") return "assistant";
   if (item.role === "system") return "system";
+  // Non-human deliveries (Droppen notices, decisions, status receipts, cross-session
+  // messages) stand on their own with their actual sender head instead of a USER bubble.
+  if (item.role === "user" && item.kind === "text") {
+    if (droppenNoticeOf(item.text) !== null || structuredUserMessageOf(item.text) !== null) {
+      return "system";
+    }
+  }
   return item.role === "user" ? "user" : "assistant";
 }
 

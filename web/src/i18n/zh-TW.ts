@@ -1056,4 +1056,16 @@ export const zhTW: Record<string, string> = {
   "{{device}} is offline — plugins run live on their device": "{{device}} 已離線 — 外掛在其所屬裝置上即時執行",
   "the {{name}} plugin is not available on droppen.app": "外掛 {{name}} 未在 droppen.app 上開放",
   "Turn on \"Show on droppen.app\" in Settings › Plugins on the device itself.": "請在該裝置上的「設定 › 外掛」中開啟「在 droppen.app 上顯示」。",
+  // Structured user-role messages (decision receipts, cross-session envelopes, status receipts).
+  "external delivery": "外部投遞",
+  "dont-do · Owner decision": "dont-do · 老闆決策",
+  "answered {{time}}": "作答於 {{time}}",
+  "question": "題目",
+  "selected option": "選擇項目",
+  "owner reply": "老闆回覆",
+  "worker / PR": "worker / PR",
+  "view raw": "檢視原文",
+  "hide raw": "收起原文",
+  "hop {{n}}": "hop {{n}}",
+  "last message": "最後訊息",
 };

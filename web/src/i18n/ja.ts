@@ -1057,4 +1057,16 @@ export const ja: Record<string, string> = {
   "{{device}} is offline — plugins run live on their device": "{{device}} はオフラインです — プラグインは所属デバイス上で実行されます",
   "the {{name}} plugin is not available on droppen.app": "{{name}} プラグインは droppen.app で利用できません",
   "Turn on \"Show on droppen.app\" in Settings › Plugins on the device itself.": "このデバイスの「設定 › プラグイン」で「droppen.app で表示」をオンにしてください。",
+  // Structured user-role messages (decision receipts, cross-session envelopes, status receipts).
+  "external delivery": "外部配信",
+  "dont-do · Owner decision": "dont-do · オーナー決定",
+  "answered {{time}}": "回答 {{time}}",
+  "question": "質問",
+  "selected option": "選択した項目",
+  "owner reply": "オーナーの返信",
+  "worker / PR": "worker / PR",
+  "view raw": "原文を表示",
+  "hide raw": "原文を隠す",
+  "hop {{n}}": "hop {{n}}",
+  "last message": "最後のメッセージ",
 };

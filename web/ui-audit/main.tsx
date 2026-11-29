@@ -92,6 +92,7 @@ import { applyLanguage, type LanguagePref } from "@/i18n";
 import { mountAcpPermission } from "./acp-permission";
 import { mountDesktopApp } from "./desktop-app";
 import { mountSessionList } from "./session-list";
+import { mountStructuredMessages } from "./structured-messages";
 import { mountUpdates } from "./updates";
 import { mountWelcome } from "./welcome";
 
@@ -1522,6 +1523,8 @@ if (fixture === "new-chat") {
   await mountNewChat();
 } else if (fixture === "acp-permission") {
   await mountAcpPermission(query);
+} else if (fixture === "structured-messages") {
+  await mountStructuredMessages(query);
 } else if (fixture === "session-list") {
   await mountSessionList();
 } else if (fixture === "cloud-bar") {

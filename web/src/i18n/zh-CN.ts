@@ -1056,4 +1056,16 @@ export const zhCN: Record<string, string> = {
   "{{device}} is offline — plugins run live on their device": "{{device}} 已离线 — 插件在其所属设备上实时运行",
   "the {{name}} plugin is not available on droppen.app": "插件 {{name}} 未在 droppen.app 上开放",
   "Turn on \"Show on droppen.app\" in Settings › Plugins on the device itself.": "请在该设备本地的「设置 › 插件」中开启「在 droppen.app 上显示」。",
+  // Structured user-role messages (decision receipts, cross-session envelopes, status receipts).
+  "external delivery": "外部投递",
+  "dont-do · Owner decision": "dont-do · 老板决策",
+  "answered {{time}}": "作答于 {{time}}",
+  "question": "题目",
+  "selected option": "选中选项",
+  "owner reply": "老板回复",
+  "worker / PR": "worker / PR",
+  "view raw": "查看原文",
+  "hide raw": "收起原文",
+  "hop {{n}}": "hop {{n}}",
+  "last message": "最后消息",
 };
