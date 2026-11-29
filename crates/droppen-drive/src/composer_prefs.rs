@@ -59,7 +59,7 @@ pub const MAX_SESSION_ENTRIES: usize = 300;
 const DANGEROUS_PERMISSIONS: [&str; 4] = ["bypassPermissions", "full-access", "danger-full-access", "bypass-all"];
 
 /// Whether `permission` is one of [`DANGEROUS_PERMISSIONS`].
-fn is_dangerous(permission: &str) -> bool {
+pub(crate) fn is_dangerous(permission: &str) -> bool {
     DANGEROUS_PERMISSIONS.contains(&permission)
 }
 

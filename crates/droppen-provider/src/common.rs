@@ -264,11 +264,19 @@ pub enum AnswerOutcome {
     Unreachable,
 }
 
-/// What the user chose for a tool permission prompt.
+/// What the user or an agent chose for a tool permission prompt.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PermissionReply {
     /// Select one of the options the agent offered, by its id.
     Select(String),
+    /// Reject or cancel with an explicit denial message (delivered to providers
+    /// that support custom denial text, such as Claude Code).
+    DenyWithReason {
+        /// Reject option id to record, or `None` to cancel without selecting an option.
+        option_id: Option<String>,
+        /// Custom denial message shown to the waiting agent.
+        reason: String,
+    },
     /// Cancel / decline without choosing a specific option.
     Cancel,
 }

@@ -403,6 +403,22 @@ pub const SCHEMA: &[&str] = &[
      ) STRICT;
      CREATE INDEX IF NOT EXISTS session_permissions_by_session ON session_permissions (session_id, created_ms);
      CREATE INDEX IF NOT EXISTS session_permissions_by_state ON session_permissions (state)",
+    // 13 — structured audit log for local agent-bus write operations
+    // (`droppen-agents`: start_session, send_message, answer_permission,
+    // answer_question). Instance table; pruned by age and row cap.
+    "CREATE TABLE IF NOT EXISTS agent_audit_log (
+         id             INTEGER PRIMARY KEY AUTOINCREMENT,
+         created_ms     INTEGER NOT NULL,
+         caller_ref     TEXT    NOT NULL,
+         action         TEXT    NOT NULL,
+         target_ref     TEXT,
+         request_id     TEXT,
+         summary        TEXT    NOT NULL,
+         reason         TEXT,
+         content_sha256 TEXT    NOT NULL
+     ) STRICT;
+     CREATE INDEX IF NOT EXISTS idx_agent_audit_created ON agent_audit_log (created_ms DESC);
+     CREATE INDEX IF NOT EXISTS idx_agent_audit_target ON agent_audit_log (target_ref, created_ms DESC)",
 ];
 
 /// Bring `conn` up to the newest step, and say nothing if it is already there.
@@ -710,6 +726,35 @@ mod tests {
             })
             .expect("the new table exists");
         assert_eq!((questions, rotations), (0, 1));
+    }
+
+    /// Step 13 adds `agent_audit_log` to a database left at step 12 without
+    /// disturbing existing permission rows.
+    #[test]
+    fn a_database_at_step_twelve_gains_the_agent_audit_log_table() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("state.db");
+        {
+            let conn = database_at(&path, 12);
+            conn.execute(
+                "INSERT INTO session_permissions
+                     (request_id, session_id, title, options, state, created_ms, updated_ms)
+                 VALUES ('perm-1', 'sess-1', 'Bash', '[]', 'pending', 1, 1)",
+                [],
+            )
+            .expect("a permission row from step 12");
+        }
+        let db = Db::open(&path);
+        assert_eq!(db.user_version(), SCHEMA.len() as i64);
+        let (audits, perms): (i64, i64) = db
+            .read(|conn| {
+                Ok((
+                    conn.query_row("SELECT count(*) FROM agent_audit_log", [], |row| row.get(0))?,
+                    conn.query_row("SELECT count(*) FROM session_permissions", [], |row| row.get(0))?,
+                ))
+            })
+            .expect("both tables exist");
+        assert_eq!((audits, perms), (0, 1));
     }
 
     /// The release gate: the binary this one replaces must still work against
