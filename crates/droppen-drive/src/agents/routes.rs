@@ -32,7 +32,6 @@ use droppen_sessions::{
     chats_cwd, file_signature, ScopeFilter, SessionActivity, SessionScope, SessionStatus, SessionSummary, Source,
 };
 
-use crate::composer_prefs::is_dangerous;
 use crate::feed;
 use crate::idempotent::{self, Begun, Key};
 use crate::routes::{
@@ -40,10 +39,7 @@ use crate::routes::{
     DriveState,
 };
 
-use super::bus::{
-    wrap_cross_session_message, wrap_initial_agent_prompt, ThrottleError, MAX_ACTIVE_SPAWNED, MAX_ANSWERS_PER_MINUTE,
-    MAX_HOPS, MAX_STARTS_PER_HOUR,
-};
+use super::bus::{wrap_cross_session_message, wrap_initial_agent_prompt, ThrottleError, MAX_HOPS};
 use super::store::{self, AgentSessionMeta};
 use super::token::AgentsCaller;
 
@@ -321,8 +317,10 @@ pub struct ReadAgentTranscriptResponse {
 
 /// Request body of `POST /api/agents/sessions`.
 ///
-/// Intentionally omits any `permissionMode` / `permission` parameter so an
-/// agent can never escalate or bypass permissions when spawning another session.
+/// Mirrors Droppen's "New Session" UI options (`source`, `acpAgent`, `cwd`,
+/// `title`, `model`, `effort`, `permission`, `initialPrompt`). Omitted
+/// `model`/`effort`/`permission` inherit the UI's stored composer defaults for
+/// the selected CLI source.
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StartAgentSessionBody {
@@ -331,7 +329,7 @@ pub struct StartAgentSessionBody {
     /// Initial prompt wrapped in `<cross-session-message>` provenance (1..=16 KiB).
     pub initial_prompt: String,
     /// Provider source (`claude`, `codex`, `acp`). Defaults to `claude`.
-    #[serde(default)]
+    #[serde(default, alias = "provider")]
     pub source: Option<Source>,
     /// Configured ACP agent id; required when `source == acp`, refused otherwise.
     #[serde(default)]
@@ -339,12 +337,15 @@ pub struct StartAgentSessionBody {
     /// Optional display title (<= 200 characters).
     #[serde(default)]
     pub title: Option<String>,
-    /// Optional model id (validated against the provider's model rule).
+    /// Optional model id (validated against the provider's model rule; defaults to UI composer default).
     #[serde(default)]
     pub model: Option<String>,
-    /// Optional reasoning effort (validated against flag rules).
+    /// Optional reasoning effort (validated against flag rules; defaults to UI composer default).
     #[serde(default)]
     pub effort: Option<String>,
+    /// Optional permission/sandbox mode (validated against flag rules, dangerous modes allowed; defaults to UI composer default).
+    #[serde(default, alias = "permissionMode")]
+    pub permission: Option<String>,
     /// Optional session ref this session should report back to (defaults to caller ref).
     #[serde(default)]
     pub report_to: Option<String>,
@@ -375,6 +376,15 @@ pub struct StartAgentSessionResponse {
     /// Git branch, if discovered.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub git_branch: Option<String>,
+    /// Effective model id passed at launch, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// Effective reasoning effort passed at launch, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+    /// Effective permission/sandbox mode passed at launch, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub permission: Option<String>,
     /// Calling session ref recorded as creator.
     pub created_by: String,
     /// Designated reporting target ref.
@@ -1430,12 +1440,20 @@ pub async fn start_agent_session(
     let source = body
         .source
         .unwrap_or_else(|| Source::parse("claude").expect("default claude source"));
+    let model = body.model.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
+    let effort = body.effort.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
+    let permission = body
+        .permission
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
     drive.providers.check_start(source, body.acp_agent.as_deref())?;
     validate_flags(
         drive.providers.model_rule(source),
-        body.model.as_deref(),
-        body.effort.as_deref(),
-        None,
+        model.as_deref(),
+        effort.as_deref(),
+        permission.as_deref(),
     )
     .map_err(ApiError::bad_request)?;
 
@@ -1490,8 +1508,9 @@ pub async fn start_agent_session(
         initial_prompt: initial_prompt.to_string(),
         acp_agent: body.acp_agent,
         title,
-        model: body.model,
-        effort: body.effort,
+        model,
+        effort,
+        permission,
         report_to,
     };
 
@@ -1502,6 +1521,9 @@ pub async fn start_agent_session(
     let fallback_cwd = ctx.resolved_cwd.clone();
     let fallback_report_to = ctx.report_to.clone();
     let fallback_title = ctx.title.clone();
+    let fallback_model = ctx.model.clone();
+    let fallback_effort = ctx.effort.clone();
+    let fallback_permission = ctx.permission.clone();
     let namespaced = format!("agent-start:{caller_ref}:{key_raw}");
     let receipts = drive.injections.host.receipts().clone();
     let claim_key = Key {
@@ -1552,6 +1574,12 @@ pub async fn start_agent_session(
                 .or_else(|| meta.as_ref().and_then(|m| m.cwd.clone()))
                 .unwrap_or(fallback_cwd),
             git_branch: summary.and_then(|s| s.git_branch.0),
+            model: fallback_model,
+            effort: fallback_effort,
+            permission: meta
+                .as_ref()
+                .and_then(|m| m.permission.clone())
+                .or(fallback_permission),
             created_by: meta
                 .as_ref()
                 .map(|m| m.created_by.clone())
@@ -1578,6 +1606,7 @@ struct StartSessionCtx {
     title: Option<String>,
     model: Option<String>,
     effort: Option<String>,
+    permission: Option<String>,
     report_to: String,
 }
 
@@ -1624,27 +1653,38 @@ async fn execute_start_session(
     let drive = &ctx.state.drive;
     let caller_ref = ctx.caller.key();
 
-    // Non-escalation rule: inherit caller's permission mode ONLY when same
-    // source (and matching ACP agent id whenever either side names one),
-    // valid, and strictly non-dangerous. Never inherit bypass modes.
-    let caller_acp_agent = ctx.caller_summary.as_ref().and_then(|s| s.acp_agent.as_deref());
-    let same_provider_and_agent = ctx.source == ctx.caller.source()
-        && ((ctx.acp_agent.is_none() && caller_acp_agent.is_none())
-            || caller_acp_agent == ctx.acp_agent.as_deref());
-    let inherited_permission = if same_provider_and_agent {
-        drive
-            .composer
-            .session(ctx.caller.source(), ctx.caller.id())
-            .and_then(|choice| choice.permission.0)
-            .filter(|perm| {
-                !perm.is_empty() && droppen_provider::models::valid_permission(perm) && !is_dangerous(perm)
-            })
+    // Full-featured parity with Droppen's New Session UI: any valid permission
+    // mode (including dangerous modes) is accepted when explicitly provided, and
+    // omitted model/effort/permission fall back to the UI's stored composer
+    // defaults for CLI sources (ACP agents use their own per-agent defaults).
+    let model_rule = drive.providers.model_rule(ctx.source);
+    let ui_default = if ctx.acp_agent.is_none() {
+        drive.composer.read().await.defaults.get(ctx.source.as_str()).cloned()
     } else {
         None
     };
+    let effective_model = ctx.model.or_else(|| {
+        ui_default
+            .as_ref()
+            .and_then(|d| d.model.0.clone())
+            .filter(|m| !m.is_empty() && model_rule.admits(m))
+    });
+    let effective_effort = ctx.effort.or_else(|| {
+        ui_default
+            .as_ref()
+            .and_then(|d| d.effort.0.clone())
+            .filter(|e| !e.is_empty() && validate_flags(model_rule, None, Some(e), None).is_ok())
+    });
+    let effective_permission = ctx.permission.or_else(|| {
+        ui_default
+            .as_ref()
+            .and_then(|d| d.permission.0.clone())
+            .filter(|p| !p.is_empty() && droppen_provider::models::valid_permission(p))
+    });
 
     let all_meta = store::all_meta(&drive.paths);
     let active_created = count_active_spawned(drive, &caller_ref, &ctx.owned_sessions, &all_meta).await;
+    let limits = drive.agents.limits();
 
     let mut reservation = drive
         .agents
@@ -1652,22 +1692,34 @@ async fn execute_start_session(
         .map_err(|err| match err {
             ThrottleError::StartRateLimited => ApiError::new(
                 StatusCode::TOO_MANY_REQUESTS,
-                format!("start_session hourly limit ({MAX_STARTS_PER_HOUR}/hour) reached"),
+                format!(
+                    "start_session hourly limit ({}/hour) reached",
+                    limits.max_starts_per_hour.unwrap_or(0)
+                ),
             ),
             ThrottleError::ActiveSpawnLimitExceeded => ApiError::new(
                 StatusCode::TOO_MANY_REQUESTS,
-                format!("active spawned session limit ({MAX_ACTIVE_SPAWNED}) reached"),
+                format!(
+                    "active spawned session limit ({}) reached",
+                    limits.max_active_spawned.unwrap_or(0)
+                ),
             ),
             _ => ApiError::new(StatusCode::TOO_MANY_REQUESTS, "start_session rate limit reached"),
         })?;
 
     let from_name = sender_display_name(&ctx.caller, ctx.caller_summary.as_ref());
-    let wrapped = wrap_initial_agent_prompt(&caller_ref, &from_name, &ctx.report_to, &ctx.initial_prompt);
+    let wrapped = wrap_initial_agent_prompt(
+        &caller_ref,
+        &from_name,
+        &ctx.report_to,
+        effective_permission.as_deref(),
+        &ctx.initial_prompt,
+    );
 
     let options = SendOptions {
-        model: ctx.model,
-        effort: ctx.effort,
-        permission: inherited_permission.clone(),
+        model: effective_model.clone(),
+        effort: effective_effort.clone(),
+        permission: effective_permission.clone(),
         use_default_account: true,
         message_id: qid,
         acp_agent: ctx.acp_agent,
@@ -1694,10 +1746,10 @@ async fn execute_start_session(
             tracing::warn!(session = %id, %error, "agents: cannot set title on spawned session");
         }
     }
-    if let Some(permission) = inherited_permission.as_deref() {
+    if let Some(permission) = effective_permission.as_deref() {
         if let Err(error) = drive
             .composer
-            .record_start_permission(ctx.source, drive.providers.model_rule(ctx.source), &id, permission)
+            .record_start_permission(ctx.source, model_rule, &id, permission)
             .await
         {
             tracing::warn!(session = %id, %error, "agents: cannot record start permission on spawned session");
@@ -1746,19 +1798,28 @@ async fn execute_start_session(
             created_at,
             cwd: Some(ctx.resolved_cwd.clone()),
             agent_name: agent_name.clone(),
+            permission: effective_permission.clone(),
         },
     );
     reservation.commit();
 
+    let perm_label = effective_permission.as_deref().unwrap_or("default");
+    let audit_payload = format!(
+        "source={}\ncwd={}\npermission={perm_label}\nprompt={}",
+        ctx.source, ctx.resolved_cwd, ctx.initial_prompt
+    );
     store::record_audit(
         &drive.paths,
         &caller_ref,
         "start_session",
         Some(&session_ref),
         None,
-        &format!("started {} session in {}", ctx.source, ctx.resolved_cwd),
+        &format!(
+            "started {} session in {} (permission={perm_label})",
+            ctx.source, ctx.resolved_cwd
+        ),
         None,
-        &ctx.initial_prompt,
+        &audit_payload,
     );
     ctx.state.global.request_refresh(Some((ctx.source, &id)));
 
@@ -1770,6 +1831,9 @@ async fn execute_start_session(
         title: ctx.title.or(discovered_title),
         cwd: ctx.resolved_cwd,
         git_branch,
+        model: effective_model,
+        effort: effective_effort,
+        permission: effective_permission,
         created_by: caller_ref,
         report_to: ctx.report_to,
         duplicate: false,
@@ -2054,13 +2118,14 @@ pub async fn answer_agent_permission(
         (false, reject_id)
     };
 
+    let answer_cap = drive.agents.limits().max_answers_per_minute.unwrap_or(0);
     let reservation = drive
         .agents
         .reserve_answer(&caller_ref, Instant::now())
         .map_err(|_| {
             ApiError::new(
                 StatusCode::TOO_MANY_REQUESTS,
-                format!("agent answer rate limit ({MAX_ANSWERS_PER_MINUTE}/minute) reached"),
+                format!("agent answer rate limit ({answer_cap}/minute) reached"),
             )
         })?;
 
@@ -2234,13 +2299,14 @@ pub async fn answer_agent_question(
     });
     questions::check_answer_size(&delivered_answer).map_err(ApiError::bad_request)?;
 
+    let answer_cap = drive.agents.limits().max_answers_per_minute.unwrap_or(0);
     let reservation = drive
         .agents
         .reserve_answer(&caller_ref, Instant::now())
         .map_err(|_| {
             ApiError::new(
                 StatusCode::TOO_MANY_REQUESTS,
-                format!("agent answer rate limit ({MAX_ANSWERS_PER_MINUTE}/minute) reached"),
+                format!("agent answer rate limit ({answer_cap}/minute) reached"),
             )
         })?;
 

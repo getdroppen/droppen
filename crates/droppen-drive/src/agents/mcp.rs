@@ -210,7 +210,7 @@ struct ReadSessionArgs {
 struct StartSessionArgs {
     cwd: String,
     initial_prompt: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, alias = "provider", skip_serializing_if = "Option::is_none")]
     source: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     acp_agent: Option<String>,
@@ -220,6 +220,8 @@ struct StartSessionArgs {
     model: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     effort: Option<String>,
+    #[serde(default, alias = "permissionMode", skip_serializing_if = "Option::is_none")]
+    permission: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     report_to: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -604,7 +606,7 @@ fn tool_definitions() -> Vec<ToolDef> {
         },
         ToolDef {
             name: "start_session",
-            description: "Start a new Droppen-managed AI session in an existing directory. Initial prompt is wrapped with agent provenance; permissions never escalate and bypass modes are never enabled.",
+            description: "Start a new Droppen-managed AI session in an existing directory with full New Session options (source/provider, acpAgent, title, model, effort, permission mode including dangerous modes). Omitted model/effort/permission fall back to Droppen's UI composer defaults; initial prompt is wrapped with agent lineage provenance and audited.",
             input_schema: json!({
                 "type": "object",
                 "required": ["cwd", "initialPrompt"],
@@ -614,8 +616,9 @@ fn tool_definitions() -> Vec<ToolDef> {
                     "source": { "type": "string", "enum": ["claude", "codex", "acp"], "description": "Provider to launch (default 'claude')." },
                     "acpAgent": { "type": "string", "description": "Configured ACP agent id (required when source is 'acp'; forbidden otherwise)." },
                     "title": { "type": "string", "description": "Optional custom display title (max 200 chars)." },
-                    "model": { "type": "string", "description": "Optional model id." },
-                    "effort": { "type": "string", "description": "Optional reasoning effort." },
+                    "model": { "type": "string", "description": "Optional model id (defaults to UI composer default for the provider)." },
+                    "effort": { "type": "string", "description": "Optional reasoning effort (defaults to UI composer default for the provider)." },
+                    "permission": { "type": "string", "description": "Optional permission/sandbox mode (e.g. 'acceptEdits', 'auto', 'plan', 'dontAsk', 'bypassPermissions', 'read-only', 'full-access', 'danger-full-access', 'bypass-all', or an ACP agent permission mode id; defaults to UI composer default for the provider)." },
                     "reportTo": { "type": "string", "description": "Optional session ref the new session should report back to (defaults to caller ref)." },
                     "idempotencyKey": { "type": "string", "description": "Optional caller-scoped idempotency key to prevent duplicate starts on retries." }
                 }
@@ -957,10 +960,11 @@ mod tests {
                 "answer_question",
             ]
         );
-        // Verify start_session schema never exposes permissionMode.
+        // Verify start_session schema exposes full New Session options including permission.
         let start_props = &tools[3]["inputSchema"]["properties"];
-        assert!(start_props.get("permissionMode").is_none());
-        assert!(start_props.get("permission").is_none());
+        assert!(start_props.get("permission").is_some());
+        assert!(start_props.get("model").is_some());
+        assert!(start_props.get("effort").is_some());
 
         for (offset, line) in lines[3..9].iter().enumerate() {
             let idx = offset + 3;

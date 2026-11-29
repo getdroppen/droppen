@@ -993,6 +993,7 @@ async fn list_agents_paginates_over_60_sessions_and_annotates_pending_and_lineag
             created_at: "2026-10-10T00:00:00.000Z".to_string(),
             cwd: Some("/repo".to_string()),
             agent_name: None,
+            permission: None,
         },
     );
 
@@ -1166,7 +1167,8 @@ async fn start_session_enforces_permission_non_escalation_cwd_idempotency_quotas
         "2026-10-10T00:00:00.000Z",
     );
 
-    // 1. Caller running under bypassPermissions -> new session MUST NOT inherit it!
+    // 1. Explicit dangerous permission mode is allowed regardless of caller's own mode,
+    //    recorded in composer_prefs, lineage meta, initial prompt envelope, and audit log.
     state
         .drive
         .composer
@@ -1175,12 +1177,14 @@ async fn start_session_enforces_permission_non_escalation_cwd_idempotency_quotas
             ModelRule::NAMED,
             Some("boss"),
             &ComposerChoice {
-                permission: Optional(Some("bypassPermissions".to_string())),
+                model: Optional(Some("opus".to_string())),
+                effort: Optional(Some("medium".to_string())),
+                permission: Optional(Some("plan".to_string())),
                 ..Default::default()
             },
         )
         .await
-        .expect("set dangerous");
+        .expect("set caller/ui defaults");
 
     let started = start_agent_session(
         State(state.clone()),
@@ -1193,6 +1197,7 @@ async fn start_session_enforces_permission_non_escalation_cwd_idempotency_quotas
             title: Some("Service audit".to_string()),
             model: Some("sonnet".to_string()),
             effort: Some("high".to_string()),
+            permission: Some("bypassPermissions".to_string()),
             report_to: None,
             idempotency_key: Some("job-001".to_string()),
         }),
@@ -1204,13 +1209,36 @@ async fn start_session_enforces_permission_non_escalation_cwd_idempotency_quotas
     assert_eq!(started.created_by, "claude/boss");
     assert_eq!(started.report_to, "claude/boss");
     assert_eq!(started.title.as_deref(), Some("Service audit"));
+    assert_eq!(started.model.as_deref(), Some("sonnet"));
+    assert_eq!(started.effort.as_deref(), Some("high"));
+    assert_eq!(started.permission.as_deref(), Some("bypassPermissions"));
     assert!(!started.duplicate);
+    assert_eq!(
+        state
+            .drive
+            .composer
+            .session(Source::Claude, &started.id)
+            .and_then(|c| c.permission.0)
+            .as_deref(),
+        Some("bypassPermissions")
+    );
+    assert_eq!(
+        store::get_meta(&state.paths, Source::Claude, &started.id)
+            .and_then(|m| m.permission)
+            .as_deref(),
+        Some("bypassPermissions")
+    );
 
     {
         let guard = cfg.lock().unwrap();
         assert_eq!(guard.starts.len(), 1);
-        assert_eq!(guard.starts[0].permission, None, "bypassPermissions must never be inherited");
+        assert_eq!(
+            guard.starts[0].permission.as_deref(),
+            Some("bypassPermissions"),
+            "explicit dangerous permission mode must pass through"
+        );
         assert!(guard.starts[0].text.starts_with("<cross-session-message from=\"claude/boss\""));
+        assert!(guard.starts[0].text.contains("permission=\"bypassPermissions\""));
         assert!(guard.starts_with_created_by("claude/boss"));
     }
 
@@ -1254,6 +1282,7 @@ async fn start_session_enforces_permission_non_escalation_cwd_idempotency_quotas
             title: Some("Service audit".to_string()),
             model: Some("sonnet".to_string()),
             effort: Some("high".to_string()),
+            permission: Some("bypassPermissions".to_string()),
             report_to: None,
             idempotency_key: Some("job-001".to_string()),
         }),
@@ -1263,46 +1292,34 @@ async fn start_session_enforces_permission_non_escalation_cwd_idempotency_quotas
     .0;
     assert!(replay.duplicate);
     assert_eq!(replay.id, started.id);
+    assert_eq!(replay.permission.as_deref(), Some("bypassPermissions"));
     assert_eq!(cfg.lock().unwrap().starts.len(), 1);
 
-    // 3. Safe permission mode IS inherited for same source, NOT for a different source (codex).
-    state
-        .drive
-        .composer
-        .update(
-            Source::Claude,
-            ModelRule::NAMED,
-            Some("boss"),
-            &ComposerChoice {
-                permission: Optional(Some("plan".to_string())),
-                ..Default::default()
-            },
-        )
-        .await
-        .expect("set safe perm");
-
-    let claude_safe = start_agent_session(
+    // 3. Omitted model/effort/permission inherit UI composer defaults for the target source
+    //    (including dangerous defaults if that is the UI default), while another source with
+    //    no stored UI default uses None.
+    let claude_defaulted = start_agent_session(
         State(state.clone()),
         caller_of("boss"),
         ApiJson(StartAgentSessionBody {
             cwd: repo_dir.to_string_lossy().into_owned(),
-            initial_prompt: "plan task".to_string(),
+            initial_prompt: "use ui defaults".to_string(),
             source: Some(Source::Claude),
             acp_agent: None,
             title: None,
             model: None,
             effort: None,
+            permission: None,
             report_to: None,
             idempotency_key: None,
         }),
     )
     .await
-    .expect("claude safe")
+    .expect("claude defaulted")
     .0;
-    assert_eq!(
-        state.drive.composer.session(Source::Claude, &claude_safe.id).and_then(|c| c.permission.0).as_deref(),
-        Some("plan")
-    );
+    assert_eq!(claude_defaulted.model.as_deref(), Some("opus"));
+    assert_eq!(claude_defaulted.effort.as_deref(), Some("medium"));
+    assert_eq!(claude_defaulted.permission.as_deref(), Some("plan"));
 
     let codex_start = start_agent_session(
         State(state.clone()),
@@ -1315,6 +1332,7 @@ async fn start_session_enforces_permission_non_escalation_cwd_idempotency_quotas
             title: None,
             model: None,
             effort: None,
+            permission: Some("danger-full-access".to_string()),
             report_to: None,
             idempotency_key: None,
         }),
@@ -1323,11 +1341,35 @@ async fn start_session_enforces_permission_non_escalation_cwd_idempotency_quotas
     .expect("codex start")
     .0;
     assert_eq!(codex_start.source, Source::Codex);
+    assert_eq!(codex_start.permission.as_deref(), Some("danger-full-access"));
     {
         let guard = cfg.lock().unwrap();
+        assert_eq!(guard.starts[1].model.as_deref(), Some("opus"));
+        assert_eq!(guard.starts[1].effort.as_deref(), Some("medium"));
         assert_eq!(guard.starts[1].permission.as_deref(), Some("plan"));
-        assert_eq!(guard.starts[2].permission, None, "cross-source must not inherit claude mode");
+        assert_eq!(guard.starts[2].permission.as_deref(), Some("danger-full-access"));
     }
+
+    // Reject CLI flag injection in permission mode.
+    let bad_perm = start_agent_session(
+        State(state.clone()),
+        caller_of("boss"),
+        ApiJson(StartAgentSessionBody {
+            cwd: repo_dir.to_string_lossy().into_owned(),
+            initial_prompt: "bad flag".to_string(),
+            source: Some(Source::Claude),
+            acp_agent: None,
+            title: None,
+            model: None,
+            effort: None,
+            permission: Some("--dangerously-skip-permissions".to_string()),
+            report_to: None,
+            idempotency_key: None,
+        }),
+    )
+    .await
+    .expect_err("flag-like permission rejected");
+    assert_eq!(bad_perm.status(), StatusCode::BAD_REQUEST);
 
     // 4. Reject invalid cwds: outside home, missing dir, chats_cwd.
     for bad_cwd in [
@@ -1346,6 +1388,7 @@ async fn start_session_enforces_permission_non_escalation_cwd_idempotency_quotas
                 title: None,
                 model: None,
                 effort: None,
+                permission: None,
                 report_to: None,
                 idempotency_key: None,
             }),
@@ -1359,7 +1402,14 @@ async fn start_session_enforces_permission_non_escalation_cwd_idempotency_quotas
         );
     }
 
-    // 5. Failed spawn rolls back start quota; hourly cap triggers 429.
+    // 5. Configurable quotas: default is unlimited; once configured via AgentsLimits,
+    //    failed spawns roll back quota and exceeding the cap returns 429.
+    state.drive.agents.set_limits(crate::agents::AgentsLimits {
+        max_starts_per_hour: Some(5),
+        max_active_spawned: None,
+        max_answers_per_minute: Some(60),
+    });
+
     cfg.lock().unwrap().fail_start = true;
     for _ in 0..5 {
         let err = start_agent_session(
@@ -1373,6 +1423,7 @@ async fn start_session_enforces_permission_non_escalation_cwd_idempotency_quotas
                 title: None,
                 model: None,
                 effort: None,
+                permission: None,
                 report_to: None,
                 idempotency_key: None,
             }),
@@ -1383,8 +1434,8 @@ async fn start_session_enforces_permission_non_escalation_cwd_idempotency_quotas
     }
     cfg.lock().unwrap().fail_start = false;
 
-    // Already started 3; fill remaining 7 up to MAX_STARTS_PER_HOUR (10).
-    for i in 0..7 {
+    // Already started 3; fill remaining 2 up to configured hourly cap (5).
+    for i in 0..2 {
         start_agent_session(
             State(state.clone()),
             caller_of("boss"),
@@ -1396,36 +1447,43 @@ async fn start_session_enforces_permission_non_escalation_cwd_idempotency_quotas
                 title: None,
                 model: None,
                 effort: None,
+                permission: None,
                 report_to: None,
                 idempotency_key: None,
             }),
         )
         .await
-        .expect("within hourly quota");
+        .expect("within configured hourly quota");
     }
     let rate_err = start_agent_session(
         State(state.clone()),
         caller_of("boss"),
         ApiJson(StartAgentSessionBody {
             cwd: repo_dir.to_string_lossy().into_owned(),
-            initial_prompt: "11th".to_string(),
+            initial_prompt: "6th".to_string(),
             source: Some(Source::Claude),
             acp_agent: None,
             title: None,
             model: None,
             effort: None,
+            permission: None,
             report_to: None,
             idempotency_key: None,
         }),
     )
     .await
-    .expect_err("hourly quota exceeded");
+    .expect_err("configured hourly quota exceeded");
     assert_eq!(rate_err.status(), StatusCode::TOO_MANY_REQUESTS);
 
-    // Verify audit log recorded start_session with SHA-256.
+    // Verify audit log recorded start_session with permission and SHA-256.
     let audit = store::list_audit(&state.paths, Some("claude/spawned-1"), 10);
     let start_entry = audit.iter().find(|e| e.action == "start_session").expect("start audit");
-    assert_eq!(start_entry.content_sha256, sha256_hex(b"Audit the service"));
+    assert!(start_entry.summary.contains("permission=bypassPermissions"));
+    let expected_payload = format!(
+        "source=claude\ncwd={}\npermission=bypassPermissions\nprompt=Audit the service",
+        repo_dir.to_string_lossy()
+    );
+    assert_eq!(start_entry.content_sha256, sha256_hex(expected_payload.as_bytes()));
 }
 
 trait StartTextCheck {
@@ -1704,8 +1762,13 @@ async fn answer_question_injects_attribution_preserves_hops_and_rate_limits() {
     .expect_err("already answered");
     assert_eq!(dup.status(), StatusCode::CONFLICT);
 
-    // Verify per-minute answer rate limit (20/min -> 21st returns 429).
-    for i in 2..=MAX_ANSWERS_PER_MINUTE {
+    // Verify configurable per-minute answer rate limit (set cap to 5 -> 6th returns 429).
+    state.drive.agents.set_limits(crate::agents::AgentsLimits {
+        max_starts_per_hour: None,
+        max_active_spawned: None,
+        max_answers_per_minute: Some(5),
+    });
+    for i in 2..=5 {
         let req_id = format!("q-rate-{i}");
         qs.open(&req_id, "worker", None, &make_question("Proceed?"), 500 + i as i64);
         answer_agent_question(

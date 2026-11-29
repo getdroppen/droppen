@@ -15,7 +15,7 @@ pub mod routes;
 pub mod store;
 pub mod token;
 
-pub use bus::{wrap_cross_session_message, wrap_initial_agent_prompt, AgentsBus, ThrottleError};
+pub use bus::{wrap_cross_session_message, wrap_initial_agent_prompt, AgentsBus, AgentsLimits, ThrottleError};
 pub use routes::{
     answer_agent_permission, answer_agent_question, list_agents, list_pending,
     read_agent_transcript, read_agent_transcript_by_target, send_agent_message,
