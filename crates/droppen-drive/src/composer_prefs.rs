@@ -49,18 +49,15 @@ use droppen_base::time::iso8601;
 /// year is not worth carrying through that for the life of the install.
 pub const MAX_SESSION_ENTRIES: usize = 300;
 
-/// Modes that drop a CLI's guard rails.
+/// Whether `permission` drops a CLI's guard rails
+/// ([`droppen_provider::models::DANGEROUS_PERMISSIONS`]).
 ///
 /// Kept in step with `DANGER_PERMISSIONS` in
 /// `web/src/features/sessions/composer-controls.tsx`: the composer draws these
 /// in the danger colour and will not adopt one for a session that did not pick
 /// it, and a message must not quietly make one a session's stored choice.
-/// `danger-full-access` is codex's alias for `full-access` in `codex exec`.
-const DANGEROUS_PERMISSIONS: [&str; 4] = ["bypassPermissions", "full-access", "danger-full-access", "bypass-all"];
-
-/// Whether `permission` is one of [`DANGEROUS_PERMISSIONS`].
-fn is_dangerous(permission: &str) -> bool {
-    DANGEROUS_PERMISSIONS.contains(&permission)
+pub(crate) fn is_dangerous(permission: &str) -> bool {
+    droppen_provider::models::is_dangerous_permission(permission)
 }
 
 /// The row the per-source defaults live in.
@@ -110,6 +107,7 @@ fn validate(rule: ModelRule, choice: &ComposerChoice) -> Result<(), ComposerPref
 }
 
 /// The composer preferences, over the machine-wide state database.
+#[derive(Clone)]
 pub struct ComposerPrefsStore {
     paths: Arc<Paths>,
     /// All mutations funnel through this so concurrent PUTs cannot interleave
@@ -119,7 +117,7 @@ pub struct ComposerPrefsStore {
     /// reads the current entry, merges the patch over it and writes the result
     /// back, and two of those interleaved would drop the earlier of the two
     /// picks. Only the stores whose write is a single row lost their lock.
-    write_lock: tokio::sync::Mutex<()>,
+    write_lock: Arc<tokio::sync::Mutex<()>>,
 }
 
 /// The document shape, which is how the rows are read and written: the two
@@ -183,7 +181,7 @@ impl ComposerPrefsStore {
     pub fn new(paths: Arc<Paths>) -> Self {
         Self {
             paths,
-            write_lock: tokio::sync::Mutex::new(()),
+            write_lock: Arc::new(tokio::sync::Mutex::new(())),
         }
     }
 
@@ -226,6 +224,13 @@ impl ComposerPrefsStore {
     /// The validation happens before anything is opened or written, so a value
     /// that could read as a flag leaves no trace at all — not a row, not a file,
     /// not a database where there was none.
+    ///
+    /// Turbo is never a default: the default keeps the permission it had. Turbo
+    /// is offered on every ACP agent and the `acp` default is shared by all of
+    /// them, so a Turbo default would start every agent's next session in it.
+    /// Picked in a session it is that session's; picked on the new-session
+    /// screen it is the session that screen starts
+    /// ([`Self::record_start_permission`]), and nobody else's.
     pub async fn update(&self, source: Source, rule: ModelRule, session_id: Option<&str>, patch: &ComposerChoice) -> Result<ComposerPrefs, ComposerPrefsError> {
         validate(rule, patch)?;
         let _guard = self.write_lock.lock().await;
@@ -233,7 +238,11 @@ impl ComposerPrefsStore {
         let mut prefs = self.read_stored().await;
         let stamp = iso8601(std::time::SystemTime::now());
 
-        let merged = merge(prefs.defaults.get(source.as_str()), patch, &stamp);
+        let for_default = ComposerChoice {
+            permission: Optional(patch.permission.0.clone().filter(|permission| permission != droppen_provider::models::TURBO_PERMISSION)),
+            ..patch.clone()
+        };
+        let merged = merge(prefs.defaults.get(source.as_str()), &for_default, &stamp);
         prefs.defaults.insert(source.as_str().to_string(), merged);
         write_row(&db, DEFAULTS_KEY, &prefs.defaults);
 
@@ -306,14 +315,39 @@ impl ComposerPrefsStore {
     /// configuration. It is therefore an explicit choice — unlike a value a
     /// later message may carry — and a dangerous one is stored as such. Only
     /// called for a session this server just created, so there is no earlier
-    /// pick to preserve; if a row already exists (a replay of the same start)
-    /// its other fields and `updatedAt` are kept.
+    /// pick to preserve; a row that already names a permission is left as it
+    /// is — a replay of the same start, or the session's driver having put the
+    /// pick back already because the started mode would not run
+    /// ([`Self::fall_back_permission`]), which may land first.
     pub async fn record_start_permission(&self, source: Source, rule: ModelRule, session_id: &str, permission: &str) -> Result<(), ComposerPrefsError> {
         let patch = ComposerChoice {
             permission: Optional(Some(permission.to_string())),
             ..Default::default()
         };
         validate(rule, &patch)?;
+        let _guard = self.write_lock.lock().await;
+        let existing = self.session(source, session_id);
+        if existing.as_ref().and_then(|choice| choice.permission.0.as_deref()).is_some() {
+            return Ok(());
+        }
+        let created = existing.is_none();
+        self.write_permission(&local_key(source, session_id), existing, &patch);
+        if created {
+            self.evict_sessions().await;
+        }
+        Ok(())
+    }
+
+    /// Put a session's stored permission back to the mode it runs in: its
+    /// picked mode could not be run (an ACP session whose Turbo would not
+    /// start, [`droppen_provider::PermissionPicks`]). The row's other fields and
+    /// pick time are kept, and no default is touched.
+    pub async fn fall_back_permission(&self, source: Source, session_id: &str, permission: &str) -> Result<(), ComposerPrefsError> {
+        let patch = ComposerChoice {
+            permission: Optional(Some(permission.to_string())),
+            ..Default::default()
+        };
+        validate(ModelRule::NAMED, &patch)?;
         let _guard = self.write_lock.lock().await;
         let existing = self.session(source, session_id);
         let created = existing.is_none();
@@ -641,6 +675,41 @@ mod tests {
         assert_eq!(store.session(Source::Codex, "started").unwrap().permission.as_deref(), Some("read-only"));
     }
 
+    /// Turbo is a session's own: picked in one, it is that session's choice
+    /// and moves no default, so no other session of any ACP agent starts in
+    /// it — nor when it is picked on the new-session screen, where it is the
+    /// started session's alone. A message carrying it stores nothing, like
+    /// every mode that drops the guard rails, and a start records it.
+    #[tokio::test]
+    async fn turbo_is_only_ever_the_choice_of_whoever_picked_it() {
+        let (_dir, store) = store();
+        store.update(Source::Acp, ModelRule::NAMED, None, &permission("auto")).await.expect("pick");
+        let prefs = store
+            .update(Source::Acp, ModelRule::NAMED, Some("abc"), &ComposerChoice { model: Optional(Some("m1".into())), ..permission("turbo") })
+            .await
+            .expect("pick");
+        assert_eq!(prefs.sessions["acp/abc"].permission.as_deref(), Some("turbo"));
+        assert_eq!(prefs.defaults["acp"].permission.as_deref(), Some("auto"), "the default keeps its mode");
+        assert_eq!(prefs.defaults["acp"].model.as_deref(), Some("m1"), "and still takes the rest of the pick");
+
+        store.pin_permission(Source::Acp, ModelRule::NAMED, "sent", "turbo").await.expect("pin");
+        assert_eq!(store.session(Source::Acp, "sent"), None, "a send never stores Turbo");
+
+        store.record_start_permission(Source::Acp, ModelRule::NAMED, "started", "turbo").await.expect("record");
+        assert_eq!(store.session(Source::Acp, "started").unwrap().permission.as_deref(), Some("turbo"));
+
+        // Turbo that would not run: the pick goes back to the mode the session
+        // runs in, whichever of that and the start's record lands first.
+        store.fall_back_permission(Source::Acp, "fell", "default").await.expect("fall back");
+        store.record_start_permission(Source::Acp, ModelRule::NAMED, "fell", "turbo").await.expect("record");
+        assert_eq!(store.session(Source::Acp, "fell").unwrap().permission.as_deref(), Some("default"));
+        store.fall_back_permission(Source::Acp, "started", "default").await.expect("fall back");
+        assert_eq!(store.session(Source::Acp, "started").unwrap().permission.as_deref(), Some("default"));
+
+        let prefs = store.update(Source::Acp, ModelRule::NAMED, None, &permission("turbo")).await.expect("pick");
+        assert_eq!(prefs.defaults["acp"].permission.as_deref(), Some("auto"), "never a default, even picked as one");
+    }
+
     #[tokio::test]
     async fn a_send_fills_a_session_with_no_row() {
         let (_dir, store) = store();
@@ -712,5 +781,18 @@ mod tests {
                 .is_err()
         );
         assert!(store.read().await.sessions.is_empty(), "and it leaves no row behind");
+    }
+}
+
+/// A driver whose session could not run the mode it picked puts the pick back
+/// here ([`ComposerPrefsStore::fall_back_permission`]).
+impl droppen_provider::PermissionPicks for ComposerPrefsStore {
+    fn fell_back(&self, source: Source, id: &str, permission: &str) {
+        let (store, id, permission) = (self.clone(), id.to_string(), permission.to_string());
+        tokio::spawn(async move {
+            if let Err(error) = store.fall_back_permission(source, &id, &permission).await {
+                tracing::warn!(session = %id, %error, "cannot put a session's permission pick back");
+            }
+        });
     }
 }

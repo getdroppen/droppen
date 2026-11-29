@@ -429,6 +429,29 @@ test("the subagent's own receipt is folded onto its card, not left in the stream
 
 /* ── the CLI talking, and the model being swapped ───────────────────────── */
 
+test("the process going into Turbo is drawn in the danger colour, in the page's words; coming out, muted", () => {
+  const on = item({
+    kind: "text",
+    role: "system",
+    text: "Turbo on: this session's agent runs with --dangerously-skip-permissions + mode auto",
+    turbo: { on: true, flag: "--dangerously-skip-permissions", mode: "auto" },
+  });
+  const html = draw(<ItemBlock item={on} />);
+  assert.match(html, /data-turbo="on"/);
+  assert.match(html, /data-signal="danger"/);
+  assert.match(html, /text-danger/);
+  assert.equal(visibleText(html), "Turbo on--dangerously-skip-permissions + mode auto", "its own words, then the agent's flag and mode");
+  const zh = pageDraw(makeI18n({ lng: "zh-CN", resources: { "zh-CN": { translation: { "Turbo on": "Turbo 已开启" } } } }), (node) => (
+    <QueryClientProvider client={queryClient}>{node}</QueryClientProvider>
+  ));
+  assert.match(visibleText(zh(<ItemBlock item={on} />, "zh-CN")), /^Turbo 已开启--dangerously/);
+  const off = draw(<ItemBlock item={{ ...on, text: "Turbo off: …", turbo: { on: false, flag: "--dangerously-skip-permissions" } }} />);
+  assert.match(off, /data-turbo="off"/);
+  assert.doesNotMatch(off, /data-signal="danger"/);
+  // The same words without the structured part stay one quiet line.
+  assert.doesNotMatch(draw(<ItemBlock item={item({ kind: "text", role: "system", text: "Turbo on: x" })} />), /data-turbo/);
+});
+
 test("a model swap is drawn as news rather than as another grey line", () => {
   assert.deepEqual(modelFallbackOf("model fallback: claude-fable-5 → claude-opus-4-8"), {
     from: "claude-fable-5",

@@ -422,6 +422,7 @@ impl Run for MockProvider {
                 question: None,
                 permission: None,
                 model: None,
+                turbo: None,
             }
         })
     }

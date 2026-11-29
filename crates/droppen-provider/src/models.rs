@@ -61,7 +61,8 @@ pub enum ModelListSource {
     AccountEnv,
 }
 
-/// One permission/session mode an ACP agent publishes.
+/// One permission/session mode an ACP agent publishes, or Turbo (`turbo`),
+/// which an agent with a known skip-all-permissions flag is offered after its own.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schematic)]
 #[serde(rename_all = "camelCase")]
 pub struct PermissionModeInfo {
@@ -70,6 +71,33 @@ pub struct PermissionModeInfo {
     /// Human-facing label, when the agent publishes one that differs from `id`.
     #[serde(default, skip_serializing_if = "Optional::is_none")]
     pub label: Optional<String>,
+    /// What choosing it means, in a short sentence; absent when nothing says.
+    #[serde(default, skip_serializing_if = "Optional::is_none")]
+    pub description: Optional<String>,
+    /// `true` when it drops the guard rails — every tool call goes ahead
+    /// without a person seeing it — so a client draws it in its danger style,
+    /// and adopts it for a session only when that session picked it. Absent
+    /// for every other mode.
+    #[serde(default, skip_serializing_if = "Optional::is_none")]
+    pub dangerous: Optional<bool>,
+}
+
+/// Turbo, for an ACP session: its agent process runs with the agent's own
+/// skip-all-permissions flag (Antigravity's `--dangerously-skip-permissions`),
+/// on that session's process alone. Never a default, and never adopted for a
+/// session that did not pick it: it is one of the modes that drop the guard rails.
+pub const TURBO_PERMISSION: &str = "turbo";
+
+/// Permission modes that drop the guard rails: every tool call goes ahead
+/// without a person seeing it. Claude's `bypassPermissions`; Codex's
+/// `full-access`, its `danger-full-access` spelling and `bypass-all`; the
+/// `yolo` some ACP agents offer (Gemini CLI's); and Turbo.
+pub const DANGEROUS_PERMISSIONS: [&str; 6] = ["bypassPermissions", "full-access", "danger-full-access", "bypass-all", "yolo", TURBO_PERMISSION];
+
+/// Whether `permission` is one of [`DANGEROUS_PERMISSIONS`], in any case: an
+/// agent's `YOLO` skips its checks as surely as `yolo` does.
+pub fn is_dangerous_permission(permission: &str) -> bool {
+    DANGEROUS_PERMISSIONS.iter().any(|dangerous| dangerous.eq_ignore_ascii_case(permission))
 }
 
 /// The `GET /api/models` response.
@@ -278,5 +306,22 @@ impl ModelsState {
         ModelsState: FromRef<S>,
     {
         router.get("/api/models", list_models)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A mode that skips an agent's checks is one however the agent spells
+    /// its case; a mode that only looks like one is not.
+    #[test]
+    fn a_dangerous_mode_is_one_in_any_case() {
+        for dangerous in ["yolo", "YOLO", "Yolo", "bypassPermissions", "BYPASSPERMISSIONS", "Full-Access", "danger-full-access", "bypass-all", "turbo", "Turbo"] {
+            assert!(is_dangerous_permission(dangerous), "{dangerous}");
+        }
+        for safe in ["default", "auto", "accept-edits", "plan", "yolo-ish", "full", "bypass"] {
+            assert!(!is_dangerous_permission(safe), "{safe}");
+        }
     }
 }

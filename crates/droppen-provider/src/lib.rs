@@ -618,6 +618,10 @@ pub struct RunHost {
     /// Where the drivers send a turn's end, a question and a rotation for the
     /// phone. Set once, at startup; empty in tests that build no app.
     pub alerts: std::sync::OnceLock<Arc<dyn Alerts>>,
+    /// Where a driver puts a session's permission pick back when the mode it
+    /// picked could not be run. Set once, at startup; empty in tests that build
+    /// no app.
+    pub picks: std::sync::OnceLock<Arc<dyn PermissionPicks>>,
     /// The idempotency claims and receipts of messages a client named, in
     /// this instance's database. The drivers report into it by queue id; see
     /// [`receipts`].
@@ -670,6 +674,17 @@ pub struct InjectionRegistry {
 pub trait SessionFeeds: Send + Sync {
     /// Wake the open views of the session `key` names, if it has any.
     fn poke(&self, key: &str);
+}
+
+/// The stored permission picks of the sessions, as the drivers see them. The
+/// store sits above the drivers, so the entry implements this over it and
+/// hands it in ([`RunHost::attach_picks`]).
+pub trait PermissionPicks: Send + Sync {
+    /// The session `id` of `source` runs in `permission` now, not in the mode
+    /// its stored pick names: an ACP session whose Turbo would not start. The
+    /// stored pick becomes `permission`, so nothing sends the failed mode again
+    /// until somebody picks it. Returns at once; the write is in the background.
+    fn fell_back(&self, source: Source, id: &str, permission: &str);
 }
 
 /// The alerts a run raises for the user's phone. The alert channels sit above
@@ -808,6 +823,7 @@ impl RunHost {
             journal: runs::RunsFile::with_db(droppen_instance::db::at(paths.instance_db())),
             listeners: std::sync::OnceLock::new(),
             alerts: std::sync::OnceLock::new(),
+            picks: std::sync::OnceLock::new(),
             drafts: drafts::Drafts::default(),
             #[cfg(any(test, feature = "test-support"))]
             steps: Mutex::new(Vec::new()),
@@ -827,6 +843,19 @@ impl RunHost {
     /// call is ignored.
     pub fn attach_alerts(&self, alerts: Arc<dyn Alerts>) {
         let _ = self.alerts.set(alerts);
+    }
+
+    /// Give the drivers the session picks to put back ([`PermissionPicks`]).
+    /// Called once, when the application state is assembled; a second call is
+    /// ignored.
+    pub fn attach_picks(&self, picks: Arc<dyn PermissionPicks>) {
+        let _ = self.picks.set(picks);
+    }
+
+    /// The spawn gate of the provider registry over this host, while it lasts:
+    /// for a driver that starts its session's process again by itself.
+    pub fn spawn_gate(&self) -> Option<Arc<gate::SpawnGate>> {
+        self.gate.lock().expect("held gate").upgrade()
     }
 
     /// Tell the session's feed and the session list that it changed in a way

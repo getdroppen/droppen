@@ -2,7 +2,7 @@
 //! agent process behind them.
 
 use std::collections::VecDeque;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
@@ -61,6 +61,26 @@ pub(super) struct State {
     modes: Option<SessionModes>,
     /// Oldest pending permission prompt's request id, if any.
     permission: Option<String>,
+    /// The process runs with the agent's skip-all flag: the session is in
+    /// Turbo ([`crate::turbo`]).
+    turbo: bool,
+    /// The agent offers Turbo at all ([`crate::turbo::skip`]).
+    turbo_offered: bool,
+}
+
+/// What the session's picks say of Turbo: shared by its handle, which takes
+/// them as they come — a pick in the composer, a message's mode — and its
+/// driver, which acts on them between turns ([`Driver::respawn`]). The latest
+/// word wins, whenever the driver gets to it.
+#[derive(Debug, Default, Clone)]
+pub(super) struct TurboWord {
+    /// The session's latest pick wants Turbo.
+    wanted: bool,
+    /// The latest pick that was not Turbo: the mode leaving Turbo sets back.
+    picked: Option<String>,
+    /// The last try to run with the flag failed. A message's pick of Turbo
+    /// does not try again; only a pick of it does.
+    unavailable: bool,
 }
 
 impl State {
@@ -73,6 +93,14 @@ impl State {
             injection,
             ..Self::default()
         }
+    }
+
+    /// This state with the process's Turbo: whether it runs with the agent's
+    /// skip-all flag, and whether the agent offers Turbo at all.
+    pub(super) fn with_turbo(mut self, on: bool, offered: bool) -> Self {
+        self.turbo = on;
+        self.turbo_offered = offered;
+        self
     }
 
     /// Apply a `current_mode_update` notification: keep both legacy `modes` and
@@ -130,6 +158,8 @@ pub(crate) struct Handle {
     /// The agent's command line or environment changed: the process ends
     /// once it has nothing to do, and the next message starts a new one.
     retire: Arc<AtomicBool>,
+    /// What the session's picks say of Turbo ([`TurboWord`]).
+    word: Arc<Mutex<TurboWord>>,
 }
 
 /// A message on its way to the driver: what its sender waits on.
@@ -172,7 +202,45 @@ impl Handle {
             agent: agent.into(),
             in_flight: Arc::default(),
             retire: Arc::default(),
+            // A failed Turbo outlives its process: a stale pick of it on the
+            // next message starts no retry. What is wanted is the next pick's.
+            word: Arc::new(Mutex::new(TurboWord {
+                wanted: false,
+                ..before.map(|before| before.word.lock().unwrap().clone()).unwrap_or_default()
+            })),
         }
+    }
+
+    /// Take a pick of `permission` as the session's latest word on Turbo: in a
+    /// message (`explicit` false) or on its own, in the composer (`explicit`).
+    /// The driver acts on it once no turn is in flight; going in or out
+    /// restarts the session's process. A message's pick of Turbo after Turbo
+    /// failed is not taken: only an explicit pick tries the flag again.
+    pub(crate) fn pick(&self, permission: &str, explicit: bool) {
+        {
+            let mut word = self.word.lock().unwrap();
+            let on = crate::turbo::is(permission);
+            if explicit {
+                word.unavailable = false;
+            } else if on && word.unavailable {
+                return;
+            }
+            word.wanted = on;
+            if !on {
+                word.picked = Some(permission.to_string());
+            }
+        }
+        let _ = self.tx.send(Cmd::Woken);
+    }
+
+    /// Whether the session's latest word wants Turbo.
+    pub(super) fn wants_turbo(&self) -> bool {
+        self.word.lock().unwrap().wanted
+    }
+
+    /// The word the driver shares.
+    pub(super) fn turbo_word(&self) -> Arc<Mutex<TurboWord>> {
+        self.word.clone()
     }
 
     /// Whether this is a session of the agent `agent`.
@@ -182,9 +250,18 @@ impl Handle {
 
     /// A turn is running, or a message is waiting for one — in the driver's
     /// queue, on its way there, or being prepared.
+    ///
+    /// A permission prompt held open counts: the agent is mid-work, between
+    /// turns too (a background task asking), and a restart or a removal would
+    /// cut that work off.
     pub(super) fn busy(&self) -> bool {
         let state = self.shared.lock().unwrap();
-        self.alive() && (self.in_flight.load(Ordering::Acquire) > 0 || state.active || state.preparing || !state.queue.is_empty())
+        self.alive()
+            && (self.in_flight.load(Ordering::Acquire) > 0
+                || state.active
+                || state.preparing
+                || !state.queue.is_empty()
+                || state.permission.is_some())
     }
 
     pub(super) fn shared(&self) -> Arc<Mutex<State>> {
@@ -299,11 +376,28 @@ impl Handle {
             permission: state.permission.clone(),
             // The agent states each reading's window itself.
             model: None,
+            turbo: self.turbo_live(&state),
         }
     }
 
     pub(crate) fn info(&self) -> droppen_sessions::ResidentInfo {
         self.state().into()
+    }
+
+    /// The session's Turbo as its process runs it now, for an agent that
+    /// offers Turbo: what a client shows, rather than the transcript's last
+    /// `config` record.
+    fn turbo_live(&self, state: &State) -> Option<droppen_sessions::TurboLive> {
+        if !state.turbo_offered {
+            return None;
+        }
+        let word = self.word.lock().unwrap();
+        Some(droppen_sessions::TurboLive {
+            on: state.turbo,
+            wanted: word.wanted,
+            unavailable: word.unavailable,
+            mode: droppen_http::openapi_ext::Nullable(current_mode(&state.options, state.modes.as_ref())),
+        })
     }
 
     /// Stop the turn running, or the one a starting agent is about to run:
@@ -372,6 +466,8 @@ pub(crate) enum Cmd {
     /// End the process if nothing is in flight — no turn, no queue, no message
     /// on its way; `false` when something is.
     Stop(oneshot::Sender<bool>),
+    /// The session's word on Turbo changed ([`Handle::pick`]): look at it.
+    Woken,
 }
 
 /// One `session/request_permission` currently awaiting the user's choice.
@@ -717,6 +813,10 @@ pub(super) struct Driver {
     /// The model, effort and permission mode the transcript last recorded the
     /// session running on, so a `config` record is written only when they change.
     pub(super) recorded_choice: Option<(Option<String>, Option<String>, Option<String>)>,
+    /// Where the session runs: where a restart reopens it.
+    pub(super) workdir: PathBuf,
+    /// What the session's picks say of Turbo; its handle's, shared.
+    pub(super) word: Arc<Mutex<TurboWord>>,
 }
 
 impl Driver {
@@ -751,6 +851,25 @@ impl Driver {
                 // the last turn ended; the next message starts a new process.
                 self.exit().await;
                 return;
+            }
+            // Between turns, before the next one: a Turbo switch the latest
+            // word asks for, picks that came during a start or a restart
+            // included. Never a turn cut short for it. A process that is
+            // retiring goes into Turbo only by its replacement; but it never
+            // keeps the flag for a queued turn once Turbo is left
+            // ([`Driver::respawn`] restarts it as configured now).
+            while !self.state.active && self.wants_turbo() != self.state.turbo {
+                let leaving = self.state.turbo;
+                if !leaving && self.retire.load(Ordering::Acquire) {
+                    break;
+                }
+                if let Err(error) = self.respawn().await {
+                    self.died(&error.to_string()).await;
+                    return;
+                }
+                if self.retire.load(Ordering::Acquire) && !leaving {
+                    break;
+                }
             }
             if !self.state.active {
                 if let Some(message) = self.state.queue.pop_front() {
@@ -892,6 +1011,8 @@ impl Driver {
                     .host.note_receipt(Source::Acp, &self.id, &dropped.id, droppen_sessions::delivery::ReceiptStatus::Failed);
                 let _ = reply.send(QueueOutcome::Done);
             }
+            // Acted on at the top of the loop.
+            Cmd::Woken => {}
             Cmd::Stop(_) => unreachable!("handled by the loop"),
         }
         Ok(())
@@ -1018,27 +1139,51 @@ impl Driver {
                 return Err(Unset::Refused(format!("{name} offers no effort to choose")));
             }
         }
-        if let Some(wanted) = message.permission.as_deref() {
-            if let Some(option) = option_for(&self.state.options, category::MODE).cloned() {
-                if option.current_value.as_deref() != Some(wanted) {
-                    if !option.accepts(wanted) {
-                        return Err(Unset::Refused(format!("{name} has no permission mode \"{wanted}\"")));
+        if let Some(picked) = message.permission.as_deref() {
+            if crate::turbo::is(picked) {
+                // The process already runs with the flag, or without it after
+                // a failed try ([`Driver::respawn`]); with it, the agent's own
+                // mode is Turbo's — which a mode that will not set leaves the
+                // session in Turbo for: the flag is what Turbo is.
+                if let Some(skip) = self.skip().filter(|_| self.state.turbo) {
+                    match self.set_permission_mode(&name, skip.mode).await {
+                        Ok(()) => {}
+                        Err(Unset::Refused(reason)) => self.turbo_mode_failed(&reason).await,
+                        // An agent that does not answer is taken for dead, as
+                        // on every other switch.
+                        Err(silent @ Unset::Silent(_)) => return Err(silent),
                     }
-                    self.set_option(&name, "permission mode", &option.id, wanted).await?;
-                }
-            } else if let Some(modes) = self.state.modes.clone() {
-                if modes.current_mode_id != wanted {
-                    if !modes.accepts(wanted) {
-                        return Err(Unset::Refused(format!("{name} has no permission mode \"{wanted}\"")));
-                    }
-                    self.set_mode(&name, wanted).await?;
                 }
             } else {
-                return Err(Unset::Refused(format!("{name} offers no permission mode to choose")));
+                self.set_permission_mode(&name, picked).await?;
             }
         }
         // Published with the turn's start or its failure, not here: the session
         // reads as starting in between ([`State::preparing`]).
+        Ok(())
+    }
+
+    /// Set the session's permission mode to `wanted`, where it differs:
+    /// `session/set_config_option` on its `mode` option, or legacy
+    /// `session/set_mode`.
+    async fn set_permission_mode(&mut self, name: &str, wanted: &str) -> Result<(), Unset> {
+        if let Some(option) = option_for(&self.state.options, category::MODE).cloned() {
+            if option.current_value.as_deref() != Some(wanted) {
+                if !option.accepts(wanted) {
+                    return Err(Unset::Refused(format!("{name} has no permission mode \"{wanted}\"")));
+                }
+                self.set_option(name, "permission mode", &option.id, wanted).await?;
+            }
+        } else if let Some(modes) = self.state.modes.clone() {
+            if modes.current_mode_id != wanted {
+                if !modes.accepts(wanted) {
+                    return Err(Unset::Refused(format!("{name} has no permission mode \"{wanted}\"")));
+                }
+                self.set_mode(name, wanted).await?;
+            }
+        } else {
+            return Err(Unset::Refused(format!("{name} offers no permission mode to choose")));
+        }
         Ok(())
     }
 
@@ -1102,10 +1247,13 @@ impl Driver {
                 .and_then(|option| option.current_value.clone())
                 .filter(|value| self.runs.acp_id_shown(value))
         };
-        let permission = option_for(&self.state.options, category::MODE)
-            .and_then(|option| option.current_value.clone())
-            .or_else(|| self.state.modes.as_ref().map(|modes| modes.current_mode_id.clone()))
-            .filter(|value| droppen_provider::models::valid_permission(value) && self.runs.acp_id_shown(value));
+        // A process with the skip-all flag runs in Turbo, whatever its mode.
+        let permission = if self.state.turbo {
+            Some(crate::turbo::ID.to_string())
+        } else {
+            current_mode(&self.state.options, self.state.modes.as_ref())
+                .filter(|value| droppen_provider::models::valid_permission(value) && self.runs.acp_id_shown(value))
+        };
         let choice = (current(category::MODEL), current(category::THOUGHT_LEVEL), permission);
         if choice == (None, None, None) || self.recorded_choice.as_ref() == Some(&choice) {
             return;
@@ -1190,6 +1338,7 @@ impl Driver {
     /// was waiting for it.
     async fn died(&mut self, reason: &str) {
         self.cancel_permissions();
+        self.turbo_gone().await;
         self.client.kill_all();
         self.process.kill().await;
         let tail = self.stderr.settled().await;
@@ -1223,10 +1372,222 @@ impl Driver {
     /// closes.
     async fn exit(&mut self) {
         self.cancel_permissions();
+        self.turbo_gone().await;
         self.rx.close();
         self.client.kill_all();
         self.conn.close().await;
         self.process.end(Duration::from_secs(10)).await;
+    }
+
+    /// What Turbo is for this session's agent, when it offers it.
+    fn skip(&self) -> Option<&'static crate::turbo::Skip> {
+        crate::turbo::skip(&self.agent)
+    }
+
+    /// Whether the session's latest word wants Turbo, where it is offered.
+    fn wants_turbo(&self) -> bool {
+        self.word.lock().unwrap().wanted && self.skip().is_some()
+    }
+
+    /// The process is going: with it goes its flag, so the transcript, which
+    /// the composer reads when no process runs, says the session is out of Turbo.
+    async fn turbo_gone(&mut self) {
+        if std::mem::take(&mut self.state.turbo) {
+            self.record_choice().await;
+            self.runs.host.poke_feed(Source::Acp, &self.id);
+        }
+    }
+
+    /// Turbo's mode would not set: the flag stays on — that is what Turbo is —
+    /// and the session is told.
+    async fn turbo_mode_failed(&mut self, reason: &str) {
+        let mode = self.skip().map_or("", |skip| skip.mode);
+        let said = self.redact(&format!("Turbo is on, but the agent's mode could not be set to {mode}: {reason}"));
+        self.transcript.append(&[Record::Error { message: &said }.stamped()]).await;
+        self.runs.host.poke_feed(Source::Acp, &self.id);
+    }
+
+    /// Restart the session's process with or without the agent's skip-all
+    /// flag, as the session's latest word says, reopen the session in it
+    /// (`session/load`), and set the agent's mode to Turbo's or back to the
+    /// mode the session picked. Only between turns; a restart stops whatever
+    /// the agent ran in the background, and closes its open prompts.
+    ///
+    /// Under the spawn gate, against the agent as configured now: one that
+    /// changed meanwhile retires this process instead, and the next message
+    /// starts a new one as configured. A process that will not start with the
+    /// flag is started without it: the session is told, its stored pick is put
+    /// back to the mode it runs in, and the flag is not tried again until
+    /// Turbo is picked again. One that will not start at all is the `Err`, and
+    /// the session's process is gone.
+    async fn respawn(&mut self) -> Result<(), InjectError> {
+        let gate = self.runs.host.spawn_gate();
+        let mut permit = match &gate {
+            Some(gate) => Some(gate.permit().await),
+            None => None,
+        };
+        let leaving = self.state.turbo && !self.wants_turbo();
+        let current = super::AcpAgentRegistry::of(&self.runs.host.paths).get(&self.agent.id);
+        match current {
+            // As configured: the process is restarted as it runs.
+            Some(current) if current.launches_like(&self.agent) && !self.retire.load(Ordering::Acquire) => {}
+            // Configured anew: leaving Turbo cannot wait for the replacement,
+            // as the turns queued meanwhile would run with the flag. The
+            // process is restarted as configured now, and is no longer one
+            // on its way out. Going in waits for the replacement.
+            Some(current) if leaving => {
+                self.agent = current;
+                self.retire.store(false, Ordering::Release);
+            }
+            Some(_) => {
+                self.retire.store(true, Ordering::Release);
+                return Ok(());
+            }
+            // Removed: nothing to restart; the process with the flag ends
+            // rather than run what is queued.
+            None if leaving => {
+                return Err(InjectError::message(format!(
+                    "{} left Turbo, and the agent is no longer configured to start without its flag",
+                    self.agent.name
+                )));
+            }
+            None => {
+                self.retire.store(true, Ordering::Release);
+                return Ok(());
+            }
+        }
+        let want = self.wants_turbo();
+        // Said before the gate is let go: a removal or a reconfiguration that
+        // looks now sees the session busy, not idle.
+        self.state.preparing = true;
+        self.publish();
+        // Nothing else may start this session's process meanwhile: its
+        // handle is alive, so a send queues here; the gate is for removals.
+        if let Some(permit) = permit.as_mut() {
+            permit.ungate();
+        }
+        self.cancel_permissions();
+        self.client.kill_all();
+        self.conn.close().await;
+        self.process.end(Duration::from_secs(10)).await;
+        let skip = self.skip().filter(|_| want);
+        let reopened = match skip {
+            Some(skip) => match self.reopen(permit.as_ref(), skip.args).await {
+                Ok(reopened) => Ok((reopened, None)),
+                Err(error) => self.reopen(permit.as_ref(), &[]).await.map(|reopened| (reopened, Some(error.to_string()))),
+            },
+            None => self.reopen(permit.as_ref(), &[]).await.map(|reopened| (reopened, None)),
+        };
+        drop(permit);
+        let ((started, opened), failed) = match reopened {
+            Ok(reopened) => reopened,
+            Err(error) => {
+                self.state.preparing = false;
+                return Err(error);
+            }
+        };
+        let super::Started { process, stderr, client, conn } = started;
+        let (perm_tx, perm_rx) = mpsc::unbounded_channel();
+        client.attach_permissions(perm_tx);
+        self.process = process;
+        self.stderr = stderr;
+        self.client = client;
+        self.conn = conn;
+        self.perm_rx = perm_rx;
+        self.state.options = opened.options;
+        self.state.modes = opened.modes;
+        self.state.turbo = skip.is_some() && failed.is_none();
+        let shown = self.skip().map(|skip| skip.args.join(" ")).unwrap_or_default();
+        let mut records = self.translator.flush();
+        if let Some(error) = &failed {
+            records.push(Record::Error { message: &turbo_failed(&self.redact(error), &shown) }.stamped());
+        }
+        records.push(
+            Record::Turbo {
+                on: self.state.turbo,
+                flag: &shown,
+                mode: skip.filter(|_| self.state.turbo).map(|skip| skip.mode),
+            }
+            .stamped(),
+        );
+        self.transcript.append(&records).await;
+        if failed.is_some() {
+            self.turbo_unavailable();
+        }
+        // The agent's own mode, which a reloaded session may have lost: Turbo's,
+        // or the one the session picked, else the agent's default.
+        let name = self.agent.name.clone();
+        let mode = match skip.filter(|_| self.state.turbo) {
+            Some(skip) => Some(skip.mode.to_string()),
+            None => self.picked_or_default_mode(),
+        };
+        if let Some(mode) = mode {
+            match self.set_permission_mode(&name, &mode).await {
+                Ok(()) => {}
+                Err(Unset::Refused(reason)) if self.state.turbo => self.turbo_mode_failed(&reason).await,
+                Err(Unset::Refused(reason)) => {
+                    let said = self.redact(&reason);
+                    self.transcript.append(&[Record::Error { message: &said }.stamped()]).await;
+                }
+                Err(Unset::Silent(reason)) => {
+                    self.state.preparing = false;
+                    return Err(InjectError::message(reason));
+                }
+            }
+        }
+        self.record_choice().await;
+        self.state.preparing = false;
+        self.publish();
+        self.runs.host.announce(Source::Acp, &self.id);
+        Ok(())
+    }
+
+    /// The flag would not run: back to the safe side until Turbo is picked
+    /// again, and the session's stored pick put back to the mode it runs in.
+    pub(super) fn turbo_unavailable(&mut self) {
+        {
+            let mut word = self.word.lock().unwrap();
+            word.wanted = false;
+            word.unavailable = true;
+        }
+        if let (Some(picks), Some(mode)) = (self.runs.host.picks.get(), current_mode(&self.state.options, self.state.modes.as_ref())) {
+            picks.fell_back(Source::Acp, &self.id, &mode);
+        }
+    }
+
+    /// The mode leaving Turbo sets back: the session's latest pick that was
+    /// not Turbo, else the mode a fresh session of the agent starts in.
+    fn picked_or_default_mode(&self) -> Option<String> {
+        let accepts = |mode: &str| {
+            option_for(&self.state.options, category::MODE).map_or_else(|| self.state.modes.as_ref().is_some_and(|modes| modes.accepts(mode)), |option| option.accepts(mode))
+        };
+        let picked = self.word.lock().unwrap().picked.clone().filter(|mode| accepts(mode));
+        picked.or_else(|| {
+            let fresh = self.runs.acp_options.lock().unwrap().get(&self.agent.id).and_then(|fresh| current_mode(&fresh.options, fresh.modes.as_ref()));
+            fresh.filter(|mode| accepts(mode))
+        })
+    }
+
+    /// The session's agent, started anew with `extra` arguments, and the
+    /// session reopened in it.
+    async fn reopen(&self, permit: Option<&droppen_provider::SpawnPermit<'_>>, extra: &[&str]) -> Result<(super::Started, super::conn::Opened), InjectError> {
+        let home = &self.runs.host.paths.home;
+        let mut started = match permit {
+            Some(permit) => super::start(&self.agent, &self.workdir, home, permit, extra).await?,
+            None => super::launch(&self.agent, &self.workdir, home, extra).await?,
+        };
+        let mcp_servers = self.runs.decoration.mcp_servers(Source::Acp, &self.id).await;
+        let opened = tokio::time::timeout(super::START_TIMEOUT, started.conn.open(Some(&self.agent_session), &self.workdir, mcp_servers)).await;
+        match opened {
+            Ok(Ok(opened)) => Ok((started, opened)),
+            failed => {
+                let reason = match failed {
+                    Ok(Err(error)) => error.to_string(),
+                    _ => format!("{} did not reopen the session in time", self.agent.name),
+                };
+                Err(started.fail(&self.runs, &self.agent, reason).await)
+            }
+        }
     }
 
     fn open_permission(&mut self, incoming: IncomingPermission) {
@@ -1385,6 +1746,20 @@ impl Driver {
     fn sync_permission_state(&mut self) {
         self.state.permission = self.pending_permissions.first().map(|p| p.request_id.clone());
     }
+}
+
+/// The agent's own permission mode as `options` and `modes` say it now.
+pub(super) fn current_mode(options: &[ConfigOption], modes: Option<&SessionModes>) -> Option<String> {
+    option_for(options, category::MODE)
+        .and_then(|option| option.current_value.clone())
+        .or_else(|| modes.map(|modes| modes.current_mode_id.clone()))
+        .filter(|mode| !mode.is_empty())
+}
+
+/// What the session is told when its process would not start with Turbo's
+/// flag, and runs without it.
+pub(super) fn turbo_failed(error: &str, flag: &str) -> String {
+    format!("Turbo could not start: the agent would not run with {flag}, so it runs without it. {error}")
 }
 
 /// Relative intensity of common reasoning-effort names, used only to clamp a

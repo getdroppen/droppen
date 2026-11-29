@@ -66,7 +66,7 @@ impl AcpModels {
         let shown = |text: &str| droppen_base::text::clip(&runs.redact_acp(&agent, text), crate::agents::MAX_AGENT_WORD);
         let usable = |id: &str| runs.acp_id_shown(id);
         let (models, hidden) = build_models(&options.options, &options.available_models, shown, usable);
-        let (permissions, default_permission) = build_permissions(&options.options, options.modes.as_ref(), shown, usable);
+        let (permissions, default_permission) = build_permissions(&options.options, options.modes.as_ref(), crate::turbo::skip(&agent).is_some(), shown, usable);
         ModelList {
             models,
             source: ModelListSource::Cache,
@@ -161,9 +161,18 @@ fn build_models(
 /// Turn an agent's `mode` configuration option — or, when absent, its legacy
 /// top-level `modes` block — into the composer's [`PermissionModeInfo`] list
 /// and default mode id.
+///
+/// An agent whose skip-all flag is known (`turbo`, [`crate::turbo::skip`])
+/// is offered Turbo after its own modes; one of the agent's own that is spelled
+/// the same is left out, as it could not be told apart. Every other agent shows
+/// no Turbo. Turbo is never the default: that is the agent's own mode, as a
+/// fresh session of it reports it. An agent that publishes no modes gets no list
+/// at all, so there is no Turbo to pick either: a list of Turbo alone would have
+/// to start in it.
 fn build_permissions(
     options: &[crate::protocol::ConfigOption],
     modes: Option<&crate::protocol::SessionModes>,
+    turbo: bool,
     shown: impl Fn(&str) -> String,
     usable: impl Fn(&str) -> bool,
 ) -> (Vec<PermissionModeInfo>, Option<String>) {
@@ -184,9 +193,9 @@ fn build_permissions(
     };
 
     let mut seen = std::collections::HashSet::new();
-    let permissions: Vec<PermissionModeInfo> = raw_items
+    let mut permissions: Vec<PermissionModeInfo> = raw_items
         .into_iter()
-        .filter(|(id, _)| usable(id) && droppen_provider::models::valid_permission(id) && seen.insert(*id))
+        .filter(|(id, _)| usable(id) && droppen_provider::models::valid_permission(id) && !crate::turbo::is(id) && seen.insert(*id))
         .map(|(id, name)| {
             let label = (!name.is_empty() && name != id)
                 .then(|| shown(name))
@@ -194,6 +203,8 @@ fn build_permissions(
             PermissionModeInfo {
                 id: id.to_string(),
                 label: Optional(label),
+                description: Optional(None),
+                dangerous: Optional(droppen_provider::models::is_dangerous_permission(id).then_some(true)),
             }
         })
         .collect();
@@ -201,6 +212,14 @@ fn build_permissions(
         .filter(|current| permissions.iter().any(|p| p.id == *current))
         .map(str::to_owned)
         .or_else(|| permissions.first().map(|p| p.id.clone()));
+    if turbo && !permissions.is_empty() {
+        permissions.push(PermissionModeInfo {
+            id: crate::turbo::ID.to_string(),
+            label: Optional(Some(crate::turbo::LABEL.to_string())),
+            description: Optional(Some(crate::turbo::DESCRIPTION.to_string())),
+            dangerous: Optional(Some(true)),
+        });
+    }
     (permissions, default_permission)
 }
 
@@ -334,13 +353,14 @@ mod tests {
         });
         let options = config_options(&answer);
         let modes = session_modes(&answer);
-        let (perms, def) = build_permissions(&options, modes.as_ref(), str::to_owned, |id| id != "secret-mode");
+        let (perms, def) = build_permissions(&options, modes.as_ref(), true, str::to_owned, |id| id != "secret-mode");
         assert_eq!(
             perms,
             vec![
-                PermissionModeInfo { id: "default".into(), label: Optional(Some("Default".into())) },
-                PermissionModeInfo { id: "accept-edits".into(), label: Optional(Some("Accept edits".into())) },
-                PermissionModeInfo { id: "auto".into(), label: Optional(None) },
+                mode("default", Some("Default")),
+                mode("accept-edits", Some("Accept edits")),
+                mode("auto", None),
+                turbo(),
             ]
         );
         assert_eq!(def.as_deref(), Some("accept-edits"));
@@ -356,19 +376,104 @@ mod tests {
             }
         });
         let legacy_modes = session_modes(&legacy);
-        let (perms, def) = build_permissions(&[], legacy_modes.as_ref(), str::to_owned, |_| true);
-        assert_eq!(
-            perms,
-            vec![
-                PermissionModeInfo { id: "default".into(), label: Optional(None) },
-                PermissionModeInfo { id: "plan".into(), label: Optional(Some("Plan Mode".into())) },
-            ]
-        );
+        let (perms, def) = build_permissions(&[], legacy_modes.as_ref(), true, str::to_owned, |_| true);
+        assert_eq!(perms, vec![mode("default", None), mode("plan", Some("Plan Mode")), turbo()]);
         assert_eq!(def.as_deref(), Some("default"));
 
         // Neither published -> empty list and no default.
-        let (perms, def) = build_permissions(&[], None, str::to_owned, |_| true);
+        let (perms, def) = build_permissions(&[], None, true, str::to_owned, |_| true);
         assert!(perms.is_empty());
+        assert_eq!(def, None);
+    }
+
+    fn mode(id: &str, label: Option<&str>) -> PermissionModeInfo {
+        PermissionModeInfo {
+            id: id.into(),
+            label: Optional(label.map(str::to_owned)),
+            description: Optional(None),
+            dangerous: Optional(None),
+        }
+    }
+
+    fn turbo() -> PermissionModeInfo {
+        PermissionModeInfo {
+            id: "turbo".into(),
+            label: Optional(Some("Turbo".into())),
+            description: Optional(Some(crate::turbo::DESCRIPTION.into())),
+            dangerous: Optional(Some(true)),
+        }
+    }
+
+    /// Antigravity's modes, as its handshake publishes them: Turbo comes last,
+    /// after every mode of the agent's own, and the default is still the
+    /// agent's. Nothing the agent publishes can stand in for Turbo or make it
+    /// the default, and an agent with no modes is offered none.
+    #[test]
+    fn turbo_follows_the_agents_own_modes_and_is_never_the_default() {
+        let agy = json!({
+            "configOptions": [
+                {"id": "mode", "name": "Mode", "category": "mode", "type": "select", "currentValue": "default",
+                 "options": [
+                     {"value": "default", "name": "Default"},
+                     {"value": "accept-edits", "name": "Accept edits"},
+                     {"value": "auto", "name": "Auto", "description": "Approve edits and safe commands; ask before irreversible actions"},
+                     {"value": "plan", "name": "Plan"},
+                 ]}
+            ],
+            "modes": {
+                "currentModeId": "default",
+                "availableModes": [
+                    {"id": "default", "name": "Default"},
+                    {"id": "accept-edits", "name": "Accept edits"},
+                    {"id": "auto", "name": "Auto"},
+                    {"id": "plan", "name": "Plan"},
+                ]
+            }
+        });
+        let (perms, def) = build_permissions(&config_options(&agy), crate::protocol::session_modes(&agy).as_ref(), true, str::to_owned, |_| true);
+        assert_eq!(
+            perms,
+            vec![mode("default", Some("Default")), mode("accept-edits", Some("Accept edits")), mode("auto", Some("Auto")), mode("plan", Some("Plan")), turbo()]
+        );
+        assert_eq!(def.as_deref(), Some("default"));
+        // The same modes on an agent with no known skip-all flag: no Turbo.
+        let (perms, _) = build_permissions(&config_options(&agy), crate::protocol::session_modes(&agy).as_ref(), false, str::to_owned, |_| true);
+        assert_eq!(perms.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(), ["default", "accept-edits", "auto", "plan"]);
+
+        // An agent's own `turbo`, even one it starts in, is not Droppen's.
+        let own = json!({"modes": {"currentModeId": "turbo", "availableModes": [
+            {"id": "turbo", "name": "Its own turbo"},
+            {"id": "careful", "name": "Careful"},
+        ]}});
+        let (perms, def) = build_permissions(&[], crate::protocol::session_modes(&own).as_ref(), true, str::to_owned, |_| true);
+        assert_eq!(perms, vec![mode("careful", Some("Careful")), turbo()]);
+        assert_eq!(def.as_deref(), Some("careful"), "the first of the agent's own, never Turbo");
+
+        // An agent's own skip-all mode is marked as dropping the guard rails,
+        // as Turbo is, so a client styles it without a list of its own.
+        let claude = json!({"modes": {"currentModeId": "default", "availableModes": [
+            {"id": "default", "name": "Default"},
+            {"id": "bypassPermissions", "name": "Bypass"},
+        ]}});
+        let (perms, _) = build_permissions(&[], crate::protocol::session_modes(&claude).as_ref(), true, str::to_owned, |_| true);
+        assert_eq!(
+            perms,
+            vec![mode("default", Some("Default")), PermissionModeInfo { dangerous: Optional(Some(true)), ..mode("bypassPermissions", Some("Bypass")) }, turbo()]
+        );
+        assert_eq!(
+            serde_json::to_value(&perms).unwrap(),
+            json!([
+                {"id": "default", "label": "Default"},
+                {"id": "bypassPermissions", "label": "Bypass", "dangerous": true},
+                {"id": "turbo", "label": "Turbo", "description": crate::turbo::DESCRIPTION, "dangerous": true},
+            ]),
+            "`dangerous` is said only where it is true"
+        );
+
+        // Only a mode the composer would leave out: no list, so no Turbo.
+        let hidden = json!({"modes": {"currentModeId": "-x", "availableModes": [{"id": "-x", "name": "Flag-like"}]}});
+        let (perms, def) = build_permissions(&[], crate::protocol::session_modes(&hidden).as_ref(), true, str::to_owned, |_| true);
+        assert!(perms.is_empty(), "{perms:?}");
         assert_eq!(def, None);
     }
 }

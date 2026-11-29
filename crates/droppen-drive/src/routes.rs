@@ -887,6 +887,12 @@ pub async fn put_composer_session(
     if id.chars().count() > 200 {
         return Err(ApiError::bad_request("session id is too long"));
     }
+    // Told to the session's process as well as stored: an ACP session going
+    // into Turbo or out of it restarts its process with or without the
+    // agent's skip-all flag, between turns, without waiting for a message.
+    if let Some(permission) = body.permission.as_deref() {
+        state.drive.providers.permission_picked(source, &id, permission);
+    }
     state
         .drive
         .composer

@@ -648,6 +648,7 @@ impl Harness {
             question: None,
             permission: None,
             model: live.as_ref().and_then(Fingerprint::running_name).map(str::to_owned),
+            turbo: None,
         }));
         let (tx, rx) = mpsc::unbounded_channel();
         registry.residents.lock().expect("residents").insert(
