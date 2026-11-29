@@ -86,9 +86,11 @@
 //! Nothing is lost to a restart: the keys, the held `turn_end`s (with their
 //! depth and hold start) and the receipts still being handed over are on disk
 //! ([`AGENT_STATUS_LAST`], [`AGENT_STATUS_PENDING`]), and [`restore`] takes them
-//! up at the next start. A receipt cut off mid-retry goes again then: at least
-//! once. The depth of a chain still under way is not kept: a restart starts
-//! its sessions' chains afresh.
+//! up at the next start. Delivery is at least once by design: a receipt cut
+//! off mid-retry, or handed over just before its row was cleared, may go again
+//! then. A restored hold goes at the next look marked `held="restored"`, since
+//! the restart forgot which sessions it waited for. The depth of a chain still
+//! under way is not kept: a restart starts its sessions' chains afresh.
 //!
 //! Turn ends come from the drivers' [`Alerts::turn`] ([`alerts`] wraps the push
 //! alerts and hands every call on unchanged); account moves from
@@ -749,6 +751,10 @@ struct Held {
     drove: Drove,
     /// Background tasks still running when the turn ended.
     background: u32,
+    /// Taken up from disk after a restart, which forgot which sessions it
+    /// waited for: when it goes, it says so ([`HeldFor::restored`]).
+    #[serde(skip)]
+    restored: bool,
 }
 
 /// A limit-driven account decision ([`Alerts::rotation`]).
@@ -1059,6 +1065,7 @@ async fn report_turn(drive: &Arc<Drive>, source: Source, id: &str, subject: &str
             since_ms: replaced.map_or(ended.at_ms, |previous| previous.since_ms),
             drove: ended.drove.clone(),
             background,
+            restored: false,
         };
         tracing::debug!(session = %subject, since = held.since_ms, "agents: holding a turn_end until what the session started settles");
         persist_held(drive, subject, &held);
@@ -1234,6 +1241,7 @@ async fn flush_held(drive: &Arc<Drive>, now: i64) {
                 Some(HeldFor {
                     ms: waited,
                     busy: busy_children(drive, &subject).await,
+                    restored: false,
                 })
             };
             let Some(held) = drive.agent_status.tracker().held.remove(&subject) else {
@@ -1260,7 +1268,15 @@ async fn fire_held(drive: &Arc<Drive>, subject: &str, held: Held, capped: Option
     let facts = Facts::read(drive, parsed.source(), parsed.id()).await;
     let note = (held.background > 0).then(|| counted(held.background, "background task", "still running"));
     let mut notice = turn_notice(subject, StatusEvent::TurnEnd, None, held.at_ms, None, facts, note);
-    notice.held = capped;
+    notice.held = if held.restored {
+        Some(HeldFor {
+            ms: now_ms().saturating_sub(held.since_ms),
+            busy: 0,
+            restored: true,
+        })
+    } else {
+        capped
+    };
     send_receipts(drive, Slot::Turn(held.key.clone(), held.at_ms), notice, receivers, &held.drove).await;
     forget_held(drive, subject);
 }
@@ -1947,6 +1963,10 @@ fn display_name(summary: Option<&SessionSummary>, meta: Option<&AgentSessionMeta
 struct HeldFor {
     ms: i64,
     busy: usize,
+    /// Held from before a restart: whether the sessions it waited for have
+    /// settled is not known, so it neither says nor counts them.
+    #[serde(default)]
+    restored: bool,
 }
 
 /// One receipt, before it is addressed; kept on disk while it is being sent.
@@ -2004,8 +2024,10 @@ impl Notice {
             escape_attr(id),
             self.depth
         ));
-        if let Some(held) = self.held {
-            attrs.push_str(&format!(" held=\"{}\" busy-children=\"{}\"", short_duration(held.ms), held.busy));
+        match self.held {
+            Some(held) if held.restored => attrs.push_str(" held=\"restored\""),
+            Some(held) => attrs.push_str(&format!(" held=\"{}\" busy-children=\"{}\"", short_duration(held.ms), held.busy)),
+            None => {}
         }
 
         let who = match &self.name {
@@ -2019,12 +2041,16 @@ impl Notice {
         if let Some(note) = &self.note {
             body.push_str(&format!("\nnote: {note}"));
         }
-        if let Some(held) = self.held {
-            body.push_str(&format!(
+        match self.held {
+            Some(held) if held.restored => {
+                body.push_str("\nheld: since before Droppen restarted, which forgot the sessions it waited for; they may still be at work")
+            }
+            Some(held) => body.push_str(&format!(
                 "\nheld: {} for {} it started, still at work; sent at the hold limit",
                 short_duration(held.ms),
                 counted(u32::try_from(held.busy).unwrap_or(u32::MAX), "session", "").trim_end()
-            ));
+            )),
+            None => {}
         }
         body.push_str(&format!(
             "\nlast message: {}",
@@ -2164,25 +2190,36 @@ pub fn watch(drive: &Arc<Drive>, cancel: CancellationToken) {
     });
 }
 
-/// Take up what a previous run left: the held `turn_end`s, which wait on as
-/// before (their hold cap counted from when they were first held), and the
-/// receipts it had not finished handing over, which go now.
+/// Take up what a previous run left: the held `turn_end`s, which go at the
+/// next look marked `held="restored"` — the restart forgot which sessions they
+/// waited for, so nothing says those settled — and the receipts it had not
+/// finished handing over, which go now. A row that cannot be read is dropped
+/// after a warning, so none piles up.
 pub async fn restore(drive: &Arc<Drive>) {
+    let db = store::db(&drive.paths);
     let mut sending = Vec::new();
-    for (key, raw) in store::db(&drive.paths).kv_scope(AGENT_STATUS_PENDING) {
+    for (key, raw) in db.kv_scope(AGENT_STATUS_PENDING) {
         if let Some(subject) = key.strip_prefix(HELD_PREFIX) {
             match serde_json::from_str::<Held>(&raw) {
-                Ok(held) => {
+                Ok(mut held) => {
+                    held.restored = true;
                     drive.agent_status.tracker().held.insert(subject.to_string(), held);
+                    continue;
                 }
-                Err(error) => tracing::warn!(session = %subject, %error, "agents: cannot read a held status receipt"),
+                Err(error) => tracing::warn!(session = %subject, %error, "agents: dropping a held status receipt that cannot be read"),
             }
         } else if key.starts_with(SEND_PREFIX) {
             match serde_json::from_str::<Sending>(&raw) {
-                Ok(record) => sending.push(record),
-                Err(error) => tracing::warn!(%key, %error, "agents: cannot read an unsent status receipt"),
+                Ok(record) => {
+                    sending.push(record);
+                    continue;
+                }
+                Err(error) => tracing::warn!(%key, %error, "agents: dropping an unsent status receipt that cannot be read"),
             }
+        } else {
+            tracing::warn!(%key, "agents: dropping a pending status receipt of no known kind");
         }
+        db.kv_remove(AGENT_STATUS_PENDING, &key);
     }
     for record in sending {
         tracing::info!(subject = %record.notice.subject, event = record.notice.event.as_str(), receivers = ?record.receivers, "agents: sending a status receipt the last run left");

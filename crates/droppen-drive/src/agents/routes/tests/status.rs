@@ -1038,8 +1038,10 @@ async fn a_held_turn_end_goes_at_the_hold_cap() {
     assert_eq!(sent_to(&cfg, "inbox").len(), 1, "once");
 }
 
-/// A held turn_end survives a restart, cap and all, and its key is only
-/// written once it went.
+/// A held turn_end survives a restart, and its key is only written once it
+/// went. The restart forgot which sessions it waited for — the worker is
+/// still at work — so it goes at the next look, marked as restored rather
+/// than passing for settled.
 #[tokio::test]
 async fn a_held_turn_end_survives_a_restart() {
     let (dir, state, cfg) = harness_with_inbox();
@@ -1053,11 +1055,18 @@ async fn a_held_turn_end_survives_a_restart() {
 
     let state = restart(dir.path(), &cfg);
     status::restore(&state.drive).await;
-    cfg.lock().unwrap().busy_sessions.remove(&(Source::Claude, worker.clone()));
+    assert!(cfg.lock().unwrap().busy_sessions.contains(&(Source::Claude, worker.clone())));
     status::tick(&state.drive, now_ms()).await;
     let heard = sent_to(&cfg, "inbox");
     assert_eq!(heard.len(), 1, "{heard:#?}");
     assert!(heard[0].contains(&format!(" subject=\"claude/{leader}\" ")), "{}", heard[0]);
+    assert!(heard[0].contains(" held=\"restored\">"), "never passes for settled: {}", heard[0]);
+    assert!(!heard[0].contains("busy-children"), "{}", heard[0]);
+    assert!(
+        heard[0].contains("\nheld: since before Droppen restarted, which forgot the sessions it waited for; they may still be at work\n"),
+        "{}",
+        heard[0]
+    );
     assert!(heard[0].contains("\nlast message: handed it out\n"), "{}", heard[0]);
     let last = store::db(&state.paths)
         .kv_get(droppen_instance::db::scope::AGENT_STATUS_LAST, &format!("claude/{leader}"))
@@ -1066,6 +1075,26 @@ async fn a_held_turn_end_survives_a_restart() {
     status::restore(&state.drive).await;
     status::tick(&state.drive, now_ms()).await;
     assert_eq!(sent_to(&cfg, "inbox").len(), 1, "once");
+}
+
+/// A pending row that cannot be read is dropped at the restart, after a
+/// warning, rather than read again at every one.
+#[tokio::test]
+async fn an_unreadable_pending_receipt_is_dropped_at_the_restart() {
+    let (dir, state, cfg) = harness_with_boss();
+    let pending = droppen_instance::db::scope::AGENT_STATUS_PENDING;
+    let db = store::db(&state.paths);
+    db.kv_set(pending, "held/claude/ghost", "{not json");
+    db.kv_set(pending, "send/claude/ghost|turn|x", "[]");
+    db.kv_set(pending, "something-else", "{}");
+    assert_eq!(db.kv_scope(pending).len(), 3);
+    drop(state);
+
+    let state = restart(dir.path(), &cfg);
+    status::restore(&state.drive).await;
+    assert!(store::db(&state.paths).kv_scope(pending).is_empty(), "dropped, not kept for ever");
+    status::tick(&state.drive, now_ms()).await;
+    assert!(cfg.lock().unwrap().delivered_texts.is_empty());
 }
 
 /// A receipt whose retries a shutdown cut off goes after the restart, once.
