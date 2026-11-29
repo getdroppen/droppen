@@ -257,6 +257,19 @@ pub async fn archive_claude_session(paths: &Paths, id: &str) -> std::io::Result<
     Ok(())
 }
 
+/// Remove a Claude session from remote-hand's hidden list.
+///
+/// Returns `Ok(true)` when the id was present and removed, or `Ok(false)` when
+/// it was not archived.
+pub async fn unarchive_claude_session(paths: &Paths, id: &str) -> std::io::Result<bool> {
+    let db = store(paths);
+    if db.kv_get(scope::ARCHIVED, id).is_none() {
+        return Ok(false);
+    }
+    db.kv_remove(scope::ARCHIVED, id);
+    Ok(true)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -477,5 +490,19 @@ mod tests {
 
         let reopened = droppen_instance::db::Db::open(paths.config_db());
         assert!(reopened.kv_scope(scope::ARCHIVED).contains_key("one"));
+    }
+
+    #[tokio::test]
+    async fn unarchive_removes_archived_row_and_reports_when_missing() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let paths = Paths::new(dir.path().to_path_buf());
+        assert!(!unarchive_claude_session(&paths, "one").await.expect("not archived"));
+
+        archive_claude_session(&paths, "one").await.expect("archive");
+        assert!(archived_ids(&paths).contains("one"));
+
+        assert!(unarchive_claude_session(&paths, "one").await.expect("unarchive"));
+        assert!(!archived_ids(&paths).contains("one"));
+        assert!(!unarchive_claude_session(&paths, "one").await.expect("second unarchive"));
     }
 }

@@ -134,6 +134,21 @@ impl AcpTranscripts {
         None
     }
 
+    /// Where an archived transcript of session `id` lives, and which agent's
+    /// directory it belongs to; `None` when no archived transcript exists.
+    pub async fn locate_archived(&self, id: &str) -> Option<(String, PathBuf)> {
+        if !valid_id(id) {
+            return None;
+        }
+        for agent in self.agent_dirs().await {
+            let file = self.dir().join(&agent).join("archived").join(format!("{id}.jsonl"));
+            if tokio::fs::metadata(&file).await.is_ok_and(|metadata| metadata.is_file()) {
+                return Some((agent, file));
+            }
+        }
+        None
+    }
+
     /// Every agent directory there is, by agent id, in id order.
     async fn agent_dirs(&self) -> Vec<String> {
         let Ok(mut entries) = tokio::fs::read_dir(self.dir()).await else {
@@ -874,6 +889,25 @@ pub async fn has_conversation(file_path: &Path) -> bool {
         .any(|entry| entry.get("type").and_then(Value::as_str) != Some("session"))
 }
 
+/// Every archived ACP session still on disk across all agent directories.
+pub async fn list_archived_sessions(paths: &Paths) -> Vec<SessionSummary> {
+    let titles = droppen_sessions::custom_titles(paths, Source::Acp).await;
+    let transcripts = AcpTranscripts::of(paths);
+    let mut out = Vec::new();
+    for agent in transcripts.agent_dirs().await {
+        let dir = transcripts.dir().join(&agent).join("archived");
+        let Ok(mut entries) = tokio::fs::read_dir(&dir).await else { continue };
+        while let Ok(Some(entry)) = entries.next_entry().await {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let Some(id) = name.strip_suffix(".jsonl").filter(|id| valid_id(id)) else { continue };
+            if let Some(summary) = summary_of(paths, &agent, &dir.join(&name), id, &titles).await {
+                out.push(summary);
+            }
+        }
+    }
+    out
+}
+
 /// Every ACP session this server made, on every agent, configured or not; the
 /// order is the caller's.
 pub async fn list_sessions(paths: &Paths) -> Vec<SessionSummary> {
@@ -923,8 +957,16 @@ impl droppen_sessions::Transcripts for AcpSessions {
         Box::pin(list_sessions(paths))
     }
 
+    fn list_archived<'a>(&'a self, paths: &'a Paths, _bindings: &'a BTreeMap<String, String>) -> BoxFuture<'a, Vec<SessionSummary>> {
+        Box::pin(list_archived_sessions(paths))
+    }
+
     fn find<'a>(&'a self, paths: &'a Paths, id: &'a str) -> BoxFuture<'a, Option<SessionSummary>> {
         Box::pin(find_session(paths, id))
+    }
+
+    fn is_archived<'a>(&'a self, paths: &'a Paths, id: &'a str) -> BoxFuture<'a, bool> {
+        Box::pin(async move { AcpTranscripts::of(paths).locate_archived(id).await.is_some() })
     }
 
     // An ACP session's transcript is this server's own, in no Claude root.
