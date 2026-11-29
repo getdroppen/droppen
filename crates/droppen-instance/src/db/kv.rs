@@ -79,6 +79,8 @@ pub mod scope {
     /// sign-in per tool) and `practiceFolder` (the practice folder step 03
     /// made last). Instance state: each instance has its own guide.
     pub const SETUP: &str = "setup";
+    /// Agent-spawned session lineage (`<source>/<id>` -> `{ createdBy, reportTo, createdAt, cwd, agentName }`).
+    pub const AGENT_META: &str = "agent-meta";
     /// Not a store: the record of which JSON files have already been drained.
     pub const IMPORTED: &str = "imported";
 }

@@ -12,15 +12,24 @@
 pub mod bus;
 pub mod mcp;
 pub mod routes;
+pub mod store;
 pub mod token;
 
-pub use bus::{wrap_cross_session_message, AgentsBus, ThrottleError};
+pub use bus::{wrap_cross_session_message, wrap_initial_agent_prompt, AgentsBus, ThrottleError};
 pub use routes::{
-    list_agents, read_agent_transcript, send_agent_message, AgentPeer, AgentTranscriptItem,
-    ListAgentsQuery, ListAgentsResponse, ReadAgentTranscriptQuery, ReadAgentTranscriptResponse,
-    SendAgentMessageBody, SendAgentMessageResponse, AGENTS_LIST_PATH, AGENTS_SEND_PATH,
-    AGENTS_TRANSCRIPT_PATH,
+    answer_agent_permission, answer_agent_question, list_agents, list_pending,
+    read_agent_transcript, read_agent_transcript_by_target, send_agent_message,
+    start_agent_session, AgentLiveState, AgentPeer, AgentTranscriptItem,
+    AnswerAgentPermissionBody, AnswerAgentPermissionResponse, AnswerAgentQuestionBody,
+    AnswerAgentQuestionResponse, ListAgentsQuery, ListAgentsResponse, ListPendingQuery,
+    ListPendingResponse, PendingAgentPermission, PendingAgentQuestion,
+    ReadAgentTranscriptByTargetQuery, ReadAgentTranscriptQuery, ReadAgentTranscriptResponse,
+    SendAgentMessageBody, SendAgentMessageResponse, StartAgentSessionBody,
+    StartAgentSessionResponse, AGENTS_LIST_PATH, AGENTS_PENDING_PATH,
+    AGENTS_PERMISSIONS_ANSWER_PATH, AGENTS_QUESTIONS_ANSWER_PATH, AGENTS_SEND_PATH,
+    AGENTS_SESSIONS_PATH, AGENTS_TRANSCRIPT_PATH, AGENTS_TRANSCRIPT_QUERY_PATH,
 };
+pub use store::AgentSessionMeta;
 pub use token::{
     caller, is_agents_request, mcp_server_for, mint_token_with_secret, pending_mcp_server_for,
     verify_token_with_secret, AgentsCaller, MCP_SERVER_NAME,

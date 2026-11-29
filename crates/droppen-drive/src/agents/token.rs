@@ -19,7 +19,10 @@ use droppen_provider::StdioMcpServer;
 use droppen_sessions::attention::seen::key_of;
 use droppen_sessions::Source;
 
-use super::routes::{AGENTS_LIST_PATH, AGENTS_SEND_PATH};
+use super::routes::{
+    AGENTS_LIST_PATH, AGENTS_PENDING_PATH, AGENTS_PERMISSIONS_ANSWER_PATH, AGENTS_QUESTIONS_ANSWER_PATH,
+    AGENTS_SEND_PATH, AGENTS_SESSIONS_PATH, AGENTS_TRANSCRIPT_QUERY_PATH,
+};
 
 /// Domain-separated token prefix, distinct from `rh-notify`'s `rhn1`.
 const TOKEN_PREFIX: &str = "rha1";
@@ -84,10 +87,23 @@ impl<S: Send + Sync> FromRequestParts<S> for AgentsCaller {
 /// Checked by `droppen_auth::guard` before reading the secret file so ordinary
 /// API requests pay no disk lookup.
 pub fn is_agents_request(method: &Method, path: &str) -> bool {
-    if method == Method::GET && path == AGENTS_LIST_PATH {
+    if method == Method::GET
+        && matches!(
+            path,
+            AGENTS_LIST_PATH | AGENTS_TRANSCRIPT_QUERY_PATH | AGENTS_PENDING_PATH
+        )
+    {
         return true;
     }
-    if method == Method::POST && path == AGENTS_SEND_PATH {
+    if method == Method::POST
+        && matches!(
+            path,
+            AGENTS_SEND_PATH
+                | AGENTS_SESSIONS_PATH
+                | AGENTS_PERMISSIONS_ANSWER_PATH
+                | AGENTS_QUESTIONS_ANSWER_PATH
+        )
+    {
         return true;
     }
     if method == Method::GET {
@@ -206,17 +222,29 @@ mod tests {
     }
 
     #[test]
-    fn the_route_matcher_admits_only_the_three_agent_bus_paths() {
+    fn the_route_matcher_admits_only_the_explicit_agent_bus_paths() {
         assert!(is_agents_request(&Method::GET, "/api/agents"));
         assert!(is_agents_request(&Method::POST, "/api/agents/send"));
+        assert!(is_agents_request(&Method::GET, "/api/agents/transcript"));
+        assert!(is_agents_request(&Method::POST, "/api/agents/sessions"));
+        assert!(is_agents_request(&Method::GET, "/api/agents/pending"));
+        assert!(is_agents_request(&Method::POST, "/api/agents/permissions/answer"));
+        assert!(is_agents_request(&Method::POST, "/api/agents/questions/answer"));
         assert!(is_agents_request(&Method::GET, "/api/agents/claude/abc-123/transcript"));
         assert!(is_agents_request(&Method::GET, "/api/agents/acp/9711/transcript"));
         assert!(is_agents_request(&Method::GET, "/api/agents/codex/t1/transcript"));
 
         assert!(!is_agents_request(&Method::POST, "/api/agents"));
         assert!(!is_agents_request(&Method::GET, "/api/agents/send"));
+        assert!(!is_agents_request(&Method::POST, "/api/agents/transcript"));
+        assert!(!is_agents_request(&Method::GET, "/api/agents/sessions"));
+        assert!(!is_agents_request(&Method::POST, "/api/agents/pending"));
+        assert!(!is_agents_request(&Method::GET, "/api/agents/permissions/answer"));
+        assert!(!is_agents_request(&Method::GET, "/api/agents/questions/answer"));
         assert!(!is_agents_request(&Method::GET, "/api/agents/unknown/abc/transcript"));
         assert!(!is_agents_request(&Method::GET, "/api/agents/claude//transcript"));
         assert!(!is_agents_request(&Method::GET, "/api/sessions"));
+        assert!(!is_agents_request(&Method::POST, "/api/sessions/new"));
+        assert!(!is_agents_request(&Method::POST, "/api/sessions/claude/a/permissions/r1"));
     }
 }

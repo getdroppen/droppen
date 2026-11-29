@@ -1,10 +1,12 @@
 //! Pure-Rust stdio JSON-RPC 2.0 MCP server (`droppen mcp-agents`).
 //!
 //! Spawned as a child by ACP agents, Claude Code, or Codex to expose Droppen's
-//! local cross-session agent bus (`list_agents`, `send_message`,
-//! `read_session`). Stdout carries nothing but line-delimited JSON-RPC 2.0
-//! frames; no logs or diagnostics are ever written there.
+//! local cross-session agent bus (`list_agents`, `send_message`, `read_session`,
+//! `start_session`, `list_pending`, `answer_permission`, `answer_question`).
+//! Stdout carries nothing but line-delimited JSON-RPC 2.0 frames; no logs or
+//! diagnostics are ever written there.
 
+use std::collections::HashMap;
 use std::io::{BufRead, Read, Write};
 use std::path::PathBuf;
 use std::time::Duration;
@@ -14,12 +16,14 @@ use serde_json::{json, Value};
 use tokio::sync::mpsc;
 
 use droppen_base::process_env::{AGENTS_CONFIG_ENV, AGENTS_TOKEN_ENV, AGENTS_URL_ENV};
-use droppen_sessions::Source;
 
-use super::routes::{AGENTS_LIST_PATH, AGENTS_SEND_PATH};
+use super::routes::{
+    AGENTS_LIST_PATH, AGENTS_PENDING_PATH, AGENTS_PERMISSIONS_ANSWER_PATH, AGENTS_QUESTIONS_ANSWER_PATH,
+    AGENTS_SEND_PATH, AGENTS_SESSIONS_PATH, AGENTS_TRANSCRIPT_QUERY_PATH,
+};
 use super::token::MCP_SERVER_NAME;
 
-const HTTP_TIMEOUT: Duration = Duration::from_secs(15);
+const HTTP_TIMEOUT: Duration = Duration::from_secs(30);
 const DEFAULT_PROTOCOL_VERSION: &str = "2025-03-26";
 /// Maximum bytes accepted for a single JSON-RPC line on stdin (1 MiB).
 const MAX_LINE_BYTES: usize = 1024 * 1024;
@@ -178,6 +182,12 @@ struct ListAgentsArgs {
     cwd: Option<String>,
     source: Option<String>,
     active_only: Option<bool>,
+    needs_user: Option<bool>,
+    created_by: Option<String>,
+    updated_since: Option<String>,
+    activity: Option<String>,
+    include_external: Option<bool>,
+    offset: Option<u64>,
     limit: Option<u64>,
 }
 
@@ -193,6 +203,60 @@ struct ReadSessionArgs {
     target: String,
     limit: Option<u64>,
     include_tools: Option<bool>,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct StartSessionArgs {
+    cwd: String,
+    initial_prompt: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    source: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    acp_agent: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    effort: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    report_to: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    idempotency_key: Option<String>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ListPendingArgs {
+    target: Option<String>,
+    cwd: Option<String>,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct AnswerPermissionArgs {
+    target: String,
+    request_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    decision: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    option_id: Option<String>,
+    reason: String,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct AnswerQuestionArgs {
+    target: String,
+    request_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    answers: Option<HashMap<String, Value>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    notes: Option<HashMap<String, String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    response: Option<String>,
+    reason: String,
 }
 
 /// Read one `\n`-terminated line up to `limit` bytes. Oversized lines are
@@ -492,78 +556,117 @@ async fn dispatch(
     }
 }
 
-fn parse_read_target(raw: &str) -> Result<(Source, &str), String> {
-    let target = raw.trim();
-    let Some((source_raw, id)) = target.split_once('/') else {
-        return Err(format!("target must be '<source>/<id>' (from list_agents), got '{target}'"));
-    };
-    let Some(source) = Source::parse(source_raw) else {
-        return Err(format!("invalid target source: '{source_raw}'"));
-    };
-    if !is_valid_session_id_segment(id) {
-        return Err(format!("invalid target ref: '{target}'"));
-    }
-    Ok((source, id))
-}
-
-fn is_valid_session_id_segment(id: &str) -> bool {
-    !id.is_empty()
-        && id != "."
-        && !id.contains("..")
-        && !id
-            .chars()
-            .any(|c| matches!(c, '/' | '\\' | '?' | '#' | '%') || c.is_whitespace() || c.is_ascii_control())
-}
-
-fn transcript_url(base_url: &str, source: Source, id: &str) -> Result<reqwest::Url, String> {
-    let mut url = reqwest::Url::parse(base_url).map_err(|error| format!("invalid base URL: {error}"))?;
-    {
-        let mut segments = url
-            .path_segments_mut()
-            .map_err(|()| "base URL cannot accept path segments".to_string())?;
-        segments.pop_if_empty();
-        segments.extend(["api", "agents", source.as_str(), id, "transcript"]);
-    }
-    Ok(url)
-}
-
 fn tool_definitions() -> Vec<ToolDef> {
     vec![
         ToolDef {
             name: "list_agents",
-            description: "List other AI agent sessions (Claude Code, Codex, and ACP agents such as Antigravity) running on this Droppen instance so you can coordinate with them.",
+            description: "List AI agent sessions (Claude Code, Codex, and ACP agents) on this Droppen instance with pagination, lineage, and live blocking state (pendingPermission, pendingQuestion, needsUser, waitingSince).",
             input_schema: json!({
                 "type": "object",
                 "properties": {
                     "cwd": { "type": "string", "description": "Optional working directory prefix filter." },
                     "source": { "type": "string", "enum": ["claude", "codex", "acp"], "description": "Optional provider filter." },
                     "activeOnly": { "type": "boolean", "description": "Only return currently active/running sessions." },
-                    "limit": { "type": "integer", "minimum": 1, "maximum": 50, "description": "Maximum number of sessions to return (default 20)." }
+                    "needsUser": { "type": "boolean", "description": "Filter by whether the session has a pending permission or question." },
+                    "createdBy": { "type": "string", "description": "Optional filter by spawning session ref ('<source>/<id>' or 'self')." },
+                    "updatedSince": { "type": "string", "description": "Optional ISO-8601 / RFC-3339 lower bound on updatedAt." },
+                    "activity": { "type": "string", "enum": ["working", "queued", "background", "idle"], "description": "Optional activity filter." },
+                    "includeExternal": { "type": "boolean", "description": "Include read-only external (non-chat) sessions started outside Droppen (default false)." },
+                    "offset": { "type": "integer", "minimum": 0, "description": "Pagination offset (default 0)." },
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 200, "description": "Maximum number of sessions to return (default 50, max 200)." }
                 }
             }),
         },
         ToolDef {
             name: "send_message",
-            description: "Send a cross-session message to another Droppen agent session (Claude Code, Codex, or ACP). Delivery is asynchronous; use read_session to inspect progress or wait for a reply.",
+            description: "Send a cross-session message to another owned Droppen agent session (Claude Code, Codex, or ACP). Delivery is asynchronous; use read_session to inspect progress or wait for a reply.",
             input_schema: json!({
                 "type": "object",
                 "required": ["target", "message"],
                 "properties": {
-                    "target": { "type": "string", "description": "Target session ref from list_agents (e.g. 'claude/<id>', 'acp/<id>', 'codex/<id>') or a unique Claude agentName." },
+                    "target": { "type": "string", "description": "Target session ref (e.g. 'claude/<id>', 'acp/<id>', 'codex/<id>') or unique Claude agentName / @agentName." },
                     "message": { "type": "string", "description": "Plain-text message to send (max 16 KiB)." }
                 }
             }),
         },
         ToolDef {
             name: "read_session",
-            description: "Read recent trimmed transcript messages and live status (including whether it is waiting on a user permission or question) from another Droppen agent session.",
+            description: "Read recent trimmed transcript messages and live status (including pending permission/question status and lineage) from another Droppen agent session (including read-only external sessions).",
             input_schema: json!({
                 "type": "object",
                 "required": ["target"],
                 "properties": {
-                    "target": { "type": "string", "description": "Target session ref from list_agents (e.g. 'claude/<id>', 'acp/<id>', 'codex/<id>')." },
+                    "target": { "type": "string", "description": "Target session ref (e.g. 'claude/<id>', 'acp/<id>', 'codex/<id>') or unique Claude agentName / @agentName." },
                     "limit": { "type": "integer", "minimum": 1, "maximum": 30, "description": "Maximum recent messages to return (default 10)." },
                     "includeTools": { "type": "boolean", "description": "Include compact one-line tool call summaries (default false)." }
+                }
+            }),
+        },
+        ToolDef {
+            name: "start_session",
+            description: "Start a new Droppen-managed AI session in an existing directory. Initial prompt is wrapped with agent provenance; permissions never escalate and bypass modes are never enabled.",
+            input_schema: json!({
+                "type": "object",
+                "required": ["cwd", "initialPrompt"],
+                "properties": {
+                    "cwd": { "type": "string", "description": "Existing working directory inside home (must not be the chats directory)." },
+                    "initialPrompt": { "type": "string", "description": "First prompt for the new session (1..=16 KiB)." },
+                    "source": { "type": "string", "enum": ["claude", "codex", "acp"], "description": "Provider to launch (default 'claude')." },
+                    "acpAgent": { "type": "string", "description": "Configured ACP agent id (required when source is 'acp'; forbidden otherwise)." },
+                    "title": { "type": "string", "description": "Optional custom display title (max 200 chars)." },
+                    "model": { "type": "string", "description": "Optional model id." },
+                    "effort": { "type": "string", "description": "Optional reasoning effort." },
+                    "reportTo": { "type": "string", "description": "Optional session ref the new session should report back to (defaults to caller ref)." },
+                    "idempotencyKey": { "type": "string", "description": "Optional caller-scoped idempotency key to prevent duplicate starts on retries." }
+                }
+            }),
+        },
+        ToolDef {
+            name: "list_pending",
+            description: "List all currently pending tool permission prompts and AskUserQuestion prompts across owned non-chat sessions, sorted oldest first.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "target": { "type": "string", "description": "Optional session filter ('<source>/<id>' or unique agentName)." },
+                    "cwd": { "type": "string", "description": "Optional working directory prefix filter." }
+                }
+            }),
+        },
+        ToolDef {
+            name: "answer_permission",
+            description: "Allow once or deny a pending tool permission prompt on another owned session. Persistent rules (allow_always / reject_always) and self-answering are strictly forbidden; reason is required and audited.",
+            input_schema: json!({
+                "type": "object",
+                "required": ["target", "requestId", "reason"],
+                "properties": {
+                    "target": { "type": "string", "description": "Target session ref ('<source>/<id>') or unique agentName / @agentName." },
+                    "requestId": { "type": "string", "description": "Permission requestId from list_pending." },
+                    "decision": { "type": "string", "enum": ["allow", "deny"], "description": "Allow once ('allow') or deny ('deny'). Provide either decision or optionId." },
+                    "optionId": { "type": "string", "description": "Optional explicit optionId from list_pending (must be allow_once or reject_once)." },
+                    "reason": { "type": "string", "description": "Required explanation for allowing or denying (1..=1000 chars)." }
+                }
+            }),
+        },
+        ToolDef {
+            name: "answer_question",
+            description: "Answer a pending AskUserQuestion on another owned session. Attribution and reason are included in the delivered answer and audited; self-answering is forbidden.",
+            input_schema: json!({
+                "type": "object",
+                "required": ["target", "requestId", "reason"],
+                "properties": {
+                    "target": { "type": "string", "description": "Target session ref ('<source>/<id>') or unique agentName / @agentName." },
+                    "requestId": { "type": "string", "description": "Question requestId from list_pending." },
+                    "answers": {
+                        "type": "object",
+                        "description": "Map of exact question text to selected option label (string) or labels (array of strings)."
+                    },
+                    "notes": {
+                        "type": "object",
+                        "additionalProperties": { "type": "string" },
+                        "description": "Optional map of exact question text to a short note beside the choice."
+                    },
+                    "response": { "type": "string", "description": "Free-text answer, with or instead of structured answers." },
+                    "reason": { "type": "string", "description": "Required explanation for answering on behalf of the user (1..=1000 chars)." }
                 }
             }),
         },
@@ -597,6 +700,24 @@ async fn call_tool(
             if let Some(active) = args.active_only {
                 params.push(("activeOnly", active.to_string()));
             }
+            if let Some(needs_user) = args.needs_user {
+                params.push(("needsUser", needs_user.to_string()));
+            }
+            if let Some(created_by) = args.created_by.filter(|s| !s.is_empty()) {
+                params.push(("createdBy", created_by));
+            }
+            if let Some(updated_since) = args.updated_since.filter(|s| !s.is_empty()) {
+                params.push(("updatedSince", updated_since));
+            }
+            if let Some(activity) = args.activity.filter(|s| !s.is_empty()) {
+                params.push(("activity", activity));
+            }
+            if let Some(include_external) = args.include_external {
+                params.push(("includeExternal", include_external.to_string()));
+            }
+            if let Some(offset) = args.offset {
+                params.push(("offset", offset.to_string()));
+            }
             if let Some(limit) = args.limit {
                 params.push(("limit", limit.to_string()));
             }
@@ -622,22 +743,62 @@ async fn call_tool(
                 Ok(parsed) => parsed,
                 Err(error) => return ToolCallResult::text(format!("invalid arguments: {error}"), true),
             };
-            let (source, id) = match parse_read_target(&args.target) {
-                Ok(parts) => parts,
-                Err(message) => return ToolCallResult::text(message, true),
-            };
-            let url = match transcript_url(base_url, source, id) {
-                Ok(url) => url,
-                Err(message) => return ToolCallResult::text(message, true),
-            };
-            let mut params: Vec<(&str, String)> = Vec::new();
+            let target = args.target.trim();
+            if target.is_empty() {
+                return ToolCallResult::text("target is required".to_string(), true);
+            }
+            let mut params: Vec<(&str, String)> = vec![("target", target.to_string())];
             if let Some(limit) = args.limit {
                 params.push(("limit", limit.to_string()));
             }
             if let Some(include_tools) = args.include_tools {
                 params.push(("includeTools", include_tools.to_string()));
             }
-            execute_request(client.get(url).bearer_auth(token).query(&params)).await
+            let url = format!("{base_url}{AGENTS_TRANSCRIPT_QUERY_PATH}");
+            execute_request(client.get(&url).bearer_auth(token).query(&params)).await
+        }
+        "start_session" => {
+            let args: StartSessionArgs = match serde_json::from_value(args) {
+                Ok(parsed) => parsed,
+                Err(error) => return ToolCallResult::text(format!("invalid arguments: {error}"), true),
+            };
+            let url = format!("{base_url}{AGENTS_SESSIONS_PATH}");
+            execute_request(client.post(&url).bearer_auth(token).json(&args)).await
+        }
+        "list_pending" => {
+            let args: ListPendingArgs = if args.is_null() {
+                ListPendingArgs::default()
+            } else {
+                match serde_json::from_value(args) {
+                    Ok(parsed) => parsed,
+                    Err(error) => return ToolCallResult::text(format!("invalid arguments: {error}"), true),
+                }
+            };
+            let mut params: Vec<(&str, String)> = Vec::new();
+            if let Some(target) = args.target.filter(|s| !s.is_empty()) {
+                params.push(("target", target));
+            }
+            if let Some(cwd) = args.cwd.filter(|s| !s.is_empty()) {
+                params.push(("cwd", cwd));
+            }
+            let url = format!("{base_url}{AGENTS_PENDING_PATH}");
+            execute_request(client.get(&url).bearer_auth(token).query(&params)).await
+        }
+        "answer_permission" => {
+            let args: AnswerPermissionArgs = match serde_json::from_value(args) {
+                Ok(parsed) => parsed,
+                Err(error) => return ToolCallResult::text(format!("invalid arguments: {error}"), true),
+            };
+            let url = format!("{base_url}{AGENTS_PERMISSIONS_ANSWER_PATH}");
+            execute_request(client.post(&url).bearer_auth(token).json(&args)).await
+        }
+        "answer_question" => {
+            let args: AnswerQuestionArgs = match serde_json::from_value(args) {
+                Ok(parsed) => parsed,
+                Err(error) => return ToolCallResult::text(format!("invalid arguments: {error}"), true),
+            };
+            let url = format!("{base_url}{AGENTS_QUESTIONS_ANSWER_PATH}");
+            execute_request(client.post(&url).bearer_auth(token).json(&args)).await
         }
         other => ToolCallResult::text(format!("unknown tool: {other}"), true),
     }
@@ -654,7 +815,8 @@ async fn execute_request(req: reqwest::RequestBuilder) -> ToolCallResult {
                 let message = serde_json::from_str::<Value>(&text)
                     .ok()
                     .and_then(|v| {
-                        v.get("error")
+                        v.get("hint")
+                            .or_else(|| v.get("error"))
                             .or_else(|| v.get("message"))
                             .and_then(Value::as_str)
                             .map(str::to_string)
@@ -670,7 +832,11 @@ async fn execute_request(req: reqwest::RequestBuilder) -> ToolCallResult {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gotcha::axum::{routing::get, Json, Router};
+    use gotcha::axum::{
+        extract::Query,
+        routing::{get, post},
+        Json, Router,
+    };
     use std::io::Cursor;
 
     async fn run_framed_lines(raw_input: &[u8], limit: usize, base_url: &str) -> Vec<Value> {
@@ -696,17 +862,60 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn stdio_mcp_handles_handshake_and_proxies_tools_over_loopback() {
-        let app = Router::new().route(
-            "/api/agents",
-            get(|headers: gotcha::axum::http::HeaderMap| async move {
-                assert_eq!(
-                    headers.get("authorization").and_then(|v| v.to_str().ok()),
-                    Some("Bearer rha1.test-token")
-                );
-                Json(json!({ "self": { "ref": "acp/s1" }, "agents": [{ "ref": "claude/c1" }] }))
-            }),
-        );
+    async fn stdio_mcp_handles_handshake_and_proxies_all_seven_tools_over_loopback() {
+        let app = Router::new()
+            .route(
+                "/api/agents",
+                get(|headers: gotcha::axum::http::HeaderMap| async move {
+                    assert_eq!(
+                        headers.get("authorization").and_then(|v| v.to_str().ok()),
+                        Some("Bearer rha1.test-token")
+                    );
+                    Json(json!({
+                        "self": { "ref": "acp/s1" },
+                        "agents": [{ "ref": "claude/c1" }],
+                        "total": 1,
+                        "offset": 0,
+                        "limit": 50,
+                        "hasMore": false
+                    }))
+                }),
+            )
+            .route(
+                "/api/agents/transcript",
+                get(|Query(q): Query<HashMap<String, String>>| async move {
+                    assert_eq!(q.get("target").map(String::as_str), Some("worker-a"));
+                    Json(json!({ "target": "claude/c1", "items": [] }))
+                }),
+            )
+            .route(
+                "/api/agents/sessions",
+                post(|Json(body): Json<Value>| async move {
+                    assert_eq!(body["cwd"], "/repo");
+                    assert_eq!(body["initialPrompt"], "do work");
+                    Json(json!({ "ref": "claude/new-1", "id": "new-1", "duplicate": false }))
+                }),
+            )
+            .route(
+                "/api/agents/pending",
+                get(|| async move { Json(json!({ "permissions": [], "questions": [], "total": 0 })) }),
+            )
+            .route(
+                "/api/agents/permissions/answer",
+                post(|Json(body): Json<Value>| async move {
+                    assert_eq!(body["decision"], "allow");
+                    assert_eq!(body["reason"], "safe test");
+                    Json(json!({ "target": "claude/c1", "answeredBy": "agent:boss (acp/s1)" }))
+                }),
+            )
+            .route(
+                "/api/agents/questions/answer",
+                post(|Json(body): Json<Value>| async move {
+                    assert_eq!(body["response"], "Option A");
+                    assert_eq!(body["reason"], "user approved");
+                    Json(json!({ "target": "claude/c1", "answeredBy": "agent:boss (acp/s1)" }))
+                }),
+            );
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
         let addr = listener.local_addr().expect("addr");
         let server = tokio::spawn(async move {
@@ -718,36 +927,57 @@ mod tests {
             json!({"jsonrpc":"2.0","id":2,"method":"initialize","params":{"protocolVersion":"2025-11-25"}}).to_string(),
             json!({"jsonrpc":"2.0","method":"notifications/initialized","params":{}}).to_string(),
             json!({"jsonrpc":"2.0","id":3,"method":"tools/list","params":{}}).to_string(),
-            json!({"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"list_agents","arguments":{}}}).to_string(),
+            json!({"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"list_agents","arguments":{"needsUser":true,"limit":100}}}).to_string(),
+            json!({"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"read_session","arguments":{"target":"worker-a"}}}).to_string(),
+            json!({"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"start_session","arguments":{"cwd":"/repo","initialPrompt":"do work"}}}).to_string(),
+            json!({"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"list_pending","arguments":{}}}).to_string(),
+            json!({"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"answer_permission","arguments":{"target":"worker-a","requestId":"p1","decision":"allow","reason":"safe test"}}}).to_string(),
+            json!({"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"answer_question","arguments":{"target":"worker-a","requestId":"q1","response":"Option A","reason":"user approved"}}}).to_string(),
         ];
         let joined = format!("{}\n", inputs.join("\n"));
         let lines = run_framed_lines(joined.as_bytes(), MAX_LINE_BYTES, &format!("http://{addr}")).await;
         server.abort();
 
-        assert_eq!(lines.len(), 4, "notification produces no response");
+        assert_eq!(lines.len(), 9, "notification produces no response");
         assert_eq!(lines[0]["id"], 1);
         assert_eq!(lines[1]["result"]["protocolVersion"], "2025-11-25");
         assert_eq!(lines[1]["result"]["serverInfo"]["name"], "droppen-agents");
         let tools = lines[2]["result"]["tools"].as_array().expect("tools array");
-        assert_eq!(tools.len(), 3);
-        assert_eq!(lines[3]["result"]["isError"], false);
+        assert_eq!(tools.len(), 7);
+        let names: Vec<&str> = tools.iter().filter_map(|t| t["name"].as_str()).collect();
+        assert_eq!(
+            names,
+            vec![
+                "list_agents",
+                "send_message",
+                "read_session",
+                "start_session",
+                "list_pending",
+                "answer_permission",
+                "answer_question",
+            ]
+        );
+        // Verify start_session schema never exposes permissionMode.
+        let start_props = &tools[3]["inputSchema"]["properties"];
+        assert!(start_props.get("permissionMode").is_none());
+        assert!(start_props.get("permission").is_none());
+
+        for (offset, line) in lines[3..9].iter().enumerate() {
+            let idx = offset + 3;
+            assert_eq!(line["result"]["isError"], false, "line {idx}: {line}");
+        }
         assert!(lines[3]["result"]["content"][0]["text"].as_str().unwrap().contains("claude/c1"));
+        assert!(lines[5]["result"]["content"][0]["text"].as_str().unwrap().contains("claude/new-1"));
     }
 
     #[tokio::test]
     async fn jsonrpc_distinguishes_null_id_parse_errors_and_invalid_params() {
         let inputs = [
-            // Omitted id -> notification (no response)
             json!({"jsonrpc":"2.0","method":"ping","params":{}}).to_string(),
-            // Explicit null id -> must respond with id: null
             json!({"jsonrpc":"2.0","id":null,"method":"ping","params":{}}).to_string(),
-            // Malformed JSON -> -32700 parse error with id: null
             "{not valid json".to_string(),
-            // Malformed tools/call params (missing name) -> -32602
             json!({"jsonrpc":"2.0","id":10,"method":"tools/call","params":{}}).to_string(),
-            // Malformed tools/call arguments (non-object) -> -32602
             json!({"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"list_agents","arguments":"bad"}}).to_string(),
-            // Wrong tool argument types -> tool error (isError: true), not silently defaulted
             json!({"jsonrpc":"2.0","id":12,"method":"tools/call","params":{"name":"list_agents","arguments":{"limit":"ten"}}}).to_string(),
         ];
         let joined = format!("{}\n", inputs.join("\n"));
@@ -786,35 +1016,6 @@ mod tests {
         assert_eq!(lines[0]["error"]["code"], -32700);
         assert_eq!(lines[1]["id"], 2);
         assert!(lines[1]["result"].is_object());
-    }
-
-    #[test]
-    fn read_session_target_validation_rejects_traversal_and_url_metachars() {
-        assert_eq!(parse_read_target("acp/sess-123_abc"), Ok((Source::Acp, "sess-123_abc")));
-        assert_eq!(parse_read_target("claude/uuid-1"), Ok((Source::Claude, "uuid-1")));
-        assert_eq!(parse_read_target("codex/thread-1"), Ok((Source::Codex, "thread-1")));
-
-        for bad in [
-            "unknown/sess-1",
-            "acp/",
-            "/sess-1",
-            "acp/.",
-            "acp/..",
-            "acp/a..b",
-            "acp/a/b",
-            "acp/a\\b",
-            "acp/id?limit=999",
-            "acp/id#frag",
-            "acp/id%2f..",
-            "acp/id with space",
-            "acp/id\tbad",
-            "acp/id\x07bell",
-        ] {
-            assert!(parse_read_target(bad).is_err(), "expected rejection for {bad:?}");
-        }
-
-        let built = transcript_url("http://127.0.0.1:4321", Source::Acp, "sess-1").expect("url");
-        assert_eq!(built.as_str(), "http://127.0.0.1:4321/api/agents/acp/sess-1/transcript");
     }
 
     #[test]
@@ -871,7 +1072,7 @@ mod tests {
         .unwrap();
         assert_eq!(init["result"]["serverInfo"]["name"], "droppen-agents");
         let list = serde_json::to_value(dispatch(&client, &creds, json!(2), "tools/list", json!({})).await).unwrap();
-        assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 3);
+        assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 7);
 
         let before = serde_json::to_value(
             dispatch(&client, &creds, json!(3), "tools/call", json!({ "name": "list_agents", "arguments": {} })).await,
@@ -886,7 +1087,7 @@ mod tests {
                     headers.get("authorization").and_then(|v| v.to_str().ok()),
                     Some("Bearer rha1.lazy-token")
                 );
-                Json(json!({ "self": { "ref": "codex/t1" }, "agents": [] }))
+                Json(json!({ "self": { "ref": "codex/t1" }, "agents": [], "total": 0, "offset": 0, "limit": 50, "hasMore": false }))
             }),
         );
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
@@ -923,7 +1124,6 @@ mod tests {
             Ok(Credentials::ConfigFile(PathBuf::from("/private/codex.json")))
         );
 
-        // Blank/whitespace config env falls back to inline vars.
         let lookup_blank_cfg = |key: &str| match key {
             AGENTS_CONFIG_ENV => Some("   ".to_string()),
             AGENTS_URL_ENV => Some("http://127.0.0.1:4321/".to_string()),
@@ -938,7 +1138,6 @@ mod tests {
             })
         );
 
-        // Missing both returns an error.
         assert!(Credentials::from_lookup(|_| None).is_err());
     }
 
@@ -946,25 +1145,21 @@ mod tests {
     fn credentials_config_loader_validates_permissions_size_json_and_error_kinds() {
         let dir = tempfile::tempdir().expect("tempdir");
 
-        // Missing file -> "session credentials not ready yet" without host path.
         let missing = dir.path().join("not-ready.json");
         let err = Credentials::ConfigFile(missing.clone()).resolve().unwrap_err();
         assert_eq!(err, "session credentials not ready yet");
         assert!(!err.contains(&missing.display().to_string()), "must not expose path: {err}");
 
-        // Malformed JSON -> distinct error.
         let bad_json = dir.path().join("bad.json");
         droppen_base::fsutil::write_private(&bad_json, b"{not json").expect("write");
         let err = Credentials::ConfigFile(bad_json).resolve().unwrap_err();
         assert!(err.contains("invalid agent config file"), "{err}");
 
-        // Empty url/token -> distinct error.
         let empty_fields = dir.path().join("empty.json");
         droppen_base::fsutil::write_private(&empty_fields, br#"{"url":"  ","token":""}"#).expect("write");
         let err = Credentials::ConfigFile(empty_fields).resolve().unwrap_err();
         assert!(err.contains("missing url or token"), "{err}");
 
-        // Oversized (> 64 KiB) -> rejected.
         let huge = dir.path().join("huge.json");
         let big_payload = format!(
             r#"{{"url":"http://127.0.0.1:1","token":"{}"}}"#,
@@ -974,7 +1169,6 @@ mod tests {
         let err = Credentials::ConfigFile(huge).resolve().unwrap_err();
         assert!(err.contains("exceeds"), "{err}");
 
-        // Directory (non-regular file) -> rejected without exposing host path.
         let subdir = dir.path().join("a-dir");
         std::fs::create_dir(&subdir).expect("mkdir");
         let err = Credentials::ConfigFile(subdir.clone()).resolve().unwrap_err();
@@ -984,7 +1178,6 @@ mod tests {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            // World-readable file (0644) -> rejected without exposing host path.
             let loose = dir.path().join("loose.json");
             droppen_base::fsutil::write_private(
                 &loose,
@@ -996,8 +1189,6 @@ mod tests {
             assert!(err.contains("readable by others"), "{err}");
             assert!(!err.contains(&loose.display().to_string()), "must not expose path: {err}");
 
-            // Unreadable file (0000) -> distinct open error (not NotFound), without exposing host path.
-            // Skip when running as root (uid 0 bypasses DAC read bits).
             if unsafe { libc::geteuid() } != 0 {
                 let unreadable = dir.path().join("unreadable.json");
                 droppen_base::fsutil::write_private(

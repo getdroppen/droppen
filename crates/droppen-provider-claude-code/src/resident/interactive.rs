@@ -217,6 +217,32 @@ impl Driver {
                 };
                 (PermissionState::Resolved, Some(option_id), response)
             }
+            PermissionReply::DenyWithReason { option_id, reason } => match option_id {
+                Some(option_id) => {
+                    let Some(option) = perm.options.iter().find(|opt| opt.id == option_id) else {
+                        return PermissionOutcome::Invalid(format!("unknown permission option: {option_id}"));
+                    };
+                    if matches!(option_id.as_str(), permissions::CLAUDE_ALLOW | permissions::CLAUDE_ALLOW_ALWAYS)
+                        || matches!(
+                            option.kind,
+                            droppen_sessions::delivery::PermissionOptionKind::AllowOnce
+                                | droppen_sessions::delivery::PermissionOptionKind::AllowAlways
+                        )
+                    {
+                        return PermissionOutcome::Invalid(format!("cannot deny with allow option: {option_id}"));
+                    }
+                    (
+                        PermissionState::Resolved,
+                        Some(option_id),
+                        permissions::claude_deny_with_reason(&perm.tool_name, &reason),
+                    )
+                }
+                None => (
+                    PermissionState::Cancelled,
+                    None,
+                    permissions::claude_deny_with_reason(&perm.tool_name, &reason),
+                ),
+            },
             PermissionReply::Cancel => (
                 PermissionState::Cancelled,
                 None,

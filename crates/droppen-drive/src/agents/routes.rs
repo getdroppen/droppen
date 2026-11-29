@@ -1,44 +1,80 @@
 //! Loopback HTTP handlers for the local agent bus.
 //!
 //! Mounted as plain axum routes rather than `#[api]` operations on purpose:
-//! these three endpoints are an internal IPC surface for `droppen mcp-agents`
+//! these endpoints are an internal IPC surface for `droppen mcp-agents`
 //! child processes on `127.0.0.1` (blocked from the cloud bridge as `Never` and
 //! rejected without an `AgentsGrant`), not a browser-facing REST API, so they
 //! deliberately stay out of the public `openapi.json` contract.
 
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use gotcha::axum::http::StatusCode;
 use gotcha::{Json, State};
 use serde::{Deserialize, Serialize};
 
+use droppen_accounts::rest::iso_ms;
+use droppen_base::time::iso8601;
 use droppen_http::error::ApiError;
 use droppen_http::extract::{ApiJson, ApiPath, ApiQuery};
 use droppen_instance::paths::Paths;
-use droppen_provider::SendOptions;
+use droppen_provider::permissions::{self, Stored as StoredPermission};
+use droppen_provider::questions::{self, Answer, Stored as StoredQuestion};
+use droppen_provider::receipts::Kind;
+use droppen_provider::{AnswerOutcome, PermissionOutcome, PermissionReply, Reply, SendOptions};
 use droppen_sessions::attention::seen::key_of;
-use droppen_sessions::util::{ItemKind, Role};
-use droppen_sessions::{chats_cwd, file_signature, ScopeFilter, SessionScope, SessionStatus, SessionSummary, Source};
+use droppen_sessions::delivery::{
+    PermissionOption, PermissionOptionKind, PermissionState, QuestionState, SessionPermission, SessionQuestion,
+};
+use droppen_sessions::util::{ItemKind, QuestionEntry, Role};
+use droppen_sessions::{
+    chats_cwd, file_signature, ScopeFilter, SessionActivity, SessionScope, SessionStatus, SessionSummary, Source,
+};
 
+use crate::composer_prefs::is_dangerous;
 use crate::feed;
-use crate::routes::DriveState;
+use crate::idempotent::{self, Begun, Key};
+use crate::routes::{
+    already_settled, from_answer, permission_already_settled, spawn_refusal, to_answer, validate_flags, AnswerValue,
+    DriveState,
+};
 
-use super::bus::{wrap_cross_session_message, ThrottleError, MAX_HOPS};
+use super::bus::{
+    wrap_cross_session_message, wrap_initial_agent_prompt, ThrottleError, MAX_ACTIVE_SPAWNED, MAX_ANSWERS_PER_MINUTE,
+    MAX_HOPS, MAX_STARTS_PER_HOUR,
+};
+use super::store::{self, AgentSessionMeta};
 use super::token::AgentsCaller;
 
-/// List owned non-chat sessions visible on the local agent bus.
+/// List sessions visible on the local agent bus.
 pub const AGENTS_LIST_PATH: &str = "/api/agents";
 /// Deliver a cross-session message to another session.
 pub const AGENTS_SEND_PATH: &str = "/api/agents/send";
-/// Read a trimmed transcript summary of another session.
+/// Legacy path-addressed transcript read endpoint.
 pub const AGENTS_TRANSCRIPT_PATH: &str = "/api/agents/{source}/{id}/transcript";
+/// Query-addressed transcript read endpoint supporting `<source>/<id>` and `agentName`.
+pub const AGENTS_TRANSCRIPT_QUERY_PATH: &str = "/api/agents/transcript";
+/// Spawn a new session under the caller's supervision without escalating permissions.
+pub const AGENTS_SESSIONS_PATH: &str = "/api/agents/sessions";
+/// List pending permission prompts and questions across owned sessions.
+pub const AGENTS_PENDING_PATH: &str = "/api/agents/pending";
+/// Answer a pending tool permission prompt on another owned session.
+pub const AGENTS_PERMISSIONS_ANSWER_PATH: &str = "/api/agents/permissions/answer";
+/// Answer a pending `AskUserQuestion` on another owned session.
+pub const AGENTS_QUESTIONS_ANSWER_PATH: &str = "/api/agents/questions/answer";
 
-/// Maximum body size of one cross-session message in bytes.
+/// Maximum body size of one cross-session message or initial prompt in bytes.
 const MAX_MESSAGE_BYTES: usize = 16 * 1024;
+/// Maximum character length of a custom title or `reportTo` reference.
+const MAX_TITLE_CHARS: usize = 200;
+/// Maximum character length of a required justification `reason`.
+const MAX_REASON_CHARS: usize = 1_000;
+/// Maximum character length of an `idempotencyKey`.
+const MAX_IDEMPOTENCY_KEY_CHARS: usize = 128;
 /// Default and ceiling for `list_agents`.
-const DEFAULT_LIST_LIMIT: usize = 20;
-const MAX_LIST_LIMIT: usize = 50;
+const DEFAULT_LIST_LIMIT: usize = 50;
+const MAX_LIST_LIMIT: usize = 200;
 /// Default and ceiling for `read_session`.
 const DEFAULT_TRANSCRIPT_LIMIT: usize = 10;
 const MAX_TRANSCRIPT_LIMIT: usize = 30;
@@ -46,6 +82,31 @@ const MAX_TRANSCRIPT_LIMIT: usize = 30;
 const MAX_ITEM_CHARS: usize = 2_000;
 /// Overall response text budget in `read_session`.
 const MAX_TRANSCRIPT_BYTES: usize = 16 * 1024;
+
+#[cfg(not(test))]
+const AGENT_NAME_POLL_ATTEMPTS: usize = 15;
+#[cfg(not(test))]
+const AGENT_NAME_POLL_STEP: Duration = Duration::from_millis(100);
+#[cfg(test)]
+const AGENT_NAME_POLL_ATTEMPTS: usize = 2;
+#[cfg(test)]
+const AGENT_NAME_POLL_STEP: Duration = Duration::from_millis(5);
+
+/// High-level live state reported on each `AgentPeer` row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentLiveState {
+    /// Actively executing or holding queued turns.
+    Running,
+    /// Blocked waiting on a tool permission approval.
+    WaitingPermission,
+    /// Blocked waiting on an `AskUserQuestion` answer.
+    WaitingQuestion,
+    /// Between turns, waiting for user or peer input.
+    Waiting,
+    /// No active turn or pending prompt.
+    Idle,
+}
 
 /// Query parameters for `GET /api/agents`.
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -57,7 +118,19 @@ pub struct ListAgentsQuery {
     pub source: Option<Source>,
     /// Only return currently active/running sessions.
     pub active_only: Option<bool>,
-    /// Maximum number of peers returned (default 20, max 50).
+    /// Only return sessions waiting on a pending permission or question (or not waiting, if `false`).
+    pub needs_user: Option<bool>,
+    /// Optional filter by spawning session ref (`<source>/<id>`, or `"self"` for the caller).
+    pub created_by: Option<String>,
+    /// Optional ISO-8601 / RFC-3339 lower bound on `updatedAt`.
+    pub updated_since: Option<String>,
+    /// Optional fine-grained activity filter (`working`, `queued`, `background`, `idle`).
+    pub activity: Option<SessionActivity>,
+    /// Include non-chat external sessions (read-only; default `false`).
+    pub include_external: Option<bool>,
+    /// Pagination offset (default 0).
+    pub offset: Option<usize>,
+    /// Maximum number of peers returned (default 50, max 200).
     pub limit: Option<usize>,
 }
 
@@ -72,6 +145,8 @@ pub struct AgentPeer {
     pub source: Source,
     /// Session id.
     pub id: String,
+    /// Ownership scope (`owned` or `external`).
+    pub scope: SessionScope,
     /// Configured ACP agent id when `source == acp`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub acp_agent: Option<String>,
@@ -83,10 +158,30 @@ pub struct AgentPeer {
     /// Working directory, if known.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cwd: Option<String>,
+    /// Git branch recorded for the session, if known.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub git_branch: Option<String>,
     /// Live session status.
     pub status: SessionStatus,
-    /// Fine-grained activity (`working` / `waiting` / `idle`).
-    pub activity: droppen_sessions::SessionActivity,
+    /// Fine-grained activity (`working` / `queued` / `background` / `idle`).
+    pub activity: SessionActivity,
+    /// Consolidated live state (`running`, `waiting_permission`, `waiting_question`, `waiting`, `idle`).
+    pub state: AgentLiveState,
+    /// Whether the session has at least one pending tool permission prompt.
+    pub pending_permission: bool,
+    /// Whether the session has at least one pending `AskUserQuestion`.
+    pub pending_question: bool,
+    /// Convenience flag: `pending_permission || pending_question`.
+    pub needs_user: bool,
+    /// ISO-8601 timestamp of the oldest pending permission or question, if any.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub waiting_since: Option<String>,
+    /// Spawning session ref (`<source>/<id>`), when started via `start_session`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub created_by: Option<String>,
+    /// Designated reporting target ref (`<source>/<id>`), when started via `start_session`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub report_to: Option<String>,
     /// Whether this session can currently accept a cross-session message.
     pub can_receive: bool,
     /// Last updated timestamp (ISO-8601).
@@ -100,8 +195,16 @@ pub struct ListAgentsResponse {
     /// The calling session's own descriptor.
     #[serde(rename = "self")]
     pub caller: AgentPeer,
-    /// Other owned non-chat sessions on this Droppen instance.
+    /// Paginated peer sessions on this Droppen instance.
     pub agents: Vec<AgentPeer>,
+    /// Total matching peer count before pagination.
+    pub total: usize,
+    /// Applied pagination offset.
+    pub offset: usize,
+    /// Applied pagination page size.
+    pub limit: usize,
+    /// Whether more matching sessions exist past `offset + agents.len()`.
+    pub has_more: bool,
 }
 
 /// Request body of `POST /api/agents/send`.
@@ -138,6 +241,18 @@ pub struct ReadAgentTranscriptQuery {
     pub include_tools: Option<bool>,
 }
 
+/// Query parameters for `GET /api/agents/transcript`.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReadAgentTranscriptByTargetQuery {
+    /// Target `<source>/<id>` ref or unique `agentName` / `@agentName`.
+    pub target: String,
+    /// Maximum number of recent items to return (default 10, max 30).
+    pub limit: Option<usize>,
+    /// Include compact tool-use summaries (`toolName` + one-line `text`).
+    pub include_tools: Option<bool>,
+}
+
 /// One trimmed transcript item returned by `read_session`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -159,7 +274,7 @@ pub struct AgentTranscriptItem {
     pub timestamp: Option<String>,
 }
 
-/// Response of `GET /api/agents/{source}/{id}/transcript`.
+/// Response of `GET /api/agents/transcript` and `GET /api/agents/{source}/{id}/transcript`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ReadAgentTranscriptResponse {
@@ -169,25 +284,275 @@ pub struct ReadAgentTranscriptResponse {
     pub source: Source,
     /// Session id.
     pub id: String,
+    /// Ownership scope (`owned` or `external`).
+    pub scope: SessionScope,
+    /// Claude CLI peer name (`@name`), if known.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub agent_name: Option<String>,
     /// Session title.
     pub title: String,
     /// Working directory, if known.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cwd: Option<String>,
+    /// Git branch, if known.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub git_branch: Option<String>,
     /// Live status.
     pub status: SessionStatus,
     /// Fine-grained activity.
-    pub activity: droppen_sessions::SessionActivity,
-    /// Whether the session is blocked waiting on a human permission approval.
+    pub activity: SessionActivity,
+    /// Spawning session ref, when created via `start_session`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub created_by: Option<String>,
+    /// Designated reporting ref, when created via `start_session`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub report_to: Option<String>,
+    /// Whether the session is blocked waiting on a permission approval.
     pub pending_permission: bool,
-    /// Whether the session is blocked waiting on a human question answer.
+    /// Whether the session is blocked waiting on a question answer.
     pub pending_question: bool,
+    /// Count of currently pending permission prompts on this session.
+    pub pending_permission_count: usize,
+    /// Count of currently pending questions on this session.
+    pub pending_question_count: usize,
     /// Recent trimmed transcript items in chronological order.
     pub items: Vec<AgentTranscriptItem>,
 }
 
+/// Request body of `POST /api/agents/sessions`.
+///
+/// Intentionally omits any `permissionMode` / `permission` parameter so an
+/// agent can never escalate or bypass permissions when spawning another session.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StartAgentSessionBody {
+    /// Working directory for the new session (must be an existing directory inside home, not `chats_cwd`).
+    pub cwd: String,
+    /// Initial prompt wrapped in `<cross-session-message>` provenance (1..=16 KiB).
+    pub initial_prompt: String,
+    /// Provider source (`claude`, `codex`, `acp`). Defaults to `claude`.
+    #[serde(default)]
+    pub source: Option<Source>,
+    /// Configured ACP agent id; required when `source == acp`, refused otherwise.
+    #[serde(default)]
+    pub acp_agent: Option<String>,
+    /// Optional display title (<= 200 characters).
+    #[serde(default)]
+    pub title: Option<String>,
+    /// Optional model id (validated against the provider's model rule).
+    #[serde(default)]
+    pub model: Option<String>,
+    /// Optional reasoning effort (validated against flag rules).
+    #[serde(default)]
+    pub effort: Option<String>,
+    /// Optional session ref this session should report back to (defaults to caller ref).
+    #[serde(default)]
+    pub report_to: Option<String>,
+    /// Optional idempotency key to prevent duplicate launches on retry.
+    #[serde(default)]
+    pub idempotency_key: Option<String>,
+}
+
+/// Response of `POST /api/agents/sessions`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StartAgentSessionResponse {
+    /// Canonical address (`<source>/<id>`) of the newly spawned session.
+    #[serde(rename = "ref")]
+    pub session_ref: String,
+    /// Provider source.
+    pub source: Source,
+    /// Newly created session id.
+    pub id: String,
+    /// Claude CLI peer name (`@name`), if already registered within the bounded poll window.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub agent_name: Option<String>,
+    /// Session display title.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// Resolved working directory.
+    pub cwd: String,
+    /// Git branch, if discovered.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub git_branch: Option<String>,
+    /// Calling session ref recorded as creator.
+    pub created_by: String,
+    /// Designated reporting target ref.
+    pub report_to: String,
+    /// `true` when this response is an idempotent replay of an earlier call.
+    #[serde(default)]
+    pub duplicate: bool,
+}
+
+/// Query parameters for `GET /api/agents/pending`.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ListPendingQuery {
+    /// Optional target filter (`<source>/<id>` or unique `agentName` / `@agentName`).
+    pub target: Option<String>,
+    /// Optional working directory prefix filter.
+    pub cwd: Option<String>,
+}
+
+/// One pending tool permission prompt returned by `GET /api/agents/pending`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PendingAgentPermission {
+    /// Session canonical ref (`<source>/<id>`).
+    #[serde(rename = "ref")]
+    pub session_ref: String,
+    /// Provider source.
+    pub source: Source,
+    /// Session id.
+    pub id: String,
+    /// Claude CLI peer name, if present.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub agent_name: Option<String>,
+    /// Owning session's title.
+    pub session_title: String,
+    /// Owning session's working directory, if known.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
+    /// `true` if this prompt belongs to the calling session itself (cannot be self-answered).
+    pub is_self: bool,
+    /// ISO-8601 timestamp when the prompt opened.
+    pub waiting_since: String,
+    /// Permission request id to pass to `answer_permission`.
+    pub request_id: String,
+    /// Tool name or kind (`Bash`, `Write`, `shell`, …).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tool_name: Option<String>,
+    /// Short summary of the requested action.
+    pub title: String,
+    /// Optional reason provided by the requesting agent.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    /// Redacted preview of the tool input / command.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub input: Option<String>,
+    /// Choices offered by the agent.
+    pub options: Vec<PermissionOption>,
+}
+
+/// One pending `AskUserQuestion` returned by `GET /api/agents/pending`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PendingAgentQuestion {
+    /// Session canonical ref (`<source>/<id>`).
+    #[serde(rename = "ref")]
+    pub session_ref: String,
+    /// Provider source.
+    pub source: Source,
+    /// Session id.
+    pub id: String,
+    /// Claude CLI peer name, if present.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub agent_name: Option<String>,
+    /// Owning session's title.
+    pub title: String,
+    /// Owning session's working directory, if known.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
+    /// `true` if this question belongs to the calling session itself (cannot be self-answered).
+    pub is_self: bool,
+    /// ISO-8601 timestamp when the question opened.
+    pub waiting_since: String,
+    /// Question request id to pass to `answer_question`.
+    pub request_id: String,
+    /// Structured questions and options asked by the agent.
+    pub questions: Vec<QuestionEntry>,
+}
+
+/// Response of `GET /api/agents/pending`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ListPendingResponse {
+    /// Pending tool permission prompts across owned sessions, oldest first.
+    pub permissions: Vec<PendingAgentPermission>,
+    /// Pending questions across owned sessions, oldest first.
+    pub questions: Vec<PendingAgentQuestion>,
+    /// Total count (`permissions.len() + questions.len()`).
+    pub total: usize,
+}
+
+/// Request body of `POST /api/agents/permissions/answer`.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AnswerAgentPermissionBody {
+    /// Target session `<source>/<id>` ref or unique `agentName` / `@agentName`.
+    pub target: String,
+    /// Permission prompt request id from `list_pending`.
+    pub request_id: String,
+    /// Convenience decision: `"allow"` (maps to `allow_once`) or `"deny"` (maps to `reject_once` / cancel).
+    #[serde(default)]
+    pub decision: Option<String>,
+    /// Optional explicit option id; still strictly limited to `allow_once` or `reject_once`.
+    #[serde(default)]
+    pub option_id: Option<String>,
+    /// Required justification for the decision (non-empty, <= 1000 chars).
+    pub reason: String,
+}
+
+/// Response of `POST /api/agents/permissions/answer`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AnswerAgentPermissionResponse {
+    /// Resolved target session `<source>/<id>` ref.
+    pub target: String,
+    /// Settled permission prompt record.
+    pub permission: SessionPermission,
+    /// Attribution stamped into `answeredBy`.
+    pub answered_by: String,
+}
+
+/// Request body of `POST /api/agents/questions/answer`.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AnswerAgentQuestionBody {
+    /// Target session `<source>/<id>` ref or unique `agentName` / `@agentName`.
+    pub target: String,
+    /// Question request id from `list_pending`.
+    pub request_id: String,
+    /// Exact question text -> selected choice(s).
+    #[serde(default)]
+    pub answers: Option<HashMap<String, AnswerValue>>,
+    /// Exact question text -> optional note beside the choice.
+    #[serde(default)]
+    pub notes: Option<HashMap<String, String>>,
+    /// Free-text response, with or instead of structured choices.
+    #[serde(default)]
+    pub response: Option<String>,
+    /// Required justification for answering on behalf of the user (non-empty, <= 1000 chars).
+    pub reason: String,
+}
+
+/// Response of `POST /api/agents/questions/answer`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AnswerAgentQuestionResponse {
+    /// Resolved target session `<source>/<id>` ref.
+    pub target: String,
+    /// Settled question record.
+    pub question: SessionQuestion,
+    /// Attribution stamped into `answeredBy`.
+    pub answered_by: String,
+}
+
+// ------------------------------------------------------------------ helpers
+
+fn is_chat_path(paths: &Paths, candidate: &Path) -> bool {
+    let chat_dir = chats_cwd(paths);
+    if candidate == chat_dir {
+        return true;
+    }
+    match (std::fs::canonicalize(candidate), std::fs::canonicalize(&chat_dir)) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => false,
+    }
+}
+
 fn is_chat(paths: &Paths, summary: &SessionSummary) -> bool {
-    summary.cwd.0.as_deref().map(Path::new) == Some(chats_cwd(paths).as_path())
+    summary.cwd.0.as_deref().map(Path::new).is_some_and(|p| is_chat_path(paths, p))
 }
 
 fn can_receive(drive: &crate::Drive, summary: &SessionSummary) -> bool {
@@ -197,35 +562,125 @@ fn can_receive(drive: &crate::Drive, summary: &SessionSummary) -> bool {
     drive.providers.send_block(summary).is_none()
 }
 
-fn to_peer(drive: &crate::Drive, summary: &SessionSummary) -> AgentPeer {
-    AgentPeer {
-        peer_ref: key_of(summary.source, &summary.id),
-        source: summary.source,
-        id: summary.id.clone(),
-        acp_agent: summary.acp_agent.clone(),
-        agent_name: summary.agent_name.clone(),
-        title: summary.title.clone(),
-        cwd: summary.cwd.0.clone(),
-        status: summary.status,
-        activity: summary.activity,
-        can_receive: can_receive(drive, summary),
-        updated_at: summary.updated_at.clone(),
+struct PendingIndex {
+    perms: HashMap<String, i64>,
+    questions: HashMap<String, i64>,
+}
+
+impl PendingIndex {
+    fn from_stores(perms: &[StoredPermission], questions: &[StoredQuestion]) -> Self {
+        let mut perm_map = HashMap::new();
+        for p in perms {
+            perm_map
+                .entry(p.session_id.clone())
+                .and_modify(|ms: &mut i64| *ms = (*ms).min(p.created_ms))
+                .or_insert(p.created_ms);
+        }
+        let mut q_map = HashMap::new();
+        for q in questions {
+            q_map
+                .entry(q.session_id.clone())
+                .and_modify(|ms: &mut i64| *ms = (*ms).min(q.created_ms))
+                .or_insert(q.created_ms);
+        }
+        Self {
+            perms: perm_map,
+            questions: q_map,
+        }
+    }
+
+    fn for_session(&self, drive: &crate::Drive, source: Source, id: &str) -> (bool, bool, Option<i64>) {
+        let caps = drive.providers.capabilities(source);
+        let perm_ms = caps.permissions.then(|| self.perms.get(id).copied()).flatten();
+        let q_ms = caps.questions.then(|| self.questions.get(id).copied()).flatten();
+        let waiting_ms = match (perm_ms, q_ms) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (Some(a), None) => Some(a),
+            (None, Some(b)) => Some(b),
+            (None, None) => None,
+        };
+        (perm_ms.is_some(), q_ms.is_some(), waiting_ms)
     }
 }
 
-fn fallback_self_peer(caller: &AgentsCaller) -> AgentPeer {
+fn live_state(status: SessionStatus, pending_permission: bool, pending_question: bool) -> AgentLiveState {
+    if pending_permission {
+        AgentLiveState::WaitingPermission
+    } else if pending_question {
+        AgentLiveState::WaitingQuestion
+    } else {
+        match status {
+            SessionStatus::Running => AgentLiveState::Running,
+            SessionStatus::Waiting => AgentLiveState::Waiting,
+            SessionStatus::Idle => AgentLiveState::Idle,
+        }
+    }
+}
+
+fn to_peer(
+    drive: &crate::Drive,
+    summary: &SessionSummary,
+    pending: &PendingIndex,
+    meta: Option<&AgentSessionMeta>,
+) -> (AgentPeer, Option<i64>) {
+    let (pending_permission, pending_question, waiting_ms) = pending.for_session(drive, summary.source, &summary.id);
+    let needs_user = pending_permission || pending_question;
+    let state = live_state(summary.status, pending_permission, pending_question);
+    let peer = AgentPeer {
+        peer_ref: key_of(summary.source, &summary.id),
+        source: summary.source,
+        id: summary.id.clone(),
+        scope: summary.scope,
+        acp_agent: summary.acp_agent.clone(),
+        agent_name: summary.agent_name.clone().or_else(|| meta.and_then(|m| m.agent_name.clone())),
+        title: summary.title.clone(),
+        cwd: summary.cwd.0.clone().or_else(|| meta.and_then(|m| m.cwd.clone())),
+        git_branch: summary.git_branch.0.clone(),
+        status: summary.status,
+        activity: summary.activity,
+        state,
+        pending_permission,
+        pending_question,
+        needs_user,
+        waiting_since: waiting_ms.map(iso_ms),
+        created_by: meta.map(|m| m.created_by.clone()),
+        report_to: meta.map(|m| m.report_to.clone()),
+        can_receive: can_receive(drive, summary),
+        updated_at: summary.updated_at.clone(),
+    };
+    (peer, waiting_ms)
+}
+
+fn fallback_self_peer(
+    drive: &crate::Drive,
+    caller: &AgentsCaller,
+    pending: &PendingIndex,
+    meta: Option<&AgentSessionMeta>,
+) -> AgentPeer {
+    let (pending_permission, pending_question, waiting_ms) = pending.for_session(drive, caller.source(), caller.id());
+    let needs_user = pending_permission || pending_question;
+    let status = SessionStatus::Running;
     AgentPeer {
         peer_ref: caller.key(),
         source: caller.source(),
         id: caller.id().to_string(),
+        scope: SessionScope::Owned,
         acp_agent: None,
-        agent_name: None,
+        agent_name: meta.and_then(|m| m.agent_name.clone()),
         title: caller.key(),
-        cwd: None,
-        status: SessionStatus::Running,
-        activity: droppen_sessions::SessionActivity::Working,
+        cwd: meta.and_then(|m| m.cwd.clone()),
+        git_branch: None,
+        status,
+        activity: SessionActivity::Working,
+        state: live_state(status, pending_permission, pending_question),
+        pending_permission,
+        pending_question,
+        needs_user,
+        waiting_since: waiting_ms.map(iso_ms),
+        created_by: meta.map(|m| m.created_by.clone()),
+        report_to: meta.map(|m| m.report_to.clone()),
         can_receive: true,
-        updated_at: String::new(),
+        updated_at: meta.map(|m| m.created_at.clone()).unwrap_or_default(),
     }
 }
 
@@ -249,35 +704,140 @@ fn sender_display_name(caller: &AgentsCaller, summary: Option<&SessionSummary>) 
     caller.key()
 }
 
-fn resolve_target<'a>(target: &str, sessions: &[&'a SessionSummary]) -> Result<&'a SessionSummary, ApiError> {
+/// Target resolved across listed sessions or freshly spawned live residents.
+enum ResolvedTarget {
+    Summary(Box<SessionSummary>),
+    FreshResident {
+        source: Source,
+        id: String,
+        meta: Option<AgentSessionMeta>,
+    },
+}
+
+impl ResolvedTarget {
+    fn source(&self) -> Source {
+        match self {
+            ResolvedTarget::Summary(s) => s.source,
+            ResolvedTarget::FreshResident { source, .. } => *source,
+        }
+    }
+
+    fn id(&self) -> &str {
+        match self {
+            ResolvedTarget::Summary(s) => &s.id,
+            ResolvedTarget::FreshResident { id, .. } => id,
+        }
+    }
+
+    fn key(&self) -> String {
+        key_of(self.source(), self.id())
+    }
+
+    fn cwd(&self) -> Option<&str> {
+        match self {
+            ResolvedTarget::Summary(s) => s.cwd.0.as_deref(),
+            ResolvedTarget::FreshResident { meta, .. } => meta.as_ref().and_then(|m| m.cwd.as_deref()),
+        }
+    }
+}
+
+/// Unified target resolver supporting `<source>/<id>`, `agentName`, `@agentName`,
+/// and freshly spawned live residents whose transcript has not hit disk yet.
+async fn resolve_target(
+    drive: &crate::Drive,
+    target: &str,
+    sessions: &[&SessionSummary],
+    all_meta: &HashMap<String, AgentSessionMeta>,
+) -> Result<ResolvedTarget, ApiError> {
     let trimmed = target.trim();
     if trimmed.is_empty() {
         return Err(ApiError::bad_request("target is required"));
     }
     if let Some(parsed) = AgentsCaller::parse(trimmed) {
-        return sessions
+        if let Some(found) = sessions
             .iter()
             .copied()
             .find(|s| s.source == parsed.source() && s.id == parsed.id())
-            .ok_or_else(|| ApiError::not_found(format!("target session not found: {trimmed}")));
+        {
+            return Ok(ResolvedTarget::Summary(Box::new(found.clone())));
+        }
+        let source = parsed.source();
+        let id = parsed.id().to_string();
+        if !drive.transcripts.is_archived(&drive.paths, source, &id).await
+            && drive.providers.has_resident(source, &id)
+        {
+            // If a summary already exists on disk (e.g. an instant chat or an
+            // external session deliberately excluded from `sessions`), never
+            // fall through to `FreshResident`.
+            if drive.transcripts.find_summary(&drive.paths, source, &id).await.is_some() {
+                return Err(ApiError::not_found(format!("target session not found: {trimmed}")));
+            }
+            let meta = all_meta.get(&key_of(source, &id)).cloned();
+            if meta
+                .as_ref()
+                .and_then(|m| m.cwd.as_deref())
+                .is_some_and(|c| is_chat_path(&drive.paths, Path::new(c)))
+            {
+                return Err(ApiError::not_found(format!("target session not found: {trimmed}")));
+            }
+            return Ok(ResolvedTarget::FreshResident { source, id, meta });
+        }
+        return Err(ApiError::not_found(format!("target session not found: {trimmed}")));
     }
+
     let name = trimmed.strip_prefix('@').unwrap_or(trimmed);
-    let matches: Vec<&SessionSummary> = sessions
-        .iter()
-        .copied()
-        .filter(|s| s.agent_name.as_deref() == Some(name))
-        .collect();
-    match matches.as_slice() {
-        [only] => Ok(*only),
-        [] => Err(ApiError::not_found(format!("target agent not found: {trimmed}"))),
-        many => {
-            let refs = many
-                .iter()
-                .map(|s| key_of(s.source, &s.id))
-                .collect::<Vec<_>>()
-                .join(", ");
+    if name.is_empty() {
+        return Err(ApiError::bad_request("target is required"));
+    }
+
+    let mut matches: Vec<ResolvedTarget> = Vec::new();
+    let mut seen_keys: HashSet<String> = HashSet::new();
+
+    for summary in sessions {
+        if summary.agent_name.as_deref() == Some(name) {
+            let k = key_of(summary.source, &summary.id);
+            if seen_keys.insert(k) {
+                matches.push(ResolvedTarget::Summary(Box::new((*summary).clone())));
+            }
+        }
+    }
+
+    // Fallback to `agent-meta` + live resident for freshly spawned sessions.
+    for (k, meta) in all_meta {
+        if meta.agent_name.as_deref() != Some(name) || seen_keys.contains(k) {
+            continue;
+        }
+        let Some(parsed) = AgentsCaller::parse(k) else {
+            continue;
+        };
+        if meta
+            .cwd
+            .as_deref()
+            .is_some_and(|c| is_chat_path(&drive.paths, Path::new(c)))
+        {
+            continue;
+        }
+        if !drive.transcripts.is_archived(&drive.paths, parsed.source(), parsed.id()).await
+            && drive.providers.has_resident(parsed.source(), parsed.id())
+        {
+            seen_keys.insert(k.clone());
+            matches.push(ResolvedTarget::FreshResident {
+                source: parsed.source(),
+                id: parsed.id().to_string(),
+                meta: Some(meta.clone()),
+            });
+        }
+    }
+
+    match matches.len() {
+        1 => Ok(matches.into_iter().next().expect("one match")),
+        0 => Err(ApiError::not_found(format!("target agent not found: {trimmed}"))),
+        _ => {
+            let mut refs: Vec<String> = matches.iter().map(ResolvedTarget::key).collect();
+            refs.sort();
             Err(ApiError::conflict(format!(
-                "multiple sessions share agent name '{name}'; specify one of: {refs}"
+                "multiple sessions share agent name '{name}'; specify one of: {}",
+                refs.join(", ")
             )))
         }
     }
@@ -285,22 +845,19 @@ fn resolve_target<'a>(target: &str, sessions: &[&'a SessionSummary]) -> Result<&
 
 /// Verify that the authenticated caller belongs to an active, owned, non-chat
 /// session on this Droppen instance.
-///
-/// Rejects archived, deleted, chat, and external/unowned sessions with
-/// `403 Forbidden`. A freshly spawned session whose first transcript line has
-/// not landed on disk yet is admitted only while it has a live resident
-/// registered and is not explicitly archived.
 async fn validate_caller(
     drive: &crate::Drive,
     caller: &AgentsCaller,
-    listed_owned: Option<&[SessionSummary]>,
+    listed: Option<&[SessionSummary]>,
 ) -> Result<Option<SessionSummary>, ApiError> {
     let forbidden = || ApiError::new(StatusCode::FORBIDDEN, "caller session is not allowed on the agent bus");
-    if let Some(sessions) = listed_owned {
-        if let Some(summary) = sessions
-            .iter()
-            .find(|s| s.source == caller.source() && s.id == caller.id() && !is_chat(&drive.paths, s))
-        {
+    if let Some(sessions) = listed {
+        if let Some(summary) = sessions.iter().find(|s| {
+            s.source == caller.source()
+                && s.id == caller.id()
+                && s.scope == SessionScope::Owned
+                && !is_chat(&drive.paths, s)
+        }) {
             return Ok(Some(summary.clone()));
         }
     }
@@ -328,29 +885,90 @@ fn truncate_chars(text: &str, max_chars: usize) -> String {
     }
 }
 
-/// `GET /api/agents` — list owned non-chat sessions visible on the local bus.
+fn parse_rfc3339_filter(raw: Option<&str>) -> Result<Option<chrono::DateTime<chrono::FixedOffset>>, ApiError> {
+    let Some(raw) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(None);
+    };
+    chrono::DateTime::parse_from_rfc3339(raw)
+        .map(Some)
+        .map_err(|_| ApiError::bad_request("invalid updatedSince: expected ISO-8601 / RFC 3339 timestamp"))
+}
+
+fn validate_reason(raw: &str) -> Result<String, ApiError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(ApiError::bad_request("reason is required"));
+    }
+    if trimmed.chars().count() > MAX_REASON_CHARS {
+        return Err(ApiError::bad_request(format!(
+            "reason exceeds the {MAX_REASON_CHARS} character limit"
+        )));
+    }
+    Ok(trimmed.to_string())
+}
+
+fn validate_idempotency_key(raw: &str) -> Result<String, ApiError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.chars().count() > MAX_IDEMPOTENCY_KEY_CHARS {
+        return Err(ApiError::bad_request(format!(
+            "idempotencyKey must be 1..={MAX_IDEMPOTENCY_KEY_CHARS} characters"
+        )));
+    }
+    if trimmed.chars().any(|c| c.is_whitespace() || c.is_ascii_control()) {
+        return Err(ApiError::bad_request(
+            "idempotencyKey must not contain whitespace or control characters",
+        ));
+    }
+    Ok(trimmed.to_string())
+}
+
+// ------------------------------------------------------------------ handlers
+
+/// `GET /api/agents` — list non-chat sessions visible on the local bus with pagination and pending state.
 pub async fn list_agents(
     State(state): State<DriveState>,
     caller: AgentsCaller,
     ApiQuery(query): ApiQuery<ListAgentsQuery>,
 ) -> Result<Json<ListAgentsResponse>, ApiError> {
     let drive = &state.drive;
+    let updated_since = parse_rfc3339_filter(query.updated_since.as_deref())?;
     let limit = query.limit.unwrap_or(DEFAULT_LIST_LIMIT).clamp(1, MAX_LIST_LIMIT);
+    let offset = query.offset.unwrap_or(0);
     let active_only = query.active_only.unwrap_or(false);
+    let scope_filter = if query.include_external.unwrap_or(false) {
+        ScopeFilter::All
+    } else {
+        ScopeFilter::Owned
+    };
 
     let bindings = drive.accounts.session_account_map().await;
     let drivers = drive.providers.driver_states();
     let sessions = drive
         .transcripts
-        .list_and_filter(&drive.paths, &bindings, &drivers, None, None, ScopeFilter::Owned)
+        .list_and_filter(&drive.paths, &bindings, &drivers, None, None, scope_filter)
         .await;
 
-    let caller_peer = validate_caller(drive, &caller, Some(&sessions))
-        .await?
-        .map(|s| to_peer(drive, &s))
-        .unwrap_or_else(|| fallback_self_peer(&caller));
+    let caller_summary = validate_caller(drive, &caller, Some(&sessions)).await?;
 
-    let mut peers: Vec<AgentPeer> = sessions
+    let pending_perms = drive.injections.host.permissions().all_pending();
+    let pending_questions = drive.injections.host.questions().all_pending();
+    let pending = PendingIndex::from_stores(&pending_perms, &pending_questions);
+    let all_meta = store::all_meta(&drive.paths);
+
+    let caller_ref = caller.key();
+    let caller_peer = caller_summary
+        .as_ref()
+        .map(|s| to_peer(drive, s, &pending, all_meta.get(&caller_ref)).0)
+        .unwrap_or_else(|| fallback_self_peer(drive, &caller, &pending, all_meta.get(&caller_ref)));
+
+    let created_by_filter = query
+        .created_by
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|v| if v == "self" { caller_ref.as_str() } else { v });
+
+    let mut rows: Vec<(AgentPeer, Option<i64>)> = sessions
         .iter()
         .filter(|s| !(s.source == caller.source() && s.id == caller.id()))
         .filter(|s| !is_chat(&drive.paths, s))
@@ -368,20 +986,65 @@ pub async fn list_agents(
                 })
         })
         .filter(|s| !active_only || s.status != SessionStatus::Idle)
-        .map(|s| to_peer(drive, s))
+        .filter(|s| query.activity.is_none_or(|wanted| s.activity == wanted))
+        .filter(|s| {
+            updated_since.is_none_or(|since| {
+                chrono::DateTime::parse_from_rfc3339(&s.updated_at)
+                    .map(|ts| ts >= since)
+                    .unwrap_or_else(|_| s.updated_at.as_str() >= since.to_rfc3339().as_str())
+            })
+        })
+        .map(|s| {
+            let k = key_of(s.source, &s.id);
+            to_peer(drive, s, &pending, all_meta.get(&k))
+        })
+        .filter(|(peer, _)| query.needs_user.is_none_or(|wanted| peer.needs_user == wanted))
+        .filter(|(peer, _)| created_by_filter.is_none_or(|wanted| peer.created_by.as_deref() == Some(wanted)))
         .collect();
 
-    // Active sessions sort ahead of idle ones while preserving recency order inside each group.
-    peers.sort_by_key(|p| p.status == SessionStatus::Idle);
-    peers.truncate(limit);
+    // Sort priority:
+    // 0: needs_user (oldest waiting_since first)
+    // 1: active (status != Idle or activity != Idle), newest updated_at first
+    // 2: idle, newest updated_at first
+    rows.sort_by(|(a, a_wait), (b, b_wait)| {
+        let rank = |p: &AgentPeer| -> u8 {
+            if p.needs_user {
+                0
+            } else if p.status != SessionStatus::Idle || p.activity != SessionActivity::Idle {
+                1
+            } else {
+                2
+            }
+        };
+        let ra = rank(a);
+        let rb = rank(b);
+        ra.cmp(&rb)
+            .then_with(|| {
+                if ra == 0 {
+                    a_wait.cmp(b_wait)
+                } else {
+                    std::cmp::Ordering::Equal
+                }
+            })
+            .then_with(|| b.updated_at.cmp(&a.updated_at))
+            .then_with(|| a.peer_ref.cmp(&b.peer_ref))
+    });
+
+    let total = rows.len();
+    let agents: Vec<AgentPeer> = rows.into_iter().skip(offset).take(limit).map(|(p, _)| p).collect();
+    let has_more = offset.saturating_add(agents.len()) < total;
 
     Ok(Json(ListAgentsResponse {
         caller: caller_peer,
-        agents: peers,
+        agents,
+        total,
+        offset,
+        limit,
+        has_more,
     }))
 }
 
-/// `POST /api/agents/send` — deliver a cross-session message to another session.
+/// `POST /api/agents/send` — deliver a cross-session message to another owned session.
 pub async fn send_agent_message(
     State(state): State<DriveState>,
     caller: AgentsCaller,
@@ -408,36 +1071,39 @@ pub async fn send_agent_message(
         )));
     }
 
-    let eligible_targets: Vec<&SessionSummary> = sessions
-        .iter()
-        .filter(|s| !is_chat(&drive.paths, s))
-        .collect();
-    let target = resolve_target(&body.target, &eligible_targets)?;
-    let target_ref = key_of(target.source, &target.id);
+    let eligible_targets: Vec<&SessionSummary> = sessions.iter().filter(|s| !is_chat(&drive.paths, s)).collect();
+    let all_meta = store::all_meta(&drive.paths);
+    let resolved = resolve_target(drive, &body.target, &eligible_targets, &all_meta).await?;
+    let target_source = resolved.source();
+    let target_id = resolved.id().to_string();
+    let target_ref = resolved.key();
     let caller_ref = caller.key();
-    if target.source == caller.source() && target.id == caller.id() {
+
+    if target_source == caller.source() && target_id == caller.id() {
         return Err(ApiError::bad_request("cannot send a message to yourself"));
     }
-    if !can_receive(drive, target) {
-        return Err(ApiError::conflict(
-            drive
-                .providers
-                .send_block(target)
-                .unwrap_or_else(|| "target session cannot receive cross-session messages".to_string()),
-        ));
-    }
 
-    let (can_send, reason) = drive.transcripts.sendability(
-        target.source,
-        target.scope,
-        target.status,
-        drive.providers.is_running(target.source, &target.id),
-        drive.providers.has_resident(target.source, &target.id),
-    );
-    if !can_send {
-        return Err(ApiError::conflict(
-            reason.unwrap_or_else(|| "target session cannot accept input right now".to_string()),
-        ));
+    if let ResolvedTarget::Summary(ref target) = resolved {
+        if !can_receive(drive, target) {
+            return Err(ApiError::conflict(
+                drive
+                    .providers
+                    .send_block(target)
+                    .unwrap_or_else(|| "target session cannot receive cross-session messages".to_string()),
+            ));
+        }
+        let (can_send, reason) = drive.transcripts.sendability(
+            target.source,
+            target.scope,
+            target.status,
+            drive.providers.is_running(target.source, &target.id),
+            drive.providers.has_resident(target.source, &target.id),
+        );
+        if !can_send {
+            return Err(ApiError::conflict(
+                reason.unwrap_or_else(|| "target session cannot accept input right now".to_string()),
+            ));
+        }
     }
 
     let reservation = drive
@@ -452,22 +1118,19 @@ pub async fn send_agent_message(
                 StatusCode::TOO_MANY_REQUESTS,
                 format!("cross-session hop limit ({MAX_HOPS}) reached; pause and let the user intervene"),
             ),
+            _ => ApiError::new(StatusCode::TOO_MANY_REQUESTS, "agent bus rate limit reached"),
         })?;
     let hop = reservation.hop();
 
     let from_name = sender_display_name(&caller, caller_summary.as_ref());
     let wrapped = wrap_cross_session_message(&caller_ref, &from_name, hop, message);
 
-    // Default `SendOptions` keeps the target's own account, model and
-    // permission mode untouched and never routes through `answer_question`:
-    // another agent must never approve a tool permission or answer a question
-    // meant for a person.
     let sent = match drive
         .providers
         .send_to_session(
-            target.source,
-            &target.id,
-            target.cwd.0.as_deref(),
+            target_source,
+            &target_id,
+            resolved.cwd(),
             &wrapped,
             &SendOptions::default(),
         )
@@ -485,7 +1148,17 @@ pub async fn send_agent_message(
         }
     };
 
-    state.global.request_refresh(Some((target.source, &target.id)));
+    store::record_audit(
+        &drive.paths,
+        &caller_ref,
+        "send_message",
+        Some(&target_ref),
+        None,
+        &format!("sent cross-session message (hop {hop}, queued={})", sent.queued),
+        None,
+        message,
+    );
+    state.global.request_refresh(Some((target_source, &target_id)));
     tracing::info!(from = %caller_ref, to = %target_ref, hop, queued = sent.queued, "agents: delivered cross-session message");
 
     Ok(Json(SendAgentMessageResponse {
@@ -496,753 +1169,1123 @@ pub async fn send_agent_message(
     }))
 }
 
-/// `GET /api/agents/{source}/{id}/transcript` — read trimmed recent transcript items.
+/// `GET /api/agents/{source}/{id}/transcript` — legacy path-addressed read endpoint.
 pub async fn read_agent_transcript(
     State(state): State<DriveState>,
     caller: AgentsCaller,
     ApiPath((source, id)): ApiPath<(Source, String)>,
     ApiQuery(query): ApiQuery<ReadAgentTranscriptQuery>,
 ) -> Result<Json<ReadAgentTranscriptResponse>, ApiError> {
-    let drive = &state.drive;
-    validate_caller(drive, &caller, None).await?;
+    read_transcript_common(state, caller, key_of(source, &id), query.limit, query.include_tools).await
+}
 
-    let limit = query.limit.unwrap_or(DEFAULT_TRANSCRIPT_LIMIT).clamp(1, MAX_TRANSCRIPT_LIMIT);
-    let include_tools = query.include_tools.unwrap_or(false);
+/// `GET /api/agents/transcript?target=...` — unified target-addressed read endpoint.
+pub async fn read_agent_transcript_by_target(
+    State(state): State<DriveState>,
+    caller: AgentsCaller,
+    ApiQuery(query): ApiQuery<ReadAgentTranscriptByTargetQuery>,
+) -> Result<Json<ReadAgentTranscriptResponse>, ApiError> {
+    read_transcript_common(state, caller, query.target, query.limit, query.include_tools).await
+}
+
+async fn read_transcript_common(
+    state: DriveState,
+    caller: AgentsCaller,
+    target: String,
+    limit: Option<usize>,
+    include_tools: Option<bool>,
+) -> Result<Json<ReadAgentTranscriptResponse>, ApiError> {
+    let drive = &state.drive;
+    let bindings = drive.accounts.session_account_map().await;
+    let drivers = drive.providers.driver_states();
+    // Read-only access admits non-chat external sessions as well as owned sessions.
+    let sessions = drive
+        .transcripts
+        .list_and_filter(&drive.paths, &bindings, &drivers, None, None, ScopeFilter::All)
+        .await;
+
+    validate_caller(drive, &caller, Some(&sessions)).await?;
+
+    let limit = limit.unwrap_or(DEFAULT_TRANSCRIPT_LIMIT).clamp(1, MAX_TRANSCRIPT_LIMIT);
+    let include_tools = include_tools.unwrap_or(false);
+
+    let eligible: Vec<&SessionSummary> = sessions.iter().filter(|s| !is_chat(&drive.paths, s)).collect();
+    let all_meta = store::all_meta(&drive.paths);
+    let resolved = resolve_target(drive, &target, &eligible, &all_meta).await?;
+    let source = resolved.source();
+    let id = resolved.id().to_string();
+    let target_ref = key_of(source, &id);
+    let meta = all_meta.get(&target_ref);
 
     let not_found = || ApiError::not_found("session not found");
-    let state_now = feed::load_session_state(drive, source, &id).await.ok_or_else(not_found)?;
-    if state_now.summary.scope != SessionScope::Owned || is_chat(&drive.paths, &state_now.summary) {
+
+    let state_now = feed::load_session_state(drive, source, &id).await;
+    let Some(state_now) = state_now else {
+        // Freshly spawned session whose first transcript line has not landed yet.
+        if let ResolvedTarget::FreshResident { meta: fresh_meta, .. } = resolved {
+            let meta = fresh_meta.as_ref().or(meta);
+            let resident = drive.providers.resident_info(source, &id);
+            let activity = resident
+                .as_ref()
+                .map(droppen_sessions::ResidentInfo::activity)
+                .unwrap_or(SessionActivity::Working);
+            let status = if matches!(activity, SessionActivity::Working | SessionActivity::Queued) {
+                SessionStatus::Running
+            } else {
+                SessionStatus::Idle
+            };
+            let caps = drive.providers.capabilities(source);
+            let pending_permission_count = if caps.permissions {
+                drive.injections.host.permissions().pending_for(&id).len()
+            } else {
+                0
+            };
+            let pending_question_count = if caps.questions {
+                drive.injections.host.questions().pending_for(&id).len()
+            } else {
+                0
+            };
+            let title = drive
+                .titles
+                .read()
+                .await
+                .get(&droppen_sessions::reference::title_key(source, &id))
+                .cloned()
+                .unwrap_or_else(|| target_ref.clone());
+            return Ok(Json(ReadAgentTranscriptResponse {
+                target: target_ref,
+                source,
+                id,
+                scope: SessionScope::Owned,
+                agent_name: meta.and_then(|m| m.agent_name.clone()),
+                title,
+                cwd: meta.and_then(|m| m.cwd.clone()),
+                git_branch: None,
+                status,
+                activity,
+                created_by: meta.map(|m| m.created_by.clone()),
+                report_to: meta.map(|m| m.report_to.clone()),
+                pending_permission: pending_permission_count > 0,
+                pending_question: pending_question_count > 0,
+                pending_permission_count,
+                pending_question_count,
+                items: Vec::new(),
+            }));
+        }
+        return Err(not_found());
+    };
+
+    if is_chat(&drive.paths, &state_now.summary) {
         return Err(not_found());
     }
 
-    let file_path = Path::new(&state_now.summary.file_path);
-    let sig = file_signature(file_path).await.ok_or_else(not_found)?;
-    let transcript = drive.transcripts.load(&drive.paths, source, file_path, &sig).await;
+    let kept_rev = match file_signature(Path::new(&state_now.summary.file_path)).await {
+        Some(sig) => {
+            let transcript = drive
+                .transcripts
+                .load(&drive.paths, source, Path::new(&state_now.summary.file_path), &sig)
+                .await;
+            let mut filtered: Vec<AgentTranscriptItem> = transcript
+                .items
+                .iter()
+                .filter(|item| match item.kind {
+                    ItemKind::Text | ItemKind::Compact | ItemKind::Command => true,
+                    ItemKind::ToolUse => include_tools,
+                    ItemKind::Thinking | ItemKind::ToolResult => false,
+                })
+                .map(|item| AgentTranscriptItem {
+                    role: item.role,
+                    kind: item.kind,
+                    text: truncate_chars(&item.text, MAX_ITEM_CHARS),
+                    tool_name: (item.kind == ItemKind::ToolUse).then(|| item.tool_name.0.clone()).flatten(),
+                    is_error: item.is_error,
+                    timestamp: item.timestamp.0.clone(),
+                })
+                .collect();
 
-    let mut filtered: Vec<AgentTranscriptItem> = transcript
-        .items
-        .iter()
-        .filter(|item| match item.kind {
-            ItemKind::Text | ItemKind::Compact | ItemKind::Command => true,
-            ItemKind::ToolUse => include_tools,
-            ItemKind::Thinking | ItemKind::ToolResult => false,
-        })
-        .map(|item| AgentTranscriptItem {
-            role: item.role,
-            kind: item.kind,
-            text: truncate_chars(&item.text, MAX_ITEM_CHARS),
-            tool_name: (item.kind == ItemKind::ToolUse).then(|| item.tool_name.0.clone()).flatten(),
-            is_error: item.is_error,
-            timestamp: item.timestamp.0.clone(),
-        })
-        .collect();
+            if filtered.len() > limit {
+                filtered = filtered.split_off(filtered.len() - limit);
+            }
 
-    if filtered.len() > limit {
-        filtered = filtered.split_off(filtered.len() - limit);
-    }
-
-    // Spend the response text budget from newest backwards so the peer always
-    // sees the latest state even on a long turn.
-    let mut kept_rev = Vec::with_capacity(filtered.len());
-    let mut used = 0usize;
-    for item in filtered.into_iter().rev() {
-        let len = item.text.len() + 64;
-        if !kept_rev.is_empty() && used + len > MAX_TRANSCRIPT_BYTES {
-            break;
+            let mut kept_rev = Vec::with_capacity(filtered.len());
+            let mut used = 0usize;
+            for item in filtered.into_iter().rev() {
+                let len = item.text.len() + 64;
+                if !kept_rev.is_empty() && used + len > MAX_TRANSCRIPT_BYTES {
+                    break;
+                }
+                used += len;
+                kept_rev.push(item);
+            }
+            kept_rev.reverse();
+            kept_rev
         }
-        used += len;
-        kept_rev.push(item);
-    }
-    kept_rev.reverse();
+        None if drive.providers.has_resident(source, &id) => Vec::new(),
+        None => return Err(not_found()),
+    };
 
-    let pending_permission = state_now
+    let pending_permission_count = state_now
         .permissions
         .iter()
-        .any(|p| p.state == droppen_sessions::delivery::PermissionState::Pending);
-    let pending_question = state_now
+        .filter(|p| p.state == PermissionState::Pending)
+        .count();
+    let pending_question_count = state_now
         .questions
         .iter()
-        .any(|q| q.state == droppen_sessions::delivery::QuestionState::Pending);
+        .filter(|q| q.state == QuestionState::Pending)
+        .count();
 
     Ok(Json(ReadAgentTranscriptResponse {
-        target: key_of(source, &id),
+        target: target_ref,
         source,
         id,
+        scope: state_now.summary.scope,
+        agent_name: state_now
+            .summary
+            .agent_name
+            .or_else(|| meta.and_then(|m| m.agent_name.clone())),
         title: state_now.summary.title,
-        cwd: state_now.summary.cwd.0,
+        cwd: state_now.summary.cwd.0.or_else(|| meta.and_then(|m| m.cwd.clone())),
+        git_branch: state_now.summary.git_branch.0,
         status: state_now.summary.status,
         activity: state_now.summary.activity,
-        pending_permission,
-        pending_question,
+        created_by: meta.map(|m| m.created_by.clone()),
+        report_to: meta.map(|m| m.report_to.clone()),
+        pending_permission: pending_permission_count > 0,
+        pending_question: pending_question_count > 0,
+        pending_permission_count,
+        pending_question_count,
         items: kept_rev,
     }))
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::collections::{BTreeMap, HashMap, HashSet};
-    use std::path::PathBuf;
-    use std::sync::{Arc, Mutex};
+/// `POST /api/agents/sessions` — spawn a new owned session without escalating permissions.
+pub async fn start_agent_session(
+    State(state): State<DriveState>,
+    caller: AgentsCaller,
+    ApiJson(body): ApiJson<StartAgentSessionBody>,
+) -> Result<Json<StartAgentSessionResponse>, ApiError> {
+    let drive = &state.drive;
+    let bindings = drive.accounts.session_account_map().await;
+    let drivers = drive.providers.driver_states();
+    let owned_sessions = drive
+        .transcripts
+        .list_and_filter(&drive.paths, &bindings, &drivers, None, None, ScopeFilter::Owned)
+        .await;
 
-    use droppen_accounts::login::Logins;
-    use droppen_auth::{AgentsCredential, Auth, NotifyCredential};
-    use droppen_http::config::AuthSettings;
-    use droppen_http::identity::{AgentsGrant, NotifyGrant};
-    use droppen_instance::instance::{InstanceDirs, DEFAULT_INSTANCE};
-    use droppen_instance::paths::ClaudeRoot;
-    use droppen_provider::models::{ModelList, Models, ModelsQuery};
-    use droppen_provider::{
-        AnswerOutcome, Capabilities, ContinueError, DriverStatesBuilder, InjectError, InjectionRegistry, Phase,
-        Provider, ProviderRegistry, ProviderRuns, QueueOutcome, Reply, ResidentState, Run, RunHost, SendTo, Sent,
-        SpawnGate, StartAt,
+    let caller_summary = validate_caller(drive, &caller, Some(&owned_sessions)).await?;
+
+    let initial_prompt = body.initial_prompt.trim();
+    if initial_prompt.is_empty() {
+        return Err(ApiError::bad_request("initialPrompt is empty"));
+    }
+    if initial_prompt.len() > MAX_MESSAGE_BYTES {
+        return Err(ApiError::bad_request(format!(
+            "initialPrompt exceeds the {} KiB limit",
+            MAX_MESSAGE_BYTES / 1024
+        )));
+    }
+
+    let title = body
+        .title
+        .as_deref()
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+        .map(str::to_owned);
+    if let Some(ref title) = title {
+        if title.chars().count() > MAX_TITLE_CHARS {
+            return Err(ApiError::bad_request(format!(
+                "title exceeds the {MAX_TITLE_CHARS} character limit"
+            )));
+        }
+    }
+
+    let source = body
+        .source
+        .unwrap_or_else(|| Source::parse("claude").expect("default claude source"));
+    drive.providers.check_start(source, body.acp_agent.as_deref())?;
+    validate_flags(
+        drive.providers.model_rule(source),
+        body.model.as_deref(),
+        body.effort.as_deref(),
+        None,
+    )
+    .map_err(ApiError::bad_request)?;
+
+    let cwd_raw = body.cwd.trim();
+    if cwd_raw.is_empty() {
+        return Err(ApiError::bad_request("cwd is required"));
+    }
+    let resolved_cwd =
+        droppen_files::resolve_safe(&drive.paths, Some(cwd_raw)).map_err(|e| e.into_api("invalid working directory"))?;
+    if !tokio::fs::metadata(&resolved_cwd)
+        .await
+        .map(|m| m.is_dir())
+        .unwrap_or(false)
+    {
+        return Err(ApiError::bad_request(format!(
+            "not a directory: {}",
+            resolved_cwd.display()
+        )));
+    }
+    if is_chat_path(&drive.paths, &resolved_cwd) {
+        return Err(ApiError::bad_request(
+            "cannot start an agent session in the instant chats directory",
+        ));
+    }
+
+    let caller_ref = caller.key();
+    let report_to = body
+        .report_to
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(caller_ref.as_str())
+        .to_string();
+    if report_to.chars().count() > MAX_TITLE_CHARS {
+        return Err(ApiError::bad_request(format!(
+            "reportTo exceeds the {MAX_TITLE_CHARS} character limit"
+        )));
+    }
+
+    let idempotency_key = match body.idempotency_key.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(raw) => Some(validate_idempotency_key(raw)?),
+        None => None,
     };
-    use droppen_sessions::context::ContextUsage;
-    use droppen_sessions::delivery::QuestionState;
-    use droppen_sessions::util::TranscriptItem;
-    use droppen_sessions::{CliChoice, Injection, TranscriptSources, Transcripts};
-    use futures_util::future::BoxFuture;
-    use serde_json::{Map, Value};
 
-    use crate::routes::{answer_question, send_message, AnswerQuestion, AnswerValue, QuestionPath, SendMessage};
-    use crate::Drive;
+    let ctx = StartSessionCtx {
+        state: state.clone(),
+        caller,
+        caller_summary,
+        owned_sessions,
+        source,
+        resolved_cwd: resolved_cwd.to_string_lossy().into_owned(),
+        initial_prompt: initial_prompt.to_string(),
+        acp_agent: body.acp_agent,
+        title,
+        model: body.model,
+        effort: body.effort,
+        report_to,
+    };
 
-    struct NoNotify;
-    impl NotifyCredential for NoNotify {
-        fn is_notify_request(&self, _: &gotcha::axum::http::Method, _: &str) -> bool {
-            false
-        }
-        fn caller<'a>(
-            &'a self,
-            _: &'a Paths,
-            _: &'a str,
-            _: &'a gotcha::axum::http::HeaderMap,
-        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<NotifyGrant>> + Send + 'a>> {
-            Box::pin(std::future::ready(None))
-        }
-    }
+    let Some(key_raw) = idempotency_key else {
+        return execute_start_session(ctx, None).await.map(Json);
+    };
 
-    struct NoAgents;
-    impl AgentsCredential for NoAgents {
-        fn is_agents_request(&self, _: &gotcha::axum::http::Method, _: &str) -> bool {
-            false
-        }
-        fn caller<'a>(
-            &'a self,
-            _: &'a Paths,
-            _: &'a str,
-            _: &'a gotcha::axum::http::HeaderMap,
-        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<AgentsGrant>> + Send + 'a>> {
-            Box::pin(std::future::ready(None))
-        }
-    }
-
-    #[derive(Clone)]
-    struct MockSession {
-        id: String,
-        scope: SessionScope,
-        cwd: String,
-        file: PathBuf,
-    }
-
-    #[derive(Default)]
-    struct HarnessConfig {
-        sessions: HashMap<String, MockSession>,
-        archived: HashSet<String>,
-        residents: HashSet<String>,
-        open_questions: HashMap<String, String>,
-        fail_send: bool,
-        delivered_texts: Vec<(String, String)>,
-    }
-
-    struct MockReader {
-        cfg: Arc<Mutex<HarnessConfig>>,
-    }
-
-    impl MockReader {
-        fn summary(&self, id: &str) -> Option<SessionSummary> {
-            let cfg = self.cfg.lock().unwrap();
-            if cfg.archived.contains(id) {
-                return None;
-            }
-            let s = cfg.sessions.get(id)?;
-            let size = std::fs::metadata(&s.file).ok()?.len();
-            let row = serde_json::json!({
-                "pinned": false,
-                "id": s.id,
-                "source": "claude",
-                "scope": match s.scope { SessionScope::Owned => "owned", SessionScope::External => "external" },
-                "server": "local",
-                "title": format!("session {}", s.id),
-                "cwd": s.cwd,
-                "repoKey": null,
-                "gitBranch": null,
-                "updatedAt": "2026-10-10T00:00:00.000Z",
-                "createdAt": "2026-10-10T00:00:00.000Z",
-                "sizeBytes": size,
-                "filePath": s.file.to_string_lossy(),
-                "status": "idle",
-                "activity": "idle",
-                "resident": null,
-                "claudeRoot": null,
-                "accountId": null,
-                "attentionAt": null,
-                "unread": false,
-                "unreadCount": 0,
-                "acpAgent": null
-            });
-            Some(serde_json::from_value(row).expect("summary"))
-        }
-    }
-
-    impl Transcripts for MockReader {
-        fn source(&self) -> Source {
-            Source::Claude
-        }
-        fn list<'a>(&'a self, _: &'a Paths, _: &'a BTreeMap<String, String>) -> BoxFuture<'a, Vec<SessionSummary>> {
-            let ids: Vec<String> = self.cfg.lock().unwrap().sessions.keys().cloned().collect();
-            let out = ids.into_iter().filter_map(|id| self.summary(&id)).collect();
-            Box::pin(std::future::ready(out))
-        }
-        fn find<'a>(&'a self, _: &'a Paths, id: &'a str) -> BoxFuture<'a, Option<SessionSummary>> {
-            Box::pin(std::future::ready(self.summary(id)))
-        }
-        fn is_archived<'a>(&'a self, _: &'a Paths, id: &'a str) -> BoxFuture<'a, bool> {
-            let archived = self.cfg.lock().unwrap().archived.contains(id);
-            Box::pin(std::future::ready(archived))
-        }
-        fn find_root<'a>(&'a self, _: &'a Paths, _: &'a str) -> BoxFuture<'a, Option<ClaudeRoot>> {
-            Box::pin(std::future::ready(None))
-        }
-        fn parse<'a>(&'a self, _: &'a Paths, file_path: &'a Path) -> BoxFuture<'a, std::io::Result<Vec<TranscriptItem>>> {
-            Box::pin(async move {
-                let text = tokio::fs::read_to_string(file_path).await?;
-                Ok(text.lines().map(|l| TranscriptItem::user_text(l, None)).collect())
-            })
-        }
-        fn cli_choice<'a>(&'a self, _: &'a Path) -> BoxFuture<'a, Option<CliChoice>> {
-            Box::pin(std::future::ready(None))
-        }
-        fn context<'a>(&'a self, _: &'a Path) -> BoxFuture<'a, Option<ContextUsage>> {
-            Box::pin(std::future::ready(None))
-        }
-        fn spoken_texts(&self, _: &Map<String, Value>) -> Vec<String> {
-            Vec::new()
-        }
-        fn external_reason(&self) -> String {
-            "external".to_string()
-        }
-        fn live_block(&self, _: SessionStatus) -> Option<String> {
-            None
-        }
-        fn foreign_sessions(&self) -> bool {
-            false
-        }
-        fn on_owned<'a>(&'a self, _: &'a Paths, _: &'a str) -> BoxFuture<'a, ()> {
-            Box::pin(std::future::ready(()))
-        }
-        fn watch_dirs<'a>(&'a self, _: &'a Paths) -> BoxFuture<'a, Vec<PathBuf>> {
-            Box::pin(std::future::ready(Vec::new()))
-        }
-        fn has_own_sessions<'a>(&'a self, _: &'a Paths) -> BoxFuture<'a, bool> {
-            Box::pin(std::future::ready(true))
-        }
-    }
-
-    struct MockRuns {
-        host: Arc<RunHost>,
-    }
-
-    impl ProviderRuns for MockRuns {
-        fn source(&self) -> Source {
-            Source::Claude
-        }
-        fn host(&self) -> &Arc<RunHost> {
-            &self.host
-        }
-        fn add_to(&self, _: &mut DriverStatesBuilder) {}
-        fn cli_name(&self) -> &'static str {
-            "mock"
-        }
-        fn readable(&self, _: &droppen_provider::runs::RunRecord) -> bool {
-            false
-        }
-        fn attach(
-            self: Arc<Self>,
-            _: droppen_provider::runs::RunRecord,
-            _: droppen_provider::shim::Sidecars,
-            _: droppen_provider::shim::Link,
-            _: droppen_provider::gate::SessionLease,
-        ) {
-        }
-        fn was_cut_short<'a>(&'a self, _: &'a droppen_provider::runs::RunRecord) -> BoxFuture<'a, bool> {
-            Box::pin(std::future::ready(false))
-        }
-        fn last_write<'a>(&'a self, _: &'a str) -> BoxFuture<'a, Option<Instant>> {
-            Box::pin(std::future::ready(None))
-        }
-    }
-
-    struct MockProvider {
-        runs: Arc<MockRuns>,
-        cfg: Arc<Mutex<HarnessConfig>>,
-    }
-
-    impl Provider for MockProvider {
-        fn source(&self) -> Source {
-            Source::Claude
-        }
-        fn capabilities(&self) -> Capabilities {
-            Capabilities {
-                questions: true,
-                ..Capabilities::default()
-            }
-        }
-        fn run(&self) -> &dyn Run {
-            self
-        }
-        fn runs(&self) -> Arc<dyn ProviderRuns> {
-            self.runs.clone()
-        }
-        fn models(&self) -> &dyn Models {
-            self
-        }
-        fn as_any(&self) -> &dyn std::any::Any {
-            self
-        }
-        fn continue_on_account<'a>(&'a self, _: &'a str, _: &'a str) -> BoxFuture<'a, Result<PathBuf, ContinueError>> {
-            Box::pin(std::future::ready(Err(ContinueError::Unsupported)))
-        }
-    }
-
-    impl Models for MockProvider {
-        fn list<'a>(&'a self, _: &'a ModelsQuery) -> BoxFuture<'a, Result<ModelList, String>> {
-            Box::pin(std::future::ready(Err("none".into())))
-        }
-        fn ids<'a>(&'a self, _: Option<&'a str>) -> BoxFuture<'a, Vec<String>> {
-            Box::pin(std::future::ready(Vec::new()))
-        }
-        fn accepted_efforts<'a>(&'a self, _: Option<&'a str>) -> BoxFuture<'a, Option<Vec<String>>> {
-            Box::pin(std::future::ready(None))
-        }
-        fn permission_is_known(&self, _: &str) -> bool {
-            false
-        }
-        fn account_model<'a>(&'a self, _: &'a str) -> BoxFuture<'a, Option<String>> {
-            Box::pin(std::future::ready(None))
-        }
-    }
-
-    impl Run for MockProvider {
-        fn send<'a>(&'a self, _: &'a SpawnGate, to: SendTo<'a>) -> BoxFuture<'a, Result<Sent, InjectError>> {
-            let mut cfg = self.cfg.lock().unwrap();
-            if cfg.fail_send {
-                return Box::pin(std::future::ready(Err(InjectError::message("simulated send failure"))));
-            }
-            cfg.delivered_texts.push((to.id.to_string(), to.text.to_string()));
-            Box::pin(std::future::ready(Ok(Sent { queued: false })))
-        }
-        fn start<'a>(&'a self, _: &'a SpawnGate, _: StartAt<'a>) -> BoxFuture<'a, Result<String, InjectError>> {
-            Box::pin(std::future::ready(Err(InjectError::message("unsupported"))))
-        }
-        fn injection(&self, _: &str) -> Option<Injection> {
-            None
-        }
-        fn resident(&self, id: &str) -> Option<ResidentState> {
-            let cfg = self.cfg.lock().unwrap();
-            cfg.residents.contains(id).then(|| ResidentState {
-                phase: Phase::Idle,
-                stalled: false,
-                queued: 0,
-                queued_messages: Vec::new(),
-                background: 0,
-                tasks: Vec::new(),
-                awaiting_background: false,
-                turn_started_at: None,
-                question: None,
-                permission: None,
-                model: None,
-            })
-        }
-        fn open_question(&self, id: &str) -> Option<String> {
-            self.cfg.lock().unwrap().open_questions.get(id).cloned()
-        }
-        fn answer_question<'a>(
-            &'a self,
-            id: &'a str,
-            request_id: &'a str,
-            reply: Reply,
-            by: Option<String>,
-        ) -> BoxFuture<'a, AnswerOutcome> {
-            let answer = match reply {
-                Reply::Answer(a) => Some(a),
-                Reply::Dismiss => None,
+    let fallback_cwd = ctx.resolved_cwd.clone();
+    let fallback_report_to = ctx.report_to.clone();
+    let fallback_title = ctx.title.clone();
+    let namespaced = format!("agent-start:{caller_ref}:{key_raw}");
+    let receipts = drive.injections.host.receipts().clone();
+    let claim_key = Key {
+        id: &namespaced,
+        kind: Kind::NewSession,
+        source,
+        session: None,
+    };
+    let answer = match idempotent::begin(&receipts, claim_key, |_| false).await? {
+        Begun::Replay(answer) => idempotent::duplicate(answer),
+        Begun::Owned { qid } => {
+            let work = async move {
+                let started = execute_start_session(ctx, Some(qid)).await?;
+                let id = started.id.clone();
+                Ok((to_answer(&started)?, Some(id)))
             };
-            let store = self.runs.host.questions();
-            let now = droppen_provider::questions::now_ms();
-            let outcome = match store.resolve(
-                request_id,
-                &[QuestionState::Pending],
-                QuestionState::Answered,
-                answer.as_ref(),
-                None,
-                by.as_deref(),
-                now,
-            ) {
-                Ok(q) => {
-                    self.cfg.lock().unwrap().open_questions.remove(id);
-                    AnswerOutcome::Delivered(q.wire())
-                }
-                Err(Some(q)) => AnswerOutcome::Resolved(q.wire()),
-                Err(None) => AnswerOutcome::Unknown,
-            };
-            Box::pin(std::future::ready(outcome))
+            idempotent::settle(receipts, namespaced, work).await?
         }
-        fn schedule_busy(&self, _: &str) -> Option<&'static str> {
-            None
-        }
-        fn drop_queued<'a>(&'a self, _: &'a str, _: &'a str) -> BoxFuture<'a, QueueOutcome> {
-            Box::pin(std::future::ready(QueueOutcome::NoResident))
-        }
-        fn steer_queued<'a>(&'a self, _: &'a str, _: &'a str) -> BoxFuture<'a, QueueOutcome> {
-            Box::pin(std::future::ready(QueueOutcome::NoResident))
-        }
-        fn interrupt(&self, _: &str) -> bool {
-            false
-        }
-        fn archive<'a>(&'a self, _: &'a SpawnGate, _: &'a str) -> BoxFuture<'a, Result<(), String>> {
-            Box::pin(std::future::ready(Ok(())))
-        }
+    };
+    if let Ok(parsed) = serde_json::from_value::<StartAgentSessionResponse>(answer.clone()) {
+        return Ok(Json(parsed));
     }
-
-    thread_local! {
-        static PENDING_CFG: std::cell::RefCell<Option<Arc<Mutex<HarnessConfig>>>> = const { std::cell::RefCell::new(None) };
-    }
-
-    fn register_mock(providers: &mut ProviderRegistry, registry: &Arc<InjectionRegistry>) {
-        let cfg = PENDING_CFG
-            .with(|slot| slot.borrow_mut().take())
-            .expect("test harness cfg installed before Drive::new");
-        providers.register(Arc::new(MockProvider {
-            runs: Arc::new(MockRuns {
-                host: registry.host.clone(),
-            }),
-            cfg,
+    // Crash recovery: if a mid-flight process died after the provider launched
+    // the session, `idempotent::stranded_answer` replays a minimal
+    // `NewSessionResult { id, duplicate }` shape. Reconstruct the full response
+    // rather than failing with 500.
+    if let Ok(recovered) = serde_json::from_value::<crate::routes::NewSessionResult>(answer.clone()) {
+        let meta = store::get_meta(&drive.paths, source, &recovered.id);
+        let summary = drive.transcripts.find_summary(&drive.paths, source, &recovered.id).await;
+        let session_ref = key_of(source, &recovered.id);
+        let title = summary
+            .as_ref()
+            .map(|s| s.title.clone())
+            .filter(|t| !t.trim().is_empty())
+            .or(fallback_title);
+        return Ok(Json(StartAgentSessionResponse {
+            session_ref,
+            source,
+            id: recovered.id,
+            agent_name: summary
+                .as_ref()
+                .and_then(|s| s.agent_name.clone())
+                .or_else(|| meta.as_ref().and_then(|m| m.agent_name.clone())),
+            title,
+            cwd: summary
+                .as_ref()
+                .and_then(|s| s.cwd.0.clone())
+                .or_else(|| meta.as_ref().and_then(|m| m.cwd.clone()))
+                .unwrap_or(fallback_cwd),
+            git_branch: summary.and_then(|s| s.git_branch.0),
+            created_by: meta
+                .as_ref()
+                .map(|m| m.created_by.clone())
+                .unwrap_or(caller_ref),
+            report_to: meta
+                .as_ref()
+                .map(|m| m.report_to.clone())
+                .unwrap_or(fallback_report_to),
+            duplicate: true,
         }));
     }
+    from_answer(answer).map(Json)
+}
 
-    fn build_harness() -> (tempfile::TempDir, DriveState, Arc<Mutex<HarnessConfig>>) {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let paths = Arc::new(Paths::new(dir.path().to_path_buf()));
-        let instance = InstanceDirs::new(&paths.data_dir(), DEFAULT_INSTANCE).expect("instance");
-        let auth = Auth::new(&paths, &instance, &AuthSettings::default(), false, Arc::new(NoNotify), Arc::new(NoAgents));
-        let cfg = Arc::new(Mutex::new(HarnessConfig::default()));
-        let mut sources = TranscriptSources::default();
-        sources.register(Arc::new(MockReader { cfg: cfg.clone() }));
-        PENDING_CFG.with(|slot| *slot.borrow_mut() = Some(cfg.clone()));
-        let drive = Drive::new(
-            paths.clone(),
-            &instance,
-            auth,
-            sources,
-            register_mock,
-            Logins::stand_ins(),
-            droppen_provider::testing::no_decoration(),
-        );
-        let global = feed::global::GlobalFeed::new();
-        let state = DriveState {
-            paths: drive.paths.clone(),
-            drive,
-            refresh: droppen_http::refresh::Refresh::new(global.clone()),
-            global,
+struct StartSessionCtx {
+    state: DriveState,
+    caller: AgentsCaller,
+    caller_summary: Option<SessionSummary>,
+    owned_sessions: Vec<SessionSummary>,
+    source: Source,
+    resolved_cwd: String,
+    initial_prompt: String,
+    acp_agent: Option<String>,
+    title: Option<String>,
+    model: Option<String>,
+    effort: Option<String>,
+    report_to: String,
+}
+
+async fn count_active_spawned(
+    drive: &crate::Drive,
+    caller_ref: &str,
+    owned_sessions: &[SessionSummary],
+    all_meta: &HashMap<String, AgentSessionMeta>,
+) -> usize {
+    let owned_by_key: HashMap<String, &SessionSummary> = owned_sessions
+        .iter()
+        .map(|s| (key_of(s.source, &s.id), s))
+        .collect();
+    let mut active = 0usize;
+    for (session_ref, meta) in all_meta {
+        if meta.created_by != caller_ref {
+            continue;
+        }
+        let Some(parsed) = AgentsCaller::parse(session_ref) else {
+            continue;
         };
-        (dir, state, cfg)
+        if drive
+            .transcripts
+            .is_archived(&drive.paths, parsed.source(), parsed.id())
+            .await
+        {
+            continue;
+        }
+        let has_resident = drive.providers.has_resident(parsed.source(), parsed.id());
+        let listed_active = owned_by_key
+            .get(session_ref)
+            .is_some_and(|s| s.status != SessionStatus::Idle || s.activity != SessionActivity::Idle);
+        if has_resident || listed_active {
+            active += 1;
+        }
+    }
+    active
+}
+
+async fn execute_start_session(
+    ctx: StartSessionCtx,
+    qid: Option<String>,
+) -> Result<StartAgentSessionResponse, ApiError> {
+    let drive = &ctx.state.drive;
+    let caller_ref = ctx.caller.key();
+
+    // Non-escalation rule: inherit caller's permission mode ONLY when same
+    // source (and matching ACP agent id whenever either side names one),
+    // valid, and strictly non-dangerous. Never inherit bypass modes.
+    let caller_acp_agent = ctx.caller_summary.as_ref().and_then(|s| s.acp_agent.as_deref());
+    let same_provider_and_agent = ctx.source == ctx.caller.source()
+        && ((ctx.acp_agent.is_none() && caller_acp_agent.is_none())
+            || caller_acp_agent == ctx.acp_agent.as_deref());
+    let inherited_permission = if same_provider_and_agent {
+        drive
+            .composer
+            .session(ctx.caller.source(), ctx.caller.id())
+            .and_then(|choice| choice.permission.0)
+            .filter(|perm| {
+                !perm.is_empty() && droppen_provider::models::valid_permission(perm) && !is_dangerous(perm)
+            })
+    } else {
+        None
+    };
+
+    let all_meta = store::all_meta(&drive.paths);
+    let active_created = count_active_spawned(drive, &caller_ref, &ctx.owned_sessions, &all_meta).await;
+
+    let mut reservation = drive
+        .agents
+        .reserve_start(&caller_ref, active_created, Instant::now())
+        .map_err(|err| match err {
+            ThrottleError::StartRateLimited => ApiError::new(
+                StatusCode::TOO_MANY_REQUESTS,
+                format!("start_session hourly limit ({MAX_STARTS_PER_HOUR}/hour) reached"),
+            ),
+            ThrottleError::ActiveSpawnLimitExceeded => ApiError::new(
+                StatusCode::TOO_MANY_REQUESTS,
+                format!("active spawned session limit ({MAX_ACTIVE_SPAWNED}) reached"),
+            ),
+            _ => ApiError::new(StatusCode::TOO_MANY_REQUESTS, "start_session rate limit reached"),
+        })?;
+
+    let from_name = sender_display_name(&ctx.caller, ctx.caller_summary.as_ref());
+    let wrapped = wrap_initial_agent_prompt(&caller_ref, &from_name, &ctx.report_to, &ctx.initial_prompt);
+
+    let options = SendOptions {
+        model: ctx.model,
+        effort: ctx.effort,
+        permission: inherited_permission.clone(),
+        use_default_account: true,
+        message_id: qid,
+        acp_agent: ctx.acp_agent,
+        ..SendOptions::default()
+    };
+
+    let id = match drive
+        .providers
+        .start_new_session(ctx.source, &ctx.resolved_cwd, &wrapped, &options)
+        .await
+    {
+        Ok(id) => {
+            reservation.mark_spawned();
+            id
+        }
+        Err(error) => {
+            reservation.rollback();
+            return Err(spawn_refusal(error, "cannot start session"));
+        }
+    };
+
+    if let Some(ref title) = ctx.title {
+        if let Err(error) = drive.titles.set(ctx.source, &id, title).await {
+            tracing::warn!(session = %id, %error, "agents: cannot set title on spawned session");
+        }
+    }
+    if let Some(permission) = inherited_permission.as_deref() {
+        if let Err(error) = drive
+            .composer
+            .record_start_permission(ctx.source, drive.providers.model_rule(ctx.source), &id, permission)
+            .await
+        {
+            tracing::warn!(session = %id, %error, "agents: cannot record start permission on spawned session");
+        }
     }
 
-    fn add_session(dir: &Path, cfg: &Arc<Mutex<HarnessConfig>>, id: &str, scope: SessionScope, cwd: &str) {
-        let file = dir.join(format!("{id}.jsonl"));
-        std::fs::write(&file, format!("hello from {id}\n")).expect("write transcript");
-        cfg.lock().unwrap().sessions.insert(
-            id.to_string(),
-            MockSession {
-                id: id.to_string(),
-                scope,
-                cwd: cwd.to_string(),
-                file,
+    // Short bounded poll for Claude CLI's peer `agent_name` (and `git_branch`)
+    // so the returned `agentName` is immediately usable for addressing.
+    let mut agent_name: Option<String> = None;
+    let mut git_branch: Option<String> = None;
+    let mut discovered_title: Option<String> = None;
+    if drive.providers.capabilities(ctx.source).questions {
+        for attempt in 0..AGENT_NAME_POLL_ATTEMPTS {
+            if let Some(summary) = drive.transcripts.find_summary(&drive.paths, ctx.source, &id).await {
+                if git_branch.is_none() {
+                    git_branch = summary.git_branch.0.clone();
+                }
+                if discovered_title.is_none() && !summary.title.trim().is_empty() {
+                    discovered_title = Some(summary.title.clone());
+                }
+                if let Some(name) = summary.agent_name.filter(|n| !n.is_empty()) {
+                    agent_name = Some(name);
+                    break;
+                }
+            }
+            if attempt + 1 < AGENT_NAME_POLL_ATTEMPTS {
+                tokio::time::sleep(AGENT_NAME_POLL_STEP).await;
+            }
+        }
+    } else if let Some(summary) = drive.transcripts.find_summary(&drive.paths, ctx.source, &id).await {
+        git_branch = summary.git_branch.0;
+        if !summary.title.trim().is_empty() {
+            discovered_title = Some(summary.title);
+        }
+    }
+
+    let created_at = iso8601(std::time::SystemTime::now());
+    let session_ref = key_of(ctx.source, &id);
+    store::save_meta(
+        &drive.paths,
+        ctx.source,
+        &id,
+        &AgentSessionMeta {
+            created_by: caller_ref.clone(),
+            report_to: ctx.report_to.clone(),
+            created_at,
+            cwd: Some(ctx.resolved_cwd.clone()),
+            agent_name: agent_name.clone(),
+        },
+    );
+    reservation.commit();
+
+    store::record_audit(
+        &drive.paths,
+        &caller_ref,
+        "start_session",
+        Some(&session_ref),
+        None,
+        &format!("started {} session in {}", ctx.source, ctx.resolved_cwd),
+        None,
+        &ctx.initial_prompt,
+    );
+    ctx.state.global.request_refresh(Some((ctx.source, &id)));
+
+    Ok(StartAgentSessionResponse {
+        session_ref,
+        source: ctx.source,
+        id,
+        agent_name,
+        title: ctx.title.or(discovered_title),
+        cwd: ctx.resolved_cwd,
+        git_branch,
+        created_by: caller_ref,
+        report_to: ctx.report_to,
+        duplicate: false,
+    })
+}
+
+/// `GET /api/agents/pending` — list pending permission prompts and questions across owned sessions.
+pub async fn list_pending(
+    State(state): State<DriveState>,
+    caller: AgentsCaller,
+    ApiQuery(query): ApiQuery<ListPendingQuery>,
+) -> Result<Json<ListPendingResponse>, ApiError> {
+    let drive = &state.drive;
+    let bindings = drive.accounts.session_account_map().await;
+    let drivers = drive.providers.driver_states();
+    let owned_sessions = drive
+        .transcripts
+        .list_and_filter(&drive.paths, &bindings, &drivers, None, None, ScopeFilter::Owned)
+        .await;
+
+    validate_caller(drive, &caller, Some(&owned_sessions)).await?;
+
+    let eligible: Vec<&SessionSummary> = owned_sessions
+        .iter()
+        .filter(|s| !is_chat(&drive.paths, s))
+        .collect();
+    let all_meta = store::all_meta(&drive.paths);
+
+    let target_filter = match query.target.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(target) => {
+            let resolved = resolve_target(drive, target, &eligible, &all_meta).await?;
+            Some((resolved.source(), resolved.id().to_string()))
+        }
+        None => None,
+    };
+
+    let cwd_prefix = query.cwd.as_deref().map(str::trim).filter(|s| !s.is_empty());
+
+    // Build lookup by session id for all owned non-chat sessions (plus fresh residents in agent-meta).
+    struct SessionCtx {
+        source: Source,
+        id: String,
+        agent_name: Option<String>,
+        title: String,
+        cwd: Option<String>,
+    }
+
+    let mut by_id: HashMap<String, SessionCtx> = HashMap::new();
+    for s in &eligible {
+        let k = key_of(s.source, &s.id);
+        let meta = all_meta.get(&k);
+        by_id.insert(
+            s.id.clone(),
+            SessionCtx {
+                source: s.source,
+                id: s.id.clone(),
+                agent_name: s.agent_name.clone().or_else(|| meta.and_then(|m| m.agent_name.clone())),
+                title: s.title.clone(),
+                cwd: s.cwd.0.clone().or_else(|| meta.and_then(|m| m.cwd.clone())),
             },
         );
     }
-
-    fn caller_of(id: &str) -> AgentsCaller {
-        AgentsCaller::parse(&format!("claude/{id}")).expect("caller")
-    }
-
-    #[tokio::test]
-    async fn caller_validation_rejects_archived_deleted_chat_and_external_on_all_three_routes() {
-        let (dir, state, cfg) = build_harness();
-        let chat_cwd = chats_cwd(&state.paths).to_string_lossy().into_owned();
-
-        add_session(dir.path(), &cfg, "owned-a", SessionScope::Owned, "/repo");
-        add_session(dir.path(), &cfg, "owned-b", SessionScope::Owned, "/repo");
-        add_session(dir.path(), &cfg, "archived-s", SessionScope::Owned, "/repo");
-        add_session(dir.path(), &cfg, "chat-s", SessionScope::Owned, &chat_cwd);
-        add_session(dir.path(), &cfg, "external-s", SessionScope::External, "/repo");
-        {
-            let mut guard = cfg.lock().unwrap();
-            guard.archived.insert("archived-s".to_string());
-            // Even with an idle resident still present, an archived caller must be rejected.
-            guard.residents.insert("archived-s".to_string());
-            guard.residents.insert("chat-s".to_string());
-            // A freshly spawned non-archived resident without a transcript yet is admitted.
-            guard.residents.insert("fresh-live".to_string());
-        }
-
-        for rejected in ["archived-s", "deleted-s", "chat-s", "external-s"] {
-            let list_err = list_agents(State(state.clone()), caller_of(rejected), ApiQuery(ListAgentsQuery::default()))
-                .await
-                .expect_err(&format!("list should reject {rejected}"));
-            assert_eq!(list_err.status(), StatusCode::FORBIDDEN, "list {rejected}");
-
-            let send_err = send_agent_message(
-                State(state.clone()),
-                caller_of(rejected),
-                ApiJson(SendAgentMessageBody {
-                    target: "claude/owned-b".to_string(),
-                    message: "hi".to_string(),
-                }),
-            )
-            .await
-            .expect_err(&format!("send should reject {rejected}"));
-            assert_eq!(send_err.status(), StatusCode::FORBIDDEN, "send {rejected}");
-
-            let read_err = read_agent_transcript(
-                State(state.clone()),
-                caller_of(rejected),
-                ApiPath((Source::Claude, "owned-b".to_string())),
-                ApiQuery(ReadAgentTranscriptQuery::default()),
-            )
-            .await
-            .expect_err(&format!("read should reject {rejected}"));
-            assert_eq!(read_err.status(), StatusCode::FORBIDDEN, "read {rejected}");
-        }
-
-        // Freshly spawned live resident without transcript on disk is admitted.
-        let fresh_list = list_agents(State(state.clone()), caller_of("fresh-live"), ApiQuery(ListAgentsQuery::default()))
-            .await
-            .expect("fresh live resident admitted")
-            .0;
-        assert_eq!(fresh_list.caller.peer_ref, "claude/fresh-live");
-
-        // Active owned non-chat session is admitted on all three routes.
-        assert!(list_agents(State(state.clone()), caller_of("owned-a"), ApiQuery(ListAgentsQuery::default())).await.is_ok());
-        assert!(read_agent_transcript(
-            State(state.clone()),
-            caller_of("owned-a"),
-            ApiPath((Source::Claude, "owned-b".to_string())),
-            ApiQuery(ReadAgentTranscriptQuery::default()),
-        )
-        .await
-        .is_ok());
-    }
-
-    #[tokio::test]
-    async fn cwd_prefix_uses_path_boundaries_and_chat_targets_return_404() {
-        let (dir, state, cfg) = build_harness();
-        let chat_cwd = chats_cwd(&state.paths).to_string_lossy().into_owned();
-        // Trailing slash variant tests `is_chat` path normalization vs `list_and_filter` string check.
-        let chat_cwd_slash = format!("{chat_cwd}/");
-
-        add_session(dir.path(), &cfg, "caller", SessionScope::Owned, "/workspace");
-        add_session(dir.path(), &cfg, "in-repo", SessionScope::Owned, "/repo");
-        add_session(dir.path(), &cfg, "in-sub", SessionScope::Owned, "/repo/sub");
-        add_session(dir.path(), &cfg, "sibling", SessionScope::Owned, "/repo-2");
-        add_session(dir.path(), &cfg, "chat-target", SessionScope::Owned, &chat_cwd_slash);
-
-        let listed = list_agents(
-            State(state.clone()),
-            caller_of("caller"),
-            ApiQuery(ListAgentsQuery {
-                cwd: Some("/repo".to_string()),
-                ..Default::default()
-            }),
-        )
-        .await
-        .expect("list")
-        .0;
-        let ids: HashSet<String> = listed.agents.into_iter().map(|p| p.id).collect();
-        assert_eq!(ids, HashSet::from(["in-repo".to_string(), "in-sub".to_string()]));
-
-        // Targeting a chat session returns 404 (not 409), matching `read_agent_transcript`.
-        let send_err = send_agent_message(
-            State(state.clone()),
-            caller_of("caller"),
-            ApiJson(SendAgentMessageBody {
-                target: "claude/chat-target".to_string(),
-                message: "hello".to_string(),
-            }),
-        )
-        .await
-        .expect_err("chat target rejected");
-        assert_eq!(send_err.status(), StatusCode::NOT_FOUND);
-
-        let read_err = read_agent_transcript(
-            State(state.clone()),
-            caller_of("caller"),
-            ApiPath((Source::Claude, "chat-target".to_string())),
-            ApiQuery(ReadAgentTranscriptQuery::default()),
-        )
-        .await
-        .expect_err("chat read rejected");
-        assert_eq!(read_err.status(), StatusCode::NOT_FOUND);
-    }
-
-    #[tokio::test]
-    async fn failed_send_rolls_back_rate_quota_and_hop_state() {
-        let (dir, state, cfg) = build_harness();
-        add_session(dir.path(), &cfg, "sender", SessionScope::Owned, "/repo");
-        add_session(dir.path(), &cfg, "target", SessionScope::Owned, "/repo");
-        cfg.lock().unwrap().fail_send = true;
-
-        for _ in 0..8 {
-            let err = send_agent_message(
-                State(state.clone()),
-                caller_of("sender"),
-                ApiJson(SendAgentMessageBody {
-                    target: "claude/target".to_string(),
-                    message: "retry me".to_string(),
-                }),
-            )
-            .await
-            .expect_err("simulated provider failure");
-            assert_eq!(err.status(), StatusCode::CONFLICT, "must not trip 429 on failed sends");
-            assert_eq!(state.drive.agents.hop_for("claude/target"), None);
-        }
-
-        cfg.lock().unwrap().fail_send = false;
-        let ok = send_agent_message(
-            State(state.clone()),
-            caller_of("sender"),
-            ApiJson(SendAgentMessageBody {
-                target: "claude/target".to_string(),
-                message: "now succeeds".to_string(),
-            }),
-        )
-        .await
-        .expect("delivery succeeds once provider recovers")
-        .0;
-        assert_eq!(ok.hop, 1);
-        assert_eq!(state.drive.agents.hop_for("claude/target"), Some(1));
-    }
-
-    #[tokio::test]
-    async fn human_answers_to_pending_and_expired_questions_reset_hops() {
-        let (dir, state, cfg) = build_harness();
-        add_session(dir.path(), &cfg, "sess-1", SessionScope::Owned, "/repo");
-
-        let make_question = |prompt: &str| {
-            serde_json::json!([{
-                "question": prompt,
-                "header": "Choice",
-                "options": [{ "label": "Yes", "description": "Proceed" }],
-                "multiSelect": false
-            }])
+    for (k, meta) in &all_meta {
+        let Some(parsed) = AgentsCaller::parse(k) else {
+            continue;
         };
-
-        // 1. Human answers a pending question via the composer (`POST /message`).
-        let now = droppen_provider::questions::now_ms();
-        state
-            .drive
-            .injections
-            .host
-            .questions()
-            .open("req-composer", "sess-1", None, &make_question("Continue?"), now);
-        cfg.lock()
-            .unwrap()
-            .open_questions
-            .insert("sess-1".to_string(), "req-composer".to_string());
-        state.drive.agents.record_hop_for_test(Source::Claude, "sess-1", 6, Instant::now());
-
-        let resp = send_message(
-            State(state.clone()),
-            droppen_auth::MaybeIdentity(None),
-            ApiPath((Source::Claude, "sess-1".to_string())),
-            ApiJson(SendMessage {
-                text: "Yes, go ahead".to_string(),
-                model: Default::default(),
-                effort: Default::default(),
-                permission: Default::default(),
-                account_id: None,
-                images: Default::default(),
-                files: Default::default(),
-                client_message_id: Default::default(),
-            }),
-        )
-        .await
-        .expect("composer answer")
-        .0;
-        assert_eq!(resp.answered.0, Some(true));
-        assert_eq!(state.drive.agents.hop_for("claude/sess-1"), None);
-
-        // 2. Human answers a pending question via `POST .../questions/{requestId}`.
-        state
-            .drive
-            .injections
-            .host
-            .questions()
-            .open("req-pending", "sess-1", None, &make_question("Ship it?"), now);
-        state.drive.agents.record_hop_for_test(Source::Claude, "sess-1", 5, Instant::now());
-        let mut answers = HashMap::new();
-        answers.insert("Ship it?".to_string(), AnswerValue::One("Yes".to_string()));
-        answer_question(
-            State(state.clone()),
-            droppen_auth::MaybeIdentity(None),
-            ApiPath(QuestionPath {
-                source: Source::Claude,
-                id: "sess-1".to_string(),
-                request_id: "req-pending".to_string(),
-            }),
-            ApiJson(AnswerQuestion {
-                answers,
-                notes: Default::default(),
-                response: Default::default(),
-            }),
-        )
-        .await
-        .expect("pending question answer");
-        assert_eq!(state.drive.agents.hop_for("claude/sess-1"), None);
-
-        // 3. Human answers an expired question (delivered as a new message).
-        state
-            .drive
-            .injections
-            .host
-            .questions()
-            .open("req-expired", "sess-1", None, &make_question("Retry?"), now);
-        state
-            .drive
-            .injections
-            .host
-            .questions()
-            .close("req-expired", QuestionState::Expired, now + 1);
-        state.drive.agents.record_hop_for_test(Source::Claude, "sess-1", 6, Instant::now());
-        let mut answers = HashMap::new();
-        answers.insert("Retry?".to_string(), AnswerValue::One("Yes".to_string()));
-        answer_question(
-            State(state.clone()),
-            droppen_auth::MaybeIdentity(None),
-            ApiPath(QuestionPath {
-                source: Source::Claude,
-                id: "sess-1".to_string(),
-                request_id: "req-expired".to_string(),
-            }),
-            ApiJson(AnswerQuestion {
-                answers,
-                notes: Default::default(),
-                response: Default::default(),
-            }),
-        )
-        .await
-        .expect("expired question answer");
-        assert_eq!(state.drive.agents.hop_for("claude/sess-1"), None);
+        if by_id.contains_key(parsed.id()) {
+            continue;
+        }
+        if meta
+            .cwd
+            .as_deref()
+            .is_some_and(|c| is_chat_path(&drive.paths, Path::new(c)))
+        {
+            continue;
+        }
+        if !drive.transcripts.is_archived(&drive.paths, parsed.source(), parsed.id()).await
+            && drive.providers.has_resident(parsed.source(), parsed.id())
+        {
+            by_id.insert(
+                parsed.id().to_string(),
+                SessionCtx {
+                    source: parsed.source(),
+                    id: parsed.id().to_string(),
+                    agent_name: meta.agent_name.clone(),
+                    title: k.clone(),
+                    cwd: meta.cwd.clone(),
+                },
+            );
+        }
     }
+
+    let matches_filters = |ctx: &SessionCtx| -> bool {
+        if let Some((wanted_src, ref wanted_id)) = target_filter {
+            if ctx.source != wanted_src || ctx.id != *wanted_id {
+                return false;
+            }
+        }
+        if let Some(prefix) = cwd_prefix {
+            if !ctx
+                .cwd
+                .as_deref()
+                .is_some_and(|c| Path::new(c).starts_with(Path::new(prefix)))
+            {
+                return false;
+            }
+        }
+        true
+    };
+
+    let mut permissions_out: Vec<PendingAgentPermission> = Vec::new();
+    for stored in drive.injections.host.permissions().all_pending() {
+        let Some(ctx) = by_id.get(&stored.session_id) else {
+            continue;
+        };
+        if !drive.providers.capabilities(ctx.source).permissions || !matches_filters(ctx) {
+            continue;
+        }
+        let is_self = ctx.source == caller.source() && ctx.id == caller.id();
+        permissions_out.push(PendingAgentPermission {
+            session_ref: key_of(ctx.source, &ctx.id),
+            source: ctx.source,
+            id: ctx.id.clone(),
+            agent_name: ctx.agent_name.clone(),
+            session_title: ctx.title.clone(),
+            cwd: ctx.cwd.clone(),
+            is_self,
+            waiting_since: iso_ms(stored.created_ms),
+            request_id: stored.request_id,
+            tool_name: stored.tool_name,
+            title: stored.title,
+            reason: stored.reason,
+            input: stored.input,
+            options: stored.options,
+        });
+    }
+
+    let mut questions_out: Vec<PendingAgentQuestion> = Vec::new();
+    for stored in drive.injections.host.questions().all_pending() {
+        let Some(ctx) = by_id.get(&stored.session_id) else {
+            continue;
+        };
+        if !drive.providers.capabilities(ctx.source).questions || !matches_filters(ctx) {
+            continue;
+        }
+        let wire = stored.wire();
+        let is_self = ctx.source == caller.source() && ctx.id == caller.id();
+        questions_out.push(PendingAgentQuestion {
+            session_ref: key_of(ctx.source, &ctx.id),
+            source: ctx.source,
+            id: ctx.id.clone(),
+            agent_name: ctx.agent_name.clone(),
+            title: ctx.title.clone(),
+            cwd: ctx.cwd.clone(),
+            is_self,
+            waiting_since: iso_ms(stored.created_ms),
+            request_id: wire.request_id,
+            questions: wire.questions,
+        });
+    }
+
+    let total = permissions_out.len() + questions_out.len();
+    Ok(Json(ListPendingResponse {
+        permissions: permissions_out,
+        questions: questions_out,
+        total,
+    }))
 }
+
+/// `POST /api/agents/permissions/answer` — allow once or deny a pending permission prompt on another session.
+pub async fn answer_agent_permission(
+    State(state): State<DriveState>,
+    caller: AgentsCaller,
+    ApiJson(body): ApiJson<AnswerAgentPermissionBody>,
+) -> Result<Json<AnswerAgentPermissionResponse>, ApiError> {
+    let drive = &state.drive;
+    let bindings = drive.accounts.session_account_map().await;
+    let drivers = drive.providers.driver_states();
+    let owned_sessions = drive
+        .transcripts
+        .list_and_filter(&drive.paths, &bindings, &drivers, None, None, ScopeFilter::Owned)
+        .await;
+
+    let caller_summary = validate_caller(drive, &caller, Some(&owned_sessions)).await?;
+
+    let reason = validate_reason(&body.reason)?;
+    let request_id = body.request_id.trim();
+    if request_id.is_empty() {
+        return Err(ApiError::bad_request("requestId is required"));
+    }
+
+    let decision = match body.decision.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some("allow") => Some(true),
+        Some("deny") => Some(false),
+        Some(other) => {
+            return Err(ApiError::bad_request(format!(
+                "invalid decision '{other}'; expected 'allow' or 'deny'"
+            )))
+        }
+        None => None,
+    };
+    let option_id = body
+        .option_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    if decision.is_none() && option_id.is_none() {
+        return Err(ApiError::bad_request("either decision ('allow'|'deny') or optionId is required"));
+    }
+
+    let eligible: Vec<&SessionSummary> = owned_sessions
+        .iter()
+        .filter(|s| !is_chat(&drive.paths, s))
+        .collect();
+    let all_meta = store::all_meta(&drive.paths);
+    let resolved = resolve_target(drive, &body.target, &eligible, &all_meta).await?;
+    let target_source = resolved.source();
+    let target_id = resolved.id().to_string();
+    let target_ref = resolved.key();
+    let caller_ref = caller.key();
+
+    if target_source == caller.source() && target_id == caller.id() {
+        return Err(ApiError::bad_request(
+            "agents cannot answer permission prompts for their own session",
+        ));
+    }
+    if !drive.providers.capabilities(target_source).permissions {
+        return Err(ApiError::not_found("no such permission prompt"));
+    }
+
+    let perm_store = drive.injections.host.permissions().clone();
+    let stored = perm_store
+        .get(request_id)
+        .filter(|stored| stored.session_id == target_id)
+        .ok_or_else(|| ApiError::not_found("no such permission prompt"))?;
+    if stored.state != PermissionState::Pending {
+        return Err(permission_already_settled(stored.wire()));
+    }
+
+    // Strict guardrail: ONLY AllowOnce, RejectOnce, or Cancel are permitted.
+    let (is_allow, selected_option_id): (bool, Option<String>) = if let Some(ref wanted_id) = option_id {
+        let Some(opt) = stored.options.iter().find(|opt| opt.id == *wanted_id) else {
+            return Err(ApiError::bad_request(format!("unknown permission option: {wanted_id}")));
+        };
+        match opt.kind {
+            PermissionOptionKind::AllowOnce => {
+                if decision == Some(false) {
+                    return Err(ApiError::bad_request("decision 'deny' conflicts with an allow optionId"));
+                }
+                (true, Some(opt.id.clone()))
+            }
+            PermissionOptionKind::RejectOnce => {
+                if decision == Some(true) {
+                    return Err(ApiError::bad_request("decision 'allow' conflicts with a reject optionId"));
+                }
+                (false, Some(opt.id.clone()))
+            }
+            PermissionOptionKind::AllowAlways | PermissionOptionKind::RejectAlways | PermissionOptionKind::Other => {
+                return Err(ApiError::bad_request(
+                    "agents may only allow once or deny; persistent rules are forbidden",
+                ));
+            }
+        }
+    } else if decision == Some(true) {
+        let Some(opt) = stored
+            .options
+            .iter()
+            .find(|opt| opt.kind == PermissionOptionKind::AllowOnce)
+        else {
+            return Err(ApiError::bad_request(
+                "no single-use allow option available for this prompt",
+            ));
+        };
+        (true, Some(opt.id.clone()))
+    } else {
+        let reject_id = stored
+            .options
+            .iter()
+            .find(|opt| opt.kind == PermissionOptionKind::RejectOnce)
+            .map(|opt| opt.id.clone());
+        (false, reject_id)
+    };
+
+    let reservation = drive
+        .agents
+        .reserve_answer(&caller_ref, Instant::now())
+        .map_err(|_| {
+            ApiError::new(
+                StatusCode::TOO_MANY_REQUESTS,
+                format!("agent answer rate limit ({MAX_ANSWERS_PER_MINUTE}/minute) reached"),
+            )
+        })?;
+
+    let from_name = sender_display_name(&caller, caller_summary.as_ref());
+    let by = format!("agent:{from_name} ({caller_ref})");
+
+    let reply = if is_allow {
+        PermissionReply::Select(selected_option_id.expect("AllowOnce always has an option id"))
+    } else {
+        let tool = stored
+            .tool_name
+            .as_deref()
+            .filter(|t| !t.is_empty())
+            .unwrap_or("this tool");
+        let deny_msg = format!("Permission for {tool} denied by agent {from_name} ({caller_ref}): {reason}");
+        PermissionReply::DenyWithReason {
+            option_id: selected_option_id,
+            reason: deny_msg,
+        }
+    };
+
+    let outcome = drive
+        .providers
+        .respond_permission(target_source, &target_id, request_id, reply, Some(by.clone()))
+        .await;
+
+    let permission = match outcome {
+        PermissionOutcome::Delivered(permission) => {
+            reservation.commit();
+            permission
+        }
+        PermissionOutcome::Resolved(permission) => {
+            reservation.rollback();
+            return Err(permission_already_settled(permission));
+        }
+        PermissionOutcome::Invalid(why) => {
+            reservation.rollback();
+            return Err(ApiError::bad_request(why));
+        }
+        PermissionOutcome::NotReady => {
+            reservation.rollback();
+            return Err(ApiError::conflict(
+                "the session is still reconnecting after a server restart; try again in a moment",
+            ));
+        }
+        PermissionOutcome::Unreachable => {
+            reservation.rollback();
+            return Err(ApiError::conflict(
+                "the permission response could not be written to the agent; the prompt is still open",
+            ));
+        }
+        PermissionOutcome::Unknown | PermissionOutcome::NoResident => {
+            reservation.rollback();
+            perm_store.close(request_id, PermissionState::Cancelled, permissions::now_ms());
+            return match perm_store.get(request_id) {
+                Some(current) => Err(permission_already_settled(current.wire())),
+                None => Err(ApiError::not_found("no such permission prompt")),
+            };
+        }
+    };
+
+    // Intentionally do NOT call `drive.agents.reset_hops(...)`: only human interaction resets hops.
+    drive.injections.host.announce(target_source, &target_id);
+    state.global.request_refresh(Some((target_source, &target_id)));
+
+    let action_word = if is_allow { "allow_once" } else { "deny" };
+    store::record_audit(
+        &drive.paths,
+        &caller_ref,
+        "answer_permission",
+        Some(&target_ref),
+        Some(request_id),
+        &format!(
+            "{action_word} permission '{}' (tool: {})",
+            stored.title,
+            stored.tool_name.as_deref().unwrap_or("-")
+        ),
+        Some(&reason),
+        &format!("{action_word}:{request_id}:{reason}"),
+    );
+
+    Ok(Json(AnswerAgentPermissionResponse {
+        target: target_ref,
+        permission,
+        answered_by: by,
+    }))
+}
+
+/// `POST /api/agents/questions/answer` — answer a pending `AskUserQuestion` on another session.
+pub async fn answer_agent_question(
+    State(state): State<DriveState>,
+    caller: AgentsCaller,
+    ApiJson(body): ApiJson<AnswerAgentQuestionBody>,
+) -> Result<Json<AnswerAgentQuestionResponse>, ApiError> {
+    let drive = &state.drive;
+    let bindings = drive.accounts.session_account_map().await;
+    let drivers = drive.providers.driver_states();
+    let owned_sessions = drive
+        .transcripts
+        .list_and_filter(&drive.paths, &bindings, &drivers, None, None, ScopeFilter::Owned)
+        .await;
+
+    let caller_summary = validate_caller(drive, &caller, Some(&owned_sessions)).await?;
+
+    let reason = validate_reason(&body.reason)?;
+    let request_id = body.request_id.trim();
+    if request_id.is_empty() {
+        return Err(ApiError::bad_request("requestId is required"));
+    }
+
+    let raw_answer = Answer {
+        answers: body
+            .answers
+            .unwrap_or_default()
+            .into_iter()
+            .map(|(question, value)| (question, value.joined()))
+            .filter(|(_, value)| !value.is_empty())
+            .collect(),
+        notes: body
+            .notes
+            .unwrap_or_default()
+            .into_iter()
+            .map(|(question, note)| (question, note.trim().to_string()))
+            .filter(|(_, note)| !note.is_empty())
+            .collect::<BTreeMap<_, _>>(),
+        response: body
+            .response
+            .map(|r| r.trim().to_string())
+            .filter(|r| !r.is_empty()),
+    };
+    questions::check_answer_size(&raw_answer).map_err(ApiError::bad_request)?;
+
+    let eligible: Vec<&SessionSummary> = owned_sessions
+        .iter()
+        .filter(|s| !is_chat(&drive.paths, s))
+        .collect();
+    let all_meta = store::all_meta(&drive.paths);
+    let resolved = resolve_target(drive, &body.target, &eligible, &all_meta).await?;
+    let target_source = resolved.source();
+    let target_id = resolved.id().to_string();
+    let target_ref = resolved.key();
+    let caller_ref = caller.key();
+
+    if target_source == caller.source() && target_id == caller.id() {
+        return Err(ApiError::bad_request(
+            "agents cannot answer questions for their own session",
+        ));
+    }
+    if !drive.providers.capabilities(target_source).questions {
+        return Err(ApiError::not_found("no such question"));
+    }
+
+    let q_store = drive.injections.host.questions().clone();
+    let stored = q_store
+        .get(request_id)
+        .filter(|stored| stored.session_id == target_id)
+        .ok_or_else(|| ApiError::not_found("no such question"))?;
+    // Validate the caller's own answer BEFORE injecting the attribution line so
+    // an empty answer cannot pass solely on the attribution text.
+    questions::check_answer(&stored.questions, &raw_answer).map_err(ApiError::bad_request)?;
+    if stored.state != QuestionState::Pending {
+        return Err(already_settled(stored.wire()));
+    }
+
+    let from_name = sender_display_name(&caller, caller_summary.as_ref());
+    let attribution = format!("[由 {from_name} ({caller_ref}) 代答：{reason}]");
+    let mut delivered_answer = raw_answer;
+    delivered_answer.response = Some(match delivered_answer.response {
+        Some(existing) => format!("{existing}\n{attribution}"),
+        None => attribution,
+    });
+    questions::check_answer_size(&delivered_answer).map_err(ApiError::bad_request)?;
+
+    let reservation = drive
+        .agents
+        .reserve_answer(&caller_ref, Instant::now())
+        .map_err(|_| {
+            ApiError::new(
+                StatusCode::TOO_MANY_REQUESTS,
+                format!("agent answer rate limit ({MAX_ANSWERS_PER_MINUTE}/minute) reached"),
+            )
+        })?;
+
+    let by = format!("agent:{from_name} ({caller_ref})");
+    let outcome = drive
+        .providers
+        .answer_question(
+            target_source,
+            &target_id,
+            request_id,
+            Reply::Answer(delivered_answer.clone()),
+            Some(by.clone()),
+        )
+        .await;
+
+    let question = match outcome {
+        AnswerOutcome::Delivered(question) => {
+            reservation.commit();
+            question
+        }
+        AnswerOutcome::Resolved(question) => {
+            reservation.rollback();
+            return Err(already_settled(question));
+        }
+        AnswerOutcome::Invalid(why) => {
+            reservation.rollback();
+            return Err(ApiError::bad_request(why));
+        }
+        AnswerOutcome::NotReady => {
+            reservation.rollback();
+            return Err(ApiError::conflict(
+                "the session is still reconnecting after a server restart; try again in a moment",
+            ));
+        }
+        AnswerOutcome::Unreachable => {
+            reservation.rollback();
+            return Err(ApiError::conflict(
+                "the answer could not be written to the CLI; the question is still open",
+            ));
+        }
+        AnswerOutcome::Unknown | AnswerOutcome::NoResident => {
+            reservation.rollback();
+            q_store.close(request_id, QuestionState::Expired, questions::now_ms());
+            return match q_store.get(request_id) {
+                Some(current) => Err(already_settled(current.wire())),
+                None => Err(ApiError::not_found("no such question")),
+            };
+        }
+    };
+
+    // Intentionally do NOT call `drive.agents.reset_hops(...)`: only human interaction resets hops.
+    drive.injections.host.announce(target_source, &target_id);
+    state.global.request_refresh(Some((target_source, &target_id)));
+
+    let content_payload = serde_json::to_string(&delivered_answer).unwrap_or_default();
+    store::record_audit(
+        &drive.paths,
+        &caller_ref,
+        "answer_question",
+        Some(&target_ref),
+        Some(request_id),
+        &format!("answered question '{}'", questions::headline(&stored.questions)),
+        Some(&reason),
+        &content_payload,
+    );
+
+    Ok(Json(AnswerAgentQuestionResponse {
+        target: target_ref,
+        question,
+        answered_by: by,
+    }))
+}
+
+#[cfg(test)]
+mod tests;

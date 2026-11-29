@@ -1,0 +1,1675 @@
+//! Comprehensive unit tests for the local agent bus HTTP handlers and guardrails.
+
+use super::*;
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+
+use droppen_accounts::login::Logins;
+use droppen_auth::{AgentsCredential, Auth, NotifyCredential};
+use droppen_base::text::sha256_hex;
+use droppen_http::config::AuthSettings;
+use droppen_http::identity::{AgentsGrant, NotifyGrant};
+use droppen_http::openapi_ext::Optional;
+use droppen_instance::instance::{InstanceDirs, DEFAULT_INSTANCE};
+use droppen_instance::paths::ClaudeRoot;
+use droppen_provider::models::{ModelList, ModelRule, Models, ModelsQuery};
+use droppen_provider::permissions::{PermissionSpec, CLAUDE_ALLOW, CLAUDE_ALLOW_ALWAYS, CLAUDE_DENY};
+use droppen_provider::{
+    AnswerOutcome, Capabilities, ContinueError, DriverStatesBuilder, InjectError, InjectionRegistry,
+    PermissionOutcome, PermissionReply, Phase, Provider, ProviderRegistry, ProviderRuns, QueueOutcome, Reply,
+    ResidentState, Run, RunHost, SendTo, Sent, SpawnGate, StartAt,
+};
+use droppen_sessions::context::ContextUsage;
+use droppen_sessions::delivery::{PermissionOption, PermissionOptionKind, PermissionState, QuestionState};
+use droppen_sessions::util::TranscriptItem;
+use droppen_sessions::{CliChoice, Injection, TranscriptSources, Transcripts};
+use futures_util::future::BoxFuture;
+use serde_json::{Map, Value};
+
+use crate::composer_prefs::ComposerChoice;
+use crate::routes::{answer_question, send_message, AnswerQuestion, AnswerValue, QuestionPath, SendMessage};
+use crate::Drive;
+
+struct NoNotify;
+impl NotifyCredential for NoNotify {
+    fn is_notify_request(&self, _: &gotcha::axum::http::Method, _: &str) -> bool {
+        false
+    }
+    fn caller<'a>(
+        &'a self,
+        _: &'a Paths,
+        _: &'a str,
+        _: &'a gotcha::axum::http::HeaderMap,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<NotifyGrant>> + Send + 'a>> {
+        Box::pin(std::future::ready(None))
+    }
+}
+
+struct NoAgents;
+impl AgentsCredential for NoAgents {
+    fn is_agents_request(&self, _: &gotcha::axum::http::Method, _: &str) -> bool {
+        false
+    }
+    fn caller<'a>(
+        &'a self,
+        _: &'a Paths,
+        _: &'a str,
+        _: &'a gotcha::axum::http::HeaderMap,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<AgentsGrant>> + Send + 'a>> {
+        Box::pin(std::future::ready(None))
+    }
+}
+
+#[derive(Clone)]
+struct MockSession {
+    source: Source,
+    id: String,
+    scope: SessionScope,
+    cwd: String,
+    file: PathBuf,
+    agent_name: Option<String>,
+    status: SessionStatus,
+    updated_at: String,
+}
+
+#[derive(Clone, Debug)]
+#[allow(dead_code)]
+struct RecordedStart {
+    source: Source,
+    cwd: String,
+    text: String,
+    permission: Option<String>,
+    model: Option<String>,
+    effort: Option<String>,
+}
+
+#[derive(Clone, Debug)]
+#[allow(dead_code)]
+struct RecordedPermissionReply {
+    session_id: String,
+    request_id: String,
+    reply: PermissionReply,
+    by: Option<String>,
+}
+
+#[derive(Clone, Debug)]
+#[allow(dead_code)]
+struct RecordedQuestionReply {
+    session_id: String,
+    request_id: String,
+    reply: Reply,
+    by: Option<String>,
+}
+
+#[derive(Default)]
+struct HarnessConfig {
+    sessions: HashMap<(Source, String), MockSession>,
+    archived: HashSet<(Source, String)>,
+    residents: HashSet<(Source, String)>,
+    open_questions: HashMap<String, String>,
+    fail_send: bool,
+    fail_start: bool,
+    next_start_seq: usize,
+    spawn_creates_transcript: bool,
+    spawn_agent_name: Option<String>,
+    delivered_texts: Vec<(String, String)>,
+    starts: Vec<RecordedStart>,
+    permission_replies: Vec<RecordedPermissionReply>,
+    question_replies: Vec<RecordedQuestionReply>,
+}
+
+struct MockReader {
+    source: Source,
+    cfg: Arc<Mutex<HarnessConfig>>,
+}
+
+impl MockReader {
+    fn summary(&self, id: &str) -> Option<SessionSummary> {
+        let cfg = self.cfg.lock().unwrap();
+        if cfg.archived.contains(&(self.source, id.to_string())) {
+            return None;
+        }
+        let s = cfg.sessions.get(&(self.source, id.to_string()))?;
+        let size = std::fs::metadata(&s.file).ok()?.len();
+        let row = serde_json::json!({
+            "pinned": false,
+            "id": s.id,
+            "source": s.source.as_str(),
+            "scope": match s.scope { SessionScope::Owned => "owned", SessionScope::External => "external" },
+            "server": "local",
+            "title": format!("session {}", s.id),
+            "cwd": s.cwd,
+            "repoKey": null,
+            "gitBranch": "main",
+            "updatedAt": s.updated_at,
+            "createdAt": "2026-10-10T00:00:00.000Z",
+            "sizeBytes": size,
+            "filePath": s.file.to_string_lossy(),
+            "status": match s.status {
+                SessionStatus::Idle => "idle",
+                SessionStatus::Running => "running",
+                SessionStatus::Waiting => "waiting",
+            },
+            "activity": match s.status {
+                SessionStatus::Running => "working",
+                _ => "idle",
+            },
+            "resident": null,
+            "claudeRoot": null,
+            "accountId": null,
+            "attentionAt": null,
+            "unread": false,
+            "unreadCount": 0,
+            "acpAgent": null,
+            "agentName": s.agent_name,
+        });
+        Some(serde_json::from_value(row).expect("summary"))
+    }
+}
+
+impl Transcripts for MockReader {
+    fn source(&self) -> Source {
+        self.source
+    }
+    fn list<'a>(&'a self, _: &'a Paths, _: &'a BTreeMap<String, String>) -> BoxFuture<'a, Vec<SessionSummary>> {
+        let ids: Vec<String> = self
+            .cfg
+            .lock()
+            .unwrap()
+            .sessions
+            .keys()
+            .filter(|(src, _)| *src == self.source)
+            .map(|(_, id)| id.clone())
+            .collect();
+        let out = ids.into_iter().filter_map(|id| self.summary(&id)).collect();
+        Box::pin(std::future::ready(out))
+    }
+    fn find<'a>(&'a self, _: &'a Paths, id: &'a str) -> BoxFuture<'a, Option<SessionSummary>> {
+        Box::pin(std::future::ready(self.summary(id)))
+    }
+    fn is_archived<'a>(&'a self, _: &'a Paths, id: &'a str) -> BoxFuture<'a, bool> {
+        let archived = self.cfg.lock().unwrap().archived.contains(&(self.source, id.to_string()));
+        Box::pin(std::future::ready(archived))
+    }
+    fn find_root<'a>(&'a self, _: &'a Paths, _: &'a str) -> BoxFuture<'a, Option<ClaudeRoot>> {
+        Box::pin(std::future::ready(None))
+    }
+    fn parse<'a>(&'a self, _: &'a Paths, file_path: &'a Path) -> BoxFuture<'a, std::io::Result<Vec<TranscriptItem>>> {
+        Box::pin(async move {
+            let text = tokio::fs::read_to_string(file_path).await?;
+            Ok(text.lines().map(|l| TranscriptItem::user_text(l, None)).collect())
+        })
+    }
+    fn cli_choice<'a>(&'a self, _: &'a Path) -> BoxFuture<'a, Option<CliChoice>> {
+        Box::pin(std::future::ready(None))
+    }
+    fn context<'a>(&'a self, _: &'a Path) -> BoxFuture<'a, Option<ContextUsage>> {
+        Box::pin(std::future::ready(None))
+    }
+    fn spoken_texts(&self, _: &Map<String, Value>) -> Vec<String> {
+        Vec::new()
+    }
+    fn external_reason(&self) -> String {
+        "external".to_string()
+    }
+    fn live_block(&self, _: SessionStatus) -> Option<String> {
+        None
+    }
+    fn foreign_sessions(&self) -> bool {
+        false
+    }
+    fn on_owned<'a>(&'a self, _: &'a Paths, _: &'a str) -> BoxFuture<'a, ()> {
+        Box::pin(std::future::ready(()))
+    }
+    fn watch_dirs<'a>(&'a self, _: &'a Paths) -> BoxFuture<'a, Vec<PathBuf>> {
+        Box::pin(std::future::ready(Vec::new()))
+    }
+    fn has_own_sessions<'a>(&'a self, _: &'a Paths) -> BoxFuture<'a, bool> {
+        Box::pin(std::future::ready(true))
+    }
+}
+
+struct MockRuns {
+    source: Source,
+    host: Arc<RunHost>,
+}
+
+impl ProviderRuns for MockRuns {
+    fn source(&self) -> Source {
+        self.source
+    }
+    fn host(&self) -> &Arc<RunHost> {
+        &self.host
+    }
+    fn add_to(&self, _: &mut DriverStatesBuilder) {}
+    fn cli_name(&self) -> &'static str {
+        "mock"
+    }
+    fn readable(&self, _: &droppen_provider::runs::RunRecord) -> bool {
+        false
+    }
+    fn attach(
+        self: Arc<Self>,
+        _: droppen_provider::runs::RunRecord,
+        _: droppen_provider::shim::Sidecars,
+        _: droppen_provider::shim::Link,
+        _: droppen_provider::gate::SessionLease,
+    ) {
+    }
+    fn was_cut_short<'a>(&'a self, _: &'a droppen_provider::runs::RunRecord) -> BoxFuture<'a, bool> {
+        Box::pin(std::future::ready(false))
+    }
+    fn last_write<'a>(&'a self, _: &'a str) -> BoxFuture<'a, Option<Instant>> {
+        Box::pin(std::future::ready(None))
+    }
+}
+
+struct MockProvider {
+    source: Source,
+    runs: Arc<MockRuns>,
+    cfg: Arc<Mutex<HarnessConfig>>,
+}
+
+impl Provider for MockProvider {
+    fn source(&self) -> Source {
+        self.source
+    }
+    fn capabilities(&self) -> Capabilities {
+        Capabilities {
+            questions: self.source == Source::Claude,
+            permissions: matches!(self.source, Source::Claude | Source::Acp),
+            ..Capabilities::default()
+        }
+    }
+    fn run(&self) -> &dyn Run {
+        self
+    }
+    fn runs(&self) -> Arc<dyn ProviderRuns> {
+        self.runs.clone()
+    }
+    fn models(&self) -> &dyn Models {
+        self
+    }
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+    fn continue_on_account<'a>(&'a self, _: &'a str, _: &'a str) -> BoxFuture<'a, Result<PathBuf, ContinueError>> {
+        Box::pin(std::future::ready(Err(ContinueError::Unsupported)))
+    }
+}
+
+impl Models for MockProvider {
+    fn list<'a>(&'a self, _: &'a ModelsQuery) -> BoxFuture<'a, Result<ModelList, String>> {
+        Box::pin(std::future::ready(Err("none".into())))
+    }
+    fn ids<'a>(&'a self, _: Option<&'a str>) -> BoxFuture<'a, Vec<String>> {
+        Box::pin(std::future::ready(Vec::new()))
+    }
+    fn accepted_efforts<'a>(&'a self, _: Option<&'a str>) -> BoxFuture<'a, Option<Vec<String>>> {
+        Box::pin(std::future::ready(None))
+    }
+    fn permission_is_known(&self, _: &str) -> bool {
+        true
+    }
+    fn account_model<'a>(&'a self, _: &'a str) -> BoxFuture<'a, Option<String>> {
+        Box::pin(std::future::ready(None))
+    }
+    fn model_rule(&self) -> ModelRule {
+        ModelRule::NAMED
+    }
+}
+
+impl Run for MockProvider {
+    fn send<'a>(&'a self, _: &'a SpawnGate, to: SendTo<'a>) -> BoxFuture<'a, Result<Sent, InjectError>> {
+        let mut cfg = self.cfg.lock().unwrap();
+        if cfg.fail_send {
+            return Box::pin(std::future::ready(Err(InjectError::message("simulated send failure"))));
+        }
+        cfg.delivered_texts.push((to.id.to_string(), to.text.to_string()));
+        Box::pin(std::future::ready(Ok(Sent { queued: false })))
+    }
+    fn start<'a>(&'a self, _: &'a SpawnGate, at: StartAt<'a>) -> BoxFuture<'a, Result<String, InjectError>> {
+        let mut cfg = self.cfg.lock().unwrap();
+        if cfg.fail_start {
+            return Box::pin(std::future::ready(Err(InjectError::message("simulated start failure"))));
+        }
+        cfg.next_start_seq += 1;
+        let id = format!("spawned-{}", cfg.next_start_seq);
+        cfg.starts.push(RecordedStart {
+            source: self.source,
+            cwd: at.cwd.to_string(),
+            text: at.text.to_string(),
+            permission: at.options.permission.clone(),
+            model: at.options.model.clone(),
+            effort: at.options.effort.clone(),
+        });
+        cfg.residents.insert((self.source, id.clone()));
+        if cfg.spawn_creates_transcript {
+            let file = self.runs.host.paths.home.join(format!("{id}.jsonl"));
+            let _ = std::fs::write(&file, format!("{}\n", at.text));
+            let agent_name = cfg.spawn_agent_name.clone();
+            cfg.sessions.insert(
+                (self.source, id.clone()),
+                MockSession {
+                    source: self.source,
+                    id: id.clone(),
+                    scope: SessionScope::Owned,
+                    cwd: at.cwd.to_string(),
+                    file,
+                    agent_name,
+                    status: SessionStatus::Running,
+                    updated_at: "2026-10-10T00:00:00.000Z".to_string(),
+                },
+            );
+        }
+        Box::pin(std::future::ready(Ok(id)))
+    }
+    fn injection(&self, _: &str) -> Option<Injection> {
+        None
+    }
+    fn resident(&self, id: &str) -> Option<ResidentState> {
+        let cfg = self.cfg.lock().unwrap();
+        cfg.residents.contains(&(self.source, id.to_string())).then(|| ResidentState {
+            phase: Phase::Idle,
+            stalled: false,
+            queued: 0,
+            queued_messages: Vec::new(),
+            background: 0,
+            tasks: Vec::new(),
+            awaiting_background: false,
+            turn_started_at: None,
+            question: None,
+            permission: None,
+            model: None,
+        })
+    }
+    fn open_question(&self, id: &str) -> Option<String> {
+        self.cfg.lock().unwrap().open_questions.get(id).cloned()
+    }
+    fn answer_question<'a>(
+        &'a self,
+        id: &'a str,
+        request_id: &'a str,
+        reply: Reply,
+        by: Option<String>,
+    ) -> BoxFuture<'a, AnswerOutcome> {
+        self.cfg.lock().unwrap().question_replies.push(RecordedQuestionReply {
+            session_id: id.to_string(),
+            request_id: request_id.to_string(),
+            reply: reply.clone(),
+            by: by.clone(),
+        });
+        let answer = match reply {
+            Reply::Answer(a) => Some(a),
+            Reply::Dismiss => None,
+        };
+        let store = self.runs.host.questions();
+        let now = droppen_provider::questions::now_ms();
+        let outcome = match store.resolve(
+            request_id,
+            &[QuestionState::Pending],
+            QuestionState::Answered,
+            answer.as_ref(),
+            None,
+            by.as_deref(),
+            now,
+        ) {
+            Ok(q) => {
+                self.cfg.lock().unwrap().open_questions.remove(id);
+                AnswerOutcome::Delivered(q.wire())
+            }
+            Err(Some(q)) => AnswerOutcome::Resolved(q.wire()),
+            Err(None) => AnswerOutcome::Unknown,
+        };
+        Box::pin(std::future::ready(outcome))
+    }
+    fn respond_permission<'a>(
+        &'a self,
+        id: &'a str,
+        request_id: &'a str,
+        reply: PermissionReply,
+        by: Option<String>,
+    ) -> BoxFuture<'a, PermissionOutcome> {
+        self.cfg.lock().unwrap().permission_replies.push(RecordedPermissionReply {
+            session_id: id.to_string(),
+            request_id: request_id.to_string(),
+            reply: reply.clone(),
+            by: by.clone(),
+        });
+        let (to, selected) = match &reply {
+            PermissionReply::Select(opt) => (PermissionState::Resolved, Some(opt.as_str())),
+            PermissionReply::DenyWithReason { option_id: Some(opt), .. } => {
+                (PermissionState::Resolved, Some(opt.as_str()))
+            }
+            PermissionReply::DenyWithReason { option_id: None, .. } | PermissionReply::Cancel => {
+                (PermissionState::Cancelled, None)
+            }
+        };
+        let store = self.runs.host.permissions();
+        let now = droppen_provider::permissions::now_ms();
+        let outcome = match store.resolve(request_id, to, selected, None, by.as_deref(), now) {
+            Ok(p) => PermissionOutcome::Delivered(p.wire()),
+            Err(Some(p)) => PermissionOutcome::Resolved(p.wire()),
+            Err(None) => PermissionOutcome::Unknown,
+        };
+        Box::pin(std::future::ready(outcome))
+    }
+    fn schedule_busy(&self, _: &str) -> Option<&'static str> {
+        None
+    }
+    fn drop_queued<'a>(&'a self, _: &'a str, _: &'a str) -> BoxFuture<'a, QueueOutcome> {
+        Box::pin(std::future::ready(QueueOutcome::NoResident))
+    }
+    fn steer_queued<'a>(&'a self, _: &'a str, _: &'a str) -> BoxFuture<'a, QueueOutcome> {
+        Box::pin(std::future::ready(QueueOutcome::NoResident))
+    }
+    fn interrupt(&self, _: &str) -> bool {
+        false
+    }
+    fn archive<'a>(&'a self, _: &'a SpawnGate, _: &'a str) -> BoxFuture<'a, Result<(), String>> {
+        Box::pin(std::future::ready(Ok(())))
+    }
+}
+
+thread_local! {
+    static PENDING_CFG: std::cell::RefCell<Option<Arc<Mutex<HarnessConfig>>>> = const { std::cell::RefCell::new(None) };
+}
+
+fn register_mock(providers: &mut ProviderRegistry, registry: &Arc<InjectionRegistry>) {
+    let cfg = PENDING_CFG
+        .with(|slot| slot.borrow_mut().take())
+        .expect("test harness cfg installed before Drive::new");
+    for source in [Source::Claude, Source::Codex] {
+        providers.register(Arc::new(MockProvider {
+            source,
+            runs: Arc::new(MockRuns {
+                source,
+                host: registry.host.clone(),
+            }),
+            cfg: cfg.clone(),
+        }));
+    }
+}
+
+fn build_harness() -> (tempfile::TempDir, DriveState, Arc<Mutex<HarnessConfig>>) {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let paths = Arc::new(Paths::new(dir.path().to_path_buf()));
+    let instance = InstanceDirs::new(&paths.data_dir(), DEFAULT_INSTANCE).expect("instance");
+    let auth = Auth::new(&paths, &instance, &AuthSettings::default(), false, Arc::new(NoNotify), Arc::new(NoAgents));
+    let cfg = Arc::new(Mutex::new(HarnessConfig::default()));
+    let mut sources = TranscriptSources::default();
+    for source in [Source::Claude, Source::Codex] {
+        sources.register(Arc::new(MockReader {
+            source,
+            cfg: cfg.clone(),
+        }));
+    }
+    PENDING_CFG.with(|slot| *slot.borrow_mut() = Some(cfg.clone()));
+    let drive = Drive::new(
+        paths.clone(),
+        &instance,
+        auth,
+        sources,
+        register_mock,
+        Logins::stand_ins(),
+        droppen_provider::testing::no_decoration(),
+    );
+    let global = feed::global::GlobalFeed::new();
+    let state = DriveState {
+        paths: drive.paths.clone(),
+        drive,
+        refresh: droppen_http::refresh::Refresh::new(global.clone()),
+        global,
+    };
+    (dir, state, cfg)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn add_session_full(
+    dir: &Path,
+    cfg: &Arc<Mutex<HarnessConfig>>,
+    source: Source,
+    id: &str,
+    scope: SessionScope,
+    cwd: &str,
+    agent_name: Option<&str>,
+    status: SessionStatus,
+    updated_at: &str,
+) {
+    let file = dir.join(format!("{}-{id}.jsonl", source.as_str()));
+    std::fs::write(&file, format!("hello from {id}\n")).expect("write transcript");
+    cfg.lock().unwrap().sessions.insert(
+        (source, id.to_string()),
+        MockSession {
+            source,
+            id: id.to_string(),
+            scope,
+            cwd: cwd.to_string(),
+            file,
+            agent_name: agent_name.map(str::to_owned),
+            status,
+            updated_at: updated_at.to_string(),
+        },
+    );
+}
+
+fn add_session(dir: &Path, cfg: &Arc<Mutex<HarnessConfig>>, id: &str, scope: SessionScope, cwd: &str) {
+    add_session_full(
+        dir,
+        cfg,
+        Source::Claude,
+        id,
+        scope,
+        cwd,
+        None,
+        SessionStatus::Idle,
+        "2026-10-10T00:00:00.000Z",
+    );
+}
+
+fn caller_of(id: &str) -> AgentsCaller {
+    AgentsCaller::parse(&format!("claude/{id}")).expect("caller")
+}
+
+fn make_perm_spec(request_id: &str, session_id: &str, title: &str) -> PermissionSpec {
+    PermissionSpec {
+        request_id: request_id.to_string(),
+        session_id: session_id.to_string(),
+        tool_call_id: None,
+        title: title.to_string(),
+        tool_name: Some("Bash".to_string()),
+        reason: Some("needs approval".to_string()),
+        input: Some("{\"command\":\"cargo test\"}".to_string()),
+        options: vec![
+            PermissionOption {
+                id: CLAUDE_ALLOW.to_string(),
+                name: "Allow".to_string(),
+                kind: PermissionOptionKind::AllowOnce,
+            },
+            PermissionOption {
+                id: CLAUDE_ALLOW_ALWAYS.to_string(),
+                name: "Always allow".to_string(),
+                kind: PermissionOptionKind::AllowAlways,
+            },
+            PermissionOption {
+                id: CLAUDE_DENY.to_string(),
+                name: "Deny".to_string(),
+                kind: PermissionOptionKind::RejectOnce,
+            },
+        ],
+    }
+}
+
+fn make_question(prompt: &str) -> Value {
+    serde_json::json!([{
+        "question": prompt,
+        "header": "Choice",
+        "options": [{ "label": "Yes", "description": "Proceed" }, { "label": "No", "description": "Stop" }],
+        "multiSelect": false
+    }])
+}
+
+#[tokio::test]
+async fn caller_validation_rejects_archived_deleted_chat_and_external_on_all_routes() {
+    let (dir, state, cfg) = build_harness();
+    let chat_cwd = chats_cwd(&state.paths).to_string_lossy().into_owned();
+
+    add_session(dir.path(), &cfg, "owned-a", SessionScope::Owned, "/repo");
+    add_session(dir.path(), &cfg, "owned-b", SessionScope::Owned, "/repo");
+    add_session(dir.path(), &cfg, "archived-s", SessionScope::Owned, "/repo");
+    add_session(dir.path(), &cfg, "chat-s", SessionScope::Owned, &chat_cwd);
+    add_session(dir.path(), &cfg, "external-s", SessionScope::External, "/repo");
+    {
+        let mut guard = cfg.lock().unwrap();
+        guard.archived.insert((Source::Claude, "archived-s".to_string()));
+        guard.residents.insert((Source::Claude, "archived-s".to_string()));
+        guard.residents.insert((Source::Claude, "chat-s".to_string()));
+        guard.residents.insert((Source::Claude, "fresh-live".to_string()));
+    }
+
+    for rejected in ["archived-s", "deleted-s", "chat-s", "external-s"] {
+        let list_err = list_agents(
+            State(state.clone()),
+            caller_of(rejected),
+            ApiQuery(ListAgentsQuery {
+                include_external: Some(true),
+                ..Default::default()
+            }),
+        )
+        .await
+        .expect_err(&format!("list should reject {rejected}"));
+        assert_eq!(list_err.status(), StatusCode::FORBIDDEN, "list {rejected}");
+
+        let send_err = send_agent_message(
+            State(state.clone()),
+            caller_of(rejected),
+            ApiJson(SendAgentMessageBody {
+                target: "claude/owned-b".to_string(),
+                message: "hi".to_string(),
+            }),
+        )
+        .await
+        .expect_err(&format!("send should reject {rejected}"));
+        assert_eq!(send_err.status(), StatusCode::FORBIDDEN, "send {rejected}");
+
+        let read_err = read_agent_transcript(
+            State(state.clone()),
+            caller_of(rejected),
+            ApiPath((Source::Claude, "owned-b".to_string())),
+            ApiQuery(ReadAgentTranscriptQuery::default()),
+        )
+        .await
+        .expect_err(&format!("read should reject {rejected}"));
+        assert_eq!(read_err.status(), StatusCode::FORBIDDEN, "read {rejected}");
+    }
+
+    let fresh_list = list_agents(State(state.clone()), caller_of("fresh-live"), ApiQuery(ListAgentsQuery::default()))
+        .await
+        .expect("fresh live resident admitted")
+        .0;
+    assert_eq!(fresh_list.caller.peer_ref, "claude/fresh-live");
+
+    assert!(list_agents(State(state.clone()), caller_of("owned-a"), ApiQuery(ListAgentsQuery::default())).await.is_ok());
+    assert!(read_agent_transcript(
+        State(state.clone()),
+        caller_of("owned-a"),
+        ApiPath((Source::Claude, "owned-b".to_string())),
+        ApiQuery(ReadAgentTranscriptQuery::default()),
+    )
+    .await
+    .is_ok());
+}
+
+#[tokio::test]
+async fn cwd_prefix_uses_path_boundaries_and_chat_targets_return_404() {
+    let (dir, state, cfg) = build_harness();
+    let chat_cwd = chats_cwd(&state.paths).to_string_lossy().into_owned();
+    let chat_cwd_slash = format!("{chat_cwd}/");
+
+    add_session(dir.path(), &cfg, "caller", SessionScope::Owned, "/workspace");
+    add_session(dir.path(), &cfg, "in-repo", SessionScope::Owned, "/repo");
+    add_session(dir.path(), &cfg, "in-sub", SessionScope::Owned, "/repo/sub");
+    add_session(dir.path(), &cfg, "sibling", SessionScope::Owned, "/repo-2");
+    add_session(dir.path(), &cfg, "chat-target", SessionScope::Owned, &chat_cwd_slash);
+    // Regression: a live resident for an instant chat must still be excluded.
+    cfg.lock()
+        .unwrap()
+        .residents
+        .insert((Source::Claude, "chat-target".to_string()));
+
+    let listed = list_agents(
+        State(state.clone()),
+        caller_of("caller"),
+        ApiQuery(ListAgentsQuery {
+            cwd: Some("/repo".to_string()),
+            ..Default::default()
+        }),
+    )
+    .await
+    .expect("list")
+    .0;
+    let ids: HashSet<String> = listed.agents.into_iter().map(|p| p.id).collect();
+    assert_eq!(ids, HashSet::from(["in-repo".to_string(), "in-sub".to_string()]));
+
+    let send_err = send_agent_message(
+        State(state.clone()),
+        caller_of("caller"),
+        ApiJson(SendAgentMessageBody {
+            target: "claude/chat-target".to_string(),
+            message: "hello".to_string(),
+        }),
+    )
+    .await
+    .expect_err("chat target rejected");
+    assert_eq!(send_err.status(), StatusCode::NOT_FOUND);
+
+    let read_err = read_agent_transcript(
+        State(state.clone()),
+        caller_of("caller"),
+        ApiPath((Source::Claude, "chat-target".to_string())),
+        ApiQuery(ReadAgentTranscriptQuery::default()),
+    )
+    .await
+    .expect_err("chat read rejected");
+    assert_eq!(read_err.status(), StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn failed_send_rolls_back_rate_quota_and_hop_state() {
+    let (dir, state, cfg) = build_harness();
+    add_session(dir.path(), &cfg, "sender", SessionScope::Owned, "/repo");
+    add_session(dir.path(), &cfg, "target", SessionScope::Owned, "/repo");
+    cfg.lock().unwrap().fail_send = true;
+
+    for _ in 0..8 {
+        let err = send_agent_message(
+            State(state.clone()),
+            caller_of("sender"),
+            ApiJson(SendAgentMessageBody {
+                target: "claude/target".to_string(),
+                message: "retry me".to_string(),
+            }),
+        )
+        .await
+        .expect_err("simulated provider failure");
+        assert_eq!(err.status(), StatusCode::CONFLICT, "must not trip 429 on failed sends");
+        assert_eq!(state.drive.agents.hop_for("claude/target"), None);
+    }
+
+    cfg.lock().unwrap().fail_send = false;
+    let ok = send_agent_message(
+        State(state.clone()),
+        caller_of("sender"),
+        ApiJson(SendAgentMessageBody {
+            target: "claude/target".to_string(),
+            message: "now succeeds".to_string(),
+        }),
+    )
+    .await
+    .expect("delivery succeeds once provider recovers")
+    .0;
+    assert_eq!(ok.hop, 1);
+    assert_eq!(state.drive.agents.hop_for("claude/target"), Some(1));
+
+    let audit = store::list_audit(&state.paths, Some("claude/target"), 5);
+    assert_eq!(audit.len(), 1);
+    assert_eq!(audit[0].action, "send_message");
+    assert_eq!(audit[0].content_sha256, sha256_hex(b"now succeeds"));
+}
+
+#[tokio::test]
+async fn human_answers_to_pending_and_expired_questions_reset_hops() {
+    let (dir, state, cfg) = build_harness();
+    add_session(dir.path(), &cfg, "sess-1", SessionScope::Owned, "/repo");
+
+    let now = droppen_provider::questions::now_ms();
+    state
+        .drive
+        .injections
+        .host
+        .questions()
+        .open("req-composer", "sess-1", None, &make_question("Continue?"), now);
+    cfg.lock()
+        .unwrap()
+        .open_questions
+        .insert("sess-1".to_string(), "req-composer".to_string());
+    state.drive.agents.record_hop_for_test(Source::Claude, "sess-1", 6, Instant::now());
+
+    let resp = send_message(
+        State(state.clone()),
+        droppen_auth::MaybeIdentity(None),
+        ApiPath((Source::Claude, "sess-1".to_string())),
+        ApiJson(SendMessage {
+            text: "Yes, go ahead".to_string(),
+            model: Default::default(),
+            effort: Default::default(),
+            permission: Default::default(),
+            account_id: None,
+            images: Default::default(),
+            files: Default::default(),
+            client_message_id: Default::default(),
+        }),
+    )
+    .await
+    .expect("composer answer")
+    .0;
+    assert_eq!(resp.answered.0, Some(true));
+    assert_eq!(state.drive.agents.hop_for("claude/sess-1"), None);
+
+    state
+        .drive
+        .injections
+        .host
+        .questions()
+        .open("req-pending", "sess-1", None, &make_question("Ship it?"), now);
+    state.drive.agents.record_hop_for_test(Source::Claude, "sess-1", 5, Instant::now());
+    let mut answers = HashMap::new();
+    answers.insert("Ship it?".to_string(), AnswerValue::One("Yes".to_string()));
+    answer_question(
+        State(state.clone()),
+        droppen_auth::MaybeIdentity(None),
+        ApiPath(QuestionPath {
+            source: Source::Claude,
+            id: "sess-1".to_string(),
+            request_id: "req-pending".to_string(),
+        }),
+        ApiJson(AnswerQuestion {
+            answers,
+            notes: Default::default(),
+            response: Default::default(),
+        }),
+    )
+    .await
+    .expect("pending question answer");
+    assert_eq!(state.drive.agents.hop_for("claude/sess-1"), None);
+
+    state
+        .drive
+        .injections
+        .host
+        .questions()
+        .open("req-expired", "sess-1", None, &make_question("Retry?"), now);
+    state
+        .drive
+        .injections
+        .host
+        .questions()
+        .close("req-expired", QuestionState::Expired, now + 1);
+    state.drive.agents.record_hop_for_test(Source::Claude, "sess-1", 6, Instant::now());
+    let mut answers = HashMap::new();
+    answers.insert("Retry?".to_string(), AnswerValue::One("Yes".to_string()));
+    answer_question(
+        State(state.clone()),
+        droppen_auth::MaybeIdentity(None),
+        ApiPath(QuestionPath {
+            source: Source::Claude,
+            id: "sess-1".to_string(),
+            request_id: "req-expired".to_string(),
+        }),
+        ApiJson(AnswerQuestion {
+            answers,
+            notes: Default::default(),
+            response: Default::default(),
+        }),
+    )
+    .await
+    .expect("expired question answer");
+    assert_eq!(state.drive.agents.hop_for("claude/sess-1"), None);
+}
+
+#[tokio::test]
+async fn list_agents_paginates_over_60_sessions_and_annotates_pending_and_lineage() {
+    let (dir, state, cfg) = build_harness();
+    add_session_full(
+        dir.path(),
+        &cfg,
+        Source::Claude,
+        "boss",
+        SessionScope::Owned,
+        "/repo",
+        Some("chief"),
+        SessionStatus::Running,
+        "2026-10-10T10:00:00.000Z",
+    );
+    for i in 0..60 {
+        let id = format!("s-{i:02}");
+        let ts = format!("2026-10-10T01:{:02}:00.000Z", i);
+        let status = if i == 5 { SessionStatus::Running } else { SessionStatus::Idle };
+        add_session_full(dir.path(), &cfg, Source::Claude, &id, SessionScope::Owned, "/repo", None, status, &ts);
+    }
+    add_session_full(
+        dir.path(),
+        &cfg,
+        Source::Claude,
+        "ext-1",
+        SessionScope::External,
+        "/repo",
+        Some("terminal-peer"),
+        SessionStatus::Idle,
+        "2026-10-10T09:00:00.000Z",
+    );
+
+    // Open a permission on s-02 (older) and a question on s-03 (newer).
+    state.drive.injections.host.permissions().open(&make_perm_spec("p1", "s-02", "Bash: ls"), 10_000);
+    state.drive.injections.host.questions().open("q1", "s-03", None, &make_question("Deploy?"), 20_000);
+    store::save_meta(
+        &state.paths,
+        Source::Claude,
+        "s-02",
+        &AgentSessionMeta {
+            created_by: "claude/boss".to_string(),
+            report_to: "claude/boss".to_string(),
+            created_at: "2026-10-10T00:00:00.000Z".to_string(),
+            cwd: Some("/repo".to_string()),
+            agent_name: None,
+        },
+    );
+
+    // Page 1 (default limit 50, external excluded).
+    let page1 = list_agents(State(state.clone()), caller_of("boss"), ApiQuery(ListAgentsQuery::default()))
+        .await
+        .expect("page1")
+        .0;
+    assert_eq!(page1.total, 60);
+    assert_eq!(page1.agents.len(), 50);
+    assert!(page1.has_more);
+    // Ordering: s-02 (needs_user, waiting_since 10_000) -> s-03 (needs_user, 20_000) -> s-05 (running) -> newest idle.
+    assert_eq!(page1.agents[0].id, "s-02");
+    assert_eq!(page1.agents[0].state, AgentLiveState::WaitingPermission);
+    assert!(page1.agents[0].pending_permission && page1.agents[0].needs_user);
+    assert_eq!(page1.agents[0].created_by.as_deref(), Some("claude/boss"));
+    assert_eq!(page1.agents[1].id, "s-03");
+    assert_eq!(page1.agents[1].state, AgentLiveState::WaitingQuestion);
+    assert!(page1.agents[1].pending_question && page1.agents[1].needs_user);
+    assert_eq!(page1.agents[2].id, "s-05");
+    assert_eq!(page1.agents[2].state, AgentLiveState::Running);
+
+    // Page 2 reaches the remaining 10 sessions.
+    let page2 = list_agents(
+        State(state.clone()),
+        caller_of("boss"),
+        ApiQuery(ListAgentsQuery {
+            offset: Some(50),
+            limit: Some(50),
+            ..Default::default()
+        }),
+    )
+    .await
+    .expect("page2")
+    .0;
+    assert_eq!(page2.total, 60);
+    assert_eq!(page2.agents.len(), 10);
+    assert!(!page2.has_more);
+
+    // Filters: needsUser, createdBy, updatedSince, includeExternal.
+    let only_needs = list_agents(
+        State(state.clone()),
+        caller_of("boss"),
+        ApiQuery(ListAgentsQuery {
+            needs_user: Some(true),
+            ..Default::default()
+        }),
+    )
+    .await
+    .expect("needs_user")
+    .0;
+    assert_eq!(only_needs.total, 2);
+
+    let by_self = list_agents(
+        State(state.clone()),
+        caller_of("boss"),
+        ApiQuery(ListAgentsQuery {
+            created_by: Some("self".to_string()),
+            ..Default::default()
+        }),
+    )
+    .await
+    .expect("created_by")
+    .0;
+    assert_eq!(by_self.total, 1);
+    assert_eq!(by_self.agents[0].id, "s-02");
+
+    let recent = list_agents(
+        State(state.clone()),
+        caller_of("boss"),
+        ApiQuery(ListAgentsQuery {
+            updated_since: Some("2026-10-10T01:55:00.000Z".to_string()),
+            ..Default::default()
+        }),
+    )
+    .await
+    .expect("updated_since")
+    .0;
+    assert_eq!(recent.total, 5);
+
+    let with_ext = list_agents(
+        State(state.clone()),
+        caller_of("boss"),
+        ApiQuery(ListAgentsQuery {
+            include_external: Some(true),
+            limit: Some(200),
+            ..Default::default()
+        }),
+    )
+    .await
+    .expect("include_external")
+    .0;
+    assert_eq!(with_ext.total, 61);
+    let ext_row = with_ext.agents.iter().find(|p| p.id == "ext-1").expect("external row");
+    assert_eq!(ext_row.scope, SessionScope::External);
+    assert!(!ext_row.can_receive);
+}
+
+#[tokio::test]
+async fn read_session_supports_unified_addressing_external_readonly_and_duplicate_conflict() {
+    let (dir, state, cfg) = build_harness();
+    add_session_full(dir.path(), &cfg, Source::Claude, "boss", SessionScope::Owned, "/repo", Some("boss-a"), SessionStatus::Running, "2026-10-10T00:00:00.000Z");
+    add_session_full(dir.path(), &cfg, Source::Claude, "w1", SessionScope::Owned, "/repo", Some("unique-worker"), SessionStatus::Idle, "2026-10-10T00:00:00.000Z");
+    add_session_full(dir.path(), &cfg, Source::Claude, "ext-1", SessionScope::External, "/repo", Some("term-1f"), SessionStatus::Idle, "2026-10-10T00:00:00.000Z");
+    add_session_full(dir.path(), &cfg, Source::Claude, "dup-1", SessionScope::Owned, "/repo", Some("twin"), SessionStatus::Idle, "2026-10-10T00:00:00.000Z");
+    add_session_full(dir.path(), &cfg, Source::Claude, "dup-2", SessionScope::Owned, "/repo", Some("twin"), SessionStatus::Idle, "2026-10-10T00:00:00.000Z");
+
+    // Address by bare agentName and @agentName.
+    for target in ["unique-worker", "@unique-worker", "claude/w1"] {
+        let resp = read_agent_transcript_by_target(
+            State(state.clone()),
+            caller_of("boss"),
+            ApiQuery(ReadAgentTranscriptByTargetQuery {
+                target: target.to_string(),
+                ..Default::default()
+            }),
+        )
+        .await
+        .expect(target)
+        .0;
+        assert_eq!(resp.id, "w1");
+        assert_eq!(resp.scope, SessionScope::Owned);
+    }
+
+    // External non-chat session is readable by agentName.
+    let ext = read_agent_transcript_by_target(
+        State(state.clone()),
+        caller_of("boss"),
+        ApiQuery(ReadAgentTranscriptByTargetQuery {
+            target: "term-1f".to_string(),
+            ..Default::default()
+        }),
+    )
+    .await
+    .expect("read external")
+    .0;
+    assert_eq!(ext.id, "ext-1");
+    assert_eq!(ext.scope, SessionScope::External);
+
+    // Duplicate agentName -> 409 Conflict.
+    let err = read_agent_transcript_by_target(
+        State(state.clone()),
+        caller_of("boss"),
+        ApiQuery(ReadAgentTranscriptByTargetQuery {
+            target: "twin".to_string(),
+            ..Default::default()
+        }),
+    )
+    .await
+    .expect_err("duplicate agentName");
+    assert_eq!(err.status(), StatusCode::CONFLICT);
+}
+
+#[tokio::test]
+async fn start_session_enforces_permission_non_escalation_cwd_idempotency_quotas_and_zero_latency_addressing() {
+    let (dir, state, cfg) = build_harness();
+    let repo_dir = dir.path().join("project");
+    std::fs::create_dir_all(&repo_dir).expect("mkdir");
+    let chat_dir = chats_cwd(&state.paths);
+    std::fs::create_dir_all(&chat_dir).expect("mkdir chats");
+
+    add_session_full(
+        dir.path(),
+        &cfg,
+        Source::Claude,
+        "boss",
+        SessionScope::Owned,
+        &repo_dir.to_string_lossy(),
+        Some("chief"),
+        SessionStatus::Running,
+        "2026-10-10T00:00:00.000Z",
+    );
+
+    // 1. Caller running under bypassPermissions -> new session MUST NOT inherit it!
+    state
+        .drive
+        .composer
+        .update(
+            Source::Claude,
+            ModelRule::NAMED,
+            Some("boss"),
+            &ComposerChoice {
+                permission: Optional(Some("bypassPermissions".to_string())),
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("set dangerous");
+
+    let started = start_agent_session(
+        State(state.clone()),
+        caller_of("boss"),
+        ApiJson(StartAgentSessionBody {
+            cwd: repo_dir.to_string_lossy().into_owned(),
+            initial_prompt: "Audit the service".to_string(),
+            source: Some(Source::Claude),
+            acp_agent: None,
+            title: Some("Service audit".to_string()),
+            model: Some("sonnet".to_string()),
+            effort: Some("high".to_string()),
+            report_to: None,
+            idempotency_key: Some("job-001".to_string()),
+        }),
+    )
+    .await
+    .expect("start_session")
+    .0;
+    assert_eq!(started.session_ref, "claude/spawned-1");
+    assert_eq!(started.created_by, "claude/boss");
+    assert_eq!(started.report_to, "claude/boss");
+    assert_eq!(started.title.as_deref(), Some("Service audit"));
+    assert!(!started.duplicate);
+
+    {
+        let guard = cfg.lock().unwrap();
+        assert_eq!(guard.starts.len(), 1);
+        assert_eq!(guard.starts[0].permission, None, "bypassPermissions must never be inherited");
+        assert!(guard.starts[0].text.starts_with("<cross-session-message from=\"claude/boss\""));
+        assert!(guard.starts_with_created_by("claude/boss"));
+    }
+
+    // Zero-latency addressing before transcript hits disk (resident + agent-meta fallback)!
+    let fresh_read = read_agent_transcript_by_target(
+        State(state.clone()),
+        caller_of("boss"),
+        ApiQuery(ReadAgentTranscriptByTargetQuery {
+            target: started.session_ref.clone(),
+            ..Default::default()
+        }),
+    )
+    .await
+    .expect("fresh resident readable without 404")
+    .0;
+    assert!(fresh_read.items.is_empty());
+    assert_eq!(fresh_read.created_by.as_deref(), Some("claude/boss"));
+
+    let fresh_send = send_agent_message(
+        State(state.clone()),
+        caller_of("boss"),
+        ApiJson(SendAgentMessageBody {
+            target: started.session_ref.clone(),
+            message: "follow-up immediately".to_string(),
+        }),
+    )
+    .await
+    .expect("fresh resident sendable without 404")
+    .0;
+    assert!(fresh_send.accepted);
+
+    // 2. Idempotency replay returns duplicate=true and does NOT spawn a second session.
+    let replay = start_agent_session(
+        State(state.clone()),
+        caller_of("boss"),
+        ApiJson(StartAgentSessionBody {
+            cwd: repo_dir.to_string_lossy().into_owned(),
+            initial_prompt: "Audit the service".to_string(),
+            source: Some(Source::Claude),
+            acp_agent: None,
+            title: Some("Service audit".to_string()),
+            model: Some("sonnet".to_string()),
+            effort: Some("high".to_string()),
+            report_to: None,
+            idempotency_key: Some("job-001".to_string()),
+        }),
+    )
+    .await
+    .expect("idempotent replay")
+    .0;
+    assert!(replay.duplicate);
+    assert_eq!(replay.id, started.id);
+    assert_eq!(cfg.lock().unwrap().starts.len(), 1);
+
+    // 3. Safe permission mode IS inherited for same source, NOT for a different source (codex).
+    state
+        .drive
+        .composer
+        .update(
+            Source::Claude,
+            ModelRule::NAMED,
+            Some("boss"),
+            &ComposerChoice {
+                permission: Optional(Some("plan".to_string())),
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("set safe perm");
+
+    let claude_safe = start_agent_session(
+        State(state.clone()),
+        caller_of("boss"),
+        ApiJson(StartAgentSessionBody {
+            cwd: repo_dir.to_string_lossy().into_owned(),
+            initial_prompt: "plan task".to_string(),
+            source: Some(Source::Claude),
+            acp_agent: None,
+            title: None,
+            model: None,
+            effort: None,
+            report_to: None,
+            idempotency_key: None,
+        }),
+    )
+    .await
+    .expect("claude safe")
+    .0;
+    assert_eq!(
+        state.drive.composer.session(Source::Claude, &claude_safe.id).and_then(|c| c.permission.0).as_deref(),
+        Some("plan")
+    );
+
+    let codex_start = start_agent_session(
+        State(state.clone()),
+        caller_of("boss"),
+        ApiJson(StartAgentSessionBody {
+            cwd: repo_dir.to_string_lossy().into_owned(),
+            initial_prompt: "codex task".to_string(),
+            source: Some(Source::Codex),
+            acp_agent: None,
+            title: None,
+            model: None,
+            effort: None,
+            report_to: None,
+            idempotency_key: None,
+        }),
+    )
+    .await
+    .expect("codex start")
+    .0;
+    assert_eq!(codex_start.source, Source::Codex);
+    {
+        let guard = cfg.lock().unwrap();
+        assert_eq!(guard.starts[1].permission.as_deref(), Some("plan"));
+        assert_eq!(guard.starts[2].permission, None, "cross-source must not inherit claude mode");
+    }
+
+    // 4. Reject invalid cwds: outside home, missing dir, chats_cwd.
+    for bad_cwd in [
+        "/etc".to_string(),
+        dir.path().join("missing-dir").to_string_lossy().into_owned(),
+        chat_dir.to_string_lossy().into_owned(),
+    ] {
+        let err = start_agent_session(
+            State(state.clone()),
+            caller_of("boss"),
+            ApiJson(StartAgentSessionBody {
+                cwd: bad_cwd.clone(),
+                initial_prompt: "nope".to_string(),
+                source: Some(Source::Claude),
+                acp_agent: None,
+                title: None,
+                model: None,
+                effort: None,
+                report_to: None,
+                idempotency_key: None,
+            }),
+        )
+        .await
+        .expect_err(&format!("bad cwd {bad_cwd} rejected"));
+        assert!(
+            err.status() == StatusCode::BAD_REQUEST || err.status() == StatusCode::FORBIDDEN,
+            "unexpected status for {bad_cwd}: {}",
+            err.status()
+        );
+    }
+
+    // 5. Failed spawn rolls back start quota; hourly cap triggers 429.
+    cfg.lock().unwrap().fail_start = true;
+    for _ in 0..5 {
+        let err = start_agent_session(
+            State(state.clone()),
+            caller_of("boss"),
+            ApiJson(StartAgentSessionBody {
+                cwd: repo_dir.to_string_lossy().into_owned(),
+                initial_prompt: "fail me".to_string(),
+                source: Some(Source::Claude),
+                acp_agent: None,
+                title: None,
+                model: None,
+                effort: None,
+                report_to: None,
+                idempotency_key: None,
+            }),
+        )
+        .await
+        .expect_err("simulated start failure");
+        assert_eq!(err.status(), StatusCode::CONFLICT);
+    }
+    cfg.lock().unwrap().fail_start = false;
+
+    // Already started 3; fill remaining 7 up to MAX_STARTS_PER_HOUR (10).
+    for i in 0..7 {
+        start_agent_session(
+            State(state.clone()),
+            caller_of("boss"),
+            ApiJson(StartAgentSessionBody {
+                cwd: repo_dir.to_string_lossy().into_owned(),
+                initial_prompt: format!("batch {i}"),
+                source: Some(Source::Claude),
+                acp_agent: None,
+                title: None,
+                model: None,
+                effort: None,
+                report_to: None,
+                idempotency_key: None,
+            }),
+        )
+        .await
+        .expect("within hourly quota");
+    }
+    let rate_err = start_agent_session(
+        State(state.clone()),
+        caller_of("boss"),
+        ApiJson(StartAgentSessionBody {
+            cwd: repo_dir.to_string_lossy().into_owned(),
+            initial_prompt: "11th".to_string(),
+            source: Some(Source::Claude),
+            acp_agent: None,
+            title: None,
+            model: None,
+            effort: None,
+            report_to: None,
+            idempotency_key: None,
+        }),
+    )
+    .await
+    .expect_err("hourly quota exceeded");
+    assert_eq!(rate_err.status(), StatusCode::TOO_MANY_REQUESTS);
+
+    // Verify audit log recorded start_session with SHA-256.
+    let audit = store::list_audit(&state.paths, Some("claude/spawned-1"), 10);
+    let start_entry = audit.iter().find(|e| e.action == "start_session").expect("start audit");
+    assert_eq!(start_entry.content_sha256, sha256_hex(b"Audit the service"));
+}
+
+trait StartTextCheck {
+    fn starts_with_created_by(&self, caller: &str) -> bool;
+}
+
+impl StartTextCheck for HarnessConfig {
+    fn starts_with_created_by(&self, caller: &str) -> bool {
+        self.starts
+            .first()
+            .is_some_and(|s| s.text.contains(&format!("created-by=\"{caller}\"")))
+    }
+}
+
+#[tokio::test]
+async fn list_pending_and_answer_permission_enforce_all_guardrails() {
+    let (dir, state, cfg) = build_harness();
+    add_session_full(dir.path(), &cfg, Source::Claude, "boss", SessionScope::Owned, "/repo", Some("chief"), SessionStatus::Running, "2026-10-10T00:00:00.000Z");
+    add_session_full(dir.path(), &cfg, Source::Claude, "worker", SessionScope::Owned, "/repo", Some("worker-1"), SessionStatus::Running, "2026-10-10T00:00:00.000Z");
+
+    let perms = state.drive.injections.host.permissions().clone();
+    perms.open(&make_perm_spec("perm-self", "boss", "Bash: self"), 100);
+    perms.open(&make_perm_spec("perm-allow", "worker", "Bash: cargo test"), 200);
+    perms.open(&make_perm_spec("perm-deny", "worker", "Bash: rm -rf /tmp/x"), 300);
+
+    // 1. list_pending returns oldest first and marks isSelf accurately.
+    let pending = list_pending(State(state.clone()), caller_of("boss"), ApiQuery(ListPendingQuery::default()))
+        .await
+        .expect("list_pending")
+        .0;
+    assert_eq!(pending.total, 3);
+    assert_eq!(pending.permissions[0].request_id, "perm-self");
+    assert!(pending.permissions[0].is_self);
+    assert_eq!(pending.permissions[1].request_id, "perm-allow");
+    assert!(!pending.permissions[1].is_self);
+
+    // 2. Self-answering is strictly forbidden (400).
+    let self_err = answer_agent_permission(
+        State(state.clone()),
+        caller_of("boss"),
+        ApiJson(AnswerAgentPermissionBody {
+            target: "chief".to_string(),
+            request_id: "perm-self".to_string(),
+            decision: Some("allow".to_string()),
+            option_id: None,
+            reason: "self approve".to_string(),
+        }),
+    )
+    .await
+    .expect_err("self-answer rejected");
+    assert_eq!(self_err.status(), StatusCode::BAD_REQUEST);
+
+    // 3. Empty reason rejected (400).
+    let empty_reason = answer_agent_permission(
+        State(state.clone()),
+        caller_of("boss"),
+        ApiJson(AnswerAgentPermissionBody {
+            target: "worker-1".to_string(),
+            request_id: "perm-allow".to_string(),
+            decision: Some("allow".to_string()),
+            option_id: None,
+            reason: "   ".to_string(),
+        }),
+    )
+    .await
+    .expect_err("empty reason rejected");
+    assert_eq!(empty_reason.status(), StatusCode::BAD_REQUEST);
+
+    // 4. AllowAlways strictly rejected (400).
+    let always_err = answer_agent_permission(
+        State(state.clone()),
+        caller_of("boss"),
+        ApiJson(AnswerAgentPermissionBody {
+            target: "worker-1".to_string(),
+            request_id: "perm-allow".to_string(),
+            decision: None,
+            option_id: Some(CLAUDE_ALLOW_ALWAYS.to_string()),
+            reason: "trying to escalate".to_string(),
+        }),
+    )
+    .await
+    .expect_err("allow_always rejected");
+    assert_eq!(always_err.status(), StatusCode::BAD_REQUEST);
+
+    // 5. Record hop=5 on worker before answering; answering MUST NOT reset hops.
+    state.drive.agents.record_hop_for_test(Source::Claude, "worker", 5, Instant::now());
+
+    // AllowOnce succeeds, stamps answeredBy, writes audit log, preserves hops.
+    let allowed = answer_agent_permission(
+        State(state.clone()),
+        caller_of("boss"),
+        ApiJson(AnswerAgentPermissionBody {
+            target: "worker-1".to_string(),
+            request_id: "perm-allow".to_string(),
+            decision: Some("allow".to_string()),
+            option_id: None,
+            reason: "running unit tests is safe".to_string(),
+        }),
+    )
+    .await
+    .expect("allow_once")
+    .0;
+    assert_eq!(allowed.answered_by, "agent:chief (claude/boss)");
+    assert_eq!(allowed.permission.answered_by.0.as_deref(), Some("agent:chief (claude/boss)"));
+    assert_eq!(allowed.permission.selected_option_id.0.as_deref(), Some(CLAUDE_ALLOW));
+    assert_eq!(state.drive.agents.hop_for("claude/worker"), Some(5), "agent answer must not reset hops");
+
+    // 6. Answering an already settled permission returns 409 Conflict.
+    let conflict = answer_agent_permission(
+        State(state.clone()),
+        caller_of("boss"),
+        ApiJson(AnswerAgentPermissionBody {
+            target: "worker-1".to_string(),
+            request_id: "perm-allow".to_string(),
+            decision: Some("deny".to_string()),
+            option_id: None,
+            reason: "too late".to_string(),
+        }),
+    )
+    .await
+    .expect_err("already settled");
+    assert_eq!(conflict.status(), StatusCode::CONFLICT);
+
+    // 7. Deny delivers custom denial message with caller attribution and reason.
+    let denied = answer_agent_permission(
+        State(state.clone()),
+        caller_of("boss"),
+        ApiJson(AnswerAgentPermissionBody {
+            target: "worker-1".to_string(),
+            request_id: "perm-deny".to_string(),
+            decision: Some("deny".to_string()),
+            option_id: None,
+            reason: "wait for human approval".to_string(),
+        }),
+    )
+    .await
+    .expect("deny")
+    .0;
+    assert_eq!(denied.permission.selected_option_id.0.as_deref(), Some(CLAUDE_DENY));
+    {
+        let guard = cfg.lock().unwrap();
+        let last = guard.permission_replies.last().expect("recorded reply");
+        assert_eq!(
+            last.reply,
+            PermissionReply::DenyWithReason {
+                option_id: Some(CLAUDE_DENY.to_string()),
+                reason: "Permission for Bash denied by agent chief (claude/boss): wait for human approval".to_string(),
+            }
+        );
+    }
+
+    // Verify audit log entries.
+    let audit = store::list_audit(&state.paths, Some("claude/worker"), 10);
+    assert_eq!(audit.len(), 2);
+    assert_eq!(audit[0].action, "answer_permission");
+    assert_eq!(audit[0].request_id.as_deref(), Some("perm-deny"));
+    assert_eq!(audit[0].reason.as_deref(), Some("wait for human approval"));
+    assert_eq!(
+        audit[0].content_sha256,
+        sha256_hex(b"deny:perm-deny:wait for human approval")
+    );
+}
+
+#[tokio::test]
+async fn answer_question_injects_attribution_preserves_hops_and_rate_limits() {
+    let (dir, state, cfg) = build_harness();
+    add_session_full(dir.path(), &cfg, Source::Claude, "boss", SessionScope::Owned, "/repo", Some("chief"), SessionStatus::Running, "2026-10-10T00:00:00.000Z");
+    add_session_full(dir.path(), &cfg, Source::Claude, "worker", SessionScope::Owned, "/repo", Some("worker-1"), SessionStatus::Running, "2026-10-10T00:00:00.000Z");
+
+    let qs = state.drive.injections.host.questions().clone();
+    qs.open("q-self", "boss", None, &make_question("Self?"), 100);
+    qs.open("q-1", "worker", None, &make_question("Proceed?"), 200);
+    qs.open("q-expired", "worker", None, &make_question("Old?"), 300);
+    qs.close("q-expired", QuestionState::Expired, 301);
+
+    // Self-answering rejected (400).
+    let self_err = answer_agent_question(
+        State(state.clone()),
+        caller_of("boss"),
+        ApiJson(AnswerAgentQuestionBody {
+            target: "chief".to_string(),
+            request_id: "q-self".to_string(),
+            answers: None,
+            notes: None,
+            response: Some("Yes".to_string()),
+            reason: "self".to_string(),
+        }),
+    )
+    .await
+    .expect_err("self question rejected");
+    assert_eq!(self_err.status(), StatusCode::BAD_REQUEST);
+
+    // Missing answer/response rejected (400) even with non-empty reason.
+    let empty_ans = answer_agent_question(
+        State(state.clone()),
+        caller_of("boss"),
+        ApiJson(AnswerAgentQuestionBody {
+            target: "worker-1".to_string(),
+            request_id: "q-1".to_string(),
+            answers: None,
+            notes: None,
+            response: None,
+            reason: "reason alone is not an answer".to_string(),
+        }),
+    )
+    .await
+    .expect_err("empty answer rejected");
+    assert_eq!(empty_ans.status(), StatusCode::BAD_REQUEST);
+
+    // Expired question rejected with 409 Conflict (agents only answer live pending questions).
+    let expired_err = answer_agent_question(
+        State(state.clone()),
+        caller_of("boss"),
+        ApiJson(AnswerAgentQuestionBody {
+            target: "worker-1".to_string(),
+            request_id: "q-expired".to_string(),
+            answers: Some(HashMap::from([("Old?".to_string(), AnswerValue::One("Yes".to_string()))])),
+            notes: None,
+            response: None,
+            reason: "answering expired".to_string(),
+        }),
+    )
+    .await
+    .expect_err("expired rejected");
+    assert_eq!(expired_err.status(), StatusCode::CONFLICT);
+
+    // Valid answer succeeds, injects Chinese attribution line, stamps answeredBy, preserves hops.
+    state.drive.agents.record_hop_for_test(Source::Claude, "worker", 4, Instant::now());
+    let answered = answer_agent_question(
+        State(state.clone()),
+        caller_of("boss"),
+        ApiJson(AnswerAgentQuestionBody {
+            target: "@worker-1".to_string(),
+            request_id: "q-1".to_string(),
+            answers: Some(HashMap::from([("Proceed?".to_string(), AnswerValue::One("Yes".to_string()))])),
+            notes: None,
+            response: None,
+            reason: "boss approved rollout".to_string(),
+        }),
+    )
+    .await
+    .expect("answer_question")
+    .0;
+    assert_eq!(answered.answered_by, "agent:chief (claude/boss)");
+    assert_eq!(answered.question.answered_by.0.as_deref(), Some("agent:chief (claude/boss)"));
+    assert_eq!(state.drive.agents.hop_for("claude/worker"), Some(4), "hop count preserved");
+    {
+        let guard = cfg.lock().unwrap();
+        let rec = guard.question_replies.last().expect("recorded question reply");
+        match &rec.reply {
+            Reply::Answer(ans) => {
+                assert_eq!(ans.answers.get("Proceed?").map(String::as_str), Some("Yes"));
+                assert_eq!(
+                    ans.response.as_deref(),
+                    Some("[由 chief (claude/boss) 代答：boss approved rollout]")
+                );
+            }
+            other => panic!("expected Answer, got {other:?}"),
+        }
+    }
+
+    // Second answer to same question -> 409 Conflict.
+    let dup = answer_agent_question(
+        State(state.clone()),
+        caller_of("boss"),
+        ApiJson(AnswerAgentQuestionBody {
+            target: "worker-1".to_string(),
+            request_id: "q-1".to_string(),
+            answers: None,
+            notes: None,
+            response: Some("No".to_string()),
+            reason: "race".to_string(),
+        }),
+    )
+    .await
+    .expect_err("already answered");
+    assert_eq!(dup.status(), StatusCode::CONFLICT);
+
+    // Verify per-minute answer rate limit (20/min -> 21st returns 429).
+    for i in 2..=MAX_ANSWERS_PER_MINUTE {
+        let req_id = format!("q-rate-{i}");
+        qs.open(&req_id, "worker", None, &make_question("Proceed?"), 500 + i as i64);
+        answer_agent_question(
+            State(state.clone()),
+            caller_of("boss"),
+            ApiJson(AnswerAgentQuestionBody {
+                target: "worker-1".to_string(),
+                request_id: req_id,
+                answers: None,
+                notes: None,
+                response: Some("Yes".to_string()),
+                reason: "batch".to_string(),
+            }),
+        )
+        .await
+        .expect("within answer rate limit");
+    }
+    qs.open("q-rate-over", "worker", None, &make_question("Proceed?"), 999);
+    let over = answer_agent_question(
+        State(state.clone()),
+        caller_of("boss"),
+        ApiJson(AnswerAgentQuestionBody {
+            target: "worker-1".to_string(),
+            request_id: "q-rate-over".to_string(),
+            answers: None,
+            notes: None,
+            response: Some("Yes".to_string()),
+            reason: "over limit".to_string(),
+        }),
+    )
+    .await
+    .expect_err("answer rate limited");
+    assert_eq!(over.status(), StatusCode::TOO_MANY_REQUESTS);
+
+    let audit = store::list_audit(&state.paths, Some("claude/worker"), 30);
+    assert!(audit.iter().any(|e| e.action == "answer_question" && e.request_id.as_deref() == Some("q-1")));
+}

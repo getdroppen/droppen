@@ -46,8 +46,9 @@ pub use accounts::*;
 pub use interactive::*;
 pub use transcript::*;
 pub use types::*;
+pub(crate) use interactive::{already_settled, permission_already_settled};
 #[cfg(test)]
-use interactive::{already_settled, expired_answer_options, settle_question};
+use interactive::{expired_answer_options, settle_question};
 #[cfg(test)]
 use transcript::{FIRST_UNREAD_MAX_LAG_BYTES, FIRST_UNREAD_MAX_LAG_MS};
 
@@ -243,12 +244,12 @@ async fn start_session(state: DriveState, body: NewSession, qid: Option<String>)
 }
 
 /// A route's answer as the JSON a retry will be given.
-fn to_answer(answer: &impl Serialize) -> Result<serde_json::Value, ApiError> {
+pub(crate) fn to_answer(answer: &impl Serialize) -> Result<serde_json::Value, ApiError> {
     serde_json::to_value(answer).map_err(|error| ApiError::internal(format!("cannot record the answer: {error}")))
 }
 
 /// A recorded answer, back in the route's own shape.
-fn from_answer<T: serde::de::DeserializeOwned>(answer: serde_json::Value) -> Result<T, ApiError> {
+pub(crate) fn from_answer<T: serde::de::DeserializeOwned>(answer: serde_json::Value) -> Result<T, ApiError> {
     serde_json::from_value(answer).map_err(|error| ApiError::internal(format!("cannot read the recorded answer: {error}")))
 }
 
@@ -516,7 +517,7 @@ pub async fn session_receipts(
 /// their own. Choosing the other CLI's account is not one of them: the request
 /// named something that could never have worked, which is the same `400` a
 /// malformed `accountId` gets two functions up.
-fn spawn_refusal(error: droppen_provider::InjectError, fallback: &str) -> ApiError {
+pub(crate) fn spawn_refusal(error: droppen_provider::InjectError, fallback: &str) -> ApiError {
     let message = error.client_message(fallback);
     match error {
         droppen_provider::InjectError::ProviderMismatch { .. } => ApiError::bad_request(message),
@@ -937,7 +938,12 @@ impl DriveState {
             .put("/api/composer-prefs/{source}/{id}", put_composer_session)
             .get("/api/agents", crate::agents::list_agents)
             .post("/api/agents/send", crate::agents::send_agent_message)
+            .get("/api/agents/transcript", crate::agents::read_agent_transcript_by_target)
             .get("/api/agents/{source}/{id}/transcript", crate::agents::read_agent_transcript)
+            .post("/api/agents/sessions", crate::agents::start_agent_session)
+            .get("/api/agents/pending", crate::agents::list_pending)
+            .post("/api/agents/permissions/answer", crate::agents::answer_agent_permission)
+            .post("/api/agents/questions/answer", crate::agents::answer_agent_question)
             .put("/api/sessions/{source}/{id}/account", bind_session_account)
             .post("/api/sessions/{source}/{id}/continue", continue_session_on_account)
     }

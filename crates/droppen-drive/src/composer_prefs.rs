@@ -56,7 +56,7 @@ pub const MAX_SESSION_ENTRIES: usize = 300;
 /// `web/src/features/sessions/composer-controls.tsx`: the composer draws these
 /// in the danger colour and will not adopt one for a session that did not pick
 /// it, and a message must not quietly make one a session's stored choice.
-fn is_dangerous(permission: &str) -> bool {
+pub(crate) fn is_dangerous(permission: &str) -> bool {
     droppen_provider::models::is_dangerous_permission(permission)
 }
 

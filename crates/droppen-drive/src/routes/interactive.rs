@@ -126,7 +126,7 @@ struct PermissionSettled<'a> {
     permission: SessionPermission,
 }
 
-pub(super) fn permission_already_settled(permission: SessionPermission) -> ApiError {
+pub(crate) fn permission_already_settled(permission: SessionPermission) -> ApiError {
     let hint = match (permission.state, permission.answered_by.0.as_deref()) {
         (PermissionState::Resolved, Some(by)) => format!("{by} already decided this permission"),
         (PermissionState::Resolved, None) => "this permission was already decided".to_string(),
@@ -232,7 +232,7 @@ pub async fn dismiss_question(
 
 /// The `409` a question somebody else already settled is refused with: the
 /// question as they left it, so the screen that lost can say who and when.
-pub(super) fn already_settled(question: SessionQuestion) -> ApiError {
+pub(crate) fn already_settled(question: SessionQuestion) -> ApiError {
     let hint = match (question.state, question.answered_by.0.as_deref()) {
         (QuestionState::Answered, Some(by)) => format!("{by} already answered it"),
         (QuestionState::Answered, None) => "it was already answered".to_string(),
