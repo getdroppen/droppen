@@ -2153,3 +2153,138 @@ async fn a_mode_that_will_not_set_leaves_turbo_on_and_says_so() {
     );
     server.stop().await;
 }
+
+/// Call `POST /api/agents/sessions` over the agent bus as the ACP session `caller_id`.
+async fn post_as_acp_agent(server: &TestServer, caller_id: &str, path: &str, body: &Value) -> (u16, Value) {
+    let secret = droppen_notify::notify::store::secret(&server.paths)
+        .await
+        .expect("agent bus secret");
+    let source = droppen_sessions::Source::parse("acp").expect("acp source");
+    let token = droppen_drive::agents::mint_token_with_secret(&secret, server.paths.instance(), source, caller_id);
+    let bearer = format!("Bearer {token}");
+    let encoded = serde_json::to_vec(body).expect("encode body");
+    let (status, raw) = server
+        .request("POST", path, &[("Content-Type", "application/json"), ("Authorization", &bearer)], &encoded)
+        .await;
+    let parsed = serde_json::from_str(&raw).unwrap_or_else(|_| Value::String(raw));
+    (status, parsed)
+}
+
+/// `start_session(source: "acp", acpAgent: "agy", permission: "turbo")` over the
+/// agent bus (`POST /api/agents/sessions`) spawns `agy` with
+/// `--dangerously-skip-permissions`, sets its ACP mode to `auto`, records
+/// `turbo` only on the spawned session (never as a default), leaves a following
+/// default `start_session` in safe `auto` without the flag, and rejects `turbo`
+/// with 409 for any non-`agy` ACP agent.
+#[tokio::test]
+async fn agent_start_session_turbo_runs_agy_with_flag_and_auto_and_refuses_other_acp_agents() {
+    let home = tempfile::tempdir().expect("tempdir");
+    let fake_program = install_fake(home.path());
+    let agy_program = install_fake_agy(home.path());
+    let log = home.path().join("spawns.jsonl");
+    let dirs = workdirs(home.path(), &["work-caller", "work-turbo", "work-default", "work-other"]);
+    let server = TestServer::start_at(home.path(), None).await;
+    configure(&server, &fake_program).await;
+    configure_agy(&server, &agy_program, &log, "").await;
+
+    // Seed an owned caller session so the agent bus token authenticates as a real session.
+    let caller_id = start(&server, "fake", &dirs[0], "caller ready").await;
+    wait_for(&server, &caller_id, "caller turn", finished).await;
+
+    // 1. Explicit `permission: "turbo"` on `agy` spawns with the skip-all flag and sets mode `auto`.
+    let (status, started) = post_as_acp_agent(
+        &server,
+        &caller_id,
+        "/api/agents/sessions",
+        &json!({
+            "source": "acp",
+            "acpAgent": "agy",
+            "cwd": dirs[1],
+            "initialPrompt": "run in turbo",
+            "permission": "turbo",
+            "statusReceipts": false,
+        }),
+    )
+    .await;
+    assert_eq!(status, 200, "{started:#}");
+    assert_eq!(started["permission"], "turbo", "{started:#}");
+    assert_eq!(started["permissionSource"], "explicit", "{started:#}");
+    let turbo_id = started["id"].as_str().expect("spawned session id").to_string();
+
+    let detail = wait_for(&server, &turbo_id, "the agent-started Turbo turn", finished).await;
+    assert_eq!(detail["injection"]["state"], "ok", "{detail:#}");
+    assert_eq!(detail["cliChoice"]["permission"], "turbo", "{detail:#}");
+    assert_eq!(
+        live(&detail),
+        &json!({"on": true, "wanted": true, "unavailable": false, "mode": "auto"}),
+        "{detail:#}"
+    );
+    assert_eq!(flagged_in(&log, &dirs[1]), [true], "spawn must carry --dangerously-skip-permissions");
+    assert_eq!(modes_set(&dirs[1]), ["auto"], "fake agy must receive mode auto");
+    assert!(
+        texts(&detail).contains(&item(
+            "system",
+            "text",
+            "Turbo on: this session's agent runs with --dangerously-skip-permissions + mode auto"
+        )),
+        "{:#?}",
+        texts(&detail)
+    );
+
+    // Turbo stays scoped to this session and is never written into `composer_prefs.defaults`.
+    let prefs = server.get_json("/api/composer-prefs").await;
+    assert_eq!(prefs["sessions"][format!("acp/{turbo_id}")]["permission"], "turbo", "{prefs:#}");
+    assert!(
+        prefs["defaults"]["acp"]["permission"].is_null(),
+        "turbo must never be saved as the ACP default: {prefs:#}"
+    );
+
+    // 2. Omitting `permission` on a subsequent `start_session` for `agy` picks safe `auto` without the flag.
+    let (status, default_started) = post_as_acp_agent(
+        &server,
+        &caller_id,
+        "/api/agents/sessions",
+        &json!({
+            "source": "acp",
+            "acpAgent": "agy",
+            "cwd": dirs[2],
+            "initialPrompt": "run in default auto",
+            "statusReceipts": false,
+        }),
+    )
+    .await;
+    assert_eq!(status, 200, "{default_started:#}");
+    assert_eq!(default_started["permission"], "auto", "{default_started:#}");
+    assert_eq!(default_started["permissionSource"], "default", "{default_started:#}");
+    let default_id = default_started["id"].as_str().expect("default session id").to_string();
+
+    let plain = wait_for(&server, &default_id, "the agent-started default turn", finished).await;
+    assert_eq!(plain["injection"]["state"], "ok", "{plain:#}");
+    assert_eq!(flagged_in(&log, &dirs[2]), [false], "default start_session must not carry the skip-all flag");
+    assert_eq!(modes_set(&dirs[2]), ["auto"], "default start_session sets mode auto");
+    assert_eq!(live(&plain)["on"], false, "{plain:#}");
+
+    // 3. Requesting `permission: "turbo"` for a non-`agy` ACP agent is rejected with 409 Conflict.
+    let (status, refused) = post_as_acp_agent(
+        &server,
+        &caller_id,
+        "/api/agents/sessions",
+        &json!({
+            "source": "acp",
+            "acpAgent": "fake",
+            "cwd": dirs[3],
+            "initialPrompt": "should be refused",
+            "permission": "turbo",
+            "statusReceipts": false,
+        }),
+    )
+    .await;
+    assert_eq!(status, 409, "{refused:#}");
+    assert!(
+        refused.to_string().contains("has no Turbo"),
+        "expected refusal explaining Turbo is unsupported: {refused:#}"
+    );
+    assert!(calls(&dirs[3]).is_empty(), "non-agy agent must not be spawned");
+
+    server.stop().await;
+}
