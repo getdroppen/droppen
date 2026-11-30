@@ -800,4 +800,9 @@ export const cloudDevicesZhTW: Record<string, string> = {
   "confirm your recovery words": "確認你的恢復詞",
   "copy recovery words": "複製恢復詞",
   "does not match word {{n}}": "與第 {{n}} 個詞不一致",
+  "You can add 12 recovery words now or any time later from your account settings to get back in if you lose every device.": "你可以現在或稍後隨時在帳戶設定裡建立 12 個復原詞，以便在遺失所有裝置時找回帳戶。",
+  "start using Droppen": "開始使用 Droppen",
+  "set up recovery words now": "現在就設定復原詞",
+  "security & keys": "安全與金鑰",
+  "identity key renewal and rotation": "身分金鑰更換與輪換",
 };

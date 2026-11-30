@@ -800,4 +800,9 @@ export const cloudDevicesJa: Record<string, string> = {
   "confirm your recovery words": "リカバリーワードを確認",
   "copy recovery words": "リカバリーワードをコピー",
   "does not match word {{n}}": "{{n}} 番目の単語と一致しません",
+  "You can add 12 recovery words now or any time later from your account settings to get back in if you lose every device.": "すべてのデバイスを失ったときに戻れるよう、12 個のリカバリーワードは今すぐ、または後でアカウント設定からいつでも作成できます。",
+  "start using Droppen": "Droppen を使い始める",
+  "set up recovery words now": "今すぐリカバリーワードを設定",
+  "security & keys": "セキュリティと鍵",
+  "identity key renewal and rotation": "ID 鍵の更新とローテーション",
 };
