@@ -261,23 +261,19 @@ export function composerAnswersQuestion(input: {
 }
 
 /**
- * Whether a pending question is actually mounted as a card in the loaded
- * transcript items.
+ * Whether an open question holds the composer's send.
  *
- * The composer only blocks sending when the user has a live card above to
- * answer in; when a pending record has no `tool_use` call in the loaded
- * transcript, leaving the composer enabled lets the user still answer via
- * free-text instead of deadlocking.
+ * A `pending` question with a `tool_use` id has a card, or one on its way: the
+ * state frame that opens the record can land before the transcript line that
+ * draws it. Either way the answer belongs in that card, so sending waits for
+ * it to settle rather than letting a message typed a moment earlier go in as
+ * the answer just because the card has not been drawn yet.
+ *
+ * A pending record with no `tool_use` id is the one no card can ever draw
+ * (`questionsByToolUse`). Holding the send for it would leave nowhere to answer,
+ * so the composer stays the way in, and its notice and button say that what is
+ * sent goes in as the answer. `expired` holds nothing: nobody is waiting.
  */
-export function hasMountedPendingQuestion(
-  questions: readonly SessionQuestion[] | null | undefined,
-  items: readonly { kind?: string; toolUseId?: string | null }[] | null | undefined,
-): boolean {
-  if (!questions?.length || !items?.length) return false;
-  const pendingIds = new Set<string>();
-  for (const question of questions) {
-    if (question.state === "pending" && question.toolUseId) pendingIds.add(question.toolUseId);
-  }
-  if (pendingIds.size === 0) return false;
-  return items.some((item) => item.kind === "tool_use" && !!item.toolUseId && pendingIds.has(item.toolUseId));
+export function questionHoldsSend(questions: readonly SessionQuestion[] | null | undefined): boolean {
+  return questions?.some((question) => question.state === "pending" && !!question.toolUseId) === true;
 }

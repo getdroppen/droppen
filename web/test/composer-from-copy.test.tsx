@@ -443,6 +443,41 @@ test("a pending question holds the send, with the reason, until it is answered i
   assert.deepEqual(errors, []);
 });
 
+test("a pending question no card can draw leaves the box as the way to answer it", async (t) => {
+  const posted: Record<string, unknown>[] = [];
+  reset(posted);
+  const { page, errors } = await mount(foldState(fromCopy(), stateFrame));
+  t.after(() => page.unmount());
+  await until("the composer", () => !!textarea());
+  await type("red, please");
+  await until("a sendable composer", () => !sendButton()!.hasAttribute("disabled"));
+
+  // A record with no `tool_use` id: nothing in the transcript will ever draw it.
+  const unlinked = {
+    requestId: "req-1",
+    toolUseId: null,
+    questions: [{ question: "Which colour?", header: "Colour", multiSelect: false, options: [{ label: "Red", description: null }] }],
+    state: "pending",
+    answers: null,
+    response: null,
+    answeredBy: null,
+    answeredAt: null,
+    createdAt: "2026-11-08T09:00:00Z",
+  } as never;
+  await React.act(async () => setDetail(foldState(fromCopy(), { ...stateFrame, questions: [unlinked] })));
+  await until("the answer's placeholder", () => /^type your answer…/.test(textarea()!.getAttribute("placeholder") ?? ""));
+  assert.match(
+    first((n) => n.hasAttribute("data-answer-notice"))?.textContent ?? "",
+    /what you send now goes in as the answer/,
+    "the notice says where the words go, not at a card that is not there",
+  );
+  assert.equal(sendButton()!.hasAttribute("disabled"), false, "nothing holds the send");
+  propsOf(sendButton()).onClick!();
+  await until("the answer", () => posted.length === 1);
+  assert.equal(posted[0]!.text, "red, please");
+  assert.deepEqual(errors, []);
+});
+
 test("another device in the local app's gateway, read from its copy, keeps the read-only line it had: no row at all", async (t) => {
   const posted: Record<string, unknown>[] = [];
   // The gateway shows another device through the same offline transport over its copy.

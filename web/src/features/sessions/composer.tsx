@@ -36,7 +36,7 @@ import { RotationNotice } from "@/features/sessions/rotation-notice";
 import { AnswerNotice } from "@/features/sessions/question-card";
 import { PendingPermissions } from "@/features/sessions/permission-card";
 import { pendingPermissionsOf } from "@/features/sessions/session-permissions";
-import { composerAnswersQuestion, hasMountedPendingQuestion, sentOutcome } from "@/features/sessions/session-questions";
+import { composerAnswersQuestion, questionHoldsSend, sentOutcome } from "@/features/sessions/session-questions";
 import { DeliveryPreviews, useDeliveryPreviews } from "@/features/sessions/delivery-preview-view";
 import { nextDeliveryId } from "@/features/sessions/delivery-preview";
 import { OutboxList } from "@/features/sessions/outbox-list";
@@ -463,8 +463,12 @@ export function Composer({
   // (its draft is kept), but the answer belongs in the card, and a message
   // sent from here would be taken as the answer by the server whatever the
   // button says — with a non-empty queue it says "add to queue", yet the route
-  // still answers the question with it. Once the question settles, sending
-  // comes back. An `expired` one blocks nothing and is not this.
+  // still answers the question with it. It holds from the moment the record
+  // opens, before its card is drawn, so nothing typed in the meantime slips in
+  // as the answer. Once the question settles, sending comes back. An `expired`
+  // one blocks nothing and is not this; nor is a record no card can draw (no
+  // `tool_use` id), for which this box is the only way to answer
+  // (`questionHoldsSend`).
   //
   // Only the words (and attachments) go in as the answer. The model, effort and
   // permission pickers below stay as they are and are still sent, but the
@@ -477,7 +481,7 @@ export function Composer({
     permissions: detail.permissions,
     row: detail.summary,
   });
-  const questionPending = hasMountedPendingQuestion(detail.questions, detail.items);
+  const questionPending = questionHoldsSend(detail.questions);
   const sendsAnswer = answering && canSend && queue.length === 0;
   const willQueue =
     !sendsAnswer &&
