@@ -1084,4 +1084,8 @@ export const zhCN: Record<string, string> = {
   "Bypass all": "跳过全部确认",
   "Read only": "只读模式",
   "Full access": "完全访问",
+  "no sessions yet": "还没有会话",
+  "taking longer than usual — it opens here as soon as it appears": "比平时慢一些 — 一出现就会在这里打开",
+  "still starting the chat — it opens here as soon as it appears": "仍在启动聊天 — 一出现就会在这里打开",
+  "open it now": "现在打开",
 };

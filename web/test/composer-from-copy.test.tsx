@@ -179,12 +179,12 @@ function reset(posted: Record<string, unknown>[], outbox: unknown[] = [], transp
 }
 
 /** The real composer under the app's providers, showing `initial` until the test hands it another state. */
-async function mount(initial: FeedState) {
+async function mount(initial: FeedState, onOpenSession?: (source: string, id: string) => void) {
   const drafts = createDraftStore();
   function Session() {
     const [detail, set] = React.useState(initial);
     setDetail = set;
-    return <Composer source="claude" id={SESSION} detail={detail} drafts={drafts} subtasks={[]} onQueueChanged={() => undefined} />;
+    return <Composer source="claude" id={SESSION} detail={detail} drafts={drafts} subtasks={[]} onQueueChanged={() => undefined} onOpenSession={onOpenSession} />;
   }
   const root = router.createRootRoute({ component: Session });
   const routes = router.createRouter({ routeTree: root, history: router.createMemoryHistory({ initialEntries: ["/"] }) });
@@ -440,6 +440,56 @@ test("a pending question holds the send, with the reason, until it is answered i
   propsOf(sendButton()).onClick!();
   await until("the message", () => posted.length === 1);
   assert.equal(posted[0]!.text, "an answer drafted here");
+  assert.deepEqual(errors, []);
+});
+
+test("a pending question no card can draw leaves the box as the way to answer it", async (t) => {
+  const posted: Record<string, unknown>[] = [];
+  reset(posted);
+  const { page, errors } = await mount(foldState(fromCopy(), stateFrame));
+  t.after(() => page.unmount());
+  await until("the composer", () => !!textarea());
+  await type("red, please");
+  await until("a sendable composer", () => !sendButton()!.hasAttribute("disabled"));
+
+  // A record with no `tool_use` id: nothing in the transcript will ever draw it.
+  const unlinked = {
+    requestId: "req-1",
+    toolUseId: null,
+    questions: [{ question: "Which colour?", header: "Colour", multiSelect: false, options: [{ label: "Red", description: null }] }],
+    state: "pending",
+    answers: null,
+    response: null,
+    answeredBy: null,
+    answeredAt: null,
+    createdAt: "2026-11-08T09:00:00Z",
+  } as never;
+  await React.act(async () => setDetail(foldState(fromCopy(), { ...stateFrame, questions: [unlinked] })));
+  await until("the answer's placeholder", () => /^type your answer…/.test(textarea()!.getAttribute("placeholder") ?? ""));
+  assert.match(
+    first((n) => n.hasAttribute("data-answer-notice"))?.textContent ?? "",
+    /what you send now goes in as the answer/,
+    "the notice says where the words go, not at a card that is not there",
+  );
+  assert.equal(sendButton()!.hasAttribute("disabled"), false, "nothing holds the send");
+  propsOf(sendButton()).onClick!();
+  await until("the answer", () => posted.length === 1);
+  assert.equal(posted[0]!.text, "red, please");
+  assert.deepEqual(errors, []);
+});
+
+test("a message that failed on the local login, with no account stored, still offers the way to Settings", async (t) => {
+  const posted: Record<string, unknown>[] = [];
+  reset(posted);
+  const failed = { state: "failed", error: "Not logged in · Please run /login", interrupted: false, startedAt: "2026-11-08T09:00:00Z", finishedAt: "2026-11-08T09:00:01Z" };
+  const { page, errors } = await mount(foldState(fromCopy(), { ...stateFrame, claudeRoot: "local", account: null, injection: failed } as never), () => undefined);
+  t.after(() => page.unmount());
+  await until("the failure line", () => /send failed:/.test(container.textContent ?? ""));
+  await until("the way to an account", () => !!first((n) => n.hasAttribute("data-add-account")));
+  const offer = first((n) => n.hasAttribute("data-add-account"))!;
+  assert.match(offer.textContent ?? "", /or add an account · Settings/);
+  assert.ok(offer.querySelector("a[href*='/settings']"), "Settings is a link");
+  assert.equal(first((n) => n.hasAttribute("data-continue-trigger")), undefined, "no account to continue on, so no panel listing none");
   assert.deepEqual(errors, []);
 });
 

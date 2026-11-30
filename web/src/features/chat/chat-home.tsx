@@ -314,6 +314,17 @@ export function ChatHome() {
               {t("choosing account…")}
             </div>
           )}
+          {/* Late, not failed: the chat was started, so the send stays held
+              rather than inviting a second one, and it opens once it is listed. */}
+          {start.stalled && (
+            <div data-starting-slow="" className="mb-1.5 px-2.5 py-1 font-mono text-2xs text-faint">
+              {t("still starting the chat — it opens here as soon as it appears")}
+              {" · "}
+              <button type="button" onClick={start.openStalled} className="underline hover:text-fg">
+                {t("open it now")}
+              </button>
+            </div>
+          )}
           {backend !== "api" && (
             <p data-attachment-hint="" className="mb-1 px-2.5 font-mono text-2xs text-faint">
               {t("instant chats take PNG/JPEG/GIF/WebP images up to 5 MB and UTF-8 text files up to 100 KB — other files are refused")}

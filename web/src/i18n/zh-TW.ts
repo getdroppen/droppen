@@ -1084,4 +1084,8 @@ export const zhTW: Record<string, string> = {
   "Bypass all": "略過全部確認",
   "Read only": "唯讀模式",
   "Full access": "完整存取",
+  "no sessions yet": "還沒有工作階段",
+  "taking longer than usual — it opens here as soon as it appears": "比平常慢一些 — 一出現就會在這裡開啟",
+  "still starting the chat — it opens here as soon as it appears": "仍在啟動聊天 — 一出現就會在這裡開啟",
+  "open it now": "現在開啟",
 };

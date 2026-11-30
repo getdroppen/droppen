@@ -16,6 +16,7 @@ import {
   storedAttachments,
   useComposerAttachments,
   useSendHint,
+  withSendHint,
   type ComposerAttachment,
 } from "@/features/sessions/composer-box";
 import { claimSessionDraft, readSessionDraftSnapshot, sessionDraftKey, subscribeSessionDraft, writeSessionDraft } from "@/features/sessions/session-draft";
@@ -35,7 +36,7 @@ import { RotationNotice } from "@/features/sessions/rotation-notice";
 import { AnswerNotice } from "@/features/sessions/question-card";
 import { PendingPermissions } from "@/features/sessions/permission-card";
 import { pendingPermissionsOf } from "@/features/sessions/session-permissions";
-import { composerAnswersQuestion, sentOutcome } from "@/features/sessions/session-questions";
+import { composerAnswersQuestion, questionHoldsSend, sentOutcome } from "@/features/sessions/session-questions";
 import { DeliveryPreviews, useDeliveryPreviews } from "@/features/sessions/delivery-preview-view";
 import { nextDeliveryId } from "@/features/sessions/delivery-preview";
 import { OutboxList } from "@/features/sessions/outbox-list";
@@ -56,8 +57,10 @@ import {
 import { useOutboxResolution } from "@/features/sessions/use-outbox-resolution";
 import { externalSendBlock } from "@/features/sessions/send-block";
 import { ContinueOnAccountButton, looksLikeLoginFailure, type OpenSession } from "@/features/sessions/continue-on-account";
+import { agentsSearch } from "@/features/settings/agents/agents-tabs";
+import { MachineLink } from "@/app/machine-route";
 import { activeRests } from "@/features/accounts/account-rest";
-import { localLoginOf, localLoginSignedOut, useAccounts } from "@/features/accounts/use-accounts";
+import { accountsForProvider, localLoginOf, localLoginSignedOut, useAccounts } from "@/features/accounts/use-accounts";
 import type { DraftStore } from "@/features/sessions/stream-draft";
 import { useInfoOf, useMachine, useMachineRuntime, useSessionRef } from "@/lib/machines/context";
 import { sessionKey, type SessionRef } from "@/lib/machines/key";
@@ -421,16 +424,22 @@ export function Composer({
   const failed = injectionFailurePausesQueue(detail.injection);
   // A message that failed on the local login, while that login is signed out or
   // resting (or the failure says it was the credential): the session cannot go
-  // on as it is, so the failure line offers to carry it onto an account.
+  // on as it is, so the failure line offers to carry it onto an account — or,
+  // with no account stored yet, the way to add one.
   const { data: accountList } = useAccounts();
+  const claudeAccounts = accountsForProvider(accountList?.accounts ?? [], "claude");
   const localLogin = localLoginOf(accountList, "claude");
-  const continueOffered =
+  const localLoginStuck =
     failed &&
     !!onOpenSession &&
     source === "claude" &&
     detail.claudeRoot === "local" &&
     detail.summary.scope === "owned" &&
-    (localLoginSignedOut(localLogin) || activeRests(localLogin ?? undefined).length > 0 || looksLikeLoginFailure(detail.injection?.error));
+    (looksLikeLoginFailure(detail.injection?.error) ||
+      activeRests(localLogin ?? undefined).length > 0 ||
+      (localLoginSignedOut(localLogin) && !detail.injection?.error?.includes("error_during_execution")));
+  const continueOffered = localLoginStuck && claudeAccounts.length > 0;
+  const addAccountOffered = localLoginStuck && !!accountList && claudeAccounts.length === 0;
   // An actual failure pauses the queue so it can be reviewed. A user interrupt
   // does not: abandoning the current turn is often done specifically so the
   // correction already queued behind it can run. A POST refusal still pauses,
@@ -458,8 +467,12 @@ export function Composer({
   // (its draft is kept), but the answer belongs in the card, and a message
   // sent from here would be taken as the answer by the server whatever the
   // button says — with a non-empty queue it says "add to queue", yet the route
-  // still answers the question with it. Once the question settles, sending
-  // comes back. An `expired` one blocks nothing and is not this.
+  // still answers the question with it. It holds from the moment the record
+  // opens, before its card is drawn, so nothing typed in the meantime slips in
+  // as the answer. Once the question settles, sending comes back. An `expired`
+  // one blocks nothing and is not this; nor is a record no card can draw (no
+  // `tool_use` id), for which this box is the only way to answer
+  // (`questionHoldsSend`).
   //
   // Only the words (and attachments) go in as the answer. The model, effort and
   // permission pickers below stay as they are and are still sent, but the
@@ -472,7 +485,7 @@ export function Composer({
     permissions: detail.permissions,
     row: detail.summary,
   });
-  const questionPending = detail.questions?.some((question) => question.state === "pending") === true;
+  const questionPending = questionHoldsSend(detail.questions);
   const sendsAnswer = answering && canSend && queue.length === 0;
   const willQueue =
     !sendsAnswer &&
@@ -659,6 +672,16 @@ export function Composer({
         >
           {t("send failed:")} {detail.injection.error}
           {continueOffered && <ContinueOnAccountButton id={id} onOpenSession={onOpenSession} />}
+          {addAccountOffered && (
+            <span data-add-account="">
+              {" — "}
+              {t("or add an account")}
+              {" · "}
+              <MachineLink to="/settings" search={agentsSearch("claude")} className="underline hover:text-fg">
+                {t("Settings")}
+              </MachineLink>
+            </span>
+          )}
         </div>
       )}
       {sendRefused && (
@@ -744,7 +767,7 @@ export function Composer({
                 : questionPending
                   ? t("answer the question above first")
                   : canSend
-                    ? `${sendsAnswer ? t("type your answer…") : t("send a message to this session…")} (${sendHint})`
+                    ? withSendHint(sendsAnswer ? t("type your answer…") : t("send a message to this session…"), sendHint)
                     : `${detail.sendBlockReason ?? t("session is busy")} — ${t("messages are queued")}`
           }
           chips={<>

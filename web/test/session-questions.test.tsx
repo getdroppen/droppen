@@ -28,6 +28,7 @@ import {
   composerAnswersQuestion,
   EMPTY_DRAFT,
   effectiveQuestion,
+  questionHoldsSend,
   questionIsOpen,
   questionsByToolUse,
   sentOutcome,
@@ -412,4 +413,20 @@ test("a lost race draws the winner's answer straight away", () => {
   assert.match(visibleText(html), /→ Blue/);
   assert.match(visibleText(html), /answered · alice/);
   assert.doesNotMatch(html, /<button|<input/, "no buttons that can only fail again");
+});
+
+test("a pending question holds the send before its card is drawn; only a record no card can draw leaves the box to answer", () => {
+  // The card's transcript line is not needed: the record alone holds it.
+  assert.equal(questionHoldsSend([record({ toolUseId: "toolu_1" })]), true, "a card is on its way: the answer belongs there");
+  assert.equal(questionHoldsSend([record({ toolUseId: null })]), false, "no card can ever draw it: the composer answers it");
+  assert.equal(
+    questionHoldsSend([record({ toolUseId: null }), record({ requestId: "req-2", toolUseId: "toolu_2" })]),
+    true,
+    "one that has a card is enough",
+  );
+  for (const state of ["expired", "answered", "dismissed", "cancelled"] as const) {
+    assert.equal(questionHoldsSend([record({ state })]), false, `${state} holds nothing`);
+  }
+  assert.equal(questionHoldsSend(null), false);
+  assert.equal(questionHoldsSend([]), false);
 });

@@ -60,6 +60,7 @@ import {
   storedAttachments,
   useComposerAttachments,
   useSendHint,
+  withSendHint,
   type ComposerAttachment,
 } from "./composer-box";
 import { ComposerChoiceChips, useComposerChoice, useComposerStart } from "./composer-controls";
@@ -602,7 +603,7 @@ export function NewSessionView({
             disabled={busy}
             autoFocus={wide}
             onSubmit={submit}
-            placeholder={`${t("what should the agent do?")} (${sendHint})`}
+            placeholder={withSendHint(t("what should the agent do?"), sendHint)}
             chips={<>
               {/* Never another device shown read-only here (the local app's gateway): nothing starts there. */}
               {onDevice && <DevicePicker ghost forStarting writable value={machine} onSelect={switchDevice} disabled={busy} />}
@@ -661,6 +662,17 @@ export function NewSessionView({
                 </span>
                 <span>{t("starting the session in {{dir}}…", { dir: basename(cwd) || cwd })}</span>
               </div>
+              {/* Late, not failed: the session was started, so nothing is put
+                  back to press again; it still opens the moment it is listed. */}
+              {start.stalled && (
+                <p data-starting-slow="" className="pt-1 pl-3 font-mono text-2xs text-faint">
+                  {t("taking longer than usual — it opens here as soon as it appears")}
+                  {" · "}
+                  <button type="button" onClick={start.openStalled} className="underline hover:text-fg">
+                    {t("open it now")}
+                  </button>
+                </p>
+              )}
             </>
           ) : (
             <DirectoryList

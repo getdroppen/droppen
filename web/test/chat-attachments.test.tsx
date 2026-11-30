@@ -6,7 +6,9 @@
 // api backend's provider call is text-only: it offers no attach control, and
 // switching to it takes what is attached out with a visible note. A CLI
 // chat's follow-up composer (`features/sessions/composer.tsx`) offers the
-// same controls for both CLIs, because both can read what is attached.
+// same controls for both CLIs, because both can read what is attached. And a
+// chat the device started but has not listed yet is waited for, not resent:
+// the form says it is still starting and opens it when it shows up.
 //
 // `import * as React` because the test directory is outside the tsconfig's
 // `include`, so tsx compiles JSX here with the classic runtime.
@@ -41,6 +43,7 @@ const { constantStore } = await import("../src/lib/machines/store.js");
 const { ChatHome } = await import("../src/features/chat/chat-home.js");
 const { Composer } = await import("../src/features/sessions/composer.js");
 const { createDraftStore } = await import("../src/features/sessions/stream-draft.js");
+const { setDiscoveryPatienceForTests } = await import("../src/features/sessions/use-create-conversation.js");
 type Transport = import("../src/lib/transport/types.js").Transport;
 type FeedState = import("../src/features/sessions/session-feed-pool.js").FeedState;
 type SessionSummary = import("../src/api/schema.js").components["schemas"]["SessionSummary"];
@@ -55,6 +58,9 @@ interface Sent {
   body: unknown;
   streamClass?: string;
 }
+
+/** The chats the device lists: a started one shows up when a test says so. */
+let listedChats: unknown[] = [];
 
 /** The device answers the chat form's routes, uploads anything, and starts a chat as `chat-1`. */
 function device(sent: Sent[]): Transport {
@@ -77,7 +83,6 @@ function device(sent: Sent[]): Transport {
     "/api/prefs": { composerSend: "enter", sessionGrouping: "flat", transcriptStyle: "flat", fontSize: "default", language: "en" },
     "/api/stats/quota": { accounts: [], claude: null, codex: null },
     "/api/chat-provider": { baseUrl: "", hasKey: false, model: "" },
-    "/api/chats": { chats: [] },
   };
   return {
     fetch: async (request: Request, options?: { class?: string }) => {
@@ -112,6 +117,7 @@ function device(sent: Sent[]): Transport {
         }
         return Response.json({ kind: "claude", id: "chat-1" });
       }
+      if (url.pathname === "/api/chats") return Response.json({ chats: listedChats });
       const answer = answers[url.pathname];
       return answer === undefined ? Response.json({ error: "not here" }, { status: 404 }) : Response.json(answer);
     },
@@ -129,6 +135,7 @@ function reset(sent: Sent[]) {
     dispose: () => undefined,
   });
   localStorage.clear();
+  listedChats = [];
 }
 
 /** The app's chat routes around the real form, at `/chat/new`. */
@@ -229,6 +236,61 @@ test("the new-chat form uploads a pasted picture and file, and starts the chat w
   assert.equal(body.text, "what is in these?");
   assert.deepEqual(body.images, [`${UPLOADS}/shot.png`]);
   assert.deepEqual(body.files, [`${UPLOADS}/notes.txt`], "the same fields and paths a session's start carries");
+  assert.deepEqual(errors, []);
+});
+
+test("a chat slow to be listed says it is still starting, holds the send, and opens once it is listed", async (t) => {
+  const sent: Sent[] = [];
+  reset(sent);
+  setDiscoveryPatienceForTests(100);
+  t.after(() => setDiscoveryPatienceForTests(null));
+  const { page, routes, errors } = await mount("/chat/new");
+  t.after(() => page.unmount());
+  await until("the composer", () => !!textarea());
+  await type("are you there?");
+  await until("a sendable form", () => propsOf(sendButton()).disabled === false);
+  await click(sendButton());
+  await until("the chat request", () => sent.some((s) => s.path === "/api/chats/new"));
+
+  // Started, past the patience, still not listed: said, and not as a failure.
+  await until("the late word", () => !!first((n) => n.hasAttribute("data-starting-slow")));
+  assert.match(
+    first((n) => n.hasAttribute("data-starting-slow"))!.textContent ?? "",
+    /still starting the chat — it opens here as soon as it appears · open it now/,
+  );
+  assert.equal(first((n) => n.getAttribute("data-signal") === "failed"), undefined, "nothing reads as a failure");
+  assert.equal(propsOf(sendButton()).disabled, true, "the send stays held");
+  // The same words again start nothing more.
+  await type("are you there?");
+  await click(sendButton());
+  await React.act(async () => void propsOf(textarea()).onKeyDown?.({ key: "Enter", shiftKey: false, metaKey: false, ctrlKey: false, keyCode: 13, nativeEvent: { isComposing: false }, preventDefault() {} }));
+  await new Promise((resolve) => setTimeout(resolve, 150));
+  assert.equal(sent.filter((s) => s.path === "/api/chats/new").length, 1, "one start, one chat");
+  assert.equal(routes.state.location.pathname, "/chat/new");
+
+  // Listed late: it opens all the same.
+  listedChats = [{ id: "chat-1", kind: "claude", model: null, title: "are you there?", updatedAt: "2026-11-30T00:00:00Z" }];
+  await until("the chat's address", () => routes.state.location.pathname === "/chat/claude/chat-1");
+  assert.equal(sent.filter((s) => s.path === "/api/chats/new").length, 1);
+  assert.deepEqual(errors, []);
+});
+
+test("a chat slow to be listed can be opened at once from the late word", async (t) => {
+  const sent: Sent[] = [];
+  reset(sent);
+  setDiscoveryPatienceForTests(50);
+  t.after(() => setDiscoveryPatienceForTests(null));
+  const { page, routes, errors } = await mount("/chat/new");
+  t.after(() => page.unmount());
+  await until("the composer", () => !!textarea());
+  await type("open it yourself");
+  await until("a sendable form", () => propsOf(sendButton()).disabled === false);
+  await click(sendButton());
+  await until("the late word", () => !!first((n) => n.hasAttribute("data-starting-slow")));
+  const open = first((n) => n.nodeName === "BUTTON" && n.textContent === "open it now");
+  await click(open ?? null);
+  await until("the chat's address", () => routes.state.location.pathname === "/chat/claude/chat-1");
+  assert.equal(sent.filter((s) => s.path === "/api/chats/new").length, 1);
   assert.deepEqual(errors, []);
 });
 

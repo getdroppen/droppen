@@ -1085,4 +1085,8 @@ export const ja: Record<string, string> = {
   "Bypass all": "全確認をスキップ",
   "Read only": "読み取り専用",
   "Full access": "フルアクセス",
+  "no sessions yet": "セッションはまだありません",
+  "taking longer than usual — it opens here as soon as it appears": "いつもより時間がかかっています — 表示され次第ここで開きます",
+  "still starting the chat — it opens here as soon as it appears": "チャットを開始しています — 表示され次第ここで開きます",
+  "open it now": "今すぐ開く",
 };
