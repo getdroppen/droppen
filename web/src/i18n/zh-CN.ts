@@ -1067,7 +1067,6 @@ export const zhCN: Record<string, string> = {
   "SYS": "系统",
   "pick content for this pane": "为这个窗格选择内容",
   "agent version": "运行端版本",
-  "hostname": "主机名",
   "platform": "平台",
   "runtime": "运行环境",
   "version": "版本",

@@ -1067,7 +1067,6 @@ export const zhTW: Record<string, string> = {
   "SYS": "系統",
   "pick content for this pane": "為這個窗格選擇內容",
   "agent version": "執行端版本",
-  "hostname": "主機名稱",
   "platform": "平台",
   "runtime": "執行環境",
   "version": "版本",

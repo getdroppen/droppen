@@ -1068,7 +1068,6 @@ export const ja: Record<string, string> = {
   "SYS": "システム",
   "pick content for this pane": "このペインに表示する内容を選択",
   "agent version": "エージェント版",
-  "hostname": "ホスト名",
   "platform": "プラットフォーム",
   "runtime": "ランタイム",
   "version": "バージョン",

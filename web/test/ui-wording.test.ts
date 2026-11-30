@@ -104,9 +104,11 @@ test("no interface source puts 「机器」 / machine / 「电脑」 / computer 
 // full. (The chain's own rule texts, matched against the verifiers, stay in
 // the code; the one that can reach a person is translated without it.)
 const MANAGES_EN = /\bmanag(?:e|es|ing) (?:the|this) account\b|\bcan manage\b/i;
-const MANAGES_CJK = /管理账号|管理账号|管理帳號|管理帳戶|アカウントを管理|アカウント管理|アカウントの管理/;
+const MANAGES_CJK = /管理账号|管理账户|管理帳號|管理帳戶|アカウントを管理|アカウント管理|アカウントの管理/;
 
 test("no interface text and no translation speaks of managing the account", () => {
+  // Both Chinese words for the account, in both scripts: 账号 / 帳號 and 账户 / 帳戶.
+  for (const wording of ["管理账号", "管理账户", "管理帳號", "管理帳戶", "アカウントを管理"]) assert.match(wording, MANAGES_CJK, wording);
   for (const [lang, { table }] of Object.entries(TABLES)) {
     const said = Object.entries(table).filter(([, value]) => MANAGES_CJK.test(value));
     assert.deepEqual(said, [], `${lang} says it`);
