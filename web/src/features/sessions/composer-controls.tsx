@@ -1,5 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ListChecksIcon, WarningIcon } from "@phosphor-icons/react";
+import type { TFunction } from "i18next";
 import { memo, useEffect, useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import type { components } from "@/api/schema";
@@ -855,6 +856,37 @@ export function ModelSelect({
 }
 
 /**
+ * What an effort rung or a CLI's permission mode is called on screen, keyed by
+ * the value the CLI takes. English shows the value itself, exactly what is
+ * sent; another language names what it does, under the key given here. A value
+ * not listed, or not translated yet, shows as it is.
+ */
+const EFFORT_WORDS: Record<string, string> = {
+  low: "Low effort",
+  medium: "Medium effort",
+  high: "High effort",
+  xhigh: "Extra high",
+  max: "Max effort",
+};
+
+const PERMISSION_WORDS: Record<string, string> = {
+  acceptEdits: "Accept edits",
+  auto: "Auto",
+  plan: "Plan only",
+  dontAsk: "Don't ask",
+  bypassPermissions: "Bypass all",
+  "read-only": "Read only",
+  "full-access": "Full access",
+  "bypass-all": "Bypass all",
+};
+
+/** `value`'s name in this page's language (`EFFORT_WORDS`, `PERMISSION_WORDS`): the value itself in English. */
+function choiceWords(words: Record<string, string>, value: string, t: TFunction): string {
+  const key = words[value];
+  return key ? t(key, { defaultValue: value }) : value;
+}
+
+/**
  * The composer's own pickers, in the order the toolbar has them: model,
  * effort, the account (`account`, where the composer chooses one — a session
  * already running has its account in the header), permission.
@@ -890,6 +922,12 @@ export function ComposerChoiceChips({
     // Every model left out still says why there is no picker.
     return choice.modelsHidden > 0 ? <ModelSourceHint fallback={false} hidden={choice.modelsHidden} /> : null;
   }
+  const effortOptions = choice.effortOptions.map((value) => ({ value, label: choiceWords(EFFORT_WORDS, value, t) }));
+  // An ACP agent's modes are as it published them, Turbo aside; a CLI's are its
+  // own values, named in this page's language.
+  const permissionOptions = choice.permissionOptions.map((option) =>
+    acp ? turboWords(option, t) : { ...option, label: choiceWords(PERMISSION_WORDS, option.value, t) },
+  );
   return (
     <>
       {(!acp || choice.models.length > 0) && (
@@ -906,7 +944,7 @@ export function ComposerChoiceChips({
       {/* Absent, not disabled, for a model that takes no effort: an empty
           control in a toolbar reads as something that failed to load. */}
       {choice.activeEffort !== null && (
-        <ComposerSelect ghost label={t("effort")} value={choice.activeEffort} options={choice.effortOptions} onChange={choice.setEffort} />
+        <ComposerSelect ghost label={t("effort")} value={choice.activeEffort} options={effortOptions} onChange={choice.setEffort} />
       )}
       {account}
       {showPermission && (
@@ -914,7 +952,7 @@ export function ComposerChoiceChips({
           ghost
           label={t("permission")}
           value={choice.activePermission}
-          options={acp ? choice.permissionOptions.map((option) => turboWords(option, t)) : choice.permissionOptions}
+          options={permissionOptions}
           onChange={choice.setPermission}
           danger={permissionDanger}
           note={
