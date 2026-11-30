@@ -1057,6 +1057,7 @@ export const zhTW: Record<string, string> = {
   "the {{name}} plugin is not available on droppen.app": "外掛 {{name}} 未在 droppen.app 上開放",
   "Turn on \"Show on droppen.app\" in Settings › Plugins on the device itself.": "請在該裝置上的「設定 › 外掛」中開啟「在 droppen.app 上顯示」。",
   "no sessions yet": "還沒有工作階段",
-  "The session was created, but has not appeared yet.": "工作階段已建立，但暫時還沒有出現在清單裡。",
-  "open session": "開啟工作階段",
+  "taking longer than usual — it opens here as soon as it appears": "比平常慢一些 — 一出現就會在這裡開啟",
+  "still starting the chat — it opens here as soon as it appears": "仍在啟動聊天 — 一出現就會在這裡開啟",
+  "open it now": "現在開啟",
 };

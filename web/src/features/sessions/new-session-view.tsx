@@ -351,19 +351,6 @@ export function NewSessionView({
   }, [machine]);
   const start = useCreateConversation(input(text.trim(), [], []), onAccepted, onCreated, { attempt: draft.attempt, onAttempt });
 
-  // If the server accepted the session start but the session has not appeared
-  // in the live feed after the timeout, stop blocking the composer and surface
-  // a direct link instead of leaving the user stuck or losing their prompt.
-  useEffect(() => {
-    if (!start.stalled) return;
-    setStarting((prev) => {
-      if (prev && !composerNow.current.text.trim()) {
-        setText(prev.composer.text);
-      }
-      return null;
-    });
-  }, [start.stalled]);
-
   const busy = starting !== null || start.isPending;
   const canStart = canStartOn(info);
   const empty = !text.trim() && attachments.attachments.length === 0;
@@ -557,19 +544,6 @@ export function NewSessionView({
           {start.isError && !starting && (
             <Notice signal="failed">{t("could not start the session:")} {errorText(start.error)}</Notice>
           )}
-          {start.stalled && !starting && (
-            <Notice signal="warn">
-              {t("The session was created, but has not appeared yet.")}
-              {" · "}
-              <button
-                type="button"
-                onClick={() => onCreated(start.stalled!.source, start.stalled!.id)}
-                className="underline hover:text-fg"
-              >
-                {t("open session")}
-              </button>
-            </Notice>
-          )}
           {noRoom.length > 0 && (
             <Notice signal="warn">
               <span data-attachments-dropped="">
@@ -688,6 +662,17 @@ export function NewSessionView({
                 </span>
                 <span>{t("starting the session in {{dir}}…", { dir: basename(cwd) || cwd })}</span>
               </div>
+              {/* Late, not failed: the session was started, so nothing is put
+                  back to press again; it still opens the moment it is listed. */}
+              {start.stalled && (
+                <p data-starting-slow="" className="pt-1 pl-3 font-mono text-2xs text-faint">
+                  {t("taking longer than usual — it opens here as soon as it appears")}
+                  {" · "}
+                  <button type="button" onClick={start.openStalled} className="underline hover:text-fg">
+                    {t("open it now")}
+                  </button>
+                </p>
+              )}
             </>
           ) : (
             <DirectoryList

@@ -1058,6 +1058,7 @@ export const ja: Record<string, string> = {
   "the {{name}} plugin is not available on droppen.app": "{{name}} プラグインは droppen.app で利用できません",
   "Turn on \"Show on droppen.app\" in Settings › Plugins on the device itself.": "このデバイスの「設定 › プラグイン」で「droppen.app で表示」をオンにしてください。",
   "no sessions yet": "セッションはまだありません",
-  "The session was created, but has not appeared yet.": "セッションを作成しましたが、まだ一覧に表示されていません。",
-  "open session": "セッションを開く",
+  "taking longer than usual — it opens here as soon as it appears": "いつもより時間がかかっています — 表示され次第ここで開きます",
+  "still starting the chat — it opens here as soon as it appears": "チャットを開始しています — 表示され次第ここで開きます",
+  "open it now": "今すぐ開く",
 };
