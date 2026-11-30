@@ -239,6 +239,30 @@ test("one other device chosen: its copy's time and that it is read-only here", a
   assert.equal(chosen.getAttribute("aria-pressed"), "true", "the laptop is the one chosen");
 });
 
+test("an empty list says there are no sessions yet only when nothing narrows it", async (t) => {
+  reset();
+  t.after(reset);
+  localFrom([]);
+  const alone = mount();
+  await alone.loaded;
+  await until("the empty list", () => /no sessions yet/.test(alone.text() ?? ""));
+  assert.deepEqual(alone.errors, []);
+  alone.root.unmount();
+
+  // A device chosen that has none is a filter matching nothing, not an empty account.
+  localFrom([row("a", 1)]);
+  saveDeviceChoice("m-laptop");
+  t.after(() => saveDeviceChoice("all"));
+  gateway({ "m-studio": [row("s", 30)], "m-laptop": [] });
+  const { root, errors, text, loaded } = mount();
+  t.after(() => root.unmount());
+  await loaded;
+  await until("the device bar", () => /laptop/.test(text() ?? ""));
+  await until("the filtered list", () => /no sessions match/.test(text() ?? ""));
+  assert.doesNotMatch(text() ?? "", /no sessions yet/);
+  assert.deepEqual(errors, []);
+});
+
 test("「截至」 says the moment in the app's language, not the browser's", () => {
   const at = new Date(2026, 9, 18, 14, 2).getTime();
   const later = new Date(2026, 9, 19, 9, 0).getTime();

@@ -259,3 +259,21 @@ export function composerAnswersQuestion(input: {
   if (input.permissions?.some((permission) => permission.state === "pending")) return false;
   return residentOf(input.row)?.asking === true;
 }
+
+/**
+ * Whether an open question holds the composer's send.
+ *
+ * A `pending` question with a `tool_use` id has a card, or one on its way: the
+ * state frame that opens the record can land before the transcript line that
+ * draws it. Either way the answer belongs in that card, so sending waits for
+ * it to settle rather than letting a message typed a moment earlier go in as
+ * the answer just because the card has not been drawn yet.
+ *
+ * A pending record with no `tool_use` id is the one no card can ever draw
+ * (`questionsByToolUse`). Holding the send for it would leave nowhere to answer,
+ * so the composer stays the way in, and its notice and button say that what is
+ * sent goes in as the answer. `expired` holds nothing: nobody is waiting.
+ */
+export function questionHoldsSend(questions: readonly SessionQuestion[] | null | undefined): boolean {
+  return questions?.some((question) => question.state === "pending" && !!question.toolUseId) === true;
+}

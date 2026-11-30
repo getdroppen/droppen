@@ -1056,4 +1056,8 @@ export const zhCN: Record<string, string> = {
   "{{device}} is offline — plugins run live on their device": "{{device}} 已离线 — 插件在其所属设备上实时运行",
   "the {{name}} plugin is not available on droppen.app": "插件 {{name}} 未在 droppen.app 上开放",
   "Turn on \"Show on droppen.app\" in Settings › Plugins on the device itself.": "请在该设备本地的「设置 › 插件」中开启「在 droppen.app 上显示」。",
+  "no sessions yet": "还没有会话",
+  "taking longer than usual — it opens here as soon as it appears": "比平时慢一些 — 一出现就会在这里打开",
+  "still starting the chat — it opens here as soon as it appears": "仍在启动聊天 — 一出现就会在这里打开",
+  "open it now": "现在打开",
 };

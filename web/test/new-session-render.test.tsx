@@ -4,7 +4,8 @@
 // what the device is sent — a pasted picture in the composer, the start
 // request carrying the first message's attachments, the view turning into the
 // session it started (the URL replaced, the message pending in the session's
-// own composer), the draft kept across a reload, and Cmd/Ctrl+N opening it.
+// own composer) even when it is listed late, the draft kept across a reload,
+// and Cmd/Ctrl+N opening it.
 //
 // `import * as React` because the test directory is outside the tsconfig's
 // `include`, so tsx compiles JSX here with the classic runtime.
@@ -47,6 +48,7 @@ const { NewSessionRoute } = await import("../src/features/sessions/new-session-v
 const { NewSessionHotkey, useOpenNewSession, validateNewSessionSearch } = await import("../src/features/sessions/new-session-open.js");
 const { DeliveryPreviews, seedDeliveryPreview, useDeliveryPreviews, usePendingDeliveries } = await import("../src/features/sessions/delivery-preview-view.js");
 const { readNewSessionDraft, writeNewSessionDraft } = await import("../src/features/sessions/new-session.js");
+const { setDiscoveryPatienceForTests } = await import("../src/features/sessions/use-create-conversation.js");
 const { PaneLeafContent } = await import("../src/app/secondary-pane.js");
 type PaneContent = import("../src/app/pane-tree.js").PaneContent;
 type Transport = import("../src/lib/transport/index.js").Transport;
@@ -268,6 +270,61 @@ test("sending starts the session with the first message's attachments, and the v
   assert.match(session.textContent, /what is wrong with this page\?/, "its composer has the first message as pending");
   assert.ok(walk(session).some((n) => n.hasAttribute("data-preview-images")), "thumbnail and all");
   assert.equal(readNewSessionDraft(localStorage, LOCAL).text, "", "and the draft is spent");
+  assert.deepEqual(errors, []);
+});
+
+test("a start slow to be listed says it is still starting, puts nothing back to press again, and opens the session when it appears", async (t) => {
+  const sent: Sent[] = [];
+  reset(sent);
+  setDiscoveryPatienceForTests(100);
+  t.after(() => setDiscoveryPatienceForTests(null));
+  const { root, errors, routes } = await mount("/sessions/new");
+  t.after(() => root.unmount());
+  await until("the directory list", () => !!first((n) => n.getAttribute("data-directory") === "/home/demo/app"));
+  type("take your time");
+  await flush();
+  propsOf(sendButton()).onClick!();
+  await until("the start", () => sent.some((s) => s.path === "/api/sessions/new"));
+
+  // Started, and past the patience without being listed: late, not failed.
+  await until("the late word", () => !!first((n) => n.hasAttribute("data-starting-slow")));
+  const late = first((n) => n.hasAttribute("data-starting-slow"))!;
+  assert.match(late.textContent, /taking longer than usual — it opens here as soon as it appears · open it now/);
+  assert.ok(first((n) => n.hasAttribute("data-starting")), "still the starting state");
+  assert.equal(first((n) => n.getAttribute("data-signal") === "failed"), undefined, "nothing reads as a failure");
+  assert.equal((textarea() as HTMLTextAreaElement).value, "", "the prompt is not put back to be sent again");
+  assert.equal((textarea() as HTMLTextAreaElement).disabled, true);
+  assert.equal(sendButton()?.hasAttribute("disabled"), true, "and the send stays held");
+  // Even a press that gets through starts nothing more.
+  propsOf(sendButton()).onClick!();
+  await flush(150);
+  assert.equal(sent.filter((s) => s.path === "/api/sessions/new").length, 1, "one start, one session");
+  assert.equal(routes.state.location.pathname, "/sessions/new");
+
+  // Listed late: it opens all the same.
+  machineFeedFor(LOCAL).store.publish({ sessions: [summary({}), summary({ id: "new-1", title: "take your time" })] });
+  await until("the session's address", () => routes.state.location.pathname === "/sessions/claude/new-1");
+  assert.equal(sent.filter((s) => s.path === "/api/sessions/new").length, 1);
+  assert.deepEqual(errors, []);
+});
+
+test("a start slow to be listed can be opened at once from the late word", async (t) => {
+  const sent: Sent[] = [];
+  reset(sent);
+  setDiscoveryPatienceForTests(50);
+  t.after(() => setDiscoveryPatienceForTests(null));
+  const { root, errors, routes } = await mount("/sessions/new");
+  t.after(() => root.unmount());
+  await until("the directory list", () => !!first((n) => n.getAttribute("data-directory") === "/home/demo/app"));
+  type("open it yourself");
+  await flush();
+  propsOf(sendButton()).onClick!();
+  await until("the late word", () => !!first((n) => n.hasAttribute("data-starting-slow")));
+  const open = walk(first((n) => n.hasAttribute("data-starting-slow"))!).find((n) => n.nodeName === "BUTTON");
+  assert.equal(open?.textContent, "open it now");
+  propsOf(open).onClick!();
+  await until("the session's address", () => routes.state.location.pathname === "/sessions/claude/new-1");
+  assert.equal(sent.filter((s) => s.path === "/api/sessions/new").length, 1);
   assert.deepEqual(errors, []);
 });
 
