@@ -187,6 +187,63 @@ async fn a_session_limit_moves_the_session_to_the_next_pool_account_and_carries_
     );
 }
 
+/// The rotation half of the failure `a_recovery_keeps_the_settings_a_message_left_open`
+/// describes, and the half that happened: a session running `auto` is moved
+/// to the next account by a limit, and the driver's recipe came from a
+/// cross-session message that names no settings. The retargeted recipe kept
+/// that message's argv, so the new account's process ran claude's defaults.
+/// It runs `auto`, `opus` and `xhigh`, as the session did.
+#[tokio::test]
+async fn a_rotation_keeps_the_settings_a_message_left_open() {
+    let home = tempfile::tempdir().expect("tempdir");
+    let (_, bare) = accounts_in(home.path(), &[("a@work", true), ("b@team", true)], None).await;
+    let live = Fingerprint {
+        model: Some("opus".into()),
+        effort: Some("xhigh".into()),
+        permission: Some("auto".into()),
+        ..bare.clone()
+    };
+    let resets = rest::now_ms() / 1000 + 7200;
+    let harness = Harness::build_in(
+        home,
+        &preamble(),
+        &refused_once("five_hour", resets, SESSION_LIMIT, ""),
+        Duration::from_secs(3600),
+        Duration::from_secs(3600),
+        Duration::from_millis(120),
+        NEVER_SETTLES,
+        Adoption {
+            live: Some(live),
+            recipe: Some(bare.clone()),
+            ..Adoption::default()
+        },
+    )
+    .await;
+    harness.plan_claude(&rotated_claude(TURN_OK));
+    until("the init", || harness.state().phase == Phase::Idle).await;
+
+    harness.send_with("from another agent", harness.recipe(bare));
+    until("the turn", || harness.state().phase == Phase::Working).await;
+    harness.release();
+
+    until("the continuation to reach the new account", || {
+        harness.after().len() == 1 && harness.state().phase == Phase::Idle
+    })
+    .await;
+    let respawns = harness.respawns();
+    assert_eq!(respawns.len(), 1, "one respawn: {:?}", harness.spawns());
+    for flag in ["--model opus", "--effort xhigh", "--permission-mode auto"] {
+        assert!(respawns[0].contains(flag), "the new account's process runs as the session did, {flag}: {}", respawns[0]);
+    }
+    assert_eq!(harness.tokens(), vec![fake_token("b@team")], "under the new account's token");
+    let recorded = harness.recorded_fingerprint().expect("a record");
+    assert_eq!(
+        (recorded.model.as_deref(), recorded.effort.as_deref(), recorded.permission.as_deref()),
+        (Some("opus"), Some("xhigh"), Some("auto")),
+        "and the record a later server reads says so"
+    );
+}
+
 /// Nowhere to go: the only other account is outside the pool. The queue is
 /// held — not fed to the refusing account, and not dropped — until somebody
 /// sends another message, and then it goes in order.

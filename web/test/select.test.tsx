@@ -25,7 +25,7 @@ const { act } = await import("react");
 const { createRoot } = await import("react-dom/client");
 const { I18nextProvider } = await import("react-i18next");
 const { SelectField } = await import("../src/components/ui/select.js");
-const { ComposerSelect, ModelSelect } = await import("../src/features/sessions/composer-controls.js");
+const { ComposerChoiceChips, ComposerSelect, ModelSelect } = await import("../src/features/sessions/composer-controls.js");
 
 const i18n = makeI18n({ lng: "en", resources: { en: { translation: {} } } });
 
@@ -318,6 +318,142 @@ test("a permission that drops the guard rails stays drawn in the danger colour, 
   assert.equal(t.getAttribute("data-signal"), "danger");
   assert.match(t.className, /text-danger/);
   assert.match(t.className, /bg-danger\/10/);
+});
+
+test("ComposerChoiceChips renders ACP permission select with labels, hides it when empty, and works without models", async () => {
+  const picked: string[] = [];
+  const acpPermissions = [
+    { value: "default", label: "Default" },
+    { value: "accept-edits", label: "Accept edits" },
+    { value: "auto", label: "Auto" },
+    { value: "plan", label: "Plan" },
+    { value: "bypassPermissions", label: "Bypass" },
+  ];
+  const baseChoice = {
+    models: [] as { id: string; label: string | null; efforts: string[] | null; defaultEffort: string | null }[],
+    activeModel: { id: "", label: null, efforts: [] as string[], defaultEffort: null },
+    customModel: null,
+    effortOptions: [] as string[],
+    activeEffort: null as string | null,
+    modelsAreFallback: false,
+    modelsHidden: 0,
+    pickModel: () => {},
+    setEffort: () => {},
+    permissionOptions: acpPermissions,
+    activePermission: "accept-edits",
+    setPermission: (v: string) => void picked.push(v),
+  };
+
+  // Models empty, permissions present: permission picker renders without a model picker.
+  await render(<ComposerChoiceChips source="acp" choice={baseChoice} />);
+  const comboboxes = [...container.querySelectorAll<HTMLElement>('[role="combobox"]')];
+  assert.equal(comboboxes.length, 1);
+  assert.equal(comboboxes[0]!.getAttribute("aria-label"), "permission");
+  assert.equal(comboboxes[0]!.textContent, "Accept edits");
+  assert.equal(comboboxes[0]!.getAttribute("data-signal"), null);
+  await press(comboboxes[0]!);
+  assert.deepEqual(
+    options().map((o) => o.textContent),
+    ["Default", "Accept edits", "Auto", "Plan", "Bypass"],
+  );
+  await pick(option("Plan"));
+  assert.deepEqual(picked, ["plan"], "picking passes the mode id, not its display label");
+
+  // Dangerous ACP mode draws with danger signal.
+  await render(<ComposerChoiceChips source="acp" choice={{ ...baseChoice, activePermission: "bypassPermissions" }} />);
+  const dangerTrigger = container.querySelector<HTMLElement>('[role="combobox"][aria-label="permission"]');
+  assert.equal(dangerTrigger?.getAttribute("data-signal"), "danger");
+
+  // Both models and permissions empty: renders nothing.
+  await render(<ComposerChoiceChips source="acp" choice={{ ...baseChoice, permissionOptions: [], activePermission: "" }} />);
+  assert.equal(container.querySelector('[role="combobox"]'), null);
+
+  // Models present, permissions empty: renders model picker only, no permission picker.
+  const model = { id: "agent-model", label: "Agent Model", efforts: [], defaultEffort: null };
+  await render(
+    <ComposerChoiceChips
+      source="acp"
+      choice={{ ...baseChoice, models: [model], activeModel: model, permissionOptions: [], activePermission: "" }}
+    />,
+  );
+  const onlyModel = [...container.querySelectorAll<HTMLElement>('[role="combobox"]')];
+  assert.equal(onlyModel.length, 1);
+  assert.equal(onlyModel[0]!.getAttribute("aria-label"), "model");
+});
+
+test("Turbo is offered last in an ACP session's permission picker, says what it does, and draws in the danger colour once picked", async () => {
+  const picked: string[] = [];
+  const agy = [
+    { value: "default", label: "Default" },
+    { value: "accept-edits", label: "Accept edits" },
+    { value: "auto", label: "Auto" },
+    { value: "plan", label: "Plan" },
+    // As the server sends it: the page puts it in its own words.
+    { value: "turbo", label: "turbo", hint: "Runs the agent with its own skip-all-permissions flag: every tool call, terminal commands included, goes ahead unasked", about: "Runs the agent with its own skip-all-permissions flag: every tool call, terminal commands included, goes ahead unasked" },
+  ];
+  const choice = {
+    models: [] as { id: string; label: string | null; efforts: string[] | null; defaultEffort: string | null }[],
+    activeModel: { id: "", label: null, efforts: [] as string[], defaultEffort: null },
+    customModel: null,
+    effortOptions: [] as string[],
+    activeEffort: null as string | null,
+    modelsAreFallback: false,
+    modelsHidden: 0,
+    pickModel: () => {},
+    setEffort: () => {},
+    permissionOptions: agy,
+    activePermission: "default",
+    setPermission: (v: string) => void picked.push(v),
+  };
+  await render(<ComposerChoiceChips source="acp" choice={choice} />);
+  const safe = trigger();
+  assert.equal(safe.getAttribute("data-signal"), null, "the agent's default is no danger");
+  assert.equal(safe.getAttribute("title"), "permission");
+  await press(safe);
+  assert.deepEqual(
+    options().map((o) => o.textContent),
+    ["Default", "Accept edits", "Auto", "Plan", "Turborestarts agent, skips all prompts"],
+  );
+  const turbo = options().at(-1)!;
+  assert.equal(turbo.getAttribute("title"), "restarts this session's agent with its skip-all-permissions flag and its most permissive mode: every tool call, terminal commands included, goes ahead unasked. Switching it on or off restarts the agent, which stops its background tasks (dev servers, sub-agents)", "in full in the tooltip");
+  const hint = turbo.querySelector<HTMLElement>("[data-option-hint]");
+  assert.ok(hint, "what it does, beside its name");
+  assert.match(hint.className, /text-muted/);
+  assert.ok(!options().slice(0, -1).some((o) => o.querySelector("[data-option-hint]")), "the agent's modes say nothing more");
+  await pick(turbo);
+  assert.deepEqual(picked, ["turbo"], "the id goes back, not the words");
+
+  await render(<ComposerChoiceChips source="acp" choice={{ ...choice, activePermission: "turbo" }} />);
+  const fast = trigger();
+  assert.equal(fast.textContent, "Turbo");
+  assert.equal(fast.getAttribute("data-signal"), "danger", "as bypassPermissions is");
+  assert.match(fast.className, /text-danger/);
+  assert.match(fast.className, /bg-danger\/10/);
+  assert.equal(fast.getAttribute("title"), "permission: restarts this session's agent with its skip-all-permissions flag and its most permissive mode: every tool call, terminal commands included, goes ahead unasked. Switching it on or off restarts the agent, which stops its background tasks (dev servers, sub-agents)");
+
+  // A mode the agent's own list marks as dropping the guard rails, by an id
+  // this page has never heard of: the same danger style.
+  const flagged = [...agy.slice(0, 4), { value: "skip-everything", label: "Skip everything", danger: true }];
+  await render(<ComposerChoiceChips source="acp" choice={{ ...choice, permissionOptions: flagged, activePermission: "skip-everything" }} />);
+  assert.equal(trigger().getAttribute("data-signal"), "danger");
+
+  // The pick left Turbo but the session's process still runs with the flag
+  // until the turn ends: still drawn as Turbo's danger, and said so.
+  await render(<ComposerChoiceChips source="acp" choice={{ ...choice, activePermission: "default", turboStillOn: true }} />);
+  const leaving = trigger();
+  assert.equal(leaving.textContent, "Default");
+  assert.equal(leaving.getAttribute("data-signal"), "danger");
+  assert.equal(leaving.getAttribute("title"), "permission: Turbo stays on until the current turn ends");
+
+  // Picked, but the process has not restarted with the flag yet.
+  await render(<ComposerChoiceChips source="acp" choice={{ ...choice, activePermission: "turbo", turboPending: true }} />);
+  assert.equal(trigger().getAttribute("data-signal"), "danger");
+  assert.equal(trigger().getAttribute("title"), "permission: Turbo applies after the current turn");
+
+  // The agent would not start with its flag: said, and not as Turbo's danger.
+  await render(<ComposerChoiceChips source="acp" choice={{ ...choice, activePermission: "default", turboUnavailable: true }} />);
+  assert.equal(trigger().getAttribute("data-signal"), null);
+  assert.equal(trigger().getAttribute("title"), "permission: Turbo unavailable: the agent would not start with its skip-all flag");
 });
 
 test("the model picker's last entry opens the box to type an id into", async () => {

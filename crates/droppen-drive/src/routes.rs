@@ -46,8 +46,9 @@ pub use accounts::*;
 pub use interactive::*;
 pub use transcript::*;
 pub use types::*;
+pub(crate) use interactive::{already_settled, permission_already_settled};
 #[cfg(test)]
-use interactive::{already_settled, expired_answer_options, settle_question};
+use interactive::{expired_answer_options, settle_question};
 #[cfg(test)]
 use transcript::{FIRST_UNREAD_MAX_LAG_BYTES, FIRST_UNREAD_MAX_LAG_MS};
 
@@ -66,18 +67,14 @@ pub(crate) fn validate_flags(rule: ModelRule, model: Option<&str>, effort: Optio
         return Err("invalid model".to_string());
     }
     static EFFORT_RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
-    static PERMISSION_RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
     if let Some(value) = effort {
         let re = EFFORT_RE.get_or_init(|| regex::Regex::new(r"^[a-z][a-z0-9_-]*$").expect("valid effort pattern"));
         if value.chars().count() > 32 || !re.is_match(value) {
             return Err("invalid effort".to_string());
         }
     }
-    if let Some(value) = permission {
-        let re = PERMISSION_RE.get_or_init(|| regex::Regex::new(r"^[A-Za-z][A-Za-z-]*$").expect("valid permission pattern"));
-        if value.chars().count() > 40 || !re.is_match(value) {
-            return Err("invalid permission".to_string());
-        }
+    if permission.is_some_and(|value| !droppen_provider::models::valid_permission(value)) {
+        return Err("invalid permission".to_string());
     }
     Ok(())
 }
@@ -247,12 +244,12 @@ async fn start_session(state: DriveState, body: NewSession, qid: Option<String>)
 }
 
 /// A route's answer as the JSON a retry will be given.
-fn to_answer(answer: &impl Serialize) -> Result<serde_json::Value, ApiError> {
+pub(crate) fn to_answer(answer: &impl Serialize) -> Result<serde_json::Value, ApiError> {
     serde_json::to_value(answer).map_err(|error| ApiError::internal(format!("cannot record the answer: {error}")))
 }
 
 /// A recorded answer, back in the route's own shape.
-fn from_answer<T: serde::de::DeserializeOwned>(answer: serde_json::Value) -> Result<T, ApiError> {
+pub(crate) fn from_answer<T: serde::de::DeserializeOwned>(answer: serde_json::Value) -> Result<T, ApiError> {
     serde_json::from_value(answer).map_err(|error| ApiError::internal(format!("cannot read the recorded answer: {error}")))
 }
 
@@ -275,10 +272,14 @@ fn from_answer<T: serde::de::DeserializeOwned>(answer: serde_json::Value) -> Res
 pub async fn send_message(
     State(state): State<DriveState>,
     #[api(skip)] MaybeIdentity(identity): MaybeIdentity,
+    #[api(skip)] plugin: Option<gotcha::axum::Extension<droppen_http::bridge::PluginCaller>>,
     ApiPath((source, id)): ApiPath<(Source, String)>,
     ApiJson(body): ApiJson<SendMessage>,
 ) -> Result<Json<SendMessageResult>, ApiError> {
     let by = identity.map(|identity| identity.username);
+    // A droppen.app plugin's message is no person's: it starts no new chain of
+    // agent-bus automation (`agents::status`).
+    let sender = if plugin.is_some() { Sender::Plugin } else { Sender::Person };
     // Everything zod checks before the TypeScript handler runs is a 400 there
     // (`@hono/zod-validator` answers `c.json(result, 400)`), so it is one here.
     // Before the claim, because none of it depends on anything that changes.
@@ -291,7 +292,7 @@ pub async fn send_message(
         &body.account_id,
     )?;
     let Some(client_id) = body.client_message_id.0.clone() else {
-        return deliver_message(state, source, id, body, None, by).await.map(Json);
+        return deliver_message(state, source, id, body, None, by, sender).await.map(Json);
     };
     idempotent::validate_id(&client_id)?;
     let receipts = state.drive.injections.host.receipts().clone();
@@ -309,7 +310,7 @@ pub async fn send_message(
         Begun::Owned { qid } => {
             let work = {
                 let (state, id) = (state.clone(), id.clone());
-                async move { Ok((to_answer(&deliver_message(state, source, id, body, Some(qid), by).await?)?, None)) }
+                async move { Ok((to_answer(&deliver_message(state, source, id, body, Some(qid), by, sender).await?)?, None)) }
             };
             let answer = idempotent::settle(receipts, client_id, work).await?;
             // The receipt the answer just wrote rides on the next state frame.
@@ -320,9 +321,19 @@ pub async fn send_message(
     from_answer(answer).map(Json)
 }
 
+/// Who a message through [`send_message`] comes from, as the agent bus's
+/// automation depth reads it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Sender {
+    /// A person, on a device: a new chain, at depth 0.
+    Person,
+    /// A droppen.app plugin: the session's chain carries on.
+    Plugin,
+}
+
 /// Everything [`send_message`] does once its body is valid and, for a named
 /// message, its id is claimed: `qid` is the queue id that claim chose, and
-/// `by` who is sending it.
+/// `by` and `sender` who is sending it.
 async fn deliver_message(
     state: DriveState,
     source: Source,
@@ -330,6 +341,7 @@ async fn deliver_message(
     body: SendMessage,
     qid: Option<String>,
     by: Option<String>,
+    sender: Sender,
 ) -> Result<SendMessageResult, ApiError> {
     let drive = &state.drive;
     let images = body.images.0.unwrap_or_default();
@@ -402,6 +414,11 @@ async fn deliver_message(
                 .answer_question(source, &id, &request_id, Reply::Answer(answer), by.clone())
                 .await
             {
+                // A human answer clears any consecutive cross-session hop streak on this session.
+                drive.agents.reset_hops(source, &id);
+                if sender == Sender::Person {
+                    drive.agent_status.note_user_input(source, &id, None);
+                }
                 let sent_uploads: Vec<String> = images.iter().chain(attachments.iter()).cloned().collect();
                 if !sent_uploads.is_empty() {
                     droppen_files::FileRoots::of(&drive.paths).mark_uploads_sent(&sent_uploads).await;
@@ -434,9 +451,21 @@ async fn deliver_message(
     if chat {
         options.permission = None;
     }
-    let sent = drive.providers.send_to_session(source, &id, summary.cwd.as_ref().map(String::as_str), &body.text, &options)
-        .await
-        .map_err(|error| spawn_refusal(error, "failed to start the CLI"))?;
+    // On record before it is handed over, so a turn that takes it at once
+    // finds it; taken back if the CLI does not take it.
+    let input = match sender {
+        Sender::Person => drive.agent_status.note_user_input(source, &id, qid.as_deref()),
+        Sender::Plugin => drive.agent_status.note_plugin_input(source, &id, qid.as_deref()),
+    };
+    let sent = match drive.providers.send_to_session(source, &id, summary.cwd.as_ref().map(String::as_str), &body.text, &options).await {
+        Ok(sent) => sent,
+        Err(error) => {
+            drive.agent_status.forget_token(source, &id, input);
+            return Err(spawn_refusal(error, "failed to start the CLI"));
+        }
+    };
+    // A human turn clears any consecutive cross-session hop streak on this session.
+    drive.agents.reset_hops(source, &id);
     let sent_uploads: Vec<String> = options.images.iter().chain(options.files.iter()).cloned().collect();
     if !sent_uploads.is_empty() {
         droppen_files::FileRoots::of(&drive.paths).mark_uploads_sent(&sent_uploads).await;
@@ -516,7 +545,7 @@ pub async fn session_receipts(
 /// their own. Choosing the other CLI's account is not one of them: the request
 /// named something that could never have worked, which is the same `400` a
 /// malformed `accountId` gets two functions up.
-fn spawn_refusal(error: droppen_provider::InjectError, fallback: &str) -> ApiError {
+pub(crate) fn spawn_refusal(error: droppen_provider::InjectError, fallback: &str) -> ApiError {
     let message = error.client_message(fallback);
     match error {
         droppen_provider::InjectError::ProviderMismatch { .. } => ApiError::bad_request(message),
@@ -886,6 +915,12 @@ pub async fn put_composer_session(
     if id.chars().count() > 200 {
         return Err(ApiError::bad_request("session id is too long"));
     }
+    // Told to the session's process as well as stored: an ACP session going
+    // into Turbo or out of it restarts its process with or without the
+    // agent's skip-all flag, between turns, without waiting for a message.
+    if let Some(permission) = body.permission.as_deref() {
+        state.drive.providers.permission_picked(source, &id, permission);
+    }
     state
         .drive
         .composer
@@ -929,6 +964,20 @@ impl DriveState {
             .get("/api/composer-prefs", composer_prefs)
             .put("/api/composer-prefs/{source}", put_composer_default)
             .put("/api/composer-prefs/{source}/{id}", put_composer_session)
+            .get("/api/agents", crate::agents::list_agents)
+            .post("/api/agents/send", crate::agents::send_agent_message)
+            .get("/api/agents/transcript", crate::agents::read_agent_transcript_by_target)
+            .get("/api/agents/{source}/{id}/transcript", crate::agents::read_agent_transcript)
+            .post("/api/agents/sessions", crate::agents::start_agent_session)
+            .get("/api/agents/pending", crate::agents::list_pending)
+            .get("/api/agents/accounts", crate::agents::list_agent_accounts)
+            .post("/api/agents/permissions/answer", crate::agents::answer_agent_permission)
+            .post("/api/agents/questions/answer", crate::agents::answer_agent_question)
+            .post("/api/agents/queue/cancel", crate::agents::cancel_agent_queued_message)
+            .post("/api/agents/status/subscribe", crate::agents::subscribe_agent_status)
+            .post("/api/agents/status/receipts", crate::agents::set_agent_status_receipts)
+            .post("/api/agents/sessions/archive", crate::agents::archive_agent_session)
+            .post("/api/agents/sessions/unarchive", crate::agents::unarchive_agent_session)
             .put("/api/sessions/{source}/{id}/account", bind_session_account)
             .post("/api/sessions/{source}/{id}/continue", continue_session_on_account)
     }

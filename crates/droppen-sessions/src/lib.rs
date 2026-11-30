@@ -341,6 +341,28 @@ pub struct ResidentInfo {
     /// cache wrote before the field existed.
     #[serde(default)]
     pub asking: bool,
+    /// Turbo, as the session's agent process runs it right now: present only
+    /// for an ACP session whose agent has a known skip-all-permissions flag.
+    /// The process's own word, so a client shows Turbo from it rather than from
+    /// the transcript, whose last `config` record may be far behind.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turbo: Option<TurboLive>,
+}
+
+/// An ACP session's Turbo, live ([`ResidentInfo::turbo`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schematic)]
+#[serde(rename_all = "camelCase")]
+pub struct TurboLive {
+    /// The process runs with the agent's skip-all flag now.
+    pub on: bool,
+    /// The session's latest pick wants it. Differing from `on`, a restart with
+    /// or without the flag waits for the turn in flight.
+    pub wanted: bool,
+    /// The last try to run with the flag failed: the session runs without it
+    /// until Turbo is picked again.
+    pub unavailable: bool,
+    /// The agent's own mode now (`auto` in Turbo), when it publishes one.
+    pub mode: Nullable<String>,
 }
 
 impl ResidentInfo {
@@ -1349,6 +1371,7 @@ mod tests {
             stalled: false,
             turn_started_at: Nullable(None),
             asking: false,
+            turbo: None,
         }
     }
 
@@ -1442,6 +1465,7 @@ mod tests {
             summary.asking = true;
             let resident = ResidentInfo {
                 asking: holding,
+                turbo: None,
                 ..resident(phase, queued, background)
             };
             apply_driver(&mut summary, Some(&resident), phase == ResidentPhase::Working, None);

@@ -1371,6 +1371,7 @@ dependencies = [
  "flate2",
  "futures-util",
  "gotcha",
+ "icu_normalizer",
  "libc",
  "regex",
  "reqwest",
@@ -1686,7 +1687,7 @@ version = "0.1.0"
 
 [[package]]
 name = "droppen-server"
-version = "0.2.143"
+version = "0.2.148"
 dependencies = [
  "axum",
  "clap",

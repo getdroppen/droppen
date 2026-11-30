@@ -26,7 +26,7 @@ fn drive_with(register: fn(&mut droppen_provider::ProviderRegistry, &Arc<droppen
     let dir = tempfile::tempdir().expect("tempdir");
     let paths = Arc::new(droppen_instance::paths::Paths::new(dir.path().to_path_buf()));
     let instance = droppen_instance::instance::InstanceDirs::new(&paths.data_dir(), droppen_instance::instance::DEFAULT_INSTANCE).expect("valid name");
-    let auth = droppen_auth::Auth::new(&paths, &instance, &droppen_http::config::AuthSettings::default(), false, std::sync::Arc::new(crate::app::NotifyTokens));
+    let auth = droppen_auth::Auth::new(&paths, &instance, &droppen_http::config::AuthSettings::default(), false, std::sync::Arc::new(crate::app::NotifyTokens), std::sync::Arc::new(crate::app::AgentsTokens));
     let drive = Drive::new(paths.clone(), &instance, auth, crate::app::transcript_sources(), register, crate::app::logins(), crate::app::NotifyDecoration::new(paths.clone(), instance.clone()));
     (dir, drive)
 }
@@ -86,7 +86,7 @@ async fn a_chat_no_provider_runs_refuses_an_attachment() {
         account_id: None,
         client_message_id: Optional(None),
     };
-    let error = send_message(State(state), MaybeIdentity(None), ApiPath((Source::Claude, id.to_string())), ApiJson(body))
+    let error = send_message(State(state), MaybeIdentity(None), None, ApiPath((Source::Claude, id.to_string())), ApiJson(body))
         .await
         .expect_err("refused");
     assert_eq!(
@@ -323,7 +323,7 @@ async fn a_message_to_a_codex_thread_started_elsewhere_is_refused_with_codex_s_r
         account_id: None,
         client_message_id: Optional(None),
     };
-    let error = send_message(State(DriveState::from_ref(&state)), MaybeIdentity(None), ApiPath((Source::Codex, id.to_string())), ApiJson(body))
+    let error = send_message(State(DriveState::from_ref(&state)), MaybeIdentity(None), None, ApiPath((Source::Codex, id.to_string())), ApiJson(body))
         .await
         .expect_err("refused");
     assert_eq!(error.status().as_u16(), 409);

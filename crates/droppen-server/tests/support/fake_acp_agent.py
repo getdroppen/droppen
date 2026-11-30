@@ -30,9 +30,21 @@ import sys
 import threading
 import time
 
-# Started with the arguments the settings give it, and only those.
-if sys.argv[1:] != ["--acp", "--stdio"]:
+# Started with the arguments the settings give it, and only those — or with
+# Turbo's skip-all flag after them, which Droppen adds for a session in Turbo
+# when the stand-in is configured as `agy`. Every start is appended to
+# `$FAKE_AGENT_SPAWNS`, when set, with its arguments and working directory;
+# `FAKE_AGENT_FAIL_WITH_FLAG=1` makes a start with the flag fail, and
+# `FAKE_AGENT_SLOW_WITH_FLAG=<seconds>` makes one take that long to answer
+# `initialize`. `FAKE_AGENT_REFUSE=<configId>=<value>,...` refuses those switches.
+SKIP_FLAG = "--dangerously-skip-permissions"
+if sys.argv[1:] not in (["--acp", "--stdio"], ["--acp", "--stdio", SKIP_FLAG]):
     sys.exit(2)
+if os.environ.get("FAKE_AGENT_SPAWNS"):
+    with open(os.environ["FAKE_AGENT_SPAWNS"], "a") as out:
+        out.write(json.dumps({"argv": sys.argv[1:], "cwd": os.getcwd(), "mark": os.environ.get("FAKE_AGENT_MARK")}) + "\n")
+if SKIP_FLAG in sys.argv and os.environ.get("FAKE_AGENT_FAIL_WITH_FLAG") == "1":
+    sys.exit(3)
 
 # A plugin that prints to the wrong stream: not the protocol, and the client
 # has to read past it.
@@ -72,7 +84,10 @@ MODELS = [("fake:small", "Small"), ("openrouter:vendor/big", "Big")]
 if os.environ.get("FAKE_AGENT_FIRST_MODEL"):
     MODELS.insert(0, (os.environ["FAKE_AGENT_FIRST_MODEL"], "First"))
 EFFORTS = ["auto", "low", "high"]
-# Each session's model and effort, as set_config_option leaves them.
+MODES = [("default", "Default"), ("accept-edits", "Accept edits"), ("auto", "Auto"), ("plan", "Plan")]
+NO_MODES = os.environ.get("FAKE_AGENT_NO_MODES") == "1"
+LEGACY_MODES = os.environ.get("FAKE_AGENT_LEGACY_MODES") == "1"
+# Each session's model, effort and mode, as set_config_option / set_mode leave them.
 runtime = {}
 def pauses(variable):
     return {
@@ -83,17 +98,40 @@ def pauses(variable):
 
 slow = pauses("FAKE_AGENT_SLOW")
 deaf = pauses("FAKE_AGENT_DEAF")
+if SKIP_FLAG in sys.argv and os.environ.get("FAKE_AGENT_SLOW_WITH_FLAG"):
+    slow["initialize"] = float(os.environ["FAKE_AGENT_SLOW_WITH_FLAG"])
+refused = {tuple(pair.split("=", 1)) for pair in os.environ.get("FAKE_AGENT_REFUSE", "").split(",") if "=" in pair}
+
+
+def session_state(session):
+    return runtime.setdefault(session, {"model": MODELS[0][0], "reasoning_effort": "auto", "mode": MODES[0][0]})
 
 
 def config_options(session):
-    current = runtime.setdefault(session, {"model": MODELS[0][0], "reasoning_effort": "auto"})
-    return [
+    current = session_state(session)
+    opts = [
         {"id": "model", "name": "Model", "category": "model", "type": "select",
          "currentValue": current["model"], "options": [{"value": v, "name": n} for v, n in MODELS]},
         {"id": "reasoning_effort", "name": "Reasoning effort", "category": "thought_level", "type": "select",
          "currentValue": current["reasoning_effort"], "options": [{"value": v, "name": v.title()} for v in EFFORTS]},
         {"id": "fast", "name": "Fast", "type": "boolean", "currentValue": False},
     ]
+    if not NO_MODES and not LEGACY_MODES:
+        opts.append({
+            "id": "mode", "name": "Mode", "category": "mode", "type": "select",
+            "currentValue": current["mode"], "options": [{"value": v, "name": n} for v, n in MODES],
+        })
+    return opts
+
+
+def legacy_modes(session):
+    if NO_MODES:
+        return None
+    current = session_state(session)
+    return {
+        "currentModeId": current["mode"],
+        "availableModes": [{"id": v, "name": n} for v, n in MODES],
+    }
 
 
 def log(entry):
@@ -224,16 +262,30 @@ for raw in sys.stdin:
     elif method == "session/new":
         session = "f00dfeed0123456789abcdef01234567"
         runtime.pop(session, None)
-        answer(request, {"sessionId": session, "configOptions": config_options(session)})
+        body = {"sessionId": session, "configOptions": config_options(session)}
+        modes = legacy_modes(session)
+        if modes is not None:
+            body["modes"] = modes
+        answer(request, body)
     elif method == "session/set_config_option":
         session, config, value = params["sessionId"], params["configId"], params["value"]
-        allowed = {"model": [v for v, _ in MODELS], "reasoning_effort": EFFORTS}.get(config)
-        if allowed is None or value not in allowed:
+        allowed = {"model": [v for v, _ in MODELS], "reasoning_effort": EFFORTS}
+        if not NO_MODES and not LEGACY_MODES:
+            allowed["mode"] = [v for v, _ in MODES]
+        choices = allowed.get(config)
+        if choices is None or value not in choices or (config, value) in refused:
             emit({"jsonrpc": "2.0", "id": request["id"], "error": {"code": -32602, "message": f"invalid {config}: {value}"}})
         else:
-            config_options(session)
-            runtime[session][config] = value
+            session_state(session)[config] = value
             answer(request, {"configOptions": config_options(session)})
+    elif method == "session/set_mode":
+        session, mode_id = params["sessionId"], params["modeId"]
+        if NO_MODES or mode_id not in [v for v, _ in MODES]:
+            emit({"jsonrpc": "2.0", "id": request["id"], "error": {"code": -32602, "message": f"invalid mode: {mode_id}"}})
+        else:
+            session_state(session)["mode"] = mode_id
+            update(session, {"sessionUpdate": "current_mode_update", "currentModeId": mode_id})
+            answer(request, {})
     elif method == "session/close":
         runtime.pop(params["sessionId"], None)
         answer(request, {})
@@ -241,7 +293,11 @@ for raw in sys.stdin:
         session = params["sessionId"]
         update(session, chunk("user_message_chunk", "an old question"))
         update(session, chunk("agent_message_chunk", "an old answer"))
-        answer(request, {"configOptions": config_options(session)})
+        body = {"configOptions": config_options(session)}
+        modes = legacy_modes(session)
+        if modes is not None:
+            body["modes"] = modes
+        answer(request, body)
     elif method == "session/prompt":
         threading.Thread(target=run_turn, args=(request,), daemon=True).start()
     elif "id" in request:

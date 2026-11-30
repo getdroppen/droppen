@@ -265,6 +265,20 @@ impl Permissions {
             .unwrap_or_default()
     }
 
+    /// All currently pending permission prompts across all sessions, oldest first.
+    pub fn all_pending(&self) -> Vec<Stored> {
+        self.db
+            .read(|conn| {
+                let mut stmt = conn.prepare_cached(&format!(
+                    "SELECT {COLUMNS} FROM session_permissions
+                      WHERE state = 'pending' ORDER BY created_ms ASC, request_id ASC"
+                ))?;
+                let rows = stmt.query_map([], stored_row)?;
+                rows.collect::<rusqlite::Result<Vec<_>>>()
+            })
+            .unwrap_or_default()
+    }
+
     /// Cancel every pending permission prompt whose session has no surviving
     /// process in `held`.
     pub fn cancel_unheld(&self, held: &HashSet<String>, now: i64) -> usize {
@@ -416,11 +430,77 @@ pub fn claude_deny(tool_name: &str, cancelled: bool) -> Value {
     crate::questions::deny(&message)
 }
 
+/// Claude Code `can_use_tool` deny response with a custom denial message.
+pub fn claude_deny_with_reason(tool_name: &str, message: &str) -> Value {
+    let trimmed = message.trim();
+    if trimmed.is_empty() {
+        return claude_deny(tool_name, false);
+    }
+    crate::questions::deny(trimmed)
+}
+
 /// One-line notification headline for a permission prompt.
 pub fn headline(title: &str) -> String {
     if title.trim().is_empty() {
         "Permission requested".to_string()
     } else {
         format!("Permission: {title}")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn spec(request_id: &str, session_id: &str, title: &str) -> PermissionSpec {
+        PermissionSpec {
+            request_id: request_id.to_string(),
+            session_id: session_id.to_string(),
+            tool_call_id: None,
+            title: title.to_string(),
+            tool_name: Some("Bash".to_string()),
+            reason: None,
+            input: Some("{\"command\":\"echo hi\"}".to_string()),
+            options: vec![
+                PermissionOption {
+                    id: CLAUDE_ALLOW.to_string(),
+                    name: "Allow".to_string(),
+                    kind: PermissionOptionKind::AllowOnce,
+                },
+                PermissionOption {
+                    id: CLAUDE_DENY.to_string(),
+                    name: "Deny".to_string(),
+                    kind: PermissionOptionKind::RejectOnce,
+                },
+            ],
+        }
+    }
+
+    #[test]
+    fn all_pending_returns_only_pending_rows_oldest_first() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db = droppen_instance::db::at(dir.path().join("state.db"));
+        let store = Permissions::new(db);
+
+        assert!(store.open(&spec("req-2", "sess-b", "second"), 200));
+        assert!(store.open(&spec("req-1", "sess-a", "first"), 100));
+        assert!(store.open(&spec("req-3", "sess-a", "settled"), 150));
+        store
+            .resolve("req-3", PermissionState::Resolved, Some(CLAUDE_ALLOW), None, Some("alice"), 160)
+            .expect("resolve");
+
+        let pending = store.all_pending();
+        let ids: Vec<&str> = pending.iter().map(|p| p.request_id.as_str()).collect();
+        assert_eq!(ids, vec!["req-1", "req-2"]);
+    }
+
+    #[test]
+    fn claude_deny_with_reason_uses_custom_message_or_falls_back() {
+        let custom = claude_deny_with_reason("Bash", "Permission for Bash denied by agent boss (claude/a): not allowed");
+        assert_eq!(custom["behavior"], "deny");
+        assert_eq!(custom["message"], "Permission for Bash denied by agent boss (claude/a): not allowed");
+
+        let fallback = claude_deny_with_reason("Bash", "   ");
+        assert_eq!(fallback, claude_deny("Bash", false));
     }
 }

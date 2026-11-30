@@ -54,6 +54,7 @@ pub mod protocol;
 pub mod sessions;
 #[cfg(any(test, feature = "test-support"))]
 pub mod testing;
+mod turbo;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -62,9 +63,9 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use droppen_provider::common::{new_uuid, session_workdir, QueueOutcome, ResidentState};
-use droppen_provider::{AccountChoice, Capabilities, DriverStatesBuilder, InjectError, InjectionRegistry, PermissionOutcome, PermissionReply, Provider, ProviderRuns, Run, RunHost, SendOptions, SendTo, Sent, SpawnGate, SpawnPermit, StartAt, WrittenAt};
+use droppen_provider::{AccountChoice, Capabilities, DriverStatesBuilder, InjectError, InjectionRegistry, PermissionOutcome, PermissionReply, Provider, ProviderRuns, Run, RunHost, SendOptions, SendTo, Sent, SpawnDecoration, SpawnGate, SpawnPermit, StartAt, WrittenAt};
 use futures_util::future::BoxFuture;
-use crate::protocol::{category, option_for, ConfigOption, InitializeResponse};
+use crate::protocol::{category, option_for, ConfigOption, InitializeResponse, SessionModes};
 use crate::agents::{AcpAgent, AcpAgentRegistry, AcpCheck, AcpCheckState};
 use crate::sessions::{has_conversation, read_header, AcpTranscripts, Record, Translator};
 use droppen_sessions::{Injection, SessionSummary, Source};
@@ -121,25 +122,22 @@ fn message(text: &str, options: &SendOptions) -> Message {
         files: options.files.clone(),
         model: picked(&options.model),
         effort: picked(&options.effort),
+        permission: picked(&options.permission),
     }
 }
 
 /// Refuse what an ACP session cannot do differently per message.
 ///
-/// An ACP agent has no accounts here and no permission modes; a request that
-/// names either is refused rather than quietly run on something else. Its
-/// model and effort are its own configuration options, checked against what
-/// it publishes ([`check_choice`]).
+/// An ACP agent has no accounts here and cannot run instant chats; a request
+/// that asks for either is refused rather than quietly run on something else.
+/// Its model, effort and permission mode are its own configuration options (or
+/// legacy session modes), checked against what it publishes ([`check_choice`]).
 fn check_options(agent: &AcpAgent, options: &SendOptions) -> Result<(), InjectError> {
     let name = &agent.name;
     if options.account.named().is_some() || matches!(options.account, AccountChoice::Rule(_)) {
         return Err(InjectError::message(format!(
             "{name} runs on its own configuration; there is no account to choose"
         )));
-    }
-    let named = |value: &Option<String>| value.as_deref().is_some_and(|value| !value.trim().is_empty());
-    if named(&options.permission) {
-        return Err(InjectError::message(format!("{name} has no permission modes to choose between")));
     }
     if options.chat {
         return Err(InjectError::message(format!(
@@ -149,14 +147,36 @@ fn check_options(agent: &AcpAgent, options: &SendOptions) -> Result<(), InjectEr
     Ok(())
 }
 
-/// Refuse a model or effort the agent does not offer, when what it offers is
-/// known; with nothing known yet, the agent itself answers when it is set.
+/// Refuse a model, effort or permission mode the agent does not offer, when
+/// what it offers is known; with nothing known yet, the agent itself answers
+/// when it is set.
 ///
 /// When a message is switching to a different model, the new model may publish
 /// a different `thought_level` ladder (or omit it altogether), so `effort` is
 /// deferred to [`Driver::configure`] once the model switch completes.
-fn check_choice(agent: &AcpAgent, offered: &[ConfigOption], model: Option<&str>, effort: Option<&str>) -> Result<(), InjectError> {
-    if offered.is_empty() {
+fn check_choice(
+    agent: &AcpAgent,
+    offered: &[ConfigOption],
+    modes: Option<&SessionModes>,
+    model: Option<&str>,
+    effort: Option<&str>,
+    permission: Option<&str>,
+) -> Result<(), InjectError> {
+    // Turbo is not one of the agent's modes but a flag on the session's
+    // process, offered only where that flag is known ([`turbo::skip`]).
+    let permission = match permission {
+        Some(wanted) if turbo::is(wanted) => {
+            if turbo::skip(agent).is_none() {
+                return Err(InjectError::message(format!(
+                    "{} has no Turbo: no flag to skip its permission prompts is known for it",
+                    agent.name
+                )));
+            }
+            None
+        }
+        other => other,
+    };
+    if offered.is_empty() && modes.is_none() {
         return Ok(());
     }
     let model_option = option_for(offered, category::MODEL);
@@ -181,6 +201,28 @@ fn check_choice(agent: &AcpAgent, offered: &[ConfigOption], model: Option<&str>,
                 }
                 Some(_) => {}
             }
+        }
+    }
+    if let Some(wanted) = permission {
+        if let Some(option) = option_for(offered, category::MODE) {
+            if !option.accepts(wanted) {
+                return Err(InjectError::message(format!(
+                    "{} has no permission mode \"{wanted}\"",
+                    agent.name
+                )));
+            }
+        } else if let Some(modes) = modes {
+            if !modes.accepts(wanted) {
+                return Err(InjectError::message(format!(
+                    "{} has no permission mode \"{wanted}\"",
+                    agent.name
+                )));
+            }
+        } else {
+            return Err(InjectError::message(format!(
+                "{} offers no permission mode to choose",
+                agent.name
+            )));
         }
     }
     Ok(())
@@ -225,20 +267,23 @@ struct Started {
 
 /// Start `agent` in `workdir` for a session, and connect to it: only under a
 /// permit, which a start takes under the spawn gate.
-async fn start(agent: &AcpAgent, workdir: &Path, home: &Path, _permit: &SpawnPermit<'_>) -> Result<Started, InjectError> {
-    launch(agent, workdir, home).await
+///
+/// `extra` goes after the agent's own arguments, on this process only: Turbo's
+/// skip-all flag ([`turbo::skip`]), never written into the agent's settings.
+async fn start(agent: &AcpAgent, workdir: &Path, home: &Path, _permit: &SpawnPermit<'_>, extra: &[&str]) -> Result<Started, InjectError> {
+    launch(agent, workdir, home, extra).await
 }
 
 /// Start `agent` in a scratch directory, to ask it something: no session, so
 /// no permit and no gate.
 async fn start_scratch(agent: &AcpAgent, scratch: &ScratchDir, home: &Path) -> Result<Started, InjectError> {
-    launch(agent, scratch.path(), home).await
+    launch(agent, scratch.path(), home, &[]).await
 }
 
 /// Start `agent` in `workdir` and connect to it: its command line, over stdio,
 /// with its variables laid over the server's clean environment, in a process
 /// group of its own ([`Process`]).
-async fn launch(agent: &AcpAgent, workdir: &Path, home: &Path) -> Result<Started, InjectError> {
+async fn launch(agent: &AcpAgent, workdir: &Path, home: &Path, extra: &[&str]) -> Result<Started, InjectError> {
     let program = agent.program();
     if program.as_os_str().is_empty() {
         return Err(InjectError::message(format!("{} has no executable. {INSTALL_HINT}", agent.name)));
@@ -260,6 +305,7 @@ async fn launch(agent: &AcpAgent, workdir: &Path, home: &Path) -> Result<Started
     };
     let mut child = tokio::process::Command::new(&resolved)
         .args(&agent.args)
+        .args(extra)
         .current_dir(workdir)
         .env_clear()
         .envs(&env)
@@ -347,6 +393,13 @@ struct Open {
     started: Started,
     transcript: driver::Transcript,
     options: Vec<ConfigOption>,
+    modes: Option<SessionModes>,
+    /// Where it runs, which a restart for Turbo reopens it in.
+    workdir: PathBuf,
+    /// Its process runs with Turbo's skip-all flag.
+    turbo: bool,
+    /// Turbo was asked for and its flag would not run: the process runs without.
+    turbo_failed: bool,
 }
 
 /// A scratch directory for an agent that is only asked something: removed
@@ -375,7 +428,7 @@ pub struct Acp {
 impl Acp {
     /// The ACP agents, run on `registry`'s host.
     pub fn new(registry: Arc<InjectionRegistry>) -> Self {
-        let runs = AcpRuns::new(registry.host.clone());
+        let runs = AcpRuns::new(registry.host.clone(), registry.decoration.clone());
         let models = crate::models::AcpModels::new(runs.host.paths.clone(), runs.clone());
         Self { runs, models }
     }
@@ -386,15 +439,17 @@ impl Acp {
     }
 }
 
-/// What a fresh session of an ACP agent offered: its configuration options and
-/// optional `models.availableModels` ids.
+/// What a fresh session of an ACP agent offered: its configuration options,
+/// optional `models.availableModels` ids, and optional legacy `modes`.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct AcpOffered {
-    /// The session's configuration options (`model`, `thought_level`, …).
+    /// The session's configuration options (`model`, `thought_level`, `mode`, …).
     pub(crate) options: Vec<ConfigOption>,
     /// Optional `models.availableModels[].modelId` entries reported alongside
     /// `configOptions`, used to derive per-model effort ladders.
     pub(crate) available_models: Vec<String>,
+    /// Optional legacy top-level `modes` block.
+    pub(crate) modes: Option<SessionModes>,
 }
 
 /// The ACP agents' runs: the agent process behind each session, what each
@@ -404,6 +459,8 @@ pub(crate) struct AcpOffered {
 pub(crate) struct AcpRuns {
     /// What they run on.
     host: Arc<RunHost>,
+    /// Server-injected per-session spawn decorations (including MCP servers).
+    decoration: Arc<dyn SpawnDecoration>,
     /// The agent process behind each ACP session, keyed
     /// [`droppen_provider::RunHost::key_of`].
     acp_servers: Mutex<HashMap<String, Handle>>,
@@ -417,9 +474,10 @@ pub(crate) struct AcpRuns {
 
 impl AcpRuns {
     /// None yet, on `host`.
-    fn new(host: Arc<RunHost>) -> Arc<Self> {
+    fn new(host: Arc<RunHost>, decoration: Arc<dyn SpawnDecoration>) -> Arc<Self> {
         let runs = Arc::new(Self {
             host,
+            decoration,
             acp_servers: Mutex::new(HashMap::new()),
             acp_options: Mutex::new(HashMap::new()),
             acp_probes: Mutex::new(HashMap::new()),
@@ -595,9 +653,25 @@ impl Run for Acp {
         Box::pin(self.runs.acp_respond_permission(id, request_id, reply, by))
     }
 
+    /// A pick into or out of Turbo restarts the session's running process
+    /// with or without the agent's skip-all flag, once no turn is in flight
+    /// ([`Handle::pick`]); a pick of Turbo also tries the flag again after it
+    /// failed. With no process running, the next message starts one as it
+    /// picks.
+    fn permission_picked(&self, id: &str, permission: &str) {
+        if let Some(handle) = self.runs.acp_handle(id).filter(Handle::alive) {
+            handle.pick(permission, true);
+        }
+    }
+
     // The transcript moves out of the agent's list (`archive_acp`).
     fn archive<'a>(&'a self, gate: &'a SpawnGate, id: &'a str) -> BoxFuture<'a, Result<(), String>> {
         Box::pin(async move { self.runs.archive_acp(gate, id).await.map_err(|error| error.to_string()) })
+    }
+
+    // Move the transcript back out of the agent's `archived/` directory (`unarchive_acp`).
+    fn unarchive<'a>(&'a self, gate: &'a SpawnGate, id: &'a str) -> BoxFuture<'a, Result<(), String>> {
+        Box::pin(async move { self.runs.unarchive_acp(gate, id).await.map_err(|error| error.to_string()) })
     }
 }
 
@@ -639,7 +713,7 @@ impl AcpRuns {
         }
         let scratch = scratch("probe").map_err(|error| InjectError::Internal(error.to_string()))?;
         let offered = self.probe(agent, &scratch).await?;
-        self.remember_acp_options(&agent.id, &offered.options, &offered.available_models);
+        self.remember_acp_options(&agent.id, &offered.options, &offered.available_models, offered.modes.as_ref());
         Ok(offered)
     }
 
@@ -650,7 +724,7 @@ impl AcpRuns {
         // Only answers are read: what else the agent says is dropped as it
         // arrives rather than kept.
         started.conn.events.close();
-        let opened = tokio::time::timeout(START_TIMEOUT, started.conn.open(None, scratch.path())).await;
+        let opened = tokio::time::timeout(START_TIMEOUT, started.conn.open(None, scratch.path(), Vec::new())).await;
         let opened = match opened {
             Ok(Ok(opened)) => opened,
             failed => {
@@ -668,17 +742,25 @@ impl AcpRuns {
         Ok(AcpOffered {
             options: opened.options,
             available_models: opened.available_models,
+            modes: opened.modes,
         })
     }
 
     /// What the agent `agent` offers, as a fresh session reports it.
-    pub(crate) fn remember_acp_options(&self, agent: &str, options: &[ConfigOption], available_models: &[String]) {
-        if !options.is_empty() {
+    pub(crate) fn remember_acp_options(
+        &self,
+        agent: &str,
+        options: &[ConfigOption],
+        available_models: &[String],
+        modes: Option<&SessionModes>,
+    ) {
+        if !options.is_empty() || modes.is_some() {
             self.acp_options.lock().unwrap().insert(
                 agent.to_string(),
                 AcpOffered {
                     options: options.to_vec(),
                     available_models: available_models.to_vec(),
+                    modes: modes.cloned(),
                 },
             );
         }
@@ -845,21 +927,29 @@ impl AcpRuns {
         let message = message(text, options);
         // Checked before anything starts, against what the agent last offered:
         // a refused pick must not leave a new, empty session behind.
-        let offered = self
+        let (offered, modes) = self
             .acp_options
             .lock()
             .unwrap()
             .get(&agent.id)
-            .map(|o| o.options.clone())
+            .map(|o| (o.options.clone(), o.modes.clone()))
             .unwrap_or_default();
-        check_choice(&agent, &offered, message.model.as_deref(), message.effort.as_deref())?;
+        check_choice(
+            &agent,
+            &offered,
+            modes.as_ref(),
+            message.model.as_deref(),
+            message.effort.as_deref(),
+            message.permission.as_deref(),
+        )?;
         let name = agent.name.clone();
         let id = new_uuid();
         let (starting, delivery) = self.acp_starting(&agent, &id, message);
+        let turbo = starting.handle.wants_turbo();
         #[cfg(test)]
         self.host.step("agent placeholder", Source::Acp, Some(&id));
         permit.ungate();
-        let open = self.acp_open(&permit, &agent, &id, None, Some(cwd)).await?;
+        let open = self.acp_open(&permit, &agent, &id, None, Some(cwd), turbo).await?;
         self.acp_attach(starting, agent, &id, open);
         delivery.taken(&name).await?;
         Ok(id)
@@ -891,24 +981,39 @@ impl AcpRuns {
         let running = current.filter(Handle::takes_messages);
         // Checked before anything starts, against the session's own options
         // when it is running and what the agent last offered otherwise.
-        let offered = match &running {
-            Some(handle) => handle.options(),
+        let (offered, modes) = match &running {
+            Some(handle) => (handle.options(), handle.modes()),
             None => self
                 .acp_options
                 .lock()
                 .unwrap()
                 .get(&agent.id)
-                .map(|o| o.options.clone())
+                .map(|o| (o.options.clone(), o.modes.clone()))
                 .unwrap_or_default(),
         };
-        check_choice(&agent, &offered, message.model.as_deref(), message.effort.as_deref())?;
+        check_choice(
+            &agent,
+            &offered,
+            modes.as_ref(),
+            message.model.as_deref(),
+            message.effort.as_deref(),
+            message.permission.as_deref(),
+        )?;
         let name = agent.name.clone();
         if let Some(handle) = running {
+            // Its pick of a mode is the session's latest word on Turbo, from
+            // now: a message queued behind a turn changes Turbo before any
+            // message queued ahead of it runs.
+            if let Some(permission) = message.permission.as_deref() {
+                handle.pick(permission, false);
+            }
             let delivery = handle.deliver(message);
             permit.ungate();
             return delivery.taken(&name).await;
         }
+        // A session reopened with no pick of a mode starts without Turbo.
         let (starting, delivery) = self.acp_starting(&agent, id, message);
+        let turbo = starting.handle.wants_turbo();
         #[cfg(test)]
         self.host.step("agent placeholder", Source::Acp, Some(id));
         permit.ungate();
@@ -921,7 +1026,7 @@ impl AcpRuns {
             agent_session: header.agent_session_id.unwrap_or_else(|| id.to_string()),
             cwd: header.cwd,
         };
-        let open = self.acp_open(&permit, &agent, id, Some(recorded), None).await?;
+        let open = self.acp_open(&permit, &agent, id, Some(recorded), None, turbo).await?;
         self.acp_attach(starting, agent, id, open);
         delivery.taken(&name).await
     }
@@ -936,6 +1041,11 @@ impl AcpRuns {
         let key = self.host.key_of(Source::Acp, id);
         let mut servers = self.acp_servers.lock().unwrap();
         let handle = Handle::new(tx, &agent.id, servers.get(&key));
+        // The message's pick of a mode decides whether the process starts in
+        // Turbo; a session reopened with no pick starts without it.
+        if let Some(permission) = message.permission.as_deref() {
+            handle.pick(permission, false);
+        }
         let delivery = handle.deliver(message);
         let replaced = servers.insert(key, handle.clone());
         drop(servers);
@@ -1019,25 +1129,50 @@ impl AcpRuns {
         Ok(())
     }
 
+    /// Restore an archived ACP transcript back into its agent directory so it
+    /// returns to the active session list.
+    pub(crate) async fn unarchive_acp(&self, gate: &SpawnGate, id: &str) -> Result<(), droppen_sessions::archive::ArchiveError> {
+        use droppen_sessions::archive::ArchiveError;
+        let _permit = gate.permit().await;
+        let transcripts = AcpTranscripts::of(&self.host.paths);
+        let (agent_id, archived_file) = transcripts
+            .locate_archived(id)
+            .await
+            .ok_or_else(|| ArchiveError("ACP session is not archived".to_string()))?;
+        let dest = transcripts.dir().join(&agent_id).join(format!("{id}.jsonl"));
+        if tokio::fs::try_exists(&dest).await.unwrap_or(false) {
+            return Err(ArchiveError("ACP session is already active".to_string()));
+        }
+        tokio::fs::rename(&archived_file, &dest)
+            .await
+            .map_err(|error| ArchiveError(format!("cannot unarchive the ACP session: {error}")))?;
+        Ok(())
+    }
+
     /// Start `agent` for the session `id` and open it: a new one in `cwd`, or
     /// the `recorded` one, reopened where it ran with `session/load`. Not under
     /// the spawn gate: this is what can take as long as [`START_TIMEOUT`].
-    async fn acp_open(&self, permit: &SpawnPermit<'_>, agent: &AcpAgent, id: &str, recorded: Option<Recorded>, cwd: Option<&str>) -> Result<Open, InjectError> {
+    ///
+    /// With `turbo`, and a skip-all flag known for the agent, its process runs
+    /// with that flag; one that will not start with it is started without, and
+    /// the transcript says so ([`crate::turbo`]).
+    async fn acp_open(&self, permit: &SpawnPermit<'_>, agent: &AcpAgent, id: &str, recorded: Option<Recorded>, cwd: Option<&str>, turbo: bool) -> Result<Open, InjectError> {
         // A session that exists ran somewhere; that is where it is reopened,
         // whatever directory the request names.
         let workdir = session_workdir(&self.host.paths, recorded.as_ref().and_then(|recorded| recorded.cwd.as_deref()).or(cwd));
-        let mut started = start(agent, &workdir, &self.host.paths.home, permit).await?;
-        #[cfg(test)]
-        self.host.step("agent started", Source::Acp, Some(id));
         let reopen = recorded.as_ref().map(|recorded| recorded.agent_session.as_str());
-        let opened = match tokio::time::timeout(START_TIMEOUT, started.conn.open(reopen, &workdir)).await {
-            Ok(Ok(opened)) => opened,
-            failed => {
-                let reason = match failed {
-                    Ok(Err(error)) => error.to_string(),
-                    _ => format!("{} did not open the session in time", agent.name),
-                };
-                return Err(started.fail(self, agent, reason).await);
+        let skip = turbo.then(|| turbo::skip(agent)).flatten();
+        let (started, opened, turbo_failed) = match skip {
+            Some(skip) => match self.start_and_open(permit, agent, id, &workdir, reopen, skip.args).await {
+                Ok((started, opened)) => (started, opened, None),
+                Err(error) => {
+                    let (started, opened) = self.start_and_open(permit, agent, id, &workdir, reopen, &[]).await?;
+                    (started, opened, Some(error.to_string()))
+                }
+            },
+            None => {
+                let (started, opened) = self.start_and_open(permit, agent, id, &workdir, reopen, &[]).await?;
+                (started, opened, None)
             }
         };
         let file = match recorded {
@@ -1046,7 +1181,7 @@ impl AcpRuns {
                 // A new session's options say what a fresh one starts on — the
                 // defaults the composer offers. A reopened one's say what *it*
                 // was switched to, which is nobody else's default.
-                self.remember_acp_options(&agent.id, &opened.options, &opened.available_models);
+                self.remember_acp_options(&agent.id, &opened.options, &opened.available_models, opened.modes.as_ref());
                 let dir = AcpTranscripts::of(&self.host.paths).agent_dir(&agent.id).ok_or_else(|| InjectError::Internal(format!("unusable agent id {}", agent.id)))?;
                 tokio::fs::create_dir_all(&dir)
                     .await
@@ -1079,12 +1214,54 @@ impl AcpRuns {
             records.extend(translator.flush());
             transcript.append(&records).await;
         }
+        let on = skip.is_some() && turbo_failed.is_none();
+        let mut said = Vec::new();
+        if let Some(skip) = skip {
+            let flag = skip.args.join(" ");
+            if let Some(error) = &turbo_failed {
+                said.push(Record::Error { message: &driver::turbo_failed(&self.redact_acp(agent, error), &flag) }.stamped());
+            }
+            // Turbo's mode is set once the first message is taken ([`Driver::configure`]).
+            said.push(Record::Turbo { on, flag: &flag, mode: on.then_some(skip.mode) }.stamped());
+        }
+        transcript.append(&said).await;
         Ok(Open {
             agent_session: opened.id,
             started,
             transcript,
             options: opened.options,
+            modes: opened.modes,
+            workdir,
+            turbo: on,
+            turbo_failed: turbo_failed.is_some(),
         })
+    }
+
+    /// Start `agent` for the session `id` with `extra` arguments, and open it:
+    /// a new one in `workdir`, or `reopen`, reloaded.
+    async fn start_and_open(
+        &self,
+        permit: &SpawnPermit<'_>,
+        agent: &AcpAgent,
+        id: &str,
+        workdir: &Path,
+        reopen: Option<&str>,
+        extra: &[&str],
+    ) -> Result<(Started, conn::Opened), InjectError> {
+        let mut started = start(agent, workdir, &self.host.paths.home, permit, extra).await?;
+        #[cfg(test)]
+        self.host.step("agent started", Source::Acp, Some(id));
+        let mcp_servers = self.decoration.mcp_servers(Source::Acp, id).await;
+        match tokio::time::timeout(START_TIMEOUT, started.conn.open(reopen, workdir, mcp_servers)).await {
+            Ok(Ok(opened)) => Ok((started, opened)),
+            failed => {
+                let reason = match failed {
+                    Ok(Err(error)) => error.to_string(),
+                    _ => format!("{} did not open the session in time", agent.name),
+                };
+                Err(started.fail(self, agent, reason).await)
+            }
+        }
     }
 
     /// Give the session `id`'s started agent its driver, on the handle
@@ -1099,10 +1276,15 @@ impl AcpRuns {
             started: Started { process, stderr, client, conn },
             transcript,
             options,
+            modes,
+            workdir,
+            turbo,
+            turbo_failed,
         } = open;
         let (perm_tx, perm_rx) = mpsc::unbounded_channel();
         client.attach_permissions(perm_tx);
-        let driver = Driver {
+        let offered = turbo::skip(&agent).is_some();
+        let mut driver = Driver {
             runs: self.clone(),
             agent,
             id: id.to_string(),
@@ -1113,7 +1295,7 @@ impl AcpRuns {
             stderr,
             transcript,
             translator: Translator::default(),
-            state: State::opened(options, starting.handle.injection()),
+            state: State::opened(options, modes, starting.handle.injection()).with_turbo(turbo, offered),
             shared: starting.handle.shared(),
             rx,
             perm_rx,
@@ -1123,7 +1305,12 @@ impl AcpRuns {
             interrupted: false,
             interrupt_since: None,
             recorded_choice: None,
+            workdir,
+            word: starting.handle.turbo_word(),
         };
+        if turbo_failed {
+            driver.turbo_unavailable();
+        }
         tokio::spawn(driver.run());
     }
 }
@@ -1201,13 +1388,17 @@ mod tests {
             }
         )
         .is_ok());
+        assert!(check_options(
+            agent,
+            &SendOptions {
+                permission: Some("auto".into()),
+                ..SendOptions::default()
+            }
+        )
+        .is_ok());
         for refused in [
             SendOptions {
                 account: AccountChoice::Account("a".into()),
-                ..SendOptions::default()
-            },
-            SendOptions {
-                permission: Some("auto".into()),
                 ..SendOptions::default()
             },
             SendOptions {
@@ -1228,30 +1419,52 @@ mod tests {
              "options": [{"value": "a:x", "name": "X"}, {"value": "a:y", "name": "Y"}]},
             {"id": "reasoning_effort", "name": "Effort", "category": "thought_level", "type": "select", "currentValue": "auto",
              "options": [{"value": "auto", "name": "Auto"}, {"value": "high", "name": "High"}]},
+            {"id": "mode", "name": "Mode", "category": "mode", "type": "select", "currentValue": "default",
+             "options": [{"value": "default", "name": "Default"}, {"value": "accept-edits", "name": "Accept edits"}]},
         ]}));
-        assert!(check_choice(agent, &offered, Some("a:y"), Some("high")).is_ok());
-        assert!(check_choice(agent, &offered, None, None).is_ok());
-        assert!(check_choice(agent, &offered, Some("a:z"), None).is_err());
-        assert!(check_choice(agent, &offered, None, Some("ultra")).is_err());
+        assert!(check_choice(agent, &offered, None, Some("a:y"), Some("high"), Some("accept-edits")).is_ok());
+        assert!(check_choice(agent, &offered, None, None, None, None).is_ok());
+        assert!(check_choice(agent, &offered, None, Some("a:z"), None, None).is_err());
+        assert!(check_choice(agent, &offered, None, None, Some("ultra"), None).is_err());
+        assert!(check_choice(agent, &offered, None, None, None, Some("nope")).is_err());
         assert!(
-            check_choice(agent, &[], Some("anything"), Some("goes")).is_ok(),
+            check_choice(agent, &[], None, Some("anything"), Some("goes"), Some("anything")).is_ok(),
             "unknown yet: the agent answers"
         );
         let model_only = &offered[..1];
-        let refused = check_choice(agent, model_only, None, Some("high")).expect_err("no effort to choose");
+        let refused = check_choice(agent, model_only, None, None, Some("high"), None).expect_err("no effort to choose");
         assert!(refused.to_string().contains("offers no effort"), "{refused}");
+        let refused_mode = check_choice(agent, model_only, None, None, None, Some("auto")).expect_err("no mode to choose");
+        assert!(refused_mode.to_string().contains("offers no permission mode"), "{refused_mode}");
+        // Legacy `modes` fallback works when `configOptions` has no `mode`.
+        let legacy = crate::protocol::session_modes(&json!({
+            "modes": {"currentModeId": "default", "availableModes": [{"id": "default", "name": "Default"}, {"id": "plan", "name": "Plan"}]}
+        }));
+        assert!(check_choice(agent, model_only, legacy.as_ref(), None, None, Some("plan")).is_ok());
+        let refused_legacy = check_choice(agent, model_only, legacy.as_ref(), None, None, Some("auto")).expect_err("not in legacy modes");
+        assert!(refused_legacy.to_string().contains("has no permission mode \"auto\""), "{refused_legacy}");
+        assert!(check_choice(agent, &[], legacy.as_ref(), None, None, Some("plan")).is_ok());
+        assert!(check_choice(agent, &[], legacy.as_ref(), None, None, Some("bad")).is_err());
+        // Turbo only where a skip-all flag is known for the agent, whatever it
+        // publishes, and asked before anything is known.
+        let no_turbo = check_choice(agent, &offered, None, None, None, Some("turbo")).expect_err("no flag known for it");
+        assert!(no_turbo.to_string().contains("has no Turbo"), "{no_turbo}");
+        assert!(check_choice(agent, &[], None, None, None, Some("turbo")).is_err());
+        let agy = &AcpAgent { id: "agy".into(), command: "agy".into(), ..agent.clone() };
+        assert!(check_choice(agy, &offered, None, None, None, Some("turbo")).is_ok());
+        assert!(check_choice(agy, &[], None, None, None, Some("turbo")).is_ok());
         // Switching away from a model with no effort ladder to another model
         // defers effort validation until `Driver::configure` receives the new
         // model's updated `configOptions`.
         assert!(
-            check_choice(agent, model_only, Some("a:y"), Some("high")).is_ok(),
+            check_choice(agent, model_only, None, Some("a:y"), Some("high"), None).is_ok(),
             "switching model may unlock thought_level"
         );
         // Switching to another model with an effort not on the *previous*
         // model's ladder is also deferred to `Driver::configure`.
-        assert!(check_choice(agent, &offered, Some("a:y"), Some("xhigh")).is_ok());
+        assert!(check_choice(agent, &offered, None, Some("a:y"), Some("xhigh"), None).is_ok());
         // Keeping the current model still rejects unknown efforts upfront.
-        assert!(check_choice(agent, &offered, Some("a:x"), Some("xhigh")).is_err());
+        assert!(check_choice(agent, &offered, None, Some("a:x"), Some("xhigh"), None).is_err());
     }
 
     #[test]
@@ -1954,7 +2167,7 @@ mod tests {
             lines[1..],
             [
                 r#"{"text":"hi there","images":[],"files":[],"type":"user","timestamp":"<timestamp>"}"#,
-                r#"{"model":"fake:small","effort":"auto","type":"config","timestamp":"<timestamp>"}"#,
+                r#"{"model":"fake:small","effort":"auto","permission":"default","type":"config","timestamp":"<timestamp>"}"#,
                 r#"{"kind":"thinking","text":"Thinking about ","type":"delta","timestamp":"<timestamp>"}"#,
                 r#"{"kind":"thinking","text":"hi there","type":"delta","timestamp":"<timestamp>"}"#,
                 r#"{"text":"Thinking about hi there","type":"thinking","timestamp":"<timestamp>"}"#,
@@ -1984,7 +2197,7 @@ mod tests {
             transcript_lines(&state.paths, &id).await[1..3],
             [
                 r#"{"text":"see these","images":["/u/a.png"],"files":["/u/notes.txt","/u/b c.md"],"type":"user","timestamp":"<timestamp>"}"#,
-                r#"{"model":null,"effort":"auto","type":"config","timestamp":"<timestamp>"}"#,
+                r#"{"model":null,"effort":"auto","permission":"default","type":"config","timestamp":"<timestamp>"}"#,
             ]
         );
     }
@@ -2018,7 +2231,7 @@ mod tests {
             transcript_lines(&state.paths, &id).await[1..],
             [
                 r#"{"text":"fail","images":[],"files":[],"type":"user","timestamp":"<timestamp>"}"#,
-                r#"{"model":"fake:small","effort":"auto","type":"config","timestamp":"<timestamp>"}"#,
+                r#"{"model":"fake:small","effort":"auto","permission":"default","type":"config","timestamp":"<timestamp>"}"#,
                 r#"{"kind":"text","text":"Trying","type":"delta","timestamp":"<timestamp>"}"#,
                 r#"{"text":"Trying","type":"assistant","timestamp":"<timestamp>"}"#,
                 r#"{"message":"the model is unavailable","type":"error","timestamp":"<timestamp>"}"#,

@@ -225,7 +225,7 @@ export function Composer({
 
   // The models offered are the ones the account this session is *bound to* may
   // run — the same value `ComposerQuota` below is given, for the same reason.
-  const choice = useComposerChoice(source, id, detail.cliChoice, detail.account?.id ?? null, undefined, detail.summary.acpAgent);
+  const choice = useComposerChoice(source, id, detail.cliChoice, detail.account?.id ?? null, undefined, detail.summary.acpAgent, detail.summary.resident?.turbo ?? null);
   const { activeModel, activeEffort, activePermission } = choice;
   // Without the machine's own state (`useMachineStateIn`) what the session
   // last ran with is not known, and the choice above stands on the defaults.
@@ -280,8 +280,8 @@ export function Composer({
             text: message.text,
             ...(message.images?.length ? { images: message.images } : {}),
             ...(message.files?.length ? { files: message.files } : {}),
-            // Omitted when empty: an ACP agent may choose its own model and has no
-            // permission modes, and refuses a message that names either.
+            // Omitted when empty: an ACP agent may choose its own model or publish
+            // no permission modes, and refuses a message that names an unsupported value.
             ...(activeModel.id ? { model: activeModel.id } : {}),
             // Omitted, not null: a model with no effort ladder refuses `--effort`
             // outright, and the flag is only built when a value is present.

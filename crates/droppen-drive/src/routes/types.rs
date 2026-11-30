@@ -303,7 +303,7 @@ pub enum AnswerValue {
 
 impl AnswerValue {
     /// The answer as the CLI takes it.
-    pub(super) fn joined(&self) -> String {
+    pub(crate) fn joined(&self) -> String {
         match self {
             AnswerValue::One(text) => text.trim().to_string(),
             AnswerValue::Many(choices) => questions::join_choices(choices),

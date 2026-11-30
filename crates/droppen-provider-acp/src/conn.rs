@@ -22,9 +22,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use agent_client_protocol_schema::v1::{
-    CancelNotification, ClientCapabilities, CloseSessionRequest, ContentBlock, Error as RpcError, FileSystemCapabilities, Implementation,
-    InitializeRequest, JsonRpcMessage, LoadSessionRequest, NewSessionRequest, Notification, PromptRequest, Request, RequestId,
-    SetSessionConfigOptionRequest, AGENT_METHOD_NAMES,
+    CancelNotification, ClientCapabilities, CloseSessionRequest, ContentBlock, EnvVariable, Error as RpcError, FileSystemCapabilities,
+    Implementation, InitializeRequest, JsonRpcMessage, LoadSessionRequest, McpServer, McpServerStdio, NewSessionRequest, Notification,
+    PromptRequest, Request, RequestId, SetSessionConfigOptionRequest, SetSessionModeRequest, AGENT_METHOD_NAMES,
 };
 use agent_client_protocol_schema::ProtocolVersion;
 use serde::Serialize;
@@ -35,7 +35,7 @@ use tokio::sync::{mpsc, oneshot};
 
 use super::client::Client;
 use super::{absolute, InjectError, Replay};
-use crate::protocol::{available_model_ids, config_options, ConfigOption, InitializeResponse, PromptCapabilities, PromptResponse, SessionNotification};
+use crate::protocol::{available_model_ids, config_options, session_modes, ConfigOption, InitializeResponse, PromptCapabilities, PromptResponse, SessionModes, SessionNotification};
 
 /// How long a write to the agent's stdin may block.
 const WRITE_TIMEOUT: std::time::Duration = if cfg!(test) {
@@ -120,6 +120,8 @@ pub(super) struct Opened {
     /// Legacy `models.availableModels[].modelId` entries, when the agent reports
     /// them alongside `configOptions` (used to infer per-model effort ladders).
     pub(super) available_models: Vec<String>,
+    /// Legacy top-level `modes` block, when the agent reports one.
+    pub(super) modes: Option<SessionModes>,
 }
 
 /// One agent's connection.
@@ -214,13 +216,31 @@ impl Conn {
         self.prompt_capabilities.clone()
     }
 
-    /// Initialize, then create or reopen the session.
-    pub(super) async fn open(&mut self, id: Option<&str>, workdir: &Path) -> Result<Opened, InjectError> {
+    /// Initialize, then create or reopen the session, attaching any host MCP servers.
+    pub(super) async fn open(
+        &mut self,
+        id: Option<&str>,
+        workdir: &Path,
+        mcp_servers: Vec<droppen_provider::StdioMcpServer>,
+    ) -> Result<Opened, InjectError> {
         let init = self.initialize().await?;
         let cwd = absolute(workdir);
+        let wire_mcp: Vec<McpServer> = mcp_servers
+            .into_iter()
+            .map(|server| {
+                let env: Vec<EnvVariable> = server
+                    .env
+                    .into_iter()
+                    .map(|(name, value)| EnvVariable::new(name, value))
+                    .collect();
+                McpServer::Stdio(McpServerStdio::new(server.name, server.command).args(server.args).env(env))
+            })
+            .collect();
         match id {
             None => {
-                let created = self.call(AGENT_METHOD_NAMES.session_new, NewSessionRequest::new(cwd)).await?;
+                let created = self
+                    .call(AGENT_METHOD_NAMES.session_new, NewSessionRequest::new(cwd).mcp_servers(wire_mcp))
+                    .await?;
                 let id = created["sessionId"]
                     .as_str()
                     .filter(|id| crate::sessions::valid_id(id))
@@ -230,13 +250,19 @@ impl Conn {
                     replay: Vec::new(),
                     options: config_options(&created),
                     available_models: available_model_ids(&created),
+                    modes: session_modes(&created),
                 })
             }
             Some(id) => {
                 if init["agentCapabilities"]["loadSession"].as_bool() != Some(true) {
                     return Err(InjectError::message("this agent cannot reopen a session"));
                 }
-                let loaded = self.call(AGENT_METHOD_NAMES.session_load, LoadSessionRequest::new(id.to_owned(), cwd)).await?;
+                let loaded = self
+                    .call(
+                        AGENT_METHOD_NAMES.session_load,
+                        LoadSessionRequest::new(id.to_owned(), cwd).mcp_servers(wire_mcp),
+                    )
+                    .await?;
                 // Every update the replay sent was read before the answer
                 // that ended it, so it is already on the channel.
                 let mut replayed = Vec::new();
@@ -252,6 +278,7 @@ impl Conn {
                     replay: replayed,
                     options: config_options(&loaded),
                     available_models: available_model_ids(&loaded),
+                    modes: session_modes(&loaded),
                 })
             }
         }
@@ -266,6 +293,16 @@ impl Conn {
             )
             .await?;
         Ok(config_options(&answer))
+    }
+
+    /// Set the session's mode via the legacy `session/set_mode` method.
+    pub(super) async fn set_mode(&self, id: &str, mode_id: &str) -> Result<(), InjectError> {
+        self.call(
+            AGENT_METHOD_NAMES.session_set_mode,
+            SetSessionModeRequest::new(id.to_owned(), mode_id.to_owned()),
+        )
+        .await?;
+        Ok(())
     }
 
     /// Forget a session, where the agent can: what a probe opened only to read

@@ -145,9 +145,18 @@ impl RemoteHandApp {
                 }
             }
         });
-        let auth = droppen_auth::Auth::new(&paths, &instance, &auth_settings, false, Arc::new(NotifyTokens));
+        let auth = droppen_auth::Auth::new(
+            &paths,
+            &instance,
+            &auth_settings,
+            false,
+            Arc::new(NotifyTokens),
+            Arc::new(AgentsTokens),
+        );
         let logins = logins();
         let drive = droppen_drive::Drive::new(paths.clone(), &instance, auth, transcript_sources(), register_providers, logins.clone(), NotifyDecoration::new(paths.clone(), instance.as_ref().clone()));
+        drive.agents.configure(&config.app.agents);
+        drive.agent_status.configure(&config.app.agents);
         let feeds = FeedRegistry::new();
         let global = GlobalFeed::new();
         // A session's driver changes things no file shows — an automatic
@@ -155,9 +164,16 @@ impl RemoteHandApp {
         // two feeds that would otherwise only notice on their next poll.
         let refresh = droppen_http::refresh::Refresh::new(global.clone());
         drive.injections.host.attach_listeners(feeds.clone(), refresh.clone());
-        drive.injections.host.attach_alerts(Arc::new(PushAlerts {
-            transcripts: drive.transcripts.clone(),
-        }));
+        // The phone's alerts, untouched, with the agent bus's status receipts
+        // beside them: a session that stops tells the sessions watching it.
+        drive.injections.host.attach_alerts(droppen_drive::agents::status::alerts(
+            Arc::new(PushAlerts {
+                transcripts: drive.transcripts.clone(),
+            }),
+            &drive,
+        ));
+        // Exits and long waits raise no alert; they are looked for.
+        droppen_drive::agents::status::watch(&drive, cancel.clone());
         // Found once, here: an entry that registers no ACP provider fails
         // to start rather than on the first request for an agent.
         let acp_agents = droppen_provider_acp::agents::AcpAgentState::new(drive.providers.clone())
@@ -831,6 +847,29 @@ impl droppen_auth::NotifyCredential for NotifyTokens {
     }
 }
 
+/// `/api/agents/*`'s loopback session capability as [`droppen_drive::agents`]
+/// checks it, carried to handlers inside [`droppen_http::identity::AgentsGrant`].
+pub(crate) struct AgentsTokens;
+
+impl droppen_auth::AgentsCredential for AgentsTokens {
+    fn is_agents_request(&self, method: &gotcha::axum::http::Method, path: &str) -> bool {
+        droppen_drive::agents::is_agents_request(method, path)
+    }
+
+    fn caller<'a>(
+        &'a self,
+        paths: &'a Paths,
+        instance: &'a str,
+        headers: &'a gotcha::axum::http::HeaderMap,
+    ) -> futures_util::future::BoxFuture<'a, Option<droppen_http::identity::AgentsGrant>> {
+        Box::pin(async move {
+            droppen_drive::agents::caller(paths, instance, headers)
+                .await
+                .map(droppen_http::identity::AgentsGrant::new)
+        })
+    }
+}
+
 /// The notify channel, as a claude spawn's environment gains it: the
 /// `droppen-notify` program on its `PATH`, this server's address and a token
 /// for the session, when the channel is on (see [`droppen_notify::notify::inject`]).
@@ -851,6 +890,24 @@ impl NotifyDecoration {
 impl droppen_provider::SpawnDecoration for NotifyDecoration {
     fn decorate<'a>(&'a self, source: Source, id: &'a str, env: &'a mut droppen_base::process_env::Env) -> futures_util::future::BoxFuture<'a, ()> {
         Box::pin(droppen_notify::notify::inject::decorate(&self.paths, &self.instance, source, id, env))
+    }
+
+    fn mcp_servers<'a>(&'a self, source: Source, id: &'a str) -> futures_util::future::BoxFuture<'a, Vec<droppen_provider::StdioMcpServer>> {
+        Box::pin(async move {
+            droppen_drive::agents::mcp_server_for(&self.paths, &self.instance, source, id)
+                .await
+                .into_iter()
+                .collect()
+        })
+    }
+
+    fn pending_mcp_servers<'a>(&'a self, _source: Source) -> futures_util::future::BoxFuture<'a, Vec<droppen_provider::StdioMcpServer>> {
+        Box::pin(async move {
+            droppen_drive::agents::pending_mcp_server_for(&self.paths, &self.instance)
+                .await
+                .into_iter()
+                .collect()
+        })
     }
 }
 
