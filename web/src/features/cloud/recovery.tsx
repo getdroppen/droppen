@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { CheckIcon, CircleNotchIcon, CopyIcon } from "@phosphor-icons/react";
 import { useCopy } from "@/lib/clipboard";
+import { isImeKeydown } from "@/lib/ime";
 import { mnemonicCompletions } from "@/lib/e2e";
 import { formatExactTime } from "@/lib/format";
 import { AccountError, type CloudAccount } from "@/lib/hub/account";
@@ -30,6 +31,9 @@ export function RecoveryWords({ words, title: titled, onDone }: { words: string[
   const [step, setStep] = useState<"show" | "check">("show");
   const positions = useMemo(() => pickChallenge(words.length), [words]);
   const [answers, setAnswers] = useState<string[]>(() => positions.map(() => ""));
+  // Which answers have been left (or pressed Enter on): a mismatch is said
+  // only then, never under a word still being typed.
+  const [left, setLeft] = useState<boolean[]>(() => positions.map(() => false));
   const right = challengeAnswers(words, positions, answers);
   const passed = right.every(Boolean);
 
@@ -70,18 +74,28 @@ export function RecoveryWords({ words, title: titled, onDone }: { words: string[
           e.preventDefault();
           if (passed) onDone();
         }}
+        // Enter with an answer wrong submits nothing (the button is disabled),
+        // so it says which one instead.
+        onKeyDown={(e) => {
+          if (e.key === "Enter" && !isImeKeydown(e) && !passed) setLeft(positions.map(() => true));
+        }}
       >
         <Panel title={confirmTitle}>
           <p className="text-xs leading-5 text-muted">{t("To check you have them, type these words from your list:")}</p>
           {positions.map((p, i) => {
-            const wrong = answers[i]!.trim() !== "" && !right[i];
+            const wrong = left[i]! && answers[i]!.trim() !== "" && !right[i];
             return (
               <div key={p} className="flex flex-col gap-1">
                 <label className="flex items-center gap-2">
                   <span className="w-16 shrink-0 font-mono text-2xs text-faint">{t("word {{n}}", { n: p + 1 })}</span>
                   <input
                     value={answers[i]}
-                    onChange={(e) => setAnswers((a) => a.map((x, j) => (j === i ? e.target.value : x)))}
+                    onChange={(e) => {
+                      setAnswers((a) => a.map((x, j) => (j === i ? e.target.value : x)));
+                      // Typing again is a new attempt: judged when it is left.
+                      setLeft((l) => l.map((x, j) => (j === i ? false : x)));
+                    }}
+                    onBlur={() => setLeft((l) => l.map((x, j) => (j === i ? true : x)))}
                     autoComplete="off"
                     autoCapitalize="none"
                     spellCheck={false}

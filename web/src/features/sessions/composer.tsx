@@ -57,6 +57,8 @@ import {
 import { useOutboxResolution } from "@/features/sessions/use-outbox-resolution";
 import { externalSendBlock } from "@/features/sessions/send-block";
 import { ContinueOnAccountButton, looksLikeLoginFailure, type OpenSession } from "@/features/sessions/continue-on-account";
+import { agentsSearch } from "@/features/settings/agents/agents-tabs";
+import { MachineLink } from "@/app/machine-route";
 import { activeRests } from "@/features/accounts/account-rest";
 import { accountsForProvider, localLoginOf, localLoginSignedOut, useAccounts } from "@/features/accounts/use-accounts";
 import type { DraftStore } from "@/features/sessions/stream-draft";
@@ -422,20 +424,22 @@ export function Composer({
   const failed = injectionFailurePausesQueue(detail.injection);
   // A message that failed on the local login, while that login is signed out or
   // resting (or the failure says it was the credential): the session cannot go
-  // on as it is, so the failure line offers to carry it onto an account.
+  // on as it is, so the failure line offers to carry it onto an account — or,
+  // with no account stored yet, the way to add one.
   const { data: accountList } = useAccounts();
   const claudeAccounts = accountsForProvider(accountList?.accounts ?? [], "claude");
   const localLogin = localLoginOf(accountList, "claude");
-  const continueOffered =
+  const localLoginStuck =
     failed &&
     !!onOpenSession &&
     source === "claude" &&
     detail.claudeRoot === "local" &&
     detail.summary.scope === "owned" &&
-    claudeAccounts.length > 0 &&
     (looksLikeLoginFailure(detail.injection?.error) ||
       activeRests(localLogin ?? undefined).length > 0 ||
       (localLoginSignedOut(localLogin) && !detail.injection?.error?.includes("error_during_execution")));
+  const continueOffered = localLoginStuck && claudeAccounts.length > 0;
+  const addAccountOffered = localLoginStuck && !!accountList && claudeAccounts.length === 0;
   // An actual failure pauses the queue so it can be reviewed. A user interrupt
   // does not: abandoning the current turn is often done specifically so the
   // correction already queued behind it can run. A POST refusal still pauses,
@@ -668,6 +672,16 @@ export function Composer({
         >
           {t("send failed:")} {detail.injection.error}
           {continueOffered && <ContinueOnAccountButton id={id} onOpenSession={onOpenSession} />}
+          {addAccountOffered && (
+            <span data-add-account="">
+              {" — "}
+              {t("or add an account")}
+              {" · "}
+              <MachineLink to="/settings" search={agentsSearch("claude")} className="underline hover:text-fg">
+                {t("Settings")}
+              </MachineLink>
+            </span>
+          )}
         </div>
       )}
       {sendRefused && (

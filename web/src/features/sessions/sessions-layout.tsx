@@ -902,7 +902,9 @@ function SessionsPanel({ detailOpen, unified, devices }: { detailOpen: boolean; 
             </div>
           )}
           {model && rows.length === 0 && (
-            <div className="p-3 text-2xs text-faint">{q.trim() ? t("no sessions match") : t("no sessions yet")}</div>
+            // "Yet" only when nothing narrows the list: a filter or a device
+            // pick that matches nothing is not an empty device.
+            <div className="p-3 text-2xs text-faint">{q.trim() || (unified && shown !== "all") ? t("no sessions match") : t("no sessions yet")}</div>
           )}
         </div>
       </Panel>
