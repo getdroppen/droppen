@@ -18,7 +18,7 @@ const LINES: readonly CopyRow[] = [
   [
     "A technical description for anyone who wants to verify our claims: who holds which key, how your devices agree on which devices belong to your account, what our servers can and cannot see, and what each of them could still do if it were malicious or compelled. It describes what Droppen does today; the parts that are not live yet, or still in testing, are marked as such.",
     "本文是一份技术说明，供希望核实我们各项声明的读者参阅：每把钥匙由谁持有；你的设备如何就哪些设备属于这个账户达成一致；我们的服务器能看到什么、看不到什么；以及这些服务器一旦作恶或被强迫，各自仍能做什么。本文描述 Droppen 当前的做法；尚未启用或仍在测试的部分均已标明。",
-    "本文是一份技術說明，供希望核實我們各項聲明的讀者參閱：每把金鑰由誰持有；你的裝置如何就哪些裝置屬於這個帳戶達成一致；我們的伺服器能看到什麼、看不到什麼；以及這些伺服器一旦作惡或遭到強迫，各自仍能做什麼。本文描述 Droppen 目前的做法；尚未啟用或仍在測試的部分均已標明。",
+    "本文是一份技術說明，供希望核實我們各項聲明的讀者參閱：每把金鑰由誰持有；你的裝置如何就哪些裝置屬於這個帳號達成一致；我們的伺服器能看到什麼、看不到什麼；以及這些伺服器一旦作惡或遭到強迫，各自仍能做什麼。本文描述 Droppen 目前的做法；尚未啟用或仍在測試的部分均已標明。",
     "私たちの主張を検証したい方のための技術資料です。どの鍵を誰が持つのか、あなたのデバイスがアカウントに属するデバイスについてどのように合意するのか、私たちのサーバーに何が見え何が見えないのか、そしてサーバーが悪意を持った場合や強制された場合に、それぞれ何ができるのかを扱います。記載しているのは Droppen の現在の実装です。まだ有効になっていない部分やテスト中の部分は、その旨を明記しています。",
   ],
   [
@@ -210,7 +210,7 @@ const LINES: readonly CopyRow[] = [
   [
     "Droppen runs Claude Code and Codex on your devices that run AI (in the protocol, hosts), and your browsers and phones control them over channels encrypted end to end. Droppen Hub, at droppen.app, keeps your account, the device chain and the encrypted copies; whoever runs it also deploys the web app at my.droppen.app. Droppen relays pass a channel's ciphertext on; Droppen Hub carries no channel (Hub). Neither holds a key that can decrypt anything. Droppen Hub is not open source: lines that rest on its own behaviour or policy are marked (Hub).",
     "Claude Code 和 Codex 运行在你的可运行 AI 的设备上（协议中称为 host），你的浏览器和手机通过端到端加密的通道控制它们。Droppen Hub（droppen.app）保管你的账户、设备链和加密副本；my.droppen.app 上的网页版也由它的运营者部署。通道中的密文由 Droppen 中继转发，Droppen Hub 不承载任何通道（Hub）。两者都不持有任何能解密的钥匙。Droppen Hub 不开源：依赖其自身行为或策略的说法，均标注（Hub）。",
-    "Claude Code 和 Codex 在你的可執行 AI 的裝置上執行（協定中稱為 host），你的瀏覽器和手機透過端對端加密的通道控制它們。Droppen Hub（droppen.app）保管你的帳戶、裝置鏈和加密副本；my.droppen.app 上的網頁版也由它的營運者部署。通道中的密文由 Droppen 中繼轉送，Droppen Hub 不承載任何通道（Hub）。兩者都不持有任何能解密的金鑰。Droppen Hub 不開源：依賴其自身行為或政策的說法，均標註（Hub）。",
+    "Claude Code 和 Codex 在你的可執行 AI 的裝置上執行（協定中稱為 host），你的瀏覽器和手機透過端對端加密的通道控制它們。Droppen Hub（droppen.app）保管你的帳號、裝置鏈和加密副本；my.droppen.app 上的網頁版也由它的營運者部署。通道中的密文由 Droppen 中繼轉送，Droppen Hub 不承載任何通道（Hub）。兩者都不持有任何能解密的金鑰。Droppen Hub 不開源：依賴其自身行為或政策的說法，均標註（Hub）。",
     "Claude Code と Codex は、AI を実行できるあなたのデバイス（プロトコル上は host）で動き、ブラウザやスマホはエンドツーエンドで暗号化されたチャネルでそれを操作します。Droppen Hub（droppen.app）はアカウント、デバイスチェーン、暗号化コピーを預かります。my.droppen.app のウェブアプリも、その運営者がデプロイします。チャネルの暗号文は Droppen 中継が渡し、Droppen Hub はチャネルを運びません（Hub）。どちらも、何かを復号できる鍵は持っていません。Droppen Hub はソースコードを公開していないため、その振る舞いや方針に依る記述には（Hub）と記しています。",
   ],
   [
@@ -228,7 +228,7 @@ const LINES: readonly CopyRow[] = [
   [
     "**Your account** (Hub):\n- the e-mail address and whether it is verified\n- a password hash or your passkeys' public keys\n- which provider made each (from its AAGUID) and the name you gave it\n- the plan and the invite it came with\n- the usage it is counted on (bytes stored and transferred)",
     "**你的账户**（Hub）：\n- 邮箱地址和是否已验证\n- 密码哈希或通行密钥的公钥\n- 每把通行密钥的提供方（由其 AAGUID 得出），以及你为它设置的名称\n- 套餐和注册时使用的邀请码\n- 计费所依据的用量（存储与传输的字节数）",
-    "**你的帳戶**（Hub）：\n- 電子郵件地址和是否已驗證\n- 密碼雜湊或通行金鑰的公鑰\n- 每把通行金鑰的提供者（由其 AAGUID 得出），以及你為它設定的名稱\n- 方案和註冊時使用的邀請碼\n- 計費所依據的用量（儲存與傳輸的位元組數）",
+    "**你的帳號**（Hub）：\n- 電子郵件地址和是否已驗證\n- 密碼雜湊或通行金鑰的公鑰\n- 每把通行金鑰的提供者（由其 AAGUID 得出），以及你為它設定的名稱\n- 方案和註冊時使用的邀請碼\n- 計費所依據的用量（儲存與傳輸的位元組數）",
     "**アカウント**（Hub）：\n- メールアドレスと確認済みかどうか\n- パスワードのハッシュまたはパスキーの公開鍵\n- 各パスキーの提供元（AAGUID から）とあなたが付けた名前\n- プランと登録時の招待\n- 課金の基になる使用量（保存と転送のバイト数）",
   ],
   [
@@ -258,13 +258,13 @@ const LINES: readonly CopyRow[] = [
   [
     "**The device chain**: which devices belong to the account, which of them run AI, and which device added which.",
     "**设备链**：账户里有哪些设备、其中哪些可运行 AI，以及哪台设备添加了哪台设备。",
-    "**裝置鏈**：帳戶裡有哪些裝置、其中哪些可執行 AI，以及哪台裝置新增了哪台裝置。",
+    "**裝置鏈**：帳號裡有哪些裝置、其中哪些可執行 AI，以及哪台裝置新增了哪台裝置。",
     "**デバイスチェーン**：アカウントに属するデバイス、そのうち AI を実行できるもの、どのデバイスがどれを追加したか。",
   ],
   [
     "Which device that runs AI is the account's **main device**.",
     "哪台可运行 AI 的设备是账户的**主设备**。",
-    "哪台可執行 AI 的裝置是帳戶的**主裝置**。",
+    "哪台可執行 AI 的裝置是帳號的**主裝置**。",
     "AI を実行できるどのデバイスがアカウントの**メインデバイス**か。",
   ],
   [
@@ -276,7 +276,7 @@ const LINES: readonly CopyRow[] = [
   [
     "From the relays' metering reports, **how many bytes** each account's channels carried in each minute. The **sizes and timing** of a single channel's traffic, which is not padded (when you work, how much output there is, the rhythm of typing in a terminal), are seen by the relay that carries it ([[section 07|threats]]).",
     "来自中继的计量报告：每个账户的通道每分钟传输了**多少字节**。单条通道流量的**大小与时序**由承载它的中继看到（见[[第 07 节|threats]]）；这些流量不做填充，可从中看出你何时在工作、输出量多少，以及终端中的打字节奏。",
-    "來自中繼的計量報告：每個帳戶的通道每分鐘傳輸了**多少位元組**。單條通道流量的**大小與時序**由承載它的中繼看到（見[[第 07 節|threats]]）；這些流量不做填充，可從中看出你何時在工作、輸出量多少，以及終端機中的打字節奏。",
+    "來自中繼的計量報告：每個帳號的通道每分鐘傳輸了**多少位元組**。單條通道流量的**大小與時序**由承載它的中繼看到（見[[第 07 節|threats]]）；這些流量不做填充，可從中看出你何時在工作、輸出量多少，以及終端機中的打字節奏。",
     "中継の計量レポートから、各アカウントのチャネルが 1 分ごとに運んだ**バイト数**。個々のチャネルの通信の**サイズとタイミング**は、それを運ぶ中継に見えます（[[07 節|threats]]）。この通信はパディングされないので、いつ作業しているか、出力がどれくらいか、ターミナルでの打鍵のリズムがわかります。",
   ],
   [
@@ -318,19 +318,19 @@ const LINES: readonly CopyRow[] = [
   [
     "With no account",
     "不使用账户时",
-    "不使用帳戶時",
+    "不使用帳號時",
     "アカウントなしの場合",
   ],
   [
     "On one device with no account, the local program **talks to no Droppen service at all**: it serves the app itself, and nothing goes through our servers. Everything below is about using Droppen with an account, across devices.",
     "在单台设备上不登录账户使用时，本地程序**不连接任何 Droppen 服务**：应用由本地程序自行提供，任何内容都不经过我们的服务器。下文所述均为登录账户、跨设备使用的情形。",
-    "在單台裝置上不登入帳戶使用時，本地程式**不連線任何 Droppen 服務**：應用程式由本地程式自行提供，任何內容都不經過我們的伺服器。下文所述均為登入帳戶、跨裝置使用的情形。",
+    "在單台裝置上不登入帳號使用時，本地程式**不連線任何 Droppen 服務**：應用程式由本地程式自行提供，任何內容都不經過我們的伺服器。下文所述均為登入帳號、跨裝置使用的情形。",
     "1 台のデバイスでアカウントなしに使うとき、ローカルプログラムは**どの Droppen サービスにも接続しません**。アプリは自分で配信し、私たちのサーバーを通るものは何もありません。以下はすべて、アカウントで複数のデバイスをまたいで使う場合の話です。",
   ],
   [
     "signed by the account key, then discarded",
     "账户钥签名，随即销毁",
-    "帳戶金鑰簽章，隨即銷毀",
+    "帳號金鑰簽章，隨即銷毀",
     "アカウント鍵で署名し、直後に破棄",
   ],
   [
@@ -390,13 +390,13 @@ const LINES: readonly CopyRow[] = [
   [
     "One signed list decides who is in your account.",
     "哪些设备属于你的账户，由一份签名名单决定。",
-    "哪些裝置屬於你的帳戶，由一份簽章名單決定。",
+    "哪些裝置屬於你的帳號，由一份簽章名單決定。",
     "どのデバイスがあなたのアカウントに属するかは、署名付きの名簿 1 つで決まります。",
   ],
   [
     "The device chain is an append-only, hash-linked log of the account's devices and their public keys. Each entry is signed; every device, and every device that runs AI, checks the whole chain for itself, with the same rules implemented twice, in Rust and in TypeScript. Droppen Hub stores the chain and passes it on, but cannot add to it.",
     "设备链是一份只追加、以哈希相连的日志，记录账户中的设备及其公钥。每一条都有签名；每台设备，以及每台可运行 AI 的设备，都会自行从头核验整条链，同一套规则有 Rust 和 TypeScript 两份实现。Droppen Hub 保存并转发这条链，但无法向其中添加条目。",
-    "裝置鏈是一份只追加、以雜湊相連的日誌，記錄帳戶中的裝置及其公鑰。每一筆都有簽章；每台裝置，以及每台可執行 AI 的裝置，都會自行從頭驗證整條鏈，同一套規則有 Rust 與 TypeScript 兩份實作。Droppen Hub 保存並轉送這條鏈，但無法在其中新增項目。",
+    "裝置鏈是一份只追加、以雜湊相連的日誌，記錄帳號中的裝置及其公鑰。每一筆都有簽章；每台裝置，以及每台可執行 AI 的裝置，都會自行從頭驗證整條鏈，同一套規則有 Rust 與 TypeScript 兩份實作。Droppen Hub 保存並轉送這條鏈，但無法在其中新增項目。",
     "デバイスチェーンは、アカウントのデバイスとその公開鍵を記録する、追記専用でハッシュでつながったログです。各エントリには署名があり、すべてのデバイスと AI を実行できるすべてのデバイスが、チェーン全体を自分で検証します。同じルールが Rust と TypeScript の 2 つで実装されています。Droppen Hub はチェーンを保存して渡しますが、エントリを追加することはできません。",
   ],
   [
@@ -414,13 +414,13 @@ const LINES: readonly CopyRow[] = [
   [
     "The genesis and the account key",
     "创世条目与账户钥",
-    "創世項目與帳戶金鑰",
+    "創世項目與帳號金鑰",
     "ジェネシスとアカウント鍵",
   ],
   [
     "The first browser makes the account key AK (Ed25519), signs the genesis entry with it, and **destroys the private key**: it is never stored and signs nothing else. Its fingerprint is the account's **root identity**. Each device that runs AI pins it when it joins; a new browser pins the genesis only once a pairing secret or the recovery words tie it to the real account, so Droppen Hub cannot hand it a chain of its own making. A new account starts on chain v3: the genesis names the first full device, and the app commits the first user key in the next entry.",
     "第一个浏览器生成账户钥 AK（Ed25519），用它签署创世条目，随即**销毁私钥**：私钥从不存储，也不签署任何其它内容。AK 的指纹就是账户的**根身份**。每台可运行 AI 的设备加入时都会钉住这一指纹；新的浏览器只有在配对秘密或恢复词将它与真实账户绑定之后，才会钉住创世条目，因此 Droppen Hub 无法让它接受一条 Hub 自行编造的链。新账户从链 v3 起步：创世条目写明第一台完整设备，应用在紧随其后的一条中提交第一把用户钥。",
-    "第一個瀏覽器產生帳戶金鑰 AK（Ed25519），用它簽署創世項目，隨即**銷毀私鑰**：私鑰從不儲存，也不簽署任何其他內容。AK 的指紋就是帳戶的**根身分**。每台可執行 AI 的裝置加入時都會釘住這個指紋；新的瀏覽器只有在配對秘密或復原詞將它與真實帳戶綁定之後，才會釘住創世項目，因此 Droppen Hub 無法讓它接受一條 Hub 自行編造的鏈。新帳戶從鏈 v3 起步：創世項目寫明第一台完整裝置，應用程式在緊接著的一筆中提交第一把使用者金鑰。",
+    "第一個瀏覽器產生帳號金鑰 AK（Ed25519），用它簽署創世項目，隨即**銷毀私鑰**：私鑰從不儲存，也不簽署任何其他內容。AK 的指紋就是帳號的**根身分**。每台可執行 AI 的裝置加入時都會釘住這個指紋；新的瀏覽器只有在配對秘密或復原詞將它與真實帳號綁定之後，才會釘住創世項目，因此 Droppen Hub 無法讓它接受一條 Hub 自行編造的鏈。新帳號從鏈 v3 起步：創世項目寫明第一台完整裝置，應用程式在緊接著的一筆中提交第一把使用者金鑰。",
     "最初のブラウザがアカウント鍵 AK（Ed25519）を作り、ジェネシスのエントリに署名して、**秘密鍵を破棄します**。保存されることも、ほかに何かへ署名することもありません。AK のフィンガープリントがアカウントの**ルートの身元**です。AI を実行できるデバイスは参加時にそれを固定（ピン留め）します。新しいブラウザは、ペアリングの秘密やリカバリーワードで本物のアカウントと結び付いてからジェネシスを固定するので、Droppen Hub が自作のチェーンを渡すことはできません。新しいアカウントはチェーン v3 で始まり、ジェネシスが最初のフルデバイスを記し、アプリが次のエントリで最初のユーザー鍵をコミットします。",
   ],
   [
@@ -432,7 +432,7 @@ const LINES: readonly CopyRow[] = [
   [
     "Every device on the chain has two flags: **host** (it runs AI) and **admin** (a full device: it signs entries and attestations of the chain head, and holds the user key). Every browser and phone you pair now is a full device; one paired earlier as a limited device (it holds no user key and signs nothing) stays limited until a full device makes it full. A device that runs AI is **never a full device**, and both verifiers, in Rust and in TypeScript, refuse any entry that would make it one. Entries that change the account are signed by a current, active full device; the account key signs only the genesis, and the recovery key only a recovery join and its activation. A passkey slot, which a full device puts on the chain, signs only a limited device's pending join ([[3.6|t3-6]]) (the protocol also lets a slot marked self-activating activate that device after 24 hours; no app writes such a slot). Accounts made before chain v3 follow the earlier rules until you upgrade them in My devices. The last full device cannot be removed.",
     "链上每台设备有两个标志：**host**（可运行 AI）和 **admin**（完整设备：签署条目，为链头签名作证，并持有用户钥）。现在配对的每个浏览器、每部手机都是完整设备；早先以受限设备配对的（不持有用户钥，也不签署任何内容）会一直保持受限，直到一台完整设备将它设为完整设备。可运行 AI 的设备**永远不会是完整设备**，Rust 和 TypeScript 的验证者都会拒绝任何试图使其成为完整设备的条目。改动账户的条目由一台当前且已激活的完整设备签署；账户钥只签署创世条目，恢复钥只签署恢复加入及该次加入的激活。通行密钥槽由完整设备写上链，只签署受限设备等待批准的加入（[[3.6|t3-6]]）；协议还允许标为「可自行激活」的槽在 24 小时后激活那台设备，但没有任何应用会写入这种槽。链 v3 之前创建的账户沿用早先的规则，直到你在「我的设备」中升级。最后一台完整设备不能被移除。",
-    "鏈上每台裝置有兩個標誌：**host**（可執行 AI）和 **admin**（完整裝置：簽署項目，為鏈頭簽章作證，並持有使用者金鑰）。現在配對的每個瀏覽器、每支手機都是完整裝置；早先以受限裝置配對的（不持有使用者金鑰，也不簽署任何內容）會一直保持受限，直到一台完整裝置將它設為完整裝置。可執行 AI 的裝置**永遠不會是完整裝置**，Rust 與 TypeScript 的驗證者都會拒絕任何試圖使其成為完整裝置的項目。變更帳戶的項目由一台目前且已啟用的完整裝置簽署；帳戶金鑰只簽署創世項目，復原金鑰只簽署復原加入及該次加入的啟用。通行金鑰槽由完整裝置寫上鏈，只簽署受限裝置等待核准的加入（[[3.6|t3-6]]）；協定還允許標為「可自行啟用」的槽在 24 小時後啟用那台裝置，但沒有任何應用程式會寫入這種槽。鏈 v3 之前建立的帳戶沿用早先的規則，直到你在「我的裝置」中升級。最後一台完整裝置不能被移除。",
+    "鏈上每台裝置有兩個標誌：**host**（可執行 AI）和 **admin**（完整裝置：簽署項目，為鏈頭簽章作證，並持有使用者金鑰）。現在配對的每個瀏覽器、每支手機都是完整裝置；早先以受限裝置配對的（不持有使用者金鑰，也不簽署任何內容）會一直保持受限，直到一台完整裝置將它設為完整裝置。可執行 AI 的裝置**永遠不會是完整裝置**，Rust 與 TypeScript 的驗證者都會拒絕任何試圖使其成為完整裝置的項目。變更帳號的項目由一台目前且已啟用的完整裝置簽署；帳號金鑰只簽署創世項目，復原金鑰只簽署復原加入及該次加入的啟用。通行金鑰槽由完整裝置寫上鏈，只簽署受限裝置等待核准的加入（[[3.6|t3-6]]）；協定還允許標為「可自行啟用」的槽在 24 小時後啟用那台裝置，但沒有任何應用程式會寫入這種槽。鏈 v3 之前建立的帳號沿用早先的規則，直到你在「我的裝置」中升級。最後一台完整裝置不能被移除。",
     "チェーン上の各デバイスには 2 つのフラグがあります。**host**（AI を実行できる）と **admin**（フルデバイス：エントリとチェーンのヘッドの証明に署名し、ユーザー鍵を持つ）です。今ペアリングするブラウザやスマホはすべてフルデバイスです。以前に制限付きデバイスとしてペアリングしたもの（ユーザー鍵を持たず、何にも署名しない）は、フルデバイスがフルデバイスにするまで制限付きのままです。AI を実行できるデバイスが**フルデバイスになることはなく**、そうしようとするエントリは Rust と TypeScript の検証器がどちらも拒否します。アカウントを変えるエントリには、現在有効なフルデバイスが署名します。アカウント鍵はジェネシスだけに、リカバリー鍵はリカバリーでの参加とその有効化だけに署名します。フルデバイスがチェーンに置くパスキースロットは、制限付きデバイスの承認待ちの参加にだけ署名します（[[3.6|t3-6]]）（プロトコルでは、自分で有効化できると記したスロットが 24 時間後にそのデバイスを有効にすることもできますが、そうしたスロットを書くアプリはありません）。チェーン v3 より前に作ったアカウントは、マイデバイスでアップグレードするまで以前のルールに従います。最後のフルデバイスは削除できません。",
   ],
   [
@@ -462,7 +462,7 @@ const LINES: readonly CopyRow[] = [
   [
     "In a browser, every tab of the account shares one record of the newest head it has seen, written under a Web Lock and only ever moved forward. A tab that sees a conflicting head **latches the alarm**, and from then on attests nothing, opens no channel, signs no entry and seals no key. **The limit**: a record lowered while no tab that holds the newer view is open is trusted at the next load.",
     "在浏览器中，同一账户的所有标签页共用一份「见过的最新链头」记录，在 Web Lock 下写入，只进不退。看到冲突链头的标签页会**锁定告警**，此后不作证、不开通道、不签条目，也不封装任何钥匙。**局限**：如果在没有任何持有较新视图的标签页打开时，这份记录被调低，下次加载时会信任调低后的记录。",
-    "在瀏覽器中，同一帳戶的所有分頁共用一份「見過的最新鏈頭」紀錄，在 Web Lock 下寫入，只進不退。看到衝突鏈頭的分頁會**鎖定警示**，此後不作證、不開通道、不簽項目，也不封裝任何金鑰。**限制**：如果在沒有任何持有較新視圖的分頁開啟時，這份紀錄被調低，下次載入時會信任調低後的紀錄。",
+    "在瀏覽器中，同一帳號的所有分頁共用一份「見過的最新鏈頭」紀錄，在 Web Lock 下寫入，只進不退。看到衝突鏈頭的分頁會**鎖定警示**，此後不作證、不開通道、不簽項目，也不封裝任何金鑰。**限制**：如果在沒有任何持有較新視圖的分頁開啟時，這份紀錄被調低，下次載入時會信任調低後的紀錄。",
     "ブラウザでは、同じアカウントのすべてのタブが「見た中で最新のヘッド」の記録を 1 つ共有し、Web Lock の下で書き込み、前にしか進めません。食い違うヘッドを見たタブは**警告を固定し**、以後は証明も、チャネルを開くことも、エントリへの署名も、鍵の封印もしません。**限界**：新しい見え方を持つタブが 1 つも開いていない間にこの記録が下げられると、次の読み込みではその低いほうを信じます。",
   ],
   [
@@ -612,7 +612,7 @@ const LINES: readonly CopyRow[] = [
   [
     "Account key AK",
     "账户钥 AK",
-    "帳戶金鑰 AK",
+    "帳號金鑰 AK",
     "アカウント鍵 AK",
   ],
   [
@@ -624,13 +624,13 @@ const LINES: readonly CopyRow[] = [
   [
     "- Signs the genesis only\n- Its fingerprint is the account's root",
     "- 只签创世条目\n- 它的指纹是账户的根",
-    "- 只簽創世項目\n- 它的指紋是帳戶的根",
+    "- 只簽創世項目\n- 它的指紋是帳號的根",
     "- ジェネシスだけに署名\n- そのフィンガープリントがアカウントのルート",
   ],
   [
     "Never: starting an account over is not offered yet",
     "不更换：目前不提供重建账户",
-    "不更換：目前不提供重建帳戶",
+    "不更換：目前不提供重建帳號",
     "交換しない：アカウントの作り直しはまだ提供していない",
   ],
   [
@@ -654,7 +654,7 @@ const LINES: readonly CopyRow[] = [
   [
     "Wraps every content key in the account's keyring",
     "包裹账户钥环里的每一把内容密钥",
-    "包裹帳戶金鑰環裡的每一把內容金鑰",
+    "包裹帳號金鑰環裡的每一把內容金鑰",
     "アカウントのキーリングにあるすべてのコンテンツ鍵をラップする",
   ],
   [
@@ -810,13 +810,13 @@ const LINES: readonly CopyRow[] = [
   [
     "A key sent to one device is sealed to its X25519 public key with **sender authentication**, in the style of HPKE's Auth mode but with a key derivation of its own: the key-encryption key (kek below) depends on a fresh ephemeral key as well as the sender's static key, and the context (purpose, account, sender, recipient, epoch) is both an input to the KDF and the AAD. Keys go through Droppen Hub's mailbox; a device that runs AI gets its own content key straight over the end-to-end channel when it is online.",
     "发给某台设备的钥匙，以**带发送方认证**的方式封装给它的 X25519 公钥，做法参照 HPKE 的 Auth 模式，但密钥派生为自行定义：密钥加密密钥（下式中的 kek）既取决于一把新生成的临时钥，也取决于发送方的静态钥；上下文（用途、账户、发送方、接收方、轮次）既是 KDF 的输入，也是 AAD。钥匙经 Droppen Hub 的信箱投递；可运行 AI 的设备在线时，它自己的内容密钥直接经端到端通道送达。",
-    "發給某台裝置的金鑰，以**帶傳送方認證**的方式封裝給它的 X25519 公鑰，做法參照 HPKE 的 Auth 模式，但金鑰衍生為自行定義：金鑰加密金鑰（下式中的 kek）既取決於一把新產生的臨時金鑰，也取決於傳送方的靜態金鑰；上下文（用途、帳戶、傳送方、接收方、輪次）既是 KDF 的輸入，也是 AAD。金鑰經 Droppen Hub 的信箱投遞；可執行 AI 的裝置上線時，它自己的內容金鑰直接經端對端通道送達。",
+    "發給某台裝置的金鑰，以**帶傳送方認證**的方式封裝給它的 X25519 公鑰，做法參照 HPKE 的 Auth 模式，但金鑰衍生為自行定義：金鑰加密金鑰（下式中的 kek）既取決於一把新產生的臨時金鑰，也取決於傳送方的靜態金鑰；上下文（用途、帳號、傳送方、接收方、輪次）既是 KDF 的輸入，也是 AAD。金鑰經 Droppen Hub 的信箱投遞；可執行 AI 的裝置上線時，它自己的內容金鑰直接經端對端通道送達。",
     "特定のデバイスに送る鍵は、**送信者認証付き**でそのデバイスの X25519 公開鍵に封印します。HPKE の Auth モードにならった方式ですが、鍵導出は独自のものです。鍵暗号化鍵（下式の kek）は新しい一時鍵と送信者の静的鍵の両方に依存し、コンテキスト（用途、アカウント、送信者、受信者、世代）は KDF の入力であると同時に AAD でもあります。鍵は Droppen Hub の鍵メールボックスを通ります。AI を実行できるデバイスがオンラインなら、そのデバイス自身のコンテンツ鍵はエンドツーエンドのチャネルで直接届きます。",
   ],
   [
     "A recipient takes a key only if it is addressed to itself, in this account, from a current full device, and matches the hash the chain committed for that epoch. The recovery package (the user key epochs sealed for the recovery words) may come from any device the chain has named, since the commitment check is what makes it the account's key. So neither Droppen Hub nor a removed device can **insert a key** of its own choosing, or **push an epoch forward**.",
     "接收方只接受这样的钥匙：发给自己、属于本账户、来自当前的完整设备，并且与链上为该轮次提交的哈希相符。恢复包（为恢复词封装的各轮用户钥）可以来自链上出现过的任何设备，因为确认它属于本账户的，正是这项承诺校验。因此，Droppen Hub 和被移除的设备都**无法放入自己选定的钥匙**，也**无法推进轮次**。",
-    "接收方只接受這樣的金鑰：發給自己、屬於本帳戶、來自目前的完整裝置，並且與鏈上為該輪次提交的雜湊相符。復原包（為復原詞封裝的各輪使用者金鑰）可以來自鏈上出現過的任何裝置，因為確認它屬於本帳戶的，正是這項承諾校驗。因此，Droppen Hub 和被移除的裝置都**無法放入自己選定的金鑰**，也**無法推進輪次**。",
+    "接收方只接受這樣的金鑰：發給自己、屬於本帳號、來自目前的完整裝置，並且與鏈上為該輪次提交的雜湊相符。復原包（為復原詞封裝的各輪使用者金鑰）可以來自鏈上出現過的任何裝置，因為確認它屬於本帳號的，正是這項承諾校驗。因此，Droppen Hub 和被移除的裝置都**無法放入自己選定的金鑰**，也**無法推進輪次**。",
     "受信者が鍵を受け取るのは、自分宛てで、このアカウントのもので、現在のフルデバイスから届き、チェーンがその世代にコミットしたハッシュと一致する場合だけです。リカバリーパッケージ（リカバリーワード用に封印された各世代のユーザー鍵）は、チェーンに載ったことのあるどのデバイスから届いてもかまいません。それをアカウントの鍵と認めるのはコミットメントの照合だからです。そのため Droppen Hub も削除されたデバイスも、自分で選んだ**鍵を紛れ込ませる**ことも、**世代を勝手に進める**こともできません。",
   ],
   [
@@ -864,19 +864,19 @@ const LINES: readonly CopyRow[] = [
   [
     "Offered when you create the account, and **optional**: **12 words** that encode 128 random bits (only the BIP-39 encoding, with no passphrase stretching), shown once, three of them typed back. You can make new ones from a full device at any time.",
     "创建账户时提供，**可选**：**12 个词**，编码 128 位随机数（只借用 BIP-39 的编码，不做口令拉伸），只显示一次，再随机抽 3 个让你填回。之后随时可以在完整设备上换一组新的。",
-    "建立帳戶時提供，**可選**：**12 個詞**，編碼 128 位元隨機數（只借用 BIP-39 的編碼，不做密碼延展），只顯示一次，再隨機抽 3 個讓你填回。之後隨時可以在完整裝置上換一組新的。",
+    "建立帳號時提供，**可選**：**12 個詞**，編碼 128 位元隨機數（只借用 BIP-39 的編碼，不做密碼延展），只顯示一次，再隨機抽 3 個讓你填回。之後隨時可以在完整裝置上換一組新的。",
     "アカウント作成時に提示される**任意の機能**です。128 ビットの乱数を表す **12 語**（BIP-39 の符号化だけを使い、パスフレーズの引き伸ばしはしません）で、1 回だけ表示し、うち 3 語を入力して確かめます。いつでもフルデバイスから新しいものを作れます。",
   ],
   [
     "They derive the **recovery signing key**, and every user key epoch is sealed to that key's X25519 twin (an X25519 key with the same private scalar) in the keyring. The chain holds the recovery signing key with its own signature over the account and the account key, so Droppen Hub cannot put your real recovery key into a chain of its own.",
     "恢复词派生出**恢复签名钥**；每一轮用户钥都封装给它的 X25519 孪生钥（与它使用同一私钥标量的 X25519 钥匙），存放在钥环中。链上记录恢复签名钥时，附有它自己对本账户及账户钥的签名，所以 Droppen Hub 无法把你真正的恢复钥放进一条它自己的链里。",
-    "復原詞衍生出**復原簽章金鑰**；每一輪使用者金鑰都封裝給它的 X25519 孿生金鑰（與它使用同一私鑰純量的 X25519 金鑰），存放在金鑰環中。鏈上記錄復原簽章金鑰時，附有它自己對本帳戶及帳戶金鑰的簽章，所以 Droppen Hub 無法把你真正的復原金鑰放進一條它自己的鏈裡。",
+    "復原詞衍生出**復原簽章金鑰**；每一輪使用者金鑰都封裝給它的 X25519 孿生金鑰（與它使用同一私鑰純量的 X25519 金鑰），存放在金鑰環中。鏈上記錄復原簽章金鑰時，附有它自己對本帳號及帳號金鑰的簽章，所以 Droppen Hub 無法把你真正的復原金鑰放進一條它自己的鏈裡。",
     "リカバリーワードから**リカバリー署名鍵**を導き、ユーザー鍵の各世代はその X25519 の双子の鍵（同じ秘密スカラーを使う X25519 鍵）に封印してキーリングに置かれます。チェーンはリカバリー署名鍵を、このアカウントとアカウント鍵に対するその鍵自身の署名とともに記録しているので、Droppen Hub があなたの本物のリカバリー鍵を自作のチェーンに入れることはできません。",
   ],
   [
     "A device that comes back with the words holds the keys to the history at once, but **joins as pending**: until a full device approves it or it activates itself with the words, it can neither sign entries nor open a channel, and an honest Droppen Hub does not serve it the stored copies. Each verifier that already follows the account accepts that self-activation only **24 hours** after it first saw the join, by its own clock. Meanwhile every device and every device that runs AI warns you, and any full device can veto by removing the device. A full device that gets the self-activation sooner holds it back: until you approve or remove that device, or its own 24 hours are up, it signs no entry but the veto and pairs no device, not even one already listed. A browser, or a device that runs AI, that first follows the account after both the join and the activation (a browser that then joins with the recovery words itself, say) takes them as the account's history. The delay holds back control; against a Hub that is itself compromised, it does not hold back reading.",
     "用恢复词回来的设备立即持有打开历史的钥匙，但以「**等待批准**」的身份加入：在完整设备批准它、或它用恢复词自行激活之前，它既不能签条目，也不能开通道，诚实的 Droppen Hub 也不会向它提供保存的副本。对这次自行激活，每个已在跟随这个账户的验证者都按自己的时钟，在自己第一次看到这次加入**满 24 小时**后才接受。在此期间，每台设备和每台可运行 AI 的设备都会提醒你，任何一台完整设备都可以通过移除它来否决。完整设备若在自己的 24 小时期满前就收到这次自行激活，会暂缓接受：在你批准或移除那台设备、或这 24 小时期满之前，它除否决外不签任何条目，也不配对任何设备，包括已在名单上的设备。在这次加入和激活都发生之后才开始跟随这个账户的浏览器或可运行 AI 的设备（例如随后自己用恢复词加入的浏览器），会把两者当作账户的历史接受。这段等待阻止的是控制；对本身已被攻破的 Hub，它阻止不了读取。",
-    "用復原詞回來的裝置立即持有打開歷史的金鑰，但以「**等待核准**」的身分加入：在完整裝置核准它、或它用復原詞自行啟用之前，它既不能簽項目，也不能開通道，誠實的 Droppen Hub 也不會向它提供保存的副本。對這次自行啟用，每個已在跟隨這個帳戶的驗證者都按自己的時鐘，在自己第一次看到這次加入**滿 24 小時**後才接受。在此期間，每台裝置和每台可執行 AI 的裝置都會提醒你，任何一台完整裝置都可以透過移除它來否決。完整裝置若在自己的 24 小時期滿前就收到這次自行啟用，會暫緩接受：在你核准或移除那台裝置、或這 24 小時期滿之前，它除否決外不簽任何項目，也不配對任何裝置，包括已在名單上的裝置。在這次加入和啟用都發生之後才開始跟隨這個帳戶的瀏覽器或可執行 AI 的裝置（例如隨後自己用復原詞加入的瀏覽器），會把兩者當作帳戶的歷史接受。這段等待阻止的是控制；對本身已被攻破的 Hub，它阻止不了讀取。",
+    "用復原詞回來的裝置立即持有打開歷史的金鑰，但以「**等待核准**」的身分加入：在完整裝置核准它、或它用復原詞自行啟用之前，它既不能簽項目，也不能開通道，誠實的 Droppen Hub 也不會向它提供保存的副本。對這次自行啟用，每個已在跟隨這個帳號的驗證者都按自己的時鐘，在自己第一次看到這次加入**滿 24 小時**後才接受。在此期間，每台裝置和每台可執行 AI 的裝置都會提醒你，任何一台完整裝置都可以透過移除它來否決。完整裝置若在自己的 24 小時期滿前就收到這次自行啟用，會暫緩接受：在你核准或移除那台裝置、或這 24 小時期滿之前，它除否決外不簽任何項目，也不配對任何裝置，包括已在名單上的裝置。在這次加入和啟用都發生之後才開始跟隨這個帳號的瀏覽器或可執行 AI 的裝置（例如隨後自己用復原詞加入的瀏覽器），會把兩者當作帳號的歷史接受。這段等待阻止的是控制；對本身已被攻破的 Hub，它阻止不了讀取。",
     "リカバリーワードで戻ってきたデバイスは、すぐに履歴を開く鍵を手にしますが、**承認待ち**として参加します。フルデバイスが承認するか、デバイスがワードを使って自分を有効にするまで、エントリへの署名もチャネルを開くこともできず、誠実な Droppen Hub は保存されたコピーを渡しません。この自分での有効化を、すでにこのアカウントを追っている各検証器は、自分の時計で最初に参加を見てから **24 時間**たって初めて受け入れます。その間、すべてのデバイスと AI を実行できるすべてのデバイスが警告し、どのフルデバイスもそのデバイスを削除して拒否できます。自分の 24 時間が過ぎる前に有効化を受け取ったフルデバイスは、その有効化を保留します。あなたがそのデバイスを承認するか削除するか、その 24 時間が過ぎるまで、保留しているフルデバイスは拒否以外のエントリには署名せず、どのデバイスもペアリングしません（すでに一覧にあるデバイスのペアリングし直しも含みます）。参加と有効化の両方が済んだ後に初めてこのアカウントを追い始めるブラウザや AI を実行できるデバイス（その後で自分もリカバリーワードで参加するブラウザなど）は、それらをアカウントの履歴として受け入れます。この遅延が抑えるのは操作です。それ自体が侵害された Hub に対しては、読むことまでは抑えられません。",
   ],
   [
@@ -894,7 +894,7 @@ const LINES: readonly CopyRow[] = [
   [
     "With every browser and phone lost and no recovery words, **nobody can decrypt** the copies Droppen Hub stores, us included. You can still sign in, but no device is left to add a new one, and starting the account over is not offered yet. Each device that runs AI **pinned its account key and genesis** and refuses any other: a new genesis, made by you, by someone with your password or mailbox, or by Droppen Hub, is accepted by that device only once you add the device again, on the device itself.",
     "丢失所有浏览器和手机、又没有恢复词时，Droppen Hub 保存的副本**任何人都无法解密**，我们也不例外。你仍然可以登录，但已没有设备能添加新设备，而且目前不提供重建账户。每台可运行 AI 的设备都**钉住了它的账户钥和创世条目**，并拒绝其它任何创世条目：新的创世条目，无论是你建的、取得你密码或邮箱的人建的，还是 Droppen Hub 建的，都只有在你到那台设备上亲自重新添加这台设备之后，才会被它接受。",
-    "遺失所有瀏覽器和手機、又沒有復原詞時，Droppen Hub 保存的副本**任何人都無法解密**，我們也不例外。你仍然可以登入，但已沒有裝置能新增新裝置，而且目前不提供重建帳戶。每台可執行 AI 的裝置都**釘住了它的帳戶金鑰和創世項目**，並拒絕其他任何創世項目：新的創世項目，無論是你建立的、取得你密碼或郵箱的人建立的，還是 Droppen Hub 建立的，都只有在你到那台裝置上親自重新新增這台裝置之後，才會被它接受。",
+    "遺失所有瀏覽器和手機、又沒有復原詞時，Droppen Hub 保存的副本**任何人都無法解密**，我們也不例外。你仍然可以登入，但已沒有裝置能新增新裝置，而且目前不提供重建帳號。每台可執行 AI 的裝置都**釘住了它的帳號金鑰和創世項目**，並拒絕其他任何創世項目：新的創世項目，無論是你建立的、取得你密碼或郵箱的人建立的，還是 Droppen Hub 建立的，都只有在你到那台裝置上親自重新新增這台裝置之後，才會被它接受。",
     "すべてのブラウザとスマホを失い、リカバリーワードもなければ、Droppen Hub が保存するコピーは私たちを含め**誰も復号できません**。サインインはまだできますが、新しいデバイスを追加できるデバイスが残っておらず、アカウントの作り直しもまだ提供していません。AI を実行できる各デバイスは、**自分のアカウント鍵とジェネシスを固定していて**、ほかのものは拒否します。新しいジェネシスは、あなたが作ったものでも、パスワードやメールボックスを手に入れた誰かが作ったものでも、Droppen Hub が作ったものでも、あなたがそのデバイス上でデバイスを追加し直すまで受け入れられません。",
   ],
   [
@@ -906,7 +906,7 @@ const LINES: readonly CopyRow[] = [
   [
     "A passkey **signs you in** to Droppen Hub: it gives the same short sign-in session a password does (Hub): 15 minutes, enough to see the account and its devices, read the chain and register this browser's device key. Everything else needs a **device session**, signed by a device key, and what a device may do is **decided by the chain**: a device the chain does not list gets only ciphertext. Adding or removing a passkey and setting, changing or removing the password take a full device and a fresh passkey or the current password, and each such change shows on your other full devices.",
     "通行密钥用于**登录** Droppen Hub：由此获得的登录会话与用密码登录时同样短（Hub），只有 15 分钟，足以查看账户及其设备、读取设备链、登记这个浏览器的设备钥。其余操作都需要**设备会话**，它由设备钥签名换取，而一台设备能做什么**由链决定**：链上没有的设备，只能得到密文。添加或删除通行密钥，以及设置、更改或删除密码，都要在完整设备上进行，并再用一次通行密钥或输入当前密码；每一次这样的变化，都会显示在你的其它完整设备上。",
-    "通行金鑰用於**登入** Droppen Hub：由此取得的登入工作階段與用密碼登入時同樣短（Hub），只有 15 分鐘，足以查看帳戶及其裝置、讀取裝置鏈、登記這個瀏覽器的裝置金鑰。其餘操作都需要**裝置工作階段**，它由裝置金鑰簽章換取，而一台裝置能做什麼**由鏈決定**：鏈上沒有的裝置，只能取得密文。新增或刪除通行金鑰，以及設定、變更或刪除密碼，都要在完整裝置上進行，並再用一次通行金鑰或輸入目前密碼；每一次這樣的變化，都會顯示在你的其他完整裝置上。",
+    "通行金鑰用於**登入** Droppen Hub：由此取得的登入工作階段與用密碼登入時同樣短（Hub），只有 15 分鐘，足以查看帳號及其裝置、讀取裝置鏈、登記這個瀏覽器的裝置金鑰。其餘操作都需要**裝置工作階段**，它由裝置金鑰簽章換取，而一台裝置能做什麼**由鏈決定**：鏈上沒有的裝置，只能取得密文。新增或刪除通行金鑰，以及設定、變更或刪除密碼，都要在完整裝置上進行，並再用一次通行金鑰或輸入目前密碼；每一次這樣的變化，都會顯示在你的其他完整裝置上。",
     "パスキーは Droppen Hub への**サインイン**に使います。得られるのはパスワードと同じ短いサインインセッション（Hub）で、長さは 15 分です。アカウントとそのデバイスを見ること、チェーンを読むこと、このブラウザのデバイス鍵を登録することができます。それ以外はすべて、デバイス鍵の署名で得る**デバイスセッション**が必要で、デバイスに何ができるかは**チェーンが決めます**。チェーンに載っていないデバイスが受け取れるのは暗号文だけです。パスキーの追加や削除、パスワードの設定・変更・削除には、フルデバイスと、改めてのパスキーか現在のパスワードが必要で、そうした変更はほかのフルデバイスにすべて表示されます。",
   ],
   [
@@ -942,7 +942,7 @@ const LINES: readonly CopyRow[] = [
   [
     "Noise IK with X25519, AES-256-GCM and SHA-256: WebCrypto in the browser, the snow library in Rust. The browser starts it with the other side's static public key, taken from the chain, and the other side admits the browser by its own copy of the chain. The prologue **binds the account and both ids**, so neither a relay nor Droppen Hub can **splice two sessions together**. Keys are renewed every hour or every 2^20 messages, whichever comes first.",
     "Noise IK，配合 X25519、AES-256-GCM 和 SHA-256：浏览器中用 WebCrypto，Rust 端用 snow 库。握手由浏览器发起，对端的静态公钥取自链上；对端依据自己那份链决定是否准入这个浏览器。prologue **绑定账户和双方 id**，因此中继和 Droppen Hub 都**无法把两段会话拼在一起**。钥匙每小时或每 2^20 条消息更换一次，以先到者为准。",
-    "Noise IK，搭配 X25519、AES-256-GCM 和 SHA-256：瀏覽器中用 WebCrypto，Rust 端用 snow 函式庫。交握由瀏覽器發起，對端的靜態公鑰取自鏈上；對端依據自己那份鏈決定是否准入這個瀏覽器。prologue **綁定帳戶和雙方 id**，因此中繼和 Droppen Hub 都**無法把兩段工作階段拼在一起**。金鑰每小時或每 2^20 則訊息更換一次，以先到者為準。",
+    "Noise IK，搭配 X25519、AES-256-GCM 和 SHA-256：瀏覽器中用 WebCrypto，Rust 端用 snow 函式庫。交握由瀏覽器發起，對端的靜態公鑰取自鏈上；對端依據自己那份鏈決定是否准入這個瀏覽器。prologue **綁定帳號和雙方 id**，因此中繼和 Droppen Hub 都**無法把兩段工作階段拼在一起**。金鑰每小時或每 2^20 則訊息更換一次，以先到者為準。",
     "X25519、AES-256-GCM、SHA-256 による Noise IK。ブラウザでは WebCrypto、Rust では snow ライブラリを使います。ブラウザが相手の静的公開鍵をチェーンから取って開始し、相手は自分のチェーンでそのブラウザを受け入れます。プロローグが**アカウントと双方の id を束ねる**ので、中継も Droppen Hub も **2 つのセッションをつなぎ合わせられません**。鍵は 1 時間ごとか 2^20 メッセージごとの早いほうで更新されます。",
   ],
   [
@@ -966,7 +966,7 @@ const LINES: readonly CopyRow[] = [
   [
     "A relay pairs a device's channel with the other end's, on tickets that Droppen Hub signs, valid for 15 minutes; the holder must also sign the relay's own challenge with the private half of the key the ticket names, so a stolen ticket is useless on its own, and the relay refuses a ticket that runs longer than 15 minutes or was issued more than 5 minutes ahead of its own clock. The relay:\n- copies frame payloads **without parsing them**\n- has **no database**\n- holds **no key to your data** (only its own signing key and Droppen Hub's public ticket keys)\n- keeps **nothing about your channels** across a restart\nA relay that misreports who is on the other end only gets a failed handshake. Each account is kept on one relay, with an optional standby, and moves at once when its relay becomes unavailable; on it, each account's devices that run AI are kept apart from every other account's. While its link to Droppen Hub is down, a relay keeps sessions already connected for up to 2 hours past their tickets: a new sign-in still needs a valid ticket, the revocations it missed are applied when the link is back, and all it ever sees is ciphertext.",
     "中继凭 Droppen Hub 签发、有效期 15 分钟的票据，把一台设备的通道与另一端的通道配对；持票方还必须用票据所列公钥对应的私钥，签署中继自己发出的挑战，因此仅窃得票据并无用处；有效期超过 15 分钟、或签发时间比中继自身时钟超前 5 分钟以上的票据，中继一律拒绝。中继本身：\n- 原样复制帧的载荷，**不作解析**\n- **没有数据库**\n- **不持有任何能打开你数据的钥匙**（只有它自己的签名钥和 Droppen Hub 的票据公钥）\n- 重启后**不保留任何与你的通道有关的数据**\n谎报通道另一端是谁的中继，只会导致握手失败。每个账户固定使用一个中继，可另设一个备用中继，当前中继不可用时立即迁移；在中继上，每个账户的可运行 AI 的设备都与其它账户的分开。中继与 Droppen Hub 的连接中断期间，已连接的会话最多可在票据过期后继续保持 2 小时：在中继上新登录仍需有效票据，错过的吊销会在连接恢复后补上，而中继始终只能看到密文。",
-    "中繼憑 Droppen Hub 簽發、有效期 15 分鐘的票據，把一台裝置的通道與另一端的通道配對；持票方還必須用票據所列公鑰對應的私鑰，簽署中繼自己發出的挑戰，因此僅竊得票據並無用處；有效期超過 15 分鐘、或簽發時間比中繼自身時鐘超前 5 分鐘以上的票據，中繼一律拒絕。中繼本身：\n- 原樣複製幀的酬載，**不作解析**\n- **沒有資料庫**\n- **不持有任何能打開你資料的金鑰**（只有它自己的簽章金鑰和 Droppen Hub 的票據公鑰）\n- 重新啟動後**不保留任何與你的通道有關的資料**\n謊報通道另一端是誰的中繼，只會導致交握失敗。每個帳戶固定使用一個中繼，可另設一個備用中繼，目前的中繼無法使用時立即遷移；在中繼上，每個帳戶的可執行 AI 的裝置都與其他帳戶的分開。中繼與 Droppen Hub 的連線中斷期間，已連線的工作階段最多可在票據過期後繼續保持 2 小時：在中繼上新登入仍需有效票據，錯過的撤銷會在連線恢復後補上，而中繼始終只能看到密文。",
+    "中繼憑 Droppen Hub 簽發、有效期 15 分鐘的票據，把一台裝置的通道與另一端的通道配對；持票方還必須用票據所列公鑰對應的私鑰，簽署中繼自己發出的挑戰，因此僅竊得票據並無用處；有效期超過 15 分鐘、或簽發時間比中繼自身時鐘超前 5 分鐘以上的票據，中繼一律拒絕。中繼本身：\n- 原樣複製幀的酬載，**不作解析**\n- **沒有資料庫**\n- **不持有任何能打開你資料的金鑰**（只有它自己的簽章金鑰和 Droppen Hub 的票據公鑰）\n- 重新啟動後**不保留任何與你的通道有關的資料**\n謊報通道另一端是誰的中繼，只會導致交握失敗。每個帳號固定使用一個中繼，可另設一個備用中繼，目前的中繼無法使用時立即遷移；在中繼上，每個帳號的可執行 AI 的裝置都與其他帳號的分開。中繼與 Droppen Hub 的連線中斷期間，已連線的工作階段最多可在票據過期後繼續保持 2 小時：在中繼上新登入仍需有效票據，錯過的撤銷會在連線恢復後補上，而中繼始終只能看到密文。",
     "中継は、Droppen Hub が署名した 15 分有効のチケットに基づいて、デバイスのチャネルと相手側のチャネルを組み合わせます。チケットの持ち主は、チケットに記された公開鍵に対応する秘密鍵で中継自身のチャレンジにも署名する必要があるので、チケットだけを盗んでも役に立ちません。有効期間が 15 分を超えるチケットや、中継自身の時計より 5 分以上先に発行されたチケットも、中継は拒否します。中継は\n- フレームのペイロードを**解析せずに**コピーするだけで\n- **データベースを持たず**\n- **あなたのデータを開く鍵も持たず**（持つのは自分の署名鍵と Droppen Hub のチケット用の公開鍵だけ）\n- 再起動をまたいであなたのチャネルについて**何も残しません**\n相手側が誰かを偽る中継は、ハンドシェイクの失敗を招くだけです。各アカウントは 1 つの中継（任意で予備を 1 つ）に置かれ、中継が使えなくなればすぐに移ります。中継の上では、各アカウントの AI を実行できるデバイスはほかのアカウントのものと分けられています。中継と Droppen Hub の接続が切れている間、すでにつながっているセッションはチケットの期限から最大 2 時間まで保たれます。新しいサインインには引き続き有効なチケットが必要で、取りこぼした失効は接続が戻ったときに適用され、中継に見えるのは常に暗号文だけです。",
   ],
   [
@@ -978,13 +978,13 @@ const LINES: readonly CopyRow[] = [
   [
     "Random account and device ids, and both ends' IP addresses.",
     "随机的账户 id 和设备 id，以及两端的 IP 地址。",
-    "隨機的帳戶 id 和裝置 id，以及兩端的 IP 位址。",
+    "隨機的帳號 id 和裝置 id，以及兩端的 IP 位址。",
     "ランダムなアカウント id とデバイス id、両端の IP アドレス。",
   ],
   [
     "When connections and channels open and close, the sizes and timing of frames, the bytes per account, and the limits its ticket carries, such as whether the free transfer is used up.",
     "连接与通道的建立和关闭时间、帧的大小与时序、每个账户的字节数，以及票据中携带的限制，例如免费流量是否已经用完。",
-    "連線與通道的建立和關閉時間、幀的大小與時序、每個帳戶的位元組數，以及票據中攜帶的限制，例如免費流量是否已經用完。",
+    "連線與通道的建立和關閉時間、幀的大小與時序、每個帳號的位元組數，以及票據中攜帶的限制，例如免費流量是否已經用完。",
     "接続とチャネルが開閉した時刻、フレームのサイズとタイミング、アカウントごとのバイト数、そしてチケットが持つ制限（無料の転送量を使い切ったかどうかなど）。",
   ],
   [
@@ -1116,13 +1116,13 @@ const LINES: readonly CopyRow[] = [
   [
     "A renewal is a chain v3 entry of kind 20, RotateHostKey, signed by a full device and followed at once by the commitment of the renewed device's next content key. **Both the old and the new identity key** sign one proof: the account, the device, the chain position it was made against (a sequence number and that entry's hash), all four public keys, a nonce and the assurance level (automatic, or confirmed on the device). The entry carries the new keys, that position, the nonce, the assurance and both signatures; each verifier rebuilds the proof with the account and the old keys from its own chain. So neither a stolen full device alone nor whoever holds the old key alone can move the id to another key.",
     "一次更换是链 v3 中种类为 20 的条目 RotateHostKey，由完整设备签名，其后紧跟被更换设备下一轮内容密钥的提交。**新旧两把身份密钥**签署同一份证明，内容包括：账户、设备、证明所针对的链位置（序号及该条目的哈希）、全部四把公钥、一个 nonce，以及保障档位（自动，或在设备上确认）。条目中包含新的公钥、该链位置、nonce、保障档位和两份签名；每个验证者用自己链上的账户和旧公钥重建这份证明。因此，单凭一台被盗的完整设备，或单凭持有旧钥匙的一方，都无法把这个 id 改绑到其他钥匙上。",
-    "一次更換是鏈 v3 中種類為 20 的項目 RotateHostKey，由完整裝置簽章，其後緊接著被更換裝置下一輪內容金鑰的提交。**新舊兩把身分金鑰**簽署同一份證明，內容包括：帳戶、裝置、證明所針對的鏈位置（序號及該項目的雜湊）、全部四把公鑰、一個 nonce，以及保障等級（自動，或在裝置上確認）。項目中包含新的公鑰、該鏈位置、nonce、保障等級和兩份簽章；每個驗證者用自己鏈上的帳戶和舊公鑰重建這份證明。因此，單憑一台被盜的完整裝置，或單憑持有舊金鑰的一方，都無法把這個 id 改綁到其他金鑰上。",
+    "一次更換是鏈 v3 中種類為 20 的項目 RotateHostKey，由完整裝置簽章，其後緊接著被更換裝置下一輪內容金鑰的提交。**新舊兩把身分金鑰**簽署同一份證明，內容包括：帳號、裝置、證明所針對的鏈位置（序號及該項目的雜湊）、全部四把公鑰、一個 nonce，以及保障等級（自動，或在裝置上確認）。項目中包含新的公鑰、該鏈位置、nonce、保障等級和兩份簽章；每個驗證者用自己鏈上的帳號和舊公鑰重建這份證明。因此，單憑一台被盜的完整裝置，或單憑持有舊金鑰的一方，都無法把這個 id 改綁到其他金鑰上。",
     "更新は、チェーン v3 の種別 20 のエントリ RotateHostKey で、フルデバイスが署名し、その直後に、更新されるデバイスの次のコンテンツ鍵のコミットが続きます。**古い ID 鍵と新しい ID 鍵の両方**が 1 つの証明に署名します。対象は、アカウント、デバイス、作成時点のチェーンの位置（連番とそのエントリのハッシュ）、4 つの公開鍵すべて、ナンス、保証レベル（自動か、デバイス上での確認か）です。エントリが持つのは新しい鍵、その位置、ナンス、保証レベル、2 つの署名で、各検証器は自分のチェーンにあるアカウントと古い鍵で証明を組み立て直します。そのため、盗まれたフルデバイスだけでも、古い鍵を持つ者だけでも、その id を別の鍵に付け替えることはできません。",
   ],
   [
     "Both verifiers check\n- that the device is a **current device that runs AI**\n- that **neither new key** is one any device on the chain holds or ever held\n- that the **hash** matches the chain at that position\n- **both signatures**\nRetired keys stay on the chain and can never join or be activated again. Droppen Hub stores an entry of kind 20, one of kind 21 ([[6.4|renewal-policy]]) or one that starts a pause (kind 22, [[6.6|renewal-groups]]) only while renewal is switched on and every device that runs AI on the account runs a Droppen that can renew; otherwise it **refuses to store** them.",
     "两个验证者都会检查：\n- 这台设备是**当前的可运行 AI 的设备**\n- **两把新钥匙**都不是链上任何设备当前持有或曾经持有的\n- **哈希**与链在该位置相符\n- **两份签名**\n退役的钥匙留在链上，永远不能再加入或被激活。种类 20 的条目、种类 21 的条目（[[6.4|renewal-policy]]），以及开始一次暂停的种类 22 条目（[[6.6|renewal-groups]]），Droppen Hub 只在更换功能已启用、且账户中每台可运行 AI 的设备运行的 Droppen 都支持更换时才保存；否则它**拒绝保存**。",
-    "兩個驗證者都會檢查：\n- 這台裝置是**目前的可執行 AI 的裝置**\n- **兩把新金鑰**都不是鏈上任何裝置目前持有或曾經持有的\n- **雜湊**與鏈在該位置相符\n- **兩份簽章**\n退役的金鑰留在鏈上，永遠不能再加入或被啟用。種類 20 的項目、種類 21 的項目（[[6.4|renewal-policy]]），以及開始一次暫停的種類 22 項目（[[6.6|renewal-groups]]），Droppen Hub 只在更換功能已啟用、且帳戶中每台可執行 AI 的裝置執行的 Droppen 都支援更換時才保存；否則它**拒絕保存**。",
+    "兩個驗證者都會檢查：\n- 這台裝置是**目前的可執行 AI 的裝置**\n- **兩把新金鑰**都不是鏈上任何裝置目前持有或曾經持有的\n- **雜湊**與鏈在該位置相符\n- **兩份簽章**\n退役的金鑰留在鏈上，永遠不能再加入或被啟用。種類 20 的項目、種類 21 的項目（[[6.4|renewal-policy]]），以及開始一次暫停的種類 22 項目（[[6.6|renewal-groups]]），Droppen Hub 只在更換功能已啟用、且帳號中每台可執行 AI 的裝置執行的 Droppen 都支援更換時才保存；否則它**拒絕保存**。",
     "2 つの検証器はどちらも次のことを確かめます：\n- デバイスが**現在の AI を実行できるデバイス**であること\n- **新しい鍵**がどちらも、チェーン上のどのデバイスも持っていない、また持ったこともないものであること\n- その位置で**ハッシュ**がチェーンと一致すること\n- **2 つの署名**\n退役した鍵はチェーンに残り、二度と参加も有効化もできません。種別 20 のエントリ、種別 21 のエントリ（[[6.4|renewal-policy]]）、一時停止を始める種別 22 のエントリ（[[6.6|renewal-groups]]）を Droppen Hub が保存するのは、更新が有効で、アカウントの AI を実行できるデバイスすべてが更新に対応した Droppen を動かしているときだけです。それ以外では**保存を拒否します**。",
   ],
   [
@@ -1200,7 +1200,7 @@ const LINES: readonly CopyRow[] = [
   [
     "An account-wide setting, written on the chain by a full device as an entry of kind 21 (SetRenewalPolicy). While it is on, both verifiers refuse **any renewal that was not confirmed on the device**, so a colluding Hub cannot switch it off for you; turning it off is an alert on every device. Your devices start no renewal, and Droppen Hub opens none, until a full device has set it once, on or off. Each browser can also refuse, for itself, to sign any renewal not confirmed on the device.",
     "这是一项全账户设置，由完整设备以种类 21 的条目（SetRenewalPolicy）写入链上。设置打开期间，两个验证者都会拒绝**任何未在设备上确认的更换**，因此串通的 Hub 也无法替你关闭它；关闭它会在每台设备上告警。在某台完整设备首次设定这项设置（无论打开还是关闭）之前，你的设备不会发起任何更换，Droppen Hub 也不会开启任何更换。此外，每个浏览器还可以单独设定：自己不签署任何未在设备上确认的更换。",
-    "這是一項全帳戶設定，由完整裝置以種類 21 的項目（SetRenewalPolicy）寫入鏈上。設定開啟期間，兩個驗證者都會拒絕**任何未在裝置上確認的更換**，因此串通的 Hub 也無法替你關閉它；關閉它會在每台裝置上警示。在某台完整裝置首次設定這項設定（無論開啟還是關閉）之前，你的裝置不會發起任何更換，Droppen Hub 也不會開啟任何更換。此外，每個瀏覽器還可以單獨設定：自己不簽署任何未在裝置上確認的更換。",
+    "這是一項全帳號設定，由完整裝置以種類 21 的項目（SetRenewalPolicy）寫入鏈上。設定開啟期間，兩個驗證者都會拒絕**任何未在裝置上確認的更換**，因此串通的 Hub 也無法替你關閉它；關閉它會在每台裝置上警示。在某台完整裝置首次設定這項設定（無論開啟還是關閉）之前，你的裝置不會發起任何更換，Droppen Hub 也不會開啟任何更換。此外，每個瀏覽器還可以單獨設定：自己不簽署任何未在裝置上確認的更換。",
     "アカウント全体の設定で、フルデバイスが種別 21 のエントリ（SetRenewalPolicy）としてチェーンに書きます。オンの間は、**デバイス上で確認されていない更新**を 2 つの検証器がどちらも拒否するので、結託した Hub がそれを勝手にオフにすることはできません。オフにするとすべてのデバイスで警告になります。フルデバイスがこの設定を一度（オンでもオフでも）決めるまで、あなたのデバイスは更新を始めず、Droppen Hub も始めません。さらにブラウザごとに、デバイス上で確認されていない更新には自分は署名しない、と決めることもできます。",
   ],
   [
@@ -1350,7 +1350,7 @@ const LINES: readonly CopyRow[] = [
   [
     "Through the protocol alone:\n- **decrypt content**\n- **forge commands** (only devices on the chain are admitted, and the first message asks for nothing)\n- **add a device of its own**\n- **slip in keys** (they are sender-authenticated and committed on the chain)\n- **forge or quietly change records** (signed heads)\n- **take over a device that runs AI with a new genesis** (it pinned the account key)",
     "仅凭协议本身，它无法：\n- **解密内容**\n- **伪造命令**（只准入链上的设备，且首个消息不提出任何请求）\n- **加入自己的设备**\n- **植入钥匙**（钥匙带有发送方认证，并已在链上提交）\n- **伪造或暗中改动记录**（签名流头）\n- **用新的创世条目接管可运行 AI 的设备**（该设备已钉住账户钥）",
-    "僅憑協定本身，它無法：\n- **解密內容**\n- **偽造命令**（只准入鏈上的裝置，且首個訊息不提出任何請求）\n- **加入自己的裝置**\n- **植入金鑰**（金鑰帶有傳送方認證，並已在鏈上提交）\n- **偽造或暗中改動紀錄**（簽章串流頭）\n- **用新的創世項目接管可執行 AI 的裝置**（該裝置已釘住帳戶金鑰）",
+    "僅憑協定本身，它無法：\n- **解密內容**\n- **偽造命令**（只准入鏈上的裝置，且首個訊息不提出任何請求）\n- **加入自己的裝置**\n- **植入金鑰**（金鑰帶有傳送方認證，並已在鏈上提交）\n- **偽造或暗中改動紀錄**（簽章串流頭）\n- **用新的創世項目接管可執行 AI 的裝置**（該裝置已釘住帳號金鑰）",
     "プロトコルだけでは、次のことはできません：\n- **内容を復号する**\n- **コマンドを偽造する**（受け入れられるのはチェーン上のデバイスだけで、最初のメッセージは何も求めない）\n- **自分のデバイスを加える**\n- **鍵を紛れ込ませる**（送信者認証付きで、チェーンにコミットされている）\n- **レコードを偽造したりこっそり変えたりする**（署名付きヘッド）\n- **新しいジェネシスで AI を実行できるデバイスを乗っ取る**（アカウント鍵を固定している）",
   ],
   [
@@ -1434,13 +1434,13 @@ const LINES: readonly CopyRow[] = [
   [
     "- **Use the service and see the account and its devices**\n- **Register devices of its own**, which cannot join without a full device\n- With a passkey that may let devices join, **add one as a pending device**, which every device announces",
     "- **使用服务，查看账户及其设备**\n- **注册自己的设备**，但未经完整设备无法加入\n- 若持有的通行密钥允许设备申请加入，可**加入一台等待批准的设备**，每台设备都会告警",
-    "- **使用服務，查看帳戶及其裝置**\n- **註冊自己的裝置**，但未經完整裝置無法加入\n- 若持有的通行金鑰允許裝置申請加入，可**加入一台等待核准的裝置**，每台裝置都會警示",
+    "- **使用服務，查看帳號及其裝置**\n- **註冊自己的裝置**，但未經完整裝置無法加入\n- 若持有的通行金鑰允許裝置申請加入，可**加入一台等待核准的裝置**，每台裝置都會警示",
     "- **サービスを使い、アカウントとそのデバイスを見る**\n- **自分のデバイスを登録する**（ただしフルデバイスなしには参加できない）\n- 新しいデバイスの参加を許すパスキーなら、**承認待ちのデバイスを 1 台追加できる**（すべてのデバイスで警告になる）",
   ],
   [
     "**Read or delete data**, or **take over a device**: a sign-in session sees only the account, its devices and the chain, and a device the chain does not list as active gets only ciphertext.",
     "**读取或删除数据**，或**接管设备**：登录会话只能看到账户、其设备和设备链；链上未列为有效的设备只能获得密文。",
-    "**讀取或刪除資料**，或**接管裝置**：登入工作階段只能看到帳戶、其裝置和裝置鏈；鏈上未列為有效的裝置只能取得密文。",
+    "**讀取或刪除資料**，或**接管裝置**：登入工作階段只能看到帳號、其裝置和裝置鏈；鏈上未列為有效的裝置只能取得密文。",
     "**データを読む・消す**、**デバイスを乗っ取る**。サインインセッションで見えるのはアカウントとそのデバイスとチェーンだけで、チェーンが有効なデバイスとして載せていないデバイスが受け取れるのは暗号文だけです。",
   ],
   [
@@ -1710,7 +1710,7 @@ const LINES: readonly CopyRow[] = [
   [
     "The design assumes a malicious Hub: a way for Droppen Hub, a relay or the network to read or change what should be end-to-end encrypted, or for a device not on your account to act on your account or your devices, **is a vulnerability**. When testing droppen.app, **use only accounts you own, and do not run load tests**.",
     "本设计假定 Hub 怀有恶意：凡是能让 Droppen Hub、中继或网络读取或改动本应端到端加密的内容，或让不在你账户中的设备操作你的账户或你的设备的方法，**都属于漏洞**。测试 droppen.app 时，**请只使用你自己的账户，且不要进行压力测试**。",
-    "本設計假定 Hub 懷有惡意：凡是能讓 Droppen Hub、中繼或網路讀取或改動本應端對端加密的內容，或讓不在你帳戶中的裝置操作你的帳戶或你的裝置的方法，**都屬於漏洞**。測試 droppen.app 時，**請只使用你自己的帳戶，且不要進行壓力測試**。",
+    "本設計假定 Hub 懷有惡意：凡是能讓 Droppen Hub、中繼或網路讀取或改動本應端對端加密的內容，或讓不在你帳號中的裝置操作你的帳號或你的裝置的方法，**都屬於漏洞**。測試 droppen.app 時，**請只使用你自己的帳號，且不要進行壓力測試**。",
     "この設計は悪意ある Hub を前提にしています。Droppen Hub、中継、ネットワークが、エンドツーエンドで暗号化されるべきものを読んだり変えたりできる方法、またはアカウントにないデバイスがあなたのアカウントやデバイスを操作できる方法は、**脆弱性です**。droppen.app を試すときは**自分のアカウントだけを使い、負荷試験はしないでください**。",
   ],
   [
@@ -1943,7 +1943,7 @@ const LINES: readonly CopyRow[] = [
   [
     "Its device key, and the user key, which opens every content key in the account's keyring.",
     "它自己的设备钥，以及用户钥；用户钥能打开账户钥环中的每一把内容密钥。",
-    "它自己的裝置金鑰，以及使用者金鑰；使用者金鑰能打開帳戶金鑰環中的每一把內容金鑰。",
+    "它自己的裝置金鑰，以及使用者金鑰；使用者金鑰能打開帳號金鑰環中的每一把內容金鑰。",
     "自分のデバイス鍵と、アカウントのキーリングにあるすべてのコンテンツ鍵を開けるユーザー鍵。",
   ],
   [
@@ -1967,7 +1967,7 @@ const LINES: readonly CopyRow[] = [
   [
     "Where you watch and control from: my.droppen.app, in a browser or on a phone. Each one you pair now is a full device: it holds the user key and signs the account's chain entries.",
     "你查看和操控的地方：浏览器或手机上的 my.droppen.app。你现在配对的每一台都是完整设备：它持有用户钥，并签署账户的链条目。",
-    "你查看和操控的地方：瀏覽器或手機上的 my.droppen.app。你現在配對的每一台都是完整裝置：它持有使用者金鑰，並簽署帳戶的鏈項目。",
+    "你查看和操控的地方：瀏覽器或手機上的 my.droppen.app。你現在配對的每一台都是完整裝置：它持有使用者金鑰，並簽署帳號的鏈項目。",
     "見たり操作したりする場所：ブラウザやスマホで開く my.droppen.app。いまペアリングするものはすべてフルデバイスで、ユーザー鍵を持ち、アカウントのチェーンのエントリに署名します。",
   ],
   ["close", "关闭", "關閉", "閉じる"],

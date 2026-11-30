@@ -11,7 +11,7 @@ export const crossDeviceZhTW: Record<string, string> = {
   "set as main device": "設為主裝置",
   "The main device keeps your screens and layouts.": "主裝置保存你的螢幕與版面。",
   "this device is not on this page": "這台裝置不在此頁",
-  "It may have been removed from the account, or the link is from another account.": "它可能已從帳戶中移除，或者這個連結來自另一個帳戶。",
+  "It may have been removed from the account, or the link is from another account.": "它可能已從帳號中移除，或者這個連結來自另一個帳號。",
   "offline — a new session needs it online": "離線 — 新增工作階段需要它在線",
   "waiting for another of your devices to confirm": "等待你的另一台裝置確認",
   "this device does not accept control from this browser": "這台裝置不接受這個瀏覽器的控制",

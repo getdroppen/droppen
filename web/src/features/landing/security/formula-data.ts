@@ -171,7 +171,7 @@ export const TERMS: Record<string, Term> = {
     says: [
       "Your account's random id. Every chain entry, attestation, seal context, key commitment, prologue and renewal message names it, so none of them passes in another account.",
       "你账户的随机 id。每条链条目、作证、封装上下文、钥匙承诺、prologue 和更换消息都写着它，所以拿到别的账户都不成立。",
-      "你帳戶的隨機 id。每筆鏈項目、作證、封裝上下文、金鑰承諾、prologue 和更換訊息都寫著它，所以拿到別的帳戶都不成立。",
+      "你帳號的隨機 id。每筆鏈項目、作證、封裝上下文、金鑰承諾、prologue 和更換訊息都寫著它，所以拿到別的帳號都不成立。",
       "アカウントのランダムな id。チェーンのエントリ、証明、封印コンテキスト、鍵のコミットメント、prologue、更新のメッセージのすべてに入っているので、どれも別のアカウントでは通らない。",
     ],
     src: `${P}/chain.rs:1140`,
@@ -378,7 +378,7 @@ export const TERMS: Record<string, Term> = {
     says: [
       "Label for the recovery key's signature over the account and its account key: only the holder of the words can put that key into a chain.",
       "恢复钥对账户和账户钥的签名用的标签：只有握着恢复词的人，才能把这把钥放进链里。",
-      "復原金鑰對帳戶和帳戶金鑰的簽章用的標籤：只有握著復原詞的人，才能把這把金鑰放進鏈裡。",
+      "復原金鑰對帳號和帳號金鑰的簽章用的標籤：只有握著復原詞的人，才能把這把金鑰放進鏈裡。",
       "リカバリー鍵がアカウントとアカウント鍵に付ける署名のラベル。リカバリーワードを持つ人しか、その鍵をチェーンに入れられない。",
     ],
     src: `${P}/chain.rs:164-204`,
@@ -389,7 +389,7 @@ export const TERMS: Record<string, Term> = {
     says: [
       "Label for a passkey slot key's proof over the account, its account key, the slot, the credential and the salt.",
       "通行密钥槽位钥的证明用的标签，覆盖账户、账户钥、槽位、凭据和 salt。",
-      "通行金鑰槽位金鑰的證明用的標籤，涵蓋帳戶、帳戶金鑰、槽位、憑證和 salt。",
+      "通行金鑰槽位金鑰的證明用的標籤，涵蓋帳號、帳號金鑰、槽位、憑證和 salt。",
       "パスキースロットの鍵による証明のラベル。アカウント、アカウント鍵、スロット、認証情報、salt を対象にする。",
     ],
     src: `${P}/chain.rs:206-255`,
@@ -530,7 +530,7 @@ export const TERMS: Record<string, Term> = {
     says: [
       "Who signs: the account key (the genesis only), a device by its id, the recovery key, or a passkey slot. Verifiers check that it may sign this kind.",
       "谁签的：账户钥（只签创世）、某台设备（按 id）、恢复钥，或某个通行密钥槽位。验证者会核对它能不能签这一种。",
-      "誰簽的：帳戶金鑰（只簽創世）、某台裝置（按 id）、復原金鑰，或某個通行金鑰槽位。驗證者會核對它能不能簽這一種。",
+      "誰簽的：帳號金鑰（只簽創世）、某台裝置（按 id）、復原金鑰，或某個通行金鑰槽位。驗證者會核對它能不能簽這一種。",
       "署名者：アカウント鍵（ジェネシスのみ）、id で示すデバイス、リカバリー鍵、パスキースロットのいずれか。検証者はこの種類に署名してよいかを確かめる。",
     ],
     src: `${P}/chain.rs:775-785`,
@@ -574,7 +574,7 @@ export const TERMS: Record<string, Term> = {
     says: [
       "The signer's private key: here your full device's own. The account key signs only the genesis, and is then thrown away.",
       "签名者的私钥：这里是你这台完整设备自己的。账户钥只签创世，签完就丢掉。",
-      "簽章者的私鑰：這裡是你這台完整裝置自己的。帳戶金鑰只簽創世，簽完就丟掉。",
+      "簽章者的私鑰：這裡是你這台完整裝置自己的。帳號金鑰只簽創世，簽完就丟掉。",
       "署名者の秘密鍵：ここではあなたのフルデバイス自身の鍵。アカウント鍵はジェネシスにだけ署名し、その後捨てられる。",
     ],
     src: `${P}/chain.rs:53-62`,
