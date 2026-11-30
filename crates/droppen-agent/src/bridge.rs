@@ -328,6 +328,22 @@ pub const ROUTES: &[(&str, &str, RouteClass)] = {
         // A session's own `rh-notify`, proved by a capability only a process
         // this server spawned holds: no device can satisfy it over a channel.
         ("POST", "/api/notify", Never),
+        // The local session-to-session MCP agent bus, proved by a loopback-only
+        // capability only a child this server spawned holds.
+        ("GET", "/api/agents", Never),
+        ("POST", "/api/agents/send", Never),
+        ("GET", "/api/agents/{source}/{id}/transcript", Never),
+        ("GET", "/api/agents/transcript", Never),
+        ("POST", "/api/agents/sessions", Never),
+        ("GET", "/api/agents/pending", Never),
+        ("GET", "/api/agents/accounts", Never),
+        ("POST", "/api/agents/permissions/answer", Never),
+        ("POST", "/api/agents/questions/answer", Never),
+        ("POST", "/api/agents/queue/cancel", Never),
+        ("POST", "/api/agents/status/subscribe", Never),
+        ("POST", "/api/agents/status/receipts", Never),
+        ("POST", "/api/agents/sessions/archive", Never),
+        ("POST", "/api/agents/sessions/unarchive", Never),
         ("GET", "/api/prefs", Use),
         ("PUT", "/api/prefs", Use),
         ("GET", "/api/push/vapid", Posture),
@@ -596,7 +612,7 @@ fn decoded_by_segment(route: &str) -> String {
 }
 
 /// The routes a `blob` stream (low priority, for files and pictures) may reach.
-const BLOB_ROUTES: [&str; 3] = ["/api/fs/download", "/api/fs/upload", "/api/media/github"];
+const BLOB_ROUTES: [&str; 4] = ["/api/fs/download", "/api/fs/upload", "/api/media/github", "/api/uploads"];
 
 /// Whether `path` may be reached by a stream of `class`.
 pub fn allowed(class: StreamClass, path: &str) -> bool {
@@ -1022,6 +1038,19 @@ mod tests {
             assert_eq!(refusal("POST", path, ADMIN), Some(Refusal::NotFromCloud), "{path}");
             assert_eq!(refusal("POST", path, PLAIN), Some(Refusal::NotFromCloud), "{path}");
         }
+        // The local session-to-session agent bus is loopback-only too.
+        for (method, path) in [
+            ("GET", "/api/agents"),
+            ("GET", "/api/agents?source=claude"),
+            ("POST", "/api/agents/send"),
+            ("GET", "/api/agents/claude/abc/transcript"),
+            ("POST", "/api/agents/status/subscribe"),
+            ("POST", "/api/agents/status/receipts"),
+            ("GET", "/api/agents/accounts"),
+        ] {
+            assert_eq!(refusal(method, path, ADMIN), Some(Refusal::NotFromCloud), "{method} {path}");
+            assert_eq!(refusal(method, path, PLAIN), Some(Refusal::NotFromCloud), "{method} {path}");
+        }
         // Cloud-enabled plugin routes are allowed (`Use`); management routes
         // (install, uninstall, enabled/cloud switches) stay `NotFromCloud`.
         for (method, path) in [
@@ -1178,6 +1207,7 @@ mod tests {
         assert!(allowed(StreamClass::Blob, "/api/fs/download?path=%2Ftmp%2Fa.png&inline=true"));
         assert!(allowed(StreamClass::Blob, "/api/media/github?url=x"));
         assert!(allowed(StreamClass::Blob, "/api/fs/upload"));
+        assert!(allowed(StreamClass::Blob, "/api/uploads"));
         assert!(!allowed(StreamClass::Blob, "/api/sessions"));
         assert!(allowed(StreamClass::Rpc, "/rh/machine-key"));
         assert!(!allowed(StreamClass::Blob, "/rh/machine-key"));

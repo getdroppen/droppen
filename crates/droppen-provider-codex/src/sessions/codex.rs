@@ -391,6 +391,17 @@ fn list_from_state_db(db: &Path) -> Option<Vec<ThreadRow>> {
     Some(rows.filter_map(Result::ok).collect())
 }
 
+fn list_archived_from_state_db(db: &Path) -> Option<Vec<ThreadRow>> {
+    let connection = open_state_db(db)?;
+    let mut statement = connection
+        .prepare(&format!(
+            "{THREAD_COLUMNS} WHERE archived != 0 AND source NOT LIKE '{{%' ORDER BY updated_at DESC"
+        ))
+        .ok()?;
+    let rows = statement.query_map([], read_thread_row).ok()?;
+    Some(rows.filter_map(Result::ok).collect())
+}
+
 /// `None` means the database is unavailable (fall back to scanning); `Some(None)`
 /// means the thread exists but must stay hidden, or is simply unknown.
 fn query_thread_row(db: &Path, id: &str) -> Option<Option<ThreadRow>> {
@@ -403,6 +414,41 @@ fn query_thread_row(db: &Path, id: &str) -> Option<Option<ThreadRow>> {
         Err(rusqlite::Error::QueryReturnedNoRows) => Some(None),
         Err(_) => None,
     }
+}
+
+/// `Some(true)` when `id` has a row in Codex's state DB with `archived != 0`,
+/// `Some(false)` when the DB is readable and the thread is not archived, and
+/// `None` when the DB is unavailable (fall back to scanning `archived_sessions`).
+fn query_thread_archived(db: &Path, id: &str) -> Option<bool> {
+    let connection = open_state_db(db)?;
+    let mut statement = connection.prepare("SELECT archived FROM threads WHERE id = ? LIMIT 1").ok()?;
+    match statement.query_row([id], |row| row.get::<_, i64>(0)) {
+        Ok(archived) => Some(archived != 0),
+        Err(rusqlite::Error::QueryReturnedNoRows) => Some(false),
+        Err(_) => None,
+    }
+}
+
+async fn is_codex_archived(paths: &Paths, id: &str) -> bool {
+    if id.is_empty() || id.contains('/') || id.contains('\\') || id.contains("..") {
+        return false;
+    }
+    let owned_id = id.to_string();
+    if let Some(archived) = CodexHome::of(paths)
+        .on_state_db(move |db| query_thread_archived(db, &owned_id))
+        .await
+        .flatten()
+    {
+        return archived;
+    }
+    let archived_dir = paths.codex_dir().join("archived_sessions");
+    if !tokio::fs::try_exists(&archived_dir).await.unwrap_or(false) {
+        return false;
+    }
+    collect_session_files(&archived_dir)
+        .await
+        .iter()
+        .any(|(name, _)| id_from_file_name(name).as_deref() == Some(id))
 }
 
 /// A delegated subagent thread: a row of Codex's `thread_spawn_edges`, joined
@@ -728,6 +774,29 @@ pub async fn list_codex_sessions(paths: &Paths) -> Vec<SessionSummary> {
     summaries
 }
 
+/// Every archived Codex session still present on disk, preferring the state database.
+pub async fn list_archived_codex_sessions(paths: &Paths) -> Vec<SessionSummary> {
+    droppen_sessions::index::install(paths);
+    let rows = CodexHome::of(paths).on_state_db(list_archived_from_state_db).await.flatten();
+    let mut summaries = match rows {
+        Some(rows) => {
+            let mut out = Vec::with_capacity(rows.len());
+            for row in rows {
+                let Some(size) = rollout_len(&row).await else {
+                    continue;
+                };
+                let (summary, updated_ms) = row_to_summary(&row, size);
+                out.push(with_codex_status(summary, updated_ms).await);
+            }
+            out
+        }
+        None => list_archived_by_scanning(paths).await,
+    };
+
+    summaries.finish(paths, Claims::all(paths).await).await;
+    summaries
+}
+
 /// Every thread id with a rollout file, or `None` when there is no corpus.
 ///
 /// Scans both `~/.codex/sessions` and `~/.codex/archived_sessions`, and accepts
@@ -825,7 +894,15 @@ async fn apply_ownership(paths: &Paths, summaries: &mut Vec<SessionSummary>, cla
 
 /// The fallback path: every rollout file under `~/.codex/sessions`.
 async fn list_by_scanning(paths: &Paths) -> Vec<SessionSummary> {
-    let files = collect_session_files(&paths.codex_sessions()).await;
+    list_by_scanning_dir(paths, &paths.codex_sessions()).await
+}
+
+async fn list_archived_by_scanning(paths: &Paths) -> Vec<SessionSummary> {
+    list_by_scanning_dir(paths, &paths.codex_dir().join("archived_sessions")).await
+}
+
+async fn list_by_scanning_dir(paths: &Paths, dir: &Path) -> Vec<SessionSummary> {
+    let files = collect_session_files(dir).await;
     let names = CodexHome::of(paths).thread_names().await;
     let mut out = Vec::with_capacity(files.len());
     for (name, path) in files {
@@ -883,11 +960,25 @@ impl droppen_sessions::Transcripts for CodexSessions {
         })
     }
 
+    fn list_archived<'a>(&'a self, paths: &'a Paths, bindings: &'a BTreeMap<String, String>) -> BoxFuture<'a, Vec<SessionSummary>> {
+        Box::pin(async move {
+            let mut sessions = list_archived_codex_sessions(paths).await;
+            for session in &mut sessions {
+                session.account_id = bindings.get(&session.id).cloned();
+            }
+            sessions
+        })
+    }
+
     // Also what `find_file` reads the path off: a database row, and a status
     // read of one 64 KiB tail for a recent rollout only, cheap enough not to
     // need a lookup of its own.
     fn find<'a>(&'a self, paths: &'a Paths, id: &'a str) -> BoxFuture<'a, Option<SessionSummary>> {
         Box::pin(find_codex_session(paths, id))
+    }
+
+    fn is_archived<'a>(&'a self, paths: &'a Paths, id: &'a str) -> BoxFuture<'a, bool> {
+        Box::pin(is_codex_archived(paths, id))
     }
 
     // A codex thread lives under `~/.codex`, in no Claude root.
@@ -2941,5 +3032,48 @@ mod tests {
 
         assert_eq!(chain(&created), chain(&absent));
         assert_eq!(chain(&deleted), chain(&absent));
+    }
+
+    #[tokio::test]
+    async fn codex_is_archived_checks_state_db_and_archived_sessions_dir() {
+        use droppen_sessions::Transcripts;
+
+        let home = tempfile::tempdir().expect("tempdir");
+        let paths = Paths::new(home.path().to_path_buf());
+        let db_path = CodexHome::of(&paths).state_db();
+        std::fs::create_dir_all(db_path.parent().unwrap()).expect("codex dir");
+
+        let archived_id = "11111111-2222-4333-8444-555555555555";
+        let active_id = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
+
+        // Without state DB, fallback checks ~/.codex/archived_sessions.
+        let archived_dir = paths.codex_dir().join("archived_sessions");
+        std::fs::create_dir_all(&archived_dir).expect("archived_sessions dir");
+        std::fs::write(archived_dir.join(format!("rollout-2026-05-01T00-00-00-{archived_id}.jsonl")), "{}\n")
+            .expect("archived rollout");
+        assert!(CodexSessions.is_archived(&paths, archived_id).await);
+        assert!(!CodexSessions.is_archived(&paths, active_id).await);
+
+        // With state DB present, `archived = 1` vs `archived = 0` is authoritative.
+        let connection = rusqlite::Connection::open(&db_path).expect("state db");
+        connection
+            .execute_batch(
+                "CREATE TABLE threads (
+                    id TEXT PRIMARY KEY,
+                    rollout_path TEXT, archived INTEGER, source TEXT, created_at INTEGER,
+                    updated_at INTEGER, cwd TEXT, title TEXT, first_user_message TEXT,
+                    cli_version TEXT, agent_nickname TEXT, agent_role TEXT
+                );",
+            )
+            .expect("schema");
+        connection
+            .execute(
+                "INSERT INTO threads (id, archived, source) VALUES (?, 1, 'cli'), (?, 0, 'cli')",
+                rusqlite::params![archived_id, active_id],
+            )
+            .expect("insert");
+        assert!(CodexSessions.is_archived(&paths, archived_id).await);
+        assert!(!CodexSessions.is_archived(&paths, active_id).await);
+        assert!(!CodexSessions.is_archived(&paths, "../escape").await);
     }
 }

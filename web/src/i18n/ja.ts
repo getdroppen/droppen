@@ -553,6 +553,14 @@ export const ja: Record<string, string> = {
   "model fallback": "モデルのフォールバック",
   "switched to": "切り替え先",
   "from the CLI, not from the model": "モデルではなく CLI が書いたものです",
+  /* Turbo: an ACP session's agent run with its skip-all-permissions flag (composer-controls.tsx, transcript-notices.tsx) */
+  "restarts agent, skips all prompts": "エージェントを再起動し、確認をすべて省略",
+  "restarts this session's agent with its skip-all-permissions flag and its most permissive mode: every tool call, terminal commands included, goes ahead unasked. Switching it on or off restarts the agent, which stops its background tasks (dev servers, sub-agents)": "許可スキップフラグと最も緩いモードでこのセッションのエージェントを再起動します。ターミナルコマンドを含むすべてのツール呼び出しが確認なしで実行されます。オン／オフの切り替えでエージェントが再起動し、バックグラウンドのタスク（開発サーバー、サブエージェント）は停止します",
+  "Turbo unavailable: the agent would not start with its skip-all flag": "Turbo は使用できません：エージェントが許可スキップフラグ付きで起動しませんでした",
+  "Turbo stays on until the current turn ends": "現在のターンが終わるまで Turbo は有効のままです",
+  "Turbo applies after the current turn": "Turbo は現在のターンの後に適用されます",
+  "Turbo on": "Turbo オン",
+  "Turbo off": "Turbo オフ",
   /* the model picker's list is a guess, and the session is running the wrong model */
   "model list is a static fallback — the CLI's own list could not be read":
     "モデル一覧は静的なフォールバックです — CLI 自身の一覧を読めませんでした",
@@ -974,7 +982,7 @@ export const ja: Record<string, string> = {
   // The new-chat form (`features/chat/chat-home.tsx`).
   "What do you want to chat about?": "何について話しますか？",
   "api chats take text only — the attachments were removed": "api チャットはテキストのみです — 添付ファイルは削除されました",
-  "claude chats take PNG/JPEG/GIF/WebP images up to 5 MB and UTF-8 text files up to 100 KB — other files are refused": "claude チャットは PNG/JPEG/GIF/WebP 画像（最大 5 MB）と UTF-8 テキストファイル（最大 100 KB）を受け付けます — それ以外は拒否されます",
+  "instant chats take PNG/JPEG/GIF/WebP images up to 5 MB and UTF-8 text files up to 100 KB — other files are refused": "インスタントチャットは PNG/JPEG/GIF/WebP 画像（最大 5 MB）と UTF-8 テキストファイル（最大 100 KB）を受け付けます — それ以外は拒否されます",
   // The desktop app's update, ready (`app/desktop-update.tsx`).
   "restart": "再起動",
   "no room beside the returned message's attachments (at most {{max}}), so these were taken out: {{names}}": "戻されたメッセージの添付を戻すと空きがなくなったため（最大 {{max}} 個）、次の添付を外しました：{{names}}",

@@ -75,6 +75,80 @@ pub struct AppConfig {
     /// Plugins the configuration pins on or off: see [`PluginSettings`].
     #[serde(default)]
     pub plugins: PluginSettings,
+    /// Configurable quotas for the local MCP agent bus (`[agents]`, `APP_AGENTS__*`).
+    #[serde(default)]
+    pub agents: AgentsSettings,
+}
+
+/// `[agents]` — configurable limits for the local MCP agent bus (`APP_AGENTS__*`).
+///
+/// `0` disables a limit (unlimited). Defaults preserve the standard per-caller
+/// quotas (10 starts/hour, 15 active spawned sessions, 20 answers/minute).
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct AgentsSettings {
+    /// Maximum `start_session` launches per caller per hour (`0` = unlimited, default `10`).
+    #[serde(default)]
+    pub max_starts_per_hour: Option<u32>,
+    /// Maximum simultaneously active sessions spawned by one caller (`0` = unlimited, default `15`).
+    #[serde(default)]
+    pub max_active_spawned: Option<u32>,
+    /// Maximum `answer_permission` / `answer_question` calls per caller per minute (`0` = unlimited, default `20`).
+    #[serde(default)]
+    pub max_answers_per_minute: Option<u32>,
+    /// Minutes a session may wait on a permission prompt or a question before
+    /// the sessions watching it get a `waiting` status receipt (`0` = never, default `5`).
+    #[serde(default)]
+    pub status_waiting_minutes: Option<u32>,
+    /// How many automatic steps — status receipts and the agent messages they
+    /// lead to — a chain may take with no person in it before Droppen stops
+    /// passing receipts on (`0` = only the per-pair rate limit, default `20`).
+    #[serde(default)]
+    pub status_receipt_max_depth: Option<u32>,
+}
+
+/// Default `start_session` hourly cap (`0` = unlimited).
+pub const DEFAULT_AGENT_MAX_STARTS_PER_HOUR: u32 = 10;
+/// Default active spawned sessions cap (`0` = unlimited).
+pub const DEFAULT_AGENT_MAX_ACTIVE_SPAWNED: u32 = 15;
+/// Default `answer_*` per-minute cap (`0` = unlimited).
+pub const DEFAULT_AGENT_MAX_ANSWERS_PER_MINUTE: u32 = 20;
+/// Default minutes on a pending prompt before a `waiting` status receipt (`0` = never).
+pub const DEFAULT_AGENT_STATUS_WAITING_MINUTES: u32 = 5;
+/// Default depth an automatic receipt chain may reach (`0` = rate limit only).
+pub const DEFAULT_AGENT_STATUS_RECEIPT_MAX_DEPTH: u32 = 20;
+
+impl AgentsSettings {
+    /// Configured per-caller hourly `start_session` cap, or `None` when unlimited.
+    pub fn max_starts_per_hour(&self) -> Option<usize> {
+        let value = self.max_starts_per_hour.unwrap_or(DEFAULT_AGENT_MAX_STARTS_PER_HOUR);
+        (value > 0).then_some(value as usize)
+    }
+
+    /// Configured per-caller active spawned session cap, or `None` when unlimited.
+    pub fn max_active_spawned(&self) -> Option<usize> {
+        let value = self.max_active_spawned.unwrap_or(DEFAULT_AGENT_MAX_ACTIVE_SPAWNED);
+        (value > 0).then_some(value as usize)
+    }
+
+    /// Configured per-caller per-minute `answer_*` cap, or `None` when unlimited.
+    pub fn max_answers_per_minute(&self) -> Option<usize> {
+        let value = self.max_answers_per_minute.unwrap_or(DEFAULT_AGENT_MAX_ANSWERS_PER_MINUTE);
+        (value > 0).then_some(value as usize)
+    }
+
+    /// How long a pending prompt waits before a `waiting` status receipt, or
+    /// `None` when those receipts are off.
+    pub fn status_waiting_after(&self) -> Option<std::time::Duration> {
+        let value = self.status_waiting_minutes.unwrap_or(DEFAULT_AGENT_STATUS_WAITING_MINUTES);
+        (value > 0).then(|| std::time::Duration::from_secs(u64::from(value) * 60))
+    }
+
+    /// The deepest automatic receipt chain Droppen passes on, or `None` when
+    /// only the rate limit applies.
+    pub fn status_receipt_max_depth(&self) -> Option<u32> {
+        let value = self.status_receipt_max_depth.unwrap_or(DEFAULT_AGENT_STATUS_RECEIPT_MAX_DEPTH);
+        (value > 0).then_some(value)
+    }
 }
 
 /// `[plugins]` — `enable = "a,b"`, `disable = "c"`, or `APP_PLUGINS__ENABLE` /
@@ -249,6 +323,17 @@ struct Defaults {
     server: ServerConfig,
     auth: AuthDefaults,
     plugins: PluginDefaults,
+    agents: AgentsDefaults,
+}
+
+/// The numeric agent-bus quota defaults, typed so `APP_AGENTS__*` env vars coerce cleanly.
+#[derive(Serialize)]
+struct AgentsDefaults {
+    max_starts_per_hour: u32,
+    max_active_spawned: u32,
+    max_answers_per_minute: u32,
+    status_waiting_minutes: u32,
+    status_receipt_max_depth: u32,
 }
 
 /// The numeric auth defaults, typed so the environment can override them.
@@ -282,6 +367,13 @@ impl Default for Defaults {
             plugins: PluginDefaults {
                 enable: String::new(),
                 disable: String::new(),
+            },
+            agents: AgentsDefaults {
+                max_starts_per_hour: DEFAULT_AGENT_MAX_STARTS_PER_HOUR,
+                max_active_spawned: DEFAULT_AGENT_MAX_ACTIVE_SPAWNED,
+                max_answers_per_minute: DEFAULT_AGENT_MAX_ANSWERS_PER_MINUTE,
+                status_waiting_minutes: DEFAULT_AGENT_STATUS_WAITING_MINUTES,
+                status_receipt_max_depth: DEFAULT_AGENT_STATUS_RECEIPT_MAX_DEPTH,
             },
         }
     }
@@ -721,5 +813,56 @@ mod tests {
         };
         assert_eq!(settings.session_ttl_days(), DEFAULT_SESSION_TTL_DAYS);
         assert_eq!(settings.lockout_minutes(), DEFAULT_LOCKOUT_MINUTES);
+    }
+
+    #[test]
+    fn agent_quotas_have_expected_defaults_and_support_zero_for_unlimited() {
+        let default = AgentsSettings::default();
+        assert_eq!(default.max_starts_per_hour(), Some(DEFAULT_AGENT_MAX_STARTS_PER_HOUR as usize));
+        assert_eq!(default.max_active_spawned(), Some(DEFAULT_AGENT_MAX_ACTIVE_SPAWNED as usize));
+        assert_eq!(default.max_answers_per_minute(), Some(DEFAULT_AGENT_MAX_ANSWERS_PER_MINUTE as usize));
+        assert_eq!(
+            default.status_waiting_after(),
+            Some(std::time::Duration::from_secs(u64::from(DEFAULT_AGENT_STATUS_WAITING_MINUTES) * 60))
+        );
+
+        let unlimited = AgentsSettings {
+            max_starts_per_hour: Some(0),
+            max_active_spawned: Some(0),
+            max_answers_per_minute: Some(0),
+            status_waiting_minutes: Some(0),
+            status_receipt_max_depth: Some(0),
+        };
+        assert_eq!(unlimited.max_starts_per_hour(), None);
+        assert_eq!(unlimited.max_active_spawned(), None);
+        assert_eq!(unlimited.max_answers_per_minute(), None);
+        assert_eq!(unlimited.status_waiting_after(), None, "0 turns waiting receipts off");
+        assert_eq!(unlimited.status_receipt_max_depth(), None, "0 leaves only the rate limit");
+        assert_eq!(default.status_receipt_max_depth(), Some(DEFAULT_AGENT_STATUS_RECEIPT_MAX_DEPTH));
+
+        let capped = AgentsSettings {
+            max_starts_per_hour: Some(25),
+            max_active_spawned: Some(40),
+            max_answers_per_minute: Some(15),
+            status_waiting_minutes: Some(2),
+            status_receipt_max_depth: Some(7),
+        };
+        assert_eq!(capped.max_starts_per_hour(), Some(25));
+        assert_eq!(capped.max_active_spawned(), Some(40));
+        assert_eq!(capped.max_answers_per_minute(), Some(15));
+        assert_eq!(capped.status_waiting_after(), Some(std::time::Duration::from_secs(120)));
+        assert_eq!(capped.status_receipt_max_depth(), Some(7));
+
+        let value = defaults_value();
+        let agents = value.get("agents").expect("agents section");
+        for key in [
+            "max_starts_per_hour",
+            "max_active_spawned",
+            "max_answers_per_minute",
+            "status_waiting_minutes",
+            "status_receipt_max_depth",
+        ] {
+            assert!(agents.get(key).is_some_and(Value::is_integer), "{key} is a typed integer");
+        }
     }
 }

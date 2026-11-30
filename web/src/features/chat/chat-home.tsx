@@ -274,7 +274,7 @@ export function ChatHome() {
                   {" — "}
                   {t("or add an account")}
                   {" · "}
-                  <MachineLink to="/settings" className="underline hover:text-fg">
+                  <MachineLink to="/settings" search={{ section: "accounts" }} className="underline hover:text-fg">
                     {t("Settings")}
                   </MachineLink>
                 </>
@@ -285,7 +285,7 @@ export function ChatHome() {
           {backend === "api" && !providerReady && (
             <Notice signal="warn">
               {t("no API provider configured —")}{" "}
-              <MachineLink to="/settings" className="text-accent hover:underline">
+              <MachineLink to="/settings" search={{ section: "accounts" }} className="text-accent hover:underline">
                 {t("set base URL and key in settings")}
               </MachineLink>
             </Notice>
@@ -314,9 +314,9 @@ export function ChatHome() {
               {t("choosing account…")}
             </div>
           )}
-          {backend === "claude" && (
+          {backend !== "api" && (
             <p data-attachment-hint="" className="mb-1 px-2.5 font-mono text-2xs text-faint">
-              {t("claude chats take PNG/JPEG/GIF/WebP images up to 5 MB and UTF-8 text files up to 100 KB — other files are refused")}
+              {t("instant chats take PNG/JPEG/GIF/WebP images up to 5 MB and UTF-8 text files up to 100 KB — other files are refused")}
             </p>
           )}
           <ComposerBox

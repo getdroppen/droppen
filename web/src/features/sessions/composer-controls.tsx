@@ -1,5 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ListChecksIcon, WarningIcon } from "@phosphor-icons/react";
+import type { TFunction } from "i18next";
 import { memo, useEffect, useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import type { components } from "@/api/schema";
@@ -28,12 +29,13 @@ type ModelInfo = components["schemas"]["ModelInfo"];
 type ComposerChoice = components["schemas"]["ComposerChoice"];
 type ComposerPrefs = components["schemas"]["ComposerPrefs"];
 type CliChoice = components["schemas"]["CliChoice"];
+type TurboLive = components["schemas"]["TurboLive"];
 type Source = components["schemas"]["Source"];
 
 /**
- * The agents whose model, effort, permission and account a composer chooses.
- * An ACP agent chooses all four from its own configuration, so its composer offers
- * none of them and sends none of them.
+ * The built-in CLIs with static model/effort/permission fallbacks and managed
+ * accounts. An ACP agent has no accounts and publishes whatever models,
+ * efforts and permission modes it supports through `/api/models`.
  */
 export type CliSource = "claude" | "codex";
 
@@ -75,8 +77,21 @@ export const PERMISSION_DEFAULT: Record<"claude" | "codex", string> = {
   codex: "auto",
 };
 
-/** Permission modes that drop the guard rails, drawn in the danger colour wherever they are picked. */
-export const DANGER_PERMISSIONS = new Set(["bypassPermissions", "full-access", "danger-full-access", "bypass-all"]);
+/**
+ * Turbo, for an ACP session: the server restarts that session's agent process
+ * with the agent's own skip-all-permissions flag (Antigravity's
+ * `--dangerously-skip-permissions`). Offered only where that flag is known,
+ * after the agent's own modes. It is never a default: not the agent's, and not
+ * the latest pick a new session starts from.
+ */
+export const TURBO_PERMISSION = "turbo";
+
+/**
+ * Permission modes that drop the guard rails, drawn in the danger colour wherever they are picked.
+ * An ACP agent's list also says so itself (`PermissionModeInfo.dangerous`); this set is what
+ * Claude and Codex offer, and what an older server's list did not mark.
+ */
+export const DANGER_PERMISSIONS = new Set(["bypassPermissions", "full-access", "danger-full-access", "bypass-all", "yolo", TURBO_PERMISSION]);
 
 /**
  * A mode adopted from somewhere other than the session's own pick.
@@ -87,8 +102,8 @@ export const DANGER_PERMISSIONS = new Set(["bypassPermissions", "full-access", "
  * Adopting that reading back would make the escalation permanent; it has to
  * fall through to the CLI default instead.
  */
-function unlessDangerous(value: string | null | undefined): string | undefined {
-  return value && !DANGER_PERMISSIONS.has(value) ? value : undefined;
+function unlessDangerous(value: string | null | undefined, dangerous: (value: string) => boolean = (v) => DANGER_PERMISSIONS.has(v)): string | undefined {
+  return value && !dangerous(value) ? value : undefined;
 }
 
 /**
@@ -112,6 +127,22 @@ function unlessDangerous(value: string | null | undefined): string | undefined {
  * or a transcript reading the composer cannot send — falls back to the CLI
  * default, exactly as before.
  */
+function pickPermissionCandidate(input: {
+  existing: boolean;
+  stored?: string | null;
+  observed?: string | null;
+  sourceDefault?: string | null;
+  legacy?: string;
+  dangerous?: (value: string) => boolean;
+}): string | undefined {
+  // Turbo is never where a new session starts: a default holding it is one an
+  // older build wrote, and every ACP agent reads the same one.
+  const notTurbo = (value: string | null | undefined) => (value === TURBO_PERMISSION ? undefined : (value ?? undefined));
+  return input.existing
+    ? (input.stored ?? unlessDangerous(input.observed, input.dangerous) ?? unlessDangerous(input.legacy, input.dangerous))
+    : (notTurbo(input.sourceDefault) ?? notTurbo(input.legacy));
+}
+
 export function resolvePermission(input: {
   existing: boolean;
   stored?: string | null;
@@ -120,10 +151,40 @@ export function resolvePermission(input: {
   legacy?: string;
   cli: CliSource;
 }): string {
-  const chosen = input.existing
-    ? (input.stored ?? unlessDangerous(input.observed) ?? unlessDangerous(input.legacy))
-    : (input.sourceDefault ?? input.legacy);
+  const chosen = pickPermissionCandidate(input);
   return chosen && PERMISSION_OPTIONS[input.cli].includes(chosen) ? chosen : PERMISSION_DEFAULT[input.cli];
+}
+
+/**
+ * The permission an ACP session's composer shows and sends from the modes the
+ * agent itself published.
+ *
+ * Uses the same `#563` safety rules as [`resolvePermission`]: an existing
+ * session never inherits `sourceDefault`, and a dangerous mode is adopted only
+ * from the session's own stored row. Anything unlisted for the current agent
+ * (for instance a default left behind by a different ACP agent) falls back to
+ * `defaultPermission` when listed, else the first published mode. Returns `""`
+ * when the agent offers no modes.
+ */
+export function resolveAcpPermission(input: {
+  existing: boolean;
+  stored?: string | null;
+  observed?: string | null;
+  sourceDefault?: string | null;
+  legacy?: string;
+  options: readonly { value: string; label: string; danger?: boolean }[];
+  defaultPermission?: string | null;
+}): string {
+  if (input.options.length === 0) return "";
+  // A mode the agent's own list marks as dropping the guard rails is as
+  // dangerous as the ones this page knows by name.
+  const dangerous = (value: string) => DANGER_PERMISSIONS.has(value) || input.options.some((o) => o.value === value && o.danger);
+  const chosen = pickPermissionCandidate({ ...input, dangerous });
+  if (chosen && input.options.some((o) => o.value === chosen)) return chosen;
+  if (input.defaultPermission && input.options.some((o) => o.value === input.defaultPermission)) {
+    return input.defaultPermission;
+  }
+  return input.options[0]!.value;
 }
 
 /**
@@ -423,15 +484,21 @@ export function useComposerChoice(
   accountId?: string | null,
   /** The model to start on when none (sendable) is stored: the one the server paired with the login shown ([`useComposerStart`]). */
   startModel?: string | null,
-  /** An ACP session's agent, by id: whose models and efforts are offered. */
+  /** An ACP session's agent, by id: whose models, efforts and permission modes are offered. */
   acpAgent?: string | null,
+  /**
+   * An ACP session's Turbo as its process runs it now (`resident.turbo`): what
+   * the composer shows, rather than the transcript's last `config` record,
+   * which a long session leaves far behind. Absent when no process runs.
+   */
+  liveTurbo?: TurboLive | null,
 ) {
   const api = useApi();
   const machine = useMachine();
   const queryClient = useQueryClient();
   const prefsKey = scope ? `${source}/${scope}` : null;
-  // An ACP agent chooses nothing here (see `CliSource`); the hooks below still run, as
-  // hooks must, against a stand-in that is never shown or sent.
+  // Hooks below that only apply to built-in CLIs still run, as hooks must,
+  // against a stand-in `CliSource` that ACP branches ignore.
   const acp = source === "acp";
   const cli: CliSource = acp ? "codex" : source;
 
@@ -464,10 +531,14 @@ export function useComposerChoice(
       // trip makes a just-made pick look older than the last turn, which snaps
       // the select back to the running model and flashes the drift badge.
       const stamped = { ...patch, updatedAt: new Date().toISOString() };
+      // Turbo is never a default, as the server keeps it: every ACP agent
+      // offers it, and they share one.
+      const { permission: _neverDefault, ...withoutPermission } = stamped;
+      const forDefault = stamped.permission === TURBO_PERMISSION ? withoutPermission : stamped;
       queryClient.setQueryData<ComposerPrefs>(mq(machine, "composer-prefs"), (old) => {
         const doc = old ?? { defaults: {}, sessions: {} };
         return {
-          defaults: { ...doc.defaults, [source]: { ...doc.defaults[source], ...stamped } },
+          defaults: { ...doc.defaults, [source]: { ...doc.defaults[source], ...forDefault } },
           sessions: prefsKey
             ? { ...doc.sessions, [prefsKey]: { ...doc.sessions[prefsKey], ...stamped } }
             : doc.sessions,
@@ -495,6 +566,17 @@ export function useComposerChoice(
   // Guarded by the session key rather than by `updatedAt`, because the fresh
   // default-updating write is exactly the case that must not suppress it.
   const askedForSession = useRef<string | null>(null);
+  // Turbo, as the session's process runs it when one does; else as the
+  // transcript last said.
+  const turboOn = liveTurbo ? liveTurbo.on : cliChoice?.permission === TURBO_PERMISSION;
+  // The agent would not start with its flag: the server put the session's
+  // pick back to the mode it runs in, which this cache has not seen yet.
+  const turboFellBack = !!scope && liveTurbo?.unavailable === true;
+  useEffect(() => {
+    if (turboFellBack) void refetchPrefs();
+  }, [turboFellBack, refetchPrefs]);
+  // Turbo picked on the new-session screen (no `scope`): this screen's own.
+  const [turboHere, setTurboHere] = useState(false);
   useEffect(() => {
     if (!prefsKey || prefs === undefined || entry !== undefined || askedForSession.current === prefsKey) return;
     askedForSession.current = prefsKey;
@@ -531,7 +613,7 @@ export function useComposerChoice(
     enabled: !acp || modelAgent !== null,
   });
   // An ACP agent's list is the agent's own (its `model` option); there is no
-  // static guess to fall back on, and no list means no pickers at all.
+  // static guess to fall back on.
   const catalog = modelData?.models.length ? modelData.models : acp ? [] : MODEL_FALLBACK[cli];
   // Whether the list on offer describes this machine's CLI or is a static guess.
   // A pending query answers "no": a warning that flashes on every mount is noise
@@ -583,9 +665,36 @@ export function useComposerChoice(
   };
 
   if (acp) {
-    // No permission modes, and nothing at all while the agent's list is
-    // unknown: an empty choice is "send none", which the composers leave out
-    // of the request.
+    const acpPermissionOptions = (modelData?.permissions ?? []).map((p) => ({
+      value: p.id,
+      label: p.label || p.id,
+      ...(p.description ? { hint: p.description, about: p.description } : {}),
+      ...(p.dangerous ? { danger: true } : {}),
+    }));
+    const resolvedPermission = resolveAcpPermission({
+      existing: !!scope,
+      stored: entry?.permission,
+      observed: cliChoice?.permission,
+      sourceDefault: sourceDefault?.permission,
+      legacy: legacyScoped("permission"),
+      options: acpPermissionOptions,
+      defaultPermission: modelData?.defaultPermission,
+    });
+    // Turbo picked on the new-session screen is the session it starts, and
+    // nobody else's: held here rather than stored as the default every ACP
+    // agent's next session would start from.
+    const acpActivePermission =
+      !scope && turboHere && acpPermissionOptions.some((o) => o.value === TURBO_PERMISSION) ? TURBO_PERMISSION : resolvedPermission;
+    const pickAcpPermission = (v: string) => {
+      if (!scope) {
+        setTurboHere(v === TURBO_PERMISSION);
+        if (v === TURBO_PERMISSION) return;
+      }
+      save.mutate({ permission: v });
+    };
+    // Nothing to send while the agent's model or permission list is unknown or
+    // empty: an empty choice is "send none", which the composers leave out of
+    // the request.
     return {
       models,
       activeModel,
@@ -596,8 +705,15 @@ export function useComposerChoice(
       modelsHidden: modelData?.hidden ?? 0,
       pickModel: models.length ? pickModel : () => {},
       setEffort: (v: string) => save.mutate({ effort: v }),
-      activePermission: "",
-      setPermission: () => {},
+      permissionOptions: acpPermissionOptions,
+      activePermission: acpActivePermission,
+      setPermission: acpPermissionOptions.length ? pickAcpPermission : () => {},
+      // A switch restarts the session's process with or without the flag
+      // once no turn is in flight: until it has, the pick and the process
+      // differ. Still running with the flag is still drawn in the danger colour.
+      turboStillOn: !!scope && turboOn && acpActivePermission !== TURBO_PERMISSION,
+      turboPending: !!scope && !turboOn && !turboFellBack && acpActivePermission === TURBO_PERMISSION && (liveTurbo ? true : !!cliChoice),
+      turboUnavailable: turboFellBack,
     };
   }
   return {
@@ -615,8 +731,14 @@ export function useComposerChoice(
     modelsHidden: 0,
     pickModel,
     setEffort: (v: string) => save.mutate({ effort: v }),
+    /** Permission modes offered by this CLI or ACP agent; empty hides the picker. */
+    permissionOptions: PERMISSION_OPTIONS[cli].map((p) => ({ value: p, label: p })),
     activePermission,
     setPermission: (v: string) => save.mutate({ permission: v }),
+    /** Only an ACP session runs in Turbo. */
+    turboStillOn: false,
+    turboPending: false,
+    turboUnavailable: false,
   };
 }
 
@@ -734,14 +856,12 @@ export function ModelSelect({
 }
 
 /**
- * The composer's own pickers, in the order the toolbar has them: model,
- * effort, the account (`account`, where the composer chooses one — a session
- * already running has its account in the header), permission.
- *
- * One row for both composers: a session's, which saves the picks to that
- * session, and the new session's, which saves them as the CLI's default.
+ * What an effort rung or a CLI's permission mode is called on screen, keyed by
+ * the value the CLI takes. English shows the value itself, exactly what is
+ * sent; another language names what it does, under the key given here. A value
+ * not listed, or not translated yet, shows as it is.
  */
-const EFFORT_LABELS: Record<string, string> = {
+const EFFORT_WORDS: Record<string, string> = {
   low: "Low effort",
   medium: "Medium effort",
   high: "High effort",
@@ -749,7 +869,7 @@ const EFFORT_LABELS: Record<string, string> = {
   max: "Max effort",
 };
 
-const PERMISSION_LABELS: Record<string, string> = {
+const PERMISSION_WORDS: Record<string, string> = {
   acceptEdits: "Accept edits",
   auto: "Auto",
   plan: "Plan only",
@@ -760,6 +880,20 @@ const PERMISSION_LABELS: Record<string, string> = {
   "bypass-all": "Bypass all",
 };
 
+/** `value`'s name in this page's language (`EFFORT_WORDS`, `PERMISSION_WORDS`): the value itself in English. */
+function choiceWords(words: Record<string, string>, value: string, t: TFunction): string {
+  const key = words[value];
+  return key ? t(key, { defaultValue: value }) : value;
+}
+
+/**
+ * The composer's own pickers, in the order the toolbar has them: model,
+ * effort, the account (`account`, where the composer chooses one — a session
+ * already running has its account in the header), permission.
+ *
+ * One row for both composers: a session's, which saves the picks to that
+ * session, and the new session's, which saves them as the CLI's default.
+ */
 export function ComposerChoiceChips({
   source,
   choice,
@@ -773,33 +907,39 @@ export function ComposerChoiceChips({
   account?: ReactNode;
 }) {
   const { t } = useTranslation();
-  // An ACP agent offers its own models and efforts, and no permission
-  // modes; with its list unknown there is nothing to pick at all.
+  // An ACP agent offers whatever models, efforts and permission modes it
+  // publishes; with none of them available there is nothing to pick at all.
   const acp = source === "acp";
-  if (acp && choice.models.length === 0) {
+  const showPermission = permission && choice.permissionOptions.length > 0;
+  // A mode that drops the guard rails, by name or as the agent's own list
+  // marks it — or Turbo still on in the session's process after the pick left it.
+  const activeOption = choice.permissionOptions.find((o) => o.value === choice.activePermission);
+  const turboStillOn = choice.turboStillOn === true;
+  const turboUnavailable = choice.turboUnavailable === true;
+  const permissionDanger =
+    DANGER_PERMISSIONS.has(choice.activePermission) || (activeOption !== undefined && "danger" in activeOption && activeOption.danger === true) || turboStillOn;
+  if (acp && choice.models.length === 0 && !showPermission) {
     // Every model left out still says why there is no picker.
     return choice.modelsHidden > 0 ? <ModelSourceHint fallback={false} hidden={choice.modelsHidden} /> : null;
   }
-  const effortOptions = choice.effortOptions.map((v) => ({
-    value: v,
-    label: EFFORT_LABELS[v] ? t(EFFORT_LABELS[v]) : v,
-  }));
-  const permissionOptions = !acp
-    ? PERMISSION_OPTIONS[source].map((v) => ({
-        value: v,
-        label: PERMISSION_LABELS[v] ? t(PERMISSION_LABELS[v]) : v,
-      }))
-    : [];
+  const effortOptions = choice.effortOptions.map((value) => ({ value, label: choiceWords(EFFORT_WORDS, value, t) }));
+  // An ACP agent's modes are as it published them, Turbo aside; a CLI's are its
+  // own values, named in this page's language.
+  const permissionOptions = choice.permissionOptions.map((option) =>
+    acp ? turboWords(option, t) : { ...option, label: choiceWords(PERMISSION_WORDS, option.value, t) },
+  );
   return (
     <>
-      <ModelSelect
-        ghost
-        models={choice.models}
-        value={choice.activeModel.id}
-        customId={choice.customModel}
-        onChange={choice.pickModel}
-        allowCustom={!acp}
-      />
+      {(!acp || choice.models.length > 0) && (
+        <ModelSelect
+          ghost
+          models={choice.models}
+          value={choice.activeModel.id}
+          customId={choice.customModel}
+          onChange={choice.pickModel}
+          allowCustom={!acp}
+        />
+      )}
       <ModelSourceHint fallback={choice.modelsAreFallback} hidden={choice.modelsHidden} />
       {/* Absent, not disabled, for a model that takes no effort: an empty
           control in a toolbar reads as something that failed to load. */}
@@ -807,18 +947,44 @@ export function ComposerChoiceChips({
         <ComposerSelect ghost label={t("effort")} value={choice.activeEffort} options={effortOptions} onChange={choice.setEffort} />
       )}
       {account}
-      {permission && !acp && (
+      {showPermission && (
         <ComposerSelect
           ghost
           label={t("permission")}
           value={choice.activePermission}
           options={permissionOptions}
           onChange={choice.setPermission}
-          danger={DANGER_PERMISSIONS.has(choice.activePermission)}
+          danger={permissionDanger}
+          note={
+            turboUnavailable
+              ? t("Turbo unavailable: the agent would not start with its skip-all flag")
+              : turboStillOn
+                ? t("Turbo stays on until the current turn ends")
+                : choice.turboPending === true
+                  ? t("Turbo applies after the current turn")
+                  : undefined
+          }
         />
       )}
     </>
   );
+}
+
+/**
+ * Turbo in this page's language: it is Droppen's own mode, not the agent's, so
+ * its name and what it does are Droppen's words. Every other mode is as the
+ * agent published it.
+ */
+function turboWords<O extends { value: string; label: string; hint?: string; about?: string }>(option: O, t: (key: string) => string): O {
+  if (option.value !== TURBO_PERMISSION) return option;
+  return {
+    ...option,
+    label: t("Turbo"),
+    hint: t("restarts agent, skips all prompts"),
+    about: t(
+      "restarts this session's agent with its skip-all-permissions flag and its most permissive mode: every tool call, terminal commands included, goes ahead unasked. Switching it on or off restarts the agent, which stops its background tasks (dev servers, sub-agents)",
+    ),
+  };
 }
 
 /**
@@ -1217,8 +1383,12 @@ export function autoGrowTextarea(el: HTMLTextAreaElement | null): void {
   el.style.height = `${el.scrollHeight + 2}px`;
 }
 
-/** A bare string is its own label; the object form separates the two. */
-export type ComposerOption = string | { value: string; label: string; glyph?: Glyph };
+/**
+ * A bare string is its own label; the object form separates the two, and may
+ * say what picking it means: in a few words muted after the label in the list
+ * (`hint`), and in full as its tooltip (`about`, else the hint).
+ */
+export type ComposerOption = string | { value: string; label: string; glyph?: Glyph; hint?: string; about?: string };
 
 type ComposerSelectProps = {
   value: string;
@@ -1231,6 +1401,8 @@ type ComposerSelectProps = {
   className?: string;
   /** What the control picks, for screen readers and the tooltip; a form's `<label>` can name it instead. */
   label?: string;
+  /** Said after the label in the tooltip, in place of what the picked option means. */
+  note?: string;
 };
 
 export function ComposerSelect({ options, onChange, ...rest }: ComposerSelectProps) {
@@ -1249,7 +1421,10 @@ const ComposerSelectView = memo(function ComposerSelectView({
   ghost = false,
   className,
   label,
-}: Omit<ComposerSelectProps, "options"> & { items: readonly { value: string; label: string; glyph?: Glyph }[] }) {
+  note,
+}: Omit<ComposerSelectProps, "options"> & { items: readonly { value: string; label: string; glyph?: Glyph; hint?: string; about?: string }[] }) {
+  const active = items.find((o) => o.value === value);
+  const activeAbout = note ?? active?.about ?? active?.hint;
   return (
     <Select
       value={value}
@@ -1261,7 +1436,7 @@ const ComposerSelectView = memo(function ComposerSelectView({
       <SelectTrigger
         variant={ghost ? "chip" : "field"}
         aria-label={label}
-        title={label}
+        title={label && activeAbout ? `${label}: ${activeAbout}` : label}
         data-signal={danger ? "danger" : undefined}
         iconClassName={danger ? "text-danger" : undefined}
         className={
@@ -1284,8 +1459,15 @@ const ComposerSelectView = memo(function ComposerSelectView({
           composer opens upward, over the message box. */}
       <SelectContent variant={ghost ? "chip" : "field"}>
         {items.map((o) => (
-          <SelectItem key={o.value} value={o.value}>
+          <SelectItem key={o.value} value={o.value} title={o.about ?? o.hint}>
             <OptionLabel label={o.label} glyph={o.glyph} />
+            {/* One line, as every row is: cut short where the list is too
+                narrow for it, and whole in the tooltip. */}
+            {o.hint && (
+              <span data-option-hint="" className="ml-2 font-normal text-muted">
+                {o.hint}
+              </span>
+            )}
           </SelectItem>
         ))}
       </SelectContent>

@@ -701,6 +701,54 @@ async fn a_death_mid_turn_is_recovered_by_resume_and_the_turn_owns_up() {
     assert!(!harness.driver.is_finished(), "the session outlives the process");
 }
 
+/// A replacement runs under the settings the session runs under, not the
+/// ones the message the driver took its recipe from happened to name.
+///
+/// The production shape: a resident re-attached across an upgrade runs
+/// `auto`, and the first message after the attach is a cross-session one,
+/// which names no settings at all. Its recipe — no `--permission-mode` —
+/// became the driver's, and the next replacement ran claude's `default`:
+/// every command `auto` would have let through became a prompt. The
+/// rotation half is in `rotation_tests`.
+#[tokio::test]
+async fn a_recovery_keeps_the_settings_a_message_left_open() {
+    let live = Fingerprint {
+        model: Some("opus".into()),
+        effort: Some("xhigh".into()),
+        permission: Some("auto".into()),
+        ..Default::default()
+    };
+    let harness = Harness::build(
+        &preamble(),
+        die_when_released(),
+        Duration::from_secs(3600),
+        Duration::from_secs(3600),
+        Duration::from_millis(120),
+        NEVER_SETTLES,
+        Adoption {
+            live: Some(live),
+            recipe: Some(Fingerprint::default()),
+            ..Adoption::default()
+        },
+    )
+    .await;
+    until("the init", || harness.state().phase == Phase::Idle).await;
+    // Names nothing, and so fits the process as it stands.
+    harness.send("from another agent");
+    until("the turn", || harness.state().phase == Phase::Working).await;
+    harness.release();
+
+    until("the resume", || harness.spawns().len() == 1).await;
+    let spawned = harness.spawns().remove(0);
+    for flag in ["--model opus", "--effort xhigh", "--permission-mode auto"] {
+        assert!(spawned.contains(flag), "the replacement runs as the session did, {flag}: {spawned}");
+    }
+    until("the new record to say so too", || {
+        harness.recorded_fingerprint().and_then(|recorded| recorded.permission).as_deref() == Some("auto")
+    })
+    .await;
+}
+
 /// The queue is the half that *is* redelivered: those messages never
 /// reached the process that died, so running them in the replacement runs
 /// them for the first time.
@@ -1219,7 +1267,9 @@ async fn a_message_out_of_the_journal_is_failed_rather_than_run_by_the_wrong_pro
     until("the first message to be taken", || harness.state().phase == Phase::Working).await;
     // The process dies holding it, and the recovery ladder starts a
     // replacement from the recipe this driver has: the harness' own, which
-    // names no model and no account.
+    // names no model and no account. The model it leaves open comes from the
+    // process it replaces; the login cannot, because the environment is the
+    // recipe's.
     harness.release();
 
     until("the second message to be answered", || {
@@ -1228,9 +1278,10 @@ async fn a_message_out_of_the_journal_is_failed_rather_than_run_by_the_wrong_pro
     .await;
     let error = harness.injection().expect("a run").error.0.expect("a reason");
     assert!(
-        error.contains("model opus rather than none") && error.contains("the work account rather than the local login"),
-        "the failure names every setting in the way: {error}"
+        error.contains("the work account rather than the local login"),
+        "the failure names the setting in the way: {error}"
     );
+    assert!(!error.contains("model"), "and not the model, which the replacement kept: {error}");
     assert!(error.contains("send it again"), "and what to do about it: {error}");
     assert!(
         !harness.after().iter().any(|line| line.contains("the one behind it")),

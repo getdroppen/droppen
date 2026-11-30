@@ -41,6 +41,9 @@
 //! * `config` — the `model` and `effort` the session runs on from here, written
 //!   when they change.
 //! * `turn_end` — `stopReason`, as ACP spells it; `error` — `message`.
+//! * `turbo` — the session's agent process went into Turbo (`on`: it runs
+//!   with the agent's skip-all-permissions `flag`, and the agent is set to
+//!   `mode`) or out of it ([`crate::turbo`]).
 //!
 //! Every session in an agent's directory was started by this server instance,
 //! so every one is owned: there is no external ACP session to browse yet.
@@ -58,7 +61,7 @@ use serde_json::{Map, Value};
 
 use droppen_sessions::context::ContextUsage;
 use droppen_sessions::util::{
-    first_line_of, make_item, make_tool_item, read_head_lines, read_tail_lines, title_line, try_parse, FileRef, ItemKind, Role, ToolDisplay,
+    first_line_of, TurboChange, make_item, make_tool_item, read_head_lines, read_tail_lines, title_line, try_parse, FileRef, ItemKind, Role, ToolDisplay,
     TranscriptItem,
 };
 use droppen_sessions::{Purged, SessionActivity, SessionScope, SessionStatus, SessionSummary, Source};
@@ -127,6 +130,21 @@ impl AcpTranscripts {
         }
         for agent in self.agent_dirs().await {
             let file = self.dir().join(&agent).join(format!("{id}.jsonl"));
+            if tokio::fs::metadata(&file).await.is_ok_and(|metadata| metadata.is_file()) {
+                return Some((agent, file));
+            }
+        }
+        None
+    }
+
+    /// Where an archived transcript of session `id` lives, and which agent's
+    /// directory it belongs to; `None` when no archived transcript exists.
+    pub async fn locate_archived(&self, id: &str) -> Option<(String, PathBuf)> {
+        if !valid_id(id) {
+            return None;
+        }
+        for agent in self.agent_dirs().await {
+            let file = self.dir().join(&agent).join("archived").join(format!("{id}.jsonl"));
             if tokio::fs::metadata(&file).await.is_ok_and(|metadata| metadata.is_file()) {
                 return Some((agent, file));
             }
@@ -266,8 +284,14 @@ pub(crate) enum Record<'a> {
     Compact {},
     /// `usage`.
     Usage { used: u64, size: u64 },
-    /// `config`: both keys, a value left out written as `null`.
-    Config { model: Option<&'a str>, effort: Option<&'a str> },
+    /// `config`: `model` and `effort` always present (`null` when absent),
+    /// and `permission` when the agent publishes a session mode.
+    Config {
+        model: Option<&'a str>,
+        effort: Option<&'a str>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        permission: Option<&'a str>,
+    },
     /// `turn_end`.
     TurnEnd {
         #[serde(rename = "stopReason")]
@@ -275,6 +299,14 @@ pub(crate) enum Record<'a> {
     },
     /// `error`.
     Error { message: &'a str },
+    /// `turbo`: the process went into Turbo (`on`: it runs with `flag`, and
+    /// the agent is set to `mode`) or out of it.
+    Turbo {
+        on: bool,
+        flag: &'a str,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        mode: Option<&'a str>,
+    },
 }
 
 impl Record<'_> {
@@ -293,6 +325,7 @@ impl Record<'_> {
             Record::Config { .. } => "config",
             Record::TurnEnd { .. } => "turn_end",
             Record::Error { .. } => "error",
+            Record::Turbo { .. } => "turbo",
         }
     }
 
@@ -767,6 +800,19 @@ fn parse_lines<'a>(lines: impl Iterator<Item = &'a str>) -> Vec<TranscriptItem> 
                         item.is_error = true;
                         items.push(item);
                     }
+                    "turbo" => {
+                        let on = entry.get("on").and_then(Value::as_bool).unwrap_or(false);
+                        let flag = field("flag");
+                        let mode = Some(field("mode")).filter(|mode| !mode.is_empty());
+                        let text = match (on, mode) {
+                            (true, Some(mode)) => format!("Turbo on: this session's agent runs with {flag} + mode {mode}"),
+                            (true, None) => format!("Turbo on: this session's agent runs with {flag}"),
+                            (false, _) => format!("Turbo off: this session's agent runs without {flag}"),
+                        };
+                        let mut item = make_item(Role::System, ItemKind::Text, &text, at);
+                        item.turbo = Some(TurboChange { on, flag: flag.to_string(), mode: mode.map(str::to_owned) });
+                        items.push(item);
+                    }
                     // A record a newer build wrote: shown as nothing, and it
                     // still ends the answer before it, which is the safe side.
                     _ => {}
@@ -836,7 +882,7 @@ pub fn spoken_texts(entry: &Map<String, Value>) -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// The model and effort the session last ran on: its newest `config` record.
+/// The model, effort and permission mode the session last ran on: its newest `config` record.
 pub async fn read_cli_choice(file_path: &Path) -> Option<droppen_sessions::CliChoice> {
     let lines = read_tail_lines(file_path, HEAD_BYTES as u64).await.ok()?;
     lines.iter().rev().filter_map(|line| try_parse(line)).find_map(|entry| {
@@ -847,8 +893,7 @@ pub async fn read_cli_choice(file_path: &Path) -> Option<droppen_sessions::CliCh
         Some(droppen_sessions::CliChoice {
             model: Nullable(field("model")),
             effort: Nullable(field("effort")),
-            // An ACP agent chooses its own permissions; there is no mode here.
-            permission: Nullable(None),
+            permission: Nullable(field("permission")),
             at: Nullable(field("timestamp")),
         })
     })
@@ -867,6 +912,25 @@ pub async fn has_conversation(file_path: &Path) -> bool {
         .iter()
         .filter_map(|line| try_parse(line))
         .any(|entry| entry.get("type").and_then(Value::as_str) != Some("session"))
+}
+
+/// Every archived ACP session still on disk across all agent directories.
+pub async fn list_archived_sessions(paths: &Paths) -> Vec<SessionSummary> {
+    let titles = droppen_sessions::custom_titles(paths, Source::Acp).await;
+    let transcripts = AcpTranscripts::of(paths);
+    let mut out = Vec::new();
+    for agent in transcripts.agent_dirs().await {
+        let dir = transcripts.dir().join(&agent).join("archived");
+        let Ok(mut entries) = tokio::fs::read_dir(&dir).await else { continue };
+        while let Ok(Some(entry)) = entries.next_entry().await {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let Some(id) = name.strip_suffix(".jsonl").filter(|id| valid_id(id)) else { continue };
+            if let Some(summary) = summary_of(paths, &agent, &dir.join(&name), id, &titles).await {
+                out.push(summary);
+            }
+        }
+    }
+    out
 }
 
 /// Every ACP session this server made, on every agent, configured or not; the
@@ -918,8 +982,16 @@ impl droppen_sessions::Transcripts for AcpSessions {
         Box::pin(list_sessions(paths))
     }
 
+    fn list_archived<'a>(&'a self, paths: &'a Paths, _bindings: &'a BTreeMap<String, String>) -> BoxFuture<'a, Vec<SessionSummary>> {
+        Box::pin(list_archived_sessions(paths))
+    }
+
     fn find<'a>(&'a self, paths: &'a Paths, id: &'a str) -> BoxFuture<'a, Option<SessionSummary>> {
         Box::pin(find_session(paths, id))
+    }
+
+    fn is_archived<'a>(&'a self, paths: &'a Paths, id: &'a str) -> BoxFuture<'a, bool> {
+        Box::pin(async move { AcpTranscripts::of(paths).locate_archived(id).await.is_some() })
     }
 
     // An ACP session's transcript is this server's own, in no Claude root.
@@ -1397,6 +1469,28 @@ pub(crate) mod tests {
         assert!(items[2].is_error);
     }
 
+    /// The process going into Turbo and out of it is a line of the session's
+    /// own, written as every other record is, with what a client draws it from.
+    #[test]
+    fn going_into_turbo_and_out_is_said() {
+        let on = Record::Turbo { on: true, flag: "--dangerously-skip-permissions", mode: Some("auto") }.stamped();
+        assert_eq!(
+            unstamped(&on.to_string()),
+            r#"{"on":true,"flag":"--dangerously-skip-permissions","mode":"auto","type":"turbo","timestamp":"<timestamp>"}"#
+        );
+        let off = Record::Turbo { on: false, flag: "--dangerously-skip-permissions", mode: None }.stamped();
+        let items = parse(&[on, off]);
+        assert_eq!(
+            items.iter().map(|item| (item.role, item.kind, item.text.as_str())).collect::<Vec<_>>(),
+            vec![
+                (Role::System, ItemKind::Text, "Turbo on: this session's agent runs with --dangerously-skip-permissions + mode auto"),
+                (Role::System, ItemKind::Text, "Turbo off: this session's agent runs without --dangerously-skip-permissions"),
+            ]
+        );
+        assert_eq!(items[0].turbo, Some(TurboChange { on: true, flag: "--dangerously-skip-permissions".into(), mode: Some("auto".into()) }));
+        assert_eq!(serde_json::to_value(&items[1]).unwrap()["turbo"], json!({"on": false, "flag": "--dangerously-skip-permissions"}));
+    }
+
     #[test]
     fn attachments_are_shown_on_the_message_they_came_with() {
         let items = parse(&[record("user", json!({"text": "see", "images": ["/u/a.png"], "files": ["/u/notes.txt"]}))]);
@@ -1496,5 +1590,39 @@ pub(crate) mod tests {
         assert_eq!(items[0].images.as_deref(), Some(["/uploads/u/my shot.png".to_string()].as_slice()));
         assert_eq!(items[1].files.as_deref().unwrap()[0].path, "/uploads/u/notes.txt");
         assert_eq!(items[2].files.as_deref().unwrap()[0].path, "/uploads/u/spec.md");
+    }
+
+    #[tokio::test]
+    async fn config_records_carry_permission_when_present_and_read_cli_choice_reads_it() {
+        let without = Record::Config {
+            model: Some("m1"),
+            effort: Some("high"),
+            permission: None,
+        }
+        .stamped()
+        .to_string();
+        assert_eq!(
+            unstamped(&without),
+            r#"{"model":"m1","effort":"high","type":"config","timestamp":"<timestamp>"}"#
+        );
+        let with = Record::Config {
+            model: Some("m1"),
+            effort: Some("high"),
+            permission: Some("accept-edits"),
+        }
+        .stamped()
+        .to_string();
+        assert_eq!(
+            unstamped(&with),
+            r#"{"model":"m1","effort":"high","permission":"accept-edits","type":"config","timestamp":"<timestamp>"}"#
+        );
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let file = dir.path().join("s.jsonl");
+        tokio::fs::write(&file, format!("{without}\n{with}\n")).await.unwrap();
+        let choice = read_cli_choice(&file).await.expect("cli choice");
+        assert_eq!(choice.model.0.as_deref(), Some("m1"));
+        assert_eq!(choice.effort.0.as_deref(), Some("high"));
+        assert_eq!(choice.permission.0.as_deref(), Some("accept-edits"));
     }
 }

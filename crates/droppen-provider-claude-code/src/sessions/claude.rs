@@ -622,6 +622,19 @@ async fn root_transcripts(paths: &Paths, root: ClaudeRoot) -> Vec<(PathBuf, Stri
 /// in rather than read here so session discovery keeps no dependency on the
 /// account subsystem's caching.
 pub async fn list_claude_sessions(paths: &Paths, bindings: &BTreeMap<String, String>) -> Vec<SessionSummary> {
+    list_claude_sessions_filtered(paths, bindings, false).await
+}
+
+/// Every archived Claude session still present on disk in either root.
+pub async fn list_archived_claude_sessions(paths: &Paths, bindings: &BTreeMap<String, String>) -> Vec<SessionSummary> {
+    list_claude_sessions_filtered(paths, bindings, true).await
+}
+
+async fn list_claude_sessions_filtered(
+    paths: &Paths,
+    bindings: &BTreeMap<String, String>,
+    only_archived: bool,
+) -> Vec<SessionSummary> {
     // [`summarize_file`] takes a path and no instance, because a transcript is a
     // file on this machine and belongs to nobody here. This is where the index
     // it writes into is named — on the way past, by the caller that does hold a
@@ -635,7 +648,7 @@ pub async fn list_claude_sessions(paths: &Paths, bindings: &BTreeMap<String, Str
     let mut order: Vec<String> = Vec::new();
     for root in ClaudeRoot::ALL {
         for (path, id) in root_transcripts(paths, root).await {
-            if archived.contains(&id) {
+            if archived.contains(&id) != only_archived {
                 continue;
             }
             let Ok(summary) = summarize_file(&path, &id, root).await else { continue };
@@ -832,6 +845,10 @@ impl droppen_sessions::Transcripts for ClaudeCodeSessions {
         Box::pin(list_claude_sessions(paths, bindings))
     }
 
+    fn list_archived<'a>(&'a self, paths: &'a Paths, bindings: &'a BTreeMap<String, String>) -> BoxFuture<'a, Vec<SessionSummary>> {
+        Box::pin(list_archived_claude_sessions(paths, bindings))
+    }
+
     /// Any transcript in the instance's own Claude root, without reading one.
     fn has_own_sessions<'a>(&'a self, paths: &'a Paths) -> BoxFuture<'a, bool> {
         let projects = claude_roots::ClaudeRoots::of(paths).projects_dir(ClaudeRoot::Managed);
@@ -844,6 +861,10 @@ impl droppen_sessions::Transcripts for ClaudeCodeSessions {
 
     fn find<'a>(&'a self, paths: &'a Paths, id: &'a str) -> BoxFuture<'a, Option<SessionSummary>> {
         Box::pin(load_claude_summary(paths, id))
+    }
+
+    fn is_archived<'a>(&'a self, paths: &'a Paths, id: &'a str) -> BoxFuture<'a, bool> {
+        Box::pin(async move { archived_ids(paths).await.contains(id) })
     }
 
     // Found without building the row: the row summarizes the file and applies

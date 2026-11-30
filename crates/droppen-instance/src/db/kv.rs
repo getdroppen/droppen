@@ -79,6 +79,21 @@ pub mod scope {
     /// sign-in per tool) and `practiceFolder` (the practice folder step 03
     /// made last). Instance state: each instance has its own guide.
     pub const SETUP: &str = "setup";
+    /// Agent-spawned session lineage (`<source>/<id>` -> `{ createdBy, reportTo, createdAt, cwd, agentName }`).
+    pub const AGENT_META: &str = "agent-meta";
+    /// Who hears about an agent-bus session's status (`<source>/<id>` ->
+    /// `{ receiptsOff, subscribers: { "<source>/<id>": [event, …] } }`).
+    pub const AGENT_STATUS: &str = "agent-status";
+    /// Sessions that turned off the automatic receipts addressed to them as a
+    /// `reportTo` (`<source>/<id>` -> when they did, epoch milliseconds).
+    pub const AGENT_STATUS_MUTED: &str = "agent-status-muted";
+    /// The last status receipt each session's state produced, so a restart does
+    /// not send it again (`<source>/<id>` -> `{ turn, turnAt, waiting }`).
+    pub const AGENT_STATUS_LAST: &str = "agent-status-last";
+    /// Status receipts not yet handed over, kept across a restart: a held
+    /// `turn_end` by its subject (`held/<source>/<id>`), and a receipt being
+    /// retried by its delivery (`send/<subject>|<state>`).
+    pub const AGENT_STATUS_PENDING: &str = "agent-status-pending";
     /// Not a store: the record of which JSON files have already been drained.
     pub const IMPORTED: &str = "imported";
 }

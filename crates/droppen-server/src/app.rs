@@ -120,22 +120,43 @@ impl RemoteHandApp {
         // writes it, and while it exists the status route would keep
         // reporting `pending` for ever.
         droppen_aggregator::sweep_legacy_key(paths.as_ref());
-        // Attachments uploaded but never sent accumulate; sweep the stale
-        // ones once at boot, off the startup path so a slow disk cannot
-        // delay the listener.
+        let cancel = CancellationToken::new();
+        // Attachments uploaded but never sent accumulate; sweep stale unsent
+        // staging uploads at boot and periodically while the server runs, off
+        // the startup path so a slow disk cannot delay the listener. Sent
+        // uploads carry a marker and stay with their sessions.
         tokio::spawn({
             let roots = droppen_files::FileRoots::of(&paths);
             let paths = paths.clone();
+            let cancel = cancel.clone();
             async move {
-                roots.sweep_uploads().await;
-                // A chat delivery row whose uploads were just swept can show
-                // neither a thumbnail nor a chip; drop it with them.
-                droppen_sessions::chat_delivery::prune_missing(&paths);
+                let mut ticker = tokio::time::interval(std::time::Duration::from_secs(6 * 60 * 60));
+                ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+                loop {
+                    tokio::select! {
+                        () = cancel.cancelled() => break,
+                        _ = ticker.tick() => {
+                            roots.sweep_uploads().await;
+                            // A chat delivery row whose uploads are missing can show
+                            // neither a thumbnail nor a chip; drop it with them.
+                            droppen_sessions::chat_delivery::prune_missing(&paths);
+                        }
+                    }
+                }
             }
         });
-        let auth = droppen_auth::Auth::new(&paths, &instance, &auth_settings, false, Arc::new(NotifyTokens));
+        let auth = droppen_auth::Auth::new(
+            &paths,
+            &instance,
+            &auth_settings,
+            false,
+            Arc::new(NotifyTokens),
+            Arc::new(AgentsTokens),
+        );
         let logins = logins();
         let drive = droppen_drive::Drive::new(paths.clone(), &instance, auth, transcript_sources(), register_providers, logins.clone(), NotifyDecoration::new(paths.clone(), instance.as_ref().clone()));
+        drive.agents.configure(&config.app.agents);
+        drive.agent_status.configure(&config.app.agents);
         let feeds = FeedRegistry::new();
         let global = GlobalFeed::new();
         // A session's driver changes things no file shows — an automatic
@@ -143,9 +164,16 @@ impl RemoteHandApp {
         // two feeds that would otherwise only notice on their next poll.
         let refresh = droppen_http::refresh::Refresh::new(global.clone());
         drive.injections.host.attach_listeners(feeds.clone(), refresh.clone());
-        drive.injections.host.attach_alerts(Arc::new(PushAlerts {
-            transcripts: drive.transcripts.clone(),
-        }));
+        // The phone's alerts, untouched, with the agent bus's status receipts
+        // beside them: a session that stops tells the sessions watching it.
+        drive.injections.host.attach_alerts(droppen_drive::agents::status::alerts(
+            Arc::new(PushAlerts {
+                transcripts: drive.transcripts.clone(),
+            }),
+            &drive,
+        ));
+        // Exits and long waits raise no alert; they are looked for.
+        droppen_drive::agents::status::watch(&drive, cancel.clone());
         // Found once, here: an entry that registers no ACP provider fails
         // to start rather than on the first request for an agent.
         let acp_agents = droppen_provider_acp::agents::AcpAgentState::new(drive.providers.clone())
@@ -170,7 +198,7 @@ impl RemoteHandApp {
             feeds,
             global,
             refresh,
-            cancel: CancellationToken::new(),
+            cancel,
             lock: Arc::new(std::sync::OnceLock::new()),
             desktop_app: self.desktop_app_override.unwrap_or_else(crate::desktop_app::from_env),
             send_limit: droppen_http::SEND_LIMIT,
@@ -819,6 +847,29 @@ impl droppen_auth::NotifyCredential for NotifyTokens {
     }
 }
 
+/// `/api/agents/*`'s loopback session capability as [`droppen_drive::agents`]
+/// checks it, carried to handlers inside [`droppen_http::identity::AgentsGrant`].
+pub(crate) struct AgentsTokens;
+
+impl droppen_auth::AgentsCredential for AgentsTokens {
+    fn is_agents_request(&self, method: &gotcha::axum::http::Method, path: &str) -> bool {
+        droppen_drive::agents::is_agents_request(method, path)
+    }
+
+    fn caller<'a>(
+        &'a self,
+        paths: &'a Paths,
+        instance: &'a str,
+        headers: &'a gotcha::axum::http::HeaderMap,
+    ) -> futures_util::future::BoxFuture<'a, Option<droppen_http::identity::AgentsGrant>> {
+        Box::pin(async move {
+            droppen_drive::agents::caller(paths, instance, headers)
+                .await
+                .map(droppen_http::identity::AgentsGrant::new)
+        })
+    }
+}
+
 /// The notify channel, as a claude spawn's environment gains it: the
 /// `droppen-notify` program on its `PATH`, this server's address and a token
 /// for the session, when the channel is on (see [`droppen_notify::notify::inject`]).
@@ -839,6 +890,24 @@ impl NotifyDecoration {
 impl droppen_provider::SpawnDecoration for NotifyDecoration {
     fn decorate<'a>(&'a self, source: Source, id: &'a str, env: &'a mut droppen_base::process_env::Env) -> futures_util::future::BoxFuture<'a, ()> {
         Box::pin(droppen_notify::notify::inject::decorate(&self.paths, &self.instance, source, id, env))
+    }
+
+    fn mcp_servers<'a>(&'a self, source: Source, id: &'a str) -> futures_util::future::BoxFuture<'a, Vec<droppen_provider::StdioMcpServer>> {
+        Box::pin(async move {
+            droppen_drive::agents::mcp_server_for(&self.paths, &self.instance, source, id)
+                .await
+                .into_iter()
+                .collect()
+        })
+    }
+
+    fn pending_mcp_servers<'a>(&'a self, _source: Source) -> futures_util::future::BoxFuture<'a, Vec<droppen_provider::StdioMcpServer>> {
+        Box::pin(async move {
+            droppen_drive::agents::pending_mcp_server_for(&self.paths, &self.instance)
+                .await
+                .into_iter()
+                .collect()
+        })
     }
 }
 

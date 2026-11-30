@@ -211,12 +211,31 @@ pub struct TranscriptItem {
     /// the words.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+    /// The session's agent process went into Turbo — it runs with the agent's
+    /// own skip-all-permissions flag — or out of it: set only on the system
+    /// line that says so. `text` says the same in English, for a client that
+    /// does not read this.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub turbo: Option<TurboChange>,
     /// The item as its transcript wrote it, kept when the mentioned-file
     /// chips changed it: what its fingerprint hashes
     /// ([`TranscriptItem::as_transcribed`]). Never on the wire: a client reads
     /// the chips themselves.
     #[serde(skip)]
     pub(crate) transcribed: Option<Box<TranscriptItem>>,
+}
+
+/// A session's agent process going into Turbo or out of it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schematic)]
+#[serde(rename_all = "camelCase")]
+pub struct TurboChange {
+    /// `true`: from here the process runs with the flag; `false`: without it.
+    pub on: bool,
+    /// The flag, as the process was given it (`--dangerously-skip-permissions`).
+    pub flag: String,
+    /// The agent's own mode Turbo sets with it (`auto`), when going in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<String>,
 }
 
 /// What a tool call or its result should look like on screen.
@@ -289,6 +308,7 @@ pub fn make_item(role: Role, kind: ItemKind, raw_text: &str, timestamp: Option<&
         task_status: None,
         synthetic: None,
         model: None,
+        turbo: None,
         transcribed: None,
     }
 }
@@ -320,6 +340,7 @@ pub fn make_tool_item(role: Role, kind: ItemKind, display: ToolDisplay, timestam
         task_status: None,
         synthetic: None,
         model: None,
+        turbo: None,
         transcribed: None,
     }
 }
@@ -867,6 +888,9 @@ mod tests {
     fn a_cross_session_envelope_is_taken_off_a_title() {
         let text = "<cross-session-message from=\"uds:/tmp/droppen-ff.sock\" from-name=\"droppen-ff\" from-mode=\"prompting\">\n\nThe cursor argument is agreed; keep the row blocked.\n</cross-session-message>";
         assert_eq!(title_line(text), "The cursor argument is agreed; keep the row blocked.");
+
+        let bus = "<cross-session-message from=\"acp/sess-1\" from-name=\"agy: Fix auth\" hop=\"1\">\n\nPlease inspect the failing middleware test.\n</cross-session-message>";
+        assert_eq!(title_line(bus), "Please inspect the failing middleware test.");
     }
 
     #[test]

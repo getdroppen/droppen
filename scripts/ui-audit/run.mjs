@@ -18,7 +18,7 @@
  *   --theme <t>          light | dark | both (default both)
  *   --viewport <v>       desktop | mobile | both (default both)
  *   --channel <name>     Playwright browser channel, e.g. chrome (default: bundled Chromium)
- *   --fixture <f>        settings | devices | agents | new-chat | cloud-bar | connection-log | session-opening | no-copy | session-from-copy | welcome | desktop-app | updates | session-list | both (default both: every fixture)
+ *   --fixture <f>        settings | devices | agents | new-chat | cloud-bar | connection-log | session-opening | no-copy | session-from-copy | welcome | desktop-app | updates | session-list | acp-permission | both (default both: every fixture)
  *   --url <url>          skip the fixture and audit a running page
  *   --check              exit 1 if any target invariant fails
  *   --no-screenshots     skip writing PNG screenshots (all measurements and checks still run)
@@ -85,6 +85,7 @@ const runWelcome = which === "both" || which === "welcome";
 const runDesktopApp = which === "both" || which === "desktop-app";
 const runSessionList = which === "both" || which === "session-list";
 const runUpdates = which === "both" || which === "updates";
+const runAcpPermission = which === "both" || which === "acp-permission";
 
 await fs.mkdir(out, { recursive: true });
 
@@ -1991,6 +1992,59 @@ async function auditSessionList(theme, view, context) {
   await page.close();
 }
 
+/**
+ * An ACP session's composer (`?fixture=acp-permission`), its permission picker
+ * opened: the session in the agent's default and in Turbo. The picker's rows
+ * keep the list's height and the list its width; Turbo is offered last, with
+ * what it does beside its name, and a session in it draws the picker in the
+ * danger colour, as a bypass does. In Turbo the transcript says the process
+ * runs with the skip-all flag, in the danger colour too.
+ */
+async function auditAcpPermission(theme, view, context) {
+  const page = await context.newPage();
+  const fail = (id, actual, expected) => failures.push({ theme, viewport: view.name, fixture: "acp-permission", id, actual, expected });
+  const rowH = view.name === "desktop" ? 32 : 44;
+  // The foot of the page, where the composer is and its lists open upward.
+  const foot = { x: 0, y: view.height - 400, width: view.width, height: 400 };
+  for (const permission of ["", "turbo"]) {
+    const state = permission || "default";
+    await page.goto(`${base}ui-audit/index.html?fixture=acp-permission${permission ? `&permission=${permission}` : ""}&theme=${theme}`);
+    await page.evaluate(() => document.fonts.ready);
+    const trigger = page.locator('[data-audit-row="composer"] [role="combobox"][aria-label="permission"]');
+    await trigger.waitFor();
+    const closed = await trigger.evaluate((el) => ({ text: el.textContent, signal: el.getAttribute("data-signal") }));
+    const trace = await page.evaluate(() => {
+      const line = document.querySelector("[data-turbo]");
+      return line ? { text: line.textContent, signal: line.getAttribute("data-signal"), color: getComputedStyle(line).color } : null;
+    });
+    await snap(page, { path: `${out}/acp-permission-${state}-${theme}-${view.name}.png`, clip: foot, animations: "disabled" });
+    await trigger.click();
+    await page.waitForSelector('[role="listbox"] [role="option"]');
+    await page.waitForTimeout(250);
+    const open = await page.evaluate(() => {
+      const list = [...document.querySelectorAll('[role="listbox"]')].at(-1);
+      const rows = [...(list?.querySelectorAll('[role="option"]') ?? [])];
+      const box = list?.getBoundingClientRect();
+      return {
+        options: rows.map((row) => ({ text: row.textContent, h: row.getBoundingClientRect().height, hint: row.querySelector("[data-option-hint]")?.textContent ?? null })),
+        popup: box ? { w: box.width, h: box.height } : null,
+      };
+    });
+    await snap(page, { path: `${out}/acp-permission-${state}-open-${theme}-${view.name}.png`, clip: foot, animations: "disabled" });
+    await page.keyboard.press("Escape");
+    results.push({ mode: "acp-permission", state, theme, viewport: view.name, closed, open, trace });
+    if (permission === "turbo" && (trace?.signal !== "danger" || !trace.text?.startsWith("Turbo on")))
+      fail("acp-permission.trace", trace, "the Turbo-on line, in the danger colour");
+    for (const o of open.options) if (Math.round(o.h) !== rowH) fail("acp-permission.row-height", o, `${rowH}px`);
+    if (!open.popup || open.popup.w > 320.5) fail("acp-permission.popup-width", open.popup, "<= 20rem");
+    const last = open.options.at(-1);
+    if (!last?.text?.startsWith("Turbo") || !last.hint) fail("acp-permission.turbo-last", last, "Turbo last, saying what it does");
+    if ((closed.signal === "danger") !== (permission === "turbo"))
+      fail("acp-permission.danger", closed, permission === "turbo" ? "the danger signal in Turbo" : "no danger signal");
+  }
+  await page.close();
+}
+
 try {
   if (liveUrl) {
     for (const view of views) await auditLive(view);
@@ -2020,6 +2074,7 @@ try {
             if (runDesktopApp) await auditDesktopApp(theme, view, context);
             if (runSessionList) await auditSessionList(theme, view, context);
             if (runUpdates) await auditUpdates(theme, view, context);
+            if (runAcpPermission) await auditAcpPermission(theme, view, context);
           } finally {
             await context.close();
           }
