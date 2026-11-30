@@ -36,6 +36,9 @@ pub struct AgentSessionMeta {
     /// Effective permission mode the session was launched with, if any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub permission: Option<String>,
+    /// How `permission` was chosen (`explicit` or `default`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub permission_source: Option<String>,
 }
 
 /// Which login a `start_session` launch runs under: the account's id and
@@ -164,6 +167,7 @@ mod tests {
                 name: "Gateway".to_string(),
             }),
             permission: Some("bypassPermissions".to_string()),
+            permission_source: Some("explicit".to_string()),
         };
         save_meta(&paths, Source::Claude, "w1", &meta);
         assert_eq!(get_meta(&paths, Source::Claude, "w1"), Some(meta.clone()));

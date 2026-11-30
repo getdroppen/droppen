@@ -30,7 +30,7 @@ pub use routes::{
     ListAgentsResponse, ListPendingQuery, ListPendingResponse, PendingAgentPermission, PendingAgentQuestion,
     ReadAgentTranscriptByTargetQuery, ReadAgentTranscriptQuery, ReadAgentTranscriptResponse,
     SendAgentMessageBody, SendAgentMessageResponse, SendDeliveryMode, SendDeliveryStatus,
-    StartAgentSessionBody, StartAgentSessionResponse, UnarchiveAgentSessionBody,
+    StartAgentSessionBody, StartAgentSessionResponse, StartPermissionSource, UnarchiveAgentSessionBody,
     UnarchiveAgentSessionResponse, AGENTS_ACCOUNTS_PATH, AGENTS_LIST_PATH, AGENTS_PENDING_PATH,
     AGENTS_PERMISSIONS_ANSWER_PATH, AGENTS_QUESTIONS_ANSWER_PATH, AGENTS_QUEUE_CANCEL_PATH,
     AGENTS_SEND_PATH, AGENTS_SESSIONS_ARCHIVE_PATH, AGENTS_SESSIONS_PATH,

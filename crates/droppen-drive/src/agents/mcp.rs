@@ -682,7 +682,7 @@ fn tool_definitions() -> Vec<ToolDef> {
         },
         ToolDef {
             name: "start_session",
-            description: "Start a new Droppen-managed AI session in an existing directory with full New Session options (source/provider, acpAgent, title, model, effort, permission mode including dangerous modes). Omitted model/effort/permission fall back to Droppen's UI composer defaults; initial prompt is wrapped with agent lineage provenance and audited. Pick the Claude Code / Codex account (login profile, e.g. an API gateway) with 'account'; list_accounts names them.",
+            description: "Start a new Droppen-managed AI session in an existing directory with full New Session options (source/provider, acpAgent, title, model, effort, permission mode including dangerous modes when passed explicitly). Omitted model/effort fall back to Droppen's UI composer defaults for CLI providers; omitted permission defaults to the provider's non-dangerous 'auto' mode (never inheriting stored UI defaults, dangerous or otherwise). Initial prompt is wrapped with agent lineage provenance (including account, permission and permission-source) and audited. Pick the Claude Code / Codex account (login profile, e.g. an API gateway) with 'account'; list_accounts names them. 'statusReceipts': false turns off the automatic status receipts Droppen sends reportTo about the new session.",
             input_schema: json!({
                 "type": "object",
                 "required": ["cwd", "initialPrompt"],
@@ -696,7 +696,7 @@ fn tool_definitions() -> Vec<ToolDef> {
                     "title": { "type": "string", "description": "Optional custom display title (max 200 chars)." },
                     "model": { "type": "string", "description": "Optional model id (defaults to UI composer default for the provider)." },
                     "effort": { "type": "string", "description": "Optional reasoning effort (defaults to UI composer default for the provider)." },
-                    "permission": { "type": "string", "description": "Optional permission/sandbox mode (e.g. 'acceptEdits', 'auto', 'plan', 'dontAsk', 'bypassPermissions', 'read-only', 'full-access', 'danger-full-access', 'bypass-all', or an ACP agent permission mode id; defaults to UI composer default for the provider)." },
+                    "permission": { "type": "string", "description": "Optional permission/sandbox mode (e.g. 'auto', 'acceptEdits', 'plan', 'dontAsk', 'bypassPermissions', 'read-only', 'full-access', 'danger-full-access', 'bypass-all', or an ACP agent permission mode id). When omitted, defaults to the provider's safe 'auto' mode (Claude 'auto', Codex 'auto'/workspace-write, ACP agent's 'auto' or closest non-dangerous auto-edit mode) and never inherits UI defaults." },
                     "reportTo": { "type": "string", "description": "Optional session ref the new session should report back to (defaults to caller ref)." },
                     "idempotencyKey": { "type": "string", "description": "Optional caller-scoped idempotency key to prevent duplicate starts on retries." }
                 }
