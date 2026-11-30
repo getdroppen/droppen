@@ -24,16 +24,16 @@ export const onboardingZhTW: Record<string, string> = {
   "On the page that opens on that device, sign in with its local login and click Sign in to Droppen (it is also under Settings → Access → Droppen).":
     "在那台裝置打開的頁面上，用本地登入進去，點「登入 Droppen」（也在「設定 → 存取 → Droppen」裡）。",
   "A {{app}} window opens there: sign in to this account, check that the fingerprint matches the one its page shows, and click add this device.":
-    "那邊會彈出 {{app}} 視窗：登入這個帳戶，核對指紋和它頁面上顯示的一致，然後點「加入這台裝置」。",
+    "那邊會彈出 {{app}} 視窗：登入這個帳號，核對指紋和它頁面上顯示的一致，然後點「加入這台裝置」。",
   "This account is on {{hub}}, not droppen.app: on that page, open advanced first and set the hub address to {{hub}}.":
-    "這個帳戶在 {{hub}} 上，不在 droppen.app：先在那個頁面上打開「進階選項」，把 Hub 位址設成 {{hub}}。",
-  "Is that window's browser new to your account? It shows a code first: add it from here.": "那個視窗所在的瀏覽器還沒加入你的帳戶？它會先顯示一個配對碼，在這裡新增它：",
+    "這個帳號在 {{hub}} 上，不在 droppen.app：先在那個頁面上打開「進階選項」，把 Hub 位址設成 {{hub}}。",
+  "Is that window's browser new to your account? It shows a code first: add it from here.": "那個視窗所在的瀏覽器還沒加入你的帳號？它會先顯示一個配對碼，在這裡新增它：",
   "03 · it comes online here": "03 · 在這裡等它上線",
-  "{{name}} joined the account; waiting for it to come online…": "{{name}} 已加入帳戶，正在等它上線…",
+  "{{name}} joined the account; waiting for it to come online…": "{{name}} 已加入帳號，正在等它上線…",
   "waiting for the new device to come online…": "正在等新裝置上線…",
   "Keep this page open: it notices the new device by itself.": "這個頁面開著就好，新裝置上線會自動提示。",
   "{{name}} is online": "{{name}} 已上線",
-  "{{name}} is in your account": "{{name}} 已加入你的帳戶",
+  "{{name}} is in your account": "{{name}} 已加入你的帳號",
   "Now you can put the two devices on one screen.": "現在可以把兩台裝置放進同一個畫面",
   "{{a}} and {{b}}, side by side: each pane opens on its own device's latest session, or a terminal on it, and you can change what each one shows.":
     "{{a}} 和 {{b}} 並排：每個格子打開各自裝置上最近的工作階段（沒有的話就開一個終端機），每個格子裡放什麼都可以再換。",
@@ -66,7 +66,7 @@ export const onboardingZhTW: Record<string, string> = {
   "It installs and starts Droppen, and makes a local login for it.": "它會安裝並啟動 Droppen，並建立一個本地登入。",
   "Sign in on its page": "在它的頁面上登入",
   "On the page it opens, sign in with that login, then click Sign in to Droppen.": "在它打開的頁面上用這個本地登入進去，再點「登入 Droppen」。",
-  "Add it": "加入帳戶",
+  "Add it": "加入帳號",
   "No browser on that device, like a server?": "那台裝置沒有瀏覽器（例如伺服器）？",
   "use a one-time code": "用一次性註冊碼",
   "There is no Windows app yet.": "暫時還沒有 Windows 版 App。",
@@ -100,7 +100,7 @@ export const onboardingZhTW: Record<string, string> = {
   "Droppen is not on that device yet?": "那台裝置上還沒裝 Droppen？",
 
   // The one-time code
-  "For a Linux server, or any device with no browser: it joins your account from its command line.": "適用於 Linux 伺服器，或任何沒有瀏覽器的裝置：它從命令列加入你的帳戶。",
+  "For a Linux server, or any device with no browser: it joins your account from its command line.": "適用於 Linux 伺服器，或任何沒有瀏覽器的裝置：它從命令列加入你的帳號。",
   "The code expires in {{time}}.": "註冊碼有效期還剩 {{time}}。",
   "Keep this page open: it is what adds the device once the command runs there.": "請保持這個頁面開著：命令在那台裝置上執行後，由這個頁面完成新增。",
   "This code has expired.": "這個註冊碼已過期。",

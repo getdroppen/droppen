@@ -148,16 +148,16 @@ export const welcomeZhTW: Record<string, string> = {
   "Change it later in Settings → Access.": "之後在 設定 → 存取 裡修改。", // where.changeLater
   "droppen.app needs the internet. Choose “Only on this device” for now; sign in later from Settings → Access → Droppen.": "登入 droppen.app 需要網路。先選「只在這台裝置上用」，之後在 設定 → 存取 → Droppen 裡登入。", // where.offline
   "Continue in your browser": "在瀏覽器裡繼續", // where.wait.title
-  "Sign in to droppen.app, or create an account.": "登入 droppen.app，或註冊一個帳戶。", // where.wait.1
+  "Sign in to droppen.app, or create an account.": "登入 droppen.app，或註冊一個帳號。", // where.wait.1
   "Check that the fingerprint there matches this one, then choose Allow.": "核對那邊顯示的指紋和這裡一致，然後按「同意」。", // where.wait.2
-  "Come back here. This Mac joins your account by itself.": "回到這裡，這台 Mac 會自己加入你的帳戶。", // where.wait.3
+  "Come back here. This Mac joins your account by itself.": "回到這裡，這台 Mac 會自己加入你的帳號。", // where.wait.3
   "Fingerprint": "指紋", // where.fingerprint
   "Open the browser again": "重新打開瀏覽器", // where.reopen
   "Copy link": "複製連結", // where.copyLink
   "The link works for 10 minutes ({{left}} left).": "連結 10 分鐘內有效（還剩 {{left}}）。", // where.expires
   "Waiting for droppen.app…": "等待 droppen.app…", // where.waiting
   "Keep going; I'll finish in the browser": "先繼續，瀏覽器裡登入好了會提示我", // where.keepGoing
-  "This device is in your Droppen account": "這台裝置已加入你的 Droppen 帳戶", // where.linked.title
+  "This device is in your Droppen account": "這台裝置已加入你的 Droppen 帳號", // where.linked.title
   "Open droppen.app on your phone and sign in as {{email}}. “{{device}}” is there.": "在手機上打開 droppen.app，用 {{email}} 登入，就能看到「{{device}}」。", // where.linked.body
   "Device name": "裝置名稱", // where.deviceName
   "Scan with your phone": "用手機掃描", // where.scan
@@ -230,7 +230,7 @@ export const welcomeZhTW: Record<string, string> = {
   "Run setup again": "重新執行", // after.settings.rerun
   "Claude Code is signed in. You can go back to Droppen.": "Claude Code 已登入，可以回到 Droppen 了。", // after.signedInToast
   // Step 02 · Where to use it (A.4)
-  "This device stays in your Droppen account. To take it out, use Settings → Access → Droppen.": "這台裝置仍在你的 Droppen 帳戶裡。要把它移出，請到 設定 → 存取 → Droppen。", // where.local.stays (as built)
+  "This device stays in your Droppen account. To take it out, use Settings → Access → Droppen.": "這台裝置仍在你的 Droppen 帳號裡。要把它移出，請到 設定 → 存取 → Droppen。", // where.local.stays (as built)
   "This window cannot sign this device in. See Settings → Access → Droppen.": "這個視窗不能讓這台裝置登入。請看 設定 → 存取 → Droppen。", // where.unavailable (as built)
   // Step 04 · Finishing up (A.6)
   "Turn it on or off any time from the Droppen icon in the menu bar or in Settings → Desktop app.": "隨時可以在選單列的 Droppen 圖示或 設定 → 桌面應用程式 裡開啟或關閉。", // wrap.login.menuBar

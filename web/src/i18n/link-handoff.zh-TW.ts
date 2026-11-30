@@ -3,14 +3,14 @@
 
 export const linkHandoffZhTW: Record<string, string> = {
   "Check that the fingerprint there matches this one, then add this device.": "核對那邊顯示的指紋和這裡一致，然後加入這台裝置。",
-  "Come back here: this device joins your account by itself.": "回到這裡，這台裝置會自己加入你的帳戶。",
+  "Come back here: this device joins your account by itself.": "回到這裡，這台裝置會自己加入你的帳號。",
   "waiting for droppen.app… the link works for another {{left}}": "等待 droppen.app… 連結還能用 {{left}}",
   "waiting for droppen.app…": "等待 droppen.app…",
   "open the browser again": "重新打開瀏覽器",
   "copy link": "複製連結",
   "The wrong browser opened? Copy the link into the one you use droppen.app in, on this device.": "打開的不是你常用的瀏覽器？複製連結，貼到這台裝置上你登入 droppen.app 的那個瀏覽器裡。",
   "Whoever opens this link can add this device to their own Droppen account: never send it to anyone, and open it only on this device.":
-    "誰打開這個連結，誰就能把這台裝置加進自己的 Droppen 帳戶：不要傳給任何人，只在這台裝置上打開。",
+    "誰打開這個連結，誰就能把這台裝置加進自己的 Droppen 帳號：不要傳給任何人，只在這台裝置上打開。",
   "continue in a browser tab instead": "改在瀏覽器分頁裡繼續",
   "handing the code to the device…": "正在把註冊碼交給裝置…",
   "Added {{id}}. Go back to Droppen on that device: it comes online in a moment. You can close this tab.":
@@ -35,7 +35,7 @@ export const linkHandoffZhTW: Record<string, string> = {
   "This sign-in is no longer open on this device: it was used, cancelled or started again. If it did not finish, start again from Droppen on this device.":
     "這台裝置上已沒有這次登入：它已被使用、取消或重新開始。如果沒有完成，請在這台裝置的 Droppen 裡重新開始。",
   "This answer does not belong to the sign-in open on this device. Nothing was added.": "這個回覆不屬於這台裝置上正在進行的登入。沒有加入任何裝置。",
-  "This device is in a Droppen account already.": "這台裝置已經在一個 Droppen 帳戶裡了。",
+  "This device is in a Droppen account already.": "這台裝置已經在一個 Droppen 帳號裡了。",
   "This device could not reach droppen.app. Check its connection, then start again from Droppen on this device.":
     "這台裝置連不上 droppen.app。請檢查網路，然後在這台裝置的 Droppen 裡重新開始。",
   "Droppen on this device did not answer. Is it still running?": "這台裝置上的 Droppen 沒有回應。它還在執行嗎？",

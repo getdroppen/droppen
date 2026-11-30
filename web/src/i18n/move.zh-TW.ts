@@ -5,10 +5,10 @@ export const moveZhTW: Record<string, string> = {
   "{{app}} may already be using this browser's device, and {{legacy}} still holds it too. Press Move this browser at {{legacy}} again to finish; do not remove it there meanwhile.": "{{app}} 可能已經在使用這個瀏覽器的裝置，而 {{legacy}} 也仍保留著它。請在 {{legacy}} 再按一次「搬移這個瀏覽器」來完成；在此之前不要在那裡移除它。",
   "{{host}} is already using this browser's device: a move did not finish. Press Move this browser to finish it; its copy here is then deleted.": "{{host}} 已經在使用這個瀏覽器的裝置：有一次搬移沒有完成。請按「搬移這個瀏覽器」來完成，之後這裡的副本會被刪除。",
   "{{host}} may already be using this browser's device: a move was cut off. Press Move this browser to finish it; its copy here is then deleted.": "{{host}} 可能已經在使用這個瀏覽器的裝置：有一次搬移中途斷了。請按「搬移這個瀏覽器」來完成，之後這裡的副本會被刪除。",
-  "Deletes only this browser's copy of its keys here. The device stays on your account, as {{host}} may be using it.": "只刪除這個瀏覽器在這裡的鑰匙副本。這台裝置仍留在你的帳戶裡，因為 {{host}} 可能正在使用它。",
-  "Only this copy of the keys is deleted here. The device stays on your account and is not taken off it, as {{host}} may be using it.": "只會刪除這裡的這份鑰匙副本。這台裝置仍留在你的帳戶裡，不會被移除，因為 {{host}} 可能正在使用它。",
+  "Deletes only this browser's copy of its keys here. The device stays on your account, as {{host}} may be using it.": "只刪除這個瀏覽器在這裡的鑰匙副本。這台裝置仍留在你的帳號裡，因為 {{host}} 可能正在使用它。",
+  "Only this copy of the keys is deleted here. The device stays on your account and is not taken off it, as {{host}} may be using it.": "只會刪除這裡的這份鑰匙副本。這台裝置仍留在你的帳號裡，不會被移除，因為 {{host}} 可能正在使用它。",
   "The move was cut off before {{host}} said it has the keys. If it does not, they are lost with this copy. Move this browser instead to be sure.": "搬移在 {{host}} 確認收到鑰匙之前就斷了。如果它沒有收到，鑰匙會隨這份副本一起遺失。為穩妥起見，請改為搬移這個瀏覽器。",
-  "The device stays on your account, at {{host}}.": "這台裝置仍留在你的帳戶裡，在 {{host}}。",
+  "The device stays on your account, at {{host}}.": "這台裝置仍留在你的帳號裡，在 {{host}}。",
   "Used Droppen at {{legacy}} in this browser?": "在這個瀏覽器裡用過 {{legacy}} 上的 Droppen？",
   "Bring it over: a {{legacy}} window opens, you confirm there, and this browser opens here as the same device, without adding it again.":
     "遷移過來：會開啟一個 {{legacy}} 視窗，你在那裡確認後，這個瀏覽器就以同一台裝置的身分在這裡開啟，無需重新新增。",
@@ -35,7 +35,7 @@ export const moveZhTW: Record<string, string> = {
   "Move this browser to {{app}}": "把這個瀏覽器遷移到 {{app}}",
   "Nothing to do here. To bring this browser's device over, open {{app}} and choose Bring it over.": "這裡沒有要做的事。要把這個瀏覽器的裝置帶過去，請開啟 {{app}} 並選擇「遷移過來」。",
   "{{app}} asks for this browser's device: {{device}} of account {{account}}. Its keys go to {{app}}, which signs in with them; once it has, they are removed here.":
-    "{{app}} 請求這個瀏覽器的裝置：帳戶 {{account}} 的 {{device}}。它的鑰匙會交給 {{app}}，由它用這些鑰匙登入；登入成功後，這裡的鑰匙會被刪除。",
+    "{{app}} 請求這個瀏覽器的裝置：帳號 {{account}} 的 {{device}}。它的鑰匙會交給 {{app}}，由它用這些鑰匙登入；登入成功後，這裡的鑰匙會被刪除。",
   "Move to {{app}}": "遷移到 {{app}}",
   "waiting for {{app}}…": "正在等待 {{app}}…",
   "removing the copy here…": "正在刪除這裡的副本…",
