@@ -409,9 +409,13 @@ test("disposing the pool (its machine closed) stops every feed: sockets closed, 
 // copy's download from the hub, or another try after `closed`.
 
 /** A feed on screen, and every view its store has handed out since. */
-async function opened(t: TestContext, extra: Partial<FeedPoolDeps> = {}) {
+async function opened(
+  t: TestContext,
+  extra: Partial<FeedPoolDeps> = {},
+  options: Parameters<typeof createSessionFeedPool>[1] = {},
+) {
   const { sockets, deps } = harness();
-  const pool = poolFor(t, { ...deps, ...extra }, { cached: 8, idleSockets: 3, idleMs: 60_000 });
+  const pool = poolFor(t, { ...deps, ...extra }, { cached: 8, idleSockets: 3, idleMs: 60_000, ...options });
   const feed = pool.feed("claude", "a");
   const views: ReturnType<typeof feed.getView>[] = [];
   feed.subscribe(() => views.push(feed.getView()));
@@ -657,5 +661,247 @@ test("a jump's request refused as stale asks the socket for a fresh window, as a
   await feed.loadEarlier(8000);
   assert.equal(feed.getView().data, held, "the window is kept until the socket replaces it");
   assert.equal(feed.getView().historyError, null);
+  assert.equal(feed.getView().isResyncing, true, "resync is in flight while waiting on reset");
   assert.deepEqual(sockets[0]!.sent.map((frame) => JSON.parse(frame)), [{ type: "resync" }]);
+});
+
+test("a hung history fetch times out, aborts its signal, clears loading, and records an error", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const session = longSession(10_000);
+  let seenSignal: AbortSignal | undefined;
+  const { sockets, feed } = await opened(
+    t,
+    {
+      fetchHistory: (_source, _id, _query, signal) => {
+        seenSignal = signal;
+        return new Promise(() => undefined);
+      },
+    },
+    { historyTimeoutMs: 50 },
+  );
+  sockets[0]!.open();
+  sockets[0]!.frame(session.frame);
+
+  const pending = feed.loadEarlier(8000);
+  assert.equal(feed.getView().isLoadingEarlier, true);
+  assert.ok(seenSignal, "AbortSignal passed to fetchHistory");
+  assert.equal(seenSignal!.aborted, false);
+
+  await advance(t, 60);
+  await pending;
+
+  assert.equal(seenSignal!.aborted, true, "timed-out fetchHistory is aborted");
+  assert.equal(feed.getView().isLoadingEarlier, false);
+  assert.equal(feed.getView().historyError, "loading history timed out");
+});
+
+test("cancelLoadEarlier aborts the in-flight history request without setting an error or letting stale results land", async (t) => {
+  const session = longSession(10_000);
+  let seenSignal: AbortSignal | undefined;
+  let resolveFetch: ((value: { status: number; page?: import("../src/features/sessions/session-feed-state.js").TranscriptHistoryPage }) => void) | undefined;
+  const { sockets, feed } = await opened(t, {
+    fetchHistory: (_source, _id, _query, signal) => {
+      seenSignal = signal;
+      return new Promise((resolve) => {
+        resolveFetch = resolve;
+      });
+    },
+  });
+  sockets[0]!.open();
+  sockets[0]!.frame(session.frame);
+  const before = feed.getView().data!;
+
+  const pending = feed.loadEarlier(8000);
+  assert.equal(feed.getView().isLoadingEarlier, true);
+  feed.cancelLoadEarlier();
+
+  assert.equal(seenSignal?.aborted, true);
+  assert.equal(feed.getView().isLoadingEarlier, false);
+  assert.equal(feed.getView().historyError, null, "user cancel sets no spurious error");
+  await pending;
+
+  // Even if the cancelled request resolves late, it cannot mutate the window.
+  resolveFetch?.({
+    status: 200,
+    page: {
+      sig: "v1",
+      items: Array.from({ length: 200 }, (_, i) => transcriptItem({ text: `late ${i}` })),
+      startIndex: 9600,
+      endIndex: 9800,
+      totalItems: 10_000,
+      hasMoreBefore: true,
+      startFp: "start@9600",
+    },
+  });
+  await flush();
+  assert.equal(feed.getView().data, before);
+  assert.equal(feed.getView().historyError, null);
+});
+
+test("stop aborts an in-flight history request without setting a spurious error", async (t) => {
+  const session = longSession(10_000);
+  let seenSignal: AbortSignal | undefined;
+  const { sockets, feed } = await opened(t, {
+    fetchHistory: (_source, _id, _query, signal) => {
+      seenSignal = signal;
+      return new Promise(() => undefined);
+    },
+  });
+  sockets[0]!.open();
+  sockets[0]!.frame(session.frame);
+
+  const pending = feed.loadEarlier(8000);
+  assert.equal(feed.getView().isLoadingEarlier, true);
+  feed.stop();
+  await pending;
+
+  assert.equal(seenSignal?.aborted, true);
+  assert.equal(feed.getView().isLoadingEarlier, false);
+  assert.equal(feed.getView().historyError, null);
+});
+
+test("409 transcript_changed with no open socket sets historyError instead of silently no-oping", async (t) => {
+  const session = longSession(10_000);
+  const { sockets, feed } = await opened(t, {
+    fetchHistory: async () => ({ status: 409, error: "transcript_changed" }),
+  });
+  sockets[0]!.open();
+  sockets[0]!.frame(session.frame);
+  // Socket drops before history request resolves.
+  sockets[0]!.drop();
+
+  await feed.loadEarlier(8000);
+  assert.equal(feed.getView().isResyncing, false);
+  assert.equal(feed.getView().historyError, "transcript_changed");
+});
+
+test("a resync that receives reset clears isResyncing, and one that never answers times out with historyError", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const session = longSession(10_000);
+  const { sockets, feed } = await opened(
+    t,
+    { fetchHistory: async () => ({ status: 409, error: "transcript_changed" }) },
+    { resyncTimeoutMs: 50 },
+  );
+  sockets[0]!.open();
+  sockets[0]!.frame(session.frame);
+
+  // First 409: reset arrives in time.
+  await feed.loadEarlier(8000);
+  assert.equal(feed.getView().isResyncing, true);
+  assert.equal(feed.getView().historyError, null);
+  sockets[0]!.frame({ ...session.frame, type: "reset", sig: "v2" });
+  assert.equal(feed.getView().isResyncing, false);
+  assert.equal(feed.getView().data?.sig, "v2");
+  assert.equal(feed.getView().historyError, null);
+
+  // Second 409: server never answers reset -> resync times out cleanly.
+  await feed.loadEarlier(8000);
+  assert.equal(feed.getView().isResyncing, true);
+  await advance(t, 60);
+  assert.equal(feed.getView().isResyncing, false);
+  assert.equal(feed.getView().historyError, "session resync timed out");
+
+  // A delayed reset arriving after the timeout replaces the window and clears historyError.
+  sockets[0]!.frame({ ...session.frame, type: "reset", sig: "v3" });
+  assert.equal(feed.getView().data?.sig, "v3");
+  assert.equal(feed.getView().historyError, null);
+});
+
+test("after 409, a queued live tail delta does not clear isResyncing until reset arrives", async (t) => {
+  const session = longSession(10_000);
+  const { sockets, feed } = await opened(t, {
+    fetchHistory: async () => ({ status: 409, error: "transcript_changed" }),
+  });
+  sockets[0]!.open();
+  sockets[0]!.frame(session.frame);
+
+  await feed.loadEarlier(8000);
+  assert.equal(feed.getView().isResyncing, true);
+  assert.deepEqual(sockets[0]!.sent.map((frame) => JSON.parse(frame)), [{ type: "resync" }]);
+
+  // A queued live tail delta arrives before the server's reset.
+  sockets[0]!.frame({
+    type: "delta",
+    sig: "v1b",
+    fromIndex: 10_000,
+    items: [transcriptItem({ text: "tail delta" })],
+    endIndex: 10_001,
+    totalItems: 10_001,
+    prefixFp: "pfx@9998",
+  });
+  assert.equal(feed.getView().data?.endIndex, 10_001, "delta still applies");
+  assert.equal(feed.getView().isResyncing, true, "resync stays active until reset arrives");
+
+  // Reset arrives and clears isResyncing.
+  sockets[0]!.frame({ ...session.frame, type: "reset", sig: "v2", startFp: "start@9800v2" });
+  assert.equal(feed.getView().isResyncing, false);
+  assert.equal(feed.getView().data?.startFp, "start@9800v2");
+});
+
+test("409 during a pending delta-gap resync upgrades to a full reset request", async (t) => {
+  const session = longSession(10_000);
+  const { sockets, feed } = await opened(t, {
+    fetchHistory: async () => ({ status: 409, error: "transcript_changed" }),
+  });
+  sockets[0]!.open();
+  sockets[0]!.frame(session.frame);
+
+  // Trigger a delta-gap resync (carries since/fp).
+  sockets[0]!.frame({
+    type: "delta",
+    sig: "v2",
+    fromIndex: 10_010,
+    items: [transcriptItem({ text: "gap" })],
+    endIndex: 10_011,
+    totalItems: 10_011,
+    prefixFp: "pfx@10008",
+  });
+  await flush();
+  assert.equal(feed.getView().isResyncing, true);
+  assert.deepEqual(sockets[0]!.sent.map((frame) => JSON.parse(frame)), [
+    { type: "resync", since: 10_000, fp: "pfx@9997" },
+  ]);
+
+  // Clear isResyncing? No — simulate a 409 that raced before the delta gap:
+  // loadEarlier is already guarded by isResyncing, so test the race where
+  // fetchHistory started BEFORE the delta gap and resolves 409 AFTER it.
+  sockets[0]!.frame({ ...session.frame, type: "reset", sig: "v2" });
+  assert.equal(feed.getView().isResyncing, false);
+  sockets[0]!.sent.length = 0;
+
+  let resolveHistory: ((v: { status: number; error?: string }) => void) | undefined;
+  const { sockets: sockets2, feed: feed2 } = await opened(t, {
+    fetchHistory: () =>
+      new Promise((resolve) => {
+        resolveHistory = resolve;
+      }),
+  });
+  sockets2[0]!.open();
+  sockets2[0]!.frame(session.frame);
+
+  const loadPromise = feed2.loadEarlier(8000);
+  // Delta gap arrives while fetchHistory is in flight -> sends delta resync with since/fp.
+  sockets2[0]!.frame({
+    type: "delta",
+    sig: "v2",
+    fromIndex: 10_010,
+    items: [transcriptItem({ text: "gap" })],
+    endIndex: 10_011,
+    totalItems: 10_011,
+    prefixFp: "pfx@10008",
+  });
+  await flush();
+  assert.deepEqual(sockets2[0]!.sent.map((frame) => JSON.parse(frame)), [
+    { type: "resync", since: 10_000, fp: "pfx@9997" },
+  ]);
+
+  // Now the in-flight fetchHistory returns 409 -> upgrades to full reset resync without since/fp.
+  resolveHistory?.({ status: 409, error: "transcript_changed" });
+  await loadPromise;
+  assert.equal(feed2.getView().isResyncing, true);
+  assert.deepEqual(sockets2[0]!.sent.map((frame) => JSON.parse(frame)), [
+    { type: "resync", since: 10_000, fp: "pfx@9997" },
+    { type: "resync" },
+  ]);
 });

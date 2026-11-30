@@ -56,6 +56,7 @@ import {
   JUMP_IDLE,
   jumpStatusReducer,
   newestFirst,
+  OPEN_FOLD_EVENT,
   pageInBudget,
   pickSearchTarget,
   planPageIn,
@@ -149,14 +150,24 @@ function firstHitNode(el: Element, terms: readonly string[]): Text | null {
   return null;
 }
 
+function openDetails(fold: HTMLDetailsElement): boolean {
+  if (fold.open) return false;
+  fold.open = true;
+  fold.dispatchEvent(new Event(OPEN_FOLD_EVENT));
+  return true;
+}
+
 /**
  * Open what hides a hit: the step group the row is folded into, whatever the
  * hit, and inside the row every fold between the row and the first hit —
  * except one whose own summary line holds the hit, which already shows it.
+ *
+ * Returns `true` when at least one ancestor `<details>` was opened.
  */
-function openFoldsFor(el: HTMLElement, terms: readonly string[], field: SearchMatch["field"]) {
+function openFoldsFor(el: HTMLElement, terms: readonly string[], field: SearchMatch["field"]): boolean {
+  let openedAncestor = false;
   for (let fold = el.parentElement?.closest("details"); fold; fold = fold.parentElement?.closest("details")) {
-    fold.open = true;
+    if (openDetails(fold)) openedAncestor = true;
   }
   const node = firstHitNode(el, terms);
   if (!node) {
@@ -164,9 +175,9 @@ function openFoldsFor(el: HTMLElement, terms: readonly string[], field: SearchMa
     // so open the row's own fold when the match was in its body.
     if (field === "detail") {
       const own = el.querySelector("details");
-      if (own) own.open = true;
+      if (own) openDetails(own);
     }
-    return;
+    return openedAncestor;
   }
   for (
     let fold = node.parentElement?.closest("details") ?? null;
@@ -174,8 +185,9 @@ function openFoldsFor(el: HTMLElement, terms: readonly string[], field: SearchMa
     fold = fold.parentElement?.closest("details") ?? null
   ) {
     const summary = fold.querySelector(":scope > summary");
-    if (!summary?.contains(node)) fold.open = true;
+    if (!summary?.contains(node)) openDetails(fold);
   }
+  return openedAncestor;
 }
 
 /** Scroll `scroller` so `rect` sits in its middle, or at its top when taller. */
@@ -187,6 +199,22 @@ function centerOn(scroller: HTMLElement, rect: DOMRect) {
       ? top - 24
       : top - (scroller.clientHeight - rect.height) / 2;
   scroller.scrollTop = Math.max(0, Math.min(desired, scroller.scrollHeight - scroller.clientHeight));
+}
+
+function focusTargetRect(scroller: HTMLElement, el: HTMLElement, terms: readonly string[]) {
+  const hit = firstHitNode(el, terms);
+  let rect = el.getBoundingClientRect();
+  if (hit) {
+    const [first] = hitRanges(hit.data, terms);
+    if (first) {
+      const range = document.createRange();
+      range.setStart(hit, first[0]);
+      range.setEnd(hit, first[1]);
+      const hitRect = range.getBoundingClientRect();
+      if (hitRect.height > 0) rect = hitRect;
+    }
+  }
+  centerOn(scroller, rect);
 }
 
 function rowFor(rows: HTMLElement, index: number): HTMLElement | null {
@@ -286,6 +314,8 @@ export interface SearchHost {
     hasMoreBefore: boolean;
   } | null;
   isLoadingEarlier: boolean;
+  /** Whether the feed's socket is currently resyncing after a stale window or gap. */
+  isResyncing?: boolean;
   historyError: string | null;
   /**
    * Ask for the items before the window exactly as the reader scrolling up
@@ -294,6 +324,10 @@ export interface SearchHost {
    * `null` when no request went out (one is already in flight).
    */
   loadEarlier: (from?: number) => Promise<void> | null;
+  /** Abort any in-flight history fetch when a jump is cancelled. */
+  cancelLoadEarlier?: () => void;
+  /** Synchronous check for whether the feed is loading or resyncing (ahead of React render). */
+  isBusy?: () => boolean;
   scrollRef: RefObject<HTMLDivElement | null>;
   rowsRef: RefObject<HTMLDivElement | null>;
   /** Take the view off the newest row, so the pin and the trim leave it be. */
@@ -368,6 +402,8 @@ export interface SessionSearch {
   itemPaging: { loaded: number; total: number } | null;
   /** Stop the jump in flight, whoever asked for it. */
   cancelJump: () => void;
+  /** Whether a search or item jump is currently in flight. */
+  jumping: boolean;
   /** A search's jump could not reach its match. */
   jumpFailed: boolean;
 }
@@ -403,6 +439,7 @@ export function useSessionSearch(host: SearchHost): SessionSearch {
   /** The query of the newest request: what the debounce need not send again. */
   const requestedRef = useRef<string | null>(null);
   const jumpRef = useRef<Jump | null>(null);
+  const landFrameRef = useRef<number | null>(null);
   const resultRef = useRef<ResultView | null>(null);
   const positionRef = useRef(-1);
   useLayoutEffect(() => {
@@ -416,6 +453,13 @@ export function useSessionSearch(host: SearchHost): SessionSearch {
     activeIndexRef.current = activeIndex;
   });
 
+  const clearLandFrame = useCallback(() => {
+    if (landFrameRef.current !== null) {
+      cancelAnimationFrame(landFrameRef.current);
+      landFrameRef.current = null;
+    }
+  }, []);
+
   /** End the jump in flight, telling whoever asked for it how. */
   const settleJump = useCallback((outcome: JumpOutcome) => {
     const jump = jumpRef.current;
@@ -426,13 +470,21 @@ export function useSessionSearch(host: SearchHost): SessionSearch {
   }, []);
 
   const cancelJump = useCallback(() => {
-    if (jumpRef.current) settleJump("cancelled");
-    else dispatchJump({ type: "cancel" });
-  }, [settleJump]);
+    clearLandFrame();
+    const active = jumpRef.current;
+    if (active) {
+      if (active.inflight) hostRef.current.cancelLoadEarlier?.();
+      settleJump("cancelled");
+    } else {
+      dispatchJump({ type: "cancel" });
+    }
+  }, [clearLandFrame, settleJump]);
 
   const startJump = useCallback(
     (match: Jump["match"], terms: string[], owner: JumpOwner, onSettled?: (outcome: JumpOutcome) => void) => {
+      clearLandFrame();
       // A jump replaced by another is one its caller is no longer waiting on.
+      if (jumpRef.current?.inflight) hostRef.current.cancelLoadEarlier?.();
       settleJump("cancelled");
       const held = hostRef.current.window;
       jumpRef.current = {
@@ -450,8 +502,24 @@ export function useSessionSearch(host: SearchHost): SessionSearch {
       dispatchJump({ type: "start", owner });
       setJumpTick((n) => n + 1);
     },
-    [settleJump],
+    [clearLandFrame, settleJump],
   );
+
+  // Cancel any in-flight search or jump on session switch or unmount, aborting
+  // the outgoing session's feed rather than the incoming one.
+  const cancelForSession = host.cancelLoadEarlier;
+  useEffect(() => {
+    return () => {
+      clearLandFrame();
+      abortRef.current?.abort();
+      abortRef.current = null;
+      const active = jumpRef.current;
+      if (active) {
+        if (active.inflight) cancelForSession?.();
+        settleJump("cancelled");
+      }
+    };
+  }, [host.source, host.id, cancelForSession, clearLandFrame, settleJump]);
 
   const runSearch = useCallback(
     async (query: string, mode: "jump" | "keep") => {
@@ -611,36 +679,49 @@ export function useSessionSearch(host: SearchHost): SessionSearch {
   // ---------------------------------------------------------------- the jump
 
   /** Scroll to the jump's row and flash it; false when there is no row to land on. */
-  const land = useCallback((jump: Jump): boolean => {
-    const { rowsRef, scrollRef, window: held } = hostRef.current;
-    const rows = rowsRef.current;
-    const scroller = scrollRef.current;
-    if (!rows || !scroller || !held) return false;
-    const el = rowFor(rows, renderedIndexFor(held.items, held.startIndex, jump.match.index));
-    if (!el) return false;
-    openFoldsFor(el, jump.terms, jump.match.field);
-    hostRef.current.unpin();
-    const hit = firstHitNode(el, jump.terms);
-    let rect = el.getBoundingClientRect();
-    if (hit) {
-      const [first] = hitRanges(hit.data, jump.terms);
-      if (first) {
-        const range = document.createRange();
-        range.setStart(hit, first[0]);
-        range.setEnd(hit, first[1]);
-        const hitRect = range.getBoundingClientRect();
-        if (hitRect.height > 0) rect = hitRect;
+  const land = useCallback(
+    (jump: Jump): boolean => {
+      clearLandFrame();
+      const { rowsRef, scrollRef, window: held } = hostRef.current;
+      const rows = rowsRef.current;
+      const scroller = scrollRef.current;
+      if (!rows || !scroller || !held) return false;
+      const renderedIndex = renderedIndexFor(held.items, held.startIndex, jump.match.index);
+      const el = rowFor(rows, renderedIndex);
+      if (!el) return false;
+      const lazyMount = el.childElementCount === 0;
+      const openedAncestor = openFoldsFor(el, jump.terms, jump.match.field);
+      hostRef.current.unpin();
+      focusTargetRect(scroller, el, jump.terms);
+      el.classList.remove("rh-search-flash");
+      // Restart the animation on a row that is flashed twice in a row.
+      void el.offsetWidth;
+      el.classList.add("rh-search-flash");
+      setTimeout(() => el.classList.remove("rh-search-flash"), FLASH_MS);
+      setPaintTick((n) => n + 1);
+      if (openedAncestor && lazyMount) {
+        // A collapsed `StepGroup` mounts its `<ItemBlock />` children on the
+        // React commit after opening; follow up once mounted to open inner
+        // folds, re-center on the real rect, and repaint highlights.
+        const { terms } = jump;
+        const { field } = jump.match;
+        landFrameRef.current = requestAnimationFrame(() => {
+          landFrameRef.current = null;
+          const currentRows = hostRef.current.rowsRef.current;
+          const currentScroller = hostRef.current.scrollRef.current;
+          if (!currentRows || !currentScroller) return;
+          const fresh = rowFor(currentRows, renderedIndex);
+          if (!fresh) return;
+          openFoldsFor(fresh, terms, field);
+          hostRef.current.unpin();
+          focusTargetRect(currentScroller, fresh, terms);
+          setPaintTick((n) => n + 1);
+        });
       }
-    }
-    centerOn(scroller, rect);
-    el.classList.remove("rh-search-flash");
-    // Restart the animation on a row that is flashed twice in a row.
-    void el.offsetWidth;
-    el.classList.add("rh-search-flash");
-    setTimeout(() => el.classList.remove("rh-search-flash"), FLASH_MS);
-    setPaintTick((n) => n + 1);
-    return true;
-  }, []);
+      return true;
+    },
+    [clearLandFrame],
+  );
 
   const loaded = host.window;
   useEffect(() => {
@@ -649,7 +730,7 @@ export function useSessionSearch(host: SearchHost): SessionSearch {
     const fail = () => settleJump("failed");
     // A page this jump asked for did not come. One that was only to bring the
     // rows above an item already here is no reason not to land on it.
-    if (host.historyError && jump.pagesLoaded > 0 && !host.isLoadingEarlier) {
+    if (host.historyError && jump.pagesLoaded > 0 && !host.isLoadingEarlier && !host.isResyncing) {
       const target = jump.match.index;
       const held = target >= loaded.startIndex && target < loaded.endIndex;
       settleJump(held && land(jump) ? "landed" : "failed");
@@ -665,7 +746,7 @@ export function useSessionSearch(host: SearchHost): SessionSearch {
     const next = planPageIn({
       target: jump.match.index,
       window: loaded,
-      loading: host.isLoadingEarlier,
+      loading: host.isLoadingEarlier || Boolean(host.isResyncing),
       pagesLoaded: jump.pagesLoaded,
       budget: jump.budget,
       rangeSize: jump.rangeSize,
@@ -690,7 +771,10 @@ export function useSessionSearch(host: SearchHost): SessionSearch {
         // The whole way back to the item in one request, up to the server's
         // cap; a page at a time from a server that predates ranges.
         const request = host.loadEarlier(next.from);
-        if (!request) return;
+        if (!request) {
+          if (!host.isLoadingEarlier && !host.isResyncing && !host.isBusy?.()) fail();
+          return;
+        }
         jump.inflight = true;
         jump.askedAt = loaded.startIndex;
         jump.pagesLoaded += 1;
@@ -717,6 +801,7 @@ export function useSessionSearch(host: SearchHost): SessionSearch {
     loaded?.hasMoreBefore,
     loaded?.items,
     host.isLoadingEarlier,
+    host.isResyncing,
     host.historyError,
     land,
     settleJump,
@@ -785,6 +870,7 @@ export function useSessionSearch(host: SearchHost): SessionSearch {
     paging: jumpStatus.owner === "search" ? jumpStatus.paging : null,
     itemPaging: jumpStatus.owner === "item" ? jumpStatus.paging : null,
     cancelJump,
+    jumping: jumpStatus.owner !== null,
     jumpFailed: jumpStatus.failed,
   };
 }

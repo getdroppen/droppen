@@ -6,6 +6,7 @@ import {
   LIVE_WINDOW_CAP,
   LIVE_WINDOW_SLACK,
   prependHistoryPage,
+  RESUME_OVERLAP,
   resumeQuery,
   resyncMessage,
   scrollTopAfterPrepend,
@@ -509,4 +510,52 @@ test("a trim cannot disturb the unread cursor", () => {
   assert.equal(trackUnread(away, trimmed.endIndex, false).count, 0);
   // And the next real arrival still counts as one, not as a thousand.
   assert.equal(trackUnread(away, trimmed.endIndex + 1, false).count, 1);
+});
+
+test("a window narrower than RESUME_OVERLAP with no startFp omits impossible since/fp", () => {
+  assert.equal(RESUME_OVERLAP, 3);
+  const narrow = { ...held(10, 12), startFp: null };
+  assert.deepEqual(historyQueryFor(narrow), { before: 10 });
+  assert.deepEqual(historyQueryFor(narrow, 2), { before: 10, from: 2 });
+
+  const exact = { ...held(10, 10 + RESUME_OVERLAP), startFp: null };
+  assert.deepEqual(historyQueryFor(exact), {
+    before: 10,
+    fp: exact.prefixFp,
+    since: 10 + RESUME_OVERLAP,
+  });
+});
+
+test("a retention-trimmed offline copy's oldest page is accepted and normalizes empty startFp", () => {
+  const current = { ...held(700, 900, "offline:1"), startFp: null };
+  const oldest: TranscriptHistoryPage = {
+    sig: "offline:1",
+    items: itemsFrom(500, 700),
+    startIndex: 500,
+    endIndex: 700,
+    totalItems: 900,
+    hasMoreBefore: false,
+    startFp: "",
+  };
+
+  const merged = prependHistoryPage(current, oldest);
+  assert.notStrictEqual(merged, current, "retention-trimmed oldest page must be accepted");
+  assert.equal(merged.startIndex, 500);
+  assert.equal(merged.endIndex, 900);
+  assert.equal(merged.items.length, 400);
+  assert.equal(merged.hasMoreBefore, false);
+  assert.equal(merged.startFp, null, "empty startFp from offline copy normalizes to null");
+
+  // Still rejects impossible metadata claiming more items exist before index 0.
+  const impossible: TranscriptHistoryPage = {
+    sig: "offline:1",
+    items: itemsFrom(0, 500),
+    startIndex: 0,
+    endIndex: 500,
+    totalItems: 900,
+    hasMoreBefore: true,
+    startFp: "",
+  };
+  const withMore = { ...merged, hasMoreBefore: true };
+  assert.strictEqual(prependHistoryPage(withMore, impossible), withMore);
 });

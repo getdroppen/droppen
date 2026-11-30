@@ -149,12 +149,17 @@ export function useFirstUnread(input: {
     jumpToItem(target.index, (outcome) => dispatch({ type: outcome }));
   }, [jumpToItem]);
 
+  const cancel = useCallback(() => {
+    cancelJump();
+    dispatch({ type: "cancelled" });
+  }, [cancelJump]);
+
   return {
     view,
     paging: view?.kind === "jumping" ? input.itemPaging : null,
     onArrival,
     jump,
-    cancel: cancelJump,
+    cancel,
     check,
   };
 }

@@ -167,9 +167,17 @@ export function resyncMessage(
 export const MAX_HISTORY_ITEMS = 2000;
 
 /**
+ * Overlap items kept between a window's `endIndex` and its `prefixFp`:
+ * `prefixFp` fingerprints `[0, endIndex - RESUME_OVERLAP)`, matching
+ * `crates/droppen-sessions/src/loader.rs`.
+ */
+export const RESUME_OVERLAP = 3;
+
+/**
  * How to ask for the page before `window`: proving the prefix it hangs off with
  * the window's start fingerprint when it is known, and with the resume marker —
- * which covers more than it needs to, but is never unknown — when it is not.
+ * which covers more than it needs to, but is never unknown — when it is not and
+ * the window is wide enough for `prefixFp` to cover `[0, startIndex)`.
  *
  * `from` is for a caller that knows how far back the item it wants is (a jump
  * to a search hit or to the first unread message): the server then answers
@@ -186,7 +194,7 @@ export function historyQueryFor(
       ? { from }
       : {};
   if (window.startFp) return { before: window.startIndex, fp: window.startFp, ...reach };
-  if (window.prefixFp) {
+  if (window.prefixFp && window.endIndex - RESUME_OVERLAP >= window.startIndex) {
     return { before: window.startIndex, fp: window.prefixFp, since: window.endIndex, ...reach };
   }
   return { before: window.startIndex, ...reach };
@@ -222,7 +230,7 @@ export function prependHistoryPage(
   if (
     !isValidRange(page) ||
     (!page.startFp && page.sig !== current.sig) ||
-    page.hasMoreBefore !== (page.startIndex > 0) ||
+    (page.hasMoreBefore && page.startIndex === 0) ||
     page.endIndex !== current.startIndex
   ) {
     return current;
@@ -236,7 +244,7 @@ export function prependHistoryPage(
     totalItems: Math.max(current.totalItems, page.totalItems),
     hasMoreBefore: page.hasMoreBefore,
     prefixFp: current.prefixFp,
-    startFp: page.startFp ?? null,
+    startFp: stringOrNull(page.startFp),
   };
 }
 

@@ -17,6 +17,7 @@ import { QuestionCard } from "@/features/sessions/question-card";
 import type { SessionQuestion } from "@/features/sessions/session-questions";
 import { CommandChip, CompactDivider, ModelFallbackNotice, modelFallbackOf, SyntheticNotice, TurboNotice } from "@/features/sessions/transcript-notices";
 import { crossSessionOf, droppenNoticeOf } from "@/features/sessions/cross-session";
+import { OPEN_FOLD_EVENT } from "@/features/sessions/session-search";
 import { countSteps, foldClassOf, modelOf, pairToolResults } from "@/features/sessions/transcript-groups";
 import { cn } from "@/lib/cn";
 import { useApi, useMachine } from "@/lib/machines/context";
@@ -59,10 +60,21 @@ export const StepGroup = memo(function StepGroup({
   const inBubble = useContext(InBubbleContext);
   const [open, setOpen] = useState(live);
   const openedByHand = useRef(false);
+  const detailsRef = useRef<HTMLDetailsElement>(null);
   useEffect(() => {
     if (live) setOpen(true);
     else if (!openedByHand.current) setOpen(false);
   }, [live]);
+  useEffect(() => {
+    const el = detailsRef.current;
+    if (!el) return;
+    const onOpenFold = () => {
+      openedByHand.current = true;
+      setOpen(true);
+    };
+    el.addEventListener(OPEN_FOLD_EVENT, onOpenFold);
+    return () => el.removeEventListener(OPEN_FOLD_EVENT, onOpenFold);
+  }, []);
   const counts = new Map<string, number>();
   // The same rule the fold threshold used, so a group can no longer collapse on
   // one count and then announce another.
@@ -85,6 +97,7 @@ export const StepGroup = memo(function StepGroup({
 
   return (
     <details
+      ref={detailsRef}
       className={cn("group/steps", !inBubble && "border-b border-border")}
       open={open}
       onToggle={(e) => setOpen(e.currentTarget.open)}
