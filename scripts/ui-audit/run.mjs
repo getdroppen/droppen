@@ -1455,7 +1455,7 @@ async function auditSessionOpening(theme, view, context) {
 /** The reason a session with no copy here gives, by state, in every language the app ships (`offlineMessages`). */
 const NO_COPY_WORDS = {
   en: { offline: "the device is offline, and there is no copy of this session here yet", "no-copy": "there is no copy of this session on this device yet" },
-  "zh-CN": { offline: "设备离线，本设备上还没有这个会话的副本", "no-copy": "这台设备上还没有这个会话的副本" },
+  "zh-CN": { offline: "设备离线，这台设备上还没有这个会话的副本", "no-copy": "这台设备上还没有这个会话的副本" },
   "zh-TW": { offline: "裝置離線，本裝置上還沒有這個工作階段的副本", "no-copy": "這台裝置上還沒有這個工作階段的副本" },
   ja: { offline: "デバイスはオフラインで、ここにはまだこのセッションのコピーがありません", "no-copy": "このデバイスにはまだこのセッションのコピーがありません" },
 };
@@ -1540,10 +1540,18 @@ const COPY_LAST_WORDS = "three beats go unanswered";
  * What the composer's pickers and gauges would say over the copy without the
  * machine's state: the list's first model, its default effort, the CLI's
  * default permission, the local login's quota. None of it is the session's.
+ * An effort and a permission are the CLI's own values in English, and named
+ * in the page's language otherwise.
  */
-const COPY_DEFAULT_WORDS = ["fable", "medium", "acceptEdits", "88%", "64%"];
+const COPY_DEFAULT_WORDS = {
+  en: ["fable", "medium", "acceptEdits", "88%", "64%"],
+  "zh-CN": ["fable", "中等推理", "允许改文件", "88%", "64%"],
+};
 /** What they say under the machine's own state: the session's model, effort and permission, its account's quota, its context. */
-const COPY_OWN_WORDS = ["sonnet", "low", "plan", "37%", "21%", "42%"];
+const COPY_OWN_WORDS = {
+  en: ["sonnet", "low", "plan", "37%", "21%", "42%"],
+  "zh-CN": ["sonnet", "低推理", "仅制定计划", "37%", "21%", "42%"],
+};
 /** The account the session runs on, which only the machine's state names, and what the header's badge says of a session bound to none. */
 const COPY_ACCOUNT_WORDS = "work";
 const COPY_UNBOUND_WORDS = { en: "no account", "zh-CN": "无账号" };
@@ -1742,7 +1750,7 @@ async function auditSessionFromCopyState(page, theme, view, lang, variant, fail)
     }
     // The row as it is while the machine's state is not in, with attach (and
     // the camera, on a phone) and send disabled as the read-only box has them.
-    const shownWords = [...COPY_DEFAULT_WORDS, ...COPY_OWN_WORDS].filter((w) => chipWords.includes(w));
+    const shownWords = [...COPY_DEFAULT_WORDS[lang], ...COPY_OWN_WORDS[lang]].filter((w) => chipWords.includes(w));
     if (!state.chips || chipWords !== "" || state.chips.openers > 0 || state.chips.enabled > 0 || state.chips.marks > 0) {
       fail("session-from-copy.offline-chips", { ...where, chips: state.chips, shown: shownWords }, "no model, effort, permission, quota or context in the composer's row, no mark, and nothing there to press or open");
     }
@@ -1756,10 +1764,10 @@ async function auditSessionFromCopyState(page, theme, view, lang, variant, fail)
     if (!c || c.placeholder === COPY_COMPOSER_WORDS[lang] || !c.editable) {
       fail("session-from-copy.live-composer", { ...where, composer: c }, "an editable box that no longer waits for the session");
     }
-    const missing = COPY_OWN_WORDS.filter((w) => !chipWords.includes(w));
-    const defaults = COPY_DEFAULT_WORDS.filter((w) => chipWords.includes(w));
+    const missing = COPY_OWN_WORDS[lang].filter((w) => !chipWords.includes(w));
+    const defaults = COPY_DEFAULT_WORDS[lang].filter((w) => chipWords.includes(w));
     if (missing.length || defaults.length || (state.chips?.openers ?? 0) < 3) {
-      fail("session-from-copy.live-chips", { ...where, chips: state.chips, missing, defaults }, `the session's own ${COPY_OWN_WORDS.join(", ")}, and its model, effort and permission pickers`);
+      fail("session-from-copy.live-chips", { ...where, chips: state.chips, missing, defaults }, `the session's own ${COPY_OWN_WORDS[lang].join(", ")}, and its model, effort and permission pickers`);
     }
     if (!header.includes(COPY_ACCOUNT_WORDS)) fail("session-from-copy.live-account", { ...where, header }, `the account the session runs on, "${COPY_ACCOUNT_WORDS}"`);
     return state;
@@ -1775,7 +1783,7 @@ async function auditSessionFromCopyState(page, theme, view, lang, variant, fail)
     fail("session-from-copy.composer", { ...where, composer: c }, `an editable box saying "${COPY_COMPOSER_WORDS[lang]}", its send button disabled`);
   }
   // Neither the defaults nor anything else: the row holds attach and send alone.
-  const shown = [...COPY_DEFAULT_WORDS, ...COPY_OWN_WORDS].filter((w) => chipWords.includes(w));
+  const shown = [...COPY_DEFAULT_WORDS[lang], ...COPY_OWN_WORDS[lang]].filter((w) => chipWords.includes(w));
   if (!state.chips || chipWords !== "" || state.chips.openers > 0) {
     fail("session-from-copy.chips", { ...where, chips: state.chips, shown }, "no model, effort, permission, quota or context in the composer's row, and nothing there to pick");
   }
