@@ -210,12 +210,11 @@ pub fn display_claude_tool_use(name: &str, input: &Json) -> ToolDisplay {
                     parts.push(value);
                 }
             }
-            let has_extra = input.keys().any(|key| !matches!(key.as_str(), "pattern" | "path" | "glob" | "type"));
             ToolDisplay::call(
                 tool_name,
                 text,
                 (!parts.is_empty()).then(|| parts.join(" · ")),
-                has_extra.then(|| pretty(input)),
+                (!input.is_empty()).then(|| pretty(input)),
             )
         }
         "Glob" => ToolDisplay::call(
@@ -538,7 +537,7 @@ mod tests {
         );
         assert_eq!(grep.text, "fn main");
         assert_eq!(grep.meta.as_deref(), Some("src/ · *.ts"));
-        assert_eq!(grep.detail, None);
+        assert!(grep.detail.as_deref().is_some_and(|d| d.contains("fn main")));
 
         let grep_extra = display_claude_tool_use(
             "Grep",
@@ -551,7 +550,7 @@ mod tests {
         let grep_path_only = display_claude_tool_use("Grep", &json(serde_json::json!({"path": "src/", "glob": "*.rs"})));
         assert_eq!(grep_path_only.text, "src/");
         assert_eq!(grep_path_only.meta.as_deref(), Some("*.rs"));
-        assert_eq!(grep_path_only.detail, None);
+        assert!(grep_path_only.detail.as_deref().is_some_and(|d| d.contains("*.rs")));
 
         let glob = display_claude_tool_use("Glob", &json(serde_json::json!({"pattern": "**/*.rs", "path": "crates/"})));
         assert_eq!(glob.text, "**/*.rs");
