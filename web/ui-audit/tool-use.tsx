@@ -347,7 +347,68 @@ const EXPANDED_GROUP_ITEMS: TranscriptItem[] = [
   }),
 ];
 
-// 3. Standalone rows: running, background, long output (35 lines), ACP shell & edit, Codex exec.
+// 3. Mixed StepGroup (3 thinking + 3 Bash) for per-row hover & expand/collapse isolation checks.
+const MIXED_STEP_ITEMS: TranscriptItem[] = [
+  item({
+    kind: "thinking",
+    text: "First thought: inspect repository state before running any checks.",
+    timestamp: at(35_000),
+  }),
+  item({
+    toolName: "Bash",
+    toolUseId: "mx-1",
+    text: "Inspect git status",
+    detail: "git status --short",
+    timestamp: at(35_300),
+  }),
+  item({
+    role: "user",
+    kind: "tool_result",
+    resultOf: "mx-1",
+    text: "M docs/release.md",
+    timestamp: at(35_550),
+  }),
+  item({
+    kind: "thinking",
+    text: "Second thought: check the lint targets before starting the test suite.",
+    timestamp: at(36_000),
+  }),
+  item({
+    toolName: "Bash",
+    toolUseId: "mx-2",
+    text: "Run web linter",
+    detail: "pnpm lint:web",
+    timestamp: at(36_200),
+  }),
+  item({
+    role: "user",
+    kind: "tool_result",
+    resultOf: "mx-2",
+    text: "Checked 552 files. No fixes applied.",
+    timestamp: at(36_600),
+  }),
+  item({
+    kind: "thinking",
+    text: "Third thought: review the diff summary and prepare the final note.",
+    timestamp: at(37_000),
+  }),
+  item({
+    toolName: "Bash",
+    toolUseId: "mx-3",
+    text: "Show diff summary",
+    detail: "git diff --stat",
+    timestamp: at(37_200),
+  }),
+  item({
+    role: "user",
+    kind: "tool_result",
+    resultOf: "mx-3",
+    text: "1 file changed, 6 insertions(+), 2 deletions(-)",
+    timestamp: at(37_500),
+  }),
+];
+
+// 4. Standalone rows: running, background, long output (35 lines), ACP shell & edit, Codex exec.
 const RUNNING_CALL = item({
   toolName: "Bash",
   toolUseId: "st-run",
@@ -436,7 +497,11 @@ const CODEX_EXEC_RESULT = item({
   timestamp: at(49_400),
 });
 
-const ALL_PAIRED = pairToolResults([...COLLAPSED_GROUP_ITEMS, ...EXPANDED_GROUP_ITEMS]);
+const ALL_PAIRED = pairToolResults([
+  ...COLLAPSED_GROUP_ITEMS,
+  ...EXPANDED_GROUP_ITEMS,
+  ...MIXED_STEP_ITEMS,
+]);
 
 function ToolUseFixture() {
   return (
@@ -449,6 +514,13 @@ function ToolUseFixture() {
                 <div className="mb-1 px-4 font-mono text-2xs text-muted">Collapsed StepGroup (5 tools, failed + rejected)</div>
                 <div className="border-t border-border">
                   <StepGroup items={COLLAPSED_GROUP_ITEMS} base={0} />
+                </div>
+              </section>
+
+              <section data-audit-row="mixed-steps" data-audit-mixed-steps="" className="mb-4">
+                <div className="mb-1 px-4 font-mono text-2xs text-muted">Mixed StepGroup (3 thinking + 3 Bash)</div>
+                <div className="border-t border-border">
+                  <StepGroup items={MIXED_STEP_ITEMS} base={50} />
                 </div>
               </section>
 

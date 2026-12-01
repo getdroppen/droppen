@@ -39,6 +39,17 @@ import {
 } from "@/features/sessions/transcript-context";
 
 /**
+ * Stable unique React key for a row inside [`StepGroup`].
+ * Avoids index-only keys so `<details>` open/hover state stays bound to the
+ * same transcript item across prepends and live appends.
+ */
+export function stepRowKey(item: TranscriptItem, absoluteIndex: number): string {
+  if (item.toolUseId) return `use:${item.toolUseId}`;
+  if (item.resultOf) return `res:${item.resultOf}:${absoluteIndex}`;
+  return `${item.kind}:${absoluteIndex}:${item.timestamp ?? ""}`;
+}
+
+/**
  * A folded run of steps. `base` is the absolute index of its first item: every
  * row is tagged with its own (`data-ti`), so a search can find the row an item
  * landed in even when it is folded away in here.
@@ -134,7 +145,10 @@ export const StepGroup = memo(function StepGroup({
       ref={detailsRef}
       className={cn("group/steps", !inBubble && "border-b border-border")}
       open={open}
-      onToggle={(e) => setOpen(e.currentTarget.open)}
+      onToggle={(e) => {
+        if (e.target !== e.currentTarget) return;
+        setOpen(e.currentTarget.open);
+      }}
     >
       <summary
         data-signal={summarySignal}
@@ -142,7 +156,7 @@ export const StepGroup = memo(function StepGroup({
           openedByHand.current = true;
         }}
         className={cn(
-          "flex min-h-6.5 cursor-pointer list-none items-center gap-2 py-1 font-mono text-2xs hover:bg-hover [&::-webkit-details-marker]:hidden",
+          "block cursor-pointer list-none hover:bg-hover [&::-webkit-details-marker]:hidden",
           inBubble ? "-mx-1 px-1" : "px-4",
           failedCount > 0
             ? "border-l-2 border-danger"
@@ -151,36 +165,38 @@ export const StepGroup = memo(function StepGroup({
               : null,
         )}
       >
-        <CaretRightIcon className="size-3 shrink-0 text-faint group-open/steps:rotate-90" />
-        <span data-label="" className="label-caps shrink-0 text-[10px] text-fg">{t("{{n}} steps", { n: steps })}</span>
-        <span className="min-w-0 truncate text-muted" title={fullSummary}>{summary}</span>
-        {failedCount > 0 && (
-          <span
-            data-signal="failed"
-            className="inline-flex shrink-0 items-center gap-1 tabular-nums text-danger"
-            title={t("contains a failed tool call")}
-          >
-            <XCircleIcon aria-hidden="true" className="size-3 shrink-0" />
-            <span>{t("{{n}} failed", { n: failedCount })}</span>
-          </span>
-        )}
-        {rejectedCount > 0 && (
-          <span
-            data-signal="rejected"
-            className="inline-flex shrink-0 items-center gap-1 tabular-nums text-warn-fg"
-            title={t("contains a rejected tool call")}
-          >
-            <ProhibitIcon aria-hidden="true" className="size-3 shrink-0" />
-            <span>{t("{{n}} rejected", { n: rejectedCount })}</span>
-          </span>
-        )}
-        {groupDuration && (
-          <span className="ml-auto shrink-0 tabular-nums text-faint">{groupDuration}</span>
-        )}
+        <span className="flex min-h-6.5 items-center gap-2 py-1 font-mono text-2xs">
+          <CaretRightIcon className="size-3 shrink-0 text-faint group-open/steps:rotate-90" />
+          <span data-label="" className="label-caps shrink-0 text-[10px] text-fg">{t("{{n}} steps", { n: steps })}</span>
+          <span className="min-w-0 truncate text-muted" title={fullSummary}>{summary}</span>
+          {failedCount > 0 && (
+            <span
+              data-signal="failed"
+              className="inline-flex shrink-0 items-center gap-1 tabular-nums text-danger"
+              title={t("contains a failed tool call")}
+            >
+              <XCircleIcon aria-hidden="true" className="size-3 shrink-0" />
+              <span>{t("{{n}} failed", { n: failedCount })}</span>
+            </span>
+          )}
+          {rejectedCount > 0 && (
+            <span
+              data-signal="rejected"
+              className="inline-flex shrink-0 items-center gap-1 tabular-nums text-warn-fg"
+              title={t("contains a rejected tool call")}
+            >
+              <ProhibitIcon aria-hidden="true" className="size-3 shrink-0" />
+              <span>{t("{{n}} rejected", { n: rejectedCount })}</span>
+            </span>
+          )}
+          {groupDuration && (
+            <span className="ml-auto shrink-0 tabular-nums text-faint">{groupDuration}</span>
+          )}
+        </span>
       </summary>
       <div className={cn("mb-2 border-l border-border pl-2.5", inBubble ? "ml-1.5" : "mr-4 ml-[22px]")}>
         {items.map((item, i) => (
-          <div key={i} data-ti={base + i}>
+          <div key={stepRowKey(item, base + i)} data-ti={base + i}>
             {open && (
               <StepNumberContext.Provider value={stepNumbers[i] ?? null}>
                 <ItemBlock item={item} />
@@ -459,6 +475,47 @@ export function ItemBlock(props: ItemBlockProps) {
   );
 }
 
+const ThinkingRow = memo(function ThinkingRow({
+  item,
+  rowClass,
+}: {
+  item: TranscriptItem;
+  rowClass: string;
+}) {
+  const { t } = useTranslation();
+  const stepNo = useContext(StepNumberContext);
+  const [hovered, setHovered] = useState(false);
+  return (
+    <details data-step-row="thinking" className={cn(rowClass, "group/thinking")}>
+      {/* The fold's caret, so a thinking row reads as something that opens
+          rather than as a line that ends in an ellipsis. */}
+      <summary
+        data-hovered={hovered ? "" : undefined}
+        onMouseEnter={() => setHovered(true)}
+        onMouseLeave={() => setHovered(false)}
+        className={cn(
+          "-mx-1 block cursor-pointer list-none px-1 py-0.5 hover:bg-hover [&::-webkit-details-marker]:hidden",
+          hovered && "bg-hover",
+        )}
+      >
+        <span className="flex min-w-0 items-center gap-1.5 font-mono text-2xs leading-4 text-faint italic">
+          <CaretRightIcon className="size-3 shrink-0 not-italic group-open/thinking:rotate-90" />
+          {stepNo !== null && (
+            <span aria-hidden="true" className="w-5 shrink-0 not-italic tabular-nums text-faint">
+              {String(stepNo).padStart(2, "0")}
+            </span>
+          )}
+          <span className="shrink-0">∴ {t("thinking")}</span>
+          <span className="min-w-0 truncate not-italic text-faint/70">
+            {item.text.slice(0, 90).replace(/\s+/g, " ")}…
+          </span>
+        </span>
+      </summary>
+      <div className="mt-1 mb-1 text-2xs leading-4 whitespace-pre-wrap text-faint italic">{item.text}</div>
+    </details>
+  );
+});
+
 const ItemRow = memo(function ItemRow({
   item,
   result,
@@ -510,18 +567,7 @@ const ItemRow = memo(function ItemRow({
   }
 
   if (item.kind === "thinking") {
-    return (
-      <details className={cn(rowClass, "group/thinking")}>
-        {/* The fold's caret, so a thinking row reads as something that opens
-            rather than as a line that ends in an ellipsis. */}
-        <summary className="-mx-1 flex cursor-pointer list-none items-center gap-1.5 px-1 font-mono text-2xs text-faint italic hover:bg-hover">
-          <CaretRightIcon className="size-3 shrink-0 not-italic group-open/thinking:rotate-90" />
-          <span className="shrink-0">∴ {t("thinking")}</span>
-          <span className="min-w-0 truncate not-italic text-faint/70">{item.text.slice(0, 90).replace(/\s+/g, " ")}…</span>
-        </summary>
-        <div className="mt-1 mb-1 text-2xs leading-4 whitespace-pre-wrap text-faint italic">{item.text}</div>
-      </details>
-    );
+    return <ThinkingRow item={item} rowClass={rowClass} />;
   }
 
   // Neither is a message: one is the seam where the context was dropped, the

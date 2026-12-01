@@ -2251,6 +2251,85 @@ async function auditToolUse(theme, view, context) {
       if (expanded.invalidRadiusShadow.length) fail("tool-use.expanded-radius-shadow", { ...whereExp, items: expanded.invalidRadiusShadow.slice(0, 5) }, "V1/V2: square corners, no drop shadows");
       if (expanded.invalidBorderW.length) fail("tool-use.expanded-border-width", { ...whereExp, items: expanded.invalidBorderW.slice(0, 5) }, "V3: 1px borders (2px only for signals)");
       if (expanded.invalidColor.length) fail("tool-use.expanded-color", { ...whereExp, items: expanded.invalidColor.slice(0, 5) }, "V4/V5: non-gray colour only inside signal/diff markers");
+
+      // Interactive per-row hover & expand/collapse isolation on the mixed StepGroup (desktop fine pointer).
+      if (view.name === "desktop") {
+        const mixed = page.locator("[data-audit-mixed-steps]");
+        const groupDetails = mixed.locator("details").first();
+        const groupSummary = groupDetails.locator(":scope > summary");
+        if (!(await groupDetails.evaluate((el) => el.open))) {
+          await groupSummary.click();
+          await page.waitForTimeout(100);
+        }
+        await fitViewport();
+
+        const checkHoverOnly = async (targetKind, targetIndex, label) => {
+          const target = mixed.locator(`[data-step-row="${targetKind}"] > summary`).nth(targetIndex);
+          await target.hover();
+          await page.waitForTimeout(50);
+          const state = await page.evaluate(
+            ({ kind, idx }) => {
+              const root = document.querySelector("[data-audit-mixed-steps]");
+              const rows = [...root.querySelectorAll("[data-step-row]")].map((row) => {
+                const summary = row.querySelector(":scope > summary");
+                const bg = summary ? getComputedStyle(summary).backgroundColor : "";
+                const painted = bg !== "" && bg !== "rgba(0, 0, 0, 0)" && bg !== "transparent";
+                return {
+                  kind: row.getAttribute("data-step-row"),
+                  open: row.tagName === "DETAILS" ? row.open : false,
+                  cssHover: summary ? summary.matches(":hover") : false,
+                  dataHovered: summary ? summary.hasAttribute("data-hovered") : false,
+                  bg,
+                  painted,
+                };
+              });
+              const matchingKind = rows.filter((r) => r.kind === kind);
+              const expected = matchingKind[idx] ?? null;
+              return { rows, expected };
+            },
+            { kind: targetKind, idx: targetIndex },
+          );
+          const bad = state.rows.filter((r) =>
+            r === state.expected
+              ? !r.cssHover || !r.dataHovered || !r.painted
+              : r.cssHover || r.dataHovered || r.painted,
+          );
+          if (!state.expected || bad.length > 0) {
+            fail("tool-use.mixed-hover-isolation", { label, expected: state.expected, bad }, "only the hovered row has :hover, data-hovered, and bg-hover");
+          }
+        };
+
+        await checkHoverOnly("thinking", 1, "thinking #2");
+        await checkHoverOnly("thinking", 2, "thinking #3");
+        await checkHoverOnly("tool", 1, "tool #2");
+
+        // Click thinking #2 to expand; verify ONLY thinking #2 is open, then hover thinking #1.
+        await mixed.locator('[data-step-row="thinking"] > summary').nth(1).click();
+        await page.waitForTimeout(100);
+        await fitViewport();
+        const openRows = await page.evaluate(() => {
+          const root = document.querySelector("[data-audit-mixed-steps]");
+          return [...root.querySelectorAll("[data-step-row]")].map((row, i) => ({
+            i,
+            kind: row.getAttribute("data-step-row"),
+            open: row.tagName === "DETAILS" ? row.open : false,
+          }));
+        });
+        const openThinking = openRows.filter((r) => r.kind === "thinking").map((r) => r.open);
+        const anyToolOpen = openRows.filter((r) => r.kind === "tool").some((r) => r.open);
+        if (JSON.stringify(openThinking) !== JSON.stringify([false, true, false]) || anyToolOpen) {
+          fail("tool-use.mixed-toggle-isolation", { openRows }, "only thinking #2 is open");
+        }
+        await checkHoverOnly("thinking", 0, "thinking #1 while #2 open");
+
+        // Collapse and re-expand StepGroup, then hover thinking #2.
+        await groupSummary.click();
+        await page.waitForTimeout(100);
+        await groupSummary.click();
+        await page.waitForTimeout(100);
+        await fitViewport();
+        await checkHoverOnly("thinking", 1, "thinking #2 after collapse/re-expand");
+      }
     }
   }
   await page.close();

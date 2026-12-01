@@ -322,6 +322,7 @@ export const ToolLine = memo(function ToolLine({
 }) {
   const { t } = useTranslation();
   const inBubble = useContext(InBubbleContext);
+  const [hovered, setHovered] = useState(false);
   const rowClass = inBubble ? "py-[3px]" : "border-b border-border px-4 py-[3px]";
   const isUse = item.kind === "tool_use";
   // Inside a folded run the steps are a real sequence, so they carry numbers.
@@ -502,7 +503,7 @@ export const ToolLine = memo(function ToolLine({
 
   if (!hasBody) {
     return (
-      <div className={rowClass} title={exact}>
+      <div data-step-row="tool" className={rowClass} title={exact}>
         {rowContent}
       </div>
     );
@@ -512,10 +513,16 @@ export const ToolLine = memo(function ToolLine({
     isUse && (item.toolName === "Edit" || item.toolName === "edit" || item.toolName === "apply_patch");
 
   return (
-    <details className={cn("group/tool", rowClass)}>
+    <details data-step-row="tool" className={cn("group/tool", rowClass)}>
       <summary
         title={exact}
-        className="-mx-1 block cursor-pointer list-none px-1 py-0.5 hover:bg-hover [&::-webkit-details-marker]:hidden"
+        data-hovered={hovered ? "" : undefined}
+        onMouseEnter={() => setHovered(true)}
+        onMouseLeave={() => setHovered(false)}
+        className={cn(
+          "-mx-1 block cursor-pointer list-none px-1 py-0.5 hover:bg-hover [&::-webkit-details-marker]:hidden",
+          hovered && "bg-hover",
+        )}
       >
         {rowContent}
       </summary>
