@@ -20,6 +20,9 @@ test("display receipt IDs are distinct without requiring secure-context browser 
 });
 const queued = (id: string, text: string, steered = false) => ({ id, text, steered });
 const frame = (over: Partial<DeliveryFrame> = {}): DeliveryFrame => ({ items: [], startIndex: 10, totalItems: 10, queue: [], ...over });
+type Receipt = NonNullable<DeliveryFrame["receipts"]>[number];
+const receipt = (clientMessageId: string, qid: string, status: Receipt["status"]): Receipt =>
+  ({ clientMessageId, qid, status, at: "2026-12-01T00:00:00.000Z" });
 function start(state: DeliveryState, id: string, text: string): DeliveryState {
   return changeDelivery(state, { type: "start", entry: { id, text, sending: true, after: state.total } });
 }
@@ -36,15 +39,17 @@ test("direct sends remain readable through HTTP acceptance and disappear only on
 });
 
 test("a steered queue message remains visible when acknowledgement beats the transcript", () => {
+  // Sent from another tab: its receipt names the row.
   const queue = [queued("q", "correction", true)];
-  let state = reconcileDeliveries(emptyDeliveryState(10), frame({ queue }));
+  const receipts = [receipt("other", "q", "sent")];
+  let state = reconcileDeliveries(emptyDeliveryState(10), frame({ queue, receipts }));
   assert.deepEqual(visibleDeliveries(state, queue), [], "the queue already shows it");
-  state = reconcileDeliveries(state, frame());
+  state = reconcileDeliveries(state, frame({ receipts }));
   assert.equal(visibleDeliveries(state, [])[0]?.text, "correction");
   // Arbitrary activity is not proof that this user message has appeared.
-  state = reconcileDeliveries(state, frame({ items: [{ ...user("correction"), role: "assistant" }], totalItems: 11 }));
+  state = reconcileDeliveries(state, frame({ items: [{ ...user("correction"), role: "assistant" }], totalItems: 11, receipts }));
   assert.equal(visibleDeliveries(state, []).length, 1);
-  state = reconcileDeliveries(state, frame({ items: [user("correction")], startIndex: 11, totalItems: 12 }));
+  state = reconcileDeliveries(state, frame({ items: [user("correction")], startIndex: 11, totalItems: 12, receipts }));
   assert.deepEqual(visibleDeliveries(state, []), []);
 });
 
@@ -79,8 +84,10 @@ test("two identical sends need two distinct echoes even across separate frames",
 
 test("a transcript arriving before the old queue state never resurrects an acknowledged message", () => {
   const queue = [queued("q", "hello")];
-  let state = reconcileDeliveries(emptyDeliveryState(10), frame({ queue }));
-  const echo = frame({ queue, items: [user("hello")], totalItems: 11 });
+  const receipts = [receipt("other", "q", "queued")];
+  let state = reconcileDeliveries(emptyDeliveryState(10), frame({ queue, receipts }));
+  assert.equal(state.entries.length, 1);
+  const echo = frame({ queue, receipts, items: [user("hello")], totalItems: 11 });
   state = reconcileDeliveries(state, echo);
   state = reconcileDeliveries(state, echo);
   assert.deepEqual(visibleDeliveries(state, []), []);
@@ -90,7 +97,8 @@ test("a transcript arriving before the old queue state never resurrects an ackno
 
 test("removal clears the receipt, including a stale queue frame racing the delete response", () => {
   const queue = [queued("q", "withdraw me")];
-  let state = reconcileDeliveries(emptyDeliveryState(10), frame({ queue }));
+  let state = reconcileDeliveries(emptyDeliveryState(10), frame({ queue, receipts: [receipt("other", "q", "queued")] }));
+  assert.equal(state.entries.length, 1);
   state = changeDelivery(state, { type: "drop", queueId: "q" });
   state = reconcileDeliveries(state, frame({ queue }));
   state = reconcileDeliveries(state, frame());
@@ -110,10 +118,11 @@ test("failed requests clear local previews while an observed server queue remain
 });
 
 test("queue previews match truncated Unicode text, not a different short prompt", () => {
-  let state = reconcileDeliveries(emptyDeliveryState(10), frame({ queue: [queued("q", "🦑".repeat(200))] }));
+  let state = reconcileDeliveries(emptyDeliveryState(10), frame({ queue: [queued("q", "🦑".repeat(200))], receipts: [receipt("a", "q", "queued")] }));
+  assert.equal(state.entries.length, 1);
   state = reconcileDeliveries(state, frame({ items: [user("🦑".repeat(205))], totalItems: 11 }));
   assert.equal(state.entries.length, 0);
-  state = reconcileDeliveries(emptyDeliveryState(10), frame({ queue: [queued("short", "yes")] }));
+  state = reconcileDeliveries(emptyDeliveryState(10), frame({ queue: [queued("short", "yes")], receipts: [receipt("b", "short", "queued")] }));
   state = reconcileDeliveries(state, frame({ items: [user("yes please")], totalItems: 11 }));
   assert.equal(visibleDeliveries(state, []).length, 1);
 });
@@ -147,4 +156,101 @@ test("a pending receipt survives view unmounts, is shared between panes, and is 
   assert.equal(changes, before, "unchanged state does not notify other panes");
   remount();
   assert.equal(store.idle(), true);
+});
+
+// ------------------------------------- rows that leave the queue without a word
+
+/** A message another session sent over the agent bus: no client named it, so no receipt follows it. */
+const bus = (id: string, body: string) =>
+  queued(id, `<cross-session-message from="claude/peer" from-name="worker" hop="1">\n\n${body}\n</cross-session-message>`);
+const assistant = (text: string) => ({ ...user(text), role: "assistant" as const });
+const shown = (state: DeliveryState) => visibleDeliveries(state, []).map((preview) => preview.text);
+
+test("a queued message its sender withdrew over the agent bus leaves no preview behind", () => {
+  const queue = [bus("b1", "Starting the migration now."), bus("b2", "Starting the migration now; step two.")];
+  let state = reconcileDeliveries(emptyDeliveryState(10), frame({ queue }));
+  assert.deepEqual(visibleDeliveries(state, queue), [], "the queue shows them while they wait");
+  // `cancel_queued_message`: both rows leave the queue, and nothing else is said.
+  state = reconcileDeliveries(state, frame());
+  assert.deepEqual(shown(state), []);
+  // Nor later, whatever the session goes on to do.
+  state = reconcileDeliveries(state, frame({ items: [user("something else"), assistant("on it")], totalItems: 12 }));
+  assert.deepEqual(shown(state), []);
+  assert.equal(state.entries.length, 0, "nothing is kept waiting for an echo");
+  assert.doesNotMatch(renderToStaticMarkup(<DeliveryPreviews messages={visibleDeliveries(state, [])} />), /waiting for transcript/);
+});
+
+test("a cancel from another tab's queue panel clears the row in this one too", () => {
+  const queue = [queued("q", "sent from the other tab")];
+  let state = reconcileDeliveries(emptyDeliveryState(10), frame({ queue, receipts: [receipt("other", "q", "queued")] }));
+  assert.deepEqual(visibleDeliveries(state, queue), []);
+  // The other tab's DELETE: the row goes, and its receipt says it never ran.
+  state = reconcileDeliveries(state, frame({ queue, receipts: [receipt("other", "q", "failed")] }));
+  state = reconcileDeliveries(state, frame({ receipts: [receipt("other", "q", "failed")] }));
+  assert.deepEqual(shown(state), []);
+  assert.equal(state.entries.length, 0);
+});
+
+test("this tab's own queue-panel cancel still clears its preview, through a stale queue frame", () => {
+  const text = "withdraw me";
+  let state = changeDelivery(emptyDeliveryState(10), { type: "start", entry: {
+    id: "p", text, after: 10, sending: true, clientMessageId: "c", resend: { text } } });
+  state = changeDelivery(state, { type: "accepted", id: "p", queueId: "q" });
+  const queue = [queued("q", text)];
+  state = reconcileDeliveries(state, frame({ queue, receipts: [receipt("c", "q", "queued")] }));
+  state = changeDelivery(state, { type: "drop", queueId: "q" });
+  state = reconcileDeliveries(state, frame({ queue, receipts: [receipt("c", "q", "failed")] }));
+  assert.deepEqual(visibleDeliveries(state, queue), []);
+  state = reconcileDeliveries(state, frame({ receipts: [receipt("c", "q", "failed")] }));
+  assert.deepEqual(shown(state), []);
+  assert.equal(state.entries.length, 0);
+});
+
+test("a bus message the session ran never sits waiting for the transcript", () => {
+  const message = bus("b", "Please rerun the soak.");
+  let state = reconcileDeliveries(emptyDeliveryState(10), frame({ queue: [message] }));
+  // Taken by the agent: out of the queue a frame before its echo is written.
+  state = reconcileDeliveries(state, frame());
+  assert.deepEqual(shown(state), []);
+  state = reconcileDeliveries(state, frame({ items: [user(message.text)], totalItems: 11 }));
+  assert.deepEqual(shown(state), []);
+
+  // The same, seen by a view that was away while it ran: back to a window of
+  // the turn's last items, which no longer reaches its echo.
+  state = reconcileDeliveries(emptyDeliveryState(10), frame({ queue: [message] }));
+  const turn = Array.from({ length: 200 }, () => assistant("…"));
+  state = reconcileDeliveries(state, frame({ items: turn, startIndex: 300, totalItems: 500 }));
+  assert.deepEqual(shown(state), []);
+  assert.equal(state.entries.length, 0);
+});
+
+test("a sent message whose echo left the window while this view was away stops waiting", () => {
+  const text = "run the tests";
+  let state = changeDelivery(emptyDeliveryState(10), { type: "start", entry: {
+    id: "p", text, after: 10, sending: true, clientMessageId: "c", resend: { text } } });
+  state = changeDelivery(state, { type: "accepted", id: "p", queueId: "q" });
+  state = reconcileDeliveries(state, frame({ queue: [queued("q", text)], receipts: [receipt("c", "q", "queued")] }));
+  // Back after a long turn, now idle: the window is its last 200 items, and the
+  // echo is older than all of them.
+  const turn = Array.from({ length: 200 }, () => assistant("…"));
+  state = reconcileDeliveries(state, frame({ items: turn, startIndex: 300, totalItems: 500, receipts: [receipt("c", "q", "sent")] }));
+  assert.deepEqual(shown(state), []);
+});
+
+test("a composer send keeps its bubble until the transcript has it, beside a bus row that leaves none", () => {
+  const mine = "fix the flaky test";
+  let state = changeDelivery(emptyDeliveryState(10), { type: "start", entry: {
+    id: "p", text: mine, after: 10, sending: true, clientMessageId: "c", resend: { text: mine } } });
+  assert.equal(visibleDeliveries(state, [])[0]?.sending, true);
+  state = changeDelivery(state, { type: "accepted", id: "p", queueId: "q" });
+  const queue = [bus("b", "Starting the migration now."), queued("q", mine)];
+  state = reconcileDeliveries(state, frame({ queue, receipts: [receipt("c", "q", "queued")] }));
+  assert.deepEqual(visibleDeliveries(state, queue), [], "the queue shows both while they wait");
+  // The bus row is withdrawn; this tab's message is handed to the agent.
+  state = reconcileDeliveries(state, frame({ receipts: [receipt("c", "q", "sent")] }));
+  assert.deepEqual(shown(state), [mine]);
+  state = reconcileDeliveries(state, frame({ items: [assistant("thinking")], totalItems: 11, receipts: [receipt("c", "q", "sent")] }));
+  assert.deepEqual(shown(state), [mine], "some of the turn is not its echo");
+  state = reconcileDeliveries(state, frame({ items: [assistant("thinking"), user(mine)], totalItems: 12, receipts: [receipt("c", "q", "sent")] }));
+  assert.deepEqual(shown(state), []);
 });

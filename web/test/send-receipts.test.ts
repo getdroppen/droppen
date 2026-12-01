@@ -207,9 +207,11 @@ test("an executed message folded into a running turn stops waiting for an echo t
 
 test("a claude queue row this tab did not send never becomes a preview", () => {
   const queue = [{ id: "elsewhere", text: "from another device", steered: false }];
-  const state = reconcileDeliveries(emptyDeliveryState(10), frame({ queue, adoptQueue: false }));
+  const receipts = [receipt("other-device", "queued", "elsewhere")];
+  const state = reconcileDeliveries(emptyDeliveryState(10), frame({ queue, receipts, adoptQueue: false }));
   assert.equal(state.entries.length, 0);
-  assert.equal(reconcileDeliveries(emptyDeliveryState(10), frame({ queue })).entries.length, 1, "codex still adopts them");
+  assert.equal(reconcileDeliveries(emptyDeliveryState(10), frame({ queue, receipts })).entries.length, 1, "codex still adopts them");
+  assert.equal(reconcileDeliveries(emptyDeliveryState(10), frame({ queue })).entries.length, 0, "but only with a receipt to follow");
 });
 
 test("a message adopted after an unknown send is one preview, not two", () => {

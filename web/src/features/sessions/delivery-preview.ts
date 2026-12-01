@@ -29,7 +29,8 @@ export interface DeliveryFrame {
    * Whether server-queue rows this tab did not send become previews when they
    * leave the queue. Codex's transcript lags its acknowledgement, so it wants
    * them; claude's does not, and a claude message folded into a running turn
-   * would never be echoed. Defaults to `true`.
+   * would never be echoed. Defaults to `true`. Only a row a receipt names is
+   * taken on; see {@link reconcileDeliveries}.
    */
   adoptQueue?: boolean;
 }
@@ -72,23 +73,37 @@ export function reconcileDeliveries(state: DeliveryState, frame: DeliveryFrame):
   const listed = (queueId: string | undefined) => queueId !== undefined && frame.queue.some((queued) => queued.id === queueId);
   // A receipt is the server's word, so it outranks every guess below: it names
   // the queue row exactly, and says whether the agent has the message yet.
+  // This tab's own are found by the id it sent them under, a row it took on
+  // by the queue id.
   for (const entry of entries) {
-    const receipt = entry.clientMessageId
-      ? frame.receipts?.find((candidate) => candidate.clientMessageId === entry.clientMessageId)
-      : undefined;
+    const receipt = frame.receipts?.find((candidate) => entry.clientMessageId
+      ? candidate.clientMessageId === entry.clientMessageId
+      : entry.queueId !== undefined && candidate.qid === entry.queueId);
     if (!receipt) continue;
     entry.receipt = receipt.status;
     entry.sending = false;
     if (receipt.qid && !entry.queueId) entry.queueId = receipt.qid;
     if (receipt.status === "sent" && entry.sentAt === undefined && !listed(entry.queueId)) entry.sentAt = frame.totalItems;
+    // Withdrawn from another tab's queue panel, or lost, and nothing here to
+    // put back in the queue: whoever sent it is told, and here it is gone.
+    if (receipt.status === "failed" && !entry.resend) entry.dropped = true;
   }
   for (const queued of frame.queue) {
     if (entries.some((entry) => entry.queueId === queued.id)) continue;
     const local = entries.find((entry) => !entry.queueId && !entry.echoed && !entry.dropped
       && Array.from(entry.text).slice(0, 200).join("") === queued.text);
-    if (local) local.queueId = queued.id;
-    else if (frame.adoptQueue !== false) entries.push({ id: `queue:${queued.id}`, queueId: queued.id, text: queued.text,
-      truncated: Array.from(queued.text).length === 200, after: state.total, sending: false });
+    if (local) {
+      local.queueId = queued.id;
+      continue;
+    }
+    // A row this tab did not send is taken on only with a receipt to follow.
+    // One nobody named (another session's message over the agent bus) leaves
+    // the queue the same way whether the agent took it or its sender withdrew
+    // it, and a preview of it would wait for an echo that may never come. The
+    // queue shows it while it waits, the transcript once it runs.
+    const named = frame.receipts?.find((receipt) => receipt.qid === queued.id);
+    if (named && frame.adoptQueue !== false) entries.push({ id: `queue:${queued.id}`, queueId: queued.id, text: queued.text,
+      truncated: Array.from(queued.text).length === 200, after: state.total, sending: false, receipt: named.status });
   }
   for (const entry of entries) {
     if (entry.echoed || entry.dropped) continue;
@@ -101,11 +116,13 @@ export function reconcileDeliveries(state: DeliveryState, frame: DeliveryFrame):
       claimed.add(frame.startIndex + found);
     }
   }
-  // Handed to the agent, out of the queue, and the turn has moved on without
-  // ever echoing it: folded into somebody else's turn. Nothing more will come.
+  // Handed to the agent, out of the queue, and either the turn has moved on
+  // without ever echoing it (folded into somebody else's turn) or the window
+  // no longer reaches back to where its echo would be (cut while this view was
+  // away). Nothing more will come into view.
   for (const entry of entries) {
-    if (entry.echoed || entry.dropped || entry.receipt !== "sent" || entry.sentAt === undefined) continue;
-    if (!listed(entry.queueId) && frame.totalItems - entry.sentAt >= ECHO_GRACE_ITEMS) entry.echoed = true;
+    if (entry.echoed || entry.dropped || entry.receipt !== "sent" || entry.sentAt === undefined || listed(entry.queueId)) continue;
+    if (frame.totalItems - entry.sentAt >= ECHO_GRACE_ITEMS || frame.startIndex > entry.after) entry.echoed = true;
   }
   // Keep a tombstone while an old queue frame still lists the message. Otherwise
   // a fast transcript / slow state frame would resurrect an already shown send.
