@@ -247,8 +247,8 @@ async fn an_external_session_is_searchable_in_the_feeds_numbering() {
     let fields: Vec<feed::search::SearchField> = ticker.matches.iter().map(|m| m.field).collect();
     assert_eq!(
         fields,
-        vec![feed::search::SearchField::Detail, feed::search::SearchField::Detail],
-        "the pattern is in the call's input and in the result's output"
+        vec![feed::search::SearchField::Tool, feed::search::SearchField::Detail],
+        "the pattern is on the Grep call headline and in the result's output"
     );
 }
 
