@@ -26,7 +26,8 @@
  * the app runs on: `welcome.tsx`) or `?fixture=updates` (the desktop app's
  * update page where it cannot update itself, `&place=`: `updates.tsx`),
  * `?fixture=acp-permission` (an ACP session's composer and its permission
- * modes, `&permission=` the session's pick: `acp-permission.tsx`), plus
+ * modes, `&permission=` the session's pick, `&source=claude` a Claude Code
+ * session's effort and permission pickers instead: `acp-permission.tsx`), plus
  * `?theme=dark`. `?fixture=session-audit` is a synthetic transcript for
  * display audits (wide table and code, a failed step, statuses, a question,
  * compaction, an interruption, a cross-session title) with `&phase=after` and

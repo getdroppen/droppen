@@ -8,6 +8,9 @@ import { test } from "node:test";
 import { cloudDevicesJa, cloudDevicesZhCN, cloudDevicesZhTW } from "../src/i18n/cloud-devices.js";
 import { crossDeviceJa, crossDeviceZhCN, crossDeviceZhTW } from "../src/i18n/cross-device.js";
 import { ja } from "../src/i18n/ja.js";
+import langJa from "../src/i18n/lang-ja.js";
+import langZhCN from "../src/i18n/lang-zh-CN.js";
+import langZhTW from "../src/i18n/lang-zh-TW.js";
 import { linkJa, linkZhCN, linkZhTW } from "../src/i18n/link.js";
 import { onboardingJa, onboardingZhCN, onboardingZhTW } from "../src/i18n/onboarding.js";
 import { setupJa, setupZhCN, setupZhTW } from "../src/i18n/setup.js";
@@ -208,4 +211,19 @@ test("zh-TW tables and public pages say 帳號 for the account, never 帳戶", (
   const tables = [...[TABLES, DOWNLOAD, PRICING, SECURITY, TERMS].map((t) => t["zh-TW"].table), landingBundles["zh-TW"], formulas];
   const said = tables.flatMap((table) => Object.entries(table).filter(([, value]) => drift.test(words(value))));
   assert.deepEqual(said, [], "zh-TW terminology drift");
+});
+
+// An effort rung and a permission mode are shown as the identifier the CLI takes, in every language: the
+// owner's call after #724 named them in Chinese and Japanese (「权限和模型的推理等级应该是不需要i18n 的」).
+// So no language's table names one, by the identifier or by the English words #724 keyed them under.
+// `auto`, `plan` and `default` are left out: they are also the language picker's "auto", the billing plan
+// and other defaults, keys that mean something else.
+const MODE_IDENTIFIERS = ["low", "medium", "high", "xhigh", "max", "ultra", "acceptEdits", "dontAsk", "bypassPermissions", "read-only", "full-access", "bypass-all", "turbo", "Turbo"];
+const MODE_WORDS = ["Low effort", "Medium effort", "High effort", "Extra high", "Max effort", "Accept edits", "Auto", "Plan only", "Don't ask", "Bypass all", "Read only", "Full access"];
+
+test("no language translates an effort rung or a permission mode", () => {
+  for (const [lang, table] of Object.entries({ "zh-CN": langZhCN, "zh-TW": langZhTW, ja: langJa })) {
+    const named = [...MODE_IDENTIFIERS, ...MODE_WORDS].filter((key) => Object.hasOwn(table, key));
+    assert.deepEqual(named, [], `${lang} names them`);
+  }
 });

@@ -1540,18 +1540,14 @@ const COPY_LAST_WORDS = "three beats go unanswered";
  * What the composer's pickers and gauges would say over the copy without the
  * machine's state: the list's first model, its default effort, the CLI's
  * default permission, the local login's quota. None of it is the session's.
- * An effort and a permission are the CLI's own values in English, and named
- * in the page's language otherwise.
+ * The same in every language: an effort and a permission are the CLI's own
+ * values, never translated.
  */
-const COPY_DEFAULT_WORDS = {
-  en: ["fable", "medium", "acceptEdits", "88%", "64%"],
-  "zh-CN": ["fable", "中等推理", "允许改文件", "88%", "64%"],
-};
+const COPY_DEFAULT_WORDS = ["fable", "medium", "acceptEdits", "88%", "64%"];
 /** What they say under the machine's own state: the session's model, effort and permission, its account's quota, its context. */
-const COPY_OWN_WORDS = {
-  en: ["sonnet", "low", "plan", "37%", "21%", "42%"],
-  "zh-CN": ["sonnet", "低推理", "仅制定计划", "37%", "21%", "42%"],
-};
+const COPY_OWN_WORDS = ["sonnet", "low", "plan", "37%", "21%", "42%"];
+/** Han or kana: nothing in the composer's row is in the page's language, so none of it may be in Chinese or Japanese. */
+const CJK = /[\u3040-\u30ff\u3400-\u9fff\uf900-\ufaff]/;
 /** The account the session runs on, which only the machine's state names, and what the header's badge says of a session bound to none. */
 const COPY_ACCOUNT_WORDS = "work";
 const COPY_UNBOUND_WORDS = { en: "no account", "zh-CN": "无账号" };
@@ -1750,7 +1746,7 @@ async function auditSessionFromCopyState(page, theme, view, lang, variant, fail)
     }
     // The row as it is while the machine's state is not in, with attach (and
     // the camera, on a phone) and send disabled as the read-only box has them.
-    const shownWords = [...COPY_DEFAULT_WORDS[lang], ...COPY_OWN_WORDS[lang]].filter((w) => chipWords.includes(w));
+    const shownWords = [...COPY_DEFAULT_WORDS, ...COPY_OWN_WORDS].filter((w) => chipWords.includes(w));
     if (!state.chips || chipWords !== "" || state.chips.openers > 0 || state.chips.enabled > 0 || state.chips.marks > 0) {
       fail("session-from-copy.offline-chips", { ...where, chips: state.chips, shown: shownWords }, "no model, effort, permission, quota or context in the composer's row, no mark, and nothing there to press or open");
     }
@@ -1764,10 +1760,10 @@ async function auditSessionFromCopyState(page, theme, view, lang, variant, fail)
     if (!c || c.placeholder === COPY_COMPOSER_WORDS[lang] || !c.editable) {
       fail("session-from-copy.live-composer", { ...where, composer: c }, "an editable box that no longer waits for the session");
     }
-    const missing = COPY_OWN_WORDS[lang].filter((w) => !chipWords.includes(w));
-    const defaults = COPY_DEFAULT_WORDS[lang].filter((w) => chipWords.includes(w));
-    if (missing.length || defaults.length || (state.chips?.openers ?? 0) < 3) {
-      fail("session-from-copy.live-chips", { ...where, chips: state.chips, missing, defaults }, `the session's own ${COPY_OWN_WORDS[lang].join(", ")}, and its model, effort and permission pickers`);
+    const missing = COPY_OWN_WORDS.filter((w) => !chipWords.includes(w));
+    const defaults = COPY_DEFAULT_WORDS.filter((w) => chipWords.includes(w));
+    if (missing.length || defaults.length || CJK.test(chipWords) || (state.chips?.openers ?? 0) < 3) {
+      fail("session-from-copy.live-chips", { ...where, chips: state.chips, missing, defaults }, `the session's own ${COPY_OWN_WORDS.join(", ")}, untranslated, and its model, effort and permission pickers`);
     }
     if (!header.includes(COPY_ACCOUNT_WORDS)) fail("session-from-copy.live-account", { ...where, header }, `the account the session runs on, "${COPY_ACCOUNT_WORDS}"`);
     return state;
@@ -1783,7 +1779,7 @@ async function auditSessionFromCopyState(page, theme, view, lang, variant, fail)
     fail("session-from-copy.composer", { ...where, composer: c }, `an editable box saying "${COPY_COMPOSER_WORDS[lang]}", its send button disabled`);
   }
   // Neither the defaults nor anything else: the row holds attach and send alone.
-  const shown = [...COPY_DEFAULT_WORDS[lang], ...COPY_OWN_WORDS[lang]].filter((w) => chipWords.includes(w));
+  const shown = [...COPY_DEFAULT_WORDS, ...COPY_OWN_WORDS].filter((w) => chipWords.includes(w));
   if (!state.chips || chipWords !== "" || state.chips.openers > 0) {
     fail("session-from-copy.chips", { ...where, chips: state.chips, shown }, "no model, effort, permission, quota or context in the composer's row, and nothing there to pick");
   }
@@ -2000,6 +1996,26 @@ async function auditSessionList(theme, view, context) {
   await page.close();
 }
 
+/** The languages the composer's pickers are drawn in, and each one's names for the two controls: words about the control, so translated. */
+const PICKER_NAMES = {
+  en: { effort: "effort", permission: "permission" },
+  "zh-CN": { effort: "推理强度", permission: "权限模式" },
+};
+/** What Turbo's row says it does, and how the transcript says it came on: Droppen's own words, in the page's language. */
+const TURBO_HINT_WORDS = { en: "restarts agent, skips all prompts", "zh-CN": "重启 agent，跳过所有确认" };
+const TURBO_ON_WORDS = { en: "Turbo on", "zh-CN": "Turbo 已开启" };
+/**
+ * What the pickers list, the same in every language: an effort rung and a
+ * CLI's permission mode are the identifiers the CLI takes, an ACP agent's
+ * modes the labels it published, and Turbo is "Turbo". None is translated:
+ * the owner's call after #724 ("权限和模型的推理等级应该是不需要i18n 的").
+ */
+const AGY_EFFORT = "high";
+const AGY_PERMISSION_LABELS = ["Default", "Accept edits", "Auto", "Plan", "Turbo"];
+const CLAUDE_EFFORT = "high";
+const CLAUDE_EFFORTS = ["low", "medium", "high", "xhigh", "max", "ultra"];
+const CLAUDE_PERMISSIONS = ["acceptEdits", "auto", "plan", "dontAsk", "bypassPermissions"];
+
 /**
  * An ACP session's composer (`?fixture=acp-permission`), its permission picker
  * opened: the session in the agent's default and in Turbo. The picker's rows
@@ -2007,6 +2023,10 @@ async function auditSessionList(theme, view, context) {
  * what it does beside its name, and a session in it draws the picker in the
  * danger colour, as a bypass does. In Turbo the transcript says the process
  * runs with the skip-all flag, in the danger colour too.
+ *
+ * Then a Claude Code session's (`&source=claude`): its effort and permission
+ * pickers opened, and a bypass drawn in the danger colour. In English and in
+ * Chinese, every row and every closed chip says the identifier itself.
  */
 async function auditAcpPermission(theme, view, context) {
   const page = await context.newPage();
@@ -2014,41 +2034,106 @@ async function auditAcpPermission(theme, view, context) {
   const rowH = view.name === "desktop" ? 32 : 44;
   // The foot of the page, where the composer is and its lists open upward.
   const foot = { x: 0, y: view.height - 400, width: view.width, height: 400 };
-  for (const permission of ["", "turbo"]) {
-    const state = permission || "default";
-    await page.goto(`${base}ui-audit/index.html?fixture=acp-permission${permission ? `&permission=${permission}` : ""}&theme=${theme}`);
-    await page.evaluate(() => document.fonts.ready);
-    const trigger = page.locator('[data-audit-row="composer"] [role="combobox"][aria-label="permission"]');
-    await trigger.waitFor();
-    const closed = await trigger.evaluate((el) => ({ text: el.textContent, signal: el.getAttribute("data-signal") }));
-    const trace = await page.evaluate(() => {
-      const line = document.querySelector("[data-turbo]");
-      return line ? { text: line.textContent, signal: line.getAttribute("data-signal"), color: getComputedStyle(line).color } : null;
-    });
-    await snap(page, { path: `${out}/acp-permission-${state}-${theme}-${view.name}.png`, clip: foot, animations: "disabled" });
+  const chip = (name) => page.locator(`[data-audit-row="composer"] [role="combobox"][aria-label="${name}"]`);
+  const closedOf = (trigger) => trigger.evaluate((el) => ({ text: el.textContent, signal: el.getAttribute("data-signal") }));
+  // The list a chip opens, read whole: each row's name apart from the hint after it.
+  const openList = async (trigger) => {
     await trigger.click();
     await page.waitForSelector('[role="listbox"] [role="option"]');
     await page.waitForTimeout(250);
-    const open = await page.evaluate(() => {
+    return page.evaluate(() => {
       const list = [...document.querySelectorAll('[role="listbox"]')].at(-1);
       const rows = [...(list?.querySelectorAll('[role="option"]') ?? [])];
       const box = list?.getBoundingClientRect();
       return {
-        options: rows.map((row) => ({ text: row.textContent, h: row.getBoundingClientRect().height, hint: row.querySelector("[data-option-hint]")?.textContent ?? null })),
+        options: rows.map((row) => {
+          const text = row.textContent ?? "";
+          const hint = row.querySelector("[data-option-hint]")?.textContent ?? null;
+          return { text, label: hint && text.endsWith(hint) ? text.slice(0, -hint.length) : text, h: row.getBoundingClientRect().height, hint };
+        }),
         popup: box ? { w: box.width, h: box.height } : null,
       };
     });
-    await snap(page, { path: `${out}/acp-permission-${state}-open-${theme}-${view.name}.png`, clip: foot, animations: "disabled" });
-    await page.keyboard.press("Escape");
-    results.push({ mode: "acp-permission", state, theme, viewport: view.name, closed, open, trace });
-    if (permission === "turbo" && (trace?.signal !== "danger" || !trace.text?.startsWith("Turbo on")))
-      fail("acp-permission.trace", trace, "the Turbo-on line, in the danger colour");
-    for (const o of open.options) if (Math.round(o.h) !== rowH) fail("acp-permission.row-height", o, `${rowH}px`);
-    if (!open.popup || open.popup.w > 320.5) fail("acp-permission.popup-width", open.popup, "<= 20rem");
-    const last = open.options.at(-1);
-    if (!last?.text?.startsWith("Turbo") || !last.hint) fail("acp-permission.turbo-last", last, "Turbo last, saying what it does");
-    if ((closed.signal === "danger") !== (permission === "turbo"))
-      fail("acp-permission.danger", closed, permission === "turbo" ? "the danger signal in Turbo" : "no danger signal");
+  };
+  const listShape = (open, where) => {
+    for (const o of open.options) if (Math.round(o.h) !== rowH) fail("acp-permission.row-height", { ...where, ...o }, `${rowH}px`);
+    if (!open.popup || open.popup.w > 320.5) fail("acp-permission.popup-width", { ...where, popup: open.popup }, "<= 20rem");
+  };
+  const sameList = (id, open, expected, where) => {
+    const labels = open.options.map((o) => o.label);
+    if (labels.join("\n") !== expected.join("\n")) fail(id, { ...where, labels }, expected.join(", "));
+  };
+  for (const lang of Object.keys(PICKER_NAMES)) {
+    const names = PICKER_NAMES[lang];
+    const tag = lang === "en" ? "" : `-${lang}`;
+    for (const permission of ["", "turbo"]) {
+      const state = permission || "default";
+      const where = { state, lang };
+      await page.goto(`${base}ui-audit/index.html?fixture=acp-permission${permission ? `&permission=${permission}` : ""}&lang=${lang}&theme=${theme}`);
+      await page.evaluate(() => document.fonts.ready);
+      const trigger = chip(names.permission);
+      await trigger.waitFor();
+      const closed = await closedOf(trigger);
+      const effort = await closedOf(chip(names.effort));
+      const trace = await page.evaluate(() => {
+        const line = document.querySelector("[data-turbo]");
+        return line ? { text: line.textContent, signal: line.getAttribute("data-signal"), color: getComputedStyle(line).color } : null;
+      });
+      await snap(page, { path: `${out}/acp-permission-${state}${tag}-${theme}-${view.name}.png`, clip: foot, animations: "disabled" });
+      const open = await openList(trigger);
+      await snap(page, { path: `${out}/acp-permission-${state}${tag}-open-${theme}-${view.name}.png`, clip: foot, animations: "disabled" });
+      await page.keyboard.press("Escape");
+      results.push({ mode: "acp-permission", state, lang, theme, viewport: view.name, closed, effort, open, trace });
+      if (permission === "turbo" && (trace?.signal !== "danger" || !trace.text?.startsWith(TURBO_ON_WORDS[lang])))
+        fail("acp-permission.trace", { ...where, trace }, `the "${TURBO_ON_WORDS[lang]}" line, in the danger colour`);
+      listShape(open, where);
+      sameList("acp-permission.agent-labels", open, AGY_PERMISSION_LABELS, where);
+      const last = open.options.at(-1);
+      if (last?.label !== "Turbo" || last.hint !== TURBO_HINT_WORDS[lang])
+        fail("acp-permission.turbo-last", { ...where, last }, `"Turbo" last, saying "${TURBO_HINT_WORDS[lang]}"`);
+      if (closed.text !== (permission === "turbo" ? "Turbo" : "Default"))
+        fail("acp-permission.closed-label", { ...where, closed }, permission === "turbo" ? "Turbo" : "Default");
+      if (effort.text !== AGY_EFFORT) fail("acp-permission.effort-label", { ...where, effort }, AGY_EFFORT);
+      if ((closed.signal === "danger") !== (permission === "turbo"))
+        fail("acp-permission.danger", { ...where, closed }, permission === "turbo" ? "the danger signal in Turbo" : "no danger signal");
+    }
+    for (const permission of ["plan", "bypassPermissions"]) {
+      const state = `claude-${permission}`;
+      const where = { state, lang };
+      // Drawn afresh for each list: a select keeps its list mounted, hidden, once it has opened.
+      const load = async () => {
+        await page.goto(`${base}ui-audit/index.html?fixture=acp-permission&source=claude&permission=${permission}&lang=${lang}&theme=${theme}`);
+        await page.evaluate(() => document.fonts.ready);
+        await chip(names.permission).waitFor();
+      };
+      await load();
+      const effortChip = chip(names.effort);
+      const permissionChip = chip(names.permission);
+      const effort = await closedOf(effortChip);
+      const closed = await closedOf(permissionChip);
+      await snap(page, { path: `${out}/acp-permission-${state}${tag}-${theme}-${view.name}.png`, clip: foot, animations: "disabled" });
+      if (effort.text !== CLAUDE_EFFORT) fail("acp-permission.claude-effort-label", { ...where, effort }, CLAUDE_EFFORT);
+      if (closed.text !== permission) fail("acp-permission.claude-permission-label", { ...where, closed }, permission);
+      if ((closed.signal === "danger") !== (permission === "bypassPermissions"))
+        fail("acp-permission.claude-danger", { ...where, closed }, permission === "bypassPermissions" ? "the danger signal for a bypass" : "no danger signal");
+      if (permission !== "plan") {
+        results.push({ mode: "acp-permission", state, lang, theme, viewport: view.name, closed, effort });
+        continue;
+      }
+      const efforts = await openList(effortChip);
+      await snap(page, { path: `${out}/acp-permission-${state}${tag}-effort-open-${theme}-${view.name}.png`, clip: foot, animations: "disabled" });
+      await load();
+      const permissions = await openList(permissionChip);
+      await snap(page, { path: `${out}/acp-permission-${state}${tag}-permission-open-${theme}-${view.name}.png`, clip: foot, animations: "disabled" });
+      await page.keyboard.press("Escape");
+      results.push({ mode: "acp-permission", state, lang, theme, viewport: view.name, closed, effort, efforts, permissions });
+      listShape(efforts, { ...where, picker: "effort" });
+      listShape(permissions, { ...where, picker: "permission" });
+      sameList("acp-permission.claude-efforts", efforts, CLAUDE_EFFORTS, where);
+      sameList("acp-permission.claude-permissions", permissions, CLAUDE_PERMISSIONS, where);
+      if ([...efforts.options, ...permissions.options].some((o) => o.hint !== null))
+        fail("acp-permission.claude-no-hints", where, "the CLI's identifiers alone, nothing after them");
+    }
   }
   await page.close();
 }

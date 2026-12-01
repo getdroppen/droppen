@@ -23,7 +23,7 @@ pnpm ui-audit --fixture devices   # only the devices page
 Options:
 
 - `--out <dir>` (default `/tmp/droppen-ui-audit-<date>`)
-- `--fixture settings|devices|agents|new-chat|cloud-bar|connection-log|session-opening|no-copy|session-from-copy|welcome|desktop-app|updates|both` (default `both`)
+- `--fixture settings|devices|agents|new-chat|cloud-bar|connection-log|session-opening|no-copy|session-from-copy|welcome|desktop-app|updates|session-list|acp-permission|both` (default `both`)
 - `--theme light|dark|both`, `--viewport desktop|mobile|both`
 - `--channel chrome` — use a system Chrome instead of the bundled Chromium
 - `--url <url>` — measure a running page instead of the fixture (no target
@@ -153,6 +153,17 @@ no model, effort or permission (they would be the static fallback list's),
 no quota (the local login's) and no context in the row, no mark there and
 nothing to press or open, and no account and no agent name in the header.
 Outputs `session-from-copy[-live|-offline][-zh-CN]-<theme>-<viewport>.png`.
+
+The `acp-permission` fixture (the session composer's pickers,
+`features/sessions/composer-controls.tsx`) checks, in English and zh-CN, that
+an effort rung and a permission mode read the same in every language: the
+closed chips and every row of the open lists say the identifier itself (`low` …
+`ultra`, `acceptEdits` … `bypassPermissions`) for a Claude Code session
+(`&source=claude`), and an Antigravity session's say the agent's own labels,
+then "Turbo" with what it does in the page's words. The lists keep their row
+height and width; a bypass and Turbo are drawn in the danger colour. Outputs
+`acp-permission-{default,turbo}[-zh-CN][-open]-<theme>-<viewport>.png` and
+`acp-permission-claude-{plan,bypassPermissions}[-zh-CN][-effort-open|-permission-open]-<theme>-<viewport>.png`.
 
 The fixture deliberately exercises the target state, so on a revision that
 still has the old controls these checks fail. That is the point: run it before
