@@ -95,6 +95,7 @@ async fn send(state: &DriveState, caller: &str, target: &str, message: &str) {
             target: target.to_string(),
             message: message.to_string(),
             delivery: SendDeliveryMode::Queue,
+            queue_position: None,
             reason: None,
         }),
     )

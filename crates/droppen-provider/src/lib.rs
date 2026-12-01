@@ -194,6 +194,47 @@ pub struct SendOptions {
     /// that delivers to a running process ignores them, and so does one whose
     /// CLI keeps a session's settings by itself.
     pub picks: Picks,
+    /// Where the message goes in the session's queue if it has to wait.
+    pub queue_at: QueueAt,
+    /// Stop the turn in flight once the message is in the queue, in the same
+    /// step of the session's driver: the turn the message lands behind is the
+    /// one stopped, never one it starts itself. Nothing in flight, nothing
+    /// stopped ([`Sent::interrupted`]).
+    pub interrupt: bool,
+}
+
+/// Which end of a session's queue a message that has to wait goes to.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum QueueAt {
+    /// Behind every message already waiting: the order they were sent in.
+    #[default]
+    Tail,
+    /// Ahead of every message still waiting, so that it is the next one the
+    /// session takes. Behind whatever the CLI already has: a steered message,
+    /// or one whose turn is being started.
+    Head,
+}
+
+/// Where a send puts its message, and whether it stops the turn in flight:
+/// [`SendOptions::queue_at`] and [`SendOptions::interrupt`], as a driver takes
+/// them with the message.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Placement {
+    /// Which end of the queue.
+    pub at: QueueAt,
+    /// Stop the turn in flight once the message is queued.
+    pub interrupt: bool,
+}
+
+impl Placement {
+    /// The index the message goes in at, in a queue of `len` whose head — the
+    /// first index the driver has not handed to the CLI yet — is `head`.
+    pub fn index(self, head: usize, len: usize) -> usize {
+        match self.at {
+            QueueAt::Tail => len,
+            QueueAt::Head => head.min(len),
+        }
+    }
 }
 
 /// A model, an effort and a permission mode, any of them unpicked.
@@ -221,6 +262,14 @@ impl SendOptions {
             effort: self.effort.clone().or_else(|| self.picks.effort.clone()),
             permission,
             ..self.clone()
+        }
+    }
+
+    /// Where the message goes, and whether it stops the turn in flight.
+    pub fn placement(&self) -> Placement {
+        Placement {
+            at: self.queue_at,
+            interrupt: self.interrupt,
         }
     }
 }
@@ -318,6 +367,13 @@ pub struct Sent {
     /// agents writing over each other. One process taking messages in order has
     /// no such problem, so the composer no longer has to be blocked by a turn.
     pub queued: bool,
+    /// Where it waits, 1-based, in the order the session's resident lists its
+    /// queue ([`ResidentState::queued_messages`]): what is already in the CLI
+    /// first, then what will be taken next. Only for a queued message, and
+    /// only from a driver that says.
+    pub position: Option<usize>,
+    /// A turn in flight was stopped for it ([`SendOptions::interrupt`]).
+    pub interrupted: bool,
 }
 
 impl RunHost {

@@ -296,7 +296,8 @@ pub struct ResidentInfo {
     ///
     /// Steered messages first — they are already in claude's stdin, so they run
     /// before anything still waiting here — then the queue proper, oldest
-    /// first.
+    /// first, except that a message sent to the head of the queue goes ahead
+    /// of the rest.
     pub queued_messages: Vec<QueuedMessage>,
     /// How many background tasks claude is still minding.
     ///

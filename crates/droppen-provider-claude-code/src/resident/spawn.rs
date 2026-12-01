@@ -8,7 +8,7 @@ use droppen_accounts::store::AccountProvider;
 use crate::claude_roots;
 use droppen_provider::common::{new_uuid, session_workdir, CHAT_SYSTEM_PROMPT};
 use crate::resident;
-use droppen_provider::{require_provider, AccountChoice, InjectError, SendOptions, SendTo, Sent, SpawnGate, StartAt, StdioMcpServer};
+use droppen_provider::{require_provider, AccountChoice, InjectError, Placement, SendOptions, SendTo, Sent, SpawnGate, StartAt, StdioMcpServer};
 use crate::sessions::claude;
 use droppen_sessions::context::{context_window, LARGE_CONTEXT_WINDOW};
 use droppen_sessions::Source;
@@ -497,8 +497,14 @@ impl super::ClaudeCodeRuns {
         // travels over stdin; a chat's reach the driver as paths beside it and
         // become content blocks at delivery.
         let (prompt, images, files) = claude_prompt_and_attachments(text, options);
-        let delivery = self.deliver(gate, id, &prompt, images, files, recipe, options.message_id.clone()).await?;
-        Ok(Sent { queued: delivery.queued })
+        let delivery = self
+            .deliver(gate, id, &prompt, images, files, recipe, options.message_id.clone(), options.placement())
+            .await?;
+        Ok(Sent {
+            queued: delivery.queued,
+            position: delivery.position,
+            interrupted: delivery.interrupted,
+        })
     }
 
     /// Start a brand-new claude session in `cwd` and resolve once its id is known.
@@ -548,7 +554,9 @@ impl super::ClaudeCodeRuns {
         let login = self.login_of(chosen).await;
         let recipe = claude_recipe(&self.host.paths, Some(cwd), options, env, login);
         let (prompt, images, files) = claude_prompt_and_attachments(text, options);
-        self.deliver(gate, &id, &prompt, images, files, recipe, options.message_id.clone()).await?;
+        // A brand-new session's first message: nothing is ahead of it.
+        self.deliver(gate, &id, &prompt, images, files, recipe, options.message_id.clone(), Placement::default())
+            .await?;
         Ok(id)
     }
 }

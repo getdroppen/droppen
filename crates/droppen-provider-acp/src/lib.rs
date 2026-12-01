@@ -63,7 +63,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use droppen_provider::common::{new_uuid, session_workdir, QueueOutcome, ResidentState};
-use droppen_provider::{AccountChoice, Capabilities, DriverStatesBuilder, InjectError, InjectionRegistry, PermissionOutcome, PermissionReply, Provider, ProviderRuns, Run, RunHost, SendOptions, SendTo, Sent, SpawnDecoration, SpawnGate, SpawnPermit, StartAt, WrittenAt};
+use droppen_provider::{AccountChoice, Capabilities, DriverStatesBuilder, InjectError, InjectionRegistry, PermissionOutcome, PermissionReply, Placement, Provider, ProviderRuns, Run, RunHost, SendOptions, SendTo, Sent, SpawnDecoration, SpawnGate, SpawnPermit, StartAt, WrittenAt};
 use futures_util::future::BoxFuture;
 use crate::protocol::{category, option_for, ConfigOption, InitializeResponse, SessionModes};
 use crate::agents::{AcpAgent, AcpAgentRegistry, AcpCheck, AcpCheckState};
@@ -1007,7 +1007,7 @@ impl AcpRuns {
             if let Some(permission) = message.permission.as_deref() {
                 handle.pick(permission, false);
             }
-            let delivery = handle.deliver(message);
+            let delivery = handle.deliver(message, options.placement());
             permit.ungate();
             return delivery.taken(&name).await;
         }
@@ -1046,7 +1046,9 @@ impl AcpRuns {
         if let Some(permission) = message.permission.as_deref() {
             handle.pick(permission, false);
         }
-        let delivery = handle.deliver(message);
+        // The first message of a process about to start: nothing is queued
+        // ahead of it, and nothing is in flight to stop.
+        let delivery = handle.deliver(message, Placement::default());
         let replaced = servers.insert(key, handle.clone());
         drop(servers);
         self.host.announce(Source::Acp, id);
@@ -1561,7 +1563,7 @@ mod tests {
         let (tx, mut rx) = mpsc::unbounded_channel();
         let handle = Handle::new(tx, "a", None);
         assert!(!handle.busy());
-        let delivery = handle.deliver(message("hi", &SendOptions::default()));
+        let delivery = handle.deliver(message("hi", &SendOptions::default()), Placement::default());
         assert!(handle.busy(), "sent, not taken yet");
         drop(delivery);
         assert!(handle.busy(), "its sender gave up waiting; the message is still on its way");
@@ -1735,9 +1737,68 @@ mod tests {
         // One thread: the driver reads both only once this test waits.
         let handle = injections.acp_handle(&id).expect("a handle");
         let stopping = handle.request_stop().expect("a driver");
-        let delivery = handle.deliver(message("after", &SendOptions::default()));
+        let delivery = handle.deliver(message("after", &SendOptions::default()), Placement::default());
         assert!(!stopping.await.expect("answered"), "a message was on its way");
         assert!(delivery.taken("Fake").await.is_ok(), "and it was taken");
+    }
+
+    /// The prompts the stand-in in `workdir` was sent, in order.
+    fn prompts(workdir: &Path) -> Vec<String> {
+        std::fs::read_to_string(workdir.join("agent-calls.jsonl"))
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+            .filter(|call| call["method"] == "session/prompt")
+            .map(|call| call["params"]["prompt"][0]["text"].as_str().unwrap_or_default().to_string())
+            .collect()
+    }
+
+    /// A message sent to the head of the queue goes ahead of the ones waiting
+    /// and says where it landed. One that also stops the turn cancels the turn
+    /// it lands behind, in the same step, and runs next; what it jumped then
+    /// runs in the order it was sent.
+    #[tokio::test]
+    async fn a_message_sent_to_the_head_runs_next_and_its_stop_ends_the_turn_it_lands_behind() {
+        let home = tempfile::tempdir().expect("tempdir");
+        let state = acp_alone(home.path());
+        let injections = acp_of(&state);
+        let gate = state.providers.gate();
+        configure_fake(&state.paths, home.path(), "fake", "");
+        let dir = workdirs(home.path(), &["work"]).remove(0);
+        let id = injections
+            .acp_start(gate, "fake", &dir.to_string_lossy(), "hello", &SendOptions::default())
+            .await
+            .expect("started");
+        until("the first turn", || injections.acp_handle(&id).is_some_and(|handle| !handle.busy())).await;
+        let handle = injections.acp_handle(&id).expect("a handle");
+        let tail = SendOptions::default();
+        let head = SendOptions {
+            queue_at: droppen_provider::QueueAt::Head,
+            ..SendOptions::default()
+        };
+        let stop = SendOptions {
+            interrupt: true,
+            ..head.clone()
+        };
+
+        // A turn only a stop ends; nothing is in flight to stop as it starts.
+        let long = injections.acp_send(gate, &id, "wait for me", &stop).await.expect("sent");
+        assert_eq!((long.queued, long.position, long.interrupted), (false, None, false));
+        until("the long turn", || handle.state().phase == droppen_provider::Phase::Working).await;
+
+        let first = injections.acp_send(gate, &id, "first queued", &tail).await.expect("sent");
+        let second = injections.acp_send(gate, &id, "second queued", &tail).await.expect("sent");
+        assert_eq!((first.queued, first.position, second.position), (true, Some(1), Some(2)), "the tail by default");
+        let jumped = injections.acp_send(gate, &id, "jumped", &head).await.expect("sent");
+        assert_eq!((jumped.position, jumped.interrupted), (Some(1), false));
+        let texts = || handle.state().queued_messages.into_iter().map(|queued| queued.text).collect::<Vec<_>>();
+        assert_eq!(texts(), ["jumped", "first queued", "second queued"]);
+
+        let urgent = injections.acp_send(gate, &id, "urgent", &stop).await.expect("sent");
+        assert_eq!((urgent.queued, urgent.position, urgent.interrupted), (true, Some(1), true));
+        until("every message to run", || prompts(&dir).len() == 6 && !handle.busy()).await;
+        assert_eq!(prompts(&dir), ["hello", "wait for me", "urgent", "jumped", "first queued", "second queued"]);
+        assert!(was_sent(&dir, "session/cancel"), "the long turn was cancelled");
     }
 
     /// Every line of the session `id`'s transcript, unstamped: the bytes this

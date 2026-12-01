@@ -90,7 +90,7 @@ use droppen_provider::shim::{self, Link, Output, Sidecars, Spawn};
 use droppen_provider::common::{busy_message, new_uuid, AnswerOutcome, PermissionOutcome, PermissionReply, Phase, QueueOutcome, Reply, ResidentState, StopTaskOutcome};
 use droppen_provider::drafts::Draft;
 use droppen_provider::gate::{ClaimError, SessionLease, SpawnGate};
-use droppen_provider::{runs, Capabilities, DriverStatesBuilder, InjectError, InjectionRegistry, Provider, ProviderRuns, Run, RunEntry, RunHost, SendTo, Sent, SpawnPermit, StartAt, WrittenAt};
+use droppen_provider::{runs, Capabilities, DriverStatesBuilder, InjectError, InjectionRegistry, Placement, Provider, ProviderRuns, Run, RunEntry, RunHost, SendTo, Sent, SpawnPermit, StartAt, WrittenAt};
 mod account_rotation;
 mod background;
 mod driver;
@@ -241,10 +241,12 @@ enum Cmd {
     /// A message for this session, with the process it wants.
     Deliver {
         pending: Box<Pending>,
+        /// Where it goes in the queue, and whether it stops the turn in flight.
+        placement: Placement,
         /// Answered once the message is in the journal, which is what the send
         /// route waits for before it says `200`; see
         /// [`ClaudeCodeRuns::deliver`].
-        recorded: tokio::sync::oneshot::Sender<()>,
+        recorded: tokio::sync::oneshot::Sender<Landed>,
     },
     /// Take a message back out of the queue before it goes in.
     Drop {
@@ -437,6 +439,20 @@ impl Pending {
 pub(crate) struct Delivery {
     /// True when the message went in behind a turn that is still running.
     pub queued: bool,
+    /// Where it landed, as [`Landed::position`] says.
+    pub position: Option<usize>,
+    /// A turn in flight was stopped for it.
+    pub interrupted: bool,
+}
+
+/// Where a driver put a message it was sent, answered once it is on disk.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Landed {
+    /// 1-based, in the order the row lists the backlog: what claude already
+    /// has in its stdin first, then the queue.
+    pub position: usize,
+    /// The turn in flight was stopped for it.
+    pub interrupted: bool,
 }
 
 /// How long a send may wait for its resident to journal the message before
@@ -452,8 +468,8 @@ const SLOW_JOURNAL: Duration = Duration::from_secs(2);
 async fn wait_recorded(
     session: &str,
     queued: bool,
-    recorded: tokio::sync::oneshot::Receiver<()>,
-) -> Result<(), tokio::sync::oneshot::error::RecvError> {
+    recorded: tokio::sync::oneshot::Receiver<Landed>,
+) -> Result<Landed, tokio::sync::oneshot::error::RecvError> {
     let started = tokio::time::Instant::now();
     tokio::pin!(recorded);
     tokio::select! {
@@ -1000,7 +1016,8 @@ impl ClaudeCodeRuns {
     /// request and is reported as one. Everything afterwards is the driver's.
     ///
     /// `qid` is the queue id to deliver under, when the send path chose one;
-    /// `None` mints one.
+    /// `None` mints one. `placement` is where it waits in a running resident's
+    /// queue; the message that starts one is its first.
     ///
     /// # Returns only once the message is on disk
     ///
@@ -1013,6 +1030,7 @@ impl ClaudeCodeRuns {
     /// Posting and returning, as this once did, answered `200` while the message
     /// was still sitting in the driver's inbox, and a `SIGKILL` in that window
     /// lost a message the user had been told was accepted.
+    #[allow(clippy::too_many_arguments)]
     async fn deliver(
         self: &Arc<Self>,
         gate: &SpawnGate,
@@ -1022,6 +1040,7 @@ impl ClaudeCodeRuns {
         files: Vec<String>,
         recipe: Recipe,
         qid: Option<String>,
+        placement: Placement,
     ) -> Result<Delivery, InjectError> {
         let qid = qid.unwrap_or_else(new_uuid);
         // Twice at most: the second pass is only for a driver that ended with
@@ -1035,11 +1054,15 @@ impl ClaudeCodeRuns {
             // take milliseconds, so a per-key lock map would cost more than it
             // saves.
             let mut permit = gate.permit().await;
-            let Some((queued, recorded)) = self.post_to_existing(id, &qid, text, &images, &files, &recipe) else {
+            let Some((queued, recorded)) = self.post_to_existing(id, &qid, text, &images, &files, &recipe, placement) else {
                 self.clone()
                     .start_resident(id, Box::new(Pending::with_id(qid, text, images, files, recipe)), &mut permit)
                     .await?;
-                return Ok(Delivery { queued: false });
+                return Ok(Delivery {
+                    queued: false,
+                    position: None,
+                    interrupted: false,
+                });
             };
             // The message is in a driver's inbox, so the gap the gate guards is
             // closed. Waiting for the journal under it would hold every other
@@ -1047,8 +1070,12 @@ impl ClaudeCodeRuns {
             drop(permit);
             #[cfg(test)]
             self.host.step("posted to the resident", Source::Claude, Some(id));
-            if wait_recorded(id, queued, recorded).await.is_ok() {
-                return Ok(Delivery { queued });
+            if let Ok(landed) = wait_recorded(id, queued, recorded).await {
+                return Ok(Delivery {
+                    queued,
+                    position: queued.then_some(landed.position),
+                    interrupted: landed.interrupted,
+                });
             }
             // Dropped unanswered: the driver ended before it reached this
             // message, which is therefore neither queued nor written down
@@ -1072,12 +1099,13 @@ impl ClaudeCodeRuns {
         images: &[String],
         files: &[String],
         recipe: &Recipe,
-    ) -> Option<(bool, tokio::sync::oneshot::Receiver<()>)> {
+        placement: Placement,
+    ) -> Option<(bool, tokio::sync::oneshot::Receiver<Landed>)> {
         let mut residents = self.residents.lock().expect("residents poisoned");
         let handle = residents.get(id)?;
         let pending = Box::new(Pending::with_id(qid.to_string(), text, images.to_vec(), files.to_vec(), recipe.clone()));
         let (recorded, on_disk) = tokio::sync::oneshot::channel();
-        if handle.tx.send(Cmd::Deliver { pending, recorded }).is_err() {
+        if handle.tx.send(Cmd::Deliver { pending, placement, recorded }).is_err() {
             // The driver is gone and its entry is debris. Clearing it here
             // rather than waiting for the driver's own cleanup is what saves
             // the caller from having to retry.

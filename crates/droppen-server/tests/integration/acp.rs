@@ -1758,6 +1758,133 @@ async fn two_acp_sessions_discover_and_message_each_other_through_the_agent_bus(
     unguarded.stop().await;
 }
 
+/// The agent bus's address and the token of the session whose stand-in runs
+/// in `workdir`, as its `session/new` handed them to the `droppen-agents`
+/// MCP server.
+fn agent_bus(workdir: &Path) -> (String, String) {
+    let new = calls(workdir).into_iter().find(|call| call["method"] == "session/new").expect("session/new");
+    let env = new["params"]["mcpServers"][0]["env"].as_array().expect("env array").clone();
+    let value = |name: &str| {
+        env.iter()
+            .find(|var| var["name"] == name)
+            .and_then(|var| var["value"].as_str())
+            .unwrap_or_else(|| panic!("{name}"))
+            .to_string()
+    };
+    (value("DROPPEN_AGENTS_URL"), value("DROPPEN_AGENTS_TOKEN"))
+}
+
+/// The bodies of the bus messages the stand-in in `workdir` was prompted
+/// with, in order; a prompt that is no bus message as it is.
+fn prompted(workdir: &Path) -> Vec<String> {
+    calls(workdir)
+        .into_iter()
+        .filter(|call| call["method"] == "session/prompt")
+        .map(|call| {
+            let text = call["params"]["prompt"][0]["text"].as_str().unwrap_or_default().to_string();
+            match text.split_once("\n\n") {
+                Some((envelope, body)) if envelope.starts_with("<cross-session-message ") => {
+                    body.trim_end_matches("</cross-session-message>").trim().to_string()
+                }
+                _ => text,
+            }
+        })
+        .collect()
+}
+
+/// The regression the queue position exists for: an ACP session takes one
+/// queued message per turn, and an interrupt used to leave the new message
+/// behind the backlog, so the instructions it replaced ran first.
+///
+/// Two messages wait behind a turn. A third sent to the head without a stop
+/// is listed first and can be withdrawn. A fourth sent to the head with
+/// `interrupt` stops the turn and runs next, and the two it jumped then run
+/// in the order they were sent.
+#[tokio::test]
+async fn an_interrupt_sent_to_the_head_of_an_acp_queue_runs_before_the_backlog() {
+    let home = tempfile::tempdir().expect("tempdir");
+    let program = install_fake(home.path());
+    let mut dirs = workdirs(home.path(), &["work-a", "work-b"]);
+    let work_a = dirs.remove(0);
+    let work_b = dirs.remove(0);
+    let server = TestServer::start_at(home.path(), None).await;
+    configure(&server, &program).await;
+    let id_a = start(&server, "fake", &work_a, "alpha task").await;
+    wait_for(&server, &id_a, "alpha's first turn", finished).await;
+    let id_b = start(&server, "fake", &work_b, "beta task").await;
+    wait_for(&server, &id_b, "beta's first turn", finished).await;
+    let (bus, token) = agent_bus(&work_a);
+    let http = reqwest::Client::new();
+    let target = format!("acp/{id_b}");
+    let post = |path: &str, body: Value| {
+        let request = http.post(format!("{bus}{path}")).bearer_auth(&token).json(&body);
+        async move {
+            let response = request.send().await.expect("the bus answers");
+            let status = response.status();
+            let body: Value = response.json().await.expect("json");
+            assert_eq!(status, 200, "{body:#}");
+            body
+        }
+    };
+    let queue = || {
+        let request = http.get(format!("{bus}/api/agents/acp/{id_b}/transcript")).bearer_auth(&token);
+        async move {
+            let read: Value = request.send().await.expect("read_session").json().await.expect("json");
+            read["queuedMessages"]
+                .as_array()
+                .expect("queuedMessages")
+                .iter()
+                .map(|queued| queued["qid"].as_str().expect("qid").to_string())
+                .collect::<Vec<_>>()
+        }
+    };
+
+    let (status, body) = server
+        .json("POST", &format!("/api/sessions/acp/{id_b}/message"), &json!({"text": "wait for me"}))
+        .await;
+    assert_eq!(status, 200, "{body}");
+    wait_for(&server, &id_b, "beta's long turn to stream", |detail| {
+        texts(detail).last().is_some_and(|last| last.2 == "Working on it")
+    })
+    .await;
+
+    let first = post("/api/agents/send", json!({"target": target, "message": "first queued"})).await;
+    let second = post("/api/agents/send", json!({"target": target, "message": "second queued", "queuePosition": "tail"})).await;
+    assert_eq!((first["deliveryStatus"].as_str(), first["queuePosition"].as_u64()), (Some("queued"), Some(1)));
+    assert_eq!(first["queueEnd"], "tail", "the tail by default: {first:#}");
+    assert_eq!(second["queuePosition"], 2, "{second:#}");
+
+    let jumped = post("/api/agents/send", json!({"target": target, "message": "jumped", "queuePosition": "head"})).await;
+    assert_eq!((jumped["queuePosition"].as_u64(), jumped["queueEnd"].as_str()), (Some(1), Some("head")), "{jumped:#}");
+    assert!(jumped.get("interrupted").is_none(), "nothing stopped: {jumped:#}");
+    let qid = |sent: &Value| sent["qid"].as_str().expect("qid").to_string();
+    assert_eq!(queue().await, [qid(&jumped), qid(&first), qid(&second)]);
+    post("/api/agents/queue/cancel", json!({"target": target, "qid": qid(&jumped)})).await;
+    assert_eq!(queue().await, [qid(&first), qid(&second)], "a message at the head is withdrawn like any other");
+
+    let urgent = post(
+        "/api/agents/send",
+        json!({"target": target, "message": "urgent replacement", "delivery": "interrupt", "queuePosition": "head", "reason": "superseded"}),
+    )
+    .await;
+    assert_eq!(urgent["deliveryStatus"], "queued", "{urgent:#}");
+    assert_eq!((urgent["queuePosition"].as_u64(), urgent["queueEnd"].as_str()), (Some(1), Some("head")), "{urgent:#}");
+    assert_eq!(urgent["interrupted"], true, "{urgent:#}");
+
+    common::wait_for("beta to run every message", Duration::from_secs(20), || prompted(&work_b).len() == 5).await;
+    wait_for(&server, &id_b, "beta to go quiet", |detail| {
+        finished(detail) && detail["summary"]["resident"]["queued"] == 0
+    })
+    .await;
+    assert_eq!(
+        prompted(&work_b),
+        ["beta task", "wait for me", "urgent replacement", "first queued", "second queued"],
+        "the withdrawn message never ran"
+    );
+    assert!(was_sent(&work_b, "session/cancel"), "the long turn was stopped");
+    server.stop().await;
+}
+
 /// Every start of the stand-in, from `$FAKE_AGENT_SPAWNS`: its arguments and
 /// where it ran.
 fn spawns(log: &Path) -> Vec<(Vec<String>, String)> {

@@ -21,7 +21,7 @@ use super::conn::{Conn, Event};
 use crate::protocol::{category, option_for, ConfigOption, PermissionOptionKindWire, PromptCapabilities, SessionModes, SessionUpdate, ToolKind};
 use crate::agents::AcpAgent;
 use droppen_provider::permissions::{self, PermissionSpec};
-use droppen_provider::{InjectError, PermissionOutcome, PermissionReply, Phase, QueueOutcome, ResidentState, Sent};
+use droppen_provider::{InjectError, PermissionOutcome, PermissionReply, Phase, Placement, QueueOutcome, ResidentState, Sent};
 use crate::sessions::{Record, Translator};
 use droppen_sessions::delivery::{PermissionOption, PermissionOptionKind, PermissionState};
 use droppen_sessions::{Injection, InjectionRunState, Source};
@@ -273,14 +273,14 @@ impl Handle {
         Arc::ptr_eq(&self.shared, shared)
     }
 
-    /// Send the driver its next message, counted as in flight until the
-    /// driver has it in its queue. A driver that is gone drops it, which
-    /// [`Delivery::taken`] says.
-    pub(super) fn deliver(&self, message: Message) -> Delivery {
+    /// Send the driver its next message, to go in its queue as `placement`
+    /// says, counted as in flight until the driver has it there. A driver
+    /// that is gone drops it, which [`Delivery::taken`] says.
+    pub(super) fn deliver(&self, message: Message, placement: Placement) -> Delivery {
         self.in_flight.fetch_add(1, Ordering::AcqRel);
         let counted = InFlight(self.in_flight.clone());
         let (reply, taken) = oneshot::channel();
-        let _ = self.tx.send(Cmd::Deliver(message, reply, counted));
+        let _ = self.tx.send(Cmd::Deliver(message, placement, reply, counted));
         Delivery { reply: taken }
     }
 
@@ -444,9 +444,9 @@ impl Handle {
 }
 
 pub(crate) enum Cmd {
-    /// A message, the reply its sender waits for, and its count in
-    /// [`Handle::in_flight`].
-    Deliver(Message, oneshot::Sender<Sent>, InFlight),
+    /// A message, where it goes in the queue, the reply its sender waits for,
+    /// and its count in [`Handle::in_flight`].
+    Deliver(Message, Placement, oneshot::Sender<Sent>, InFlight),
     /// Stop the driver's turn by this number ([`State::turns`]) if it is the
     /// one in flight; a turn that is over is not stopped, and neither is one
     /// after it.
@@ -961,23 +961,32 @@ impl Driver {
 
     async fn command(&mut self, cmd: Cmd) -> Result<(), InjectError> {
         match cmd {
-            Cmd::Deliver(message, reply, counted) => {
+            Cmd::Deliver(message, placement, reply, counted) => {
                 let queued = self.state.active || !self.state.queue.is_empty();
-                self.state.queue.push_back(message);
+                // The queue holds only what waits: the message a turn runs is
+                // off it, so its head is the next message taken.
+                let at = placement.index(0, self.state.queue.len());
+                self.state.queue.insert(at, message);
+                // The turn it lands behind, and in this same step, so that a
+                // turn ending meanwhile cannot hand the stop to this message's
+                // own. One already being cancelled is left to that cancel.
+                let interrupted = placement.interrupt && self.state.active;
                 self.publish();
                 // In the queue now, where the session's row and its busyness see it.
                 drop(counted);
-                let _ = reply.send(Sent { queued });
+                let _ = reply.send(Sent {
+                    queued,
+                    position: queued.then_some(at + 1),
+                    interrupted,
+                });
+                if interrupted && !self.interrupted {
+                    self.cancel_turn().await?;
+                }
             }
             Cmd::Interrupt(turn) => {
                 if self.state.active && self.state.turns == turn {
                     if !self.interrupted {
-                        self.interrupted = true;
-                        self.interrupt_since = Some(Instant::now());
-                        // ACP requires cancelling all pending permission requests when
-                        // sending session/cancel so the agent unblocks promptly.
-                        self.cancel_permissions();
-                        self.conn.cancel(&self.agent_session).await?;
+                        self.cancel_turn().await?;
                     } else {
                         // A second Stop while already cancelling escalates immediately
                         // to process termination via `died()`.
@@ -1016,6 +1025,16 @@ impl Driver {
             Cmd::Stop(_) => unreachable!("handled by the loop"),
         }
         Ok(())
+    }
+
+    /// Ask the agent to end the turn in flight, and start the clock on it.
+    async fn cancel_turn(&mut self) -> Result<(), InjectError> {
+        self.interrupted = true;
+        self.interrupt_since = Some(Instant::now());
+        // ACP requires cancelling all pending permission requests when
+        // sending session/cancel so the agent unblocks promptly.
+        self.cancel_permissions();
+        self.conn.cancel(&self.agent_session).await
     }
 
     async fn submit(&mut self, message: Message) -> Result<(), InjectError> {

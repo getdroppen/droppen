@@ -117,23 +117,37 @@ impl Driver {
 
     pub(super) async fn on_command(&mut self, command: Cmd) {
         match command {
-            Cmd::Deliver { pending, recorded } => {
+            Cmd::Deliver { pending, placement, recorded } => {
                 if let Some(hold) = self.take_hold() {
                     self.release_hold(hold, Some(&pending), "a new message was sent");
                 }
-                self.queue.push_back(*pending);
+                // The queue holds only what is written nowhere yet, so its head
+                // is the next message the pump takes: behind the steered ones,
+                // which are in claude's stdin already.
+                let at = placement.index(0, self.queue.len());
+                self.queue.insert(at, *pending);
                 self.publish();
                 // Recorded before it is pumped, so a message that ends up
                 // waiting behind a turn is on disk from the moment it arrives
                 // rather than from whenever the turn in front of it ends. The
                 // pump rewrites it a moment later if it goes straight in.
                 self.note_progress(self.turn.as_ref().map(|turn| turn.at));
+                // The turn it lands behind, stopped in this same step: a
+                // `result` read in between would otherwise end that turn by
+                // itself and hand the stop to this message's own.
+                let interrupted = placement.interrupt && self.turn.is_some();
                 // And only now may the send be answered: the commit above has
                 // returned, so a server killed after the `200` leaves this
                 // message where the next one reads. Before the pump, because a
                 // pump that has to respawn for it can take seconds, and the
                 // message is already safe.
-                let _ = recorded.send(());
+                let _ = recorded.send(Landed {
+                    position: self.delivered_ahead.len() + at + 1,
+                    interrupted,
+                });
+                if interrupted {
+                    self.interrupt().await;
+                }
                 self.pump().await;
             }
             Cmd::Drop { qid, reply } => {
