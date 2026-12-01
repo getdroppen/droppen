@@ -156,19 +156,38 @@ pub fn signal(pid: u32, sig: libc::c_int) {
 /// The turn alerts a test's drivers raised, each with what its snapshot said
 /// of the alert's own session: its resident, if the snapshot had one.
 #[derive(Default)]
-pub struct TurnAlerts(Mutex<Vec<(Source, String, Option<droppen_sessions::ResidentInfo>)>>);
+pub struct TurnAlerts {
+    seen: Mutex<Vec<(Source, String, Option<droppen_sessions::ResidentInfo>)>>,
+    ends: Mutex<Vec<(InjectionRunState, Option<String>, bool)>>,
+}
 
 impl TurnAlerts {
     /// Every turn alert so far, oldest first.
     pub fn seen(&self) -> Vec<(Source, String, Option<droppen_sessions::ResidentInfo>)> {
-        self.0.lock().expect("turn alerts").clone()
+        self.seen.lock().expect("turn alerts").clone()
+    }
+
+    /// How each of those turns ended, as its alert said: the outcome, the
+    /// error, and whether it was stopped on request.
+    pub fn ends(&self) -> Vec<(InjectionRunState, Option<String>, bool)> {
+        self.ends.lock().expect("turn alerts").clone()
     }
 }
 
 impl Alerts for TurnAlerts {
-    fn turn(&self, _paths: Arc<Paths>, source: Source, id: String, _outcome: InjectionRunState, _error: Option<String>, driver: droppen_sessions::DriverStates) {
+    fn turn(
+        &self,
+        _paths: Arc<Paths>,
+        source: Source,
+        id: String,
+        outcome: InjectionRunState,
+        error: Option<String>,
+        interrupted: bool,
+        driver: droppen_sessions::DriverStates,
+    ) {
         let resident = driver.resident(source, &id);
-        self.0.lock().expect("turn alerts").push((source, id, resident));
+        self.seen.lock().expect("turn alerts").push((source, id, resident));
+        self.ends.lock().expect("turn alerts").push((outcome, error, interrupted));
     }
 
     fn question(&self, _paths: Arc<Paths>, _source: Source, _id: String, _question: String) {}

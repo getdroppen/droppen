@@ -205,6 +205,8 @@ struct SendMessageArgs {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     delivery: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    queue_position: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     reason: Option<String>,
 }
 
@@ -642,14 +644,15 @@ fn tool_definitions() -> Vec<ToolDef> {
         },
         ToolDef {
             name: "send_message",
-            description: "Send a cross-session message to another owned Droppen agent session (Claude Code, Codex, or ACP). Supports delivery modes 'queue' (default), 'steer' (inject into an in-flight turn on Claude/Codex; ACP protocol does not support mid-turn steering and falls back to 'queued' with steerNote), and 'interrupt' (cancel the active turn first, then deliver). Returns deliveryStatus ('delivered' | 'steered' | 'queued'), qid, and 1-based queuePosition when queued; steer and interrupt actions are audited.",
+            description: "Send a cross-session message to another owned Droppen agent session (Claude Code, Codex, or ACP). Supports delivery modes 'queue' (default), 'steer' (inject into an in-flight turn on Claude/Codex; ACP protocol does not support mid-turn steering and falls back to 'queued' with steerNote), and 'interrupt' (stop the active turn and run this message next). A message that has to wait goes to the head or the tail of the target's queue as queuePosition says: 'tail' by default for 'queue', 'head' by default for 'steer' and 'interrupt', so a correction never runs after a backlog it supersedes. With 'interrupt' the message is queued and the active turn stopped in one step, so it runs before anything queued earlier. Returns deliveryStatus ('delivered' | 'steered' | 'queued'), qid, and when queued the 1-based queuePosition it landed at (in read_session's queuedMessages order) and queueEnd ('head' | 'tail'); steer and interrupt actions are audited.",
             input_schema: json!({
                 "type": "object",
                 "required": ["target", "message"],
                 "properties": {
                     "target": { "type": "string", "description": "Target session ref (e.g. 'claude/<id>', 'acp/<id>', 'codex/<id>') or unique Claude agentName / @agentName." },
                     "message": { "type": "string", "description": "Plain-text message to send (max 16 KiB)." },
-                    "delivery": { "type": "string", "enum": ["queue", "steer", "interrupt"], "description": "Delivery mode when the target is busy: 'queue' (default), 'steer' (ahead of in-flight turn when supported), or 'interrupt' (cancel active turn first)." },
+                    "delivery": { "type": "string", "enum": ["queue", "steer", "interrupt"], "description": "Delivery mode when the target is busy: 'queue' (default), 'steer' (ahead of in-flight turn when supported), or 'interrupt' (stop the active turn; the message runs next)." },
+                    "queuePosition": { "type": "string", "enum": ["head", "tail"], "description": "Where the message waits in the target's queue if it cannot run at once: 'head' (next, ahead of every message still waiting; behind one already steered into the CLI) or 'tail' (after them). Defaults to 'tail' for delivery 'queue' and 'head' for 'steer' and 'interrupt'. With 'steer' it is where the message waits if steering is refused (ACP always queues). While the target's process is still starting, 'head' can go ahead of the message that started it, if the CLI has not taken that message yet." },
                     "reason": { "type": "string", "description": "Optional reason recorded in the audit log (recommended for 'steer' and 'interrupt', max 1000 chars)." }
                 }
             }),
@@ -1067,6 +1070,7 @@ mod tests {
                     assert_eq!(body["target"], "worker-a");
                     assert_eq!(body["message"], "switch plan");
                     assert_eq!(body["delivery"], "steer");
+                    assert_eq!(body["queuePosition"], "tail");
                     assert_eq!(body["reason"], "updated spec");
                     Json(json!({
                         "accepted": true,
@@ -1167,7 +1171,7 @@ mod tests {
             json!({"jsonrpc":"2.0","method":"notifications/initialized","params":{}}).to_string(),
             json!({"jsonrpc":"2.0","id":3,"method":"tools/list","params":{}}).to_string(),
             json!({"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"list_agents","arguments":{"needsUser":true,"includeArchived":true,"limit":100}}}).to_string(),
-            json!({"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"send_message","arguments":{"target":"worker-a","message":"switch plan","delivery":"steer","reason":"updated spec"}}}).to_string(),
+            json!({"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"send_message","arguments":{"target":"worker-a","message":"switch plan","delivery":"steer","queuePosition":"tail","reason":"updated spec"}}}).to_string(),
             json!({"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"cancel_queued_message","arguments":{"target":"worker-a","qid":"q-999","reason":"obsolete"}}}).to_string(),
             json!({"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"read_session","arguments":{"target":"worker-a"}}}).to_string(),
             json!({"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"start_session","arguments":{"cwd":"/repo","initialPrompt":"do work"}}}).to_string(),
@@ -1209,11 +1213,12 @@ mod tests {
                 "set_status_receipts",
             ]
         );
-        // Verify list_agents exposes includeArchived, send_message exposes delivery & reason,
+        // Verify list_agents exposes includeArchived, send_message exposes delivery, queuePosition & reason,
         // start_session exposes full New Session options, and archive_session exposes reason & force.
         assert!(tools[0]["inputSchema"]["properties"].get("includeArchived").is_some());
         let send_props = &tools[1]["inputSchema"]["properties"];
         assert!(send_props.get("delivery").is_some());
+        assert_eq!(send_props["queuePosition"]["enum"], json!(["head", "tail"]));
         assert!(send_props.get("reason").is_some());
         let start_props = &tools[4]["inputSchema"]["properties"];
         assert!(start_props.get("permission").is_some());

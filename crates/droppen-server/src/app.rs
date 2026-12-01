@@ -778,7 +778,7 @@ struct PushAlerts {
 }
 
 impl droppen_provider::Alerts for PushAlerts {
-    fn turn(&self, paths: Arc<Paths>, source: Source, id: String, outcome: InjectionRunState, error: Option<String>, driver: DriverStates) {
+    fn turn(&self, paths: Arc<Paths>, source: Source, id: String, outcome: InjectionRunState, error: Option<String>, _interrupted: bool, driver: DriverStates) {
         droppen_notify::push::notify_turn(paths, self.transcripts.clone(), source, id, outcome, error, driver);
     }
 

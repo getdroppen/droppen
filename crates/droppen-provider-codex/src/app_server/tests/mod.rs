@@ -242,12 +242,15 @@ impl Harness {
     /// [`Harness::enqueue`] with `options`: a message its client named,
     /// say.
     async fn enqueue_with(&mut self, text: &str, options: &SendOptions) -> String {
+        self.deliver(text, options).await.0
+    }
+    /// [`Harness::enqueue_with`], and what the driver answered.
+    async fn deliver(&mut self, text: &str, options: &SendOptions) -> (String, Sent) {
         let message = message(text, options).unwrap();
         let id = message.id.clone();
         let (tx, rx) = oneshot::channel();
-        self.driver.command(Cmd::Deliver(message, tx)).await.unwrap();
-        rx.await.unwrap().unwrap();
-        id
+        self.driver.command(Cmd::Deliver(message, options.placement(), tx)).await.unwrap();
+        (id, rx.await.unwrap().unwrap())
     }
     async fn start(&mut self) -> Value {
         self.enqueue("first").await;
@@ -542,7 +545,7 @@ async fn a_stored_rows_own_thread_and_message_give_way_to_the_ones_sent() {
     }))
     .unwrap();
     let (reply, rx) = oneshot::channel();
-    h.driver.command(Cmd::Deliver(stored, reply)).await.unwrap();
+    h.driver.command(Cmd::Deliver(stored, Placement::default(), reply)).await.unwrap();
     rx.await.unwrap().unwrap();
     h.driver.submit(0, false).await.unwrap();
     assert_eq!(
@@ -674,7 +677,7 @@ async fn archive_timeout_blocks_delivery_and_reconciles_late_ack_after_replay() 
     assert!(rx.await.unwrap().unwrap_err().to_string().contains("timed out"));
     let (reply, rx) = oneshot::channel();
     h.driver
-        .command(Cmd::Deliver(message("too late", &SendOptions::default()).unwrap(), reply))
+        .command(Cmd::Deliver(message("too late", &SendOptions::default()).unwrap(), Placement::default(), reply))
         .await
         .unwrap();
     assert!(rx.await.unwrap().is_err());
@@ -784,6 +787,87 @@ async fn interrupt_waits_for_completion_and_keeps_the_queue() {
     assert!(h.driver.state.injection.as_ref().unwrap().interrupted);
     assert_eq!(h.driver.state.queue.len(), 1);
     assert!(!h.driver.state.paused);
+}
+
+/// The ids of the driver's queue, in the order it starts them.
+fn queue_ids(h: &Harness) -> Vec<String> {
+    h.driver.state.queue.iter().map(|queued| queued.id.clone()).collect()
+}
+
+/// A message sent to the head of the queue goes ahead of every message
+/// still waiting, and behind one whose `turn/start` is on its way, which is
+/// codex's already. The driver says where it landed. One that also stops
+/// the turn asks codex to interrupt the turn it lands behind, in the same
+/// step, and starts next once that turn is over.
+#[tokio::test]
+async fn a_message_sent_to_the_head_runs_next_and_its_stop_ends_the_turn_it_lands_behind() {
+    let mut h = Harness::new().await;
+    let alerts = Arc::new(droppen_provider::testing::TurnAlerts::default());
+    h.driver.runs.host.attach_alerts(alerts.clone());
+    h.start().await;
+    let tail = SendOptions::default();
+    let head = SendOptions {
+        queue_at: droppen_provider::QueueAt::Head,
+        ..SendOptions::default()
+    };
+    let stop = SendOptions {
+        interrupt: true,
+        ..head.clone()
+    };
+
+    let (first, sent) = h.deliver("first queued", &tail).await;
+    assert_eq!((sent.queued, sent.position, sent.interrupted), (true, Some(1), false));
+    let (second, sent) = h.deliver("second queued", &tail).await;
+    assert_eq!(sent.position, Some(2), "tail by default");
+    let (jumped, sent) = h.deliver("jumped", &head).await;
+    assert_eq!((sent.position, sent.interrupted), (Some(1), false));
+    assert_eq!(queue_ids(&h), [jumped.clone(), first.clone(), second.clone()]);
+    h.writes_nothing().await;
+
+    let (urgent, sent) = h.deliver("urgent", &stop).await;
+    assert_eq!((sent.queued, sent.position, sent.interrupted), (true, Some(1), true));
+    let request = h.request().await;
+    assert_eq!(request["method"], "turn/interrupt");
+    assert_eq!(request["params"]["turnId"], "turn-1", "the turn it landed behind");
+    assert_eq!(queue_ids(&h), [urgent.clone(), jumped.clone(), first.clone(), second.clone()]);
+
+    h.event(json!({"id":request["id"],"result":{}})).await;
+    h.complete("interrupted").await;
+    assert!(!h.driver.state.interrupt_requested, "the stop went with its turn");
+    assert_eq!(
+        alerts.ends(),
+        [(InjectionRunState::Failed, None, true)],
+        "the turn's alert says it was stopped, which no error text says"
+    );
+    h.driver.submit(0, false).await.unwrap();
+    let start = h.request().await;
+    assert_eq!(start["method"], "turn/start");
+    assert_eq!(start["params"]["clientUserMessageId"], urgent.as_str(), "the head starts next");
+
+    // Its start is on its way: codex's, so the head is behind it now.
+    let (later, sent) = h.deliver("later", &head).await;
+    assert_eq!(sent.position, Some(2));
+    assert_eq!(queue_ids(&h), [urgent, later, jumped, first, second]);
+}
+
+/// A message a dead process left unacknowledged may be codex's already, so a
+/// message sent to the head waits behind it, and the queue stays paused for
+/// the user to say what became of it.
+#[tokio::test]
+async fn a_message_sent_to_the_head_waits_behind_one_a_dead_process_may_have_taken() {
+    let mut h = Harness::new().await;
+    let stale = h.enqueue("possibly delivered").await;
+    h.driver.state.queue[0].uncertain = true;
+    h.driver.state.paused = true;
+    let behind = h.enqueue("queued behind it").await;
+    let head = SendOptions {
+        queue_at: droppen_provider::QueueAt::Head,
+        ..SendOptions::default()
+    };
+    let (jumped, sent) = h.deliver("jumped", &head).await;
+    assert_eq!((sent.queued, sent.position), (true, Some(2)));
+    assert_eq!(queue_ids(&h), [stale, jumped, behind]);
+    assert!(h.driver.state.paused, "still paused behind the message codex may have");
 }
 
 #[tokio::test]
@@ -1459,7 +1543,7 @@ async fn a_named_messages_receipt_follows_it_into_codex_and_out_of_the_queue() {
     let first = named("first");
     let first_id = first.id.clone();
     let (tx, rx) = oneshot::channel();
-    h.driver.command(Cmd::Deliver(first, tx)).await.unwrap();
+    h.driver.command(Cmd::Deliver(first, Placement::default(), tx)).await.unwrap();
     rx.await.unwrap().unwrap();
     h.driver.submit(0, false).await.unwrap();
     let request = h.request().await;
@@ -1472,7 +1556,7 @@ async fn a_named_messages_receipt_follows_it_into_codex_and_out_of_the_queue() {
     let second = named("withdrawn");
     let second_id = second.id.clone();
     let (tx, rx) = oneshot::channel();
-    h.driver.command(Cmd::Deliver(second, tx)).await.unwrap();
+    h.driver.command(Cmd::Deliver(second, Placement::default(), tx)).await.unwrap();
     rx.await.unwrap().unwrap();
     let (reply, rx) = oneshot::channel();
     h.driver

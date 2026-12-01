@@ -4560,7 +4560,7 @@
             "type": "integer"
           },
           "queuedMessages": {
-            "description": "The messages behind that count, in the order they will run.\n\nSteered messages first — they are already in claude's stdin, so they run\nbefore anything still waiting here — then the queue proper, oldest\nfirst.",
+            "description": "The messages behind that count, in the order they will run.\n\nSteered messages first — they are already in claude's stdin, so they run\nbefore anything still waiting here — then the queue proper, oldest\nfirst, except that a message sent to the head of the queue goes ahead\nof the rest.",
             "items": {
               "$ref": "#/components/schemas/QueuedMessage"
             },

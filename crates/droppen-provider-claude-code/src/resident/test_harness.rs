@@ -806,13 +806,21 @@ impl Harness {
     /// [`a_message_sent_behind_a_turn_is_on_disk_before_its_send_is_answered`]
     /// is the one that goes through [`ClaudeCodeRuns::deliver`] instead.
     pub(super) fn post(&self, pending: Pending) {
-        let (recorded, _) = tokio::sync::oneshot::channel();
+        drop(self.post_at(pending, Placement::default()));
+    }
+
+    /// [`Harness::post`], to the end of the queue `placement` names: what the
+    /// driver answers once the message is on disk.
+    pub(super) fn post_at(&self, pending: Pending, placement: Placement) -> tokio::sync::oneshot::Receiver<Landed> {
+        let (recorded, landed) = tokio::sync::oneshot::channel();
         self.tx
             .send(Cmd::Deliver {
                 pending: Box::new(pending),
+                placement,
                 recorded,
             })
             .expect("the driver is listening");
+        landed
     }
 
     /// A message a client named, sent the way the send route sends one:

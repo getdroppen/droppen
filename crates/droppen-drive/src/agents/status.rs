@@ -274,7 +274,9 @@ impl ErrorKind {
 /// A limit is read by [`droppen_accounts::limits::classify`], the reading the
 /// account rotation acts on, and wins over a death: a CLI that printed "you've
 /// hit your limit" and exited stopped on the limit. Interruptions come first,
-/// because a stop someone asked for is not a failure of the session's.
+/// because a stop someone asked for is not a failure of the session's; a turn
+/// its driver says was stopped ([`TurnEnded::interrupted`]) is one before any
+/// text is read.
 fn classify_error(text: &str) -> (ErrorKind, Option<LimitClass>) {
     let lower = text.to_lowercase();
     if lower.starts_with("interrupted") {
@@ -736,6 +738,9 @@ impl Tracker {
 struct TurnEnded {
     outcome: InjectionRunState,
     error: Option<String>,
+    /// The driver said the turn ended because it was asked to stop, whatever
+    /// `error` says ([`Alerts::turn`]).
+    interrupted: bool,
     /// The session's resident in the driver's snapshot taken as the turn closed.
     resident: Option<ResidentInfo>,
     /// When the driver said so.
@@ -940,11 +945,13 @@ pub async fn turn_ended(
     id: &str,
     outcome: InjectionRunState,
     error: Option<String>,
+    interrupted: bool,
     resident: Option<ResidentInfo>,
 ) {
     let ended = TurnEnded {
         outcome,
         error,
+        interrupted,
         resident,
         at: Instant::now(),
         at_ms: now_ms(),
@@ -1028,7 +1035,14 @@ async fn report_turn(drive: &Arc<Drive>, source: Source, id: &str, subject: &str
         InjectionRunState::Ok if queued => return,
         InjectionRunState::Ok => (StatusEvent::TurnEnd, None, None),
         InjectionRunState::Failed => {
-            let (kind, class) = classify_error(ended.error.as_deref().unwrap_or_default());
+            // The driver's word first: a cancelled ACP turn and an interrupted
+            // Codex one end with no text to read it from, and a failure with
+            // no text is no interruption.
+            let (kind, class) = if ended.interrupted {
+                (ErrorKind::Interrupted, None)
+            } else {
+                classify_error(ended.error.as_deref().unwrap_or_default())
+            };
             // A stop that hands the session straight to the message queued
             // behind it — `send_message`'s `interrupt` — is no stop.
             if kind == ErrorKind::Interrupted && queued {
@@ -2166,17 +2180,27 @@ struct StatusAlerts {
 }
 
 impl Alerts for StatusAlerts {
-    fn turn(&self, paths: Arc<Paths>, source: Source, id: String, outcome: InjectionRunState, error: Option<String>, driver: DriverStates) {
+    fn turn(
+        &self,
+        paths: Arc<Paths>,
+        source: Source,
+        id: String,
+        outcome: InjectionRunState,
+        error: Option<String>,
+        interrupted: bool,
+        driver: DriverStates,
+    ) {
         let ended = (outcome != InjectionRunState::Running).then(|| TurnEnded {
             outcome,
             error: error.clone(),
+            interrupted,
             resident: driver.resident(source, &id),
             at: Instant::now(),
             at_ms: now_ms(),
             drove: Drove::default(),
         });
         let session = id.clone();
-        self.inner.turn(paths, source, id, outcome, error, driver);
+        self.inner.turn(paths, source, id, outcome, error, interrupted, driver);
         let Some(ended) = ended else { return };
         let Ok(runtime) = tokio::runtime::Handle::try_current() else { return };
         let drive = self.drive.clone();
@@ -2400,6 +2424,36 @@ pub async fn set_agent_status_receipts(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A message sent to the head of a queue jumps it, and what drove each
+    /// turn follows the message rather than the order it was sent in: a turn
+    /// takes exactly the inputs no longer queued when it ends. Here the turn a
+    /// `send_message` interrupt stopped, then the receipt sent to the head,
+    /// then the two messages it jumped, in the order they were sent.
+    #[test]
+    fn each_turn_takes_what_left_the_queue_whichever_end_it_was_queued_at() {
+        let mut tracker = Tracker::default();
+        let now = Instant::now();
+        let worker = "claude/worker";
+        tracker.note_input(worker, Some("first"), InputKind::Bus, None, 1);
+        tracker.note_input(worker, Some("second"), InputKind::Bus, None, 2);
+        tracker.note_input(worker, Some("jumped"), InputKind::Receipt, Some("claude/leader"), 7);
+        let waiting = |qids: &[&str]| qids.iter().map(|qid| qid.to_string()).collect::<HashSet<_>>();
+
+        let stopped = tracker.close_turn(worker, &waiting(&["jumped", "first", "second"]), now);
+        assert_eq!(stopped.depth, 0, "the stopped turn took none of them");
+        assert!(stopped.receipts_from.is_empty());
+
+        let jumped = tracker.close_turn(worker, &waiting(&["first", "second"]), now);
+        assert_eq!(jumped.depth, 7, "the head's turn took the head");
+        assert_eq!(jumped.receipts_from, BTreeSet::from(["claude/leader".to_string()]));
+
+        let first = tracker.close_turn(worker, &waiting(&["second"]), now);
+        assert_eq!((first.depth, first.receipts_from.len()), (1, 0), "then the first one sent");
+        let second = tracker.close_turn(worker, &waiting(&[]), now);
+        assert_eq!((second.depth, second.receipts_from.len()), (2, 0), "then the second");
+        assert!(tracker.sessions[worker].inputs.is_empty());
+    }
 
     /// Lineage as `start_session` writes it, read back the way the store does.
     fn meta(report_to: &str) -> AgentSessionMeta {

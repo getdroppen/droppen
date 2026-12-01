@@ -70,7 +70,14 @@ fn harness_with_boss() -> (tempfile::TempDir, DriveState, Arc<Mutex<HarnessConfi
 
 async fn ended(state: &DriveState, id: &str, outcome: InjectionRunState, error: Option<&str>) {
     let resident = state.drive.providers.resident_info(Source::Claude, id);
-    status::turn_ended(&state.drive, Source::Claude, id, outcome, error.map(str::to_owned), resident).await;
+    status::turn_ended(&state.drive, Source::Claude, id, outcome, error.map(str::to_owned), false, resident).await;
+}
+
+/// `id`'s turn was stopped on request: its driver says so, with no error text,
+/// as a cancelled ACP turn and an interrupted Codex one do.
+async fn stopped(state: &DriveState, id: &str) {
+    let resident = state.drive.providers.resident_info(Source::Claude, id);
+    status::turn_ended(&state.drive, Source::Claude, id, InjectionRunState::Failed, None, true, resident).await;
 }
 
 async fn subscribe(state: &DriveState, caller: &str, target: &str, events: &[&str]) -> Result<status::SubscribeStatusResponse, ApiError> {
@@ -95,6 +102,7 @@ async fn send(state: &DriveState, caller: &str, target: &str, message: &str) {
             target: target.to_string(),
             message: message.to_string(),
             delivery: SendDeliveryMode::Queue,
+            queue_position: None,
             reason: None,
         }),
     )
@@ -216,6 +224,38 @@ async fn each_error_is_reported_once_with_its_kind_and_a_turn_with_work_queued_b
             sent.last().unwrap()
         );
     }
+}
+
+/// A turn its driver says was stopped on request is an interruption, whatever
+/// its text: a cancelled ACP turn and an interrupted Codex one have none. A
+/// stop that hands the session to a message waiting at its head, as
+/// `send_message`'s interrupt does, is no stop at all. A failure with no text
+/// is still a failure.
+#[tokio::test]
+async fn a_stop_the_driver_reports_is_an_interruption_and_none_while_a_message_waits() {
+    let (dir, state, cfg) = harness_with_boss();
+    let worker = start_worker(&state, dir.path(), "boss", Value::Null).await;
+    let key = (Source::Claude, worker.clone());
+    cfg.lock().unwrap().busy_sessions.insert(key.clone());
+
+    send(&state, "boss", &format!("claude/{worker}"), "do this instead").await;
+    say(&cfg, &worker, "cut short");
+    stopped(&state, &worker).await;
+    assert!(sent_to(&cfg, "boss").is_empty(), "the message it stopped for runs next");
+
+    cfg.lock().unwrap().queues.remove(&key);
+    say(&cfg, &worker, "stopped with nothing behind it");
+    stopped(&state, &worker).await;
+    let sent = sent_to(&cfg, "boss");
+    assert_eq!(sent.len(), 1, "{sent:#?}");
+    assert!(sent[0].contains(" event=\"error\" "), "{}", sent[0]);
+    assert!(sent[0].contains(" status=\"error\" error=\"interrupted\" "), "not failed: {}", sent[0]);
+
+    say(&cfg, &worker, "went wrong");
+    ended(&state, &worker, InjectionRunState::Failed, None).await;
+    let sent = sent_to(&cfg, "boss");
+    assert_eq!(sent.len(), 2, "{sent:#?}");
+    assert!(sent[1].contains(" status=\"error\" error=\"failed\" "), "{}", sent[1]);
 }
 
 #[tokio::test]
@@ -1313,12 +1353,21 @@ async fn no_session_sends_as_droppen() {
 struct Recorded(Mutex<Vec<String>>);
 
 impl Alerts for Recorded {
-    fn turn(&self, _: Arc<Paths>, source: Source, id: String, outcome: InjectionRunState, error: Option<String>, driver: DriverStates) {
+    fn turn(
+        &self,
+        _: Arc<Paths>,
+        source: Source,
+        id: String,
+        outcome: InjectionRunState,
+        error: Option<String>,
+        interrupted: bool,
+        driver: DriverStates,
+    ) {
         let queued = driver.resident(source, &id).map(|r| r.queued);
         self.0
             .lock()
             .unwrap()
-            .push(format!("turn {source}/{id} {outcome:?} {error:?} {queued:?}"));
+            .push(format!("turn {source}/{id} {outcome:?} {error:?} {interrupted} {queued:?}"));
     }
 
     fn question(&self, _: Arc<Paths>, source: Source, id: String, question: String) {
@@ -1345,6 +1394,7 @@ async fn the_push_alerts_get_every_call_unchanged() {
         "x".into(),
         InjectionRunState::Ok,
         None,
+        false,
         DriverStates::default(),
     );
     alerts.turn(
@@ -1352,7 +1402,8 @@ async fn the_push_alerts_get_every_call_unchanged() {
         Source::Codex,
         "y".into(),
         InjectionRunState::Failed,
-        Some("boom".into()),
+        None,
+        true,
         DriverStates::default(),
     );
     alerts.turn(
@@ -1361,6 +1412,7 @@ async fn the_push_alerts_get_every_call_unchanged() {
         "x".into(),
         InjectionRunState::Running,
         None,
+        false,
         DriverStates::default(),
     );
     alerts.question(paths.clone(), Source::Claude, "x".into(), "why?".into());
@@ -1376,9 +1428,9 @@ async fn the_push_alerts_get_every_call_unchanged() {
     assert_eq!(
         *push.0.lock().unwrap(),
         vec![
-            "turn claude/x Ok None None".to_string(),
-            "turn codex/y Failed Some(\"boom\") None".to_string(),
-            "turn claude/x Running None None".to_string(),
+            "turn claude/x Ok None false None".to_string(),
+            "turn codex/y Failed None true None".to_string(),
+            "turn claude/x Running None false None".to_string(),
             "question claude/x why?".to_string(),
             "rotation claude/x true true moved".to_string(),
         ]

@@ -418,14 +418,29 @@ impl Run for MockProvider {
                 .message_id
                 .clone()
                 .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
-            cfg.queues.entry(key).or_default().push(droppen_sessions::QueuedMessage {
-                id: qid,
-                text: to.text.to_string(),
-                steered: false,
-            });
-            return Box::pin(std::future::ready(Ok(Sent { queued: true })));
+            // As a driver does: the head is behind what the CLI already has,
+            // and the turn in flight is stopped as the message lands.
+            let queue = cfg.queues.entry(key.clone()).or_default();
+            let head = queue.iter().take_while(|msg| msg.steered).count();
+            let at = to.options.placement().index(head, queue.len());
+            queue.insert(
+                at,
+                droppen_sessions::QueuedMessage {
+                    id: qid,
+                    text: to.text.to_string(),
+                    steered: false,
+                },
+            );
+            if to.options.interrupt {
+                cfg.interrupted_sessions.push(key);
+            }
+            return Box::pin(std::future::ready(Ok(Sent {
+                queued: true,
+                position: Some(at + 1),
+                interrupted: to.options.interrupt,
+            })));
         }
-        Box::pin(std::future::ready(Ok(Sent { queued: false })))
+        Box::pin(std::future::ready(Ok(Sent::default())))
     }
     fn start<'a>(&'a self, _: &'a SpawnGate, at: StartAt<'a>) -> BoxFuture<'a, Result<String, InjectError>> {
         let mut cfg = self.cfg.lock().unwrap();
@@ -818,6 +833,7 @@ async fn caller_validation_rejects_archived_deleted_chat_and_external_on_all_rou
                 target: "claude/owned-b".to_string(),
                 message: "hi".to_string(),
                 delivery: SendDeliveryMode::Queue,
+                queue_position: None,
                 reason: None,
             }),
         )
@@ -891,6 +907,7 @@ async fn cwd_prefix_uses_path_boundaries_and_chat_targets_return_404() {
             target: "claude/chat-target".to_string(),
             message: "hello".to_string(),
             delivery: SendDeliveryMode::Queue,
+            queue_position: None,
             reason: None,
         }),
     )
@@ -944,6 +961,7 @@ async fn a_cross_session_message_carries_the_sessions_own_picks_and_names_no_set
                 target: format!("claude/{target}"),
                 message: "hi".to_string(),
                 delivery: SendDeliveryMode::Queue,
+                queue_position: None,
                 reason: None,
             }),
         )
@@ -983,6 +1001,7 @@ async fn failed_send_rolls_back_rate_quota_and_hop_state() {
                 target: "claude/target".to_string(),
                 message: "retry me".to_string(),
                 delivery: SendDeliveryMode::Queue,
+                queue_position: None,
                 reason: None,
             }),
         )
@@ -1000,6 +1019,7 @@ async fn failed_send_rolls_back_rate_quota_and_hop_state() {
             target: "claude/target".to_string(),
             message: "now succeeds".to_string(),
             delivery: SendDeliveryMode::Queue,
+            queue_position: None,
             reason: None,
         }),
     )
@@ -1442,6 +1462,7 @@ async fn start_session_enforces_permission_non_escalation_cwd_idempotency_quotas
             target: started.session_ref.clone(),
             message: "follow-up immediately".to_string(),
             delivery: SendDeliveryMode::Queue,
+            queue_position: None,
             reason: None,
         }),
     )
@@ -2017,6 +2038,7 @@ async fn send_message_delivery_modes_queue_steer_interrupt_and_audit() {
             target: "claude/worker".to_string(),
             message: "start initial task".to_string(),
             delivery: SendDeliveryMode::Queue,
+            queue_position: None,
             reason: None,
         }),
     )
@@ -2039,6 +2061,7 @@ async fn send_message_delivery_modes_queue_steer_interrupt_and_audit() {
             target: "claude/worker".to_string(),
             message: "queued message 1".to_string(),
             delivery: SendDeliveryMode::Queue,
+            queue_position: None,
             reason: None,
         }),
     )
@@ -2056,6 +2079,7 @@ async fn send_message_delivery_modes_queue_steer_interrupt_and_audit() {
             target: "claude/worker".to_string(),
             message: "queued message 2".to_string(),
             delivery: SendDeliveryMode::Queue,
+            queue_position: None,
             reason: None,
         }),
     )
@@ -2074,6 +2098,7 @@ async fn send_message_delivery_modes_queue_steer_interrupt_and_audit() {
             target: "claude/worker".to_string(),
             message: "urgent spec change".to_string(),
             delivery: SendDeliveryMode::Steer,
+            queue_position: None,
             reason: Some("boss changed requirements".to_string()),
         }),
     )
@@ -2085,7 +2110,8 @@ async fn send_message_delivery_modes_queue_steer_interrupt_and_audit() {
     assert_eq!(steered.queue_position, None);
     assert!(steered.steer_note.is_none());
 
-    // 4. `read_session` surfaces queuedMessages (including steered flag and 1-based positions).
+    // 4. `read_session` surfaces queuedMessages (including steered flag and 1-based positions):
+    //    the steered message went to the head of the queue, ahead of the two it jumped.
     let read = read_agent_transcript_by_target(
         State(state.clone()),
         caller_of("boss"),
@@ -2099,14 +2125,14 @@ async fn send_message_delivery_modes_queue_steer_interrupt_and_audit() {
     .expect("read queuedMessages")
     .0;
     assert_eq!(read.queued_messages.len(), 3);
-    assert_eq!(read.queued_messages[0].qid, q1.qid);
+    assert_eq!(read.queued_messages[0].qid, steered.qid);
     assert_eq!(read.queued_messages[0].position, 1);
-    assert!(!read.queued_messages[0].steered);
-    assert_eq!(read.queued_messages[1].qid, q2.qid);
+    assert!(read.queued_messages[0].steered);
+    assert_eq!(read.queued_messages[1].qid, q1.qid);
     assert_eq!(read.queued_messages[1].position, 2);
-    assert_eq!(read.queued_messages[2].qid, steered.qid);
+    assert!(!read.queued_messages[1].steered);
+    assert_eq!(read.queued_messages[2].qid, q2.qid);
     assert_eq!(read.queued_messages[2].position, 3);
-    assert!(read.queued_messages[2].steered);
 
     // 5. `delivery=steer` refused by provider (e.g. ACP) falls back safely to `queued` + `steerNote`.
     {
@@ -2124,6 +2150,7 @@ async fn send_message_delivery_modes_queue_steer_interrupt_and_audit() {
             target: "claude/no-steer".to_string(),
             message: "try steering acp".to_string(),
             delivery: SendDeliveryMode::Steer,
+            queue_position: None,
             reason: Some("prefer immediate".to_string()),
         }),
     )
@@ -2142,7 +2169,8 @@ async fn send_message_delivery_modes_queue_steer_interrupt_and_audit() {
         fallback.steer_note
     );
 
-    // 6. `delivery=interrupt` interrupts the active turn before delivering and audits reason.
+    // 6. `delivery=interrupt` stops the active turn as the message lands at the head of the
+    //    queue, ahead of the message queued before it, and audits reason.
     let interrupted = send_agent_message(
         State(state.clone()),
         caller_of("boss"),
@@ -2150,6 +2178,7 @@ async fn send_message_delivery_modes_queue_steer_interrupt_and_audit() {
             target: "claude/no-steer".to_string(),
             message: "abort old work, do this instead".to_string(),
             delivery: SendDeliveryMode::Interrupt,
+            queue_position: None,
             reason: Some("old instruction superseded".to_string()),
         }),
     )
@@ -2157,8 +2186,10 @@ async fn send_message_delivery_modes_queue_steer_interrupt_and_audit() {
     .expect("interrupt send")
     .0;
     assert!(interrupted.interrupted);
-    assert!(!interrupted.queued);
-    assert_eq!(interrupted.delivery_status, SendDeliveryStatus::Delivered);
+    assert!(interrupted.queued);
+    assert_eq!(interrupted.delivery_status, SendDeliveryStatus::Queued);
+    assert_eq!(interrupted.queue_position, Some(1), "it runs next");
+    assert_eq!(interrupted.queue_end, Some(QueuePosition::Head));
     assert_eq!(
         cfg.lock().unwrap().interrupted_sessions,
         vec![(Source::Claude, "no-steer".to_string())]
@@ -2177,9 +2208,151 @@ async fn send_message_delivery_modes_queue_steer_interrupt_and_audit() {
         e.action == "send_message"
             && e.request_id.as_deref() == Some(interrupted.qid.as_str())
             && e.summary.contains("delivery=interrupt")
+            && e.summary.contains("queue=head")
             && e.summary.contains("interrupted=true")
             && e.reason.as_deref() == Some("old instruction superseded")
     }));
+}
+
+/// `caller` sends `message` to `claude/worker` the way `send_message` does.
+async fn send_to_worker(
+    state: &DriveState,
+    caller: &str,
+    message: &str,
+    delivery: SendDeliveryMode,
+    queue_position: Option<QueuePosition>,
+) -> SendAgentMessageResponse {
+    send_agent_message(
+        State(state.clone()),
+        caller_of(caller),
+        ApiJson(SendAgentMessageBody {
+            target: "claude/worker".to_string(),
+            message: message.to_string(),
+            delivery,
+            queue_position,
+            reason: None,
+        }),
+    )
+    .await
+    .expect("send_message")
+    .0
+}
+
+/// The qids of `claude/worker`'s queue as `read_session` lists them, with
+/// their positions checked.
+async fn worker_queue(state: &DriveState) -> Vec<String> {
+    let read = read_agent_transcript_by_target(
+        State(state.clone()),
+        caller_of("boss"),
+        ApiQuery(ReadAgentTranscriptByTargetQuery {
+            target: "claude/worker".to_string(),
+            limit: None,
+            include_tools: None,
+        }),
+    )
+    .await
+    .expect("read_session")
+    .0;
+    for (index, queued) in read.queued_messages.iter().enumerate() {
+        assert_eq!(queued.position, index + 1, "{:?}", read.queued_messages);
+    }
+    read.queued_messages.into_iter().map(|queued| queued.qid).collect()
+}
+
+/// `queuePosition` picks the end of the queue a waiting message goes to:
+/// `tail` by default for `queue`, `head` by default for `interrupt` and
+/// `steer`, and either when named. The response says where it landed, and
+/// `read_session` and `cancel_queued_message` agree with it.
+#[tokio::test]
+async fn send_message_puts_a_waiting_message_at_the_head_or_the_tail_of_the_queue() {
+    let (dir, state, cfg) = build_harness();
+    add_session(dir.path(), &cfg, "boss", SessionScope::Owned, "/repo");
+    add_session(dir.path(), &cfg, "worker", SessionScope::Owned, "/repo");
+    // A second sender: one pair may send six messages a minute.
+    add_session(dir.path(), &cfg, "lead", SessionScope::Owned, "/repo");
+    let worker = (Source::Claude, "worker".to_string());
+
+    // An idle target takes the message at once, whatever end it asked for,
+    // and an interrupt finds nothing to stop.
+    let idle = send_to_worker(&state, "boss", "right away", SendDeliveryMode::Interrupt, None).await;
+    assert_eq!(idle.delivery_status, SendDeliveryStatus::Delivered);
+    assert_eq!((idle.queue_position, idle.queue_end, idle.interrupted), (None, None, false));
+    assert!(cfg.lock().unwrap().interrupted_sessions.is_empty());
+
+    cfg.lock().unwrap().busy_sessions.insert(worker.clone());
+    let first = send_to_worker(&state, "boss", "first", SendDeliveryMode::Queue, None).await;
+    let second = send_to_worker(&state, "boss", "second", SendDeliveryMode::Queue, Some(QueuePosition::Tail)).await;
+    assert_eq!((first.queue_position, first.queue_end), (Some(1), Some(QueuePosition::Tail)), "tail by default");
+    assert_eq!((second.queue_position, second.queue_end), (Some(2), Some(QueuePosition::Tail)));
+
+    // Named, the head: ahead of both, listed first, and still cancellable.
+    let jumped = send_to_worker(&state, "boss", "jumped", SendDeliveryMode::Queue, Some(QueuePosition::Head)).await;
+    assert_eq!(jumped.delivery_status, SendDeliveryStatus::Queued);
+    assert_eq!((jumped.queue_position, jumped.queue_end), (Some(1), Some(QueuePosition::Head)));
+    assert!(!jumped.interrupted, "only an interrupt stops the turn");
+    assert_eq!(worker_queue(&state).await, [jumped.qid.clone(), first.qid.clone(), second.qid.clone()]);
+    cancel_agent_queued_message(
+        State(state.clone()),
+        caller_of("boss"),
+        ApiJson(CancelQueuedMessageBody {
+            target: "claude/worker".to_string(),
+            qid: jumped.qid.clone(),
+            reason: None,
+        }),
+    )
+    .await
+    .expect("a message sent to the head is cancelled like any other");
+    assert_eq!(worker_queue(&state).await, [first.qid.clone(), second.qid.clone()]);
+
+    // An interrupt names no end: the head, and the turn in flight is stopped.
+    let urgent = send_to_worker(&state, "boss", "urgent", SendDeliveryMode::Interrupt, None).await;
+    assert_eq!(urgent.delivery_status, SendDeliveryStatus::Queued);
+    assert_eq!((urgent.queue_position, urgent.queue_end), (Some(1), Some(QueuePosition::Head)));
+    assert!(urgent.interrupted);
+    assert_eq!(cfg.lock().unwrap().interrupted_sessions, vec![worker.clone()]);
+    assert_eq!(worker_queue(&state).await, [urgent.qid.clone(), first.qid.clone(), second.qid.clone()]);
+
+    // An interrupt that names the tail stops the turn and waits its turn.
+    let behind = send_to_worker(&state, "boss", "behind", SendDeliveryMode::Interrupt, Some(QueuePosition::Tail)).await;
+    assert_eq!((behind.queue_position, behind.queue_end), (Some(4), Some(QueuePosition::Tail)));
+    assert!(behind.interrupted);
+
+    // A steer the provider refuses leaves the message at the head by default.
+    cfg.lock()
+        .unwrap()
+        .refuse_steer_for
+        .insert(worker.clone(), "the agent takes the next message when the turn in flight ends".to_string());
+    let steer = send_to_worker(&state, "lead", "steer me", SendDeliveryMode::Steer, None).await;
+    assert_eq!(steer.delivery_status, SendDeliveryStatus::Queued);
+    assert_eq!((steer.queue_position, steer.queue_end), (Some(1), Some(QueuePosition::Head)));
+    assert!(steer.steer_note.is_some());
+    assert_eq!(
+        worker_queue(&state).await,
+        [steer.qid.clone(), urgent.qid.clone(), first.qid.clone(), second.qid.clone(), behind.qid.clone()]
+    );
+
+    let audit = store::list_audit(&state.paths, Some("claude/worker"), 20);
+    let summary = |qid: &str| audit.iter().find(|e| e.request_id.as_deref() == Some(qid)).map(|e| e.summary.clone()).unwrap_or_default();
+    assert!(summary(&first.qid).contains("delivery=queue, queue=tail"), "{}", summary(&first.qid));
+    assert!(summary(&urgent.qid).contains("delivery=interrupt, queue=head"), "{}", summary(&urgent.qid));
+    assert!(summary(&behind.qid).contains("delivery=interrupt, queue=tail"), "{}", summary(&behind.qid));
+}
+
+/// `queuePosition` takes `head` and `tail` and nothing else.
+#[test]
+fn queue_position_reads_head_and_tail_only() {
+    let body = |position: Value| {
+        serde_json::from_value::<SendAgentMessageBody>(serde_json::json!({
+            "target": "claude/worker",
+            "message": "hi",
+            "queuePosition": position,
+        }))
+    };
+    assert_eq!(body(Value::from("head")).expect("head").queue_position, Some(QueuePosition::Head));
+    assert_eq!(body(Value::from("tail")).expect("tail").queue_position, Some(QueuePosition::Tail));
+    assert_eq!(body(Value::Null).expect("null is absent").queue_position, None);
+    assert!(body(Value::from("middle")).is_err());
+    assert!(body(Value::from(1)).is_err());
 }
 
 #[tokio::test]
@@ -2196,6 +2369,7 @@ async fn cancel_queued_message_enforces_guardrails_and_updates_read_session() {
             target: "claude/worker".to_string(),
             message: "stale instruction".to_string(),
             delivery: SendDeliveryMode::Queue,
+            queue_position: None,
             reason: None,
         }),
     )
@@ -2209,6 +2383,7 @@ async fn cancel_queued_message_enforces_guardrails_and_updates_read_session() {
             target: "claude/worker".to_string(),
             message: "already steered".to_string(),
             delivery: SendDeliveryMode::Steer,
+            queue_position: None,
             reason: None,
         }),
     )

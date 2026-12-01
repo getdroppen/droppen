@@ -170,7 +170,7 @@ impl Driver {
                 while procs::is_same_process(self.record.cli_pid, self.record.pid_token.as_deref()) {
                     match tokio::time::timeout(Duration::from_secs(2), self.rx.recv()).await {
                         Ok(Some(Cmd::Interrupt(_))) => self.link.kill_claude(libc::SIGTERM),
-                        Ok(Some(Cmd::Deliver(_, reply))) => {
+                        Ok(Some(Cmd::Deliver(_, _, reply))) => {
                             let _ = reply.send(Err(InjectError::message("Codex connection lost; restart the server to reattach")));
                         }
                         Ok(Some(Cmd::Archive(reply))) => {
@@ -241,18 +241,42 @@ impl Driver {
                 };
                 write(&mut self.link, &request).await?;
             }
-            Cmd::Deliver(message, reply) => {
+            Cmd::Deliver(message, placement, reply) => {
                 let id = message.id.clone();
                 if self.state.archived || self.state.archive_request.is_some() {
                     let _ = reply.send(Err(InjectError::message("Codex session is archived or awaiting archive confirmation")));
                 } else {
                     let queued = self.state.active.is_some() || !self.state.queue.is_empty();
-                    self.state.queue.push(message);
+                    // The head is the first message codex has not, and may not
+                    // have: one whose start or steer is on its way is codex's,
+                    // and one a dead process left unacknowledged may be.
+                    let head = self
+                        .state
+                        .queue
+                        .iter()
+                        .position(|q| q.request.is_none() && !q.uncertain)
+                        .unwrap_or(self.state.queue.len());
+                    let at = placement.index(head, self.state.queue.len());
+                    self.state.queue.insert(at, message);
                     if self.state.queue.iter().all(|q| q.request.is_none() && !q.uncertain) {
                         self.state.paused = false;
                     }
+                    // The turn it lands behind, stopped in this same step, so
+                    // that a turn ending meanwhile cannot hand the stop to the
+                    // one this message starts.
+                    let interrupted = placement.interrupt && self.turn_in_flight().is_some();
+                    if interrupted {
+                        self.state.interrupt_requested = true;
+                    }
                     self.checkpoint();
-                    let _ = reply.send(Ok(Sent { queued }));
+                    let _ = reply.send(Ok(Sent {
+                        queued,
+                        position: queued.then_some(at + 1),
+                        interrupted,
+                    }));
+                    if interrupted {
+                        self.send_interrupt().await?;
+                    }
                 }
                 // The message the start was for is in the queue, on view, or
                 // refused: a Stop finds it there from now on, not by the start.
@@ -532,6 +556,7 @@ impl Driver {
                                 self.record.session_id.clone(),
                                 injection.state,
                                 injection.error.0.clone(),
+                                injection.interrupted,
                                 self.runs.host.driver_states_of(&*self.runs),
                             );
                         }
@@ -688,6 +713,19 @@ impl Driver {
                 (self.state.active.is_some() && self.state.active_message.as_ref() == Some(message)) || self.state.queue.iter().any(its_start)
             }
         }
+    }
+
+    /// The turn in flight, by what a Stop names it: the one running, or the
+    /// one a `turn/start` on its way is starting.
+    fn turn_in_flight(&self) -> Option<Stop> {
+        if let Some(turn) = &self.state.active {
+            return Some(Stop::Turn(turn.clone()));
+        }
+        self.state
+            .queue
+            .iter()
+            .find(|queued| queued.request.as_deref().is_some_and(|request| request.starts_with("start:")))
+            .map(|queued| Stop::Message(queued.id.clone()))
     }
 
     /// Whether `message` waits to start by itself: it is queued, and the queue

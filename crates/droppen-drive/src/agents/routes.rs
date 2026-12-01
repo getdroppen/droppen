@@ -25,7 +25,7 @@ use droppen_provider::permissions::{self, Stored as StoredPermission};
 use droppen_provider::questions::{self, Answer, Stored as StoredQuestion};
 use droppen_provider::receipts::Kind;
 use droppen_provider::{
-    AccountChoice, AnswerOutcome, PermissionOutcome, PermissionReply, Picks, QueueOutcome, Reply, SendOptions,
+    AccountChoice, AnswerOutcome, PermissionOutcome, PermissionReply, Picks, QueueAt, QueueOutcome, Reply, SendOptions,
 };
 use droppen_sessions::attention::seen::key_of;
 use droppen_sessions::delivery::{
@@ -224,14 +224,20 @@ pub struct ListAgentsResponse {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SendDeliveryMode {
-    /// Default: deliver immediately if idle, otherwise append to the target's queue.
+    /// Default: deliver immediately if idle, otherwise wait in the target's
+    /// queue, at its tail unless `queuePosition` says `head`.
     #[default]
     Queue,
     /// Deliver immediately if idle; if queued behind an in-flight turn, ask the
     /// provider to steer it ahead of the turn in flight (falls back to `queued`
     /// with `steerNote` when the provider refuses mid-turn steering, e.g. ACP).
+    /// Until then, and when refused, it waits at the head of the queue unless
+    /// `queuePosition` says `tail`.
     Steer,
-    /// Interrupt any in-flight turn first, then deliver the message immediately.
+    /// Stop the turn in flight and run this message next: it goes to the head
+    /// of the queue (unless `queuePosition` says `tail`) in the same step of
+    /// the target's driver that stops the turn, so neither a stale queued
+    /// message nor the turn ending by itself can get in between.
     Interrupt,
 }
 
@@ -241,6 +247,50 @@ impl SendDeliveryMode {
             Self::Queue => "queue",
             Self::Steer => "steer",
             Self::Interrupt => "interrupt",
+        }
+    }
+
+    /// Which end of the queue a message waits at when the sender names none.
+    ///
+    /// `queue` keeps the order messages were sent in. `steer` and `interrupt`
+    /// both say the message is about the work in flight, which a backlog
+    /// written before it may have been superseded by: behind that backlog it
+    /// would run last, after the very instructions it replaces.
+    const fn default_queue_position(self) -> QueuePosition {
+        match self {
+            Self::Queue => QueuePosition::Tail,
+            Self::Steer | Self::Interrupt => QueuePosition::Head,
+        }
+    }
+}
+
+/// Which end of the target's queue `send_message` puts a message that has to wait.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum QueuePosition {
+    /// Ahead of every message still waiting: the next one the session takes.
+    /// Behind what its CLI already has (a steered message). While the target's
+    /// process is still starting, that includes the message it is starting
+    /// for, if the CLI does not have it yet.
+    Head,
+    /// Behind every message already waiting.
+    Tail,
+}
+
+impl QueuePosition {
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::Head => "head",
+            Self::Tail => "tail",
+        }
+    }
+}
+
+impl From<QueuePosition> for QueueAt {
+    fn from(position: QueuePosition) -> Self {
+        match position {
+            QueuePosition::Head => QueueAt::Head,
+            QueuePosition::Tail => QueueAt::Tail,
         }
     }
 }
@@ -278,6 +328,11 @@ pub struct SendAgentMessageBody {
     /// Delivery mode when the target session is busy (`queue`, `steer`, or `interrupt`).
     #[serde(default)]
     pub delivery: SendDeliveryMode,
+    /// Which end of the target's queue the message waits at if it has to:
+    /// `head` or `tail`. Absent: `tail` for `queue`, `head` for `steer` and
+    /// `interrupt` ([`SendDeliveryMode::default_queue_position`]).
+    #[serde(default)]
+    pub queue_position: Option<QueuePosition>,
     /// Optional explanation recorded in the audit log (recommended for `steer` and `interrupt`).
     #[serde(default)]
     pub reason: Option<String>,
@@ -295,10 +350,15 @@ pub struct SendAgentMessageResponse {
     pub delivery_status: SendDeliveryStatus,
     /// Queue identifier assigned to this message (pass to `cancel_queued_message` while queued).
     pub qid: String,
-    /// 1-based position in the target's queue when `deliveryStatus == queued`.
+    /// 1-based position where it landed in the target's queue when
+    /// `deliveryStatus == queued`, in `read_session`'s `queuedMessages` order:
+    /// `queuePosition - 1` messages are ahead of it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub queue_position: Option<usize>,
-    /// Whether an in-flight turn was interrupted before delivering (`delivery == interrupt`).
+    /// Which end of the queue it went to when `deliveryStatus == queued`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub queue_end: Option<QueuePosition>,
+    /// Whether the turn in flight was stopped for this message (`delivery == interrupt`).
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub interrupted: bool,
     /// Explanation when `delivery == steer` was refused by the provider and left queued.
@@ -316,7 +376,9 @@ pub struct SendAgentMessageResponse {
 pub struct AgentQueuedMessage {
     /// Queue identifier (pass to `cancel_queued_message` while `steered == false`).
     pub qid: String,
-    /// 1-based position in the queue (steered messages first, then oldest queued first).
+    /// 1-based position in the queue, in the order the session takes them:
+    /// steered messages first, then the rest (oldest first, unless one was
+    /// sent to the head).
     pub position: usize,
     /// Preview of the queued prompt text.
     pub text: String,
@@ -1613,16 +1675,22 @@ pub async fn send_agent_message(
     let from_name = sender_display_name(&caller, caller_summary.as_ref());
     let wrapped = wrap_cross_session_message(&caller_ref, &from_name, hop, message);
     let qid = uuid::Uuid::new_v4().to_string();
-    let interrupted = if body.delivery == SendDeliveryMode::Interrupt {
-        drive.providers.interrupt(target_source, &target_id)
-    } else {
-        false
-    };
+    let queue_end = body
+        .queue_position
+        .unwrap_or_else(|| body.delivery.default_queue_position());
+    let interrupt = body.delivery == SendDeliveryMode::Interrupt;
+    // The target's driver stops its turn in flight as it queues the message
+    // (`SendOptions::interrupt`). A session no driver here holds has no queue
+    // to jump; a run it inherited from an earlier server is stopped first.
+    let mut interrupted =
+        interrupt && !drive.providers.has_resident(target_source, &target_id) && drive.providers.interrupt(target_source, &target_id);
 
     // The target's own account, model and permission mode, untouched; see
     // `bus_send_options`.
     let mut options = bus_send_options(drive, target_source, &target_id);
     options.message_id = Some(qid.clone());
+    options.queue_at = queue_end.into();
+    options.interrupt = interrupt;
     // On record before it is handed over, so a turn that takes it at once
     // finds it: the message carries the depth of the caller's turn into the
     // target's.
@@ -1634,6 +1702,7 @@ pub async fn send_agent_message(
     {
         Ok(sent) => {
             reservation.commit();
+            interrupted |= sent.interrupted;
             sent
         }
         Err(error) => {
@@ -1670,12 +1739,16 @@ pub async fn send_agent_message(
         (SendDeliveryStatus::Queued, None)
     };
     let queued = delivery_status == SendDeliveryStatus::Queued;
+    // Where the driver put it, as it put it there; the queue as it stands now
+    // for a provider that does not say.
     let queue_position = if queued {
-        drive.providers.resident_info(target_source, &target_id).and_then(|info| {
-            info.queued_messages
-                .iter()
-                .position(|msg| msg.id == qid)
-                .map(|idx| idx + 1)
+        sent.position.or_else(|| {
+            drive.providers.resident_info(target_source, &target_id).and_then(|info| {
+                info.queued_messages
+                    .iter()
+                    .position(|msg| msg.id == qid)
+                    .map(|idx| idx + 1)
+            })
         })
     } else {
         None
@@ -1688,8 +1761,9 @@ pub async fn send_agent_message(
         Some(&target_ref),
         Some(&qid),
         &format!(
-            "sent cross-session message (delivery={}, status={}, hop={hop}, interrupted={interrupted})",
+            "sent cross-session message (delivery={}, queue={}, status={}, hop={hop}, interrupted={interrupted})",
             body.delivery.as_str(),
+            queue_end.as_str(),
             delivery_status.as_str(),
         ),
         reason.as_deref(),
@@ -1701,7 +1775,9 @@ pub async fn send_agent_message(
         to = %target_ref,
         hop,
         delivery = body.delivery.as_str(),
+        queue = queue_end.as_str(),
         delivery_status = delivery_status.as_str(),
+        queue_position,
         interrupted,
         qid = %qid,
         "agents: delivered cross-session message"
@@ -1713,6 +1789,7 @@ pub async fn send_agent_message(
         delivery_status,
         qid,
         queue_position,
+        queue_end: queued.then_some(queue_end),
         interrupted,
         steer_note,
         target: target_ref,

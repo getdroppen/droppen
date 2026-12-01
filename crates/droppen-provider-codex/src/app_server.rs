@@ -28,7 +28,7 @@ use droppen_provider::gate::{ClaimError, SessionLease, SpawnGate};
 use droppen_sessions::archive::ArchiveError;
 use droppen_provider::{
     require_provider, runs, shim, AccountChoice, Capabilities, DriverStatesBuilder, InjectError, InjectionRegistry,
-    Provider, ProviderRuns, Run, RunHost, SendOptions, SendTo, Sent, SpawnDecoration, SpawnPermit, StartAt,
+    Placement, Provider, ProviderRuns, Run, RunHost, SendOptions, SendTo, Sent, SpawnDecoration, SpawnPermit, StartAt,
     StdioMcpServer, WrittenAt,
 };
 
@@ -175,7 +175,9 @@ impl Handle {
             account,
             starting: Arc::new(Mutex::new(Some(message.id.clone()))),
         };
-        let delivery = handle.deliver(message)?;
+        // The message the process starts for: behind whatever the session left
+        // queued, and stopping nothing, since the process it could stop is gone.
+        let delivery = handle.deliver(message, Placement::default())?;
         Ok((handle, rx, delivery))
     }
 
@@ -184,11 +186,12 @@ impl Handle {
         self.starting.lock().unwrap().is_some()
     }
 
-    /// Hand `message` to the driver: what it will answer is the [`Delivery`].
-    fn deliver(&self, message: Message) -> Result<Delivery, InjectError> {
+    /// Hand `message` to the driver, to go in its queue as `placement` says:
+    /// what it will answer is the [`Delivery`].
+    fn deliver(&self, message: Message, placement: Placement) -> Result<Delivery, InjectError> {
         let (reply, rx) = oneshot::channel();
         self.tx
-            .send(Cmd::Deliver(message, reply))
+            .send(Cmd::Deliver(message, placement, reply))
             .map_err(|_| InjectError::message("Codex App Server disconnected"))?;
         Ok(Delivery(rx))
     }
@@ -285,7 +288,8 @@ impl Handle {
 }
 
 enum Cmd {
-    Deliver(Message, oneshot::Sender<Result<Sent, InjectError>>),
+    /// A message, where it goes in the queue, and where the answer goes.
+    Deliver(Message, Placement, oneshot::Sender<Result<Sent, InjectError>>),
     /// End this process cleanly so a replacement can run under another account.
     Retire(oneshot::Sender<Result<(), InjectError>>),
     Queue {
@@ -936,7 +940,7 @@ impl CodexRuns {
             let mut permit = gate.permit().await;
             permit.ungate();
             let (id, handle) = self.codex_spawn(&mut permit, None, cwd, options, account, None).await?;
-            let sent = handle.deliver(message)?.taken().await?;
+            let sent = handle.deliver(message, Placement::default())?.taken().await?;
             return Ok((id, sent));
         };
         // The gate is held to decide where the message goes and to reserve the
@@ -957,7 +961,7 @@ impl CodexRuns {
         // Into the session's own app server, running or still starting: its
         // channel keeps the order, so the gate goes before the wait.
         if let Some(handle) = existing.as_ref().filter(|handle| handle.runs_as(wanted)) {
-            let delivery = handle.deliver(message)?;
+            let delivery = handle.deliver(message, options.placement())?;
             permit.ungate();
             return Ok((id.to_owned(), delivery.taken().await?));
         }

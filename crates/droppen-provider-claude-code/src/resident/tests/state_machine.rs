@@ -485,6 +485,91 @@ async fn a_steered_message_runs_before_the_queue_it_jumped() {
     assert!(staged(&harness.recording(), crate::record::Stage::Steer), "the recording says why");
 }
 
+/// A claude whose turn on a message containing "hold" ends only when it is
+/// asked to stop, and that answers everything else at once.
+const STOPPABLE: &str = r#"
+while IFS= read -r line; do
+  printf '%s\n' "$line" >> "$LOG"
+  case "$line" in
+*control_request*)
+   printf '%s\n' '{"type":"control_response","response":{"subtype":"success"}}'
+   printf '%s\n' '{"type":"result","subtype":"interrupted","is_error":false}' ;;
+*hold*) : ;;
+*) printf '%s\n' '{"type":"assistant","message":{}}'
+   printf '%s\n' '{"type":"result","subtype":"success","is_error":false}' ;;
+  esac
+done
+"#;
+
+const AT_HEAD: Placement = Placement {
+    at: droppen_provider::QueueAt::Head,
+    interrupt: false,
+};
+
+/// A message sent to the head of the queue goes ahead of the ones waiting
+/// and says where it landed; one that also stops the turn stops the turn it
+/// lands behind, in the same step, and runs next. What it jumped then runs
+/// in the order it was sent.
+#[tokio::test]
+async fn a_message_sent_to_the_head_runs_next_and_its_stop_ends_the_turn_it_lands_behind() {
+    let harness = Harness::ordinary_with(STOPPABLE).await;
+    until("the init", || harness.state().phase == Phase::Idle).await;
+    let message = |text: &str| Pending::new(text, harness.recipe(Fingerprint::default()));
+
+    harness.send("hold this turn");
+    until("the turn", || harness.state().phase == Phase::Working).await;
+    let first = harness.post_at(message("first queued"), Placement::default()).await.expect("recorded");
+    let second = harness.post_at(message("second queued"), Placement::default()).await.expect("recorded");
+    assert_eq!((first.position, second.position), (1, 2), "the tail by default");
+    let jumped = harness.post_at(message("jumped"), AT_HEAD).await.expect("recorded");
+    assert_eq!(jumped, Landed { position: 1, interrupted: false });
+    let texts = |harness: &Harness| harness.queued().into_iter().map(|queued| queued.text).collect::<Vec<_>>();
+    assert_eq!(texts(&harness), ["jumped", "first queued", "second queued"]);
+    assert_eq!(harness.seen().len(), 1, "nothing was stopped");
+
+    let stop = Placement { interrupt: true, ..AT_HEAD };
+    let urgent = harness.post_at(message("urgent"), stop).await.expect("recorded");
+    assert_eq!(urgent, Landed { position: 1, interrupted: true });
+    until("every message to run", || {
+        let state = harness.state();
+        harness.seen().len() == 6 && state.queued == 0 && state.phase == Phase::Idle
+    })
+    .await;
+    let seen = harness.seen();
+    assert!(seen[1].contains("\"subtype\":\"interrupt\""), "{seen:?}");
+    for (line, expected) in seen[2..].iter().zip(["urgent", "jumped", "first queued", "second queued"]) {
+        assert!(line.contains(&format!("\"{expected}\"")), "out of order: {seen:?}");
+    }
+}
+
+/// The head of the queue is behind a steered message: claude has that one in
+/// its stdin already, and nothing written after it can run before it.
+#[tokio::test]
+async fn a_message_sent_to_the_head_waits_behind_a_steered_one() {
+    let harness = Harness::ordinary().await;
+    until("the init", || harness.state().phase == Phase::Idle).await;
+
+    harness.send("one");
+    until("the turn", || harness.state().phase == Phase::Working).await;
+    harness.send("two");
+    harness.send("urgent");
+    until("both to be queued", || harness.state().queued == 2).await;
+    assert_eq!(harness.steer(&harness.qid("urgent")).await, QueueOutcome::Done);
+    let next = Pending::new("next", harness.recipe(Fingerprint::default()));
+    let landed = harness.post_at(next, AT_HEAD).await.expect("recorded");
+    assert_eq!(landed, Landed { position: 2, interrupted: false });
+    let queued = harness.queued();
+    let texts: Vec<&str> = queued.iter().map(|queued| queued.text.as_str()).collect();
+    assert_eq!(texts, ["urgent", "next", "two"], "{queued:?}");
+
+    for (index, expected) in ["urgent", "next", "two"].iter().enumerate() {
+        harness.release();
+        until("the next message to be read", || harness.seen().len() == index + 2).await;
+        assert!(harness.seen()[index + 1].contains(&format!("\"{expected}\"")), "{:?}", harness.seen());
+    }
+    harness.release();
+}
+
 /// The session-killer, reproduced: claude answers the steered message
 /// *inside* the turn it was written into, and says nothing more.
 ///
