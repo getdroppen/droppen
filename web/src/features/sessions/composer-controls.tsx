@@ -1,6 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ListChecksIcon, WarningIcon } from "@phosphor-icons/react";
-import type { TFunction } from "i18next";
 import { memo, useEffect, useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import type { components } from "@/api/schema";
@@ -856,37 +855,6 @@ export function ModelSelect({
 }
 
 /**
- * What an effort rung or a CLI's permission mode is called on screen, keyed by
- * the value the CLI takes. English shows the value itself, exactly what is
- * sent; another language names what it does, under the key given here. A value
- * not listed, or not translated yet, shows as it is.
- */
-const EFFORT_WORDS: Record<string, string> = {
-  low: "Low effort",
-  medium: "Medium effort",
-  high: "High effort",
-  xhigh: "Extra high",
-  max: "Max effort",
-};
-
-const PERMISSION_WORDS: Record<string, string> = {
-  acceptEdits: "Accept edits",
-  auto: "Auto",
-  plan: "Plan only",
-  dontAsk: "Don't ask",
-  bypassPermissions: "Bypass all",
-  "read-only": "Read only",
-  "full-access": "Full access",
-  "bypass-all": "Bypass all",
-};
-
-/** `value`'s name in this page's language (`EFFORT_WORDS`, `PERMISSION_WORDS`): the value itself in English. */
-function choiceWords(words: Record<string, string>, value: string, t: TFunction): string {
-  const key = words[value];
-  return key ? t(key, { defaultValue: value }) : value;
-}
-
-/**
  * The composer's own pickers, in the order the toolbar has them: model,
  * effort, the account (`account`, where the composer chooses one — a session
  * already running has its account in the header), permission.
@@ -922,12 +890,11 @@ export function ComposerChoiceChips({
     // Every model left out still says why there is no picker.
     return choice.modelsHidden > 0 ? <ModelSourceHint fallback={false} hidden={choice.modelsHidden} /> : null;
   }
-  const effortOptions = choice.effortOptions.map((value) => ({ value, label: choiceWords(EFFORT_WORDS, value, t) }));
-  // An ACP agent's modes are as it published them, Turbo aside; a CLI's are its
-  // own values, named in this page's language.
-  const permissionOptions = choice.permissionOptions.map((option) =>
-    acp ? turboWords(option, t) : { ...option, label: choiceWords(PERMISSION_WORDS, option.value, t) },
-  );
+  // An effort rung and a permission mode read the same in every language: the
+  // identifier the CLI takes (`low`, `plan`, `bypassPermissions`), or an ACP
+  // agent's mode as it published it. They are never translated; only what
+  // Turbo does is said in this page's words.
+  const permissionOptions = acp ? choice.permissionOptions.map((option) => turboWords(option, t)) : choice.permissionOptions;
   return (
     <>
       {(!acp || choice.models.length > 0) && (
@@ -944,7 +911,7 @@ export function ComposerChoiceChips({
       {/* Absent, not disabled, for a model that takes no effort: an empty
           control in a toolbar reads as something that failed to load. */}
       {choice.activeEffort !== null && (
-        <ComposerSelect ghost label={t("effort")} value={choice.activeEffort} options={effortOptions} onChange={choice.setEffort} />
+        <ComposerSelect ghost label={t("effort")} value={choice.activeEffort} options={choice.effortOptions} onChange={choice.setEffort} />
       )}
       {account}
       {showPermission && (
@@ -971,15 +938,15 @@ export function ComposerChoiceChips({
 }
 
 /**
- * Turbo in this page's language: it is Droppen's own mode, not the agent's, so
- * its name and what it does are Droppen's words. Every other mode is as the
- * agent published it.
+ * Turbo's row: Droppen's own mode, not the agent's, so what it does is said in
+ * Droppen's words, in this page's language. Its name is "Turbo" in every
+ * language, as every other mode's name is the agent's own.
  */
 function turboWords<O extends { value: string; label: string; hint?: string; about?: string }>(option: O, t: (key: string) => string): O {
   if (option.value !== TURBO_PERMISSION) return option;
   return {
     ...option,
-    label: t("Turbo"),
+    label: "Turbo",
     hint: t("restarts agent, skips all prompts"),
     about: t(
       "restarts this session's agent with its skip-all-permissions flag and its most permissive mode: every tool call, terminal commands included, goes ahead unasked. Switching it on or off restarts the agent, which stops its background tasks (dev servers, sub-agents)",

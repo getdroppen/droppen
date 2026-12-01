@@ -5,9 +5,11 @@
  * agent's own, as its ACP handshake publishes them, then Droppen's Turbo.
  * `&permission=<id>` is the session's stored pick (none by default: the
  * agent's default), `&lang=` the page's language. In Turbo the transcript above
- * the composer says the session's process restarted with the skip-all flag. The
- * runner opens the permission picker. The device answers the composer's reads
- * with synthetic data only.
+ * the composer says the session's process restarted with the skip-all flag.
+ * `&source=claude` draws a Claude Code session's composer instead, with its
+ * model's effort ladder and the CLI's own permission modes (`&permission=` is
+ * then one of those). The runner opens the effort and permission pickers. The
+ * device answers the composer's reads with synthetic data only.
  */
 import { createRoot } from "react-dom/client";
 import { useTranslation } from "react-i18next";
@@ -44,14 +46,25 @@ const AGY_MODELS = {
   defaultPermission: "default",
 };
 
-function device(permission: string | null): Transport {
+/** What the device lists for Claude Code (`GET /api/models?source=claude`): the CLI's own cache, every rung each model takes. */
+const CLAUDE_MODELS = {
+  models: [
+    { id: "claude-opus-5-5", label: "Claude Opus 5.5", efforts: ["low", "medium", "high", "xhigh", "max", "ultra"], defaultEffort: "high" },
+    { id: "claude-sonnet-5", label: "Claude Sonnet 5", efforts: ["low", "medium", "high", "xhigh", "max"], defaultEffort: "medium" },
+  ],
+  source: "cache",
+};
+
+type FixtureSource = "acp" | "claude";
+
+function device(source: FixtureSource, permission: string | null): Transport {
   const answers: Record<string, unknown> = {
     "/api/prefs": { composerSend: "enter", sessionGrouping: "flat", transcriptStyle: "flat", fontSize: "default", language: "en" },
     "/api/composer-prefs": {
       defaults: {},
-      sessions: permission ? { [`acp/${SESSION}`]: { permission, updatedAt: "2026-11-28T09:00:00.000Z" } } : {},
+      sessions: permission ? { [`${source}/${SESSION}`]: { permission, updatedAt: "2026-11-28T09:00:00.000Z" } } : {},
     },
-    "/api/models": AGY_MODELS,
+    "/api/models": source === "claude" ? CLAUDE_MODELS : AGY_MODELS,
   };
   return {
     fetch: async (request: Request) => {
@@ -88,9 +101,9 @@ const TRACE: TranscriptItem[] = [
   row({ role: "assistant", text: "Done." }),
 ];
 
-function AcpPermissionFixture({ trace }: { trace: boolean }) {
+function AcpPermissionFixture({ source, trace }: { source: FixtureSource; trace: boolean }) {
   const { t } = useTranslation();
-  const choice = useComposerChoice("acp", SESSION, null, null, null, AGENT);
+  const choice = useComposerChoice(source, SESSION, null, null, null, source === "acp" ? AGENT : null);
   return (
     <div data-fixture-root="" className="flex h-full min-h-0 flex-col justify-end">
       {trace && (
@@ -108,7 +121,7 @@ function AcpPermissionFixture({ trace }: { trace: boolean }) {
             onText={noop}
             placeholder={t("send a message to this session…")}
             onSubmit={noop}
-            chips={<ComposerChoiceChips source="acp" choice={choice} />}
+            chips={<ComposerChoiceChips source={source} choice={choice} />}
             send={{ disabled: true, label: t("send"), busy: false }}
           />
         </div>
@@ -118,8 +131,9 @@ function AcpPermissionFixture({ trace }: { trace: boolean }) {
 }
 
 export async function mountAcpPermission(query: URLSearchParams): Promise<void> {
+  const source: FixtureSource = query.get("source") === "claude" ? "claude" : "acp";
   setShell("local", LOCAL);
-  openMachine(LOCAL, device(query.get("permission")), {
+  openMachine(LOCAL, device(source, query.get("permission")), {
     info: constantStore({ key: LOCAL, name: "studio", state: "online" as const, since: 0, canManage: true, live: "live" as const }),
     ensureLive: noop,
     hold: () => noop,
@@ -130,7 +144,7 @@ export async function mountAcpPermission(query: URLSearchParams): Promise<void> 
   createRoot(document.getElementById("root")!).render(
     <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
       <MachineProvider machine={LOCAL}>
-        <AcpPermissionFixture trace={query.get("permission") === "turbo"} />
+        <AcpPermissionFixture source={source} trace={source === "acp" && query.get("permission") === "turbo"} />
       </MachineProvider>
     </QueryClientProvider>,
   );
