@@ -210,8 +210,10 @@ pub enum QueueAt {
     #[default]
     Tail,
     /// Ahead of every message still waiting, so that it is the next one the
-    /// session takes. Behind whatever the CLI already has: a steered message,
-    /// or one whose turn is being started.
+    /// session takes. Behind whatever the CLI already has, or may have: a
+    /// steered message, one whose turn is being started, or one a dead
+    /// process left unacknowledged. While a process is still starting, the
+    /// message it starts for waits like any other until the CLI has it.
     Head,
 }
 
@@ -755,8 +757,21 @@ pub trait Alerts: Send + Sync {
     /// drivers, taken synchronously after the finished turn was written back
     /// as idle, so the alert cannot describe the next queued turn. It answers
     /// for session `id` of `source` only: its own provider's processes and the
-    /// runs map ([`RunHost::driver_states_of`]).
-    fn turn(&self, paths: Arc<Paths>, source: Source, id: String, outcome: InjectionRunState, error: Option<String>, driver: droppen_sessions::DriverStates);
+    /// runs map ([`RunHost::driver_states_of`]). `interrupted` is the driver's
+    /// own word that the turn ended because it was asked to stop
+    /// ([`droppen_sessions::Injection::interrupted`]), whatever `error` says:
+    /// a cancelled ACP turn and an interrupted Codex one carry no error text.
+    #[allow(clippy::too_many_arguments)]
+    fn turn(
+        &self,
+        paths: Arc<Paths>,
+        source: Source,
+        id: String,
+        outcome: InjectionRunState,
+        error: Option<String>,
+        interrupted: bool,
+        driver: droppen_sessions::DriverStates,
+    );
     /// The agent stopped to ask `question`. Called once per question, the
     /// first time it is put on record.
     fn question(&self, paths: Arc<Paths>, source: Source, id: String, question: String);

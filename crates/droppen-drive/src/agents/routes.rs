@@ -269,7 +269,9 @@ impl SendDeliveryMode {
 #[serde(rename_all = "snake_case")]
 pub enum QueuePosition {
     /// Ahead of every message still waiting: the next one the session takes.
-    /// Behind what its CLI already has (a steered message).
+    /// Behind what its CLI already has (a steered message). While the target's
+    /// process is still starting, that includes the message it is starting
+    /// for, if the CLI does not have it yet.
     Head,
     /// Behind every message already waiting.
     Tail,

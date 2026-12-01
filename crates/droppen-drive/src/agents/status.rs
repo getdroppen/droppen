@@ -274,7 +274,9 @@ impl ErrorKind {
 /// A limit is read by [`droppen_accounts::limits::classify`], the reading the
 /// account rotation acts on, and wins over a death: a CLI that printed "you've
 /// hit your limit" and exited stopped on the limit. Interruptions come first,
-/// because a stop someone asked for is not a failure of the session's.
+/// because a stop someone asked for is not a failure of the session's; a turn
+/// its driver says was stopped ([`TurnEnded::interrupted`]) is one before any
+/// text is read.
 fn classify_error(text: &str) -> (ErrorKind, Option<LimitClass>) {
     let lower = text.to_lowercase();
     if lower.starts_with("interrupted") {
@@ -736,6 +738,9 @@ impl Tracker {
 struct TurnEnded {
     outcome: InjectionRunState,
     error: Option<String>,
+    /// The driver said the turn ended because it was asked to stop, whatever
+    /// `error` says ([`Alerts::turn`]).
+    interrupted: bool,
     /// The session's resident in the driver's snapshot taken as the turn closed.
     resident: Option<ResidentInfo>,
     /// When the driver said so.
@@ -940,11 +945,13 @@ pub async fn turn_ended(
     id: &str,
     outcome: InjectionRunState,
     error: Option<String>,
+    interrupted: bool,
     resident: Option<ResidentInfo>,
 ) {
     let ended = TurnEnded {
         outcome,
         error,
+        interrupted,
         resident,
         at: Instant::now(),
         at_ms: now_ms(),
@@ -1028,7 +1035,14 @@ async fn report_turn(drive: &Arc<Drive>, source: Source, id: &str, subject: &str
         InjectionRunState::Ok if queued => return,
         InjectionRunState::Ok => (StatusEvent::TurnEnd, None, None),
         InjectionRunState::Failed => {
-            let (kind, class) = classify_error(ended.error.as_deref().unwrap_or_default());
+            // The driver's word first: a cancelled ACP turn and an interrupted
+            // Codex one end with no text to read it from, and a failure with
+            // no text is no interruption.
+            let (kind, class) = if ended.interrupted {
+                (ErrorKind::Interrupted, None)
+            } else {
+                classify_error(ended.error.as_deref().unwrap_or_default())
+            };
             // A stop that hands the session straight to the message queued
             // behind it — `send_message`'s `interrupt` — is no stop.
             if kind == ErrorKind::Interrupted && queued {
@@ -2166,17 +2180,27 @@ struct StatusAlerts {
 }
 
 impl Alerts for StatusAlerts {
-    fn turn(&self, paths: Arc<Paths>, source: Source, id: String, outcome: InjectionRunState, error: Option<String>, driver: DriverStates) {
+    fn turn(
+        &self,
+        paths: Arc<Paths>,
+        source: Source,
+        id: String,
+        outcome: InjectionRunState,
+        error: Option<String>,
+        interrupted: bool,
+        driver: DriverStates,
+    ) {
         let ended = (outcome != InjectionRunState::Running).then(|| TurnEnded {
             outcome,
             error: error.clone(),
+            interrupted,
             resident: driver.resident(source, &id),
             at: Instant::now(),
             at_ms: now_ms(),
             drove: Drove::default(),
         });
         let session = id.clone();
-        self.inner.turn(paths, source, id, outcome, error, driver);
+        self.inner.turn(paths, source, id, outcome, error, interrupted, driver);
         let Some(ended) = ended else { return };
         let Ok(runtime) = tokio::runtime::Handle::try_current() else { return };
         let drive = self.drive.clone();

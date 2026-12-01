@@ -1343,6 +1343,7 @@ impl Driver {
                 self.id.clone(),
                 outcome,
                 error,
+                interrupted,
                 self.runs.host.driver_states_of(&*self.runs),
             );
         }

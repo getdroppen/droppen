@@ -1756,12 +1756,15 @@ mod tests {
     /// A message sent to the head of the queue goes ahead of the ones waiting
     /// and says where it landed. One that also stops the turn cancels the turn
     /// it lands behind, in the same step, and runs next; what it jumped then
-    /// runs in the order it was sent.
+    /// runs in the order it was sent. The cancelled turn's alert says it was
+    /// stopped, with no error text, and with the messages still waiting.
     #[tokio::test]
     async fn a_message_sent_to_the_head_runs_next_and_its_stop_ends_the_turn_it_lands_behind() {
         let home = tempfile::tempdir().expect("tempdir");
         let state = acp_alone(home.path());
         let injections = acp_of(&state);
+        let alerts = Arc::new(droppen_provider::testing::TurnAlerts::default());
+        injections.host.attach_alerts(alerts.clone());
         let gate = state.providers.gate();
         configure_fake(&state.paths, home.path(), "fake", "");
         let dir = workdirs(home.path(), &["work"]).remove(0);
@@ -1799,6 +1802,11 @@ mod tests {
         until("every message to run", || prompts(&dir).len() == 6 && !handle.busy()).await;
         assert_eq!(prompts(&dir), ["hello", "wait for me", "urgent", "jumped", "first queued", "second queued"]);
         assert!(was_sent(&dir, "session/cancel"), "the long turn was cancelled");
+        until("every turn's alert", || alerts.ends().len() == 6).await;
+        assert_eq!(alerts.ends()[1], (droppen_sessions::InjectionRunState::Failed, None, true), "stopped, and it says so");
+        let waiting = alerts.seen()[1].2.as_ref().map(|resident| resident.queued);
+        assert_eq!(waiting, Some(4), "with the messages it was stopped for still queued");
+        assert!(alerts.ends()[2..].iter().all(|end| end.0 == droppen_sessions::InjectionRunState::Ok && !end.2));
     }
 
     /// Every line of the session `id`'s transcript, unstamped: the bytes this

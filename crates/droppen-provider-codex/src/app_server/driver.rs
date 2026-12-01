@@ -247,9 +247,15 @@ impl Driver {
                     let _ = reply.send(Err(InjectError::message("Codex session is archived or awaiting archive confirmation")));
                 } else {
                     let queued = self.state.active.is_some() || !self.state.queue.is_empty();
-                    // The head is the first message no request has gone out
-                    // for: one whose start or steer is on its way is codex's.
-                    let head = self.state.queue.iter().position(|q| q.request.is_none()).unwrap_or(self.state.queue.len());
+                    // The head is the first message codex has not, and may not
+                    // have: one whose start or steer is on its way is codex's,
+                    // and one a dead process left unacknowledged may be.
+                    let head = self
+                        .state
+                        .queue
+                        .iter()
+                        .position(|q| q.request.is_none() && !q.uncertain)
+                        .unwrap_or(self.state.queue.len());
                     let at = placement.index(head, self.state.queue.len());
                     self.state.queue.insert(at, message);
                     if self.state.queue.iter().all(|q| q.request.is_none() && !q.uncertain) {
@@ -550,6 +556,7 @@ impl Driver {
                                 self.record.session_id.clone(),
                                 injection.state,
                                 injection.error.0.clone(),
+                                injection.interrupted,
                                 self.runs.host.driver_states_of(&*self.runs),
                             );
                         }

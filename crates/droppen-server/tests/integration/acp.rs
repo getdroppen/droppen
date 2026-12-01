@@ -1799,7 +1799,8 @@ fn prompted(workdir: &Path) -> Vec<String> {
 /// Two messages wait behind a turn. A third sent to the head without a stop
 /// is listed first and can be withdrawn. A fourth sent to the head with
 /// `interrupt` stops the turn and runs next, and the two it jumped then run
-/// in the order they were sent.
+/// in the order they were sent. The sender, watching for errors, hears no
+/// `failed` about the turn it stopped: only the last turn's end.
 #[tokio::test]
 async fn an_interrupt_sent_to_the_head_of_an_acp_queue_runs_before_the_backlog() {
     let home = tempfile::tempdir().expect("tempdir");
@@ -1839,6 +1840,7 @@ async fn an_interrupt_sent_to_the_head_of_an_acp_queue_runs_before_the_backlog()
         }
     };
 
+    post("/api/agents/status/subscribe", json!({"target": target, "events": ["turn_end", "error"]})).await;
     let (status, body) = server
         .json("POST", &format!("/api/sessions/acp/{id_b}/message"), &json!({"text": "wait for me"}))
         .await;
@@ -1882,6 +1884,23 @@ async fn an_interrupt_sent_to_the_head_of_an_acp_queue_runs_before_the_backlog()
         "the withdrawn message never ran"
     );
     assert!(was_sent(&work_b, "session/cancel"), "the long turn was stopped");
+
+    // The stop handed beta to the message waiting at its head: no receipt for
+    // it, and none for a turn with a message queued behind it. Only the last.
+    let raw = || {
+        calls(&work_a)
+            .into_iter()
+            .filter(|call| call["method"] == "session/prompt")
+            .filter_map(|call| call["params"]["prompt"][0]["text"].as_str().map(str::to_string))
+            .filter(|text| text.starts_with("<cross-session-message from=\"droppen\""))
+            .collect::<Vec<_>>()
+    };
+    common::wait_for("alpha to hear beta's last turn end", Duration::from_secs(20), || !raw().is_empty()).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let heard = raw();
+    assert_eq!(heard.len(), 1, "{heard:#?}");
+    assert!(heard[0].contains(&format!(" event=\"turn_end\" subject=\"acp/{id_b}\" ")), "{}", heard[0]);
+    assert!(heard.iter().all(|text| !text.contains(" event=\"error\" ")), "no false error: {heard:#?}");
     server.stop().await;
 }
 

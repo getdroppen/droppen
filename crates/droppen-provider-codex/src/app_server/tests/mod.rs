@@ -802,6 +802,8 @@ fn queue_ids(h: &Harness) -> Vec<String> {
 #[tokio::test]
 async fn a_message_sent_to_the_head_runs_next_and_its_stop_ends_the_turn_it_lands_behind() {
     let mut h = Harness::new().await;
+    let alerts = Arc::new(droppen_provider::testing::TurnAlerts::default());
+    h.driver.runs.host.attach_alerts(alerts.clone());
     h.start().await;
     let tail = SendOptions::default();
     let head = SendOptions {
@@ -832,6 +834,11 @@ async fn a_message_sent_to_the_head_runs_next_and_its_stop_ends_the_turn_it_land
     h.event(json!({"id":request["id"],"result":{}})).await;
     h.complete("interrupted").await;
     assert!(!h.driver.state.interrupt_requested, "the stop went with its turn");
+    assert_eq!(
+        alerts.ends(),
+        [(InjectionRunState::Failed, None, true)],
+        "the turn's alert says it was stopped, which no error text says"
+    );
     h.driver.submit(0, false).await.unwrap();
     let start = h.request().await;
     assert_eq!(start["method"], "turn/start");
@@ -841,6 +848,26 @@ async fn a_message_sent_to_the_head_runs_next_and_its_stop_ends_the_turn_it_land
     let (later, sent) = h.deliver("later", &head).await;
     assert_eq!(sent.position, Some(2));
     assert_eq!(queue_ids(&h), [urgent, later, jumped, first, second]);
+}
+
+/// A message a dead process left unacknowledged may be codex's already, so a
+/// message sent to the head waits behind it, and the queue stays paused for
+/// the user to say what became of it.
+#[tokio::test]
+async fn a_message_sent_to_the_head_waits_behind_one_a_dead_process_may_have_taken() {
+    let mut h = Harness::new().await;
+    let stale = h.enqueue("possibly delivered").await;
+    h.driver.state.queue[0].uncertain = true;
+    h.driver.state.paused = true;
+    let behind = h.enqueue("queued behind it").await;
+    let head = SendOptions {
+        queue_at: droppen_provider::QueueAt::Head,
+        ..SendOptions::default()
+    };
+    let (jumped, sent) = h.deliver("jumped", &head).await;
+    assert_eq!((sent.queued, sent.position), (true, Some(2)));
+    assert_eq!(queue_ids(&h), [stale, jumped, behind]);
+    assert!(h.driver.state.paused, "still paused behind the message codex may have");
 }
 
 #[tokio::test]

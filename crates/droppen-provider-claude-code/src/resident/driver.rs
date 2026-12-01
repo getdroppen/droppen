@@ -884,12 +884,13 @@ impl Driver {
                 (None, outcome) => format!("{outcome:?}"),
             }),
         );
-        {
+        let interrupted = {
             let mut state = turn.run.state.lock().expect("run state poisoned");
             state.state = outcome;
             state.error = error.clone();
             state.finished_at = Some(iso8601(std::time::SystemTime::now()));
-        }
+            state.interrupted
+        };
         let _ = turn.run.finished.send(true);
         // The phase goes back to idle *before* the notification, and the order is
         // the whole point: [`droppen_notify::push`] now reads the driver's own account of
@@ -908,7 +909,7 @@ impl Driver {
         // throttle in [`droppen_notify::push`] is what keeps that from being ten lines in
         // the notification shade.
         if let Some(alerts) = self.runs.host.alerts.get() {
-            alerts.turn(self.runs.host.paths.clone(), Source::Claude, self.id.clone(), outcome, error, driver);
+            alerts.turn(self.runs.host.paths.clone(), Source::Claude, self.id.clone(), outcome, error, interrupted, driver);
         }
     }
 
