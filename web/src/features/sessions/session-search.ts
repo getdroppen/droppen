@@ -24,6 +24,8 @@ export type SessionSearchResult = components["schemas"]["SessionSearchResult"];
 
 /** How long typing has to pause before a query goes out. */
 export const SEARCH_DEBOUNCE_MS = 200;
+/** Custom event signalling a lazy-mounted `<details>` (such as `StepGroup`) to open its React state. */
+export const OPEN_FOLD_EVENT = "rh-open-fold";
 /** How many matches one search asks for. */
 export const SEARCH_LIMIT = 200;
 /**

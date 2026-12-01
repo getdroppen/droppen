@@ -39,9 +39,15 @@ interface SessionFeedResult {
    * `null` once there is a window. Said under the spinner (`SessionOpening`).
    */
   opening: FeedOpening | null;
-  /** One page before the window, or with `from` everything back to that index ([`SessionFeed.loadEarlier`]). */
-  loadEarlier: (from?: number) => Promise<void>;
+  /** One page before the window, or with `from` everything back to that index ([`SessionFeed.loadEarlier`]). `null` when already loading or resyncing. */
+  loadEarlier: (from?: number) => Promise<void> | null;
+  /** Abort any in-flight `loadEarlier` request. */
+  cancelLoadEarlier: () => void;
+  /** Synchronous check for whether the feed store is currently loading or resyncing (ahead of render). */
+  isHistoryBusy: () => boolean;
   isLoadingEarlier: boolean;
+  /** Whether a socket resync has been requested and not yet answered. */
+  isResyncing: boolean;
   historyError: string | null;
   /** Re-attach the socket, which re-snapshots state the server just rewrote. */
   refresh: () => void;
@@ -81,9 +87,10 @@ const sessionFeedsFor = perMachine((machine: MachineKey) =>
     // sockets; they go back through the new side at once.
     onSwitch: (fn) => transportFor(machine).onChange?.(fn) ?? (() => undefined),
     noteFailure: (streak) => noteWsFailure(streak, machine),
-    async fetchHistory(source, id, query) {
+    async fetchHistory(source, id, query, signal) {
       const res = await apiFor(machine).GET("/api/sessions/{source}/{id}/history", {
         params: { path: { source: source as Source, id }, query },
+        signal,
       });
       if (res.error) return { status: res.response.status, error: res.error.error };
       return { status: res.response.status, page: res.data as TranscriptHistoryPage | undefined };
@@ -116,12 +123,24 @@ export function useSessionFeed(
   // from its kept window on the very first frame, with no spinner between.
   const feed = useMemo(() => sessionFeeds.feed(source, id), [sessionFeeds, source, id]);
   useEffect(() => sessionFeeds.acquire(feed, pinnedRef), [sessionFeeds, feed, pinnedRef]);
-  const { data, connection, isLoadingEarlier, historyError, opening } = useSyncExternalStore(
+  const { data, connection, isLoadingEarlier, isResyncing, historyError, opening } = useSyncExternalStore(
     feed.subscribe,
     feed.getView,
     feed.getView,
   );
-  const loadEarlier = useCallback((from?: number) => feed.loadEarlier(from), [feed]);
+  const loadEarlier = useCallback(
+    (from?: number): Promise<void> | null => {
+      const view = feed.getView();
+      if (view.isLoadingEarlier || view.isResyncing) return null;
+      return feed.loadEarlier(from);
+    },
+    [feed],
+  );
+  const cancelLoadEarlier = useCallback(() => feed.cancelLoadEarlier(), [feed]);
+  const isHistoryBusy = useCallback(() => {
+    const view = feed.getView();
+    return view.isLoadingEarlier || view.isResyncing;
+  }, [feed]);
   const refresh = useCallback(() => feed.reattach(), [feed]);
   const refreshState = useCallback(() => feed.refreshState(), [feed]);
   return {
@@ -134,7 +153,10 @@ export function useSessionFeed(
     connection,
     opening,
     loadEarlier,
+    cancelLoadEarlier,
+    isHistoryBusy,
     isLoadingEarlier,
+    isResyncing,
     historyError,
     refresh,
     refreshState,

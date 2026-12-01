@@ -124,6 +124,8 @@ export interface FeedView {
   data: FeedState | null;
   connection: FeedConnection;
   isLoadingEarlier: boolean;
+  /** Whether a socket resync has been requested and not yet answered. */
+  isResyncing: boolean;
   historyError: string | null;
   /** What the feed is waiting for while `data` is `null`; always `null` once there is a window. */
   opening: FeedOpening | null;
@@ -256,6 +258,7 @@ export interface FeedPoolDeps {
     source: string,
     id: string,
     query: ReturnType<typeof historyQueryFor>,
+    signal?: AbortSignal,
   ): Promise<{ page?: TranscriptHistoryPage; status: number; error?: string }>;
   /** `GET /api/sessions/{source}/{id}` with `after`/`sig`, for its state fields. */
   fetchState(source: string, id: string, held: { after: number; sig: string }): Promise<Partial<FeedState> | null>;
@@ -276,6 +279,24 @@ export interface FeedPoolLimits {
   /** How long such a socket stays open with nobody looking. */
   idleMs: number;
 }
+
+/** How long a history fetch may run before it is aborted as timed out. */
+export const DEFAULT_HISTORY_TIMEOUT_MS = 30_000;
+
+/** How long a socket resync waits for a server frame before failing. */
+export const DEFAULT_RESYNC_TIMEOUT_MS = 10_000;
+
+export interface SessionFeedPoolOptions extends Partial<FeedPoolLimits> {
+  /** Timeout for `fetchHistory`, in ms (default 30_000). */
+  historyTimeoutMs?: number;
+  /** Timeout for an in-flight socket resync, in ms (default 10_000). */
+  resyncTimeoutMs?: number;
+}
+
+type SessionFeedOptions = Pick<SessionFeedPoolOptions, "historyTimeoutMs" | "resyncTimeoutMs">;
+
+const HISTORY_CANCELLED = Symbol("history_cancelled");
+const HISTORY_TIMEOUT = Symbol("history_timeout");
 
 /**
  * Four sockets is the page plus the three sessions most likely to be switched
@@ -347,6 +368,8 @@ interface Run {
   // One resync in flight per socket: every delta that misses while it is out
   // is covered by its answer, which is cut from the server's latest read.
   resyncPending: boolean;
+  /** True when the pending resync was triggered by a 409 and needs a full `reset`/`snapshot`, not a tail `delta`. */
+  resyncNeedsReset: boolean;
   /** The server refused the subscription outright; it is not asked again. */
   refused: boolean;
 }
@@ -360,13 +383,23 @@ export interface PinSource {
 export class SessionFeed {
   readonly key: string;
   readonly drafts: DraftStore = createDraftStore();
-  private view: FeedView = { data: null, connection: "live", isLoadingEarlier: false, historyError: null, opening: null };
+  private view: FeedView = {
+    data: null,
+    connection: "live",
+    isLoadingEarlier: false,
+    isResyncing: false,
+    historyError: null,
+    opening: null,
+  };
   private readonly listeners = new Set<() => void>();
   private readonly viewers = new Set<PinSource>();
+  private readonly historyTimeoutMs: number;
+  private readonly resyncTimeoutMs: number;
   private run: Run | null = null;
   /** Bumped whenever the window is thrown away, so a late page cannot land on its successor. */
   private epoch = 0;
   private idleTimer: ReturnType<typeof setTimeout> | undefined;
+  private resyncTimer: ReturnType<typeof setTimeout> | undefined;
 
   /** The shared socket refused this feed for want of room: use a socket of its own. */
   private ownSocket = false;
@@ -379,8 +412,11 @@ export class SessionFeed {
     readonly source: string,
     readonly id: string,
     private readonly deps: FeedPoolDeps,
+    options?: SessionFeedOptions,
   ) {
     this.key = `${source}/${id}`;
+    this.historyTimeoutMs = options?.historyTimeoutMs ?? DEFAULT_HISTORY_TIMEOUT_MS;
+    this.resyncTimeoutMs = options?.resyncTimeoutMs ?? DEFAULT_RESYNC_TIMEOUT_MS;
     const persist = deps.persist;
     const held = persist?.peek?.(this.key) ?? null;
     if (held) {
@@ -431,6 +467,7 @@ export class SessionFeed {
       merged.data === this.view.data &&
       merged.connection === this.view.connection &&
       merged.isLoadingEarlier === this.view.isLoadingEarlier &&
+      merged.isResyncing === this.view.isResyncing &&
       merged.historyError === this.view.historyError &&
       merged.opening === this.view.opening
     ) {
@@ -512,9 +549,21 @@ export class SessionFeed {
     this.idleTimer = undefined;
     clearTimeout(this.saveTimer);
     this.saveTimer = undefined;
+    clearTimeout(this.resyncTimer);
+    this.resyncTimer = undefined;
+    this.abortHistory(HISTORY_CANCELLED);
     const run = this.run;
-    if (!run) return;
+    if (!run) {
+      if (this.loadingEarlier || this.view.isResyncing) {
+        this.historyGeneration++;
+        this.loadingEarlier = false;
+        this.patch({ isLoadingEarlier: false, isResyncing: false });
+      }
+      return;
+    }
     run.stopped = true;
+    run.resyncPending = false;
+    run.resyncNeedsReset = false;
     clearTimeout(run.timer);
     this.run = null;
     run.ws?.close();
@@ -524,9 +573,10 @@ export class SessionFeed {
     // Invalidate any in-flight `loadEarlier` / `refreshState` from this run so
     // it cannot mutate state or clear `loadingEarlier` for a subsequent attach.
     this.epoch++;
+    this.historyGeneration++;
     this.loadingEarlier = false;
     // Nothing is being waited for with no socket; the next attach says what it waits on.
-    this.patch({ isLoadingEarlier: false, opening: null });
+    this.patch({ isLoadingEarlier: false, isResyncing: false, opening: null });
   }
 
   /**
@@ -538,8 +588,9 @@ export class SessionFeed {
   reattach(): void {
     this.stop();
     this.epoch++;
+    this.historyGeneration++;
     this.drafts.clear();
-    this.patch({ data: null, connection: "live", historyError: null, isLoadingEarlier: false });
+    this.patch({ data: null, connection: "live", historyError: null, isLoadingEarlier: false, isResyncing: false });
     if (this.viewers.size > 0) this.start();
   }
 
@@ -554,6 +605,7 @@ export class SessionFeed {
       retrying: false,
       timer: undefined,
       resyncPending: false,
+      resyncNeedsReset: false,
       refused: false,
     };
     this.run = run;
@@ -631,11 +683,35 @@ export class SessionFeed {
     this.connect(run);
   }
 
-  private requestResync(run: Run, held: TranscriptWindow | null): void {
+  private clearResync(run: Run | null = this.run): void {
+    clearTimeout(this.resyncTimer);
+    this.resyncTimer = undefined;
+    if (run) {
+      run.resyncPending = false;
+      run.resyncNeedsReset = false;
+    }
+    if (this.view.isResyncing) this.patch({ isResyncing: false });
+  }
+
+  private requestResync(run: Run, held: TranscriptWindow | null): boolean {
+    if (run.stopped || this.run !== run) return false;
+    const needsReset = held === null;
+    if (run.resyncPending && (!needsReset || run.resyncNeedsReset)) return true;
     const ws = run.ws;
-    if (run.resyncPending || !ws || ws.readyState !== SOCKET_OPEN) return;
+    if (!ws || ws.readyState !== SOCKET_OPEN) return false;
     run.resyncPending = true;
+    if (needsReset) run.resyncNeedsReset = true;
+    this.patch({ isResyncing: true });
+    clearTimeout(this.resyncTimer);
+    this.resyncTimer = setTimeout(() => {
+      this.resyncTimer = undefined;
+      if (run.stopped || this.run !== run || !run.resyncPending) return;
+      run.resyncPending = false;
+      run.resyncNeedsReset = false;
+      this.patch({ isResyncing: false, historyError: "session resync timed out" });
+    }, this.resyncTimeoutMs);
     ws.send(resyncMessage(held));
+    return true;
   }
 
   private open(run: Run, url: string): void {
@@ -647,9 +723,12 @@ export class SessionFeed {
     run.ws = ws;
     ws.onopen = () => {
       run.retry = 0;
+      clearTimeout(this.resyncTimer);
+      this.resyncTimer = undefined;
       run.resyncPending = false;
+      run.resyncNeedsReset = false;
       // The subscription goes out with the open: what is left is its answer.
-      if (!run.stopped) this.patch({ opening: { stage: run.retrying ? "retrying" : "loading" } });
+      if (!run.stopped) this.patch({ isResyncing: false, opening: { stage: run.retrying ? "retrying" : "loading" } });
     };
     // A shared-socket channel can be open by the time it is handed over; an
     // open this feed never hears of is a retry streak it never resets.
@@ -683,6 +762,7 @@ export class SessionFeed {
     };
     ws.onclose = () => {
       if (run.stopped || run.ws !== ws) return;
+      this.clearResync(run);
       // A think may have ended while nobody was listening; the next attach
       // opens with the count as it is then, if there is one.
       this.drafts.clear();
@@ -727,45 +807,63 @@ export class SessionFeed {
       // A reconnect snapshot has no verifiable lineage for pages loaded
       // before its tail, so replace the window instead of mixing versions.
       // (A reconnect the server could resume is answered with a delta.)
+      clearTimeout(this.resyncTimer);
+      this.resyncTimer = undefined;
       run.resyncPending = false;
-      // A window, so nothing is waited for any more (`patch` clears `opening`).
-      this.setData(() => snapshot);
+      run.resyncNeedsReset = false;
       // The session answered, so whatever the last few frames said is spent.
       run.closedFrames = 0;
       run.retrying = false;
-      this.patch({ historyError: null, connection: "live" });
+      // A window, so nothing is waited for any more (`patch` clears `opening`).
+      this.patch({ data: snapshot, historyError: null, connection: "live", isResyncing: false });
     } else if (m.type === "reset") {
+      clearTimeout(this.resyncTimer);
+      this.resyncTimer = undefined;
       run.resyncPending = false;
+      run.resyncNeedsReset = false;
       const window = transcriptWindowOf(m);
-      this.setData((prev) => (prev && window ? updateFeedWindow(prev, window) : prev));
+      const prev = this.view.data;
+      const nextData = prev && window ? updateFeedWindow(prev, window) : prev;
+      this.patch({ data: nextData, historyError: null, isResyncing: false });
     } else if (m.type === "delta") {
       const delta = transcriptDeltaOf(m);
       // A resumed attach opens with a delta rather than a snapshot, and is
       // just as much proof that the session is there.
       run.closedFrames = 0;
       run.retrying = false;
-      this.patch({ connection: "live", opening: null });
-      this.setData((prev) => {
-        if (!prev) return prev;
-        const grown = applyTranscriptDelta(prev, delta);
-        if (!grown) {
-          // Never dropped silently: a window that stops matching the
-          // session is worse than a moment of waiting. The answer is a
-          // delta that fits, or a reset.
-          queueMicrotask(() => this.requestResync(run, prev));
-          return prev;
-        }
+      const prev = this.view.data;
+      if (!prev) {
+        this.patch({ connection: "live", opening: null });
+        return;
+      }
+      const grown = applyTranscriptDelta(prev, delta);
+      if (!grown) {
+        this.patch({ connection: "live", opening: null });
+        // Never dropped silently: a window that stops matching the
+        // session is worse than a moment of waiting. The answer is a
+        // delta that fits, or a reset.
+        queueMicrotask(() => this.requestResync(run, prev));
+        return;
+      }
+      if (!run.resyncNeedsReset) {
+        clearTimeout(this.resyncTimer);
+        this.resyncTimer = undefined;
         run.resyncPending = false;
-        // The one place the window is allowed to get shorter. Three things
-        // have to be true at once, and each of them is load-bearing: the
-        // delta was accepted (a rejected one returned above and costs no
-        // render), every reader is following the tail rather than parked in
-        // the history that would be cut away, and no earlier-history request
-        // is out — one of those was sent with a `before` that a trim would
-        // move out from under it, and `prependHistoryPage` would refuse the
-        // answer.
-        const window = this.mayTrim() ? trimLiveWindow(grown) : grown;
-        return updateFeedWindow(prev, window);
+      }
+      // The one place the window is allowed to get shorter. Three things
+      // have to be true at once, and each of them is load-bearing: the
+      // delta was accepted (a rejected one returned above and costs no
+      // render), every reader is following the tail rather than parked in
+      // the history that would be cut away, and no earlier-history request
+      // is out — one of those was sent with a `before` that a trim would
+      // move out from under it, and `prependHistoryPage` would refuse the
+      // answer.
+      const window = this.mayTrim() ? trimLiveWindow(grown) : grown;
+      this.patch({
+        connection: "live",
+        opening: null,
+        ...(run.resyncNeedsReset ? {} : { isResyncing: false }),
+        data: updateFeedWindow(prev, window),
       });
     } else if (m.type === "state") {
       // Every merge rule, and the reason a frame that says nothing new has
@@ -822,6 +920,24 @@ export class SessionFeed {
   // ------------------------------------------------------------ the REST half
 
   private loadingEarlier = false;
+  private historyAbort: AbortController | null = null;
+  private historyGeneration = 0;
+
+  private abortHistory(reason: unknown): void {
+    const controller = this.historyAbort;
+    if (!controller) return;
+    this.historyAbort = null;
+    controller.abort(reason);
+  }
+
+  /** Abort any in-flight `loadEarlier` without recording a history error. */
+  cancelLoadEarlier(): void {
+    if (!this.loadingEarlier && !this.historyAbort) return;
+    this.historyGeneration++;
+    this.abortHistory(HISTORY_CANCELLED);
+    this.loadingEarlier = false;
+    this.patch({ isLoadingEarlier: false });
+  }
 
   /**
    * Page in the items before the window: one page, or — with `from`, the item
@@ -835,6 +951,7 @@ export class SessionFeed {
       !data?.hasMoreBefore ||
       before <= 0 ||
       this.loadingEarlier ||
+      this.view.isResyncing ||
       !isSessionSource(this.source)
     ) {
       return;
@@ -842,8 +959,24 @@ export class SessionFeed {
     const requestedSig = data.sig;
     const requestedStartFp = data.startFp ?? null;
     const epoch = this.epoch;
+    const gen = ++this.historyGeneration;
+    const controller = new AbortController();
+    this.historyAbort = controller;
     this.loadingEarlier = true;
     this.patch({ isLoadingEarlier: true, historyError: null });
+    const timer = setTimeout(() => {
+      if (this.historyAbort === controller) {
+        this.historyAbort = null;
+        controller.abort(HISTORY_TIMEOUT);
+      }
+    }, this.historyTimeoutMs);
+    const aborted = new Promise<never>((_, reject) => {
+      const onAbort = () => reject(controller.signal.reason);
+      if (controller.signal.aborted) onAbort();
+      else controller.signal.addEventListener("abort", onAbort, { once: true });
+    });
+    // Avoid an unhandled rejection if the request settles before abort fires.
+    aborted.catch(() => undefined);
     try {
       // The query proves which prefix the page has to hang off, so the server
       // can serve it however much the session has grown since.
@@ -856,14 +989,23 @@ export class SessionFeed {
         },
         from,
       );
-      const res = await this.deps.fetchHistory(this.source, this.id, query);
-      if (this.epoch !== epoch) return;
+      const res = await Promise.race([
+        this.deps.fetchHistory(this.source, this.id, query, controller.signal),
+        aborted,
+      ]);
+      if (this.epoch !== epoch || this.historyGeneration !== gen) return;
+      if (controller.signal.aborted) {
+        if (controller.signal.reason === HISTORY_TIMEOUT) {
+          this.patch({ historyError: "loading history timed out" });
+        }
+        return;
+      }
       if (!res.page) {
         // The items before this window are not the ones it was cut from any
         // more, so it cannot be extended, only replaced.
         if (res.status === 409) {
-          if (this.run) this.requestResync(this.run, null);
-          return;
+          if (this.run && this.requestResync(this.run, null)) return;
+          throw new Error(res.error ?? "transcript_changed");
         }
         throw new Error(res.error ?? "empty history response");
       }
@@ -885,9 +1027,18 @@ export class SessionFeed {
         return updateFeedWindow(prev, prependHistoryPage(prev, page));
       });
     } catch (err) {
-      if (this.epoch === epoch) this.patch({ historyError: err instanceof Error ? err.message : String(err) });
+      if (this.epoch !== epoch || this.historyGeneration !== gen) return;
+      if (controller.signal.aborted) {
+        if (controller.signal.reason === HISTORY_TIMEOUT) {
+          this.patch({ historyError: "loading history timed out" });
+        }
+        return;
+      }
+      this.patch({ historyError: err instanceof Error ? err.message : String(err) });
     } finally {
-      if (this.epoch === epoch) {
+      clearTimeout(timer);
+      if (this.historyAbort === controller) this.historyAbort = null;
+      if (this.epoch === epoch && this.historyGeneration === gen) {
         this.loadingEarlier = false;
         this.patch({ isLoadingEarlier: false });
       }
@@ -939,8 +1090,17 @@ export interface SessionFeedPool {
 
 export function createSessionFeedPool(
   deps: FeedPoolDeps,
-  limits: FeedPoolLimits = DEFAULT_FEED_LIMITS,
+  options: SessionFeedPoolOptions = DEFAULT_FEED_LIMITS,
 ): SessionFeedPool {
+  const limits: FeedPoolLimits = {
+    cached: options.cached ?? DEFAULT_FEED_LIMITS.cached,
+    idleSockets: options.idleSockets ?? DEFAULT_FEED_LIMITS.idleSockets,
+    idleMs: options.idleMs ?? DEFAULT_FEED_LIMITS.idleMs,
+  };
+  const feedOptions: SessionFeedOptions = {
+    historyTimeoutMs: options.historyTimeoutMs,
+    resyncTimeoutMs: options.resyncTimeoutMs,
+  };
   const feeds = new Map<string, SessionFeed>();
 
   /** Hold the newest few windows, and the newest few idle sockets among them. */
@@ -973,7 +1133,7 @@ export function createSessionFeedPool(
       if (!feed) {
         // Not trimmed here: this runs during a render, and stopping another
         // feed would wake its subscribers mid-render. The next release does it.
-        feed = new SessionFeed(source, id, deps);
+        feed = new SessionFeed(source, id, deps, feedOptions);
         feeds.set(key, feed);
       }
       return feed;

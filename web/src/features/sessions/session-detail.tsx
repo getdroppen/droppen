@@ -262,8 +262,20 @@ export function SessionDetailInner({
   // wherever the height put it. A reader's own scroll ends it early.
   const landingUntil = useRef(0);
 
-  const { data, drafts, isError, connection, opening, loadEarlier, isLoadingEarlier, historyError, refreshState } =
-    useSessionFeed(source, id, stickToBottom);
+  const {
+    data,
+    drafts,
+    isError,
+    connection,
+    opening,
+    loadEarlier,
+    cancelLoadEarlier,
+    isHistoryBusy,
+    isLoadingEarlier,
+    isResyncing,
+    historyError,
+    refreshState,
+  } = useSessionFeed(source, id, stickToBottom);
   // Whether the machine's own state is in, the test the composer's row reads
   // too (`useMachineStateIn`): until it is, the account the session runs on,
   // its last rotation and the model it last ran are not known. The badges
@@ -530,15 +542,17 @@ export function SessionDetailInner({
     // request rather than a page at a time (`historyQueryFor`).
     (keepPinned = false, from?: number): Promise<void> | null => {
       const el = scrollRef.current;
-      if (!el || !data?.hasMoreBefore || isLoadingEarlier) return null;
+      if (!el || !data?.hasMoreBefore || isLoadingEarlier || isResyncing || isHistoryBusy()) return null;
+      const request = loadEarlier(from);
+      if (!request) return null;
       if (!keepPinned) publishPin(false, boxOf(el));
       prependAnchor.current = {
         startIndex: data.startIndex,
         scrollHeight: el.scrollHeight,
       };
-      return loadEarlier(from);
+      return request;
     },
-    [data?.hasMoreBefore, data?.startIndex, isLoadingEarlier, loadEarlier, publishPin],
+    [data?.hasMoreBefore, data?.startIndex, isLoadingEarlier, isResyncing, isHistoryBusy, loadEarlier, publishPin],
   );
 
   /**
@@ -558,8 +572,11 @@ export function SessionDetailInner({
     id,
     window: data,
     isLoadingEarlier,
+    isResyncing,
     historyError,
     loadEarlier: loadEarlierForSearch,
+    cancelLoadEarlier,
+    isBusy: isHistoryBusy,
     scrollRef,
     rowsRef,
     unpin: unpinForSearch,
@@ -596,6 +613,13 @@ export function SessionDetailInner({
     if (searchWasOpen.current && !search.open) settlePin();
     searchWasOpen.current = search.open;
   }, [search.open, settlePin]);
+  // A jump that finishes (cancelled, failed, or landed on a short transcript):
+  // re-pin if still at the bottom, while a landed jump scrolled up stays unpinned.
+  const jumpWasActive = useRef(false);
+  useEffect(() => {
+    if (jumpWasActive.current && !search.jumping) settlePin();
+    jumpWasActive.current = search.jumping;
+  }, [search.jumping, settlePin]);
 
   useLayoutEffect(() => {
     stickToBottom.current = true;
@@ -706,11 +730,15 @@ export function SessionDetailInner({
     publishPin(stickToBottom.current, boxOf(el));
     // A page of history that has settled in — or a request that came back with
     // nothing — leaves the view where the anchor put it; if that is the bottom
-    // (a short transcript), it is pinned again. See `pinOnSettle`.
-    if (loadingWas.current && !isLoadingEarlier) settlePin();
+    // (a short transcript), it is pinned again. Never mid-jump: while a jump is
+    // paging in from the bottom, re-pinning would let a live delta trim away
+    // the history it just loaded before `land()` scrolls up. See `pinOnSettle`.
+    if (loadingWas.current && !isLoadingEarlier && !search.jumping) settlePin();
     loadingWas.current = isLoadingEarlier;
 
     if (
+      !search.jumping &&
+      !isResyncing &&
       shouldTopUpHistory({
         hasMoreBefore: data.hasMoreBefore,
         loading: isLoadingEarlier,
@@ -727,7 +755,7 @@ export function SessionDetailInner({
     // A transcript too short to scroll never fires a scroll event, and its
     // first unread message may be on screen from the start.
     firstUnread.check();
-  }, [source, id, data, isLoadingEarlier, historyError, beginLoadEarlier, publishPin, settlePin, firstUnread.check]);
+  }, [source, id, data, isLoadingEarlier, isResyncing, historyError, search.jumping, beginLoadEarlier, publishPin, settlePin, firstUnread.check]);
 
   if (isPending || isError || !data) {
     return (
@@ -917,7 +945,10 @@ export function SessionDetailInner({
           const el = scrollRef.current;
           if (!el) return;
           const box = boxOf(el);
-          const pinned = pinAfterScroll(stickToBottom.current, box, lastScrollTop.current);
+          // Mid-jump, prepending history keeps the scroller anchored at the
+          // bottom until `land()` scrolls up; re-pinning on that scroll event
+          // would let a live delta trim away the history just fetched.
+          const pinned = search.jumping ? false : pinAfterScroll(stickToBottom.current, box, lastScrollTop.current);
           lastScrollTop.current = box.scrollTop;
           publishPin(pinned, box);
           // Only while the view is off the bottom, which is the only way the
@@ -925,7 +956,7 @@ export function SessionDetailInner({
           // through the same coordinates — the jump button animating down from
           // the top of a short window, a stick that landed under 120px — is
           // going the other way, and used to load a page and unpin for it.
-          if (!pinned && el.scrollTop < 120) beginLoadEarlier();
+          if (!pinned && !search.jumping && el.scrollTop < 120) beginLoadEarlier();
           // Scrolling up to the first unread message by hand retires its button.
           firstUnread.check();
         }}
