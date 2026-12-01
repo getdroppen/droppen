@@ -10,7 +10,9 @@
 
 use serde_json::{Map, Value};
 
-use droppen_sessions::tool_display::{as_display_string, compact, diff_of, pick_preferred, pretty, redact_encrypted, shorten_tool_name, ChecklistLinesExt, QuestionLinesExt};
+use droppen_sessions::tool_display::{
+    as_display_string, compact, diff_of, pick_preferred_with_key, pretty, redact_encrypted, shorten_tool_name, ChecklistLinesExt, QuestionLinesExt,
+};
 use droppen_sessions::util::{first_line_of, ToolDisplay};
 
 type Json = Map<String, Value>;
@@ -190,17 +192,70 @@ pub fn display_claude_tool_use(name: &str, input: &Json) -> ToolDisplay {
                 },
             )
         }
+        "Grep" => {
+            let pattern = str_field(input, "pattern").filter(|s| !s.trim().is_empty());
+            let path = str_field(input, "path").filter(|s| !s.trim().is_empty());
+            let (text, include_path_in_meta) = match pattern {
+                Some(pattern) => (first_line_of(&pattern, 180), true),
+                None => (path.as_deref().map(|p| first_line_of(p, 180)).unwrap_or_default(), false),
+            };
+            let mut parts = Vec::new();
+            if include_path_in_meta {
+                if let Some(path) = path {
+                    parts.push(path);
+                }
+            }
+            for key in ["glob", "type"] {
+                if let Some(value) = str_field(input, key).filter(|s| !s.trim().is_empty()) {
+                    parts.push(value);
+                }
+            }
+            ToolDisplay::call(
+                tool_name,
+                text,
+                (!parts.is_empty()).then(|| parts.join(" · ")),
+                (!input.is_empty()).then(|| pretty(input)),
+            )
+        }
+        "Glob" => ToolDisplay::call(
+            tool_name,
+            as_display_string(input.get("pattern")),
+            str_field(input, "path").filter(|s| !s.trim().is_empty()),
+            None,
+        ),
+        "WebFetch" => ToolDisplay::call(
+            tool_name,
+            as_display_string(input.get("url")),
+            None,
+            str_field(input, "prompt").filter(|s| !s.trim().is_empty()),
+        ),
+        "WebSearch" => {
+            let has_extra = input.keys().any(|key| key != "query");
+            ToolDisplay::call(
+                tool_name,
+                first_line_of(&as_display_string(input.get("query")), 180),
+                None,
+                has_extra.then(|| pretty(input)),
+            )
+        }
         _ => {
             if input.is_empty() {
                 return ToolDisplay::call(tool_name, String::new(), None, None);
             }
-            let picked = pick_preferred(input);
-            ToolDisplay::call(
-                tool_name,
-                first_line_of(&picked.unwrap_or_else(|| compact(input)), 180),
-                None,
-                Some(pretty(&redact_encrypted(input))),
-            )
+            let redacted = redact_encrypted(input);
+            let (picked_key, text) = match pick_preferred_with_key(&redacted) {
+                Some((key, value)) => (Some(key), first_line_of(&value, 180)),
+                None => (None, first_line_of(&compact(&redacted), 180)),
+            };
+            let meta = if picked_key != Some("target") {
+                ["target", "to", "recipient"]
+                    .iter()
+                    .find_map(|key| str_field(&redacted, key).filter(|value| !value.trim().is_empty()))
+                    .map(|target| format!("→ {target}"))
+            } else {
+                None
+            };
+            ToolDisplay::call(tool_name, text, meta, Some(pretty(&redacted)))
         }
     }
 }
@@ -472,5 +527,107 @@ mod tests {
             "the count stays as the fallback line: {display:?}"
         );
         assert!(!display.detail.as_deref().expect("a body").contains("AAAA"), "never the base64");
+    }
+
+    #[test]
+    fn grep_and_glob_surface_pattern_and_scope() {
+        let grep = display_claude_tool_use(
+            "Grep",
+            &json(serde_json::json!({"pattern": "fn main", "path": "src/", "glob": "*.ts"})),
+        );
+        assert_eq!(grep.text, "fn main");
+        assert_eq!(grep.meta.as_deref(), Some("src/ · *.ts"));
+        assert!(grep.detail.as_deref().is_some_and(|d| d.contains("fn main")));
+
+        let grep_extra = display_claude_tool_use(
+            "Grep",
+            &json(serde_json::json!({"pattern": "TODO", "path": "src/", "type": "rs", "output_mode": "content"})),
+        );
+        assert_eq!(grep_extra.text, "TODO");
+        assert_eq!(grep_extra.meta.as_deref(), Some("src/ · rs"));
+        assert!(grep_extra.detail.as_deref().is_some_and(|d| d.contains("output_mode")));
+
+        let grep_path_only = display_claude_tool_use("Grep", &json(serde_json::json!({"path": "src/", "glob": "*.rs"})));
+        assert_eq!(grep_path_only.text, "src/");
+        assert_eq!(grep_path_only.meta.as_deref(), Some("*.rs"));
+        assert!(grep_path_only.detail.as_deref().is_some_and(|d| d.contains("*.rs")));
+
+        let glob = display_claude_tool_use("Glob", &json(serde_json::json!({"pattern": "**/*.rs", "path": "crates/"})));
+        assert_eq!(glob.text, "**/*.rs");
+        assert_eq!(glob.meta.as_deref(), Some("crates/"));
+        assert_eq!(glob.detail, None);
+    }
+
+    #[test]
+    fn web_fetch_and_web_search_show_url_and_query() {
+        let fetch = display_claude_tool_use(
+            "WebFetch",
+            &json(serde_json::json!({"url": "https://example.com/docs", "prompt": "Summarize section 2"})),
+        );
+        assert_eq!(fetch.text, "https://example.com/docs");
+        assert_eq!(fetch.meta, None);
+        assert_eq!(fetch.detail.as_deref(), Some("Summarize section 2"));
+
+        let search = display_claude_tool_use("WebSearch", &json(serde_json::json!({"query": "rust trait objects"})));
+        assert_eq!(search.text, "rust trait objects");
+        assert_eq!(search.meta, None);
+        assert_eq!(search.detail, None);
+
+        let search_filtered = display_claude_tool_use(
+            "WebSearch",
+            &json(serde_json::json!({"query": "rust trait objects", "allowed_domains": ["doc.rust-lang.org"]})),
+        );
+        assert_eq!(search_filtered.text, "rust trait objects");
+        assert_eq!(search_filtered.meta, None);
+        assert!(search_filtered.detail.as_deref().is_some_and(|d| d.contains("allowed_domains")));
+    }
+
+    #[test]
+    fn mcp_calls_prefer_intent_and_keep_target_in_meta() {
+        let sent = display_claude_tool_use(
+            "mcp__droppen-agents__send_message",
+            &json(serde_json::json!({"target": "claude/abc-123", "message": "Please review PR #42"})),
+        );
+        assert_eq!(sent.tool_name.as_deref(), Some("droppen-agents:send_message"));
+        assert_eq!(sent.text, "Please review PR #42");
+        assert_eq!(sent.meta.as_deref(), Some("→ claude/abc-123"));
+        assert!(sent.detail.as_deref().is_some_and(|d| d.contains("Please review PR #42")));
+
+        let with_summary = display_claude_tool_use(
+            "mcp__droppen-agents__send_message",
+            &json(serde_json::json!({
+                "target": "claude/abc-123",
+                "toolSummary": "Request code review",
+                "message": "Long body here",
+            })),
+        );
+        assert_eq!(with_summary.text, "Request code review");
+        assert_eq!(with_summary.meta.as_deref(), Some("→ claude/abc-123"));
+
+        let upsert = display_claude_tool_use(
+            "mcp__tracker__upsert_issue",
+            &json(serde_json::json!({"repo": "example/repo", "title": "Support dark mode", "description": "Details"})),
+        );
+        assert_eq!(upsert.tool_name.as_deref(), Some("tracker:upsert_issue"));
+        assert_eq!(upsert.text, "Support dark mode");
+        assert_eq!(upsert.meta, None);
+
+        let bare_target = display_claude_tool_use(
+            "mcp__droppen-agents__read_session",
+            &json(serde_json::json!({"target": "claude/abc-123", "limit": 5})),
+        );
+        assert_eq!(bare_target.text, "claude/abc-123");
+        assert_eq!(bare_target.meta, None, "do not duplicate target in meta when target is the headline");
+
+        let sealed = display_claude_tool_use(
+            "mcp__droppen-agents__send_message",
+            &json(serde_json::json!({"target": "claude/abc-123", "message": "gAAAAABmZ2FrZQ"})),
+        );
+        assert_eq!(sealed.text, "<encrypted 14 chars>");
+        assert_eq!(sealed.meta.as_deref(), Some("→ claude/abc-123"));
+        assert!(
+            sealed.detail.as_deref().is_some_and(|d| !d.contains("gAAAAAB")),
+            "encrypted blob must stay redacted in detail too"
+        );
     }
 }

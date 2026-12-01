@@ -52,7 +52,7 @@
 //! removed stays listed under the id it recorded ([`crate::agents`] says what
 //! that means for sending to it).
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use futures_util::future::BoxFuture;
@@ -60,6 +60,7 @@ use serde::Serialize;
 use serde_json::{Map, Value};
 
 use droppen_sessions::context::ContextUsage;
+use droppen_sessions::tool_display::diff_of;
 use droppen_sessions::util::{
     first_line_of, TurboChange, make_item, make_tool_item, read_head_lines, read_tail_lines, title_line, try_parse, FileRef, ItemKind, Role, ToolDisplay,
     TranscriptItem,
@@ -654,6 +655,79 @@ fn tool_name(kind: &str) -> &'static str {
     }
 }
 
+/// Display fields extracted from one ACP `tool_call` record (initial or `refine`).
+struct AcpToolDisplay {
+    text: Option<String>,
+    meta: Option<String>,
+    detail: Option<String>,
+    /// Whether `text` came from structured `input` (`edit` `Path` or
+    /// `toolSummary`) rather than the raw `title`, so a later `refine` without
+    /// `input` does not clobber it back to raw `title`.
+    from_input: bool,
+}
+
+/// Extract display fields for an ACP `tool_call` (initial or `refine`).
+/// Each field is `None` when this record does not supply it, so a `refine`
+/// line only overwrites fields it actually carries.
+fn acp_tool_fields(name: &str, title: &str, input: Option<&Value>) -> AcpToolDisplay {
+    let obj = input.and_then(Value::as_object);
+    let non_empty = |key: &str| {
+        obj.and_then(|map| map.get(key))
+            .and_then(Value::as_str)
+            .filter(|value| !value.trim().is_empty())
+    };
+    let tool_summary = non_empty("toolSummary");
+
+    // ACP `edit` with `Path`, `Target`, and `Replacement` (not both empty):
+    // lead with `Path` (matching Claude `Edit`), place any distinct
+    // `toolSummary` in `meta`, and render a `- / + ` diff in `detail`.
+    if name == "edit" {
+        if let (Some(path), Some(target), Some(replacement)) = (
+            non_empty("Path"),
+            obj.and_then(|map| map.get("Target")).and_then(Value::as_str),
+            obj.and_then(|map| map.get("Replacement")).and_then(Value::as_str),
+        ) {
+            if !target.is_empty() || !replacement.is_empty() {
+                let text = Some(first_line_of(path, LINE));
+                let meta = tool_summary
+                    .filter(|summary| *summary != path)
+                    .map(|summary| first_line_of(summary, LINE));
+                let detail = Some(diff_of(target, replacement));
+                return AcpToolDisplay {
+                    text,
+                    meta,
+                    detail,
+                    from_input: true,
+                };
+            }
+        }
+    }
+
+    // Prefer an explicit `toolSummary` over raw `title` (on ACP `execute`,
+    // `title` is often the raw multi-line `CommandLine`).
+    let (text, from_input) = if let Some(summary) = tool_summary {
+        (Some(first_line_of(summary, LINE)), true)
+    } else if !title.trim().is_empty() {
+        (Some(first_line_of(title, LINE)), false)
+    } else {
+        (None, false)
+    };
+
+    let detail = input
+        .map(|input| match input {
+            Value::String(text) => text.clone(),
+            other => serde_json::to_string_pretty(other).unwrap_or_default(),
+        })
+        .filter(|detail| !detail.is_empty());
+
+    AcpToolDisplay {
+        text,
+        meta: None,
+        detail,
+        from_input,
+    }
+}
+
 /// Read a transcript into the items the session view draws.
 pub async fn parse_transcript(file_path: &Path) -> std::io::Result<Vec<TranscriptItem>> {
     let text = tokio::fs::read(file_path).await?;
@@ -669,6 +743,10 @@ fn parse_lines<'a>(lines: impl Iterator<Item = &'a str>) -> Vec<TranscriptItem> 
     // Where each call's item is, so a later line for the same call can fill it
     // in rather than draw it a second time.
     let mut drawn: HashMap<String, usize> = HashMap::new();
+    // Drawn item indices whose headline came from structured `input` (`edit`
+    // `Path` or `toolSummary`), so a later `refine` without `input` does not
+    // clobber `item.text` back to raw `title`.
+    let mut structured_headlines: HashSet<usize> = HashSet::new();
     let close_run = |run: &mut Option<(String, String, Option<String>)>, items: &mut Vec<TranscriptItem>| {
         if let Some((kind, text, at)) = run.take() {
             items.push(agent_item(&kind, &text, at.as_deref()));
@@ -713,10 +791,6 @@ fn parse_lines<'a>(lines: impl Iterator<Item = &'a str>) -> Vec<TranscriptItem> 
                         let id = field("id").to_string();
                         let name = tool_name(field("kind"));
                         let input = entry.get("input").filter(|input| !input.is_null());
-                        let detail = input.map(|input| match input {
-                            Value::String(text) => text.clone(),
-                            other => serde_json::to_string_pretty(other).unwrap_or_default(),
-                        });
                         let title = field("title");
                         // An agent may send a call's title and input in a
                         // `refine` line for the same id, having announced it
@@ -725,10 +799,24 @@ fn parse_lines<'a>(lines: impl Iterator<Item = &'a str>) -> Vec<TranscriptItem> 
                         let refine = entry.get("refine").and_then(Value::as_bool).unwrap_or(false);
                         if let Some(&index) = drawn.get(&id).filter(|_| refine && !id.is_empty()) {
                             let item = &mut items[index];
-                            if !title.is_empty() {
-                                item.text = first_line_of(title, LINE);
+                            let effective_name = if name != "tool" {
+                                name
+                            } else {
+                                item.tool_name.0.as_deref().unwrap_or("tool")
+                            };
+                            let display = acp_tool_fields(effective_name, title, input);
+                            if let Some(text) = display.text {
+                                if display.from_input || !structured_headlines.contains(&index) {
+                                    item.text = text;
+                                }
                             }
-                            if let Some(detail) = detail {
+                            if display.from_input {
+                                structured_headlines.insert(index);
+                            }
+                            if let Some(meta) = display.meta {
+                                item.meta = Nullable(Some(meta));
+                            }
+                            if let Some(detail) = display.detail {
                                 item.detail = Nullable(Some(detail));
                             }
                             if name != "tool" {
@@ -737,24 +825,26 @@ fn parse_lines<'a>(lines: impl Iterator<Item = &'a str>) -> Vec<TranscriptItem> 
                             }
                             continue;
                         }
+                        let display = acp_tool_fields(name, title, input);
                         tools.insert(id.clone(), name.to_string());
                         let mut item = make_tool_item(
                             Role::Assistant,
                             ItemKind::ToolUse,
                             ToolDisplay {
                                 tool_name: Some(name.to_string()),
-                                text: if title.is_empty() {
-                                    name.to_string()
-                                } else {
-                                    first_line_of(title, LINE)
-                                },
-                                detail: detail.filter(|detail| !detail.is_empty()),
+                                text: display.text.unwrap_or_else(|| name.to_string()),
+                                meta: display.meta,
+                                detail: display.detail,
                                 ..ToolDisplay::default()
                             },
                             at,
                         );
                         item.tool_use_id = Some(id.clone()).filter(|id| !id.is_empty());
-                        drawn.insert(id, items.len());
+                        let index = items.len();
+                        if display.from_input {
+                            structured_headlines.insert(index);
+                        }
+                        drawn.insert(id, index);
                         items.push(item);
                     }
                     "tool_result" => {
@@ -1624,5 +1714,196 @@ pub(crate) mod tests {
         assert_eq!(choice.model.0.as_deref(), Some("m1"));
         assert_eq!(choice.effort.0.as_deref(), Some("high"));
         assert_eq!(choice.permission.0.as_deref(), Some("accept-edits"));
+    }
+
+    #[test]
+    fn acp_execute_prefers_tool_summary_on_initial_and_refine() {
+        let initial_only = parse(&[record(
+            "tool_call",
+            json!({
+                "id": "call-1",
+                "title": "set -euo pipefail\ncargo test --workspace",
+                "kind": "execute",
+                "input": {
+                    "CommandLine": "set -euo pipefail\ncargo test --workspace",
+                    "toolSummary": "Run unit tests",
+                },
+            }),
+        )]);
+        assert_eq!(initial_only.len(), 1);
+        assert_eq!(initial_only[0].tool_name.0.as_deref(), Some("shell"));
+        assert_eq!(initial_only[0].text, "Run unit tests");
+        assert!(
+            initial_only[0]
+                .detail
+                .0
+                .as_deref()
+                .is_some_and(|d| d.contains("cargo test --workspace")),
+            "full input JSON stays in detail"
+        );
+
+        let refined = parse(&[
+            record("tool_call", json!({"id": "call-2", "title": "run_command", "kind": "execute", "input": null})),
+            record(
+                "tool_call",
+                json!({
+                    "id": "call-2",
+                    "title": "git status\ngit diff --stat",
+                    "kind": "execute",
+                    "input": {
+                        "CommandLine": "git status\ngit diff --stat",
+                        "toolSummary": "Git status check\nextra line",
+                    },
+                    "refine": true,
+                }),
+            ),
+        ]);
+        assert_eq!(refined.len(), 1);
+        assert_eq!(refined[0].text, "Git status check", "only the first line of toolSummary");
+        assert!(refined[0].detail.0.as_deref().is_some_and(|d| d.contains("git diff --stat")));
+
+        let blank_summary = parse(&[record(
+            "tool_call",
+            json!({
+                "id": "call-3",
+                "title": "ls -la",
+                "kind": "execute",
+                "input": {"CommandLine": "ls -la", "toolSummary": "   "},
+            }),
+        )]);
+        assert_eq!(blank_summary[0].text, "ls -la", "whitespace toolSummary falls back to title");
+    }
+
+    #[test]
+    fn acp_edit_renders_path_headline_and_diff_detail() {
+        let items = parse(&[
+            record(
+                "tool_call",
+                json!({
+                    "id": "edit-1",
+                    "title": "edit_file",
+                    "kind": "edit",
+                    "input": {
+                        "Path": "src/lib.rs",
+                        "Target": "let a = 1;\nlet b = 2;",
+                        "Replacement": "let a = 1;\nlet b = 3;",
+                        "toolSummary": "Update default constant",
+                    },
+                }),
+            ),
+            record("tool_call", json!({"id": "edit-2", "title": "edit_file", "kind": "edit", "input": null})),
+            record(
+                "tool_call",
+                json!({
+                    "id": "edit-2",
+                    "title": "edit_file",
+                    "kind": "other",
+                    "input": {
+                        "Path": "src/main.rs",
+                        "Target": "old_call()",
+                        "Replacement": "",
+                    },
+                    "refine": true,
+                }),
+            ),
+            record(
+                "tool_call",
+                json!({
+                    "id": "edit-3",
+                    "title": "No-op edit",
+                    "kind": "edit",
+                    "input": {
+                        "Path": "src/empty.rs",
+                        "Target": "",
+                        "Replacement": "",
+                    },
+                }),
+            ),
+        ]);
+        assert_eq!(items.len(), 3);
+
+        assert_eq!(items[0].tool_name.0.as_deref(), Some("edit"));
+        assert_eq!(items[0].text, "src/lib.rs");
+        assert_eq!(items[0].meta.0.as_deref(), Some("Update default constant"));
+        assert_eq!(
+            items[0].detail.0.as_deref(),
+            Some("- let a = 1;\n- let b = 2;\n+ let a = 1;\n+ let b = 3;")
+        );
+
+        assert_eq!(items[1].tool_name.0.as_deref(), Some("edit"));
+        assert_eq!(items[1].text, "src/main.rs");
+        assert_eq!(items[1].meta.0, None);
+        assert_eq!(items[1].detail.0.as_deref(), Some("- old_call()\n+ "));
+
+        // When Target and Replacement are both empty, fall back to title + pretty JSON.
+        assert_eq!(items[2].text, "No-op edit");
+        assert!(items[2].detail.0.as_deref().is_some_and(|d| d.contains("\"Path\"")));
+    }
+
+    #[test]
+    fn acp_refine_without_input_preserves_structured_headline_and_ignores_blank_title() {
+        let items = parse(&[
+            record(
+                "tool_call",
+                json!({
+                    "id": "exec-1",
+                    "title": "set -euo pipefail\ncargo test",
+                    "kind": "execute",
+                    "input": {
+                        "CommandLine": "set -euo pipefail\ncargo test",
+                        "toolSummary": "Run unit tests",
+                    },
+                }),
+            ),
+            record(
+                "tool_call",
+                json!({
+                    "id": "exec-1",
+                    "title": "set -euo pipefail\ncargo test",
+                    "kind": "execute",
+                    "input": null,
+                    "refine": true,
+                }),
+            ),
+            record(
+                "tool_call",
+                json!({
+                    "id": "edit-1",
+                    "title": "edit_file",
+                    "kind": "edit",
+                    "input": {
+                        "Path": "src/lib.rs",
+                        "Target": "old_fn()",
+                        "Replacement": "new_fn()",
+                        "toolSummary": "Rename helper",
+                    },
+                }),
+            ),
+            record(
+                "tool_call",
+                json!({
+                    "id": "edit-1",
+                    "title": "edit_file",
+                    "kind": "edit",
+                    "input": null,
+                    "refine": true,
+                }),
+            ),
+            record("tool_call", json!({"id": "plain-1", "title": "Inspect logs", "kind": "read", "input": null})),
+            record(
+                "tool_call",
+                json!({"id": "plain-1", "title": "   ", "kind": "read", "input": null, "refine": true}),
+            ),
+        ]);
+        assert_eq!(items.len(), 3);
+
+        assert_eq!(items[0].text, "Run unit tests");
+        assert!(items[0].detail.0.as_deref().is_some_and(|d| d.contains("cargo test")));
+
+        assert_eq!(items[1].text, "src/lib.rs");
+        assert_eq!(items[1].meta.0.as_deref(), Some("Rename helper"));
+        assert_eq!(items[1].detail.0.as_deref(), Some("- old_fn()\n+ new_fn()"));
+
+        assert_eq!(items[2].text, "Inspect logs", "whitespace-only refine title must not blank text");
     }
 }

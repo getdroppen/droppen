@@ -1,15 +1,66 @@
 /*
  * One tool call in the transcript, with what it changed or printed.
  */
-import { memo, useContext } from "react";
+import {
+  ArrowBendDownRightIcon,
+  CaretRightIcon,
+  CheckIcon,
+  CopyIcon,
+  FilePlusIcon,
+  FileTextIcon,
+  GlobeIcon,
+  ListChecksIcon,
+  MagnifyingGlassIcon,
+  PaperPlaneTiltIcon,
+  PencilSimpleIcon,
+  PlugsIcon,
+  ProhibitIcon,
+  QuestionIcon,
+  RobotIcon,
+  TerminalIcon,
+  WrenchIcon,
+  XCircleIcon,
+} from "@phosphor-icons/react";
+import { memo, useContext, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { LightboxImage } from "@/components/image-lightbox";
 import { LiveDot } from "@/components/live-dot";
 import { asyncLaunchAckOf } from "@/features/sessions/session-activity";
+import {
+  classifyToolStatus,
+  formatToolDuration,
+  splitToolName,
+  toolCategoryOf,
+  toolDurationMs,
+  toolSummaryOf,
+  type ToolCategory,
+} from "@/features/sessions/tool-meta";
+import { InBubbleContext, InStepGroupContext, StepNumberContext, type TranscriptItem } from "@/features/sessions/transcript-context";
+import { useCopy } from "@/lib/clipboard";
 import { cn } from "@/lib/cn";
 import { diffRowsFor, diffStats, DIFF_MAX_ROWS, type DiffRow } from "@/lib/diff";
-import { durationBetween, formatDuration, formatExactTime } from "@/lib/format";
-import { InBubbleContext, StepNumberContext, type TranscriptItem } from "@/features/sessions/transcript-context";
+import { formatExactTime } from "@/lib/format";
+import type { IconComponent } from "@/lib/icon";
+
+const COLLAPSE_LINE_LIMIT = 20;
+const COLLAPSE_CHAR_LIMIT = 1600;
+const PREVIEW_LINES = 14;
+const PREVIEW_CHARS = 1200;
+
+const CATEGORY_ICON: Record<ToolCategory, IconComponent> = {
+  shell: TerminalIcon,
+  read: FileTextIcon,
+  edit: PencilSimpleIcon,
+  write: FilePlusIcon,
+  search: MagnifyingGlassIcon,
+  web: GlobeIcon,
+  message: PaperPlaneTiltIcon,
+  agent: RobotIcon,
+  checklist: ListChecksIcon,
+  question: QuestionIcon,
+  mcp: PlugsIcon,
+  other: WrenchIcon,
+};
 
 function detailLineClass(line: string): string | undefined {
   if (line.startsWith("+")) return "text-ok";
@@ -21,9 +72,13 @@ function detailLineClass(line: string): string | undefined {
 export function DetailPre({ item }: { item: TranscriptItem }) {
   const { t } = useTranslation();
   const asDiff =
-    item.kind === "tool_use" && (item.toolName === "Edit" || item.toolName === "apply_patch");
+    item.kind === "tool_use" &&
+    (item.toolName === "Edit" || item.toolName === "edit" || item.toolName === "apply_patch");
   return (
-    <pre data-diff={asDiff ? "" : undefined} className="mt-1 mb-1.5 max-h-96 overflow-auto border border-border bg-raised px-2.5 py-1.5 font-mono text-2xs leading-[18px] whitespace-pre-wrap text-fg/85">
+    <pre
+      data-diff={asDiff ? "" : undefined}
+      className="mt-1 mb-1.5 max-h-96 overflow-auto border border-border bg-raised px-2.5 py-1.5 font-mono text-2xs leading-[18px] whitespace-pre-wrap break-words text-fg/85"
+    >
       {asDiff
         ? item.detail!.split("\n").map((line, i) => (
             <span key={i} className={detailLineClass(line)}>
@@ -37,6 +92,145 @@ export function DetailPre({ item }: { item: TranscriptItem }) {
   );
 }
 
+function CopyButton({ text }: { text: string }) {
+  const { t } = useTranslation();
+  const { copied, copy } = useCopy();
+  const label = copied ? t("copied") : t("copy");
+  return (
+    <button
+      type="button"
+      onClick={() => copy(text)}
+      aria-label={label}
+      title={label}
+      className="inline-flex shrink-0 cursor-pointer items-center gap-1 font-mono text-2xs text-faint hover:text-fg"
+    >
+      {copied ? (
+        <CheckIcon aria-hidden="true" className="size-3 shrink-0" />
+      ) : (
+        <CopyIcon aria-hidden="true" className="size-3 shrink-0" />
+      )}
+      <span>{label}</span>
+    </button>
+  );
+}
+
+function SectionHeader({
+  title,
+  signal,
+  meta,
+  lineCount,
+  stats,
+  copyText,
+}: {
+  title: string;
+  signal?: "failed" | "rejected";
+  meta?: string | null;
+  lineCount?: number;
+  stats?: { adds: number; dels: number } | null;
+  copyText?: string | null;
+}) {
+  const { t } = useTranslation();
+  return (
+    <div className="flex min-w-0 items-center justify-between gap-2 border-b border-border px-2.5 py-1 font-mono text-2xs text-muted">
+      <div className="flex min-w-0 items-center gap-2">
+        <span
+          data-signal={signal}
+          className={cn(
+            "shrink-0",
+            signal === "failed"
+              ? "text-danger"
+              : signal === "rejected"
+                ? "text-warn-fg"
+                : "text-fg/85",
+          )}
+        >
+          {title}
+        </span>
+        {stats && (stats.adds > 0 || stats.dels > 0) && (
+          <span data-diff="" className="inline-flex shrink-0 items-center gap-1 tabular-nums">
+            {stats.adds > 0 && <span className="text-ok">+{stats.adds}</span>}
+            {stats.dels > 0 && <span className="text-danger">−{stats.dels}</span>}
+          </span>
+        )}
+        {meta && (
+          <span className="min-w-0 truncate text-faint" title={meta}>
+            {meta}
+          </span>
+        )}
+        {lineCount !== undefined && lineCount > 1 && (
+          <span className="shrink-0 tabular-nums text-faint">{t("{{n}} lines", { n: lineCount })}</span>
+        )}
+      </div>
+      {copyText ? <CopyButton text={copyText} /> : null}
+    </div>
+  );
+}
+
+function CollapsiblePre({
+  text,
+  asDiff = false,
+  truncated = false,
+  error = false,
+}: {
+  text: string;
+  asDiff?: boolean;
+  truncated?: boolean;
+  error?: boolean;
+}) {
+  const { t } = useTranslation();
+  const [expanded, setExpanded] = useState(false);
+  const lines = text.split("\n");
+  const isLong = lines.length > COLLAPSE_LINE_LIMIT || text.length > COLLAPSE_CHAR_LIMIT;
+  let shownText = text;
+  if (isLong && !expanded) {
+    const lineClamped =
+      lines.length > PREVIEW_LINES ? lines.slice(0, PREVIEW_LINES).join("\n") : text;
+    shownText =
+      lineClamped.length > PREVIEW_CHARS
+        ? `${lineClamped.slice(0, PREVIEW_CHARS)}…`
+        : lineClamped;
+  }
+  const expandLabel =
+    lines.length > PREVIEW_LINES
+      ? t("Show all {{n}} lines", { n: lines.length })
+      : t("Show full output");
+
+  return (
+    <div>
+      <pre
+        data-diff={asDiff ? "" : undefined}
+        data-signal={error && !asDiff ? "failed" : undefined}
+        className={cn(
+          "overflow-auto px-2.5 py-1.5 font-mono text-2xs leading-[18px] whitespace-pre-wrap break-words",
+          expanded ? "max-h-96" : "max-h-80",
+          error && !asDiff ? "text-danger" : "text-fg/85",
+        )}
+      >
+        {asDiff
+          ? shownText.split("\n").map((line, i) => (
+              <span key={i} className={detailLineClass(line)}>
+                {line}
+                {"\n"}
+              </span>
+            ))
+          : shownText}
+        {truncated && (!isLong || expanded) && (
+          <span data-signal="truncated" className="text-warn-fg"> {t("…[truncated]")}</span>
+        )}
+      </pre>
+      {isLong && (
+        <button
+          type="button"
+          onClick={() => setExpanded((v) => !v)}
+          className="block w-full cursor-pointer border-t border-border px-2.5 py-1 text-left font-mono text-2xs text-muted hover:bg-hover hover:text-fg"
+        >
+          {expanded ? t("Collapse") : expandLabel}
+        </button>
+      )}
+    </div>
+  );
+}
+
 /** The rows of a diff card: real line numbers when the CLI recorded hunks. */
 function DiffRows({ rows }: { rows: DiffRow[] }) {
   const { t } = useTranslation();
@@ -45,7 +239,7 @@ function DiffRows({ rows }: { rows: DiffRow[] }) {
   // A recomputed diff has no file line numbers to show, so the gutter goes.
   const hasLineNumbers = shown.some((r) => r.oldLn !== undefined || r.newLn !== undefined);
   return (
-    <div data-diff="" className="mt-1 mb-1.5 max-h-96 overflow-auto border border-border font-mono text-2xs leading-[18px]">
+    <div data-diff="" className="max-h-96 overflow-auto bg-bg font-mono text-2xs leading-[18px]">
       {shown.map((row, i) => (
         <div
           key={i}
@@ -75,16 +269,30 @@ function DiffRows({ rows }: { rows: DiffRow[] }) {
   );
 }
 
+function diffRowsAsText(rows: DiffRow[]): string {
+  return rows
+    .map((row) =>
+      row.type === "add"
+        ? `+ ${row.text}`
+        : row.type === "del"
+          ? `- ${row.text}`
+          : row.type === "hunk"
+            ? "@@"
+            : `  ${row.text}`,
+    )
+    .join("\n");
+}
+
 /** Thumbnails for images a result carried, rather than the literal `[1 image]`. */
 function ResultImages({ paths }: { paths: string[] }) {
   return (
-    <div className="mt-1 mb-1 flex flex-wrap gap-1.5">
+    <div className="flex flex-wrap gap-1.5 px-2.5 py-2">
       {paths.map((p) => (
         <LightboxImage
           key={p}
           source={{ kind: "host", path: p }}
           alt={p}
-          thumbClassName="max-h-40 max-w-[min(15rem,100%)] rounded border border-border object-contain"
+          thumbClassName="max-h-40 max-w-[min(15rem,100%)] border border-border object-contain"
         />
       ))}
     </div>
@@ -114,149 +322,277 @@ export const ToolLine = memo(function ToolLine({
 }) {
   const { t } = useTranslation();
   const inBubble = useContext(InBubbleContext);
-  const rowClass = inBubble ? "py-[3px]" : "border-b border-border px-4 py-[3px]";
+  const inStepGroup = useContext(InStepGroupContext);
+  const [hovered, setHovered] = useState(false);
   const isUse = item.kind === "tool_use";
-  // Inside a folded run the steps are a real sequence, so they carry numbers.
+  // Inside a folded run the steps are a real sequence, so they carry numbers
+  // and inherit horizontal alignment from the step-group guide rather than
+  // adding a second `px-4`.
   const stepNo = useContext(StepNumberContext);
-  // Codex carries the code in metadata; Claude can report it as the result's
-  // entire headline. Never mistake a number somewhere in stdout for a code.
-  const exitCode = result?.meta?.match(/(?:^| · )exit (-?\d+)(?:$| · )/i)?.[1]
-    ?? result?.text.match(/^Exit code:?\s+(-?\d+)\s*$/i)?.[1];
-  const isError = item.isError || result?.isError === true || (exitCode !== undefined && Number(exitCode) !== 0);
+  const rowClass = inBubble
+    ? "py-[3px]"
+    : inStepGroup
+      ? "border-b border-border py-[3px]"
+      : "border-b border-border px-4 py-[3px]";
+
+  const ack = result ? asyncLaunchAckOf(result) : null;
+  const status = classifyToolStatus(item, result, Boolean(live), ack);
+  const isFailed = status.kind === "failed";
+  const isRejected = status.kind === "rejected";
+
   const rows = isUse ? diffRowsFor(item.toolName, item.detail, result?.structuredPatch) : null;
   const stats = rows ? diffStats(rows) : null;
   // A diff is its own report; everything else still wants its output shown.
   const showResultBody = result !== undefined && (rows === null || result.isError);
-  // "Async agent launched successfully. (This tool result is internal
-  // metadata…)" is a fifth of all results in real history, and every one of them
-  // spent its line saying nothing. The receipt still matters — it is the CLI
-  // confirming the child is out — so it keeps a line, in words.
-  const ack = result ? asyncLaunchAckOf(result) : null;
   const resultText = ack
     ? ack === "agent"
       ? t("async agent started")
       : t("running in the background")
     : result?.text;
-  // Both ends of the call, when both are in the window. Under two seconds is
-  // every ordinary call, and a column of `0s` would bury the one that is not.
-  const elapsed = durationBetween(item.timestamp, result?.timestamp ?? null);
-  const duration = elapsed !== null && elapsed >= 2000 ? formatDuration(elapsed) : null;
-  // Without a description, use the tool name and keep the command in the fold.
+  const resultBody = showResultBody ? result.detail || resultText || null : null;
+
+  const durationMs = toolDurationMs(item, result);
+  const duration = formatToolDuration(durationMs);
+
+  const category = isUse ? toolCategoryOf(item.toolName) : "other";
+  const CategoryIcon = isUse ? CATEGORY_ICON[category] : ArrowBendDownRightIcon;
+  const split = isUse ? splitToolName(item.toolName) : { server: null, tool: "" };
+  const summary = toolSummaryOf(item);
   const commandOnly = isUse && item.text.trimStart().startsWith("$ ");
-  const description = (commandOnly ? item.toolName : item.text) || item.toolName || t("tool");
   const callDetail = item.detail ?? (commandOnly ? item.text : item.meta?.startsWith("$ ") ? item.meta : null);
-  const status = exitCode !== undefined
-    ? isError
-      ? `${t("failed")} · exit ${exitCode}`
-      : `exit ${exitCode}`
-    : isError
-      ? t("failed")
-      : ack || (item.background && !result)
-        ? t("background")
-        : // A plain success says nothing: the row is finished and the next one
-          // speaks. Failures and background work keep a word of their own.
-          null;
-  // Flat mode draws no per-turn header, so a run of fifty steps carries no time
-  // anchor anywhere on screen; the row's own hover is the cheapest place to put
-  // one back, and it goes on the row rather than on one span inside it so that
-  // pointing anywhere along the line answers "when was this".
+  const inputMeta = item.meta && !item.meta.startsWith("$ ") ? item.meta : null;
+
+  const resultImages = result?.images ?? null;
+  const hasInputSection = rows === null && (!!callDetail || !!inputMeta);
+  const hasOutputSection = !!resultBody || !!result?.meta;
+  const hasBody =
+    rows !== null ||
+    hasInputSection ||
+    hasOutputSection ||
+    (resultImages !== null && resultImages.length > 0);
+
+  // Flat mode draws no per-turn header, so hover answers "when was this" and
+  // how long it took.
   const exact = [
     formatExactTime(item.timestamp),
     duration && `${t("how long the call took")}: ${duration}`,
-  ].filter(Boolean).join(" · ") || undefined;
-  const row = (
-    <span data-signal={isError ? "failed" : undefined} className="flex min-w-0 items-baseline gap-1.5 font-mono text-2xs leading-4">
+  ]
+    .filter(Boolean)
+    .join(" · ") || undefined;
+
+  const iconSignal = isFailed ? "failed" : isRejected ? "rejected" : undefined;
+  const rowContent = (
+    <span className="flex min-w-0 flex-nowrap items-center gap-1.5 font-mono text-2xs leading-4">
+      {hasBody ? (
+        <CaretRightIcon
+          data-row-caret=""
+          aria-hidden="true"
+          className="size-3 shrink-0 text-faint group-open/tool:rotate-90"
+        />
+      ) : stepNo !== null ? (
+        <span data-row-caret="" aria-hidden="true" className="w-3 shrink-0" />
+      ) : null}
       {stepNo !== null && (
-        <span aria-hidden="true" className="w-5 shrink-0 tabular-nums text-faint">
+        <span aria-hidden="true" className="w-4 shrink-0 tabular-nums text-faint">
           {String(stepNo).padStart(2, "0")}
         </span>
       )}
       <span
+        data-signal={iconSignal}
         title={item.toolName ?? undefined}
         role={isUse ? "img" : undefined}
         aria-label={isUse ? item.toolName ?? t("tool") : undefined}
         className={cn(
-          "shrink-0",
-          isError ? "text-danger" : isUse ? "text-muted" : "text-faint",
+          "inline-flex shrink-0 items-center",
+          isFailed ? "text-danger" : isRejected ? "text-warn-fg" : isUse ? "text-muted" : "text-faint",
         )}
       >
-        {isUse ? "⚙" : "↳"}
+        <CategoryIcon aria-hidden="true" className="size-3.5 shrink-0" />
       </span>
-      <span
-        // A result gets two lines: the answer to a question the agent asked
-        // used to be cut off right after the question, and a phone has no
-        // hover to read the rest from. A call stays one line — it is a label,
-        // and its detail is in the fold.
-        className={cn(
-          "min-w-0 flex-1",
-          isUse ? "truncate" : "line-clamp-2 break-words",
-          isError ? "text-danger" : isUse ? "text-fg/80" : "text-faint",
-        )}
-        title={description}
-      >
-        {description}
-      </span>
-      {status && (
+      {isUse && (
         <span
-          className={cn("shrink-0 pl-2 tabular-nums", isError ? "text-danger" : "text-faint/70")}
-          title={resultText ?? undefined}
+          data-tool-name=""
+          data-signal={isFailed ? "failed" : undefined}
+          title={item.toolName ?? undefined}
+          className={cn(
+            "max-w-[9.5rem] shrink-0 truncate sm:max-w-[13rem]",
+            isFailed ? "text-danger" : "text-fg",
+          )}
         >
-          {status}
+          {split.server ? (
+            <>
+              <span className={isFailed ? "text-danger/80" : "text-faint"}>{split.server}:</span>
+              <span>{split.tool}</span>
+            </>
+          ) : (
+            <span>{split.tool || t("tool")}</span>
+          )}
         </span>
       )}
-      {/* No result and the session is still working: this is the step in flight,
-          which in a long sequence is the only line anybody is looking for.
-          Green rather than the old faint spinner's grey: what made that one
-          findable in a wall of finished rows was that it moved, and a dot that
-          blinks once a second has to earn the same glance on colour instead. */}
-      {isUse && !result && live && !status && (
-        <LiveDot
-          title={t("still running")}
-          className="bg-ok"
-        />
+      {summary.text || summary.hint ? (
+        <span
+          data-signal={isFailed ? "failed" : undefined}
+          className="flex min-w-0 flex-1 items-baseline gap-1.5 overflow-hidden"
+          title={summary.title}
+        >
+          {summary.text ? (
+            <>
+              <span
+                className={cn(
+                  "min-w-0 flex-1",
+                  isUse ? "truncate" : "line-clamp-2 break-words",
+                  isFailed ? "text-danger" : isUse ? "text-muted" : "text-faint",
+                )}
+              >
+                {summary.text}
+              </span>
+              {summary.hint && (
+                <span className="hidden max-w-[35%] shrink-0 truncate text-faint sm:inline">
+                  {summary.hint}
+                </span>
+              )}
+            </>
+          ) : (
+            <span className="min-w-0 flex-1 truncate text-faint">{summary.hint}</span>
+          )}
+        </span>
+      ) : (
+        <span className="min-w-0 flex-1" />
       )}
+      <span className="ml-auto flex shrink-0 flex-nowrap items-center gap-1.5 whitespace-nowrap tabular-nums">
+        {stats && (stats.adds > 0 || stats.dels > 0) && (
+          <span data-diff="" className="inline-flex shrink-0 items-center gap-1 tabular-nums">
+            {stats.adds > 0 && <span className="text-ok">+{stats.adds}</span>}
+            {stats.dels > 0 && <span className="text-danger">−{stats.dels}</span>}
+          </span>
+        )}
+        {duration && <span className="shrink-0 tabular-nums text-faint">{duration}</span>}
+        {status.kind === "running" && <LiveDot title={t("still running")} className="bg-ok" />}
+        {status.kind === "rejected" && (
+          <span
+            data-signal="rejected"
+            className="inline-flex shrink-0 items-center gap-1 text-warn-fg"
+            title={resultText ?? undefined}
+          >
+            <ProhibitIcon aria-hidden="true" className="size-3 shrink-0" />
+            <span>{t("rejected")}</span>
+          </span>
+        )}
+        {status.kind === "failed" && (
+          <span
+            data-signal="failed"
+            className="inline-flex shrink-0 items-center gap-1 text-danger"
+            title={resultText ?? undefined}
+          >
+            <XCircleIcon aria-hidden="true" className="size-3 shrink-0" />
+            <span>
+              {status.exitCode !== undefined ? (
+                <>
+                  <span className="hidden sm:inline">{t("failed")} · </span>
+                  <span>exit {status.exitCode}</span>
+                </>
+              ) : (
+                t("failed")
+              )}
+            </span>
+          </span>
+        )}
+        {status.kind === "background" && (
+          <span className="shrink-0 text-faint" title={resultText ?? undefined}>
+            {t("background")}
+          </span>
+        )}
+        {status.kind === "succeeded" && (
+          <span
+            className="inline-flex shrink-0 items-center text-faint"
+            title={status.exitCode !== undefined ? `exit ${status.exitCode}` : t("succeeded")}
+            aria-label={t("succeeded")}
+          >
+            <CheckIcon aria-hidden="true" className="size-3 shrink-0" />
+          </span>
+        )}
+      </span>
     </span>
   );
 
-  const resultImages = result?.images ?? null;
-  const hasBody =
-    rows !== null ||
-    !!callDetail ||
-    !!item.meta ||
-    !!result?.meta ||
-    (showResultBody && !!(result.detail || resultText)) ||
-    (resultImages !== null && resultImages.length > 0);
   if (!hasBody) {
     return (
-      <div className={rowClass} title={exact}>
-        {row}
+      <div data-step-row="tool" className={rowClass} title={exact}>
+        {rowContent}
       </div>
     );
   }
+
+  const isRawDiff =
+    isUse && (item.toolName === "Edit" || item.toolName === "edit" || item.toolName === "apply_patch");
+
   return (
-    <details className={rowClass}>
-      <summary title={exact} className="-mx-1 cursor-pointer list-none rounded px-1 hover:bg-hover">
-        {row}
+    <details data-step-row="tool" className={cn("group/tool", rowClass)}>
+      <summary
+        title={exact}
+        data-hovered={hovered ? "" : undefined}
+        onMouseEnter={() => setHovered(true)}
+        onMouseLeave={() => setHovered(false)}
+        className={cn(
+          "-mx-1 block cursor-pointer list-none px-1 py-0.5 hover:bg-hover [&::-webkit-details-marker]:hidden",
+          hovered && "bg-hover",
+        )}
+      >
+        {rowContent}
       </summary>
-      {item.meta && !item.meta.startsWith("$ ") && (
-        <div className="mt-1 font-mono text-2xs text-faint">{item.meta}</div>
-      )}
-      {stats && (
-        <div data-diff="" className="mt-1 font-mono text-2xs tabular-nums">
-          <span data-signal="ok" className="text-ok">+{stats.adds}</span> <span data-signal="failed" className="text-danger">−{stats.dels}</span>
-        </div>
-      )}
-      {rows ? <DiffRows rows={rows} /> : callDetail && <DetailPre item={{ ...item, detail: callDetail }} />}
-      {resultImages && resultImages.length > 0 && <ResultImages paths={resultImages} />}
-      {result?.meta && <div className="mt-1 font-mono text-2xs text-faint">{result.meta}</div>}
-      {showResultBody && (result.detail || resultText) && (
-        <>
-          {rows !== null && (
-            <div data-signal="failed" className="mt-1 font-mono text-2xs text-danger">{t("the edit failed")}</div>
-          )}
-          <DetailPre item={{ ...result, detail: result.detail || resultText || null }} />
-        </>
-      )}
+      <div className="mt-1.5 mb-2 divide-y divide-border border border-border bg-raised">
+        {rows !== null && (
+          <div>
+            <SectionHeader
+              title={t("Diff")}
+              meta={inputMeta}
+              stats={stats}
+              copyText={item.detail ?? diffRowsAsText(rows)}
+            />
+            <DiffRows rows={rows} />
+          </div>
+        )}
+        {hasInputSection && (
+          <div>
+            <SectionHeader
+              title={t("Input")}
+              meta={inputMeta}
+              lineCount={callDetail ? callDetail.split("\n").length : undefined}
+              copyText={callDetail}
+            />
+            {callDetail && (
+              <CollapsiblePre text={callDetail} asDiff={isRawDiff} truncated={item.truncated} />
+            )}
+          </div>
+        )}
+        {resultImages && resultImages.length > 0 && <ResultImages paths={resultImages} />}
+        {hasOutputSection && (
+          <div>
+            <SectionHeader
+              title={
+                isRejected
+                  ? t("Rejected")
+                  : isFailed
+                    ? rows !== null
+                      ? t("the edit failed")
+                      : t("Error")
+                    : t("Output")
+              }
+              signal={isFailed ? "failed" : isRejected ? "rejected" : undefined}
+              meta={result?.meta}
+              lineCount={resultBody ? resultBody.split("\n").length : undefined}
+              copyText={resultBody}
+            />
+            {resultBody && (
+              <CollapsiblePre
+                text={resultBody}
+                truncated={result?.truncated}
+                error={isFailed}
+              />
+            )}
+          </div>
+        )}
+      </div>
     </details>
   );
 });
