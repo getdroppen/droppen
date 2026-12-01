@@ -608,7 +608,7 @@ test("MCP tool names split server and tool cleanly and stay bounded by truncatio
   );
   const summary = summaryOf(html);
   assert.match(summary, /text-faint">droppen-agents:<\/span><span>send_message<\/span>/);
-  assert.match(summary, /max-w-\[13rem\] shrink-0 truncate/, "long tool names truncate safely");
+  assert.match(summary, /max-w-\[9\.5rem\] shrink-0 truncate sm:max-w-\[13rem\]/, "long tool names truncate safely");
   assert.match(visibleText(summary), /droppen-agents:send_messageVerify release checklist→ claude\/a1b2c3d4/);
 });
 
@@ -743,6 +743,25 @@ test("StepGroup falls back to PairingContext when a tool result landed outside t
   const summary = summaryOf(html);
   assert.match(summary, /1 failed/);
   assert.match(summary, /5\.0s/);
+});
+
+test("tool and thinking rows stay single-line and drop outer px-4 inside a StepGroup", () => {
+  const html = draw(
+    <StepGroup
+      base={0}
+      live
+      items={[
+        item({ kind: "thinking", text: "Check the workspace before editing" }),
+        item({ kind: "tool_use", toolName: "Bash", toolUseId: "sl-1", text: "Check workspace status", detail: "git status" }),
+        item({ kind: "tool_result", role: "user", resultOf: "sl-1", text: "clean" }),
+      ]}
+    />,
+  );
+  assert.match(html, /data-step-guide=""[^>]*pl-\[11px\]/, "vertical guide aligns step rows under the group label");
+  assert.doesNotMatch(html, /data-step-row="tool"[^>]*\bpx-4\b/, "grouped tool rows must not add a second px-4 indent");
+  assert.doesNotMatch(html, /data-step-row="thinking"[^>]*\bpx-4\b/, "grouped thinking rows must not add a second px-4 indent");
+  assert.doesNotMatch(html, /\bflex-wrap\b|\border-last\b|\bbasis-full\b/, "tool rows must stay on a single line");
+  assert.match(html, /\bflex-nowrap\b/, "tool rows enforce single-line flex-nowrap");
 });
 
 /* ── words Droppen put in the user's place ─────────────────────────────── */

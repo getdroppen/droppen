@@ -35,7 +35,7 @@ import {
   toolSummaryOf,
   type ToolCategory,
 } from "@/features/sessions/tool-meta";
-import { InBubbleContext, StepNumberContext, type TranscriptItem } from "@/features/sessions/transcript-context";
+import { InBubbleContext, InStepGroupContext, StepNumberContext, type TranscriptItem } from "@/features/sessions/transcript-context";
 import { useCopy } from "@/lib/clipboard";
 import { cn } from "@/lib/cn";
 import { diffRowsFor, diffStats, DIFF_MAX_ROWS, type DiffRow } from "@/lib/diff";
@@ -322,11 +322,18 @@ export const ToolLine = memo(function ToolLine({
 }) {
   const { t } = useTranslation();
   const inBubble = useContext(InBubbleContext);
+  const inStepGroup = useContext(InStepGroupContext);
   const [hovered, setHovered] = useState(false);
-  const rowClass = inBubble ? "py-[3px]" : "border-b border-border px-4 py-[3px]";
   const isUse = item.kind === "tool_use";
-  // Inside a folded run the steps are a real sequence, so they carry numbers.
+  // Inside a folded run the steps are a real sequence, so they carry numbers
+  // and inherit horizontal alignment from the step-group guide rather than
+  // adding a second `px-4`.
   const stepNo = useContext(StepNumberContext);
+  const rowClass = inBubble
+    ? "py-[3px]"
+    : inStepGroup
+      ? "border-b border-border py-[3px]"
+      : "border-b border-border px-4 py-[3px]";
 
   const ack = result ? asyncLaunchAckOf(result) : null;
   const status = classifyToolStatus(item, result, Boolean(live), ack);
@@ -375,17 +382,18 @@ export const ToolLine = memo(function ToolLine({
 
   const iconSignal = isFailed ? "failed" : isRejected ? "rejected" : undefined;
   const rowContent = (
-    <span className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 font-mono text-2xs leading-4 sm:flex-nowrap">
+    <span className="flex min-w-0 flex-nowrap items-center gap-1.5 font-mono text-2xs leading-4">
       {hasBody ? (
         <CaretRightIcon
+          data-row-caret=""
           aria-hidden="true"
           className="size-3 shrink-0 text-faint group-open/tool:rotate-90"
         />
       ) : stepNo !== null ? (
-        <span aria-hidden="true" className="w-3 shrink-0" />
+        <span data-row-caret="" aria-hidden="true" className="w-3 shrink-0" />
       ) : null}
       {stepNo !== null && (
-        <span aria-hidden="true" className="w-5 shrink-0 tabular-nums text-faint">
+        <span aria-hidden="true" className="w-4 shrink-0 tabular-nums text-faint">
           {String(stepNo).padStart(2, "0")}
         </span>
       )}
@@ -407,7 +415,7 @@ export const ToolLine = memo(function ToolLine({
           data-signal={isFailed ? "failed" : undefined}
           title={item.toolName ?? undefined}
           className={cn(
-            "max-w-[13rem] shrink-0 truncate",
+            "max-w-[9.5rem] shrink-0 truncate sm:max-w-[13rem]",
             isFailed ? "text-danger" : "text-fg",
           )}
         >
@@ -424,35 +432,34 @@ export const ToolLine = memo(function ToolLine({
       {summary.text || summary.hint ? (
         <span
           data-signal={isFailed ? "failed" : undefined}
-          className={cn(
-            "flex min-w-0 items-baseline gap-1.5",
-            isUse
-              ? "order-last basis-full pl-5 sm:order-none sm:basis-auto sm:flex-1 sm:pl-0"
-              : "flex-1",
-          )}
+          className="flex min-w-0 flex-1 items-baseline gap-1.5 overflow-hidden"
+          title={summary.title}
         >
-          {summary.text && (
-            <span
-              className={cn(
-                "min-w-0",
-                isUse ? "truncate" : "line-clamp-2 break-words",
-                isFailed ? "text-danger" : isUse ? "text-muted" : "text-faint",
+          {summary.text ? (
+            <>
+              <span
+                className={cn(
+                  "min-w-0 flex-1",
+                  isUse ? "truncate" : "line-clamp-2 break-words",
+                  isFailed ? "text-danger" : isUse ? "text-muted" : "text-faint",
+                )}
+              >
+                {summary.text}
+              </span>
+              {summary.hint && (
+                <span className="hidden max-w-[35%] shrink-0 truncate text-faint sm:inline">
+                  {summary.hint}
+                </span>
               )}
-              title={summary.title}
-            >
-              {summary.text}
-            </span>
-          )}
-          {summary.hint && (
-            <span className="max-w-[40%] shrink-0 truncate text-faint" title={summary.title}>
-              {summary.hint}
-            </span>
+            </>
+          ) : (
+            <span className="min-w-0 flex-1 truncate text-faint">{summary.hint}</span>
           )}
         </span>
       ) : (
-        <span className="hidden sm:block sm:flex-1" />
+        <span className="min-w-0 flex-1" />
       )}
-      <span className="ml-auto flex shrink-0 items-center gap-2 tabular-nums sm:ml-0">
+      <span className="ml-auto flex shrink-0 flex-nowrap items-center gap-1.5 whitespace-nowrap tabular-nums">
         {stats && (stats.adds > 0 || stats.dels > 0) && (
           <span data-diff="" className="inline-flex shrink-0 items-center gap-1 tabular-nums">
             {stats.adds > 0 && <span className="text-ok">+{stats.adds}</span>}
@@ -479,7 +486,14 @@ export const ToolLine = memo(function ToolLine({
           >
             <XCircleIcon aria-hidden="true" className="size-3 shrink-0" />
             <span>
-              {status.exitCode !== undefined ? `${t("failed")} · exit ${status.exitCode}` : t("failed")}
+              {status.exitCode !== undefined ? (
+                <>
+                  <span className="hidden sm:inline">{t("failed")} · </span>
+                  <span>exit {status.exitCode}</span>
+                </>
+              ) : (
+                t("failed")
+              )}
             </span>
           </span>
         )}

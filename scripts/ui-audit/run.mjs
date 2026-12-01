@@ -2198,12 +2198,43 @@ async function auditToolUse(theme, view, context) {
           const s = getComputedStyle(e);
           return { tag: e.tagName, text: (e.textContent ?? "").trim().slice(0, 32), color: s.color, bg: s.backgroundColor, borderL: s.borderLeftColor };
         });
+      const wrappedRows = [...root.querySelectorAll('[data-step-row="tool"] > summary, [data-step-row="thinking"] > summary')]
+        .map((summary) => {
+          const r = summary.getBoundingClientRect();
+          return { text: (summary.textContent ?? "").trim().slice(0, 48), height: Math.round(r.height * 10) / 10 };
+        })
+        .filter((x) => x.height > 26);
+      const stepGroupGeom = [...root.querySelectorAll("details[data-step-group][open]")]
+        .map((group) => {
+          const groupCaret = group.querySelector(":scope > summary [data-group-caret]");
+          const groupLabel = group.querySelector(":scope > summary [data-group-label]");
+          const guide = group.querySelector(":scope > [data-step-guide]");
+          const rowCaret = group.querySelector("[data-step-row] [data-row-caret]");
+          if (!groupCaret || !groupLabel || !guide || !rowCaret) return null;
+          const gc = groupCaret.getBoundingClientRect();
+          const gl = groupLabel.getBoundingClientRect();
+          const gd = guide.getBoundingClientRect();
+          const rc = rowCaret.getBoundingClientRect();
+          const caretCenter = gc.left + gc.width / 2;
+          return {
+            caretCenter: Math.round(caretCenter * 10) / 10,
+            guideLeft: Math.round(gd.left * 10) / 10,
+            guideDelta: Math.round(Math.abs(gd.left - caretCenter) * 10) / 10,
+            labelLeft: Math.round(gl.left * 10) / 10,
+            rowCaretLeft: Math.round(rc.left * 10) / 10,
+            alignDelta: Math.round(Math.abs(rc.left - gl.left) * 10) / 10,
+            indent: Math.round((rc.left - gc.left) * 10) / 10,
+          };
+        })
+        .filter(Boolean);
       return {
         height: Math.ceil(root.getBoundingClientRect().height),
         overflow: { doc: document.documentElement.scrollWidth, win: window.innerWidth },
         invalidRadiusShadow,
         invalidBorderW,
         invalidColor,
+        wrappedRows,
+        stepGroupGeom,
       };
     });
 
@@ -2229,6 +2260,12 @@ async function auditToolUse(theme, view, context) {
     if (overview.invalidRadiusShadow.length) fail("tool-use.radius-shadow", { ...where, items: overview.invalidRadiusShadow.slice(0, 5) }, "V1/V2: square corners, no drop shadows");
     if (overview.invalidBorderW.length) fail("tool-use.border-width", { ...where, items: overview.invalidBorderW.slice(0, 5) }, "V3: 1px borders (2px only for signals)");
     if (overview.invalidColor.length) fail("tool-use.color", { ...where, items: overview.invalidColor.slice(0, 5) }, "V4/V5: non-gray colour only inside signal/diff markers");
+    if (overview.wrappedRows.length) fail("tool-use.single-line-row", { ...where, items: overview.wrappedRows.slice(0, 5) }, "every tool and thinking row stays single-line (height <= 26px)");
+    for (const geom of overview.stepGroupGeom) {
+      if (geom.guideDelta > 2) fail("tool-use.guide-under-caret", { ...where, geom }, "step-group vertical guide centered under group chevron (<= 2px)");
+      if (geom.alignDelta > 2) fail("tool-use.row-caret-align", { ...where, geom }, "step row chevron left-aligned with group label (<= 2px)");
+      if (geom.indent < 15 || geom.indent > 22) fail("tool-use.group-indent", { ...where, geom }, "step-group total indent within 16-20px (tolerance 15-22px)");
+    }
 
     if (lang === "en") {
       // Open representative rows: MCP legacy fallback (data-ti=100), Edit diff (data-ti=112), Failed Bash (data-ti=120), Long output standalone.

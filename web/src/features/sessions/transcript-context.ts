@@ -12,6 +12,9 @@ export type TranscriptItem = components["schemas"]["TranscriptItem"];
 /** The step's number inside a folded run (null outside one). */
 export const StepNumberContext = createContext<number | null>(null);
 
+/** True while rendering inside a `StepGroup` whose vertical guide already supplies the left indent. */
+export const InStepGroupContext = createContext(false);
+
 export type TranscriptStyle = "flat" | "bubble";
 
 /**

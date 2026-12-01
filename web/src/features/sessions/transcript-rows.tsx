@@ -29,6 +29,7 @@ import { classifyToolStatus, formatToolDuration } from "@/features/sessions/tool
 import {
   BubbleModelContext,
   InBubbleContext,
+  InStepGroupContext,
   LiveContext,
   PairingContext,
   QuestionsContext,
@@ -140,9 +141,11 @@ export const StepGroup = memo(function StepGroup({
   let counter = 0;
   const stepNumbers = items.map((item) => (item.kind === "tool_use" || item.kind === "thinking" ? ++counter : null));
 
+  const hasStatusEdge = failedCount > 0 || rejectedCount > 0;
   return (
     <details
       ref={detailsRef}
+      data-step-group=""
       className={cn("group/steps", !inBubble && "border-b border-border")}
       open={open}
       onToggle={(e) => {
@@ -157,7 +160,13 @@ export const StepGroup = memo(function StepGroup({
         }}
         className={cn(
           "block cursor-pointer list-none hover:bg-hover [&::-webkit-details-marker]:hidden",
-          inBubble ? "-mx-1 px-1" : "px-4",
+          inBubble
+            ? hasStatusEdge
+              ? "-mx-1 pl-[2px] pr-1"
+              : "-mx-1 px-1"
+            : hasStatusEdge
+              ? "pl-[14px] pr-4"
+              : "px-4",
           failedCount > 0
             ? "border-l-2 border-danger"
             : rejectedCount > 0
@@ -165,9 +174,9 @@ export const StepGroup = memo(function StepGroup({
               : null,
         )}
       >
-        <span className="flex min-h-6.5 items-center gap-2 py-1 font-mono text-2xs">
-          <CaretRightIcon className="size-3 shrink-0 text-faint group-open/steps:rotate-90" />
-          <span data-label="" className="label-caps shrink-0 text-[10px] text-fg">{t("{{n}} steps", { n: steps })}</span>
+        <span className="flex min-h-6.5 items-center gap-1.5 py-1 font-mono text-2xs">
+          <CaretRightIcon data-group-caret="" className="size-3 shrink-0 text-faint group-open/steps:rotate-90" />
+          <span data-label="" data-group-label="" className="label-caps shrink-0 text-[10px] text-fg">{t("{{n}} steps", { n: steps })}</span>
           <span className="min-w-0 truncate text-muted" title={fullSummary}>{summary}</span>
           {failedCount > 0 && (
             <span
@@ -194,16 +203,21 @@ export const StepGroup = memo(function StepGroup({
           )}
         </span>
       </summary>
-      <div className={cn("mb-2 border-l border-border pl-2.5", inBubble ? "ml-1.5" : "mr-4 ml-[22px]")}>
-        {items.map((item, i) => (
-          <div key={stepRowKey(item, base + i)} data-ti={base + i}>
-            {open && (
-              <StepNumberContext.Provider value={stepNumbers[i] ?? null}>
-                <ItemBlock item={item} />
-              </StepNumberContext.Provider>
-            )}
-          </div>
-        ))}
+      <div
+        data-step-guide=""
+        className={cn("mb-2 border-l border-border pl-[11px]", inBubble ? "ml-1.5" : "mr-4 ml-[22px]")}
+      >
+        <InStepGroupContext.Provider value={true}>
+          {items.map((item, i) => (
+            <div key={stepRowKey(item, base + i)} data-ti={base + i}>
+              {open && (
+                <StepNumberContext.Provider value={stepNumbers[i] ?? null}>
+                  <ItemBlock item={item} />
+                </StepNumberContext.Provider>
+              )}
+            </div>
+          ))}
+        </InStepGroupContext.Provider>
       </div>
     </details>
   );
@@ -477,14 +491,20 @@ export function ItemBlock(props: ItemBlockProps) {
 
 const ThinkingRow = memo(function ThinkingRow({
   item,
-  rowClass,
+  inBubble,
 }: {
   item: TranscriptItem;
-  rowClass: string;
+  inBubble: boolean;
 }) {
   const { t } = useTranslation();
   const stepNo = useContext(StepNumberContext);
+  const inStepGroup = useContext(InStepGroupContext);
   const [hovered, setHovered] = useState(false);
+  const rowClass = inBubble
+    ? "py-[3px]"
+    : inStepGroup
+      ? "border-b border-border py-[3px]"
+      : "border-b border-border px-4 py-[3px]";
   return (
     <details data-step-row="thinking" className={cn(rowClass, "group/thinking")}>
       {/* The fold's caret, so a thinking row reads as something that opens
@@ -498,15 +518,15 @@ const ThinkingRow = memo(function ThinkingRow({
           hovered && "bg-hover",
         )}
       >
-        <span className="flex min-w-0 items-center gap-1.5 font-mono text-2xs leading-4 text-faint italic">
-          <CaretRightIcon className="size-3 shrink-0 not-italic group-open/thinking:rotate-90" />
+        <span className="flex min-w-0 flex-nowrap items-center gap-1.5 font-mono text-2xs leading-4 text-faint italic">
+          <CaretRightIcon data-row-caret="" className="size-3 shrink-0 not-italic group-open/thinking:rotate-90" />
           {stepNo !== null && (
-            <span aria-hidden="true" className="w-5 shrink-0 not-italic tabular-nums text-faint">
+            <span aria-hidden="true" className="w-4 shrink-0 not-italic tabular-nums text-faint">
               {String(stepNo).padStart(2, "0")}
             </span>
           )}
-          <span className="shrink-0">∴ {t("thinking")}</span>
-          <span className="min-w-0 truncate not-italic text-faint/70">
+          <span className="shrink-0 whitespace-nowrap">∴ {t("thinking")}</span>
+          <span className="min-w-0 flex-1 truncate not-italic text-faint/70" title={item.text}>
             {item.text.slice(0, 90).replace(/\s+/g, " ")}…
           </span>
         </span>
@@ -567,7 +587,7 @@ const ItemRow = memo(function ItemRow({
   }
 
   if (item.kind === "thinking") {
-    return <ThinkingRow item={item} rowClass={rowClass} />;
+    return <ThinkingRow item={item} inBubble={inBubble} />;
   }
 
   // Neither is a message: one is the seam where the context was dropped, the
