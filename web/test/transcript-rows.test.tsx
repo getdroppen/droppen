@@ -17,6 +17,8 @@ import type { components } from "../src/api/schema.js";
 import { BubbleRun } from "../src/features/sessions/bubble-run.js";
 import { SystemLine } from "../src/features/sessions/system-line.js";
 import { ToolLine } from "../src/features/sessions/tool-line.js";
+import { PairingContext } from "../src/features/sessions/transcript-context.js";
+import { pairToolResults } from "../src/features/sessions/transcript-groups.js";
 import { ItemBlock, StepGroup, SubagentTool } from "../src/features/sessions/transcript-rows.js";
 import {
   ModelFallbackNotice,
@@ -59,7 +61,7 @@ function visibleText(html: string): string {
 
 /* ── compact tool summaries ────────────────────────────────────────────── */
 
-test("a tool summary is only icon, description and exit code", () => {
+test("a tool summary shows its icon, tool name, description and failure exit code", () => {
   const description = "Prepare key file, check available keys, confirm upstream clone and free space";
   const command = "umask 077; mkdir -p ~/.config/example";
   const html = draw(
@@ -69,30 +71,38 @@ test("a tool summary is only icon, description and exit code", () => {
     />,
   );
   const summary = summaryOf(html);
-  assert.equal(visibleText(summary), `⚙${description}failed · exit 1`);
+  assert.match(summary, /<svg/, "uses a Phosphor category icon instead of the gear character");
+  assert.doesNotMatch(summary, /⚙/);
+  assert.equal(visibleText(summary), `Bash${description}failed · exit 1`);
   assert.doesNotMatch(summary, /umask|mkdir|Permission denied/);
-  assert.match(summary, /min-w-0 flex-1 truncate/, "the description owns the remaining width");
-  assert.match(summary, /shrink-0 pl-2 tabular-nums[^>]*>failed · exit 1</, "the failure keeps a compact word and the exit code cannot be truncated");
+  assert.match(summary, /data-tool-name/, "tool name is visible on the collapsed row");
+  assert.match(summary, /data-signal="failed"/, "failure carries the failed signal");
   assert.match(html, /<pre[^>]*>umask 077; mkdir/);
   assert.match(html, /Permission denied/);
+  assert.match(html, /aria-label="copy"/, "expanded input and error sections include copy buttons");
 });
 
-test("Codex's exit metadata is used instead of its stdout preview", () => {
+test("Codex's exit metadata shows duration inline and keeps metadata in the output header", () => {
   const html = draw(
     <ToolLine
       item={call({ toolName: "exec_command", text: "Run the checks", meta: "/workspace", detail: "cargo test" })}
       result={answer({ text: "42 tests passed", meta: "1.25s · exit 0" })}
     />,
   );
-  assert.equal(visibleText(summaryOf(html)), "⚙Run the checksexit 0");
+  const summary = summaryOf(html);
+  assert.equal(visibleText(summary), "exec_commandRun the checks1.3s");
+  assert.match(summary, /aria-label="succeeded"/, "completed calls show a quiet check mark");
   assert.match(html, /<pre[^>]*>42 tests passed<\/pre>/, "even a result without detail stays readable");
   assert.match(html, /\/workspace/, "working directory metadata moves into the fold");
+  assert.match(html, /1\.25s · exit 0/, "result metadata stays visible in the expanded output header");
 });
 
-test("a result without an exit code shows completion without inventing zero", () => {
+test("a result without an exit code shows a quiet check mark without inventing zero", () => {
   const html = draw(<ToolLine item={call({ text: "Run checks" })} result={answer({ text: "42 tests passed" })} />);
-  assert.equal(visibleText(summaryOf(html)), "⚙Run checks");
-  assert.doesNotMatch(summaryOf(html), /exit 0/);
+  const summary = summaryOf(html);
+  assert.equal(visibleText(summary), "BashRun checks");
+  assert.match(summary, /aria-label="succeeded"/);
+  assert.doesNotMatch(summary, /exit 0/);
 });
 
 test("a codex command that yielded reads as running in the background, not completed", () => {
@@ -108,7 +118,7 @@ test("a codex command that yielded reads as running in the background, not compl
       })}
     />,
   );
-  assert.equal(visibleText(summaryOf(html)), "⚙uv run long.pybackground");
+  assert.equal(visibleText(summaryOf(html)), "shelluv run long.py1.0sbackground");
   assert.doesNotMatch(summaryOf(html), /completed/);
   assert.match(html, /<pre[^>]*>Downloading torch<\/pre>/, "what it printed so far stays readable");
 });
@@ -117,35 +127,106 @@ test("an exit-code phrase inside output is not promoted to a status code", () =>
   const html = draw(
     <ToolLine item={call({ text: "Review a failure" })} result={answer({ text: "The old build had Exit code 1" })} />,
   );
-  assert.equal(visibleText(summaryOf(html)), "⚙Review a failure");
+  assert.equal(visibleText(summaryOf(html)), "BashReview a failure");
+  assert.doesNotMatch(summaryOf(html), /failed/);
 });
 
 test("a failed call without an exit code keeps a compact failure status", () => {
   const html = draw(
     <ToolLine item={call({ text: "Read config" })} result={answer({ text: "Access denied to a long file path", isError: true })} />,
   );
-  assert.equal(visibleText(summaryOf(html)), "⚙Read configfailed");
+  assert.equal(visibleText(summaryOf(html)), "BashRead configfailed");
   assert.match(summaryOf(html), /text-danger/);
   assert.match(html, /<pre[^>]*>Access denied/);
 });
 
-test("without a description the tool name is the fallback and the command stays in details", () => {
+test("a user or policy rejection renders as rejected in amber instead of failed", () => {
+  const html = draw(
+    <ToolLine
+      item={call({ text: "Force-push tag", detail: "git push --force" })}
+      result={answer({
+        text: "The user doesn't want to proceed with this tool use. The tool use was not executed.",
+        isError: true,
+      })}
+    />,
+  );
+  const summary = summaryOf(html);
+  assert.equal(visibleText(summary), "BashForce-push tagrejected");
+  assert.match(summary, /data-signal="rejected"/);
+  assert.match(summary, /text-warn-fg/);
+  assert.doesNotMatch(summary, /text-danger/);
+});
+
+test("without a description a command-only Bash call keeps its command visible on the row", () => {
   const html = draw(<ToolLine item={call({ text: "$ cargo test" })} />);
-  assert.equal(visibleText(summaryOf(html)), "⚙Bash");
+  assert.equal(visibleText(summaryOf(html)), "Bashcargo test");
   assert.match(html, /<pre[^>]*>\$ cargo test<\/pre>/);
 });
 
 test("a command caption remains accessible when an older item has no detail", () => {
   const html = draw(<ToolLine item={call({ text: "Run checks", meta: "$ cargo test" })} />);
-  assert.equal(visibleText(summaryOf(html)), "⚙Run checks");
+  assert.equal(visibleText(summaryOf(html)), "BashRun checks");
   assert.match(html, /<pre[^>]*>\$ cargo test<\/pre>/);
+});
+
+test("an Edit row surfaces inline diff stats on its collapsed summary and a Copy button in the Diff header", () => {
+  const html = draw(
+    <ToolLine
+      item={call({ toolName: "Edit", text: "docs/release.md" })}
+      result={answer({
+        text: "The file docs/release.md has been updated.",
+        structuredPatch: [
+          {
+            oldStart: 10,
+            oldLines: 3,
+            newStart: 10,
+            newLines: 4,
+            lines: [" ctx", "-old", "+new1", "+new2"],
+          },
+        ],
+      })}
+    />,
+  );
+  const summary = summaryOf(html);
+  assert.equal(visibleText(summary), "Editdocs/release.md+2−1");
+  assert.match(summary, /data-diff=""/);
+  assert.match(html, />Diff</);
+  assert.match(html, /aria-label="copy"/);
+});
+
+test("long tool output collapses after 20 lines with a Show all toggle", () => {
+  const thirtyFiveLines = Array.from({ length: 35 }, (_, i) => `line ${i + 1}`).join("\n");
+  const html = draw(
+    <ToolLine
+      item={call({ text: "Run full matrix" })}
+      result={answer({ text: "35 lines", detail: thirtyFiveLines })}
+    />,
+  );
+  assert.match(html, /Show all 35 lines/);
+  assert.match(html, /35 lines/);
+  assert.match(html, /line 14/);
+  assert.doesNotMatch(html, /line 35/);
+  assert.match(html, /\[&amp;::-webkit-details-marker\]:hidden/, "hides WebKit's native disclosure triangle");
+});
+
+test("single-line huge JSON output clamps by character count and says Show full output", () => {
+  const hugeLine = JSON.stringify({ payload: "x".repeat(4000) });
+  const html = draw(
+    <ToolLine
+      item={call({ toolName: "tracker:upsert_issue", text: "Sync issue" })}
+      result={answer({ text: hugeLine })}
+    />,
+  );
+  assert.match(html, /Show full output/);
+  assert.doesNotMatch(html, /Show all 1 lines/);
+  assert.doesNotMatch(html, new RegExp("x".repeat(2000)), "clamped preview omits the long tail");
 });
 
 /* ── how long it took ───────────────────────────────────────────────────── */
 
-test("a long call keeps its duration on hover instead of taking summary width", () => {
+test("a long call renders its duration inline on the collapsed row and in the hover title", () => {
   // Real history holds a single `Agent` call that ran for ninety-two minutes
-  // and rendered as an ordinary line with nothing to distinguish it.
+  // and rendered as an ordinary row with nothing to distinguish it.
   const html = draw(
     <ToolLine
       item={call({ timestamp: "2026-08-30T04:00:00Z" })}
@@ -153,28 +234,36 @@ test("a long call keeps its duration on hover instead of taking summary width", 
     />,
   );
   assert.match(html, /92m/);
-  assert.doesNotMatch(visibleText(summaryOf(html)), /92m/);
+  assert.match(visibleText(summaryOf(html)), /92m/);
 });
 
-test("seconds and minutes are both readable in the row tooltip", () => {
-  const html = draw(
+test("sub-second and multi-minute durations format cleanly on the row", () => {
+  const fast = draw(
+    <ToolLine
+      item={call({ timestamp: "2026-08-30T04:00:00.000Z" })}
+      result={answer({ timestamp: "2026-08-30T04:00:00.340Z" })}
+    />,
+  );
+  assert.match(visibleText(summaryOf(fast)), /340ms/);
+
+  const multi = draw(
     <ToolLine
       item={call({ timestamp: "2026-08-30T04:00:00Z" })}
       result={answer({ timestamp: "2026-08-30T04:01:32Z" })}
     />,
   );
-  assert.match(html, /1m32s/);
+  assert.match(visibleText(summaryOf(multi)), /1m32s/);
 });
 
-test("an ordinary quick call says nothing about time", () => {
-  // A column of `0s` and `1s` would bury the one row that is not ordinary.
+test("an instant call under 100ms stays quiet about duration", () => {
   const html = draw(
     <ToolLine
-      item={call({ timestamp: "2026-08-30T04:00:00Z" })}
-      result={answer({ timestamp: "2026-08-30T04:00:01Z" })}
+      item={call({ timestamp: "2026-08-30T04:00:00.000Z" })}
+      result={answer({ timestamp: "2026-08-30T04:00:00.045Z" })}
     />,
   );
   assert.doesNotMatch(html, /how long the call took/);
+  assert.doesNotMatch(visibleText(summaryOf(html)), /45ms/);
 });
 
 test("a row carries its absolute time on hover, which is flat mode's only anchor", () => {
@@ -506,16 +595,26 @@ test("a message the CLI wrote itself is not drawn as the model speaking", () => 
 
 /* ── nothing on a row may take the transcript sideways ──────────────────── */
 
-test("a long tool name stays on the icon tooltip instead of competing with the description", () => {
-  const name = "mcp__claude-in-chrome__list_connected_browsers";
-  const html = draw(<ToolLine item={call({ toolName: name, text: "List connected browsers" })} />);
-  assert.match(html, new RegExp(`title="${name}" role="img" aria-label="${name}"`));
-  assert.equal(visibleText(html), "⚙List connected browsers");
+test("MCP tool names split server and tool cleanly and stay bounded by truncation", () => {
+  const name = "droppen-agents:send_message";
+  const html = draw(
+    <ToolLine
+      item={call({
+        toolName: name,
+        text: "claude/a1b2c3d4-0000-4000-8000-000000000001",
+        detail: JSON.stringify({ message: "Verify release checklist" }),
+      })}
+    />,
+  );
+  const summary = summaryOf(html);
+  assert.match(summary, /text-faint">droppen-agents:<\/span><span>send_message<\/span>/);
+  assert.match(summary, /max-w-\[13rem\] shrink-0 truncate/, "long tool names truncate safely");
+  assert.match(visibleText(summary), /droppen-agents:send_messageVerify release checklist→ claude\/a1b2c3d4/);
 });
 
-test("short tool names also stay off the visible description line", () => {
+test("short tool names are visibly labelled beside their description", () => {
   const html = draw(<ToolLine item={call({ toolName: "Bash", text: "Run tests" })} />);
-  assert.equal(visibleText(html), "⚙Run tests");
+  assert.equal(visibleText(html), "BashRun tests");
   assert.match(html, /aria-label="Bash"/);
 });
 
@@ -591,6 +690,59 @@ test("the run a live turn is writing into stays open", () => {
 
 test("a run whose turn has ended is folded again", () => {
   assert.doesNotMatch(draw(<StepGroup items={steps(4)} base={0} />), /<details[^>]*\bopen=/);
+});
+
+test("a collapsed StepGroup surfaces overflow tool count, failed/rejected counts, and total duration", () => {
+  const groupItems: TranscriptItem[] = [
+    call({ toolName: "Read", toolUseId: "g1", text: "docs/a.md", timestamp: "2026-11-15T10:00:00Z" }),
+    answer({ resultOf: "g1", text: "ok", timestamp: "2026-11-15T10:00:01Z" }),
+    call({ toolName: "Grep", toolUseId: "g2", text: "foo", timestamp: "2026-11-15T10:00:02Z" }),
+    answer({ resultOf: "g2", text: "ok", timestamp: "2026-11-15T10:00:03Z" }),
+    call({ toolName: "Edit", toolUseId: "g3", text: "docs/a.md", timestamp: "2026-11-15T10:00:04Z" }),
+    answer({ resultOf: "g3", text: "ok", timestamp: "2026-11-15T10:00:05Z" }),
+    call({ toolName: "Bash", toolUseId: "g4", text: "smoke", timestamp: "2026-11-15T10:00:06Z" }),
+    answer({ resultOf: "g4", text: "Exit code: 1", isError: true, timestamp: "2026-11-15T10:00:07Z" }),
+    call({ toolName: "Write", toolUseId: "g5", text: "docs/b.md", timestamp: "2026-11-15T10:00:08Z" }),
+    answer({
+      resultOf: "g5",
+      text: "The user doesn't want to proceed with this tool use.",
+      isError: true,
+      timestamp: "2026-11-15T10:00:08.500Z",
+    }),
+  ];
+  const html = draw(<StepGroup items={groupItems} base={0} />);
+  const summary = summaryOf(html);
+  assert.match(summary, /5 steps/);
+  assert.match(summary, /\+2/, "shows +N when more than 3 distinct tool types are present");
+  assert.match(summary, /1 failed/);
+  assert.match(summary, /1 rejected/);
+  assert.match(summary, /8\.5s/);
+  assert.match(summary, /title="Read ×1 · Grep ×1 · Edit ×1 · Bash ×1 · Write ×1"/, "hover title lists every tool without +N truncation");
+  assert.match(html, /<summary[^>]*border-l-2 border-danger/);
+  assert.match(html, /<summary[^>]*\[&amp;::-webkit-details-marker\]:hidden/);
+});
+
+test("StepGroup falls back to PairingContext when a tool result landed outside the group", () => {
+  const groupCalls: TranscriptItem[] = [
+    call({ toolName: "Read", toolUseId: "p1", text: "a.ts", timestamp: "2026-11-15T10:00:00Z" }),
+    call({ toolName: "Bash", toolUseId: "p2", text: "test", timestamp: "2026-11-15T10:00:01Z" }),
+    call({ toolName: "Edit", toolUseId: "p3", text: "b.ts", timestamp: "2026-11-15T10:00:02Z" }),
+  ];
+  const outsideResult = answer({
+    resultOf: "p2",
+    text: "Exit code: 1",
+    isError: true,
+    timestamp: "2026-11-15T10:00:05Z",
+  });
+  const pairing = pairToolResults([...groupCalls, outsideResult]);
+  const html = draw(
+    <PairingContext.Provider value={pairing}>
+      <StepGroup items={groupCalls} base={0} />
+    </PairingContext.Provider>,
+  );
+  const summary = summaryOf(html);
+  assert.match(summary, /1 failed/);
+  assert.match(summary, /5\.0s/);
 });
 
 /* ── words Droppen put in the user's place ─────────────────────────────── */

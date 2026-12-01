@@ -22,7 +22,7 @@ export const LINE_DIFF_CELL_LIMIT = 250_000;
 export const DIFF_MAX_ROWS = 400;
 
 /** Tools whose calls are worth rendering as a diff rather than a blob. */
-export const DIFF_TOOLS: ReadonlySet<string> = new Set(["Edit", "MultiEdit", "Write"]);
+export const DIFF_TOOLS: ReadonlySet<string> = new Set(["Edit", "edit", "MultiEdit", "Write"]);
 
 /**
  * Empty text is zero lines, not one blank one — otherwise creating a file
@@ -167,7 +167,7 @@ export function editsFromDetail(toolName: string, detail: string | null): EditPa
   if (detail === null || detail === "") return null;
   if (toolName === "Write") return [{ old: "", new: detail }];
   if (toolName === "MultiEdit") return parseMultiEditDetail(detail);
-  if (toolName === "Edit") {
+  if (toolName === "Edit" || toolName === "edit") {
     const pair = parseNaiveEditDetail(detail);
     return pair ? [pair] : null;
   }

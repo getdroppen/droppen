@@ -3,7 +3,7 @@
  * tool call with its own transcript under it.
  */
 import { useQuery } from "@tanstack/react-query";
-import { CaretRightIcon } from "@phosphor-icons/react";
+import { CaretRightIcon, ProhibitIcon, XCircleIcon } from "@phosphor-icons/react";
 import { memo, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { ApiError, errorText } from "@/api/errors";
@@ -25,6 +25,7 @@ import { mq } from "@/lib/machines/query";
 import { MessageHead, ROLE_STYLE } from "@/features/sessions/bubble-run";
 import { SystemLine } from "@/features/sessions/system-line";
 import { DetailPre, ToolLine } from "@/features/sessions/tool-line";
+import { classifyToolStatus, formatToolDuration } from "@/features/sessions/tool-meta";
 import {
   BubbleModelContext,
   InBubbleContext,
@@ -75,21 +76,54 @@ export const StepGroup = memo(function StepGroup({
     el.addEventListener(OPEN_FOLD_EVENT, onOpenFold);
     return () => el.removeEventListener(OPEN_FOLD_EVENT, onOpenFold);
   }, []);
+  const parentPairing = useContext(PairingContext);
+  const groupPairing = useMemo(() => pairToolResults(items), [items]);
   const counts = new Map<string, number>();
   // The same rule the fold threshold used, so a group can no longer collapse on
   // one count and then announce another.
   const steps = countSteps(items);
+  let failedCount = 0;
+  let rejectedCount = 0;
+  let minMs = Number.POSITIVE_INFINITY;
+  let maxMs = Number.NEGATIVE_INFINITY;
+  const recordTs = (ts: string | null | undefined) => {
+    if (!ts) return;
+    const ms = Date.parse(ts);
+    if (Number.isNaN(ms)) return;
+    if (ms < minMs) minMs = ms;
+    if (ms > maxMs) maxMs = ms;
+  };
   for (const item of items) {
+    recordTs(item.timestamp);
+    if (item.kind === "tool_use") {
+      const result = item.toolUseId
+        ? (groupPairing.resultFor.get(item.toolUseId) ?? parentPairing.resultFor.get(item.toolUseId))
+        : undefined;
+      recordTs(result?.timestamp);
+      const status = classifyToolStatus(item, result, false);
+      if (status.kind === "failed") failedCount++;
+      else if (status.kind === "rejected") rejectedCount++;
+    } else if (item.kind === "tool_result" && !groupPairing.consumed.has(item)) {
+      const status = classifyToolStatus(item, undefined, false);
+      if (status.kind === "failed") failedCount++;
+      else if (status.kind === "rejected") rejectedCount++;
+    }
     if (foldClassOf(item) !== "step") continue;
     const key = item.kind === "thinking" ? t("thinking") : (item.toolName ?? t("tool"));
     counts.set(key, (counts.get(key) ?? 0) + 1);
   }
-  const summary = [...counts.entries()]
-    .sort((a, b) => b[1] - a[1])
+  const sortedTools = [...counts.entries()].sort((a, b) => b[1] - a[1]);
+  const fullSummary = sortedTools.map(([name, n]) => `${name} ×${n}`).join(" · ");
+  const topSummary = sortedTools
     .slice(0, 3)
     .map(([name, n]) => `${name} ×${n}`)
     .join(" · ");
-  const hasError = items.some((i) => i.isError);
+  const extraTools = Math.max(0, sortedTools.length - 3);
+  const summary = extraTools > 0 ? `${topSummary} · +${extraTools}` : topSummary;
+  const groupDuration = formatToolDuration(
+    Number.isFinite(minMs) && Number.isFinite(maxMs) && maxMs >= minMs ? maxMs - minMs : null,
+  );
+  const summarySignal = failedCount > 0 ? "failed" : rejectedCount > 0 ? "rejected" : undefined;
   // 01, 02, … for the rows a reader sees: calls and thinking, not the results
   // that fold into their call.
   let counter = 0;
@@ -103,21 +137,45 @@ export const StepGroup = memo(function StepGroup({
       onToggle={(e) => setOpen(e.currentTarget.open)}
     >
       <summary
+        data-signal={summarySignal}
         onClick={() => {
           openedByHand.current = true;
         }}
         className={cn(
-          "flex h-6.5 cursor-pointer list-none items-center gap-2 font-mono text-2xs hover:bg-hover",
+          "flex min-h-6.5 cursor-pointer list-none items-center gap-2 py-1 font-mono text-2xs hover:bg-hover [&::-webkit-details-marker]:hidden",
           inBubble ? "-mx-1 px-1" : "px-4",
+          failedCount > 0
+            ? "border-l-2 border-danger"
+            : rejectedCount > 0
+              ? "border-l-2 border-warn-fg"
+              : null,
         )}
       >
         <CaretRightIcon className="size-3 shrink-0 text-faint group-open/steps:rotate-90" />
         <span data-label="" className="label-caps shrink-0 text-[10px] text-fg">{t("{{n}} steps", { n: steps })}</span>
-        <span className="truncate text-muted">{summary}</span>
-        {hasError && (
-          <span data-signal="failed" className="shrink-0 text-danger" title={t("contains a failed tool call")} aria-label={t("contains a failed tool call")}>
-            ✗
+        <span className="min-w-0 truncate text-muted" title={fullSummary}>{summary}</span>
+        {failedCount > 0 && (
+          <span
+            data-signal="failed"
+            className="inline-flex shrink-0 items-center gap-1 tabular-nums text-danger"
+            title={t("contains a failed tool call")}
+          >
+            <XCircleIcon aria-hidden="true" className="size-3 shrink-0" />
+            <span>{t("{{n}} failed", { n: failedCount })}</span>
           </span>
+        )}
+        {rejectedCount > 0 && (
+          <span
+            data-signal="rejected"
+            className="inline-flex shrink-0 items-center gap-1 tabular-nums text-warn-fg"
+            title={t("contains a rejected tool call")}
+          >
+            <ProhibitIcon aria-hidden="true" className="size-3 shrink-0" />
+            <span>{t("{{n}} rejected", { n: rejectedCount })}</span>
+          </span>
+        )}
+        {groupDuration && (
+          <span className="ml-auto shrink-0 tabular-nums text-faint">{groupDuration}</span>
         )}
       </summary>
       <div className={cn("mb-2 border-l border-border pl-2.5", inBubble ? "ml-1.5" : "mr-4 ml-[22px]")}>

@@ -18,7 +18,7 @@
  *   --theme <t>          light | dark | both (default both)
  *   --viewport <v>       desktop | mobile | both (default both)
  *   --channel <name>     Playwright browser channel, e.g. chrome (default: bundled Chromium)
- *   --fixture <f>        settings | devices | agents | new-chat | cloud-bar | connection-log | session-opening | no-copy | session-from-copy | welcome | desktop-app | updates | session-list | acp-permission | both (default both: every fixture)
+ *   --fixture <f>        settings | devices | agents | new-chat | cloud-bar | connection-log | session-opening | no-copy | session-from-copy | welcome | desktop-app | updates | session-list | acp-permission | tool-use | both (default both: every fixture)
  *   --url <url>          skip the fixture and audit a running page
  *   --check              exit 1 if any target invariant fails
  *   --no-screenshots     skip writing PNG screenshots (all measurements and checks still run)
@@ -86,6 +86,7 @@ const runDesktopApp = which === "both" || which === "desktop-app";
 const runSessionList = which === "both" || which === "session-list";
 const runUpdates = which === "both" || which === "updates";
 const runAcpPermission = which === "both" || which === "acp-permission";
+const runToolUse = which === "both" || which === "tool-use";
 
 await fs.mkdir(out, { recursive: true });
 
@@ -2138,6 +2139,123 @@ async function auditAcpPermission(theme, view, context) {
   await page.close();
 }
 
+/**
+ * Synthetic transcript tool-use rows (`?fixture=tool-use`): collapsed and
+ * expanded StepGroups, MCP/Claude/Codex/ACP tool shapes, diff stats, durations,
+ * failure/rejection/running/background states, and collapsible long output.
+ * Runs V1–V5 (square corners, no drop shadows, hairline borders, signal-gated
+ * colour) and overflow checks on both collapsed and expanded states.
+ */
+async function auditToolUse(theme, view, context) {
+  const page = await context.newPage();
+  const fail = (id, actual, expected) => failures.push({ theme, viewport: view.name, fixture: "tool-use", id, actual, expected });
+
+  const inspect = () =>
+    page.evaluate(() => {
+      const root = document.querySelector("[data-fixture-root]") ?? document.body;
+      const probe = document.body.appendChild(document.createElement("span"));
+      const tokens = new Set(
+        ["bg", "panel", "raised", "hover", "border", "border-strong", "fg", "muted", "faint", "mark"].map((name) => {
+          probe.style.color = `var(--color-${name})`;
+          return /rgba?\(([\d.]+), ([\d.]+), ([\d.]+)/.exec(getComputedStyle(probe).color)?.slice(1, 4).join(",") ?? "";
+        }),
+      );
+      probe.remove();
+      const gray = (c) => {
+        const m = /rgba?\(([\d.]+), ([\d.]+), ([\d.]+)(?:, ([\d.]+))?\)/.exec(c);
+        if (!m || (m[4] !== undefined && Number(m[4]) === 0)) return true;
+        const [r, g, b] = [Number(m[1]), Number(m[2]), Number(m[3])];
+        return Math.max(r, g, b) - Math.min(r, g, b) < 3 || tokens.has(`${m[1]},${m[2]},${m[3]}`);
+      };
+      const allowedColor = (e) =>
+        Boolean(e.closest("[data-signal],[data-edge],[data-activity],[data-unread],[data-pane-state],[data-diff],[data-allow-color]"));
+      const all = [root, ...root.querySelectorAll("*")].filter((e) => {
+        const r = e.getBoundingClientRect();
+        return r.width > 0 && r.height > 0;
+      });
+      const invalidRadiusShadow = all
+        .filter((e) => !e.closest("[data-shape]"))
+        .map((e) => {
+          const s = getComputedStyle(e);
+          return { tag: e.tagName, text: (e.textContent ?? "").trim().slice(0, 32), radius: s.borderRadius, shadow: s.boxShadow };
+        })
+        .filter((x) => parseFloat(x.radius) > 0 || (x.shadow !== "none" && !/inset/.test(x.shadow) && !/0px 0px 0px 0px/.test(x.shadow)));
+      const invalidBorderW = all
+        .map((e) => {
+          const s = getComputedStyle(e);
+          const widths = [s.borderTopWidth, s.borderRightWidth, s.borderBottomWidth, s.borderLeftWidth].map((w) => parseFloat(w) || 0);
+          const maxW = Math.max(...widths);
+          return { tag: e.tagName, maxW, leftW: widths[3], signal: Boolean(e.closest("[data-signal],[data-edge]")) };
+        })
+        .filter((x) => x.maxW > 2 || (x.maxW === 2 && !x.signal));
+      const invalidColor = all
+        .filter((e) => !allowedColor(e))
+        .filter((e) => {
+          const s = getComputedStyle(e);
+          return !gray(s.color) || !gray(s.backgroundColor) || !gray(s.borderTopColor) || !gray(s.borderLeftColor);
+        })
+        .map((e) => {
+          const s = getComputedStyle(e);
+          return { tag: e.tagName, text: (e.textContent ?? "").trim().slice(0, 32), color: s.color, bg: s.backgroundColor, borderL: s.borderLeftColor };
+        });
+      return {
+        height: Math.ceil(root.getBoundingClientRect().height),
+        overflow: { doc: document.documentElement.scrollWidth, win: window.innerWidth },
+        invalidRadiusShadow,
+        invalidBorderW,
+        invalidColor,
+      };
+    });
+
+  const fitViewport = async () => {
+    const tall = await page.evaluate(() => Math.ceil(document.querySelector("[data-fixture-root]")?.getBoundingClientRect().height ?? 0));
+    await page.setViewportSize({ width: view.width, height: Math.max(view.height, tall + 16) });
+    await page.waitForTimeout(150);
+  };
+
+  for (const lang of ["en", "zh-CN"]) {
+    await page.setViewportSize({ width: view.width, height: view.height });
+    await page.goto(`${base}ui-audit/index.html?fixture=tool-use&lang=${lang}&theme=${theme}`);
+    await page.evaluate(() => document.fonts.ready);
+    await page.waitForSelector("[data-fixture-root]");
+    await fitViewport();
+    const overview = await inspect();
+    const tag = lang === "en" ? "" : `-${lang}`;
+    await snap(page, { path: `${out}/tool-use${tag}-${theme}-${view.name}.png`, animations: "disabled" });
+    results.push({ mode: "tool-use", state: "overview", lang, theme, viewport: view.name, ...overview });
+
+    const where = { lang, state: "overview" };
+    if (overview.overflow.doc > overview.overflow.win + 1) fail("tool-use.overflow", { ...where, ...overview.overflow }, "no horizontal overflow");
+    if (overview.invalidRadiusShadow.length) fail("tool-use.radius-shadow", { ...where, items: overview.invalidRadiusShadow.slice(0, 5) }, "V1/V2: square corners, no drop shadows");
+    if (overview.invalidBorderW.length) fail("tool-use.border-width", { ...where, items: overview.invalidBorderW.slice(0, 5) }, "V3: 1px borders (2px only for signals)");
+    if (overview.invalidColor.length) fail("tool-use.color", { ...where, items: overview.invalidColor.slice(0, 5) }, "V4/V5: non-gray colour only inside signal/diff markers");
+
+    if (lang === "en") {
+      // Open representative rows: MCP legacy fallback (data-ti=100), Edit diff (data-ti=112), Failed Bash (data-ti=120), Long output standalone.
+      for (const sel of [
+        '[data-ti="100"] details > summary',
+        '[data-ti="112"] details > summary',
+        '[data-ti="120"] details > summary',
+        '[data-tool-case="long-output"] details > summary',
+      ]) {
+        const loc = page.locator(sel).first();
+        if ((await loc.count()) > 0) await loc.click();
+      }
+      await page.waitForTimeout(150);
+      await fitViewport();
+      const expanded = await inspect();
+      await snap(page, { path: `${out}/tool-use-expanded-${theme}-${view.name}.png`, animations: "disabled" });
+      results.push({ mode: "tool-use", state: "expanded", lang, theme, viewport: view.name, ...expanded });
+      const whereExp = { lang, state: "expanded" };
+      if (expanded.overflow.doc > expanded.overflow.win + 1) fail("tool-use.expanded-overflow", { ...whereExp, ...expanded.overflow }, "no horizontal overflow");
+      if (expanded.invalidRadiusShadow.length) fail("tool-use.expanded-radius-shadow", { ...whereExp, items: expanded.invalidRadiusShadow.slice(0, 5) }, "V1/V2: square corners, no drop shadows");
+      if (expanded.invalidBorderW.length) fail("tool-use.expanded-border-width", { ...whereExp, items: expanded.invalidBorderW.slice(0, 5) }, "V3: 1px borders (2px only for signals)");
+      if (expanded.invalidColor.length) fail("tool-use.expanded-color", { ...whereExp, items: expanded.invalidColor.slice(0, 5) }, "V4/V5: non-gray colour only inside signal/diff markers");
+    }
+  }
+  await page.close();
+}
+
 try {
   if (liveUrl) {
     for (const view of views) await auditLive(view);
@@ -2168,6 +2286,7 @@ try {
             if (runSessionList) await auditSessionList(theme, view, context);
             if (runUpdates) await auditUpdates(theme, view, context);
             if (runAcpPermission) await auditAcpPermission(theme, view, context);
+            if (runToolUse) await auditToolUse(theme, view, context);
           } finally {
             await context.close();
           }
