@@ -20,6 +20,8 @@
 //! The managed binary stays `<data>/bin/remote-hand-server`; the launchd jobs,
 //! systemd units, the `up` supervisor, self-upgrade and the `.prev`/`.bad`
 //! rollback ladder all keep that name. `droppen` there is only a link to it.
+//! So the server `droppen up` starts runs under the old name, and `up` says
+//! which name it was run as in [`RUN_AS_ENV`] instead.
 //!
 //! [`droppen_path`] is the other half: the path a person on this device types
 //! to run this server, which the web app shows in the commands it asks people
@@ -36,6 +38,13 @@ pub const DROPPEN: &str = "droppen";
 pub const DROPPEN_SERVER: &str = "droppen-server";
 /// The name the installer and supervisor manage.
 pub const LEGACY_COMMAND: &str = "remote-hand-server";
+
+/// What `up` sets on the server it starts when it was run as `droppen` or
+/// `droppen-server`: that server runs from `<data>/bin/remote-hand-server`, so
+/// its own `argv[0]` is the old name whatever a person typed. Read only under
+/// that name ([`Name::from_argv0_and_run_as`]), and never handed on to what
+/// the server starts ([`crate::process_env::clean_env`]).
+pub const RUN_AS_ENV: &str = "DROPPEN_RUN_AS";
 
 /// Which name this process was started under.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -61,10 +70,34 @@ impl Name {
         }
     }
 
-    /// This process's name, read from `argv[0]` once.
+    /// [`Name::from_argv0`], unless `argv[0]` is the old name itself and
+    /// `run_as` ([`RUN_AS_ENV`]) names `droppen` or `droppen-server`: then that
+    /// one. Any other `run_as` is ignored.
+    pub fn from_argv0_and_run_as(argv0: Option<&OsStr>, run_as: Option<&str>) -> Self {
+        let base = argv0.and_then(|arg| Path::new(arg).file_name()).and_then(OsStr::to_str);
+        let legacy = base.is_some_and(|base| base.eq_ignore_ascii_case(LEGACY_COMMAND));
+        match run_as {
+            Some(DROPPEN) if legacy => Self::Droppen,
+            Some(DROPPEN_SERVER) if legacy => Self::Server,
+            _ => Self::from_argv0(argv0),
+        }
+    }
+
+    /// This process's name, read from `argv[0]` (and [`RUN_AS_ENV`]) once.
     pub fn invoked() -> Self {
         static NAME: OnceLock<Name> = OnceLock::new();
-        *NAME.get_or_init(|| Self::from_argv0(std::env::args_os().next().as_deref()))
+        *NAME.get_or_init(|| {
+            Self::from_argv0_and_run_as(std::env::args_os().next().as_deref(), crate::env::var(RUN_AS_ENV).as_deref())
+        })
+    }
+
+    /// What `up` run under this name sets as [`RUN_AS_ENV`] on its server:
+    /// nothing under the old name, whose server says it as it always did.
+    pub fn run_as(self) -> Option<&'static str> {
+        match self {
+            Self::Legacy => None,
+            name => Some(name.command()),
+        }
     }
 
     /// The command a person types: `droppen` or `remote-hand-server`.
@@ -230,6 +263,33 @@ mod tests {
             assert_eq!(Name::from_argv0(Some(OsStr::new(argv0))), Name::Legacy, "{argv0}");
         }
         assert_eq!(Name::from_argv0(None), Name::Legacy);
+    }
+
+    /// The server `up` starts runs from `<data>/bin/remote-hand-server`: the
+    /// name `up` was run as comes in `DROPPEN_RUN_AS`, honoured only under the
+    /// old name, and only for the two names it can be.
+    #[test]
+    fn under_the_old_name_run_as_says_the_name_up_was_run_as() {
+        let installed = Some(OsStr::new("/home/a/.local/share/remote-hand/bin/remote-hand-server"));
+        assert_eq!(Name::from_argv0_and_run_as(installed, Some("droppen")), Name::Droppen);
+        assert_eq!(Name::from_argv0_and_run_as(installed, Some("droppen-server")), Name::Server);
+        for ignored in [None, Some(""), Some("remote-hand-server"), Some("Droppen"), Some("droppen up"), Some("sh")] {
+            assert_eq!(Name::from_argv0_and_run_as(installed, ignored), Name::Legacy, "{ignored:?}");
+        }
+        // Only under the old name: argv[0] says it everywhere else.
+        assert_eq!(Name::from_argv0_and_run_as(Some(OsStr::new("droppen")), Some("droppen-server")), Name::Droppen);
+        assert_eq!(Name::from_argv0_and_run_as(Some(OsStr::new("droppen-server")), Some("droppen")), Name::Server);
+        for argv0 in ["/w/target/debug/deps/droppen_server-1a2b", "remote-hand-server.prev", ""] {
+            assert_eq!(Name::from_argv0_and_run_as(Some(OsStr::new(argv0)), Some("droppen")), Name::Legacy, "{argv0}");
+        }
+        assert_eq!(Name::from_argv0_and_run_as(None, Some("droppen")), Name::Legacy);
+    }
+
+    #[test]
+    fn up_hands_on_the_new_names_only() {
+        assert_eq!(Name::Droppen.run_as(), Some("droppen"));
+        assert_eq!(Name::Server.run_as(), Some("droppen-server"));
+        assert_eq!(Name::Legacy.run_as(), None, "under the old name its server is started as it always was");
     }
 
     #[test]

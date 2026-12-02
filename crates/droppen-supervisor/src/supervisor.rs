@@ -423,13 +423,21 @@ impl BinStore {
 fn spawn(exe: &Path, args: &[String]) -> io::Result<i32> {
     use std::os::unix::process::CommandExt;
 
-    let child = std::process::Command::new(exe)
+    let mut command = std::process::Command::new(exe);
+    command
         .args(args)
         // How the server knows it may restart itself; see
         // [`crate::selfupdate::SUPERVISED_ENV`].
         .env(selfupdate::SUPERVISED_ENV, "1")
-        .process_group(0)
-        .spawn()?;
+        .process_group(0);
+    // The name this `up` was run as, for the commands its server suggests:
+    // the server runs from `<data>/bin/remote-hand-server`, whose own name is
+    // the old one. Nothing under the old name, so a service starts its server
+    // exactly as before. Its `argv` stays as it is: `ps` shows what runs.
+    if let Some(name) = droppen_base::program::Name::invoked().run_as() {
+        command.env(droppen_base::program::RUN_AS_ENV, name);
+    }
+    let child = command.spawn()?;
     let pid = child.id() as i32;
     // Deliberately not `wait`ed on through this handle: the loop reaps with
     // `waitpid(-1)`, which would race with `Child::wait` over the same status.

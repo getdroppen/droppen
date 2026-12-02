@@ -41,9 +41,11 @@ const CODEX_THREAD: &str = "0199c1a1-2b3c-4d5e-8f60-112233445566";
 
 /// What the server is started with on top of this process' environment: the
 /// variables an agent harness or a user's shell leaves behind, credentials
-/// included. The scrub every child gets ([`claude_env`] / [`clean_env`]) drops
-/// the `CLAUDE*` and `ANTHROPIC_*` ones.
-const PLANTED: [(&str, &str); 7] = [
+/// included, and the name an `up` run as `droppen` hands its server. The
+/// scrub every child gets ([`claude_env`] / [`clean_env`]) drops the
+/// `CLAUDE*` and `ANTHROPIC_*` ones and `DROPPEN_RUN_AS`.
+const PLANTED: [(&str, &str); 8] = [
+    ("DROPPEN_RUN_AS", "droppen"),
     ("CLAUDECODE", "1"),
     ("CLAUDE_CODE_ENTRYPOINT", "planted"),
     ("CLAUDE_CONFIG_DIR", "/planted/claude"),
