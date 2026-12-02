@@ -737,6 +737,161 @@ async fn a_usage_login_for_an_unknown_account_is_a_404() {
     server.stop().await;
 }
 
+/// M1 + M2: starting a usage login holds `ProbeLock` until its terminal exits,
+/// reopening after closing/abandoning the dialog kills and replaces the prior
+/// login terminal instead of dead-ending on 409, killing the terminal releases
+/// the lock immediately, and calling `usage-verify` while the login terminal is
+/// still alive returns an actionable 409 rather than `loggedIn: false`.
+#[tokio::test]
+async fn usage_login_holds_probe_lock_replaces_abandoned_dialog_and_releases_on_kill() {
+    use droppen_accounts::quota::readings::{probe_lock_path, ProbeLock};
+
+    let server = start().await;
+    let account = post(
+        &server,
+        "/api/accounts",
+        json!({ "label": "Reopen", "kind": "oauth_token", "secret": token() }),
+        201,
+    )
+    .await;
+    let id = account["id"].as_str().expect("id").to_string();
+    let config_dir = data_dir(&server).join("accounts").join(&id).join("claude");
+    let lock_path = probe_lock_path(&config_dir);
+
+    // 1. Open dialog: login terminal starts and holds ProbeLock.
+    let first = post(&server, &format!("/api/accounts/{id}/usage-login"), json!({}), 201).await;
+    let tid1 = first["terminalId"].as_str().expect("terminalId").to_string();
+    wait_for_terminals(&server, "listed first login terminal", |list| lists_terminal(list, &tid1)).await;
+    assert!(
+        ProbeLock::try_acquire(&lock_path).expect("lockable").is_none(),
+        "live usage-login terminal must hold ProbeLock"
+    );
+
+    // 2. Abandoned dialog reopened without killing tid1 first: server replaces
+    //    tid1 cleanly with tid2 instead of returning 409.
+    let second = post(&server, &format!("/api/accounts/{id}/usage-login"), json!({}), 201).await;
+    let tid2 = second["terminalId"].as_str().expect("terminalId").to_string();
+    assert_ne!(tid2, tid1, "reopening spawns a fresh login terminal");
+    wait_for_terminals(&server, "replaced tid1 with tid2", |list| {
+        !lists_terminal(list, &tid1) && lists_terminal(list, &tid2)
+    })
+    .await;
+    assert!(
+        ProbeLock::try_acquire(&lock_path).expect("lockable").is_none(),
+        "replacement login terminal must hold ProbeLock"
+    );
+
+    // 3. Verify while the login terminal is still running answers 409 busy
+    //    (naming the login terminal), not a misleading 200 `{loggedIn: false}`.
+    let (v_status, v_body) = server.json("POST", &format!("/api/accounts/{id}/usage-verify"), &json!({})).await;
+    assert_eq!(v_status, 409, "verify while login terminal alive must report 409 busy: {v_body}");
+    assert!(
+        v_body.contains("login terminal is still running"),
+        "verify 409 explains what holds the lock: {v_body}"
+    );
+
+    // 4. Closing the dialog kills its terminal and releases ProbeLock right away.
+    let (del_status, del_body) = server.request("DELETE", &format!("/api/terminals/{tid2}"), &[], &[]).await;
+    assert_eq!(del_status, 200, "DELETE terminal -> {del_status}: {del_body}");
+    assert!(
+        ProbeLock::try_acquire(&lock_path).expect("lockable").is_some(),
+        "killing the login terminal releases ProbeLock immediately"
+    );
+
+    server.stop().await;
+}
+
+/// M1 + L6: when a background probe (not our own login terminal) holds the
+/// account's `ProbeLock` past `LOGIN_LOCK_WAIT`, `POST usage-login` returns an
+/// actionable 409 naming the probe, and retrying once the lock frees succeeds.
+#[tokio::test]
+async fn usage_login_returns_actionable_409_when_probe_holds_lock_and_retries_cleanly() {
+    use droppen_accounts::quota::readings::{probe_lock_path, ProbeLock};
+
+    let server = start().await;
+    let account = post(
+        &server,
+        "/api/accounts",
+        json!({ "label": "Busy", "kind": "oauth_token", "secret": token() }),
+        201,
+    )
+    .await;
+    let id = account["id"].as_str().expect("id").to_string();
+    let config_dir = data_dir(&server).join("accounts").join(&id).join("claude");
+    std::fs::create_dir_all(&config_dir).expect("config dir");
+    let lock_path = probe_lock_path(&config_dir);
+
+    // Hold ProbeLock as if a long `/usage` probe were in flight.
+    let held = ProbeLock::try_acquire(&lock_path).expect("lockable").expect("free");
+    let (status, body) = server.json("POST", &format!("/api/accounts/{id}/usage-login"), &json!({})).await;
+    assert_eq!(status, 409, "held probe lock yields 409: {body}");
+    assert!(body.contains("probe"), "409 names what holds the lock: {body}");
+    assert!(body.contains("try again"), "409 tells the user to retry: {body}");
+    drop(held);
+
+    // Retrying once the probe releases the lock succeeds.
+    let started = post(&server, &format!("/api/accounts/{id}/usage-login"), json!({}), 201).await;
+    let tid = started["terminalId"].as_str().expect("terminalId");
+    let (del_status, _) = server.request("DELETE", &format!("/api/terminals/{tid}"), &[], &[]).await;
+    assert_eq!(del_status, 200);
+
+    server.stop().await;
+}
+
+/// M1: an abandoned login terminal that is never closed by the browser is
+/// reaped automatically once `UsageLogins`'s timeout elapses, releasing
+/// `ProbeLock` so background probes and future logins are never wedged.
+#[tokio::test]
+async fn dangling_usage_login_is_reaped_on_timeout_and_releases_probe_lock() {
+    use droppen_accounts::login::Logins;
+    use droppen_accounts::quota::readings::{probe_lock_path, ProbeLock};
+    use droppen_accounts::store::AccountsStore;
+    use droppen_provider_claude_code::usage_login::{start as start_login, UsageLogins};
+
+    let server = start().await;
+    let created = post(
+        &server,
+        "/api/accounts",
+        json!({ "label": "Dangling", "kind": "oauth_token", "secret": token() }),
+        201,
+    )
+    .await;
+    let id = created["id"].as_str().expect("id").to_string();
+
+    let paths = std::sync::Arc::new(Paths::new(server.home.clone()));
+    let accounts = AccountsStore::new(paths, Logins::stand_ins());
+    let account = accounts.get(&id).await.expect("stored account");
+    let config_dir = accounts.usage_config_dir(&id).expect("config dir");
+    let lock_path = probe_lock_path(&config_dir);
+
+    let logins = UsageLogins::with_timeout(Duration::from_millis(300));
+    let started = start_login(&accounts, &server.terminals(), &logins, &account)
+        .await
+        .expect("start dangling login");
+    assert!(logins.has_active(&id));
+    assert!(
+        ProbeLock::try_acquire(&lock_path).expect("lockable").is_none(),
+        "dangling login holds ProbeLock while alive"
+    );
+
+    // Without any client DELETE, the dangling-login timer kills the terminal
+    // and releases ProbeLock.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        if !logins.has_active(&id) && ProbeLock::try_acquire(&lock_path).expect("lockable").is_some() {
+            break;
+        }
+        assert!(Instant::now() < deadline, "dangling login terminal was never reaped");
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    wait_for_terminals(&server, "reaped dangling login terminal", |list| {
+        !lists_terminal(list, &started.terminal_id)
+    })
+    .await;
+
+    server.stop().await;
+}
+
 fn uuid() -> String {
     "11111111-2222-4333-8444-555555555555".to_string()
 }

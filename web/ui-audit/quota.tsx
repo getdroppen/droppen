@@ -17,22 +17,22 @@
  */
 import "@/index.css";
 import { IconContext } from "@phosphor-icons/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { createMemoryHistory, createRootRoute, createRouter, RouterContextProvider } from "@tanstack/react-router";
 import { createRoot } from "react-dom/client";
 import { useTranslation } from "react-i18next";
-import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
 import { ClaudeQuotaOverview, QuotaGauges } from "@/features/accounts/quota-bits";
 import {
-  accountKindLabel,
   accountUsageState,
   activeWindows,
   usageNotice,
+  type Account,
   type AccountQuota,
   type ClaudeQuota,
   type QuotaWindow,
 } from "@/features/accounts/use-accounts";
-import { SettingsNote, SettingsSection } from "@/features/settings/layout";
+import { AccountRow } from "@/features/settings/accounts-section";
+import { SettingsSection } from "@/features/settings/layout";
 import { applyLanguage, type LanguagePref } from "@/i18n";
 import { ICON_CONTEXT } from "@/lib/icon";
 import { MachineProvider } from "@/lib/machines/context";
@@ -122,55 +122,69 @@ const ACCOUNTS: AccountQuota[] = [
   },
 ];
 
+function toStoredAccount(a: AccountQuota): Account {
+  return {
+    id: a.id,
+    label: a.label,
+    kind: a.kind,
+    provider: "claude",
+    email: a.email,
+    usageEnabled: a.usageEnabled,
+    rotation: true,
+    rest: [],
+    createdAt: "2026-10-01T00:00:00.000Z",
+    updatedAt: "2026-10-01T00:00:00.000Z",
+  };
+}
+
 function QuotaFixture() {
   const { t } = useTranslation();
   return (
-    <div data-fixture-root="" className="@container/settings mx-auto max-w-3xl bg-bg p-4">
-      <div className="grid grid-cols-1 gap-4 @min-[44rem]/settings:grid-cols-[20rem_minmax(0,1fr)]">
+    <div data-fixture-root="" className="@container/settings mx-auto max-w-4xl bg-bg p-4">
+      <div className="grid grid-cols-1 gap-4 @min-[48rem]/settings:grid-cols-[20rem_minmax(0,1fr)]">
         <section data-audit-row="composer-popover" className="flex flex-col gap-2">
           <div className="font-mono text-2xs text-muted">Composer quota popover</div>
           <div className="w-80 max-w-full border border-border bg-bg p-2">
             <ClaudeQuotaOverview local={LOCAL_QUOTA} accounts={ACCOUNTS} accountId="acc-alpha" />
           </div>
+          <div className="font-mono text-2xs text-muted">Toolbar gauges</div>
+          <div className="flex flex-col gap-1 border border-border p-2">
+            {ACCOUNTS.map((a) => {
+              const live = activeWindows(a.windows);
+              return (
+                <div key={a.id} className="flex items-center gap-2">
+                  <span className="w-12 shrink-0 font-mono text-2xs text-muted">{a.label}</span>
+                  {live.length > 0 ? (
+                    <QuotaGauges windows={live} />
+                  ) : (
+                    <span className="font-mono text-[9px] leading-none text-faint">{t("no current data")}</span>
+                  )}
+                </div>
+              );
+            })}
+          </div>
         </section>
 
         <section data-audit-row="settings-accounts" className="flex flex-col gap-3">
-          <div className="font-mono text-2xs text-muted">Toolbar gauges &amp; Settings notices</div>
-          <div className="flex flex-col gap-1.5 border border-border p-2.5">
+          <div className="font-mono text-2xs text-muted">Settings account rows</div>
+          <div className="border border-border px-2.5 py-1">
             {ACCOUNTS.map((a) => {
               const live = activeWindows(a.windows);
               const usage = accountUsageState(a.kind, a.usageEnabled, a.error);
               const notice = usageNotice(usage, a.updatedAt, live.length > 0);
               return (
-                <div
-                  key={a.id}
-                  data-audit-account={a.id}
-                  className="flex flex-wrap items-center gap-2 border-b border-border py-1.5 last:border-b-0"
-                >
-                  <span className="font-mono text-2xs font-medium text-fg">{a.label}</span>
-                  <Badge variant="outline">{accountKindLabel(a.kind)}</Badge>
-                  <div className="flex items-center gap-1.5">
-                    {live.length > 0 ? (
-                      <QuotaGauges windows={live} />
-                    ) : (
-                      <span className="font-mono text-[9px] leading-none text-faint">{t("no current data")}</span>
-                    )}
-                  </div>
-                  <div className="ml-auto flex flex-wrap items-center gap-1.5">
-                    {usage === "login_expired" &&
-                      (notice === "login_expired_idle" ? (
-                        <SettingsNote tone="faint">
-                          {t("usage login expired · only affects the idle-time fallback")}
-                        </SettingsNote>
-                      ) : (
-                        <SettingsNote tone="warn">{t("usage login expired")}</SettingsNote>
-                      ))}
-                    {(usage === "login_needed" || usage === "login_expired") && (
-                      <Button variant="ghost" className="h-auto px-1.5 py-0.5 text-xs text-fg">
-                        {usage === "login_expired" ? t("log in to usage again") : t("enable usage")}
-                      </Button>
-                    )}
-                  </div>
+                <div key={a.id} data-audit-account={a.id}>
+                  <AccountRow
+                    account={toStoredAccount(a)}
+                    provider="claude"
+                    radioName="quota-audit-claude"
+                    isDefault={a.id === "acc-alpha"}
+                    usage={usage}
+                    notice={notice}
+                    onMakeDefault={() => {}}
+                    onEnableUsage={() => {}}
+                    onReauth={() => {}}
+                  />
                 </div>
               );
             })}
@@ -195,13 +209,16 @@ export async function mountQuota(query: URLSearchParams): Promise<void> {
     history: createMemoryHistory({ initialEntries: ["/"] }),
   });
   await router.load();
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   createRoot(document.getElementById("root")!).render(
-    <IconContext.Provider value={ICON_CONTEXT}>
-      <RouterContextProvider router={router}>
-        <MachineProvider machine={LOCAL}>
-          <QuotaFixture />
-        </MachineProvider>
-      </RouterContextProvider>
-    </IconContext.Provider>,
+    <QueryClientProvider client={queryClient}>
+      <IconContext.Provider value={ICON_CONTEXT}>
+        <RouterContextProvider router={router}>
+          <MachineProvider machine={LOCAL}>
+            <QuotaFixture />
+          </MachineProvider>
+        </RouterContextProvider>
+      </IconContext.Provider>
+    </QueryClientProvider>,
   );
 }

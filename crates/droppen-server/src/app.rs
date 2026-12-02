@@ -188,6 +188,7 @@ impl RemoteHandApp {
             chats: droppen_drive::chats::Chats::new(paths.clone()),
             drive,
             wizards: droppen_provider_claude_code::setup_token::Captures::new(),
+            usage_logins: droppen_provider_claude_code::usage_login::UsageLogins::new(),
             terminals: droppen_workbench::terminals::Registry::new(paths.clone(), instance.clone()),
             apps: droppen_workbench::apps::Registry::new(paths.clone(), instance.clone()),
             setup: droppen_setup::Setup::new(paths.clone(), &logins),

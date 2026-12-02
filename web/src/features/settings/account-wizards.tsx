@@ -500,6 +500,14 @@ export function ReauthDialog({
   );
 }
 
+class UsageLoginRequestError extends Error {
+  readonly status: number;
+  constructor(message: string, status: number) {
+    super(message);
+    this.status = status;
+  }
+}
+
 /**
  * `claude auth login` into the account's own probe config dir, which is what
  * the quota probe later reads. The token from setup-token cannot do this: its
@@ -519,48 +527,135 @@ export function UsageLoginDialog({
   const queryClient = useQueryClient();
   const [terminalId, setTerminalId] = useState<string | null>(null);
   const [notYet, setNotYet] = useState(false);
+  const [busyNote, setBusyNote] = useState<string | null>(null);
+  const [retrying, setRetrying] = useState(false);
   const startedFor = useRef<string | null>(null);
+  const terminalIdRef = useRef<string | null>(null);
+  const verifiedRef = useRef(false);
+  const retryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const autoRetriesRef = useRef(0);
+
+  const clearRetryTimer = () => {
+    if (retryTimerRef.current !== null) {
+      clearTimeout(retryTimerRef.current);
+      retryTimerRef.current = null;
+    }
+    setRetrying(false);
+  };
+
+  const killIfUnverified = () => {
+    const tid = terminalIdRef.current;
+    terminalIdRef.current = null;
+    if (tid && !verifiedRef.current) {
+      void api.DELETE("/api/terminals/{id}", { params: { path: { id: tid } } });
+    }
+  };
 
   const start = useMutation({
     mutationFn: async (id: string) => {
       const res = await api.POST("/api/accounts/{id}/usage-login", { params: { path: { id } } });
-      if (res.error) throw new Error(res.error.error);
-      return res.data;
+      if (res.error) throw new UsageLoginRequestError(res.error.error, res.response.status);
+      return { id, terminalId: res.data.terminalId };
     },
-    onSuccess: (data) => setTerminalId(data.terminalId),
+    onSuccess: ({ id, terminalId: tid }) => {
+      // Dialog closed or switched account while `POST usage-login` was waiting
+      // for the lock: kill the late-arriving terminal immediately so it never
+      // holds `ProbeLock` in the background.
+      if (startedFor.current !== id) {
+        void api.DELETE("/api/terminals/{id}", { params: { path: { id: tid } } });
+        return;
+      }
+      terminalIdRef.current = tid;
+      setTerminalId(tid);
+    },
   });
 
   const verify = useMutation({
     mutationFn: async (id: string) => {
       const res = await api.POST("/api/accounts/{id}/usage-verify", { params: { path: { id } } });
-      if (res.error) throw new Error(res.error.error);
+      if (res.error) throw new UsageLoginRequestError(res.error.error, res.response.status);
       return res.data;
     },
+    onMutate: () => {
+      clearRetryTimer();
+      setNotYet(false);
+      setBusyNote(null);
+    },
     onSuccess: (data) => {
+      autoRetriesRef.current = 0;
       if (!data.loggedIn) {
         setNotYet(true);
         return;
       }
+      verifiedRef.current = true;
       void queryClient.invalidateQueries({ queryKey: accountsKey(machine) });
       void queryClient.invalidateQueries({ queryKey: quotaKey(machine) });
       onOpenChange(false);
     },
+    onError: (err, id) => {
+      if (err instanceof UsageLoginRequestError && err.status === 409) {
+        setBusyNote(err.message);
+        // When a background probe holds the lock (as opposed to the login
+        // terminal still waiting for user input), retry automatically a couple
+        // of times while keeping manual Verify available.
+        if (!err.message.includes("login terminal") && autoRetriesRef.current < 2 && startedFor.current === id) {
+          autoRetriesRef.current += 1;
+          setRetrying(true);
+          retryTimerRef.current = setTimeout(() => {
+            retryTimerRef.current = null;
+            if (startedFor.current === id) verify.mutate(id);
+          }, 3_000);
+        }
+      }
+    },
   });
 
-  // One wizard per account; reopening for another account restarts it.
+  // One wizard per account; closing or switching accounts kills any unverified
+  // login terminal so `claude auth login` never holds `ProbeLock` behind a
+  // dismissed dialog.
   useEffect(() => {
     if (!account) {
+      clearRetryTimer();
+      killIfUnverified();
       startedFor.current = null;
+      verifiedRef.current = false;
+      autoRetriesRef.current = 0;
       setTerminalId(null);
       setNotYet(false);
+      setBusyNote(null);
+      start.reset();
+      verify.reset();
       return;
     }
     if (startedFor.current === account.id) return;
+    clearRetryTimer();
+    killIfUnverified();
     startedFor.current = account.id;
+    verifiedRef.current = false;
+    autoRetriesRef.current = 0;
     setTerminalId(null);
     setNotYet(false);
+    setBusyNote(null);
+    start.reset();
+    verify.reset();
     start.mutate(account.id);
   }, [account]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Also kill an unverified login terminal if the parent unmounts while open.
+  useEffect(() => {
+    return () => {
+      if (retryTimerRef.current !== null) clearTimeout(retryTimerRef.current);
+      const tid = terminalIdRef.current;
+      terminalIdRef.current = null;
+      if (tid && !verifiedRef.current) {
+        void api.DELETE("/api/terminals/{id}", { params: { path: { id: tid } } });
+      }
+    };
+  }, [api]);
+
+  const startBusy = start.error instanceof UsageLoginRequestError && start.error.status === 409;
+  const verifyHardError =
+    verify.isError && !(verify.error instanceof UsageLoginRequestError && verify.error.status === 409);
 
   return (
     <Dialog open={account !== null} onOpenChange={onOpenChange}>
@@ -571,7 +666,23 @@ export function UsageLoginDialog({
               "Optional: runs `claude auth login` in this account's own config dir so Droppen can refresh its quota while idle. Active sessions report usage on their own. Press verify once the CLI reports you are logged in.",
             )}
           </p>
-          {start.isError && <SettingsNote tone="danger">{start.error.message}</SettingsNote>}
+          {start.isError && (
+            <div className="flex flex-col gap-2">
+              <SettingsNote tone={startBusy ? "warn" : "danger"}>{start.error.message}</SettingsNote>
+              <div className="flex flex-wrap items-center gap-2">
+                <Button
+                  variant="primary"
+                  disabled={!account || start.isPending}
+                  onClick={() => account && start.mutate(account.id)}
+                >
+                  {t("try again")}
+                </Button>
+                <Button variant="ghost" onClick={() => onOpenChange(false)}>
+                  {t("cancel")}
+                </Button>
+              </div>
+            </div>
+          )}
           {terminalId ? (
             <div className={TERMINAL_BOX}>
               <XtermPane id={terminalId} visible />
@@ -588,7 +699,11 @@ export function UsageLoginDialog({
             <Button
               variant="primary"
               disabled={!account || !terminalId || verify.isPending}
-              onClick={() => account && verify.mutate(account.id)}
+              onClick={() => {
+                if (!account) return;
+                autoRetriesRef.current = 0;
+                verify.mutate(account.id);
+              }}
             >
               {verify.isPending && <CircleNotchIcon className="size-3 animate-spin" />}
               {t("verify")}
@@ -598,7 +713,13 @@ export function UsageLoginDialog({
                 {t("not logged in yet — finish the login in the terminal")}
               </SettingsNote>
             )}
-            {verify.isError && <SettingsNote tone="danger">{verify.error.message}</SettingsNote>}
+            {busyNote && (
+              <SettingsNote tone="warn">
+                {busyNote}
+                {retrying ? ` (${t("retrying…")})` : ""}
+              </SettingsNote>
+            )}
+            {verifyHardError && <SettingsNote tone="danger">{verify.error.message}</SettingsNote>}
           </div>
         </div>
       </DialogContent>
