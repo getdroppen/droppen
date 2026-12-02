@@ -34,8 +34,10 @@ code is read from standard input instead (asked for without echo on a
 terminal, else the first line piped in), so it never shows in the process list
 other users of this device can read. It exits 0 once the device is added, 76
 when the hub took the code but the page has not added the device yet (`serve`
-then finishes it), and 1 otherwise. (The local settings' \"Sign in
-to Droppen\" does the same without a command line or a restart.) `run` serves
+then finishes it), and 1 otherwise. `enroll` takes the instance lock and needs
+the instance's server stopped (or use the web Settings' \"Sign in to Droppen\",
+which enrolls live without a command line or a restart). Run
+`remote-hand-server agent unenroll` before enrolling with a new code. `run` serves
 the instance with its hub connection (an enrolled instance's plain `serve`
 connects too). `status` says where the instance stands. `unenroll` deletes
 everything under <instance>/agent/ — the instance is a server on its own
@@ -101,12 +103,18 @@ impl AgentArgs {
         let (hub, code) = self.checked()?;
         let enrolling = matches!(self.command, AgentCommand::Enroll { .. });
         let paths = droppen_auth::cli::home_paths(self.instance.last().map(String::as_str))?;
-        if enrolling {
+        let _enroll_lock = if enrolling {
             let config = droppen_http::config::load(std::env::var("GOTCHA_ACTIVE_PROFILE").ok()).map_err(|error| error.to_string())?;
             if let Some(refusal) = refuse_enroll(&paths, config.app.auth.enabled()).await {
                 return Err(refusal);
             }
-        }
+            // A running server holds the link and its state in memory and would
+            // write stale state back over `state.json`: hold the same instance
+            // lock the server takes, for the entire enrollment.
+            Some(acquire_enroll_lock(&paths)?)
+        } else {
+            None
+        };
         match self.command {
             AgentCommand::Enroll { code } if code == "-" => {
                 let code = read_code_from_stdin()?;
@@ -167,6 +175,19 @@ impl AgentArgs {
             }
         }
     }
+}
+
+/// Acquire the instance lock for CLI `agent enroll` so a running server (or a
+/// concurrent CLI enroll) cannot race on `agent/state.json`.
+pub(crate) fn acquire_enroll_lock(paths: &Paths) -> Result<droppen_instance::instance::InstanceLock, String> {
+    let dirs = droppen_instance::instance::InstanceDirs::new(&paths.data_dir(), paths.instance()).map_err(|e| e.to_string())?;
+    droppen_instance::instance::InstanceLock::acquire(&dirs).map_err(|e| match e {
+        droppen_instance::instance::InstanceError::Held { holder, name, path } => format!(
+            "a server is running for instance {name:?} ({holder}, {}); enroll from the web Settings (Droppen → Sign in to Droppen), or stop the server first.",
+            path.display()
+        ),
+        other => other.to_string(),
+    })
 }
 
 /// `agent unenroll` (the server stopped): everything this instance kept for

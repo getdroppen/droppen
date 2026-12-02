@@ -21,6 +21,7 @@ use std::path::PathBuf;
 
 use droppen_proto::chain::{Attestation, ChainClock, ChainState, Entry, TrustRoot};
 use droppen_proto::noise::ReplayGuard;
+use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
@@ -29,15 +30,84 @@ use droppen_base::text::{hex, unhex};
 
 const VERSION: u32 = 1;
 
+fn random_enroll_nonce() -> String {
+    let mut bytes = [0u8; 16];
+    rand::rngs::OsRng.fill_bytes(&mut bytes);
+    hex(&bytes)
+}
+
 impl AgentFiles {
     /// `<instance dir>/agent/state.json`.
     pub(crate) fn state(&self) -> PathBuf {
         self.0.join("state.json")
     }
 
+    /// `<instance dir>/agent-state.lock`: exclusive advisory lock serialising
+    /// read-check-write and delete operations on `agent/state.json`. Lives
+    /// beside `agent/` so `unenroll` never unlinks the locked inode and
+    /// directory listings of `agent/` stay unchanged.
+    pub(crate) fn state_lock(&self) -> PathBuf {
+        match self.0.parent() {
+            Some(parent) if !parent.as_os_str().is_empty() => parent.join("agent-state.lock"),
+            _ => self.0.with_file_name("agent-state.lock"),
+        }
+    }
+
+    /// Acquire the exclusive advisory lock guarding `agent/state.json`.
+    pub(crate) fn lock_state(&self) -> Result<std::fs::File, String> {
+        let path = self.state_lock();
+        if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+            std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+        }
+        let mut opts = std::fs::OpenOptions::new();
+        opts.read(true).write(true).create(true).truncate(false);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut opts, 0o600);
+        let file = opts.open(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        loop {
+            match file.lock() {
+                Ok(()) => return Ok(file),
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(e) => return Err(format!("{}: {e}", path.display())),
+            }
+        }
+    }
+
     /// `<instance dir>/agent/machine-keys.json`.
     pub(crate) fn keys(&self) -> PathBuf {
         self.0.join("machine-keys.json")
+    }
+}
+
+/// The enrollment identity read back from `state.json` under
+/// [`AgentFiles::state_lock`] before writing, so a stale writer cannot
+/// overwrite a newer enrollment or roll back a longer chain.
+#[derive(Debug, Deserialize)]
+struct StateHeader {
+    account: String,
+    machine: String,
+    enrolled_ms: u64,
+    #[serde(default)]
+    enroll_nonce: Option<String>,
+    #[serde(default)]
+    chain: Vec<String>,
+}
+
+/// Why [`AgentState::save_checked`] did not write `state.json`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum SaveError {
+    /// `state.json` on disk belongs to another enrollment, has more chain
+    /// entries, or was removed since this state was loaded.
+    Stale(String),
+    /// The file or its lock could not be read or written.
+    Io(String),
+}
+
+impl std::fmt::Display for SaveError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            SaveError::Stale(m) | SaveError::Io(m) => f.write_str(m),
+        }
     }
 }
 
@@ -92,6 +162,12 @@ struct StateFile {
     /// This machine's identity renewals as it saw them ([`RotationNote`]).
     #[serde(default)]
     rotation: RotationNote,
+    /// Per-enrollment random identifier minted when an enrollment begins
+    /// ([`AgentState::enrolling`]). Checked before overwriting `state.json`
+    /// so stale state cannot clobber a newer enrollment. `None` only in state
+    /// files written before this guard existed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    enroll_nonce: Option<String>,
 }
 
 /// What this machine remembers of renewing its own identity key
@@ -277,6 +353,12 @@ pub struct AgentState {
     replay: Vec<(String, [u8; 32], u64)>,
     replay_complete: bool,
     enrolled_ms: u64,
+    /// Per-enrollment random identifier (see `StateFile::enroll_nonce`).
+    enroll_nonce: Option<String>,
+    /// Whether this state was loaded from an existing `state.json` on disk:
+    /// a loaded state refuses to recreate `state.json` if it was removed
+    /// (unenrolled or forgotten) underneath it.
+    from_disk: bool,
     /// The account's only admin as of each chain seq where an open channel
     /// asked (`agent::link`), with the hash of the entry it was worked out on:
     /// entries do not change under a seq, so it is worked out once. Not saved.
@@ -314,10 +396,18 @@ impl AgentState {
             // Nothing can have been accepted before enrollment.
             replay_complete: true,
             enrolled_ms: now_ms,
+            enroll_nonce: Some(random_enroll_nonce()),
+            from_disk: false,
             sole_admins: Default::default(),
             #[cfg(test)]
             between_note_and_save: None,
         }
+    }
+
+    /// The per-enrollment nonce written into `state.json` (`None` only for
+    /// state files written before nonces existed).
+    pub fn enroll_nonce(&self) -> Option<&str> {
+        self.enroll_nonce.as_deref()
     }
 
     /// Whether the chain names this machine as a current device of the
@@ -696,14 +786,24 @@ impl AgentState {
             replay,
             replay_complete: file.replay_complete,
             enrolled_ms: file.enrolled_ms,
+            enroll_nonce: file.enroll_nonce,
+            from_disk: true,
             sole_admins: Default::default(),
             #[cfg(test)]
             between_note_and_save: None,
         }))
     }
 
-    /// Write the state (0600, atomically).
-    pub fn save(&self, files: &AgentFiles) -> Result<(), String> {
+    fn matches_enrollment(&self, disk: &StateHeader) -> bool {
+        if self.enroll_nonce.is_some() || disk.enroll_nonce.is_some() {
+            disk.enroll_nonce == self.enroll_nonce && disk.account == self.account && disk.machine == self.machine
+        } else {
+            // Legacy state.json from before `enroll_nonce` existed.
+            disk.account == self.account && disk.machine == self.machine && disk.enrolled_ms == self.enrolled_ms
+        }
+    }
+
+    fn write_unlocked(&self, files: &AgentFiles) -> Result<(), String> {
         let file = StateFile {
             version: VERSION,
             hub: self.hub.clone(),
@@ -727,9 +827,77 @@ impl AgentState {
             controllers_from: Some(self.controllers_from),
             controllers_from_ms: Some(self.controllers_from_ms),
             rotation: self.rotation.clone(),
+            enroll_nonce: self.enroll_nonce.clone(),
         };
         let bytes = serde_json::to_vec_pretty(&file).map_err(|e| e.to_string())?;
         droppen_base::fsutil::write_private_reporting_path(&files.state(), &bytes)
+    }
+
+    /// Write the state (0600, atomically) under [`AgentFiles::state_lock`],
+    /// refusing to overwrite a different enrollment, roll back a longer chain,
+    /// or resurrect a state file removed since this state was loaded.
+    pub(crate) fn save_checked(&self, files: &AgentFiles) -> Result<(), SaveError> {
+        let _lock = files.lock_state().map_err(SaveError::Io)?;
+        let path = files.state();
+        match std::fs::read(&path) {
+            Ok(bytes) => {
+                let disk: StateHeader = serde_json::from_slice(&bytes)
+                    .map_err(|e| SaveError::Io(format!("{}: {e}", path.display())))?;
+                if !self.matches_enrollment(&disk) {
+                    return Err(SaveError::Stale(format!(
+                        "{}: agent state on disk belongs to another enrollment (machine {}); refusing to overwrite with stale state for {}",
+                        path.display(),
+                        disk.machine,
+                        self.machine
+                    )));
+                }
+                let self_chain_len = self.chain.as_ref().map_or(0, |c| c.entries().len());
+                if disk.chain.len() > self_chain_len {
+                    return Err(SaveError::Stale(format!(
+                        "{}: agent state on disk has a newer chain ({} entries vs {}); refusing to overwrite with stale state for {}",
+                        path.display(),
+                        disk.chain.len(),
+                        self_chain_len,
+                        self.machine
+                    )));
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                if self.from_disk {
+                    return Err(SaveError::Stale(format!(
+                        "{}: agent state was removed on disk; refusing to write stale state for {}",
+                        path.display(),
+                        self.machine
+                    )));
+                }
+            }
+            Err(e) => return Err(SaveError::Io(format!("{}: {e}", path.display()))),
+        }
+        self.write_unlocked(files).map_err(SaveError::Io)
+    }
+
+    /// Persist a newly begun enrollment (`begin_enrollment`) under
+    /// [`AgentFiles::state_lock`]: refuses if on-disk `state.json` is already
+    /// confirmed (`enrolled()`), removes earlier enrollment leftovers under
+    /// the same lock, and writes the new state atomically.
+    pub(crate) fn save_new_enrollment(&self, files: &AgentFiles) -> Result<(), super::enroll::BeginError> {
+        let _lock = files.lock_state().map_err(super::enroll::BeginError::Local)?;
+        if let Some(existing) = AgentState::load(files).map_err(super::enroll::BeginError::Local)? {
+            if existing.enrolled() {
+                return Err(super::enroll::BeginError::Enrolled(format!(
+                    "this instance is already enrolled as {} in account {} at {}.\n\
+                     To enroll it again, stop its server and run `remote-hand-server agent unenroll` (a new device id is minted).",
+                    existing.machine, existing.account, existing.hub
+                )));
+            }
+        }
+        files.forget_enrollment_leftovers().map_err(super::enroll::BeginError::Local)?;
+        self.write_unlocked(files).map_err(super::enroll::BeginError::Local)
+    }
+
+    /// Write the state (0600, atomically), refusing stale overwrites.
+    pub fn save(&self, files: &AgentFiles) -> Result<(), String> {
+        self.save_checked(files).map_err(|e| e.to_string())
     }
 }
 
@@ -805,14 +973,39 @@ impl AgentFiles {
         Ok(())
     }
 
-    /// Delete an enrollment's state (and what it left), keeping the machine key.
-    pub fn forget_enrollment(&self) -> Result<(), String> {
+    fn forget_enrollment_unlocked(&self) -> Result<(), String> {
         self.forget_enrollment_leftovers()?;
         match std::fs::remove_file(self.state()) {
             Ok(()) => Ok(()),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
             Err(e) => Err(e.to_string()),
         }
+    }
+
+    /// Delete an enrollment's state (and what it left), keeping the machine key.
+    pub fn forget_enrollment(&self) -> Result<(), String> {
+        let _lock = self.lock_state()?;
+        self.forget_enrollment_unlocked()
+    }
+
+    /// Delete an unconfirmed enrollment's state (and what it left) under
+    /// [`AgentFiles::state_lock`], only when on-disk `state.json` is still
+    /// waiting for a device (`!enrolled() && !removed()`) and — when
+    /// `expected_nonce` is given — still belongs to that enrollment.
+    /// Returns `true` when state was removed.
+    pub fn forget_enrollment_matching(&self, expected_nonce: Option<&str>) -> Result<bool, String> {
+        let _lock = self.lock_state()?;
+        let Some(st) = AgentState::load(self)? else {
+            return Ok(false);
+        };
+        if st.enrolled() || st.removed() {
+            return Ok(false);
+        }
+        if expected_nonce.is_some_and(|want| st.enroll_nonce() != Some(want)) {
+            return Ok(false);
+        }
+        self.forget_enrollment_unlocked()?;
+        Ok(true)
     }
 
     /// Delete `agent/` and everything in it (no-op when it is not there) — but
@@ -824,6 +1017,10 @@ impl AgentFiles {
     pub fn unenroll(&self) -> Result<(), String> {
         droppen_instance::db::forget(&self.streams_db());
         let dir = self.0.clone();
+        if !dir.exists() {
+            return Ok(());
+        }
+        let _lock = self.lock_state()?;
         let entries = match std::fs::read_dir(&dir) {
             Ok(entries) => entries,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
@@ -1284,5 +1481,107 @@ mod tests {
     fn hex_round_trips() {
         assert_eq!(super::unhex(&super::hex(&[1, 2, 0xfe])).unwrap(), vec![1, 2, 0xfe]);
         assert!(super::unhex("0").is_none());
+    }
+
+    #[test]
+    fn stale_enrollment_cannot_overwrite_newer_enrollment_or_resurrect_deleted_state() {
+        let dir = tempfile::tempdir().unwrap();
+        let files = AgentFiles::of(&Paths::for_instance(dir.path().to_path_buf(), "agentguard"));
+        let (entries, fp, _) = chain();
+
+        // First enrollment (unconfirmed).
+        let st1 = AgentState::enrolling("wss://hub.example", "a-1", "m-1", fp, 1_000);
+        st1.save_new_enrollment(&files).unwrap();
+        let loaded1 = AgentState::load(&files).unwrap().unwrap();
+        assert_eq!(loaded1.enroll_nonce(), st1.enroll_nonce());
+
+        // Second enrollment replaces the unconfirmed first one on disk.
+        let mut st2 = AgentState::enrolling("wss://hub.example", "a-1", "m-2", fp, 2_000);
+        assert_ne!(st2.enroll_nonce(), st1.enroll_nonce());
+        st2.save_new_enrollment(&files).unwrap();
+
+        // Stale writer from enrollment 1 is refused and leaves enrollment 2 intact.
+        assert!(matches!(loaded1.save_checked(&files), Err(SaveError::Stale(_))));
+        assert!(matches!(st1.save_checked(&files), Err(SaveError::Stale(_))));
+        let on_disk = AgentState::load(&files).unwrap().unwrap();
+        assert_eq!(on_disk.machine, "m-2");
+        assert_eq!(on_disk.enroll_nonce(), st2.enroll_nonce());
+
+        // Same enrollment: a stale snapshot with fewer chain entries cannot roll back disk.
+        st2.absorb(&entries[..1], 2_100);
+        st2.save(&files).unwrap();
+        let stale_early = AgentState::load(&files).unwrap().unwrap();
+        st2.absorb(&entries, 2_200);
+        st2.save(&files).unwrap();
+        assert!(matches!(stale_early.save_checked(&files), Err(SaveError::Stale(_))));
+        assert_eq!(AgentState::load(&files).unwrap().unwrap().seq(), Some(1));
+
+        // Legacy state.json without `enroll_nonce` cannot overwrite a newer enrollment.
+        let legacy_files = AgentFiles::of(&Paths::for_instance(dir.path().to_path_buf(), "agentlegacy"));
+        let st_old = AgentState::enrolling("wss://hub.example", "a-1", "m-old", fp, 1_000);
+        st_old.save_new_enrollment(&legacy_files).unwrap();
+        let path = legacy_files.state();
+        let mut v: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        v.as_object_mut().unwrap().remove("enroll_nonce");
+        droppen_base::fsutil::write_private_reporting_path(&path, &serde_json::to_vec(&v).unwrap()).unwrap();
+        let loaded_legacy = AgentState::load(&legacy_files).unwrap().unwrap();
+        assert_eq!(loaded_legacy.enroll_nonce(), None);
+        let st_new = AgentState::enrolling("wss://hub.example", "a-1", "m-new", fp, 2_000);
+        st_new.save_new_enrollment(&legacy_files).unwrap();
+        assert!(matches!(loaded_legacy.save_checked(&legacy_files), Err(SaveError::Stale(_))));
+        assert_eq!(AgentState::load(&legacy_files).unwrap().unwrap().machine, "m-new");
+
+        // Confirmed enrollment refuses save_new_enrollment and keeps leftovers intact.
+        let confirmed_files = AgentFiles::of(&Paths::for_instance(dir.path().to_path_buf(), "agentconfirmed"));
+        let mut confirmed = AgentState::enrolling("wss://hub.example", "a-1", "m-1", fp, 3_000);
+        confirmed.absorb(&entries, 3_000);
+        assert!(confirmed.enrolled());
+        confirmed.save(&confirmed_files).unwrap();
+        confirmed_files.store_machine_key(0, &[5; 32]).unwrap();
+        let intruder = AgentState::enrolling("wss://hub.example", "a-1", "m-3", fp, 4_000);
+        assert!(matches!(
+            intruder.save_new_enrollment(&confirmed_files),
+            Err(super::super::enroll::BeginError::Enrolled(_))
+        ));
+        assert_eq!(AgentState::load(&confirmed_files).unwrap().unwrap().machine, "m-1");
+        assert!(!confirmed_files.load_machine_keys().unwrap().is_empty());
+
+        // A state loaded from disk refuses to resurrect state.json after forget/unenroll.
+        let loaded_confirmed = AgentState::load(&confirmed_files).unwrap().unwrap();
+        confirmed_files.forget_enrollment().unwrap();
+        assert!(!confirmed_files.has_state());
+        assert!(matches!(loaded_confirmed.save_checked(&confirmed_files), Err(SaveError::Stale(_))));
+        assert!(!confirmed_files.has_state());
+    }
+
+    #[test]
+    fn forget_enrollment_matching_only_removes_matching_unconfirmed_state() {
+        let dir = tempfile::tempdir().unwrap();
+        let files = AgentFiles::of(&Paths::for_instance(dir.path().to_path_buf(), "agentforgetmatch"));
+        let (entries, fp, _) = chain();
+
+        let st1 = AgentState::enrolling("wss://hub.example", "a-1", "m-1", fp, 1_000);
+        let nonce1 = st1.enroll_nonce().unwrap().to_string();
+        st1.save_new_enrollment(&files).unwrap();
+
+        // Wrong nonce leaves state alone.
+        assert!(!files.forget_enrollment_matching(Some("wrong-nonce")).unwrap());
+        assert!(files.has_state());
+
+        // Confirmed state is never removed even when the nonce matches.
+        let mut confirmed = AgentState::load(&files).unwrap().unwrap();
+        confirmed.absorb(&entries, 1_500);
+        assert!(confirmed.enrolled());
+        confirmed.save(&files).unwrap();
+        assert!(!files.forget_enrollment_matching(Some(&nonce1)).unwrap());
+        assert!(files.has_state());
+
+        // Matching unconfirmed state is removed.
+        files.forget_enrollment().unwrap();
+        let st2 = AgentState::enrolling("wss://hub.example", "a-1", "m-2", fp, 2_000);
+        let nonce2 = st2.enroll_nonce().unwrap().to_string();
+        st2.save_new_enrollment(&files).unwrap();
+        assert!(files.forget_enrollment_matching(Some(&nonce2)).unwrap());
+        assert!(!files.has_state());
     }
 }

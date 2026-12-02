@@ -659,16 +659,16 @@ enroll() {
   fi
   step "Joining your Droppen account"
   HALTED=""
-  case "$standing" in
-    enrolling*)
-      # A running server follows the earlier attempt and would write it back:
-      # stop it, then this code replaces that attempt.
-      if service_running; then
-        service_halt
-        HALTED=1
-        say "Stopped the server, which was waiting on an earlier code."
-      fi ;;
-  esac
+  if service_running; then
+    # `agent enroll` takes the instance lock so a running server cannot race
+    # on `state.json`; halt the service first, and restart it afterwards.
+    service_halt
+    HALTED=1
+    case "$standing" in
+      enrolling*) say "Stopped the server, which was waiting on an earlier code." ;;
+      *) say "Stopped the server while enrolling this device." ;;
+    esac
+  fi
   say "Keep the my.droppen.app page that showed the code open: it adds this device by itself. Waiting up to 10 minutes..."
   say "请保持显示该代码的 my.droppen.app 页面打开，它会自动添加这台设备（最多等待 10 分钟）。"
   # The command's exit status says how it ended (`agent enroll --help`): 0 the

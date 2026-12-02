@@ -983,18 +983,20 @@ async fn a_renewed_key_is_taken_only_once_the_state_naming_it_is_saved() {
     let answer = a.staged_answer(&first, [1; 16]);
     a.renew(&answer, [1; 16], Assurance::Auto);
     FileSeedStore::for_instance(&a.files).promote(&[1; 16]).unwrap();
-    a.state(hub).save(&a.files).unwrap();
+    let mut st = a.state(hub);
+    st.save(&a.files).unwrap();
     assert_eq!(a.seed_in_use().sign_public(), first.sign_public());
     // Renewed again, to `second`: the chain naming it is in memory only.
     let second = a.stage([77; 32], [7; 16]);
     let answer = a.staged_answer_from(&first, &second, [7; 16]);
-    a.renew_at(&answer, [7; 16], Assurance::Auto, 2);
+    let added = a.renew_at(&answer, [7; 16], Assurance::Auto, 2);
+    assert!(st.absorb(&added, now_ms_u64()).error.is_none());
     let restarts = Arc::new(AtomicUsize::new(0));
     let count = restarts.clone();
     let restart: rotation::Restart = Arc::new(move || {
         count.fetch_add(1, Ordering::SeqCst);
     });
-    let shared = link::test_shared(&a.paths, a.state(hub), MachineIdentity::from_seed(&[44; 32]), super::streams::Handle::detached(), restart);
+    let shared = link::test_shared(&a.paths, st, MachineIdentity::from_seed(&[44; 32]), super::streams::Handle::detached(), restart);
     // The state cannot be saved (a directory where its file goes); what is
     // on disk stays as it was, as after any failed atomic write.
     let state_file = a.files.state();
