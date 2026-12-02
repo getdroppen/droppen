@@ -644,7 +644,7 @@ fn tool_definitions() -> Vec<ToolDef> {
         },
         ToolDef {
             name: "send_message",
-            description: "Send a cross-session message to another owned Droppen agent session (Claude Code, Codex, or ACP). Supports delivery modes 'queue' (default), 'steer' (inject into an in-flight turn on Claude/Codex; ACP protocol does not support mid-turn steering and falls back to 'queued' with steerNote), and 'interrupt' (stop the active turn and run this message next). A message that has to wait goes to the head or the tail of the target's queue as queuePosition says: 'tail' by default for 'queue', 'head' by default for 'steer' and 'interrupt', so a correction never runs after a backlog it supersedes. With 'interrupt' the message is queued and the active turn stopped in one step, so it runs before anything queued earlier. Returns deliveryStatus ('delivered' | 'steered' | 'queued'), qid, and when queued the 1-based queuePosition it landed at (in read_session's queuedMessages order) and queueEnd ('head' | 'tail'); steer and interrupt actions are audited.",
+            description: "Send a cross-session message to another owned Droppen agent session (Claude Code, Codex, or ACP). Supports delivery modes 'queue' (default), 'steer' (inject into an in-flight turn on Claude/Codex; ACP protocol does not support mid-turn steering and falls back to 'queued' with steerNote), and 'interrupt' (stop the active turn and run this message next). A message that has to wait goes to the head or the tail of the target's queue as queuePosition says: 'tail' by default for 'queue', 'head' by default for 'steer' and 'interrupt', so a correction never runs after a backlog it supersedes. With 'interrupt' the message is queued and the active turn stopped in one step, so it runs before anything queued earlier. Returns deliveryStatus ('delivered' | 'steered' | 'queued'), qid, hop (how many agent messages in a row led here with no person in between, for the record only: there is no hop limit), and when queued the 1-based queuePosition it landed at (in read_session's queuedMessages order) and queueEnd ('head' | 'tail'); steer and interrupt actions are audited. Messages to one target are rate limited to six a minute per sender; past that the send is refused with 429 until the minute moves on.",
             input_schema: json!({
                 "type": "object",
                 "required": ["target", "message"],
@@ -1220,6 +1220,10 @@ mod tests {
         assert!(send_props.get("delivery").is_some());
         assert_eq!(send_props["queuePosition"]["enum"], json!(["head", "tail"]));
         assert!(send_props.get("reason").is_some());
+        // Loop protection is the pair's rate, and the tool says so.
+        let send_description = tools[1]["description"].as_str().unwrap_or_default();
+        assert!(send_description.contains("there is no hop limit"), "{send_description}");
+        assert!(send_description.contains("six a minute per sender"), "{send_description}");
         let start_props = &tools[4]["inputSchema"]["properties"];
         assert!(start_props.get("permission").is_some());
         assert!(start_props.get("model").is_some());

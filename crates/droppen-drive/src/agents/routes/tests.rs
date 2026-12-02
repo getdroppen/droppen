@@ -1035,6 +1035,114 @@ async fn failed_send_rolls_back_rate_quota_and_hop_state() {
     assert_eq!(audit[0].content_sha256, sha256_hex(b"now succeeds"));
 }
 
+/// `from` sends `to` a message over the bus; the hop it was stamped with.
+async fn send_hop(state: &DriveState, from: &str, to: &str) -> Result<u32, ApiError> {
+    send_agent_message(
+        State(state.clone()),
+        caller_of(from),
+        ApiJson(SendAgentMessageBody {
+            target: format!("claude/{to}"),
+            message: format!("{from} to {to}"),
+            delivery: SendDeliveryMode::Queue,
+            queue_position: None,
+            reason: None,
+        }),
+    )
+    .await
+    .map(|sent| sent.0.hop)
+}
+
+/// No hop count is refused: a chain of agent messages through new sessions
+/// goes on past six hops, each one counted on its envelope.
+#[tokio::test]
+async fn a_chain_of_agent_messages_goes_on_past_six_hops() {
+    let (dir, state, cfg) = build_harness();
+    for i in 0..=12 {
+        add_session(dir.path(), &cfg, &format!("s{i}"), SessionScope::Owned, "/repo");
+    }
+    for hop in 1..=12u32 {
+        let (from, to) = (format!("s{}", hop - 1), format!("s{hop}"));
+        assert_eq!(send_hop(&state, &from, &to).await.expect("no hop ceiling"), hop, "{from} -> {to}");
+    }
+    let delivered = cfg.lock().unwrap().delivered_texts.clone();
+    assert_eq!(delivered.len(), 12);
+    let (to, text) = delivered.last().expect("the last hop");
+    assert_eq!(to, "s12");
+    assert!(text.starts_with("<cross-session-message from=\"claude/s11\" "), "{text}");
+    assert!(text.contains(" hop=\"12\">"), "{text}");
+    assert_eq!(state.drive.agents.hop_for("claude/s12"), Some(12));
+}
+
+/// Two sessions replying to each other go past six hops too, and are held to
+/// their pair's rate limit, which refuses them with its own error.
+#[tokio::test]
+async fn two_sessions_replying_to_each_other_are_held_to_the_pair_rate_limit() {
+    let (dir, state, cfg) = build_harness();
+    for id in ["ping", "pong"] {
+        add_session(dir.path(), &cfg, id, SessionScope::Owned, "/repo");
+    }
+    for round in 0..6u32 {
+        assert_eq!(send_hop(&state, "ping", "pong").await.expect("within the pair's rate"), 2 * round + 1);
+        assert_eq!(send_hop(&state, "pong", "ping").await.expect("within the pair's rate"), 2 * round + 2);
+    }
+    for (from, to) in [("ping", "pong"), ("pong", "ping")] {
+        let err = send_hop(&state, from, to).await.expect_err("six a minute each way");
+        assert_eq!(err.status(), StatusCode::TOO_MANY_REQUESTS);
+        assert!(
+            err.body().to_string().contains("cross-session rate limit reached for this target"),
+            "{}",
+            err.body()
+        );
+    }
+    assert_eq!(cfg.lock().unwrap().delivered_texts.len(), 12, "nothing past the limit was delivered");
+}
+
+/// `start_session` never asked for a hop count and still does not: a session
+/// far down a chain starts one, which starts the next, and every caller is
+/// held to its own start quota, which still refuses.
+#[tokio::test]
+async fn start_session_ignores_hops_and_each_caller_stays_held_to_its_start_quota() {
+    let (dir, state, cfg) = build_harness();
+    let repo = dir.path().join("repo");
+    std::fs::create_dir_all(&repo).expect("repo dir");
+    add_session(dir.path(), &cfg, "boss", SessionScope::Owned, "/repo");
+    cfg.lock().unwrap().spawn_creates_transcript = true;
+    state.drive.agents.set_limits(crate::agents::AgentsLimits {
+        max_starts_per_hour: Some(1),
+        max_active_spawned: Some(15),
+        max_answers_per_minute: Some(20),
+    });
+    state.drive.agents.record_hop_for_test(Source::Claude, "boss", 40, Instant::now());
+    let start = |caller: String| {
+        let state = state.clone();
+        let cwd = repo.to_string_lossy().into_owned();
+        async move {
+            start_agent_session(
+                State(state),
+                caller_of(&caller),
+                ApiJson(StartAgentSessionBody {
+                    cwd,
+                    initial_prompt: "pass it on".to_string(),
+                    ..Default::default()
+                }),
+            )
+            .await
+        }
+    };
+    let mut caller = "boss".to_string();
+    for _ in 0..3 {
+        let started = start(caller.clone()).await.expect("no hop ceiling on start_session").0;
+        let err = start(caller.clone()).await.expect_err("one start an hour");
+        assert_eq!(err.status(), StatusCode::TOO_MANY_REQUESTS);
+        assert!(
+            err.body().to_string().contains("start_session hourly limit (1/hour) reached"),
+            "{}",
+            err.body()
+        );
+        caller = started.id;
+    }
+}
+
 #[tokio::test]
 async fn human_answers_to_pending_and_expired_questions_reset_hops() {
     let (dir, state, cfg) = build_harness();

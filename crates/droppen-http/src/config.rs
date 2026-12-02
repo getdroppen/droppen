@@ -84,6 +84,9 @@ pub struct AppConfig {
 ///
 /// `0` disables a limit (unlimited). Defaults preserve the standard per-caller
 /// quotas (10 starts/hour, 15 active spawned sessions, 20 answers/minute).
+/// Agent messages are not configured here: they are held to a fixed rate of
+/// six a minute from one session to another, and no chain of them is refused
+/// for its length.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct AgentsSettings {
     /// Maximum `start_session` launches per caller per hour (`0` = unlimited, default `10`).

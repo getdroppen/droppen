@@ -43,7 +43,7 @@ use crate::routes::{
     DriveState,
 };
 
-use super::bus::{wrap_cross_session_message, wrap_initial_agent_prompt, ThrottleError, MAX_HOPS};
+use super::bus::{wrap_cross_session_message, wrap_initial_agent_prompt, ThrottleError};
 use super::store::{self, AgentAccount, AgentSessionMeta, LOCAL_ACCOUNT};
 use super::token::AgentsCaller;
 
@@ -366,7 +366,8 @@ pub struct SendAgentMessageResponse {
     pub steer_note: Option<String>,
     /// Resolved target `<source>/<id>` ref.
     pub target: String,
-    /// Consecutive cross-session hop count stamped on this delivery.
+    /// Consecutive cross-session hop count stamped on this delivery: a record
+    /// of how long the chain of agent messages has run, never a limit.
     pub hop: u32,
 }
 
@@ -1663,10 +1664,6 @@ pub async fn send_agent_message(
             ThrottleError::RateLimited => ApiError::new(
                 StatusCode::TOO_MANY_REQUESTS,
                 "cross-session rate limit reached for this target; wait before sending again",
-            ),
-            ThrottleError::HopLimitExceeded => ApiError::new(
-                StatusCode::TOO_MANY_REQUESTS,
-                format!("cross-session hop limit ({MAX_HOPS}) reached; pause and let the user intervene"),
             ),
             _ => ApiError::new(StatusCode::TOO_MANY_REQUESTS, "agent bus rate limit reached"),
         })?;
