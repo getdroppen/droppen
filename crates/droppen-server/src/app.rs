@@ -540,7 +540,7 @@ impl RemoteHandApp {
                 // as this device's owner (`droppen_auth::local_open`).
                 let page = droppen_auth::local_open::page_url(addr);
                 if let Err(error) = droppen_auth::local_open::ControlSocket::of(&paths).serve(auth_for_link.clone(), page, desktop_app, cancel.clone()) {
-                    tracing::error!(%error, "cannot listen on the control socket; `remote-hand-server open` will not work");
+                    tracing::error!(%error, "cannot listen on the control socket; the `open` command will not work");
                 }
                 // And again every few seconds, so that an account made or
                 // removed with the CLI while this server runs ends — or

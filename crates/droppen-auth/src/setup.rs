@@ -208,10 +208,11 @@ impl Armed {
     /// Say where the code is: the code itself only to a terminal, where the
     /// person who started the server is looking; a log file (launchd, systemd,
     /// a `nohup` redirect) gets where to find it, never the code. The commands
-    /// the banner suggests read in the name the server was started as
-    /// ([`droppen_base::program::Name::rewrite`]), and reach this instance.
+    /// the banner and the log suggest read in the name the server was started
+    /// as ([`droppen_base::program::Name::rewrite`]), and reach this instance.
     fn announce(&self, code: &str) {
         let env = &self.env;
+        let name = droppen_base::program::Name::invoked();
         if stderr_is_a_terminal() {
             let rule = "=".repeat(72);
             let banner = format!(
@@ -219,13 +220,18 @@ impl Armed {
                 url = self.url,
                 code = display(code),
             );
-            eprintln!("{}", droppen_base::program::Name::invoked().rewrite(&banner));
+            eprintln!("{}", name.rewrite(&banner));
         }
-        tracing::warn!(
-            url = %self.url,
-            file = %self.file.display(),
+        tracing::warn!(url = %self.url, file = %self.file.display(), "{}", self.log_hint(name));
+    }
+
+    /// What the log says in place of the code, in `name`'s commands.
+    fn log_hint(&self, name: droppen_base::program::Name) -> String {
+        let env = &self.env;
+        name.rewrite(&format!(
             "this device has no account yet: open the page with `{env}remote-hand-server open` on it, or create the first account with the one-time setup code (`{env}remote-hand-server setup-code` shows it; it is in the file, readable only by this user)"
-        );
+        ))
+        .into_owned()
     }
 }
 
@@ -646,5 +652,23 @@ mod tests {
         assert!(local_url("::", 8700).starts_with("http://127.0.0.1:8700/"));
         assert_eq!(local_url("::1", 8700), "http://[::1]:8700/");
         assert_eq!(local_url("box.lan", 8700), "http://box.lan:8700/");
+    }
+
+    /// The log, like the banner, names the commands as the server was started,
+    /// with what they need to reach this instance.
+    #[test]
+    fn the_log_names_the_commands_as_the_server_was_started() {
+        use droppen_base::program::Name;
+        let armed = Armed {
+            file: PathBuf::from("/data/instances/bob/setup-code"),
+            url: "http://127.0.0.1:8700/".to_string(),
+            env: "APP_INSTANCE=bob ".to_string(),
+        };
+        let said = armed.log_hint(Name::Droppen);
+        assert!(said.contains("`APP_INSTANCE=bob droppen open`"), "{said}");
+        assert!(said.contains("`APP_INSTANCE=bob droppen setup-code`"), "{said}");
+        assert!(!said.contains("remote-hand-server"), "{said}");
+        let said = armed.log_hint(Name::Legacy);
+        assert!(said.contains("`APP_INSTANCE=bob remote-hand-server open`"), "the old name keeps its text: {said}");
     }
 }
