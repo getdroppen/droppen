@@ -22,16 +22,15 @@ pub struct Cli {
     pub command: Option<Command>,
 }
 
-/// Every command. `serve`, `up` and `preflight` take a raw tail and have no
-/// `--help` of their own: `serve` and `preflight` ignore their arguments, and
-/// `up` hands its arguments to the server it starts.
+/// Every command. `serve` and `preflight` take a raw tail they ignore and have
+/// no `--help` of their own. `up` has one, and hands the rest of its arguments
+/// to the server it starts, once [`UpArgs::check`] finds they start one.
 #[derive(Debug, PartialEq, Subcommand)]
 pub enum Command {
     /// Run the server (the default with no command).
     #[command(disable_help_flag = true)]
     Serve(RawTail),
     /// Supervise a server: restart it, back off a bad binary, reap orphans.
-    #[command(disable_help_flag = true)]
     Up(UpArgs),
     /// Manage the local accounts of one instance.
     User(droppen_auth::cli::UserArgs),
@@ -93,6 +92,30 @@ pub struct UpArgs {
 }
 
 impl UpArgs {
+    /// Refuse a server command line that would not start a server, as a usage
+    /// error of `up`'s, before anything is started or installed.
+    ///
+    /// `up` restarts a server that exits zero at once, and counts one that
+    /// fails against its binary, moving it aside after three. A command line
+    /// its server answers and leaves — `--help`, `--version`, a usage error,
+    /// any command but `serve` — would be run again and again, or roll a good
+    /// binary back. The server parses the line with this same tree, so here it
+    /// is parsed once first, and only a `serve` is supervised.
+    pub fn check(&self, name: Name) -> Result<(), clap::Error> {
+        let argv = std::iter::once(name.command()).chain(self.child.iter().map(String::as_str));
+        let serves = Cli::command_as(name)
+            .try_get_matches_from(argv)
+            .and_then(|matches| Cli::from_arg_matches(&matches))
+            .is_ok_and(|cli| matches!(cli.into_command(), Command::Serve(_)));
+        if serves {
+            return Ok(());
+        }
+        let mut tree = Cli::command_as(name);
+        tree.build();
+        let up = tree.find_subcommand_mut("up").expect("`up` is a command");
+        Err(up.error(ErrorKind::InvalidValue, format!("`up` supervises a server, and `{}` does not start one", self.child.join(" "))))
+    }
+
     /// Supervise the server, and answer with the exit status `up` ends with.
     ///
     /// Plain blocking code, run before any tokio runtime exists: a supervisor's
@@ -129,6 +152,7 @@ impl Cli {
                 Name::Legacy => "Droppen server: `remote-hand-server` (`droppen` is the command to type).",
             })
             .after_long_help(prose)
+            .mut_subcommand("up", |command| command.override_usage(long(UP_USAGE_LINE)).after_long_help(long(UP_USAGE)))
             .mut_subcommand("user", |command| command.after_long_help(long(droppen_auth::cli::USAGE)))
             .mut_subcommand("setup-code", |command| command.after_long_help(long(droppen_auth::cli::SETUP_CODE_USAGE)))
             .mut_subcommand("open", |command| command.after_long_help(long(droppen_auth::cli::OPEN_USAGE)))
@@ -140,7 +164,8 @@ impl Cli {
     /// This process' command line. clap prints help and usage errors and exits
     /// on its own.
     pub fn parse_invoked() -> Self {
-        let matches = Self::command_as(Name::invoked()).try_get_matches().unwrap_or_else(|error| {
+        let name = Name::invoked();
+        let matches = Self::command_as(name).try_get_matches().unwrap_or_else(|error| {
             if error.kind() == ErrorKind::DisplayVersion {
                 // Printed bare, with no logging and no side effects, because
                 // `POST /api/server/self-upgrade` runs exactly this on a binary
@@ -151,7 +176,17 @@ impl Cli {
             }
             error.exit()
         });
-        Self::from_arg_matches(&matches).unwrap_or_else(|error| error.exit())
+        Self::from_arg_matches(&matches).and_then(|cli| cli.check(name)).unwrap_or_else(|error| error.exit())
+    }
+
+    /// The command line as parsed, or the usage error clap's grammar cannot
+    /// say: an `up` whose server command line would not start a server
+    /// ([`UpArgs::check`]).
+    pub fn check(self, name: Name) -> Result<Self, clap::Error> {
+        if let Some(Command::Up(up)) = &self.command {
+            up.check(name)?;
+        }
+        Ok(self)
     }
 
     /// The command to run: `serve` when none was named.
@@ -296,6 +331,23 @@ session happen again through the real rendering pipeline.
 Configuration comes from configurations/application.toml and the APP_ prefix,
 e.g. APP_SERVER__PORT=9000, APP_HOME_DIR=/tmp/fake-home.";
 
+/// `up`'s usage line, said under the old name like [`USAGE`].
+const UP_USAGE_LINE: &str = "remote-hand-server up [--] [serve ...]";
+
+/// `up --help`'s prose, said under the old name like [`USAGE`].
+const UP_USAGE: &str = "\
+What follows `up` is the command line of the server it supervises, `serve`
+when there is none: `remote-hand-server up`, `remote-hand-server up serve` and
+`remote-hand-server up -- serve` (what the installed service runs) are the same.
+A command line that would not start a server (`--version`, an unknown flag,
+another command) is refused before anything starts.
+
+The server is restarted on a clean exit (which is how
+`POST /api/server/self-upgrade` restarts into a new binary); a binary that will
+not stay up is backed off and rolled back; orphaned processes are reaped, so
+`up` is what should be pid 1 in a container. `SIGTERM` or `SIGINT` stops the
+server and then `up`.";
+
 
 #[cfg(test)]
 pub(crate) mod tests {
@@ -307,7 +359,9 @@ pub(crate) mod tests {
 
     /// `argv` (everything after the program name) as this binary parses it.
     pub(crate) fn parse(argv: &[&str]) -> Result<Command, clap::Error> {
-        Cli::try_parse_from(std::iter::once("remote-hand-server").chain(argv.iter().copied())).map(Cli::into_command)
+        Cli::try_parse_from(std::iter::once("remote-hand-server").chain(argv.iter().copied()))
+            .and_then(|cli| cli.check(Name::Legacy))
+            .map(Cli::into_command)
     }
 
     /// `command` followed by `words`, as this binary parses it.
@@ -367,7 +421,6 @@ pub(crate) mod tests {
             (vec!["serve", "--version"], Command::Serve(tail(&["--version"]))),
             (vec!["preflight", "--help"], Command::Preflight(tail(&["--help"]))),
             (vec!["preflight", "junk"], Command::Preflight(tail(&["junk"]))),
-            (vec!["up", "--help"], Command::Up(UpArgs { child: args(&["--help"]) })),
             (vec!["up", "--"], Command::Up(UpArgs { child: args(&["serve"]) })),
             (vec!["up", "--", "serve", "--flag"], Command::Up(UpArgs { child: args(&["serve", "--flag"]) })),
             (vec!["up", "serve", "--", "x"], Command::Up(UpArgs { child: args(&["serve", "--", "x"]) })),
@@ -425,6 +478,40 @@ pub(crate) mod tests {
         ] {
             assert_eq!(kind(&argv), expected, "{argv:?}");
         }
+    }
+
+    /// `up`'s own `--help` is clap's, and what follows `up` has to start a
+    /// server: anything its server would answer and leave is refused here,
+    /// before a supervisor exists to restart it in a loop.
+    #[test]
+    fn up_has_its_own_help_and_supervises_only_serve() {
+        for argv in [vec!["up", "--help"], vec!["up", "-h"], vec!["up", "-h", "--bogus"], vec!["up", "--help", "serve"]] {
+            assert_eq!(kind(&argv), ErrorKind::DisplayHelp, "{argv:?}");
+        }
+        for argv in [
+            vec!["up", "--version"],
+            vec!["up", "-V"],
+            vec!["up", "--bogus"],
+            vec!["up", "-x"],
+            vec!["up", "bogus"],
+            vec!["up", "--", "--help"],
+            vec!["up", "--", "-h"],
+            vec!["up", "--", "--version"],
+            vec!["up", "--bogus", "serve"],
+            vec!["up", "user", "list"],
+            vec!["up", "--", "user", "list"],
+            vec!["up", "--", "preflight"],
+            vec!["up", "--", "up"],
+        ] {
+            assert_eq!(kind(&argv), ErrorKind::InvalidValue, "{argv:?}");
+        }
+        // The refusal is `up`'s, under the name it was run as.
+        let refused = Cli::try_parse_from(["droppen", "up", "--bogus"])
+            .and_then(|cli| cli.check(Name::Droppen))
+            .expect_err("refused")
+            .to_string();
+        assert!(refused.contains("`up` supervises a server, and `--bogus` does not start one"), "{refused}");
+        assert!(refused.contains("Usage: droppen up [--] [serve ...]"), "{refused}");
     }
 
     /// `export-openapi --out <path>`; without it the spec goes to stdout.

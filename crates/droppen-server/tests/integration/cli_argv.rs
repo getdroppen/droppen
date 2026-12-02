@@ -6,8 +6,14 @@
 
 use std::io::Write;
 use std::process::{Command, Output, Stdio};
+use std::time::{Duration, Instant};
 
 use droppen_http::SERVER_VERSION;
+
+use crate::common;
+
+/// How long a command that answers and exits is given to exit.
+const ANSWER_WITHIN: Duration = Duration::from_secs(20);
 
 struct Invocation {
     home: tempfile::TempDir,
@@ -38,18 +44,9 @@ impl Invocation {
         self.run_command(command, argv, b"")
     }
 
-    fn run_command(&self, mut command: Command, argv: &[&str], stdin: &[u8]) -> Output {
-        let mut child = command
-            .args(argv)
-            .env("HOME", self.home.path())
-            .env("DROPPEN_DATA_DIR", self.home.path().join("data"))
-            .env("DROPPEN_CONFIG_DIR", self.home.path().join("config"))
-            .env("APP_INSTANCE", "probe")
-            .env("APP_SERVER__PORT", "0")
-            .env("APP_SERVER__HOST", "127.0.0.1")
-            .env_remove("APP_AUTH__ENABLED")
-            .env_remove("DROPPEN_NOTIFY_URL")
-            .env_remove("DROPPEN_NOTIFY_TOKEN")
+    fn run_command(&self, command: Command, argv: &[&str], stdin: &[u8]) -> Output {
+        let mut child = self
+            .prepare(command, argv)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -57,6 +54,55 @@ impl Invocation {
             .expect("spawn the server binary");
         child.stdin.as_mut().expect("stdin").write_all(stdin).expect("write stdin");
         child.wait_with_output().expect("wait")
+    }
+
+    /// `command` with `argv`, in this invocation's home.
+    fn prepare(&self, mut command: Command, argv: &[&str]) -> Command {
+        command
+            .args(argv)
+            .env("HOME", self.home.path())
+            .env("DROPPEN_DATA_DIR", self.data())
+            .env("DROPPEN_CONFIG_DIR", self.home.path().join("config"))
+            .env("APP_INSTANCE", "probe")
+            .env("APP_SERVER__PORT", "0")
+            .env("APP_SERVER__HOST", "127.0.0.1")
+            .env_remove("APP_AUTH__ENABLED")
+            .env_remove("DROPPEN_NOTIFY_URL")
+            .env_remove("DROPPEN_NOTIFY_TOKEN");
+        command
+    }
+
+    fn data(&self) -> std::path::PathBuf {
+        self.home.path().join("data")
+    }
+
+    /// `argv` run to its end within [`ANSWER_WITHIN`], or killed and failed: for a command that
+    /// answers and exits, which a regression could keep running forever. Its output goes to files,
+    /// so a loop cannot block on a full pipe either, and it stays in this test's process group, so
+    /// a runner that ends the test ends it too.
+    fn run_bounded(&self, argv: &[&str]) -> (i32, String, String) {
+        let (out, err) = (self.home.path().join("bounded.out"), self.home.path().join("bounded.err"));
+        let mut child = self
+            .prepare(Command::new(env!("CARGO_BIN_EXE_droppen-server")), argv)
+            .stdin(Stdio::null())
+            .stdout(std::fs::File::create(&out).expect("stdout file"))
+            .stderr(std::fs::File::create(&err).expect("stderr file"))
+            .spawn()
+            .expect("spawn the server binary");
+        let deadline = Instant::now() + ANSWER_WITHIN;
+        let status = loop {
+            if let Some(status) = child.try_wait().expect("try_wait") {
+                break status;
+            }
+            if Instant::now() > deadline {
+                let _ = child.kill();
+                let _ = child.wait();
+                panic!("{argv:?} was still running after {ANSWER_WITHIN:?}: {}", std::fs::read_to_string(&err).unwrap_or_default());
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        };
+        let read = |path| std::fs::read_to_string(path).expect("output file");
+        (status.code().expect("a normal exit, not a signal"), read(&out), read(&err))
     }
 }
 
@@ -594,4 +640,85 @@ fn the_legacy_tails_are_untouched() {
         assert!(stdout(&output).is_empty(), "{argv:?}");
         assert!(!stderr(&output).is_empty(), "{argv:?}");
     }
+}
+
+/// `up --help` and `-h` print `up`'s own help and exit 0. Any other command line after `up` that
+/// would not start a server (`--version`, an unknown flag or command, `-- --help`, another command)
+/// is `up`'s usage error, exit 2. Neither starts a supervisor or a server, nor installs a binary.
+/// Each used to become the server's command line: `up` restarted a server that printed and exited
+/// 0 every 200 ms, forever, and held a usage error (exit 2) against the binary until it moved it
+/// aside as `.bad`.
+#[test]
+fn up_answers_its_help_and_refuses_what_would_not_serve_without_starting_anything() {
+    let invocation = Invocation::new();
+    let store = invocation.data().join("bin");
+    for argv in [vec!["up", "--help"], vec!["up", "-h"]] {
+        let (code, out, err) = invocation.run_bounded(&argv);
+        assert_eq!(code, 0, "{argv:?}: {err}");
+        assert!(out.contains("Usage: droppen-server up [--] [serve ...]"), "{argv:?} prints `up`'s help: {out}");
+        assert!(err.is_empty(), "{argv:?}: {err}");
+        assert!(!store.exists(), "{argv:?} installed nothing");
+    }
+    for argv in [
+        vec!["up", "--version"],
+        vec!["up", "-V"],
+        vec!["up", "--bogus"],
+        vec!["up", "bogus"],
+        vec!["up", "--", "--help"],
+        vec!["up", "--", "user", "list"],
+    ] {
+        let (code, out, err) = invocation.run_bounded(&argv);
+        assert_eq!(code, 2, "{argv:?}: {err}");
+        assert!(out.is_empty(), "{argv:?}: {out}");
+        assert!(err.contains("does not start one") && err.contains("Usage: droppen-server up [--] [serve ...]"), "{argv:?}: {err}");
+        assert!(!err.contains("[rh-up]"), "{argv:?} started no supervisor: {err}");
+        assert!(!store.exists(), "{argv:?} installed nothing");
+    }
+}
+
+/// `up -- serve`, the way the installed service runs it, still supervises a server: one start,
+/// a port that answers, and a stop passed on to it.
+#[cfg(unix)]
+#[test]
+fn up_still_supervises_serve() {
+    use std::os::unix::process::CommandExt;
+    let invocation = Invocation::new();
+    let log = invocation.home.path().join("up.log");
+    let file = std::fs::File::create(&log).expect("up.log");
+    // A group of its own, which its reaper ends if the test process dies before it is stopped.
+    let mut up = invocation
+        .prepare(Command::new(env!("CARGO_BIN_EXE_droppen-server")), &["up", "--", "serve"])
+        .stdin(Stdio::null())
+        .stdout(file.try_clone().expect("log"))
+        .stderr(file)
+        .process_group(0)
+        .spawn()
+        .expect("start up");
+    let _reaper = common::Reaper::watch(Some(up.id()), invocation.home.path(), "probe");
+    let port_file = invocation.data().join("instances/probe/server.port");
+    let deadline = Instant::now() + Duration::from_secs(60);
+    loop {
+        let port = std::fs::read_to_string(&port_file).ok().and_then(|text| text.trim().parse::<u16>().ok());
+        if port.is_some_and(|port| std::net::TcpStream::connect(("127.0.0.1", port)).is_ok()) {
+            break;
+        }
+        if let Ok(Some(status)) = up.try_wait() {
+            panic!("up exited ({status}) before its server answered: {}", std::fs::read_to_string(&log).unwrap_or_default());
+        }
+        assert!(Instant::now() < deadline, "no server answered under up: {}", std::fs::read_to_string(&log).unwrap_or_default());
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    // SAFETY: a signal to the one process this test started.
+    unsafe { libc::kill(up.id() as libc::pid_t, libc::SIGTERM) };
+    let stopped = Instant::now() + Duration::from_secs(10);
+    while up.try_wait().ok().flatten().is_none() {
+        if Instant::now() > stopped {
+            let _ = up.kill();
+            panic!("up did not stop on SIGTERM");
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let said = std::fs::read_to_string(&log).expect("up.log");
+    assert_eq!(said.lines().filter(|line| line.starts_with("[rh-up] started ")).count(), 1, "{said}");
+    assert!(said.contains("[rh-up] supervising `serve`"), "{said}");
 }
