@@ -84,6 +84,9 @@ pub struct AppConfig {
 ///
 /// `0` disables a limit (unlimited). Defaults preserve the standard per-caller
 /// quotas (10 starts/hour, 15 active spawned sessions, 20 answers/minute).
+/// Agent messages are not configured here: they are held to a fixed rate of
+/// six a minute from one session to another, and no chain of them is refused
+/// for its length.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct AgentsSettings {
     /// Maximum `start_session` launches per caller per hour (`0` = unlimited, default `10`).
@@ -101,7 +104,7 @@ pub struct AgentsSettings {
     pub status_waiting_minutes: Option<u32>,
     /// How many automatic steps — status receipts and the agent messages they
     /// lead to — a chain may take with no person in it before Droppen stops
-    /// passing receipts on (`0` = only the per-pair rate limit, default `20`).
+    /// passing receipts on (`0` = only the per-pair rate limit, default `100`).
     #[serde(default)]
     pub status_receipt_max_depth: Option<u32>,
 }
@@ -115,7 +118,7 @@ pub const DEFAULT_AGENT_MAX_ANSWERS_PER_MINUTE: u32 = 20;
 /// Default minutes on a pending prompt before a `waiting` status receipt (`0` = never).
 pub const DEFAULT_AGENT_STATUS_WAITING_MINUTES: u32 = 5;
 /// Default depth an automatic receipt chain may reach (`0` = rate limit only).
-pub const DEFAULT_AGENT_STATUS_RECEIPT_MAX_DEPTH: u32 = 20;
+pub const DEFAULT_AGENT_STATUS_RECEIPT_MAX_DEPTH: u32 = 100;
 
 impl AgentsSettings {
     /// Configured per-caller hourly `start_session` cap, or `None` when unlimited.
@@ -838,7 +841,7 @@ mod tests {
         assert_eq!(unlimited.max_answers_per_minute(), None);
         assert_eq!(unlimited.status_waiting_after(), None, "0 turns waiting receipts off");
         assert_eq!(unlimited.status_receipt_max_depth(), None, "0 leaves only the rate limit");
-        assert_eq!(default.status_receipt_max_depth(), Some(DEFAULT_AGENT_STATUS_RECEIPT_MAX_DEPTH));
+        assert_eq!(default.status_receipt_max_depth(), Some(100));
 
         let capped = AgentsSettings {
             max_starts_per_hour: Some(25),

@@ -1025,6 +1025,56 @@ async fn r4_two_sessions_watching_each_other_stop_by_source_and_at_the_depth_cap
     assert_eq!(limits, 1);
 }
 
+/// No hop ceiling ends a chain any more: a Leader and its Worker that message
+/// each other, and hear each other's receipts, go on past six hops. The
+/// receipts stop at the depth cap with one `loop_limit` notice; the messages
+/// go on until their pair's rate limit refuses them.
+#[tokio::test]
+async fn messages_and_receipts_pass_six_hops_and_stop_at_the_depth_cap_and_the_pair_rate() {
+    let (dir, state, cfg) = harness_with_inbox();
+    state.drive.agent_status.set_max_depth(Some(4));
+    let leader = start_worker(&state, dir.path(), "inbox", Value::Null).await;
+    let worker = start_worker(&state, dir.path(), &leader, Value::Null).await;
+    for round in 1..=6 {
+        send(&state, &leader, &format!("claude/{worker}"), &format!("task {round}")).await;
+        say(&cfg, &leader, &format!("handed out task {round}"));
+        ended(&state, &leader, InjectionRunState::Ok, None).await;
+        send(&state, &worker, &format!("claude/{leader}"), &format!("result {round}")).await;
+        say(&cfg, &worker, &format!("task {round} done"));
+        ended(&state, &worker, InjectionRunState::Ok, None).await;
+    }
+    let heard = sent_to(&cfg, &leader);
+    let from_worker = format!("<cross-session-message from=\"claude/{worker}\" ");
+    let messages: Vec<&String> = heard.iter().filter(|text| text.starts_with(&from_worker)).collect();
+    assert_eq!(messages.len(), 6, "{heard:#?}");
+    assert!(messages[5].contains(" hop=\"12\">"), "twelve hops in: {}", messages[5]);
+    let receipts = receipts_in(&heard);
+    assert_eq!(receipts.len(), 5, "four receipts, then the notice: {receipts:#?}");
+    for (at, receipt) in receipts[..4].iter().enumerate() {
+        assert!(receipt.contains(&format!(" depth=\"{}\">", at + 1)), "{receipt}");
+    }
+    assert!(receipts[4].contains(" event=\"loop_limit\" "), "{}", receipts[4]);
+
+    // A seventh round inside the minute is the pair's to refuse, each way.
+    for (from, to) in [(&leader, &worker), (&worker, &leader)] {
+        let err = send_agent_message(
+            State(state.clone()),
+            caller_of(from),
+            ApiJson(SendAgentMessageBody {
+                target: format!("claude/{to}"),
+                message: "once more".to_string(),
+                delivery: SendDeliveryMode::Queue,
+                queue_position: None,
+                reason: None,
+            }),
+        )
+        .await
+        .expect_err("six a minute each way");
+        assert_eq!(err.status(), StatusCode::TOO_MANY_REQUESTS);
+        assert!(err.body().to_string().contains("cross-session rate limit"), "{}", err.body());
+    }
+}
+
 /// The same instance, after a restart: a new drive over the same home and
 /// database, with the CLIs (the harness's sessions) still where they were.
 fn restart(dir: &Path, cfg: &Arc<Mutex<HarnessConfig>>) -> DriveState {

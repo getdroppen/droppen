@@ -82,7 +82,7 @@ pub struct Drive {
     /// second handle to it for the middleware, which runs outside the router and
     /// so cannot go through `State<AppState>`.
     pub auth: Arc<Auth>,
-    /// In-memory rate-limit and hop-depth guardrails for the local MCP agent bus.
+    /// In-memory rate limits and hop counts for the local MCP agent bus.
     pub agents: agents::AgentsBus,
     /// What the agent bus's status receipts remember between events
     /// ([`agents::status`]).

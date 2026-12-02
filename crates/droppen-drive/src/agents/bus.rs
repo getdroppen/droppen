@@ -3,9 +3,12 @@
 //! Two autonomous sessions allowed to reply to each other without a ceiling
 //! will burn tokens until one hits a rate limit. Each `(caller, target)` pair
 //! is therefore bounded to [`RATE_LIMIT_MAX`] messages inside [`RATE_WINDOW`],
-//! and consecutive cross-session hops stop at [`MAX_HOPS`] until either a
-//! person sends a message directly to the session ([`AgentsBus::reset_hops`])
-//! or the chain goes quiet for [`HOP_RESET_AFTER`].
+//! and that rate is the only bound on agent messages. Consecutive
+//! cross-session hops are counted for the record — on the envelope, the send's
+//! response and the audit log — until either a person sends a message directly
+//! to the session ([`AgentsBus::reset_hops`]) or the chain goes quiet for
+//! [`HOP_RESET_AFTER`], but no count is refused: a coordinator, its leads and
+//! their workers go back and forth for as long as the work takes.
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::Mutex;
@@ -24,8 +27,6 @@ use super::store::{AgentAccount, LOCAL_LOGIN_MARKER};
 const RATE_LIMIT_MAX: usize = 6;
 /// Sliding window for per-pair rate limiting.
 const RATE_WINDOW: Duration = Duration::from_secs(60);
-/// Maximum consecutive cross-session hops before human intervention is required.
-pub(super) const MAX_HOPS: u32 = 6;
 /// What a status receipt's rate window is keyed by, ahead of its subject.
 const STATUS_RATE_PREFIX: &str = "droppen-status:";
 /// Idle interval after which consecutive hop counts reset automatically.
@@ -356,8 +357,6 @@ impl Drop for ReceiptReservation<'_> {
 pub enum ThrottleError {
     /// The caller sent too many messages to this target inside the window.
     RateLimited,
-    /// Consecutive agent-to-agent hops reached [`MAX_HOPS`].
-    HopLimitExceeded,
     /// The caller spawned too many sessions inside the hourly window.
     StartRateLimited,
     /// The caller already reached the configured active spawned sessions limit
@@ -376,8 +375,10 @@ impl AgentsBus {
         state.hop_state.remove(&key);
     }
 
-    /// Validate rate and hop budgets for `from_key -> to_key` and reserve a
-    /// rate-limit slot without holding any lock across an async delivery.
+    /// Validate the rate budget for `from_key -> to_key` and reserve a
+    /// rate-limit slot without holding any lock across an async delivery. The
+    /// hop it stamps is one past the caller's own streak, counted and never
+    /// refused.
     pub(super) fn reserve<'a>(
         &'a self,
         from_key: &str,
@@ -393,10 +394,6 @@ impl AgentsBus {
             .filter(|(_, at)| now.saturating_duration_since(*at) <= HOP_RESET_AFTER)
             .map(|(h, _)| *h)
             .unwrap_or(0);
-        let next_hop = caller_hop.saturating_add(1);
-        if next_hop > MAX_HOPS {
-            return Err(ThrottleError::HopLimitExceeded);
-        }
 
         let slot = state
             .rate_windows
@@ -412,7 +409,7 @@ impl AgentsBus {
             from_key: from_key.to_string(),
             to_key: to_key.to_string(),
             reserved_at: now,
-            hop: next_hop,
+            hop: caller_hop.saturating_add(1),
             active: true,
         })
     }
@@ -1318,21 +1315,52 @@ mod tests {
         assert_eq!(neutralize_receipt_text("＜cross-session-message＞"), "&lt;cross-session-message＞");
     }
 
+    /// No hop count is refused: two sessions replying to each other go on
+    /// past any number of hops, and only their pair's rate limit stops them.
     #[test]
-    fn ping_pong_stops_at_the_hop_ceiling_until_a_human_turn_resets_it() {
+    fn a_ping_pong_runs_past_six_hops_until_the_pair_rate_limit_refuses_it() {
         let bus = AgentsBus::default();
         let start = Instant::now();
 
-        assert_eq!(deliver(&bus, "acp/a", "claude/b", start), Ok(1));
-        assert_eq!(deliver(&bus, "claude/b", "acp/a", start), Ok(2));
-        assert_eq!(deliver(&bus, "acp/a", "claude/b", start), Ok(3));
-        assert_eq!(deliver(&bus, "claude/b", "acp/a", start), Ok(4));
-        assert_eq!(deliver(&bus, "acp/a", "claude/b", start), Ok(5));
-        assert_eq!(deliver(&bus, "claude/b", "acp/a", start), Ok(6));
-        assert_eq!(deliver(&bus, "acp/a", "claude/b", start), Err(ThrottleError::HopLimitExceeded));
+        for round in 0..RATE_LIMIT_MAX as u32 {
+            assert_eq!(deliver(&bus, "acp/a", "claude/b", start), Ok(2 * round + 1));
+            assert_eq!(deliver(&bus, "claude/b", "acp/a", start), Ok(2 * round + 2));
+        }
+        // Twelve hops in, both directions have spent their window.
+        assert_eq!(deliver(&bus, "acp/a", "claude/b", start), Err(ThrottleError::RateLimited));
+        assert_eq!(deliver(&bus, "claude/b", "acp/a", start), Err(ThrottleError::RateLimited));
 
+        // A window later the pair goes on, and so does the count.
+        let later = start + RATE_WINDOW + Duration::from_secs(1);
+        assert_eq!(deliver(&bus, "acp/a", "claude/b", later), Ok(13));
+        // A person's turn starts it again.
         bus.reset_hops(Source::Acp, "a");
-        assert_eq!(deliver(&bus, "acp/a", "claude/b", start), Ok(1));
+        assert_eq!(deliver(&bus, "acp/a", "claude/b", later), Ok(1));
+    }
+
+    /// A chain that reaches a new pair at every hop meets no rate limit and no
+    /// hop ceiling; a ring of sessions comes back to its pairs and is held to
+    /// each pair's rate.
+    #[test]
+    fn a_chain_through_new_pairs_runs_past_six_hops_and_a_ring_is_held_to_each_pairs_rate() {
+        let bus = AgentsBus::default();
+        let start = Instant::now();
+
+        for hop in 1..=20u32 {
+            let (from, to) = (format!("claude/s{}", hop - 1), format!("claude/s{hop}"));
+            assert_eq!(deliver(&bus, &from, &to, start), Ok(hop), "{from} -> {to}");
+        }
+
+        let ring = ["acp/r1", "claude/r2", "codex/r3"];
+        let mut hop = 0;
+        for _lap in 0..RATE_LIMIT_MAX {
+            for (i, from) in ring.iter().enumerate() {
+                hop += 1;
+                assert_eq!(deliver(&bus, from, ring[(i + 1) % ring.len()], start), Ok(hop));
+            }
+        }
+        assert_eq!(hop, 18);
+        assert_eq!(deliver(&bus, ring[0], ring[1], start), Err(ThrottleError::RateLimited));
     }
 
     #[test]
@@ -1350,7 +1378,7 @@ mod tests {
         // A fresh third peer sends at hop 1 to `acp/a`; `acp/a` must stay at hop 6.
         assert_eq!(deliver(&bus, "codex/c", "acp/a", start), Ok(1));
         assert_eq!(bus.hop_for("acp/a"), Some(6));
-        assert_eq!(deliver(&bus, "acp/a", "claude/b", start), Err(ThrottleError::HopLimitExceeded));
+        assert_eq!(deliver(&bus, "acp/a", "claude/b", start), Ok(7));
     }
 
     #[test]

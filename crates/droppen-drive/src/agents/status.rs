@@ -68,13 +68,15 @@
 //!   turn's is the deepest of its inputs, its receipts carry one more, and its
 //!   agent messages carry the same. A person's message resets it to 0, and it
 //!   fades after the hop streak's idle window. A receipt past
-//!   `[agents] status_receipt_max_depth` (default 20) is not delivered; its
+//!   `[agents] status_receipt_max_depth` (default 100) is not delivered; its
 //!   receiver gets one `loop_limit` notice for the chain instead, and a turn that
 //!   notice drives sends no receipts.
 //!
-//! So a cycle of sessions that wake each other with receipts and messages and
-//! no person in it ends after at most `max_depth` receipts, each pair at most
-//! six a minute; with the depth off (`0`), only the rate limit holds.
+//! So in a cycle of sessions that wake each other with receipts and messages
+//! and no person in it, the receipts stop after at most `max_depth`, each pair
+//! at most six a minute; with the depth off (`0`), only that rate holds them.
+//! The agent messages in it are held only by each pair's rate of six a minute
+//! ([`super::bus`]): no depth and no hop count stops them.
 //!
 //! # One receipt per state
 //!
