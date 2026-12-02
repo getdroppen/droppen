@@ -630,6 +630,8 @@ const ItemRow = memo(function ItemRow({
       return <SystemLine item={{ ...item, text: notice }} rowClass={rowClass} />;
     }
     const cross = crossSessionOf(item.text);
+    // Droppen's own receipt is a system line: no USER head, no chip.
+    if (cross?.status) return <StatusReceiptLine receipt={cross.status} rowClass={rowClass} />;
     if (cross) {
       return (
         <div className={cn(inBubble ? "py-1" : "border-b border-border px-4 pt-2 pb-2.5", !inBubble && "bg-raised")}>
@@ -653,14 +655,10 @@ const ItemRow = memo(function ItemRow({
               {cross.from ? t("cross-session message from {{name}}", { name: cross.from }) : t("cross-session message")}
             </span>
           </div>
-          {cross.status ? (
-            <StatusReceiptLine receipt={cross.status} />
-          ) : (
-            <Markdown
-              text={cross.body}
-              className={inBubble ? undefined : "max-w-none [&>*:not(div):not(pre)]:max-w-[48em]"}
-            />
-          )}
+          <Markdown
+            text={cross.body}
+            className={inBubble ? undefined : "max-w-none [&>*:not(div):not(pre)]:max-w-[48em]"}
+          />
         </div>
       );
     }
@@ -716,29 +714,25 @@ const ItemRow = memo(function ItemRow({
 });
 
 /**
- * A status receipt as one compact line rather than its XML: who, in what
- * state and for how long, and what it is waiting on or stopped by, with the
- * first line it last said beneath. Colour only for state: an error or a lost
- * process in red, a wait or a loop limit in amber, the rest quiet.
+ * A status receipt as Droppen's own system line rather than its XML: who, in
+ * what state and for how long, what it is waiting on or stopped by, and the
+ * first line it last said, in at most two lines. Colour only for state: an
+ * error or a lost process in red, a wait or a loop limit in amber, the rest
+ * as quiet as any system line.
  */
-function StatusReceiptLine({ receipt }: { receipt: StatusReceipt }) {
+function StatusReceiptLine({ receipt, rowClass }: { receipt: StatusReceipt; rowClass: string }) {
   const { t } = useTranslation();
-  const facts = statusReceiptFacts(receipt, (key, values) => t(key, values));
+  const facts = statusReceiptFacts(receipt, (key, values) => t(key, values)).join(" · ");
+  const last = receipt.lastLine?.text ? `${receipt.lastLine.text}${receipt.lastLine.truncated ? "…" : ""}` : null;
   const tone =
     receipt.event === "error" || receipt.event === "exit"
       ? "text-danger"
       : receipt.event === "waiting" || receipt.event === "loop_limit"
         ? "text-warn-fg"
-        : "text-muted";
+        : "text-faint";
   return (
-    <div className="min-w-0 font-mono text-2xs break-words">
-      <div className={tone}>{facts.join(" · ")}</div>
-      {receipt.lastLine && receipt.lastLine.text ? (
-        <div className="mt-0.5 line-clamp-2 text-faint">
-          {receipt.lastLine.text}
-          {receipt.lastLine.truncated ? "…" : ""}
-        </div>
-      ) : null}
+    <div data-status-receipt="" className={rowClass}>
+      <span className={cn("line-clamp-2 font-mono text-2xs break-words", tone)}>{last ? `${facts} — ${last}` : facts}</span>
     </div>
   );
 }

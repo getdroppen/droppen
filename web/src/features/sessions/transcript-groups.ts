@@ -1,4 +1,5 @@
 import type { components } from "@/api/schema";
+import { crossSessionOf } from "@/features/sessions/cross-session";
 
 type TranscriptItem = components["schemas"]["TranscriptItem"];
 
@@ -272,6 +273,9 @@ export function bubbleRoleOf(chunk: Chunk): BubbleRole {
   // tool_result carries role "user" but is agent activity, so key on kind first.
   if (item.kind === "tool_use" || item.kind === "tool_result" || item.kind === "thinking") return "assistant";
   if (item.role === "system") return "system";
+  // Droppen's status receipt keeps the user role in the record, but nobody
+  // said it: a system line between the bubbles, not a turn of the person's.
+  if (item.role === "user" && item.kind === "text" && crossSessionOf(item.text)?.status) return "system";
   return item.role === "user" ? "user" : "assistant";
 }
 

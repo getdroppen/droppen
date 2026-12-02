@@ -790,7 +790,7 @@ test("a cross-session message names its sender instead of showing its envelope",
   assert.match(html, /Run the soak again\./);
 });
 
-test("a status receipt reads as one compact line, with no tag of its XML on show", () => {
+test("a status receipt is Droppen's own system line: no USER head, no chip, no tag of its XML", () => {
   const html = draw(
     <ItemBlock
       item={item({
@@ -810,8 +810,12 @@ test("a status receipt reads as one compact line, with no tag of its XML on show
       })}
     />,
   );
-  assert.match(html, /cross-session message from Droppen/);
-  assert.match(visibleText(html), /@leader · idle · 5m · held 5m · 1 still at work/);
-  assert.match(visibleText(html), /Dispatched task 3 to @worker &amp; waiting…/, "the first line, unescaped once and drawn as text");
-  assert.doesNotMatch(html, /status-receipt|last-line|&lt;session/, "no tag of the receipt is drawn");
+  assert.match(
+    visibleText(html),
+    /^@leader · idle · 5m · held 5m · 1 still at work — Dispatched task 3 to @worker &amp; waiting…$/,
+    "one line, the first line it left unescaped once and drawn as text",
+  );
+  assert.doesNotMatch(html, /USER/, "nobody's head: Droppen said it");
+  assert.doesNotMatch(html, /cross-session message/, "no chip");
+  assert.doesNotMatch(html, /status-receipt>|last-line|&lt;session/, "no tag of the receipt is drawn");
 });
