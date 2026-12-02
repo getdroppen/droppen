@@ -22,14 +22,17 @@ pub struct Cli {
     pub command: Option<Command>,
 }
 
-/// Every command. `serve`, `up` and `preflight` take a raw tail and have no
-/// `--help` of their own: `serve` and `preflight` ignore their arguments, and
-/// `up` hands its arguments to the server it starts.
+/// Every command. `up` and `preflight` take a raw tail and have no `--help` of
+/// their own: `preflight` ignores its arguments, and `up` hands its arguments
+/// to the server it starts.
 #[derive(Debug, PartialEq, Subcommand)]
 pub enum Command {
     /// Run the server (the default with no command).
-    #[command(disable_help_flag = true)]
-    Serve(RawTail),
+    ///
+    /// It takes no arguments: configuration comes from
+    /// configurations/application.toml and the APP_ prefix, e.g.
+    /// APP_SERVER__PORT=9000.
+    Serve,
     /// Supervise a server: restart it, back off a bad binary, reap orphans.
     #[command(disable_help_flag = true)]
     Up(UpArgs),
@@ -156,7 +159,7 @@ impl Cli {
 
     /// The command to run: `serve` when none was named.
     pub fn into_command(self) -> Command {
-        self.command.unwrap_or_else(|| Command::Serve(RawTail::default()))
+        self.command.unwrap_or(Command::Serve)
     }
 }
 
@@ -165,8 +168,10 @@ impl Command {
     /// runtime.
     pub async fn run(self) -> GotchaResult<()> {
         match self {
-            // `serve` is the default, and its tail has always been ignored.
-            Command::Serve(_) => RemoteHandApp::default().run_server().await,
+            // `serve` is the default. It takes no arguments, so clap has
+            // already answered its `--help` and refused anything else, before
+            // the instance is locked or a port bound.
+            Command::Serve => RemoteHandApp::default().run_server().await,
             Command::ExportOpenapi(args) => args.run().await,
             // Local accounts. Outside the server on purpose: the first account has
             // to exist before anyone can log in to create one, and the trust anchor
@@ -359,12 +364,10 @@ pub(crate) mod tests {
     #[test]
     fn the_tree_recognizes_every_command() {
         for (argv, expected) in [
-            (vec![], Command::Serve(tail(&[]))),
-            (vec!["--"], Command::Serve(tail(&[]))),
-            (vec!["serve"], Command::Serve(tail(&[]))),
-            (vec!["serve", "--help"], Command::Serve(tail(&["--help"]))),
-            (vec!["serve", "junk", "--x"], Command::Serve(tail(&["junk", "--x"]))),
-            (vec!["serve", "--version"], Command::Serve(tail(&["--version"]))),
+            (vec![], Command::Serve),
+            (vec!["--"], Command::Serve),
+            (vec!["serve"], Command::Serve),
+            (vec!["serve", "--"], Command::Serve),
             (vec!["preflight", "--help"], Command::Preflight(tail(&["--help"]))),
             (vec!["preflight", "junk"], Command::Preflight(tail(&["junk"]))),
             (vec!["up", "--help"], Command::Up(UpArgs { child: args(&["--help"]) })),
@@ -427,6 +430,29 @@ pub(crate) mod tests {
         }
     }
 
+    /// `serve` takes no arguments. Its `--help` is clap's, and anything else
+    /// is a usage error — `--version` too, which only the top level answers —
+    /// so no word after `serve` starts a server.
+    #[test]
+    fn serve_takes_no_arguments() {
+        for argv in [vec!["serve", "--help"], vec!["serve", "-h"], vec!["serve", "--help", "junk"], vec!["serve", "-h", "--bogus"]] {
+            assert_eq!(kind(&argv), ErrorKind::DisplayHelp, "{argv:?}");
+        }
+        for (argv, expected) in [
+            (vec!["serve", "--version"], ErrorKind::UnknownArgument),
+            (vec!["serve", "-V"], ErrorKind::UnknownArgument),
+            (vec!["serve", "--bogus"], ErrorKind::UnknownArgument),
+            (vec!["serve", "-x"], ErrorKind::UnknownArgument),
+            (vec!["serve", "junk"], ErrorKind::UnknownArgument),
+            (vec!["serve", "junk", "--x"], ErrorKind::UnknownArgument),
+            (vec!["serve", "--", "--help"], ErrorKind::UnknownArgument),
+            (vec!["serve", "--help=1"], ErrorKind::TooManyValues),
+            (vec!["serve", "help"], ErrorKind::UnknownArgument),
+        ] {
+            assert_eq!(kind(&argv), expected, "{argv:?}");
+        }
+    }
+
     /// `export-openapi --out <path>`; without it the spec goes to stdout.
     #[test]
     fn export_openapi_takes_one_out() {
@@ -484,8 +510,8 @@ pub(crate) mod tests {
                     command: AgentCommand::Enroll { code: "-".to_string() },
                 }),
             ),
-            (vec!["serve"], Command::Serve(tail(&[]))),
-            (vec![], Command::Serve(tail(&[]))),
+            (vec!["serve"], Command::Serve),
+            (vec![], Command::Serve),
             (vec!["preflight"], Command::Preflight(tail(&[]))),
         ] {
             let parsed = parse(&argv).expect("parses");
