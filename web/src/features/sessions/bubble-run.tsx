@@ -87,3 +87,18 @@ export function BubbleRun({
     </div>
   );
 }
+
+/**
+ * Another session's message as a bubble: on the left, the side of everyone
+ * but the reader, without the person's raised fill, and with no role header —
+ * the message is signed by its sender, in its own head.
+ */
+export function PeerBubble({ children }: { children: React.ReactNode }) {
+  return (
+    <div data-peer-bubble="" className="flex justify-start px-4 py-1">
+      <div className="min-w-0 max-w-[85%] border border-border bg-bg px-3 py-2">
+        <InBubbleContext.Provider value={true}>{children}</InBubbleContext.Provider>
+      </div>
+    </div>
+  );
+}

@@ -23,7 +23,7 @@ pnpm ui-audit --fixture devices   # only the devices page
 Options:
 
 - `--out <dir>` (default `/tmp/droppen-ui-audit-<date>`)
-- `--fixture settings|devices|agents|new-chat|cloud-bar|connection-log|session-opening|no-copy|session-from-copy|welcome|desktop-app|updates|session-list|acp-permission|both` (default `both`)
+- `--fixture settings|devices|agents|new-chat|cloud-bar|connection-log|session-opening|no-copy|session-from-copy|welcome|desktop-app|updates|session-list|acp-permission|tool-use|cross-session|both` (default `both`)
 - `--theme light|dark|both`, `--viewport desktop|mobile|both`
 - `--channel chrome` — use a system Chrome instead of the bundled Chromium
 - `--url <url>` — measure a running page instead of the fixture (no target
@@ -164,6 +164,16 @@ then "Turbo" with what it does in the page's words. The lists keep their row
 height and width; a bypass and Turbo are drawn in the danger colour. Outputs
 `acp-permission-{default,turbo}[-zh-CN][-open]-<theme>-<viewport>.png` and
 `acp-permission-claude-{plan,bypassPermissions}[-zh-CN][-effort-open|-permission-open]-<theme>-<viewport>.png`.
+
+The `cross-session` fixture (`web/ui-audit/cross-session.tsx`) draws messages
+from other sessions and Droppen's receipts, flat and in bubbles, with a
+session list and peeks of its own. It checks V1–V5 and no horizontal overflow
+over the transcript and over a sender's open card; that no message from
+another session is signed USER and each has its own bubble; and the card: on a
+desktop the sender's name is a link that opens its card on hover and on
+keyboard focus, on a phone a tap on the name opens it with the way into the
+session, Escape closes it, and it stays inside the viewport. Outputs
+`cross-session-<theme>-<viewport>.png` and `cross-session-card-<theme>-<viewport>.png`.
 
 The fixture deliberately exercises the target state, so on a revision that
 still has the old controls these checks fail. That is the point: run it before

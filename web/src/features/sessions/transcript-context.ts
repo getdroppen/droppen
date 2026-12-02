@@ -94,3 +94,22 @@ export interface SubagentCtx {
   source: "claude" | "codex";
   id: string;
 }
+
+/**
+ * How a row opens another session of this device: the address it has (for a
+ * real link a reader can open in a new tab) and what a plain click does —
+ * navigate, or show it in this pane's place in a split view. Held by the
+ * view around the transcript (`useOpenSessionNav`); `null` outside one, where
+ * a row's link is a plain address.
+ */
+export interface OpenSessionNav {
+  href(source: string, id: string): string;
+  open(source: "claude" | "codex" | "acp", id: string): void;
+}
+
+export const OpenSessionContext = createContext<OpenSessionNav | null>(null);
+
+/** The app's address of session `(source, id)` as the home writes it. */
+export function sessionAddress(source: string, id: string): string {
+  return `/sessions/${encodeURIComponent(source)}/${encodeURIComponent(id)}`;
+}

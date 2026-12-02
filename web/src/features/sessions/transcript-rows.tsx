@@ -16,7 +16,8 @@ import { asyncLaunchAckOf, latchOutcome, subagentOutcome, type AgentOutcome } fr
 import { QuestionCard } from "@/features/sessions/question-card";
 import type { SessionQuestion } from "@/features/sessions/session-questions";
 import { CommandChip, CompactDivider, ModelFallbackNotice, modelFallbackOf, SyntheticNotice, TurboNotice } from "@/features/sessions/transcript-notices";
-import { crossSessionOf, droppenNoticeOf, receiptEventOf, statusReceiptFacts, type StatusReceipt } from "@/features/sessions/cross-session";
+import { crossSessionOf, droppenNoticeOf, receiptEventOf } from "@/features/sessions/cross-session";
+import { PeerMessageRow, PeerReceiptLine } from "@/features/sessions/peer-message";
 import { OPEN_FOLD_EVENT } from "@/features/sessions/session-search";
 import { countSteps, foldClassOf, modelOf, pairToolResults } from "@/features/sessions/transcript-groups";
 import { cn } from "@/lib/cn";
@@ -630,43 +631,16 @@ const ItemRow = memo(function ItemRow({
       return <SystemLine item={{ ...item, text: notice }} rowClass={rowClass} />;
     }
     const cross = crossSessionOf(item.text);
-    // Droppen's own receipt is a system line: no USER head, no chip. One an
-    // older server wrote in prose is one too, its first line the headline.
-    if (cross?.status) return <StatusReceiptLine receipt={cross.status} rowClass={rowClass} />;
+    // Droppen's own receipt is a system line: no USER head, no chip, the
+    // session it is about a link. One an older server wrote in prose is one
+    // too, its first line the headline.
+    if (cross?.status) return <PeerReceiptLine receipt={cross.status} subject={cross.subject} rowClass={rowClass} />;
     const receipt = cross ? receiptEventOf(item.text) : null;
     if (cross && receipt !== null) {
       return <SystemLine item={{ ...item, text: cross.body, isError: receipt === "error" || receipt === "exit" }} rowClass={rowClass} />;
     }
-    if (cross) {
-      return (
-        <div className={cn(inBubble ? "py-1" : "border-b border-border px-4 pt-2 pb-2.5", !inBubble && "bg-raised")}>
-          {inBubble ? (
-            model &&
-            !modelSaidAbove && (
-              <div className="mb-0.5 min-w-0 font-mono text-[10px] break-words text-muted" title={model}>
-                {model}
-              </div>
-            )
-          ) : (
-            <MessageHead role={role} model={model} timestamp={item.timestamp} />
-          )}
-          {/* Who sent it, where the envelope used to be raw text. */}
-          <div className="mb-1 flex min-w-0">
-            <span
-              data-label=""
-              className="max-w-full truncate border border-border px-1.5 py-px font-mono text-[10px] text-muted"
-              title={cross.from ?? undefined}
-            >
-              {cross.from ? t("cross-session message from {{name}}", { name: cross.from }) : t("cross-session message")}
-            </span>
-          </div>
-          <Markdown
-            text={cross.body}
-            className={inBubble ? undefined : "max-w-none [&>*:not(div):not(pre)]:max-w-[48em]"}
-          />
-        </div>
-      );
-    }
+    // Another session's message: signed by that session, not by the person.
+    if (cross) return <PeerMessageRow item={item} message={cross} inBubble={inBubble} />;
   }
   return (
     <div
@@ -718,27 +692,3 @@ const ItemRow = memo(function ItemRow({
   );
 });
 
-/**
- * A status receipt as Droppen's own system line rather than its XML: who, in
- * what state and for how long, what it is waiting on or stopped by, and the
- * first line it last said, in at most two lines. Colour only for state: an
- * error or a lost process in red, a wait or a loop limit in amber, the rest
- * as quiet as any system line.
- */
-function StatusReceiptLine({ receipt, rowClass }: { receipt: StatusReceipt; rowClass: string }) {
-  const { t } = useTranslation();
-  const facts = statusReceiptFacts(receipt, (key, values) => t(key, values)).join(" · ");
-  const last = receipt.lastLine?.text ? `${receipt.lastLine.text}${receipt.lastLine.truncated ? "…" : ""}` : null;
-  const signal =
-    receipt.event === "error" || receipt.event === "exit"
-      ? "danger"
-      : receipt.event === "waiting" || receipt.event === "loop_limit"
-        ? "warn"
-        : undefined;
-  const tone = signal === "danger" ? "text-danger" : signal === "warn" ? "text-warn-fg" : "text-faint";
-  return (
-    <div data-status-receipt="" data-signal={signal} className={rowClass}>
-      <span className={cn("line-clamp-2 font-mono text-2xs break-words", tone)}>{last ? `${facts} — ${last}` : facts}</span>
-    </div>
-  );
-}

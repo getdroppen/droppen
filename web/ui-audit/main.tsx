@@ -27,8 +27,10 @@
  * update page where it cannot update itself, `&place=`: `updates.tsx`),
  * `?fixture=acp-permission` (an ACP session's composer and its permission
  * modes, `&permission=` the session's pick, `&source=claude` a Claude Code
- * session's effort and permission pickers instead: `acp-permission.tsx`), plus
- * `?theme=dark`. `?fixture=session-audit` is a synthetic transcript for
+ * session's effort and permission pickers instead: `acp-permission.tsx`),
+ * `?fixture=cross-session` (messages from other sessions and Droppen's
+ * receipts, flat and in bubbles, each sender with its card:
+ * `cross-session.tsx`), plus `?theme=dark`. `?fixture=session-audit` is a synthetic transcript for
  * display audits (wide table and code, a failed step, statuses, a question,
  * compaction, an interruption, a cross-session title) with `&phase=after` and
  * `&state=working` for a folded run that grows.
@@ -93,6 +95,7 @@ import { applyLanguage, type LanguagePref } from "@/i18n";
 import { mountAcpPermission } from "./acp-permission";
 import { mountDesktopApp } from "./desktop-app";
 import { mountSessionList } from "./session-list";
+import { mountCrossSession } from "./cross-session";
 import { mountToolUse } from "./tool-use";
 import { mountUpdates } from "./updates";
 import { mountWelcome } from "./welcome";
@@ -1528,6 +1531,8 @@ if (fixture === "new-chat") {
   await mountSessionList();
 } else if (fixture === "tool-use") {
   await mountToolUse(query);
+} else if (fixture === "cross-session") {
+  await mountCrossSession(query);
 } else if (fixture === "cloud-bar") {
   await mountCloudBar();
 } else if (fixture === "connection-log") {

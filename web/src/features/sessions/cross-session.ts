@@ -10,10 +10,38 @@
 export interface CrossSessionMessage {
   /** The sending session's name, when the envelope named one. */
   from: string | null;
+  /**
+   * Who sent it, as the envelope's `from` says: `<source>/<id>` for a session
+   * on this device's agent bus, `droppen` for Droppen's own receipt, and
+   * another sender's own form (`uds:…`) as written.
+   */
+  ref: string | null;
   /** The sending session's own text. */
   body: string;
   /** Droppen's status receipt, when that is what the message is. */
   status: StatusReceipt | null;
+  /**
+   * The session a receipt of Droppen's is about, as its envelope names it
+   * (`subject`, `subject-name`); `null` for every other message.
+   */
+  subject: { ref: string; name: string | null } | null;
+}
+
+/** A session on this device, as an agent-bus ref names it. */
+export interface SessionTarget {
+  source: "claude" | "codex" | "acp";
+  id: string;
+}
+
+const SESSION_REF = /^(claude|codex|acp)\/([^\s/]+)$/;
+
+/**
+ * The session `ref` names (`claude/<id>`, `codex/<id>`, `acp/<id>`), or `null`
+ * for anything else: Droppen itself, another sender's own form, nothing.
+ */
+export function sessionTargetOf(ref: string | null | undefined): SessionTarget | null {
+  const match = ref ? SESSION_REF.exec(ref) : null;
+  return match ? { source: match[1] as SessionTarget["source"], id: match[2]! } : null;
 }
 
 /**
@@ -77,7 +105,14 @@ export function crossSessionOf(text: string): CrossSessionMessage | null {
   const name = rawName ? unescapeXmlEntities(rawName).trim() : "";
   const body = text.slice(open[0].length).replace(CLOSE, "").trim();
   const fromDroppen = receiptEventOf(text) !== null;
-  return { from: name ? name : null, body, status: fromDroppen ? statusReceiptOf(body) : null };
+  const subject = fromDroppen ? attrOf(attrs, "subject") : null;
+  return {
+    from: name ? name : null,
+    ref: attrOf(attrs, "from"),
+    body,
+    status: fromDroppen ? statusReceiptOf(body) : null,
+    subject: subject ? { ref: subject, name: attrOf(attrs, "subject-name") } : null,
+  };
 }
 
 /**

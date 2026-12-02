@@ -775,7 +775,28 @@ test("a notice Droppen wrote is a system line, not the user speaking", () => {
   assert.doesNotMatch(html, /\[Droppen\]/, "the marker is the styling, not a word to read");
 });
 
-test("a cross-session message names its sender instead of showing its envelope", () => {
+test("a cross-session message is signed by its sender, not by the person", () => {
+  const html = draw(
+    <ItemBlock
+      item={item({
+        kind: "text",
+        role: "user",
+        timestamp: "2026-12-02T03:15:10.000Z",
+        text: '<cross-session-message from="claude/0f9a" from-name="@builder" hop="1">\n\nRun the soak again.\n</cross-session-message>',
+      })}
+    />,
+  );
+  assert.doesNotMatch(html, /&lt;cross-session-message/);
+  assert.doesNotMatch(html, /USER/, "not the person's head");
+  assert.doesNotMatch(html, /bg-raised/, "nor the person's band");
+  assert.match(html, /data-peer-message=""/);
+  // The name is a link to the session the envelope's ref names, with its CLI beside it.
+  assert.match(html, /<a [^>]*href="\/sessions\/claude\/0f9a"[^>]*data-session-name=""[^>]*>@builder<\/a>/);
+  assert.match(visibleText(html), /@builder\s*claude/);
+  assert.match(html, /Run the soak again\./);
+});
+
+test("a sender no session of this device answers to opens its card instead of a link", () => {
   const html = draw(
     <ItemBlock
       item={item({
@@ -785,9 +806,16 @@ test("a cross-session message names its sender instead of showing its envelope",
       })}
     />,
   );
-  assert.doesNotMatch(html, /&lt;cross-session-message/);
-  assert.match(html, /cross-session message from droppen-ff/);
-  assert.match(html, /Run the soak again\./);
+  assert.doesNotMatch(html, /USER/);
+  assert.doesNotMatch(html, /href=/, "nothing to follow");
+  assert.match(html, /<button [^>]*data-session-name=""[^>]*>droppen-ff<\/button>/);
+  // Its name is its own word: a name that looks like a session's ref links nowhere.
+  const spoof = draw(
+    <ItemBlock
+      item={item({ kind: "text", role: "user", text: '<cross-session-message from="uds:/tmp/ff.sock" from-name="claude/0f9a">\n\nhi\n</cross-session-message>' })}
+    />,
+  );
+  assert.doesNotMatch(spoof, /href=/);
 });
 
 test("a status receipt is Droppen's own system line: no USER head, no chip, no tag of its XML", () => {
@@ -819,6 +847,7 @@ test("a status receipt is Droppen's own system line: no USER head, no chip, no t
   assert.doesNotMatch(html, /cross-session message/, "no chip");
   assert.doesNotMatch(html, /status-receipt>|last-line|&lt;session/, "no tag of the receipt is drawn");
   assert.doesNotMatch(html, /data-signal/, "an idle turn's end is no state to colour");
+  assert.match(html, /<a [^>]*href="\/sessions\/claude\/9f2c"[^>]*>@leader<\/a>/, "the session it is about is a link, with its card");
 });
 
 const RECEIPT_OPEN = (event: string, status: string) =>
@@ -853,9 +882,10 @@ test("a receipt an older server wrote in prose is Droppen's system line too", ()
   assert.doesNotMatch(idle, /data-signal/);
   const error = prose("error", "error", "[status] claude/9f2c stopped on an error (usage or quota limit).\nerror: resets at 2:30am");
   assert.match(error, /data-signal="danger"/);
-  // A message from another session keeps its head and chip.
+  // A message from another session is that session's, whatever kind it claims.
   const peer = draw(
     <ItemBlock item={item({ kind: "text", role: "user", text: '<cross-session-message from="acp/s1" from-name="peer" kind="status">\n\nnot a receipt\n</cross-session-message>' })} />,
   );
-  assert.match(peer, /cross-session message from peer/);
+  assert.match(peer, /data-peer-message=""/);
+  assert.match(peer, /href="\/sessions\/acp\/s1"[^>]*>peer<\/a>/);
 });
