@@ -1665,7 +1665,11 @@ pub async fn send_agent_message(
                 StatusCode::TOO_MANY_REQUESTS,
                 "cross-session rate limit reached for this target; wait before sending again",
             ),
-            _ => ApiError::new(StatusCode::TOO_MANY_REQUESTS, "agent bus rate limit reached"),
+            // Other calls' quotas: `reserve` refuses only on the pair's rate.
+            // Named rather than `_`, so a new refusal has to be placed here.
+            ThrottleError::StartRateLimited | ThrottleError::ActiveSpawnLimitExceeded | ThrottleError::AnswerRateLimited => {
+                ApiError::new(StatusCode::TOO_MANY_REQUESTS, "agent bus rate limit reached")
+            }
         })?;
     let hop = reservation.hop();
 
