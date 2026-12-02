@@ -113,16 +113,32 @@ async fn a_message_sent_during_a_turn_claude_opened_waits_for_it() {
     .await;
 }
 
-/// A claude that writes the `allowed` event before every turn's result, as
-/// the real one does.
+/// A claude that writes an `allowed` event with active future reset instants
+/// before every turn's result, as the real one does.
 fn reports_its_windows() -> String {
+    let resets = droppen_base::time::now_ms() / 1000 + 3600;
+    let event = serde_json::json!({
+        "type": "rate_limit_event",
+        "rate_limit_info": {
+            "isUsingOverage": false,
+            "overageDisabledReason": "org_level_disabled",
+            "overageStatus": "rejected",
+            "rateLimitType": "five_hour",
+            "resetsAt": resets,
+            "status": "allowed",
+            "unifiedWindows": {
+                "five_hour": { "resetsAt": resets, "utilization": 0.19 },
+                "seven_day": { "resetsAt": resets + 86_400, "utilization": 0.46 },
+            }
+        }
+    });
     format!(
         r#"
 while IFS= read -r line; do
   printf '%s\n' "$line" >> "$LOG"
   case "$line" in
 *control_request*) : ;;
-*) printf '%s\n' '{ALLOWED_WITH_WINDOWS}'
+*) printf '%s\n' '{event}'
    printf '%s\n' '{{"type":"result","subtype":"success","is_error":false}}' ;;
   esac
 done

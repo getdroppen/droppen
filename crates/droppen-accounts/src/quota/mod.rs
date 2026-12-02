@@ -368,10 +368,15 @@ pub struct UsageReading {
 }
 
 impl UsageReading {
-    fn from_shared(shared: &readings::SharedReading) -> Self {
-        let newest = shared.newest();
+    fn from_shared(shared: &readings::SharedReading, now_ms: i64) -> Self {
+        let active = shared.active_windows(now_ms);
+        // Prefer the newest active window's instant/source; when all stored
+        // windows have passed their reset instant, keep the last reading's
+        // timestamp so the UI knows this login is idle (rather than warming up)
+        // while presenting zero active windows.
+        let newest = active.iter().copied().max_by_key(|w| w.read_at_ms).or_else(|| shared.newest());
         UsageReading {
-            windows: shared.windows.iter().map(readings::StoredWindow::to_window).collect(),
+            windows: active.into_iter().map(readings::StoredWindow::to_window).collect(),
             updated_at: newest.map(|w| crate::rest::iso_ms(w.read_at_ms)),
             source: newest.map(|w| w.source),
             error: shared.probe_error,
@@ -457,7 +462,7 @@ impl QuotaCache {
         let mut shared = readings::load(&path);
         if let Some(throttle) = throttles.get(login) {
             let pending = throttle.pending();
-            shared.merge_stored(pending);
+            shared.merge_session_stored(pending);
             if *login == UsageLogin::Local {
                 shared.heal_not_logged_in_if_newer(pending);
             }
@@ -467,7 +472,7 @@ impl QuotaCache {
 
     /// What is known of a login right now; never spawns anything, never waits.
     pub fn cached(&self, login: &UsageLogin) -> UsageReading {
-        UsageReading::from_shared(&self.shared(login))
+        UsageReading::from_shared(&self.shared(login), now_ms())
     }
 
     /// Forget any remembered fallback-probe failure for `login` (for instance
@@ -520,7 +525,7 @@ impl QuotaCache {
     /// windows are gone: the next event, seconds away, carries newer ones.
     fn write_session(path: &Path, login: &UsageLogin, windows: &[readings::StoredWindow]) {
         if let Err(error) = readings::update(path, |shared| {
-            shared.merge_stored(windows);
+            shared.merge_session_stored(windows);
             if *login == UsageLogin::Local {
                 shared.heal_not_logged_in_if_newer(windows);
             }
@@ -645,6 +650,11 @@ impl QuotaCache {
             tracing::warn!(login = ?login, "claude's login offers no /usage probe, so this login's readings are not refreshed");
             return;
         };
+        // Stamp the probe with its start instant so any session window that
+        // lands while the 1.5–20 s probe is in flight (`read_at_ms >= started_at`)
+        // survives the snapshot replacement and wins over the probe's older
+        // values.
+        let started_at = now_ms();
         let probe = run.await;
         if probe.rate_limited {
             tracing::warn!(
@@ -653,8 +663,7 @@ impl QuotaCache {
                 "a /usage probe came back rate-limited; backing this login off"
             );
         }
-        let at = now_ms();
-        if let Err(error) = readings::update(&target.reading_file, |shared| shared.record_probe(probe, at)) {
+        if let Err(error) = readings::update(&target.reading_file, |shared| shared.record_probe(probe, started_at)) {
             tracing::warn!(login = ?login, %error, "quota: cannot record a probe");
         }
     }
@@ -890,11 +899,13 @@ mod tests {
     }
 
     /// The windows an `allowed` event names: 19 % of the 5 h window and 46 %
-    /// of the week, as a session hands them over.
+    /// of the week, as a session hands them over, with reset instants in the
+    /// future so they are active at the current wall clock.
     fn allowed_windows() -> Vec<QuotaWindow> {
+        let base = now_ms();
         vec![
-            QuotaWindow::new("5h".into(), 300, 19.0, Some(iso_ms(1_790_436_000_000))),
-            QuotaWindow::new("weekly".into(), 10080, 46.0, Some(iso_ms(1_790_460_000_000))),
+            QuotaWindow::new("5h".into(), 300, 19.0, Some(iso_ms(base + 3 * 3_600_000))),
+            QuotaWindow::new("weekly".into(), 10080, 46.0, Some(iso_ms(base + 4 * 86_400_000))),
         ]
     }
 
@@ -1159,6 +1170,210 @@ mod tests {
         assert!(!cache.fallback_due(&UsageLogin::Local));
         cache.ingest_session(UsageLogin::Local, allowed_windows());
         assert_eq!(cache.cached(&UsageLogin::Local).error, None, "local session heals local NotLoggedIn");
+    }
+
+    /// Past-reset windows are never returned by `cached()`, and session ingest
+    /// prunes absent expired windows from the shared reading file.
+    #[test]
+    fn past_reset_windows_are_never_returned_and_pruned_on_session_ingest() {
+        let home = tempfile::tempdir().expect("tempdir");
+        let cache = cache_in(home.path());
+        let login = UsageLogin::Account(ACCOUNT.into());
+        let file = login.reading_file(&cache.paths).expect("file");
+        let now = now_ms();
+
+        // Seed a past-reset 5h window and an active weekly window.
+        readings::update(&file, |shared| {
+            shared.merge(
+                vec![
+                    QuotaWindow::new("5h".into(), 300, 72.0, Some(iso_ms(now - 60 * 60 * 1000))),
+                    QuotaWindow::new("weekly".into(), 10080, 33.0, Some(iso_ms(now + 4 * 86_400_000))),
+                ],
+                now - 2 * 60 * 60 * 1000,
+                QuotaReadingSource::Probe,
+            );
+        })
+        .expect("written");
+
+        // `cached()` never surfaces the past-reset 5h window.
+        let reading = cache.cached(&login);
+        let labels: Vec<&str> = reading.windows.iter().map(|w| w.label.as_str()).collect();
+        assert_eq!(labels, ["weekly"]);
+
+        // A weekly-only session reading prunes the expired absent 5h window on disk.
+        cache.ingest_session(
+            login.clone(),
+            vec![QuotaWindow::new("weekly".into(), 10080, 35.0, Some(iso_ms(now + 4 * 86_400_000)))],
+        );
+        let on_disk = readings::load(&file);
+        let disk_labels: Vec<&str> = on_disk.windows.iter().map(|w| w.label.as_str()).collect();
+        assert_eq!(disk_labels, ["weekly"]);
+
+        // When every stored window has passed reset, `cached()` returns zero
+        // windows while keeping `updated_at` so the UI shows idle/no current data.
+        let idle = UsageLogin::Account("3b6f7a7e-2f7a-4d8e-9d0c-1a2b3c4d5e6f".into());
+        let idle_file = idle.reading_file(&cache.paths).expect("idle file");
+        readings::update(&idle_file, |shared| {
+            shared.merge(
+                vec![QuotaWindow::new("5h".into(), 300, 50.0, Some(iso_ms(now - 10 * 60 * 1000)))],
+                now - 60 * 60 * 1000,
+                QuotaReadingSource::Probe,
+            );
+        })
+        .expect("written");
+        let idle_reading = cache.cached(&idle);
+        assert!(idle_reading.windows.is_empty(), "expired windows must never be shown");
+        assert!(idle_reading.updated_at.is_some());
+    }
+
+    /// Real production interleaving (M2): while a `/usage` probe is in flight,
+    /// a session reports a window the probe omits (e.g. `weekly (Opus)` at 97%)
+    /// and flushes it to disk. Because `QuotaCache::probe` stamps the snapshot
+    /// with the probe's **start** instant, the mid-probe session window survives
+    /// while obsolete pre-probe windows (`5h`, `weekly (Fable)`) are dropped.
+    #[tokio::test]
+    async fn a_session_window_recorded_while_a_probe_is_in_flight_survives_the_snapshot() {
+        use tokio::sync::Notify;
+
+        struct BarrierProbe {
+            inner: Arc<dyn crate::login::Login>,
+            started: Arc<Notify>,
+            release: Arc<Notify>,
+            reply: UsageProbe,
+        }
+        impl crate::login::Login for BarrierProbe {
+            fn spawn_env(
+                &self,
+                kind: crate::store::AccountKind,
+                secret: &str,
+                env: &[droppen_base::env_block::EnvVar],
+            ) -> Result<crate::store::AccountLaunch, crate::store::AccountError> {
+                self.inner.spawn_env(kind, secret, env)
+            }
+            fn verify<'a>(
+                &'a self,
+                paths: &'a Paths,
+                launch: &'a crate::store::AccountLaunch,
+                secrets: &'a [&'a str],
+            ) -> BoxFuture<'a, crate::verify::Verdict> {
+                self.inner.verify(paths, launch, secrets)
+            }
+            fn local_state(&self, refused_at: Option<i64>, local_reading: &readings::SharedReading) -> crate::local_login::LocalLoginState {
+                self.inner.local_state(refused_at, local_reading)
+            }
+            fn probe<'a>(&'a self, _roots: &'a ProbeRoots, _config_dir: Option<&'a Path>) -> Option<BoxFuture<'a, UsageProbe>> {
+                let started = self.started.clone();
+                let release = self.release.clone();
+                let reply = self.reply.clone();
+                Some(Box::pin(async move {
+                    started.notify_one();
+                    release.notified().await;
+                    reply
+                }))
+            }
+            fn local_plan<'a>(&'a self, _paths: &'a Paths) -> Option<BoxFuture<'a, crate::login::LocalPlan>> {
+                None
+            }
+            fn plan_label(&self, _subscription: Option<&str>, _tier: Option<&str>) -> Option<String> {
+                None
+            }
+            fn local_quota<'a>(&'a self, _roots: &'a ProbeRoots) -> Option<BoxFuture<'a, Option<CodexQuota>>> {
+                None
+            }
+            fn app_server_call<'a>(
+                &'a self,
+                _program: &'a Path,
+                _cwd: &'a Path,
+                _env: &'a droppen_base::process_env::Env,
+                _method: &'a str,
+                _timeout: Duration,
+            ) -> Option<BoxFuture<'a, Option<serde_json::Value>>> {
+                None
+            }
+            fn rotates(&self) -> bool {
+                true
+            }
+            fn model_family(&self, _model: Option<&str>) -> Option<&'static str> {
+                None
+            }
+            fn reads_per_login(&self) -> bool {
+                true
+            }
+        }
+
+        let home = tempfile::tempdir().expect("tempdir");
+        let now = now_ms();
+        let future_reset = Some(iso_ms(now + 4 * 86_400_000));
+        let started = Arc::new(Notify::new());
+        let release = Arc::new(Notify::new());
+        let logins = Logins {
+            claude: Arc::new(BarrierProbe {
+                inner: Logins::stand_ins().claude,
+                started: started.clone(),
+                release: release.clone(),
+                reply: UsageProbe {
+                    windows: vec![QuotaWindow::new("weekly".into(), 10080, 33.0, future_reset.clone())],
+                    error: None,
+                    rate_limited: false,
+                },
+            }),
+            codex: Logins::stand_ins().codex,
+        };
+        let paths = Arc::new(Paths::new(home.path().to_path_buf()));
+        let cache = Arc::new(QuotaCache::new(paths.clone(), logins));
+        let login = UsageLogin::Account(ACCOUNT.into());
+        let target = login.probe_target(&paths).expect("target");
+
+        // Pre-probe stale reading with obsolete 5h and weekly (Fable) windows.
+        readings::update(&target.reading_file, |shared| {
+            shared.merge(
+                vec![
+                    QuotaWindow::new("5h".into(), 300, 28.0, future_reset.clone()),
+                    QuotaWindow::new("weekly".into(), 10080, 40.0, future_reset.clone()),
+                    QuotaWindow::new("weekly (Fable)".into(), 10080, 100.0, future_reset.clone()),
+                ],
+                now - 30 * 60 * 1000,
+                QuotaReadingSource::Probe,
+            );
+        })
+        .expect("seeded");
+
+        let cache_for_probe = cache.clone();
+        let login_for_probe = login.clone();
+        let target_for_probe = target.clone();
+        let probe_task = tokio::spawn(async move {
+            cache_for_probe.probe(&login_for_probe, &target_for_probe).await;
+        });
+
+        // Wait until the probe is genuinely in flight (past `started_at = now_ms()`).
+        started.notified().await;
+        tokio::time::sleep(Duration::from_millis(20)).await;
+
+        // While the probe runs, a live session reports `weekly (Opus)` at 97%
+        // (absent from the probe output) and flushes to the shared file.
+        let mid_probe_at = now_ms();
+        readings::update(&target.reading_file, |shared| {
+            shared.merge(
+                vec![QuotaWindow::new("weekly (Opus)".into(), 10080, 97.0, future_reset.clone())],
+                mid_probe_at,
+                QuotaReadingSource::Session,
+            );
+        })
+        .expect("mid-probe session flushed");
+
+        // Let the probe complete and record its snapshot against `started_at`.
+        release.notify_one();
+        probe_task.await.expect("probe finished");
+
+        let after = cache.cached(&login);
+        let labels: Vec<&str> = after.windows.iter().map(|w| w.label.as_str()).collect();
+        assert_eq!(
+            labels,
+            ["weekly", "weekly (Opus)"],
+            "obsolete pre-probe 5h & Fable are replaced while mid-probe weekly (Opus) survives"
+        );
+        let opus = after.windows.iter().find(|w| w.label == "weekly (Opus)").expect("opus window");
+        assert_eq!(opus.used_percent, 97.0);
     }
 
     // --------------------------------------------------------- the codex cache

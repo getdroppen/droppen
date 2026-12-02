@@ -82,7 +82,7 @@ function RowQuota({
         <span data-signal="warn" className="ml-auto shrink-0 font-mono text-[9px] leading-none text-warn-fg">{t("usage login expired")}</span>
       );
     }
-    return <span className="ml-auto shrink-0 font-mono text-[9px] leading-none text-faint">{t("no window data")}</span>;
+    return <span className="ml-auto shrink-0 font-mono text-[9px] leading-none text-faint">{t("no current data")}</span>;
   }
 
   // A number the server has not refreshed in a while is a number about the

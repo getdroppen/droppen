@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   accountUsageState,
+  activeWindows,
+  isWindowActive,
   QUOTA_STALE_MS,
   quotaAge,
   quotaDoubt,
@@ -41,6 +43,24 @@ test("tightestWindow reads an exhausted window as tightest, not as missing", () 
   const empty = win({ label: "5h", remainingPercent: 0 });
   const some = win({ label: "weekly", remainingPercent: 30 });
   assert.equal(tightestWindow([some, empty]), empty);
+});
+
+test("isWindowActive, activeWindows, and tightestWindow skip past-reset windows and handle weekly-only accounts", () => {
+  const now = Date.parse("2026-10-29T12:00:00.000Z");
+  const pastFive = win({ label: "5h", remainingPercent: 5, resetsAt: "2026-10-22T09:00:00.000Z" });
+  const exactNow = win({ label: "5h", remainingPercent: 10, resetsAt: "2026-10-29T12:00:00.000Z" });
+  const activeWeekly = win({ label: "weekly", remainingPercent: 67, windowMinutes: 10080, resetsAt: "2026-11-02T09:00:00.000Z" });
+  const undated = win({ label: "weekly", remainingPercent: 80, windowMinutes: 10080, resetsAt: null });
+
+  assert.equal(isWindowActive(pastFive, now), false);
+  assert.equal(isWindowActive(exactNow, now), false, "reset instant at exactly now has passed");
+  assert.equal(isWindowActive(activeWeekly, now), true);
+  assert.equal(isWindowActive(undated, now), true);
+
+  assert.deepEqual(activeWindows([pastFive, activeWeekly], now), [activeWeekly]);
+  assert.equal(tightestWindow([pastFive, activeWeekly], now), activeWeekly, "expired 5h never beats active weekly");
+  assert.equal(tightestWindow([pastFive, exactNow], now), null, "all expired means no active window");
+  assert.equal(tightestWindow([activeWeekly], now), activeWeekly, "weekly-only account without 5h works normally");
 });
 
 test("accountUsageState keeps a failed probe apart from a missing login", () => {

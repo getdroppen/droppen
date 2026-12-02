@@ -19,6 +19,7 @@ import {
   accountRotationToggleShown,
   accountsForProvider,
   accountUsageState,
+  activeWindows,
   localLoginLabel,
   localLoginOf,
   localLoginSignedOut,
@@ -710,7 +711,7 @@ export function AccountsSection({ provider }: { provider: AccountProvider }) {
             usageFor={(account) => {
               const q = quota?.accounts.find((a) => a.id === account.id);
               const usage = accountUsageState(account.kind, account.usageEnabled, q?.error);
-              return { usage, notice: usageNotice(usage, q?.updatedAt, (q?.windows.length ?? 0) > 0) };
+              return { usage, notice: usageNotice(usage, q?.updatedAt, activeWindows(q?.windows).length > 0) };
             }}
             onMakeDefault={(accountId, automatic) => setDefault.mutate({ accountId, provider, automatic })}
             onEnableUsage={setUsageFor}

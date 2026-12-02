@@ -5,7 +5,7 @@
  * plain words, when to poll, and where F6 goes. No React and no requests:
  * `tools-step.tsx` draws these, the tests run them.
  */
-import type { QuotaWindow } from "@/features/accounts/use-accounts";
+import { activeWindows, type QuotaWindow } from "@/features/accounts/use-accounts";
 import type { SetupCommand, SetupTask, SetupTool, ToolId, ToolsReport } from "./types";
 
 /** Every state a tool's card can be in, plus the forms a card opens. */
@@ -256,11 +256,22 @@ export function elapsed(startedAt: string, now: number): string {
   return h > 0 ? `${h}:${String(m).padStart(2, "0")}:${s}` : `${String(m).padStart(2, "0")}:${s}`;
 }
 
-/** The two windows a ready card draws: the 5-hour one and the weekly one, when the reading has them. */
-export function readyWindows(windows: readonly QuotaWindow[] | null | undefined): { fiveHour: QuotaWindow | null; week: QuotaWindow | null } {
-  const list = windows ?? [];
+/** Whether a weekly label is scoped to one model family (any parenthesized qualifier, e.g. `weekly (…)`). */
+function isScopedWeekly(label: string): boolean {
+  return /\(/.test(label);
+}
+
+/** The active windows a ready card draws: 5-hour and unscoped weekly, only when reported and active. */
+export function readyWindows(
+  windows: readonly QuotaWindow[] | null | undefined,
+  now = Date.now(),
+): { fiveHour: QuotaWindow | null; week: QuotaWindow | null } {
+  const list = activeWindows(windows, now);
   const fiveHour = list.find((w) => w.windowMinutes === 300) ?? list.find((w) => /^5\s*h/i.test(w.label)) ?? null;
-  const week = list.find((w) => w.windowMinutes === 10_080 && !/opus|sonnet/i.test(w.label)) ?? list.find((w) => /week/i.test(w.label)) ?? null;
+  const week =
+    list.find((w) => w.windowMinutes === 10_080 && !isScopedWeekly(w.label)) ??
+    list.find((w) => /^week/i.test(w.label) && !isScopedWeekly(w.label)) ??
+    null;
   return { fiveHour, week };
 }
 

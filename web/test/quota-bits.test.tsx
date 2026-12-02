@@ -14,7 +14,7 @@ import test from "node:test";
 import { I18nextProvider } from "react-i18next";
 import { renderToStaticMarkup } from "react-dom/server";
 import { createMemoryHistory, createRootRoute, createRouter, RouterContextProvider } from "@tanstack/react-router";
-import { ClaudeQuotaOverview, QuotaBlock, QuotaReadingNote, QuotaWindowRow } from "../src/features/accounts/quota-bits.js";
+import { ClaudeQuotaOverview, QuotaBlock, QuotaGauges, QuotaReadingNote, QuotaWindowRow } from "../src/features/accounts/quota-bits.js";
 import type { AccountQuota, ClaudeQuota, QuotaWindow } from "../src/features/accounts/use-accounts.js";
 import { ja } from "../src/i18n/ja.js";
 import { zhCN } from "../src/i18n/zh-CN.js";
@@ -130,17 +130,61 @@ test("an env account with session windows shows them and no usage line", () => {
     <QuotaBlock title="relay" windows={[win()]} current={false} usage="not_applicable" updatedAt={ago(1)} source="session" />,
   );
   assert.match(html, /60% left/);
-  assert.doesNotMatch(html, /usage (not enabled|unavailable|login expired)|no window data/);
+  assert.doesNotMatch(html, /usage (not enabled|unavailable|login expired)|no current data/);
 });
 
-test("with no windows, every usage state reads as it did before", () => {
+test("with no windows, every usage state reads cleanly without inventing 0% or expired rows", () => {
   const block = (usage: "login_needed" | "not_applicable" | "login_expired" | "ready") =>
     draw(<QuotaBlock title="w" windows={[]} current={false} usage={usage} updatedAt={null} />);
   assert.match(block("login_needed"), /<div class="font-mono text-\[10px\] text-faint">usage not enabled · <a/);
   assert.doesNotMatch(block("login_needed"), /idle-time/);
   assert.match(block("login_expired"), /text-warn-fg">usage login expired · <a/);
-  assert.match(block("ready"), /no window data/);
-  assert.doesNotMatch(block("not_applicable"), /usage|no window data|left/);
+  assert.match(block("ready"), /no current data/);
+  assert.doesNotMatch(block("ready"), /0%|now|expired/);
+  assert.doesNotMatch(block("not_applicable"), /usage|no current data|left/);
+});
+
+test("past-reset windows are never rendered in QuotaGauges, QuotaWindowRow, or QuotaBlock", () => {
+  const past = new Date(Date.now() - 2 * 60 * 60_000).toISOString();
+  const future = new Date(Date.now() + 4 * 24 * 60 * 60_000).toISOString();
+  const expiredFive = win({ label: "5h", usedPercent: 72, remainingPercent: 28, resetsAt: past });
+  const activeWeekly = win({ label: "weekly", windowMinutes: 10080, usedPercent: 33, remainingPercent: 67, resetsAt: future });
+
+  assert.equal(draw(<QuotaWindowRow w={expiredFive} />), "", "past-reset row never renders");
+  assert.equal(draw(<QuotaGauges windows={[expiredFive]} />), "", "past-reset gauge never renders");
+  const mixedGauges = draw(<QuotaGauges windows={[expiredFive, activeWeekly]} />);
+  assert.doesNotMatch(mixedGauges, /28%/);
+  assert.match(mixedGauges, /67%/);
+
+  // Weekly-only account (no 5h): renders weekly only, never invents 5h.
+  const weeklyOnly = draw(
+    <QuotaBlock title="Beta" windows={[activeWeekly]} current={false} usage="ready" updatedAt={ago(1)} source="session" />,
+  );
+  assert.match(weeklyOnly, /weekly/);
+  assert.match(weeklyOnly, /67% left/);
+  assert.doesNotMatch(weeklyOnly, /5h/);
+
+  // Account whose stored windows have all passed reset renders clean "no current data", never "now" or 0%.
+  const allExpired = draw(
+    <QuotaBlock title="Delta" windows={[expiredFive]} current={false} usage="login_expired" updatedAt={ago(72 * 60)} source="probe" />,
+  );
+  assert.match(allExpired, /usage login expired/);
+  assert.match(allExpired, /no current data/);
+  assert.doesNotMatch(allExpired, /5h|28% left|0%|now/);
+
+  // An env (`not_applicable`) account whose session windows have all reset also
+  // renders "no current data" instead of a bare title-only card.
+  const expiredEnv = draw(
+    <QuotaBlock title="relay" windows={[expiredFive]} current={false} usage="not_applicable" updatedAt={ago(120)} source="session" />,
+  );
+  assert.match(expiredEnv, /no current data/);
+  assert.doesNotMatch(expiredEnv, /5h|28% left|now/);
+});
+
+test("no current data wording is translated in all CJK locales", () => {
+  assert.equal(zhCN["no current data"], "暂无当前数据");
+  assert.equal(zhTW["no current data"], "暫無目前資料");
+  assert.equal(ja["no current data"], "現在のデータなし");
 });
 
 test("ClaudeQuotaOverview puts the bound account first in its own bordered card so local login never precedes it", () => {

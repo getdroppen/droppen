@@ -166,6 +166,27 @@ test("the ready card's two windows, a task's time, and F6's order", () => {
   assert.equal(week?.usedPercent, 30);
   assert.deepEqual(readyWindows([]), { fiveHour: null, week: null });
   assert.equal(readyWindows([{ label: "weekly (opus)", windowMinutes: 10_080, usedPercent: 1, remainingPercent: 99, resetsAt: null }, { label: "weekly", windowMinutes: 10_080, usedPercent: 5, remainingPercent: 95, resetsAt: null }]).week?.usedPercent, 5);
+  // Any parenthesized model-scoped weekly window is excluded without hard-coding family names.
+  assert.deepEqual(
+    readyWindows([
+      { label: "weekly (Fable)", windowMinutes: 10_080, usedPercent: 90, remainingPercent: 10, resetsAt: null },
+      { label: "weekly (Haiku)", windowMinutes: 10_080, usedPercent: 40, remainingPercent: 60, resetsAt: null },
+      { label: "weekly (FutureModel)", windowMinutes: 10_080, usedPercent: 25, remainingPercent: 75, resetsAt: null },
+    ]),
+    { fiveHour: null, week: null },
+  );
+  // Weekly-only account (no 5h) returns only `week`, and past-reset windows are excluded.
+  const now = Date.parse("2026-10-29T12:00:00Z");
+  const weeklyOnly = readyWindows(
+    [
+      { label: "5h", windowMinutes: 300, usedPercent: 80, remainingPercent: 20, resetsAt: "2026-10-22T09:00:00Z" },
+      { label: "weekly (Fable)", windowMinutes: 10_080, usedPercent: 15, remainingPercent: 85, resetsAt: "2026-11-02T09:00:00Z" },
+      { label: "weekly", windowMinutes: 10_080, usedPercent: 33, remainingPercent: 67, resetsAt: "2026-11-02T09:00:00Z" },
+    ],
+    now,
+  );
+  assert.equal(weeklyOnly.fiveHour, null, "expired 5h is ignored");
+  assert.equal(weeklyOnly.week?.usedPercent, 33, "unscoped weekly is chosen over weekly (Fable)");
   const at = Date.parse(STARTED);
   assert.equal(elapsed(STARTED, at + 24_000), "00:24");
   assert.equal(elapsed(STARTED, at + 61_000), "01:01");

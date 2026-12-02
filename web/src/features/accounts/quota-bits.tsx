@@ -3,6 +3,8 @@ import { Badge } from "@/components/ui/badge";
 import {
   accountKindLabel,
   accountUsageState,
+  activeWindows,
+  isWindowActive,
   quotaAge,
   usageNotice,
   type AccountQuota,
@@ -96,11 +98,13 @@ export function QuotaReadingNote({
   );
 }
 
-/** The composer's inline fuel gauges: one tiny bar per window, % left. */
+/** The composer's inline fuel gauges: one tiny bar per active window, % left. */
 export function QuotaGauges({ windows }: { windows: QuotaWindow[] }) {
+  const live = activeWindows(windows);
+  if (live.length === 0) return null;
   return (
     <>
-      {windows.map((w) => {
+      {live.map((w) => {
         const remaining = Math.max(0, Math.min(100, w.remainingPercent));
         return (
           <span key={`${w.label} ${w.windowMinutes}`} className="flex items-center gap-0.5">
@@ -123,9 +127,12 @@ export function QuotaGauges({ windows }: { windows: QuotaWindow[] }) {
   );
 }
 
-/** One "5h" / "weekly" / "weekly (opus)" row of the popover overview. */
+/** One active "5h" / "weekly" / "weekly (opus)" row of the popover overview. */
 export function QuotaWindowRow({ w }: { w: QuotaWindow }) {
   const { t } = useTranslation();
+  // Past-reset windows describe an interval that has already ended and must
+  // never be shown (nor rendered with "now · <old date>").
+  if (!isWindowActive(w)) return null;
   // The bar fills as the window is consumed (as on the stats page), while the
   // number stays the "left" reading the rest of the UI shows.
   const used = Math.max(0, Math.min(100, w.usedPercent));
@@ -216,11 +223,13 @@ export function QuotaBlock({
   notice?: React.ReactNode;
 }) {
   const { t } = useTranslation();
+  const live = activeWindows(windows);
   // Session readings are primary and `/usage` is an optional idle-time
   // fallback. While a reading is fresh (<10 min), keep the composer card quiet
   // (`login_expired_idle` stays in Settings only); surface the banner here only
   // once readings are stale or absent.
-  const usageLine = usageNotice(usage, updatedAt, windows.length > 0);
+  const usageLine = usageNotice(usage, updatedAt, live.length > 0);
+  const showEmptyData = usage === "ready" || updatedAt != null || windows.length > 0;
   return (
     <div
       data-quota-card={current ? "current" : "other"}
@@ -261,13 +270,12 @@ export function QuotaBlock({
           </MachineLink>
         </div>
       )}
-      {/* Whatever the usage state: sessions report windows for any account, and
-          the server keeps the last good ones when a probe fails or a login
-          expires. The toolbar gauges draw them, so this shows the same numbers,
-          dated, rather than a line that says there are none. */}
-      {windows.length > 0 ? (
+      {/* Render only active reported windows — never invent a missing window,
+          never show a past-reset window, and present idle/expired accounts with
+          a clean "no current data" state rather than 0%, expired, or "now". */}
+      {live.length > 0 ? (
         <div className="flex flex-col gap-0.5">
-          {windows.map((w) => (
+          {live.map((w) => (
             <QuotaWindowRow key={`${w.label} ${w.windowMinutes}`} w={w} />
           ))}
           {updatedAt !== undefined && (
@@ -275,7 +283,7 @@ export function QuotaBlock({
           )}
         </div>
       ) : (
-        usage === "ready" && <div className="font-mono text-[10px] text-faint">{t("no window data")}</div>
+        showEmptyData && <div className="font-mono text-[10px] text-faint">{t("no current data")}</div>
       )}
     </div>
   );

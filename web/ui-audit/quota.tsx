@@ -24,6 +24,7 @@ import { useTranslation } from "react-i18next";
 import { ClaudeQuotaOverview, QuotaGauges } from "@/features/accounts/quota-bits";
 import {
   accountUsageState,
+  activeWindows,
   usageNotice,
   type Account,
   type AccountQuota,
@@ -148,16 +149,19 @@ function QuotaFixture() {
           </div>
           <div className="font-mono text-2xs text-muted">Toolbar gauges</div>
           <div className="flex flex-col gap-1 border border-border p-2">
-            {ACCOUNTS.map((a) => (
-              <div key={a.id} className="flex items-center gap-2">
-                <span className="w-12 shrink-0 font-mono text-2xs text-muted">{a.label}</span>
-                {a.windows.length > 0 ? (
-                  <QuotaGauges windows={a.windows} />
-                ) : (
-                  <span className="font-mono text-[9px] leading-none text-faint">{t("no usage")}</span>
-                )}
-              </div>
-            ))}
+            {ACCOUNTS.map((a) => {
+              const live = activeWindows(a.windows);
+              return (
+                <div key={a.id} className="flex items-center gap-2">
+                  <span className="w-12 shrink-0 font-mono text-2xs text-muted">{a.label}</span>
+                  {live.length > 0 ? (
+                    <QuotaGauges windows={live} />
+                  ) : (
+                    <span className="font-mono text-[9px] leading-none text-faint">{t("no current data")}</span>
+                  )}
+                </div>
+              );
+            })}
           </div>
         </section>
 
@@ -165,8 +169,9 @@ function QuotaFixture() {
           <div className="font-mono text-2xs text-muted">Settings account rows</div>
           <div className="border border-border px-2.5 py-1">
             {ACCOUNTS.map((a) => {
+              const live = activeWindows(a.windows);
               const usage = accountUsageState(a.kind, a.usageEnabled, a.error);
-              const notice = usageNotice(usage, a.updatedAt, a.windows.length > 0);
+              const notice = usageNotice(usage, a.updatedAt, live.length > 0);
               return (
                 <div key={a.id} data-audit-account={a.id}>
                   <AccountRow

@@ -10,6 +10,7 @@ import { activeRests, restChipText, restTitle, restTone } from "@/features/accou
 import { ClaudeQuotaOverview, QuotaBlock, QuotaGauges } from "@/features/accounts/quota-bits";
 import {
   accountUsageState,
+  activeWindows,
   quotaAge,
   quotaDoubt,
   useAccounts,
@@ -1095,7 +1096,8 @@ export function ComposerQuota({
 
   if (source === "codex") {
     const codex = data?.codex;
-    if (!codex || codex.windows.length === 0) return null;
+    const codexWindows = activeWindows(codex?.windows);
+    if (!codex || codexWindows.length === 0) return null;
     // The toolbar has room for gauges and nothing else, so the two things that
     // would make those gauges a lie get one glyph each: a reading that is old
     // (or undateable) and an account that is already blocked. The popover
@@ -1108,7 +1110,7 @@ export function ComposerQuota({
           delay={150}
           className="flex h-6 shrink-0 items-center gap-1.5 rounded px-1.5 hover:bg-hover"
         >
-          <QuotaGauges windows={codex.windows} />
+          <QuotaGauges windows={codexWindows} />
           {codex.blocked === true && (
             <span data-signal="failed" className="font-mono text-[9px] leading-none text-danger" title={t("blocked")}>
               !
@@ -1140,7 +1142,7 @@ export function ComposerQuota({
   const accounts: AccountQuota[] = data?.accounts ?? [];
   const active = accountId ? (accounts.find((a) => a.id === accountId) ?? null) : null;
   const local = data?.claude ?? null;
-  const gaugeWindows = active ? active.windows : (local?.windows ?? []);
+  const gaugeWindows = activeWindows(active ? active.windows : local?.windows);
   // The server keeps an account's last good windows when its probe fails or its
   // /usage login expires, so gauges can be drawing old numbers. Mark them the
   // way the Codex gauges are marked, and say why in the tooltip — but only once
@@ -1180,7 +1182,7 @@ export function ComposerQuota({
             )}
           </>
         ) : (
-          <span className="font-mono text-[9px] leading-none text-faint">{t("no usage")}</span>
+          <span className="font-mono text-[9px] leading-none text-faint">{t("no current data")}</span>
         )}
       </PopoverTrigger>
       <PopoverContent className="max-h-[60vh] w-80 max-w-[calc(100vw-2rem)] overflow-y-auto p-2">
