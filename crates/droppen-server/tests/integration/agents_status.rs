@@ -101,9 +101,12 @@ async fn a_started_worker_tells_its_leader_when_its_turn_ends() {
         "{receipt}"
     );
     assert!(receipt.contains(" status=\"idle\" "), "{receipt}");
-    assert!(receipt.contains(&format!("[status] claude/{worker}")), "{receipt}");
-    assert!(receipt.contains("finished its turn and is idle."), "{receipt}");
-    assert!(receipt.contains("\nlast message: The build is green again.\n"), "{receipt}");
+    assert!(receipt.contains(&format!("\n\n<status-receipt>\n<session ref=\"claude/{worker}\"")), "{receipt}");
+    assert!(receipt.contains("\n<state event=\"turn_end\" status=\"idle\" for=\""), "{receipt}");
+    assert!(
+        receipt.contains("\n<last-line truncated=\"false\">The build is green again.</last-line>\n</status-receipt>\n"),
+        "{receipt}"
+    );
 
     // The receipt was the leader's turn; nothing watches the leader, and the
     // worker's one turn is one receipt.
@@ -127,8 +130,9 @@ async fn a_worker_whose_cli_dies_on_a_usage_limit_tells_its_leader_once() {
     let receipt = &receipts[0];
     assert!(receipt.contains(&format!(" event=\"error\" subject=\"claude/{worker}\"")), "{receipt}");
     assert!(receipt.contains(" status=\"error\" error=\"usage_limit\" "), "{receipt}");
-    assert!(receipt.contains("stopped on an error (usage or quota limit)."), "{receipt}");
-    assert!(receipt.contains("You've hit your session limit"), "{receipt}");
+    let error = receipt.split_once("\n<error kind=\"usage_limit\">").map(|(_, rest)| rest).unwrap_or_default();
+    assert!(error.contains("You've hit your session limit") && error.contains("</error>\n"), "{receipt}");
+    assert!(!receipt.contains("<last-line"), "{receipt}");
 
     probe.wait_for_injection("claude", LEADER_ID).await;
     assert_eq!(settled_prompts(&leader_dir).await.len(), 1, "one failure, one receipt");
@@ -179,7 +183,7 @@ async fn an_inbox_hears_only_the_events_it_subscribed_to() {
         receipts[0]
     );
     assert!(receipts[0].contains(" error=\"process_exit\" "), "{}", receipts[0]);
-    assert!(receipts[0].contains("\nerror: claude exited with code 3 "), "{}", receipts[0]);
+    assert!(receipts[0].contains("\n<error kind=\"process_exit\">claude exited with code 3 "), "{}", receipts[0]);
 
     probe.wait_for_injection("claude", INBOX_ID).await;
     assert_eq!(settled_prompts(&inbox_dir).await.len(), 1);

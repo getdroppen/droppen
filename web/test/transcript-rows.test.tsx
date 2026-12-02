@@ -789,3 +789,29 @@ test("a cross-session message names its sender instead of showing its envelope",
   assert.match(html, /cross-session message from droppen-ff/);
   assert.match(html, /Run the soak again\./);
 });
+
+test("a status receipt reads as one compact line, with no tag of its XML on show", () => {
+  const html = draw(
+    <ItemBlock
+      item={item({
+        kind: "text",
+        role: "user",
+        text: [
+          '<cross-session-message from="droppen" from-name="Droppen" kind="status" event="turn_end" subject="claude/9f2c" subject-name="@leader" status="idle" since="2026-12-02T03:10:00.000Z" sent="2026-12-02T03:15:10.000Z" id="5b1e" depth="3" held="5m" busy-children="1">',
+          "",
+          "<status-receipt>",
+          '<session ref="claude/9f2c" name="@leader"/>',
+          '<state event="turn_end" status="idle" for="5m"/>',
+          '<held reason="hold_cap" for="5m" busy-children="1"/>',
+          '<last-line truncated="true">Dispatched task 3 to @worker &amp; waiting</last-line>',
+          "</status-receipt>",
+          "</cross-session-message>",
+        ].join("\n"),
+      })}
+    />,
+  );
+  assert.match(html, /cross-session message from Droppen/);
+  assert.match(visibleText(html), /@leader · idle · 5m · held 5m · 1 still at work/);
+  assert.match(visibleText(html), /Dispatched task 3 to @worker &amp; waiting…/, "the first line, unescaped once and drawn as text");
+  assert.doesNotMatch(html, /status-receipt|last-line|&lt;session/, "no tag of the receipt is drawn");
+});

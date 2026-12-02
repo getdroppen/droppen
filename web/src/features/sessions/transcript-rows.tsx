@@ -16,7 +16,7 @@ import { asyncLaunchAckOf, latchOutcome, subagentOutcome, type AgentOutcome } fr
 import { QuestionCard } from "@/features/sessions/question-card";
 import type { SessionQuestion } from "@/features/sessions/session-questions";
 import { CommandChip, CompactDivider, ModelFallbackNotice, modelFallbackOf, SyntheticNotice, TurboNotice } from "@/features/sessions/transcript-notices";
-import { crossSessionOf, droppenNoticeOf } from "@/features/sessions/cross-session";
+import { crossSessionOf, droppenNoticeOf, statusReceiptFacts, type StatusReceipt } from "@/features/sessions/cross-session";
 import { OPEN_FOLD_EVENT } from "@/features/sessions/session-search";
 import { countSteps, foldClassOf, modelOf, pairToolResults } from "@/features/sessions/transcript-groups";
 import { cn } from "@/lib/cn";
@@ -653,10 +653,14 @@ const ItemRow = memo(function ItemRow({
               {cross.from ? t("cross-session message from {{name}}", { name: cross.from }) : t("cross-session message")}
             </span>
           </div>
-          <Markdown
-            text={cross.body}
-            className={inBubble ? undefined : "max-w-none [&>*:not(div):not(pre)]:max-w-[48em]"}
-          />
+          {cross.status ? (
+            <StatusReceiptLine receipt={cross.status} />
+          ) : (
+            <Markdown
+              text={cross.body}
+              className={inBubble ? undefined : "max-w-none [&>*:not(div):not(pre)]:max-w-[48em]"}
+            />
+          )}
         </div>
       );
     }
@@ -710,3 +714,31 @@ const ItemRow = memo(function ItemRow({
     </div>
   );
 });
+
+/**
+ * A status receipt as one compact line rather than its XML: who, in what
+ * state and for how long, and what it is waiting on or stopped by, with the
+ * first line it last said beneath. Colour only for state: an error or a lost
+ * process in red, a wait or a loop limit in amber, the rest quiet.
+ */
+function StatusReceiptLine({ receipt }: { receipt: StatusReceipt }) {
+  const { t } = useTranslation();
+  const facts = statusReceiptFacts(receipt, (key, values) => t(key, values));
+  const tone =
+    receipt.event === "error" || receipt.event === "exit"
+      ? "text-danger"
+      : receipt.event === "waiting" || receipt.event === "loop_limit"
+        ? "text-warn-fg"
+        : "text-muted";
+  return (
+    <div className="min-w-0 font-mono text-2xs break-words">
+      <div className={tone}>{facts.join(" · ")}</div>
+      {receipt.lastLine && receipt.lastLine.text ? (
+        <div className="mt-0.5 line-clamp-2 text-faint">
+          {receipt.lastLine.text}
+          {receipt.lastLine.truncated ? "…" : ""}
+        </div>
+      ) : null}
+    </div>
+  );
+}

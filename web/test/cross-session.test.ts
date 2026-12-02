@@ -1,20 +1,20 @@
 // Two texts that arrive on the user side without the user having written them.
 import assert from "node:assert/strict";
 import test from "node:test";
-import { crossSessionOf, droppenNoticeOf } from "../src/features/sessions/cross-session.js";
+import { crossSessionOf, droppenNoticeOf, statusReceiptFacts, statusReceiptOf } from "../src/features/sessions/cross-session.js";
 
 const ENVELOPE =
   '<cross-session-message from="uds:/tmp/droppen-ff.sock" from-name="droppen-ff" from-mode="prompting">';
 
 test("a cross-session envelope yields the sender and the words", () => {
   const cross = crossSessionOf(`${ENVELOPE}\n\nThe cursor argument is agreed.\n</cross-session-message>`);
-  assert.deepEqual(cross, { from: "droppen-ff", body: "The cursor argument is agreed." });
+  assert.deepEqual(cross, { from: "droppen-ff", body: "The cursor argument is agreed.", status: null });
 });
 
 test("the attributes may come in any order, and the name may be missing", () => {
   assert.equal(crossSessionOf('<cross-session-message from-name="a" from="x">\nhi')?.from, "a");
   const anonymous = crossSessionOf('<cross-session-message from="x">\nhi');
-  assert.deepEqual(anonymous, { from: null, body: "hi" });
+  assert.deepEqual(anonymous, { from: null, body: "hi", status: null });
 });
 
 test("XML entities in from-name are unescaped once without double-decoding", () => {
@@ -23,6 +23,7 @@ test("XML entities in from-name are unescaped once without double-decoding", () 
   assert.deepEqual(crossSessionOf(escaped), {
     from: "agy: fix \"quotes\" & <tags> 's'",
     body: "hello",
+    status: null,
   });
 
   const doubleEscaped =
@@ -30,6 +31,7 @@ test("XML entities in from-name are unescaped once without double-decoding", () 
   assert.deepEqual(crossSessionOf(doubleEscaped), {
     from: "literal &lt;entity&gt;",
     body: "body",
+    status: null,
   });
 });
 
@@ -46,4 +48,96 @@ test("Droppen's own marker is taken off its notice", () => {
   );
   assert.equal(droppenNoticeOf("[Droppen]"), null, "a bare marker is not a notice");
   assert.equal(droppenNoticeOf("A [Droppen] notice quoted mid-line."), null);
+});
+
+// A status receipt as `agents/status.rs` renders one: the envelope's attributes,
+// then one `<status-receipt>` element.
+const RECEIPT_OPEN =
+  '<cross-session-message from="droppen" from-name="Droppen" kind="status" event="turn_end" subject="claude/9f2c" subject-name="@leader" status="idle" since="2026-12-02T03:10:00.000Z" sent="2026-12-02T03:15:10.000Z" id="5b1e" depth="3" held="5m" busy-children="1">';
+
+function receipt(body: string, open = RECEIPT_OPEN): string {
+  return `${open}\n\n<status-receipt>\n${body}\n</status-receipt>\n</cross-session-message>`;
+}
+
+test("a status receipt is read from its body, every value unescaped", () => {
+  const cross = crossSessionOf(
+    receipt(
+      [
+        '<session ref="claude/9f2c" name="@leader &quot;one&quot;"/>',
+        '<state event="turn_end" status="idle" for="5m" background="2"/>',
+        '<held reason="hold_cap" for="5m" busy-children="1"/>',
+        '<last-line truncated="true">1 &lt; 2 &amp;&amp; done</last-line>',
+      ].join("\n"),
+    ),
+  );
+  assert.equal(cross?.from, "Droppen");
+  assert.deepEqual(cross?.status, {
+    event: "turn_end",
+    status: "idle",
+    session: { ref: "claude/9f2c", name: '@leader "one"' },
+    for: "5m",
+    background: 2,
+    held: { reason: "hold_cap", for: "5m", busyChildren: 1 },
+    waiting: null,
+    error: null,
+    note: null,
+    loopLimit: null,
+    lastLine: { text: "1 < 2 && done", truncated: true },
+  });
+});
+
+test("a wait, an error, a note and a loop limit each come from their own element", () => {
+  const waiting = statusReceiptOf(
+    '<status-receipt>\n<session ref="acp/w"/>\n<state event="waiting" status="waiting_permission" for="7m"/>\n<waiting-on kind="permission" request-id="perm-1">Bash: cargo publish</waiting-on>\n</status-receipt>',
+  );
+  assert.deepEqual(waiting?.waiting, { kind: "permission", requestId: "perm-1", text: "Bash: cargo publish" });
+  assert.equal(waiting?.session.name, null);
+  assert.equal(waiting?.lastLine, null);
+
+  const error = statusReceiptOf(
+    '<status-receipt>\n<session ref="claude/w"/>\n<state event="error" status="error" for="0s"/>\n<error kind="usage_limit">resets at 2:30am</error>\n<note>no other account has room</note>\n</status-receipt>',
+  );
+  assert.deepEqual(error?.error, { kind: "usage_limit", text: "resets at 2:30am" });
+  assert.equal(error?.note, "no other account has room");
+  const bare = statusReceiptOf(
+    '<status-receipt>\n<session ref="claude/w"/>\n<state event="error" status="error" for="0s"/>\n<error kind="interrupted"/>\n</status-receipt>',
+  );
+  assert.deepEqual(bare?.error, { kind: "interrupted", text: null });
+
+  const limited = statusReceiptOf(
+    '<status-receipt>\n<session ref="claude/w"/>\n<state event="loop_limit" status="loop_limit" for="0s"/>\n<loop-limit max-depth="20" held-back="turn_end"/>\n</status-receipt>',
+  );
+  assert.deepEqual(limited?.loopLimit, { maxDepth: 20, heldBack: "turn_end" });
+  const restored = statusReceiptOf(
+    '<status-receipt>\n<session ref="claude/w"/>\n<state event="turn_end" status="idle" for="1m"/>\n<held reason="restored"/>\n</status-receipt>',
+  );
+  assert.deepEqual(restored?.held, { reason: "restored", for: null, busyChildren: null });
+});
+
+test("only Droppen's own receipts are read as receipts, and an older one stays text", () => {
+  const prose = "[status] claude/w (@w) finished its turn and is idle.\nlast message: done";
+  const older = crossSessionOf(`${RECEIPT_OPEN}\n\n${prose}\n</cross-session-message>`);
+  assert.deepEqual(older, { from: "Droppen", body: prose, status: null });
+
+  const body = '<session ref="claude/w"/>\n<state event="turn_end" status="idle" for="1m"/>';
+  const peer = crossSessionOf(receipt(body, '<cross-session-message from="acp/s1" from-name="peer" kind="status" hop="1">'));
+  assert.equal(peer?.status, null, "a session cannot send a receipt");
+  const unkinded = crossSessionOf(receipt(body, '<cross-session-message from="droppen" from-name="Droppen">'));
+  assert.equal(unkinded?.status, null);
+  assert.equal(statusReceiptOf("<status-receipt>\n<state event=\"turn_end\" status=\"idle\"/>\n</status-receipt>"), null, "no session, no receipt");
+});
+
+test("a receipt reads as one line: who, state, how long, and what it waits on or stopped by", () => {
+  const t = (key: string, values?: Record<string, string | number>) =>
+    Object.entries(values ?? {}).reduce((text, [name, value]) => text.replace(`{{${name}}}`, String(value)), key);
+  const held = statusReceiptOf(
+    '<status-receipt>\n<session ref="claude/9f2c" name="@leader"/>\n<state event="turn_end" status="idle" for="5m" background="2"/>\n<held reason="hold_cap" for="5m" busy-children="1"/>\n</status-receipt>',
+  );
+  assert.ok(held);
+  assert.deepEqual(statusReceiptFacts(held, t), ["@leader", "idle", "5m", "held 5m · 1 still at work", "2 background tasks"]);
+  const error = statusReceiptOf(
+    '<status-receipt>\n<session ref="claude/w"/>\n<state event="error" status="error" for="0s"/>\n<error kind="usage_limit">resets at 2:30am</error>\n</status-receipt>',
+  );
+  assert.ok(error);
+  assert.deepEqual(statusReceiptFacts(error, t), ["claude/w", "error", "0s", "usage_limit: resets at 2:30am"]);
 });

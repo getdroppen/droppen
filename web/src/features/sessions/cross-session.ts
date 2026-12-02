@@ -12,6 +12,39 @@ export interface CrossSessionMessage {
   from: string | null;
   /** The sending session's own text. */
   body: string;
+  /** Droppen's status receipt, when that is what the message is. */
+  status: StatusReceipt | null;
+}
+
+/**
+ * A status receipt: Droppen telling this session how another one stopped,
+ * read from its `<status-receipt>` body (`agents/status.rs`, `Notice::render`).
+ * Every value is as the receipt wrote it, unescaped; event, status and kinds
+ * are identifiers, shown as they are.
+ */
+export interface StatusReceipt {
+  /** `turn_end`, `error`, `exit`, `waiting` or `loop_limit`. */
+  event: string;
+  /** `idle`, `error`, `exited`, `waiting_permission`, `waiting_question` or `loop_limit`. */
+  status: string;
+  /** The session it is about: its ref, and its name when it has one. */
+  session: { ref: string; name: string | null };
+  /** How long it has been in that state, as `5m`. */
+  for: string | null;
+  /** Background tasks it was still minding. */
+  background: number | null;
+  /** Why a `turn_end` was held: the hold limit, with how long and how many still worked, or a restart. */
+  held: { reason: string; for: string | null; busyChildren: number | null } | null;
+  /** What a waiting session is asked. */
+  waiting: { kind: string; requestId: string | null; text: string } | null;
+  /** The error it stopped on: its kind, and its text when there is one. */
+  error: { kind: string; text: string | null } | null;
+  /** What the account rotation decided. */
+  note: string | null;
+  /** A loop limit's cap and the event it held back. */
+  loopLimit: { maxDepth: number | null; heldBack: string } | null;
+  /** The first line of what the session last said, and whether it was cut. */
+  lastLine: { text: string; truncated: boolean } | null;
 }
 
 const OPEN = /^<cross-session-message\b([^>]*)>\s*/;
@@ -39,10 +72,102 @@ function unescapeXmlEntities(raw: string): string {
 export function crossSessionOf(text: string): CrossSessionMessage | null {
   const open = OPEN.exec(text);
   if (!open) return null;
-  const rawName = /\bfrom-name="([^"]*)"/.exec(open[1] ?? "")?.[1];
+  const attrs = open[1] ?? "";
+  const rawName = /\bfrom-name="([^"]*)"/.exec(attrs)?.[1];
   const name = rawName ? unescapeXmlEntities(rawName).trim() : "";
   const body = text.slice(open[0].length).replace(CLOSE, "").trim();
-  return { from: name ? name : null, body };
+  const fromDroppen = attrOf(attrs, "from") === "droppen" && attrOf(attrs, "kind") === "status";
+  return { from: name ? name : null, body, status: fromDroppen ? statusReceiptOf(body) : null };
+}
+
+/** The value of attribute `name` in `attrs`, unescaped, or `null`. */
+function attrOf(attrs: string, name: string): string | null {
+  const raw = new RegExp(`(?:^|\\s)${name}="([^"]*)"`).exec(attrs)?.[1];
+  return raw === undefined ? null : unescapeXmlEntities(raw);
+}
+
+/** The attributes of the first `<tag …>` in `body`, or `null`. */
+function elementAttrs(body: string, tag: string): string | null {
+  return new RegExp(`<${tag}((?:\\s+[\\w-]+="[^"]*")*)\\s*/?>`).exec(body)?.[1] ?? null;
+}
+
+/** The text of the first `<tag …>text</tag>` in `body`, unescaped, or `null`. */
+function elementText(body: string, tag: string): string | null {
+  const raw = new RegExp(`<${tag}(?:\\s+[\\w-]+="[^"]*")*\\s*>([^<]*)</${tag}>`).exec(body)?.[1];
+  return raw === undefined ? null : unescapeXmlEntities(raw);
+}
+
+function numberOf(raw: string | null): number | null {
+  if (raw === null || !/^\d+$/.test(raw)) return null;
+  return Number(raw);
+}
+
+/**
+ * A receipt's `<status-receipt>` body, or `null` for anything else — a
+ * receipt an older server wrote in prose among them, which is shown as text.
+ * Each value is read by its element and attribute names, never by position.
+ */
+export function statusReceiptOf(body: string): StatusReceipt | null {
+  const trimmed = body.trim();
+  if (!trimmed.startsWith("<status-receipt>") || !trimmed.endsWith("</status-receipt>")) return null;
+  const session = elementAttrs(trimmed, "session");
+  const state = elementAttrs(trimmed, "state");
+  const ref = session === null ? null : attrOf(session, "ref");
+  const event = state === null ? null : attrOf(state, "event");
+  const status = state === null ? null : attrOf(state, "status");
+  if (session === null || state === null || ref === null || event === null || status === null) return null;
+  const held = elementAttrs(trimmed, "held");
+  const waiting = elementAttrs(trimmed, "waiting-on");
+  const error = elementAttrs(trimmed, "error");
+  const loop = elementAttrs(trimmed, "loop-limit");
+  const last = elementAttrs(trimmed, "last-line");
+  return {
+    event,
+    status,
+    session: { ref, name: attrOf(session, "name") },
+    for: attrOf(state, "for"),
+    background: numberOf(attrOf(state, "background")),
+    held:
+      held === null
+        ? null
+        : { reason: attrOf(held, "reason") ?? "", for: attrOf(held, "for"), busyChildren: numberOf(attrOf(held, "busy-children")) },
+    waiting:
+      waiting === null
+        ? null
+        : { kind: attrOf(waiting, "kind") ?? "", requestId: attrOf(waiting, "request-id"), text: elementText(trimmed, "waiting-on") ?? "" },
+    error: error === null ? null : { kind: attrOf(error, "kind") ?? "", text: elementText(trimmed, "error") },
+    note: elementText(trimmed, "note"),
+    loopLimit:
+      loop === null ? null : { maxDepth: numberOf(attrOf(loop, "max-depth")), heldBack: attrOf(loop, "held-back") ?? "" },
+    lastLine:
+      last === null
+        ? null
+        : { text: elementText(trimmed, "last-line") ?? "", truncated: attrOf(last, "truncated") === "true" },
+  };
+}
+
+/** What a receipt line says, in reading order, with the translator it is said in. */
+export function statusReceiptFacts(
+  receipt: StatusReceipt,
+  t: (key: string, values?: Record<string, string | number>) => string,
+): string[] {
+  const facts = [receipt.session.name ?? receipt.session.ref, receipt.status];
+  if (receipt.for) facts.push(receipt.for);
+  if (receipt.held) {
+    facts.push(
+      receipt.held.reason === "restored"
+        ? t("held since before a restart")
+        : t("held {{duration}} · {{count}} still at work", { duration: receipt.held.for ?? "", count: receipt.held.busyChildren ?? 0 }),
+    );
+  }
+  if (receipt.waiting) facts.push(`${receipt.waiting.kind}: ${receipt.waiting.text}`);
+  if (receipt.error) facts.push(receipt.error.text ? `${receipt.error.kind}: ${receipt.error.text}` : receipt.error.kind);
+  if (receipt.note) facts.push(receipt.note);
+  if (receipt.loopLimit) {
+    facts.push(t("loop limit {{depth}} · held back: {{event}}", { depth: receipt.loopLimit.maxDepth ?? "", event: receipt.loopLimit.heldBack }));
+  }
+  if (receipt.background) facts.push(t("{{n}} background tasks", { n: receipt.background }));
+  return facts;
 }
 
 /** The marker Droppen prefixes its own notices with. */
