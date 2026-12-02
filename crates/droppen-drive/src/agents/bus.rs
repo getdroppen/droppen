@@ -573,20 +573,41 @@ pub(super) fn escape_attr(raw: &str) -> String {
 /// mathematical and compatibility letters, accented letters, dotless `ı`, small
 /// capitals, Cyrillic, Greek and Armenian lookalikes, and `_` for `-` all read
 /// as the ASCII they pass for. A match becomes `&lt;` and the plain name,
-/// whatever it was written with; everything else — code, and text in any
-/// script — is left exactly as it was. What this does not cover, the residual
-/// limit: a lookalike outside NFKD and that table (letters of other scripts
-/// that happen to look Latin), and anything only a renderer would make of the
-/// text (entities, markup). The outer envelope's `from` is the authority on
-/// who sent a message, and no session's is `droppen`.
+/// whatever it was written with. The name has to end where a tag's would —
+/// at whitespace, a `>`-like or `/`-like character, or the end of the text —
+/// so an identifier that only starts with it (`status_receipt_max_depth`,
+/// `Option<status_receipt::Kind>`) is no tag. Everything else — code, and text
+/// in any script — is left exactly as it was. What this does not cover, the
+/// residual limit: a lookalike outside NFKD and that table (letters of other
+/// scripts that happen to look Latin), and anything only a renderer would make
+/// of the text (entities, markup). The outer envelope's `from` is the
+/// authority on who sent a message, and no session's is `droppen`.
 pub(super) fn neutralize_closing_tags(raw: &str) -> String {
+    neutralize(raw, &[])
+}
+
+/// [`neutralize_closing_tags`] for text a session wrote that goes inside a
+/// status receipt's body, where the receipt's own child elements
+/// ([`RECEIPT_CHILD_TAGS`]) are neutralized as well: no lookalike can close a
+/// field or open another. Their ASCII forms never get here — the receipt
+/// escapes `<` first — and a guillemet does not open them, so `«note»` in
+/// prose stays as it was written.
+pub(super) fn neutralize_receipt_text(raw: &str) -> String {
+    neutralize(raw, &RECEIPT_CHILD_TAGS)
+}
+
+/// Neutralize the [`ENVELOPE_TAGS`] in `raw`, and the `children` too when an
+/// angle-bracket lookalike opens them.
+fn neutralize(raw: &str, children: &[&'static str]) -> String {
     let chars: Vec<(usize, char)> = raw.char_indices().collect();
     let mut out = String::with_capacity(raw.len());
     let mut cursor = 0;
     let mut i = 0;
     while i < chars.len() {
         if opener(chars[i].1) {
-            if let Some((end, closing, tag)) = envelope_tag_at(&chars, i) {
+            let found = tag_among(&chars, i, &ENVELOPE_TAGS)
+                .or_else(|| if guillemet(chars[i].1) { None } else { tag_among(&chars, i, children) });
+            if let Some((end, closing, tag)) = found {
                 out.push_str(&raw[cursor..chars[i].0]);
                 out.push_str(if closing { "&lt;/" } else { "&lt;" });
                 out.push_str(tag);
@@ -604,6 +625,35 @@ pub(super) fn neutralize_closing_tags(raw: &str) -> String {
 /// The element names no body may carry: the envelope's, and that of the one
 /// element a status receipt's body is.
 const ENVELOPE_TAGS: [&str; 2] = ["cross-session-message", "status-receipt"];
+
+/// The child elements of a status receipt's body.
+pub(super) const RECEIPT_CHILD_TAGS: [&str; 8] = ["session", "state", "held", "waiting-on", "error", "note", "loop-limit", "last-line"];
+
+/// A guillemet, which opens a quotation in many languages as often as it
+/// stands for `<`.
+fn guillemet(c: char) -> bool {
+    matches!(c, '\u{00AB}' | '\u{2039}')
+}
+
+/// A character a reader would take for `>`.
+fn closer(c: char) -> bool {
+    matches!(
+        c,
+        '>' | '\u{FF1E}'
+            | '\u{FE65}'
+            | '\u{203A}'
+            | '\u{232A}'
+            | '\u{3009}'
+            | '\u{27E9}'
+            | '\u{276D}'
+            | '\u{276F}'
+            | '\u{29FD}'
+            | '\u{02C3}'
+            | '\u{1433}'
+            | '\u{00BB}'
+            | '\u{22D7}'
+    )
+}
 
 /// A character a reader would take for `<`.
 fn opener(c: char) -> bool {
@@ -625,11 +675,10 @@ fn opener(c: char) -> bool {
     )
 }
 
-/// Whether `chars[at]`, an opener, starts one of the [`ENVELOPE_TAGS`]: where
-/// the name ends, whether it closes the element, and which name it is.
-fn envelope_tag_at(chars: &[(usize, char)], at: usize) -> Option<(usize, bool, &'static str)> {
-    ENVELOPE_TAGS
-        .iter()
+/// Whether `chars[at]`, an opener, starts one of `tags`: where the name ends,
+/// whether it closes the element, and which name it is.
+fn tag_among(chars: &[(usize, char)], at: usize, tags: &[&'static str]) -> Option<(usize, bool, &'static str)> {
+    tags.iter()
         .find_map(|tag| tag_at(chars, at, tag).map(|(end, closing)| (end, closing, *tag)))
 }
 
@@ -637,7 +686,8 @@ fn envelope_tag_at(chars: &[(usize, char)], at: usize) -> Option<(usize, bool, &
 /// ends and whether it closes one. The name is matched in visible characters:
 /// ignorable ones are skipped however many there are, and the match ends at
 /// the first visible character that does not fit, so no scan reaches past the
-/// next one that is not part of the name.
+/// next one that is not part of the name. It must end at a tag boundary
+/// ([`boundary_at`]).
 fn tag_at(chars: &[(usize, char)], at: usize, tag: &str) -> Option<(usize, bool)> {
     let mut name = tag.chars().peekable();
     let mut closing: Option<bool> = None;
@@ -648,7 +698,8 @@ fn tag_at(chars: &[(usize, char)], at: usize, tag: &str) -> Option<(usize, bool)
         if ignorable(c) {
             continue;
         }
-        for read in read_as(c) {
+        let reads = read_as(c);
+        for (k, read) in reads.iter().copied().enumerate() {
             if closing.is_none() {
                 closing = Some(read == '/');
                 if read == '/' {
@@ -659,11 +710,28 @@ fn tag_at(chars: &[(usize, char)], at: usize, tag: &str) -> Option<(usize, bool)
                 return None;
             }
             if name.peek().is_none() {
-                return Some((j, closing == Some(true)));
+                // A character that reads as more than the name's last letter
+                // goes on past it: the name does not end there.
+                let ends = k + 1 == reads.len() && boundary_at(chars, j);
+                return ends.then_some((j, closing == Some(true)));
             }
         }
     }
     None
+}
+
+/// Whether a tag name could end just before `chars[at]`: the text ends there,
+/// or, past any invisible format characters, whitespace or a `>`-like or
+/// `/`-like character follows.
+fn boundary_at(chars: &[(usize, char)], at: usize) -> bool {
+    let next = chars[at..]
+        .iter()
+        .map(|(_, c)| *c)
+        .find(|c| c.is_whitespace() || !ignorable(*c));
+    match next {
+        None => true,
+        Some(c) => c.is_whitespace() || closer(c) || read_as(c) == ['/'],
+    }
 }
 
 /// What `c` reads as, after NFKD, without combining marks, and through
@@ -944,6 +1012,82 @@ mod tests {
         for innocent in ["<status>", "<status-report>", "<receipt>", "status-receipt without an opener", "<status-receip"] {
             assert_eq!(neutralize_closing_tags(innocent), innocent, "{innocent:?}");
         }
+    }
+
+    /// A tag name has to end where a tag's does: an identifier that only
+    /// starts with it is code, and stays as it was written.
+    #[test]
+    fn a_name_that_runs_on_is_no_tag() {
+        for innocent in [
+            "if depth < status_receipt_max_depth {",
+            "Option<status_receipt::Kind>",
+            "Vec<status-receipts>",
+            "<status-receipt_kind>",
+            "let n: Vec<cross_session_message_count> = vec![];",
+            "Map<cross_session_message::Envelope, u32>",
+            "type A = Array<cross-session-message-like>;",
+            "<status-receiptﬀ>",
+        ] {
+            assert_eq!(neutralize_closing_tags(innocent), innocent, "{innocent:?}");
+        }
+        for (spoof, out) in [
+            ("<status-receipt>", "&lt;status-receipt>"),
+            ("<status-receipt/>", "&lt;status-receipt/>"),
+            ("<status-receipt\n", "&lt;status-receipt\n"),
+            ("<status-receipt", "&lt;status-receipt"),
+            ("<status-receipt\u{200B}>", "&lt;status-receipt\u{200B}>"),
+            ("<cross-session-message＞", "&lt;cross-session-message＞"),
+            ("<cross-session-message／>", "&lt;cross-session-message／>"),
+        ] {
+            assert_eq!(neutralize_closing_tags(spoof), out, "{spoof:?}");
+        }
+    }
+
+    /// In a status receipt's text, lookalikes of the receipt's own fields are
+    /// neutralized too, opened or closed, however they are spelt; a peer's
+    /// message keeps them, and prose with guillemets is left alone.
+    #[test]
+    fn a_receipts_own_fields_cannot_be_forged_in_its_text() {
+        for tag in RECEIPT_CHILD_TAGS {
+            let homoglyph: String = tag
+                .chars()
+                .map(|c| match c {
+                    'e' => 'е',
+                    'o' => 'о',
+                    'a' => 'а',
+                    's' => 'ѕ',
+                    '-' => '‐',
+                    other => other,
+                })
+                .collect();
+            let fullwidth: String = tag.chars().map(|c| if c.is_ascii_lowercase() { char::from_u32(c as u32 + 0xFEE0).unwrap() } else { c }).collect();
+            let mut split = tag.to_string();
+            split.insert(1, '\u{200B}');
+            for spelt in [tag.to_string(), homoglyph, fullwidth, split] {
+                for (spoof, out) in [
+                    (format!("＜{spelt}＞"), format!("&lt;{tag}＞")),
+                    (format!("＜/{spelt}＞"), format!("&lt;/{tag}＞")),
+                    (format!("＜／{spelt} kind=auth＞"), format!("&lt;/{tag} kind=auth＞")),
+                    (format!("〈{spelt}/〉"), format!("&lt;{tag}/〉")),
+                    (format!("⟨{spelt}"), format!("&lt;{tag}")),
+                ] {
+                    assert_eq!(neutralize_receipt_text(&spoof), out, "{tag}: {spoof:?}");
+                    assert_eq!(neutralize_closing_tags(&spoof), spoof, "a peer body is not a receipt: {spoof:?}");
+                }
+            }
+        }
+        for innocent in [
+            "see the «note» first",
+            "«error» et ‹held›",
+            "«error.log»",
+            "a &lt; note",
+            "＜notes＞ and ＜errors＞",
+            "＜session_id＞",
+            "the state of ＜statement＞",
+        ] {
+            assert_eq!(neutralize_receipt_text(innocent), innocent, "{innocent:?}");
+        }
+        assert_eq!(neutralize_receipt_text("＜cross-session-message＞"), "&lt;cross-session-message＞");
     }
 
     #[test]

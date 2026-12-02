@@ -127,6 +127,16 @@ test("only Droppen's own receipts are read as receipts, and an older one stays t
   assert.equal(statusReceiptOf("<status-receipt>\n<state event=\"turn_end\" status=\"idle\"/>\n</status-receipt>"), null, "no session, no receipt");
 });
 
+test("a text holding two receipts is shown as text rather than as only the first", () => {
+  const one = '<session ref="claude/a"/>\n<state event="turn_end" status="idle" for="1m"/>';
+  const two = '<session ref="claude/b"/>\n<state event="error" status="error" for="0s"/>';
+  const merged = `${receipt(one)}\n${receipt(two)}`;
+  const cross = crossSessionOf(merged);
+  assert.equal(cross?.status, null);
+  assert.ok(cross?.body.includes("claude/b"), "the whole text is kept for the fallback");
+  assert.equal(statusReceiptOf(`<status-receipt>\n${one}\n</status-receipt>\n<status-receipt>\n${two}\n</status-receipt>`), null);
+});
+
 test("a receipt reads as one line: who, state, how long, and what it waits on or stopped by", () => {
   const t = (key: string, values?: Record<string, string | number>) =>
     Object.entries(values ?? {}).reduce((text, [name, value]) => text.replace(`{{${name}}}`, String(value)), key);

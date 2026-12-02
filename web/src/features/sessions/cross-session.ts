@@ -104,12 +104,14 @@ function numberOf(raw: string | null): number | null {
 
 /**
  * A receipt's `<status-receipt>` body, or `null` for anything else — a
- * receipt an older server wrote in prose among them, which is shown as text.
+ * receipt an older server wrote in prose among them, which is shown as text,
+ * and a text holding more than one receipt, which one line could not show.
  * Each value is read by its element and attribute names, never by position.
  */
 export function statusReceiptOf(body: string): StatusReceipt | null {
   const trimmed = body.trim();
   if (!trimmed.startsWith("<status-receipt>") || !trimmed.endsWith("</status-receipt>")) return null;
+  if (trimmed.split("<status-receipt>").length > 2 || trimmed.includes("cross-session-message")) return null;
   const session = elementAttrs(trimmed, "session");
   const state = elementAttrs(trimmed, "state");
   const ref = session === null ? null : attrOf(session, "ref");
