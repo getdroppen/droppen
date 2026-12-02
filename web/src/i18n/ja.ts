@@ -366,7 +366,6 @@ export const ja: Record<string, string> = {
   "Subsequent messages will run under {{label}}.": "以降のメッセージは {{label}} で実行されます。",
   "runs on your own codex login": "あなた自身の codex ログインで動いています",
   "this session belongs to another instance": "このセッションは別のインスタンスのものです",
-  "no usage": "使用状況なし",
   "run setup-token wizard": "setup-token ウィザードを実行",
   "Runs `claude setup-token` in a terminal here. Nothing opens a browser: copy the URL it prints, authorize it yourself, and paste the code back — the token is then stored as a new account.":
     "ここのターミナルで `claude setup-token` を実行します。ブラウザは自動で開きません。表示された URL をコピーして自分で承認し、コードを貼り戻すと、トークンが新しいアカウントとして保存されます。",

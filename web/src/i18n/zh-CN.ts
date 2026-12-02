@@ -366,7 +366,6 @@ export const zhCN: Record<string, string> = {
   "Subsequent messages will run under {{label}}.": "后续消息将以 {{label}} 运行。",
   "runs on your own codex login": "运行在你自己的 codex 登录上",
   "this session belongs to another instance": "该会话属于另一个实例",
-  "no usage": "无用量",
   "run setup-token wizard": "运行 setup-token 向导",
   "Runs `claude setup-token` in a terminal here. Nothing opens a browser: copy the URL it prints, authorize it yourself, and paste the code back — the token is then stored as a new account.":
     "在这里的终端中运行 `claude setup-token`。不会自动打开浏览器：复制它打印的 URL，自己去授权，再把验证码粘回来 —— 随后 token 会被保存为一个新账号。",

@@ -366,7 +366,6 @@ export const zhTW: Record<string, string> = {
   "Subsequent messages will run under {{label}}.": "後續訊息將以 {{label}} 執行。",
   "runs on your own codex login": "執行在你自己的 codex 登入上",
   "this session belongs to another instance": "此工作階段屬於另一個實例",
-  "no usage": "無用量",
   "run setup-token wizard": "執行 setup-token 精靈",
   "Runs `claude setup-token` in a terminal here. Nothing opens a browser: copy the URL it prints, authorize it yourself, and paste the code back — the token is then stored as a new account.":
     "在這裡的終端機中執行 `claude setup-token`。不會自動開啟瀏覽器：複製它印出的 URL，自己去授權，再把驗證碼貼回來 —— 接著 token 會被存成一個新帳號。",
