@@ -568,7 +568,7 @@ export function UsageLoginDialog({
         <div className="flex flex-col gap-2">
           <p className="text-2xs text-faint">
             {t(
-              "Runs `claude auth login` for this account in its own config dir, so Droppen can read its quota. Press verify once the CLI reports you are logged in.",
+              "Optional: runs `claude auth login` in this account's own config dir so Droppen can refresh its quota while idle. Active sessions report usage on their own. Press verify once the CLI reports you are logged in.",
             )}
           </p>
           {start.isError && <SettingsNote tone="danger">{start.error.message}</SettingsNote>}

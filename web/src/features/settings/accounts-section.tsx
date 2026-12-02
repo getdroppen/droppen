@@ -245,7 +245,7 @@ function AccountRow({
         <Button
           variant="ghost"
           onClick={onEnableUsage}
-          title={t("log this account in to /usage so its quota shows up")}
+          title={t("Optional: log this account in to /usage so Droppen can still refresh its quota while idle")}
           className="h-auto px-1.5 py-0.5 text-xs text-fg"
         >
           {usage === "login_expired" ? t("log in to usage again") : t("enable usage")}

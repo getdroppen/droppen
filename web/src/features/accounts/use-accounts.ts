@@ -15,6 +15,7 @@ export type AccountProvider = components["schemas"]["AccountProvider"];
 /** Which CLI a session belongs to, spelled the way the session routes spell it. */
 export type SessionSource = components["schemas"]["Source"];
 export type Quota = components["schemas"]["Quota"];
+export type ClaudeQuota = NonNullable<Quota["claude"]>;
 export type AccountQuota = components["schemas"]["AccountQuota"];
 export type QuotaWindow = components["schemas"]["QuotaWindow"];
 export type CodexQuota = NonNullable<Quota["codex"]>;
@@ -502,23 +503,22 @@ export function quotaAge(updatedAt: string | null | undefined, now = Date.now())
 /**
  * The line an account's usage state earns beside its readings.
  *
- * An account's numbers come mainly from its own sessions now — any account's,
- * whether or not it ever had a /usage login — and the `/usage` probe is only
- * the fallback for when no session has run in a while. So windows are drawn
- * whenever there are any, in every usage state, and this line is a note about
- * the fallback alone:
+ * Session readings from the account's 1-year OAuth token are primary, and the
+ * `/usage` probe is an optional idle-time fallback. Windows are drawn whenever
+ * there are any, in every usage state, and this line is a note about the
+ * fallback alone:
  *
- * - `login_needed` with windows becomes `login_needed_idle`: the numbers are
- *   there without /usage, which only the idle-time refresh would have used;
- * - `login_expired` behind a fresh reading becomes `login_expired_idle`: still
- *   said (the login needs redoing before the next idle stretch), but faintly,
- *   as what it costs rather than as though the numbers were wrong;
+ * - `login_needed` behind a fresh reading becomes `none`: an active account
+ *   does not need `/usage` login; once readings age, it becomes
+ *   `login_needed_idle` (or `login_needed` with no windows yet);
+ * - `login_expired` behind a fresh reading becomes `login_expired_idle`: shown
+ *   faintly in Settings, and hidden on the composer card until readings age;
  * - `unavailable` behind a fresh reading becomes `none`: a transient probe
  *   failure behind numbers sessions keep current says nothing worth a line.
  *
  * An aged reading keeps the old lines — then the fallback was what should
- * have kept it current — and with no windows every state reads exactly as it
- * did before session readings existed. `not_applicable` never has a line.
+ * have kept it current — and with no windows every state reads as before.
+ * `not_applicable` never has a line.
  */
 export type UsageNotice =
   | "none"
@@ -540,7 +540,7 @@ export function usageNotice(
     case "not_applicable":
       return "none";
     case "login_needed":
-      return hasWindows ? "login_needed_idle" : "login_needed";
+      return current ? "none" : hasWindows ? "login_needed_idle" : "login_needed";
     case "unavailable":
       return current ? "none" : "unavailable";
     case "login_expired":

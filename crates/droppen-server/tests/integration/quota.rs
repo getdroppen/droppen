@@ -113,6 +113,47 @@ async fn a_config_dir_that_reports_nothing_is_not_logged_in() {
     assert_eq!(account["windows"].as_array().expect("windows").len(), 0);
     assert_eq!(account["updatedAt"], Value::Null);
 
+    // Re-verifying the usage login clears the remembered `not_logged_in`
+    // verdict so the next quota read picks up fresh windows immediately.
+    let config_dir = probe.data_dir().join("accounts").join(&id).join("claude");
+    plan_usage(&config_dir, USAGE);
+    let verified = probe.send_ok("POST", &format!("/api/accounts/{id}/usage-verify"), json!({}), 200).await;
+    assert_eq!(verified["loggedIn"], true);
+
+    let after = probe.get_json("/api/stats/quota").await;
+    let healed = &after["accounts"][0];
+    assert_eq!(healed["error"], Value::Null, "verify_usage_login clears probeError: {healed}");
+    assert_eq!(healed["windows"].as_array().expect("windows").len(), 2, "probing resumes once cleared: {healed}");
+
+    probe.stop().await;
+}
+
+/// Holding an account's `ProbeLock` keeps `usage-verify` from racing an active
+/// probe or login wizard, without flipping `usageEnabled` off.
+#[tokio::test]
+async fn verify_usage_login_respects_probe_lock_without_disabling_usage() {
+    use droppen_accounts::quota::readings::{probe_lock_path, ProbeLock};
+
+    let probe = Probe::start().await;
+    let id = probing_account(&probe, "Locked", "sk-ant-oat01-LOCKED01234567").await;
+    let config_dir = probe.data_dir().join("accounts").join(&id).join("claude");
+
+    let held = ProbeLock::try_acquire(&probe_lock_path(&config_dir))
+        .expect("lockable")
+        .expect("free");
+    let verified = probe.send_ok("POST", &format!("/api/accounts/{id}/usage-verify"), json!({}), 200).await;
+    assert_eq!(verified["loggedIn"], false, "locked config dir is not probed");
+    drop(held);
+
+    let listed = probe.get_json("/api/accounts").await;
+    let stored = listed["accounts"]
+        .as_array()
+        .expect("accounts")
+        .iter()
+        .find(|a| a["id"] == id)
+        .expect("account");
+    assert_eq!(stored["usageEnabled"], true, "a skipped verify must not disable usage");
+
     probe.stop().await;
 }
 

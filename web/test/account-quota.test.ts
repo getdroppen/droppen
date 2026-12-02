@@ -87,10 +87,11 @@ test("usageNotice drops a failed probe behind a fresh reading, and keeps it othe
   assert.equal(usageNotice("unavailable", undefined, true, NOW), "unavailable");
 });
 
-test("usageNotice turns a never-enabled /usage login into a fallback note once sessions report windows", () => {
-  // Sessions report any account's windows, so the numbers are there; /usage
-  // would only have served the idle-time refresh — fresh or not.
-  assert.equal(usageNotice("login_needed", FRESH, true, NOW), "login_needed_idle");
+test("usageNotice stays silent for a never-enabled /usage login while session readings are fresh, and softens once stale", () => {
+  // Active accounts rely on session readings from their 1-year token and do not
+  // need `/usage` login; only once readings age does the optional idle fallback
+  // note appear.
+  assert.equal(usageNotice("login_needed", FRESH, true, NOW), "none");
   assert.equal(usageNotice("login_needed", STALE, true, NOW), "login_needed_idle");
   assert.equal(usageNotice("login_needed", null, false, NOW), "login_needed");
 });

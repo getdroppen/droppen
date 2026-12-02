@@ -7,9 +7,8 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { glyphValue, OptionLabel, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, useLatest, useStableOptions } from "@/components/ui/select";
 import type { Glyph } from "@/components/glyph";
 import { activeRests, restChipText, restTitle, restTone } from "@/features/accounts/account-rest";
-import { QuotaBlock, QuotaGauges } from "@/features/accounts/quota-bits";
+import { ClaudeQuotaOverview, QuotaBlock, QuotaGauges } from "@/features/accounts/quota-bits";
 import {
-  accountKindLabel,
   accountUsageState,
   quotaAge,
   quotaDoubt,
@@ -1185,29 +1184,12 @@ export function ComposerQuota({
         )}
       </PopoverTrigger>
       <PopoverContent className="max-h-[60vh] w-80 max-w-[calc(100vw-2rem)] overflow-y-auto p-2">
-        <div className="flex flex-col gap-0.5">
-          <QuotaBlock
-            title={local?.plan ? `${t("local login")} · ${local.plan}` : t("local login")}
-            windows={local?.windows ?? []}
-            current={!accountId}
-            updatedAt={local?.updatedAt ?? null}
-            source={local?.source}
-          />
-          {accounts.map((a) => (
-            <QuotaBlock
-              key={a.id}
-              title={a.label}
-              chip={accountKindLabel(a.kind)}
-              email={a.email}
-              windows={a.windows}
-              current={a.id === accountId}
-              usage={accountUsageState(a.kind, a.usageEnabled, a.error)}
-              updatedAt={a.updatedAt}
-              source={a.source}
-              notice={a.id === accountId ? <BoundAccountRest accountId={accountId} /> : undefined}
-            />
-          ))}
-        </div>
+        <ClaudeQuotaOverview
+          local={local}
+          accounts={accounts}
+          accountId={accountId}
+          activeNotice={accountId ? <BoundAccountRest accountId={accountId} /> : undefined}
+        />
       </PopoverContent>
     </Popover>
   );

@@ -316,7 +316,8 @@ export const zhTW: Record<string, string> = {
   "usage not enabled": "未啟用用量",
   "usage login expired": "用量登入已失效",
   "log in to usage again": "重新登入用量",
-  "log this account in to /usage so its quota shows up": "讓此帳號登入 /usage，額度才會顯示",
+  "Optional: log this account in to /usage so Droppen can still refresh its quota while idle":
+    "可選：讓此帳號登入 /usage，以便在沒有活躍工作階段時仍能備援更新額度",
   "rename account": "重新命名帳號",
   "delete account": "刪除帳號",
   "remove this account?": "確定移除此帳號？",
@@ -397,14 +398,14 @@ export const zhTW: Record<string, string> = {
   "checking the token…": "正在驗證 token…",
   "the wizard exited before a token appeared — try again": "精靈在取得 token 之前就結束了 —— 請再試一次",
   "try again": "再試一次",
-  "Runs `claude auth login` for this account in its own config dir, so Droppen can read its quota. Press verify once the CLI reports you are logged in.":
-    "在此帳號自己的設定目錄中執行 `claude auth login`，Droppen 才能讀取它的額度。CLI 顯示登入成功後請按「驗證」。",
+  "Optional: runs `claude auth login` in this account's own config dir so Droppen can refresh its quota while idle. Active sessions report usage on their own. Press verify once the CLI reports you are logged in.":
+    "可選：在此帳號自己的設定目錄中執行 `claude auth login`，用於沒有活躍工作階段時的額度備援更新。活躍工作階段會自動回報額度。CLI 顯示登入成功後請按「驗證」。",
   "starting the login wizard…": "正在啟動登入精靈…",
   verify: "驗證",
   "not logged in yet — finish the login in the terminal": "尚未登入 —— 請在終端機中完成登入",
   "usage unavailable": "用量無法取得",
   "the last quota probe failed; it will be retried": "上次額度探測失敗，稍後會重試",
-  stale: "已過期",
+  stale: "資料較舊",
   "last read {{ago}} ago": "{{ago}} 前讀取",
   "read {{ago}} ago": "{{ago}} 前讀取",
   "age unknown": "讀取時間不明",

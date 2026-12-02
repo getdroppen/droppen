@@ -316,7 +316,8 @@ export const ja: Record<string, string> = {
   "usage not enabled": "使用状況が未設定",
   "usage login expired": "使用量ログインの期限切れ",
   "log in to usage again": "使用量に再ログイン",
-  "log this account in to /usage so its quota shows up": "/usage にログインすると、このアカウントの残量が表示されます",
+  "Optional: log this account in to /usage so Droppen can still refresh its quota while idle":
+    "任意: アイドル時にも残量を予備更新できるよう、このアカウントで /usage にログインします",
   "rename account": "アカウント名を変更",
   "delete account": "アカウントを削除",
   "remove this account?": "このアカウントを削除しますか？",
@@ -397,8 +398,8 @@ export const ja: Record<string, string> = {
   "checking the token…": "トークンを確認しています…",
   "the wizard exited before a token appeared — try again": "トークンが出る前にウィザードが終了しました — もう一度お試しください",
   "try again": "もう一度",
-  "Runs `claude auth login` for this account in its own config dir, so Droppen can read its quota. Press verify once the CLI reports you are logged in.":
-    "このアカウント専用の設定ディレクトリで `claude auth login` を実行し、Droppen が残量を読めるようにします。CLI がログイン完了を表示したら「確認」を押してください。",
+  "Optional: runs `claude auth login` in this account's own config dir so Droppen can refresh its quota while idle. Active sessions report usage on their own. Press verify once the CLI reports you are logged in.":
+    "任意: このアカウント専用の設定ディレクトリで `claude auth login` を実行し、アイドル時の残量予備更新に備えます。稼働中のセッションは自動で残量を報告します。CLI がログイン完了を表示したら「確認」を押してください。",
   "starting the login wizard…": "ログインウィザードを起動中…",
   verify: "確認",
   "not logged in yet — finish the login in the terminal": "まだログインしていません — ターミナルでログインを完了してください",

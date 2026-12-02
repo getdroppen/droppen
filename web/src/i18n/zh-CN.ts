@@ -316,7 +316,8 @@ export const zhCN: Record<string, string> = {
   "usage not enabled": "未启用用量",
   "usage login expired": "用量登录已失效",
   "log in to usage again": "重新登录用量",
-  "log this account in to /usage so its quota shows up": "让该账号登录 /usage，额度才会显示",
+  "Optional: log this account in to /usage so Droppen can still refresh its quota while idle":
+    "可选：让该账号登录 /usage，以便在没有活跃会话时仍能兜底刷新额度",
   "rename account": "重命名账号",
   "delete account": "删除账号",
   "remove this account?": "确定移除该账号？",
@@ -397,14 +398,14 @@ export const zhCN: Record<string, string> = {
   "checking the token…": "正在验证 token…",
   "the wizard exited before a token appeared — try again": "向导在拿到 token 之前退出了 —— 请重试",
   "try again": "重试",
-  "Runs `claude auth login` for this account in its own config dir, so Droppen can read its quota. Press verify once the CLI reports you are logged in.":
-    "在该账号自己的配置目录里运行 `claude auth login`，这样 Droppen 才能读取它的额度。CLI 提示登录成功后点“验证”。",
+  "Optional: runs `claude auth login` in this account's own config dir so Droppen can refresh its quota while idle. Active sessions report usage on their own. Press verify once the CLI reports you are logged in.":
+    "可选：在该账号自己的配置目录里运行 `claude auth login`，用于没有活跃会话时的额度兜底刷新。活跃会话会自动上报额度。CLI 提示登录成功后点“验证”。",
   "starting the login wizard…": "正在启动登录向导…",
   verify: "验证",
   "not logged in yet — finish the login in the terminal": "尚未登录 —— 请在终端里完成登录",
   "usage unavailable": "用量不可用",
   "the last quota probe failed; it will be retried": "上次额度探测失败，稍后会重试",
-  stale: "已过期",
+  stale: "数据较旧",
   "last read {{ago}} ago": "{{ago}} 前读取",
   "read {{ago}} ago": "{{ago}} 前读取",
   "age unknown": "读取时间未知",

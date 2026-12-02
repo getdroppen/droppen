@@ -24,6 +24,7 @@ use droppen_http::openapi_ext::Optional;
 use droppen_base::process_env::{apply_env, claude_env, clean_env_bare, resolve_on_path};
 use droppen_workbench::terminals::{CreateSpec, Registry};
 
+use droppen_accounts::quota::readings::{probe_lock_path, UsageLogin};
 use droppen_accounts::store::{Account, AccountKind, AccountPatch, AccountProvider, AccountsStore};
 use droppen_accounts::{account_not_found, parse_auth_status, AccountInputExt, AccountsState};
 
@@ -73,6 +74,9 @@ pub enum UsageLoginError {
     /// account has no Claude login at all; neither has a login to perform.
     #[error("{0}")]
     NotSupported(String),
+    /// Another login or probe already holds this account's probe lock.
+    #[error("another login or probe is already running for this account")]
+    Busy,
     /// `claude` is not installed, or not on this server's `PATH`.
     #[error("the `claude` CLI is not on PATH, so the login wizard cannot start")]
     NoCli,
@@ -84,10 +88,21 @@ pub enum UsageLoginError {
     Terminal,
 }
 
+/// How long `start` waits for an in-flight probe to finish before reporting busy.
+const LOGIN_LOCK_WAIT: Duration = Duration::from_secs(3);
+/// How long `verify_usage_login` waits for the login terminal or an in-flight
+/// probe to release the probe lock.
+const VERIFY_LOCK_WAIT: Duration = Duration::from_secs(2);
+/// Upper bound on `claude auth status --json` output.
+const MAX_STATUS_OUTPUT: usize = 256 * 1024;
+
 /// Put `claude auth login` on screen against this account's probe directory.
 ///
 /// The api-key rejection comes first, deliberately: nothing is spawned and no
-/// directory is created for an account that can never have a login.
+/// directory is created for an account that can never have a login. Holds the
+/// account's [`droppen_accounts::quota::readings::ProbeLock`] until the login
+/// terminal exits so no background `/usage` or model probe can race
+/// `claude auth login` against the same `CLAUDE_CONFIG_DIR`.
 pub async fn start(accounts: &AccountsStore, terminals: &Arc<Registry>, account: &Account) -> Result<UsageLoginStarted, UsageLoginError> {
     if let Some(refusal) = claude_oauth_refusal(account, "perform") {
         return Err(UsageLoginError::NotSupported(refusal));
@@ -106,6 +121,11 @@ pub async fn start(accounts: &AccountsStore, terminals: &Arc<Registry>, account:
             .map_err(|error| UsageLoginError::Probe(error.to_string()))?;
     }
 
+    let lock = crate::probe_proc::acquire_probe_lock_within(&probe_lock_path(&config_dir), LOGIN_LOCK_WAIT)
+        .await
+        .map_err(|error| UsageLoginError::Probe(error.to_string()))?
+        .ok_or(UsageLoginError::Busy)?;
+
     let mut spec = CreateSpec::new("claude", vec!["auth".to_string(), "login".to_string()]);
     spec.env = Some(claude_env([
         ("CLAUDE_CONFIG_DIR".to_string(), config_dir.to_string_lossy().into_owned()),
@@ -113,6 +133,9 @@ pub async fn start(accounts: &AccountsStore, terminals: &Arc<Registry>, account:
     ]));
     spec.cwd = Some(cwd.to_string_lossy().into_owned());
     spec.title = Some(format!("claude auth login — {}", account.label));
+    // Hold the probe lock until `claude auth login` finishes (or the terminal
+    // is killed / fails to spawn), preventing concurrent token refreshes.
+    spec.on_exit = Some(Box::new(move |_code| drop(lock)));
 
     let info = terminals.create_terminal_with(spec).await.map_err(|error| {
         tracing::error!(%error, "the usage-login wizard could not open a terminal");
@@ -150,6 +173,7 @@ pub async fn start_usage_login(
     match start(&state.accounts, &state.terminals, &account).await {
         Ok(started) => Ok(WithStatus::new(Json(started))),
         Err(UsageLoginError::NotSupported(message)) => Err(ApiError::conflict(message)),
+        Err(UsageLoginError::Busy) => Err(ApiError::conflict(UsageLoginError::Busy.to_string())),
         Err(error) => Err(ApiError::internal(error.to_string())),
     }
 }
@@ -162,19 +186,13 @@ const STATUS_TIMEOUT: Duration = Duration::from_secs(20);
 /// caller: this config dir is not logged in.
 async fn read_auth_status(config_dir: &std::path::Path, cwd: &std::path::Path) -> Option<serde_json::Map<String, serde_json::Value>> {
     let mut command = tokio::process::Command::new("claude");
-    command
-        .args(["auth", "status", "--json"])
-        .current_dir(cwd)
-        .stdin(std::process::Stdio::null())
-        // `execFile({timeout})` sends SIGTERM; dropping the future on timeout
-        // has to do the same, or the CLI outlives the request that started it.
-        .kill_on_drop(true);
+    command.args(["auth", "status", "--json"]).current_dir(cwd);
     apply_env(
         &mut command,
         &claude_env([("CLAUDE_CONFIG_DIR".to_string(), config_dir.to_string_lossy().into_owned())]),
     );
 
-    let Ok(Ok(output)) = tokio::time::timeout(STATUS_TIMEOUT, command.output()).await else {
+    let Ok(Some(output)) = crate::probe_proc::run_output_graceful(&mut command, STATUS_TIMEOUT, MAX_STATUS_OUTPUT).await else {
         return None;
     };
     if !output.status.success() {
@@ -195,6 +213,9 @@ async fn read_auth_status(config_dir: &std::path::Path, cwd: &std::path::Path) -
     errors(404 = "Account not found", 409 = "API-key accounts have no login to verify")
 )]
 pub async fn verify_usage_login(State(state): State<AccountsState>, ApiPath(id): ApiPath<String>) -> Result<Json<UsageVerifyResult>, ApiError> {
+    // Acquires the account's probe lock around `claude auth status --json` so
+    // it never races a probe or login wizard, and clears any remembered
+    // `probeError` once verified.
     id.require_uuid()?;
     let accounts = &state.accounts;
     let Some(account) = accounts.get(&id).await else {
@@ -220,7 +241,18 @@ pub async fn verify_usage_login(State(state): State<AccountsState>, ApiPath(id):
         }));
     }
 
+    // Do not race `claude auth login` (still open in the terminal) or an
+    // in-flight `/usage` / model probe on the same config dir. If the lock is
+    // still held, leave `usage_enabled` untouched and report not-yet-verified.
+    let Ok(Some(lock)) = crate::probe_proc::acquire_probe_lock_within(&probe_lock_path(&config_dir), VERIFY_LOCK_WAIT).await else {
+        return Ok(Json(UsageVerifyResult {
+            logged_in: false,
+            email: Optional(None),
+        }));
+    };
     let status = read_auth_status(&config_dir, &cwd).await;
+    drop(lock);
+
     let logged_in = status
         .as_ref()
         .and_then(|s| s.get("loggedIn"))
@@ -255,6 +287,7 @@ pub async fn verify_usage_login(State(state): State<AccountsState>, ApiPath(id):
             },
         )
         .await;
+    state.quota.clear_probe_error(&UsageLogin::Account(id.clone()));
     Ok(Json(UsageVerifyResult {
         logged_in: true,
         email: Optional((!email.is_empty()).then_some(email)),

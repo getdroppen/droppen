@@ -205,29 +205,41 @@ fn drop_redundant_default(rows: Vec<ModelInfo>) -> Vec<ModelInfo> {
 /// it. The caller's fallback is the same list a machine with no CLI at all gets,
 /// so none of these need telling apart.
 ///
-/// An account's directory is a usage login with a rotating refresh token, and
+/// Every Claude config root — both an account's usage directory and the user's
+/// own `~/.claude` (`config_dir: None`) — holds a rotating refresh token, and
 /// this CLI is as able to refresh it as the quota probe is — two processes
-/// doing so at once is how such a login gets revoked. So it takes the same
-/// machine-wide lock ([`droppen_accounts::quota::readings::ProbeLock`]) for as long as the
-/// child lives, and a login somebody else is probing answers `None` rather
-/// than racing them for the token.
+/// doing so at once is how such a login gets revoked. So every probe takes the
+/// login's machine-wide lock ([`droppen_accounts::quota::readings::ProbeLock`])
+/// for as long as the child lives (including its graceful shutdown), and a
+/// login somebody else is probing answers `None` rather than racing them for
+/// the token.
 async fn probe_claude_models(paths: &Paths, config_dir: Option<&Path>) -> Option<Vec<ModelInfo>> {
-    use droppen_accounts::quota::readings::{probe_lock_path, ProbeLock};
-    let _lock = match config_dir {
-        Some(dir) => match ProbeLock::try_acquire(&probe_lock_path(dir)) {
-            Ok(Some(lock)) => Some(lock),
-            Ok(None) => {
-                tracing::debug!("another process is probing this usage login; the picker keeps what it had");
-                return None;
-            }
-            Err(error) => {
-                tracing::debug!(%error, "cannot take this usage login's probe lock; not probing it");
-                return None;
-            }
-        },
-        None => None,
+    probe_claude_models_with(Path::new("claude"), paths, config_dir).await
+}
+
+/// Inner body of [`probe_claude_models`], parameterised on `program` so unit
+/// tests can drive a fake CLI directly without mutating process `PATH`.
+async fn probe_claude_models_with(program: &Path, paths: &Paths, config_dir: Option<&Path>) -> Option<Vec<ModelInfo>> {
+    use droppen_accounts::quota::readings::{probe_lock_path, ProbeLock, UsageLogin};
+    let lock_path = match config_dir {
+        Some(dir) => probe_lock_path(dir),
+        None => UsageLogin::Local
+            .probe_target(paths)
+            .map(|target| target.lock)
+            .unwrap_or_else(|| paths.data_dir().join("local-usage.probe.lock")),
     };
-    let mut command = tokio::process::Command::new("claude");
+    let _lock = match ProbeLock::try_acquire(&lock_path) {
+        Ok(Some(lock)) => lock,
+        Ok(None) => {
+            tracing::debug!("another process is probing this login; the picker keeps what it had");
+            return None;
+        }
+        Err(error) => {
+            tracing::debug!(%error, "cannot take this login's probe lock; not probing it");
+            return None;
+        }
+    };
+    let mut command = tokio::process::Command::new(program);
     command
         .args(PROBE_ARGS)
         .current_dir(config_dir.map(Path::to_path_buf).unwrap_or_else(|| paths.home.clone()))
@@ -236,8 +248,8 @@ async fn probe_claude_models(paths: &Paths, config_dir: Option<&Path>) -> Option
         // Nothing here reads stderr, and an unread pipe that fills would wedge
         // the child against a timeout instead of an answer.
         .stderr(Stdio::null())
-        // The belt to the explicit kill's braces: a future that is dropped
-        // rather than awaited must not leave a CLI running.
+        // The belt to the explicit graceful shutdown's braces: a future that is
+        // dropped rather than awaited must not leave a CLI running.
         .kill_on_drop(true);
     // `claude_env` is what strips `CLAUDECODE` and the rest of the harness
     // variables. Without that the CLI refuses to start at all inside a Claude
@@ -264,9 +276,11 @@ async fn probe_claude_models(paths: &Paths, config_dir: Option<&Path>) -> Option
         (Some(stdin), Some(stdout)) => tokio::time::timeout(PROBE_TIMEOUT, ask(stdin, stdout)).await.ok().flatten(),
         _ => None,
     };
-    // The CLI has no reason to exit on its own: it is waiting for a message
-    // nobody is going to send it.
-    let _ = child.kill().await;
+    // `ask` took and dropped `stdin` on the way out (sending EOF). Give the CLI
+    // a clean exit window (EOF → SIGTERM → SIGKILL) while still holding `_lock`
+    // so an in-flight OAuth token refresh finishes writing back to disk instead
+    // of being cut off by an immediate SIGKILL.
+    crate::probe_proc::terminate_child(&mut child, crate::probe_proc::EOF_GRACE, crate::probe_proc::TERM_GRACE).await;
     if asked.is_none() {
         tracing::debug!("the claude model probe answered nothing; the picker falls back to the aliases");
     }
@@ -695,6 +709,48 @@ mod tests {
                 .iter()
                 .any(|model| model.label.0.as_deref().is_some_and(|label| label.starts_with("claude-"))),
             "at least one row is labelled with the concrete model it resolves to"
+        );
+    }
+
+    /// `probe_claude_models_with` acquires the local login's `ProbeLock` when
+    /// `config_dir` is `None` (skipping cleanly when held) and shuts the child
+    /// down gracefully via stdin EOF instead of immediate `SIGKILL`.
+    #[tokio::test]
+    async fn local_model_probe_takes_probe_lock_and_exits_gracefully() {
+        use std::os::unix::fs::PermissionsExt;
+        use droppen_accounts::quota::readings::{ProbeLock, UsageLogin};
+
+        let home = tempfile::tempdir().expect("tempdir");
+        let paths = Paths::new(home.path().to_path_buf());
+        let spawned_marker = home.path().join("spawned.txt");
+        let flushed_marker = home.path().join("flushed.txt");
+        let fake = home.path().join("fake-claude.sh");
+        let reply = serde_json::to_string(&live_response()).expect("json");
+        let script = format!(
+            "#!/bin/sh\necho ran > '{spawned}'\nread _line\nprintf '%s\\n' '{reply}'\ncat >/dev/null\nsleep 0.1\necho clean > '{flushed}'\n",
+            spawned = spawned_marker.display(),
+            reply = reply.replace('\'', "'\\''"),
+            flushed = flushed_marker.display(),
+        );
+        std::fs::write(&fake, script).expect("write script");
+        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+
+        // When another prober holds the local ProbeLock, the model probe skips
+        // without spawning the CLI at all.
+        let lock_path = UsageLogin::Local.probe_target(&paths).expect("local target").lock;
+        let held = ProbeLock::try_acquire(&lock_path).expect("lock").expect("free");
+        assert!(probe_claude_models_with(&fake, &paths, None).await.is_none());
+        assert!(!spawned_marker.exists(), "must not spawn while local ProbeLock is held");
+        drop(held);
+
+        // Once free, it reads the models AND waits for clean exit on stdin EOF
+        // rather than sending immediate SIGKILL.
+        let models = probe_claude_models_with(&fake, &paths, None).await.expect("models");
+        assert_eq!(models[0].id, "opus[1m]");
+        assert_eq!(
+            std::fs::read_to_string(&flushed_marker).expect("clean exit marker").trim(),
+            "clean",
+            "child must finish exiting cleanly on EOF before lock release"
         );
     }
 }

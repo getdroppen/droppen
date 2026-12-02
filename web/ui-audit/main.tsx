@@ -94,6 +94,7 @@ import { SettingRow, SettingsSection } from "@/features/settings/layout";
 import { applyLanguage, type LanguagePref } from "@/i18n";
 import { mountAcpPermission } from "./acp-permission";
 import { mountDesktopApp } from "./desktop-app";
+import { mountQuota } from "./quota";
 import { mountSessionList } from "./session-list";
 import { mountCrossSession } from "./cross-session";
 import { mountToolUse } from "./tool-use";
@@ -1533,6 +1534,8 @@ if (fixture === "new-chat") {
   await mountToolUse(query);
 } else if (fixture === "cross-session") {
   await mountCrossSession(query);
+} else if (fixture === "quota") {
+  await mountQuota(query);
 } else if (fixture === "cloud-bar") {
   await mountCloudBar();
 } else if (fixture === "connection-log") {
