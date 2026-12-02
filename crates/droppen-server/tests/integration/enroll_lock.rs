@@ -28,6 +28,8 @@ struct FakeHub {
     code1: EnrollCode,
     code2: EnrollCode,
     m1_logged_in: Arc<Notify>,
+    m1_logins: Arc<std::sync::atomic::AtomicUsize>,
+    m1_disconnected: Arc<Notify>,
     m2_logged_in: Arc<Notify>,
     m1_broadcast_sent: Arc<Notify>,
     task: tokio::task::JoinHandle<()>,
@@ -72,6 +74,8 @@ impl FakeHub {
         let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind fake hub");
         let url = format!("ws://127.0.0.1:{}", listener.local_addr().expect("addr").port());
         let m1_logged_in = Arc::new(Notify::new());
+        let m1_logins = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let m1_disconnected = Arc::new(Notify::new());
         let m2_logged_in = Arc::new(Notify::new());
         let m1_broadcast_sent = Arc::new(Notify::new());
         let chain = Arc::new(Mutex::new(chain));
@@ -80,6 +84,8 @@ impl FakeHub {
         let state_chain = chain.clone();
         let state_tx = tx.clone();
         let state_m1 = m1_logged_in.clone();
+        let state_m1_logins = m1_logins.clone();
+        let state_m1_disc = m1_disconnected.clone();
         let state_m2 = m2_logged_in.clone();
         let state_bcast = m1_broadcast_sent.clone();
         let hub_url = url.clone();
@@ -91,6 +97,8 @@ impl FakeHub {
                 let chain = state_chain.clone();
                 let tx = state_tx.clone();
                 let m1_logged_in = state_m1.clone();
+                let m1_logins = state_m1_logins.clone();
+                let m1_disconnected = state_m1_disc.clone();
                 let m2_logged_in = state_m2.clone();
                 let m1_broadcast_sent = state_bcast.clone();
                 let hub_url = hub_url.clone();
@@ -207,6 +215,7 @@ impl FakeHub {
                                     }
                                 }
                                 if machine == "m-1" {
+                                    m1_logins.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                                     m1_logged_in.notify_waiters();
                                 } else if machine == "m-2" {
                                     m2_logged_in.notify_waiters();
@@ -230,11 +239,15 @@ impl FakeHub {
                                 }
                             }
                             msg = source.next() => {
-                                if msg.is_none() {
-                                    break;
+                                match msg {
+                                    None | Some(Ok(Message::Close(_))) | Some(Err(_)) => break,
+                                    _ => {}
                                 }
                             }
                         }
+                    }
+                    if role_machine.as_deref() == Some("m-1") {
+                        m1_disconnected.notify_waiters();
                     }
                 });
             }
@@ -245,6 +258,8 @@ impl FakeHub {
             code1,
             code2,
             m1_logged_in,
+            m1_logins,
+            m1_disconnected,
             m2_logged_in,
             m1_broadcast_sent,
             task,
@@ -337,6 +352,10 @@ impl Env {
 struct ServerGuard(Option<Child>);
 
 impl ServerGuard {
+    fn is_alive(&mut self) -> bool {
+        self.0.as_mut().is_some_and(|child| child.try_wait().ok().flatten().is_none())
+    }
+
     fn stop(&mut self) {
         if let Some(mut child) = self.0.take() {
             unsafe {
@@ -472,6 +491,7 @@ async fn running_server_in_pending_confirmation_cannot_overwrite_newer_enrollmen
     // must refuse to overwrite state.json when seq 1 arrives.
     std::fs::remove_file(env.lock_path()).expect("simulate lost lock file");
     let bcast_sent = hub.m1_broadcast_sent.notified();
+    let m1_disc = hub.m1_disconnected.notified();
     let out2 = env
         .run_cli(
             &["agent", "enroll", "-", "--hub", &hub.url, "--instance", env.instance],
@@ -485,11 +505,21 @@ async fn running_server_in_pending_confirmation_cannot_overwrite_newer_enrollmen
     assert_ne!(nonce2, nonce1);
 
     // Wait for the fake hub to deliver seq 1 (AddMachine(m-2)) to the running
-    // server's m-1 link, then give it time to attempt its save.
+    // server's m-1 link: the stale link must refuse to overwrite state.json,
+    // disconnect cleanly without reconnecting, and leave the server process alive.
     tokio::time::timeout(Duration::from_secs(5), bcast_sent)
         .await
         .expect("hub broadcast seq 1 to m-1");
-    tokio::time::sleep(Duration::from_millis(400)).await;
+    tokio::time::timeout(Duration::from_secs(5), m1_disc)
+        .await
+        .expect("stale m-1 link disconnects cleanly on nonce conflict");
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    assert_eq!(
+        hub.m1_logins.load(std::sync::atomic::Ordering::SeqCst),
+        1,
+        "stale m-1 link must not reconnect in a loop"
+    );
+    assert!(server.is_alive(), "server process stays alive after dropping stale link");
 
     let after_broadcast = read_state_json(&env.state_path());
     assert_eq!(after_broadcast["machine"], "m-2", "stale m-1 link must never overwrite m-2");

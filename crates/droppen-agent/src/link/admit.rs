@@ -203,6 +203,11 @@ pub(crate) fn let_in(shared: &Arc<Shared>, device: &str, recorded: &state::Recor
             tracing::error!(%device, %error, "cannot save the agent state; letting in a device already on its record");
             true
         }
+        state::Recorded::Stale(error) => {
+            tracing::error!(%device, %error, "agent state on disk was superseded or removed; refusing handshake and stopping stale hub link");
+            shared.cancel.cancel();
+            false
+        }
     }
 }
 

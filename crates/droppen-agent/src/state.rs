@@ -46,6 +46,11 @@ impl AgentFiles {
     /// read-check-write and delete operations on `agent/state.json`. Lives
     /// beside `agent/` so `unenroll` never unlinks the locked inode and
     /// directory listings of `agent/` stay unchanged.
+    ///
+    /// **Lock ordering:** always acquire `InstanceLock` (`<instance dir>/lock`)
+    /// *before* `agent-state.lock`, and never acquire `InstanceLock` while
+    /// holding `agent-state.lock`. Every `lock_state` critical section is
+    /// synchronous and drops the lock before returning.
     pub(crate) fn state_lock(&self) -> PathBuf {
         match self.0.parent() {
             Some(parent) if !parent.as_os_str().is_empty() => parent.join("agent-state.lock"),
@@ -54,6 +59,8 @@ impl AgentFiles {
     }
 
     /// Acquire the exclusive advisory lock guarding `agent/state.json`.
+    ///
+    /// Lock ordering: `InstanceLock` first, then `agent-state.lock`.
     pub(crate) fn lock_state(&self) -> Result<std::fs::File, String> {
         let path = self.state_lock();
         if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
@@ -295,6 +302,10 @@ pub enum Recorded {
     Unsaved(String),
     /// On the (saved) record already; this save failed: let in all the same.
     KnownUnsaved(String),
+    /// `state.json` on disk belongs to a newer enrollment or was removed:
+    /// taken back (if new), never let in, and the caller should stop this
+    /// stale link.
+    Stale(String),
 }
 
 /// Something every device must hear about: this agent was served a device
@@ -492,14 +503,19 @@ impl AgentState {
         if let Some(hook) = self.between_note_and_save.clone() {
             hook();
         }
-        match (self.save(files), noted) {
+        match (self.save_checked(files), noted) {
             (Ok(()), Some(_)) => Recorded::New,
             (Ok(()), None) => Recorded::Known,
-            (Err(error), Some(noted)) => {
+            (Err(SaveError::Stale(error)), Some(noted)) => {
+                self.unnote_controller(noted);
+                Recorded::Stale(error)
+            }
+            (Err(SaveError::Stale(error)), None) => Recorded::Stale(error),
+            (Err(SaveError::Io(error)), Some(noted)) => {
                 self.unnote_controller(noted);
                 Recorded::Unsaved(error)
             }
-            (Err(error), None) => Recorded::KnownUnsaved(error),
+            (Err(SaveError::Io(error)), None) => Recorded::KnownUnsaved(error),
         }
     }
 
@@ -1516,7 +1532,8 @@ mod tests {
         assert!(matches!(stale_early.save_checked(&files), Err(SaveError::Stale(_))));
         assert_eq!(AgentState::load(&files).unwrap().unwrap().seq(), Some(1));
 
-        // Legacy state.json without `enroll_nonce` cannot overwrite a newer enrollment.
+        // Legacy state.json without `enroll_nonce` loads, saves updates cleanly,
+        // and still refuses to overwrite a newer enrollment.
         let legacy_files = AgentFiles::of(&Paths::for_instance(dir.path().to_path_buf(), "agentlegacy"));
         let st_old = AgentState::enrolling("wss://hub.example", "a-1", "m-old", fp, 1_000);
         st_old.save_new_enrollment(&legacy_files).unwrap();
@@ -1524,11 +1541,15 @@ mod tests {
         let mut v: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
         v.as_object_mut().unwrap().remove("enroll_nonce");
         droppen_base::fsutil::write_private_reporting_path(&path, &serde_json::to_vec(&v).unwrap()).unwrap();
-        let loaded_legacy = AgentState::load(&legacy_files).unwrap().unwrap();
+        let mut loaded_legacy = AgentState::load(&legacy_files).unwrap().unwrap();
         assert_eq!(loaded_legacy.enroll_nonce(), None);
+        loaded_legacy.display_name = Some("legacy-host".into());
+        loaded_legacy.save(&legacy_files).unwrap();
+        assert_eq!(AgentState::load(&legacy_files).unwrap().unwrap().display_name.as_deref(), Some("legacy-host"));
         let st_new = AgentState::enrolling("wss://hub.example", "a-1", "m-new", fp, 2_000);
         st_new.save_new_enrollment(&legacy_files).unwrap();
         assert!(matches!(loaded_legacy.save_checked(&legacy_files), Err(SaveError::Stale(_))));
+        assert!(matches!(loaded_legacy.record_controller(&legacy_files, "d-1", 2_500), Recorded::Stale(_)));
         assert_eq!(AgentState::load(&legacy_files).unwrap().unwrap().machine, "m-new");
 
         // Confirmed enrollment refuses save_new_enrollment and keeps leftovers intact.

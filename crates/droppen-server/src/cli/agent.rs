@@ -179,6 +179,9 @@ impl AgentArgs {
 
 /// Acquire the instance lock for CLI `agent enroll` so a running server (or a
 /// concurrent CLI enroll) cannot race on `agent/state.json`.
+///
+/// Lock ordering: always take `InstanceLock` (`<instance>/lock`) before
+/// `droppen_agent`'s `agent-state.lock`, never the reverse.
 pub(crate) fn acquire_enroll_lock(paths: &Paths) -> Result<droppen_instance::instance::InstanceLock, String> {
     let dirs = droppen_instance::instance::InstanceDirs::new(&paths.data_dir(), paths.instance()).map_err(|e| e.to_string())?;
     droppen_instance::instance::InstanceLock::acquire(&dirs).map_err(|e| match e {
