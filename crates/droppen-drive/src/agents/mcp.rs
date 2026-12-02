@@ -692,7 +692,7 @@ fn tool_definitions() -> Vec<ToolDef> {
                 "properties": {
                     "cwd": { "type": "string", "description": "Existing working directory inside home (must not be the chats directory)." },
                     "initialPrompt": { "type": "string", "description": "First prompt for the new session (1..=16 KiB)." },
-                    "statusReceipts": { "type": "boolean", "description": "Whether Droppen sends the reportTo session automatic status receipts (turn_end, error, exit, waiting) for this session (default true). reportTo may name any owned session, the same reach send_message has." },
+                    "statusReceipts": { "type": "boolean", "description": "Whether Droppen sends the reportTo session automatic status receipts (turn_end, error, exit, waiting) for this session (default true): <cross-session-message from=\"droppen\" kind=\"status\"> messages from Droppen, not from the session, laid out as subscribe_status describes. reportTo may name any owned session, the same reach send_message has." },
                     "source": { "type": "string", "enum": ["claude", "codex", "acp"], "description": "Provider to launch (default 'claude')." },
                     "acpAgent": { "type": "string", "description": "Configured ACP agent id (required when source is 'acp'; forbidden otherwise)." },
                     "account": { "type": "string", "description": "Optional account (login profile) to run under, as New Session's account picker: an account id or its unique name from list_accounts, or 'local' (or null) for the CLI's own login. Omitted uses New Session's default (the default account, else the local login, or a rotation-pool account while the local login is signed out); an empty string is refused. An account labelled 'local' is picked by its id. Claude and Codex only; ACP agents refuse a named account. Alias: 'profile'." },
@@ -700,7 +700,7 @@ fn tool_definitions() -> Vec<ToolDef> {
                     "model": { "type": "string", "description": "Optional model id (defaults to UI composer default for the provider)." },
                     "effort": { "type": "string", "description": "Optional reasoning effort (defaults to UI composer default for the provider)." },
                     "permission": { "type": "string", "description": "Optional permission/sandbox mode (e.g. 'auto', 'acceptEdits', 'plan', 'dontAsk', 'bypassPermissions', 'read-only', 'full-access', 'danger-full-access', 'bypass-all', or an ACP agent permission mode id). When omitted, defaults to the provider's safe 'auto' mode (Claude 'auto', Codex 'auto'/workspace-write, ACP agent's 'auto' or closest non-dangerous auto-edit mode) and never inherits UI defaults." },
-                    "reportTo": { "type": "string", "description": "Optional session ref the new session should report back to (defaults to caller ref)." },
+                    "reportTo": { "type": "string", "description": "Optional session ref the new session should report back to (defaults to caller ref). Unless statusReceipts is false, that session gets Droppen's status receipts about the new one; subscribe_status describes them." },
                     "idempotencyKey": { "type": "string", "description": "Optional caller-scoped idempotency key to prevent duplicate starts on retries." }
                 }
             }),
@@ -786,7 +786,7 @@ fn tool_definitions() -> Vec<ToolDef> {
         },
         ToolDef {
             name: "subscribe_status",
-            description: "Choose exactly which status events of another session you receive. Droppen then sends you a <cross-session-message from=\"droppen\" kind=\"status\" event=\"…\" subject=\"<ref>\"> receipt, once per state change, when that session ends a turn and is idle (turn_end), stops on an error such as an API, usage/quota, auth or rate limit error (error), loses its process with work in flight (exit), or waits on a permission or question for several minutes (waiting). Subscribers get every turn_end; a reportTo's default turn_end waits until the sessions reporting to the target have settled. Along a chain of automatic receipts and agent messages with no person in it, Droppen stops passing receipts at [agents] status_receipt_max_depth (default 100), with one loop_limit notice; the agent messages themselves are held only by the per-pair rate (six a minute). Replaces your earlier choice for that session, including the default every reportTo session gets; an empty events list unsubscribes. Only sessions you could read_session and that Droppen drives can be watched (not external ones), never yourself.",
+            description: "Choose exactly which status events of another session you receive. Droppen then sends you a status receipt, once per state change: a <cross-session-message from=\"droppen\" kind=\"status\" event=\"…\" subject=\"<ref>\" status=\"…\" since=\"…\" sent=\"…\" id=\"…\" depth=\"…\"> whose body is one <status-receipt> element: <session ref name/>, <state event status for background/>, and, when they apply, <held reason for busy-children/>, <waiting-on kind request-id>what it asks</waiting-on>, <error kind>its text</error>, <note>the account rotation's decision</note>, <loop-limit max-depth held-back/>, and <last-line truncated>the first line of what the session last said</last-line> (turn_end and exit only). A receipt comes from Droppen, not from the session: answer the session itself with send_message (or answer_permission / answer_question with the request-id), never 'droppen'. Events: turn_end, the session ended a turn with nothing queued and is idle; error, it stopped on an error (kind usage_limit, rate_limit, auth, api_error, process_exit, interrupted or failed); exit, it lost its process with work in flight, and the next message starts it again; waiting, it has waited on a permission prompt or a question for several minutes. Subscribers get every turn_end; a reportTo's default turn_end waits until the sessions reporting to the target have settled, and one the hold limit sent says <held reason=\"hold_cap\"> with how many are still at work. Along a chain of automatic receipts and agent messages with no person in it, Droppen stops passing receipts at [agents] status_receipt_max_depth (default 100), with one loop_limit notice, and holds back further news about that session until a person's message starts a new chain; the agent messages themselves are held only by the per-pair rate (six a minute). Replaces your earlier choice for that session, including the default every reportTo session gets; an empty events list unsubscribes. Only sessions you could read_session and that Droppen drives can be watched (not external ones), never yourself.",
             input_schema: json!({
                 "type": "object",
                 "required": ["target", "events"],
@@ -802,7 +802,7 @@ fn tool_definitions() -> Vec<ToolDef> {
         },
         ToolDef {
             name: "set_status_receipts",
-            description: "Turn off (or back on) the automatic status receipts Droppen sends you from sessions whose reportTo is you (on by default). Subscriptions you made with subscribe_status are unaffected.",
+            description: "Turn off (or back on) the automatic status receipts Droppen sends you from sessions whose reportTo is you (on by default): the <cross-session-message from=\"droppen\" kind=\"status\"> messages subscribe_status describes. Subscriptions you made with subscribe_status are unaffected.",
             input_schema: json!({
                 "type": "object",
                 "required": ["enabled"],
@@ -1232,6 +1232,19 @@ mod tests {
         let archive_props = &tools[5]["inputSchema"]["properties"];
         assert!(archive_props.get("reason").is_some());
         assert!(archive_props.get("force").is_some());
+        // What a receipt is and how to answer it is said once, here, rather
+        // than in every receipt.
+        let described = |name: &str| {
+            tools.iter().find(|tool| tool["name"] == name).and_then(|tool| tool["description"].as_str()).unwrap_or_default().to_string()
+        };
+        let subscribe = described("subscribe_status");
+        for needle in ["<status-receipt>", "not from the session", "answer the session itself", "loop_limit", "<last-line truncated>"] {
+            assert!(subscribe.contains(needle), "{needle}: {subscribe}");
+        }
+        assert!(described("set_status_receipts").contains("subscribe_status describes"));
+        let start_description = |field: &str| start_props[field]["description"].as_str().unwrap_or_default().to_string();
+        assert!(start_description("statusReceipts").contains("not from the session"));
+        assert!(start_description("reportTo").contains("subscribe_status describes them"));
 
         for (offset, line) in lines[3..16].iter().enumerate() {
             let idx = offset + 3;

@@ -789,3 +789,73 @@ test("a cross-session message names its sender instead of showing its envelope",
   assert.match(html, /cross-session message from droppen-ff/);
   assert.match(html, /Run the soak again\./);
 });
+
+test("a status receipt is Droppen's own system line: no USER head, no chip, no tag of its XML", () => {
+  const html = draw(
+    <ItemBlock
+      item={item({
+        kind: "text",
+        role: "user",
+        text: [
+          '<cross-session-message from="droppen" from-name="Droppen" kind="status" event="turn_end" subject="claude/9f2c" subject-name="@leader" status="idle" since="2026-12-02T03:10:00.000Z" sent="2026-12-02T03:15:10.000Z" id="5b1e" depth="3" held="5m" busy-children="1">',
+          "",
+          "<status-receipt>",
+          '<session ref="claude/9f2c" name="@leader"/>',
+          '<state event="turn_end" status="idle" for="5m"/>',
+          '<held reason="hold_cap" for="5m" busy-children="1"/>',
+          '<last-line truncated="true">Dispatched task 3 to @worker &amp; waiting</last-line>',
+          "</status-receipt>",
+          "</cross-session-message>",
+        ].join("\n"),
+      })}
+    />,
+  );
+  assert.match(
+    visibleText(html),
+    /^@leader · idle · 5m · held 5m · 1 still at work — Dispatched task 3 to @worker &amp; waiting…$/,
+    "one line, the first line it left unescaped once and drawn as text",
+  );
+  assert.doesNotMatch(html, /USER/, "nobody's head: Droppen said it");
+  assert.doesNotMatch(html, /cross-session message/, "no chip");
+  assert.doesNotMatch(html, /status-receipt>|last-line|&lt;session/, "no tag of the receipt is drawn");
+  assert.doesNotMatch(html, /data-signal/, "an idle turn's end is no state to colour");
+});
+
+const RECEIPT_OPEN = (event: string, status: string) =>
+  `<cross-session-message from="droppen" from-name="Droppen" kind="status" event="${event}" subject="claude/9f2c" subject-name="@leader" status="${status}" since="2026-12-02T03:10:00.000Z" sent="2026-12-02T03:15:10.000Z" id="5b1e" depth="1">`;
+
+test("a receipt's colour is a signal: red for an error, amber for a wait", () => {
+  const receipt = (event: string, status: string, extra: string) =>
+    draw(
+      <ItemBlock
+        item={item({
+          kind: "text",
+          role: "user",
+          text: `${RECEIPT_OPEN(event, status)}\n\n<status-receipt>\n<session ref="claude/9f2c"/>\n<state event="${event}" status="${status}" for="1m"/>\n${extra}\n</status-receipt>\n</cross-session-message>`,
+        })}
+      />,
+    );
+  assert.match(receipt("error", "error", '<error kind="usage_limit">resets at 2:30am</error>'), /data-signal="danger"[^>]*>.*text-danger/s);
+  assert.match(receipt("waiting", "waiting_permission", '<waiting-on kind="permission">Bash: ls</waiting-on>'), /data-signal="warn"[^>]*>.*text-warn-fg/s);
+});
+
+test("a receipt an older server wrote in prose is Droppen's system line too", () => {
+  const prose = (event: string, status: string, body: string) =>
+    draw(<ItemBlock item={item({ kind: "text", role: "user", text: `${RECEIPT_OPEN(event, status)}\n\n${body}\n</cross-session-message>` })} />);
+  const idle = prose(
+    "turn_end",
+    "idle",
+    "[status] claude/9f2c (@leader) finished its turn and is idle.\nlast message: done\nAn automatic receipt from Droppen, not a message from the session.",
+  );
+  assert.doesNotMatch(idle, /USER/, "nobody's head");
+  assert.doesNotMatch(idle, /cross-session message/, "no chip");
+  assert.match(summaryOf(idle), /\[status\] claude\/9f2c \(@leader\) finished its turn and is idle\./, "its first line is the headline, the rest folded");
+  assert.doesNotMatch(idle, /data-signal/);
+  const error = prose("error", "error", "[status] claude/9f2c stopped on an error (usage or quota limit).\nerror: resets at 2:30am");
+  assert.match(error, /data-signal="danger"/);
+  // A message from another session keeps its head and chip.
+  const peer = draw(
+    <ItemBlock item={item({ kind: "text", role: "user", text: '<cross-session-message from="acp/s1" from-name="peer" kind="status">\n\nnot a receipt\n</cross-session-message>' })} />,
+  );
+  assert.match(peer, /cross-session message from peer/);
+});

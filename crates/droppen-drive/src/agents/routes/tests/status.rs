@@ -142,13 +142,15 @@ async fn a_turn_end_reaches_the_report_to_once_per_turn_with_who_what_and_how_lo
     assert!(receipt.contains(" sent=\"") && receipt.contains(" id=\""), "{receipt}");
     assert!(receipt.contains(" depth=\"1\">"), "a turn nobody automated, plus one: {receipt}");
     assert!(!receipt.contains(" hop="), "a receipt is no hop: {receipt}");
+    let body = receipt.split_once(">\n\n").map(|(_, body)| body).unwrap_or_default();
     assert!(
-        receipt.contains(&format!("[status] claude/{worker} (@worker-a) finished its turn and is idle.\n")),
+        body.starts_with(&format!(
+            "<status-receipt>\n<session ref=\"claude/{worker}\" name=\"@worker-a\"/>\n<state event=\"turn_end\" status=\"idle\" for=\""
+        )),
         "{receipt}"
     );
-    assert!(receipt.contains("\nlast message: All green; PR #12 is open.\n"), "{receipt}");
-    assert!(receipt.contains("\nwaiting for: under a minute (since "), "{receipt}");
-    assert!(receipt.ends_with("\n</cross-session-message>"), "{receipt}");
+    assert!(body.ends_with("\n<last-line truncated=\"false\">All green; PR #12 is open.</last-line>\n</status-receipt>\n</cross-session-message>"), "{receipt}");
+    assert!(!receipt.contains("An automatic receipt"), "the tool descriptions say what it is: {receipt}");
 
     // The same ending reported again is the same state.
     ended(&state, &worker, InjectionRunState::Ok, None).await;
@@ -159,7 +161,7 @@ async fn a_turn_end_reaches_the_report_to_once_per_turn_with_who_what_and_how_lo
     ended(&state, &worker, InjectionRunState::Ok, None).await;
     let sent = sent_to(&cfg, "boss");
     assert_eq!(sent.len(), 2);
-    assert!(sent[1].contains("\nlast message: Review comments addressed.\n"), "{}", sent[1]);
+    assert!(sent[1].contains("\n<last-line truncated=\"false\">Review comments addressed.</last-line>\n"), "{}", sent[1]);
 
     // Droppen, not a session, is on record as the sender, and nobody's hop moved.
     let audit = store::list_audit(&state.paths, Some("claude/boss"), 10);
@@ -198,11 +200,11 @@ async fn each_error_is_reported_once_with_its_kind_and_a_turn_with_work_queued_b
     assert!(sent[0].contains(" event=\"error\" "), "{}", sent[0]);
     assert!(sent[0].contains(" status=\"error\" error=\"usage_limit\" "), "{}", sent[0]);
     assert!(
-        sent[0].contains("stopped on an error (usage or quota limit).\nerror: You've hit your session limit · resets 2:30am (Asia/Tokyo)\n"),
+        sent[0].contains("\n<error kind=\"usage_limit\">You've hit your session limit · resets 2:30am (Asia/Tokyo)</error>\n"),
         "{}",
         sent[0]
     );
-    assert!(sent[0].contains("\nlast message: halfway\n"), "{}", sent[0]);
+    assert!(!sent[0].contains("<last-line"), "an error says what stopped it instead: {}", sent[0]);
 
     for (turn, (text, kind)) in [
         ("Invalid API key · Please run /login", "auth"),
@@ -308,7 +310,7 @@ async fn a_limit_the_rotation_answers_with_another_account_is_no_stop() {
     let sent = sent_to(&cfg, "boss");
     assert_eq!(sent.len(), 1, "{sent:#?}");
     assert!(sent[0].contains(" error=\"usage_limit\" "), "{}", sent[0]);
-    assert!(sent[0].contains("\nnote: no account is free until 2:30am\n"), "{}", sent[0]);
+    assert!(sent[0].contains("\n<note>no account is free until 2:30am</note>\n"), "{}", sent[0]);
 
     // A failure that is no limit does not wait for a decision.
     say(&cfg, &worker, "turn three");
@@ -348,11 +350,7 @@ async fn an_exit_is_reported_only_for_a_process_that_went_with_work_in_flight() 
     assert_eq!(sent.len(), 1, "{sent:#?}");
     assert!(sent[0].contains(" event=\"exit\" "), "{}", sent[0]);
     assert!(sent[0].contains(" status=\"exited\" "), "{}", sent[0]);
-    assert!(
-        sent[0].contains("lost its process while it still had work in flight; the next message starts it again."),
-        "{}",
-        sent[0]
-    );
+    assert!(sent[0].contains("\n<state event=\"exit\" status=\"exited\" for=\""), "{}", sent[0]);
 
     // Waiting on a person counts as work in flight.
     cfg.lock().unwrap().residents.insert(key.clone());
@@ -435,7 +433,7 @@ async fn a_restart_under_the_same_handle_or_an_archive_is_no_exit() {
         "{}",
         heard[0]
     );
-    assert!(heard[0].contains("\nlast message: archived the worker\n"), "{}", heard[0]);
+    assert!(heard[0].contains("\n<last-line truncated=\"false\">archived the worker</last-line>\n"), "{}", heard[0]);
     assert!(!heard[0].contains(" held="), "settled, not sent at the cap: {}", heard[0]);
 }
 
@@ -507,12 +505,13 @@ async fn a_long_wait_is_reported_once_per_prompt_after_the_threshold() {
     assert!(sent[0].contains(" event=\"waiting\" "), "{}", sent[0]);
     assert!(sent[0].contains(" status=\"waiting_permission\" "), "{}", sent[0]);
     assert!(sent[0].contains(&format!(" since=\"{}\" ", iso_ms(t0))), "{}", sent[0]);
+    assert!(sent[0].contains("\n<state event=\"waiting\" status=\"waiting_permission\" for=\"5m\"/>\n"), "{}", sent[0]);
     assert!(
-        sent[0].contains("has been waiting on a permission prompt for 5m.\nasking: Bash: cargo publish\nnote: request id: perm-1\n"),
+        sent[0].contains("\n<waiting-on kind=\"permission\" request-id=\"perm-1\">Bash: cargo publish</waiting-on>\n"),
         "{}",
         sent[0]
     );
-    assert!(sent[0].contains(&format!("\nwaiting for: 5m (since {})", iso_ms(t0))), "{}", sent[0]);
+    assert!(!sent[0].contains("<last-line"), "{}", sent[0]);
 
     // A question asked meanwhile is the next state once the prompt is settled.
     assert!(host.questions().open("q-1", &worker, None, &make_question("Ship it?"), t0 + 6 * MINUTE));
@@ -525,11 +524,8 @@ async fn a_long_wait_is_reported_once_per_prompt_after_the_threshold() {
     let sent = sent_to(&cfg, "boss");
     assert_eq!(sent.len(), 2, "{sent:#?}");
     assert!(sent[1].contains(" status=\"waiting_question\" "), "{}", sent[1]);
-    assert!(
-        sent[1].contains("has been waiting on a question for 5m.\nasking: Ship it?\n"),
-        "{}",
-        sent[1]
-    );
+    assert!(sent[1].contains("\n<state event=\"waiting\" status=\"waiting_question\" for=\"5m\"/>\n"), "{}", sent[1]);
+    assert!(sent[1].contains("\n<waiting-on kind=\"question\" request-id=\"q-1\">Ship it?</waiting-on>\n"), "{}", sent[1]);
 
     // `status_waiting_minutes = 0`.
     state.drive.agent_status.set_waiting_after(None);
@@ -558,7 +554,7 @@ async fn a_receipt_that_cannot_be_handed_over_is_retried_and_its_state_kept_unti
     let sent = until_sent(&cfg, "boss", 1).await;
     tokio::time::sleep(Duration::from_millis(150)).await;
     assert_eq!(sent_to(&cfg, "boss").len(), 1, "one receipt, after a retry: {sent:#?}");
-    assert!(sent[0].contains("\nlast message: done, eventually heard\n"), "{}", sent[0]);
+    assert!(sent[0].contains("\n<last-line truncated=\"false\">done, eventually heard</last-line>\n"), "{}", sent[0]);
     ended(&state, &worker, InjectionRunState::Ok, None).await;
     assert_eq!(sent_to(&cfg, "boss").len(), 1, "settled, so the same state stays told");
 }
@@ -828,7 +824,7 @@ async fn r1_an_inbox_hears_its_leader_once_after_the_last_round() {
         "{}",
         heard[0]
     );
-    assert!(heard[0].contains("\nlast message: FINAL REPORT: all tasks are done\n"), "{}", heard[0]);
+    assert!(heard[0].contains("\n<last-line truncated=\"false\">FINAL REPORT: all tasks are done</last-line>\n"), "{}", heard[0]);
     assert!(heard[0].contains(" depth=\"6\">"), "five worker rounds deep: {}", heard[0]);
     assert_eq!(state.drive.agents.hop_for(&format!("claude/{leader}")), None, "receipts move no streak");
     assert_eq!(
@@ -869,7 +865,7 @@ async fn r3_the_top_hears_a_task_whose_turn_took_or_queued_a_sub_workers_receipt
     ended(&state, &mid, InjectionRunState::Ok, None).await;
     let heard = sent_to(&cfg, "inbox");
     assert_eq!(heard.len(), 1, "{heard:#?}");
-    assert!(heard[0].contains("\nlast message: T done, sub's result included\n"), "{}", heard[0]);
+    assert!(heard[0].contains("\n<last-line truncated=\"false\">T done, sub's result included</last-line>\n"), "{}", heard[0]);
 
     // Queued: T2 is still running when the receipt comes, and it waits behind it.
     cfg.lock().unwrap().busy_sessions.insert(mid_key.clone());
@@ -944,7 +940,8 @@ async fn r4_a_leader_nagging_its_worker_stops_at_the_depth_cap_and_a_person_rest
     }
     assert!(heard[4].contains(" event=\"loop_limit\" "), "{}", heard[4]);
     assert!(heard[4].contains(" status=\"loop_limit\" "), "{}", heard[4]);
-    assert!(heard[4].contains("4 steps in a row with no person in them"), "{}", heard[4]);
+    assert!(heard[4].contains("\n<loop-limit max-depth=\"4\" held-back=\"turn_end\"/>\n"), "{}", heard[4]);
+    assert!(!heard[4].contains("<last-line"), "{}", heard[4]);
     let limits: Vec<_> = store::list_audit(&state.paths, Some(&format!("claude/{leader}")), 50)
         .into_iter()
         .filter(|e| e.action == "status_loop_limit")
@@ -1165,7 +1162,7 @@ async fn background_work_alone_holds_nothing() {
     ended(&state, &leader, InjectionRunState::Ok, None).await;
     let heard = sent_to(&cfg, "inbox");
     assert_eq!(heard.len(), 1, "{heard:#?}");
-    assert!(heard[0].contains("\nnote: 1 background task still running\n"), "{}", heard[0]);
+    assert!(heard[0].contains(" background=\"1\"/>\n"), "{}", heard[0]);
 }
 
 /// A child blocked on a person settles its parent: the Inbox hears the
@@ -1212,12 +1209,8 @@ async fn a_held_turn_end_goes_at_the_hold_cap() {
     assert_eq!(heard.len(), 1, "{heard:#?}");
     assert!(heard[0].contains(&format!(" subject=\"claude/{leader}\" ")), "{}", heard[0]);
     assert!(heard[0].contains(" held=\"5m\" busy-children=\"1\">"), "{}", heard[0]);
-    assert!(
-        heard[0].contains("\nheld: 5m for 1 session it started, still at work; sent at the hold limit\n"),
-        "{}",
-        heard[0]
-    );
-    assert!(heard[0].contains("\nlast message: handed it out\n"), "{}", heard[0]);
+    assert!(heard[0].contains("\n<held reason=\"hold_cap\" for=\"5m\" busy-children=\"1\"/>\n"), "{}", heard[0]);
+    assert!(heard[0].contains("\n<last-line truncated=\"false\">handed it out</last-line>\n"), "{}", heard[0]);
     status::tick(&state.drive, t0 + 10 * MINUTE).await;
     assert_eq!(sent_to(&cfg, "inbox").len(), 1, "once");
 }
@@ -1246,12 +1239,8 @@ async fn a_held_turn_end_survives_a_restart() {
     assert!(heard[0].contains(&format!(" subject=\"claude/{leader}\" ")), "{}", heard[0]);
     assert!(heard[0].contains(" held=\"restored\">"), "never passes for settled: {}", heard[0]);
     assert!(!heard[0].contains("busy-children"), "{}", heard[0]);
-    assert!(
-        heard[0].contains("\nheld: since before Droppen restarted, which forgot the sessions it waited for; they may still be at work\n"),
-        "{}",
-        heard[0]
-    );
-    assert!(heard[0].contains("\nlast message: handed it out\n"), "{}", heard[0]);
+    assert!(heard[0].contains("\n<held reason=\"restored\"/>\n"), "{}", heard[0]);
+    assert!(heard[0].contains("\n<last-line truncated=\"false\">handed it out</last-line>\n"), "{}", heard[0]);
     let last = store::db(&state.paths)
         .kv_get(droppen_instance::db::scope::AGENT_STATUS_LAST, &format!("claude/{leader}"))
         .unwrap_or_default();
@@ -1305,7 +1294,7 @@ async fn a_receipt_cut_off_by_shutdown_goes_once_after_the_restart() {
     status::restore(&state.drive).await;
     let sent = sent_to(&cfg, "boss");
     assert_eq!(sent.len(), 1, "{sent:#?}");
-    assert!(sent[0].contains("\nlast message: done before the restart\n"), "{}", sent[0]);
+    assert!(sent[0].contains("\n<last-line truncated=\"false\">done before the restart</last-line>\n"), "{}", sent[0]);
     status::restore(&state.drive).await;
     ended(&state, &worker, InjectionRunState::Ok, None).await;
     tokio::time::sleep(Duration::from_millis(100)).await;
@@ -1334,7 +1323,7 @@ async fn a_turn_that_ends_before_the_lineage_lands_is_reported_once_it_does() {
     status::adopt(&state.drive, Source::Claude, "early").await;
     let sent = sent_to(&cfg, "boss");
     assert_eq!(sent.len(), 1, "{sent:#?}");
-    assert!(sent[0].contains("\nlast message: finished before anyone asked\n"), "{}", sent[0]);
+    assert!(sent[0].contains("\n<last-line truncated=\"false\">finished before anyone asked</last-line>\n"), "{}", sent[0]);
 }
 
 #[tokio::test]

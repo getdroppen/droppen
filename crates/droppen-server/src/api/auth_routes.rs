@@ -147,6 +147,59 @@ async fn without_a_session_nobody_gets_in_whatever_the_socket_and_host_say() {
     assert!(state.drive.auth.setup.live().is_some(), "a code for the first account");
 }
 
+/// A session's peek is guarded as its detail is: refused without a login,
+/// whatever the socket and `Host` say, and answered alike to the owner and to
+/// another device of the account bridged in.
+#[tokio::test]
+async fn a_peek_is_guarded_as_the_session_detail_is() {
+    let (_home, state, mut router) = server(None).await;
+    let owner = open_as_owner(&mut router, &state).await;
+    let credential = state.drive.auth.internal_credential().to_string();
+    let bridged = [
+        (droppen_http::bridge::CREDENTIAL_HEADER, credential.as_str()),
+        (droppen_http::bridge::DEVICE_HEADER, "d-1"),
+    ];
+    for path in ["/api/sessions/claude/nowhere-1", "/api/sessions/claude/nowhere-1/peek"] {
+        for from in EVERYWHERE {
+            assert_eq!(call(&mut router, from, "GET", path, None, None).await.0, 401, "{from:?} {path}");
+        }
+        let (status, body) = call(&mut router, From::ThisDevice, "GET", path, Some(&owner), None).await;
+        assert_eq!(status, 404, "the owner, of a session that is not there: {path} {body}");
+        let (status, _, body) = send(&mut router, From::ThisDevice, "GET", path, None, None, &bridged).await;
+        assert_eq!(status, 404, "a bridged device, likewise: {path} {body}");
+    }
+}
+
+/// A session's agent-bus token opens the bus's own routes and nothing else:
+/// neither a session's detail nor its peek, its own session's included.
+#[tokio::test]
+async fn an_agent_bus_token_reads_neither_a_session_detail_nor_its_peek() {
+    let (_home, state, mut router) = server(None).await;
+    let secret = droppen_notify::notify::store::secret(&state.paths).await.expect("a token secret");
+    let token = droppen_drive::agents::mint_token_with_secret(&secret, state.instance.name(), droppen_sessions::Source::Claude, "nowhere-1");
+    let (status, body) = call(&mut router, From::ThisDevice, "GET", "/api/agents", Some(&token), None).await;
+    assert_ne!(status, 401, "the guard takes the token on the bus's own routes: {body}");
+    for path in ["/api/sessions/claude/nowhere-1", "/api/sessions/claude/nowhere-1/peek"] {
+        let (status, body) = call(&mut router, From::ThisDevice, "GET", path, Some(&token), None).await;
+        assert_eq!(status, 401, "{path}: {body}");
+    }
+}
+
+/// Another site's page reads neither a session's detail nor its peek, even
+/// with the owner's login: turned away by its `Origin`, or by the browser's
+/// `Sec-Fetch-Site`.
+#[tokio::test]
+async fn another_sites_page_reads_neither_a_session_detail_nor_its_peek() {
+    let (_home, state, mut router) = server(None).await;
+    let owner = open_as_owner(&mut router, &state).await;
+    for path in ["/api/sessions/claude/nowhere-1", "/api/sessions/claude/nowhere-1/peek"] {
+        for header in [("origin", "https://evil.example"), ("sec-fetch-site", "cross-site")] {
+            let (status, _, body) = send(&mut router, From::ThisDevice, "GET", path, Some(&owner), None, &[header]).await;
+            assert_eq!(status, 403, "{path} {header:?}: {body}");
+        }
+    }
+}
+
 /// The setup code makes the first account once and signs the caller in;
 /// after that the server is an ordinary one, this device included.
 #[tokio::test]

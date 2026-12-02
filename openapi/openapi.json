@@ -5663,6 +5663,29 @@
         ],
         "type": "object"
       },
+      "SessionPeek": {
+        "description": "What `GET /api/sessions/{source}/{id}/peek` answers: each field only when\nit is known.",
+        "properties": {
+          "createdBy": {
+            "description": "The `<source>/<id>` of the session that started this one through the\nagent bus (`start_session`); absent for a session nothing started that\nway.",
+            "type": "string"
+          },
+          "effort": {
+            "description": "The reasoning effort it last ran with (`SessionDetail.cliChoice.effort`).",
+            "type": "string"
+          },
+          "model": {
+            "description": "The model the session last ran with, named as the session's detail\nnames it (`SessionDetail.cliChoice.model`).",
+            "type": "string"
+          },
+          "reportTo": {
+            "description": "The `<source>/<id>` of the session this one reports back to, beside\n`createdBy`.",
+            "type": "string"
+          }
+        },
+        "required": [],
+        "type": "object"
+      },
       "SessionPermission": {
         "description": "One tool permission prompt an agent asked, as a session's state carries it.",
         "properties": {
@@ -13169,6 +13192,58 @@
           }
         },
         "summary": "Send a message",
+        "tags": [
+          "sessions"
+        ]
+      }
+    },
+    "/api/sessions/{source}/{id}/peek": {
+      "get": {
+        "deprecated": false,
+        "description": "What a session runs on and whom it answers to, without its transcript.\n\nFor a session this server made, with the same reach as the session's\ndetail: any login that may read the detail, and the same class for another\ndevice of the account. Every field is left out when it is not known.",
+        "operationId": "session_peek",
+        "parameters": [
+          {
+            "description": "Which CLI a session belongs to.",
+            "in": "path",
+            "name": "source",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/Source"
+            }
+          },
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionPeek"
+                }
+              }
+            },
+            "description": "The model and effort the session last ran with, and the sessions that started it and that it reports to, each when known"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Session not found, or not one this server made"
+          }
+        },
+        "summary": "Peek at a session",
         "tags": [
           "sessions"
         ]
