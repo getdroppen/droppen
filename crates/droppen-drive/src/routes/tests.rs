@@ -1029,3 +1029,74 @@ async fn a_parse_too_many_bytes_behind_is_not_counted_from() {
     assert!(read_again(&drive, &file).await, "read fresh");
     assert_eq!((found.index.0, found.count), (Some(10), 3));
 }
+
+/// Lineage as `start_session` records it, with the account and permission
+/// mode a peek must not answer.
+fn lineage(created_by: &str, report_to: &str) -> crate::agents::AgentSessionMeta {
+    serde_json::from_value(serde_json::json!({
+        "createdBy": created_by,
+        "reportTo": report_to,
+        "createdAt": "2026-11-29T00:00:00.000Z",
+        "cwd": "/tmp",
+        "account": { "id": "acc-1", "name": "work" },
+        "permission": "acceptEdits",
+        "permissionSource": "explicit",
+    }))
+    .expect("lineage")
+}
+
+/// `GET /api/sessions/{source}/{id}/peek`, through its handler.
+async fn peek(state: &DriveState, id: &str) -> Result<crate::peek::SessionPeek, ApiError> {
+    session_peek(State(state.clone()), ApiPath((fake::SOURCE, id.to_string()))).await.map(|json| json.0)
+}
+
+/// A session the agent bus started: the model its detail names, and the two
+/// sessions of its lineage, and nothing else of the lineage row.
+#[tokio::test]
+async fn a_peek_names_the_model_the_detail_names_and_the_lineage() {
+    let (_dir, state) = state();
+    let id = "peek-started";
+    fake::session(&state.paths, id, "look at the parser\nclaude-opus-5\n");
+    crate::agents::store::save_meta(&state.paths, fake::SOURCE, id, &lineage("claude/lead-1", "claude/inbox-1"));
+
+    let peeked = peek(&state, id).await.expect("an owned session");
+    let detail = feed::load_session_detail(&state.drive, fake::SOURCE, id).await.expect("its detail");
+    let choice = detail.cli_choice.0.expect("the detail's choice");
+    assert_eq!((peeked.model.as_deref(), peeked.effort.as_deref()), (choice.model.0.as_deref(), choice.effort.0.as_deref()));
+    assert_eq!(
+        serde_json::to_value(&peeked).expect("json"),
+        serde_json::json!({ "model": "claude-opus-5", "createdBy": "claude/lead-1", "reportTo": "claude/inbox-1" }),
+        "what is unknown is left out, and the lineage row's account and permission are not answered"
+    );
+}
+
+/// A session nothing started through the bus has no lineage to answer, and a
+/// transcript that names no model leaves the model out too.
+#[tokio::test]
+async fn a_peek_leaves_out_what_is_not_known() {
+    let (_dir, state) = state();
+    fake::session(&state.paths, "peek-typed", "typed by hand\nclaude-sonnet-5\n");
+    let peeked = peek(&state, "peek-typed").await.expect("an owned session");
+    assert_eq!(serde_json::to_value(&peeked).expect("json"), serde_json::json!({ "model": "claude-sonnet-5" }));
+
+    fake::session(&state.paths, "peek-empty", "");
+    let peeked = peek(&state, "peek-empty").await.expect("an owned session");
+    assert_eq!(peeked, crate::peek::SessionPeek::default());
+    assert_eq!(serde_json::to_value(&peeked).expect("json"), serde_json::json!({}));
+}
+
+/// A session that does not exist is a 404, as its detail is; so is one this
+/// server did not make, lineage row or not.
+#[tokio::test]
+async fn a_peek_at_an_unknown_or_unowned_session_is_not_found() {
+    let (_dir, state) = state();
+    let error = peek(&state, "peek-nowhere").await.expect_err("unknown");
+    assert_eq!(error.status(), StatusCode::NOT_FOUND);
+    assert!(feed::load_session_detail(&state.drive, fake::SOURCE, "peek-nowhere").await.is_none(), "its detail is not found either");
+
+    let external = format!("{}peek", fake::EXTERNAL);
+    fake::session(&state.paths, &external, "from a terminal\nclaude-opus-5\n");
+    crate::agents::store::save_meta(&state.paths, fake::SOURCE, &external, &lineage("claude/lead-1", "claude/inbox-1"));
+    let error = peek(&state, &external).await.expect_err("not owned");
+    assert_eq!(error.status(), StatusCode::NOT_FOUND);
+}

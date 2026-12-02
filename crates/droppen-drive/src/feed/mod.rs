@@ -437,6 +437,35 @@ pub struct SessionState {
     pub permissions: Vec<droppen_sessions::delivery::SessionPermission>,
 }
 
+/// The model a session's CLI is asked for, and the model and effort its
+/// transcript says it last ran with (`cliChoice`), named that way.
+///
+/// The transcript names the model without the `[1m]` a long-context ask
+/// carries. What was asked is the process this server runs for the session
+/// (`running_model`) or, with none, what the next message will ask for
+/// (`Drive::asked_model`): both readings of the model are named as that.
+/// Shared by a session's state and its peek ([`crate::peek`]), so the two
+/// never name one session's model differently.
+pub(crate) async fn cli_choice_of(
+    drive: &Drive,
+    source: Source,
+    id: &str,
+    file_path: &Path,
+    running_model: Option<String>,
+    account_id: Option<&str>,
+) -> (Option<String>, Option<CliChoice>) {
+    let asked_model = match running_model {
+        Some(model) => Some(model),
+        None => drive.asked_model(source, id, account_id).await,
+    };
+    let cli_choice = drive
+        .transcripts
+        .cli_choice(source, file_path)
+        .await
+        .map(|choice| choice.run_by(asked_model.as_deref()));
+    (asked_model, cli_choice)
+}
+
 /// Read one session's live state, or `None` when it no longer exists.
 pub async fn load_session_state(drive: &Arc<Drive>, source: Source, id: &str) -> Option<SessionState> {
     let paths = drive.paths.as_ref();
@@ -477,19 +506,15 @@ pub async fn load_session_state(drive: &Arc<Drive>, source: Source, id: &str) ->
     // is pinned exactly as a claude session is, and the payload says so in the
     // same field.
     let account = drive.accounts.session_account_ref(id).await;
-    // The transcript names the model without the `[1m]` a long-context ask
-    // carries. What was asked is the process this server runs for the session
-    // or, with none, what the next message will ask for (`Drive::asked_model`):
-    // both readings of the model are named as that.
-    let asked_model = match running_model.clone() {
-        Some(model) => Some(model),
-        None => drive.asked_model(source, id, account.as_ref().map(|a| a.id.as_str())).await,
-    };
-    let cli_choice = drive
-        .transcripts
-        .cli_choice(source, Path::new(&summary.file_path))
-        .await
-        .map(|choice| choice.run_by(asked_model.as_deref()));
+    let (asked_model, cli_choice) = cli_choice_of(
+        drive,
+        source,
+        id,
+        Path::new(&summary.file_path),
+        running_model.clone(),
+        account.as_ref().map(|a| a.id.as_str()),
+    )
+    .await;
     let context = drive
         .transcripts
         .context(source, Path::new(&summary.file_path))

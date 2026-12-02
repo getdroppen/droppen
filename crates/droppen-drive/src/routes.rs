@@ -500,6 +500,28 @@ async fn deliver_message(
     })
 }
 
+/// What a session runs on and whom it answers to, without its transcript.
+///
+/// For a session this server made, with the same reach as the session's
+/// detail: any login that may read the detail, and the same class for another
+/// device of the account. Every field is left out when it is not known.
+#[api(
+    id = "session_peek",
+    group = "sessions",
+    summary = "Peek at a session",
+    responses(200 = "The model and effort the session last ran with, and the sessions that started it and that it reports to, each when known"),
+    errors(404 = "Session not found, or not one this server made")
+)]
+pub async fn session_peek(
+    State(state): State<DriveState>,
+    ApiPath((source, id)): ApiPath<(Source, String)>,
+) -> Result<Json<crate::peek::SessionPeek>, ApiError> {
+    crate::peek::load_session_peek(&state.drive, source, &id)
+        .await
+        .map(Json)
+        .ok_or_else(|| ApiError::not_found("session not found"))
+}
+
 /// What became of the messages a client named, for the ones it never heard
 /// back about.
 ///
@@ -941,6 +963,7 @@ impl DriveState {
             .post("/api/sessions/new", new_session)
             .post("/api/sessions/{source}/{id}/message", send_message)
             .get("/api/sessions/{source}/{id}/receipts", session_receipts)
+            .get("/api/sessions/{source}/{id}/peek", session_peek)
             .post("/api/sessions/{source}/{id}/interrupt", interrupt_session)
             .post("/api/sessions/{source}/{id}/tasks/{taskId}/stop", stop_background_task)
             .delete("/api/sessions/{source}/{id}/queue/{qid}", drop_queued_message)

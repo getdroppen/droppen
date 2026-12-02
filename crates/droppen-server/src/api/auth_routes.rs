@@ -147,6 +147,29 @@ async fn without_a_session_nobody_gets_in_whatever_the_socket_and_host_say() {
     assert!(state.drive.auth.setup.live().is_some(), "a code for the first account");
 }
 
+/// A session's peek is guarded as its detail is: refused to everyone
+/// without a login, and answered alike to the owner and to another device of
+/// the account bridged in.
+#[tokio::test]
+async fn a_peek_is_guarded_as_the_session_detail_is() {
+    let (_home, state, mut router) = server(None).await;
+    let owner = open_as_owner(&mut router, &state).await;
+    let credential = state.drive.auth.internal_credential().to_string();
+    let bridged = [
+        (droppen_http::bridge::CREDENTIAL_HEADER, credential.as_str()),
+        (droppen_http::bridge::DEVICE_HEADER, "d-1"),
+    ];
+    for path in ["/api/sessions/claude/nowhere-1", "/api/sessions/claude/nowhere-1/peek"] {
+        for from in EVERYWHERE {
+            assert_eq!(call(&mut router, from, "GET", path, None, None).await.0, 401, "{from:?} {path}");
+        }
+        let (status, body) = call(&mut router, From::ThisDevice, "GET", path, Some(&owner), None).await;
+        assert_eq!(status, 404, "the owner, of a session that is not there: {path} {body}");
+        let (status, _, body) = send(&mut router, From::ThisDevice, "GET", path, None, None, &bridged).await;
+        assert_eq!(status, 404, "a bridged device, likewise: {path} {body}");
+    }
+}
+
 /// The setup code makes the first account once and signs the caller in;
 /// after that the server is an ordinary one, this device included.
 #[tokio::test]

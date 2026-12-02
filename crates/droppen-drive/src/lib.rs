@@ -23,6 +23,7 @@ pub(crate) mod idempotent;
 pub mod routes;
 pub mod chats;
 pub mod feed;
+pub mod peek;
 pub mod schedule;
 /// What the server's tests reach of the drive that production code does not.
 /// Only built for tests and with the `test-support` feature.
