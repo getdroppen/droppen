@@ -7431,7 +7431,7 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description API-key accounts have no login to perform */
+            /** @description API-key accounts have no login to perform, or a background probe holds the account's probe lock (`code: probe_holding_lock`) */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -7480,7 +7480,7 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description API-key accounts have no login to verify */
+            /** @description API-key accounts have no login to verify, or the login terminal / a background probe holds the probe lock (`code: login_terminal_running` | `probe_holding_lock`) */
             409: {
                 headers: {
                     [name: string]: unknown;

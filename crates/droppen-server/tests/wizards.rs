@@ -782,12 +782,21 @@ async fn usage_login_holds_probe_lock_replaces_abandoned_dialog_and_releases_on_
     );
 
     // 3. Verify while the login terminal is still running answers 409 busy
-    //    (naming the login terminal), not a misleading 200 `{loggedIn: false}`.
+    //    immediately with code `login_terminal_running` (no 10 s spin), rather
+    //    than a misleading 200 `{loggedIn: false}`.
+    let verify_started = Instant::now();
     let (v_status, v_body) = server.json("POST", &format!("/api/accounts/{id}/usage-verify"), &json!({})).await;
+    let verify_elapsed = verify_started.elapsed();
     assert_eq!(v_status, 409, "verify while login terminal alive must report 409 busy: {v_body}");
     assert!(
-        v_body.contains("login terminal is still running"),
-        "verify 409 explains what holds the lock: {v_body}"
+        verify_elapsed < Duration::from_secs(2),
+        "verify while login terminal is active must return immediately, took {verify_elapsed:?}"
+    );
+    let v_json: Value = serde_json::from_str(&v_body).expect("verify 409 json");
+    assert_eq!(v_json["code"], json!("login_terminal_running"), "{v_json}");
+    assert!(
+        v_json["error"].as_str().is_some_and(|s| s.contains("login terminal is still running")),
+        "verify 409 explains what holds the lock: {v_json}"
     );
 
     // 4. Closing the dialog kills its terminal and releases ProbeLock right away.
@@ -821,12 +830,24 @@ async fn usage_login_returns_actionable_409_when_probe_holds_lock_and_retries_cl
     std::fs::create_dir_all(&config_dir).expect("config dir");
     let lock_path = probe_lock_path(&config_dir);
 
-    // Hold ProbeLock as if a long `/usage` probe were in flight.
+    // Hold ProbeLock as if a long `/usage` probe were in flight. Run start and
+    // verify concurrently so both observe the same 10 s wait in parallel.
     let held = ProbeLock::try_acquire(&lock_path).expect("lockable").expect("free");
-    let (status, body) = server.json("POST", &format!("/api/accounts/{id}/usage-login"), &json!({})).await;
-    assert_eq!(status, 409, "held probe lock yields 409: {body}");
-    assert!(body.contains("probe"), "409 names what holds the lock: {body}");
-    assert!(body.contains("try again"), "409 tells the user to retry: {body}");
+    let login_path = format!("/api/accounts/{id}/usage-login");
+    let verify_path = format!("/api/accounts/{id}/usage-verify");
+    let empty = json!({});
+    let ((start_status, start_body), (verify_status, verify_body)) = tokio::join!(
+        server.json("POST", &login_path, &empty),
+        server.json("POST", &verify_path, &empty),
+    );
+    assert_eq!(start_status, 409, "held probe lock yields 409 on start: {start_body}");
+    let start_json: Value = serde_json::from_str(&start_body).expect("start 409 json");
+    assert_eq!(start_json["code"], json!("probe_holding_lock"), "{start_json}");
+    assert!(start_json["error"].as_str().is_some_and(|s| s.contains("probe")), "{start_json}");
+    assert_eq!(verify_status, 409, "held probe lock yields 409 on verify: {verify_body}");
+    let verify_json: Value = serde_json::from_str(&verify_body).expect("verify 409 json");
+    assert_eq!(verify_json["code"], json!("probe_holding_lock"), "{verify_json}");
+    assert!(verify_json["error"].as_str().is_some_and(|s| s.contains("probe")), "{verify_json}");
     drop(held);
 
     // Retrying once the probe releases the lock succeeds.

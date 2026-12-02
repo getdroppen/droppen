@@ -500,12 +500,35 @@ export function ReauthDialog({
   );
 }
 
+interface UsageLoginErrorBody {
+  error: string;
+  code?: string;
+}
+
 class UsageLoginRequestError extends Error {
   readonly status: number;
-  constructor(message: string, status: number) {
-    super(message);
+  readonly code?: string;
+  constructor(body: UsageLoginErrorBody, status: number) {
+    super(body.error);
     this.status = status;
+    this.code = typeof body.code === "string" ? body.code : undefined;
   }
+}
+
+function formatUsageLoginBusy(
+  err: UsageLoginRequestError,
+  phase: "start" | "verify",
+  t: (key: string) => string,
+): string {
+  if (err.code === "login_terminal_running") {
+    return t("finish signing in in the terminal first, then verify again");
+  }
+  if (err.code === "probe_holding_lock") {
+    return phase === "start"
+      ? t("a background usage or model probe is running for this account — wait a few seconds and try again")
+      : t("a background usage or model probe is still running for this account — wait a few seconds and verify again");
+  }
+  return err.message;
 }
 
 /**
@@ -527,7 +550,7 @@ export function UsageLoginDialog({
   const queryClient = useQueryClient();
   const [terminalId, setTerminalId] = useState<string | null>(null);
   const [notYet, setNotYet] = useState(false);
-  const [busyNote, setBusyNote] = useState<string | null>(null);
+  const [busyError, setBusyError] = useState<UsageLoginRequestError | null>(null);
   const [retrying, setRetrying] = useState(false);
   const startedFor = useRef<string | null>(null);
   const terminalIdRef = useRef<string | null>(null);
@@ -554,7 +577,7 @@ export function UsageLoginDialog({
   const start = useMutation({
     mutationFn: async (id: string) => {
       const res = await api.POST("/api/accounts/{id}/usage-login", { params: { path: { id } } });
-      if (res.error) throw new UsageLoginRequestError(res.error.error, res.response.status);
+      if (res.error) throw new UsageLoginRequestError(res.error as UsageLoginErrorBody, res.response.status);
       return { id, terminalId: res.data.terminalId };
     },
     onSuccess: ({ id, terminalId: tid }) => {
@@ -573,13 +596,13 @@ export function UsageLoginDialog({
   const verify = useMutation({
     mutationFn: async (id: string) => {
       const res = await api.POST("/api/accounts/{id}/usage-verify", { params: { path: { id } } });
-      if (res.error) throw new UsageLoginRequestError(res.error.error, res.response.status);
+      if (res.error) throw new UsageLoginRequestError(res.error as UsageLoginErrorBody, res.response.status);
       return res.data;
     },
     onMutate: () => {
       clearRetryTimer();
       setNotYet(false);
-      setBusyNote(null);
+      setBusyError(null);
     },
     onSuccess: (data) => {
       autoRetriesRef.current = 0;
@@ -594,11 +617,12 @@ export function UsageLoginDialog({
     },
     onError: (err, id) => {
       if (err instanceof UsageLoginRequestError && err.status === 409) {
-        setBusyNote(err.message);
-        // When a background probe holds the lock (as opposed to the login
-        // terminal still waiting for user input), retry automatically a couple
-        // of times while keeping manual Verify available.
-        if (!err.message.includes("login terminal") && autoRetriesRef.current < 2 && startedFor.current === id) {
+        setBusyError(err);
+        // When a background probe holds the lock (code `probe_holding_lock`),
+        // retry automatically a couple of times while keeping manual Verify
+        // available. Do not auto-retry `login_terminal_running`, which waits
+        // on the user to finish signing in.
+        if (err.code === "probe_holding_lock" && autoRetriesRef.current < 2 && startedFor.current === id) {
           autoRetriesRef.current += 1;
           setRetrying(true);
           retryTimerRef.current = setTimeout(() => {
@@ -622,7 +646,7 @@ export function UsageLoginDialog({
       autoRetriesRef.current = 0;
       setTerminalId(null);
       setNotYet(false);
-      setBusyNote(null);
+      setBusyError(null);
       start.reset();
       verify.reset();
       return;
@@ -635,7 +659,7 @@ export function UsageLoginDialog({
     autoRetriesRef.current = 0;
     setTerminalId(null);
     setNotYet(false);
-    setBusyNote(null);
+    setBusyError(null);
     start.reset();
     verify.reset();
     start.mutate(account.id);
@@ -668,7 +692,11 @@ export function UsageLoginDialog({
           </p>
           {start.isError && (
             <div className="flex flex-col gap-2">
-              <SettingsNote tone={startBusy ? "warn" : "danger"}>{start.error.message}</SettingsNote>
+              <SettingsNote tone={startBusy ? "warn" : "danger"}>
+                {startBusy && start.error instanceof UsageLoginRequestError
+                  ? formatUsageLoginBusy(start.error, "start", t)
+                  : start.error.message}
+              </SettingsNote>
               <div className="flex flex-wrap items-center gap-2">
                 <Button
                   variant="primary"
@@ -713,9 +741,9 @@ export function UsageLoginDialog({
                 {t("not logged in yet — finish the login in the terminal")}
               </SettingsNote>
             )}
-            {busyNote && (
+            {busyError && (
               <SettingsNote tone="warn">
-                {busyNote}
+                {formatUsageLoginBusy(busyError, "verify", t)}
                 {retrying ? ` (${t("retrying…")})` : ""}
               </SettingsNote>
             )}

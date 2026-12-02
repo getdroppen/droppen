@@ -403,6 +403,11 @@ export const zhCN: Record<string, string> = {
   "starting the login wizard…": "正在启动登录向导…",
   verify: "验证",
   "not logged in yet — finish the login in the terminal": "尚未登录 —— 请在终端里完成登录",
+  "finish signing in in the terminal first, then verify again": "请先在终端里完成登录，然后再验证",
+  "a background usage or model probe is running for this account — wait a few seconds and try again":
+    "该账号正在进行后台用量或模型探测 —— 请稍等几秒后重试",
+  "a background usage or model probe is still running for this account — wait a few seconds and verify again":
+    "该账号的后台用量或模型探测仍在进行中 —— 请稍等几秒后再验证",
   "retrying…": "正在重试…",
   "usage unavailable": "用量不可用",
   "the last quota probe failed; it will be retried": "上次额度探测失败，稍后会重试",

@@ -17,6 +17,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use gotcha::axum::extract::FromRef;
+use gotcha::axum::http::StatusCode;
 use gotcha::{api, GotchaRouter, Json, Schematic, State, WithStatus};
 use serde::{Deserialize, Serialize};
 use tokio::task::AbortHandle;
@@ -92,10 +93,30 @@ pub enum UsageLoginError {
     Terminal,
 }
 
+/// Machine-readable `code` on a `409 Conflict` busy response when this
+/// server's own `claude auth login` terminal is still running for the account.
+pub const CODE_LOGIN_TERMINAL_RUNNING: &str = "login_terminal_running";
+/// Machine-readable `code` on a `409 Conflict` busy response when a background
+/// `/usage` or model probe holds the account's probe lock.
+pub const CODE_PROBE_HOLDING_LOCK: &str = "probe_holding_lock";
+
+/// Body of a `409` busy response on `usage-login` / `usage-verify`: keeps
+/// `error` human-readable for plain HTTP callers while giving web clients a
+/// stable machine-readable `code` to branch and translate on.
+#[derive(Debug, Clone, Serialize)]
+struct UsageLoginBusy<'a> {
+    error: &'a str,
+    code: &'a str,
+}
+
+fn busy_conflict(code: &'static str, error: &'static str) -> ApiError {
+    ApiError::refusal(StatusCode::CONFLICT, UsageLoginBusy { error, code })
+}
+
 /// How long `start` waits for an in-flight probe to finish before reporting busy.
 const LOGIN_LOCK_WAIT: Duration = Duration::from_secs(10);
-/// How long `verify_usage_login` waits for the login terminal (e.g. CLI flush
-/// after `"Login successful."`) or an in-flight probe to release the probe lock.
+/// How long `verify_usage_login` waits for an in-flight `/usage` or model probe
+/// to release the probe lock before reporting `probe_holding_lock`.
 const VERIFY_LOCK_WAIT: Duration = Duration::from_secs(10);
 /// Maximum lifetime of a dangling `claude auth login` terminal before the
 /// server reaps it and releases its [`droppen_accounts::quota::readings::ProbeLock`].
@@ -348,7 +369,11 @@ droppen_http::substate!(UsageLoginState);
     group = "accounts",
     summary = "Start an account's usage login",
     responses(201 = "Login wizard running in a terminal; verify when it finishes"),
-    errors(404 = "Account not found", 409 = "API-key accounts have no login to perform", 500 = "The wizard could not be started")
+    errors(
+        404 = "Account not found",
+        409 = "API-key accounts have no login to perform, or a background probe holds the account's probe lock (`code: probe_holding_lock`)",
+        500 = "The wizard could not be started"
+    )
 )]
 pub async fn start_usage_login(
     State(state): State<UsageLoginState>,
@@ -361,7 +386,10 @@ pub async fn start_usage_login(
     match start(&state.accounts, &state.terminals, &state.logins, &account).await {
         Ok(started) => Ok(WithStatus::new(Json(started))),
         Err(UsageLoginError::NotSupported(message)) => Err(ApiError::conflict(message)),
-        Err(UsageLoginError::Busy) => Err(ApiError::conflict(UsageLoginError::Busy.to_string())),
+        Err(UsageLoginError::Busy) => Err(busy_conflict(
+            CODE_PROBE_HOLDING_LOCK,
+            "a background usage or model probe is currently running for this account — wait a few seconds and try again",
+        )),
         Err(error) => Err(ApiError::internal(error.to_string())),
     }
 }
@@ -398,7 +426,10 @@ async fn read_auth_status(config_dir: &std::path::Path, cwd: &std::path::Path) -
     group = "accounts",
     summary = "Verify an account's usage login",
     responses(200 = "Whether the account's probe directory holds a live login"),
-    errors(404 = "Account not found", 409 = "API-key accounts have no login to verify")
+    errors(
+        404 = "Account not found",
+        409 = "API-key accounts have no login to verify, or the login terminal / a background probe holds the probe lock (`code: login_terminal_running` | `probe_holding_lock`)"
+    )
 )]
 pub async fn verify_usage_login(State(state): State<UsageLoginState>, ApiPath(id): ApiPath<String>) -> Result<Json<UsageVerifyResult>, ApiError> {
     // Acquires the account's probe lock around `claude auth status --json` so
@@ -415,6 +446,16 @@ pub async fn verify_usage_login(State(state): State<UsageLoginState>, ApiPath(id
         return Err(refusal);
     }
 
+    // If this server's own `claude auth login` terminal is still running for
+    // this account, return immediately instead of spinning for
+    // `VERIFY_LOCK_WAIT` waiting on the user to finish the OAuth flow.
+    if state.logins.has_active(&id) {
+        return Err(busy_conflict(
+            CODE_LOGIN_TERMINAL_RUNNING,
+            "the login terminal is still running — finish signing in first, then verify again",
+        ));
+    }
+
     let (Ok(config_dir), Ok(cwd)) = (accounts.usage_config_dir(&id), accounts.usage_cwd(&id)) else {
         return Ok(Json(UsageVerifyResult {
             logged_in: false,
@@ -429,20 +470,23 @@ pub async fn verify_usage_login(State(state): State<UsageLoginState>, ApiPath(id
         }));
     }
 
-    // Do not race `claude auth login` (still open or flushing in the terminal)
-    // or an in-flight `/usage` / model probe on the same config dir. Wait up to
-    // `VERIFY_LOCK_WAIT` for the holder to finish; if it is still busy, report
-    // an actionable 409 instead of a misleading `loggedIn: false` (leaving
-    // `usage_enabled` untouched).
+    // Do not race an in-flight `/usage` or model probe on the same config dir.
+    // Wait up to `VERIFY_LOCK_WAIT` for the holder to finish; if it is still
+    // busy, report a structured 409 instead of a misleading `loggedIn: false`
+    // (leaving `usage_enabled` untouched).
     let lock = match crate::probe_proc::acquire_probe_lock_within(&probe_lock_path(&config_dir), VERIFY_LOCK_WAIT).await {
         Ok(Some(lock)) => lock,
         Ok(None) | Err(_) => {
-            let reason = if state.logins.has_active(&id) {
-                "the login terminal is still running — finish signing in and verify again"
-            } else {
-                "a background usage or model probe is still running for this account — wait a few seconds and verify again"
-            };
-            return Err(ApiError::conflict(reason));
+            if state.logins.has_active(&id) {
+                return Err(busy_conflict(
+                    CODE_LOGIN_TERMINAL_RUNNING,
+                    "the login terminal is still running — finish signing in first, then verify again",
+                ));
+            }
+            return Err(busy_conflict(
+                CODE_PROBE_HOLDING_LOCK,
+                "a background usage or model probe is still running for this account — wait a few seconds and verify again",
+            ));
         }
     };
     let status = read_auth_status(&config_dir, &cwd).await;
@@ -607,6 +651,10 @@ mod tests {
         .expect_err("locked by external probe");
         assert!(matches!(err, UsageLoginError::Busy), "expected Busy, got {err:?}");
         assert!(err.to_string().contains("probe"), "actionable message: {err}");
+        let conflict = busy_conflict(CODE_PROBE_HOLDING_LOCK, "probe busy");
+        assert_eq!(conflict.status(), StatusCode::CONFLICT);
+        assert_eq!(conflict.body()["code"], serde_json::json!("probe_holding_lock"));
+        assert_eq!(conflict.body()["error"], serde_json::json!("probe busy"));
         drop(external);
     }
 }

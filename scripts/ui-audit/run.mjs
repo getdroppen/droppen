@@ -2608,7 +2608,7 @@ async function auditQuota(theme, view, context) {
       const root = document.querySelector("[data-fixture-root]") ?? document.body;
       const probe = document.body.appendChild(document.createElement("span"));
       const tokens = new Set(
-        ["bg", "panel", "raised", "hover", "border", "border-strong", "fg", "muted", "faint", "mark", "accent"].map((name) => {
+        ["bg", "panel", "raised", "hover", "border", "border-strong", "fg", "muted", "faint", "mark"].map((name) => {
           probe.style.color = `var(--color-${name})`;
           return /rgba?\(([\d.]+), ([\d.]+), ([\d.]+)/.exec(getComputedStyle(probe).color)?.slice(1, 4).join(",") ?? "";
         }),
