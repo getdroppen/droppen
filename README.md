@@ -1,0 +1,1 @@
+Synthetic Playwright screenshots (`web/ui-audit/quota.tsx`) for DD-700 PR 2 (`fix/usage-windows-data-driven`), comparing PR 1 tip (before) against PR 2 (after) across desktop + mobile, light + dark, en + zh-CN for all four synthetic account states and the local login card.
