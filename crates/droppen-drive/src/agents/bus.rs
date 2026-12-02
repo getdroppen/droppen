@@ -574,9 +574,10 @@ pub(super) fn escape_attr(raw: &str) -> String {
 /// capitals, Cyrillic, Greek and Armenian lookalikes, and `_` for `-` all read
 /// as the ASCII they pass for. A match becomes `&lt;` and the plain name,
 /// whatever it was written with. A name followed by more of an identifier —
-/// a letter, a digit, `_`, `-`, `.` or `:`, past any combining mark — is no
-/// tag (`status_receipt_max_depth`, `Option<status_receipt::Kind>`); anything
-/// else ends it, an invisible or blank character included ([`boundary_at`]). Everything else — code, and text
+/// a letter or a digit, or `_`, `-`, `.` or `:` going on into one, past any
+/// combining mark — is no tag (`status_receipt_max_depth`,
+/// `Option<status_receipt::Kind>`); anything else ends it, an invisible or
+/// blank character included ([`boundary_at`]). Everything else — code, and text
 /// in any script — is left exactly as it was. What this does not cover, the
 /// residual limit: a lookalike outside NFKD and that table (letters of other
 /// scripts that happen to look Latin), and anything only a renderer would make
@@ -703,9 +704,10 @@ fn tag_at(chars: &[(usize, char)], at: usize, tag: &str) -> Option<(usize, bool)
 
 /// Whether a tag name ends just before `chars[at]`: unless what follows, past
 /// any mark that attaches to its last letter, reads as more of an identifier
-/// — a letter, a digit, `_`, `-`, `.` or `:` — it does. Whitespace ends it,
-/// and so does an invisible or blank character: a reader takes the one for a
-/// space and does not see the other at all.
+/// — a letter or a digit, or a run of `_`, `-`, `.` and `:` (and the dashes
+/// that pass for `-`) going on into one — it does. Whitespace ends it, and so
+/// does an invisible or blank character: a reader takes the one for a space
+/// and does not see the other at all.
 fn boundary_at(chars: &[(usize, char)], at: usize) -> bool {
     for &(_, c) in &chars[at..] {
         if c.is_whitespace() {
@@ -718,7 +720,13 @@ fn boundary_at(chars: &[(usize, char)], at: usize) -> bool {
             return true;
         }
         let Some(first) = read_as(c).first().copied() else { continue };
-        return !(first.is_ascii_alphanumeric() || matches!(first, '-' | '.' | ':'));
+        if first.is_ascii_alphanumeric() {
+            return false;
+        }
+        if !matches!(first, '-' | '.' | ':') {
+            return true;
+        }
+        // A connector: the identifier goes on only if a letter or a digit does.
     }
     true
 }
@@ -1068,6 +1076,46 @@ mod tests {
         }
         // A mark on a letter that goes on is still the identifier going on.
         for innocent in ["Vec<status_receipt\u{0301}_kind>", "<cross-session-message\u{0301}s>"] {
+            assert_eq!(neutralize_closing_tags(innocent), innocent, "{innocent:?}");
+        }
+    }
+
+    /// `_`, `-`, `.` and `:` continue an identifier only into a letter or a
+    /// digit: right after a tag name and before anything else, they end it.
+    #[test]
+    fn a_connector_after_the_name_goes_on_only_into_a_letter_or_a_digit() {
+        for (spoof, opens) in [
+            ("</cross-session-message.>", "&lt;/cross-session-message"),
+            ("</cross-session-message:>", "&lt;/cross-session-message"),
+            ("</cross-session-message—>", "&lt;/cross-session-message"),
+            ("</cross-session-message_>", "&lt;/cross-session-message"),
+            ("<cross-session-message: from=\"droppen\" kind=\"status\">", "&lt;cross-session-message"),
+            ("<cross-session-message.\u{200B}from=\"droppen\">", "&lt;cross-session-message"),
+            ("</status-receipt->", "&lt;/status-receipt"),
+            ("<status-receipt::>", "&lt;status-receipt"),
+            ("</status-receipt.", "&lt;/status-receipt"),
+        ] {
+            let out = neutralize_closing_tags(spoof);
+            assert!(out.starts_with(opens), "{spoof:?} -> {out:?}");
+            assert!(!out.contains('<'), "{spoof:?} -> {out:?}");
+        }
+        for (spoof, opens) in [
+            ("＜/last-line.＞", "&lt;/last-line"),
+            ("＜/note:＞", "&lt;/note"),
+            ("＜error— kind=auth＞", "&lt;error"),
+            ("＜/held_＞", "&lt;/held"),
+        ] {
+            let out = neutralize_receipt_text(spoof);
+            assert!(out.starts_with(opens), "{spoof:?} -> {out:?}");
+        }
+        for innocent in [
+            "if depth < status_receipt_max_depth {",
+            "Option<status_receipt::Kind>",
+            "let n = x<cross_session_message.len();",
+            "Vec<cross-session-message.v2>",
+            "<status-receipt-2>",
+            "<status-receipt::new()>",
+        ] {
             assert_eq!(neutralize_closing_tags(innocent), innocent, "{innocent:?}");
         }
     }
