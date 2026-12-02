@@ -29,9 +29,11 @@ pub struct Cli {
 pub enum Command {
     /// Run the server (the default with no command).
     ///
-    /// It takes no arguments: configuration comes from
-    /// configurations/application.toml and the APP_ prefix, e.g.
-    /// APP_SERVER__PORT=9000.
+    /// It takes no arguments. Its configuration is read from
+    /// configurations/application.toml in the working directory, then
+    /// configurations/application_$GOTCHA_ACTIVE_PROFILE.toml when that
+    /// variable is set, then PORT and HOST, then APP_ variables such as
+    /// APP_SERVER__PORT=9000; each overrides the ones before it.
     Serve,
     /// Supervise a server: restart it, back off a bad binary, reap orphans.
     #[command(disable_help_flag = true)]

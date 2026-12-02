@@ -6,8 +6,8 @@
 //! `serve` no longer ignores what follows it: it takes no arguments, so its `--help` is help and any
 //! other word is refused before a server starts.
 
-use std::io::{Read, Write};
-use std::path::PathBuf;
+use std::io::Write;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
@@ -50,47 +50,41 @@ impl Invocation {
 
     /// `argv` run as `name`, as [`Self::run_as`] runs it, but given only until [`ENDS_WITHIN`] to
     /// end by itself, in a process group of its own. The port a server would listen on is held
-    /// here, so a run that got as far as binding fails there. One still running at the deadline is
-    /// ended with its group, and fails the test.
+    /// here, so a run that got as far as binding fails there. One still running at the deadline
+    /// fails the test, and is ended with its group.
     #[cfg(unix)]
     fn run_bounded_as(&self, name: &str, argv: &[&str]) -> Output {
         use std::os::unix::process::CommandExt;
         let held = std::net::TcpListener::bind("127.0.0.1:0").expect("hold a port");
         let port = held.local_addr().expect("the held port").port().to_string();
+        // Files rather than pipes, so nothing the child leaves running can keep this waiting for
+        // the end of its output; outside the home, which stays as the child left it.
+        let output = tempfile::tempdir().expect("tempdir");
+        let (out, err) = (output.path().join("stdout"), output.path().join("stderr"));
         let mut command = Command::new(env!("CARGO_BIN_EXE_droppen-server"));
         command.arg0(name).process_group(0);
         let mut command = self.command(command, argv);
-        let mut child = command.env("APP_SERVER__PORT", &port).spawn().expect("spawn the server binary");
-        drop(child.stdin.take());
-        let _reaper = crate::common::Reaper::watch(Some(child.id()), self.home.path(), "probe");
-        let drain = |mut pipe: Box<dyn Read + Send>| {
-            std::thread::spawn(move || {
-                let mut bytes = Vec::new();
-                let _ = pipe.read_to_end(&mut bytes);
-                bytes
-            })
-        };
-        let stdout = drain(Box::new(child.stdout.take().expect("stdout")));
-        let stderr = drain(Box::new(child.stderr.take().expect("stderr")));
+        command
+            .env("APP_SERVER__PORT", &port)
+            .stdin(Stdio::null())
+            .stdout(std::fs::File::create(&out).expect("stdout file"))
+            .stderr(std::fs::File::create(&err).expect("stderr file"));
+        let mut group = Group::new(command.spawn().expect("spawn the server binary"));
+        let _reaper = crate::common::Reaper::watch(Some(group.child.id()), self.home.path(), "probe");
         let deadline = Instant::now() + ENDS_WITHIN;
         let status = loop {
-            if let Some(status) = child.try_wait().expect("wait") {
+            if let Some(status) = group.child.try_wait().expect("wait") {
                 break status;
             }
-            if Instant::now() > deadline {
-                // SAFETY: a signal to the process group of the child this test started and has
-                // not reaped yet, so its pid is still its own.
-                unsafe { libc::kill(-(child.id() as libc::pid_t), libc::SIGKILL) };
-                let _ = child.wait();
-                panic!("`{name} {}` was still running after {ENDS_WITHIN:?}", argv.join(" "));
-            }
+            assert!(Instant::now() < deadline, "`{name} {}` was still running after {ENDS_WITHIN:?}", argv.join(" "));
             std::thread::sleep(Duration::from_millis(20));
         };
         drop(held);
+        let read = |path: &Path| std::fs::read(path).expect("an output file");
         Output {
             status,
-            stdout: stdout.join().expect("stdout"),
-            stderr: stderr.join().expect("stderr"),
+            stdout: read(&out),
+            stderr: read(&err),
         }
     }
 
@@ -133,6 +127,30 @@ impl Invocation {
 
 /// How long a command that is not a server gets to end by itself.
 const ENDS_WITHIN: Duration = Duration::from_secs(30);
+
+/// A child that leads a process group of its own, ended with its group when this is dropped: when
+/// the test is done with it, and on a failed assertion too, which a [`crate::common::Reaper`] lets
+/// go of as the test unwinds.
+struct Group {
+    child: std::process::Child,
+    /// When the child started, so that a pid the system has given to another process since is
+    /// never signalled ([`crate::common::kill_group_of`]).
+    token: Option<String>,
+}
+
+impl Group {
+    fn new(child: std::process::Child) -> Self {
+        let token = droppen_base::procs::start_token(child.id());
+        Self { child, token }
+    }
+}
+
+impl Drop for Group {
+    fn drop(&mut self) {
+        crate::common::kill_group_of(self.child.id(), self.token.as_deref());
+        let _ = self.child.wait();
+    }
+}
 
 fn code(output: &Output) -> i32 {
     output.status.code().expect("a normal exit, not a signal")
@@ -286,14 +304,16 @@ fn a_plain_serve_still_starts() {
         let file = std::fs::File::create(&log).expect("serve.log");
         let mut command = Command::new(env!("CARGO_BIN_EXE_droppen-server"));
         command.process_group(0);
-        let mut child = invocation
+        let spawned = invocation
             .command(command, &argv)
+            .stdin(Stdio::null())
             .stdout(file.try_clone().expect("log"))
             .stderr(file)
             .spawn()
             .expect("spawn the server binary");
-        drop(child.stdin.take());
-        let _reaper = crate::common::Reaper::watch(Some(child.id()), invocation.home.path(), "probe");
+        // Ends the server however this case ends.
+        let mut group = Group::new(spawned);
+        let _reaper = crate::common::Reaper::watch(Some(group.child.id()), invocation.home.path(), "probe");
         let said = || std::fs::read_to_string(&log).unwrap_or_default();
         let instance = invocation.home.path().join("data/instances/probe");
         let deadline = Instant::now() + Duration::from_secs(60);
@@ -302,18 +322,13 @@ fn a_plain_serve_still_starts() {
             if port.is_some_and(|port| std::net::TcpStream::connect(("127.0.0.1", port)).is_ok()) {
                 break;
             }
-            if let Some(status) = child.try_wait().expect("wait") {
+            if let Some(status) = group.child.try_wait().expect("wait") {
                 panic!("{argv:?} exited ({status}) before listening: {}", said());
             }
             assert!(Instant::now() < deadline, "{argv:?} never listened: {}", said());
             std::thread::sleep(Duration::from_millis(50));
         }
         assert!(instance.join("lock").exists(), "{argv:?} holds its instance");
-
-        // SAFETY: a signal to the process group of the child this test started and has not reaped
-        // yet.
-        unsafe { libc::kill(-(child.id() as libc::pid_t), libc::SIGKILL) };
-        let _ = child.wait();
     }
 }
 
