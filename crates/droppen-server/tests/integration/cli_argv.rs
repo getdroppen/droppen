@@ -726,7 +726,7 @@ fn up_still_supervises_serve() {
     let _reaper = common::Reaper::watch(Some(child.id()), invocation.home.path(), "probe");
     // Declared after the reaper, so dropped before it: a failing assert below stops `up` and its
     // server here, which the reaper, released as the test unwinds, would not.
-    let mut up = StopOnDrop(child);
+    let mut up = StopOnDrop { up: child, home: invocation.home.path().to_path_buf() };
     let port_file = invocation.data().join("instances/probe/server.port");
     let deadline = Instant::now() + Duration::from_secs(60);
     loop {
@@ -734,7 +734,7 @@ fn up_still_supervises_serve() {
         if port.is_some_and(|port| std::net::TcpStream::connect(("127.0.0.1", port)).is_ok()) {
             break;
         }
-        if let Ok(Some(status)) = up.0.try_wait() {
+        if let Ok(Some(status)) = up.up.try_wait() {
             panic!("up exited ({status}) before its server answered: {}", std::fs::read_to_string(&log).unwrap_or_default());
         }
         assert!(Instant::now() < deadline, "no server answered under up: {}", std::fs::read_to_string(&log).unwrap_or_default());
@@ -746,24 +746,27 @@ fn up_still_supervises_serve() {
     assert!(said.contains("[rh-up] supervising `serve`"), "{said}");
 }
 
-/// A running `up`, stopped when it is dropped.
-struct StopOnDrop(std::process::Child);
+/// A running `up` on `home`, stopped when it is dropped, with whatever server it leaves there.
+struct StopOnDrop {
+    up: std::process::Child,
+    home: std::path::PathBuf,
+}
 
 impl StopOnDrop {
     /// SIGTERM, which `up` passes on to its server before it exits, and up to ten seconds for it
-    /// to go; then a SIGKILL, which its server would outlive. Whether it went in time.
+    /// to go; then a SIGKILL. Whether it went in time.
     fn stop(&mut self) -> bool {
-        if self.0.try_wait().ok().flatten().is_some() {
+        if self.up.try_wait().ok().flatten().is_some() {
             return true;
         }
         // SAFETY: a signal to the process this test started and has not reaped, so its pid is
         // still its own.
-        unsafe { libc::kill(self.0.id() as libc::pid_t, libc::SIGTERM) };
+        unsafe { libc::kill(self.up.id() as libc::pid_t, libc::SIGTERM) };
         let deadline = Instant::now() + Duration::from_secs(10);
-        while self.0.try_wait().ok().flatten().is_none() {
+        while self.up.try_wait().ok().flatten().is_none() {
             if Instant::now() > deadline {
-                let _ = self.0.kill();
-                let _ = self.0.wait();
+                let _ = self.up.kill();
+                let _ = self.up.wait();
                 return false;
             }
             std::thread::sleep(Duration::from_millis(50));
@@ -775,5 +778,9 @@ impl StopOnDrop {
 impl Drop for StopOnDrop {
     fn drop(&mut self) {
         self.stop();
+        // A server leads a group of its own, so a SIGKILL to `up`, or an `up` that died before
+        // passing a stop on, leaves it running: ended here by the binary it runs from, under
+        // this home.
+        common::kill_shims_serving(&self.home);
     }
 }
