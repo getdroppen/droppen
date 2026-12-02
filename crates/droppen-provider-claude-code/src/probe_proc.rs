@@ -18,6 +18,7 @@ use std::time::Duration;
 
 use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::process::{Child, Command};
+use tokio::task::{AbortHandle, JoinHandle};
 use tokio::time::Instant;
 
 use droppen_accounts::quota::readings::ProbeLock;
@@ -28,6 +29,9 @@ pub(crate) const EOF_GRACE: Duration = Duration::from_secs(2);
 pub(crate) const TERM_GRACE: Duration = Duration::from_secs(3);
 /// Poll interval while waiting briefly for an interactive probe lock.
 const LOCK_POLL_EVERY: Duration = Duration::from_millis(50);
+/// Upper bound to wait for stdout/stderr drain tasks after the child has
+/// already exited (guards against a grandchild inheriting a pipe fd).
+const PIPE_COLLECT_GRACE: Duration = Duration::from_secs(1);
 
 /// Exit status and bounded stdout/stderr collected from a one-shot CLI run.
 pub(crate) struct BoundedOutput {
@@ -77,6 +81,139 @@ pub(crate) async fn terminate_child(child: &mut Child, eof_grace: Duration, term
     let _ = child.kill().await;
 }
 
+/// Owns a spawned probe child and guarantees graceful shutdown (`EOF → SIGTERM
+/// → SIGKILL`) even when the owning future is cancelled or dropped, keeping
+/// pipe-draining tasks alive and any held [`ProbeLock`] locked until the child
+/// is reaped.
+///
+/// Always spawn the child with `.kill_on_drop(false)` when wrapping it in
+/// `GracefulChild` so Tokio's `Child::drop` cannot bypass the grace period with
+/// an immediate `SIGKILL`.
+pub(crate) struct GracefulChild {
+    child: Option<Child>,
+    eof_grace: Duration,
+    term_grace: Duration,
+    /// Pipe drainers to abort only *after* the child is reaped so writes
+    /// during graceful shutdown never hit `EPIPE`.
+    drains: Vec<AbortHandle>,
+    /// Optional lock held until the child has actually exited.
+    lock: Option<ProbeLock>,
+}
+
+impl GracefulChild {
+    /// Wrap a freshly spawned child (spawned with `kill_on_drop(false)`).
+    pub(crate) fn new(child: Child, eof_grace: Duration, term_grace: Duration) -> Self {
+        Self {
+            child: Some(child),
+            eof_grace,
+            term_grace,
+            drains: Vec::new(),
+            lock: None,
+        }
+    }
+
+    /// Keep a pipe-draining task alive until the child is reaped, then abort
+    /// it in case a grandchild kept the pipe open.
+    pub(crate) fn keep_draining(&mut self, handle: AbortHandle) {
+        self.drains.push(handle);
+    }
+
+    /// Hold `lock` until the child exits cleanly or is reaped.
+    pub(crate) fn hold_lock(&mut self, lock: ProbeLock) {
+        self.lock = Some(lock);
+    }
+
+    /// Borrow the underlying child to take stdio handles before waiting.
+    pub(crate) fn child_mut(&mut self) -> &mut Child {
+        self.child.as_mut().expect("GracefulChild already consumed")
+    }
+
+    /// Wait for the child to exit naturally. On success the guard is disarmed
+    /// so dropping it will neither signal the child nor abort the caller's
+    /// pipe-collection tasks.
+    pub(crate) async fn wait(&mut self) -> io::Result<ExitStatus> {
+        let status = self.child.as_mut().expect("GracefulChild already consumed").wait().await?;
+        self.child = None;
+        self.drains.clear();
+        Ok(status)
+    }
+
+    /// Shut the child down gracefully now, keeping pipe drainers and any held
+    /// lock alive until the process is reaped.
+    pub(crate) async fn terminate(mut self) {
+        if let Some(mut child) = self.child.take() {
+            terminate_child(&mut child, self.eof_grace, self.term_grace).await;
+        }
+        for drain in self.drains.drain(..) {
+            drain.abort();
+        }
+        drop(self.lock.take());
+    }
+
+    /// Close stdin (if still open) and hand graceful shutdown off to a detached
+    /// task that keeps pipe drainers and any held [`ProbeLock`] alive until the
+    /// child is reaped. Lets the caller publish a probe answer immediately
+    /// without waiting out the shutdown grace period.
+    pub(crate) fn terminate_in_background(mut self) -> JoinHandle<()> {
+        let mut child = self.child.take();
+        let eof_grace = self.eof_grace;
+        let term_grace = self.term_grace;
+        let drains = std::mem::take(&mut self.drains);
+        let lock = self.lock.take();
+        if let Some(c) = child.as_mut() {
+            drop(c.stdin.take());
+        }
+        tokio::spawn(async move {
+            if let Some(mut child) = child {
+                terminate_child(&mut child, eof_grace, term_grace).await;
+            }
+            for drain in drains {
+                drain.abort();
+            }
+            drop(lock);
+        })
+    }
+}
+
+impl Drop for GracefulChild {
+    fn drop(&mut self) {
+        let Some(mut child) = self.child.take() else {
+            return;
+        };
+        let drains = std::mem::take(&mut self.drains);
+        let lock = self.lock.take();
+        if matches!(child.try_wait(), Ok(Some(_))) {
+            for drain in drains {
+                drain.abort();
+            }
+            drop(lock);
+            return;
+        }
+        drop(child.stdin.take());
+        let eof_grace = self.eof_grace;
+        let term_grace = self.term_grace;
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            handle.spawn(async move {
+                terminate_child(&mut child, eof_grace, term_grace).await;
+                for drain in drains {
+                    drain.abort();
+                }
+                drop(lock);
+            });
+        } else {
+            // Runtime already gone: still prefer SIGTERM over SIGKILL so a
+            // mid-refresh CLI is not cut off abruptly.
+            if let Some(pid) = child.id() {
+                send_sigterm(pid);
+            }
+            for drain in drains {
+                drain.abort();
+            }
+            drop(lock);
+        }
+    }
+}
+
 /// Read up to `cap` bytes from `reader`, draining any excess so the child never
 /// blocks on a full pipe.
 async fn read_bounded<R: AsyncRead + Unpin>(reader: Option<R>, cap: usize) -> Vec<u8> {
@@ -99,9 +236,23 @@ async fn read_bounded<R: AsyncRead + Unpin>(reader: Option<R>, cap: usize) -> Ve
     kept
 }
 
-/// Run a one-shot `command` with piped stdout/stderr and a timeout that shuts
-/// the child down via `SIGTERM` → grace → `SIGKILL` instead of immediate
-/// `kill_on_drop` `SIGKILL`.
+/// Collect a spawned pipe-reader task once the child has exited, bounding the
+/// wait in case a grandchild inherited the write end.
+async fn collect_pipe(task: JoinHandle<Vec<u8>>) -> Vec<u8> {
+    let abort = task.abort_handle();
+    match tokio::time::timeout(PIPE_COLLECT_GRACE, task).await {
+        Ok(Ok(bytes)) => bytes,
+        Ok(Err(_)) => Vec::new(),
+        Err(_) => {
+            abort.abort();
+            Vec::new()
+        }
+    }
+}
+
+/// Run a one-shot `command` with piped stdout/stderr and a timeout (and
+/// cancellation/drop path) that shuts the child down via `SIGTERM` → grace →
+/// `SIGKILL` while keeping stdout/stderr draining until the child is reaped.
 ///
 /// Returns `Ok(None)` on timeout and `Err` if the child could not be spawned.
 pub(crate) async fn run_output_graceful(command: &mut Command, timeout: Duration, max_output: usize) -> io::Result<Option<BoundedOutput>> {
@@ -109,31 +260,29 @@ pub(crate) async fn run_output_graceful(command: &mut Command, timeout: Duration
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        // Belt-and-braces backstop if the caller's own future is cancelled.
-        .kill_on_drop(true);
+        // Managed by `GracefulChild` so cancellation/drop sends SIGTERM with a
+        // grace window instead of immediate SIGKILL.
+        .kill_on_drop(false);
 
-    let mut child = command.spawn()?;
-    let stdout = child.stdout.take();
-    let stderr = child.stderr.take();
+    let mut guard = GracefulChild::new(command.spawn()?, Duration::ZERO, TERM_GRACE);
+    let stdout_task = tokio::spawn(read_bounded(guard.child_mut().stdout.take(), max_output));
+    let stderr_task = tokio::spawn(read_bounded(guard.child_mut().stderr.take(), max_output));
+    // Keep both pipes draining across timeout/cancellation until the child is
+    // reaped so shutdown writes never hit EPIPE.
+    guard.keep_draining(stdout_task.abort_handle());
+    guard.keep_draining(stderr_task.abort_handle());
 
-    let completed = tokio::time::timeout(timeout, async {
-        let (status, stdout, stderr) = tokio::join!(
-            child.wait(),
-            read_bounded(stdout, max_output),
-            read_bounded(stderr, max_output),
-        );
-        status.map(|status| BoundedOutput { status, stdout, stderr })
-    })
-    .await;
-
-    match completed {
-        Ok(Ok(output)) => Ok(Some(output)),
+    match tokio::time::timeout(timeout, guard.wait()).await {
+        Ok(Ok(status)) => {
+            let (stdout, stderr) = tokio::join!(collect_pipe(stdout_task), collect_pipe(stderr_task));
+            Ok(Some(BoundedOutput { status, stdout, stderr }))
+        }
         Ok(Err(error)) => {
-            terminate_child(&mut child, Duration::ZERO, TERM_GRACE).await;
+            guard.terminate().await;
             Err(error)
         }
         Err(_) => {
-            terminate_child(&mut child, Duration::ZERO, TERM_GRACE).await;
+            guard.terminate().await;
             Ok(None)
         }
     }
@@ -300,5 +449,75 @@ mod tests {
             .expect("lockable");
         releaser.await.expect("join");
         assert!(acquired.is_some(), "acquired once the prior holder released it");
+    }
+
+    /// Cancelling/dropping `run_output_graceful` mid-run (L1: server shutdown,
+    /// self-update, or client disconnect) still gives the child its SIGTERM
+    /// grace window instead of an immediate `kill_on_drop` SIGKILL.
+    #[tokio::test]
+    async fn cancelling_run_output_graceful_terminates_gracefully_instead_of_sigkill() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let ready = dir.path().join("ready.txt");
+        let flushed = dir.path().join("flushed.txt");
+        let mut command = Command::new("/bin/sh");
+        command.args([
+            "-c",
+            r#"trap 'sleep 0.12; echo graceful-drop > "$2"; exit 0' TERM; echo ok > "$1"; while true; do sleep 0.05; done"#,
+            "_",
+            ready.to_str().expect("utf-8"),
+            flushed.to_str().expect("utf-8"),
+        ]);
+
+        let handle = tokio::spawn(async move {
+            let _ = run_output_graceful(&mut command, Duration::from_secs(30), 1024).await;
+        });
+
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while !ready.exists() {
+            assert!(Instant::now() < deadline, "child never installed its TERM trap");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+
+        // Aborting the task drops `run_output_graceful` and its `GracefulChild`.
+        handle.abort();
+        let _ = handle.await;
+
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while !flushed.exists() {
+            assert!(Instant::now() < deadline, "dropped child must still receive SIGTERM grace");
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        }
+        assert_eq!(
+            std::fs::read_to_string(&flushed).expect("flushed on drop").trim(),
+            "graceful-drop"
+        );
+    }
+
+    /// On timeout, stdout and stderr remain drained until the child is reaped
+    /// (L2), so a child that logs during its SIGTERM handler never dies on EPIPE.
+    #[tokio::test]
+    async fn run_output_graceful_keeps_draining_pipes_during_sigterm_shutdown() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let ready = dir.path().join("ready.txt");
+        let flushed = dir.path().join("flushed.txt");
+        let mut command = Command::new("/bin/sh");
+        command.args([
+            "-c",
+            // Writing to stdout and stderr inside the TERM handler fails with
+            // SIGPIPE/EPIPE if the parent already dropped the read ends.
+            r#"trap 'printf "shutting down stdout\n"; printf "shutting down stderr\n" >&2; sleep 0.05; echo no-epipe > "$2"; exit 0' TERM; echo ok > "$1"; while true; do sleep 0.05; done"#,
+            "_",
+            ready.to_str().expect("utf-8"),
+            flushed.to_str().expect("utf-8"),
+        ]);
+
+        let out = run_output_graceful(&mut command, Duration::from_millis(250), 1024)
+            .await
+            .expect("spawned");
+        assert!(out.is_none(), "timed-out run returns None");
+        assert_eq!(
+            std::fs::read_to_string(&flushed).expect("flushed without EPIPE").trim(),
+            "no-epipe"
+        );
     }
 }

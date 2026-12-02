@@ -2605,15 +2605,65 @@ async function auditQuota(theme, view, context) {
     await page.waitForTimeout(100);
 
     const measured = await page.evaluate(() => {
+      const root = document.querySelector("[data-fixture-root]") ?? document.body;
+      const probe = document.body.appendChild(document.createElement("span"));
+      const tokens = new Set(
+        ["bg", "panel", "raised", "hover", "border", "border-strong", "fg", "muted", "faint", "mark", "accent"].map((name) => {
+          probe.style.color = `var(--color-${name})`;
+          return /rgba?\(([\d.]+), ([\d.]+), ([\d.]+)/.exec(getComputedStyle(probe).color)?.slice(1, 4).join(",") ?? "";
+        }),
+      );
+      probe.remove();
+      const gray = (c) => {
+        const m = /rgba?\(([\d.]+), ([\d.]+), ([\d.]+)(?:, ([\d.]+))?\)/.exec(c);
+        if (!m || (m[4] !== undefined && Number(m[4]) === 0)) return true;
+        const [r, g, b] = [Number(m[1]), Number(m[2]), Number(m[3])];
+        return Math.max(r, g, b) - Math.min(r, g, b) < 3 || tokens.has(`${m[1]},${m[2]},${m[3]}`);
+      };
+      const all = [root, ...root.querySelectorAll("*")].filter((e) => {
+        const r = e.getBoundingClientRect();
+        return r.width > 0 && r.height > 0;
+      });
+      const signalled = (e) => Boolean(e.closest("[data-signal],[data-edge],[data-activity],[data-unread],[data-pane-state],[data-diff],[data-allow-color]"));
+      const invalidRadiusShadow = all
+        .filter((e) => !e.closest("[data-shape]") && !(e.tagName === "INPUT" && (e.type === "radio" || e.type === "checkbox")))
+        .map((e) => {
+          const st = getComputedStyle(e);
+          return { tag: e.tagName, text: (e.textContent ?? "").trim().slice(0, 32), radius: st.borderRadius, shadow: st.boxShadow };
+        })
+        .filter((x) => parseFloat(x.radius) > 0 || (x.shadow !== "none" && !/inset/.test(x.shadow) && !/0px 0px 0px 0px/.test(x.shadow)));
+      const invalidBorderW = all
+        .filter((e) => !(e.tagName === "INPUT" && (e.type === "radio" || e.type === "checkbox")))
+        .map((e) => {
+          const st = getComputedStyle(e);
+          const widths = [st.borderTopWidth, st.borderRightWidth, st.borderBottomWidth, st.borderLeftWidth].map((w) => parseFloat(w) || 0);
+          return { tag: e.tagName, maxW: Math.max(...widths), signal: Boolean(e.closest("[data-signal],[data-edge]")) };
+        })
+        .filter((x) => x.maxW > 2 || (x.maxW === 2 && !x.signal));
+      const invalidColor = all
+        .filter((e) => !signalled(e))
+        .filter((e) => {
+          const st = getComputedStyle(e);
+          return !gray(st.color) || !gray(st.backgroundColor) || !gray(st.borderTopColor) || !gray(st.borderLeftColor);
+        })
+        .map((e) => {
+          const st = getComputedStyle(e);
+          return { tag: e.tagName, text: (e.textContent ?? "").trim().slice(0, 32), color: st.color, bg: st.backgroundColor };
+        });
+
       const cards = [...document.querySelectorAll('[data-audit-row="composer-popover"] [data-quota-card]')].map((el) => ({
         role: el.getAttribute("data-quota-card"),
         text: el.textContent ?? "",
+        warnSignals: [...el.querySelectorAll('[data-signal="warn"]')].map((w) => (w.textContent ?? "").trim()),
       }));
       const settingsText = document.querySelector('[data-audit-row="settings-accounts"]')?.textContent ?? "";
       return {
         overflow: { doc: document.documentElement.scrollWidth, win: window.innerWidth },
         cards,
         settingsText,
+        invalidRadiusShadow,
+        invalidBorderW,
+        invalidColor,
       };
     });
     const tag = lang === "en" ? "" : `-${lang}`;
@@ -2622,6 +2672,15 @@ async function auditQuota(theme, view, context) {
 
     if (measured.overflow.doc > measured.overflow.win + 1) {
       fail("quota.overflow", { lang, ...measured.overflow }, "no horizontal overflow");
+    }
+    if (measured.invalidRadiusShadow.length) {
+      fail("quota.radius-shadow", { lang, items: measured.invalidRadiusShadow.slice(0, 5) }, "V1/V2: square corners, no drop shadows");
+    }
+    if (measured.invalidBorderW.length) {
+      fail("quota.border-width", { lang, items: measured.invalidBorderW.slice(0, 5) }, "V3: 1px borders (2px only for signals)");
+    }
+    if (measured.invalidColor.length) {
+      fail("quota.color", { lang, items: measured.invalidColor.slice(0, 5) }, "V4/V5: non-gray colour only inside signal markers");
     }
     if (measured.cards.length !== 5) {
       fail("quota.card-count", { lang, count: measured.cards.length }, "4 synthetic accounts + local login card");
@@ -2633,6 +2692,17 @@ async function auditQuota(theme, view, context) {
     if (firstCard && /usage login expired|用量登录已失效/.test(firstCard.text)) {
       fail("quota.fresh-hides-expired-banner", { lang, text: firstCard.text }, "fresh session reading hides usage login expired on composer card");
     }
+    const deltaCard = measured.cards.find((c) => c.text.includes("Delta"));
+    const expiredRe = lang === "zh-CN" ? /用量登录已失效/ : /usage login expired/;
+    if (!deltaCard || !expiredRe.test(deltaCard.text)) {
+      fail("quota.stale-shows-expired-banner", { lang, deltaCard }, "stale account Delta surfaces the usage login expired banner on composer card");
+    }
+    if (!deltaCard || !deltaCard.warnSignals.some((w) => expiredRe.test(w))) {
+      fail("quota.stale-banner-warn-signal", { lang, deltaCard }, "usage login expired banner carries data-signal=warn");
+    }
+    if (lang === "en" && !/usage login expired · only affects the idle-time fallback/.test(measured.settingsText)) {
+      fail("quota.settings-keeps-idle-notice-en", measured.settingsText, "real Settings AccountRow keeps the faint idle-fallback expired note");
+    }
     if (lang === "zh-CN") {
       const popoverAll = measured.cards.map((c) => c.text).join("\n");
       if (/已过期/.test(popoverAll)) {
@@ -2642,7 +2712,7 @@ async function auditQuota(theme, view, context) {
         fail("quota.zh-cn-stale-present", popoverAll, "zh-CN stale cards show 数据较旧");
       }
       if (!/用量登录已失效 · 仅影响空闲时的兜底刷新/.test(measured.settingsText)) {
-        fail("quota.settings-keeps-idle-notice", measured.settingsText, "Settings keeps the faint idle-fallback expired note");
+        fail("quota.settings-keeps-idle-notice", measured.settingsText, "real Settings AccountRow keeps the faint idle-fallback expired note");
       }
     }
   }

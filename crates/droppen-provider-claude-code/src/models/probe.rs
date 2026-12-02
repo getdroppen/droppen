@@ -45,6 +45,8 @@ use futures_util::future::{BoxFuture, FutureExt, Shared};
 use serde_json::Value;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{ChildStdin, ChildStdout};
+use tokio::sync::oneshot;
+use tokio::task::JoinHandle;
 
 use super::{claude_fallback, ModelInfo, ModelListSource, CLAUDE_DEFAULT_EFFORT};
 use droppen_http::openapi_ext::Nullable;
@@ -213,13 +215,20 @@ fn drop_redundant_default(rows: Vec<ModelInfo>) -> Vec<ModelInfo> {
 /// for as long as the child lives (including its graceful shutdown), and a
 /// login somebody else is probing answers `None` rather than racing them for
 /// the token.
-async fn probe_claude_models(paths: &Paths, config_dir: Option<&Path>) -> Option<Vec<ModelInfo>> {
+async fn probe_claude_models(paths: &Paths, config_dir: Option<&Path>) -> (Option<Vec<ModelInfo>>, Option<JoinHandle<()>>) {
     probe_claude_models_with(Path::new("claude"), paths, config_dir).await
 }
 
 /// Inner body of [`probe_claude_models`], parameterised on `program` so unit
 /// tests can drive a fake CLI directly without mutating process `PATH`.
-async fn probe_claude_models_with(program: &Path, paths: &Paths, config_dir: Option<&Path>) -> Option<Vec<ModelInfo>> {
+///
+/// Returns the parsed models as soon as the `control_response` arrives (or
+/// `PROBE_TIMEOUT` elapses), together with a background handle that finishes
+/// the child's graceful `EOF → SIGTERM → SIGKILL` shutdown while holding its
+/// [`droppen_accounts::quota::readings::ProbeLock`] and draining stdout until
+/// the process is reaped. Callers can publish the models immediately without
+/// waiting out the shutdown grace period.
+async fn probe_claude_models_with(program: &Path, paths: &Paths, config_dir: Option<&Path>) -> (Option<Vec<ModelInfo>>, Option<JoinHandle<()>>) {
     use droppen_accounts::quota::readings::{probe_lock_path, ProbeLock, UsageLogin};
     let lock_path = match config_dir {
         Some(dir) => probe_lock_path(dir),
@@ -228,15 +237,15 @@ async fn probe_claude_models_with(program: &Path, paths: &Paths, config_dir: Opt
             .map(|target| target.lock)
             .unwrap_or_else(|| paths.data_dir().join("local-usage.probe.lock")),
     };
-    let _lock = match ProbeLock::try_acquire(&lock_path) {
+    let lock = match ProbeLock::try_acquire(&lock_path) {
         Ok(Some(lock)) => lock,
         Ok(None) => {
             tracing::debug!("another process is probing this login; the picker keeps what it had");
-            return None;
+            return (None, None);
         }
         Err(error) => {
             tracing::debug!(%error, "cannot take this login's probe lock; not probing it");
-            return None;
+            return (None, None);
         }
     };
     let mut command = tokio::process::Command::new(program);
@@ -248,9 +257,9 @@ async fn probe_claude_models_with(program: &Path, paths: &Paths, config_dir: Opt
         // Nothing here reads stderr, and an unread pipe that fills would wedge
         // the child against a timeout instead of an answer.
         .stderr(Stdio::null())
-        // The belt to the explicit graceful shutdown's braces: a future that is
-        // dropped rather than awaited must not leave a CLI running.
-        .kill_on_drop(true);
+        // Managed by `GracefulChild` so cancellation/drop runs EOF → SIGTERM →
+        // SIGKILL instead of immediate SIGKILL.
+        .kill_on_drop(false);
     // `claude_env` is what strips `CLAUDECODE` and the rest of the harness
     // variables. Without that the CLI refuses to start at all inside a Claude
     // session, which is exactly where a remote-hand server often runs. It also
@@ -265,48 +274,86 @@ async fn probe_claude_models_with(program: &Path, paths: &Paths, config_dir: Opt
     };
     apply_env(&mut command, &env);
 
-    let mut child = match command.spawn() {
+    let child = match command.spawn() {
         Ok(child) => child,
         Err(error) => {
             tracing::debug!(%error, "no claude to ask for a model list");
-            return None;
+            return (None, None);
         }
     };
-    let asked = match (child.stdin.take(), child.stdout.take()) {
-        (Some(stdin), Some(stdout)) => tokio::time::timeout(PROBE_TIMEOUT, ask(stdin, stdout)).await.ok().flatten(),
-        _ => None,
+    let mut guard = crate::probe_proc::GracefulChild::new(child, crate::probe_proc::EOF_GRACE, crate::probe_proc::TERM_GRACE);
+    guard.hold_lock(lock);
+
+    let (tx, rx) = oneshot::channel();
+    if let Some(stdout) = guard.child_mut().stdout.take() {
+        let drain = tokio::spawn(read_and_drain_stdout(stdout, tx));
+        guard.keep_draining(drain.abort_handle());
+    } else {
+        drop(tx);
+    }
+
+    let asked = match guard.child_mut().stdin.take() {
+        Some(stdin) => tokio::time::timeout(PROBE_TIMEOUT, ask(stdin, rx)).await.ok().flatten(),
+        None => None,
     };
-    // `ask` took and dropped `stdin` on the way out (sending EOF). Give the CLI
-    // a clean exit window (EOF → SIGTERM → SIGKILL) while still holding `_lock`
-    // so an in-flight OAuth token refresh finishes writing back to disk instead
-    // of being cut off by an immediate SIGKILL.
-    crate::probe_proc::terminate_child(&mut child, crate::probe_proc::EOF_GRACE, crate::probe_proc::TERM_GRACE).await;
+    // `ask` took and dropped `stdin` on the way out (sending EOF). Hand the
+    // graceful exit window (EOF → SIGTERM → SIGKILL) off to a background task
+    // that keeps draining stdout and keeps `ProbeLock` held until the child is
+    // reaped, so the cold model picker gets its answer immediately.
+    let shutdown = guard.terminate_in_background();
     if asked.is_none() {
         tracing::debug!("the claude model probe answered nothing; the picker falls back to the aliases");
     }
-    asked
+    (asked, Some(shutdown))
 }
 
-/// Write the one request and read until something answers it.
+/// Write the one request and wait for the stdout reader to deliver the
+/// `control_response`.
 ///
-/// `stdin` is held for the whole read rather than dropped after the write: a CLI
-/// whose input closes may decide the conversation is over before it has replied.
-async fn ask(mut stdin: ChildStdin, stdout: ChildStdout) -> Option<Vec<ModelInfo>> {
+/// `stdin` is held for the whole wait rather than dropped after the write: a
+/// CLI whose input closes may decide the conversation is over before it has
+/// replied.
+async fn ask(mut stdin: ChildStdin, rx: oneshot::Receiver<Option<Vec<ModelInfo>>>) -> Option<Vec<ModelInfo>> {
     stdin.write_all(INITIALIZE.as_bytes()).await.ok()?;
     stdin.write_all(b"\n").await.ok()?;
     stdin.flush().await.ok()?;
+    rx.await.ok().flatten()
+}
 
-    let mut lines = BufReader::new(stdout.take(MAX_PROBE_OUTPUT)).lines();
-    // The handshake is chatty and not all of it is JSON, so everything that is
-    // not the answer is skipped rather than treated as a failure.
-    while let Ok(Some(line)) = lines.next_line().await {
-        let Ok(msg) = serde_json::from_str::<Value>(&line) else { continue };
-        if msg.get("type").and_then(Value::as_str) != Some("control_response") {
-            continue;
+/// Parse stdout for the first `control_response` (within `MAX_PROBE_OUTPUT`),
+/// then keep draining stdout to EOF so shutdown writes never hit `EPIPE`.
+async fn read_and_drain_stdout(stdout: ChildStdout, tx: oneshot::Sender<Option<Vec<ModelInfo>>>) {
+    let mut reader = BufReader::new(stdout);
+    let mut tx = Some(tx);
+    let mut read_bytes: u64 = 0;
+    let mut line = String::new();
+
+    while tx.is_some() && read_bytes < MAX_PROBE_OUTPUT {
+        line.clear();
+        match reader.read_line(&mut line).await {
+            Ok(0) | Err(_) => break,
+            Ok(n) => {
+                read_bytes = read_bytes.saturating_add(n as u64);
+                let Ok(msg) = serde_json::from_str::<Value>(line.trim_end()) else {
+                    continue;
+                };
+                if msg.get("type").and_then(Value::as_str) != Some("control_response") {
+                    continue;
+                }
+                if let Some(sender) = tx.take() {
+                    let _ = sender.send(control_response_models(&msg));
+                }
+            }
         }
-        return control_response_models(&msg);
     }
-    None
+    // Signal completion if EOF or byte cap arrived before a control_response.
+    if let Some(sender) = tx.take() {
+        let _ = sender.send(None);
+    }
+    // Keep draining stdout until the child closes it on exit so graceful
+    // shutdown writes never receive EPIPE.
+    let mut discard = [0u8; 8192];
+    while matches!(reader.read(&mut discard).await, Ok(n) if n > 0) {}
 }
 
 // ------------------------------------------------------------------- the cache
@@ -405,7 +452,7 @@ impl ClaudeModelCache {
         let dir: Option<PathBuf> = config_dir.map(Path::to_path_buf);
         let probe_key = key.clone();
         let pending: Pending = async move {
-            let models = probe_claude_models(&cache.paths, dir.as_deref()).await;
+            let (models, _shutdown) = probe_claude_models(&cache.paths, dir.as_deref()).await;
             cache.store(&probe_key, models);
             cache.in_flight.lock().expect("claude model probe poisoned").remove(&probe_key);
         }
@@ -713,8 +760,10 @@ mod tests {
     }
 
     /// `probe_claude_models_with` acquires the local login's `ProbeLock` when
-    /// `config_dir` is `None` (skipping cleanly when held) and shuts the child
-    /// down gracefully via stdin EOF instead of immediate `SIGKILL`.
+    /// `config_dir` is `None` (skipping cleanly when held), publishes the model
+    /// list immediately without waiting for the shutdown grace period (L3),
+    /// keeps stdout drained so shutdown writes never hit EPIPE (L2), and holds
+    /// the lock until the child finishes its graceful EOF exit.
     #[tokio::test]
     async fn local_model_probe_takes_probe_lock_and_exits_gracefully() {
         use std::os::unix::fs::PermissionsExt;
@@ -727,7 +776,7 @@ mod tests {
         let fake = home.path().join("fake-claude.sh");
         let reply = serde_json::to_string(&live_response()).expect("json");
         let script = format!(
-            "#!/bin/sh\necho ran > '{spawned}'\nread _line\nprintf '%s\\n' '{reply}'\ncat >/dev/null\nsleep 0.1\necho clean > '{flushed}'\n",
+            "#!/bin/sh\necho ran > '{spawned}'\nread _line\nprintf '%s\\n' '{reply}'\ncat >/dev/null\nsleep 0.25\nprintf 'post-reply shutdown log\\n'\necho clean > '{flushed}'\n",
             spawned = spawned_marker.display(),
             reply = reply.replace('\'', "'\\''"),
             flushed = flushed_marker.display(),
@@ -739,18 +788,36 @@ mod tests {
         // without spawning the CLI at all.
         let lock_path = UsageLogin::Local.probe_target(&paths).expect("local target").lock;
         let held = ProbeLock::try_acquire(&lock_path).expect("lock").expect("free");
-        assert!(probe_claude_models_with(&fake, &paths, None).await.is_none());
+        let (skipped, shutdown) = probe_claude_models_with(&fake, &paths, None).await;
+        assert!(skipped.is_none());
+        assert!(shutdown.is_none());
         assert!(!spawned_marker.exists(), "must not spawn while local ProbeLock is held");
         drop(held);
 
-        // Once free, it reads the models AND waits for clean exit on stdin EOF
-        // rather than sending immediate SIGKILL.
-        let models = probe_claude_models_with(&fake, &paths, None).await.expect("models");
+        // Once free, it returns the models immediately before the 250ms EOF
+        // flush finishes (L3), keeps ProbeLock held during shutdown, drains
+        // post-reply stdout without EPIPE (L2), and releases the lock once done.
+        let (models, shutdown) = probe_claude_models_with(&fake, &paths, None).await;
+        let models = models.expect("models");
         assert_eq!(models[0].id, "opus[1m]");
+        assert!(
+            !flushed_marker.exists(),
+            "model answer must be returned before waiting out the child's shutdown grace"
+        );
+        assert!(
+            ProbeLock::try_acquire(&lock_path).expect("lockable").is_none(),
+            "ProbeLock must stay held until the child finishes shutting down"
+        );
+
+        shutdown.expect("background shutdown handle").await.expect("join");
         assert_eq!(
             std::fs::read_to_string(&flushed_marker).expect("clean exit marker").trim(),
             "clean",
-            "child must finish exiting cleanly on EOF before lock release"
+            "child must finish exiting cleanly on EOF without EPIPE"
+        );
+        assert!(
+            ProbeLock::try_acquire(&lock_path).expect("lockable").is_some(),
+            "ProbeLock is released once the child is reaped"
         );
     }
 }

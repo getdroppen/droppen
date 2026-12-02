@@ -89,7 +89,7 @@ function AccountLabel({ account }: { account: Account }) {
   );
 }
 
-function AccountRow({
+export function AccountRow({
   account,
   provider,
   radioName,

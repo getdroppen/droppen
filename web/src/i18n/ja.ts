@@ -403,6 +403,7 @@ export const ja: Record<string, string> = {
   "starting the login wizard…": "ログインウィザードを起動中…",
   verify: "確認",
   "not logged in yet — finish the login in the terminal": "まだログインしていません — ターミナルでログインを完了してください",
+  "retrying…": "再試行中…",
   "usage unavailable": "使用状況を取得できません",
   "the last quota probe failed; it will be retried": "直近の残量チェックに失敗しました。のちほど再試行されます",
   stale: "古い値",

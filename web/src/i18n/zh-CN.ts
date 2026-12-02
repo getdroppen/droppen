@@ -403,6 +403,7 @@ export const zhCN: Record<string, string> = {
   "starting the login wizard…": "正在启动登录向导…",
   verify: "验证",
   "not logged in yet — finish the login in the terminal": "尚未登录 —— 请在终端里完成登录",
+  "retrying…": "正在重试…",
   "usage unavailable": "用量不可用",
   "the last quota probe failed; it will be retried": "上次额度探测失败，稍后会重试",
   stale: "数据较旧",

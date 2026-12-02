@@ -497,7 +497,7 @@ export function quotaAge(updatedAt: string | null | undefined, now = Date.now())
   if (!updatedAt) return "unknown";
   const at = new Date(updatedAt).getTime();
   if (Number.isNaN(at)) return "unknown";
-  return now - at > QUOTA_STALE_MS ? "stale" : "fresh";
+  return now - at >= QUOTA_STALE_MS ? "stale" : "fresh";
 }
 
 /**

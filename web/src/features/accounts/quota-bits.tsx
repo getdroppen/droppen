@@ -154,7 +154,10 @@ export function QuotaWindowRow({ w }: { w: QuotaWindow }) {
       */}
       <div className="grid grid-cols-[minmax(0,1.15fr)_auto_minmax(0,1.35fr)] items-baseline gap-x-1.5 font-mono text-2xs leading-4">
         <span className="min-w-0 truncate text-muted">{w.label}</span>
-        <span className={cn("shrink-0 tabular-nums", used >= 80 ? "text-warn-fg" : "text-fg")}>
+        <span
+          data-signal={used >= 80 ? "warn" : undefined}
+          className={cn("shrink-0 tabular-nums", used >= 80 ? "text-warn-fg" : "text-fg")}
+        >
           {Math.round(w.remainingPercent)}% {t("left")}
         </span>
         {w.resetsAt && (
@@ -168,7 +171,7 @@ export function QuotaWindowRow({ w }: { w: QuotaWindow }) {
         )}
       </div>
       <div data-signal="quota" className="mt-0.5 h-1 overflow-hidden bg-border">
-        <div className={cn("h-full rounded", usedTone(used))} style={{ width: `${used}%` }} />
+        <div className={cn("h-full", usedTone(used))} style={{ width: `${used}%` }} />
       </div>
     </div>
   );
@@ -250,7 +253,7 @@ export function QuotaBlock({
         </div>
       )}
       {usageLine === "login_expired" && (
-        <div className="font-mono text-[10px] text-warn-fg">
+        <div data-signal="warn" className="font-mono text-[10px] text-warn-fg">
           {t("usage login expired")}
           {" · "}
           <MachineLink to="/settings" search={agentsSearch("claude")} className="text-accent hover:underline">

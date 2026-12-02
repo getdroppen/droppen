@@ -403,6 +403,7 @@ export const zhTW: Record<string, string> = {
   "starting the login wizard…": "正在啟動登入精靈…",
   verify: "驗證",
   "not logged in yet — finish the login in the terminal": "尚未登入 —— 請在終端機中完成登入",
+  "retrying…": "正在重試…",
   "usage unavailable": "用量無法取得",
   "the last quota probe failed; it will be retried": "上次額度探測失敗，稍後會重試",
   stale: "資料較舊",

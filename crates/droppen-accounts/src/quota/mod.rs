@@ -1081,8 +1081,10 @@ mod tests {
         assert!(target.lock.exists(), "the lock was taken, and the decision asked again under it");
     }
 
-    /// `NotLoggedIn` halts the fallback loop even hours later; `clear_probe_error`
-    /// clears the verdict while keeping any previously stored windows.
+    /// `NotLoggedIn` backs off for 12 hours instead of retrying every 30
+    /// minutes, and eventually becomes due again so a parser fix can self-heal;
+    /// `clear_probe_error` clears the verdict immediately while keeping any
+    /// previously stored windows.
     ///
     /// A newer session reading heals `NotLoggedIn` for `UsageLogin::Local` (same
     /// `~/.claude` credential), but NOT for a stored account (whose sessions run
@@ -1122,6 +1124,24 @@ mod tests {
         let cleared = cache.cached(&account);
         assert_eq!(cleared.error, None);
         assert_eq!(cleared.windows.len(), 2, "windows survive clearing probeError");
+
+        // After the 12-hour backoff elapses, a stale account becomes due again
+        // so a Droppen upgrade fixing a `/usage` parser change can self-heal.
+        let thirteen_hours_ago = now_ms() - 13 * 60 * 60 * 1000;
+        let aged_account = UsageLogin::Account("cccccccc-dddd-eeee-ffff-000000000000".into());
+        let aged_file = aged_account.reading_file(&cache.paths).expect("aged file");
+        readings::update(&aged_file, |shared| {
+            shared.record_probe(
+                UsageProbe {
+                    windows: vec![],
+                    error: Some(QuotaProbeError::NotLoggedIn),
+                    rate_limited: false,
+                },
+                thirteen_hours_ago,
+            );
+        })
+        .expect("written");
+        assert!(cache.fallback_due(&aged_account), "NotLoggedIn becomes due again after 12h backoff");
 
         // On the local login, a newer session reading proves `~/.claude` works again.
         let local_file = UsageLogin::Local.reading_file(&cache.paths).expect("local file");

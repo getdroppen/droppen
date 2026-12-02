@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   accountUsageState,
+  QUOTA_STALE_MS,
   quotaAge,
   quotaDoubt,
   tightestWindow,
@@ -58,6 +59,15 @@ test("quotaAge tells a reading nobody can date apart from a fresh one", () => {
   const now = Date.parse("2024-05-01T12:00:00.000Z");
   assert.equal(quotaAge("2024-05-01T11:58:00.000Z", now), "fresh");
   assert.equal(quotaAge("2024-05-01T11:45:00.000Z", now), "stale");
+  // Fresh means strictly under 10 minutes: 9:59.999 is fresh, 10:00.000 is stale.
+  const justUnder = new Date(now - (QUOTA_STALE_MS - 1)).toISOString();
+  const exactTenMin = new Date(now - QUOTA_STALE_MS).toISOString();
+  assert.equal(quotaAge(justUnder, now), "fresh");
+  assert.equal(quotaAge(exactTenMin, now), "stale");
+  assert.equal(usageNotice("login_expired", justUnder, true, now), "login_expired_idle");
+  assert.equal(usageNotice("login_expired", exactTenMin, true, now), "login_expired");
+  assert.equal(quotaDoubt("login_expired", justUnder, now), null);
+  assert.equal(quotaDoubt("login_expired", exactTenMin, now), "login_expired");
   // No timestamp is not "just now": it is a reading nobody can date.
   assert.equal(quotaAge(null, now), "unknown");
   assert.equal(quotaAge(undefined, now), "unknown");
