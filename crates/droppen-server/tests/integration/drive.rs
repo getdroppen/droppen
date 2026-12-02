@@ -1147,6 +1147,29 @@ async fn with_no_process_the_session_s_own_pick_names_the_long_context_variant()
     probe.stop().await;
 }
 
+/// A peek names the model as the detail does, the long-context marker the
+/// transcript leaves out included: here from the session's own pick.
+#[tokio::test]
+async fn a_peek_names_the_long_context_variant_as_the_detail_does() {
+    let probe = Probe::start().await;
+    seed_a_long_context_turn(&probe);
+    probe
+        .send_ok(
+            "PUT",
+            &format!("/api/composer-prefs/claude/{SESSION_ID}"),
+            json!({"model": "deepseek-v4.1-flash[1m]"}),
+            200,
+        )
+        .await;
+
+    let detail = probe.get_json(&format!("/api/sessions/claude/{SESSION_ID}")).await;
+    assert_eq!(detail["cliChoice"]["model"], "deepseek-v4.1-flash[1m]", "{detail}");
+    let peek = probe.get_json(&format!("/api/sessions/claude/{SESSION_ID}/peek")).await;
+    assert_eq!(peek, json!({"model": "deepseek-v4.1-flash[1m]"}));
+
+    probe.stop().await;
+}
+
 /// With no process and no pick, a session bound to an env account runs the
 /// model the account's block names (`ANTHROPIC_MODEL`), and that is where the
 /// marker comes from.
