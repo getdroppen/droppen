@@ -151,3 +151,23 @@ async fn every_route_the_server_registers_is_classified() {
         assert_eq!(judged, expected, "{method} {sent}");
     }
 }
+
+/// A session's peek reaches exactly as far as its detail, which already
+/// answers more about the session than the peek does: the same class, and the
+/// same answer to a device in every standing.
+#[test]
+fn a_peek_reaches_as_far_as_the_session_detail() {
+    let detail = "/api/sessions/claude/s-1";
+    let peek = "/api/sessions/claude/s-1/peek";
+    assert_eq!(classify("GET", peek), Some(RouteClass::Use));
+    assert_eq!(classify("GET", peek), classify("GET", detail));
+    assert_eq!(classify("HEAD", peek), classify("HEAD", detail));
+    for admin in [true, false] {
+        for view in [View::Fresh, View::Stale, View::Behind, View::Fork] {
+            for controls in [true, false] {
+                let standing = Standing { admin, view, controls };
+                assert_eq!(refusal("GET", peek, standing), refusal("GET", detail, standing), "{admin} {view:?} {controls}");
+            }
+        }
+    }
+}

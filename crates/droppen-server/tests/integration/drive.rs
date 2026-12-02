@@ -774,6 +774,48 @@ async fn an_idle_session_reports_no_injection_at_all() {
     probe.stop().await;
 }
 
+/// A peek at a session this server made names the model and effort its
+/// transcript last ran with, as the detail's `cliChoice` does, and no lineage
+/// for a session nothing started through the agent bus. One found only in the
+/// user's own CLI directory, which the detail reads in full, is not found
+/// here, and neither is one that is nowhere.
+#[tokio::test]
+async fn a_peek_names_what_an_owned_session_runs_on() {
+    let probe = Probe::start().await;
+    let cwd = probe.workspace().to_string_lossy().into_owned();
+    common::seed_transcript(
+        &probe.managed_root(),
+        "-workspace",
+        SESSION_ID,
+        &[
+            json!({
+                "type": "user", "cwd": cwd, "timestamp": "2024-05-01T10:00:00.000Z",
+                "message": {"content": [{"type": "text", "text": "hello"}]},
+            }),
+            json!({
+                "type": "assistant", "cwd": cwd, "timestamp": "2024-05-01T10:00:01.000Z", "effort": "high",
+                "message": {"model": "claude-x", "content": [{"type": "text", "text": "hi"}]},
+            }),
+        ],
+    );
+
+    let detail = probe.get_json(&format!("/api/sessions/claude/{SESSION_ID}")).await;
+    assert_eq!(detail["summary"]["scope"], "owned");
+    let peek = probe.get_json(&format!("/api/sessions/claude/{SESSION_ID}/peek")).await;
+    assert_eq!(peek, json!({"model": detail["cliChoice"]["model"], "effort": detail["cliChoice"]["effort"]}));
+    assert_eq!(peek, json!({"model": "claude-x", "effort": "high"}));
+
+    let external = "bbbbbbbb-2222-4222-8222-bbbbbbbbbbbb";
+    probe.seed_session(&probe.local_root(), external, &probe.workspace());
+    assert_eq!(probe.get(&format!("/api/sessions/claude/{external}")).await.0, 200, "its detail reads it");
+    let (status, body) = probe.get(&format!("/api/sessions/claude/{external}/peek")).await;
+    assert_eq!(status, 404, "{body}");
+    assert_eq!(serde_json::from_str::<Value>(&body).expect("json")["error"], "session not found");
+    assert_eq!(probe.get("/api/sessions/claude/does-not-exist/peek").await.0, 404);
+
+    probe.stop().await;
+}
+
 // --- transcript quality: checklist, context usage, recent directories --------
 
 /// Seed a claude transcript dated `created`, working in `cwd`, whose file mtime
@@ -1101,6 +1143,29 @@ async fn with_no_process_the_session_s_own_pick_names_the_long_context_variant()
         (detail["contextWindow"].as_u64(), detail["cliChoice"]["model"].as_str()),
         (Some(200_000), Some("deepseek-v4.1-flash"))
     );
+
+    probe.stop().await;
+}
+
+/// A peek names the model as the detail does, the long-context marker the
+/// transcript leaves out included: here from the session's own pick.
+#[tokio::test]
+async fn a_peek_names_the_long_context_variant_as_the_detail_does() {
+    let probe = Probe::start().await;
+    seed_a_long_context_turn(&probe);
+    probe
+        .send_ok(
+            "PUT",
+            &format!("/api/composer-prefs/claude/{SESSION_ID}"),
+            json!({"model": "deepseek-v4.1-flash[1m]"}),
+            200,
+        )
+        .await;
+
+    let detail = probe.get_json(&format!("/api/sessions/claude/{SESSION_ID}")).await;
+    assert_eq!(detail["cliChoice"]["model"], "deepseek-v4.1-flash[1m]", "{detail}");
+    let peek = probe.get_json(&format!("/api/sessions/claude/{SESSION_ID}/peek")).await;
+    assert_eq!(peek, json!({"model": "deepseek-v4.1-flash[1m]"}));
 
     probe.stop().await;
 }

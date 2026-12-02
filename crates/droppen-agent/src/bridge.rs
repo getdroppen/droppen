@@ -224,6 +224,7 @@ pub const ROUTES: &[(&str, &str, RouteClass)] = {
         // Sessions and their feeds.
         ("GET", "/api/sessions", Use),
         ("GET", "/api/sessions/{source}/{id}", Use),
+        ("GET", "/api/sessions/{source}/{id}/peek", Use),
         ("GET", "/api/sessions/{source}/{id}/ws", Use),
         ("GET", "/api/settings", Use),
         ("POST", "/api/sessions/{source}/{id}/seen", Use),

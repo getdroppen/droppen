@@ -39,6 +39,10 @@ use super::Drive;
 /// provider of a session's source, whichever it is.
 pub(crate) const SOURCE: Source = Source::Claude;
 
+/// The id prefix of a fake session this server did not make: its row says
+/// `external`, as a transcript found in the user's own CLI directory does.
+pub(crate) const EXTERNAL: &str = "external-";
+
 /// A drive over a fresh instance at `dir`: the fake provider and the fake
 /// reader for [`SOURCE`], the accounts on stand-in logins, and no notify
 /// channel: no notify credential, and spawns decorated with nothing.
@@ -164,7 +168,8 @@ impl droppen_auth::AgentsCredential for NoAgents {
 }
 
 /// The fake reader: a session is its file under `fake-sessions`, found by
-/// id, owned by this server, each line one user's text.
+/// id, owned by this server (unless its id says otherwise: [`EXTERNAL`]),
+/// each line one user's text.
 struct FakeReader {
     /// Whether its parse goes on from the last one ([`drive_resumable`]).
     resumable: bool,
@@ -205,12 +210,14 @@ impl Resumable for FakeReader {
 }
 
 impl FakeReader {
-    /// Session `id`'s row, when its file is there.
+    /// Session `id`'s row, when its file is there: owned, unless `id` starts
+    /// with [`EXTERNAL`].
     fn row(paths: &Paths, id: &str) -> Option<SessionSummary> {
         let file = session_file(paths, id);
         let size = std::fs::metadata(&file).ok()?.len();
+        let scope = if id.starts_with(EXTERNAL) { "external" } else { "owned" };
         let row = serde_json::json!({
-            "pinned": false, "id": id, "source": SOURCE.as_str(), "scope": "owned", "server": "fake", "title": "a fake session",
+            "pinned": false, "id": id, "source": SOURCE.as_str(), "scope": scope, "server": "fake", "title": "a fake session",
             "cwd": "/tmp", "repoKey": null, "gitBranch": null, "updatedAt": "2026-10-10T00:00:00.000Z", "createdAt": "2026-10-10T00:00:00.000Z",
             "sizeBytes": size, "filePath": file.to_string_lossy(), "status": "idle", "activity": "idle", "resident": null,
             "claudeRoot": null, "accountId": null, "attentionAt": null, "unread": false, "unreadCount": 0, "acpAgent": null,

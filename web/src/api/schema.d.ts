@@ -2043,6 +2043,30 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/sessions/{source}/{id}/peek": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Peek at a session
+         * @description What a session runs on and whom it answers to, without its transcript.
+         *
+         *     For a session this server made, with the same reach as the session's
+         *     detail: any login that may read the detail, and the same class for another
+         *     device of the account. Every field is left out when it is not known.
+         */
+        get: operations["session_peek"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/sessions/{source}/{id}/permissions": {
         parameters: {
             query?: never;
@@ -5736,6 +5760,30 @@ export interface components {
             sessions: components["schemas"]["SessionSummary"][];
             /** @description How many sessions matched before the limit was applied. */
             total: number;
+        };
+        /**
+         * @description What `GET /api/sessions/{source}/{id}/peek` answers: each field only when
+         *     it is known.
+         */
+        SessionPeek: {
+            /**
+             * @description The `<source>/<id>` of the session that started this one through the
+             *     agent bus (`start_session`); absent for a session nothing started that
+             *     way.
+             */
+            createdBy?: string;
+            /** @description The reasoning effort it last ran with (`SessionDetail.cliChoice.effort`). */
+            effort?: string;
+            /**
+             * @description The model the session last ran with, named as the session's detail
+             *     names it (`SessionDetail.cliChoice.model`).
+             */
+            model?: string;
+            /**
+             * @description The `<source>/<id>` of the session this one reports back to, beside
+             *     `createdBy`.
+             */
+            reportTo?: string;
         };
         /** @description One tool permission prompt an agent asked, as a session's state carries it. */
         SessionPermission: {
@@ -10851,6 +10899,39 @@ export interface operations {
             };
             /** @description Session cannot accept input right now, belongs to another server (`external_session`), an attachment is not from `/api/uploads` or is no longer on this device (`attachment_missing`), or the `clientMessageId` is still being accepted (`in_progress`) or was used elsewhere (`client_message_id_reused`) */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    session_peek: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Which CLI a session belongs to. */
+                source: components["schemas"]["Source"];
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The model and effort the session last ran with, and the sessions that started it and that it reports to, each when known */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SessionPeek"];
+                };
+            };
+            /** @description Session not found, or not one this server made */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };
