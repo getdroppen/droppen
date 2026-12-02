@@ -868,6 +868,24 @@ test("a receipt's colour is a signal: red for an error, amber for a wait", () =>
   assert.match(receipt("waiting", "waiting_permission", '<waiting-on kind="permission">Bash: ls</waiting-on>'), /data-signal="warn"[^>]*>.*text-warn-fg/s);
 });
 
+test("a receipt names the session its envelope's subject names, never its body's", () => {
+  const body = '<status-receipt>\n<session ref="claude/body-1" name="Other"/>\n<state event="turn_end" status="idle" for="1m"/>\n</status-receipt>';
+  const both = draw(<ItemBlock item={item({ kind: "text", role: "user", text: `${RECEIPT_OPEN("turn_end", "idle")}\n\n${body}\n</cross-session-message>` })} />);
+  assert.match(both, /<a [^>]*href="\/sessions\/claude\/9f2c"[^>]*>@leader<\/a>/, "linked and named by subject and subject-name");
+  assert.doesNotMatch(both, /body-1|Other/);
+  const noSubject = draw(
+    <ItemBlock
+      item={item({
+        kind: "text",
+        role: "user",
+        text: `<cross-session-message from="droppen" from-name="Droppen" kind="status" event="turn_end" status="idle">\n\n${body}\n</cross-session-message>`,
+      })}
+    />,
+  );
+  assert.doesNotMatch(noSubject, /href=|data-session-name/, "without a subject the name is only text");
+  assert.match(visibleText(noSubject), /^Other · idle · 1m$/);
+});
+
 test("a receipt an older server wrote in prose is Droppen's system line too", () => {
   const prose = (event: string, status: string, body: string) =>
     draw(<ItemBlock item={item({ kind: "text", role: "user", text: `${RECEIPT_OPEN(event, status)}\n\n${body}\n</cross-session-message>` })} />);

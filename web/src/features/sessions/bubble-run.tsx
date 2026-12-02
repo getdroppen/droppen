@@ -25,6 +25,13 @@ export const ROLE_STYLE: Record<string, { label: string; className: string }> = 
  * The header wraps instead of eliding, which costs a second line only on a
  * narrow screen showing a long id, and the `title` repeats it for good measure.
  */
+/**
+ * A message head's row: mono, the role tier's 10/14, items on one baseline.
+ * Shared with another session's message (`peer-message.tsx`), whose head is
+ * its sender's name rather than a role, so the two read as one kind of head.
+ */
+export const MESSAGE_HEAD_CLASS = "mb-1 flex flex-wrap items-baseline gap-x-2 gap-y-0.5 font-mono text-[10px] leading-[14px]";
+
 export function MessageHead({
   role,
   model,
@@ -36,7 +43,7 @@ export function MessageHead({
 }) {
   const { t } = useTranslation();
   return (
-    <div className="mb-1 flex flex-wrap items-baseline gap-x-2 gap-y-0.5 font-mono text-[10px] leading-[14px]">
+    <div className={MESSAGE_HEAD_CLASS}>
       <span data-label="" className={cn("label-caps shrink-0 font-semibold", role.className)}>{t(role.label)}</span>
       {model && (
         <span className="min-w-0 break-words text-muted" title={model}>

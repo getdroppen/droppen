@@ -2377,10 +2377,13 @@ async function auditToolUse(theme, view, context) {
  * Messages from other sessions and Droppen's receipts (`?fixture=cross-session`),
  * flat and in bubbles: V1–V5 and no horizontal overflow over the whole
  * transcript, then a sender's card. On a desktop the name is a link, and
- * hovering it or giving it keyboard focus opens its card; on a phone a tap on
- * the name opens it, with the way into the session. Escape closes it either
- * way, and the card stays inside the viewport. Outputs
- * `cross-session-<theme>-<viewport>.png` and `cross-session-card-…`.
+ * hovering it or giving it keyboard focus opens its card, which is named by
+ * its title; a click follows the link. On a phone a tap on the name opens the
+ * card — a dialog named by its title, with the way into the session — and
+ * does not navigate. Escape closes it either way and gives focus back to the
+ * name, and the card stays inside the viewport. A sender the list does not
+ * have says so, and a list that is not live (`&stale=1`) says how current it
+ * is. Outputs `cross-session-<theme>-<viewport>.png` and `cross-session-card-…`.
  */
 async function auditCrossSession(theme, view, context) {
   const page = await context.newPage();
@@ -2454,7 +2457,7 @@ async function auditCrossSession(theme, view, context) {
     if (x.invalidColor.length) fail("cross-session.color", { where, items: x.invalidColor.slice(0, 5) }, "V4/V5: non-gray colour only inside signal markers");
   };
   const card = page.locator("[data-session-card-popup]");
-  const opened = async (what) => {
+  const openedCard = async (what) => {
     try {
       await card.first().waitFor({ state: "visible", timeout: 3000 });
       return true;
@@ -2508,15 +2511,28 @@ async function auditCrossSession(theme, view, context) {
   // The card is measured where a reader meets it: the first message, in a viewport of the device's own height.
   await page.setViewportSize({ width: view.width, height: view.height });
   const name = page.locator('[data-audit-row="peer-flat"] [data-peer-message] [data-session-name]').first();
+  const opened = () => page.evaluate(() => window.__opened ?? []);
+  const named = async (what) => {
+    const role = desktop ? "group" : "dialog";
+    if ((await page.getByRole(role, { name: "Fix the parser's escape handling" }).count()) !== 1) {
+      fail("cross-session.card-name", { what, role }, `the card is a ${role} named by its title`);
+    }
+  };
+  const focusBack = async (what, el) => {
+    if (!(await el.evaluate((e) => e === document.activeElement || e.contains(document.activeElement)))) {
+      fail("cross-session.focus-returns", what, "Escape gives focus back to the name");
+    }
+  };
   await name.scrollIntoViewIfNeeded();
   if (desktop) {
     if ((await name.evaluate((e) => e.tagName)) !== "A" || !(await name.getAttribute("href"))) {
       fail("cross-session.name-is-link", await name.evaluate((e) => e.outerHTML.slice(0, 120)), "a sender's name is a link on a desktop");
     }
     await name.hover();
-    if (await opened("hover")) {
+    if (await openedCard("hover")) {
       const said = await card.first().innerText();
       if (!/claude-opus-5/.test(said) || !/Fix the parser's escape handling/.test(said)) fail("cross-session.card-rows", said, "the card has the list's title and the peek's model");
+      await named("hover");
       await inView("hover");
       v("card", await inspect());
       await cardShot();
@@ -2527,16 +2543,49 @@ async function auditCrossSession(theme, view, context) {
     await page.waitForTimeout(400);
     await page.keyboard.press("Shift");
     await name.focus();
-    if (await opened("focus")) await closedByEscape("focus");
+    if (await openedCard("focus")) {
+      await named("focus");
+      await closedByEscape("focus");
+      await focusBack("focus", name);
+    }
+    // A click follows the link (the view's way of opening a session).
+    await name.click();
+    if (!(await opened()).includes("claude/7d1e")) fail("cross-session.click-opens", await opened(), "a click on the name opens the session");
+    await page.keyboard.press("Escape");
+    await page.mouse.move(view.width - 4, view.height - 4);
+    await page.waitForTimeout(400);
   } else {
     await name.tap();
-    if (await opened("tap")) {
+    if (await openedCard("tap")) {
       if ((await page.locator("[data-session-card-popup] [data-session-open]").count()) === 0) fail("cross-session.tap-open-button", "none", "the tapped card offers the way into the session");
+      if ((await opened()).length) fail("cross-session.tap-stays", await opened(), "a tap opens the card, not the session");
+      await named("tap");
       await inView("tap");
       v("card", await inspect());
       await cardShot();
       await closedByEscape("tap");
+      await focusBack("tap", name);
     }
+  }
+  // A sender the list does not have: shown by its envelope, and saying so.
+  const unlisted = page.locator('[data-audit-row="peer-flat"] [data-peer-message] [data-session-name]').nth(2);
+  await unlisted.scrollIntoViewIfNeeded();
+  if (desktop) await unlisted.hover();
+  else await unlisted.tap();
+  if (await openedCard("unlisted")) {
+    const said = await card.first().innerText();
+    if (!/not in this device's session list/.test(said) || !/uds:\/tmp\/peer-3\.sock/.test(said)) fail("cross-session.unlisted-card", said, "a sender the list does not have is shown by its envelope, and says so");
+    await closedByEscape("unlisted");
+  }
+  // A list that is not live says how current it is.
+  await page.goto(`${base}ui-audit/index.html?fixture=cross-session&style=flat&stale=1&theme=${theme}`);
+  await page.waitForSelector("[data-fixture-root] [data-peer-message]");
+  const staleName = page.locator("[data-peer-message] [data-session-name]").first();
+  if (desktop) await staleName.hover();
+  else await staleName.tap();
+  if (await openedCard("stale")) {
+    if (!/as of /.test(await card.first().innerText())) fail("cross-session.stale-card", await card.first().innerText(), "a card from a list that is not live says how current it is");
+    await closedByEscape("stale");
   }
   await page.close();
 }

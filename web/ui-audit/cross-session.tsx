@@ -154,10 +154,17 @@ const transport: Transport = {
   openSocket: () => ({ readyState: 0, binaryType: "blob", send() {}, close() {}, onopen: null, onmessage: null, onclose: null }),
 } as unknown as Transport;
 
-/** A link opens nothing here: the fixture is one page. */
+/**
+ * A link opens nothing here — the fixture is one page — but what it would
+ * have opened is kept on `window.__opened`, so the audit can tell a tap that
+ * opened the card from one that navigated.
+ */
 const NAV: OpenSessionNav = {
   href: (source, id) => `/sessions/${source}/${id}`,
-  open: () => undefined,
+  open: (source, id) => {
+    const page = window as unknown as { __opened?: string[] };
+    page.__opened = [...(page.__opened ?? []), `${source}/${id}`];
+  },
 };
 
 /** The rows as the session view chunks them, flat. */

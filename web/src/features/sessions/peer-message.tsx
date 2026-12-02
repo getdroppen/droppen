@@ -8,17 +8,18 @@
  * about that session comes from this device's session list and its peek
  * (`GET /api/sessions/{source}/{id}/peek`), never from the message.
  */
+import { Popover } from "@base-ui/react/popover";
 import { PreviewCard } from "@base-ui/react/preview-card";
 import { useQuery } from "@tanstack/react-query";
-import { useCallback, useContext, useMemo, type MouseEvent, type ReactNode } from "react";
+import { useCallback, useContext, useId, useMemo, useState, type MouseEvent, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { useMediaQuery } from "usehooks-ts";
 import type { components } from "@/api/schema";
 import { feedRow, useFeedConnected, useFeedSettings, useGlobalFeedSelector, type GlobalFeedState } from "@/app/global-feed";
 import { Markdown } from "@/components/markdown";
 import { SourceIcon } from "@/components/source-icon";
-import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { ActivityChipView } from "@/features/sessions/attention-badges";
+import { MESSAGE_HEAD_CLASS } from "@/features/sessions/bubble-run";
 import {
   sessionTargetOf,
   statusReceiptFacts,
@@ -69,6 +70,11 @@ function hrefOf(nav: OpenSessionNav | null, target: SessionTarget): string {
  * with the way into the session on it; and a name no session of this device
  * answers to (another sender's own form) has nothing to follow, so its name
  * opens the card everywhere.
+ *
+ * Either card is named by its title for assistive technology. The hover card
+ * is a supplement — the link itself opens the session — so it takes no focus;
+ * while it is open the link is described by it, so its facts can be read out
+ * from the link.
  */
 export function SessionName({
   target,
@@ -86,14 +92,19 @@ export function SessionName({
 }) {
   const nav = useContext(OpenSessionContext);
   const coarse = useMediaQuery("(pointer: coarse)", { defaultValue: false, initializeWithValue: false });
+  const [open, setOpen] = useState(false);
+  const titleId = useId();
+  const cardId = useId();
+  const card = <SessionCard target={target} label={label} envelopeRef={envelopeRef} titleId={titleId} cardId={cardId} />;
   if (target && !coarse) {
     return (
-      <PreviewCard.Root>
+      <PreviewCard.Root open={open} onOpenChange={setOpen}>
         <PreviewCard.Trigger
           href={hrefOf(nav, target)}
           delay={400}
           closeDelay={200}
           onClick={followWith(nav, target)}
+          aria-describedby={open ? cardId : undefined}
           data-session-name=""
           className={cn(NAME_CLASS, className)}
         >
@@ -101,8 +112,8 @@ export function SessionName({
         </PreviewCard.Trigger>
         <PreviewCard.Portal>
           <PreviewCard.Positioner side="bottom" align="start" sideOffset={4} className="z-50 outline-none">
-            <PreviewCard.Popup data-session-card-popup="" className={CARD_POPUP}>
-              <SessionCard target={target} label={label} envelopeRef={envelopeRef} />
+            <PreviewCard.Popup role="group" aria-labelledby={titleId} data-session-card-popup="" className={CARD_POPUP}>
+              {card}
             </PreviewCard.Popup>
           </PreviewCard.Positioner>
         </PreviewCard.Portal>
@@ -110,21 +121,24 @@ export function SessionName({
     );
   }
   return (
-    <Popover>
-      <PopoverTrigger
+    <Popover.Root open={open} onOpenChange={setOpen}>
+      <Popover.Trigger
         openOnHover={!coarse}
         delay={400}
         data-session-name=""
         className={cn(NAME_CLASS, "cursor-pointer text-left", className)}
       >
         {label}
-      </PopoverTrigger>
-      <PopoverContent side="bottom" className="w-72 max-w-[calc(100vw-2rem)]">
-        <div data-session-card-popup="">
-          <SessionCard target={target} label={label} envelopeRef={envelopeRef} />
-        </div>
-      </PopoverContent>
-    </Popover>
+      </Popover.Trigger>
+      <Popover.Portal>
+        <Popover.Positioner side="bottom" align="start" sideOffset={4} className="z-50 outline-none">
+          {/* A dialog, as Base UI makes every popover, named by the card's title. */}
+          <Popover.Popup aria-labelledby={titleId} data-session-card-popup="" className={CARD_POPUP}>
+            {card}
+          </Popover.Popup>
+        </Popover.Positioner>
+      </Popover.Portal>
+    </Popover.Root>
   );
 }
 
@@ -168,7 +182,19 @@ function useTitleOf(ref: string | null | undefined): string | undefined {
 }
 
 /** The card about `target`, from the list and the peek; see {@link SessionCardView}. */
-function SessionCard({ target, label, envelopeRef }: { target: SessionTarget | null; label: string; envelopeRef: string | null }) {
+function SessionCard({
+  target,
+  label,
+  envelopeRef,
+  titleId,
+  cardId,
+}: {
+  target: SessionTarget | null;
+  label: string;
+  envelopeRef: string | null;
+  titleId?: string;
+  cardId?: string;
+}) {
   const { t, i18n } = useTranslation();
   const machine = useMachine();
   const nav = useContext(OpenSessionContext);
@@ -195,7 +221,7 @@ function SessionCard({ target, label, envelopeRef }: { target: SessionTarget | n
       href={hrefOf(nav, target)}
       onClick={followWith(nav, target)}
       data-session-open=""
-      className="flex h-7 items-center self-start border border-border-strong px-2.5 text-xs font-medium text-fg hover:bg-hover"
+      className="flex h-7 items-center self-start border border-border-strong px-2.5 text-xs font-medium text-fg hover:bg-hover pointer-coarse:h-9"
     >
       {t("open session")}
     </a>
@@ -212,6 +238,8 @@ function SessionCard({ target, label, envelopeRef }: { target: SessionTarget | n
       homeDir={homeDir}
       staleNote={staleNote}
       open={open}
+      titleId={titleId}
+      cardId={cardId}
     />
   );
 }
@@ -241,6 +269,8 @@ export function SessionCardView({
   homeDir = "",
   staleNote,
   open,
+  titleId,
+  cardId,
 }: {
   label: string;
   envelopeRef: string | null;
@@ -252,6 +282,10 @@ export function SessionCardView({
   homeDir?: string;
   staleNote: string | null;
   open: ReactNode;
+  /** The id of its title, which names the popup it is drawn in. */
+  titleId?: string;
+  /** The id of the card, which describes the link it hangs from. */
+  cardId?: string;
 }) {
   const { t } = useTranslation();
   const source = row ? (row.source === "acp" && row.acpAgent ? `acp/${row.acpAgent}` : row.source) : (target?.source ?? null);
@@ -264,9 +298,9 @@ export function SessionCardView({
   if (reportTo) facts.push([t("reports to"), lineageName(reportTo), reportTo.ref]);
   if (row?.updatedAt) facts.push([t("updated"), formatRelative(row.updatedAt), formatExactTime(row.updatedAt)]);
   return (
-    <div data-session-card={row ? "listed" : "unlisted"} className="flex min-w-0 flex-col gap-2">
+    <div id={cardId} data-session-card={row ? "listed" : "unlisted"} className="flex min-w-0 flex-col gap-2">
       <div className="min-w-0">
-        <div className="line-clamp-2 text-xs font-semibold break-words text-fg" title={row?.title ?? label}>
+        <div id={titleId} className="line-clamp-2 text-xs font-semibold break-words text-fg" title={row?.title ?? label}>
           {row?.title ?? label}
         </div>
         <div className="mt-1 flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 font-mono text-2xs text-muted">
@@ -327,9 +361,10 @@ export function PeerMessageRow({ item, message, inBubble }: { item: TranscriptIt
   const source = target ? (target.source === "acp" && acpAgent ? `acp/${acpAgent}` : target.source) : null;
   return (
     <div data-peer-message="" className={inBubble ? "py-1" : "border-b border-border px-4 pt-2 pb-2.5"}>
-      <div data-peer-head="" className="mb-1 flex flex-wrap items-baseline gap-x-2 gap-y-0.5 font-mono text-2xs leading-4">
-        <span className="flex min-w-0 items-center gap-1">
-          {target && <SourceIcon source={target.source} acpAgent={acpAgent} className="size-3 shrink-0 text-muted" />}
+      <div data-peer-head="" className={MESSAGE_HEAD_CLASS}>
+        {/* On the head's baseline: the name's, with the mark centred beside it. */}
+        <span className="inline-flex min-w-0 items-baseline gap-1">
+          {target && <SourceIcon source={target.source} acpAgent={acpAgent} className="size-3 shrink-0 self-center text-muted" />}
           <SessionName target={target} label={label} envelopeRef={message.ref} className="font-semibold" />
         </span>
         {source && <span className="shrink-0 text-muted">{source}</span>}
@@ -344,9 +379,10 @@ export function PeerMessageRow({ item, message, inBubble }: { item: TranscriptIt
  * A status receipt as Droppen's own system line rather than its XML: who, in
  * what state and for how long, what it is waiting on or stopped by, and the
  * first line it last said, in at most two lines. The session it is about is
- * named by a link to it, with its card. Colour only for state: an error or a
- * lost process in red, a wait or a loop limit in amber, the rest as quiet as
- * any system line.
+ * named by a link to it, with its card — the session the envelope's `subject`
+ * names, by the name it gives it, never the body's: without a `subject` the
+ * name is only text. Colour only for state: an error or a lost process in
+ * red, a wait or a loop limit in amber, the rest as quiet as any system line.
  */
 export function PeerReceiptLine({
   receipt,
@@ -360,9 +396,9 @@ export function PeerReceiptLine({
 }) {
   const { t } = useTranslation();
   const [, ...rest] = statusReceiptFacts(receipt, (key, values) => t(key, values));
-  const ref = subject?.ref ?? receipt.session.ref;
+  const ref = subject?.ref ?? null;
   const target = useMemo(() => sessionTargetOf(ref), [ref]);
-  const name = receipt.session.name ?? receipt.session.ref;
+  const name = subject ? (subject.name ?? subject.ref) : (receipt.session.name ?? receipt.session.ref);
   const last = receipt.lastLine?.text ? `${receipt.lastLine.text}${receipt.lastLine.truncated ? "…" : ""}` : null;
   const signal =
     receipt.event === "error" || receipt.event === "exit"
@@ -375,7 +411,8 @@ export function PeerReceiptLine({
   return (
     <div data-status-receipt="" data-signal={signal} className={rowClass}>
       <span className={cn("line-clamp-2 font-mono text-2xs break-words", tone)}>
-        <SessionName target={target} label={name} envelopeRef={ref} className={tone} />
+        {/* The ring drawn inside the name: the clamp's overflow would cut one outside it. */}
+        {subject ? <SessionName target={target} label={name} envelopeRef={ref} className={cn(tone, "focus-visible:-outline-offset-2")} /> : name}
         {after ? ` · ${after}` : ""}
         {last ? ` — ${last}` : ""}
       </span>
