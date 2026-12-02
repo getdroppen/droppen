@@ -456,7 +456,11 @@ impl QuotaCache {
         let throttles = self.throttles.lock().expect("quota throttles poisoned");
         let mut shared = readings::load(&path);
         if let Some(throttle) = throttles.get(login) {
-            shared.merge_stored(throttle.pending());
+            let pending = throttle.pending();
+            shared.merge_stored(pending);
+            if *login == UsageLogin::Local {
+                shared.heal_not_logged_in_if_newer(pending);
+            }
         }
         shared
     }
@@ -464,6 +468,19 @@ impl QuotaCache {
     /// What is known of a login right now; never spawns anything, never waits.
     pub fn cached(&self, login: &UsageLogin) -> UsageReading {
         UsageReading::from_shared(&self.shared(login))
+    }
+
+    /// Forget any remembered fallback-probe failure for `login` (for instance
+    /// after `verify_usage_login` confirms a live login), keeping any stored
+    /// windows intact.
+    pub fn clear_probe_error(&self, login: &UsageLogin) {
+        let Some(path) = login.reading_file(&self.paths) else { return };
+        if !path.exists() {
+            return;
+        }
+        if let Err(error) = readings::update(&path, |shared| shared.clear_probe_error()) {
+            tracing::warn!(login = ?login, %error, "quota: cannot clear a probe error");
+        }
     }
 
     // ------------------------------------------------------ session readings
@@ -502,7 +519,12 @@ impl QuotaCache {
     /// Merge session windows into a login's file. A failure is logged and the
     /// windows are gone: the next event, seconds away, carries newer ones.
     fn write_session(path: &Path, login: &UsageLogin, windows: &[readings::StoredWindow]) {
-        if let Err(error) = readings::update(path, |shared| shared.merge_stored(windows)) {
+        if let Err(error) = readings::update(path, |shared| {
+            shared.merge_stored(windows);
+            if *login == UsageLogin::Local {
+                shared.heal_not_logged_in_if_newer(windows);
+            }
+        }) {
             tracing::warn!(login = ?login, %error, "quota: cannot write a session reading");
         }
     }
@@ -1057,6 +1079,86 @@ mod tests {
         cache.probe(&login, &target).await;
         assert_eq!(std::fs::read(&target.reading_file).expect("file"), before);
         assert!(target.lock.exists(), "the lock was taken, and the decision asked again under it");
+    }
+
+    /// `NotLoggedIn` backs off for 12 hours instead of retrying every 30
+    /// minutes, and eventually becomes due again so a parser fix can self-heal;
+    /// `clear_probe_error` clears the verdict immediately while keeping any
+    /// previously stored windows.
+    ///
+    /// A newer session reading heals `NotLoggedIn` for `UsageLogin::Local` (same
+    /// `~/.claude` credential), but NOT for a stored account (whose sessions run
+    /// on a `setup-token` rather than the `/usage` login).
+    #[test]
+    fn not_logged_in_stops_retries_until_cleared_or_healed_on_local() {
+        let home = tempfile::tempdir().expect("tempdir");
+        let cache = cache_in(home.path());
+        let account = UsageLogin::Account(ACCOUNT.into());
+        let account_file = account.reading_file(&cache.paths).expect("account file");
+        let hours_ago = now_ms() - 4 * 60 * 60 * 1000;
+
+        readings::update(&account_file, |shared| {
+            shared.merge(allowed_windows(), hours_ago - 60_000, QuotaReadingSource::Session);
+            shared.record_probe(
+                UsageProbe {
+                    windows: vec![],
+                    error: Some(QuotaProbeError::NotLoggedIn),
+                    rate_limited: false,
+                },
+                hours_ago,
+            );
+        })
+        .expect("written");
+
+        assert!(!cache.fallback_due(&account), "NotLoggedIn stops the 30-minute retry loop");
+        assert_eq!(cache.cached(&account).error, Some(QuotaProbeError::NotLoggedIn));
+
+        // A fresh session reading on the stored account uses setup-token, so it
+        // updates the windows without claiming the /usage login healed.
+        cache.ingest_session(account.clone(), allowed_windows());
+        assert_eq!(cache.cached(&account).error, Some(QuotaProbeError::NotLoggedIn));
+        assert!(!cache.fallback_due(&account));
+
+        // Re-verifying the usage login clears the error while keeping the windows.
+        cache.clear_probe_error(&account);
+        let cleared = cache.cached(&account);
+        assert_eq!(cleared.error, None);
+        assert_eq!(cleared.windows.len(), 2, "windows survive clearing probeError");
+
+        // After the 12-hour backoff elapses, a stale account becomes due again
+        // so a Droppen upgrade fixing a `/usage` parser change can self-heal.
+        let thirteen_hours_ago = now_ms() - 13 * 60 * 60 * 1000;
+        let aged_account = UsageLogin::Account("cccccccc-dddd-eeee-ffff-000000000000".into());
+        let aged_file = aged_account.reading_file(&cache.paths).expect("aged file");
+        readings::update(&aged_file, |shared| {
+            shared.record_probe(
+                UsageProbe {
+                    windows: vec![],
+                    error: Some(QuotaProbeError::NotLoggedIn),
+                    rate_limited: false,
+                },
+                thirteen_hours_ago,
+            );
+        })
+        .expect("written");
+        assert!(cache.fallback_due(&aged_account), "NotLoggedIn becomes due again after 12h backoff");
+
+        // On the local login, a newer session reading proves `~/.claude` works again.
+        let local_file = UsageLogin::Local.reading_file(&cache.paths).expect("local file");
+        readings::update(&local_file, |shared| {
+            shared.record_probe(
+                UsageProbe {
+                    windows: vec![],
+                    error: Some(QuotaProbeError::NotLoggedIn),
+                    rate_limited: false,
+                },
+                hours_ago,
+            );
+        })
+        .expect("written");
+        assert!(!cache.fallback_due(&UsageLogin::Local));
+        cache.ingest_session(UsageLogin::Local, allowed_windows());
+        assert_eq!(cache.cached(&UsageLogin::Local).error, None, "local session heals local NotLoggedIn");
     }
 
     // --------------------------------------------------------- the codex cache

@@ -20,8 +20,8 @@ use droppen_instance::paths::ClaudeRoot;
 /// probe out of the session list.
 const USAGE_ARGS: [&str; 5] = ["-p", "/usage", "--output-format", "json", "--no-session-persistence"];
 const USAGE_TIMEOUT: Duration = Duration::from_secs(20);
-/// The most of a probe's stdout, or stderr, that is judged; `output()` has
-/// already read both in full.
+/// The most of a probe's stdout, or stderr, that is judged; excess bytes are
+/// drained so the child never blocks on a full pipe.
 const MAX_PROBE_OUTPUT: usize = 1024 * 1024;
 
 /// Which login a session's reading belongs to.
@@ -244,14 +244,18 @@ pub(crate) trait ClaudeUsageProbeExt {
 
 impl ClaudeUsageProbeExt for ProbeRoots {
     async fn claude_usage(&self, config_dir: Option<&Path>) -> UsageProbe {
-    let mut command = tokio::process::Command::new("claude");
+        claude_usage_with(self, Path::new("claude"), config_dir, USAGE_TIMEOUT).await
+    }
+}
+
+/// Inner body of [`ClaudeUsageProbeExt::claude_usage`], parameterised on
+/// `program` and `timeout` so unit tests can exercise timeout graceful shutdown
+/// without spawning the real CLI.
+async fn claude_usage_with(roots: &ProbeRoots, program: &Path, config_dir: Option<&Path>, timeout: Duration) -> UsageProbe {
+    let mut command = tokio::process::Command::new(program);
     command
         .args(USAGE_ARGS)
-        .current_dir(config_dir.map(Path::to_path_buf).unwrap_or_else(|| self.home().to_path_buf()))
-        .stdin(std::process::Stdio::null())
-        // A timed-out probe that kept running would also break the one-at-a-time
-        // rule: the next queued probe would start beside it.
-        .kill_on_drop(true);
+        .current_dir(config_dir.map(Path::to_path_buf).unwrap_or_else(|| roots.home().to_path_buf()));
 
     let env = match config_dir {
         Some(dir) => claude_env([
@@ -263,9 +267,10 @@ impl ClaudeUsageProbeExt for ProbeRoots {
     apply_env(&mut command, &env);
 
     // Non-zero exit, timeout, or no CLI at all: the login may be perfectly fine,
-    // so this must not read as "you need to log in again". A timeout has no
-    // output to read, so it cannot be a 429 as far as this can tell.
-    let Ok(Ok(output)) = tokio::time::timeout(USAGE_TIMEOUT, command.output()).await else {
+    // so this must not read as "you need to log in again". A timeout runs
+    // SIGTERM → grace → SIGKILL so a CLI that was mid-refresh can finish
+    // writing back its credentials before exiting.
+    let Ok(Some(output)) = crate::probe_proc::run_output_graceful(&mut command, timeout, MAX_PROBE_OUTPUT).await else {
         return UsageProbe {
             windows: vec![],
             error: Some(QuotaProbeError::ProbeFailed),
@@ -273,8 +278,8 @@ impl ClaudeUsageProbeExt for ProbeRoots {
         };
     };
 
-    let stdout = String::from_utf8_lossy(&output.stdout[..output.stdout.len().min(MAX_PROBE_OUTPUT)]).into_owned();
-    let stderr = String::from_utf8_lossy(&output.stderr[..output.stderr.len().min(MAX_PROBE_OUTPUT)]).into_owned();
+    let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
     let rate_limited = stdout.is_rate_limited() || stderr.is_rate_limited();
 
     if !output.status.success() {
@@ -300,19 +305,18 @@ impl ClaudeUsageProbeExt for ProbeRoots {
             rate_limited: false,
         };
     }
-        UsageProbe {
-            windows,
-            // A 429 says the reading did not happen; only silence with no such
-            // marker says there is nobody logged in. Getting this the wrong way
-            // round would send a perfectly good account back through `auth
-            // login`.
-            error: Some(if rate_limited {
-                QuotaProbeError::ProbeFailed
-            } else {
-                QuotaProbeError::NotLoggedIn
-            }),
-            rate_limited,
-        }
+    UsageProbe {
+        windows,
+        // A 429 says the reading did not happen; only silence with no such
+        // marker says there is nobody logged in. Getting this the wrong way
+        // round would send a perfectly good account back through `auth
+        // login`.
+        error: Some(if rate_limited {
+            QuotaProbeError::ProbeFailed
+        } else {
+            QuotaProbeError::NotLoggedIn
+        }),
+        rate_limited,
     }
 }
 
@@ -596,5 +600,32 @@ mod tests {
         );
         assert!(parse_claude_usage(text, NOW_MS).is_empty());
         assert!(!text.is_rate_limited(), "an unauthenticated probe is not a rate-limited one");
+    }
+
+    /// A timed-out `/usage` probe sends `SIGTERM` and grants a grace window
+    /// before `SIGKILL`, rather than dropping `Command::output()` straight into
+    /// `SIGKILL` mid-refresh.
+    #[tokio::test]
+    async fn a_timed_out_usage_probe_exits_gracefully_with_sigterm() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let home = tempfile::tempdir().expect("tempdir");
+        let flushed = home.path().join("flushed.txt");
+        let fake = home.path().join("fake-claude-usage.sh");
+        let script = format!(
+            "#!/bin/sh\ntrap 'sleep 0.1; echo saved > \"{flushed}\"; exit 0' TERM\nwhile true; do sleep 0.05; done\n",
+            flushed = flushed.display(),
+        );
+        std::fs::write(&fake, script).expect("write script");
+        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+
+        let roots = ProbeRoots::of(&droppen_instance::paths::Paths::new(home.path().to_path_buf()));
+        let result = claude_usage_with(&roots, &fake, None, Duration::from_millis(250)).await;
+        assert_eq!(result.error, Some(QuotaProbeError::ProbeFailed));
+        assert!(result.windows.is_empty());
+        assert_eq!(
+            std::fs::read_to_string(&flushed).expect("SIGTERM flush marker").trim(),
+            "saved"
+        );
     }
 }

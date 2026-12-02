@@ -56,13 +56,23 @@ use crate::store::{account_dir_in, usage_config_dir_in};
 use droppen_http::openapi_ext::{Nullable, Optional};
 use droppen_instance::paths::Paths;
 
-/// How long after a failed probe — `not_logged_in` or `probe_failed` — the
-/// fallback leaves that login alone.
+/// How long after a transient probe failure (`probe_failed`) the fallback
+/// leaves that login alone.
 ///
-/// A dead login does not come back by being asked again, and every ask is a CLI
-/// startup against it; half an hour matches [`RATE_LIMIT_BACKOFF`], so every
-/// failure costs the same two probes an hour.
+/// Half an hour matches [`RATE_LIMIT_BACKOFF`], so every transient failure
+/// costs at most two probes an hour.
 pub const PROBE_FAILURE_BACKOFF: Duration = Duration::from_secs(30 * 60);
+/// How long after a `not_logged_in` verdict the fallback leaves that login
+/// alone before trying once more.
+///
+/// Twelve hours stops the 30-minute retry loop (at most two probes a day while
+/// idle) without permanently bricking accounts across upgrades if a CLI
+/// `/usage` output format change ever produces a false `not_logged_in`
+/// (remember `claude auth status --json` checks local token presence only and
+/// cannot tell a revoked refresh token from a live one). Re-verifying the
+/// login clears the error immediately, and a newer local session heals
+/// [`UsageLogin::Local`] immediately.
+pub const NOT_LOGGED_IN_BACKOFF: Duration = Duration::from_secs(12 * 60 * 60);
 /// How old a login's newest window may get before the fallback probe runs, unless
 /// `DROPPEN_USAGE_FALLBACK_MS` says otherwise.
 pub const DEFAULT_FALLBACK_AFTER: Duration = Duration::from_secs(15 * 60);
@@ -242,7 +252,8 @@ pub struct SharedReading {
 pub enum Fallback {
     /// The newest window is recent enough.
     Fresh,
-    /// A probe failed recently; leave the login alone until this instant.
+    /// A probe failed recently (or reported `not_logged_in`); leave the login
+    /// alone until this instant.
     BackingOff {
         /// Epoch milliseconds.
         until_ms: i64,
@@ -262,6 +273,30 @@ impl SharedReading {
         merge_into(&mut self.windows, windows.iter().cloned());
     }
 
+    /// Forget a remembered probe failure, keeping any stored windows.
+    pub fn clear_probe_error(&mut self) {
+        self.probe_error = None;
+        self.probe_error_at_ms = None;
+        self.probe_rate_limited = false;
+    }
+
+    /// Clear a remembered [`QuotaProbeError::NotLoggedIn`] verdict when a newer
+    /// session reading proves the same login is signed in again.
+    ///
+    /// Only valid for logins whose sessions and `/usage` probe share one
+    /// credential ([`UsageLogin::Local`]): stored accounts run sessions on a
+    /// long-lived `setup-token` while `/usage` uses a separate OAuth config dir.
+    pub fn heal_not_logged_in_if_newer(&mut self, windows: &[StoredWindow]) {
+        if self.probe_error != Some(QuotaProbeError::NotLoggedIn) {
+            return;
+        }
+        let newest_in = windows.iter().map(|w| w.read_at_ms).max();
+        let failed_at = self.probe_error_at_ms.unwrap_or(i64::MIN);
+        if newest_in.is_some_and(|at| at > failed_at) {
+            self.clear_probe_error();
+        }
+    }
+
     /// Record a finished probe: its windows when it read some, its verdict when
     /// it did not — and in that case the windows already held stay, so a failure
     /// never blanks the panel.
@@ -270,9 +305,7 @@ impl SharedReading {
         match probe.error {
             None => {
                 self.merge(probe.windows, at_ms, QuotaReadingSource::Probe);
-                self.probe_error = None;
-                self.probe_error_at_ms = None;
-                self.probe_rate_limited = false;
+                self.clear_probe_error();
             }
             Some(error) => {
                 self.probe_error = Some(error);
@@ -289,14 +322,19 @@ impl SharedReading {
 
     /// Whether the fallback probe should run now.
     ///
-    /// A recent failure wins over staleness: a login whose probe just failed is
-    /// by definition stale, and asking again is exactly the loop to avoid.
+    /// A `NotLoggedIn` verdict backs off for [`NOT_LOGGED_IN_BACKOFF`] (12 h)
+    /// — stopping the 30-minute retry loop while still self-healing after an
+    /// upgrade if a `/usage` format change ever misclassified a live login.
+    /// Re-verifying the login (or, for the local login, a newer session
+    /// reading) clears it immediately. A transient failure (`ProbeFailed` /
+    /// 429) backs off for [`PROBE_FAILURE_BACKOFF`] or [`RATE_LIMIT_BACKOFF`],
+    /// winning over staleness so a failing probe is not hammered.
     pub fn fallback(&self, now_ms: i64, fallback_after: Duration) -> Fallback {
-        if let (Some(_), Some(at)) = (self.probe_error, self.probe_error_at_ms) {
-            let backoff = if self.probe_rate_limited {
-                RATE_LIMIT_BACKOFF
-            } else {
-                PROBE_FAILURE_BACKOFF
+        if let (Some(error), Some(at)) = (self.probe_error, self.probe_error_at_ms) {
+            let backoff = match error {
+                QuotaProbeError::NotLoggedIn => NOT_LOGGED_IN_BACKOFF,
+                QuotaProbeError::ProbeFailed if self.probe_rate_limited => RATE_LIMIT_BACKOFF,
+                QuotaProbeError::ProbeFailed => PROBE_FAILURE_BACKOFF,
             };
             let until_ms = at.saturating_add(backoff.as_millis() as i64);
             if now_ms < until_ms {
@@ -628,28 +666,62 @@ mod tests {
         assert_eq!(reading.fallback(t0 + 14 * MINUTE, after), Fallback::Fresh, "a session read it lately");
         assert_eq!(reading.fallback(t0 + 15 * MINUTE, after), Fallback::Due, "nothing has run for 15 minutes");
 
-        // A probe that failed in the last half hour holds it off, whichever way.
-        for error in [QuotaProbeError::NotLoggedIn, QuotaProbeError::ProbeFailed] {
-            let mut failed = reading.clone();
-            failed.record_probe(
-                UsageProbe {
-                    windows: vec![],
-                    error: Some(error),
-                    rate_limited: false,
-                },
-                t0 + 20 * MINUTE,
-            );
-            assert_eq!(
-                failed.fallback(t0 + 49 * MINUTE, after),
-                Fallback::BackingOff { until_ms: t0 + 50 * MINUTE },
-                "{error:?}"
-            );
-            assert_eq!(
-                failed.fallback(t0 + 50 * MINUTE, after),
-                Fallback::Due,
-                "{error:?} is forgiven after 30 minutes"
-            );
-        }
+        // A transient probe failure holds off for half an hour and then retries.
+        let mut failed = reading.clone();
+        failed.record_probe(
+            UsageProbe {
+                windows: vec![],
+                error: Some(QuotaProbeError::ProbeFailed),
+                rate_limited: false,
+            },
+            t0 + 20 * MINUTE,
+        );
+        assert_eq!(
+            failed.fallback(t0 + 49 * MINUTE, after),
+            Fallback::BackingOff { until_ms: t0 + 50 * MINUTE },
+            "ProbeFailed backs off for 30 minutes"
+        );
+        assert_eq!(
+            failed.fallback(t0 + 50 * MINUTE, after),
+            Fallback::Due,
+            "ProbeFailed is forgiven after 30 minutes"
+        );
+
+        // NotLoggedIn backs off for 12 hours instead of hammering every 30
+        // minutes, while still allowing a future probe to self-heal if a parser
+        // or format change caused a false verdict.
+        let mut dead = reading.clone();
+        let dead_at = t0 + 20 * MINUTE;
+        dead.record_probe(
+            UsageProbe {
+                windows: vec![],
+                error: Some(QuotaProbeError::NotLoggedIn),
+                rate_limited: false,
+            },
+            dead_at,
+        );
+        let dead_until = dead_at + NOT_LOGGED_IN_BACKOFF.as_millis() as i64;
+        assert_eq!(dead.fallback(t0 + 49 * MINUTE, after), Fallback::BackingOff { until_ms: dead_until });
+        assert_eq!(
+            dead.fallback(t0 + 50 * MINUTE, after),
+            Fallback::BackingOff { until_ms: dead_until },
+            "must not retry after 30 minutes"
+        );
+        assert_eq!(
+            dead.fallback(dead_until - 1, after),
+            Fallback::BackingOff { until_ms: dead_until },
+            "stays backed off for the full 12 hours"
+        );
+        assert_eq!(
+            dead.fallback(dead_until, after),
+            Fallback::Due,
+            "eventually probes again so a parser fix can self-heal without re-login"
+        );
+        dead.clear_probe_error();
+        assert_eq!(dead.probe_error, None);
+        assert_eq!(dead.probe_error_at_ms, None);
+        assert!(!dead.probe_rate_limited);
+        assert_eq!(dead.fallback(t0 + 50 * MINUTE, after), Fallback::Due, "clearing the error re-enables probing immediately");
 
         // A 429 keeps its own backoff.
         let mut limited = reading.clone();

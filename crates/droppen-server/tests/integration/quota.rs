@@ -113,6 +113,63 @@ async fn a_config_dir_that_reports_nothing_is_not_logged_in() {
     assert_eq!(account["windows"].as_array().expect("windows").len(), 0);
     assert_eq!(account["updatedAt"], Value::Null);
 
+    // Re-verifying the usage login clears the remembered `not_logged_in`
+    // verdict so the next quota read picks up fresh windows immediately.
+    let config_dir = probe.data_dir().join("accounts").join(&id).join("claude");
+    plan_usage(&config_dir, USAGE);
+    let verified = probe.send_ok("POST", &format!("/api/accounts/{id}/usage-verify"), json!({}), 200).await;
+    assert_eq!(verified["loggedIn"], true);
+
+    let after = probe.get_json("/api/stats/quota").await;
+    let healed = &after["accounts"][0];
+    assert_eq!(healed["error"], Value::Null, "verify_usage_login clears probeError: {healed}");
+    assert_eq!(healed["windows"].as_array().expect("windows").len(), 2, "probing resumes once cleared: {healed}");
+
+    probe.stop().await;
+}
+
+/// Holding an account's `ProbeLock` keeps `usage-verify` from racing an active
+/// probe or login wizard: if the lock frees within the wait window it verifies
+/// cleanly, and if the lock stays held past the window it returns an actionable
+/// 409 busy conflict instead of a misleading `loggedIn: false` (and never flips
+/// `usageEnabled` off).
+#[tokio::test]
+async fn verify_usage_login_respects_probe_lock_without_disabling_usage() {
+    use droppen_accounts::quota::readings::{probe_lock_path, ProbeLock};
+
+    let probe = Probe::start().await;
+    let id = probing_account(&probe, "Locked", "sk-ant-oat01-LOCKED01234567").await;
+    let config_dir = probe.data_dir().join("accounts").join(&id).join("claude");
+    let lock_path = probe_lock_path(&config_dir);
+
+    // 1. Short contention (e.g. CLI finishing its flush after login): verify
+    //    waits for the lock to free and succeeds without spurious failure.
+    let short_lock = ProbeLock::try_acquire(&lock_path).expect("lockable").expect("free");
+    let releaser = tokio::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        drop(short_lock);
+    });
+    let verified = probe.send_ok("POST", &format!("/api/accounts/{id}/usage-verify"), json!({}), 200).await;
+    releaser.await.expect("join");
+    assert_eq!(verified["loggedIn"], true, "waited for brief lock holder and verified cleanly");
+
+    // 2. Sustained lock past VERIFY_LOCK_WAIT returns 409 busy (not loggedIn: false)
+    //    and leaves usageEnabled untouched.
+    let held = ProbeLock::try_acquire(&lock_path).expect("lockable").expect("free");
+    let conflict = probe.send_ok("POST", &format!("/api/accounts/{id}/usage-verify"), json!({}), 409).await;
+    let err = conflict["error"].as_str().expect("error message");
+    assert!(err.contains("probe"), "409 names what holds the lock: {err}");
+    drop(held);
+
+    let listed = probe.get_json("/api/accounts").await;
+    let stored = listed["accounts"]
+        .as_array()
+        .expect("accounts")
+        .iter()
+        .find(|a| a["id"] == id)
+        .expect("account");
+    assert_eq!(stored["usageEnabled"], true, "a busy verify must not disable usage");
+
     probe.stop().await;
 }
 

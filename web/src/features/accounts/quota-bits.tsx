@@ -1,9 +1,13 @@
 import { useTranslation } from "react-i18next";
 import { Badge } from "@/components/ui/badge";
 import {
+  accountKindLabel,
+  accountUsageState,
   quotaAge,
   usageNotice,
+  type AccountQuota,
   type AccountUsageState,
+  type ClaudeQuota,
   type CodexQuotaSource,
   type QuotaReadingSource,
   type QuotaWindow,
@@ -150,7 +154,10 @@ export function QuotaWindowRow({ w }: { w: QuotaWindow }) {
       */}
       <div className="grid grid-cols-[minmax(0,1.15fr)_auto_minmax(0,1.35fr)] items-baseline gap-x-1.5 font-mono text-2xs leading-4">
         <span className="min-w-0 truncate text-muted">{w.label}</span>
-        <span className={cn("shrink-0 tabular-nums", used >= 80 ? "text-warn-fg" : "text-fg")}>
+        <span
+          data-signal={used >= 80 ? "warn" : undefined}
+          className={cn("shrink-0 tabular-nums", used >= 80 ? "text-warn-fg" : "text-fg")}
+        >
           {Math.round(w.remainingPercent)}% {t("left")}
         </span>
         {w.resetsAt && (
@@ -164,7 +171,7 @@ export function QuotaWindowRow({ w }: { w: QuotaWindow }) {
         )}
       </div>
       <div data-signal="quota" className="mt-0.5 h-1 overflow-hidden bg-border">
-        <div className={cn("h-full rounded", usedTone(used))} style={{ width: `${used}%` }} />
+        <div className={cn("h-full", usedTone(used))} style={{ width: `${used}%` }} />
       </div>
     </div>
   );
@@ -209,12 +216,16 @@ export function QuotaBlock({
   notice?: React.ReactNode;
 }) {
   const { t } = useTranslation();
-  // Sessions report any account's windows, so the usage state no longer decides
-  // whether there are numbers — only what to say about the /usage fallback, and
-  // that faintly while the numbers are there and current (see `usageNotice`).
+  // Session readings are primary and `/usage` is an optional idle-time
+  // fallback. While a reading is fresh (<10 min), keep the composer card quiet
+  // (`login_expired_idle` stays in Settings only); surface the banner here only
+  // once readings are stale or absent.
   const usageLine = usageNotice(usage, updatedAt, windows.length > 0);
   return (
-    <div className={cn("px-1.5 py-0.5", current && "bg-hover ring-1 ring-fg/40")}>
+    <div
+      data-quota-card={current ? "current" : "other"}
+      className={cn("border px-2 py-1.5", current ? "border-fg/40 bg-hover" : "border-border")}
+    >
       {notice}
       <div className="mb-0.5 flex min-w-0 items-center gap-1.5">
         <span className={cn("min-w-0 truncate font-mono text-2xs text-fg", current && "font-semibold")}>
@@ -241,11 +252,9 @@ export function QuotaBlock({
           </MachineLink>
         </div>
       )}
-      {(usageLine === "login_expired" || usageLine === "login_expired_idle") && (
-        <div className={cn("font-mono text-[10px]", usageLine === "login_expired" ? "text-warn-fg" : "text-faint")}>
-          {usageLine === "login_expired"
-            ? t("usage login expired")
-            : t("usage login expired · only affects the idle-time fallback")}
+      {usageLine === "login_expired" && (
+        <div data-signal="warn" className="font-mono text-[10px] text-warn-fg">
+          {t("usage login expired")}
           {" · "}
           <MachineLink to="/settings" search={agentsSearch("claude")} className="text-accent hover:underline">
             {t("Settings")}
@@ -267,6 +276,72 @@ export function QuotaBlock({
         </div>
       ) : (
         usage === "ready" && <div className="font-mono text-[10px] text-faint">{t("no window data")}</div>
+      )}
+    </div>
+  );
+}
+
+/**
+ * The Claude popover overview: the current session's login first, followed by
+ * any other accounts and the local login — each enclosed in its own bordered
+ * card so one login's reading note can never look like a header above the next
+ * account's card.
+ */
+export function ClaudeQuotaOverview({
+  local,
+  accounts,
+  accountId,
+  activeNotice,
+}: {
+  local: ClaudeQuota | null;
+  accounts: AccountQuota[];
+  /** Bound account for the current session; null/undefined means local login. */
+  accountId?: string | null;
+  /** Optional notice rendered inside the current account's card (e.g. rest). */
+  activeNotice?: React.ReactNode;
+}) {
+  const { t } = useTranslation();
+  const active = accountId ? (accounts.find((a) => a.id === accountId) ?? null) : null;
+  const others = active ? accounts.filter((a) => a.id !== active.id) : accounts;
+  const showLocal = !active || local !== null;
+  const localBlock = showLocal ? (
+    <QuotaBlock
+      key="local"
+      title={local?.plan ? `${t("local login")} · ${local.plan}` : t("local login")}
+      windows={local?.windows ?? []}
+      current={!accountId}
+      updatedAt={local?.updatedAt ?? null}
+      source={local?.source}
+    />
+  ) : null;
+  const renderAccount = (a: AccountQuota) => (
+    <QuotaBlock
+      key={a.id}
+      title={a.label}
+      chip={accountKindLabel(a.kind)}
+      email={a.email}
+      windows={a.windows}
+      current={a.id === accountId}
+      usage={accountUsageState(a.kind, a.usageEnabled, a.error)}
+      updatedAt={a.updatedAt}
+      source={a.source}
+      notice={a.id === accountId ? activeNotice : undefined}
+    />
+  );
+
+  return (
+    <div className="flex flex-col gap-2">
+      {active ? (
+        <>
+          {renderAccount(active)}
+          {others.map(renderAccount)}
+          {localBlock}
+        </>
+      ) : (
+        <>
+          {localBlock}
+          {others.map(renderAccount)}
+        </>
       )}
     </div>
   );

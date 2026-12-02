@@ -208,7 +208,9 @@ impl FromRef<AppState> for UsageLoginState {
     fn from_ref(state: &AppState) -> Self {
         Self {
             accounts: state.drive.accounts.clone(),
+            quota: state.drive.quota.clone(),
             terminals: state.terminals.clone(),
+            logins: state.usage_logins.clone(),
         }
     }
 }

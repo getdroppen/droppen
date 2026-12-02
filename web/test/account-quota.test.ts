@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   accountUsageState,
+  QUOTA_STALE_MS,
   quotaAge,
   quotaDoubt,
   tightestWindow,
@@ -58,6 +59,15 @@ test("quotaAge tells a reading nobody can date apart from a fresh one", () => {
   const now = Date.parse("2024-05-01T12:00:00.000Z");
   assert.equal(quotaAge("2024-05-01T11:58:00.000Z", now), "fresh");
   assert.equal(quotaAge("2024-05-01T11:45:00.000Z", now), "stale");
+  // Fresh means strictly under 10 minutes: 9:59.999 is fresh, 10:00.000 is stale.
+  const justUnder = new Date(now - (QUOTA_STALE_MS - 1)).toISOString();
+  const exactTenMin = new Date(now - QUOTA_STALE_MS).toISOString();
+  assert.equal(quotaAge(justUnder, now), "fresh");
+  assert.equal(quotaAge(exactTenMin, now), "stale");
+  assert.equal(usageNotice("login_expired", justUnder, true, now), "login_expired_idle");
+  assert.equal(usageNotice("login_expired", exactTenMin, true, now), "login_expired");
+  assert.equal(quotaDoubt("login_expired", justUnder, now), null);
+  assert.equal(quotaDoubt("login_expired", exactTenMin, now), "login_expired");
   // No timestamp is not "just now": it is a reading nobody can date.
   assert.equal(quotaAge(null, now), "unknown");
   assert.equal(quotaAge(undefined, now), "unknown");
@@ -87,10 +97,11 @@ test("usageNotice drops a failed probe behind a fresh reading, and keeps it othe
   assert.equal(usageNotice("unavailable", undefined, true, NOW), "unavailable");
 });
 
-test("usageNotice turns a never-enabled /usage login into a fallback note once sessions report windows", () => {
-  // Sessions report any account's windows, so the numbers are there; /usage
-  // would only have served the idle-time refresh — fresh or not.
-  assert.equal(usageNotice("login_needed", FRESH, true, NOW), "login_needed_idle");
+test("usageNotice stays silent for a never-enabled /usage login while session readings are fresh, and softens once stale", () => {
+  // Active accounts rely on session readings from their 1-year token and do not
+  // need `/usage` login; only once readings age does the optional idle fallback
+  // note appear.
+  assert.equal(usageNotice("login_needed", FRESH, true, NOW), "none");
   assert.equal(usageNotice("login_needed", STALE, true, NOW), "login_needed_idle");
   assert.equal(usageNotice("login_needed", null, false, NOW), "login_needed");
 });

@@ -6,6 +6,7 @@
 pub mod claude_roots;
 pub mod login;
 pub mod models;
+mod probe_proc;
 pub mod quota;
 pub mod record;
 pub mod resident;

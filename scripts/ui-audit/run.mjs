@@ -18,7 +18,7 @@
  *   --theme <t>          light | dark | both (default both)
  *   --viewport <v>       desktop | mobile | both (default both)
  *   --channel <name>     Playwright browser channel, e.g. chrome (default: bundled Chromium)
- *   --fixture <f>        settings | devices | agents | new-chat | cloud-bar | connection-log | session-opening | no-copy | session-from-copy | welcome | desktop-app | updates | session-list | acp-permission | tool-use | cross-session | both (default both: every fixture)
+ *   --fixture <f>        settings | devices | agents | new-chat | cloud-bar | connection-log | session-opening | no-copy | session-from-copy | welcome | desktop-app | updates | session-list | acp-permission | tool-use | cross-session | quota | both (default both: every fixture)
  *   --url <url>          skip the fixture and audit a running page
  *   --check              exit 1 if any target invariant fails
  *   --no-screenshots     skip writing PNG screenshots (all measurements and checks still run)
@@ -88,6 +88,7 @@ const runUpdates = which === "both" || which === "updates";
 const runAcpPermission = which === "both" || which === "acp-permission";
 const runToolUse = which === "both" || which === "tool-use";
 const runCrossSession = which === "both" || which === "cross-session";
+const runQuota = which === "both" || which === "quota";
 
 await fs.mkdir(out, { recursive: true });
 
@@ -2590,6 +2591,134 @@ async function auditCrossSession(theme, view, context) {
   await page.close();
 }
 
+async function auditQuota(theme, view, context) {
+  const page = await context.newPage();
+  const fail = (id, actual, expected) => failures.push({ id, theme, viewport: view.name, actual, expected });
+
+  for (const lang of ["en", "zh-CN"]) {
+    await page.setViewportSize({ width: view.width, height: view.height });
+    await page.goto(`${base}ui-audit/index.html?fixture=quota&lang=${lang}&theme=${theme}`);
+    await page.evaluate(() => document.fonts.ready);
+    await page.waitForSelector("[data-fixture-root] [data-quota-card]");
+    const tall = await page.evaluate(() => Math.ceil(document.querySelector("[data-fixture-root]")?.getBoundingClientRect().height ?? 0));
+    await page.setViewportSize({ width: view.width, height: Math.max(view.height, tall + 16) });
+    await page.waitForTimeout(100);
+
+    const measured = await page.evaluate(() => {
+      const root = document.querySelector("[data-fixture-root]") ?? document.body;
+      const probe = document.body.appendChild(document.createElement("span"));
+      const tokens = new Set(
+        ["bg", "panel", "raised", "hover", "border", "border-strong", "fg", "muted", "faint", "mark"].map((name) => {
+          probe.style.color = `var(--color-${name})`;
+          return /rgba?\(([\d.]+), ([\d.]+), ([\d.]+)/.exec(getComputedStyle(probe).color)?.slice(1, 4).join(",") ?? "";
+        }),
+      );
+      probe.remove();
+      const gray = (c) => {
+        const m = /rgba?\(([\d.]+), ([\d.]+), ([\d.]+)(?:, ([\d.]+))?\)/.exec(c);
+        if (!m || (m[4] !== undefined && Number(m[4]) === 0)) return true;
+        const [r, g, b] = [Number(m[1]), Number(m[2]), Number(m[3])];
+        return Math.max(r, g, b) - Math.min(r, g, b) < 3 || tokens.has(`${m[1]},${m[2]},${m[3]}`);
+      };
+      const all = [root, ...root.querySelectorAll("*")].filter((e) => {
+        const r = e.getBoundingClientRect();
+        return r.width > 0 && r.height > 0;
+      });
+      const signalled = (e) => Boolean(e.closest("[data-signal],[data-edge],[data-activity],[data-unread],[data-pane-state],[data-diff],[data-allow-color]"));
+      const invalidRadiusShadow = all
+        .filter((e) => !e.closest("[data-shape]") && !(e.tagName === "INPUT" && (e.type === "radio" || e.type === "checkbox")))
+        .map((e) => {
+          const st = getComputedStyle(e);
+          return { tag: e.tagName, text: (e.textContent ?? "").trim().slice(0, 32), radius: st.borderRadius, shadow: st.boxShadow };
+        })
+        .filter((x) => parseFloat(x.radius) > 0 || (x.shadow !== "none" && !/inset/.test(x.shadow) && !/0px 0px 0px 0px/.test(x.shadow)));
+      const invalidBorderW = all
+        .filter((e) => !(e.tagName === "INPUT" && (e.type === "radio" || e.type === "checkbox")))
+        .map((e) => {
+          const st = getComputedStyle(e);
+          const widths = [st.borderTopWidth, st.borderRightWidth, st.borderBottomWidth, st.borderLeftWidth].map((w) => parseFloat(w) || 0);
+          return { tag: e.tagName, maxW: Math.max(...widths), signal: Boolean(e.closest("[data-signal],[data-edge]")) };
+        })
+        .filter((x) => x.maxW > 2 || (x.maxW === 2 && !x.signal));
+      const invalidColor = all
+        .filter((e) => !signalled(e))
+        .filter((e) => {
+          const st = getComputedStyle(e);
+          return !gray(st.color) || !gray(st.backgroundColor) || !gray(st.borderTopColor) || !gray(st.borderLeftColor);
+        })
+        .map((e) => {
+          const st = getComputedStyle(e);
+          return { tag: e.tagName, text: (e.textContent ?? "").trim().slice(0, 32), color: st.color, bg: st.backgroundColor };
+        });
+
+      const cards = [...document.querySelectorAll('[data-audit-row="composer-popover"] [data-quota-card]')].map((el) => ({
+        role: el.getAttribute("data-quota-card"),
+        text: el.textContent ?? "",
+        warnSignals: [...el.querySelectorAll('[data-signal="warn"]')].map((w) => (w.textContent ?? "").trim()),
+      }));
+      const settingsText = document.querySelector('[data-audit-row="settings-accounts"]')?.textContent ?? "";
+      return {
+        overflow: { doc: document.documentElement.scrollWidth, win: window.innerWidth },
+        cards,
+        settingsText,
+        invalidRadiusShadow,
+        invalidBorderW,
+        invalidColor,
+      };
+    });
+    const tag = lang === "en" ? "" : `-${lang}`;
+    await snap(page, { path: `${out}/quota${tag}-${theme}-${view.name}.png`, animations: "disabled" });
+    results.push({ mode: "quota", lang, theme, viewport: view.name, ...measured });
+
+    if (measured.overflow.doc > measured.overflow.win + 1) {
+      fail("quota.overflow", { lang, ...measured.overflow }, "no horizontal overflow");
+    }
+    if (measured.invalidRadiusShadow.length) {
+      fail("quota.radius-shadow", { lang, items: measured.invalidRadiusShadow.slice(0, 5) }, "V1/V2: square corners, no drop shadows");
+    }
+    if (measured.invalidBorderW.length) {
+      fail("quota.border-width", { lang, items: measured.invalidBorderW.slice(0, 5) }, "V3: 1px borders (2px only for signals)");
+    }
+    if (measured.invalidColor.length) {
+      fail("quota.color", { lang, items: measured.invalidColor.slice(0, 5) }, "V4/V5: non-gray colour only inside signal markers");
+    }
+    if (measured.cards.length !== 5) {
+      fail("quota.card-count", { lang, count: measured.cards.length }, "4 synthetic accounts + local login card");
+    }
+    const firstCard = measured.cards[0];
+    if (!firstCard || firstCard.role !== "current" || !firstCard.text.includes("Alpha")) {
+      fail("quota.active-first", { lang, firstCard }, "bound account Alpha renders first above local login");
+    }
+    if (firstCard && /usage login expired|用量登录已失效/.test(firstCard.text)) {
+      fail("quota.fresh-hides-expired-banner", { lang, text: firstCard.text }, "fresh session reading hides usage login expired on composer card");
+    }
+    const deltaCard = measured.cards.find((c) => c.text.includes("Delta"));
+    const expiredRe = lang === "zh-CN" ? /用量登录已失效/ : /usage login expired/;
+    if (!deltaCard || !expiredRe.test(deltaCard.text)) {
+      fail("quota.stale-shows-expired-banner", { lang, deltaCard }, "stale account Delta surfaces the usage login expired banner on composer card");
+    }
+    if (!deltaCard || !deltaCard.warnSignals.some((w) => expiredRe.test(w))) {
+      fail("quota.stale-banner-warn-signal", { lang, deltaCard }, "usage login expired banner carries data-signal=warn");
+    }
+    if (lang === "en" && !/usage login expired · only affects the idle-time fallback/.test(measured.settingsText)) {
+      fail("quota.settings-keeps-idle-notice-en", measured.settingsText, "real Settings AccountRow keeps the faint idle-fallback expired note");
+    }
+    if (lang === "zh-CN") {
+      const popoverAll = measured.cards.map((c) => c.text).join("\n");
+      if (/已过期/.test(popoverAll)) {
+        fail("quota.zh-cn-stale-wording", popoverAll, "zh-CN stale wording uses 数据较旧 rather than 已过期");
+      }
+      if (!/数据较旧/.test(popoverAll)) {
+        fail("quota.zh-cn-stale-present", popoverAll, "zh-CN stale cards show 数据较旧");
+      }
+      if (!/用量登录已失效 · 仅影响空闲时的兜底刷新/.test(measured.settingsText)) {
+        fail("quota.settings-keeps-idle-notice", measured.settingsText, "real Settings AccountRow keeps the faint idle-fallback expired note");
+      }
+    }
+  }
+  await page.close();
+}
+
 try {
   if (liveUrl) {
     for (const view of views) await auditLive(view);
@@ -2622,6 +2751,7 @@ try {
             if (runAcpPermission) await auditAcpPermission(theme, view, context);
             if (runToolUse) await auditToolUse(theme, view, context);
             if (runCrossSession) await auditCrossSession(theme, view, context);
+            if (runQuota) await auditQuota(theme, view, context);
           } finally {
             await context.close();
           }

@@ -114,6 +114,9 @@ pub struct AppState {
     /// Every `claude setup-token` run this server has started, which the token
     /// wizard's routes start, poll and finish.
     pub wizards: Arc<droppen_provider_claude_code::setup_token::Captures>,
+    /// Active `claude auth login` terminals per account, so reopening replaces
+    /// a dangling login instead of 409ing and abandoned logins time out cleanly.
+    pub usage_logins: Arc<droppen_provider_claude_code::usage_login::UsageLogins>,
     /// The ACP agents' routes' state: the ACP provider's runs, found among the
     /// providers once, when this state is built.
     pub(crate) acp_agents: droppen_provider_acp::agents::AcpAgentState,

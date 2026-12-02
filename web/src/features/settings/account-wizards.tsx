@@ -500,6 +500,37 @@ export function ReauthDialog({
   );
 }
 
+interface UsageLoginErrorBody {
+  error: string;
+  code?: string;
+}
+
+class UsageLoginRequestError extends Error {
+  readonly status: number;
+  readonly code?: string;
+  constructor(body: UsageLoginErrorBody, status: number) {
+    super(body.error);
+    this.status = status;
+    this.code = typeof body.code === "string" ? body.code : undefined;
+  }
+}
+
+function formatUsageLoginBusy(
+  err: UsageLoginRequestError,
+  phase: "start" | "verify",
+  t: (key: string) => string,
+): string {
+  if (err.code === "login_terminal_running") {
+    return t("finish signing in in the terminal first, then verify again");
+  }
+  if (err.code === "probe_holding_lock") {
+    return phase === "start"
+      ? t("a background usage or model probe is running for this account — wait a few seconds and try again")
+      : t("a background usage or model probe is still running for this account — wait a few seconds and verify again");
+  }
+  return err.message;
+}
+
 /**
  * `claude auth login` into the account's own probe config dir, which is what
  * the quota probe later reads. The token from setup-token cannot do this: its
@@ -519,48 +550,136 @@ export function UsageLoginDialog({
   const queryClient = useQueryClient();
   const [terminalId, setTerminalId] = useState<string | null>(null);
   const [notYet, setNotYet] = useState(false);
+  const [busyError, setBusyError] = useState<UsageLoginRequestError | null>(null);
+  const [retrying, setRetrying] = useState(false);
   const startedFor = useRef<string | null>(null);
+  const terminalIdRef = useRef<string | null>(null);
+  const verifiedRef = useRef(false);
+  const retryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const autoRetriesRef = useRef(0);
+
+  const clearRetryTimer = () => {
+    if (retryTimerRef.current !== null) {
+      clearTimeout(retryTimerRef.current);
+      retryTimerRef.current = null;
+    }
+    setRetrying(false);
+  };
+
+  const killIfUnverified = () => {
+    const tid = terminalIdRef.current;
+    terminalIdRef.current = null;
+    if (tid && !verifiedRef.current) {
+      void api.DELETE("/api/terminals/{id}", { params: { path: { id: tid } } });
+    }
+  };
 
   const start = useMutation({
     mutationFn: async (id: string) => {
       const res = await api.POST("/api/accounts/{id}/usage-login", { params: { path: { id } } });
-      if (res.error) throw new Error(res.error.error);
-      return res.data;
+      if (res.error) throw new UsageLoginRequestError(res.error as UsageLoginErrorBody, res.response.status);
+      return { id, terminalId: res.data.terminalId };
     },
-    onSuccess: (data) => setTerminalId(data.terminalId),
+    onSuccess: ({ id, terminalId: tid }) => {
+      // Dialog closed or switched account while `POST usage-login` was waiting
+      // for the lock: kill the late-arriving terminal immediately so it never
+      // holds `ProbeLock` in the background.
+      if (startedFor.current !== id) {
+        void api.DELETE("/api/terminals/{id}", { params: { path: { id: tid } } });
+        return;
+      }
+      terminalIdRef.current = tid;
+      setTerminalId(tid);
+    },
   });
 
   const verify = useMutation({
     mutationFn: async (id: string) => {
       const res = await api.POST("/api/accounts/{id}/usage-verify", { params: { path: { id } } });
-      if (res.error) throw new Error(res.error.error);
+      if (res.error) throw new UsageLoginRequestError(res.error as UsageLoginErrorBody, res.response.status);
       return res.data;
     },
+    onMutate: () => {
+      clearRetryTimer();
+      setNotYet(false);
+      setBusyError(null);
+    },
     onSuccess: (data) => {
+      autoRetriesRef.current = 0;
       if (!data.loggedIn) {
         setNotYet(true);
         return;
       }
+      verifiedRef.current = true;
       void queryClient.invalidateQueries({ queryKey: accountsKey(machine) });
       void queryClient.invalidateQueries({ queryKey: quotaKey(machine) });
       onOpenChange(false);
     },
+    onError: (err, id) => {
+      if (err instanceof UsageLoginRequestError && err.status === 409) {
+        setBusyError(err);
+        // When a background probe holds the lock (code `probe_holding_lock`),
+        // retry automatically a couple of times while keeping manual Verify
+        // available. Do not auto-retry `login_terminal_running`, which waits
+        // on the user to finish signing in.
+        if (err.code === "probe_holding_lock" && autoRetriesRef.current < 2 && startedFor.current === id) {
+          autoRetriesRef.current += 1;
+          setRetrying(true);
+          retryTimerRef.current = setTimeout(() => {
+            retryTimerRef.current = null;
+            if (startedFor.current === id) verify.mutate(id);
+          }, 3_000);
+        }
+      }
+    },
   });
 
-  // One wizard per account; reopening for another account restarts it.
+  // One wizard per account; closing or switching accounts kills any unverified
+  // login terminal so `claude auth login` never holds `ProbeLock` behind a
+  // dismissed dialog.
   useEffect(() => {
     if (!account) {
+      clearRetryTimer();
+      killIfUnverified();
       startedFor.current = null;
+      verifiedRef.current = false;
+      autoRetriesRef.current = 0;
       setTerminalId(null);
       setNotYet(false);
+      setBusyError(null);
+      start.reset();
+      verify.reset();
       return;
     }
     if (startedFor.current === account.id) return;
+    clearRetryTimer();
+    killIfUnverified();
     startedFor.current = account.id;
+    verifiedRef.current = false;
+    autoRetriesRef.current = 0;
     setTerminalId(null);
     setNotYet(false);
+    setBusyError(null);
+    start.reset();
+    verify.reset();
     start.mutate(account.id);
   }, [account]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Also kill an unverified login terminal if the parent unmounts while open.
+  useEffect(() => {
+    return () => {
+      if (retryTimerRef.current !== null) clearTimeout(retryTimerRef.current);
+      const tid = terminalIdRef.current;
+      terminalIdRef.current = null;
+      if (tid && !verifiedRef.current) {
+        void api.DELETE("/api/terminals/{id}", { params: { path: { id: tid } } });
+      }
+    };
+  }, [api]);
+
+  const startBusy = start.error instanceof UsageLoginRequestError && start.error.status === 409;
+  const verifyHardError =
+    verify.isError && !(verify.error instanceof UsageLoginRequestError && verify.error.status === 409);
 
   return (
     <Dialog open={account !== null} onOpenChange={onOpenChange}>
@@ -568,10 +687,30 @@ export function UsageLoginDialog({
         <div className="flex flex-col gap-2">
           <p className="text-2xs text-faint">
             {t(
-              "Runs `claude auth login` for this account in its own config dir, so Droppen can read its quota. Press verify once the CLI reports you are logged in.",
+              "Optional: runs `claude auth login` in this account's own config dir so Droppen can refresh its quota while idle. Active sessions report usage on their own. Press verify once the CLI reports you are logged in.",
             )}
           </p>
-          {start.isError && <SettingsNote tone="danger">{start.error.message}</SettingsNote>}
+          {start.isError && (
+            <div className="flex flex-col gap-2">
+              <SettingsNote tone={startBusy ? "warn" : "danger"}>
+                {startBusy && start.error instanceof UsageLoginRequestError
+                  ? formatUsageLoginBusy(start.error, "start", t)
+                  : start.error.message}
+              </SettingsNote>
+              <div className="flex flex-wrap items-center gap-2">
+                <Button
+                  variant="primary"
+                  disabled={!account || start.isPending}
+                  onClick={() => account && start.mutate(account.id)}
+                >
+                  {t("try again")}
+                </Button>
+                <Button variant="ghost" onClick={() => onOpenChange(false)}>
+                  {t("cancel")}
+                </Button>
+              </div>
+            </div>
+          )}
           {terminalId ? (
             <div className={TERMINAL_BOX}>
               <XtermPane id={terminalId} visible />
@@ -588,7 +727,11 @@ export function UsageLoginDialog({
             <Button
               variant="primary"
               disabled={!account || !terminalId || verify.isPending}
-              onClick={() => account && verify.mutate(account.id)}
+              onClick={() => {
+                if (!account) return;
+                autoRetriesRef.current = 0;
+                verify.mutate(account.id);
+              }}
             >
               {verify.isPending && <CircleNotchIcon className="size-3 animate-spin" />}
               {t("verify")}
@@ -598,7 +741,13 @@ export function UsageLoginDialog({
                 {t("not logged in yet — finish the login in the terminal")}
               </SettingsNote>
             )}
-            {verify.isError && <SettingsNote tone="danger">{verify.error.message}</SettingsNote>}
+            {busyError && (
+              <SettingsNote tone="warn">
+                {formatUsageLoginBusy(busyError, "verify", t)}
+                {retrying ? ` (${t("retrying…")})` : ""}
+              </SettingsNote>
+            )}
+            {verifyHardError && <SettingsNote tone="danger">{verify.error.message}</SettingsNote>}
           </div>
         </div>
       </DialogContent>

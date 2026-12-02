@@ -14,8 +14,11 @@ import test from "node:test";
 import { I18nextProvider } from "react-i18next";
 import { renderToStaticMarkup } from "react-dom/server";
 import { createMemoryHistory, createRootRoute, createRouter, RouterContextProvider } from "@tanstack/react-router";
-import { QuotaBlock, QuotaReadingNote, QuotaWindowRow } from "../src/features/accounts/quota-bits.js";
-import type { QuotaWindow } from "../src/features/accounts/use-accounts.js";
+import { ClaudeQuotaOverview, QuotaBlock, QuotaReadingNote, QuotaWindowRow } from "../src/features/accounts/quota-bits.js";
+import type { AccountQuota, ClaudeQuota, QuotaWindow } from "../src/features/accounts/use-accounts.js";
+import { ja } from "../src/i18n/ja.js";
+import { zhCN } from "../src/i18n/zh-CN.js";
+import { zhTW } from "../src/i18n/zh-TW.js";
 import { makeI18n } from "./render.js";
 
 // English keys are the source strings, so an empty resource bundle renders the
@@ -87,31 +90,39 @@ test("a failed probe behind a fresh session reading shows the windows without th
   assert.match(stale, /60% left/, "old numbers are still drawn, dated");
 });
 
-test("an expired /usage login behind a fresh reading reads faint, as what it costs", () => {
+test("an expired /usage login behind a fresh reading stays hidden on the composer card", () => {
   const fresh = draw(
     <QuotaBlock title="work" windows={[win()]} current={false} usage="login_expired" updatedAt={ago(1)} source="session" />,
   );
-  assert.match(fresh, /<div class="font-mono text-\[10px\] text-faint">usage login expired · only affects the idle-time fallback · <a href="\/settings\?section=accounts&amp;tab=claude"/);
+  assert.doesNotMatch(fresh, /usage login expired/);
+  assert.doesNotMatch(fresh, /idle-time fallback/);
   assert.doesNotMatch(fresh, /text-warn/);
   assert.match(fresh, /60% left/);
+  assert.match(fresh, /from sessions/);
 });
 
 test("an expired /usage login behind an aged reading keeps today's amber line", () => {
   const stale = draw(
     <QuotaBlock title="work" windows={[win()]} current={false} usage="login_expired" updatedAt={ago(120)} source="probe" />,
   );
-  assert.match(stale, /<div class="font-mono text-\[10px\] text-warn-fg">usage login expired · <a href="\/settings\?section=accounts&amp;tab=claude"/);
+  assert.match(stale, /<div data-signal="warn" class="font-mono text-\[10px\] text-warn-fg">usage login expired · <a href="\/settings\?section=accounts&amp;tab=claude"/);
   assert.doesNotMatch(stale, /idle-time fallback/);
   assert.match(stale, /60% left/, "the last good numbers are still drawn, dated");
 });
 
-test("a never-enabled /usage login with session windows shows them, with a faint fallback note", () => {
-  const html = draw(
+test("a never-enabled /usage login stays silent while session windows are fresh, and shows a faint note once stale", () => {
+  const fresh = draw(
     <QuotaBlock title="work" windows={[win()]} current={false} usage="login_needed" updatedAt={ago(1)} source="session" />,
   );
-  assert.match(html, /<div class="font-mono text-\[10px\] text-faint">usage not enabled · only affects the idle-time fallback · <a href="\/settings\?section=accounts&amp;tab=claude"/);
-  assert.match(html, /60% left/);
-  assert.match(html, /from sessions/);
+  assert.doesNotMatch(fresh, /usage not enabled/);
+  assert.match(fresh, /60% left/);
+  assert.match(fresh, /from sessions/);
+
+  const stale = draw(
+    <QuotaBlock title="work" windows={[win()]} current={false} usage="login_needed" updatedAt={ago(120)} source="session" />,
+  );
+  assert.match(stale, /<div class="font-mono text-\[10px\] text-faint">usage not enabled · only affects the idle-time fallback · <a href="\/settings\?section=accounts&amp;tab=claude"/);
+  assert.match(stale, /60% left/);
 });
 
 test("an env account with session windows shows them and no usage line", () => {
@@ -130,4 +141,43 @@ test("with no windows, every usage state reads as it did before", () => {
   assert.match(block("login_expired"), /text-warn-fg">usage login expired · <a/);
   assert.match(block("ready"), /no window data/);
   assert.doesNotMatch(block("not_applicable"), /usage|no window data|left/);
+});
+
+test("ClaudeQuotaOverview puts the bound account first in its own bordered card so local login never precedes it", () => {
+  const local: ClaudeQuota = {
+    plan: "Max 20x",
+    tier: "default_max_20x",
+    updatedAt: ago(7 * 24 * 60),
+    source: "probe",
+    windows: [win({ label: "5h", usedPercent: 28, remainingPercent: 72 })],
+  };
+  const bound: AccountQuota = {
+    id: "acc-1",
+    label: "Work",
+    kind: "oauth_token",
+    usageEnabled: true,
+    error: "not_logged_in",
+    updatedAt: ago(1),
+    source: "session",
+    windows: [win({ label: "weekly", windowMinutes: 10080, usedPercent: 33, remainingPercent: 67 })],
+  };
+  const html = draw(<ClaudeQuotaOverview local={local} accounts={[bound]} accountId="acc-1" />);
+  const workIdx = html.indexOf("Work");
+  const localIdx = html.indexOf("local login");
+  const probeIdx = html.indexOf("from /usage");
+  assert.ok(workIdx >= 0 && localIdx > workIdx, "bound account renders above local login");
+  assert.ok(probeIdx > localIdx, "local login's reading note stays inside the local card below Work");
+  assert.doesNotMatch(html, /usage login expired/, "fresh session reading hides expired banner on composer card");
+  assert.match(html, /data-quota-card="current"/);
+  assert.match(html, /data-quota-card="other"/);
+
+  // When there is no local reading at all on a bound session, do not render an empty local card.
+  const noLocal = draw(<ClaudeQuotaOverview local={null} accounts={[bound]} accountId="acc-1" />);
+  assert.doesNotMatch(noLocal, /local login/);
+});
+
+test("stale wording in CJK locales describes aged data rather than token expiry", () => {
+  assert.equal(zhCN.stale, "数据较旧");
+  assert.equal(zhTW.stale, "資料較舊");
+  assert.equal(ja.stale, "古い値");
 });
