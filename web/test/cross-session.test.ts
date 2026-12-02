@@ -137,6 +137,16 @@ test("a text holding two receipts is shown as text rather than as only the first
   assert.equal(statusReceiptOf(`<status-receipt>\n${one}\n</status-receipt>\n<status-receipt>\n${two}\n</status-receipt>`), null);
 });
 
+test("a receipt whose session wrote about the envelope is still read as a receipt", () => {
+  const body = [
+    '<session ref="claude/w" name="@w"/>',
+    '<state event="turn_end" status="idle" for="1m"/>',
+    '<last-line truncated="false">Fixed the cross-session-message parser; &lt;cross-session-message&gt; stays escaped</last-line>',
+  ].join("\n");
+  const cross = crossSessionOf(receipt(body));
+  assert.equal(cross?.status?.lastLine?.text, "Fixed the cross-session-message parser; <cross-session-message> stays escaped");
+});
+
 test("a receipt reads as one line: who, state, how long, and what it waits on or stopped by", () => {
   const t = (key: string, values?: Record<string, string | number>) =>
     Object.entries(values ?? {}).reduce((text, [name, value]) => text.replace(`{{${name}}}`, String(value)), key);

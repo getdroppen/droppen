@@ -111,7 +111,8 @@ function numberOf(raw: string | null): number | null {
 export function statusReceiptOf(body: string): StatusReceipt | null {
   const trimmed = body.trim();
   if (!trimmed.startsWith("<status-receipt>") || !trimmed.endsWith("</status-receipt>")) return null;
-  if (trimmed.split("<status-receipt>").length > 2 || trimmed.includes("cross-session-message")) return null;
+  // Text a session wrote is escaped, so a real tag here is a second message.
+  if (trimmed.split("<status-receipt>").length > 2 || /<\/?cross-session-message\b/.test(trimmed)) return null;
   const session = elementAttrs(trimmed, "session");
   const state = elementAttrs(trimmed, "state");
   const ref = session === null ? null : attrOf(session, "ref");
