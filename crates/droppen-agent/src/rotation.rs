@@ -1201,13 +1201,8 @@ fn forget_for_a_fresh_identity(paths: &Paths, now: u64) -> Result<MachineIdentit
         return Err("crashed after archiving (test)".into());
     }
     FileSeedStore::for_instance(&files).discard_all_staged()?;
-    files.forget_enrollment_leftovers()?;
     droppen_aggregator::forget_all(paths)?;
-    match std::fs::remove_file(files.state()) {
-        Ok(()) => {}
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        Err(e) => return Err(e.to_string()),
-    }
+    files.forget_enrollment()?;
     let (identity, created) = super::load_or_create(paths)?;
     if !created {
         return Err("a seed was in place after the old one was archived".into());

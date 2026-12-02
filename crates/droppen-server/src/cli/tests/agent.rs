@@ -141,3 +141,23 @@ async fn enrolling_needs_a_local_account_and_authentication_on() {
     let off = refuse_enroll(&paths, Some(false)).await.expect("authentication off: refused");
     assert!(off.contains("auth.enabled = false"), "{off}");
 }
+
+#[test]
+fn enrolling_is_refused_while_the_instance_lock_is_held() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let paths = Paths::for_instance(dir.path().to_path_buf(), "enrolllock");
+    let dirs = droppen_instance::instance::InstanceDirs::new(&paths.data_dir(), paths.instance()).expect("dirs");
+    let held = droppen_instance::instance::InstanceLock::acquire(&dirs).expect("server lock");
+
+    let refused = match acquire_enroll_lock(&paths) {
+        Err(EnrollLockError::Held(msg)) => msg,
+        other => panic!("enroll must refuse with EnrollLockError::Held while lock is held, got: {other:?}"),
+    };
+    assert!(refused.contains("already in use by another process"), "{refused}");
+    assert!(refused.contains("Settings → Access → Droppen → Sign in to Droppen"), "{refused}");
+    assert!(refused.contains("stop that process first"), "{refused}");
+    assert!(refused.contains(&format!("pid {}", std::process::id())), "{refused}");
+
+    drop(held);
+    let _acquired = acquire_enroll_lock(&paths).expect("enroll takes lock once server stops");
+}

@@ -156,10 +156,23 @@ impl Shared {
     }
 
     /// [`Shared::save`], its failure returned: for a step that must not go
-    /// on unless the state it relies on is on disk.
+    /// on unless the state it relies on is on disk. If `state.json` on disk
+    /// was replaced by a newer enrollment or removed, stops this stale link so
+    /// it never retries writes against newer state.
     pub(super) fn try_save(&self) -> Result<(), String> {
-        let st = self.state.lock().expect("agent state");
-        st.save(&self.files)
+        let result = {
+            let st = self.state.lock().expect("agent state");
+            st.save_checked(&self.files)
+        };
+        match result {
+            Ok(()) => Ok(()),
+            Err(state::SaveError::Stale(message)) => {
+                tracing::error!(%message, "agent state on disk was superseded or removed; stopping stale hub link");
+                self.cancel.cancel();
+                Err(message)
+            }
+            Err(state::SaveError::Io(message)) => Err(message),
+        }
     }
 
     fn set_health(&self, connected: bool, error: Option<String>) {
@@ -2866,5 +2879,37 @@ mod tests {
         assert!(ChainError::GenesisMismatch.is_conflict());
         assert!(!ChainError::TooEarly { seq: 3, ready_ms: 1 }.is_conflict());
         assert!(!ChainError::BadSignature { seq: 3 }.is_conflict());
+    }
+
+    #[test]
+    fn a_stale_link_stops_without_overwriting_a_newer_enrollment_on_disk() {
+        let mut a = account();
+        let files = a.shared.files.clone();
+        // Save m-1's state, then replace state.json on disk with a newer enrollment (m-2).
+        a.shared.save();
+        let newer = AgentState::enrolling("wss://hub.example", "a-1", "m-2", [9; 16], 9_999);
+        let newer_nonce = newer.enroll_nonce().unwrap().to_string();
+        files.forget_enrollment().unwrap();
+        newer.save(&files).unwrap();
+
+        // Advance the chain on the stale m-1 link: it must refuse to overwrite
+        // state.json and cancel itself.
+        let rm = a
+            .hub
+            .draft(Signer::Device("d-1".into()), Action::RemoveDevice("d-2".into()), 3_000)
+            .sign(a.d1.signing_key());
+        a.hub.apply(&rm, &mut ChainClock::history()).unwrap();
+        let (out_tx, _out_rx) = mpsc::unbounded_channel();
+        let (text_tx, _text_rx) = mpsc::unbounded_channel();
+        let frame = Frame::Chain {
+            ch: 0,
+            entries: vec![rm.encode()],
+        };
+        on_frame(&a.shared, frame, &mut Routes::new(), &mut Pending::new(), &out_tx, &text_tx);
+
+        assert!(a.shared.cancel.is_cancelled(), "stale link cancels itself on conflict");
+        let on_disk = AgentState::load(&files).unwrap().unwrap();
+        assert_eq!(on_disk.machine, "m-2", "newer enrollment on disk must stay intact");
+        assert_eq!(on_disk.enroll_nonce(), Some(newer_nonce.as_str()));
     }
 }

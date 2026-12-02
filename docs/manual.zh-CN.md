@@ -290,7 +290,9 @@ unix socket。给 AI CLI 配沙箱时,请拒绝访问 `instances/<实例>/contro
 删最后一个用户账号(`user rm … --yes`)前,命令会说清后果:实例回到设置状态,所有用账号登录的
 浏览器都被登出。`remote-hand-server agent enroll`(含 `agent enroll -`)在实例没有用户账号时拒绝
 执行,并提示先 `user add` 或用页面建账号;`APP_AUTH__ENABLED=false` 时也拒绝,服务端也不会启动
-这台设备的 Droppen 连接。
+这台设备的 Droppen 连接。`agent enroll` 与 `agent unenroll` 都会获取实例锁:服务端正在运行时会拒绝
+执行(请改用网页「设置」里的登录入口,或先停掉服务端再执行 CLI);用新注册码重新注册前,请先执行
+`remote-hand-server agent unenroll`。
 
 其他加固:`/api/*` 上浏览器标明 `Sec-Fetch-Site: cross-site` 或 `same-site` 的请求(别的网站、
 别的端口的页面发来的,包括 `<img src>` 和 websocket)一律 403;`/api/*` 的回应带

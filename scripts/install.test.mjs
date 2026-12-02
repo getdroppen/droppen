@@ -334,3 +334,142 @@ describe("install.sh's summary", () => {
     assert.equal(printed, '  Next:       choose "Sign in to Droppen" on that page to add this device to your Droppen account\n');
   });
 });
+
+describe("install.sh enroll service halt and restart", () => {
+  const runEnroll = ({ standing, code, running = true, enrollExit = 0, haltFails = false }) =>
+    new Promise((resolve) => {
+      const logFile = join(root, `enroll-events-${Math.random().toString(36).slice(2)}.log`);
+      const script = `
+. "$1"
+INSTANCE=default
+HUB=wss://hub.example
+WHERE_CODES="my.droppen.app"
+ENROLLED_NOW=""
+HALTED=""
+STAGED=""
+CODE=$2
+LOG=$3
+TMP="$LOG.tmp"
+STANDING=$4
+RUNNING=$5
+ENROLL_EXIT=$6
+HALT_FAILS=$7
+trap on_exit EXIT
+agent_standing() { printf '%s\\n' "$STANDING"; }
+service_running() { [ "$RUNNING" = "1" ]; }
+service_halt() {
+  if [ "$HALT_FAILS" = "1" ]; then
+    echo "halt-die" >> "$LOG"
+    die "could not stop droppen.service"
+  fi
+  echo "halt" >> "$LOG"
+}
+service_resume() { echo "resume" >> "$LOG"; }
+nothing_changed() { printf 'Droppen was not started.'; }
+run_bin() {
+  echo "run_bin:$*" >> "$LOG"
+  cat >/dev/null
+  return "$ENROLL_EXIT"
+}
+enroll
+echo "after:ENROLLED=$ENROLLED:ENROLLED_NOW=$ENROLLED_NOW:HALTED=$HALTED" >> "$LOG"
+HALTED=""
+`;
+      execFile(
+        "sh",
+        [
+          "-c",
+          script,
+          "sh",
+          libraryOfRepo(),
+          code,
+          logFile,
+          standing,
+          running ? "1" : "0",
+          String(enrollExit),
+          haltFails ? "1" : "0",
+        ],
+        { env: { PATH: process.env.PATH, HOME: join(root, "home") } },
+        (error, stdout, stderr) => {
+          const events = existsSync(logFile) ? readFileSync(logFile, "utf8").trim().split("\n") : [];
+          resolve({ code: error ? error.code : 0, stdout, stderr, events });
+        },
+      );
+    });
+
+  test("plain install or upgrade without a code never stops a running service", async () => {
+    const r = await runEnroll({ standing: "not enrolled (a server on its own)", code: "", running: true });
+    assert.equal(r.code, 0, r.stderr);
+    assert.ok(!r.events.includes("halt"), `must not halt without code: ${r.events}`);
+    assert.ok(!r.events.some((e) => e.startsWith("run_bin:")), `must not run enroll: ${r.events}`);
+  });
+
+  test("already enrolled instance with a code never stops a running service", async () => {
+    const r = await runEnroll({ standing: "enrolled", code: "DR1-dummy", running: true });
+    assert.equal(r.code, 0, r.stderr);
+    assert.ok(!r.events.includes("halt"), `must not halt when already enrolled: ${r.events}`);
+    assert.ok(!r.events.some((e) => e.startsWith("run_bin:")), `must not run enroll: ${r.events}`);
+  });
+
+  test("enrolling with a code stops a running server, announces it, and marks restart needed on success", async () => {
+    const r = await runEnroll({ standing: "not enrolled (a server on its own)", code: "DR1-dummy", running: true, enrollExit: 0 });
+    assert.equal(r.code, 0, r.stderr);
+    assert.match(r.stdout, /Stopping the running server to enroll/);
+    assert.equal(r.events[0], "halt");
+    assert.match(r.events[1], /^run_bin:agent enroll - --hub wss:\/\/hub\.example --instance default$/);
+    assert.ok(r.events.includes("after:ENROLLED=1:ENROLLED_NOW=1:HALTED=1"), `events: ${r.events}`);
+  });
+
+  test("a failed enroll restarts the halted service before exiting", async () => {
+    const r = await runEnroll({ standing: "not enrolled (a server on its own)", code: "DR1-dummy", running: true, enrollExit: 1 });
+    assert.equal(r.code, 1);
+    assert.match(r.stdout, /Stopping the running server to enroll/);
+    assert.equal(r.events[0], "halt");
+    assert.match(r.events[1], /^run_bin:agent enroll -/);
+    assert.equal(r.events[2], "resume", `must restart halted service on failure: ${r.events}`);
+    assert.match(r.stderr, /Get a new code/);
+  });
+
+  test("if service_halt dies partway through, on_exit still restarts the service", async () => {
+    const r = await runEnroll({
+      standing: "not enrolled (a server on its own)",
+      code: "DR1-dummy",
+      running: true,
+      haltFails: true,
+    });
+    assert.equal(r.code, 1);
+    assert.match(r.stdout, /Stopping the running server to enroll/);
+    assert.deepEqual(r.events, ["halt-die", "resume"], `on_exit must resume after failed halt: ${r.events}`);
+  });
+
+  test("lock refusal from another running server or app keeps the same code instead of asking for a new one", async () => {
+    const r = await runEnroll({
+      standing: "not enrolled (a server on its own)",
+      code: "DR1-dummy",
+      running: false,
+      enrollExit: 75,
+    });
+    assert.equal(r.code, 1);
+    assert.ok(!r.events.includes("halt"), `installer service was not running: ${r.events}`);
+    assert.match(r.events[0], /^run_bin:agent enroll -/);
+    assert.match(r.stderr, /Stop the other running server or app/);
+    assert.match(r.stderr, /with the same code/);
+    assert.doesNotMatch(r.stderr, /Get a new code/);
+  });
+
+  test("lock refusal after halting the installer service restarts it and keeps the same code", async () => {
+    const r = await runEnroll({
+      standing: "not enrolled (a server on its own)",
+      code: "DR1-dummy",
+      running: true,
+      enrollExit: 75,
+    });
+    assert.equal(r.code, 1);
+    assert.equal(r.events[0], "halt");
+    assert.match(r.events[1], /^run_bin:agent enroll -/);
+    assert.equal(r.events[2], "resume", `must restart halted service on lock refusal: ${r.events}`);
+    assert.match(r.stderr, /Stop the other running server or app/);
+    assert.match(r.stderr, /with the same code/);
+    assert.doesNotMatch(r.stderr, /Get a new code/);
+  });
+});

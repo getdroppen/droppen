@@ -103,7 +103,12 @@ pub(crate) fn open_mail(shared: &Arc<Shared>, value: &Value) -> MailVerdict {
                 st.mk_epoch = Some(epoch);
             }
             drop(st);
-            shared.save();
+            if let Err(error) = shared.try_save() {
+                tracing::error!(%error, "cannot save the agent state");
+                if shared.cancel.is_cancelled() {
+                    return MailVerdict::Later;
+                }
+            }
             tracing::info!(epoch, %sender, "took a machine key from the mailbox");
             if newer {
                 shared.sync.send(super::streams::Event::KeysChanged { reencrypt: false });
