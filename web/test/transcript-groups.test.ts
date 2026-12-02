@@ -88,9 +88,15 @@ test("Droppen's status receipt stands between the bubbles as a system line, an a
   const runs = bubbleRuns(chunkItems([text("user", "fix CI"), text("user", receipt), text("user", peer), text("user", "thanks")]));
   assert.deepEqual(
     runs.map((r) => r.role),
-    ["user", "system", "user"],
+    ["user", "system", "peer", "user"],
+    "another session's message is its own bubble, not the person's",
   );
-  assert.equal(runs[2]!.chunks.length, 2, "an agent's message is drawn as before, in the user's bubble");
+  // Two messages from other sessions in a row are signed one by one.
+  const twice = bubbleRuns(chunkItems([text("user", peer), text("user", peer.replace("please review", "and merge"))]));
+  assert.deepEqual(
+    twice.map((r) => [r.role, r.chunks.length]),
+    [["peer", 1], ["peer", 1]],
+  );
 
   const prose = '<cross-session-message from="droppen" from-name="Droppen" kind="status" event="turn_end">\n\n[status] claude/w finished its turn and is idle.\n</cross-session-message>';
   assert.deepEqual(

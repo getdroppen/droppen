@@ -87,9 +87,11 @@ import { Composer } from "@/features/sessions/composer";
 import { AgentNameChip, SessionMetaChip, sessionMetaFacts } from "@/features/sessions/session-meta";
 import { SessionOpening } from "@/features/sessions/session-opening";
 import { type Source, useSessionFeed } from "@/features/sessions/use-session-feed";
-import { BubbleRun } from "@/features/sessions/bubble-run";
+import { BubbleRun, PeerBubble } from "@/features/sessions/bubble-run";
+import { useOpenSessionNav } from "@/features/sessions/open-session-nav";
 import {
   LiveContext,
+  OpenSessionContext,
   PairingContext,
   type QuestionIndex,
   QuestionsContext,
@@ -223,6 +225,9 @@ export function SessionDetailInner({
   const api = useApi();
   const machine = useMachine();
   const session = useSessionRef(source, id);
+  // How a row's link to another session opens it: in this pane's place when
+  // the view shows sessions in its own place, else on its page.
+  const openSessionNav = useOpenSessionNav(onOpenSession);
   const CopyWindowNotice = cloudParts()?.CopyWindowNotice;
   const info = useInfoOf(machine);
   // Another device's session in the local app, from its copy (S1-7): read-only here.
@@ -486,6 +491,7 @@ export function SessionDetailInner({
     return bubbleRuns(chunks).map((run) => {
       const key = `run:${startIndex + run.chunks[0]!.index}`;
       if (run.role === "system") return run.chunks.map(renderChunk);
+      if (run.role === "peer") return <PeerBubble key={key}>{run.chunks.map(renderChunk)}</PeerBubble>;
       return (
         <BubbleRun key={key} role={run.role} model={run.model} timestamp={firstTimestamp(run.chunks)}>
           {run.chunks.map(renderChunk)}
@@ -1030,6 +1036,7 @@ export function SessionDetailInner({
             )}
           </>
         )}
+        <OpenSessionContext.Provider value={openSessionNav}>
         <PairingContext.Provider value={pairing}>
         <RunningTasksContext.Provider value={residentTasks}>
         <QuestionsContext.Provider value={questionIndex}>
@@ -1072,6 +1079,7 @@ export function SessionDetailInner({
         </QuestionsContext.Provider>
         </RunningTasksContext.Provider>
         </PairingContext.Provider>
+        </OpenSessionContext.Provider>
       </div>
       {/* A strip between the transcript and the composer, not a layer over the
           transcript: both controls used to sit on top of the newest rows and

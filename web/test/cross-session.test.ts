@@ -1,20 +1,20 @@
 // Two texts that arrive on the user side without the user having written them.
 import assert from "node:assert/strict";
 import test from "node:test";
-import { crossSessionOf, droppenNoticeOf, receiptEventOf, statusReceiptFacts, statusReceiptOf } from "../src/features/sessions/cross-session.js";
+import { crossSessionOf, droppenNoticeOf, receiptEventOf, sessionTargetOf, statusReceiptFacts, statusReceiptOf } from "../src/features/sessions/cross-session.js";
 
 const ENVELOPE =
   '<cross-session-message from="uds:/tmp/droppen-ff.sock" from-name="droppen-ff" from-mode="prompting">';
 
 test("a cross-session envelope yields the sender and the words", () => {
   const cross = crossSessionOf(`${ENVELOPE}\n\nThe cursor argument is agreed.\n</cross-session-message>`);
-  assert.deepEqual(cross, { from: "droppen-ff", body: "The cursor argument is agreed.", status: null });
+  assert.deepEqual(cross, { from: "droppen-ff", ref: "uds:/tmp/droppen-ff.sock", body: "The cursor argument is agreed.", status: null, subject: null });
 });
 
 test("the attributes may come in any order, and the name may be missing", () => {
   assert.equal(crossSessionOf('<cross-session-message from-name="a" from="x">\nhi')?.from, "a");
   const anonymous = crossSessionOf('<cross-session-message from="x">\nhi');
-  assert.deepEqual(anonymous, { from: null, body: "hi", status: null });
+  assert.deepEqual(anonymous, { from: null, ref: "x", body: "hi", status: null, subject: null });
 });
 
 test("XML entities in from-name are unescaped once without double-decoding", () => {
@@ -22,17 +22,33 @@ test("XML entities in from-name are unescaped once without double-decoding", () 
     '<cross-session-message from="acp/s1" from-name="agy: fix &quot;quotes&quot; &amp; &lt;tags&gt; &apos;s&apos;" hop="1">\n\nhello\n</cross-session-message>';
   assert.deepEqual(crossSessionOf(escaped), {
     from: "agy: fix \"quotes\" & <tags> 's'",
+    ref: "acp/s1",
     body: "hello",
     status: null,
+    subject: null,
   });
 
   const doubleEscaped =
     '<cross-session-message from="acp/s1" from-name="literal &amp;lt;entity&amp;gt;" hop="1">\n\nbody\n</cross-session-message>';
   assert.deepEqual(crossSessionOf(doubleEscaped), {
     from: "literal &lt;entity&gt;",
+    ref: "acp/s1",
     body: "body",
     status: null,
+    subject: null,
   });
+});
+
+test("the envelope's from names the session it came from; nothing else does", () => {
+  assert.deepEqual(sessionTargetOf("claude/0f9a-41"), { source: "claude", id: "0f9a-41" });
+  assert.deepEqual(sessionTargetOf("codex/t-1"), { source: "codex", id: "t-1" });
+  assert.deepEqual(sessionTargetOf("acp/9711"), { source: "acp", id: "9711" });
+  for (const other of ["droppen", "uds:/tmp/ff.sock", "claude/", "claude/a/b", "gemini/x", "claude/a b", "", null, undefined]) {
+    assert.equal(sessionTargetOf(other), null, String(other));
+  }
+  // The name is the sender's own word, and its body too: neither names a session.
+  const spoofed = crossSessionOf('<cross-session-message from="uds:/tmp/ff.sock" from-name="claude/0f9a">\n\nfrom="claude/0f9a"\n</cross-session-message>');
+  assert.equal(sessionTargetOf(spoofed?.ref), null);
 });
 
 test("an ordinary message is not a cross-session one", () => {
@@ -117,11 +133,12 @@ test("a wait, an error, a note and a loop limit each come from their own element
 test("only Droppen's own receipts are read as receipts, and an older one stays text", () => {
   const prose = "[status] claude/w (@w) finished its turn and is idle.\nlast message: done";
   const older = crossSessionOf(`${RECEIPT_OPEN}\n\n${prose}\n</cross-session-message>`);
-  assert.deepEqual(older, { from: "Droppen", body: prose, status: null });
+  assert.deepEqual(older, { from: "Droppen", ref: "droppen", body: prose, status: null, subject: { ref: "claude/9f2c", name: "@leader" } });
 
   const body = '<session ref="claude/w"/>\n<state event="turn_end" status="idle" for="1m"/>';
-  const peer = crossSessionOf(receipt(body, '<cross-session-message from="acp/s1" from-name="peer" kind="status" hop="1">'));
+  const peer = crossSessionOf(receipt(body, '<cross-session-message from="acp/s1" from-name="peer" kind="status" subject="claude/w" hop="1">'));
   assert.equal(peer?.status, null, "a session cannot send a receipt");
+  assert.equal(peer?.subject, null, "nor name the session one is about");
   const unkinded = crossSessionOf(receipt(body, '<cross-session-message from="droppen" from-name="Droppen">'));
   assert.equal(unkinded?.status, null);
   assert.equal(statusReceiptOf("<status-receipt>\n<state event=\"turn_end\" status=\"idle\"/>\n</status-receipt>"), null, "no session, no receipt");

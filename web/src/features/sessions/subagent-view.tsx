@@ -7,7 +7,8 @@ import { feedRow, useGlobalFeedSelector, type GlobalFeedState } from "@/app/glob
 import { MachineLink } from "@/app/machine-route";
 import { SourceIcon } from "@/components/source-icon";
 import { Spinner } from "@/components/ui/spinner";
-import type { SubagentCtx } from "@/features/sessions/transcript-context";
+import { useOpenSessionNav } from "@/features/sessions/open-session-nav";
+import { OpenSessionContext, type SubagentCtx } from "@/features/sessions/transcript-context";
 import { AgentTranscriptBody, useAgentTranscript } from "@/features/sessions/transcript-rows";
 import { SessionHeader } from "@/features/sessions/session-header";
 import { ChildStatusMark } from "@/features/sessions/subagent-marks";
@@ -69,6 +70,7 @@ export function SubagentDetail() {
   const parent = path && path.length > 1 ? path.at(-2)! : null;
   const query = useAgentTranscript({ source, id }, agentId, true);
   useReportAgentSeen(machine, source, id, agentId, self?.updatedAt ?? null);
+  const openSessionNav = useOpenSessionNav();
 
   const name = self?.name ?? query.data?.description ?? agentId;
   const role = self?.role ?? query.data?.agentType ?? null;
@@ -107,7 +109,9 @@ export function SubagentDetail() {
       />
       <div className="min-h-0 flex-1 overflow-y-auto">
         {query.data || query.error ? (
-          <AgentTranscriptBody query={query} session={{ source, id }} flush />
+          <OpenSessionContext.Provider value={openSessionNav}>
+            <AgentTranscriptBody query={query} session={{ source, id }} flush />
+          </OpenSessionContext.Provider>
         ) : (
           <Spinner className="py-4" />
         )}

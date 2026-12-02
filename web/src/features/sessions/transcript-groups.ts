@@ -1,5 +1,5 @@
 import type { components } from "@/api/schema";
-import { receiptEventOf } from "@/features/sessions/cross-session";
+import { crossSessionOf, receiptEventOf } from "@/features/sessions/cross-session";
 
 type TranscriptItem = components["schemas"]["TranscriptItem"];
 
@@ -264,7 +264,11 @@ export function pairToolResults(items: TranscriptItem[]): ToolPairing {
   return { resultFor, consumed, taskStatusFor, noticeJoined };
 }
 
-export type BubbleRole = "assistant" | "user" | "system";
+/**
+ * `peer` is another session's message: nobody's turn on this screen — not
+ * the person's, not this session's agent's — so a bubble of its own.
+ */
+export type BubbleRole = "assistant" | "user" | "system" | "peer";
 
 /** Which side of the conversation a chunk belongs to, for bubble grouping. */
 export function bubbleRoleOf(chunk: Chunk): BubbleRole {
@@ -276,6 +280,8 @@ export function bubbleRoleOf(chunk: Chunk): BubbleRole {
   // Droppen's status receipt keeps the user role in the record, but nobody
   // said it: a system line between the bubbles, not a turn of the person's.
   if (item.role === "user" && item.kind === "text" && receiptEventOf(item.text) !== null) return "system";
+  // Another session's message keeps it too, and is that session's, not the person's.
+  if (item.role === "user" && item.kind === "text" && crossSessionOf(item.text) !== null) return "peer";
   return item.role === "user" ? "user" : "assistant";
 }
 
@@ -307,8 +313,9 @@ export function bubbleRuns(chunks: Chunk[]): BubbleRunOf[] {
     const role = bubbleRoleOf(chunk);
     const model = chunkModelOf(chunk);
     const last = runs[runs.length - 1];
-    // System lines (slash commands, notifications) belong to neither party.
-    if (last && last.role === role && role !== "system" && !modelRunBreaks(last.model, model)) {
+    // System lines (slash commands, notifications) belong to neither party,
+    // and each message from another session is signed on its own.
+    if (last && last.role === role && role !== "system" && role !== "peer" && !modelRunBreaks(last.model, model)) {
       last.chunks.push(chunk);
     } else runs.push({ role, model, chunks: [chunk] });
   }
