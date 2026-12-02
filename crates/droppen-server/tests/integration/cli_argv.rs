@@ -642,29 +642,32 @@ fn the_legacy_tails_are_untouched() {
     }
 }
 
-/// `up --help` and `-h` print `up`'s own help and exit 0. Any other command line after `up` that
-/// would not start a server (`--version`, an unknown flag or command, `-- --help`, another command)
-/// is `up`'s usage error, exit 2. Neither starts a supervisor or a server, nor installs a binary.
-/// Each used to become the server's command line: `up` restarted a server that printed and exited
-/// 0 every 200 ms, forever, and held a usage error (exit 2) against the binary until it moved it
-/// aside as `.bad`.
+/// `up --help` and `-h` print `up`'s own help and exit 0. A command line after `up` that would not
+/// start a server is answered once instead: the help or version it asks for (exit 0), or a usage
+/// error (exit 2). None starts a supervisor or a server, or installs a binary. Each used to become
+/// the server's command line: `up` restarted a server that printed and exited 0 every 200 ms,
+/// forever, and held a usage error (exit 2) against the binary until it moved it aside as `.bad`.
 #[test]
 fn up_answers_its_help_and_refuses_what_would_not_serve_without_starting_anything() {
     let invocation = Invocation::new();
     let store = invocation.data().join("bin");
-    for argv in [vec!["up", "--help"], vec!["up", "-h"]] {
+    for (argv, says) in [
+        (vec!["up", "--help"], "Usage: droppen-server up [--] [serve ...]"),
+        (vec!["up", "-h"], "Usage: droppen-server up [--] [serve ...]"),
+        (vec!["up", "--", "--help"], "Usage: droppen-server [COMMAND]"),
+        (vec!["up", "--version"], SERVER_VERSION),
+        (vec!["up", "-V"], SERVER_VERSION),
+    ] {
         let (code, out, err) = invocation.run_bounded(&argv);
         assert_eq!(code, 0, "{argv:?}: {err}");
-        assert!(out.contains("Usage: droppen-server up [--] [serve ...]"), "{argv:?} prints `up`'s help: {out}");
+        assert!(out.contains(says), "{argv:?} prints {says:?}: {out}");
         assert!(err.is_empty(), "{argv:?}: {err}");
         assert!(!store.exists(), "{argv:?} installed nothing");
     }
     for argv in [
-        vec!["up", "--version"],
-        vec!["up", "-V"],
         vec!["up", "--bogus"],
         vec!["up", "bogus"],
-        vec!["up", "--", "--help"],
+        vec!["up", "--port", "9000"],
         vec!["up", "--", "user", "list"],
     ] {
         let (code, out, err) = invocation.run_bounded(&argv);
@@ -673,6 +676,30 @@ fn up_answers_its_help_and_refuses_what_would_not_serve_without_starting_anythin
         assert!(err.contains("does not start one") && err.contains("Usage: droppen-server up [--] [serve ...]"), "{argv:?}: {err}");
         assert!(!err.contains("[rh-up]"), "{argv:?} started no supervisor: {err}");
         assert!(!store.exists(), "{argv:?} installed nothing");
+    }
+}
+
+/// A usage error never touches an installed binary: with one in place, as a service has it, `up`
+/// refuses the line and leaves the binary where it is, with no `.bad` beside it. The stand-in exits
+/// 2 as a server refusing its arguments would, so a supervisor that ran it would move it aside
+/// after three tries.
+#[cfg(unix)]
+#[test]
+fn a_usage_error_moves_no_binary_aside() {
+    use std::os::unix::fs::PermissionsExt;
+    let invocation = Invocation::new();
+    let store = invocation.data().join("bin");
+    std::fs::create_dir_all(&store).expect("store");
+    let installed = store.join("remote-hand-server");
+    std::fs::write(&installed, "#!/bin/sh\nexit 2\n").expect("installed binary");
+    std::fs::set_permissions(&installed, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    for argv in [vec!["up", "--port", "9000"], vec!["up", "bogus"], vec!["up", "--", "--bogus"]] {
+        let (code, _, err) = invocation.run_bounded(&argv);
+        assert_eq!(code, 2, "{argv:?}: {err}");
+        assert!(!err.contains("[rh-up]"), "{argv:?} started no supervisor: {err}");
+        assert_eq!(std::fs::read_to_string(&installed).expect("still installed"), "#!/bin/sh\nexit 2\n", "{argv:?}");
+        let names: Vec<_> = std::fs::read_dir(&store).expect("store").map(|entry| entry.expect("entry").file_name()).collect();
+        assert_eq!(names, ["remote-hand-server"], "{argv:?} moved nothing aside");
     }
 }
 
