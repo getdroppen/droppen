@@ -22,6 +22,7 @@ mod cli_argv;
 mod codex;
 mod codex_archive;
 mod drive;
+mod enroll_lock;
 mod env_names;
 mod files;
 mod global_feed;

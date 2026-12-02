@@ -288,7 +288,7 @@ impl Control {
                 return Err(error);
             }
         };
-        let (account, machine) = (begun.account.clone(), begun.machine.clone());
+        let (account, machine, enroll_nonce) = (begun.account.clone(), begun.machine.clone(), begun.enroll_nonce.clone());
         tracing::info!(hub = %begun.origin, %account, %machine, "enrolled in process; starting the hub link to finish");
         // The link signs in again on its own socket and follows the chain.
         drop(begun);
@@ -301,20 +301,20 @@ impl Control {
         let this = self.clone();
         tokio::spawn(async move {
             tokio::time::sleep(droppen_agent::enroll::CONFIRM_TIMEOUT + Duration::from_secs(5)).await;
-            this.expire_enrollment(generation).await;
+            this.expire_enrollment(generation, Some(&enroll_nonce)).await;
         });
         Ok((account, machine))
     }
 
     /// The code's lifetime is over: an enrollment still waiting for a device
     /// is forgotten (unless another one began since).
-    async fn expire_enrollment(&self, generation: u64) {
+    async fn expire_enrollment(&self, generation: u64, expected_nonce: Option<&str>) {
         let _gate = self.gate.lock().await;
         if *self.generation.lock().expect("generation") != generation {
             return;
         }
         let waiting = match AgentState::load(&self.files) {
-            Ok(Some(st)) => waiting_for_a_device(&st),
+            Ok(Some(st)) => waiting_for_a_device(&st) && expected_nonce.is_none_or(|want| st.enroll_nonce() == Some(want)),
             _ => false,
         };
         if !waiting {
@@ -322,8 +322,17 @@ impl Control {
         }
         tracing::warn!("no device added this machine within the enrollment code's lifetime; forgetting the enrollment");
         self.stop_locked().await;
-        if let Err(error) = self.files.forget_enrollment() {
-            tracing::error!(%error, "cannot forget the expired enrollment");
+        match self.files.forget_enrollment_matching(expected_nonce) {
+            Ok(true) => {}
+            Ok(false) => {
+                // Confirmed or replaced while stopping the link: restart it.
+                if self.files.has_state() && self.available().is_ok() {
+                    if let Err(error) = self.start_locked().await {
+                        tracing::error!(%error, "cannot restart the hub link after enrollment changed");
+                    }
+                }
+            }
+            Err(error) => tracing::error!(%error, "cannot forget the expired enrollment"),
         }
     }
 
@@ -342,8 +351,13 @@ impl Control {
             return Ok(false);
         }
         self.stop_locked().await;
-        self.files.forget_enrollment().map_err(ControlError::Failed)?;
-        Ok(true)
+        let removed = self.files.forget_enrollment_matching(None).map_err(ControlError::Failed)?;
+        if !removed && self.files.has_state() && self.available().is_ok() {
+            if let Err(error) = self.start_locked().await {
+                tracing::error!(%error, "cannot restart the hub link after enrollment confirmed during cancel");
+            }
+        }
+        Ok(removed)
     }
 
     /// Delete this machine's encrypted copy on the hub (every stream it
@@ -426,6 +440,6 @@ impl crate::testing::ControlTesting for Control {
     }
 
     async fn expire_enrollment_now(&self, generation: u64) {
-        self.expire_enrollment(generation).await
+        self.expire_enrollment(generation, None).await
     }
 }

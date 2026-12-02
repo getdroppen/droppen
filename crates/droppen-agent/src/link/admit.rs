@@ -203,6 +203,11 @@ pub(crate) fn let_in(shared: &Arc<Shared>, device: &str, recorded: &state::Recor
             tracing::error!(%device, %error, "cannot save the agent state; letting in a device already on its record");
             true
         }
+        state::Recorded::Stale(error) => {
+            tracing::error!(%device, %error, "agent state on disk was superseded or removed; refusing handshake and stopping stale hub link");
+            shared.cancel.cancel();
+            false
+        }
     }
 }
 
@@ -262,7 +267,12 @@ pub(crate) fn chain_advanced(
 /// that waited for it tried again (on `text`, else the hub link's when it is
 /// up). `false` when the chain removed this machine.
 pub(crate) fn chain_moved(shared: &Arc<Shared>, entries: &[Entry], text: Option<&mpsc::UnboundedSender<String>>) -> bool {
-    shared.save();
+    if let Err(error) = shared.try_save() {
+        tracing::error!(%error, "cannot save the agent state");
+        if shared.cancel.is_cancelled() {
+            return false;
+        }
+    }
     shared.chain_version.send_modify(|v| *v += 1);
     // The status's `controllers` says which chain it is about: a new record.
     shared.sync.send(super::streams::Event::Controllers);

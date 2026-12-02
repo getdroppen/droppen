@@ -659,22 +659,25 @@ enroll() {
   fi
   step "Joining your Droppen account"
   HALTED=""
-  case "$standing" in
-    enrolling*)
-      # A running server follows the earlier attempt and would write it back:
-      # stop it, then this code replaces that attempt.
-      if service_running; then
-        service_halt
-        HALTED=1
-        say "Stopped the server, which was waiting on an earlier code."
-      fi ;;
-  esac
+  if service_running; then
+    # `agent enroll` takes the instance lock so a running server cannot race
+    # on `state.json`; halt the service first, and restart it afterwards.
+    case "$standing" in
+      enrolling*) say "Stopping the running server (waiting on an earlier code) to enroll..." ;;
+      *) say "Stopping the running server to enroll..." ;;
+    esac
+    # Mark halted before calling service_halt so `on_exit` brings the service
+    # back even if stopping it fails partway through.
+    HALTED=1
+    service_halt
+  fi
   say "Keep the my.droppen.app page that showed the code open: it adds this device by itself. Waiting up to 10 minutes..."
   say "请保持显示该代码的 my.droppen.app 页面打开，它会自动添加这台设备（最多等待 10 分钟）。"
   # The command's exit status says how it ended (`agent enroll --help`): 0 the
   # device is added, 76 the hub took the code and the page has not added the
-  # device yet, anything else the code did not take. The state on disk cannot
-  # tell the last two apart: a refused code leaves an earlier attempt as it was.
+  # device yet, 75 another process holds this instance's lock (the code was
+  # never sent), anything else the code did not take. The state on disk cannot
+  # tell 76 from a refused code: a refused code leaves an earlier attempt as it was.
   rc=0
   printf '%s\n' "$CODE" | run_bin agent enroll - --hub "$HUB" --instance "$INSTANCE" || rc=$?
   case "$rc" in
@@ -682,6 +685,9 @@ enroll() {
       ENROLLED=1
       ENROLLED_NOW=1
       say "Joined. This device is now in your Droppen account." ;;
+    75)
+      resume_halted
+      die "another server or process is already using instance $INSTANCE (exit $rc; the message above says which). $(nothing_changed) Stop the other running server or app, then run the installer again with the same code (the code was not used)." ;;
     76)
       warn "the page has not added this device yet: if it is still open, the server finishes joining by itself once it does"
       ENROLLED_NOW=1 ;;

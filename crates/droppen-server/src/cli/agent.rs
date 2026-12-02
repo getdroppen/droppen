@@ -34,9 +34,12 @@ code is read from standard input instead (asked for without echo on a
 terminal, else the first line piped in), so it never shows in the process list
 other users of this device can read. It exits 0 once the device is added, 76
 when the hub took the code but the page has not added the device yet (`serve`
-then finishes it), and 1 otherwise. (The local settings' \"Sign in
-to Droppen\" does the same without a command line or a restart.) `run` serves
-the instance with its hub connection (an enrolled instance's plain `serve`
+then finishes it), 75 when another process already holds this instance's lock
+(the code was not used), and 1 otherwise. `enroll` takes the instance lock and
+needs any running server stopped (or use web Settings → Access → Droppen →
+\"Sign in to Droppen\", which enrolls live without a command line or a restart).
+Run `remote-hand-server agent unenroll` before enrolling with a new code. `run`
+serves the instance with its hub connection (an enrolled instance's plain `serve`
 connects too). `status` says where the instance stands. `unenroll` deletes
 everything under <instance>/agent/ — the instance is a server on its own
 again; remove the machine on droppen.app too — and needs the instance's server
@@ -101,12 +104,29 @@ impl AgentArgs {
         let (hub, code) = self.checked()?;
         let enrolling = matches!(self.command, AgentCommand::Enroll { .. });
         let paths = droppen_auth::cli::home_paths(self.instance.last().map(String::as_str))?;
-        if enrolling {
+        let _enroll_lock = if enrolling {
             let config = droppen_http::config::load(std::env::var("GOTCHA_ACTIVE_PROFILE").ok()).map_err(|error| error.to_string())?;
             if let Some(refusal) = refuse_enroll(&paths, config.app.auth.enabled()).await {
                 return Err(refusal);
             }
-        }
+            // A running server holds the link and its state in memory and would
+            // write stale state back over `state.json`: hold the same instance
+            // lock the server takes, for the entire enrollment.
+            match acquire_enroll_lock(&paths) {
+                Ok(lock) => Some(lock),
+                Err(EnrollLockError::Held(message)) => {
+                    // Exit with `INSTANCE_HELD_EXIT` (75, matching `serve`) so
+                    // callers like `install.sh` can distinguish a lock refusal
+                    // (code unused) from a hub rejection.
+                    let name = droppen_base::program::Name::invoked();
+                    eprintln!("{}: {}", name.error_prefix(), name.rewrite(&message));
+                    std::process::exit(i32::from(droppen_supervisor::supervisor::INSTANCE_HELD_EXIT));
+                }
+                Err(EnrollLockError::Other(message)) => return Err(message),
+            }
+        } else {
+            None
+        };
         match self.command {
             AgentCommand::Enroll { code } if code == "-" => {
                 let code = read_code_from_stdin()?;
@@ -167,6 +187,32 @@ impl AgentArgs {
             }
         }
     }
+}
+
+/// Why [`acquire_enroll_lock`] failed.
+#[derive(Debug)]
+pub(crate) enum EnrollLockError {
+    /// Another process holds `<instance>/lock` (server, desktop app, or another CLI).
+    Held(String),
+    /// Any other instance directory or lock I/O error.
+    Other(String),
+}
+
+/// Acquire the instance lock for CLI `agent enroll` so a running server (or a
+/// concurrent CLI enroll) cannot race on `agent/state.json`.
+///
+/// Lock ordering: always take `InstanceLock` (`<instance>/lock`) before
+/// `droppen_agent`'s `agent-state.lock`, never the reverse.
+pub(crate) fn acquire_enroll_lock(paths: &Paths) -> Result<droppen_instance::instance::InstanceLock, EnrollLockError> {
+    let dirs = droppen_instance::instance::InstanceDirs::new(&paths.data_dir(), paths.instance())
+        .map_err(|e| EnrollLockError::Other(e.to_string()))?;
+    droppen_instance::instance::InstanceLock::acquire(&dirs).map_err(|e| match e {
+        droppen_instance::instance::InstanceError::Held { holder, name, path } => EnrollLockError::Held(format!(
+            "instance {name:?} is already in use by another process ({holder}, {}); if a server is running, enroll from web Settings (Settings → Access → Droppen → Sign in to Droppen), or stop that process first.",
+            path.display()
+        )),
+        other => EnrollLockError::Other(other.to_string()),
+    })
 }
 
 /// `agent unenroll` (the server stopped): everything this instance kept for

@@ -143,7 +143,19 @@ impl AgentLocal {
                     _ => return bad("name must be a string or null"),
                 };
                 shared.state.lock().expect("agent state").display_name = name.clone();
-                shared.save();
+                if let Err(error) = shared.try_save() {
+                    tracing::error!(%error, "cannot save the agent state");
+                    if shared.cancel.is_cancelled() {
+                        return (
+                            503,
+                            Refused {
+                                error: "unavailable",
+                                message: "agent enrollment state was superseded",
+                            }
+                            .body(),
+                        );
+                    }
+                }
                 tracing::info!(%device, "display name changed");
                 shared.sync.send(super::streams::Event::DisplayName(name.clone()));
                 (200, DisplayName { display_name: name }.body())
@@ -197,7 +209,19 @@ impl AgentLocal {
                 let newer = current.is_none_or(|c| epoch > c);
                 if newer {
                     shared.state.lock().expect("agent state").mk_epoch = Some(epoch);
-                    shared.save();
+                    if let Err(error) = shared.try_save() {
+                        tracing::error!(%error, "cannot save the agent state");
+                        if shared.cancel.is_cancelled() {
+                            return (
+                                503,
+                                Refused {
+                                    error: "unavailable",
+                                    message: "agent enrollment state was superseded",
+                                }
+                                .body(),
+                            );
+                        }
+                    }
                     tracing::info!(epoch, %device, reencrypt, "took a machine key inside a channel");
                     shared.sync.send(super::streams::Event::KeysChanged { reencrypt });
                     let taken = MachineKeyTaken {

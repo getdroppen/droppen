@@ -69,6 +69,8 @@ pub struct Begun {
     pub account: String,
     /// The machine id the hub assigned.
     pub machine: String,
+    /// The per-enrollment nonce persisted in `state.json`.
+    pub enroll_nonce: String,
     sink: hub::Sink,
     source: hub::Source,
 }
@@ -130,14 +132,16 @@ impl AgentFiles {
             )));
         }
         let state = AgentState::enrolling(&origin, &account, &machine, code.account_fingerprint, now_ms_u64());
-        // A new machine id with new keys: what an earlier enrollment of this
-        // instance left (its machine keys, its streams' store) is not this one's.
-        self.forget_enrollment_leftovers().map_err(BeginError::Local)?;
-        state.save(self).map_err(BeginError::Local)?;
+        let enroll_nonce = state.enroll_nonce().expect("fresh enrollment has a nonce").to_string();
+        // Re-check under the state lock that no confirmed enrollment landed
+        // while we talked to the hub, clear earlier leftovers, and write the
+        // new enrolling state atomically.
+        state.save_new_enrollment(self)?;
         Ok(Begun {
             origin,
             account,
             machine,
+            enroll_nonce,
             sink,
             source,
         })
@@ -201,11 +205,15 @@ impl AgentFiles {
     pub(crate) async fn wait_enrollment_confirmed(&self, identity: &MachineIdentity, begun: Begun, timeout: Duration) -> Result<u64, EnrollFailure> {
         let Begun {
             machine,
+            enroll_nonce,
             mut sink,
             mut source,
             ..
         } = begun;
         let mut state = AgentState::load(self)?.ok_or_else(|| "the enrollment's state is gone".to_string())?;
+        if state.enroll_nonce() != Some(enroll_nonce.as_str()) {
+            return Err("the enrollment's state was replaced by another enrollment".to_string().into());
+        }
         // Say first that this agent reads chain v3 (`docs/local-aggregator.md` §3.5): the
         // hub then sends it the v3 entry that adds it, and lets an account that
         // writes v3 add it at all.
