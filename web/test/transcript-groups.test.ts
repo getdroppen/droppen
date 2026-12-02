@@ -74,6 +74,32 @@ test("system lines stay standalone between bubbles", () => {
   );
 });
 
+test("Droppen's status receipt stands between the bubbles as a system line, an agent's message stays the user's", () => {
+  const receipt = [
+    '<cross-session-message from="droppen" from-name="Droppen" kind="status" event="turn_end" subject="claude/w" status="idle" since="2026-12-02T03:10:00.000Z" sent="2026-12-02T03:15:10.000Z" id="r" depth="1">',
+    "",
+    "<status-receipt>",
+    '<session ref="claude/w"/>',
+    '<state event="turn_end" status="idle" for="5m"/>',
+    "</status-receipt>",
+    "</cross-session-message>",
+  ].join("\n");
+  const peer = '<cross-session-message from="acp/s1" from-name="peer" hop="1">\n\nplease review\n</cross-session-message>';
+  const runs = bubbleRuns(chunkItems([text("user", "fix CI"), text("user", receipt), text("user", peer), text("user", "thanks")]));
+  assert.deepEqual(
+    runs.map((r) => r.role),
+    ["user", "system", "user"],
+  );
+  assert.equal(runs[2]!.chunks.length, 2, "an agent's message is drawn as before, in the user's bubble");
+
+  const prose = '<cross-session-message from="droppen" from-name="Droppen" kind="status" event="turn_end">\n\n[status] claude/w finished its turn and is idle.\n</cross-session-message>';
+  assert.deepEqual(
+    bubbleRuns(chunkItems([text("user", "fix CI"), text("user", prose), text("user", "thanks")])).map((r) => r.role),
+    ["user", "system", "user"],
+    "a receipt an older server wrote in prose stands between the bubbles too",
+  );
+});
+
 test("a folded step group belongs to the agent's bubble", () => {
   // 5+ foldable items collapse into one group chunk (GROUP_MIN).
   const runs = bubbleRuns(

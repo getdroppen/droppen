@@ -72,6 +72,8 @@ export function SystemLine({
             : FAILED_WORDS.test(headline)
               ? "text-danger"
               : "text-warn-fg";
+  // Colour is for state, and says so (ui-spec V4).
+  const signal = tone === "text-danger" ? "danger" : tone === "text-warn-fg" ? "warn" : undefined;
   const line = cn(
     "-mx-1 rounded px-1 font-mono text-2xs",
     // Two lines, not one truncated one: the answer to a question the agent
@@ -84,13 +86,13 @@ export function SystemLine({
   // onto nothing.
   if (!body) {
     return (
-      <div className={rowClass}>
+      <div data-signal={signal} className={rowClass}>
         <span className={line}>{headline}</span>
       </div>
     );
   }
   return (
-    <details className={rowClass}>
+    <details data-signal={signal} className={rowClass}>
       <summary
         title={joined ? t("reported on the card that launched it, above") : undefined}
         className={cn(line, "cursor-pointer list-none hover:bg-hover")}
