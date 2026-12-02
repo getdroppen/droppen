@@ -1,7 +1,7 @@
 // Two texts that arrive on the user side without the user having written them.
 import assert from "node:assert/strict";
 import test from "node:test";
-import { crossSessionOf, droppenNoticeOf, statusReceiptFacts, statusReceiptOf } from "../src/features/sessions/cross-session.js";
+import { crossSessionOf, droppenNoticeOf, receiptEventOf, statusReceiptFacts, statusReceiptOf } from "../src/features/sessions/cross-session.js";
 
 const ENVELOPE =
   '<cross-session-message from="uds:/tmp/droppen-ff.sock" from-name="droppen-ff" from-mode="prompting">';
@@ -125,6 +125,14 @@ test("only Droppen's own receipts are read as receipts, and an older one stays t
   const unkinded = crossSessionOf(receipt(body, '<cross-session-message from="droppen" from-name="Droppen">'));
   assert.equal(unkinded?.status, null);
   assert.equal(statusReceiptOf("<status-receipt>\n<state event=\"turn_end\" status=\"idle\"/>\n</status-receipt>"), null, "no session, no receipt");
+});
+
+test("any receipt of Droppen's says its event, an older prose one included, and nothing else does", () => {
+  assert.equal(receiptEventOf(`${RECEIPT_OPEN}\n\n[status] claude/w finished its turn and is idle.\n</cross-session-message>`), "turn_end");
+  assert.equal(receiptEventOf('<cross-session-message from="droppen" kind="status">\n\nx\n</cross-session-message>'), "");
+  assert.equal(receiptEventOf('<cross-session-message from="acp/s1" from-name="peer" kind="status" event="turn_end">\n\nx'), null);
+  assert.equal(receiptEventOf('<cross-session-message from="droppen">\n\nx'), null);
+  assert.equal(receiptEventOf("[status] not in an envelope"), null);
 });
 
 test("a text holding two receipts is shown as text rather than as only the first", () => {

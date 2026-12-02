@@ -91,6 +91,13 @@ test("Droppen's status receipt stands between the bubbles as a system line, an a
     ["user", "system", "user"],
   );
   assert.equal(runs[2]!.chunks.length, 2, "an agent's message is drawn as before, in the user's bubble");
+
+  const prose = '<cross-session-message from="droppen" from-name="Droppen" kind="status" event="turn_end">\n\n[status] claude/w finished its turn and is idle.\n</cross-session-message>';
+  assert.deepEqual(
+    bubbleRuns(chunkItems([text("user", "fix CI"), text("user", prose), text("user", "thanks")])).map((r) => r.role),
+    ["user", "system", "user"],
+    "a receipt an older server wrote in prose stands between the bubbles too",
+  );
 });
 
 test("a folded step group belongs to the agent's bubble", () => {

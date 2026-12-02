@@ -76,8 +76,19 @@ export function crossSessionOf(text: string): CrossSessionMessage | null {
   const rawName = /\bfrom-name="([^"]*)"/.exec(attrs)?.[1];
   const name = rawName ? unescapeXmlEntities(rawName).trim() : "";
   const body = text.slice(open[0].length).replace(CLOSE, "").trim();
-  const fromDroppen = attrOf(attrs, "from") === "droppen" && attrOf(attrs, "kind") === "status";
+  const fromDroppen = receiptEventOf(text) !== null;
   return { from: name ? name : null, body, status: fromDroppen ? statusReceiptOf(body) : null };
+}
+
+/**
+ * The event of Droppen's status receipt — `from="droppen" kind="status"` —
+ * that `text` is, or `null` for any other text. Every receipt counts, those an
+ * older server wrote in prose included: whatever its body, Droppen said it.
+ */
+export function receiptEventOf(text: string): string | null {
+  const attrs = OPEN.exec(text)?.[1];
+  if (attrs === undefined || attrOf(attrs, "from") !== "droppen" || attrOf(attrs, "kind") !== "status") return null;
+  return attrOf(attrs, "event") ?? "";
 }
 
 /** The value of attribute `name` in `attrs`, unescaped, or `null`. */

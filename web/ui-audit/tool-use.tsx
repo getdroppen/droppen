@@ -2,7 +2,8 @@
  * Synthetic transcript tool-use fixture (`?fixture=tool-use`):
  * covers collapsed and expanded StepGroups plus every tool shape, provider
  * (Claude, MCP, Codex, ACP), diff stats, duration, status (succeeded, failed,
- * rejected, running, background), and collapsible long output.
+ * rejected, running, background), collapsible long output, and Droppen's
+ * status receipts as the system lines they draw as.
  *
  * 100% synthetic/fabricated data only.
  */
@@ -12,7 +13,7 @@ import { createRoot } from "react-dom/client";
 import { applyLanguage, type LanguagePref } from "@/i18n";
 import { ICON_CONTEXT } from "@/lib/icon";
 import { ToolLine } from "@/features/sessions/tool-line";
-import { StepGroup } from "@/features/sessions/transcript-rows";
+import { ItemBlock, StepGroup } from "@/features/sessions/transcript-rows";
 import {
   InBubbleContext,
   LiveContext,
@@ -503,6 +504,16 @@ const ALL_PAIRED = pairToolResults([
   ...MIXED_STEP_ITEMS,
 ]);
 
+// 5. Droppen's status receipts, which draw as system lines: an idle turn's
+// end the hold limit sent, an error and a wait on a person.
+const RECEIPT_OPEN = (event: string, status: string, extra = "") =>
+  `<cross-session-message from="droppen" from-name="Droppen" kind="status" event="${event}" subject="claude/7d1e" subject-name="@builder" status="${status}"${extra} since="2026-11-15T09:52:00.000Z" sent="2026-11-15T09:57:10.000Z" id="r-1" depth="2">`;
+const STATUS_RECEIPTS: TranscriptItem[] = [
+  `${RECEIPT_OPEN("turn_end", "idle", ' held="5m" busy-children="1"')}\n\n<status-receipt>\n<session ref="claude/7d1e" name="@builder"/>\n<state event="turn_end" status="idle" for="5m"/>\n<held reason="hold_cap" for="5m" busy-children="1"/>\n<last-line truncated="false">Dispatched the lint fixes to @checker; waiting for its report.</last-line>\n</status-receipt>\n</cross-session-message>`,
+  `${RECEIPT_OPEN("error", "error", ' error="usage_limit"')}\n\n<status-receipt>\n<session ref="claude/7d1e" name="@builder"/>\n<state event="error" status="error" for="5m"/>\n<error kind="usage_limit">You've hit your session limit · resets 2:30am</error>\n</status-receipt>\n</cross-session-message>`,
+  `${RECEIPT_OPEN("waiting", "waiting_permission")}\n\n<status-receipt>\n<session ref="claude/7d1e" name="@builder"/>\n<state event="waiting" status="waiting_permission" for="5m"/>\n<waiting-on kind="permission" request-id="perm-1">Bash: npm publish</waiting-on>\n</status-receipt>\n</cross-session-message>`,
+].map((text) => item({ role: "user", kind: "text", text }));
+
 function ToolUseFixture() {
   return (
     <IconContext.Provider value={ICON_CONTEXT}>
@@ -528,6 +539,15 @@ function ToolUseFixture() {
                 <div className="mb-1 px-4 font-mono text-2xs text-muted">Expanded StepGroup (MCP, Bash, Read, Edit, Write, Grep, Agent, Failed, Rejected)</div>
                 <div className="border-t border-border">
                   <StepGroup items={EXPANDED_GROUP_ITEMS} base={100} live />
+                </div>
+              </section>
+
+              <section data-audit-row="status-receipts" className="mb-4">
+                <div className="mb-1 px-4 font-mono text-2xs text-muted">Status receipts (held turn end, error, waiting)</div>
+                <div className="border-t border-border">
+                  {STATUS_RECEIPTS.map((receipt, i) => (
+                    <ItemBlock key={i} item={receipt} />
+                  ))}
                 </div>
               </section>
 
