@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import { callbackTier, confirmsHost, hostToType, hubWebOrigin, machineFingerprint, parseLinkMessage, privateHost } from "../src/features/link/handoff.js";
-import { LinkOpener, type OpenerState, type OpenerWindow } from "../src/features/link/opener.js";
+import { LinkOpener, linkErrorText, type OpenerState, type OpenerWindow } from "../src/features/link/opener.js";
 import { linkJa, linkZhCN, linkZhTW } from "../src/i18n/link.js";
 import { onboardingJa, onboardingZhCN, onboardingZhTW } from "../src/i18n/onboarding.js";
 import { cloudDevicesJa, cloudDevicesZhCN, cloudDevicesZhTW } from "../src/i18n/cloud-devices.js";
@@ -284,4 +284,15 @@ test("a public address is confirmed by typing its host name, not by a tick", () 
   assert.equal(hostToType("http://[2001:db8::1]:8700"), "2001:db8::1");
   assert.equal(confirmsHost("[2001:db8::1]", "http://[2001:db8::1]:8700"), true);
   assert.equal(confirmsHost("anything", "not a url"), false);
+});
+
+test("an error reads in the page's own words for a code it has them for, else in the server's", () => {
+  const t = (key: string) => `[${key}]`;
+  const enrolled = "this instance is already enrolled as m-1 in account a-1 at wss://hub.example.\nTo enroll it again, stop its server and run `remote-hand-server agent unenroll` (a new device id is minted).";
+  assert.equal(linkErrorText(t, enrolled, "already_enrolled"), "[This device is in a Droppen account already.]");
+  assert.equal(linkErrorText(t, "the hub said no", "refused"), "the hub said no");
+  assert.equal(linkErrorText(t, "the hub said no"), "the hub said no");
+  for (const table of [linkZhCN, linkZhTW, linkJa]) {
+    assert.ok(table["This device is in a Droppen account already."], "translated in every language");
+  }
 });

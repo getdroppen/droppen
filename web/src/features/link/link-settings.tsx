@@ -18,7 +18,7 @@ import { cn } from "@/lib/cn";
 import { formatTime } from "@/lib/format";
 import { hubWebOrigin } from "./handoff";
 import { cloudKey, cloudStatusQuery, failure, useLinkFlow } from "./link-flow";
-import type { OpenerState } from "./opener";
+import { linkErrorText, type OpenerState } from "./opener";
 import { BrowserSignInWaiting, startDroppenSignIn } from "./browser-sign-in";
 import { useApi, useMachine } from "@/lib/machines/context";
 import { CheckboxField } from "@/components/ui/checkbox-field";
@@ -434,7 +434,7 @@ function InProgress({
         <p data-signal="failed" className="font-mono text-2xs break-words text-danger" data-testid="droppen-error">
           {flow.kind === "expired"
             ? t("The sign-in ran out of time. Sign in again — if droppen.app asked this browser to wait for approval, once it is approved.")
-            : flow.message}
+            : linkErrorText(t, flow.message, flow.code)}
         </p>
         <div className="flex gap-2">
           <Button variant="primary" onClick={onRetry}>{t("try again")}</Button>

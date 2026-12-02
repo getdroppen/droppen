@@ -207,10 +207,10 @@ test("step 02's sign-in: how the device's standing and the page's sign-in read",
   assert.equal(whereSignIn(status("none"), { kind: "browser", attempt: ATTEMPT }).kind, "pending");
   assert.equal(whereSignIn(status("enrolling"), { kind: "idle" }).kind, "pending", "waiting for a device to add it");
   // Why it stopped: the hub not reached, the link run out, or a refusal in its own words.
-  assert.deepEqual(whereSignIn(status("none"), { kind: "error", message: "connection refused", code: "hub_unreachable" }), { kind: "failed", failure: "unreachable", message: "connection refused" });
-  assert.deepEqual(whereSignIn(status("none"), { kind: "error", message: "busy", code: "unavailable" }), { kind: "failed", failure: "unreachable", message: "busy" });
+  assert.deepEqual(whereSignIn(status("none"), { kind: "error", message: "connection refused", code: "hub_unreachable" }), { kind: "failed", failure: "unreachable", message: "connection refused", code: "hub_unreachable" });
+  assert.deepEqual(whereSignIn(status("none"), { kind: "error", message: "busy", code: "unavailable" }), { kind: "failed", failure: "unreachable", message: "busy", code: "unavailable" });
   for (const code of ["already_enrolled", "not_owner", "refused", undefined]) {
-    assert.deepEqual(whereSignIn(status("none"), { kind: "error", message: "the hub said no", code }), { kind: "failed", failure: "refused", message: "the hub said no" }, String(code));
+    assert.deepEqual(whereSignIn(status("none"), { kind: "error", message: "the hub said no", code }), { kind: "failed", failure: "refused", message: "the hub said no", ...(code ? { code } : {}) }, String(code));
   }
   assert.deepEqual(whereSignIn(status("none"), { kind: "expired" }), { kind: "failed", failure: "expired", message: null });
   // In the account wins over whatever the flow last said.
@@ -276,6 +276,10 @@ test("step 02 shows how the sign-in stands under the choices, with one primary o
   const refused = drawWhere({ kind: "failed", failure: "refused", message: "this device is in another account already" });
   assert.match(refused, /data-failure="refused"[\s\S]*<p class="[^"]*font-semibold">this device is in another account already<\/p>[\s\S]*data-testid="where-retry"/);
   assert.doesNotMatch(refused, /Can&#x27;t reach|When you&#x27;re online/);
+  // Already in an account: the page's own words, not the server's, which can name a command in its own spelling.
+  const enrolled = drawWhere({ kind: "failed", failure: "refused", message: "To enroll it again, stop its server and run `remote-hand-server agent unenroll`.", code: "already_enrolled" });
+  assert.match(enrolled, /<p class="[^"]*font-semibold">This device is in a Droppen account already\.<\/p>/);
+  assert.doesNotMatch(enrolled, /remote-hand-server/);
   // The panel is read out as it changes, there before anything is in it.
   assert.match(drawWhere({ kind: "none" }), /<div role="status" aria-live="polite" data-testid="where-sign-in-live"><\/div>/);
   assert.match(waiting, /role="status" aria-live="polite" data-testid="where-sign-in-live"><div data-testid="where-sign-in"/);

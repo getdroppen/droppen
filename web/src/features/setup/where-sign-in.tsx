@@ -17,7 +17,7 @@ import { Spinner } from "@/components/ui/spinner";
 import { useApi, useMachine } from "@/lib/machines/context";
 import { BrowserSignInWaiting, startDroppenSignIn } from "@/features/link/browser-sign-in";
 import { cloudStatusQuery, useLinkFlow } from "@/features/link/link-flow";
-import type { OpenerState } from "@/features/link/opener";
+import { linkErrorText, type OpenerState } from "@/features/link/opener";
 
 type CloudStatus = components["schemas"]["CloudStatus"];
 
@@ -52,7 +52,7 @@ export type WhereSignIn =
   /** In the account. */
   | { kind: "linked"; email: string | null; device: string | null; fingerprint: string | null }
   /** It stopped. */
-  | { kind: "failed"; failure: Failure; message: string | null };
+  | { kind: "failed"; failure: Failure; message: string | null; code?: string };
 
 /** What the step is given of the sign-in: how it stands, and what can be done (each from a click). */
 export interface GuideSignIn {
@@ -71,7 +71,9 @@ export function whereSignIn(status: CloudStatus | undefined, flow: OpenerState):
     return { kind: "linked", email: status.account?.email ?? null, device: status.machine.hostname || null, fingerprint: status.machine.fingerprint ?? null };
   }
   if (flow.kind === "done") return { kind: "linked", email: flow.email || (status?.account?.email ?? null), device: status?.machine.hostname ?? null, fingerprint: status?.machine.fingerprint ?? null };
-  if (flow.kind === "error") return { kind: "failed", failure: flow.code && UNREACHABLE.has(flow.code) ? "unreachable" : "refused", message: flow.message };
+  if (flow.kind === "error") {
+    return { kind: "failed", failure: flow.code && UNREACHABLE.has(flow.code) ? "unreachable" : "refused", message: flow.message, ...(flow.code ? { code: flow.code } : {}) };
+  }
   if (flow.kind === "expired") return { kind: "failed", failure: "expired", message: null };
   if (flow.kind !== "idle" || status?.state === "enrolling") return { kind: "pending", flow };
   const owner = status?.owner ?? null;
@@ -189,7 +191,7 @@ function PanelBody({ signIn, chosen }: { signIn: GuideSignIn; chosen: "droppen" 
       ? t("The sign-in ran out of time. Sign in again — if droppen.app asked this browser to wait for approval, once it is approved.")
       : state.failure === "unreachable"
         ? t("Can't reach droppen.app")
-        : state.message;
+        : state.message && linkErrorText(t, state.message, state.code);
   return (
     <div data-testid="where-sign-in" data-state="failed" data-failure={state.failure} className={box}>
       <div className="flex flex-col gap-2" data-testid="where-failed">
