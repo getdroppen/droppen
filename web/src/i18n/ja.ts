@@ -403,6 +403,11 @@ export const ja: Record<string, string> = {
   "starting the login wizard…": "ログインウィザードを起動中…",
   verify: "確認",
   "not logged in yet — finish the login in the terminal": "まだログインしていません — ターミナルでログインを完了してください",
+  "finish signing in in the terminal first, then verify again": "先にターミナルでログインを完了してから、もう一度確認してください",
+  "a background usage or model probe is running for this account — wait a few seconds and try again":
+    "このアカウントでバックグラウンドの残量またはモデル確認が実行中です — 数秒待ってからもう一度お試しください",
+  "a background usage or model probe is still running for this account — wait a few seconds and verify again":
+    "このアカウントのバックグラウンドの残量またはモデル確認がまだ実行中です — 数秒待ってからもう一度確認してください",
   "retrying…": "再試行中…",
   "usage unavailable": "使用状況を取得できません",
   "the last quota probe failed; it will be retried": "直近の残量チェックに失敗しました。のちほど再試行されます",

@@ -403,6 +403,11 @@ export const zhTW: Record<string, string> = {
   "starting the login wizard…": "正在啟動登入精靈…",
   verify: "驗證",
   "not logged in yet — finish the login in the terminal": "尚未登入 —— 請在終端機中完成登入",
+  "finish signing in in the terminal first, then verify again": "請先在終端機中完成登入，然後再驗證",
+  "a background usage or model probe is running for this account — wait a few seconds and try again":
+    "此帳號正在進行背景用量或模型探測 —— 請稍候幾秒後再試一次",
+  "a background usage or model probe is still running for this account — wait a few seconds and verify again":
+    "此帳號的背景用量或模型探測仍在進行中 —— 請稍候幾秒後再驗證",
   "retrying…": "正在重試…",
   "usage unavailable": "用量無法取得",
   "the last quota probe failed; it will be retried": "上次額度探測失敗，稍後會重試",
