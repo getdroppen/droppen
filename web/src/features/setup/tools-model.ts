@@ -256,9 +256,9 @@ export function elapsed(startedAt: string, now: number): string {
   return h > 0 ? `${h}:${String(m).padStart(2, "0")}:${s}` : `${String(m).padStart(2, "0")}:${s}`;
 }
 
-/** Whether a weekly label is scoped to one model family (e.g. `weekly (Fable)`). */
+/** Whether a weekly label is scoped to one model family (any parenthesized qualifier, e.g. `weekly (…)`). */
 function isScopedWeekly(label: string): boolean {
-  return /\(|opus|sonnet|haiku|fable/i.test(label);
+  return /\(/.test(label);
 }
 
 /** The active windows a ready card draws: 5-hour and unscoped weekly, only when reported and active. */

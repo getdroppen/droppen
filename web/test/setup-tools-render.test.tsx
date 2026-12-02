@@ -241,9 +241,18 @@ test("ready: the plan, the email and the 5-hour and weekly bars — or that quot
   // Weekly-only account (no 5h window) renders only `this week` without inventing a 5h bar.
   const weeklyOnly = quota();
   weeklyOnly.claude!.windows = weeklyOnly.claude!.windows.filter((w) => w.label === "weekly");
-  const ultraCard = cardOf(step(r, { q: weeklyOnly }), "claude");
-  assert.match(ultraCard, /data-quota="this week"[\s\S]*30% used/);
-  assert.doesNotMatch(ultraCard, /data-quota="5 hours"/);
+  const weeklyCard = cardOf(step(r, { q: weeklyOnly }), "claude");
+  assert.match(weeklyCard, /data-quota="this week"[\s\S]*30% used/);
+  assert.doesNotMatch(weeklyCard, /data-quota="5 hours"/);
+
+  // Ready tool whose previous windows have all passed reset shows "no current data",
+  // not "Quota shows up after the first session.".
+  const allReset = quota();
+  const past = new Date(Date.now() - 2 * 60 * 60_000).toISOString();
+  allReset.claude!.windows = allReset.claude!.windows.map((w) => ({ ...w, resetsAt: past }));
+  const idleCard = cardOf(step(r, { q: allReset }), "claude");
+  assert.match(idleCard, /data-testid="quota-later"[^>]*>no current data/);
+  assert.doesNotMatch(idleCard, /Quota shows up after the first session/);
 });
 
 test("ready through a Droppen account, not a red “not signed in”", () => {

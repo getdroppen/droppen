@@ -171,6 +171,14 @@ test("past-reset windows are never rendered in QuotaGauges, QuotaWindowRow, or Q
   assert.match(allExpired, /usage login expired/);
   assert.match(allExpired, /no current data/);
   assert.doesNotMatch(allExpired, /5h|28% left|0%|now/);
+
+  // An env (`not_applicable`) account whose session windows have all reset also
+  // renders "no current data" instead of a bare title-only card.
+  const expiredEnv = draw(
+    <QuotaBlock title="relay" windows={[expiredFive]} current={false} usage="not_applicable" updatedAt={ago(120)} source="session" />,
+  );
+  assert.match(expiredEnv, /no current data/);
+  assert.doesNotMatch(expiredEnv, /5h|28% left|now/);
 });
 
 test("no current data wording is translated in all CJK locales", () => {

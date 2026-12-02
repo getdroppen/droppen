@@ -1182,7 +1182,7 @@ export function ComposerQuota({
             )}
           </>
         ) : (
-          <span className="font-mono text-[9px] leading-none text-faint">{t("no usage")}</span>
+          <span className="font-mono text-[9px] leading-none text-faint">{t("no current data")}</span>
         )}
       </PopoverTrigger>
       <PopoverContent className="max-h-[60vh] w-80 max-w-[calc(100vw-2rem)] overflow-y-auto p-2">

@@ -178,9 +178,16 @@ export interface ToolsStatus {
 export const IDLE_STATUS: ToolsStatus = { busy: {}, errors: {}, rescanning: false, git: "idle" };
 
 /** One tool's quota reading for its ready card (`GET /api/stats/quota`, the local login). */
-function quotaOf(quota: Quota | null | undefined, id: ToolId): { plan: string | null; windows: QuotaWindow[] } {
+function quotaOf(
+  quota: Quota | null | undefined,
+  id: ToolId,
+): { plan: string | null; windows: QuotaWindow[]; updatedAt: string | null } {
   const reading = id === "claude" ? quota?.claude : quota?.codex;
-  return { plan: reading?.plan ?? null, windows: reading?.windows ?? [] };
+  return {
+    plan: reading?.plan ?? null,
+    windows: reading?.windows ?? [],
+    updatedAt: reading?.updatedAt ?? null,
+  };
 }
 
 /** A refused action in words (i18n keys). */
@@ -641,7 +648,9 @@ function CardBody({
               </div>
             ) : (
               <p data-testid="quota-later" className="font-mono text-2xs leading-4 text-faint">
-                {t("Quota shows up after the first session.")}
+                {reading.updatedAt != null || reading.windows.length > 0
+                  ? t("no current data")
+                  : t("Quota shows up after the first session.")}
               </p>
             )}
           </div>

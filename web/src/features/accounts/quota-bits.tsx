@@ -229,8 +229,7 @@ export function QuotaBlock({
   // (`login_expired_idle` stays in Settings only); surface the banner here only
   // once readings are stale or absent.
   const usageLine = usageNotice(usage, updatedAt, live.length > 0);
-  const showEmptyData =
-    usage !== "not_applicable" && (usage === "ready" || updatedAt != null || windows.length > 0);
+  const showEmptyData = usage === "ready" || updatedAt != null || windows.length > 0;
   return (
     <div
       data-quota-card={current ? "current" : "other"}

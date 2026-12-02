@@ -305,10 +305,15 @@ impl SharedReading {
     }
 
     /// Forget a remembered probe failure, keeping any stored windows.
+    ///
+    /// Also clears `probed_at_ms` so re-verifying a login after a recent
+    /// failed probe makes the fallback due immediately instead of waiting out
+    /// `fallback_after`.
     pub fn clear_probe_error(&mut self) {
         self.probe_error = None;
         self.probe_error_at_ms = None;
         self.probe_rate_limited = false;
+        self.probed_at_ms = None;
     }
 
     /// Clear a remembered [`QuotaProbeError::NotLoggedIn`] verdict when a newer
@@ -328,30 +333,35 @@ impl SharedReading {
         }
     }
 
-    /// Record a finished probe: a clean probe is a full snapshot that replaces
-    /// the stored windows (preserving only windows written by a newer session
-    /// reading that landed while the probe was in flight). A failed probe keeps
-    /// whatever was already stored so a failure never blanks the panel.
-    pub fn record_probe(&mut self, probe: UsageProbe, at_ms: i64) {
-        self.probed_at_ms = Some(at_ms);
+    /// Record a finished probe, stamped with the instant it **started**
+    /// (`started_at_ms`).
+    ///
+    /// A clean probe is a full snapshot that replaces the stored windows while
+    /// preserving any window recorded at or after `started_at_ms` (so a session
+    /// reading that landed while the 1.5–20 s probe was in flight survives and
+    /// wins over the probe's older snapshot). A failed probe keeps whatever was
+    /// already stored so a failure never blanks the panel.
+    pub fn record_probe(&mut self, probe: UsageProbe, started_at_ms: i64) {
         match probe.error {
             None => {
                 let newer_existing: Vec<StoredWindow> = self
                     .windows
                     .drain(..)
-                    .filter(|w| w.read_at_ms > at_ms)
+                    .filter(|w| w.read_at_ms >= started_at_ms)
                     .collect();
                 let incoming = probe
                     .windows
                     .into_iter()
-                    .map(|w| StoredWindow::new(w, at_ms, QuotaReadingSource::Probe));
+                    .map(|w| StoredWindow::new(w, started_at_ms, QuotaReadingSource::Probe));
                 merge_into(&mut self.windows, incoming);
                 merge_into(&mut self.windows, newer_existing);
                 self.clear_probe_error();
+                self.probed_at_ms = Some(started_at_ms);
             }
             Some(error) => {
+                self.probed_at_ms = Some(started_at_ms);
                 self.probe_error = Some(error);
-                self.probe_error_at_ms = Some(at_ms);
+                self.probe_error_at_ms = Some(started_at_ms);
                 self.probe_rate_limited = probe.rate_limited;
             }
         }
@@ -375,9 +385,13 @@ impl SharedReading {
     /// Re-verifying the login (or, for the local login, a newer session
     /// reading) clears it immediately. A transient failure (`ProbeFailed` /
     /// 429) backs off for [`PROBE_FAILURE_BACKOFF`] or [`RATE_LIMIT_BACKOFF`],
-    /// winning over staleness so a failing probe is not hammered. A login whose
-    /// stored windows have all passed their reset instant has no active data
-    /// and is due for a fallback probe.
+    /// winning over staleness so a failing probe is not hammered.
+    ///
+    /// Freshness is the newer of the latest active window and the last clean
+    /// probe (`probed_at_ms`): a login whose session windows have all reset
+    /// becomes due once, and a clean probe whose windows all already reset
+    /// still stays `Fresh` for `fallback_after` so the 60 s sweep stays within
+    /// the ≤4 probes/hour budget.
     pub fn fallback(&self, now_ms: i64, fallback_after: Duration) -> Fallback {
         if let (Some(error), Some(at)) = (self.probe_error, self.probe_error_at_ms) {
             let backoff = match error {
@@ -390,9 +404,14 @@ impl SharedReading {
                 return Fallback::BackingOff { until_ms };
             }
         }
-        let newest_active = self.active_windows(now_ms).into_iter().max_by_key(|w| w.read_at_ms);
-        match newest_active {
-            Some(newest) if now_ms.saturating_sub(newest.read_at_ms) < fallback_after.as_millis() as i64 => Fallback::Fresh,
+        let newest_active_at = self.active_windows(now_ms).into_iter().map(|w| w.read_at_ms).max();
+        let clean_probe_at = self.probe_error.is_none().then_some(self.probed_at_ms).flatten();
+        let freshest = match (newest_active_at, clean_probe_at) {
+            (Some(a), Some(b)) => Some(a.max(b)),
+            (a, b) => a.or(b),
+        };
+        match freshest {
+            Some(at) if now_ms.saturating_sub(at) < fallback_after.as_millis() as i64 => Fallback::Fresh,
             _ => Fallback::Due,
         }
     }
@@ -955,12 +974,14 @@ mod tests {
         );
     }
 
-    /// A clean `/usage` probe is a complete snapshot: obsolete windows absent
-    /// from the probe are replaced, while any window from a newer session
-    /// reading that landed during the probe is preserved.
+    /// A clean `/usage` probe is a complete snapshot stamped with its **start**
+    /// instant: obsolete windows from before the probe started are dropped,
+    /// while any session window recorded at or after the probe start (during
+    /// the 1.5–20 s probe run) survives and wins over the probe's older values.
     #[test]
-    fn a_full_probe_snapshot_replaces_stored_windows_keeping_only_newer_session_windows() {
+    fn a_full_probe_snapshot_replaces_stored_windows_keeping_mid_probe_session_windows() {
         let t0 = 1_790_000_000_000;
+        let probe_started = t0 + 20 * MINUTE;
         let mut reading = SharedReading::default();
         reading.merge(
             vec![
@@ -971,29 +992,46 @@ mod tests {
             t0,
             QuotaReadingSource::Probe,
         );
-        // A newer session reading arrives while the probe is in flight.
+        // While the probe (started at `probe_started`) is still running, a live
+        // session reports an extra family window (at `probe_started + 2 s`) and
+        // an updated `weekly` (at `probe_started`), flushed before the probe
+        // completes at `probe_started + 5 s`.
         reading.merge(
-            vec![QuotaWindow::new("weekly (Opus)".into(), 10080, 12.0, Some(iso_ms(t0 + 7 * 24 * 60 * MINUTE)))],
-            t0 + 10 * MINUTE,
+            vec![
+                QuotaWindow::new("weekly".into(), 10080, 45.0, Some(iso_ms(t0 + 7 * 24 * 60 * MINUTE))),
+            ],
+            probe_started,
+            QuotaReadingSource::Session,
+        );
+        reading.merge(
+            vec![QuotaWindow::new("weekly (Opus)".into(), 10080, 97.0, Some(iso_ms(t0 + 7 * 24 * 60 * MINUTE)))],
+            probe_started + 2_000,
             QuotaReadingSource::Session,
         );
 
-        // The probe (timestamped at t0 + 9m) reports a weekly-only account (no 5h, no Fable).
+        // The probe completes later and records its snapshot against `probe_started`,
+        // reporting only `weekly` (33%) without `5h`, `weekly (Fable)`, or `weekly (Opus)`.
         reading.record_probe(
             UsageProbe {
                 windows: vec![QuotaWindow::new("weekly".into(), 10080, 33.0, Some(iso_ms(t0 + 7 * 24 * 60 * MINUTE)))],
                 error: None,
                 rate_limited: false,
             },
-            t0 + 9 * MINUTE,
+            probe_started,
         );
 
         assert_eq!(
             labels(&reading.windows),
             ["weekly", "weekly (Opus)"],
-            "obsolete 5h and weekly (Fable) are dropped; the newer session window survives"
+            "obsolete pre-probe 5h and weekly (Fable) are dropped; mid-probe session windows survive"
         );
-        assert_eq!(by_label(&reading, "weekly").used_percent, 33.0);
+        assert_eq!(
+            by_label(&reading, "weekly").used_percent,
+            45.0,
+            "session reading at >= probe_started wins over the probe's older value"
+        );
+        assert_eq!(by_label(&reading, "weekly").source, QuotaReadingSource::Session);
+        assert_eq!(by_label(&reading, "weekly (Opus)").used_percent, 97.0);
         assert_eq!(by_label(&reading, "weekly (Opus)").source, QuotaReadingSource::Session);
     }
 
@@ -1031,10 +1069,12 @@ mod tests {
         assert_eq!(by_label(&reading, "weekly").used_percent, 52.0);
     }
 
-    /// Past-reset windows are excluded from `active_windows`, and once all
-    /// windows have passed reset, `fallback` treats the login as due.
+    /// Past-reset windows are excluded from `active_windows`: a session-only
+    /// login whose windows have all reset becomes due, while a clean probe
+    /// whose returned windows have already reset still stays `Fresh` for
+    /// `fallback_after` (15 m) so the 60 s sweep respects the ≤4 probes/h cap.
     #[test]
-    fn past_reset_windows_are_never_active_and_make_fallback_due() {
+    fn past_reset_windows_are_never_active_and_clean_probe_respects_fallback_budget() {
         let t0 = 1_790_000_000_000;
         let mut reading = SharedReading::default();
         reading.merge(
@@ -1051,7 +1091,7 @@ mod tests {
         assert_eq!(active, ["weekly"]);
         assert_eq!(reading.fallback(t0 + 3 * MINUTE, DEFAULT_FALLBACK_AFTER), Fallback::Fresh);
 
-        // At t0 + 61m (or even if read 5m ago with reset 1m ago): all windows expired.
+        // Session-only login whose windows all reset becomes Due once.
         let mut all_expired = SharedReading::default();
         all_expired.merge(
             vec![QuotaWindow::new("5h".into(), 300, 70.0, Some(iso_ms(t0 + 2 * MINUTE)))],
@@ -1060,5 +1100,39 @@ mod tests {
         );
         assert!(all_expired.active_windows(t0 + 3 * MINUTE).is_empty());
         assert_eq!(all_expired.fallback(t0 + 3 * MINUTE, DEFAULT_FALLBACK_AFTER), Fallback::Due);
+
+        // Once a clean probe runs and returns only already-reset windows,
+        // `probed_at_ms` keeps the login Fresh for `DEFAULT_FALLBACK_AFTER`
+        // (15 min) instead of re-probing on every 60 s sweep.
+        let probed_at = t0 + 3 * MINUTE;
+        all_expired.record_probe(
+            UsageProbe {
+                windows: vec![QuotaWindow::new("5h".into(), 300, 0.0, Some(iso_ms(probed_at - 1_000)))],
+                error: None,
+                rate_limited: false,
+            },
+            probed_at,
+        );
+        assert!(all_expired.active_windows(probed_at + 1_000).is_empty());
+        assert_eq!(
+            all_expired.fallback(probed_at + 1_000, DEFAULT_FALLBACK_AFTER),
+            Fallback::Fresh,
+            "1 s after clean probe must stay Fresh"
+        );
+        assert_eq!(
+            all_expired.fallback(probed_at + MINUTE, DEFAULT_FALLBACK_AFTER),
+            Fallback::Fresh,
+            "60 s sweep after clean probe must stay Fresh"
+        );
+        assert_eq!(
+            all_expired.fallback(probed_at + 14 * MINUTE, DEFAULT_FALLBACK_AFTER),
+            Fallback::Fresh,
+            "still inside 15-minute fallback budget"
+        );
+        assert_eq!(
+            all_expired.fallback(probed_at + 15 * MINUTE, DEFAULT_FALLBACK_AFTER),
+            Fallback::Due,
+            "becomes Due once 15-minute fallback budget elapses"
+        );
     }
 }
