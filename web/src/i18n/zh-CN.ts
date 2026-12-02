@@ -67,7 +67,7 @@ export const zhCN: Record<string, string> = {
   "subscription quota": "订阅额度",
   left: "剩余",
   "resets in": "重置于",
-  "no window data": "暂无额度窗口数据",
+  "no current data": "暂无当前数据",
   "saving…": "保存中…",
   "rename session": "重命名会话",
   cancel: "取消",

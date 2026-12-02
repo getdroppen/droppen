@@ -8,6 +8,7 @@ import { activeRests } from "@/features/accounts/account-rest";
 import {
   accountsForProvider,
   accountUsageState,
+  activeWindows,
   localLoginOf,
   localLoginSignedOut,
   usageNotice,
@@ -75,7 +76,7 @@ export function accountsSignal(list: AccountList | undefined, quota: Quota | und
     }
     const q = quota?.accounts.find((a) => a.id === account.id);
     const usage = accountUsageState(account.kind, account.usageEnabled, q?.error);
-    if (usageNotice(usage, q?.updatedAt, (q?.windows.length ?? 0) > 0, now) === "login_expired") warn++;
+    if (usageNotice(usage, q?.updatedAt, activeWindows(q?.windows, now).length > 0, now) === "login_expired") warn++;
   }
   return { warn, danger };
 }

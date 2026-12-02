@@ -237,6 +237,13 @@ test("ready: the plan, the email and the 5-hour and weekly bars — or that quot
   const later = cardOf(step(r, { q: null }), "claude");
   assert.match(later, /data-testid="quota-later"[^>]*>Quota shows up after the first session\./);
   assert.match(step(r, { q: quota(), lang: "zh-CN" }), /已用 12%/);
+
+  // Weekly-only account (no 5h window) renders only `this week` without inventing a 5h bar.
+  const weeklyOnly = quota();
+  weeklyOnly.claude!.windows = weeklyOnly.claude!.windows.filter((w) => w.label === "weekly");
+  const ultraCard = cardOf(step(r, { q: weeklyOnly }), "claude");
+  assert.match(ultraCard, /data-quota="this week"[\s\S]*30% used/);
+  assert.doesNotMatch(ultraCard, /data-quota="5 hours"/);
 });
 
 test("ready through a Droppen account, not a red “not signed in”", () => {

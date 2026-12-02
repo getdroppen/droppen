@@ -7,6 +7,7 @@ import { Badge } from "@/components/ui/badge";
 import { Spinner } from "@/components/ui/spinner";
 import { Tabs, TabsList, TabsTab } from "@/components/ui/tabs";
 import { QuotaReadingNote } from "@/features/accounts/quota-bits";
+import { activeWindows } from "@/features/accounts/use-accounts";
 import { cn } from "@/lib/cn";
 import { formatCompact, formatDay, formatInt, formatResetAt, formatUntil, formatUSD } from "@/lib/format";
 import { useApi, useMachine } from "@/lib/machines/context";
@@ -206,10 +207,11 @@ function QuotaBar({ w, source }: { w: QuotaWindow; source: "claude" | "codex" })
 /** Rolling-window usage for one CLI: Codex asks its app server, Claude via /usage. */
 function QuotaWindows({ windows, source }: { windows: QuotaWindow[]; source: "claude" | "codex" }) {
   const { t } = useTranslation();
-  if (windows.length === 0) return <p className="font-mono text-2xs text-faint">{t("no window data")}</p>;
+  const live = activeWindows(windows);
+  if (live.length === 0) return <p className="font-mono text-2xs text-faint">{t("no current data")}</p>;
   return (
     <div className="flex flex-col gap-2">
-      {windows.map((w) => (
+      {live.map((w) => (
         <QuotaBar key={`${w.label} ${w.windowMinutes}`} w={w} source={source} />
       ))}
     </div>
@@ -240,12 +242,14 @@ function QuotaSection() {
             {/* The age, the source and the "you are out" flag belong beside the
                 bars, not in a tooltip: a panel that showed neither is how a
                 fully spent account read as having 30% of its week left. */}
-            <QuotaReadingNote
-              className="mt-2"
-              updatedAt={data.codex.updatedAt}
-              source={data.codex.source}
-              blocked={data.codex.blocked}
-            />
+            {(activeWindows(data.codex.windows).length > 0 || data.codex.blocked === true) && (
+              <QuotaReadingNote
+                className="mt-2"
+                updatedAt={data.codex.updatedAt}
+                source={data.codex.source}
+                blocked={data.codex.blocked}
+              />
+            )}
           </div>
         )}
         {data.claude && (
@@ -255,7 +259,9 @@ function QuotaSection() {
               {data.claude.plan && <span className="font-mono text-2xs text-faint">{data.claude.plan}</span>}
             </div>
             <QuotaWindows windows={data.claude.windows} source="claude" />
-            <QuotaReadingNote className="mt-2" updatedAt={data.claude.updatedAt} source={data.claude.source} />
+            {activeWindows(data.claude.windows).length > 0 && (
+              <QuotaReadingNote className="mt-2" updatedAt={data.claude.updatedAt} source={data.claude.source} />
+            )}
           </div>
         )}
       </div>

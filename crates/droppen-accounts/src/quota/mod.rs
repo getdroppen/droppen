@@ -368,10 +368,15 @@ pub struct UsageReading {
 }
 
 impl UsageReading {
-    fn from_shared(shared: &readings::SharedReading) -> Self {
-        let newest = shared.newest();
+    fn from_shared(shared: &readings::SharedReading, now_ms: i64) -> Self {
+        let active = shared.active_windows(now_ms);
+        // Prefer the newest active window's instant/source; when all stored
+        // windows have passed their reset instant, keep the last reading's
+        // timestamp so the UI knows this login is idle (rather than warming up)
+        // while presenting zero active windows.
+        let newest = active.iter().copied().max_by_key(|w| w.read_at_ms).or_else(|| shared.newest());
         UsageReading {
-            windows: shared.windows.iter().map(readings::StoredWindow::to_window).collect(),
+            windows: active.into_iter().map(readings::StoredWindow::to_window).collect(),
             updated_at: newest.map(|w| crate::rest::iso_ms(w.read_at_ms)),
             source: newest.map(|w| w.source),
             error: shared.probe_error,
@@ -457,7 +462,7 @@ impl QuotaCache {
         let mut shared = readings::load(&path);
         if let Some(throttle) = throttles.get(login) {
             let pending = throttle.pending();
-            shared.merge_stored(pending);
+            shared.merge_session_stored(pending);
             if *login == UsageLogin::Local {
                 shared.heal_not_logged_in_if_newer(pending);
             }
@@ -467,7 +472,7 @@ impl QuotaCache {
 
     /// What is known of a login right now; never spawns anything, never waits.
     pub fn cached(&self, login: &UsageLogin) -> UsageReading {
-        UsageReading::from_shared(&self.shared(login))
+        UsageReading::from_shared(&self.shared(login), now_ms())
     }
 
     /// Forget any remembered fallback-probe failure for `login` (for instance
@@ -520,7 +525,7 @@ impl QuotaCache {
     /// windows are gone: the next event, seconds away, carries newer ones.
     fn write_session(path: &Path, login: &UsageLogin, windows: &[readings::StoredWindow]) {
         if let Err(error) = readings::update(path, |shared| {
-            shared.merge_stored(windows);
+            shared.merge_session_stored(windows);
             if *login == UsageLogin::Local {
                 shared.heal_not_logged_in_if_newer(windows);
             }
@@ -890,11 +895,13 @@ mod tests {
     }
 
     /// The windows an `allowed` event names: 19 % of the 5 h window and 46 %
-    /// of the week, as a session hands them over.
+    /// of the week, as a session hands them over, with reset instants in the
+    /// future so they are active at the current wall clock.
     fn allowed_windows() -> Vec<QuotaWindow> {
+        let base = now_ms();
         vec![
-            QuotaWindow::new("5h".into(), 300, 19.0, Some(iso_ms(1_790_436_000_000))),
-            QuotaWindow::new("weekly".into(), 10080, 46.0, Some(iso_ms(1_790_460_000_000))),
+            QuotaWindow::new("5h".into(), 300, 19.0, Some(iso_ms(base + 3 * 3_600_000))),
+            QuotaWindow::new("weekly".into(), 10080, 46.0, Some(iso_ms(base + 4 * 86_400_000))),
         ]
     }
 
@@ -1139,6 +1146,60 @@ mod tests {
         assert!(!cache.fallback_due(&UsageLogin::Local));
         cache.ingest_session(UsageLogin::Local, allowed_windows());
         assert_eq!(cache.cached(&UsageLogin::Local).error, None, "local session heals local NotLoggedIn");
+    }
+
+    /// Past-reset windows are never returned by `cached()`, and session ingest
+    /// prunes absent expired windows from the shared reading file.
+    #[test]
+    fn past_reset_windows_are_never_returned_and_pruned_on_session_ingest() {
+        let home = tempfile::tempdir().expect("tempdir");
+        let cache = cache_in(home.path());
+        let login = UsageLogin::Account(ACCOUNT.into());
+        let file = login.reading_file(&cache.paths).expect("file");
+        let now = now_ms();
+
+        // Seed a past-reset 5h window and an active weekly window.
+        readings::update(&file, |shared| {
+            shared.merge(
+                vec![
+                    QuotaWindow::new("5h".into(), 300, 72.0, Some(iso_ms(now - 60 * 60 * 1000))),
+                    QuotaWindow::new("weekly".into(), 10080, 33.0, Some(iso_ms(now + 4 * 86_400_000))),
+                ],
+                now - 2 * 60 * 60 * 1000,
+                QuotaReadingSource::Probe,
+            );
+        })
+        .expect("written");
+
+        // `cached()` never surfaces the past-reset 5h window.
+        let reading = cache.cached(&login);
+        let labels: Vec<&str> = reading.windows.iter().map(|w| w.label.as_str()).collect();
+        assert_eq!(labels, ["weekly"]);
+
+        // A weekly-only session reading prunes the expired absent 5h window on disk.
+        cache.ingest_session(
+            login.clone(),
+            vec![QuotaWindow::new("weekly".into(), 10080, 35.0, Some(iso_ms(now + 4 * 86_400_000)))],
+        );
+        let on_disk = readings::load(&file);
+        let disk_labels: Vec<&str> = on_disk.windows.iter().map(|w| w.label.as_str()).collect();
+        assert_eq!(disk_labels, ["weekly"]);
+
+        // When every stored window has passed reset, `cached()` returns zero
+        // windows while keeping `updated_at` so the UI shows idle/no current data.
+        let idle = UsageLogin::Account("3b6f7a7e-2f7a-4d8e-9d0c-1a2b3c4d5e6f".into());
+        let idle_file = idle.reading_file(&cache.paths).expect("idle file");
+        readings::update(&idle_file, |shared| {
+            shared.merge(
+                vec![QuotaWindow::new("5h".into(), 300, 50.0, Some(iso_ms(now - 10 * 60 * 1000)))],
+                now - 60 * 60 * 1000,
+                QuotaReadingSource::Probe,
+            );
+        })
+        .expect("written");
+        let idle_reading = cache.cached(&idle);
+        assert!(idle_reading.windows.is_empty(), "expired windows must never be shown");
+        assert!(idle_reading.updated_at.is_some());
     }
 
     // --------------------------------------------------------- the codex cache

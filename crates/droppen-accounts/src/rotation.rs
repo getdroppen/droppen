@@ -262,12 +262,17 @@ enum Standing {
 
 /// How one account stands for a session of `family`, at `now_ms`.
 ///
-/// The relevant windows are `5h`, `weekly`, and the family's own weekly window
-/// when the reading has one. A window whose reset has passed counts as empty,
-/// however full it was when it was read — the reading is of a window that no
-/// longer exists.
+/// Purely data-driven over the relevant windows actually reported for this
+/// account (`5h`, `weekly`, and the family's own weekly window when present).
+/// Accounts whose plan omits a 5-hour window (weekly-only) rank and participate
+/// in rotate-ahead over the windows they actually report. A window whose reset
+/// has passed counts as empty, however full it was when it was read — the
+/// reading is of a window that no longer exists.
 fn standing(account: &PoolAccount, family: Option<&str>, now_ms: i64) -> Standing {
     let relevant: Vec<&Window> = account.windows.iter().filter(|window| relevant(&window.label, family)).collect();
+    if relevant.is_empty() {
+        return Standing::Unknown;
+    }
     let used = |window: &Window| {
         if window.resets_at_ms.is_some_and(|at| at <= now_ms) {
             0.0
@@ -278,12 +283,9 @@ fn standing(account: &PoolAccount, family: Option<&str>, now_ms: i64) -> Standin
     if relevant.iter().any(|window| used(window) >= EXHAUSTED_PERCENT) {
         return Standing::Spent;
     }
-    let has = |label: &str| relevant.iter().any(|window| window.label == label);
-    let fresh = has("5h")
-        && has("weekly")
-        && relevant
-            .iter()
-            .all(|window| window.read_at_ms.is_some_and(|at| now_ms.saturating_sub(at) < FRESH_READING_MS));
+    let fresh = relevant
+        .iter()
+        .all(|window| window.read_at_ms.is_some_and(|at| now_ms.saturating_sub(at) < FRESH_READING_MS));
     if !fresh {
         return Standing::Unknown;
     }
@@ -1780,5 +1782,112 @@ mod tests {
         log.note_hand_binding("s", NOW + 5);
         assert_eq!(log.bound_by_hand_ms("s"), Some(NOW + 5), "the latest choice");
         assert_eq!(log.bound_by_hand_ms("other"), None);
+    }
+
+    /// An Ultra-style account (`five_hour` null, weekly-only) participates in
+    /// standing, candidate ranking, rotate-ahead, and new-session defaults
+    /// normally — never stuck in `Unknown` for lacking a `5h` window.
+    #[test]
+    fn weekly_only_ultra_accounts_participate_in_ranking_and_rotate_ahead() {
+        let ultra = |id: &str, weekly: f64| account(id, vec![timed("weekly", weekly, 2, 3000)]);
+
+        // Standing and candidate ranking across a weekly-only pool.
+        let pool = vec![
+            ultra("from", 96.0),
+            ultra("ultra-tight", 60.0),
+            account("unread", Vec::new()),
+            ultra("ultra-roomy", 25.0),
+            ultra("ultra-spent", 99.0),
+        ];
+        assert_eq!(standing(&pool[3], None, NOW), Standing::Ready(75.0));
+        assert_eq!(standing(&pool[4], None, NOW), Standing::Spent);
+        assert_eq!(standing(&pool[2], None, NOW), Standing::Unknown);
+        assert_eq!(
+            candidates(&pool, "from", None, NOW),
+            vec!["ultra-roomy", "ultra-tight", "unread", "ultra-spent"],
+            "weekly-only accounts rank ahead of unread accounts by headroom"
+        );
+        assert!(known_good(&pool[3], None, AHEAD, NOW), "25% used is well under 85% hysteresis");
+        assert!(!known_good(&ultra("ultra-close", 86.0), None, AHEAD, NOW));
+
+        // Rotate-ahead off a near-limit weekly-only account onto another weekly-only account.
+        let near = near_window(&pool[0].windows, None, AHEAD, NOW).expect("weekly near limit");
+        assert_eq!((near.label.as_str(), near.class), ("weekly", LimitClass::Weekly));
+        assert_eq!(
+            plan_ahead(&pool, "from", None, AHEAD, AheadGuards::default(), NOW),
+            AheadPlan::Switch("ultra-roomy".into(), near)
+        );
+        assert_eq!(
+            default_for_new_session("from", &pool, None, Some(AHEAD), NOW),
+            "ultra-roomy"
+        );
+    }
+
+    /// A Plus-style pool (`5h` + `weekly`) continues to rank by the tighter of
+    /// its two windows and rotate ahead normally.
+    #[test]
+    fn plus_pool_ranks_and_rotates_ahead_across_five_hour_and_weekly_windows() {
+        let plus = |id: &str, five: f64, weekly: f64| {
+            account(id, vec![timed("5h", five, 2, 120), timed("weekly", weekly, 2, 3000)])
+        };
+        let pool = vec![
+            plus("plus-from", 96.0, 40.0),
+            plus("plus-tight-5h", 80.0, 10.0),
+            plus("plus-tight-week", 10.0, 65.0),
+            plus("plus-roomy", 20.0, 30.0),
+        ];
+        assert_eq!(
+            candidates(&pool, "plus-from", None, NOW),
+            vec!["plus-roomy", "plus-tight-week", "plus-tight-5h"],
+            "tightest remaining headroom: 70%, 35%, 20%"
+        );
+        let near = near_window(&pool[0].windows, None, AHEAD, NOW).expect("5h near limit");
+        assert_eq!(
+            plan_ahead(&pool, "plus-from", None, AHEAD, AheadGuards::default(), NOW),
+            AheadPlan::Switch("plus-roomy".into(), near)
+        );
+    }
+
+    /// A mixed pool of Plus-style (`5h` + `weekly`) and Ultra-style
+    /// (weekly-only) accounts ranks purely by active reported window headroom
+    /// and rotates ahead in both directions without hard-coding plan names.
+    #[test]
+    fn mixed_pool_ranks_and_rotates_ahead_between_plus_and_ultra_accounts() {
+        let plus = |id: &str, five: f64, weekly: f64| {
+            account(id, vec![timed("5h", five, 2, 120), timed("weekly", weekly, 2, 3000)])
+        };
+        let ultra = |id: &str, weekly: f64| account(id, vec![timed("weekly", weekly, 2, 3000)]);
+
+        // Plus near 5h limit rotates ahead onto the roomiest candidate (Ultra, 80% left).
+        let pool = vec![
+            plus("plus-near", 96.0, 30.0),
+            plus("plus-mid", 35.0, 20.0),   // 65% left
+            ultra("ultra-roomy", 20.0),     // 80% left
+            ultra("ultra-tight", 55.0),     // 45% left
+            account("idle", Vec::new()),
+        ];
+        assert_eq!(
+            candidates(&pool, "plus-near", None, NOW),
+            vec!["ultra-roomy", "plus-mid", "ultra-tight", "idle"]
+        );
+        assert!(matches!(
+            plan_ahead(&pool, "plus-near", None, AHEAD, AheadGuards::default(), NOW),
+            AheadPlan::Switch(ref to, ref near) if to == "ultra-roomy" && near.label == "5h"
+        ));
+
+        // Ultra near weekly limit rotates ahead onto the roomiest candidate (Plus, 85% left).
+        let reverse = vec![
+            ultra("ultra-near", 96.0),
+            plus("plus-roomy", 15.0, 10.0), // 85% left
+            ultra("ultra-mid", 40.0),       // 60% left
+        ];
+        assert_eq!(
+            candidates(&reverse, "ultra-near", None, NOW),
+            vec!["plus-roomy", "ultra-mid"]
+        );
+        assert!(matches!(
+            plan_ahead(&reverse, "ultra-near", None, AHEAD, AheadGuards::default(), NOW),
+            AheadPlan::Switch(ref to, ref near) if to == "plus-roomy" && near.label == "weekly"
+        ));
     }
 }

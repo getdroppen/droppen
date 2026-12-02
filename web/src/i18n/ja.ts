@@ -67,7 +67,7 @@ export const ja: Record<string, string> = {
   "subscription quota": "サブスク残量",
   left: "残り",
   "resets in": "リセットまで",
-  "no window data": "ウィンドウデータなし",
+  "no current data": "現在のデータなし",
   "saving…": "保存中…",
   "rename session": "セッション名を変更",
   cancel: "キャンセル",

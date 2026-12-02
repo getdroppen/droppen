@@ -460,13 +460,30 @@ export function accountUsageState(
 }
 
 /**
- * The window closest to running out, which is the one a one-line summary must
- * show: an account with 80% of its week left but 4% of its five hours is out of
- * fuel right now. Ties keep the first window, so the server's order decides.
+ * Whether a quota window is still active at `now`: a window whose `resetsAt`
+ * has already passed describes a finished interval and must never be rendered
+ * or ranked as live headroom. Windows with no `resetsAt` stay active.
  */
-export function tightestWindow(windows: QuotaWindow[]): QuotaWindow | null {
+export function isWindowActive(w: Pick<QuotaWindow, "resetsAt">, now = Date.now()): boolean {
+  if (!w.resetsAt) return true;
+  const at = Date.parse(w.resetsAt);
+  return Number.isNaN(at) || at > now;
+}
+
+/** Only the reported windows whose reset instant has not yet passed. */
+export function activeWindows(windows: readonly QuotaWindow[] | null | undefined, now = Date.now()): QuotaWindow[] {
+  return (windows ?? []).filter((w) => isWindowActive(w, now));
+}
+
+/**
+ * The active window closest to running out, which is the one a one-line summary
+ * must show: an account with 80% of its week left but 4% of its five hours is
+ * out of fuel right now. Past-reset windows are ignored; ties keep the first
+ * window, so the server's order decides.
+ */
+export function tightestWindow(windows: readonly QuotaWindow[], now = Date.now()): QuotaWindow | null {
   let tightest: QuotaWindow | null = null;
-  for (const w of windows) {
+  for (const w of activeWindows(windows, now)) {
     if (!tightest || w.remainingPercent < tightest.remainingPercent) tightest = w;
   }
   return tightest;

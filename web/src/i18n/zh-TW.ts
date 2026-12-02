@@ -67,7 +67,7 @@ export const zhTW: Record<string, string> = {
   "subscription quota": "訂閱額度",
   left: "剩餘",
   "resets in": "重置於",
-  "no window data": "暫無額度視窗資料",
+  "no current data": "暫無目前資料",
   "saving…": "儲存中…",
   "rename session": "重新命名工作階段",
   cancel: "取消",

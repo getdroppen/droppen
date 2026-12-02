@@ -632,7 +632,10 @@ function CardBody({
               {tool.login.email && <div className="truncate font-mono text-2xs leading-4 text-faint">{tool.login.email}</div>}
             </div>
             {fiveHour || week ? (
-              <div data-testid="ready-quota" className="grid grid-cols-[repeat(2,minmax(120px,auto))] gap-x-6">
+              <div
+                data-testid="ready-quota"
+                className={fiveHour && week ? "grid grid-cols-[repeat(2,minmax(120px,auto))] gap-x-6" : "grid grid-cols-[minmax(120px,auto)] gap-x-6"}
+              >
                 {fiveHour && <QuotaBar label="5 hours" window={fiveHour} />}
                 {week && <QuotaBar label="this week" window={week} />}
               </div>

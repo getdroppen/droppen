@@ -120,12 +120,13 @@ export function commands({ brew = true, oldMac = false }: { brew?: boolean; oldM
 
 /** A quota reading with both windows for both tools. */
 export function quota(): Quota {
+  const resetsAt = new Date(Date.now() + 3 * 3_600_000).toISOString();
   const window = (label: string, minutes: number, used: number) => ({
     label,
     windowMinutes: minutes,
     usedPercent: used,
     remainingPercent: 100 - used,
-    resetsAt: "2026-10-19T16:40:00Z",
+    resetsAt,
   });
   return {
     accounts: [],

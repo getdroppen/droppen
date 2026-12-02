@@ -26,6 +26,7 @@ import { ClaudeQuotaOverview, QuotaGauges } from "@/features/accounts/quota-bits
 import {
   accountKindLabel,
   accountUsageState,
+  activeWindows,
   usageNotice,
   type AccountQuota,
   type ClaudeQuota,
@@ -137,8 +138,9 @@ function QuotaFixture() {
           <div className="font-mono text-2xs text-muted">Toolbar gauges &amp; Settings notices</div>
           <div className="flex flex-col gap-1.5 border border-border p-2.5">
             {ACCOUNTS.map((a) => {
+              const live = activeWindows(a.windows);
               const usage = accountUsageState(a.kind, a.usageEnabled, a.error);
-              const notice = usageNotice(usage, a.updatedAt, a.windows.length > 0);
+              const notice = usageNotice(usage, a.updatedAt, live.length > 0);
               return (
                 <div
                   key={a.id}
@@ -148,10 +150,10 @@ function QuotaFixture() {
                   <span className="font-mono text-2xs font-medium text-fg">{a.label}</span>
                   <Badge variant="outline">{accountKindLabel(a.kind)}</Badge>
                   <div className="flex items-center gap-1.5">
-                    {a.windows.length > 0 ? (
-                      <QuotaGauges windows={a.windows} />
+                    {live.length > 0 ? (
+                      <QuotaGauges windows={live} />
                     ) : (
-                      <span className="font-mono text-[9px] leading-none text-faint">{t("no usage")}</span>
+                      <span className="font-mono text-[9px] leading-none text-faint">{t("no current data")}</span>
                     )}
                   </div>
                   <div className="ml-auto flex flex-wrap items-center gap-1.5">

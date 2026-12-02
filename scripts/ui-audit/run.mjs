@@ -2633,8 +2633,24 @@ async function auditQuota(theme, view, context) {
     if (firstCard && /usage login expired|用量登录已失效/.test(firstCard.text)) {
       fail("quota.fresh-hides-expired-banner", { lang, text: firstCard.text }, "fresh session reading hides usage login expired on composer card");
     }
+    const popoverAll = measured.cards.map((c) => c.text).join("\n");
+    if (/now\s*·/.test(popoverAll)) {
+      fail("quota.no-past-reset-windows", { lang, popoverAll }, "past-reset windows are never shown with 'now ·'");
+    }
+    const betaCard = measured.cards.find((c) => c.text.includes("Beta"));
+    if (!betaCard || /\b5h\b/.test(betaCard.text) || !/weekly/.test(betaCard.text)) {
+      fail("quota.weekly-only-no-5h", { lang, betaCard }, "weekly-only account renders weekly without inventing 5h");
+    }
+    const gammaCard = measured.cards.find((c) => c.text.includes("Gamma"));
+    const deltaCard = measured.cards.find((c) => c.text.includes("Delta"));
+    const emptyPattern = lang === "zh-CN" ? /暂无当前数据/ : /no current data/;
+    if (!gammaCard || !emptyPattern.test(gammaCard.text)) {
+      fail("quota.idle-empty-state", { lang, gammaCard }, "idle account shows clean 'no current data' state");
+    }
+    if (!deltaCard || !emptyPattern.test(deltaCard.text) || /\b5h\b/.test(deltaCard.text)) {
+      fail("quota.expired-windows-hidden", { lang, deltaCard }, "account with only past-reset windows shows 'no current data' and hides expired rows");
+    }
     if (lang === "zh-CN") {
-      const popoverAll = measured.cards.map((c) => c.text).join("\n");
       if (/已过期/.test(popoverAll)) {
         fail("quota.zh-cn-stale-wording", popoverAll, "zh-CN stale wording uses 数据较旧 rather than 已过期");
       }
