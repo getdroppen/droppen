@@ -336,7 +336,7 @@ describe("install.sh's summary", () => {
 });
 
 describe("install.sh enroll service halt and restart", () => {
-  const runEnroll = ({ standing, code, running = true, enrollExit = 0 }) =>
+  const runEnroll = ({ standing, code, running = true, enrollExit = 0, haltFails = false }) =>
     new Promise((resolve) => {
       const logFile = join(root, `enroll-events-${Math.random().toString(36).slice(2)}.log`);
       const script = `
@@ -346,16 +346,26 @@ HUB=wss://hub.example
 WHERE_CODES="my.droppen.app"
 ENROLLED_NOW=""
 HALTED=""
+STAGED=""
 CODE=$2
 LOG=$3
+TMP="$LOG.tmp"
 STANDING=$4
 RUNNING=$5
 ENROLL_EXIT=$6
+HALT_FAILS=$7
+trap on_exit EXIT
 agent_standing() { printf '%s\\n' "$STANDING"; }
 service_running() { [ "$RUNNING" = "1" ]; }
-service_halt() { echo "halt" >> "$LOG"; }
+service_halt() {
+  if [ "$HALT_FAILS" = "1" ]; then
+    echo "halt-die" >> "$LOG"
+    die "could not stop droppen.service"
+  fi
+  echo "halt" >> "$LOG"
+}
 service_resume() { echo "resume" >> "$LOG"; }
-nothing_changed() { printf 'Nothing was changed.'; }
+nothing_changed() { printf 'Droppen was not started.'; }
 run_bin() {
   echo "run_bin:$*" >> "$LOG"
   cat >/dev/null
@@ -363,10 +373,22 @@ run_bin() {
 }
 enroll
 echo "after:ENROLLED=$ENROLLED:ENROLLED_NOW=$ENROLLED_NOW:HALTED=$HALTED" >> "$LOG"
+HALTED=""
 `;
       execFile(
         "sh",
-        ["-c", script, "sh", libraryOfRepo(), code, logFile, standing, running ? "1" : "0", String(enrollExit)],
+        [
+          "-c",
+          script,
+          "sh",
+          libraryOfRepo(),
+          code,
+          logFile,
+          standing,
+          running ? "1" : "0",
+          String(enrollExit),
+          haltFails ? "1" : "0",
+        ],
         { env: { PATH: process.env.PATH, HOME: join(root, "home") } },
         (error, stdout, stderr) => {
           const events = existsSync(logFile) ? readFileSync(logFile, "utf8").trim().split("\n") : [];
@@ -405,5 +427,49 @@ echo "after:ENROLLED=$ENROLLED:ENROLLED_NOW=$ENROLLED_NOW:HALTED=$HALTED" >> "$L
     assert.equal(r.events[0], "halt");
     assert.match(r.events[1], /^run_bin:agent enroll -/);
     assert.equal(r.events[2], "resume", `must restart halted service on failure: ${r.events}`);
+    assert.match(r.stderr, /Get a new code/);
+  });
+
+  test("if service_halt dies partway through, on_exit still restarts the service", async () => {
+    const r = await runEnroll({
+      standing: "not enrolled (a server on its own)",
+      code: "DR1-dummy",
+      running: true,
+      haltFails: true,
+    });
+    assert.equal(r.code, 1);
+    assert.match(r.stdout, /Stopping the running server to enroll/);
+    assert.deepEqual(r.events, ["halt-die", "resume"], `on_exit must resume after failed halt: ${r.events}`);
+  });
+
+  test("lock refusal from another running server or app keeps the same code instead of asking for a new one", async () => {
+    const r = await runEnroll({
+      standing: "not enrolled (a server on its own)",
+      code: "DR1-dummy",
+      running: false,
+      enrollExit: 75,
+    });
+    assert.equal(r.code, 1);
+    assert.ok(!r.events.includes("halt"), `installer service was not running: ${r.events}`);
+    assert.match(r.events[0], /^run_bin:agent enroll -/);
+    assert.match(r.stderr, /Stop the other running server or app/);
+    assert.match(r.stderr, /with the same code/);
+    assert.doesNotMatch(r.stderr, /Get a new code/);
+  });
+
+  test("lock refusal after halting the installer service restarts it and keeps the same code", async () => {
+    const r = await runEnroll({
+      standing: "not enrolled (a server on its own)",
+      code: "DR1-dummy",
+      running: true,
+      enrollExit: 75,
+    });
+    assert.equal(r.code, 1);
+    assert.equal(r.events[0], "halt");
+    assert.match(r.events[1], /^run_bin:agent enroll -/);
+    assert.equal(r.events[2], "resume", `must restart halted service on lock refusal: ${r.events}`);
+    assert.match(r.stderr, /Stop the other running server or app/);
+    assert.match(r.stderr, /with the same code/);
+    assert.doesNotMatch(r.stderr, /Get a new code/);
   });
 });

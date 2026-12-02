@@ -149,10 +149,13 @@ fn enrolling_is_refused_while_the_instance_lock_is_held() {
     let dirs = droppen_instance::instance::InstanceDirs::new(&paths.data_dir(), paths.instance()).expect("dirs");
     let held = droppen_instance::instance::InstanceLock::acquire(&dirs).expect("server lock");
 
-    let refused = acquire_enroll_lock(&paths).expect_err("enroll must refuse while server holds lock");
-    assert!(refused.contains("a server is running"), "{refused}");
-    assert!(refused.contains("web Settings"), "{refused}");
-    assert!(refused.contains("stop the server first"), "{refused}");
+    let refused = match acquire_enroll_lock(&paths) {
+        Err(EnrollLockError::Held(msg)) => msg,
+        other => panic!("enroll must refuse with EnrollLockError::Held while lock is held, got: {other:?}"),
+    };
+    assert!(refused.contains("already in use by another process"), "{refused}");
+    assert!(refused.contains("Settings → Access → Droppen → Sign in to Droppen"), "{refused}");
+    assert!(refused.contains("stop that process first"), "{refused}");
     assert!(refused.contains(&format!("pid {}", std::process::id())), "{refused}");
 
     drop(held);

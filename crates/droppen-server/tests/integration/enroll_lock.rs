@@ -403,20 +403,20 @@ async fn cli_enroll_and_unenroll_refuse_while_server_is_running() {
     let out = env
         .run_cli(&["agent", "enroll", &code_str, "--hub", &hub.url, "--instance", env.instance], b"")
         .await;
-    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(out.status.code(), Some(75));
     let err = String::from_utf8_lossy(&out.stderr);
-    assert!(err.contains("a server is running"), "{err}");
-    assert!(err.contains("web Settings"), "{err}");
-    assert!(err.contains("stop the server first"), "{err}");
+    assert!(err.contains("already in use by another process"), "{err}");
+    assert!(err.contains("Settings → Access → Droppen → Sign in to Droppen"), "{err}");
+    assert!(err.contains("stop that process first"), "{err}");
     assert!(!env.state_path().exists(), "refused enroll must not create state.json");
 
     // Stdin `-`: refused before reading the code from stdin.
     let out_stdin = env
         .run_cli(&["agent", "enroll", "-", "--hub", &hub.url, "--instance", env.instance], b"not-even-a-code\n")
         .await;
-    assert_eq!(out_stdin.status.code(), Some(1));
+    assert_eq!(out_stdin.status.code(), Some(75));
     let err_stdin = String::from_utf8_lossy(&out_stdin.stderr);
-    assert!(err_stdin.contains("a server is running"), "{err_stdin}");
+    assert!(err_stdin.contains("already in use by another process"), "{err_stdin}");
 
     // `agent unenroll` also refuses while the server holds the instance lock.
     let out_unenroll = env.run_cli(&["agent", "unenroll", "--instance", env.instance], b"").await;
@@ -482,8 +482,8 @@ async fn running_server_in_pending_confirmation_cannot_overwrite_newer_enrollmen
             format!("{}\n", hub.code2).as_bytes(),
         )
         .await;
-    assert_eq!(refused.status.code(), Some(1));
-    assert!(String::from_utf8_lossy(&refused.stderr).contains("a server is running"));
+    assert_eq!(refused.status.code(), Some(75));
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("already in use by another process"));
     assert_eq!(read_state_json(&env.state_path())["machine"], "m-1");
 
     // Defence in depth: even if the lock file is removed underneath the running
