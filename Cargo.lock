@@ -1790,7 +1790,7 @@ version = "0.1.0"
 
 [[package]]
 name = "droppen-server"
-version = "0.2.149"
+version = "0.2.150"
 dependencies = [
  "axum",
  "clap",
