@@ -46,7 +46,9 @@ use droppen_base::time::parse_iso_ms;
 /// How often the progress line is printed, at most.
 const PROGRESS_EVERY: Duration = Duration::from_millis(500);
 
-/// The rest of `replay --help`, after the options clap lists.
+/// The rest of `replay --help`, after the options clap lists. Said under the
+/// old name; the server's command line shows it in the name the binary was
+/// run as ([`droppen_base::program::Name::rewrite`]).
 pub const USAGE: &str = "\
 USAGE:
     remote-hand-server replay --log <recording.ndjson> --home <scratch-home>

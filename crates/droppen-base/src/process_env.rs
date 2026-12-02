@@ -65,8 +65,12 @@ fn is_harness_variable(key: &str) -> bool {
 /// terminal, a Claude session with notify off) would otherwise notify as that
 /// session, and carry its token into recordings and model requests. A
 /// decorated Claude session gets its own channel back after the strip.
+/// `DROPPEN_RUN_AS` ([`crate::program::RUN_AS_ENV`]) is the name the `up` that
+/// started this server was run as: a `remote-hand-server` somebody types in a
+/// terminal of this server was run as that, and says so.
 fn is_server_only_variable(key: &str) -> bool {
     key == DESKTOP_APP_ENV
+        || key == crate::program::RUN_AS_ENV
         || key == SHELL_READ_ENV
         || key == NOTIFY_URL_ENV
         || key == NOTIFY_TOKEN_ENV
@@ -419,6 +423,17 @@ mod tests {
             "the app's report on its own shell read is the server's alone"
         );
         assert!(!is_server_only_variable("PATH"), "what a child is meant to have stays");
+    }
+
+    /// The name `up` was run as is its server's alone: no terminal, session or
+    /// CLI the server starts inherits it.
+    #[test]
+    fn the_name_up_was_run_as_stays_with_the_server() {
+        assert!(is_server_only_variable(crate::program::RUN_AS_ENV));
+        let inherited = [(crate::program::RUN_AS_ENV, "droppen"), ("PATH", "/usr/bin")];
+        let env = clean_env_from(inherited.iter().map(|(k, v)| (k.to_string(), v.to_string())), [("TERM", "xterm-256color")]);
+        assert!(!env.contains_key(crate::program::RUN_AS_ENV), "{env:?}");
+        assert_eq!(env.get("PATH").map(String::as_str), Some("/usr/bin"));
     }
 
     /// A notify channel this server inherited is the session's that started

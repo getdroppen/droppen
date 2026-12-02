@@ -85,6 +85,15 @@ function failed(message: string, attempt?: Attempt, code?: string | null): Opene
   return { kind: "error", message, ...(attempt ? { attempt } : {}), ...(code ? { code } : {}) };
 }
 
+/**
+ * What an error says to the reader: the page's own words for a code it has
+ * them for, else the server's. The server's words for `already_enrolled` can
+ * name a command to type in its own spelling (`link-return.tsx` says the same).
+ */
+export function linkErrorText(t: (key: string) => string, message: string, code?: string | null): string {
+  return code === "already_enrolled" ? t("This device is in a Droppen account already.") : message;
+}
+
 /** The few window operations the opener needs (a test passes a fake). */
 export interface OpenerWindow {
   open(url: string, name: string, features: string): Window | null;

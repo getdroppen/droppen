@@ -153,6 +153,18 @@ impl Restart {
     }
 }
 
+/// What a server nobody supervises answers once the new binary is in place:
+/// the command that would have restarted it, in the name this server was run
+/// as (`droppen up` when run as `droppen`; the file keeps its name).
+fn manual_detail(name: droppen_base::program::Name, installed: &Path) -> String {
+    name.rewrite(&format!(
+        "the new binary is installed at {}, but this server was not started by `remote-hand-server up` \
+         and cannot restart itself. Restart it to pick the new binary up.",
+        installed.display()
+    ))
+    .into_owned()
+}
+
 /// The outcome of replacing the server binary.
 #[derive(Debug, Clone, Serialize, Deserialize, Schematic)]
 #[serde(rename_all = "camelCase")]
@@ -327,11 +339,7 @@ pub async fn self_upgrade(State(state): State<SelfUpdateState>, multipart: Multi
             });
             "this server is supervised and will restart into the new binary in a moment; terminals, runs and apps keep running".to_string()
         }
-        Restart::Manual => format!(
-            "the new binary is installed at {}, but this server was not started by `remote-hand-server up` \
-             and cannot restart itself. Restart it to pick the new binary up.",
-            store.installed().display()
-        ),
+        Restart::Manual => manual_detail(droppen_base::program::Name::invoked(), &store.installed()),
     };
 
     Ok(Json(SelfUpgrade {
@@ -726,6 +734,19 @@ mod tests {
         assert_eq!(Restart::from_marker(Some("1")), Restart::Automatic);
         assert_eq!(Restart::from_marker(Some("0")), Restart::Manual, "only an explicit 1 counts");
         assert_eq!(Restart::from_marker(Some("")), Restart::Manual);
+    }
+
+    /// A server started by hand is told the command in the name it was run
+    /// as; the installed file keeps its own.
+    #[test]
+    fn the_manual_restart_names_up_as_the_server_was_run() {
+        use droppen_base::program::Name;
+        let installed = Path::new("/home/a/.local/share/remote-hand/bin/remote-hand-server");
+        let said = manual_detail(Name::Droppen, installed);
+        assert!(said.contains("not started by `droppen up`"), "{said}");
+        assert!(said.contains("installed at /home/a/.local/share/remote-hand/bin/remote-hand-server,"), "{said}");
+        let said = manual_detail(Name::Legacy, installed);
+        assert!(said.contains("not started by `remote-hand-server up`"), "the old name keeps its text: {said}");
     }
 
     #[tokio::test]

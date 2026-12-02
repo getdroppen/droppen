@@ -56,7 +56,10 @@ macro_rules! say {
 /// the CLI — but the type asks for one.
 const NOMINAL_TTL: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 
-/// The rest of `user --help`, after the options clap lists.
+/// The rest of `user --help`, after the options clap lists. Said under the
+/// old name, like [`OPEN_USAGE`] and [`SETUP_CODE_USAGE`]; the server's command
+/// line shows each in the name the binary was run as
+/// ([`droppen_base::program::Name::rewrite`]).
 pub const USAGE: &str = "\
 USAGE:
     remote-hand-server user add <name> [--app]  [--instance <instance>]

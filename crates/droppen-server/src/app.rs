@@ -540,7 +540,7 @@ impl RemoteHandApp {
                 // as this device's owner (`droppen_auth::local_open`).
                 let page = droppen_auth::local_open::page_url(addr);
                 if let Err(error) = droppen_auth::local_open::ControlSocket::of(&paths).serve(auth_for_link.clone(), page, desktop_app, cancel.clone()) {
-                    tracing::error!(%error, "cannot listen on the control socket; `remote-hand-server open` will not work");
+                    tracing::error!(%error, "{}", control_socket_failure(droppen_base::program::Name::invoked()));
                 }
                 // And again every few seconds, so that an account made or
                 // removed with the CLI while this server runs ends — or
@@ -930,6 +930,12 @@ impl crate::stream_source::LiveSessions for droppen_drive::Drive {
     }
 }
 
+/// What the log says when `open`'s control socket cannot be served, in the
+/// name this server was run as (unchanged under the old name).
+fn control_socket_failure(name: droppen_base::program::Name) -> String {
+    name.rewrite("cannot listen on the control socket; `remote-hand-server open` will not work").into_owned()
+}
+
 /// A claude session's draft, as its driver publishes it.
 struct DraftWatch(tokio::sync::watch::Receiver<droppen_provider::drafts::Draft>);
 
@@ -950,6 +956,18 @@ impl droppen_agent::streams::source::DraftFeed for DraftWatch {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The control-socket failure names `open` as the server was run, and
+    /// says exactly what it always did under the old name.
+    #[test]
+    fn the_control_socket_failure_names_open_as_the_server_was_run() {
+        use droppen_base::program::Name;
+        assert_eq!(control_socket_failure(Name::Droppen), "cannot listen on the control socket; `droppen open` will not work");
+        assert_eq!(
+            control_socket_failure(Name::Legacy),
+            "cannot listen on the control socket; `remote-hand-server open` will not work"
+        );
+    }
 
     /// The server's link host renews the push (VAPID) keypair, and a renewal
     /// the state database refuses fails and leaves the keypair as it was:

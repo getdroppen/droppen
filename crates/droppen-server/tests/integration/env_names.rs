@@ -310,6 +310,8 @@ fn up_hands_its_server_only_the_new_names() {
     let seen = std::fs::read_to_string(&seen).expect("the child's environment");
     for line in [
         "DROPPEN_SUPERVISED=1".to_string(),
+        // The name this `up` was run as (the test's build, `droppen-server`).
+        "DROPPEN_RUN_AS=droppen-server".to_string(),
         format!("DROPPEN_DATA_DIR={data_s}"),
         format!("DROPPEN_CONFIG_DIR={config_s}"),
         "APP_INSTANCE=bob".to_string(),
@@ -321,4 +323,62 @@ fn up_hands_its_server_only_the_new_names() {
     for name in ["RH_SUPERVISED", "REMOTE_HAND_DATA_DIR", "REMOTE_HAND_CONFIG_DIR", "RH_AGENT_DIRECT_STUN", "DROPPEN_STALL_MS"] {
         assert!(!seen.lines().any(|l| l.starts_with(&format!("{name}="))), "{name} was not added: {seen}");
     }
+}
+
+/// `up` run as `droppen` starts its server from `<data>/bin/remote-hand-server`
+/// and tells it the name it was run as, so the commands that server suggests
+/// say `droppen`. Run as `remote-hand-server`, as a service runs it, they say
+/// exactly what they always did. The setup hint is the one a log gets: no
+/// terminal here, so no banner.
+#[test]
+fn up_s_server_suggests_commands_in_the_name_up_was_run_as() {
+    const OLD_HINT: &str = "this device has no account yet: open the page with `remote-hand-server open` on it, or create the first account with the one-time setup code (`remote-hand-server setup-code` shows it; it is in the file, readable only by this user)";
+    let hint = |name: &str| -> String {
+        let root = tempfile::tempdir().expect("tempdir");
+        let home = root.path().join("home");
+        std::fs::create_dir_all(&home).expect("home");
+        let log = home.join("up.log");
+        let file = std::fs::File::create(&log).expect("up.log");
+        // A group of its own, which its reaper ends if the test process dies
+        // before it is stopped below.
+        let mut up = server(&home, &["up", "--", "serve"], &[("APP_SERVER__HOST", "127.0.0.1"), ("APP_SERVER__PORT", "0")])
+            .arg0(name)
+            .stdout(file.try_clone().expect("log"))
+            .stderr(file)
+            .process_group(0)
+            .spawn()
+            .expect("start up");
+        let _reaper = common::Reaper::watch(Some(up.id()), &home, "default");
+        let deadline = Instant::now() + BUDGET;
+        let line = loop {
+            let said = std::fs::read_to_string(&log).unwrap_or_default();
+            if let Some(line) = said.lines().find(|line| line.contains("this device has no account yet")) {
+                break line.to_string();
+            }
+            if let Ok(Some(status)) = up.try_wait() {
+                panic!("`{name} up` exited ({status}) before its server said anything: {said}");
+            }
+            assert!(Instant::now() < deadline, "no setup hint from `{name} up`: {said}");
+            std::thread::sleep(Duration::from_millis(50));
+        };
+        // `up` passes a stop on to its server and then exits.
+        // SAFETY: a signal to the one process this test started.
+        unsafe { libc::kill(up.id() as libc::pid_t, libc::SIGTERM) };
+        let stopped = Instant::now() + Duration::from_secs(10);
+        while up.try_wait().ok().flatten().is_none() {
+            if Instant::now() > stopped {
+                let _ = up.kill();
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let _ = up.wait();
+        line
+    };
+
+    let new = hint("droppen");
+    assert!(new.contains("`droppen open`") && new.contains("`droppen setup-code`"), "{new}");
+    assert!(!new.contains("remote-hand-server"), "{new}");
+    let old = hint("remote-hand-server");
+    assert!(old.contains(OLD_HINT), "the old name's hint, byte for byte: {old}");
 }
