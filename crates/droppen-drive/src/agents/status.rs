@@ -68,7 +68,7 @@
 //!   turn's is the deepest of its inputs, its receipts carry one more, and its
 //!   agent messages carry the same. A person's message resets it to 0, and it
 //!   fades after the hop streak's idle window. A receipt past
-//!   `[agents] status_receipt_max_depth` (default 20) is not delivered; its
+//!   `[agents] status_receipt_max_depth` (default 100) is not delivered; its
 //!   receiver gets one `loop_limit` notice for the chain instead, and a turn that
 //!   notice drives sends no receipts.
 //!
