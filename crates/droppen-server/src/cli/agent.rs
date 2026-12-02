@@ -14,7 +14,9 @@ use droppen_agent::cli::{enroll_cli, print_status};
 use droppen_agent::{hub, state, AgentFiles};
 use droppen_instance::paths::Paths;
 
-/// The rest of `agent --help`, after the options clap lists.
+/// The rest of `agent --help`, after the options clap lists. Said under the
+/// old name; [`crate::cli::Cli::command_as`] shows it in the name the binary
+/// was run as (`droppen agent …`).
 pub const USAGE: &str = "\
 USAGE:
     remote-hand-server agent enroll <code> --hub <wss-url> [--instance <instance>]

@@ -26,7 +26,20 @@ impl Invocation {
     }
 
     fn run_with_stdin(&self, argv: &[&str], stdin: &[u8]) -> Output {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_droppen-server"))
+        self.run_command(Command::new(env!("CARGO_BIN_EXE_droppen-server")), argv, stdin)
+    }
+
+    /// `argv` run with `name` as the program's `argv[0]`, as a link of that name would run it.
+    #[cfg(unix)]
+    fn run_as(&self, name: &str, argv: &[&str]) -> Output {
+        use std::os::unix::process::CommandExt;
+        let mut command = Command::new(env!("CARGO_BIN_EXE_droppen-server"));
+        command.arg0(name);
+        self.run_command(command, argv, b"")
+    }
+
+    fn run_command(&self, mut command: Command, argv: &[&str], stdin: &[u8]) -> Output {
+        let mut child = command
             .args(argv)
             .env("HOME", self.home.path())
             .env("DROPPEN_DATA_DIR", self.home.path().join("data"))
@@ -478,6 +491,60 @@ fn replay_and_the_shims_keep_their_grammar() {
         assert!(stdout(&output).is_empty(), "{argv:?}");
         assert!(!stderr(&output).is_empty(), "{argv:?}");
     }
+}
+
+/// Run as `droppen`, the command the installer puts beside the binary, every help text, usage error
+/// and hint names the commands to type as `droppen …`. They are written under the old name and shown
+/// in the name the binary was run as (`droppen_base::program::Name::rewrite`); the summary alone
+/// names `remote-hand-server`, the file the installed service runs. Run under that old name, the
+/// text keeps it.
+#[cfg(unix)]
+#[test]
+fn run_as_droppen_the_text_names_droppen() {
+    const ABOUT: &str = "Droppen server: `droppen` (the installed service runs it as `remote-hand-server`).";
+    let invocation = Invocation::new();
+    let text = |output: &Output| format!("{}{}", stdout(output), stderr(output));
+
+    for argv in [
+        vec!["--help"],
+        vec!["-h"],
+        vec!["bogus"],
+        vec!["agent", "--help"],
+        vec!["agent"],
+        vec!["agent", "enroll", "--help"],
+        vec!["agent", "run"],
+        vec!["agent", "enroll", "-", "--hub", "wss://hub.example"],
+        vec!["user", "--help"],
+        vec!["user"],
+        vec!["user", "list"],
+        vec!["setup-code", "--help"],
+        vec!["setup-code"],
+        vec!["open", "--help"],
+        vec!["open", "--print", "--print"],
+        vec!["plugin", "--help"],
+        vec!["plugin"],
+        vec!["replay", "--help"],
+        vec!["export-openapi", "--help"],
+    ] {
+        let said = text(&invocation.run_as("droppen", &argv));
+        let old: Vec<&str> = said.lines().filter(|line| line.contains("remote-hand-server") && line.trim() != ABOUT).collect();
+        assert!(old.is_empty(), "{argv:?} names the old command: {old:?}");
+    }
+
+    for (argv, says) in [
+        (vec!["--help"], "droppen user add"),
+        (vec!["agent", "--help"], "droppen agent enroll <code> --hub <wss-url>"),
+        (vec!["agent", "run"], "run `droppen agent enroll <code> --hub <url>` first"),
+        (vec!["agent", "enroll", "-", "--hub", "wss://hub.example"], "droppen user add <name> --instance probe"),
+        (vec!["user", "list"], "`droppen user add <name>`"),
+        (vec!["open", "--print", "--print"], "usage: droppen open [--print]"),
+    ] {
+        let said = text(&invocation.run_as("droppen", &argv));
+        assert!(said.contains(says), "{argv:?} says {says:?}: {said}");
+    }
+
+    let said = text(&invocation.run_as("remote-hand-server", &["agent", "--help"]));
+    assert!(said.contains("remote-hand-server agent enroll <code>"), "the old name keeps its text: {said}");
 }
 
 /// `export-openapi` writes to its `--out` (either spelling, the last one when repeated) and refuses

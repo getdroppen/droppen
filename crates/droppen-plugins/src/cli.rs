@@ -21,7 +21,9 @@ use droppen_plugin_sdk::{valid_id, PluginId, StoreExport, EXPORT_FORMAT};
 use super::{DecisionReason, PluginError, Plugins, StoreError};
 use droppen_instance::paths::Paths;
 
-/// The rest of `plugin --help`, after the options clap lists.
+/// The rest of `plugin --help`, after the options clap lists. Said under the
+/// old name; the server's command line shows it in the name the binary was
+/// run as ([`droppen_base::program::Name::rewrite`]).
 pub const USAGE: &str = "\
 USAGE:
     remote-hand-server plugin list                              [--instance <name>]
