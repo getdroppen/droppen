@@ -1,0 +1,1 @@
+Synthetic Playwright screenshots (`web/ui-audit/quota.tsx`) for DD-700 PR 1 (`fix/usage-login-probe-lifecycle`), covering desktop + mobile, light + dark, en + zh-CN across four synthetic account states and the local login card.
