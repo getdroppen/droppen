@@ -79,7 +79,9 @@ impl Invocation {
     /// `argv` run to its end within [`ANSWER_WITHIN`], or killed and failed: for a command that
     /// answers and exits, which a regression could keep running forever. Its output goes to files,
     /// so a loop cannot block on a full pipe either, and it stays in this test's process group, so
-    /// a runner that ends the test ends it too.
+    /// a runner that ends the test ends it too. A child an `up` run here started would not be
+    /// ended with it (each takes a group of its own), but no command run here should start one,
+    /// and what a regression would start (a help, a version, a usage error) exits by itself.
     fn run_bounded(&self, argv: &[&str]) -> (i32, String, String) {
         let (out, err) = (self.home.path().join("bounded.out"), self.home.path().join("bounded.err"));
         let mut child = self
@@ -713,7 +715,7 @@ fn up_still_supervises_serve() {
     let log = invocation.home.path().join("up.log");
     let file = std::fs::File::create(&log).expect("up.log");
     // A group of its own, which its reaper ends if the test process dies before it is stopped.
-    let mut up = invocation
+    let child = invocation
         .prepare(Command::new(env!("CARGO_BIN_EXE_droppen-server")), &["up", "--", "serve"])
         .stdin(Stdio::null())
         .stdout(file.try_clone().expect("log"))
@@ -721,7 +723,10 @@ fn up_still_supervises_serve() {
         .process_group(0)
         .spawn()
         .expect("start up");
-    let _reaper = common::Reaper::watch(Some(up.id()), invocation.home.path(), "probe");
+    let _reaper = common::Reaper::watch(Some(child.id()), invocation.home.path(), "probe");
+    // Declared after the reaper, so dropped before it: a failing assert below stops `up` and its
+    // server here, which the reaper, released as the test unwinds, would not.
+    let mut up = StopOnDrop(child);
     let port_file = invocation.data().join("instances/probe/server.port");
     let deadline = Instant::now() + Duration::from_secs(60);
     loop {
@@ -729,23 +734,46 @@ fn up_still_supervises_serve() {
         if port.is_some_and(|port| std::net::TcpStream::connect(("127.0.0.1", port)).is_ok()) {
             break;
         }
-        if let Ok(Some(status)) = up.try_wait() {
+        if let Ok(Some(status)) = up.0.try_wait() {
             panic!("up exited ({status}) before its server answered: {}", std::fs::read_to_string(&log).unwrap_or_default());
         }
         assert!(Instant::now() < deadline, "no server answered under up: {}", std::fs::read_to_string(&log).unwrap_or_default());
         std::thread::sleep(Duration::from_millis(50));
     }
-    // SAFETY: a signal to the one process this test started.
-    unsafe { libc::kill(up.id() as libc::pid_t, libc::SIGTERM) };
-    let stopped = Instant::now() + Duration::from_secs(10);
-    while up.try_wait().ok().flatten().is_none() {
-        if Instant::now() > stopped {
-            let _ = up.kill();
-            panic!("up did not stop on SIGTERM");
-        }
-        std::thread::sleep(Duration::from_millis(50));
-    }
+    assert!(up.stop(), "up did not stop on SIGTERM");
     let said = std::fs::read_to_string(&log).expect("up.log");
     assert_eq!(said.lines().filter(|line| line.starts_with("[rh-up] started ")).count(), 1, "{said}");
     assert!(said.contains("[rh-up] supervising `serve`"), "{said}");
+}
+
+/// A running `up`, stopped when it is dropped.
+struct StopOnDrop(std::process::Child);
+
+impl StopOnDrop {
+    /// SIGTERM, which `up` passes on to its server before it exits, and up to ten seconds for it
+    /// to go; then a SIGKILL, which its server would outlive. Whether it went in time.
+    fn stop(&mut self) -> bool {
+        if self.0.try_wait().ok().flatten().is_some() {
+            return true;
+        }
+        // SAFETY: a signal to the process this test started and has not reaped, so its pid is
+        // still its own.
+        unsafe { libc::kill(self.0.id() as libc::pid_t, libc::SIGTERM) };
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while self.0.try_wait().ok().flatten().is_none() {
+            if Instant::now() > deadline {
+                let _ = self.0.kill();
+                let _ = self.0.wait();
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        true
+    }
+}
+
+impl Drop for StopOnDrop {
+    fn drop(&mut self) {
+        self.stop();
+    }
 }
