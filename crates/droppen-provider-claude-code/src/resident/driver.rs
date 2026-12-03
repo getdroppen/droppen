@@ -1351,8 +1351,6 @@ impl Driver {
         // gone, removing `residents` and closing+draining `rx` unblocks both
         // parked and newly arriving senders with zero `ClaimError::Busy` window.
         self.lease.release();
-        #[cfg(test)]
-        self.runs.host.step("finish after lease release", Source::Claude, Some(&self.id));
         #[cfg(any(test, feature = "test-support"))]
         if let Some((entered, release)) = self.runs.take_finish_pause() {
             let _ = entered.send(());
