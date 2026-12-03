@@ -260,9 +260,22 @@ export function PreferencesSection() {
       <SettingRow
         className="mt-3"
         label={t("idle agent exit")}
-        hint={t("stop idle agent processes after a turn · resumes on next message")}
+        hint={
+          prefs?.idleExitOverrideMs !== undefined
+            ? t("overridden by DROPPEN_RESIDENT_IDLE_MS={{value}}", {
+                value:
+                  prefs.idleExitOverrideMs === 0
+                    ? t("keep running")
+                    : prefs.idleExitOverrideMs % 1000 === 0
+                      ? t("{{n}} seconds", { n: prefs.idleExitOverrideMs / 1000 })
+                      : `${prefs.idleExitOverrideMs}ms`,
+              })
+            : t("stop idle agent processes after a turn · resumes on next message")
+        }
       >
         {prefs ? (() => {
+          const envOverrideMs = prefs.idleExitOverrideMs;
+          const overridden = envOverrideMs !== undefined;
           const idleSeconds = prefs.idleExitSeconds ?? 60;
           const presets = [
             { value: "0", label: t("keep running") },
@@ -272,14 +285,25 @@ export function PreferencesSection() {
             { value: "900", label: t("15 minutes") },
             { value: "1800", label: t("30 minutes") },
           ];
-          const valueStr = String(idleSeconds);
-          const options = presets.some((o) => o.value === valueStr)
-            ? presets
-            : [...presets, { value: valueStr, label: `${idleSeconds}s` }];
+          const valueStr = overridden
+            ? `env:${envOverrideMs}`
+            : String(idleSeconds);
+          const envLabel =
+            envOverrideMs === 0
+              ? t("keep running")
+              : envOverrideMs !== undefined && envOverrideMs % 1000 === 0
+                ? t("{{n}} seconds", { n: envOverrideMs / 1000 })
+                : `${envOverrideMs}ms`;
+          const options = overridden
+            ? [{ value: valueStr, label: envLabel }, ...presets]
+            : presets.some((o) => o.value === valueStr)
+              ? presets
+              : [...presets, { value: valueStr, label: t("{{n}} seconds", { n: idleSeconds }) }];
           return (
             <SelectField
               aria-label={t("idle agent exit")}
               value={valueStr}
+              disabled={overridden || save.isPending}
               options={options}
               onValueChange={(v) => save.mutate({ ...prefs, idleExitSeconds: Number(v) })}
             />
@@ -296,7 +320,12 @@ export function PreferencesSection() {
         {prefs ? (
           <SettingSwitch
             on={prefs.keepPinnedAlive === "on"}
-            disabled={save.isPending || (prefs.idleExitSeconds ?? 60) === 0}
+            disabled={
+              save.isPending ||
+              (prefs.idleExitOverrideMs !== undefined
+                ? prefs.idleExitOverrideMs === 0
+                : (prefs.idleExitSeconds ?? 60) === 0)
+            }
             label={prefs.keepPinnedAlive === "on" ? t("enabled") : t("disabled")}
             onChange={(on) => save.mutate({ ...prefs, keepPinnedAlive: on ? "on" : "off" })}
           />

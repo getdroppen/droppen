@@ -18,7 +18,7 @@
 //! rebuilt from scratch.
 
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
 use gotcha::axum::extract::FromRef;
 use gotcha::{api, GotchaRouter, Json, Schematic, State};
@@ -29,8 +29,25 @@ use serde_json::Value;
 use droppen_instance::db::scope;
 use droppen_http::error::ApiError;
 use droppen_http::extract::ApiJson;
+use droppen_http::openapi_ext::Optional;
 use droppen_http::refresh::Refresh;
 use droppen_instance::paths::Paths;
+
+/// Process-wide generation counter notified whenever `scope::PREFS` or
+/// `scope::SESSION_PINS` is updated so idle resident drivers wake immediately
+/// instead of polling SQLite.
+static IDLE_POLICY_WATCH: LazyLock<tokio::sync::watch::Sender<u64>> =
+    LazyLock::new(|| tokio::sync::watch::channel(0).0);
+
+/// Subscribe to idle-exit policy changes (`scope::PREFS` and `scope::SESSION_PINS`).
+pub fn subscribe_idle_policy() -> tokio::sync::watch::Receiver<u64> {
+    IDLE_POLICY_WATCH.subscribe()
+}
+
+/// Signal every idle resident driver that idle-exit preferences or pins changed.
+pub fn notify_idle_policy_changed() {
+    IDLE_POLICY_WATCH.send_modify(|gen| *gen = gen.wrapping_add(1));
+}
 
 /// How the session list is grouped.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, Schematic)]
@@ -183,8 +200,29 @@ impl ArchivedRetention {
 /// Default post-turn idle grace period in seconds before a resident CLI exits.
 pub const DEFAULT_IDLE_EXIT_SECONDS: u32 = 60;
 
+/// Minimum non-zero post-turn idle grace period in seconds (`0` disables
+/// automatic idle exit; positive values must be at least `10` seconds to avoid
+/// per-turn cold-resume thrashing).
+pub const MIN_IDLE_EXIT_SECONDS: u32 = 10;
+
 /// Maximum configurable post-turn idle grace period in seconds (24 hours).
 pub const MAX_IDLE_EXIT_SECONDS: u32 = 86_400;
+
+/// Whether `secs` is a valid `idleExitSeconds` value (`0` or `10..=86400`).
+pub fn is_valid_idle_exit_seconds(secs: u32) -> bool {
+    secs == 0 || (MIN_IDLE_EXIT_SECONDS..=MAX_IDLE_EXIT_SECONDS).contains(&secs)
+}
+
+/// Active `DROPPEN_RESIDENT_IDLE_MS` environment override (in milliseconds; `0`
+/// means automatic idle exit is disabled by the environment), when set.
+pub fn env_idle_exit_override_ms() -> Option<u64> {
+    let raw = std::env::var("DROPPEN_RESIDENT_IDLE_MS").ok()?;
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    trimmed.parse::<u64>().ok()
+}
 
 fn default_idle_exit_seconds() -> u32 {
     DEFAULT_IDLE_EXIT_SECONDS
@@ -241,13 +279,19 @@ pub struct Prefs {
     #[serde(default)]
     pub archived_retention: ArchivedRetention,
     /// Seconds an idle agent process stays warm after a turn before exiting
-    /// gracefully; `0` disables automatic idle exit. Defaults to `60`.
+    /// gracefully; `0` disables automatic idle exit, positive values must be
+    /// between `10` and `86400`. Defaults to `60`.
     #[serde(default = "default_idle_exit_seconds")]
     pub idle_exit_seconds: u32,
     /// Whether pinned sessions are exempt from automatic idle exit; defaults
     /// to `off`.
     #[serde(default)]
     pub keep_pinned_alive: KeepPinnedAlive,
+    /// Read-only runtime override reported when `DROPPEN_RESIDENT_IDLE_MS` is
+    /// set in the server environment (in milliseconds; `0` means disabled).
+    /// Never stored in SQLite; ignored on `PUT /api/prefs`.
+    #[serde(default, skip_serializing_if = "Optional::is_none")]
+    pub idle_exit_override_ms: Optional<u64>,
 }
 
 impl Default for Prefs {
@@ -264,6 +308,7 @@ impl Default for Prefs {
             archived_retention: ArchivedRetention::default(),
             idle_exit_seconds: DEFAULT_IDLE_EXIT_SECONDS,
             keep_pinned_alive: KeepPinnedAlive::default(),
+            idle_exit_override_ms: Optional(None),
         }
     }
 }
@@ -298,7 +343,7 @@ impl PrefsValueExt for Value {
                 Value::String(s) => s.trim().parse::<u32>().ok(),
                 _ => None,
             })
-            .filter(|&secs| secs <= MAX_IDLE_EXIT_SECONDS)
+            .filter(|&secs| is_valid_idle_exit_seconds(secs))
             .unwrap_or(DEFAULT_IDLE_EXIT_SECONDS);
         Prefs {
             session_grouping: self.prefs_field("sessionGrouping"),
@@ -312,6 +357,7 @@ impl PrefsValueExt for Value {
             archived_retention: self.prefs_field("archivedRetention"),
             idle_exit_seconds,
             keep_pinned_alive: self.prefs_field("keepPinnedAlive"),
+            idle_exit_override_ms: Optional(None),
         }
     }
 }
@@ -401,7 +447,9 @@ impl PrefsStore {
     /// of enums can fail, which is to say nothing can; the commit itself logs
     /// rather than returns, as every other store's does.
     pub async fn write(&self, prefs: &Prefs) -> std::io::Result<()> {
-        let encoded = serde_json::to_value(prefs).map_err(std::io::Error::other)?;
+        let mut to_store = prefs.clone();
+        to_store.idle_exit_override_ms = Optional(None);
+        let encoded = serde_json::to_value(&to_store).map_err(std::io::Error::other)?;
         let rows: Vec<(String, String)> = encoded
             .as_object()
             .into_iter()
@@ -416,6 +464,7 @@ impl PrefsStore {
         // what this route means: the client PUTs the entire object, and a
         // setting it omitted is a setting it wants at its default.
         self.store().kv_replace_scope(scope::PREFS, rows.iter().map(|(key, value)| (key.as_str(), value.as_str())));
+        notify_idle_policy_changed();
         Ok(())
     }
 }
@@ -434,17 +483,20 @@ droppen_http::substate!(PrefsState);
 /// The stored UI preferences.
 #[api(id = "get_prefs", group = "prefs", summary = "UI preferences", responses(200 = "UI preferences"))]
 pub async fn get_prefs(State(state): State<PrefsState>) -> Json<Prefs> {
-    Json(PrefsStore::of(&state.paths).read().await)
+    let mut prefs = PrefsStore::of(&state.paths).read().await;
+    prefs.idle_exit_override_ms = Optional(env_idle_exit_override_ms());
+    Json(prefs)
 }
 
 /// Persist the UI preferences and hand them straight back.
 #[api(id = "put_prefs", group = "prefs", summary = "Update UI preferences", responses(200 = "Updated preferences"), drop_default)]
-pub async fn put_prefs(State(state): State<PrefsState>, ApiJson(prefs): ApiJson<Prefs>) -> Result<Json<Prefs>, ApiError> {
-    if prefs.idle_exit_seconds > MAX_IDLE_EXIT_SECONDS {
+pub async fn put_prefs(State(state): State<PrefsState>, ApiJson(mut prefs): ApiJson<Prefs>) -> Result<Json<Prefs>, ApiError> {
+    if !is_valid_idle_exit_seconds(prefs.idle_exit_seconds) {
         return Err(ApiError::bad_request(format!(
-            "idleExitSeconds must be at most {MAX_IDLE_EXIT_SECONDS}"
+            "idleExitSeconds must be 0 or between {MIN_IDLE_EXIT_SECONDS} and {MAX_IDLE_EXIT_SECONDS}"
         )));
     }
+    prefs.idle_exit_override_ms = Optional(None);
     let store = PrefsStore::of(&state.paths);
     let before = store.read().await;
     store.write(&prefs)
@@ -455,6 +507,7 @@ pub async fn put_prefs(State(state): State<PrefsState>, ApiJson(prefs): ApiJson<
     if before.subagent_tree != prefs.subagent_tree {
         state.refresh.request_refresh(None);
     }
+    prefs.idle_exit_override_ms = Optional(env_idle_exit_override_ms());
     Ok(Json(prefs))
 }
 
@@ -578,6 +631,7 @@ mod tests {
             archived_retention: ArchivedRetention::Day7,
             idle_exit_seconds: 120,
             keep_pinned_alive: KeepPinnedAlive::On,
+            idle_exit_override_ms: None.into(),
         };
         let encoded = serde_json::to_value(&prefs).expect("encode");
         assert_eq!(encoded["subagentTree"], "on", "a string, which is what the store keeps");
@@ -658,6 +712,7 @@ mod tests {
             archived_retention: ArchivedRetention::Day7,
             idle_exit_seconds: 0,
             keep_pinned_alive: KeepPinnedAlive::On,
+            idle_exit_override_ms: None.into(),
         }
     }
 

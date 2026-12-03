@@ -616,6 +616,8 @@ export const zhTW: Record<string, string> = {
   "30 minutes": "30 分鐘",
   "keep pinned sessions warm": "釘選會話保持常駐",
   "skip automatic idle exit for pinned sessions": "釘選的會話不自動退出閒置程序",
+  "{{n}} seconds": "{{n}} 秒",
+  "overridden by DROPPEN_RESIDENT_IDLE_MS={{value}}": "目前由環境變數 DROPPEN_RESIDENT_IDLE_MS={{value}} 覆蓋",
   hide: "隱藏",
   show: "顯示",
   /* the login page, drawn only by a server that has accounts */

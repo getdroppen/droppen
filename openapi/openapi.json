@@ -4206,8 +4206,12 @@
             "$ref": "#/components/schemas/FontSize",
             "description": "UI scale."
           },
+          "idleExitOverrideMs": {
+            "description": "Read-only runtime override reported when `DROPPEN_RESIDENT_IDLE_MS` is\nset in the server environment (in milliseconds; `0` means disabled).\nNever stored in SQLite; ignored on `PUT /api/prefs`.",
+            "type": "integer"
+          },
           "idleExitSeconds": {
-            "description": "Seconds an idle agent process stays warm after a turn before exiting\ngracefully; `0` disables automatic idle exit. Defaults to `60`.",
+            "description": "Seconds an idle agent process stays warm after a turn before exiting\ngracefully; `0` disables automatic idle exit, positive values must be\nbetween `10` and `86400`. Defaults to `60`.",
             "type": "integer"
           },
           "keepPinnedAlive": {
@@ -5561,6 +5565,13 @@
           "itemsChanged": {
             "description": "False when `sig` matched: `items` is empty and client state stays as-is.",
             "type": "boolean"
+          },
+          "notices": {
+            "description": "User-visible session notices recorded by the provider (for example when\na saved cold-resume setting was skipped because it is no longer offered).",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           },
           "omittedItems": {
             "description": "How many items were dropped off the front of this page.",

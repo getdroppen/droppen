@@ -1116,6 +1116,13 @@ export function SessionDetailInner({
           </button>
         </div>
       )}
+      {data?.notices && data.notices.length > 0 && (
+        <div data-signal="warn" className="flex shrink-0 flex-col gap-0.5 border-b border-border px-4 py-1 font-mono text-2xs text-warn shadow-[inset_2px_0_0_var(--color-warn)]">
+          {data.notices.map((msg, i) => (
+            <span key={i} className="min-w-0 break-words">{msg}</span>
+          ))}
+        </div>
+      )}
       <SessionSearchBar search={search} />
       {/* The positioning context for the jump-to-bottom button: it floats over
           the transcript and must stay clear of the composer, so it hangs off

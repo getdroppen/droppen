@@ -449,23 +449,29 @@ impl ComposerPrefsStore {
         Ok(())
     }
 
-    /// Clear any stored permission pick for session `session_id` of `source`
-    /// while preserving its `model`, `effort`, and `updatedAt` (or removing the
-    /// row if no fields remain). Never touches source defaults.
+    /// Clear any **dangerous** stored permission pick (`bypassPermissions`,
+    /// `full-access`, `danger-full-access`, `bypass-all`, `yolo`, `turbo`) for
+    /// session `session_id` of `source`, while preserving `model`, `effort`,
+    /// `updatedAt`, and any **safe** permission pick (`plan`, `auto`,
+    /// `read-only`, `accept-edits`, `default`, etc.). Never touches source
+    /// defaults.
     ///
-    /// Also marks transcript permission backfill as checked for this session so
-    /// unarchiving and sending a follow-up message never re-adopts a pre-archive
-    /// permission from the transcript.
+    /// Also marks transcript permission backfill as checked when a dangerous
+    /// permission is cleared so unarchiving and sending a follow-up message
+    /// never re-adopts a pre-archive dangerous permission from the transcript.
     pub fn clear_permission_sync(&self, source: Source, session_id: &str) {
         let _guard = self.write_lock.lock().unwrap_or_else(|e| e.into_inner());
         let key = local_key(source, session_id);
-        self.mark_permission_backfill_checked(key.clone());
         let Some(mut existing) = self.session(source, session_id) else {
             return;
         };
-        if existing.permission.0.is_none() {
+        let Some(perm) = existing.permission.0.as_deref() else {
+            return;
+        };
+        if !is_dangerous(perm) {
             return;
         }
+        self.mark_permission_backfill_checked(key.clone());
         existing.permission = Optional(None);
         if existing.model.0.is_none() && existing.effort.0.is_none() {
             let _ = self.db().write(|tx| {
@@ -1212,7 +1218,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn clear_permission_clears_only_permission_and_marks_backfill_checked() {
+    async fn clear_permission_clears_only_dangerous_permission_and_preserves_safe_picks() {
         let (_dir, store) = store();
         store
             .record_start_choice(
@@ -1224,34 +1230,62 @@ mod tests {
                 Some("bypassPermissions"),
             )
             .await
-            .expect("claude start");
+            .expect("claude danger start");
+        store
+            .record_start_choice(
+                Source::Claude,
+                ModelRule::NAMED,
+                "claude-safe",
+                Some("sonnet"),
+                None,
+                Some("plan"),
+            )
+            .await
+            .expect("claude safe start");
         store
             .record_start_permission(Source::Codex, ModelRule::NAMED, "codex-danger", "full-access")
             .await
-            .expect("codex start");
+            .expect("codex danger start");
+        store
+            .record_start_permission(Source::Codex, ModelRule::NAMED, "codex-safe", "read-only")
+            .await
+            .expect("codex safe start");
+        store
+            .record_start_permission(Source::Acp, ModelRule::NAMED, "acp-safe", "accept-edits")
+            .await
+            .expect("acp safe start");
+        store
+            .record_start_permission(Source::Acp, ModelRule::NAMED, "acp-yolo", "yolo")
+            .await
+            .expect("acp yolo start");
         store
             .update(Source::Claude, ModelRule::NAMED, None, &permission("plan"))
             .await
             .expect("default");
 
         store.clear_permission_sync(Source::Claude, "claude-danger");
+        store.clear_permission_sync(Source::Claude, "claude-safe");
         store.clear_permission_sync(Source::Codex, "codex-danger");
+        store.clear_permission_sync(Source::Codex, "codex-safe");
+        store.clear_permission_sync(Source::Acp, "acp-safe");
+        store.clear_permission_sync(Source::Acp, "acp-yolo");
 
+        // Dangerous modes cleared across all 3 engines (model/effort kept):
         let claude = store.session(Source::Claude, "claude-danger").expect("model/effort kept");
         assert_eq!(claude.model.as_deref(), Some("opus"));
         assert_eq!(claude.effort.as_deref(), Some("high"));
-        assert_eq!(claude.permission.0, None, "permission cleared");
-        assert!(
-            store.was_permission_backfill_checked("claude/claude-danger"),
-            "archive clear must prevent re-backfilling pre-archive transcript permission"
-        );
-
-        assert_eq!(
-            store.session(Source::Codex, "codex-danger"),
-            None,
-            "permission-only row deleted on clear"
-        );
+        assert_eq!(claude.permission.0, None, "dangerous permission cleared");
+        assert!(store.was_permission_backfill_checked("claude/claude-danger"));
+        assert_eq!(store.session(Source::Codex, "codex-danger"), None);
         assert!(store.was_permission_backfill_checked("codex/codex-danger"));
+        assert_eq!(store.session(Source::Acp, "acp-yolo"), None);
+        assert!(store.was_permission_backfill_checked("acp/acp-yolo"));
+
+        // Safe permissions preserved across all 3 engines (M5):
+        assert_eq!(store.session(Source::Claude, "claude-safe").unwrap().permission.as_deref(), Some("plan"));
+        assert_eq!(store.session(Source::Codex, "codex-safe").unwrap().permission.as_deref(), Some("read-only"));
+        assert_eq!(store.session(Source::Acp, "acp-safe").unwrap().permission.as_deref(), Some("accept-edits"));
+
         assert_eq!(
             store.read().await.defaults["claude"].permission.as_deref(),
             Some("plan"),

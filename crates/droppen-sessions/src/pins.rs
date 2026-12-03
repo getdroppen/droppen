@@ -4,6 +4,8 @@ use droppen_instance::paths::Paths;
 use crate::reference::local_key;
 use crate::{SessionScope, SessionSummary, Source};
 
+pub use droppen_workbench::prefs::{notify_idle_policy_changed, subscribe_idle_policy};
+
 /// The `kv` key a pin is a row under.
 ///
 /// [`local_key`] and not [`crate::SessionRef::scoped_key`]: these
@@ -26,7 +28,9 @@ pub fn set(paths: &Paths, source: Source, id: &str, pinned: bool) -> rusqlite::R
             tx.execute("DELETE FROM kv WHERE scope = ?1 AND key = ?2", (scope::SESSION_PINS, key))?;
         }
         Ok(())
-    })
+    })?;
+    notify_idle_policy_changed();
+    Ok(())
 }
 
 /// Whether session `id` of `source` is currently pinned on this instance.

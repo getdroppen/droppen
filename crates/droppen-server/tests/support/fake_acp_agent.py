@@ -227,6 +227,22 @@ def run_turn(request):
     params = request["params"]
     session = params["sessionId"]
     text = params["prompt"][0]["text"]
+    if "leave terminal running" in text:
+        ask("terminal/create", {"sessionId": session, "command": "/bin/sh", "args": ["-c", "sleep 30"]})
+        answer(request, {"stopReason": "end_turn"})
+        return
+    if "spawn background child" in text:
+        import subprocess
+        child = subprocess.Popen(["sleep", "30"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        (cwd / "acp-child-pid.txt").write_text(str(child.pid))
+        answer(request, {"stopReason": "end_turn"})
+        return
+    if "post-turn permission" in text:
+        answer(request, {"stopReason": "end_turn"})
+        tool = {"toolCallId": "call-post-perm", "title": "run check", "kind": "execute", "status": "pending"}
+        ask("session/request_permission", {"sessionId": session, "toolCall": tool,
+                                           "options": [{"optionId": "once", "name": "Allow once", "kind": "allow_once"}]})
+        return
     if "ask the client" in text:
         ask_the_client(session)
         answer(request, {"stopReason": "end_turn"})

@@ -1239,10 +1239,11 @@ impl ClaudeCodeRuns {
     ) -> Result<Delivery, InjectError> {
         let qid = qid.unwrap_or_else(new_uuid);
         let mut cold_recipe = Some(cold_recipe);
-        // Twice at most: the second pass is only for a driver that ended with
-        // this message still in its inbox, and by the time that is known its
-        // entry is gone, so the second pass starts a resident of its own.
-        for _ in 0..2 {
+        // Up to three passes: if an exiting driver ended before recording this
+        // message (even if a sibling concurrent send already spawned its
+        // replacement), the next pass delivers cleanly to the replacement or
+        // starts a fresh cold resident.
+        for _ in 0..3 {
             // Serialized across sessions rather than per session, because what
             // is being protected is the gap between "no resident in the map"
             // and "one in the map": a second send arriving inside it would start
@@ -1440,6 +1441,7 @@ impl ClaudeCodeRuns {
             boot_retire_waiter: None,
             was_blocked_by_async_guard: false,
             last_child_block_pids: None,
+            child_block_since: None,
             retire_cleanup: droppen_provider::ArchiveCleanup::default(),
             retire_child_targets: Vec::new(),
             retire_claude_pid: 0,
@@ -1915,6 +1917,7 @@ impl ClaudeCodeRuns {
             boot_retire_waiter: None,
             was_blocked_by_async_guard: false,
             last_child_block_pids: None,
+            child_block_since: None,
             retire_cleanup: droppen_provider::ArchiveCleanup::default(),
             retire_child_targets: Vec::new(),
             retire_claude_pid: 0,
@@ -2254,6 +2257,9 @@ struct Driver {
     /// Sorted PIDs of non-MCP children that last logged an idle-exit deferral
     /// (L-4: only log again when the blocking PID set changes).
     last_child_block_pids: Option<Vec<u32>>,
+    /// When this idle resident was first continuously blocked solely by
+    /// non-MCP child processes (M3 hard fallback ceiling).
+    child_block_since: Option<Instant>,
     /// Side effects (cancelled scheduled tasks, terminated/surviving non-MCP
     /// children) captured when archiving a live resident, returned to
     /// `retire_waiters`.

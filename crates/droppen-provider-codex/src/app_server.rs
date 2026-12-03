@@ -136,6 +136,57 @@ struct Message {
     delivery: Option<DeliveryRecord>,
 }
 
+/// Lifecycle phase of a Codex app-server handle during idle retirement so
+/// concurrent sends/archives never route into a closing channel or race on the
+/// session claim lease (M1 + L10).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RetirePhase {
+    Active,
+    Retiring,
+    Retired,
+    TimedOut,
+}
+
+#[derive(Debug)]
+pub(crate) struct RetireSignal {
+    tx: tokio::sync::watch::Sender<RetirePhase>,
+}
+
+impl Default for RetireSignal {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl RetireSignal {
+    pub(crate) fn new() -> Self {
+        Self {
+            tx: tokio::sync::watch::channel(RetirePhase::Active).0,
+        }
+    }
+
+    pub(crate) fn phase(&self) -> RetirePhase {
+        *self.tx.borrow()
+    }
+
+    pub(crate) fn set(&self, phase: RetirePhase) {
+        self.tx.send_replace(phase);
+    }
+
+    pub(crate) async fn wait_settled(&self) -> RetirePhase {
+        let mut rx = self.tx.subscribe();
+        loop {
+            let phase = *rx.borrow_and_update();
+            if matches!(phase, RetirePhase::Retired | RetirePhase::TimedOut) {
+                return phase;
+            }
+            if rx.changed().await.is_err() {
+                return RetirePhase::Retired;
+            }
+        }
+    }
+}
+
 #[derive(Clone)]
 pub(crate) struct Handle {
     tx: mpsc::UnboundedSender<Cmd>,
@@ -155,11 +206,26 @@ pub(crate) struct Handle {
     /// yet ([`Starting`]). Cleared by the driver once it has that message in
     /// its queue, where a Stop finds it from then on.
     starting: Arc<Mutex<Option<String>>>,
+    /// Shared retirement phase signal so callers racing with idle shutdown wait
+    /// cleanly for lease release instead of dropping or failing commands.
+    retire_signal: Arc<RetireSignal>,
 }
 
 impl Handle {
     pub(crate) fn alive(&self) -> bool {
-        !self.tx.is_closed()
+        !self.tx.is_closed() && self.retire_signal.phase() == RetirePhase::Active
+    }
+
+    pub(crate) fn is_retiring(&self) -> bool {
+        matches!(self.retire_signal.phase(), RetirePhase::Retiring | RetirePhase::TimedOut)
+    }
+
+    pub(crate) fn same_as(&self, other: &Handle) -> bool {
+        Arc::ptr_eq(&self.shared, &other.shared)
+    }
+
+    pub(crate) async fn wait_retired(&self) -> RetirePhase {
+        self.retire_signal.wait_settled().await
     }
 
     /// The handle of an app server about to start under `account` for
@@ -178,6 +244,7 @@ impl Handle {
             shared: Arc::new(Mutex::new(state)),
             account,
             starting: Arc::new(Mutex::new(Some(message.id.clone()))),
+            retire_signal: Arc::new(RetireSignal::new()),
         };
         // The message the process starts for: behind whatever the session left
         // queued, and stopping nothing, since the process it could stop is gone.
@@ -412,10 +479,10 @@ pub(crate) struct CodexRuns {
     /// Shared process snapshot + MCP config cache for fail-closed non-MCP
     /// descendant detection.
     process_cache: droppen_provider::children::ProcessTableCache,
-    /// How long idle retirement waits after closing stdin before sending `SIGTERM`.
-    close_grace: Duration,
-    /// How long idle retirement waits after `SIGTERM` before giving up (no `SIGKILL`).
-    retire_term_grace: Duration,
+    /// How long idle retirement waits after closing stdin before sending `SIGTERM` (ms).
+    close_grace_ms: std::sync::atomic::AtomicU64,
+    /// How long idle retirement waits after `SIGTERM` before giving up (ms, no `SIGKILL`).
+    retire_term_grace_ms: std::sync::atomic::AtomicU64,
 }
 
 impl CodexRuns {
@@ -430,21 +497,34 @@ impl CodexRuns {
                 droppen_base::env::var(droppen_provider::idle_exit::ENV_VAR).as_deref(),
             )),
             process_cache: droppen_provider::children::ProcessTableCache::default(),
-            close_grace: droppen_provider::env_ms("DROPPEN_CLOSE_GRACE_MS", IDLE_CLOSE_GRACE),
-            retire_term_grace: droppen_provider::env_ms("DROPPEN_RETIRE_TERM_GRACE_MS", IDLE_TERM_GRACE),
+            close_grace_ms: std::sync::atomic::AtomicU64::new(
+                droppen_provider::env_ms("DROPPEN_CLOSE_GRACE_MS", IDLE_CLOSE_GRACE).as_millis() as u64,
+            ),
+            retire_term_grace_ms: std::sync::atomic::AtomicU64::new(
+                droppen_provider::env_ms("DROPPEN_RETIRE_TERM_GRACE_MS", IDLE_TERM_GRACE).as_millis() as u64,
+            ),
         });
         runs
+    }
+
+    pub(crate) fn close_grace(&self) -> Duration {
+        Duration::from_millis(self.close_grace_ms.load(std::sync::atomic::Ordering::Relaxed))
+    }
+
+    pub(crate) fn retire_term_grace(&self) -> Duration {
+        Duration::from_millis(self.retire_term_grace_ms.load(std::sync::atomic::Ordering::Relaxed))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_retire_graces(&self, close: Duration, term: Duration) {
+        self.close_grace_ms.store(close.as_millis() as u64, std::sync::atomic::Ordering::Relaxed);
+        self.retire_term_grace_ms.store(term.as_millis() as u64, std::sync::atomic::Ordering::Relaxed);
     }
 
     /// Current effective post-turn idle grace for Codex session `id`.
     pub(crate) fn effective_idle_grace(&self, id: &str) -> Option<Duration> {
         let env_override = *self.idle_exit_override.lock().expect("idle_exit_override poisoned");
         droppen_provider::idle_exit::effective_grace(&self.host.paths, env_override, Source::Codex, id)
-    }
-
-    /// Raw override value (`None` = read live DB prefs, `Some(None)` = disabled).
-    pub(crate) fn idle_override(&self) -> Option<Option<Duration>> {
-        *self.idle_exit_override.lock().expect("idle_exit_override poisoned")
     }
 
     #[cfg(test)]
@@ -808,6 +888,7 @@ impl CodexRuns {
                 shared: Arc::new(Mutex::new(state)),
                 account,
                 starting: Default::default(),
+                retire_signal: Arc::new(RetireSignal::new()),
             },
         );
     }
@@ -858,107 +939,132 @@ impl CodexRuns {
     /// A loaded thread's writer owns its archive operation too. A separate
     /// `codex archive` cannot acquire that writer lock, even between turns.
     pub(crate) async fn archive_codex(self: &Arc<Self>, gate: &SpawnGate, id: &str) -> Result<(), droppen_sessions::archive::ArchiveError> {
-        // Match delivery's gate: no new resident or accepted message can slip
-        // between selecting the archive path and committing its result.
-        let mut permit = gate.permit().await;
-        if let Some(handle) = self.codex_handle(id) {
-            // Refused at once rather than waited for: the start goes on outside
-            // the gate, and waiting for it here would hold the gate as long.
-            if handle.starting() {
-                return Err(ArchiveError("Codex is still starting this session; archive it once it has answered".into()));
-            }
-            {
-                let state = handle.shared.lock().unwrap();
-                if state.archived {
-                    return Ok(());
+        for attempt in 0..4 {
+            // Match delivery's gate: no new resident or accepted message can slip
+            // between selecting the archive path and committing its result.
+            let mut permit = gate.permit().await;
+            if let Some(handle) = self.codex_handle(id) {
+                if handle.is_retiring() {
+                    drop(permit);
+                    if handle.wait_retired().await == RetirePhase::TimedOut {
+                        return Err(ArchiveError("Codex process did not exit after SIGTERM".into()));
+                    }
+                    continue;
                 }
-                if !state.queue.is_empty() {
-                    return Err(ArchiveError("Codex has queued messages; send or remove them before archiving".into()));
+                // Refused at once rather than waited for: the start goes on outside
+                // the gate, and waiting for it here would hold the gate as long.
+                if handle.starting() {
+                    return Err(ArchiveError("Codex is still starting this session; archive it once it has answered".into()));
                 }
-            }
-            if handle.alive() {
-                let (reply, rx) = oneshot::channel();
-                handle
-                    .tx
-                    .send(Cmd::Archive(reply))
-                    .map_err(|_| ArchiveError("Codex App Server disconnected".into()))?;
-                // The live driver owns the session now; release the global
-                // SpawnGate before waiting up to RPC_TIMEOUT on the reply.
-                drop(permit);
-                return rx
-                    .await
-                    .map_err(|_| ArchiveError("Codex App Server disconnected before confirming archive".into()))?
-                    .map_err(|error| ArchiveError(error.to_string()));
-            }
-        }
-        // Includes legacy or unreachable residents and other server instances.
-        permit
-            .claim(Source::Codex, id)
-            .map_err(|error| ArchiveError(claim_refusal(error).to_string()))?;
-        // Reserve the session slot while the gate is still held so concurrent
-        // `codex_deliver` calls see `archive_request` immediately rather than
-        // starting a new handle after we release the global gate.
-        let (tx, rx) = mpsc::unbounded_channel();
-        drop(rx);
-        let placeholder = Handle {
-            tx,
-            shared: Arc::new(Mutex::new(State {
-                archive_request: Some("offline-archive".into()),
-                ..Default::default()
-            })),
-            account: None,
-            starting: Default::default(),
-        };
-        let previous = self.codex_servers.lock().unwrap().insert(id.into(), placeholder.clone());
-        struct ArchiveGuard<'a> {
-            runs: &'a CodexRuns,
-            id: String,
-            previous: Option<Handle>,
-            committed: bool,
-        }
-        impl Drop for ArchiveGuard<'_> {
-            fn drop(&mut self) {
-                if !self.committed {
-                    let mut servers = self.runs.codex_servers.lock().unwrap();
-                    match self.previous.take() {
-                        Some(prev) => {
-                            servers.insert(self.id.clone(), prev);
+                {
+                    let state = handle.shared.lock().unwrap();
+                    if state.archived {
+                        return Ok(());
+                    }
+                    if !state.queue.is_empty() {
+                        return Err(ArchiveError("Codex has queued messages; send or remove them before archiving".into()));
+                    }
+                }
+                if handle.alive() {
+                    let (reply, rx) = oneshot::channel();
+                    if handle.tx.send(Cmd::Archive(reply)).is_err() {
+                        drop(permit);
+                        if attempt < 3 && handle.is_retiring() {
+                            if handle.wait_retired().await == RetirePhase::TimedOut {
+                                return Err(ArchiveError("Codex process did not exit after SIGTERM".into()));
+                            }
+                            continue;
                         }
-                        None => {
-                            servers.remove(&self.id);
+                        return Err(ArchiveError("Codex App Server disconnected".into()));
+                    }
+                    // The live driver owns the session now; release the global
+                    // SpawnGate before waiting up to RPC_TIMEOUT on the reply.
+                    drop(permit);
+                    match rx.await {
+                        Ok(result) => return result.map_err(|error| ArchiveError(error.to_string())),
+                        Err(_) if attempt < 3 && handle.is_retiring() => {
+                            if handle.wait_retired().await == RetirePhase::TimedOut {
+                                return Err(ArchiveError("Codex process did not exit after SIGTERM".into()));
+                            }
+                            continue;
+                        }
+                        Err(_) => {
+                            return Err(ArchiveError("Codex App Server disconnected before confirming archive".into()));
                         }
                     }
                 }
             }
+            // Includes legacy or unreachable residents and other server instances.
+            permit
+                .claim(Source::Codex, id)
+                .map_err(|error| ArchiveError(claim_refusal(error).to_string()))?;
+            // Reserve the session slot while the gate is still held so concurrent
+            // `codex_deliver` calls see `archive_request` immediately rather than
+            // starting a new handle after we release the global gate.
+            let (tx, rx) = mpsc::unbounded_channel();
+            drop(rx);
+            let placeholder = Handle {
+                tx,
+                shared: Arc::new(Mutex::new(State {
+                    archive_request: Some("offline-archive".into()),
+                    ..Default::default()
+                })),
+                account: None,
+                starting: Default::default(),
+                retire_signal: Arc::new(RetireSignal::new()),
+            };
+            let previous = self.codex_servers.lock().unwrap().insert(id.into(), placeholder.clone());
+            struct ArchiveGuard<'a> {
+                runs: &'a CodexRuns,
+                id: String,
+                previous: Option<Handle>,
+                committed: bool,
+            }
+            impl Drop for ArchiveGuard<'_> {
+                fn drop(&mut self) {
+                    if !self.committed {
+                        let mut servers = self.runs.codex_servers.lock().unwrap();
+                        match self.previous.take() {
+                            Some(prev) => {
+                                servers.insert(self.id.clone(), prev);
+                            }
+                            None => {
+                                servers.remove(&self.id);
+                            }
+                        }
+                    }
+                }
+            }
+            let mut guard = ArchiveGuard {
+                runs: self,
+                id: id.into(),
+                previous,
+                committed: false,
+            };
+            // Release the global SpawnGate while keeping the per-session claim for
+            // the `codex archive` subprocess.
+            permit.ungate();
+            #[cfg(test)]
+            self.host.step("codex archive", Source::Codex, Some(id));
+            archive_codex_session(&permit, &self.host.paths, id).await?;
+            {
+                let mut state = placeholder.shared.lock().unwrap();
+                state.archive_request = None;
+                state.archived = true;
+            }
+            guard.committed = true;
+            for record in self
+                .host.journal
+                .read()
+                .into_iter()
+                .filter(|r| r.source == Source::Codex && r.session_id == id)
+            {
+                self.remove_mcp_config(record.shim.as_deref());
+                self.host.journal.remove(&record.run_id);
+            }
+            return Ok(());
         }
-        let mut guard = ArchiveGuard {
-            runs: self,
-            id: id.into(),
-            previous,
-            committed: false,
-        };
-        // Release the global SpawnGate while keeping the per-session claim for
-        // the `codex archive` subprocess.
-        permit.ungate();
-        #[cfg(test)]
-        self.host.step("codex archive", Source::Codex, Some(id));
-        archive_codex_session(&permit, &self.host.paths, id).await?;
-        {
-            let mut state = placeholder.shared.lock().unwrap();
-            state.archive_request = None;
-            state.archived = true;
-        }
-        guard.committed = true;
-        for record in self
-            .host.journal
-            .read()
-            .into_iter()
-            .filter(|r| r.source == Source::Codex && r.session_id == id)
-        {
-            self.remove_mcp_config(record.shim.as_deref());
-            self.host.journal.remove(&record.run_id);
-        }
-        Ok(())
+        Err(ArchiveError("Codex App Server retired before confirming archive".into()))
     }
 
     /// Restore an archived Codex thread through `codex unarchive` and clear any
@@ -1002,15 +1108,25 @@ impl CodexRuns {
         };
         let live_message = prepare_message(&self.host.paths, text, options).await?;
         let mut cold_options = options.starting();
+        let mut skipped_notices: Vec<String> = Vec::new();
         // A stale stored permission pick must never block a send that left
         // permission open; explicit caller choices are already validated above.
-        if options.permission.is_none()
-            && cold_options
-                .permission
-                .as_deref()
-                .is_some_and(|permission| codex_permission_flags(permission).is_err())
-        {
-            cold_options.permission = None;
+        if options.permission.is_none() {
+            if let Some(permission) = cold_options.permission.as_deref() {
+                if let Err(reason) = codex_permission_flags(permission) {
+                    tracing::warn!(
+                        session = %id,
+                        permission,
+                        %reason,
+                        "skipping stored Codex permission on cold resume because it is no longer supported"
+                    );
+                    skipped_notices.push(format!(
+                        "Skipped saved permission mode \"{}\" on resume because Codex no longer supports it.",
+                        self.host.redact(permission)
+                    ));
+                    cold_options.permission = None;
+                }
+            }
         }
         // Likewise, drop a stale stored effort when Codex's own model cache
         // explicitly lists this model and does not accept that rung. Stored
@@ -1030,6 +1146,16 @@ impl CodexRuns {
                         .and_then(|entry| entry.efforts.as_ref());
                     if let Some(efforts) = known_efforts {
                         if !efforts.iter().any(|allowed| allowed == effort) {
+                            tracing::warn!(
+                                session = %id,
+                                effort,
+                                model = ?cold_options.model,
+                                "skipping stored Codex effort on cold resume because it is unsupported for the active model"
+                            );
+                            skipped_notices.push(format!(
+                                "Skipped saved effort \"{}\" on resume because Codex does not support it for the active model.",
+                                self.host.redact(effort)
+                            ));
                             cold_options.effort = None;
                         }
                     }
@@ -1048,9 +1174,18 @@ impl CodexRuns {
         // session for it, and not while an app server starts, an old one shuts
         // down or the driver takes the message: those take minutes at worst,
         // and every other send would wait them out.
-        for attempt in 0..3 {
+        for attempt in 0..5 {
             let mut permit = gate.permit().await;
             if let Some(handle) = self.codex_handle(id) {
+                if handle.is_retiring() {
+                    drop(permit);
+                    if handle.wait_retired().await == RetirePhase::TimedOut {
+                        return Err(InjectError::message(
+                            "Codex App Server did not exit after SIGTERM; terminate the stuck process and retry",
+                        ));
+                    }
+                    continue;
+                }
                 let state = handle.shared.lock().unwrap();
                 if state.archived || state.archive_request.is_some() {
                     return Err(InjectError::message(
@@ -1068,16 +1203,37 @@ impl CodexRuns {
                         permit.ungate();
                         match delivery.taken_raw().await {
                             Ok(result) => return Ok((id.to_owned(), result?)),
-                            Err(_) if attempt < 2 && self.codex_handle(id).is_none() => {
+                            Err(_)
+                                if attempt < 4
+                                    && (handle.is_retiring()
+                                        || !self.codex_handle(id).is_some_and(|cur| cur.same_as(handle))) =>
+                            {
                                 // Driver retired cleanly while idle before
-                                // taking this message; retry and cold-resume.
+                                // taking this message (or a sibling send already
+                                // replaced it); wait for lease release and retry.
+                                if handle.is_retiring()
+                                    && handle.wait_retired().await == RetirePhase::TimedOut
+                                {
+                                    return Err(InjectError::message(
+                                        "Codex App Server did not exit after SIGTERM; terminate the stuck process and retry",
+                                    ));
+                                }
                                 continue;
                             }
                             Err(_) => return Err(InjectError::message("Codex App Server disconnected")),
                         }
                     }
-                    Err(_) if attempt < 2 && self.codex_handle(id).is_none() => {
+                    Err(_)
+                        if attempt < 4
+                            && (handle.is_retiring()
+                                || !self.codex_handle(id).is_some_and(|cur| cur.same_as(handle))) =>
+                    {
                         drop(permit);
+                        if handle.is_retiring() && handle.wait_retired().await == RetirePhase::TimedOut {
+                            return Err(InjectError::message(
+                                "Codex App Server did not exit after SIGTERM; terminate the stuck process and retry",
+                            ));
+                        }
                         continue;
                     }
                     Err(error) => return Err(error),
@@ -1103,6 +1259,9 @@ impl CodexRuns {
                 retire(&existing).await?;
             }
             self.codex_spawn(&mut permit, Some(id), cwd, &cold_options, account, Some(starting)).await?;
+            for notice in &skipped_notices {
+                self.host.record_notice(Source::Codex, id, notice.clone());
+            }
             let sent = delivery.taken().await?;
             return Ok((id.to_owned(), sent));
         }
@@ -1370,6 +1529,7 @@ impl CodexRuns {
                     shared: Arc::new(Mutex::new(state.clone())),
                     account: record.payload.codex_account.clone(),
                     starting: Default::default(),
+                    retire_signal: Arc::new(RetireSignal::new()),
                 };
                 (handle, rx)
             }
@@ -1390,6 +1550,7 @@ impl CodexRuns {
             interrupt: None,
             stop_next: None,
             starting: handle.starting.clone(),
+            retire_signal: handle.retire_signal.clone(),
             archive_reply: None,
             archive_since: Instant::now(),
             retiring: false,
@@ -1397,6 +1558,8 @@ impl CodexRuns {
             idle_since: None,
             was_blocked_by_async_guard: false,
             last_child_block_pids: None,
+            child_block_since: None,
+            last_subagent_warn: None,
         };
         tokio::spawn(driver.run());
         handle

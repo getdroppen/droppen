@@ -193,6 +193,7 @@ impl Harness {
             interrupt: None,
             stop_next: None,
             starting: Default::default(),
+            retire_signal: Arc::new(RetireSignal::new()),
             archive_reply: None,
             archive_since: Instant::now(),
             retiring: false,
@@ -203,6 +204,8 @@ impl Harness {
             idle_since: None,
             was_blocked_by_async_guard: false,
             last_child_block_pids: None,
+            child_block_since: None,
+            last_subagent_warn: None,
         };
         Self {
             driver,
@@ -222,6 +225,7 @@ impl Harness {
                 shared: self.driver.shared.clone(),
                 account: None,
                 starting: self.driver.starting.clone(),
+                retire_signal: self.driver.retire_signal.clone(),
             },
             rx,
         )
@@ -703,6 +707,7 @@ async fn archive_gate_prevents_a_concurrent_send_from_resurrecting_the_session()
         shared: h.driver.shared.clone(),
         account: None,
         starting: Default::default(),
+        retire_signal: h.driver.retire_signal.clone(),
     };
     registry.codex_servers.lock().unwrap().insert("test-thread".into(), handle.clone());
     let driver = tokio::spawn(h.driver.run());
@@ -1602,6 +1607,7 @@ async fn codex_idle_policy_honors_override_prefs_and_pinned_exemption() {
             Ok(())
         })
         .expect("set keepPinnedAlive");
+    droppen_provider::idle_exit::notify_changed();
     assert_eq!(runs.effective_idle_grace("thread-a"), None);
     assert_eq!(runs.effective_idle_grace("thread-b"), Some(Duration::from_millis(250)));
 
@@ -1610,5 +1616,5 @@ async fn codex_idle_policy_honors_override_prefs_and_pinned_exemption() {
     assert_eq!(runs.effective_idle_grace("thread-a"), Some(Duration::from_millis(250)));
 
     // No active subagent threads in an empty home.
-    assert!(!crate::sessions::codex::has_active_subagent_threads(paths, "thread-a").await);
+    assert!(!crate::sessions::codex::has_active_subagent_threads(paths, "thread-a").await.expect("empty home ok"));
 }

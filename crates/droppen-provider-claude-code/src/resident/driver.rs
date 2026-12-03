@@ -7,6 +7,7 @@ impl Driver {
         let mut watchdog = tokio::time::interval(self.runs.host.watchdog_interval);
         watchdog.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         watchdog.tick().await; // the first tick is immediate
+        let mut policy_rx = droppen_provider::idle_exit::subscribe();
 
         // The message a fresh spawn was born holding goes in before anything is
         // heard: claude says nothing — not even `init` — until it has read a
@@ -49,6 +50,7 @@ impl Driver {
                     output = link.recv() => Wake::Output(output),
                     command = rx.recv() => Wake::Command(command),
                     _ = watchdog.tick() => Wake::Tick,
+                    Ok(()) = policy_rx.changed() => Wake::PolicyChanged,
                     kind = &mut deadline_sleep => Wake::Deadline(kind),
                 }
             };
@@ -104,6 +106,10 @@ impl Driver {
                 // one; treat it as a shutdown rather than spinning on it.
                 Wake::Command(None) => break,
                 Wake::Tick => self.watchdog().await,
+                Wake::PolicyChanged => {
+                    // Settings or pin state changed; loop recomputes
+                    // `next_deadline()` without resetting `idle_since`.
+                }
                 Wake::Deadline(DeadlineKind::IdleCheck) => self.idle_shutdown().await,
                 Wake::Deadline(DeadlineKind::RetireEscalate) => self.on_retire_escalate(),
                 Wake::Deadline(DeadlineKind::ScheduledExpiry) => {
@@ -640,6 +646,7 @@ impl Driver {
     pub(super) fn refresh_idle_clock(&mut self) {
         if self.retiring || self.is_busy_for_idle() || self.scheduled.has_active(Instant::now()) {
             self.idle_since = None;
+            self.child_block_since = None;
         } else if self.idle_since.is_none() && self.runs.resident_idle_override != Some(None) {
             self.idle_since = Some(Instant::now());
         }
@@ -685,22 +692,8 @@ impl Driver {
                 .map(|at| (tokio::time::Instant::from_std(at), DeadlineKind::ScheduledExpiry));
         }
         let since = self.idle_since?;
-        if let Some(after) = self.effective_idle_grace() {
-            let target = since + after;
-            let wake = if self.runs.resident_idle_override.is_none() {
-                target.min(now + droppen_provider::idle_exit::LIVE_POLICY_POLL)
-            } else {
-                target
-            };
-            return Some((tokio::time::Instant::from_std(wake), DeadlineKind::IdleCheck));
-        }
-        if self.runs.resident_idle_override != Some(None) {
-            return Some((
-                tokio::time::Instant::from_std(now + droppen_provider::idle_exit::LIVE_POLICY_POLL),
-                DeadlineKind::IdleCheck,
-            ));
-        }
-        None
+        let after = self.effective_idle_grace()?;
+        Some((tokio::time::Instant::from_std(since + after), DeadlineKind::IdleCheck))
     }
 
     /// List live non-MCP descendant processes under Claude's PID, or `Err(())`
@@ -741,6 +734,7 @@ impl Driver {
         self.scheduled.prune_expired(now);
         if self.retiring || self.is_busy_for_idle() || self.scheduled.has_active(now) {
             self.idle_since = None;
+            self.child_block_since = None;
             return;
         }
         let since = *self.idle_since.get_or_insert_with(Instant::now);
@@ -748,36 +742,55 @@ impl Driver {
             return;
         }
         let minding_bg = self.minding_background().await;
-        let child_block = if minding_bg {
-            None
-        } else {
-            match self.non_mcp_children().await {
-                Ok(list) if list.is_empty() => None,
-                Ok(list) => Some(Ok(list)),
-                Err(()) => Some(Err(())),
-            }
-        };
-        if minding_bg || child_block.is_some() {
-            if let Some(Ok(list)) = child_block {
-                let pids: Vec<u32> = list.iter().map(|c| c.pid).collect();
-                if self.last_child_block_pids.as_deref() != Some(pids.as_slice()) {
-                    self.last_child_block_pids = Some(pids);
-                    let labels: Vec<String> = list.iter().map(|c| c.safe_label()).collect();
-                    tracing::info!(
-                        session = %self.id,
-                        children = %labels.join("; "),
-                        "keeping idle resident claude alive because non-MCP child processes are running"
-                    );
-                }
-            }
-            // Not idle: remember that an async guard blocked retirement and
-            // restart the check clock so we neither retire under active
-            // children nor busy-loop `IdleCheck`.
+        if minding_bg {
+            self.child_block_since = None;
             self.was_blocked_by_async_guard = true;
             self.idle_since = Some(Instant::now());
             return;
         }
-        self.last_child_block_pids = None;
+        match self.non_mcp_children().await {
+            Ok(list) if list.is_empty() => {
+                self.last_child_block_pids = None;
+                self.child_block_since = None;
+            }
+            Ok(list) => {
+                let blocked_since = *self.child_block_since.get_or_insert_with(Instant::now);
+                let ceiling_reached = droppen_provider::idle_exit::child_block_max_hold()
+                    .is_some_and(|cap| blocked_since.elapsed() >= cap);
+                let labels: Vec<String> = list.iter().map(|c| c.safe_label()).collect();
+                if ceiling_reached {
+                    tracing::warn!(
+                        session = %self.id,
+                        blocked_for = ?blocked_since.elapsed(),
+                        children = %labels.join("; "),
+                        "idle child-block ceiling reached; retiring idle resident claude"
+                    );
+                    self.was_blocked_by_async_guard = false;
+                    self.last_child_block_pids = None;
+                    self.child_block_since = None;
+                } else {
+                    let pids: Vec<u32> = list.iter().map(|c| c.pid).collect();
+                    if self.last_child_block_pids.as_deref() != Some(pids.as_slice()) {
+                        self.last_child_block_pids = Some(pids);
+                        tracing::info!(
+                            session = %self.id,
+                            children = %labels.join("; "),
+                            "keeping idle resident claude alive because non-MCP child processes are running"
+                        );
+                    }
+                    self.was_blocked_by_async_guard = true;
+                    self.idle_since = Some(Instant::now());
+                    return;
+                }
+            }
+            Err(()) => {
+                // Fail closed when the process table cannot be read (never overridden by ceiling).
+                self.child_block_since = None;
+                self.was_blocked_by_async_guard = true;
+                self.idle_since = Some(Instant::now());
+                return;
+            }
+        }
         if self.was_blocked_by_async_guard {
             // The async guard (non-MCP child or subagent activity) just
             // cleared between the last probe and now; wait one full grace

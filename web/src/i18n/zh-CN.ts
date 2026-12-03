@@ -616,6 +616,8 @@ export const zhCN: Record<string, string> = {
   "30 minutes": "30 分钟",
   "keep pinned sessions warm": "置顶会话保持常驻",
   "skip automatic idle exit for pinned sessions": "置顶的会话不自动退出空闲进程",
+  "{{n}} seconds": "{{n}} 秒",
+  "overridden by DROPPEN_RESIDENT_IDLE_MS={{value}}": "当前由环境变量 DROPPEN_RESIDENT_IDLE_MS={{value}} 覆盖",
   hide: "隐藏",
   show: "显示",
   /* the login page, drawn only by a server that has accounts */

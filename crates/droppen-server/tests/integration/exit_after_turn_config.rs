@@ -17,7 +17,7 @@ const LEADER_ID: &str = "eeeeeeee-1111-4111-8111-eeeeeeeeeeee";
 
 /// Minimal single-process Python fake `claude` for live prefs/pin E2E tests.
 const SIMPLE_FAKE_CLAUDE: &str = r#"#!/usr/bin/env python3
-import json, os, sys
+import json, os, sys, time
 
 cwd = os.getcwd()
 def p(name): return os.path.join(cwd, name)
@@ -90,8 +90,17 @@ for raw in sys.stdin:
                     "timestamp": "2026-01-01T00:00:05.000Z",
                     "message": {"role": "user", "content": "agent self-switched"}
                 }, separators=(",", ":")) + "\n")
+        if "hold-turn" in text:
+            with open(p("holding-turn.txt"), "w", encoding="utf-8") as fp:
+                fp.write(f"{os.getpid()}\n")
+            time.sleep(30)
         emit({"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": "ok"}]}})
         emit({"type": "result", "subtype": "success", "is_error": False, "session_id": session})
+
+if os.path.exists(p("exit-hold")):
+    with open(p("exit-holding.txt"), "w", encoding="utf-8") as fp:
+        fp.write(f"{os.getpid()}\n")
+    time.sleep(0.4)
 "#;
 
 /// Minimal Python fake `codex` supporting `app-server` (`initialize`,
@@ -352,6 +361,35 @@ fn read_u32(path: &Path) -> u32 {
         .expect("numeric pid")
 }
 
+/// Read unescaped user prompt texts logged by `SIMPLE_FAKE_CLAUDE` into `prompts.txt`.
+fn read_prompt_texts(dir: &Path) -> String {
+    std::fs::read_to_string(dir.join("prompts.txt"))
+        .unwrap_or_default()
+        .lines()
+        .map(|line| {
+            serde_json::from_str::<Value>(line)
+                .ok()
+                .and_then(|v| {
+                    let content = &v["message"]["content"];
+                    if let Some(s) = content.as_str() {
+                        Some(s.to_string())
+                    } else if let Some(arr) = content.as_array() {
+                        Some(
+                            arr.iter()
+                                .filter_map(|b| b["text"].as_str())
+                                .collect::<Vec<_>>()
+                                .join("\n"),
+                        )
+                    } else {
+                        None
+                    }
+                })
+                .unwrap_or_else(|| line.to_string())
+        })
+        .collect::<Vec<_>>()
+        .join("\n---\n")
+}
+
 /// 1. Live SQLite preferences (`GET/PUT /api/prefs`, NO env var — identical to
 ///    Desktop sidecar): default 60s, validation, `0` disables idle exit,
 ///    `keepPinnedAlive: "on"` exempts pinned sessions until unpinned, and
@@ -386,17 +424,20 @@ async fn real_server_prefs_idle_exit_zero_custom_and_pinned_exemption() {
     )
     .await;
 
-    // Defaults: idleExitSeconds == 60, keepPinnedAlive == "off".
+    // Defaults: idleExitSeconds == 60, keepPinnedAlive == "off", no env override.
     let (st, mut prefs) = http_json(server.addr, "GET", "/api/prefs", None, None).await;
     assert_eq!(st, 200);
     assert_eq!(prefs["idleExitSeconds"], 60);
     assert_eq!(prefs["keepPinnedAlive"], "off");
+    assert!(prefs.get("idleExitOverrideMs").is_none() || prefs["idleExitOverrideMs"].is_null());
 
-    // Out-of-range idleExitSeconds is rejected with 400.
-    let mut bad = prefs.clone();
-    bad["idleExitSeconds"] = json!(999_999);
-    let (bad_st, _) = http_json(server.addr, "PUT", "/api/prefs", None, Some(&bad)).await;
-    assert_eq!(bad_st, 400, "idleExitSeconds > 86400 must be rejected");
+    // L6: Out-of-range idleExitSeconds (`1..=9` and `> 86400`) are rejected with 400.
+    for invalid in [1, 5, 9, 999_999] {
+        let mut bad = prefs.clone();
+        bad["idleExitSeconds"] = json!(invalid);
+        let (bad_st, _) = http_json(server.addr, "PUT", "/api/prefs", None, Some(&bad)).await;
+        assert_eq!(bad_st, 400, "idleExitSeconds={invalid} must be rejected");
+    }
 
     // Set idleExitSeconds = 0 (disabled) and start a Claude session.
     prefs["idleExitSeconds"] = json!(0);
@@ -444,7 +485,7 @@ async fn real_server_prefs_idle_exit_zero_custom_and_pinned_exemption() {
     tokio::time::sleep(Duration::from_millis(2200)).await;
     assert!(droppen_base::procs::alive(pid1), "idleExitSeconds=0 must keep resident alive");
 
-    // Now set idleExitSeconds = 1 + keepPinnedAlive = "on" AND pin the session.
+    // Now set idleExitSeconds = 10 (real DB-driven minimum, NO env var!) + keepPinnedAlive = "on" AND pin the session.
     let (st, _) = http_json(
         server.addr,
         "PUT",
@@ -454,19 +495,25 @@ async fn real_server_prefs_idle_exit_zero_custom_and_pinned_exemption() {
     )
     .await;
     assert_eq!(st, 200, "pin session");
-    prefs["idleExitSeconds"] = json!(1);
+    prefs["idleExitSeconds"] = json!(10);
     prefs["keepPinnedAlive"] = json!("on");
     let (st, _) = http_json(server.addr, "PUT", "/api/prefs", None, Some(&prefs)).await;
     assert_eq!(st, 200);
 
-    // Wait 2.5s: pinned session must remain alive past 2x grace.
-    tokio::time::sleep(Duration::from_millis(2500)).await;
+    // Wait past the 10s DB grace: pinned session must remain alive AND Leader must have
+    // received the real `turn_end` status receipt (proving status receipt delivery is live!).
+    common::wait_for("leader received turn_end receipt", Duration::from_secs(12), || {
+        read_prompt_texts(&leader_dir).contains("event=\"turn_end\"")
+    })
+    .await;
+    tokio::time::sleep(Duration::from_secs(10)).await;
     assert!(
         droppen_base::procs::alive(pid1),
-        "keepPinnedAlive=on must keep pinned session alive past idleExitSeconds=1"
+        "keepPinnedAlive=on must keep pinned session alive past real DB idleExitSeconds=10"
     );
 
-    // Unpin the session: live driver must pick up the change and retire cleanly!
+    // Unpin the session: live driver wakes via watch channel (without resetting idle_since)
+    // and retires immediately because idle_since is already > 10s ago!
     let (st, _) = http_json(
         server.addr,
         "PUT",
@@ -477,20 +524,26 @@ async fn real_server_prefs_idle_exit_zero_custom_and_pinned_exemption() {
     .await;
     assert_eq!(st, 200, "unpin session");
 
-    common::wait_for("unpinned claude retires", Duration::from_secs(10), || {
+    common::wait_for("unpinned claude retires immediately from DB pref", Duration::from_secs(5), || {
         !droppen_base::procs::alive(pid1)
     })
     .await;
 
-    // Leader must have received ZERO `exit` status receipts.
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    let leader_prompts = std::fs::read_to_string(leader_dir.join("prompts.txt")).unwrap_or_default();
+    // Leader must have received ZERO `exit` or `error` status receipts on clean idle retirement.
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    let leader_prompts = read_prompt_texts(&leader_dir);
     assert!(
-        !leader_prompts.contains("event=\"exit\""),
-        "idle exit must emit zero exit receipts: {leader_prompts}"
+        leader_prompts.contains("event=\"turn_end\""),
+        "positive control: leader must have received turn_end receipt: {leader_prompts}"
+    );
+    assert!(
+        !leader_prompts.contains("event=\"exit\"") && !leader_prompts.contains("event=\"error\""),
+        "idle exit must emit zero exit/error receipts: {leader_prompts}"
     );
 
-    // Follow-up message cold-resumes with a new PID.
+    // Follow-up message cold-resumes with a new PID (`hold-turn`), then SIGKILL it mid-turn
+    // as a positive crash control proving Leader DOES receive an abnormal death receipt
+    // (`event="error"` with `error="process_exit"`, or `event="exit"`) on real crashes!
     let (st, _) = http_json(
         server.addr,
         "POST",
@@ -498,13 +551,20 @@ async fn real_server_prefs_idle_exit_zero_custom_and_pinned_exemption() {
         Some(&token),
         Some(&json!({
             "target": format!("claude/{session_id}"),
-            "message": "cold resume after unpin",
+            "message": "cold resume hold-turn for crash control",
         })),
     )
     .await;
     assert_eq!(st, 200);
-    common::wait_for("claude cold resumed", Duration::from_secs(10), || {
-        ws.join("pid.txt").exists() && read_u32(&ws.join("pid.txt")) != pid1
+    common::wait_for("claude cold resumed and holding turn", Duration::from_secs(10), || {
+        ws.join("holding-turn.txt").exists() && read_u32(&ws.join("pid.txt")) != pid1
+    })
+    .await;
+    let pid2 = read_u32(&ws.join("pid.txt"));
+    unsafe { libc::kill(pid2 as libc::pid_t, libc::SIGKILL) };
+    common::wait_for("leader received crash receipt on real SIGKILL", Duration::from_secs(12), || {
+        let prompts = read_prompt_texts(&leader_dir);
+        prompts.contains("error=\"process_exit\"") || prompts.contains("event=\"exit\"")
     })
     .await;
 
@@ -540,15 +600,18 @@ async fn real_server_codex_idle_exit_cold_resume_zero_exit_receipts_and_ui_idle(
     let server = common::spawn_server(
         home.path(),
         DEFAULT_INSTANCE,
-        &[("PATH", &path_env), ("DROPPEN_AGENT_STATUS_POLL_MS", "100")],
+        &[
+            ("PATH", &path_env),
+            ("DROPPEN_AGENT_STATUS_POLL_MS", "100"),
+            ("DROPPEN_RESIDENT_IDLE_MS", "1500"),
+        ],
     )
     .await;
 
-    // Configure 5s idle grace during warm-reuse check, then live-shorten to 1s.
-    let (_, mut prefs) = http_json(server.addr, "GET", "/api/prefs", None, None).await;
-    prefs["idleExitSeconds"] = json!(5);
-    let (st, _) = http_json(server.addr, "PUT", "/api/prefs", None, Some(&prefs)).await;
+    // L7: GET /api/prefs reports `idleExitOverrideMs` when DROPPEN_RESIDENT_IDLE_MS is set.
+    let (st, prefs) = http_json(server.addr, "GET", "/api/prefs", None, None).await;
     assert_eq!(st, 200);
+    assert_eq!(prefs["idleExitOverrideMs"], 1500, "L7: env override must be surfaced on GET /api/prefs: {prefs}");
 
     // Start Codex session with explicit `full-access` permission.
     let (st, started) = http_json(
@@ -594,18 +657,19 @@ async fn real_server_codex_idle_exit_cold_resume_zero_exit_receipts_and_ui_idle(
     .await;
     assert_eq!(read_u32(&ws.join("codex-pid.txt")), pid1, "warm turn must reuse same Codex PID");
 
-    // Live-shorten grace to 1s via Settings API: Codex app-server must exit cleanly!
-    prefs["idleExitSeconds"] = json!(1);
-    let (st, _) = http_json(server.addr, "PUT", "/api/prefs", None, Some(&prefs)).await;
-    assert_eq!(st, 200);
+    // Wait for idle grace (1.5s): Codex app-server must exit cleanly!
     common::wait_for("codex idle exits", Duration::from_secs(12), || {
         !droppen_base::procs::alive(pid1)
     })
     .await;
 
-    // Verify ZERO `exit` status receipts and UI status is idle (not running/error).
+    // Verify positive `turn_end` delivery AND ZERO `exit` status receipts + UI status idle.
+    common::wait_for("leader received codex turn_end receipt", Duration::from_secs(10), || {
+        read_prompt_texts(&leader_dir).contains("event=\"turn_end\"")
+    })
+    .await;
     tokio::time::sleep(Duration::from_millis(300)).await;
-    let leader_prompts = std::fs::read_to_string(leader_dir.join("prompts.txt")).unwrap_or_default();
+    let leader_prompts = read_prompt_texts(&leader_dir);
     assert!(
         !leader_prompts.contains("event=\"exit\""),
         "Codex idle exit must emit zero exit receipts: {leader_prompts}"
@@ -670,6 +734,74 @@ async fn real_server_codex_idle_exit_cold_resume_zero_exit_receipts_and_ui_idle(
         "cold resume must preserve explicitly chosen full-access mode: {last_turn}"
     );
 
+    // M4 E2E: wait for Turn 3's Codex process to idle out, seed models_cache.json
+    // where `gpt-5.4` does NOT support `xhigh`, store `effort: "xhigh"`, cold resume,
+    // and assert `GET /api/sessions/codex/{id}` surfaces a visible notice in `notices`!
+    let pid2 = read_u32(&ws.join("codex-pid.txt"));
+    common::wait_for("codex pid2 idle exits", Duration::from_secs(12), || {
+        !droppen_base::procs::alive(pid2)
+    })
+    .await;
+    let codex_dir = home.path().join(".codex");
+    std::fs::create_dir_all(&codex_dir).unwrap();
+    std::fs::write(
+        codex_dir.join("models_cache.json"),
+        json!({
+            "models": [{
+                "slug": "gpt-5.4",
+                "visibility": "list",
+                "supported_reasoning_levels": [{"effort": "low"}, {"effort": "medium"}]
+            }]
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let (st, _) = http_json(
+        server.addr,
+        "PUT",
+        &format!("/api/composer-prefs/codex/{session_id}"),
+        None,
+        Some(&json!({ "model": "gpt-5.4", "effort": "xhigh" })),
+    )
+    .await;
+    assert_eq!(st, 200);
+    let (st, resp_body) = http_json(
+        server.addr,
+        "POST",
+        "/api/agents/send",
+        Some(&token),
+        Some(&json!({
+            "target": format!("codex/{session_id}"),
+            "message": "codex cold resume stale effort notice",
+        })),
+    )
+    .await;
+    assert_eq!(st, 200, "codex turn 4 failed: {resp_body}");
+    common::wait_for("codex turn 4 rpc logged", Duration::from_secs(10), || {
+        std::fs::read_to_string(ws.join("codex-rpc.jsonl"))
+            .unwrap_or_default()
+            .lines()
+            .filter(|l| l.contains("\"turn/start\""))
+            .count()
+            >= 4
+    })
+    .await;
+    let (st, codex_detail) = http_json(
+        server.addr,
+        "GET",
+        &format!("/api/sessions/codex/{session_id}"),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(st, 200);
+    assert!(
+        codex_detail["notices"]
+            .as_array()
+            .is_some_and(|arr| arr.iter().any(|n| n.as_str().is_some_and(|s| s.contains("xhigh")))),
+        "M4: skipped Codex effort must surface in GET /api/sessions/codex/{{id}} notices: {codex_detail}"
+    );
+
     server.kill();
 }
 
@@ -710,15 +842,15 @@ async fn real_server_acp_idle_exit_turbo_cold_resume_ui_parity_archive_and_n7_no
     let server = common::spawn_server(
         home.path(),
         DEFAULT_INSTANCE,
-        &[("PATH", &path_env), ("DROPPEN_AGENT_STATUS_POLL_MS", "100")],
+        &[
+            ("PATH", &path_env),
+            ("DROPPEN_AGENT_STATUS_POLL_MS", "100"),
+            ("DROPPEN_RESIDENT_IDLE_MS", "1000"),
+        ],
     )
     .await;
 
-    // Configure 1s idle grace via live Settings API + register fake `agy`.
-    let (_, mut prefs) = http_json(server.addr, "GET", "/api/prefs", None, None).await;
-    prefs["idleExitSeconds"] = json!(1);
-    let (st, _) = http_json(server.addr, "PUT", "/api/prefs", None, Some(&prefs)).await;
-    assert_eq!(st, 200);
+    // Register fake `agy`.
 
     let (st, _) = http_json(
         server.addr,
@@ -774,9 +906,13 @@ async fn real_server_acp_idle_exit_turbo_cold_resume_ui_parity_archive_and_n7_no
     })
     .await;
 
-    // ZERO `exit` receipts + UI status idle + cliChoice STILL says Turbo ON!
+    // Positive `turn_end` delivery + ZERO `exit` receipts + UI status idle + cliChoice STILL says Turbo ON!
+    common::wait_for("leader received acp turn_end receipt", Duration::from_secs(10), || {
+        read_prompt_texts(&leader_dir).contains("event=\"turn_end\"")
+    })
+    .await;
     tokio::time::sleep(Duration::from_millis(300)).await;
-    let leader_prompts = std::fs::read_to_string(leader_dir.join("prompts.txt")).unwrap_or_default();
+    let leader_prompts = read_prompt_texts(&leader_dir);
     assert!(
         !leader_prompts.contains("event=\"exit\""),
         "ACP idle exit must emit zero exit receipts: {leader_prompts}"
@@ -836,6 +972,30 @@ async fn real_server_acp_idle_exit_turbo_cold_resume_ui_parity_archive_and_n7_no
         .filter(|i| i["turbo"]["on"] == true)
         .count();
     assert_eq!(turbo_on_count, 1, "seamless Turbo cold resume must not duplicate Turbo-on banner");
+
+    // L2: invalid permission on PUT /api/composer-prefs/acp/{id} must return 400
+    // and MUST NOT mutate the offline ACP transcript (cliChoice stays `turbo`).
+    let (bad_st, _) = http_json(
+        server.addr,
+        "PUT",
+        &format!("/api/composer-prefs/acp/{session_id}"),
+        None,
+        Some(&json!({ "permission": "--bad-flag" })),
+    )
+    .await;
+    assert_eq!(bad_st, 400, "L2: invalid permission value must be rejected with 400");
+    let (_, detail_after_bad) = http_json(
+        server.addr,
+        "GET",
+        &format!("/api/sessions/acp/{session_id}"),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(
+        detail_after_bad["cliChoice"]["permission"], "turbo",
+        "L2: rejected PUT must not mutate offline ACP transcript: {detail_after_bad}"
+    );
 
     // 4. Offline manual switch out of Turbo updates transcript immediately.
     let (st, _) = http_json(
@@ -981,15 +1141,9 @@ async fn real_server_agent_self_switched_dangerous_mode_never_restored_on_cold_r
     let server = common::spawn_server(
         home.path(),
         DEFAULT_INSTANCE,
-        &[("PATH", &path_env)],
+        &[("PATH", &path_env), ("DROPPEN_RESIDENT_IDLE_MS", "1500")],
     )
     .await;
-
-    // Short idle grace (1s) so all three engines retire cleanly between turns.
-    let (_, mut prefs) = http_json(server.addr, "GET", "/api/prefs", None, None).await;
-    prefs["idleExitSeconds"] = json!(1);
-    let (st, _) = http_json(server.addr, "PUT", "/api/prefs", None, Some(&prefs)).await;
-    assert_eq!(st, 200);
 
     // Seed source default for Claude to `bypassPermissions` to also verify defaults never leak into cold resume.
     let (st, _) = http_json(
@@ -1133,10 +1287,8 @@ async fn real_server_agent_self_switched_dangerous_mode_never_restored_on_cold_r
     .await;
     assert_eq!(st, 200, "register selfswitch acp agent");
 
-    // Temporarily raise idle grace to 5s so the warm turn 2 runs BEFORE idle exit
-    // (causing driver `record_choice()` to persist the agent-switched mode into the transcript!).
-    prefs["idleExitSeconds"] = json!(5);
-    assert_eq!(http_json(server.addr, "PUT", "/api/prefs", None, Some(&prefs)).await.0, 200);
+    // Warm turn 2 runs immediately (well within the 1.5s grace), causing driver
+    // `record_choice()` to persist the agent-switched mode into the transcript before idle exit.
 
     for (mode, ws) in [("yolo", &acp_yolo_ws), ("allow-all", &acp_custom_ws)] {
         let (st, acp_new) = http_json(
@@ -1185,9 +1337,7 @@ async fn real_server_agent_self_switched_dangerous_mode_never_restored_on_cold_r
         })
         .await;
 
-        // Shorten grace to 1s so the ACP process idles out cleanly.
-        prefs["idleExitSeconds"] = json!(1);
-        assert_eq!(http_json(server.addr, "PUT", "/api/prefs", None, Some(&prefs)).await.0, 200);
+        // Wait for the ACP process to idle out cleanly after the 1.5s grace.
         common::wait_for("acp process idles out", Duration::from_secs(12), || {
             let res = tokio::task::block_in_place(|| {
                 tokio::runtime::Handle::current().block_on(http_json(
@@ -1248,10 +1398,6 @@ async fn real_server_agent_self_switched_dangerous_mode_never_restored_on_cold_r
             acp_stored["permission"].is_null(),
             "ACP self-switch `{mode}` must never be stored in composer_prefs: {acp_stored}"
         );
-
-        // Restore 5s grace for the next loop iteration.
-        prefs["idleExitSeconds"] = json!(5);
-        assert_eq!(http_json(server.addr, "PUT", "/api/prefs", None, Some(&prefs)).await.0, 200);
     }
 
     server.kill();
@@ -1292,13 +1438,9 @@ async fn real_server_dangerous_mode_guardrails_manual_off_archive_and_removed_mo
     let server = common::spawn_server(
         home.path(),
         DEFAULT_INSTANCE,
-        &[("PATH", &path_env)],
+        &[("PATH", &path_env), ("DROPPEN_RESIDENT_IDLE_MS", "1000")],
     )
     .await;
-
-    let (_, mut prefs) = http_json(server.addr, "GET", "/api/prefs", None, None).await;
-    prefs["idleExitSeconds"] = json!(1);
-    assert_eq!(http_json(server.addr, "PUT", "/api/prefs", None, Some(&prefs)).await.0, 200);
 
     // --- 5a. Claude: explicit `bypassPermissions` -> manual off -> archive clears ---
     let (st, claude_new) = http_json(
@@ -1706,6 +1848,102 @@ async fn real_server_dangerous_mode_guardrails_manual_off_archive_and_removed_mo
         "Guardrail ④: skipped removed `yolo` mode must surface as a visible system notice: {}",
         detail_after_skip["items"]
     );
+
+    // --- 5d. M5: Archiving preserves SAFE permissions (`plan` on Claude, `read-only` on Codex) ---
+    let (st, _) = http_json(
+        server.addr,
+        "PUT",
+        &format!("/api/composer-prefs/claude/{claude_id}"),
+        None,
+        Some(&json!({ "permission": "plan" })),
+    )
+    .await;
+    assert_eq!(st, 200);
+    let cpid3 = read_u32(&claude_ws.join("pid.txt"));
+    common::wait_for("claude pid 3 exits", Duration::from_secs(12), || !droppen_base::procs::alive(cpid3)).await;
+    assert_eq!(http_json(server.addr, "POST", &format!("/api/sessions/claude/{claude_id}/archive"), None, None).await.0, 200);
+    let (_, claude_safe_arch) = http_json(server.addr, "GET", &format!("/api/composer-prefs/claude/{claude_id}"), None, None).await;
+    assert_eq!(
+        claude_safe_arch["permission"], "plan",
+        "M5: archiving Claude must preserve safe `plan` permission: {claude_safe_arch}"
+    );
+
+    let (st, _) = http_json(
+        server.addr,
+        "PUT",
+        &format!("/api/composer-prefs/codex/{codex_id}"),
+        None,
+        Some(&json!({ "permission": "read-only" })),
+    )
+    .await;
+    assert_eq!(st, 200);
+    let xpid3 = read_u32(&codex_ws.join("codex-pid.txt"));
+    common::wait_for("codex pid 3 exits", Duration::from_secs(12), || !droppen_base::procs::alive(xpid3)).await;
+    assert_eq!(http_json(server.addr, "POST", &format!("/api/sessions/codex/{codex_id}/archive"), None, None).await.0, 200);
+    let (_, codex_safe_arch) = http_json(server.addr, "GET", &format!("/api/composer-prefs/codex/{codex_id}"), None, None).await;
+    assert_eq!(
+        codex_safe_arch["permission"], "read-only",
+        "M5: archiving Codex must preserve safe `read-only` permission: {codex_safe_arch}"
+    );
+
+    // --- 5e. M1 (Claude): two concurrent sends during the idle-exit window BOTH deliver ---
+    let race_ws = home.path().join("claude-race-ws");
+    std::fs::create_dir_all(&race_ws).unwrap();
+    std::fs::write(race_ws.join("exit-hold"), "").unwrap();
+    let (st, race_new) = http_json(
+        server.addr,
+        "POST",
+        "/api/sessions/new",
+        None,
+        Some(&json!({
+            "source": "claude",
+            "cwd": race_ws.to_string_lossy(),
+            "text": "race initial",
+        })),
+    )
+    .await;
+    assert_eq!(st, 200, "start race claude: {race_new}");
+    let race_id = race_new["id"].as_str().expect("race id").to_string();
+    common::wait_for("claude entered exit-hold window", Duration::from_secs(10), || {
+        race_ws.join("exit-holding.txt").exists()
+    })
+    .await;
+    let addr = server.addr;
+    let tok1 = token.clone();
+    let tok2 = token.clone();
+    let target = format!("claude/{race_id}");
+    let t1 = target.clone();
+    let t2 = target.clone();
+    let f1 = tokio::spawn(async move {
+        http_json(
+            addr,
+            "POST",
+            "/api/agents/send",
+            Some(&tok1),
+            Some(&json!({ "target": t1, "message": "claude-race-msg-1" })),
+        )
+        .await
+    });
+    let f2 = tokio::spawn(async move {
+        http_json(
+            addr,
+            "POST",
+            "/api/agents/send",
+            Some(&tok2),
+            Some(&json!({ "target": t2, "message": "claude-race-msg-2" })),
+        )
+        .await
+    });
+    let (r1, r2) = tokio::join!(f1, f2);
+    let (st1, b1) = r1.expect("join f1");
+    let (st2, b2) = r2.expect("join f2");
+    assert_eq!(st1, 200, "M1: concurrent Claude send 1 must succeed: {b1}");
+    assert_eq!(st2, 200, "M1: concurrent Claude send 2 must succeed: {b2}");
+    common::wait_for("both concurrent Claude prompts delivered", Duration::from_secs(10), || {
+        let log = std::fs::read_to_string(race_ws.join("prompts.txt")).unwrap_or_default();
+        log.contains("claude-race-msg-1") && log.contains("claude-race-msg-2")
+    })
+    .await;
 
     server.kill();
 }

@@ -696,6 +696,10 @@ pub struct RunHost {
     /// What each resident claude is thinking right now, as a running count;
     /// written by the drivers, read by the session feeds. See [`drafts`].
     pub drafts: drafts::Drafts,
+    /// Per-session user-visible notices recorded by providers (e.g. when a
+    /// stored cold-resume setting was skipped on Codex because it is no longer
+    /// supported). Keyed by `"<source>/<id>"`.
+    notices: Mutex<HashMap<String, Vec<String>>>,
     /// What the spawn gate and the session's claim were at each traced point
     /// of a spawn; see [`testing::Step`].
     #[cfg(any(test, feature = "test-support"))]
@@ -937,6 +941,7 @@ impl RunHost {
             alerts: std::sync::OnceLock::new(),
             picks: std::sync::OnceLock::new(),
             drafts: drafts::Drafts::default(),
+            notices: Mutex::new(HashMap::new()),
             #[cfg(any(test, feature = "test-support"))]
             steps: Mutex::new(Vec::new()),
             gate: Mutex::new(Weak::new()),
@@ -962,6 +967,51 @@ impl RunHost {
     /// ignored.
     pub fn attach_picks(&self, picks: Arc<dyn PermissionPicks>) {
         let _ = self.picks.set(picks);
+    }
+
+    /// Record a user-visible notice for session `(source, id)` (bounded to 10
+    /// unique messages per session) and wake open session feeds so the UI shows
+    /// it immediately.
+    pub fn record_notice(&self, source: Source, id: &str, message: String) {
+        let message = message.trim().to_string();
+        if message.is_empty() {
+            return;
+        }
+        let key = droppen_sessions::reference::local_key(source, id);
+        {
+            let mut map = self.notices.lock().unwrap_or_else(|e| e.into_inner());
+            if map.len() >= 1024 && !map.contains_key(&key) {
+                map.clear();
+            }
+            let list = map.entry(key).or_default();
+            if !list.iter().any(|existing| existing == &message) {
+                if list.len() >= 10 {
+                    list.remove(0);
+                }
+                list.push(message);
+            }
+        }
+        self.poke_feed(source, id);
+    }
+
+    /// Return any user-visible notices recorded for session `(source, id)`.
+    pub fn session_notices(&self, source: Source, id: &str) -> Vec<String> {
+        let key = droppen_sessions::reference::local_key(source, id);
+        self.notices
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&key)
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    /// Clear recorded notices for session `(source, id)` (e.g. on archive).
+    pub fn clear_notices(&self, source: Source, id: &str) {
+        let key = droppen_sessions::reference::local_key(source, id);
+        self.notices
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&key);
     }
 
     /// The spawn gate of the provider registry over this host, while it lasts:

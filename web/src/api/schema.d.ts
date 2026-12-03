@@ -4896,8 +4896,15 @@ export interface components {
             /** @description UI scale. */
             fontSize: components["schemas"]["FontSize"];
             /**
+             * @description Read-only runtime override reported when `DROPPEN_RESIDENT_IDLE_MS` is
+             *     set in the server environment (in milliseconds; `0` means disabled).
+             *     Never stored in SQLite; ignored on `PUT /api/prefs`.
+             */
+            idleExitOverrideMs?: number;
+            /**
              * @description Seconds an idle agent process stays warm after a turn before exiting
-             *     gracefully; `0` disables automatic idle exit. Defaults to `60`.
+             *     gracefully; `0` disables automatic idle exit, positive values must be
+             *     between `10` and `86400`. Defaults to `60`.
              */
             idleExitSeconds?: number;
             /**
@@ -5732,6 +5739,11 @@ export interface components {
             items: components["schemas"]["TranscriptItem"][];
             /** @description False when `sig` matched: `items` is empty and client state stays as-is. */
             itemsChanged: boolean;
+            /**
+             * @description User-visible session notices recorded by the provider (for example when
+             *     a saved cold-resume setting was skipped because it is no longer offered).
+             */
+            notices?: string[];
             /** @description How many items were dropped off the front of this page. */
             omittedItems: number;
             /**

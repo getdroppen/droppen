@@ -616,6 +616,8 @@ export const ja: Record<string, string> = {
   "30 minutes": "30分",
   "keep pinned sessions warm": "ピン留めセッションを常駐",
   "skip automatic idle exit for pinned sessions": "ピン留めしたセッションは自動終了の対象外にする",
+  "{{n}} seconds": "{{n}}秒",
+  "overridden by DROPPEN_RESIDENT_IDLE_MS={{value}}": "環境変数 DROPPEN_RESIDENT_IDLE_MS={{value}} で上書き中",
   hide: "非表示",
   show: "表示",
   /* the login page, drawn only by a server that has accounts */

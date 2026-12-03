@@ -860,6 +860,9 @@ pub(super) struct Driver {
     pub(super) was_blocked_by_async_guard: bool,
     /// Sorted PIDs of non-MCP children that last logged an idle-exit deferral.
     pub(super) last_child_block_pids: Option<Vec<u32>>,
+    /// When this idle ACP agent was first continuously blocked solely by
+    /// non-MCP child processes (M3 hard fallback ceiling).
+    pub(super) child_block_since: Option<Instant>,
 }
 
 impl Driver {
@@ -876,14 +879,25 @@ impl Driver {
             && self.pending_permissions.is_empty()
     }
 
-    /// Atomically remove this driver's handle from `acp_servers` and close its
-    /// inbox ONLY if nothing is in flight or queued. Returns `false` if a
-    /// concurrent send arrived first.
+    /// Atomically notify status tracking (`Alerts::retired`), remove this
+    /// driver's handle from `acp_servers`, and close its inbox ONLY if nothing
+    /// is in flight, queued, or waiting on permission/agent events (L4 + L5).
+    /// Returns `false` if a concurrent send, permission prompt, or agent event
+    /// arrived first.
     fn leave_if_idle(&mut self) -> bool {
         let key = self.runs.host.key_of(Source::Acp, &self.id);
         let mut servers = self.runs.acp_servers.lock().unwrap();
-        if !self.idle() || !self.rx.is_empty() {
+        if !self.idle()
+            || !self.rx.is_empty()
+            || !self.perm_rx.is_empty()
+            || !self.conn.events.is_empty()
+        {
             return false;
+        }
+        // L5: mark retired BEFORE removing the handle from `acp_servers` so
+        // status polling never observes `has_resident == false` while retiring.
+        if let Some(alerts) = self.runs.host.alerts.get() {
+            alerts.retired(Source::Acp, &self.id);
         }
         if servers.get(&key).is_some_and(|handle| handle.shares(&self.shared)) {
             servers.remove(&key);
@@ -892,28 +906,14 @@ impl Driver {
         true
     }
 
-    /// Next wakeup time for the post-turn idle-exit timer, respecting
-    /// `DROPPEN_RESIDENT_IDLE_MS`, live `scope::PREFS`, and `keepPinnedAlive`.
+    /// Next wakeup time for the post-turn idle-exit timer (`None` when busy,
+    /// disabled, or pinned-exempt — woken immediately via `policy_rx.changed()`).
     fn next_idle_deadline(&self, idle_since: Instant) -> Option<tokio::time::Instant> {
         if !self.idle() || self.state.preparing || self.wants_turbo() != self.state.turbo {
             return None;
         }
-        let now = Instant::now();
-        if let Some(after) = self.runs.effective_idle_grace(&self.id) {
-            let target = idle_since + after;
-            let wake = if self.runs.idle_override().is_none() {
-                target.min(now + droppen_provider::idle_exit::LIVE_POLICY_POLL)
-            } else {
-                target
-            };
-            return Some(tokio::time::Instant::from_std(wake));
-        }
-        if self.runs.idle_override() != Some(None) {
-            return Some(tokio::time::Instant::from_std(
-                now + droppen_provider::idle_exit::LIVE_POLICY_POLL,
-            ));
-        }
-        None
+        let after = self.runs.effective_idle_grace(&self.id)?;
+        Some(tokio::time::Instant::from_std(idle_since + after))
     }
 
     /// Check whether this idle ACP agent may retire now; if so, remove its
@@ -921,6 +921,7 @@ impl Driver {
     /// down gracefully without clearing Turbo, and return `true`.
     async fn try_idle_exit(&mut self, idle_since: &mut Instant) -> bool {
         if !self.idle() || self.state.preparing || self.wants_turbo() != self.state.turbo {
+            self.child_block_since = None;
             return false;
         }
         let Some(after) = self.runs.effective_idle_grace(&self.id) else {
@@ -930,45 +931,91 @@ impl Driver {
             return false;
         }
         if self.client.has_running_terminals() {
+            self.child_block_since = None;
             self.was_blocked_by_async_guard = true;
             *idle_since = Instant::now();
             return false;
         }
         let pid = self.process.pid().unwrap_or(0);
-        let json_files = vec![self.workdir.join(".mcp.json")];
+        // M3 + L11: include workspace `.mcp.json`, known user-level MCP configs
+        // for preset agents (Gemini, Antigravity, Claude, Codex), and
+        // host-injected MCP servers (`McpSpec::from_stdio_server`).
+        let home = &self.runs.host.paths.home;
+        let json_files = vec![
+            self.workdir.join(".mcp.json"),
+            home.join(".gemini").join("settings.json"),
+            home.join(".gemini").join("antigravity").join("mcp_config.json"),
+            home.join(".claude.json"),
+            home.join(".config").join("claude").join("mcp.json"),
+        ];
+        let mut extra_specs: Vec<droppen_provider::children::McpSpec> = self
+            .runs
+            .decoration
+            .mcp_servers(Source::Acp, &self.id)
+            .await
+            .iter()
+            .map(droppen_provider::children::McpSpec::from_stdio_server)
+            .collect();
+        let codex_toml = home.join(".codex").join("config.toml");
+        if codex_toml.is_file() {
+            let codex_specs = tokio::task::spawn_blocking(move || {
+                droppen_provider::children::collect_mcp_specs_from_codex_toml(&codex_toml)
+            })
+            .await
+            .unwrap_or_default();
+            extra_specs.extend(codex_specs);
+        }
         match droppen_provider::children::list_non_mcp_descendants(
             &self.runs.process_cache,
             pid,
             json_files,
-            &[],
+            &extra_specs,
         )
         .await
         {
             Ok(list) if list.is_empty() => {
                 self.last_child_block_pids = None;
+                self.child_block_since = None;
             }
             Ok(list) => {
-                let pids: Vec<u32> = list.iter().map(|c| c.pid).collect();
-                if self.last_child_block_pids.as_deref() != Some(pids.as_slice()) {
-                    self.last_child_block_pids = Some(pids);
-                    let summary = list
-                        .iter()
-                        .map(|c| c.safe_label())
-                        .collect::<Vec<_>>()
-                        .join("; ");
-                    tracing::info!(
+                let blocked_since = *self.child_block_since.get_or_insert_with(Instant::now);
+                let ceiling_reached = droppen_provider::idle_exit::child_block_max_hold()
+                    .is_some_and(|cap| blocked_since.elapsed() >= cap);
+                let summary = list
+                    .iter()
+                    .map(|c| c.safe_label())
+                    .collect::<Vec<_>>()
+                    .join("; ");
+                if ceiling_reached {
+                    tracing::warn!(
                         session = %self.id,
                         agent = %self.agent.id,
+                        blocked_for = ?blocked_since.elapsed(),
                         children = %summary,
-                        "keeping idle ACP agent alive because non-MCP child processes are running"
+                        "idle child-block ceiling reached; retiring idle ACP agent"
                     );
+                    self.was_blocked_by_async_guard = false;
+                    self.last_child_block_pids = None;
+                    self.child_block_since = None;
+                } else {
+                    let pids: Vec<u32> = list.iter().map(|c| c.pid).collect();
+                    if self.last_child_block_pids.as_deref() != Some(pids.as_slice()) {
+                        self.last_child_block_pids = Some(pids);
+                        tracing::info!(
+                            session = %self.id,
+                            agent = %self.agent.id,
+                            children = %summary,
+                            "keeping idle ACP agent alive because non-MCP child processes are running"
+                        );
+                    }
+                    self.was_blocked_by_async_guard = true;
+                    *idle_since = Instant::now();
+                    return false;
                 }
-                self.was_blocked_by_async_guard = true;
-                *idle_since = Instant::now();
-                return false;
             }
             Err(()) => {
-                // Fail closed when the process table cannot be read.
+                // Fail closed when the process table cannot be read (never overridden by ceiling).
+                self.child_block_since = None;
                 self.was_blocked_by_async_guard = true;
                 *idle_since = Instant::now();
                 return false;
@@ -988,9 +1035,6 @@ impl Driver {
             idle_for = ?idle_since.elapsed(),
             "retiring an idle ACP agent"
         );
-        if let Some(alerts) = self.runs.host.alerts.get() {
-            alerts.retired(Source::Acp, &self.id);
-        }
         self.exit_idle().await;
         self.runs.host.announce(Source::Acp, &self.id);
         true
@@ -998,6 +1042,7 @@ impl Driver {
 
     pub(super) async fn run(mut self) {
         let mut idle_since = Instant::now();
+        let mut policy_rx = droppen_provider::idle_exit::subscribe();
         loop {
             if self.idle() && self.retire.load(Ordering::Acquire) {
                 // The handle stays, closed, so the session row still says how
@@ -1031,6 +1076,7 @@ impl Driver {
                     // so the session is not idle while the message's model or
                     // effort is set, and a Stop is for the turn it starts.
                     self.state.preparing = true;
+                    self.child_block_since = None;
                     self.publish();
                     if let Err(error) = self.submit(message).await {
                         self.died(&error.to_string()).await;
@@ -1043,7 +1089,6 @@ impl Driver {
             let interrupt_deadline = self.interrupt_since.map(|at| at + self.runs.host.interrupt_step);
             let mut reset_idle = true;
             tokio::select! {
-                biased;
                 event = self.conn.events.recv() => match event {
                     Some(Event::Update(notification)) => {
                         if notification.session_id == self.agent_session {
@@ -1096,6 +1141,11 @@ impl Driver {
                         return;
                     }
                 },
+                Ok(()) = policy_rx.changed() => {
+                    // Settings or pin state changed; recompute deadline on next
+                    // iteration without resetting `idle_since`.
+                    reset_idle = false;
+                }
                 _ = async {
                     if let Some(deadline) = idle_deadline {
                         tokio::time::sleep_until(deadline).await;

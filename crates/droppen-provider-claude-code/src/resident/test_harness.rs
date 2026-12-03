@@ -790,6 +790,7 @@ impl Harness {
                 replay_marked: false,
                 pending_turn,
                 idle_since: None,
+                child_block_since: None,
                 seq: 0,
                 fatal: None,
                 background: BackgroundTasks::default(),

@@ -65,9 +65,66 @@ impl CodexHome {
         Self(paths.codex_dir())
     }
 
-    /// Codex's thread index database.
+    /// Codex's thread index database: the newest `state_<N>.sqlite` in
+    /// `~/.codex`, falling back to `state_5.sqlite` when none exists yet.
     pub fn state_db(&self) -> PathBuf {
-        self.0.join("state_5.sqlite")
+        self.latest_state_db()
+            .ok()
+            .flatten()
+            .unwrap_or_else(|| self.0.join("state_5.sqlite"))
+    }
+
+    /// Discover the newest `state_<N>.sqlite` under `~/.codex`.
+    ///
+    /// Returns:
+    /// * `Ok(None)` when `~/.codex` does not exist or has no `state_*` file;
+    /// * `Ok(Some(path))` for the highest-versioned `state_<N>.sqlite`;
+    /// * `Err(reason)` if `~/.codex` cannot be read or contains an unrecognized
+    ///   `state_*` database file whose schema/name cannot be safely assumed empty.
+    pub(crate) fn latest_state_db(&self) -> Result<Option<PathBuf>, String> {
+        let entries = match std::fs::read_dir(&self.0) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => {
+                return Err(format!("cannot read codex directory {}: {error}", self.0.display()));
+            }
+        };
+        let mut best: Option<(u32, PathBuf)> = None;
+        let mut unrecognized_state_file: Option<String> = None;
+        for entry in entries {
+            let entry = entry.map_err(|error| {
+                format!("cannot inspect entry in codex directory {}: {error}", self.0.display())
+            })?;
+            let name = entry.file_name();
+            let Some(name_str) = name.to_str() else {
+                continue;
+            };
+            if !name_str.starts_with("state_") {
+                continue;
+            }
+            // Ignore SQLite sidecar files (`-wal`, `-shm`, `-journal`).
+            if name_str.ends_with("-wal") || name_str.ends_with("-shm") || name_str.ends_with("-journal") {
+                continue;
+            }
+            if let Some(version) = name_str
+                .strip_prefix("state_")
+                .and_then(|rest| rest.strip_suffix(".sqlite"))
+                .and_then(|digits| digits.parse::<u32>().ok())
+            {
+                if best.as_ref().is_none_or(|(best_v, _)| version > *best_v) {
+                    best = Some((version, entry.path()));
+                }
+            } else if unrecognized_state_file.is_none() {
+                unrecognized_state_file = Some(name_str.to_string());
+            }
+        }
+        if let Some((_, path)) = best {
+            return Ok(Some(path));
+        }
+        if let Some(other) = unrecognized_state_file {
+            return Err(format!("unrecognized codex state database file: {other}"));
+        }
+        Ok(None)
     }
 
     /// Codex's optional per-thread name index.
@@ -372,9 +429,21 @@ fn read_thread_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ThreadRow> {
     })
 }
 
+/// Open the state database read-only with a short busy timeout so transient
+/// Codex writes do not immediately fail reads.
+pub(crate) fn open_state_db_strict(db: &Path) -> Result<rusqlite::Connection, String> {
+    let conn = rusqlite::Connection::open_with_flags(
+        db,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_URI,
+    )
+    .map_err(|error| format!("cannot open codex state db {}: {error}", db.display()))?;
+    let _ = conn.busy_timeout(Duration::from_millis(500));
+    Ok(conn)
+}
+
 /// Open the state database read-only, or `None` when there is not one.
 pub(crate) fn open_state_db(db: &Path) -> Option<rusqlite::Connection> {
-    rusqlite::Connection::open_with_flags(db, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_URI).ok()
+    open_state_db_strict(db).ok()
 }
 
 /// Every visible thread, newest first, or `None` when the database is missing or
@@ -700,12 +769,74 @@ async fn last_turn_failed(path: &Path) -> bool {
     }
 }
 
+/// Strict subagent thread query used by idle-exit guards (fail-closed).
+///
+/// Only missing state DB files or missing `thread_spawn_edges` / `threads`
+/// tables (older Codex builds without subagent delegation) return `Ok(vec![])`.
+/// Any open error, busy/corrupt DB error, schema change, or row conversion
+/// failure returns `Err` so the caller fails closed and keeps the resident alive.
+fn spawned_threads_strict_from_home(home: &CodexHome) -> Result<Vec<SpawnedThread>, String> {
+    let Some(db) = home.latest_state_db()? else {
+        return Ok(Vec::new());
+    };
+    let connection = open_state_db_strict(&db)?;
+    let mut statement = match connection.prepare(
+        "SELECT t.id, e.parent_thread_id, t.agent_nickname, t.agent_role, t.title, t.rollout_path, t.updated_at, t.updated_at_ms \
+         FROM thread_spawn_edges e JOIN threads t ON t.id = e.child_thread_id WHERE t.archived = 0",
+    ) {
+        Ok(stmt) => stmt,
+        Err(error) => {
+            let msg = error.to_string();
+            if msg.contains("no such table: thread_spawn_edges") || msg.contains("no such table: threads") {
+                return Ok(Vec::new());
+            }
+            return Err(format!("codex subagent query prepare failed on {}: {error}", db.display()));
+        }
+    };
+    let rows = statement
+        .query_map([], |row| {
+            let nickname: Option<String> = row.get(2)?;
+            let title: Option<String> = row.get(4)?;
+            let updated_at: i64 = row.get::<_, Option<i64>>(6)?.unwrap_or(0);
+            Ok(SpawnedThread {
+                id: row.get::<_, Option<String>>(0)?.unwrap_or_default(),
+                parent_id: row.get(1)?,
+                name: nickname
+                    .filter(|name| !name.trim().is_empty())
+                    .or_else(|| title.map(|title| title_line(&title)))
+                    .unwrap_or_else(|| "subagent".to_string()),
+                role: row.get(3)?,
+                rollout_path: row.get::<_, Option<String>>(5)?.unwrap_or_default(),
+                updated_ms: row.get::<_, Option<i64>>(7)?.unwrap_or(updated_at * 1000),
+            })
+        })
+        .map_err(|error| format!("codex subagent query failed on {}: {error}", db.display()))?;
+    let mut out = Vec::new();
+    for row in rows {
+        let thread = row.map_err(|error| {
+            format!("codex subagent row conversion failed on {}: {error}", db.display())
+        })?;
+        if !thread.id.is_empty() {
+            out.push(thread);
+        }
+    }
+    Ok(out)
+}
+
 /// Whether `parent_id` currently has any live delegated subagent thread
 /// (recursively up to depth 8) whose rollout is still running.
-pub(crate) async fn has_active_subagent_threads(paths: &Paths, parent_id: &str) -> bool {
-    let spawned = spawned_threads(paths).await;
+///
+/// Returns a three-state result:
+/// * `Ok(false)`: confirmed no active delegated subagent threads (or no state DB / subagent tables).
+/// * `Ok(true)`: at least one descendant subagent thread up to depth 8 is still working.
+/// * `Err(reason)`: state DB read, schema, or row conversion failed — callers MUST fail closed.
+pub(crate) async fn has_active_subagent_threads(paths: &Paths, parent_id: &str) -> Result<bool, String> {
+    let home = CodexHome::of(paths);
+    let spawned = tokio::task::spawn_blocking(move || spawned_threads_strict_from_home(&home))
+        .await
+        .map_err(|error| format!("codex subagent query task panicked: {error}"))??;
     if spawned.is_empty() {
-        return false;
+        return Ok(false);
     }
     let mut by_parent: HashMap<&str, Vec<&SpawnedThread>> = HashMap::new();
     for thread in &spawned {
@@ -727,12 +858,12 @@ pub(crate) async fn has_active_subagent_threads(paths: &Paths, parent_id: &str) 
             }
             let (working, _failed) = spawned_thread_state(child).await;
             if working {
-                return true;
+                return Ok(true);
             }
             stack.push((child.id.as_str(), depth + 1));
         }
     }
-    false
+    Ok(false)
 }
 
 /// Codex children of `parent`, nested; `depth` guards against a cycle in a
@@ -3317,5 +3448,155 @@ mod tests {
         assert_eq!(CodexSessions.transcript_disk_presence(&paths, archived_id).await, DiskPresence::Present);
         assert_eq!(CodexSessions.transcript_disk_presence(&paths, db_err_id).await, DiskPresence::Error);
         assert_eq!(CodexSessions.transcript_disk_presence(&paths, gone_id).await, DiskPresence::Missing);
+    }
+
+    #[tokio::test]
+    async fn codex_subagent_guard_is_fail_closed_and_discovers_latest_state_db() {
+        let now_secs = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs() as i64;
+        let active_rollout_content = format!(
+            "{{\"timestamp\":\"2026-01-01T00:00:00Z\",\"type\":\"event_msg\",\"payload\":{{\"type\":\"task_started\"}}}}\n"
+        );
+        let completed_rollout_content = format!(
+            "{{\"timestamp\":\"2026-01-01T00:00:00Z\",\"type\":\"event_msg\",\"payload\":{{\"type\":\"task_complete\"}}}}\n"
+        );
+
+        // 1. Corrupt state_5.sqlite -> Err (fail-closed).
+        {
+            let home = tempfile::tempdir().expect("tempdir");
+            let paths = Paths::new(home.path().to_path_buf());
+            std::fs::create_dir_all(paths.codex_dir()).unwrap();
+            std::fs::write(paths.codex_dir().join("state_5.sqlite"), b"not a valid sqlite database").unwrap();
+            let res = has_active_subagent_threads(&paths, "parent-1").await;
+            assert!(res.is_err(), "corrupt state_5.sqlite must fail-closed (Err): {res:?}");
+        }
+
+        // 2. Missing `thread_spawn_edges` table -> Ok(false).
+        {
+            let home = tempfile::tempdir().expect("tempdir");
+            let paths = Paths::new(home.path().to_path_buf());
+            std::fs::create_dir_all(paths.codex_dir()).unwrap();
+            let conn = rusqlite::Connection::open(paths.codex_dir().join("state_5.sqlite")).unwrap();
+            conn.execute_batch("CREATE TABLE threads (id TEXT PRIMARY KEY, archived INTEGER);").unwrap();
+            let res = has_active_subagent_threads(&paths, "parent-1").await;
+            assert_eq!(res, Ok(false), "older schema without thread_spawn_edges must report Ok(false)");
+        }
+
+        // 3. Row conversion failure (NULL child_thread_id where TEXT is expected) -> Err (fail-closed).
+        {
+            let home = tempfile::tempdir().expect("tempdir");
+            let paths = Paths::new(home.path().to_path_buf());
+            std::fs::create_dir_all(paths.codex_dir()).unwrap();
+            let conn = rusqlite::Connection::open(paths.codex_dir().join("state_5.sqlite")).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE threads (id TEXT, rollout_path TEXT, archived INTEGER, updated_at INTEGER, updated_at_ms INTEGER);
+                 CREATE TABLE thread_spawn_edges (parent_thread_id TEXT, child_thread_id TEXT);
+                 INSERT INTO threads (id, rollout_path, archived, updated_at, updated_at_ms) VALUES ('c1', '/tmp/x', 0, 1, NULL);
+                 INSERT INTO thread_spawn_edges (parent_thread_id, child_thread_id) VALUES ('parent-1', NULL);",
+            )
+            .unwrap();
+            // Also test wrong column type on joined row (`id` NULL via `LEFT JOIN` or NULL rollout_path):
+            let conn2 = rusqlite::Connection::open(paths.codex_dir().join("state_6.sqlite")).unwrap();
+            conn2
+                .execute_batch(
+                    "CREATE TABLE threads (id TEXT, rollout_path TEXT, archived INTEGER, updated_at INTEGER, updated_at_ms INTEGER);
+                     CREATE TABLE thread_spawn_edges (parent_thread_id TEXT, child_thread_id TEXT);
+                     INSERT INTO threads (id, rollout_path, archived, updated_at, updated_at_ms) VALUES ('c1', NULL, 0, 'bad-int', NULL);
+                     INSERT INTO thread_spawn_edges (parent_thread_id, child_thread_id) VALUES ('parent-1', 'c1');",
+                )
+                .unwrap();
+            let res = has_active_subagent_threads(&paths, "parent-1").await;
+            assert!(res.is_err(), "row conversion error in state_6.sqlite must fail-closed (Err): {res:?}");
+        }
+
+        // 4. Higher-numbered `state_6.sqlite` wins over `state_5.sqlite`, sidecar `-wal`/`-shm`
+        //    files are ignored, depth 8 active child is detected, depth 9 is capped, and cycles terminate.
+        {
+            let home = tempfile::tempdir().expect("tempdir");
+            let paths = Paths::new(home.path().to_path_buf());
+            std::fs::create_dir_all(paths.codex_dir()).unwrap();
+
+            // Older state_5.sqlite has NO active edges.
+            let c5 = rusqlite::Connection::open(paths.codex_dir().join("state_5.sqlite")).unwrap();
+            c5.execute_batch(
+                "CREATE TABLE threads (id TEXT PRIMARY KEY, rollout_path TEXT, archived INTEGER, updated_at INTEGER, updated_at_ms INTEGER);
+                 CREATE TABLE thread_spawn_edges (parent_thread_id TEXT, child_thread_id TEXT);",
+            )
+            .unwrap();
+            // Sidecars must be ignored when scanning.
+            std::fs::write(paths.codex_dir().join("state_6.sqlite-wal"), b"").unwrap();
+            std::fs::write(paths.codex_dir().join("state_6.sqlite-shm"), b"").unwrap();
+
+            let active_rollout = home.path().join("active.jsonl");
+            let done_rollout = home.path().join("done.jsonl");
+            std::fs::write(&active_rollout, &active_rollout_content).unwrap();
+            std::fs::write(&done_rollout, &completed_rollout_content).unwrap();
+
+            let c6 = rusqlite::Connection::open(paths.codex_dir().join("state_6.sqlite")).unwrap();
+            c6.execute_batch(
+                "CREATE TABLE threads (id TEXT PRIMARY KEY, rollout_path TEXT, archived INTEGER, updated_at INTEGER, updated_at_ms INTEGER);
+                 CREATE TABLE thread_spawn_edges (parent_thread_id TEXT, child_thread_id TEXT);",
+            )
+            .unwrap();
+
+            // Build chain root -> n1 -> ... -> n8 (active) -> n9 (active)
+            let mut insert_thread = c6
+                .prepare("INSERT INTO threads (id, rollout_path, archived, updated_at, updated_at_ms) VALUES (?1, ?2, 0, ?3, NULL)")
+                .unwrap();
+            let mut insert_edge = c6
+                .prepare("INSERT INTO thread_spawn_edges (parent_thread_id, child_thread_id) VALUES (?1, ?2)")
+                .unwrap();
+
+            for i in 1..=9 {
+                let id = format!("n{i}");
+                let rp = if i == 8 { &active_rollout } else { &done_rollout };
+                insert_thread
+                    .execute(rusqlite::params![id, rp.to_string_lossy().to_string(), now_secs])
+                    .unwrap();
+                let parent = if i == 1 { "root-8".to_string() } else { format!("n{}", i - 1) };
+                insert_edge.execute(rusqlite::params![parent, id]).unwrap();
+            }
+            // Cycle: cyc-a -> cyc-b -> cyc-a (both completed)
+            insert_thread
+                .execute(rusqlite::params!["cyc-a", done_rollout.to_string_lossy().to_string(), now_secs])
+                .unwrap();
+            insert_thread
+                .execute(rusqlite::params!["cyc-b", done_rollout.to_string_lossy().to_string(), now_secs])
+                .unwrap();
+            insert_edge.execute(rusqlite::params!["cyc-a", "cyc-b"]).unwrap();
+            insert_edge.execute(rusqlite::params!["cyc-b", "cyc-a"]).unwrap();
+
+            // Depth-9 only chain: deep-0 -> d1..d8 (done) -> d9 (active)
+            for i in 1..=9 {
+                let id = format!("d{i}");
+                let rp = if i == 9 { &active_rollout } else { &done_rollout };
+                insert_thread
+                    .execute(rusqlite::params![id, rp.to_string_lossy().to_string(), now_secs])
+                    .unwrap();
+                let parent = if i == 1 { "root-9".to_string() } else { format!("d{}", i - 1) };
+                insert_edge.execute(rusqlite::params![parent, id]).unwrap();
+            }
+            drop(insert_thread);
+            drop(insert_edge);
+            drop(c6);
+
+            assert_eq!(
+                has_active_subagent_threads(&paths, "root-8").await,
+                Ok(true),
+                "state_6.sqlite active subagent at depth 8 must block idle exit"
+            );
+            assert_eq!(
+                has_active_subagent_threads(&paths, "root-9").await,
+                Ok(false),
+                "depth 9 exceeds max depth 8 and returns Ok(false)"
+            );
+            assert_eq!(
+                has_active_subagent_threads(&paths, "cyc-a").await,
+                Ok(false),
+                "cycle in thread_spawn_edges must terminate cleanly"
+            );
+        }
     }
 }

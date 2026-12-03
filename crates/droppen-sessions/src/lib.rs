@@ -856,6 +856,10 @@ pub struct SessionDetail {
     /// is blocked on and recent settled ones. At most 20, from the last week.
     #[serde(default)]
     pub permissions: Vec<delivery::SessionPermission>,
+    /// User-visible session notices recorded by the provider (for example when
+    /// a saved cold-resume setting was skipped because it is no longer offered).
+    #[serde(default)]
+    pub notices: Vec<String>,
     /// Opaque transcript signature; echo it back via `?sig=` to poll cheaply.
     pub sig: String,
     /// False when `sig` matched: `items` is empty and client state stays as-is.

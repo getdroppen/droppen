@@ -10,11 +10,15 @@ the test home has Codex's state database, the thread's row in it.
 import json
 import os
 from pathlib import Path
+import signal
+import subprocess
 import sys
 import threading
 import time
 
 cwd = Path.cwd()
+if (cwd / "ignore-sigterm").exists():
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
 # The process that started this one, its session shim: a wait below ends the
 # moment it is gone, which took this process's stdin with it.
 parent = os.getppid()
@@ -152,6 +156,10 @@ try:
                 active = f"turn-{sequence}"
                 turn = active
                 record_turn(params)
+                if (cwd / "spawn-child").exists():
+                    child = subprocess.Popen(["sleep", "60"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                    (cwd / "child-pid.txt").write_text(str(child.pid))
+                    (cwd / "spawn-child").unlink(missing_ok=True)
                 emit({"method": "turn/started", "params": {
                     "threadId": thread, "turn": {"id": turn, "status": "inProgress"}}})
                 result = {"turn": {"id": turn, "status": "inProgress"}}
@@ -178,3 +186,15 @@ try:
 finally:
     if timer:
         timer.cancel()
+    # Optional deterministic hold after stdin EOF for testing exit-window concurrency
+    # (M1) or ignored-SIGTERM retirement timeouts (L10).
+    if (cwd / "exit-hold").exists():
+        (cwd / "exit-holding").write_text(str(os.getpid()))
+        deadline = time.time() + 15.0
+        while (cwd / "exit-hold").exists() and time.time() < deadline:
+            time.sleep(0.02)
+    if (cwd / "ignore-sigterm").exists():
+        (cwd / "wedged-pid.txt").write_text(str(os.getpid()))
+        deadline = time.time() + 15.0
+        while (cwd / "ignore-sigterm").exists() and time.time() < deadline:
+            time.sleep(0.05)

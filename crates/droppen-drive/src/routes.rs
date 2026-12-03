@@ -1002,19 +1002,21 @@ pub async fn put_composer_session(
     if id.chars().count() > 200 {
         return Err(ApiError::bad_request("session id is too long"));
     }
+    // Validate and persist BEFORE notifying the provider (L2): an invalid
+    // permission (400) must never mutate a live process or offline transcript.
+    let updated = state
+        .drive
+        .composer
+        .update(source, state.drive.providers.model_rule(source), Some(&id), &body)
+        .await
+        .map_err(|error| ApiError::bad_request(error.to_string()))?;
     // Told to the session's process as well as stored: an ACP session going
     // into Turbo or out of it restarts its process with or without the
     // agent's skip-all flag, between turns, without waiting for a message.
     if let Some(permission) = body.permission.as_deref() {
         state.drive.providers.permission_picked(source, &id, permission);
     }
-    state
-        .drive
-        .composer
-        .update(source, state.drive.providers.model_rule(source), Some(&id), &body)
-        .await
-        .map(Json)
-        .map_err(|error| ApiError::bad_request(error.to_string()))
+    Ok(Json(updated))
 }
 
 impl DriveState {

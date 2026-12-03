@@ -477,56 +477,51 @@ pub fn collect_mcp_specs_from_json(value: &Value, out: &mut Vec<McpSpec>) {
     }
 }
 
-/// Best-effort parse of Codex's `[mcp_servers.<name>]` entries from a TOML
-/// file (`config.toml`) without taking a new TOML dependency.
+/// Parse Codex's `[mcp_servers.<name>]` entries from a TOML file (`config.toml`)
+/// using the full TOML parser (supporting multiline `args`, single-quoted
+/// strings, quoted dotted server names, and inline tables).
 pub fn collect_mcp_specs_from_codex_toml(path: &Path) -> Vec<McpSpec> {
     let Ok(raw) = std::fs::read_to_string(path) else {
         return Vec::new();
     };
-    let mut out = Vec::new();
-    let mut in_mcp_server = false;
-    let mut current_cmd: Option<String> = None;
-    let mut current_args: Vec<String> = Vec::new();
+    collect_mcp_specs_from_codex_toml_str(&raw)
+}
 
-    let flush = |cmd: &mut Option<String>, args: &mut Vec<String>, out: &mut Vec<McpSpec>| {
-        if let Some(command) = cmd.take() {
-            out.push(McpSpec::from_command_and_args(command, args));
-        }
-        args.clear();
+/// Parse Codex's `mcp_servers` table from a TOML string.
+pub fn collect_mcp_specs_from_codex_toml_str(raw: &str) -> Vec<McpSpec> {
+    let Ok(parsed) = toml::from_str::<toml::Value>(raw) else {
+        return Vec::new();
     };
-
-    for line in raw.lines() {
-        let trimmed = line.trim();
-        if trimmed.is_empty() || trimmed.starts_with('#') {
-            continue;
-        }
-        if trimmed.starts_with('[') && trimmed.ends_with(']') {
-            flush(&mut current_cmd, &mut current_args, &mut out);
-            let header = &trimmed[1..trimmed.len() - 1].trim();
-            in_mcp_server = header.starts_with("mcp_servers.") && header.matches('.').count() == 1;
-            continue;
-        }
-        if !in_mcp_server {
-            continue;
-        }
-        let Some((key, val)) = trimmed.split_once('=') else {
+    let Some(servers) = parsed.get("mcp_servers").and_then(toml::Value::as_table) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for server in servers.values() {
+        let Some(table) = server.as_table() else {
             continue;
         };
-        let key = key.trim();
-        let val = val.trim();
-        if key == "command" {
-            if let Ok(s) = serde_json::from_str::<String>(val) {
-                if !s.trim().is_empty() {
-                    current_cmd = Some(s.trim().to_string());
-                }
-            }
-        } else if key == "args" {
-            if let Ok(arr) = serde_json::from_str::<Vec<String>>(val) {
-                current_args = arr;
-            }
-        }
+        let Some(command) = table
+            .get("command")
+            .and_then(toml::Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
+            continue;
+        };
+        let args: Vec<String> = table
+            .get("args")
+            .and_then(toml::Value::as_array)
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(toml::Value::as_str)
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .collect()
+            })
+            .unwrap_or_default();
+        out.push(McpSpec::from_command_and_args(command, &args));
     }
-    flush(&mut current_cmd, &mut current_args, &mut out);
     out
 }
 
@@ -730,12 +725,22 @@ pub fn is_mcp_process(command: &str, configured: &[McpSpec]) -> bool {
     }
     tokens.iter().any(|tok| {
         let t = tok.to_ascii_lowercase();
+        // Skip URLs so `curl https://example.test/uv/run/my-mcp` is never
+        // mistaken for an MCP server process.
+        if t.contains("://") {
+            return false;
+        }
         let base = basename(&t);
-        base == "mcp"
-            || base.ends_with("-mcp")
-            || base.ends_with("_mcp")
-            || base.starts_with("mcp-")
-            || base.starts_with("mcp_")
+        // Strip npm/npx version tags like `chrome-devtools-mcp@latest` or `@scope/foo-mcp@1.2.3`.
+        let base_no_ver = match base.rsplit_once('@') {
+            Some((prefix, _)) if !prefix.is_empty() => prefix,
+            _ => base,
+        };
+        base_no_ver == "mcp"
+            || base_no_ver.ends_with("-mcp")
+            || base_no_ver.ends_with("_mcp")
+            || base_no_ver.starts_with("mcp-")
+            || base_no_ver.starts_with("mcp_")
             || t.contains("/mcp/")
             || t.contains("/mcp-")
             || t.contains("-mcp/")
@@ -973,7 +978,7 @@ args = ["/opt/custom_bridge.py", "--stdio"]
         let parent_pid = 1000;
         let targets = vec![
             ChildProcess {
-                pid: 1000_1,
+                pid: 10_001,
                 pgid: parent_pid,
                 start_token: Some("tok-gone".into()),
                 command: "echo done".into(),
@@ -1086,5 +1091,60 @@ args = ["/opt/custom_bridge.py", "--stdio"]
             assert!(!entry.contains("secret"));
             assert!(!entry.contains("--token"));
         }
+    }
+
+    #[test]
+    fn codex_toml_parser_handles_multiline_args_single_quotes_dotted_keys_and_inline_tables() {
+        let raw = r#"
+[mcp_servers.alpha]
+command = 'npx'
+args = [
+  "-y",
+  "chrome-devtools-mcp@latest",
+]
+
+[mcp_servers."org.custom.bridge"]
+command = "/usr/local/bin/node"
+args = ["/opt/tools/bridge.mjs", "--stdio"]
+
+[mcp_servers]
+inline_srv = { command = "uv", args = ["run", "custom-tool"] }
+"#;
+        let specs = collect_mcp_specs_from_codex_toml_str(raw);
+        assert_eq!(specs.len(), 3, "parsed specs: {specs:?}");
+        assert!(is_mcp_process("npx -y chrome-devtools-mcp@latest", &specs));
+        assert!(is_mcp_process("npx chrome-devtools-mcp@latest", &[]));
+        assert!(is_mcp_process("node /opt/tools/bridge.mjs --stdio", &specs));
+        assert!(is_mcp_process("uv run custom-tool", &specs));
+        assert!(!is_mcp_process("node /tmp/user-dev-server.js", &specs));
+    }
+
+    #[test]
+    fn unrelated_processes_in_other_groups_are_ignored() {
+        let procs = vec![
+            proc(100, 1, 100, "claude"),
+            proc(200, 1, 200, "sleep 300"),
+            proc(201, 200, 200, "python3 worker.py"),
+        ];
+        assert!(non_mcp_descendants_in(100, &procs, &[]).is_empty());
+    }
+
+    #[test]
+    fn shell_c_background_commands_are_not_falsely_matched_by_non_shell_specs_or_mcp_keywords() {
+        let specs = vec![
+            McpSpec::from_command_and_args("docker", &["run".into(), "-i".into(), "ghcr.io/org/tool".into()]),
+            McpSpec::from_command_and_args("uv", &["run".into(), "my-mcp".into()]),
+            McpSpec::from_command_and_args("/bin/sh", &["-c".into(), "/opt/my-mcp.sh".into()]),
+        ];
+        // L2 regressions restored from PR #773:
+        assert!(!is_mcp_process("/bin/zsh -c \"docker run -i ghcr.io/org/tool\"", &specs));
+        assert!(!is_mcp_process("curl https://example.test/uv/run/my-mcp", &specs));
+        assert!(!is_mcp_process("/bin/sh -c \"sleep 60\"", &specs));
+        assert!(!is_mcp_process("/bin/sh -c \"echo mcp-server && sleep 60\"", &specs));
+        // Explicit shell MCP server still matches:
+        assert!(is_mcp_process("/bin/sh -c /opt/my-mcp.sh", &specs));
+        // Shebang / interpreter bridge script matches its spec:
+        let bridge_specs = vec![McpSpec::from_command_and_args("/opt/tools/bridge.mjs", &[])];
+        assert!(is_mcp_process("node /opt/tools/bridge.mjs", &bridge_specs));
     }
 }

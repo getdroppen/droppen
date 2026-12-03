@@ -609,6 +609,7 @@ impl ProviderRegistry {
                 if let Some(picks) = self.injections.host.picks.get() {
                     picks.clear_permission(source, id);
                 }
+                self.injections.host.clear_notices(source, id);
                 Ok(cleanup)
             }
             None => Err(format!("no provider runs {source} sessions")),
