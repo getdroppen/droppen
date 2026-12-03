@@ -22,14 +22,19 @@ pub struct Cli {
     pub command: Option<Command>,
 }
 
-/// Every command. `serve` and `preflight` take a raw tail they ignore and have
-/// no `--help` of their own. `up` has one, and hands the rest of its arguments
-/// to the server it starts, once [`UpArgs::check`] finds they start one.
+/// Every command. `preflight` takes a raw tail it ignores and has no `--help`
+/// of its own. `up` hands the rest of its arguments to the server it starts,
+/// once [`UpArgs::check`] finds they start one.
 #[derive(Debug, PartialEq, Subcommand)]
 pub enum Command {
     /// Run the server (the default with no command).
-    #[command(disable_help_flag = true)]
-    Serve(RawTail),
+    ///
+    /// It takes no arguments. Its configuration is read from
+    /// configurations/application.toml in the working directory, then
+    /// configurations/application_$GOTCHA_ACTIVE_PROFILE.toml when that
+    /// variable is set, then PORT and HOST, then APP_ variables such as
+    /// APP_SERVER__PORT=9000; each overrides the ones before it.
+    Serve,
     /// Supervise a server: restart it, back off a bad binary, reap orphans.
     Up(UpArgs),
     /// Manage the local accounts of one instance.
@@ -112,7 +117,7 @@ impl UpArgs {
     fn check_in(&self, mut tree: clap::Command, name: Name) -> Result<(), clap::Error> {
         let argv = std::iter::once(name.command()).chain(self.child.iter().map(String::as_str));
         let refused = match tree.try_get_matches_from_mut(argv).and_then(|matches| Cli::from_arg_matches(&matches)) {
-            Ok(Cli { command: None | Some(Command::Serve(_)) }) => return Ok(()),
+            Ok(Cli { command: None | Some(Command::Serve) }) => return Ok(()),
             Ok(_) => None,
             Err(error) => Some(error),
         };
@@ -207,7 +212,7 @@ impl Cli {
 
     /// The command to run: `serve` when none was named.
     pub fn into_command(self) -> Command {
-        self.command.unwrap_or_else(|| Command::Serve(RawTail::default()))
+        self.command.unwrap_or(Command::Serve)
     }
 }
 
@@ -216,8 +221,10 @@ impl Command {
     /// runtime.
     pub async fn run(self) -> GotchaResult<()> {
         match self {
-            // `serve` is the default, and its tail has always been ignored.
-            Command::Serve(_) => RemoteHandApp::default().run_server().await,
+            // `serve` is the default. It takes no arguments, so clap has
+            // already answered its `--help` and refused anything else, before
+            // the instance is locked or a port bound.
+            Command::Serve => RemoteHandApp::default().run_server().await,
             Command::ExportOpenapi(args) => args.run().await,
             // Local accounts. Outside the server on purpose: the first account has
             // to exist before anyone can log in to create one, and the trust anchor
@@ -281,7 +288,7 @@ impl Command {
 const USAGE: &str = "\
 USAGE:
     remote-hand-server [serve]
-    remote-hand-server up [--] [serve ...]
+    remote-hand-server up [--] [serve]
     remote-hand-server user add|list|passwd|rm [<name>] [--instance <name>]
     remote-hand-server open [--print] [--instance <name>]
     remote-hand-server setup-code [--instance <name>]
@@ -348,7 +355,7 @@ Configuration comes from configurations/application.toml and the APP_ prefix,
 e.g. APP_SERVER__PORT=9000, APP_HOME_DIR=/tmp/fake-home.";
 
 /// `up`'s usage line, said under the old name like [`USAGE`].
-const UP_USAGE_LINE: &str = "remote-hand-server up [--] [serve ...]";
+const UP_USAGE_LINE: &str = "remote-hand-server up [--] [serve]";
 
 /// `up --help`'s prose, said under the old name like [`USAGE`].
 const UP_USAGE: &str = "\
@@ -430,17 +437,13 @@ pub(crate) mod tests {
     #[test]
     fn the_tree_recognizes_every_command() {
         for (argv, expected) in [
-            (vec![], Command::Serve(tail(&[]))),
-            (vec!["--"], Command::Serve(tail(&[]))),
-            (vec!["serve"], Command::Serve(tail(&[]))),
-            (vec!["serve", "--help"], Command::Serve(tail(&["--help"]))),
-            (vec!["serve", "junk", "--x"], Command::Serve(tail(&["junk", "--x"]))),
-            (vec!["serve", "--version"], Command::Serve(tail(&["--version"]))),
+            (vec![], Command::Serve),
+            (vec!["--"], Command::Serve),
+            (vec!["serve"], Command::Serve),
+            (vec!["serve", "--"], Command::Serve),
             (vec!["preflight", "--help"], Command::Preflight(tail(&["--help"]))),
             (vec!["preflight", "junk"], Command::Preflight(tail(&["junk"]))),
             (vec!["up", "--"], Command::Up(UpArgs { child: args(&["serve"]) })),
-            (vec!["up", "--", "serve", "--flag"], Command::Up(UpArgs { child: args(&["serve", "--flag"]) })),
-            (vec!["up", "serve", "--", "x"], Command::Up(UpArgs { child: args(&["serve", "--", "x"]) })),
         ] {
             assert_eq!(parse(&argv).expect("parses"), expected, "{argv:?}");
         }
@@ -532,32 +535,48 @@ pub(crate) mod tests {
             .expect_err("refused")
             .to_string();
         assert!(refused.contains("`up` supervises a server, and `--bogus` does not start one"), "{refused}");
-        assert!(refused.contains("Usage: droppen up [--] [serve ...]"), "{refused}");
+        assert!(refused.contains("Usage: droppen up [--] [serve]"), "{refused}");
     }
 
-    /// `up` follows `serve`'s own grammar, whatever it is: today `serve`
-    /// ignores its arguments, so `up -- serve --help` supervises a server. A
-    /// `serve` that answered its own `--help` and refused unknown flags would
-    /// have that help printed and that refusal said, once, with nothing
-    /// supervised.
+    /// `up` answers what `serve` answers: its `--help`, printed once, and its
+    /// refusal of any argument, said once, with nothing supervised.
     #[test]
     fn up_answers_what_serve_answers() {
         let up = |child: &[&str]| UpArgs { child: args(child) };
-        let strict = Cli::command_as(Name::Droppen)
-            .mut_subcommand("serve", |serve| serve.disable_help_flag(false).mut_arg("args", |tail| tail.allow_hyphen_values(false)));
-
-        for child in [&["serve"][..], &["serve", "--help"], &["serve", "--bogus"]] {
-            assert_eq!(up(child).check(Name::Droppen).map_err(|error| error.kind()), Ok(()), "{child:?} today");
-        }
-        assert_eq!(up(&["serve"]).check_in(strict.clone(), Name::Droppen).map_err(|error| error.kind()), Ok(()));
+        assert_eq!(up(&["serve"]).check(Name::Droppen).map_err(|error| error.kind()), Ok(()));
         for child in [&["serve", "--help"][..], &["serve", "-h"]] {
-            let help = up(child).check_in(strict.clone(), Name::Droppen).expect_err("help");
+            let help = up(child).check(Name::Droppen).expect_err("help");
             assert_eq!(help.kind(), ErrorKind::DisplayHelp, "{child:?}");
             assert!(help.to_string().contains("Usage: droppen serve"), "{child:?} prints `serve`'s help: {help}");
         }
-        let refused = up(&["serve", "--bogus"]).check_in(strict, Name::Droppen).expect_err("refused");
-        assert_eq!(refused.kind(), ErrorKind::UnknownArgument);
-        assert!(refused.to_string().contains("'--bogus'") && refused.to_string().contains("Usage: droppen serve"), "{refused}");
+        for child in [&["serve", "--bogus"][..], &["serve", "--flag"], &["serve", "--", "x"]] {
+            let refused = up(child).check(Name::Droppen).expect_err("refused");
+            assert_eq!(refused.kind(), ErrorKind::UnknownArgument, "{child:?}");
+            assert!(refused.to_string().contains("Usage: droppen serve"), "{refused}");
+        }
+    }
+
+    /// `serve` takes no arguments. Its `--help` is clap's, and anything else
+    /// is a usage error — `--version` too, which only the top level answers —
+    /// so no word after `serve` starts a server.
+    #[test]
+    fn serve_takes_no_arguments() {
+        for argv in [vec!["serve", "--help"], vec!["serve", "-h"], vec!["serve", "--help", "junk"], vec!["serve", "-h", "--bogus"]] {
+            assert_eq!(kind(&argv), ErrorKind::DisplayHelp, "{argv:?}");
+        }
+        for (argv, expected) in [
+            (vec!["serve", "--version"], ErrorKind::UnknownArgument),
+            (vec!["serve", "-V"], ErrorKind::UnknownArgument),
+            (vec!["serve", "--bogus"], ErrorKind::UnknownArgument),
+            (vec!["serve", "-x"], ErrorKind::UnknownArgument),
+            (vec!["serve", "junk"], ErrorKind::UnknownArgument),
+            (vec!["serve", "junk", "--x"], ErrorKind::UnknownArgument),
+            (vec!["serve", "--", "--help"], ErrorKind::UnknownArgument),
+            (vec!["serve", "--help=1"], ErrorKind::TooManyValues),
+            (vec!["serve", "help"], ErrorKind::UnknownArgument),
+        ] {
+            assert_eq!(kind(&argv), expected, "{argv:?}");
+        }
     }
 
     /// `export-openapi --out <path>`; without it the spec goes to stdout.
@@ -617,8 +636,8 @@ pub(crate) mod tests {
                     command: AgentCommand::Enroll { code: "-".to_string() },
                 }),
             ),
-            (vec!["serve"], Command::Serve(tail(&[]))),
-            (vec![], Command::Serve(tail(&[]))),
+            (vec!["serve"], Command::Serve),
+            (vec![], Command::Serve),
             (vec!["preflight"], Command::Preflight(tail(&[]))),
         ] {
             let parsed = parse(&argv).expect("parses");
@@ -638,8 +657,6 @@ pub(crate) mod tests {
             (vec!["up", "--"], vec!["serve"]),
             (vec!["up", "serve"], vec!["serve"]),
             (vec!["up", "--", "serve"], vec!["serve"]),
-            (vec!["up", "--", "serve", "--flag"], vec!["serve", "--flag"]),
-            (vec!["up", "serve", "--flag"], vec!["serve", "--flag"]),
         ] {
             let Command::Up(up) = parse(&argv).expect("parses") else { panic!("{argv:?} is `up`") };
             assert_eq!(up.child, args(&child), "{argv:?} supervises {child:?}");
