@@ -1,4 +1,4 @@
-import { useMutation, useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { AcpAgentChip, SourceIcon } from "@/components/source-icon";
 import { useParams } from "@tanstack/react-router";
 import {
@@ -471,6 +471,7 @@ export function SessionDetailInner({
     },
   });
 
+  const queryClient = useQueryClient();
   const archive = useMutation({
     mutationFn: async (archiveSource: Source) => {
       const res = await api.POST("/api/sessions/{source}/{id}/archive", {
@@ -478,6 +479,12 @@ export function SessionDetailInner({
       });
       if (res.error) throw new ApiError(res.error);
       return res.data;
+    },
+    onSuccess: (_data, archiveSource) => {
+      // Archiving clears any persisted permission mode server-side so unarchiving
+      // never restores a dangerous mode; drop cached composer prefs immediately.
+      void queryClient.invalidateQueries({ queryKey: mq(machine, "composer-prefs") });
+      void queryClient.invalidateQueries({ queryKey: mq(machine, "composer-prefs-session", archiveSource, id) });
     },
   });
   const [renameOpen, setRenameOpen] = useState(false);

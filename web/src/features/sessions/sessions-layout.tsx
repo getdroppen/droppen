@@ -1,4 +1,4 @@
-import { useMutation, useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { SourceIcon } from "@/components/source-icon";
 import { Outlet, useParams } from "@tanstack/react-router";
 import { useVirtualizer } from "@tanstack/react-virtual";
@@ -969,6 +969,7 @@ function SessionsPanel({ detailOpen, unified, devices }: { detailOpen: boolean; 
   }, [setNotice]);
   const pin = useSessionPin((err) => setNotice(t("pin failed: {{msg}}", { msg: errorText(err) })));
 
+  const queryClient = useQueryClient();
   const archive = useMutation({
     mutationFn: async (s: SessionSummary) => {
       const res = await api.POST("/api/sessions/{source}/{id}/archive", {
@@ -978,6 +979,8 @@ function SessionsPanel({ detailOpen, unified, devices }: { detailOpen: boolean; 
       return { session: s, result: res.data };
     },
     onSuccess: ({ session: s, result }) => {
+      void queryClient.invalidateQueries({ queryKey: mq(machine, "composer-prefs") });
+      void queryClient.invalidateQueries({ queryKey: mq(machine, "composer-prefs-session", s.source, s.id) });
       const cleanup = formatArchiveCleanup(result, t);
       if (cleanup) setNotice(cleanup, "warn");
       // The global feed pushes the list change; just leave a dead detail view.
@@ -1010,6 +1013,15 @@ function SessionsPanel({ detailOpen, unified, devices }: { detailOpen: boolean; 
       ),
     );
     const failed = results.filter((r) => r.status === "rejected").length;
+    if (results.some((r) => r.status === "fulfilled")) {
+      void queryClient.invalidateQueries({ queryKey: mq(machine, "composer-prefs") });
+      for (let i = 0; i < list.length; i++) {
+        if (results[i]?.status === "fulfilled") {
+          const s = list[i]!;
+          void queryClient.invalidateQueries({ queryKey: mq(machine, "composer-prefs-session", s.source, s.id) });
+        }
+      }
+    }
     const merged = mergeArchiveCleanups(
       results.flatMap((r) => (r.status === "fulfilled" ? [r.value] : [])),
     );

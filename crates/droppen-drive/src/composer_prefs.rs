@@ -452,8 +452,14 @@ impl ComposerPrefsStore {
     /// Clear any stored permission pick for session `session_id` of `source`
     /// while preserving its `model`, `effort`, and `updatedAt` (or removing the
     /// row if no fields remain). Never touches source defaults.
+    ///
+    /// Also marks transcript permission backfill as checked for this session so
+    /// unarchiving and sending a follow-up message never re-adopts a pre-archive
+    /// permission from the transcript.
     pub fn clear_permission_sync(&self, source: Source, session_id: &str) {
         let _guard = self.write_lock.lock().unwrap_or_else(|e| e.into_inner());
+        let key = local_key(source, session_id);
+        self.mark_permission_backfill_checked(key.clone());
         let Some(mut existing) = self.session(source, session_id) else {
             return;
         };
@@ -461,7 +467,6 @@ impl ComposerPrefsStore {
             return;
         }
         existing.permission = Optional(None);
-        let key = local_key(source, session_id);
         if existing.model.0.is_none() && existing.effort.0.is_none() {
             let _ = self.db().write(|tx| {
                 tx.execute(
@@ -1203,6 +1208,54 @@ mod tests {
             store.read().await.defaults["claude"].model.as_deref(),
             Some("opus"),
             "source defaults are never pruned"
+        );
+    }
+
+    #[tokio::test]
+    async fn clear_permission_clears_only_permission_and_marks_backfill_checked() {
+        let (_dir, store) = store();
+        store
+            .record_start_choice(
+                Source::Claude,
+                ModelRule::NAMED,
+                "claude-danger",
+                Some("opus"),
+                Some("high"),
+                Some("bypassPermissions"),
+            )
+            .await
+            .expect("claude start");
+        store
+            .record_start_permission(Source::Codex, ModelRule::NAMED, "codex-danger", "full-access")
+            .await
+            .expect("codex start");
+        store
+            .update(Source::Claude, ModelRule::NAMED, None, &permission("plan"))
+            .await
+            .expect("default");
+
+        store.clear_permission_sync(Source::Claude, "claude-danger");
+        store.clear_permission_sync(Source::Codex, "codex-danger");
+
+        let claude = store.session(Source::Claude, "claude-danger").expect("model/effort kept");
+        assert_eq!(claude.model.as_deref(), Some("opus"));
+        assert_eq!(claude.effort.as_deref(), Some("high"));
+        assert_eq!(claude.permission.0, None, "permission cleared");
+        assert!(
+            store.was_permission_backfill_checked("claude/claude-danger"),
+            "archive clear must prevent re-backfilling pre-archive transcript permission"
+        );
+
+        assert_eq!(
+            store.session(Source::Codex, "codex-danger"),
+            None,
+            "permission-only row deleted on clear"
+        );
+        assert!(store.was_permission_backfill_checked("codex/codex-danger"));
+        assert_eq!(
+            store.read().await.defaults["claude"].permission.as_deref(),
+            Some("plan"),
+            "source defaults untouched"
         );
     }
 }

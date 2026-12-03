@@ -103,6 +103,10 @@ OFFERS_NOTHING = os.environ.get("FAKE_AGENT_OFFERS_NOTHING") == "1"
 def ladder(model):
     return LADDERS.get(model, EFFORTS)
 MODES = [("default", "Default"), ("accept-edits", "Accept edits"), ("auto", "Auto"), ("plan", "Plan")]
+for extra in os.environ.get("FAKE_AGENT_EXTRA_MODES", "").split(","):
+    extra = extra.strip()
+    if extra and not any(v == extra for v, _ in MODES):
+        MODES.append((extra, extra.title()))
 NO_MODES = os.environ.get("FAKE_AGENT_NO_MODES") == "1"
 LEGACY_MODES = os.environ.get("FAKE_AGENT_LEGACY_MODES") == "1"
 # Each session's model, effort and mode, as set_config_option / set_mode leave them.
@@ -250,6 +254,13 @@ def run_turn(request):
         update(session, chunk("agent_message_chunk", "Trying"))
         emit({"jsonrpc": "2.0", "id": request["id"], "error": {"code": -32603, "message": "the model is unavailable"}})
         return
+    for token in text.split():
+        if token.startswith("self-switch-mode:"):
+            target_mode = token.split(":", 1)[1].strip()
+            if target_mode:
+                session_state(session)["mode"] = target_mode
+                update(session, {"sessionUpdate": "current_mode_update", "currentModeId": target_mode})
+                update(session, {"sessionUpdate": "config_option_update", "configOptions": config_options(session)})
     update(session, chunk("agent_thought_chunk", "Thinking about "))
     update(session, chunk("agent_thought_chunk", text))
     update(session, {"sessionUpdate": "tool_call", "toolCallId": "call-1", "title": "echo hi",

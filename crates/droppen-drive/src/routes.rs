@@ -494,6 +494,11 @@ async fn deliver_message(
     } else {
         requested_model.as_deref()
     };
+    let pin_permission = if chat || !drive.providers.capabilities(source).transcript_permission_backfill {
+        None
+    } else {
+        requested_permission.as_deref()
+    };
     if let Err(error) = drive
         .composer
         .pin_sent_choice(
@@ -502,7 +507,7 @@ async fn deliver_message(
             &id,
             pin_model,
             requested_effort.as_deref(),
-            if chat { None } else { requested_permission.as_deref() },
+            pin_permission,
         )
         .await
     {

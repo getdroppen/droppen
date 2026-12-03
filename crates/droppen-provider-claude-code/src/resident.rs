@@ -877,6 +877,7 @@ impl Provider for ClaudeCode {
             chat_inline_attachments: true,
             schedules: true,
             rotations: true,
+            transcript_permission_backfill: true,
         }
     }
 

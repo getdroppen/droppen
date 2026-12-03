@@ -938,8 +938,9 @@ impl Run for Acp {
     /// A pick into or out of Turbo restarts the session's running process
     /// with or without the agent's skip-all flag, once no turn is in flight
     /// ([`Handle::pick`]); a pick of Turbo also tries the flag again after it
-    /// failed. When no process is running and the user explicitly leaves Turbo,
-    /// records the change in the transcript so the UI updates immediately.
+    /// failed. When no process is running and the user explicitly picks a
+    /// non-Turbo mode, records the change in the transcript so the UI reflects
+    /// the current mode immediately (including leaving Turbo or `yolo`).
     fn permission_picked(&self, id: &str, permission: &str) {
         if let Some(handle) = self.runs.acp_handle(id).filter(Handle::alive) {
             handle.pick(permission, true);
@@ -950,7 +951,7 @@ impl Run for Acp {
             let id = id.to_string();
             let permission = permission.to_string();
             tokio::spawn(async move {
-                runs.record_offline_turbo_off(&id, Some(&permission)).await;
+                runs.record_offline_permission_change(&id, Some(&permission)).await;
             });
         }
     }
@@ -1651,10 +1652,10 @@ impl AcpRuns {
             return Err(busy());
         }
         self.acp_servers.lock().unwrap().remove(&self.host.key_of(Source::Acp, id));
-        // Archiving always turns Turbo off — both in the transcript (if the
-        // session was already idle-exited with Turbo on) and in stored composer
-        // picks — so unarchiving never restores Turbo automatically.
-        self.record_offline_turbo_off_at(&agent_id, &from, None).await;
+        // Archiving always clears any active permission mode (Turbo, `yolo`,
+        // or other custom modes) — both in the transcript and in stored
+        // composer picks — so unarchiving never restores a dangerous mode.
+        self.record_offline_permission_change_at(&agent_id, &from, None).await;
         if let Some(picks) = self.host.picks.get() {
             picks.clear_permission(Source::Acp, id);
         }
@@ -1693,33 +1694,40 @@ impl AcpRuns {
         Ok(())
     }
 
-    /// If session `id`'s transcript currently records Turbo as active while no
-    /// process is running, append a Turbo-off record and updated `config`
-    /// record so the UI reflects the change immediately.
-    async fn record_offline_turbo_off(&self, id: &str, next_permission: Option<&str>) {
+    /// If session `id`'s transcript currently records a different permission
+    /// mode while no process is running, append an updated `config` record (and
+    /// a Turbo-off record when leaving Turbo) so the UI reflects the change
+    /// immediately.
+    async fn record_offline_permission_change(&self, id: &str, next_permission: Option<&str>) {
         if self.acp_handle(id).is_some_and(|handle| handle.alive()) {
             return;
         }
         let Some((agent_id, file)) = AcpTranscripts::of(&self.host.paths).locate(id).await else {
             return;
         };
-        if self.record_offline_turbo_off_at(&agent_id, &file, next_permission).await {
+        if self.record_offline_permission_change_at(&agent_id, &file, next_permission).await {
             self.host.poke_feed(Source::Acp, id);
         }
     }
 
-    async fn record_offline_turbo_off_at(&self, agent_id: &str, file: &Path, next_permission: Option<&str>) -> bool {
+    async fn record_offline_permission_change_at(&self, agent_id: &str, file: &Path, next_permission: Option<&str>) -> bool {
         let Some(choice) = crate::sessions::read_cli_choice(file).await else {
             return false;
         };
-        if choice.permission.0.as_deref() != Some(turbo::ID) {
+        let prev = choice.permission.0.as_deref();
+        if prev == next_permission {
             return false;
         }
-        let flag = AcpAgentRegistry::of(&self.host.paths)
-            .get(agent_id)
-            .and_then(|agent| turbo::skip(&agent))
-            .map(|skip| skip.args.join(" "))
-            .unwrap_or_default();
+        let leaving_turbo = prev == Some(turbo::ID) && next_permission != Some(turbo::ID);
+        let flag = if leaving_turbo {
+            AcpAgentRegistry::of(&self.host.paths)
+                .get(agent_id)
+                .and_then(|agent| turbo::skip(&agent))
+                .map(|skip| skip.args.join(" "))
+                .unwrap_or_default()
+        } else {
+            String::new()
+        };
         let Ok(mut transcript) = driver::Transcript::open(file).await else {
             return false;
         };
@@ -4076,7 +4084,7 @@ mod tests {
         );
 
         // 4. Offline manual switch out of Turbo updates transcript immediately.
-        runs.record_offline_turbo_off(&id, Some("default")).await;
+        runs.record_offline_permission_change(&id, Some("default")).await;
         let after_off = crate::sessions::read_cli_choice(&transcript_file).await.expect("choice after off");
         assert_eq!(after_off.permission.0.as_deref(), Some("default"));
 
@@ -4100,5 +4108,143 @@ mod tests {
             Some("turbo"),
             "archiving must clear Turbo in the transcript"
         );
+    }
+
+    /// Guardrail ④: stored `yolo`, custom agent-defined dangerous modes, and
+    /// `turbo` are skipped with a user-visible notice when the agent no longer
+    /// offers them on cold resume.
+    #[test]
+    fn apply_cold_picks_skips_removed_dangerous_modes_and_turbo_with_notices() {
+        let plain_agent = AcpAgent {
+            id: "custom".into(),
+            name: "CustomAgent".into(),
+            command: "/usr/bin/custom-acp".into(),
+            args: vec![],
+            env: vec![],
+            last_check: None,
+        };
+        let offered_safe_only: Vec<ConfigOption> = vec![serde_json::from_value(serde_json::json!({
+            "id": "mode",
+            "name": "Mode",
+            "category": "mode",
+            "type": "select",
+            "currentValue": "default",
+            "options": [
+                { "value": "default", "name": "Default" },
+                { "value": "plan", "name": "Plan" }
+            ]
+        }))
+        .expect("mode option")];
+
+        // 1. Removed `yolo` mode -> skipped with visible notice.
+        let mut msg = message("hi", &SendOptions::default());
+        let picks = droppen_provider::Picks {
+            model: None,
+            effort: None,
+            permission: Some("yolo".into()),
+        };
+        let notices = apply_cold_picks(&plain_agent, &offered_safe_only, &[], None, true, &picks, false, &mut msg);
+        assert_eq!(msg.permission, None, "removed yolo must be skipped");
+        assert_eq!(notices.len(), 1);
+        assert!(notices[0].contains("yolo"), "notice must name skipped mode: {notices:?}");
+
+        // 2. Removed custom dangerous mode (`allow-all`) -> skipped with visible notice.
+        let mut msg = message("hi", &SendOptions::default());
+        let picks = droppen_provider::Picks {
+            model: None,
+            effort: None,
+            permission: Some("allow-all".into()),
+        };
+        let notices = apply_cold_picks(&plain_agent, &offered_safe_only, &[], None, true, &picks, false, &mut msg);
+        assert_eq!(msg.permission, None, "removed custom dangerous mode must be skipped");
+        assert_eq!(notices.len(), 1);
+        assert!(notices[0].contains("allow-all"), "notice must name skipped custom mode: {notices:?}");
+
+        // 3. Stored `turbo` on an agent without Turbo support -> skipped with visible notice.
+        let mut msg = message("hi", &SendOptions::default());
+        let picks = droppen_provider::Picks {
+            model: None,
+            effort: None,
+            permission: Some("turbo".into()),
+        };
+        let notices = apply_cold_picks(&plain_agent, &offered_safe_only, &[], None, true, &picks, false, &mut msg);
+        assert_eq!(msg.permission, None, "unsupported turbo must be skipped");
+        assert_eq!(notices.len(), 1);
+        assert!(notices[0].contains("Turbo"), "notice must mention Turbo: {notices:?}");
+    }
+
+    /// Guardrails ② + ③ for non-Turbo dangerous modes (`yolo`): offline manual
+    /// turn-off updates the transcript immediately without emitting a spurious
+    /// Turbo-off banner, and archiving clears `yolo` from both transcript and
+    /// stored picks.
+    #[tokio::test]
+    async fn offline_permission_change_and_archive_clear_non_turbo_yolo_mode() {
+        let home = tempfile::tempdir().expect("tempdir");
+        let state = acp_alone(home.path());
+        let runs = acp_of(&state);
+        let gate = state.providers.gate();
+        let workdir = workdirs(home.path(), &["work"]).remove(0);
+
+        struct SpyPicks(std::sync::Mutex<Vec<(Source, String)>>);
+        impl droppen_provider::PermissionPicks for SpyPicks {
+            fn fell_back(&self, _source: Source, _id: &str, _permission: &str) {}
+            fn clear_permission(&self, source: Source, id: &str) {
+                self.0.lock().unwrap().push((source, id.to_string()));
+            }
+        }
+        let spy = Arc::new(SpyPicks(std::sync::Mutex::new(Vec::new())));
+        runs.host.attach_picks(spy.clone());
+        runs.set_idle_override(Some(Some(Duration::from_millis(200))));
+
+        let bin_dir = home.path().join("bin");
+        std::fs::create_dir_all(&bin_dir).expect("bin dir");
+        let fake_agent = bin_dir.join("fake-agent");
+        std::fs::write(&fake_agent, include_str!("../../droppen-server/tests/support/fake_acp_agent.py"))
+            .expect("fake agent");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&fake_agent, std::fs::Permissions::from_mode(0o755)).expect("chmod fake");
+        }
+        let patch = crate::agents::AcpAgentUpdate {
+            name: None.into(),
+            command: Some(fake_agent.to_string_lossy().into_owned()).into(),
+            args: Some(vec!["--acp".into(), "--stdio".into()]).into(),
+            env: Some("FAKE_AGENT_EXTRA_MODES=yolo".into()).into(),
+        };
+        AcpAgentRegistry::of(&state.paths).update("agy", &patch).expect("configure agy");
+
+        let start_opts = SendOptions {
+            permission: Some("yolo".into()),
+            ..SendOptions::default()
+        };
+        let id = runs
+            .acp_start(gate, "agy", workdir.to_str().unwrap(), "hi in yolo", &start_opts)
+            .await
+            .expect("start yolo");
+        until("yolo turn retired idle", || runs.acp_handle(&id).is_none()).await;
+
+        let (_, transcript_file) = AcpTranscripts::of(&state.paths).locate(&id).await.expect("transcript");
+        let offline = crate::sessions::read_cli_choice(&transcript_file).await.expect("choice");
+        assert_eq!(offline.permission.0.as_deref(), Some("yolo"), "offline UI shows yolo");
+
+        // Manual switch out of `yolo` while offline updates transcript immediately with no Turbo banner.
+        runs.record_offline_permission_change(&id, Some("default")).await;
+        let after_off = crate::sessions::read_cli_choice(&transcript_file).await.expect("after off");
+        assert_eq!(after_off.permission.0.as_deref(), Some("default"));
+        let items = crate::sessions::parse_transcript(&transcript_file).await.expect("items");
+        assert!(
+            items.iter().all(|i| i.turbo.is_none()),
+            "leaving non-Turbo yolo must not emit a Turbo banner: {items:?}"
+        );
+
+        // Switch back into `yolo`, idle-exit, then archive -> clears both transcript and stored pick.
+        runs.acp_send(gate, &id, "back in yolo", &start_opts).await.expect("back in yolo");
+        until("yolo second turn retired idle", || runs.acp_handle(&id).is_none()).await;
+        runs.archive_acp(gate, &id).await.expect("archive");
+        assert_eq!(spy.0.lock().unwrap().as_slice(), &[(Source::Acp, id.clone())]);
+        let (_, archived_file) = AcpTranscripts::of(&state.paths).locate_archived(&id).await.expect("archived");
+        let archived_choice = crate::sessions::read_cli_choice(&archived_file).await.expect("archived choice");
+        assert_eq!(archived_choice.permission.0, None, "archiving must clear yolo in transcript");
     }
 }

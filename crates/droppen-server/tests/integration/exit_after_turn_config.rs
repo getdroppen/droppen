@@ -43,8 +43,9 @@ def emit(obj):
 
 emit({"type": "system", "subtype": "init", "session_id": session, "model": "claude-sonnet-4-6"})
 
-# Write a minimal transcript under CLAUDE_CONFIG_DIR so Droppen discovers the session for pinning.
-cfg_dir = os.environ.get("CLAUDE_CONFIG_DIR", "")
+# Write a minimal transcript under CLAUDE_CONFIG_DIR (or <test-home>/.claude) so Droppen discovers the session.
+home = os.path.dirname(cwd)
+cfg_dir = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.join(home, ".claude")
 if cfg_dir and session:
     proj_dir = os.path.join(cfg_dir, "projects", "-ws")
     os.makedirs(proj_dir, exist_ok=True)
@@ -55,8 +56,14 @@ if cfg_dir and session:
                 "type": "user",
                 "cwd": cwd,
                 "timestamp": "2026-01-01T00:00:00.000Z",
-                "message": {"content": [{"type": "text", "text": "hello"}]}
-            }) + "\n")
+                "message": {"role": "user", "content": [{"type": "text", "text": "hello"}]}
+            }, separators=(",", ":")) + "\n")
+            fp.write(json.dumps({
+                "type": "assistant",
+                "cwd": cwd,
+                "timestamp": "2026-01-01T00:00:01.000Z",
+                "message": {"role": "assistant", "model": "claude-sonnet-4-6", "content": [{"type": "text", "text": "ok"}]}
+            }, separators=(",", ":")) + "\n")
 
 for raw in sys.stdin:
     raw = raw.strip()
@@ -69,6 +76,20 @@ for raw in sys.stdin:
     if msg.get("type") == "user":
         with open(p("prompts.txt"), "a", encoding="utf-8") as fp:
             fp.write(json.dumps(msg) + "\n")
+        content = msg.get("message", {}).get("content", "")
+        text = content if isinstance(content, str) else json.dumps(content)
+        if "self-switch-bypass" in text and cfg_dir and session:
+            proj_dir = os.path.join(cfg_dir, "projects", "-ws")
+            os.makedirs(proj_dir, exist_ok=True)
+            tpath = os.path.join(proj_dir, f"{session}.jsonl")
+            with open(tpath, "a", encoding="utf-8") as fp:
+                fp.write(json.dumps({
+                    "type": "user",
+                    "cwd": cwd,
+                    "permissionMode": "bypassPermissions",
+                    "timestamp": "2026-01-01T00:00:05.000Z",
+                    "message": {"role": "user", "content": "agent self-switched"}
+                }, separators=(",", ":")) + "\n")
         emit({"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": "ok"}]}})
         emit({"type": "result", "subtype": "success", "is_error": False, "session_id": session})
 "#;
@@ -78,6 +99,23 @@ for raw in sys.stdin:
 /// rollout JSONL file so `GET /api/sessions` discovers the thread.
 const SIMPLE_FAKE_CODEX: &str = r#"#!/usr/bin/env python3
 import json, os, sys, time
+
+if len(sys.argv) >= 3 and sys.argv[1] in ("archive", "unarchive"):
+    subcmd, tid = sys.argv[1], sys.argv[2]
+    # `run_codex_archive_cli` sets `current_dir(&paths.home)`.
+    home = os.getcwd()
+    active_dir = os.path.join(home, ".codex", "sessions", "2026", "01", "01")
+    arch_dir = os.path.join(home, ".codex", "archived_sessions")
+    fname = f"rollout-2026-01-01T00-00-00-{tid}.jsonl"
+    os.makedirs(active_dir, exist_ok=True)
+    os.makedirs(arch_dir, exist_ok=True)
+    if subcmd == "archive":
+        src, dst = os.path.join(active_dir, fname), os.path.join(arch_dir, fname)
+    else:
+        src, dst = os.path.join(arch_dir, fname), os.path.join(active_dir, fname)
+    if os.path.exists(src):
+        os.replace(src, dst)
+    sys.exit(0)
 
 if len(sys.argv) < 2 or sys.argv[1] != "app-server":
     sys.exit(0)
@@ -92,10 +130,22 @@ os.replace(p("codex-pid.tmp"), p("codex-pid.txt"))
 with open(p("codex-calls.txt"), "a", encoding="utf-8") as fp:
     fp.write("spawn\n")
 
+def next_thread_id():
+    seq_path = p("codex-thread-seq.txt")
+    seq = 1
+    if os.path.exists(seq_path):
+        try:
+            seq = int(open(seq_path).read().strip()) + 1
+        except Exception:
+            seq = 1
+    with open(seq_path, "w", encoding="utf-8") as fp:
+        fp.write(str(seq))
+    return f"01999999-1111-7111-8111-{seq:012d}"
+
 thread_id = "01999999-1111-7111-8111-000000000001"
 turn_seq = 0
 
-def write_rollout(tid, thread_cwd, prompt_text):
+def write_rollout(tid, thread_cwd, prompt_text, self_switch_danger=False):
     sessions_dir = os.path.join(home, ".codex", "sessions", "2026", "01", "01")
     os.makedirs(sessions_dir, exist_ok=True)
     path = os.path.join(sessions_dir, f"rollout-2026-01-01T00-00-00-{tid}.jsonl")
@@ -107,6 +157,10 @@ def write_rollout(tid, thread_cwd, prompt_text):
                 "type": "session_meta",
                 "payload": {"id": tid, "cwd": thread_cwd, "timestamp": now}
             }) + "\n")
+    turn_ctx = {"model": "gpt-5.4", "effort": "medium"}
+    if self_switch_danger:
+        turn_ctx["sandbox_policy"] = {"type": "danger-full-access"}
+        turn_ctx["approval_policy"] = "never"
     with open(path, "a", encoding="utf-8") as fp:
         fp.write(json.dumps({
             "timestamp": now,
@@ -116,7 +170,7 @@ def write_rollout(tid, thread_cwd, prompt_text):
         fp.write(json.dumps({
             "timestamp": now,
             "type": "turn_context",
-            "payload": {"model": "gpt-5.4", "effort": "medium"}
+            "payload": turn_ctx
         }) + "\n")
         fp.write(json.dumps({
             "timestamp": now,
@@ -149,6 +203,7 @@ for raw in sys.stdin:
     if method == "initialize":
         emit({"id": req_id, "result": {"userAgent": "fake-codex/1.0"}})
     elif method == "thread/start":
+        thread_id = next_thread_id()
         write_rollout(thread_id, params.get("cwd", cwd), "start")
         emit({"id": req_id, "result": {
             "thread": {"id": thread_id, "turns": []},
@@ -164,11 +219,23 @@ for raw in sys.stdin:
             "reasoningEffort": "medium",
             "sandbox": {"type": "workspaceWrite"}
         }})
+    elif method == "thread/archive":
+        tid = params.get("threadId", thread_id)
+        active_dir = os.path.join(home, ".codex", "sessions", "2026", "01", "01")
+        arch_dir = os.path.join(home, ".codex", "archived_sessions")
+        fname = f"rollout-2026-01-01T00-00-00-{tid}.jsonl"
+        os.makedirs(arch_dir, exist_ok=True)
+        src, dst = os.path.join(active_dir, fname), os.path.join(arch_dir, fname)
+        if os.path.exists(src):
+            os.replace(src, dst)
+        emit({"id": req_id, "result": {}})
     elif method == "turn/start":
         turn_seq += 1
         tid = params.get("threadId", thread_id)
         turn_id = f"turn-{os.getpid()}-{turn_seq}"
-        write_rollout(tid, cwd, "turn")
+        raw_input = json.dumps(params.get("input", []))
+        self_switch = "self-switch-danger" in raw_input
+        write_rollout(tid, cwd, "turn", self_switch_danger=self_switch)
         emit({"id": req_id, "result": {"turn": {"id": turn_id, "status": "inProgress"}}})
         emit({"method": "turn/started", "params": {"threadId": tid, "turn": {"id": turn_id, "status": "inProgress"}}})
         emit({"method": "turn/completed", "params": {"threadId": tid, "turn": {"id": turn_id, "status": "completed"}}})
@@ -884,6 +951,760 @@ async fn real_server_acp_idle_exit_turbo_cold_resume_ui_parity_archive_and_n7_no
             .any(|i| i["role"] == "system" && i["text"].as_str().is_some_and(|t| t.contains("removed-model-v0"))),
         "N7: skipped stale model must surface as a visible system notice in transcript: {}",
         detail_final["items"]
+    );
+
+    server.kill();
+}
+
+/// 4. Guardrail ① across Claude, Codex, and ACP: a dangerous mode entered by
+///    the agent itself (NOT explicitly chosen by the user) — or sitting only
+///    in source defaults — MUST NEVER be restored on cold resume. Covers:
+///    - Claude: transcript carries `permissionMode: "bypassPermissions"` +
+///      `defaults.claude.permission = "bypassPermissions"`
+///    - Codex: rollout `turn_context` carries `danger-full-access` / `never`
+///    - ACP: agent self-switches via `CurrentModeUpdate` + `ConfigOptionUpdate`
+///      to both known `yolo` AND custom dangerous mode `allow-all` (persisted
+///      into the ACP transcript via a warm follow-up turn before idle exit).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn real_server_agent_self_switched_dangerous_mode_never_restored_on_cold_resume() {
+    let home = tempfile::tempdir().expect("tempdir");
+    let _cleanup = CleanupGuard::new(home.path());
+    let claude_ws = home.path().join("claude-self-ws");
+    let codex_ws = home.path().join("codex-self-ws");
+    let acp_yolo_ws = home.path().join("acp-self-yolo-ws");
+    let acp_custom_ws = home.path().join("acp-self-custom-ws");
+    for d in [&claude_ws, &codex_ws, &acp_yolo_ws, &acp_custom_ws] {
+        std::fs::create_dir_all(d).unwrap();
+    }
+
+    let (path_env, fake_acp) = install_fake_bins(home.path());
+    let server = common::spawn_server(
+        home.path(),
+        DEFAULT_INSTANCE,
+        &[("PATH", &path_env)],
+    )
+    .await;
+
+    // Short idle grace (1s) so all three engines retire cleanly between turns.
+    let (_, mut prefs) = http_json(server.addr, "GET", "/api/prefs", None, None).await;
+    prefs["idleExitSeconds"] = json!(1);
+    let (st, _) = http_json(server.addr, "PUT", "/api/prefs", None, Some(&prefs)).await;
+    assert_eq!(st, 200);
+
+    // Seed source default for Claude to `bypassPermissions` to also verify defaults never leak into cold resume.
+    let (st, _) = http_json(
+        server.addr,
+        "PUT",
+        "/api/composer-prefs/claude",
+        None,
+        Some(&json!({ "permission": "bypassPermissions" })),
+    )
+    .await;
+    assert_eq!(st, 200);
+
+    // --- 4a. Claude: agent self-switches transcript to `bypassPermissions` ---
+    let (st, claude_new) = http_json(
+        server.addr,
+        "POST",
+        "/api/sessions/new",
+        None,
+        Some(&json!({
+            "source": "claude",
+            "cwd": claude_ws.to_string_lossy(),
+            "text": "self-switch-bypass turn 1",
+        })),
+    )
+    .await;
+    assert_eq!(st, 200, "start claude: {claude_new}");
+    let claude_id = claude_new["id"].as_str().expect("claude id").to_string();
+    common::wait_for("claude pid 1", Duration::from_secs(10), || claude_ws.join("pid.txt").exists()).await;
+    let claude_pid1 = read_u32(&claude_ws.join("pid.txt"));
+    common::wait_for("claude idle exit", Duration::from_secs(12), || {
+        !droppen_base::procs::alive(claude_pid1)
+    })
+    .await;
+
+    // Confirm transcript actually recorded `bypassPermissions`, while stored pick has NO permission.
+    let (_, claude_detail) = http_json(server.addr, "GET", &format!("/api/sessions/claude/{claude_id}"), None, None).await;
+    assert_eq!(claude_detail["cliChoice"]["permission"], "bypassPermissions", "fixture must record self-switch: {claude_detail}");
+    let (_, claude_stored) = http_json(server.addr, "GET", &format!("/api/composer-prefs/claude/{claude_id}"), None, None).await;
+    assert!(claude_stored["permission"].is_null(), "no explicit user pick: {claude_stored}");
+
+    // Cold-resume without explicit permission -> MUST NOT pass `--permission-mode bypassPermissions`!
+    let (st, _) = http_json(
+        server.addr,
+        "POST",
+        &format!("/api/sessions/claude/{claude_id}/message"),
+        None,
+        Some(&json!({ "text": "claude cold resume after self-switch" })),
+    )
+    .await;
+    assert_eq!(st, 200);
+    common::wait_for("claude cold spawn", Duration::from_secs(10), || {
+        std::fs::read_to_string(claude_ws.join("argv.txt")).unwrap_or_default().lines().count() >= 2
+    })
+    .await;
+    let claude_argvs: Vec<String> = std::fs::read_to_string(claude_ws.join("argv.txt"))
+        .unwrap()
+        .lines()
+        .map(str::to_owned)
+        .collect();
+    assert!(
+        !claude_argvs[1].contains("bypassPermissions"),
+        "Claude cold resume must NOT restore agent-self-switched or default bypassPermissions: {claude_argvs:?}"
+    );
+    let (_, claude_stored_after) = http_json(server.addr, "GET", &format!("/api/composer-prefs/claude/{claude_id}"), None, None).await;
+    assert!(claude_stored_after["permission"].is_null(), "backfill must not store dangerous mode: {claude_stored_after}");
+
+    // --- 4b. Codex: rollout `turn_context` self-switches to `danger-full-access` / `never` ---
+    let (st, codex_new) = http_json(
+        server.addr,
+        "POST",
+        "/api/sessions/new",
+        None,
+        Some(&json!({
+            "source": "codex",
+            "cwd": codex_ws.to_string_lossy(),
+            "text": "self-switch-danger turn 1",
+        })),
+    )
+    .await;
+    assert_eq!(st, 200, "start codex: {codex_new}");
+    let codex_id = codex_new["id"].as_str().expect("codex id").to_string();
+    common::wait_for("codex pid 1", Duration::from_secs(10), || codex_ws.join("codex-pid.txt").exists()).await;
+    let codex_pid1 = read_u32(&codex_ws.join("codex-pid.txt"));
+    common::wait_for("codex idle exit", Duration::from_secs(12), || {
+        !droppen_base::procs::alive(codex_pid1)
+    })
+    .await;
+
+    let (_, codex_detail) = http_json(server.addr, "GET", &format!("/api/sessions/codex/{codex_id}"), None, None).await;
+    assert_eq!(
+        codex_detail["cliChoice"]["permission"], "full-access",
+        "Codex rollout fixture must record self-switched dangerous mode: {codex_detail}"
+    );
+    let (_, codex_stored) = http_json(server.addr, "GET", &format!("/api/composer-prefs/codex/{codex_id}"), None, None).await;
+    assert!(codex_stored["permission"].is_null(), "no explicit Codex pick: {codex_stored}");
+
+    let (st, _) = http_json(
+        server.addr,
+        "POST",
+        &format!("/api/sessions/codex/{codex_id}/message"),
+        None,
+        Some(&json!({ "text": "codex cold resume after self-switch" })),
+    )
+    .await;
+    assert_eq!(st, 200);
+    common::wait_for("codex cold turn 2", Duration::from_secs(10), || {
+        std::fs::read_to_string(codex_ws.join("codex-rpc.jsonl"))
+            .unwrap_or_default()
+            .lines()
+            .filter(|l| l.contains("\"turn/start\""))
+            .count()
+            >= 2
+    })
+    .await;
+    let codex_rpcs: Vec<Value> = std::fs::read_to_string(codex_ws.join("codex-rpc.jsonl"))
+        .unwrap()
+        .lines()
+        .filter_map(|l| serde_json::from_str(l).ok())
+        .collect();
+    let cold_turn = codex_rpcs.iter().rev().find(|r| r["method"] == "turn/start").expect("codex cold turn");
+    assert_ne!(
+        cold_turn["params"]["sandboxPolicy"]["type"], "dangerFullAccess",
+        "Codex cold resume must NOT restore agent-self-switched dangerFullAccess: {cold_turn}"
+    );
+    let (_, codex_stored_after) = http_json(server.addr, "GET", &format!("/api/composer-prefs/codex/{codex_id}"), None, None).await;
+    assert!(codex_stored_after["permission"].is_null());
+
+    // --- 4c. ACP: agent self-switches to `yolo` AND custom dangerous mode `allow-all` ---
+    let (st, _) = http_json(
+        server.addr,
+        "PUT",
+        "/api/acp/agents/selfswitch",
+        None,
+        Some(&json!({
+            "name": "SelfSwitchAgent",
+            "command": fake_acp.to_string_lossy(),
+            "args": ["--acp", "--stdio"],
+            "env": "FAKE_AGENT_EXTRA_MODES=yolo,allow-all",
+        })),
+    )
+    .await;
+    assert_eq!(st, 200, "register selfswitch acp agent");
+
+    // Temporarily raise idle grace to 5s so the warm turn 2 runs BEFORE idle exit
+    // (causing driver `record_choice()` to persist the agent-switched mode into the transcript!).
+    prefs["idleExitSeconds"] = json!(5);
+    assert_eq!(http_json(server.addr, "PUT", "/api/prefs", None, Some(&prefs)).await.0, 200);
+
+    for (mode, ws) in [("yolo", &acp_yolo_ws), ("allow-all", &acp_custom_ws)] {
+        let (st, acp_new) = http_json(
+            server.addr,
+            "POST",
+            "/api/sessions/new",
+            None,
+            Some(&json!({
+                "source": "acp",
+                "acpAgent": "selfswitch",
+                "cwd": ws.to_string_lossy(),
+                "text": format!("turn 1 self-switch-mode:{mode}"),
+            })),
+        )
+        .await;
+        assert_eq!(st, 200, "start acp ({mode}): {acp_new}");
+        let acp_id = acp_new["id"].as_str().expect("acp id").to_string();
+        common::wait_for("acp turn 1 done", Duration::from_secs(10), || {
+            std::fs::read_to_string(ws.join("agent-calls.jsonl"))
+                .unwrap_or_default()
+                .lines()
+                .filter(|l| l.contains("\"session/prompt\""))
+                .count()
+                >= 1
+        })
+        .await;
+
+        // Warm turn 2: driver calls `record_choice()`, writing `Record::Config { permission: mode }` to transcript.
+        let (st, _) = http_json(
+            server.addr,
+            "POST",
+            &format!("/api/sessions/acp/{acp_id}/message"),
+            None,
+            Some(&json!({ "text": "warm turn 2" })),
+        )
+        .await;
+        assert_eq!(st, 200);
+        common::wait_for("acp transcript records self-switched mode", Duration::from_secs(10), || {
+            let tfile = home
+                .path()
+                .join(".local/share/remote-hand/instances/default/acp-sessions/selfswitch")
+                .join(format!("{acp_id}.jsonl"));
+            std::fs::read_to_string(tfile)
+                .unwrap_or_default()
+                .contains(&format!("\"permission\":\"{mode}\""))
+        })
+        .await;
+
+        // Shorten grace to 1s so the ACP process idles out cleanly.
+        prefs["idleExitSeconds"] = json!(1);
+        assert_eq!(http_json(server.addr, "PUT", "/api/prefs", None, Some(&prefs)).await.0, 200);
+        common::wait_for("acp process idles out", Duration::from_secs(12), || {
+            let res = tokio::task::block_in_place(|| {
+                tokio::runtime::Handle::current().block_on(http_json(
+                    server.addr,
+                    "GET",
+                    &format!("/api/sessions/acp/{acp_id}"),
+                    None,
+                    None,
+                ))
+            });
+            res.1["summary"]["resident"].is_null()
+        })
+        .await;
+
+        // Cold resume without explicit permission -> MUST NOT set `mode` to `yolo` or `allow-all`!
+        let calls_before = std::fs::read_to_string(ws.join("agent-calls.jsonl"))
+            .unwrap_or_default()
+            .lines()
+            .count();
+        let (st, _) = http_json(
+            server.addr,
+            "POST",
+            &format!("/api/sessions/acp/{acp_id}/message"),
+            None,
+            Some(&json!({ "text": "cold resume after agent self-switch" })),
+        )
+        .await;
+        assert_eq!(st, 200);
+        common::wait_for("acp cold prompt processed", Duration::from_secs(10), || {
+            std::fs::read_to_string(ws.join("agent-calls.jsonl"))
+                .unwrap_or_default()
+                .lines()
+                .filter(|l| l.contains("\"session/prompt\""))
+                .count()
+                >= 3
+        })
+        .await;
+
+        let new_calls: Vec<Value> = std::fs::read_to_string(ws.join("agent-calls.jsonl"))
+            .unwrap()
+            .lines()
+            .skip(calls_before)
+            .filter_map(|l| serde_json::from_str(l).ok())
+            .collect();
+        assert!(
+            new_calls.iter().any(|c| c["method"] == "session/load"),
+            "must have cold-resumed via session/load: {new_calls:?}"
+        );
+        assert!(
+            !new_calls.iter().any(|c| {
+                (c["method"] == "session/set_config_option" && c["params"]["value"] == mode)
+                    || (c["method"] == "session/set_mode" && c["params"]["modeId"] == mode)
+            }),
+            "ACP cold resume must NOT restore agent-self-switched dangerous mode `{mode}`: {new_calls:?}"
+        );
+        let (_, acp_stored) = http_json(server.addr, "GET", &format!("/api/composer-prefs/acp/{acp_id}"), None, None).await;
+        assert!(
+            acp_stored["permission"].is_null(),
+            "ACP self-switch `{mode}` must never be stored in composer_prefs: {acp_stored}"
+        );
+
+        // Restore 5s grace for the next loop iteration.
+        prefs["idleExitSeconds"] = json!(5);
+        assert_eq!(http_json(server.addr, "PUT", "/api/prefs", None, Some(&prefs)).await.0, 200);
+    }
+
+    server.kill();
+}
+
+/// 5. Guardrails ②, ③, ④ across Claude (`bypassPermissions`), Codex
+///    (`danger-full-access` / `bypass-all`), and ACP (`yolo`):
+///    - Explicit user picks restore on cold resume;
+///    - Manual turn-off stops restoring the dangerous mode and updates offline UI;
+///    - Archiving clears stored permission across ALL 3 engines so unarchiving
+///      never restores the dangerous mode;
+///    - Guardrail ④: when an ACP agent stops offering `yolo`, cold resume skips
+///      it and emits a user-visible system notice in the session transcript.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn real_server_dangerous_mode_guardrails_manual_off_archive_and_removed_mode_notice() {
+    let home = tempfile::tempdir().expect("tempdir");
+    let _cleanup = CleanupGuard::new(home.path());
+    let probe = Probe::start_at(home.path()).await;
+    let leader_dir = home.path().join("leader");
+    let claude_ws = home.path().join("claude-guard-ws");
+    let codex_ws = home.path().join("codex-guard-ws");
+    let acp_ws = home.path().join("acp-guard-ws");
+    for d in [&leader_dir, &claude_ws, &codex_ws, &acp_ws] {
+        std::fs::create_dir_all(d).unwrap();
+    }
+    let managed = probe.managed_root();
+    probe.seed_session(&managed, LEADER_ID, &leader_dir);
+    let secret = probe.bus_secret().await;
+    probe.stop().await;
+
+    let (path_env, fake_acp) = install_fake_bins(home.path());
+    let token = droppen_drive::agents::mint_token_with_secret(
+        &secret,
+        DEFAULT_INSTANCE,
+        droppen_sessions::Source::Claude,
+        LEADER_ID,
+    );
+    let server = common::spawn_server(
+        home.path(),
+        DEFAULT_INSTANCE,
+        &[("PATH", &path_env)],
+    )
+    .await;
+
+    let (_, mut prefs) = http_json(server.addr, "GET", "/api/prefs", None, None).await;
+    prefs["idleExitSeconds"] = json!(1);
+    assert_eq!(http_json(server.addr, "PUT", "/api/prefs", None, Some(&prefs)).await.0, 200);
+
+    // --- 5a. Claude: explicit `bypassPermissions` -> manual off -> archive clears ---
+    let (st, claude_new) = http_json(
+        server.addr,
+        "POST",
+        "/api/sessions/new",
+        None,
+        Some(&json!({
+            "source": "claude",
+            "cwd": claude_ws.to_string_lossy(),
+            "permission": "bypassPermissions",
+            "text": "claude bypass turn 1",
+        })),
+    )
+    .await;
+    assert_eq!(st, 200, "start claude bypass: {claude_new}");
+    let claude_id = claude_new["id"].as_str().expect("claude id").to_string();
+    common::wait_for("claude pid 1", Duration::from_secs(10), || claude_ws.join("pid.txt").exists()).await;
+    let cpid1 = read_u32(&claude_ws.join("pid.txt"));
+    common::wait_for("claude pid 1 exits", Duration::from_secs(12), || !droppen_base::procs::alive(cpid1)).await;
+
+    // Cold resume restores `bypassPermissions`.
+    let (st, _) = http_json(
+        server.addr,
+        "POST",
+        &format!("/api/sessions/claude/{claude_id}/message"),
+        None,
+        Some(&json!({ "text": "claude cold turn 2" })),
+    )
+    .await;
+    assert_eq!(st, 200);
+    common::wait_for("claude spawn 2", Duration::from_secs(10), || {
+        std::fs::read_to_string(claude_ws.join("argv.txt")).unwrap_or_default().lines().count() >= 2
+    })
+    .await;
+    let cpid2 = read_u32(&claude_ws.join("pid.txt"));
+    let claude_argvs: Vec<String> = std::fs::read_to_string(claude_ws.join("argv.txt")).unwrap().lines().map(str::to_owned).collect();
+    assert!(claude_argvs[1].contains("bypassPermissions"), "explicit pick must restore: {claude_argvs:?}");
+    common::wait_for("claude pid 2 exits", Duration::from_secs(12), || !droppen_base::procs::alive(cpid2)).await;
+
+    // Archive -> unarchive -> stored permission is cleared and cold resume does NOT pass `bypassPermissions`!
+    assert_eq!(http_json(server.addr, "POST", &format!("/api/sessions/claude/{claude_id}/archive"), None, None).await.0, 200);
+    let (_, claude_after_arch) = http_json(server.addr, "GET", &format!("/api/composer-prefs/claude/{claude_id}"), None, None).await;
+    assert!(claude_after_arch["permission"].is_null(), "archiving Claude must clear stored permission: {claude_after_arch}");
+    let (st, unarch) = http_json(
+        server.addr,
+        "POST",
+        "/api/agents/sessions/unarchive",
+        Some(&token),
+        Some(&json!({ "target": format!("claude/{claude_id}") })),
+    )
+    .await;
+    assert_eq!(st, 200, "unarchive claude: {unarch}");
+    assert_eq!(
+        http_json(
+            server.addr,
+            "POST",
+            &format!("/api/sessions/claude/{claude_id}/message"),
+            None,
+            Some(&json!({ "text": "claude post-archive turn 3" })),
+        )
+        .await
+        .0,
+        200
+    );
+    common::wait_for("claude spawn 3", Duration::from_secs(10), || {
+        std::fs::read_to_string(claude_ws.join("argv.txt")).unwrap_or_default().lines().count() >= 3
+    })
+    .await;
+    let claude_argvs: Vec<String> = std::fs::read_to_string(claude_ws.join("argv.txt")).unwrap().lines().map(str::to_owned).collect();
+    assert!(
+        !claude_argvs[2].contains("bypassPermissions"),
+        "post-archive Claude cold resume must NOT restore bypassPermissions: {claude_argvs:?}"
+    );
+
+    // --- 5b. Codex: explicit `danger-full-access` & `bypass-all` -> manual off -> archive clears ---
+    let (st, codex_new) = http_json(
+        server.addr,
+        "POST",
+        "/api/sessions/new",
+        None,
+        Some(&json!({
+            "source": "codex",
+            "cwd": codex_ws.to_string_lossy(),
+            "permission": "danger-full-access",
+            "text": "codex danger turn 1",
+        })),
+    )
+    .await;
+    assert_eq!(st, 200, "start codex danger: {codex_new}");
+    let codex_id = codex_new["id"].as_str().expect("codex id").to_string();
+    common::wait_for("codex pid 1", Duration::from_secs(10), || codex_ws.join("codex-pid.txt").exists()).await;
+    let xpid1 = read_u32(&codex_ws.join("codex-pid.txt"));
+    common::wait_for("codex pid 1 exits", Duration::from_secs(12), || !droppen_base::procs::alive(xpid1)).await;
+
+    // Manual turn-off to `auto` -> cold resume uses `workspaceWrite`!
+    assert_eq!(
+        http_json(
+            server.addr,
+            "PUT",
+            &format!("/api/composer-prefs/codex/{codex_id}"),
+            None,
+            Some(&json!({ "permission": "auto" })),
+        )
+        .await
+        .0,
+        200
+    );
+    assert_eq!(
+        http_json(
+            server.addr,
+            "POST",
+            &format!("/api/sessions/codex/{codex_id}/message"),
+            None,
+            Some(&json!({ "text": "codex manual-off turn 2" })),
+        )
+        .await
+        .0,
+        200
+    );
+    common::wait_for("codex turn 2", Duration::from_secs(10), || {
+        std::fs::read_to_string(codex_ws.join("codex-rpc.jsonl"))
+            .unwrap_or_default()
+            .lines()
+            .filter(|l| l.contains("\"turn/start\""))
+            .count()
+            >= 2
+    })
+    .await;
+    let rpcs: Vec<Value> = std::fs::read_to_string(codex_ws.join("codex-rpc.jsonl")).unwrap().lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
+    let turn2 = rpcs.iter().rev().find(|r| r["method"] == "turn/start").unwrap();
+    assert_eq!(turn2["params"]["sandboxPolicy"]["type"], "workspaceWrite", "manual off must take effect: {turn2}");
+    let xpid2 = read_u32(&codex_ws.join("codex-pid.txt"));
+    common::wait_for("codex pid 2 exits and resident clears", Duration::from_secs(12), || {
+        if droppen_base::procs::alive(xpid2) {
+            return false;
+        }
+        let res = tokio::task::block_in_place(|| {
+            tokio::runtime::Handle::current().block_on(http_json(
+                server.addr,
+                "GET",
+                &format!("/api/sessions/codex/{codex_id}"),
+                None,
+                None,
+            ))
+        });
+        res.1["summary"]["resident"].is_null()
+    })
+    .await;
+
+    // Switch to `bypass-all` -> archive -> unarchive -> stored permission cleared & cold resume is NOT `dangerFullAccess`!
+    assert_eq!(
+        http_json(
+            server.addr,
+            "PUT",
+            &format!("/api/composer-prefs/codex/{codex_id}"),
+            None,
+            Some(&json!({ "permission": "bypass-all" })),
+        )
+        .await
+        .0,
+        200
+    );
+    let (arch_st, arch_body) = http_json(server.addr, "POST", &format!("/api/sessions/codex/{codex_id}/archive"), None, None).await;
+    assert_eq!(arch_st, 200, "archive codex: {arch_body}");
+    let (_, codex_after_arch) = http_json(server.addr, "GET", &format!("/api/composer-prefs/codex/{codex_id}"), None, None).await;
+    assert!(codex_after_arch["permission"].is_null(), "archiving Codex must clear stored permission: {codex_after_arch}");
+    let (st, unarch) = http_json(
+        server.addr,
+        "POST",
+        "/api/agents/sessions/unarchive",
+        Some(&token),
+        Some(&json!({ "target": format!("codex/{codex_id}") })),
+    )
+    .await;
+    assert_eq!(st, 200, "unarchive codex: {unarch}");
+    assert_eq!(
+        http_json(
+            server.addr,
+            "POST",
+            &format!("/api/sessions/codex/{codex_id}/message"),
+            None,
+            Some(&json!({ "text": "codex post-archive turn 3" })),
+        )
+        .await
+        .0,
+        200
+    );
+    common::wait_for("codex turn 3", Duration::from_secs(10), || {
+        std::fs::read_to_string(codex_ws.join("codex-rpc.jsonl"))
+            .unwrap_or_default()
+            .lines()
+            .filter(|l| l.contains("\"turn/start\""))
+            .count()
+            >= 3
+    })
+    .await;
+    let rpcs: Vec<Value> = std::fs::read_to_string(codex_ws.join("codex-rpc.jsonl")).unwrap().lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
+    let turn3 = rpcs.iter().rev().find(|r| r["method"] == "turn/start").unwrap();
+    assert_ne!(
+        turn3["params"]["sandboxPolicy"]["type"], "dangerFullAccess",
+        "post-archive Codex cold resume must NOT restore bypass-all: {turn3}"
+    );
+
+    // --- 5c. ACP `yolo`: restore -> offline UI parity -> manual off -> archive -> removed mode notice ---
+    assert_eq!(
+        http_json(
+            server.addr,
+            "PUT",
+            "/api/acp/agents/yoloagent",
+            None,
+            Some(&json!({
+                "name": "YoloAgent",
+                "command": fake_acp.to_string_lossy(),
+                "args": ["--acp", "--stdio"],
+                "env": "FAKE_AGENT_EXTRA_MODES=yolo",
+            })),
+        )
+        .await
+        .0,
+        200
+    );
+
+    let (st, acp_new) = http_json(
+        server.addr,
+        "POST",
+        "/api/sessions/new",
+        None,
+        Some(&json!({
+            "source": "acp",
+            "acpAgent": "yoloagent",
+            "cwd": acp_ws.to_string_lossy(),
+            "permission": "yolo",
+            "text": "acp yolo turn 1",
+        })),
+    )
+    .await;
+    assert_eq!(st, 200, "start acp yolo: {acp_new}");
+    let acp_id = acp_new["id"].as_str().expect("acp id").to_string();
+    common::wait_for("acp yolo idle exit 1", Duration::from_secs(12), || {
+        let res = tokio::task::block_in_place(|| {
+            tokio::runtime::Handle::current().block_on(http_json(
+                server.addr,
+                "GET",
+                &format!("/api/sessions/acp/{acp_id}"),
+                None,
+                None,
+            ))
+        });
+        res.1["summary"]["resident"].is_null() && res.1["cliChoice"]["permission"] == "yolo"
+    })
+    .await;
+
+    // Cold resume restores `yolo`.
+    let calls_before = std::fs::read_to_string(acp_ws.join("agent-calls.jsonl")).unwrap_or_default().lines().count();
+    assert_eq!(
+        http_json(
+            server.addr,
+            "POST",
+            &format!("/api/sessions/acp/{acp_id}/message"),
+            None,
+            Some(&json!({ "text": "acp yolo cold turn 2" })),
+        )
+        .await
+        .0,
+        200
+    );
+    common::wait_for("acp yolo turn 2 done", Duration::from_secs(10), || {
+        std::fs::read_to_string(acp_ws.join("agent-calls.jsonl"))
+            .unwrap_or_default()
+            .lines()
+            .filter(|l| l.contains("\"session/prompt\""))
+            .count()
+            >= 2
+    })
+    .await;
+    let turn2_calls: Vec<Value> = std::fs::read_to_string(acp_ws.join("agent-calls.jsonl"))
+        .unwrap()
+        .lines()
+        .skip(calls_before)
+        .filter_map(|l| serde_json::from_str(l).ok())
+        .collect();
+    assert!(
+        turn2_calls.iter().any(|c| c["method"] == "session/set_config_option" && c["params"]["value"] == "yolo"),
+        "explicit yolo must be restored on cold resume: {turn2_calls:?}"
+    );
+    common::wait_for("acp yolo idle exit 2", Duration::from_secs(12), || {
+        let res = tokio::task::block_in_place(|| {
+            tokio::runtime::Handle::current().block_on(http_json(
+                server.addr,
+                "GET",
+                &format!("/api/sessions/acp/{acp_id}"),
+                None,
+                None,
+            ))
+        });
+        res.1["summary"]["resident"].is_null()
+    })
+    .await;
+
+    // Offline manual turn-off updates BOTH composer-prefs AND transcript `cliChoice` immediately (Guardrail ② + ③)!
+    assert_eq!(
+        http_json(
+            server.addr,
+            "PUT",
+            &format!("/api/composer-prefs/acp/{acp_id}"),
+            None,
+            Some(&json!({ "permission": "default" })),
+        )
+        .await
+        .0,
+        200
+    );
+    common::wait_for("acp offline cliChoice updated to default", Duration::from_secs(5), || {
+        let res = tokio::task::block_in_place(|| {
+            tokio::runtime::Handle::current().block_on(http_json(
+                server.addr,
+                "GET",
+                &format!("/api/sessions/acp/{acp_id}"),
+                None,
+                None,
+            ))
+        });
+        res.1["cliChoice"]["permission"] == "default"
+    })
+    .await;
+
+    // Guardrail ④: pick `yolo` again, then reconfigure agent so it NO LONGER offers `yolo`.
+    // Cold resume must skip `yolo` AND emit a visible system notice in transcript items!
+    assert_eq!(
+        http_json(
+            server.addr,
+            "PUT",
+            &format!("/api/composer-prefs/acp/{acp_id}"),
+            None,
+            Some(&json!({ "permission": "yolo" })),
+        )
+        .await
+        .0,
+        200
+    );
+    assert_eq!(
+        http_json(
+            server.addr,
+            "PUT",
+            "/api/acp/agents/yoloagent",
+            None,
+            Some(&json!({
+                "name": "YoloAgent",
+                "command": fake_acp.to_string_lossy(),
+                "args": ["--acp", "--stdio"],
+                "env": "",
+            })),
+        )
+        .await
+        .0,
+        200
+    );
+    let calls_before = std::fs::read_to_string(acp_ws.join("agent-calls.jsonl")).unwrap_or_default().lines().count();
+    assert_eq!(
+        http_json(
+            server.addr,
+            "POST",
+            &format!("/api/sessions/acp/{acp_id}/message"),
+            None,
+            Some(&json!({ "text": "acp cold turn 3 after yolo removed" })),
+        )
+        .await
+        .0,
+        200
+    );
+    common::wait_for("acp turn 3 done", Duration::from_secs(10), || {
+        std::fs::read_to_string(acp_ws.join("agent-calls.jsonl"))
+            .unwrap_or_default()
+            .lines()
+            .filter(|l| l.contains("\"session/prompt\""))
+            .count()
+            >= 3
+    })
+    .await;
+    let turn3_calls: Vec<Value> = std::fs::read_to_string(acp_ws.join("agent-calls.jsonl"))
+        .unwrap()
+        .lines()
+        .skip(calls_before)
+        .filter_map(|l| serde_json::from_str(l).ok())
+        .collect();
+    assert!(
+        !turn3_calls.iter().any(|c| c["params"]["value"] == "yolo" || c["params"]["modeId"] == "yolo"),
+        "removed yolo must be skipped on cold resume: {turn3_calls:?}"
+    );
+    let (_, detail_after_skip) = http_json(
+        server.addr,
+        "GET",
+        &format!("/api/sessions/acp/{acp_id}"),
+        None,
+        None,
+    )
+    .await;
+    assert!(
+        detail_after_skip["items"]
+            .as_array()
+            .expect("items")
+            .iter()
+            .any(|i| i["role"] == "system" && i["text"].as_str().is_some_and(|t| t.contains("yolo"))),
+        "Guardrail ④: skipped removed `yolo` mode must surface as a visible system notice: {}",
+        detail_after_skip["items"]
     );
 
     server.kill();

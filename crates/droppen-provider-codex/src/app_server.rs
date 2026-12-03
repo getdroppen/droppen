@@ -568,6 +568,7 @@ impl Provider for Codex {
             chat_inline_attachments: true,
             schedules: true,
             rotations: false,
+            transcript_permission_backfill: true,
         }
     }
 
