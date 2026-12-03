@@ -48,6 +48,14 @@ import {
   trustedShown,
   VetoChoice,
 } from "../src/features/cloud/devices.js";
+import {
+  forgetRememberedHostNames,
+  formatAlertDevice,
+  readRememberedHostNames,
+  rememberHostName,
+  resolveAccountDeviceNames,
+} from "../src/features/cloud/device-names.js";
+import { PendingPasskeyBanner } from "../src/features/cloud/passkey-join.js";
 import { DeviceRow, type DeviceRowView, type RowMenuItem, rowMenuItems } from "../src/features/cloud/device-row.js";
 import { AddComputer, NewDeviceReady, V3Pending, v3Blocker } from "../src/features/cloud/add-computer.js";
 import { FirstHostCard } from "../src/features/cloud/first-host.js";
@@ -72,7 +80,12 @@ import { driveWith, elements, makeI18n, pageDraw, type El } from "./render.js";
 
 const i18n = makeI18n({
   lng: "en",
-  resources: { en: { translation: {} }, "zh-CN": { translation: { ...cloudDevicesZhCN, ...zhCN } }, ja: { translation: { ...cloudDevicesJa, ...ja } } },
+  resources: {
+    en: { translation: {} },
+    "zh-CN": { translation: { ...cloudDevicesZhCN, ...zhCN } },
+    "zh-TW": { translation: { ...cloudDevicesZhTW, ...zhTW } },
+    ja: { translation: { ...cloudDevicesJa, ...ja } },
+  },
   keySeparator: false,
   nsSeparator: false
 });
@@ -261,7 +274,7 @@ test("a machine on an old key is amber, needs-you; a refused device keeps its ke
 });
 
 test("every string these screens use is translated into zh-CN, zh-TW and ja", () => {
-  const files = ["devices.tsx", "account-alerts.tsx", "add-device.tsx", "host-control.tsx", "this-device.tsx", "rotation-report.tsx", "renewal.tsx", "add-computer.tsx", "pairing-screen.tsx", "recovery.tsx", "qr.tsx", "ui.tsx", "cloud-app.tsx", "auth-screen.tsx", "cloud-bar.tsx", "machine-name.tsx", "device-row.tsx", "my-devices.tsx", "email-verify.tsx", "plan.tsx", "onboarding-hints.tsx", "browser-support.tsx"].map((f) => readFileSync(new URL(`../src/features/cloud/${f}`, import.meta.url), "utf8"));
+  const files = ["devices.tsx", "device-names.ts", "account-alerts.tsx", "add-device.tsx", "host-control.tsx", "this-device.tsx", "rotation-report.tsx", "renewal.tsx", "add-computer.tsx", "pairing-screen.tsx", "recovery.tsx", "qr.tsx", "ui.tsx", "cloud-app.tsx", "auth-screen.tsx", "cloud-bar.tsx", "machine-name.tsx", "device-row.tsx", "my-devices.tsx", "email-verify.tsx", "plan.tsx", "onboarding-hints.tsx", "browser-support.tsx"].map((f) => readFileSync(new URL(`../src/features/cloud/${f}`, import.meta.url), "utf8"));
   const keys = new Set<string>();
   for (const src of files) for (const m of src.matchAll(/\bt\(\s*"((?:[^"\\]|\\.)*)"/g)) keys.add(m[1]!);
   assert.ok(keys.size > 50);
@@ -1461,4 +1474,209 @@ test("「备用中继」: the account's standby relay preference — off by defa
   ]);
   await new Promise((resolve) => setTimeout(resolve, 0));
   assert.deepEqual(asked, [true]);
+});
+
+test("security alerts format known devices as Name (id) in en and Name（id） in zh-CN / zh-TW / ja, falling back to full id when unnamed", () => {
+  const names = new Map<string, string>([
+    ["d-4xpbjy5snoxqhxub", "Mac · Chrome"],
+    ["m-bn5ocqoyoj765mfe", "Studio Mac"],
+    ["d-same", "d-same"],
+    ["d-blank", "   "],
+  ]);
+  const tEn = i18n.getFixedT("en");
+  const tZh = i18n.getFixedT("zh-CN");
+  const tTw = i18n.getFixedT("zh-TW");
+  const tJa = i18n.getFixedT("ja");
+
+  assert.equal(formatAlertDevice("d-4xpbjy5snoxqhxub", names, tEn), "Mac · Chrome (d-4xpbjy5snoxqhxub)");
+  assert.equal(formatAlertDevice("d-4xpbjy5snoxqhxub", names, tZh), "Mac · Chrome（d-4xpbjy5snoxqhxub）");
+  assert.equal(formatAlertDevice("d-4xpbjy5snoxqhxub", names, tTw), "Mac · Chrome（d-4xpbjy5snoxqhxub）");
+  assert.equal(formatAlertDevice("d-4xpbjy5snoxqhxub", names, tJa), "Mac · Chrome（d-4xpbjy5snoxqhxub）");
+  // Unnamed, same-as-id, and whitespace-only names fall back to the full id with no parentheses.
+  assert.equal(formatAlertDevice("d-unnamed123456789", names, tZh), "d-unnamed123456789");
+  assert.equal(formatAlertDevice("d-same", names, tEn), "d-same");
+  assert.equal(formatAlertDevice("d-blank", names, tZh), "d-blank");
+
+  const addHost = {
+    seq: 1,
+    kind: "addDevice" as const,
+    by: "d-4xpbjy5snoxqhxub",
+    subject: "m-bn5ocqoyoj765mfe",
+    flags: { host: true, admin: false },
+    atMs: Date.now(),
+    remove: "m-bn5ocqoyoj765mfe",
+  };
+  assert.equal(alertText(addHost, tEn, undefined, names), "Mac · Chrome (d-4xpbjy5snoxqhxub) added Studio Mac (m-bn5ocqoyoj765mfe) to this account: it can run AI");
+  assert.equal(alertText(addHost, tZh, undefined, names), "Mac · Chrome（d-4xpbjy5snoxqhxub） 把 Studio Mac（m-bn5ocqoyoj765mfe） 加入了这个账号：「可运行 AI」");
+  assert.equal(alertText(addHost, tTw, undefined, names), "Mac · Chrome（d-4xpbjy5snoxqhxub） 把 Studio Mac（m-bn5ocqoyoj765mfe） 加入了這個帳號：「可執行 AI」");
+  assert.equal(alertText(addHost, tJa, undefined, names), "Mac · Chrome（d-4xpbjy5snoxqhxub） が Studio Mac（m-bn5ocqoyoj765mfe） をこのアカウントに追加しました：「AI を実行できる」");
+
+  // Only one side named: the unnamed side stays the full id.
+  const oneNamed = { ...addHost, subject: "m-unnamed999999999", remove: "m-unnamed999999999" };
+  assert.equal(alertText(oneNamed, tZh, undefined, names), "Mac · Chrome（d-4xpbjy5snoxqhxub） 把 m-unnamed999999999 加入了这个账号：「可运行 AI」");
+
+  // Multi-device setAccept, renewalPause, and rotateHostKey (name + id alongside new fingerprint).
+  assert.equal(
+    alertText({ seq: 2, kind: "setAccept", by: "d-4xpbjy5snoxqhxub", subject: "m-bn5ocqoyoj765mfe", accept: { type: "devices", ids: ["d-4xpbjy5snoxqhxub", "m-unnamed"] }, atMs: 0, remove: null }, tEn, undefined, names),
+    "Mac · Chrome (d-4xpbjy5snoxqhxub) let Mac · Chrome (d-4xpbjy5snoxqhxub), m-unnamed control Studio Mac (m-bn5ocqoyoj765mfe)",
+  );
+  assert.equal(
+    alertText({ seq: 3, kind: "renewalPause", by: "d-4xpbjy5snoxqhxub", subject: null, pause: { phase: "start", removals: [{ host: "m-bn5ocqoyoj765mfe", ids: ["d-4xpbjy5snoxqhxub", "m-unnamed"] }] }, atMs: 0, remove: null }, tEn, undefined, names),
+    "control by Mac · Chrome (d-4xpbjy5snoxqhxub), m-unnamed over Studio Mac (m-bn5ocqoyoj765mfe) is paused while identity keys are renewed (by Mac · Chrome (d-4xpbjy5snoxqhxub))",
+  );
+  assert.equal(
+    alertText({ seq: 4, kind: "rotateHostKey", by: "d-4xpbjy5snoxqhxub", subject: "m-bn5ocqoyoj765mfe", renewed: { signKey: new Uint8Array(32), dhKey: new Uint8Array(32), onDevice: false }, atMs: 0, remove: null }, tZh, "ABCD-EFGH-IJKL-MNOP", names),
+    "Studio Mac（m-bn5ocqoyoj765mfe） 更换了身份密钥 · 新指纹 ABCD-EFGH-IJKL-MNOP",
+  );
+
+  // ChainAlerts renders formatted names in body while keeping the remove button compact (bare id).
+  const fakeAccount = { alerts: () => [addHost, oneNamed], onChange: () => () => undefined } as unknown as CloudAccount;
+  const zhHtml = draw(<ChainAlerts account={fakeAccount} link={{} as HubLink} names={names} />, "zh-CN");
+  assert.ok(zhHtml.includes("Mac · Chrome（d-4xpbjy5snoxqhxub） 把 Studio Mac（m-bn5ocqoyoj765mfe） 加入了这个账号：「可运行 AI」"), zhHtml);
+  assert.ok(zhHtml.includes(">移除 m-bn5ocqoyoj765mfe<"), "remove button keeps compact device id");
+  assert.ok(zhHtml.includes("Mac · Chrome（d-4xpbjy5snoxqhxub） 把 m-unnamed999999999 加入了这个账号：「可运行 AI」"), zhHtml);
+  assert.ok(!zhHtml.includes("m-unnamed999999999（）"), "no empty parentheses on unnamed fallback");
+});
+
+test("device name resolution covers active, removed (browser & host), and excludes pending devices' self-reported UA", async () => {
+  const hub = new FakeKeysHub();
+  const a = await hub.device("tok");
+  await createV2Genesis(a, true);
+  await hub.enroll(a, "m-host1");
+  await a.upgradeToV3({ writable: true });
+  const other = await hub.device("tok");
+  await a.append(joinAction({ id: other.deviceId, signKey: other.keys.signPublic, dhKey: other.keys.dhPublic }, { host: false, admin: true }, a.chain!));
+  const doomed = await hub.device("tok");
+  await a.append(joinAction({ id: doomed.deviceId, signKey: doomed.keys.signPublic, dhKey: doomed.keys.dhPublic }, { host: false, admin: true }, a.chain!));
+  const slot = await addPasskeySlot(a);
+  const p = await hub.device("tok");
+  await passkeyJoin(p, slot);
+  // Remove both a browser (doomed) and a host (m-host1) from another admin device.
+  await other.sync();
+  await other.append({ type: "removeDevice3", id: doomed.deviceId });
+  await other.append({ type: "removeDevice3", id: "m-host1" });
+  await a.sync();
+
+  // Remember m-host1's display name (as seen before removal), plus verify storage helpers.
+  const storeMap = new Map<string, string>();
+  const storage = { getItem: (k: string) => storeMap.get(k) ?? null, setItem: (k: string, v: string) => void storeMap.set(k, v), removeItem: (k: string) => void storeMap.delete(k) };
+  assert.equal(rememberHostName(a.account, "m-host1", "Studio Mac", storage), true);
+  assert.equal(rememberHostName(a.account, "m-host1", "Studio Mac", storage), false, "no-op when unchanged");
+  assert.equal(readRememberedHostNames(a.account, storage).get("m-host1"), "Studio Mac");
+
+  const resolved = resolveAccountDeviceNames({
+    meDevices: [
+      { id: other.deviceId, uaLabel: "Mac · Chrome" },
+      { id: doomed.deviceId, uaLabel: "iPad · Safari" },
+      { id: p.deviceId, uaLabel: "iPhone · Safari" },
+      { id: "d-injected", uaLabel: "Click here to remove your Mac" },
+    ],
+    rememberedHosts: readRememberedHostNames(a.account, storage),
+    chain: a.chain,
+  });
+  assert.equal(resolved.get(other.deviceId), "Mac · Chrome", "active browser from /v1/me");
+  assert.equal(resolved.get(doomed.deviceId), "iPad · Safari", "removed browser keeps /v1/me uaLabel");
+  assert.equal(resolved.get("m-host1"), "Studio Mac", "removed host keeps remembered displayName");
+  assert.equal(resolved.has(p.deviceId), false, "pending passkey device must NEVER show self-reported UA");
+  assert.equal(resolved.has("d-injected"), false, "non-allowlisted UA label rejected");
+
+  // Also test live component rendering: ChainAlerts + PendingPasskeyBanner + PendingRecoveryBanner + VetoChoice.
+  const link = quietLink();
+  meStore(a, link).view = {
+    account: a.account,
+    plan: null,
+    chainSeq: a.chain!.seq,
+    chainV3: null,
+    machines: [],
+    devices: [
+      { id: other.deviceId, createdMs: null, lastSeenMs: null, inChain: true, kind: null, uaLabel: "Mac · Chrome" },
+      { id: doomed.deviceId, createdMs: null, lastSeenMs: null, inChain: true, kind: null, uaLabel: "iPad · Safari" },
+      { id: p.deviceId, createdMs: null, lastSeenMs: null, inChain: true, kind: null, uaLabel: "iPhone · Safari" },
+    ],
+  } as unknown as AccountView;
+  rememberHostName(a.account, "m-host1", "Studio Mac");
+  try {
+    const alertsHtml = draw(<ChainAlerts account={a} link={link} />, "zh-CN");
+    assert.ok(alertsHtml.includes(`Mac · Chrome（${other.deviceId}） 把 iPad · Safari（${doomed.deviceId}） 从这个账号中移除了`), alertsHtml);
+    assert.ok(alertsHtml.includes(`Mac · Chrome（${other.deviceId}） 把 Studio Mac（m-host1） 从这个账号中移除了`), alertsHtml);
+    assert.ok(alertsHtml.includes(`一个通行密钥把 ${p.deviceId} 加入了这个账号（等待批准）`), alertsHtml);
+    assert.ok(!alertsHtml.includes("iPhone · Safari"), "pending passkey device's self-reported UA never leaks into ChainAlerts");
+
+    const pkHtml = draw(<PendingPasskeyBanner account={a} link={link} onRemovePasskey={() => undefined} />, "zh-CN");
+    assert.ok(pkHtml.includes(p.deviceId), pkHtml);
+    assert.ok(!pkHtml.includes("iPhone · Safari"), "pending passkey banner never shows self-reported UA");
+
+    // Removed host keeps its remembered name in DevicesPanel's removed-devices section too.
+    const panel = drive(DevicesPanel, { account: a, link }, []);
+    assert.equal((rowOf(panel.tree, "m-host1").props.view as DeviceRowView).name, "Studio Mac");
+
+    // PendingRecoveryBanner: pending device stays bare id, trusted devices in HeldChanges & VetoChoice get names, unapproved scope devices stay bare.
+    const chainOnly = resolveAccountDeviceNames({
+      meDevices: [
+        { id: other.deviceId, uaLabel: "Mac · Chrome" },
+        { id: "d-xyz", uaLabel: "iPhone · Safari" },
+        { id: "d-unapproved", uaLabel: "Windows · Edge" },
+      ],
+      chain: {
+        deviceRecord: (id: string) =>
+          id === other.deviceId
+            ? ({ status: { type: "active" }, host: false } as never)
+            : id === "d-xyz"
+              ? ({ status: { type: "pending", joinSeq: 4 }, host: false } as never)
+              : undefined,
+      },
+      chainOnly: true,
+    });
+    assert.equal(chainOnly.get(other.deviceId), "Mac · Chrome");
+    assert.equal(chainOnly.has("d-xyz"), false, "pending recovery device excluded");
+    assert.equal(chainOnly.has("d-unapproved"), false, "unapproved device outside verified chain excluded");
+
+    const recAccount = {
+      standing: "active",
+      chain: { pendingRecoveries: () => [{ id: "d-xyz", joinSeq: 4 }] },
+      heldBack: { seq: 5, device: "d-xyz", readyMs: Date.UTC(2026, 9, 18, 12, 0), entries: [] },
+      heldChanges: () => [
+        { seq: 5, kind: "activateRecovered", by: null, subject: "d-xyz" },
+        { seq: 6, kind: "addDevice", by: "d-xyz", subject: "d-unapproved" },
+        { seq: 7, kind: "addDevice", by: other.deviceId, subject: "d-new" },
+      ],
+      onChange: () => () => undefined,
+    } as unknown as CloudAccount;
+    const recHtml = draw(<PendingRecoveryBanner account={recAccount} link={{} as HubLink} names={chainOnly} />, "zh-CN");
+    assert.ok(recHtml.includes("d-xyz") && !recHtml.includes("iPhone · Safari") && !recHtml.includes("Windows · Edge"), recHtml);
+    assert.ok(recHtml.includes(`Mac · Chrome（${other.deviceId}）`), "trusted device in HeldChanges gets formatted name");
+
+    const vetoHtml = draw(
+      <VetoChoice
+        plan={{
+          device: "d-xyz",
+          seq: 5,
+          view: [other.deviceId],
+          scope: [
+            { id: "d-xyz", host: false, by: null },
+            { id: "d-unapproved", host: false, by: "d-xyz" },
+          ],
+          trusted: [{ id: "d-new", host: false, by: other.deviceId }],
+          voidsWords: false,
+          trustedVoidsWords: false,
+          voidsPasskeys: false,
+          trustedVoidsPasskeys: false,
+        }}
+        alsoTrusted={false}
+        onAlsoTrusted={() => undefined}
+        busy={false}
+        onConfirm={() => undefined}
+        onCancel={() => undefined}
+        names={chainOnly}
+      />,
+      "zh-CN",
+    );
+    assert.ok(vetoHtml.includes(`Mac · Chrome（${other.deviceId}）`), "trusted device bringing in another device is named in VetoChoice");
+    assert.ok(!vetoHtml.includes("iPhone · Safari") && !vetoHtml.includes("Windows · Edge"), "held and scope devices stay bare ids");
+  } finally {
+    forgetRememberedHostNames(a.account);
+  }
+  // Once forgotten, removed host falls back to full id in ChainAlerts.
+  const forgottenHtml = draw(<ChainAlerts account={a} link={link} />, "zh-CN");
+  assert.ok(forgottenHtml.includes(`Mac · Chrome（${other.deviceId}） 把 m-host1 从这个账号中移除了`), forgottenHtml);
 });

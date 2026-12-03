@@ -7,6 +7,7 @@ import { cacheWipe } from "@/lib/local-cache";
 import { disablePushOnSignOut } from "@/lib/push";
 import { SIGN_IN_PATH } from "@/features/landing/route";
 import { hubShell } from "@/features/machines/shells";
+import { forgetRememberedHostNames } from "./device-names";
 import { endHubShell } from "./hub-shell";
 
 /** Where a sign-out that could not clear everything leaves the list of what, for the sign-in screen. */
@@ -206,6 +207,9 @@ export async function signOut(from?: CloudAccount, held?: HeldSession, opts: Sig
   account?.stopSession?.();
   // Which passkey this tab signed in with is the signed-in person's: not kept past them.
   forgetPasskeySignIn();
+  // Remembered host names came from encrypted status streams: drop them on sign-out alongside offline copies.
+  const accountId = account?.account ?? held?.account;
+  if (accountId) forgetRememberedHostNames(accountId);
   // Sealed at once: nothing scheduled can write a copy back from here on.
   const clearing = clearDeviceCopies(account?.store ?? (remove ? held?.store : undefined));
   try {

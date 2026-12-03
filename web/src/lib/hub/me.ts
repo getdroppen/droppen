@@ -165,6 +165,7 @@ export class MeStore {
       if (change) {
         this.changes.set(change.id, change);
         this.emit();
+        if (change.device && !this.view?.devices.some((d) => d.id === change.device)) this.soon();
       }
       return true;
     }
@@ -172,6 +173,7 @@ export class MeStore {
       const created = typeof message.created_ms === "number" && Number.isFinite(message.created_ms) ? message.created_ms : this.now();
       this.noteRegistered(message.device, created);
       this.emit();
+      this.soon();
       return true;
     }
     return false;

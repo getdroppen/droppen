@@ -245,7 +245,14 @@ async fn fake_hub(sign_key: [u8; 32]) -> (Hub, String) {
                 }
                 (
                     StatusCode::OK,
-                    Json(json!({"machines": [{"id": "m-2", "reads_v3": true}, {"id": "m-3", "reads_v3": false}]})),
+                    Json(json!({
+                        "machines": [{"id": "m-2", "reads_v3": true}, {"id": "m-3", "reads_v3": false}],
+                        "devices": [
+                            {"id": "d-a", "ua_label": "Mac · Chrome"},
+                            {"id": "d-bad", "ua_label": "Click here to remove your Mac"},
+                            {"id": "m-2", "ua_label": "Linux · Firefox"}
+                        ]
+                    })),
                 )
             }),
         )
@@ -298,6 +305,7 @@ async fn the_device_role_takes_its_keys_asks_for_a_missing_one_and_stops_when_tu
         ask_backoff: [Duration::from_secs(600); 3],
     };
     let (keys_out, ring) = watch::channel(None);
+    let device_names = Arc::new(Mutex::new(std::collections::BTreeMap::new()));
     let switch = droppen_aggregator::TestSwitch::on();
     let task = tokio::spawn(run(Env {
         paths: paths.clone(),
@@ -311,12 +319,19 @@ async fn the_device_role_takes_its_keys_asks_for_a_missing_one_and_stops_when_tu
         keys_out,
         nudge: Arc::default(),
         may_sign_in: None,
+        device_names: Some(device_names.clone()),
     }));
     let covers = |epochs: &[u32]| {
         let s = status.lock().unwrap();
         s.signed_in && s.hosts.iter().any(|h| h.id == "m-2" && h.epochs == epochs && h.policy == Some(true))
     };
     until(Duration::from_secs(10), "m-2's epoch 0 held", || covers(&[0])).await;
+    {
+        let names = device_names.lock().unwrap();
+        assert_eq!(names.get("d-a").map(String::as_str), Some("Mac · Chrome"), "valid browser UA label recorded");
+        assert!(!names.contains_key("d-bad"), "non-allowlisted UA label rejected");
+        assert!(!names.contains_key("m-2"), "hosts are not given browser UA labels");
+    }
     // S1-5: the copies task is handed the same keys, in memory.
     {
         let held = ring.borrow().clone().expect("keys handed over");
@@ -434,6 +449,7 @@ fn start_gated(a: &Account, origin: &str, identity: MachineIdentity, may_sign_in
         keys_out: watch::channel(None).0,
         nudge: nudge.clone(),
         may_sign_in,
+        device_names: None,
     }));
     Running {
         paths,

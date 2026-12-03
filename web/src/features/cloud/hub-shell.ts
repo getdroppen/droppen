@@ -74,6 +74,7 @@ import { feedHubFor } from "@/app/global-feed";
 import { copySessions, type SessionsStore } from "@/features/machines/copy-sessions";
 import { agentVersionOf, systemLabel } from "@/features/machines/device-facts";
 import { ModeController, SwitchingTransport } from "@/lib/transport/switching";
+import { rememberHostName } from "./device-names";
 import { DEVICES_PATH, isShellPagePath } from "./devices-route";
 import { shownName } from "./machine-name";
 import { offlineTransport, type OfflineOptions } from "@/lib/transport/offline";
@@ -376,9 +377,11 @@ export class HubMachine implements MachineDriver {
             : this.wanted && state !== "offline" && (channel === "connecting" || channel === "open")
               ? "connecting"
               : "copy";
+    const displayName = shownName(this.key, status);
+    if (displayName) rememberHostName(this.opts.account.account, this.key, displayName);
     return {
       key: this.key,
-      name: shownName(this.key, status) ?? this.key,
+      name: displayName ?? this.key,
       state,
       since: this.presenceSince.since,
       ...(path ? { path } : {}),

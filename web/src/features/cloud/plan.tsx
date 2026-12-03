@@ -1,4 +1,4 @@
-import { type ReactNode, useEffect, useState, useSyncExternalStore } from "react";
+import { type ReactNode, useState, useSyncExternalStore } from "react";
 import { useTranslation } from "react-i18next";
 import { CaretRightIcon } from "@phosphor-icons/react";
 import { cn } from "@/lib/cn";
@@ -6,8 +6,8 @@ import { formatExactTime, formatMoment, formatRelative, formatResetAt } from "@/
 import type { CloudAccount } from "@/lib/hub/account";
 import type { PlanView, SignInChange } from "@/lib/hub/api";
 import type { HubLink } from "@/lib/hub/link";
-import { type MeStore, meStore } from "@/lib/hub/me";
 import { deviceMirrorStore } from "@/lib/hub/mirror";
+import { formatAlertDevice, useAccountDeviceNames, useMe } from "./device-names";
 import { shortDeviceId } from "./device-row";
 import {
   type CopyWarning,
@@ -46,19 +46,7 @@ import { shownName, useMachineStatuses } from "./machine-name";
 
 type T = (key: string, opts?: Record<string, unknown>) => string;
 
-/** The live `/v1/me` for `account` (read when first shown, then kept current through `link`). */
-export function useMe(account: CloudAccount | null | undefined, link?: HubLink | null): MeStore | null {
-  const store = account ? meStore(account, link) : null;
-  useSyncExternalStore(
-    (notify) => (store ? store.onChange(notify) : () => undefined),
-    () => store?.version ?? 0,
-    () => 0,
-  );
-  useEffect(() => {
-    store?.refreshIfStale();
-  }, [store]);
-  return store;
-}
+export { useMe };
 
 /** A plan's name as people read it. */
 export function planLabel(id: string, t: T): string {
@@ -473,6 +461,7 @@ export function UsagePanel({
  */
 export function RegisteredDeviceAlerts({ account, link }: { account: CloudAccount; link: HubLink }) {
   const store = useMe(account, link);
+  const names = useAccountDeviceNames(account, link);
   if (!store || account.standing !== "active") return null;
   const alerts = registrationAlerts(store.registrations(), {
     self: account.deviceId,
@@ -480,11 +469,20 @@ export function RegisteredDeviceAlerts({ account, link }: { account: CloudAccoun
     dismissed: store.dismissed,
     now: Date.now(),
   });
-  return <RegistrationList alerts={alerts} onDismiss={(device) => store.dismiss(device)} />;
+  return <RegistrationList alerts={alerts} names={names} onDismiss={(device) => store.dismiss(device)} />;
 }
 
 /** The alerts themselves (exported for the render tests). */
-export function RegistrationList({ alerts, onDismiss }: { alerts: { device: string; createdMs: number }[]; onDismiss: (device: string) => void }) {
+export function RegistrationList({
+  alerts,
+  names,
+  onDismiss,
+}: {
+  alerts: { device: string; createdMs: number }[];
+  /** Device id → its browser's short name, where known. */
+  names?: ReadonlyMap<string, string> | null;
+  onDismiss: (device: string) => void;
+}) {
   const { t } = useTranslation();
   if (!alerts.length) return null;
   return (
@@ -497,7 +495,7 @@ export function RegistrationList({ alerts, onDismiss }: { alerts: { device: stri
               <span className="mt-0.5 inline-flex h-4 shrink-0 items-center bg-warn px-1 font-mono text-[10px] leading-none font-semibold text-on-signal">{t("check")}</span>
               <span className="min-w-0 flex-1 text-xs leading-5 text-fg" title={formatExactTime(iso)}>
                 {t("A new device signed in with your password ({{device}}, {{time}}). If it was not you, change your password.", {
-                  device: a.device,
+                  device: formatAlertDevice(a.device, names, t),
                   time: formatRelative(iso),
                 })}
               </span>
@@ -523,9 +521,9 @@ export function RegistrationList({ alerts, onDismiss }: { alerts: { device: stri
  */
 export function SignInChangeAlerts({ account, link, onReview }: { account: CloudAccount; link: HubLink; onReview?: () => void }) {
   const store = useMe(account, link);
+  const names = useAccountDeviceNames(account, link);
   if (!store || account.standing !== "active" || !account.isAdmin) return null;
   const changes = store.signInChanges().filter((c) => c.device !== account.deviceId);
-  const names = new Map((store.view?.devices ?? []).flatMap((d) => (d.uaLabel ? [[d.id, d.uaLabel] as const] : [])));
   return <SignInChangeList changes={changes} names={names} onDismiss={(id) => store.dismissSignInChange(id)} onReview={onReview} />;
 }
 
@@ -556,7 +554,7 @@ export function SignInChangeList({
   onReview,
 }: {
   changes: SignInChange[];
-  /** Device id → its browser's short name, where known. */
+  /** Device id → its display name, where known. */
   names: ReadonlyMap<string, string>;
   onDismiss: (id: number) => void;
   onReview?: () => void;
@@ -567,8 +565,7 @@ export function SignInChangeList({
     <div data-testid="sign-in-changes" data-signal="warn" className="flex flex-col border-b border-border bg-warn/7 shadow-[inset_2px_0_0_var(--color-warn)]">
       {changes.map((c) => {
         const iso = new Date(c.atMs).toISOString();
-        const name = c.device ? names.get(c.device) : undefined;
-        const device = c.device ? (name ? `${name} (${c.device})` : c.device) : t("a device of the account");
+        const device = c.device ? formatAlertDevice(c.device, names, t) : t("a device of the account");
         return (
           <div key={c.id} data-testid={`sign-in-change-${c.id}`} data-kind={c.kind} className="flex flex-wrap items-center gap-x-3 gap-y-2 border-b border-border px-4 py-2.5 last:border-b-0">
             <span className="flex min-w-[min(100%,16rem)] flex-1 items-start gap-3">

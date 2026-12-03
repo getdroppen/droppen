@@ -475,6 +475,7 @@ export const cloudDevicesJa: Record<string, string> = {
   "no limit": "無制限",
   "used": "使用量",
   "{{name}} (offline copy)": "{{name}}（オフラインコピー）",
+  "{{name}} ({{id}})": "{{name}}（{{id}}）",
   "device {{id}}": "デバイス {{id}}",
   "Account keys": "アカウントの鍵",
   "Cloud storage {{used}} used: the oldest session copies are cleaned up first": "クラウドストレージ使用量 {{used}}：古いセッションのコピーから順に整理されます",

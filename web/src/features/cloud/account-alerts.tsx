@@ -18,9 +18,9 @@ import { chainV3Writable } from "@/lib/hub/api";
 import type { HubLink } from "@/lib/hub/link";
 import { cn } from "@/lib/cn";
 import { V3Pending, v3Blocker, type V3Blocker } from "./add-computer";
+import { formatAlertDevice, useAccountDeviceNames, useMe } from "./device-names";
 import { shellCourier } from "./hub-shell";
 import { PushRenewNotice, RenewalNotice, useRenewals } from "./renewal";
-import { useMe } from "./plan";
 import { danger, ErrorLine, errorText, primary, quiet, secondary } from "./ui";
 import { Button } from "@/components/ui/button";
 import { CapsLabel } from "@/components/ui/caps-label";
@@ -370,10 +370,16 @@ export function alertLevel(alert: ChainAlert): "confirm" | "high" | "info" {
   return "confirm";
 }
 
-/** What an alert says happened, in words (`fingerprint`: a renewed identity key's new fingerprint, once computed). */
-export function alertText(alert: ChainAlert, t: (key: string, opts?: Record<string, unknown>) => string, fingerprint?: string): string {
-  const by = alert.by ?? "?";
-  const device = alert.subject ?? "?";
+/** What an alert says happened, in words (`fingerprint`: a renewed identity key's new fingerprint, once computed; `names`: known device names). */
+export function alertText(
+  alert: ChainAlert,
+  t: (key: string, opts?: Record<string, unknown>) => string,
+  fingerprint?: string,
+  names?: ReadonlyMap<string, string> | null,
+): string {
+  const fmt = (id: string | null | undefined) => (id ? formatAlertDevice(id, names, t) : "?");
+  const by = fmt(alert.by);
+  const device = fmt(alert.subject);
   switch (alert.kind) {
     case "addDevice": {
       const f = alert.flags;
@@ -399,7 +405,7 @@ export function alertText(alert: ChainAlert, t: (key: string, opts?: Record<stri
     case "setAccept": {
       const a = alert.accept;
       if (a?.type === "all") return t("{{by}} let every device of this account control {{host}}", { by, host: device });
-      if (a?.type === "devices") return t("{{by}} let {{ids}} control {{host}}", { by, host: device, ids: a.ids.join(", ") });
+      if (a?.type === "devices") return t("{{by}} let {{ids}} control {{host}}", { by, host: device, ids: a.ids.map((id) => formatAlertDevice(id, names, t)).join(", ") });
       return t("{{by}} set {{host}} to take control only from your full devices", { by, host: device });
     }
     case "passkey":
@@ -415,7 +421,10 @@ export function alertText(alert: ChainAlert, t: (key: string, opts?: Record<stri
       }
     case "renewalPause": {
       // Host identity rotation §3.4 rule 10: control paused over hosts while identity keys are renewed, a note.
-      const edges = (alert.pause?.removals ?? []).map((r) => t("{{ids}} over {{host}}", { ids: r.ids.join(", "), host: r.host })).join("; ") || "?";
+      const edges =
+        (alert.pause?.removals ?? [])
+          .map((r) => t("{{ids}} over {{host}}", { ids: r.ids.map((id) => formatAlertDevice(id, names, t)).join(", "), host: formatAlertDevice(r.host, names, t) }))
+          .join("; ") || "?";
       if (alert.pause?.phase === "completed") {
         if (alert.pause.removals.length === 0) return t("a renewal pause was completed; none of the control it paused comes back (by {{by}})", { by });
         return t("control by {{edges}} resumes (by {{by}})", { edges, by });
@@ -447,9 +456,11 @@ export function alertText(alert: ChainAlert, t: (key: string, opts?: Record<stri
  * dismisses one here (and only here); where it applies, the device it is
  * about can be removed at once (which also retires the keys it held).
  */
-export function ChainAlerts({ account, link }: { account: CloudAccount; link: HubLink }) {
+export function ChainAlerts({ account, link, names: given }: { account: CloudAccount; link: HubLink; names?: ReadonlyMap<string, string> | null }) {
   const { t } = useTranslation();
   useAccountVersion(account);
+  const resolvedNames = useAccountDeviceNames(account, link);
+  const names = given ?? resolvedNames;
   const [busy, setBusy] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
   const alerts = account.alerts();
@@ -489,7 +500,7 @@ export function ChainAlerts({ account, link }: { account: CloudAccount; link: Hu
                 <span data-level="confirm" className="mt-0.5 inline-flex h-4 shrink-0 items-center bg-warn px-1 font-mono text-[10px] leading-none font-semibold text-on-signal">{t("check")}</span>
               )}
               <span className="min-w-0 flex-1 text-xs leading-5 text-muted">
-                <span className="text-fg">{alertText(a, t, prints.get(a.seq))}</span>
+                <span className="text-fg">{alertText(a, t, prints.get(a.seq), names)}</span>
                 <span className="text-faint"> · </span>
                 <span className="font-mono text-2xs text-faint" title={formatExactTime(iso)}>
                   {formatRelative(iso)}
@@ -538,13 +549,13 @@ export function ChainAlerts({ account, link }: { account: CloudAccount; link: Hu
 }
 
 /** What approving a held-back activation takes in: the hub's entries from it on. */
-function HeldChanges({ account }: { account: CloudAccount }) {
+function HeldChanges({ account, names }: { account: CloudAccount; names?: ReadonlyMap<string, string> | null }) {
   const { t } = useTranslation();
   const changes = account.heldChanges().filter((c) => !((c.kind === "activateRecovered" || c.kind === "passkeyActivate") && c.subject === account.heldBack?.device));
   if (!changes.length) return null;
   const say = (c: HeldChange): string => {
-    const by = c.by ?? t("the recovery words");
-    const subject = c.subject ?? "";
+    const by = c.by ? formatAlertDevice(c.by, names, t) : t("the recovery words");
+    const subject = c.subject ? formatAlertDevice(c.subject, names, t) : "";
     switch (c.kind) {
       case "addDevice":
         return t("{{by}} added {{subject}}", { by, subject });
@@ -584,13 +595,14 @@ function HeldChanges({ account }: { account: CloudAccount }) {
   );
 }
 
-/** One device of a veto's list: its id, who brought it in, and whether it runs AI. */
-function VetoTargetLine({ target, held }: { target: VetoTarget; held: string }) {
+/** One device of a veto's list: its id (with name when already trusted), who brought it in, and whether it runs AI. */
+function VetoTargetLine({ target, held, names }: { target: VetoTarget; held: string; names?: ReadonlyMap<string, string> | null }) {
   const { t } = useTranslation();
-  const how = target.id === held ? null : target.by ? t("brought in by {{by}}", { by: target.by }) : t("came in with the recovery words");
+  const label = target.id === held ? target.id : formatAlertDevice(target.id, names, t);
+  const how = target.id === held ? null : target.by ? t("brought in by {{by}}", { by: formatAlertDevice(target.by, names, t) }) : t("came in with the recovery words");
   return (
     <li data-testid={`veto-target-${target.id}`}>
-      <span className="font-mono text-fg">{target.id}</span>
+      <span className="font-mono text-fg">{label}</span>
       {how && <span className="text-muted"> · {how}</span>}
       {target.host && <span className="text-muted"> · {t("can run AI")}</span>}
     </li>
@@ -610,6 +622,7 @@ export function VetoChoice({
   busy,
   onConfirm,
   onCancel,
+  names,
 }: {
   plan: VetoPlan;
   alsoTrusted: boolean;
@@ -617,6 +630,7 @@ export function VetoChoice({
   busy: boolean;
   onConfirm: () => void;
   onCancel: () => void;
+  names?: ReadonlyMap<string, string> | null;
 }) {
   const { t } = useTranslation();
   const trustedHosts = plan.trusted.some((d) => d.host);
@@ -626,7 +640,7 @@ export function VetoChoice({
       <span className="text-muted">{t("This removes:")}</span>
       <ul data-testid="veto-scope" className="flex flex-col gap-0.5 pl-3">
         {plan.scope.map((d) => (
-          <VetoTargetLine key={d.id} target={d} held={plan.device} />
+          <VetoTargetLine key={d.id} target={d} held={plan.device} names={names} />
         ))}
       </ul>
       {plan.voidsWords && (
@@ -651,7 +665,7 @@ export function VetoChoice({
           />
           <ul data-testid="veto-trusted" className="flex flex-col gap-0.5 pl-8">
             {plan.trusted.map((d) => (
-              <VetoTargetLine key={d.id} target={d} held={plan.device} />
+              <VetoTargetLine key={d.id} target={d} held={plan.device} names={names} />
             ))}
           </ul>
           <p className="pl-6 text-2xs leading-4 text-muted">
@@ -696,7 +710,7 @@ export function alsoTrustedFor(ticked: string | null, plan: VetoPlan | null): bo
 }
 
 /** The veto of a held-back activation, once its plan is read off the hub's chain; then what the person chose is what is signed. */
-function VetoConfirm({ account, link, onCancel }: { account: CloudAccount; link: HubLink; onCancel: () => void }) {
+function VetoConfirm({ account, link, names, onCancel }: { account: CloudAccount; link: HubLink; names?: ReadonlyMap<string, string> | null; onCancel: () => void }) {
   const { t } = useTranslation();
   const version = useAccountVersion(account);
   const [plan, setPlan] = useState<VetoPlan | null>(null);
@@ -748,7 +762,7 @@ function VetoConfirm({ account, link, onCancel }: { account: CloudAccount; link:
   };
   return (
     <div className="flex w-full flex-col gap-1">
-      <VetoChoice plan={plan} alsoTrusted={alsoTrusted} onAlsoTrusted={(on) => setTicked(on ? shown : null)} busy={busy} onConfirm={() => void confirm()} onCancel={onCancel} />
+      <VetoChoice plan={plan} alsoTrusted={alsoTrusted} onAlsoTrusted={(on) => setTicked(on ? shown : null)} busy={busy} onConfirm={() => void confirm()} onCancel={onCancel} names={names} />
       <ErrorLine message={error} />
     </div>
   );
@@ -760,9 +774,12 @@ function VetoConfirm({ account, link, onCancel }: { account: CloudAccount; link:
  * retires the keys it opened). A veto of an activation held back here lists
  * what it takes out before it is signed (`VetoConfirm`).
  */
-export function PendingRecoveryBanner({ account, link }: { account: CloudAccount; link: HubLink }) {
+export function PendingRecoveryBanner({ account, link, names: given }: { account: CloudAccount; link: HubLink; names?: ReadonlyMap<string, string> | null }) {
   const { t } = useTranslation();
   useAccountVersion(account);
+  // Only already-trusted devices on this browser's chain get names here; pending and unapproved devices stay bare ids (anti-spoofing).
+  const trustedNames = useAccountDeviceNames(account, link, { chainOnly: true });
+  const names = given ?? trustedNames;
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [vetoing, setVetoing] = useState<string | null>(null);
@@ -774,16 +791,17 @@ export function PendingRecoveryBanner({ account, link }: { account: CloudAccount
         <div key={p.id} className="flex flex-wrap items-center gap-2 text-xs">
           <WarningIcon className="size-3.5 shrink-0 text-danger" />
           <span className="min-w-0 flex-1 text-muted">
+            {/* Pending recovery device: never show its self-reported User-Agent label (anti-spoofing). */}
             {t("A device is coming back into this account with the recovery words:")} <span className="font-mono text-fg">{p.id}</span>.{" "}
             {account.heldBack?.device === p.id
               ? t("The hub says it already activated itself, but this browser only just saw it come back and holds it back until {{time}}. If that was not you, remove it now; otherwise approve it.", {
                   time: formatExactTime(new Date(account.heldBack.readyMs).toISOString()),
                 })
               : t("If that was not you, remove it now; otherwise approve it (or it activates itself after 24 hours).")}
-            {account.heldBack?.device === p.id && <HeldChanges account={account} />}
+            {account.heldBack?.device === p.id && <HeldChanges account={account} names={names} />}
           </span>
           {vetoing === p.id && account.heldBack?.device === p.id ? (
-            <VetoConfirm account={account} link={link} onCancel={() => setVetoing(null)} />
+            <VetoConfirm account={account} link={link} names={names} onCancel={() => setVetoing(null)} />
           ) : (
             <>
           <button

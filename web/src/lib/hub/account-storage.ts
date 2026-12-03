@@ -69,6 +69,8 @@ export const reEnrollConnectedKey = (account: string) => `rh.hub.reenroll.connec
 export const keptDisputesKey = (account: string) => `rh.hub.renewal.disputes.${account}`;
 /** This admin device's own 「这台设备只签在设备上确认的换钥」 (§4.4): set, it signs no automatic renewal, whatever the chain or the hub says. */
 export const localAssuredKey = (account: string) => `rh.hub.renewal.localAssured.${account}`;
+/** Last seen display names of devices that run AI (`m-…`), so a removed or stopped host keeps its name in alerts and the removed-devices list. */
+export const hostNamesKey = (account: string) => `rh.hub.host-names.${account}`;
 /** The Web Lock a page holds while it renews `host` (asking, waiting for the window, writing): across this browser's tabs. */
 export const renewalLockName = (account: string, host: string) => `rh.hub.renewal.${account}.${host}`;
 /**

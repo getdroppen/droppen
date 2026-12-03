@@ -131,6 +131,10 @@ pub(super) struct Shared {
     pub(super) rotation: super::rotation::Rotation,
     /// Restarts the link in this process once a renewed key is in place.
     pub(super) restart: super::rotation::Restart,
+    /// Other hosts' live copies (when the aggregator runs), read for their display names.
+    pub(super) live: Option<Arc<droppen_aggregator::live::LiveCopies>>,
+    /// Known device names (`d-…` UA labels from `/v1/me` and `m-…` names from `live`), kept so removed devices stay named.
+    pub(super) device_names: Arc<Mutex<std::collections::BTreeMap<String, String>>>,
 }
 
 /// The hub connection as the local API reports it.
@@ -348,6 +352,8 @@ mod tests {
             health: Mutex::new(Health::default()),
             rotation: super::super::rotation::Rotation::new(),
             restart: super::super::rotation::no_restart(),
+            live: None,
+            device_names: Arc::new(Mutex::new(std::collections::BTreeMap::new())),
         });
         Account {
             d1,
@@ -2911,5 +2917,188 @@ mod tests {
         let on_disk = AgentState::load(&files).unwrap().unwrap();
         assert_eq!(on_disk.machine, "m-2", "newer enrollment on disk must stay intact");
         assert_eq!(on_disk.enroll_nonce(), Some(newer_nonce.as_str()));
+    }
+
+    #[test]
+    fn account_change_formats_known_device_names_with_id_and_falls_back_cleanly() {
+        use super::alerts::{account_change_with_names, format_device};
+        use droppen_proto::chain::{Accept, DeviceV3, Flags, PausePhase};
+        let ak = MachineIdentity::from_seed(&[1; 32]);
+        let dev = MachineIdentity::from_seed(&[2; 32]);
+        let host = MachineIdentity::from_seed(&[6; 32]);
+        let genesis = genesis_draft("a-1", ak.sign_public(), info("d-1", &dev), None, 1_000).sign(ak.signing_key());
+        let mut state = ChainState::verify(std::slice::from_ref(&genesis), None, &mut ChainClock::history()).unwrap();
+        let entry = |state: &ChainState, signer: Signer, action: Action| state.draft(signer, action, 2_000).sign(dev.signing_key());
+
+        let mut names = std::collections::BTreeMap::new();
+        names.insert("d-1".into(), "Mac · Chrome".into());
+        names.insert("m-2".into(), "Studio Mac".into());
+        names.insert("d-same".into(), "d-same".into());
+        names.insert("d-blank".into(), "   ".into());
+        names.insert("d-pending".into(), "iPhone · Safari".into());
+
+        // Formatter rules: named, unnamed, same-as-id, blank.
+        assert_eq!(format_device("d-1", &names), "Mac · Chrome (d-1)");
+        assert_eq!(format_device("d-unknown", &names), "d-unknown");
+        assert_eq!(format_device("d-same", &names), "d-same");
+        assert_eq!(format_device("d-blank", &names), "d-blank");
+
+        // Named add, remove, setHost, setAccept, renewalPause.
+        let add_host = entry(
+            &state,
+            Signer::Device("d-1".into()),
+            Action::AddDevice3(DeviceV3 {
+                id: "m-2".into(),
+                sign_key: host.sign_public(),
+                dh_key: host.dh_public(),
+                flags: Flags { host: true, admin: false },
+            }),
+        );
+        state.apply(&add_host, &mut ChainClock::history()).unwrap();
+        assert_eq!(
+            account_change_with_names(&add_host, None, None, &names).as_deref(),
+            Some("device Studio Mac (m-2) (runs AI) was added by Mac · Chrome (d-1)")
+        );
+        // Unnamed subject still names the signer and keeps the full subject id.
+        let add_unnamed = entry(
+            &state,
+            Signer::Device("d-1".into()),
+            Action::AddDevice3(DeviceV3 {
+                id: "m-unseen".into(),
+                sign_key: host.sign_public(),
+                dh_key: host.dh_public(),
+                flags: Flags { host: true, admin: false },
+            }),
+        );
+        assert_eq!(
+            account_change_with_names(&add_unnamed, None, None, &names).as_deref(),
+            Some("device m-unseen (runs AI) was added by Mac · Chrome (d-1)")
+        );
+        let rm = entry(&state, Signer::Device("d-1".into()), Action::RemoveDevice3("m-2".into()));
+        assert_eq!(
+            account_change_with_names(&rm, None, None, &names).as_deref(),
+            Some("device Studio Mac (m-2) was removed by Mac · Chrome (d-1)")
+        );
+        let accept = entry(
+            &state,
+            Signer::Device("d-1".into()),
+            Action::SetAccept {
+                host: "m-2".into(),
+                from: Accept::Devices(vec!["d-unknown".into(), "d-1".into()]),
+            },
+        );
+        assert_eq!(
+            account_change_with_names(&accept, None, None, &names).as_deref(),
+            Some("Studio Mac (m-2) now accepts control from admin devices and d-unknown, Mac · Chrome (d-1) (set by Mac · Chrome (d-1))")
+        );
+        let pause = entry(
+            &state,
+            Signer::Device("d-1".into()),
+            Action::RenewalPause {
+                op: [3; 16],
+                phase: PausePhase::Start,
+                removals: vec![("m-2".into(), vec!["d-1".into(), "d-unknown".into()])],
+            },
+        );
+        assert_eq!(
+            account_change_with_names(&pause, None, None, &names).as_deref(),
+            Some("control by Mac · Chrome (d-1), d-unknown over Studio Mac (m-2) is paused while identity keys are renewed (by Mac · Chrome (d-1))")
+        );
+
+        // Anti-spoofing: pending passkey/recovery joins NEVER show a name even if present in names.
+        let pk_join = entry(
+            &state,
+            Signer::Passkey("p-1".into()),
+            Action::AddDevice3(DeviceV3 {
+                id: "d-pending".into(),
+                sign_key: host.sign_public(),
+                dh_key: host.dh_public(),
+                flags: Flags::NONE,
+            }),
+        );
+        let pk_text = account_change_with_names(&pk_join, None, None, &names).unwrap();
+        assert!(pk_text.contains("device d-pending is joining with passkey slot p-1"), "{pk_text}");
+        assert!(!pk_text.contains("iPhone"), "{pk_text}");
+
+        let rec_join = entry(
+            &state,
+            Signer::Recovery,
+            Action::RecoveryJoin3(DeviceV3 {
+                id: "d-pending".into(),
+                sign_key: host.sign_public(),
+                dh_key: host.dh_public(),
+                flags: Flags { host: false, admin: true },
+            }),
+        );
+        let rec_text = account_change_with_names(&rec_join, None, None, &names).unwrap();
+        assert!(rec_text.contains("device d-pending (can manage the account) is coming back"), "{rec_text}");
+        assert!(!rec_text.contains("iPhone"), "{rec_text}");
+    }
+
+    #[test]
+    fn alert_account_changes_pushes_named_devices_and_excludes_pending_from_lookup() {
+        use super::alerts::{alert_account_changes, collect_device_names};
+        struct Capture(Arc<Mutex<Vec<(String, String)>>>);
+        impl LinkHost for Capture {
+            fn renew_push_keys<'a>(&'a self, _paths: &'a Paths) -> futures_util::future::BoxFuture<'a, std::io::Result<usize>> {
+                Box::pin(async { Ok(0) })
+            }
+            fn account_change(&self, _paths: Arc<Paths>, title: String, body: String) {
+                self.0.lock().unwrap().push((title, body));
+            }
+        }
+        let pushed = Arc::new(Mutex::new(Vec::new()));
+        let mut a = hosted_account(Arc::new(Capture(pushed.clone())));
+        a.shared.state.lock().unwrap().display_name = Some("Studio Mac".into());
+        {
+            let mut names = a.shared.device_names.lock().unwrap();
+            names.insert("d-1".into(), "Mac · Chrome".into());
+            names.insert("d-2".into(), "iPhone · Safari".into());
+            names.insert("d-thief".into(), "iPad · Safari".into());
+        }
+        let thief = MachineIdentity::from_seed(&[19; 32]);
+        let rm = a
+            .hub
+            .draft(Signer::Device("d-1".into()), Action::RemoveDevice("d-2".into()), 3_000)
+            .sign(a.d1.signing_key());
+        a.hub.apply(&rm, &mut ChainClock::history()).unwrap();
+        let join = a
+            .hub
+            .draft(Signer::Recovery, Action::RecoveryJoin(info("d-thief", &thief)), 3_001)
+            .sign(&a.rk.signing);
+        a.hub.apply(&join, &mut ChainClock::history()).unwrap();
+        let accept = a
+            .hub
+            .draft(
+                Signer::Device("d-1".into()),
+                Action::SetAccept {
+                    host: "m-1".into(),
+                    from: droppen_proto::chain::Accept::Admins,
+                },
+                3_002,
+            )
+            .sign(a.d1.signing_key());
+        let absorbed = a.shared.state.lock().unwrap().absorb(&[rm.clone(), join.clone()], 3_005);
+        assert!(absorbed.error.is_none());
+
+        // Pending device d-thief must be stripped from collect_device_names too.
+        let names = collect_device_names(&a.shared);
+        assert_eq!(names.get("m-1").map(String::as_str), Some("Studio Mac"));
+        assert_eq!(names.get("d-1").map(String::as_str), Some("Mac · Chrome"));
+        assert_eq!(names.get("d-2").map(String::as_str), Some("iPhone · Safari"), "removed device keeps its name");
+        assert!(!names.contains_key("d-thief"), "pending recovery device never keeps a name");
+
+        alert_account_changes(&a.shared, &[rm, join, accept]);
+        let bodies: Vec<String> = pushed.lock().unwrap().iter().map(|(_, b)| b.clone()).collect();
+        assert_eq!(
+            bodies,
+            vec![
+                "device iPhone · Safari (d-2) was removed by Mac · Chrome (d-1)",
+                "device d-thief is coming back with the recovery words",
+                "Studio Mac (m-1) now accepts control from admin devices only (set by Mac · Chrome (d-1))",
+            ]
+        );
+        let stored: Vec<String> = a.shared.state.lock().unwrap().changes.iter().map(|c| c.what.clone()).collect();
+        assert_eq!(stored, bodies, "CLI status / state.json records the exact same formatted wording");
     }
 }

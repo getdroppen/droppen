@@ -11,6 +11,7 @@ import {
   deviceSignKey,
   forgetIn,
   hostKeyRequestKey,
+  hostNamesKey,
   joinedKey,
   keptDisputesKey,
   keyRequestKey,
@@ -86,7 +87,7 @@ export async function forgetBrowser(input: {
   // The browser's notes (forgetting one never throws).
   const notes = [deviceKey(account), deviceSignKey(account), lostDeviceKey(account), lostWhyKey(account), afreshKey(account)];
   if (deviceId) notes.push(hostKeyRequestKey(account, deviceId), keyRequestKey(account, deviceId), joinedKey(account, deviceId), ackKey(account, deviceId));
-  notes.push(reEnrollDismissedKey(account), reEnrollConnectedKey(account), keptDisputesKey(account), localAssuredKey(account));
+  notes.push(reEnrollDismissedKey(account), reEnrollConnectedKey(account), keptDisputesKey(account), localAssuredKey(account), hostNamesKey(account));
   for (const key of notes) forgetIn(storage, key);
   await step("seen record", () => input.forgetSeen());
   if (failures.length) throw new WipeError(failures);

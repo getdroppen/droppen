@@ -26,11 +26,12 @@ pub(crate) fn on_removed(shared: &Arc<Shared>, why: &str) {
     }
     if news {
         shared.save();
+        let me = super::alerts::format_own_device(shared);
         tracing::warn!("this machine was removed from the account ({why}): stopping the hub link");
         shared.host.account_change(
             Arc::new(shared.paths.clone()),
             "Droppen: this device was removed".into(),
-            format!("this device was removed from the account ({why}); it no longer connects to Droppen"),
+            format!("{me} was removed from the account ({why}); it no longer connects to Droppen"),
         );
     }
     shared.cancel.cancel();

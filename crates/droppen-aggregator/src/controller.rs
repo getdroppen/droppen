@@ -151,6 +151,23 @@ impl Default for Timing {
     }
 }
 
+const UA_DEVICES: &[&str] = &["iPhone", "iPad", "Mac", "Windows", "Android", "Linux", "ChromeOS"];
+const UA_BROWSERS: &[&str] = &["Safari", "Chrome", "Firefox", "Edge", "Opera", "Samsung Internet"];
+const UA_SEPARATOR: &str = " · ";
+const MAX_DEVICE_NAMES: usize = 256;
+
+/// `label` when it is one a hub may send for a browser or phone — a device,
+/// a browser, or both, of the fixed allowlist — else `None`.
+pub fn ua_label_of(label: &str) -> Option<&str> {
+    let mut parts = label.split(UA_SEPARATOR);
+    let first = parts.next()?;
+    match (parts.next(), parts.next()) {
+        (None, _) if UA_DEVICES.contains(&first) || UA_BROWSERS.contains(&first) => Some(label),
+        (Some(second), None) if UA_DEVICES.contains(&first) && UA_BROWSERS.contains(&second) => Some(label),
+        _ => None,
+    }
+}
+
 /// What the controller needs from the link it runs in.
 pub struct Env {
     /// The instance's paths.
@@ -177,6 +194,9 @@ pub struct Env {
     /// Whether the device role may sign in now ([`super::SignInGate`]);
     /// `None`: always.
     pub may_sign_in: Option<super::SignInGate>,
+    /// Optional shared cache where validated `/v1/me` browser/phone labels
+    /// (`devices[].ua_label`) are recorded for account-change notifications.
+    pub device_names: Option<Arc<Mutex<BTreeMap<String, String>>>>,
 }
 
 /// What to do with one mail. Its `Debug` never prints a key (security
@@ -623,6 +643,19 @@ impl Controller {
                     .flatten()
                     .filter_map(|m| Some((m["id"].as_str()?.to_string(), m["reads_v3"] == true)))
                     .collect();
+                if let (Some(store), Some(devices)) = (&self.env.device_names, me["devices"].as_array()) {
+                    let mut names = store.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                    for d in devices {
+                        let Some(id) = d["id"].as_str() else { continue };
+                        let Some(label) = d["ua_label"].as_str().and_then(ua_label_of) else { continue };
+                        if view.chain.device_record(id).is_some_and(|r| r.host) {
+                            continue;
+                        }
+                        if names.contains_key(id) || names.len() < MAX_DEVICE_NAMES {
+                            names.insert(id.to_string(), label.to_string());
+                        }
+                    }
+                }
                 self.policy_ms = now;
                 self.policy_seq = seq;
             }
@@ -988,5 +1021,18 @@ mod tests {
         // A clock that went back is not a reason to stay silent for good.
         assert_eq!(ask_due(at, 0, (Some(at + 600 * m), gap, 3), gap, &t), Some(4));
         assert_eq!(gap_name(&[("m-2".into(), 1), ("m-3".into(), 4)]), "m-2/1,m-3/4");
+    }
+
+    #[test]
+    fn ua_label_allowlist_accepts_only_known_device_and_browser_words() {
+        assert_eq!(ua_label_of("Mac · Chrome"), Some("Mac · Chrome"));
+        assert_eq!(ua_label_of("iPhone · Safari"), Some("iPhone · Safari"));
+        assert_eq!(ua_label_of("Android · Samsung Internet"), Some("Android · Samsung Internet"));
+        assert_eq!(ua_label_of("iPad"), Some("iPad"));
+        assert_eq!(ua_label_of("Firefox"), Some("Firefox"));
+        assert_eq!(ua_label_of(""), None);
+        assert_eq!(ua_label_of("Click here to remove your Mac"), None);
+        assert_eq!(ua_label_of("Mac · Chrome · extra"), None);
+        assert_eq!(ua_label_of("Chrome · Mac"), None);
     }
 }

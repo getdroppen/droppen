@@ -22,10 +22,13 @@ import {
   UsagePanel,
   PlanStrips,
   RegistrationList,
+  SignInChangeList,
 } from "../src/features/cloud/plan.js";
 import { errorText } from "../src/features/cloud/ui.js";
 import { cloudDevicesJa, cloudDevicesZhCN, cloudDevicesZhTW } from "../src/i18n/cloud-devices.js";
+import { ja } from "../src/i18n/ja.js";
 import { zhCN } from "../src/i18n/zh-CN.js";
+import { zhTW } from "../src/i18n/zh-TW.js";
 import { type AccountView, HubApi, HubApiError, type PlanView } from "../src/lib/hub/api.js";
 import { MeStore } from "../src/lib/hub/me.js";
 import {
@@ -45,7 +48,12 @@ import { makeI18n, pageDraw } from "./render.js";
 
 const i18n = makeI18n({
   lng: "en",
-  resources: { en: { translation: {} }, "zh-CN": { translation: { ...cloudDevicesZhCN, ...zhCN } } },
+  resources: {
+    en: { translation: {} },
+    "zh-CN": { translation: { ...cloudDevicesZhCN, ...zhCN } },
+    "zh-TW": { translation: { ...cloudDevicesZhTW, ...zhTW } },
+    ja: { translation: { ...cloudDevicesJa, ...ja } },
+  },
   keySeparator: false,
   nsSeparator: false
 });
@@ -328,6 +336,38 @@ test("a device registered with the password is an alert until “that was me”,
   assert.ok(html.includes(">that was me<"));
   assert.ok(draw(<RegistrationList alerts={alerts} onDismiss={() => undefined} />, "zh-CN").includes("有新设备用你的密码登录了（d-new，"));
   assert.equal(draw(<RegistrationList alerts={[]} onDismiss={() => undefined} />), "");
+  // With a known browser UA label: half-width parentheses in English, full-width in zh-CN / zh-TW / ja.
+  const names = new Map([["d-new", "Windows · Firefox"]]);
+  assert.ok(draw(<RegistrationList alerts={alerts} names={names} onDismiss={() => undefined} />).includes("A new device signed in with your password (Windows · Firefox (d-new), "));
+  assert.ok(draw(<RegistrationList alerts={alerts} names={names} onDismiss={() => undefined} />, "zh-CN").includes("有新设备用你的密码登录了（Windows · Firefox（d-new），"));
+  assert.ok(draw(<RegistrationList alerts={alerts} names={names} onDismiss={() => undefined} />, "zh-TW").includes("有新裝置用你的密碼登入了（Windows · Firefox（d-new），"));
+  assert.ok(draw(<RegistrationList alerts={alerts} names={names} onDismiss={() => undefined} />, "ja").includes("新しいデバイスがあなたのパスワードでサインインしました（Windows · Firefox（d-new）、"));
+});
+
+test("sign-in change alerts format known devices with locale parentheses and fall back to full id or generic device when unnamed", () => {
+  const atMs = Date.UTC(2026, 9, 17, 14, 2);
+  const namedChange = { id: 1, kind: "password_changed" as const, label: null, device: "d-2", atMs };
+  const hostChange = { id: 2, kind: "passkey_added" as const, label: "Work Key", device: "m-1", atMs };
+  const unnamedChange = { id: 3, kind: "password_removed" as const, label: null, device: "d-unnamed123456", atMs };
+  const nullDeviceChange = { id: 4, kind: "password_set" as const, label: null, device: null, atMs };
+  const names = new Map([
+    ["d-2", "Mac · Safari"],
+    ["m-1", "Studio Mac"],
+  ]);
+  const en = draw(<SignInChangeList changes={[namedChange, unnamedChange, nullDeviceChange]} names={names} onDismiss={() => undefined} />);
+  assert.ok(en.includes("from Mac · Safari (d-2)"), en);
+  assert.ok(en.includes("from d-unnamed123456"), en);
+  assert.ok(!en.includes("d-unnamed123456 ()"), "no empty parentheses on unnamed fallback");
+  assert.ok(en.includes("from a device of the account"), en);
+  const zhCNHtml = draw(<SignInChangeList changes={[namedChange, hostChange, unnamedChange, nullDeviceChange]} names={names} onDismiss={() => undefined} />, "zh-CN");
+  assert.ok(zhCNHtml.includes("Mac · Safari（d-2）"), zhCNHtml);
+  assert.ok(zhCNHtml.includes("Studio Mac（m-1）"), zhCNHtml);
+  assert.ok(zhCNHtml.includes("d-unnamed123456"), zhCNHtml);
+  assert.ok(zhCNHtml.includes("账号里的一台设备"), zhCNHtml);
+  const zhTWHtml = draw(<SignInChangeList changes={[namedChange]} names={names} onDismiss={() => undefined} />, "zh-TW");
+  assert.ok(zhTWHtml.includes("Mac · Safari（d-2）"), zhTWHtml);
+  const jaHtml = draw(<SignInChangeList changes={[namedChange]} names={names} onDismiss={() => undefined} />, "ja");
+  assert.ok(jaHtml.includes("Mac · Safari（d-2）"), jaHtml);
 });
 
 test("the /v1/me store: read, updated by the plan message, registrations heard and dismissed for good", async () => {
@@ -384,6 +424,7 @@ test("the /v1/me store: read, updated by the plan message, registrations heard a
 
 test("every new string has its zh-TW and ja", () => {
   for (const key of [
+    "{{name}} ({{id}})",
     "Device limit reached ({{n}} devices): first remove an old device in my devices, on a device already in the account",
     "Offline for {{days}} days: in {{left}} days the cloud offline copy will be deleted ({{plan}} keeps {{retention}} days)",
     "The cloud keeps the last {{days}} days; the {{count}} earlier entries are on the device, readable while it is online",
