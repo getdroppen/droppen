@@ -6,6 +6,7 @@ import { defineConfig, type Plugin, type Rollup } from "vite";
 import { cloudBuild, cloudConfig } from "./build/cloud-mode";
 import { devTools } from "./build/dev-tools";
 import { hubPagesSet, localBoot } from "./build/local-boot";
+import { phosphorTrim } from "./build/phosphor-trim";
 import { pluginFrame } from "./build/plugin-frame";
 import { pluginShared } from "./build/plugin-shared";
 import { fillServiceWorker, type LanguageFiles } from "./build/service-worker";
@@ -58,6 +59,7 @@ const cloud = cloudConfig();
 const ON_DEMAND = [
   "src/features/sessions/session-detail.tsx",
   "src/features/sessions/new-session-view.tsx",
+  "src/features/chat/chat-layout.tsx",
   "src/features/chat/chat-home.tsx",
   "src/features/chat/claude-chat-view.tsx",
   "src/features/chat/api-chat-view.tsx",
@@ -67,7 +69,14 @@ const ON_DEMAND = [
   "src/features/apps/app-view.tsx",
   "src/features/auth/login-view.tsx",
   "src/features/auth/setup-view.tsx",
+  "src/plugins/plugin-route.tsx",
+  "src/plugins/cloud-frame.tsx",
+  "src/plugins/cloud-bridge.ts",
+  "src/lib/connection-log.ts",
+  "src/lib/gateway/link.ts",
+  "src/features/sessions/presets/icons/bub.svg",
   "src/components/markdown.tsx",
+  "react-isokit",
   "react-markdown",
   "remark-gfm",
   "@xterm/",
@@ -90,18 +99,32 @@ const ON_DEMAND = [
  * is fetched without being named here. Named are the exceptions only:
  *
  * - `first`: what a visit most likely opens next from the list the app opens
- *   on, a new session and a session. The rest follow in the order the code
- *   loads them.
- * - `skip`: pages a signed-in visit does not open: the login and the first
- *   account's setup, and the app's first-run guide.
- * - `last`: the terminal itself, which a terminal view loads rather than a
- *   route, after every view: xterm is the largest by far. Math and diagrams
- *   stay on demand: only a message that holds one fetches them.
+ *   on, a new session and a session (and subagents, which follow naturally).
+ * - `skip`: pages a signed-in visit rarely opens immediately — auth/setup,
+ *   first-run guide, heavy settings, secondary navigation tabs, chat, files,
+ *   terminals, screens, apps and plugin pages. TanStack Router's
+ *   `defaultPreload: "intent"` still loads them on hover/touch, and heavy
+ *   optional modules (`xterm-pane`, math, diagrams) load strictly on demand.
  */
 const PREFETCH = {
   first: ["src/features/sessions/new-session-view.tsx", "src/features/sessions/session-detail.tsx"],
-  skip: ["src/features/auth/login-view.tsx", "src/features/auth/setup-view.tsx", "src/features/setup/welcome-view.tsx"],
-  last: ["src/features/terminals/xterm-pane.tsx"],
+  skip: [
+    "src/features/auth/login-view.tsx",
+    "src/features/auth/setup-view.tsx",
+    "src/features/setup/welcome-view.tsx",
+    "src/features/settings/settings-view.tsx",
+    "src/features/stats/stats-view.tsx",
+    "src/features/updates/updates-view.tsx",
+    "src/features/files/files-view.tsx",
+    "src/features/terminals/terminals-view.tsx",
+    "src/features/screens/screen-view.tsx",
+    "src/features/apps/app-view.tsx",
+    "src/features/chat/chat-layout.tsx",
+    "src/features/chat/chat-home.tsx",
+    "src/features/chat/claude-chat-view.tsx",
+    "src/features/chat/api-chat-view.tsx",
+    "src/plugins/plugin-route.tsx",
+  ],
 };
 
 /**
@@ -188,7 +211,7 @@ function languageChunks(bundle: Rollup.OutputBundle, boot: ReadonlySet<string>):
   const out: LanguageFiles = {};
   for (const chunk of Object.values(bundle)) {
     if (chunk.type !== "chunk" || !chunk.isDynamicEntry) continue;
-    const lang = /\/src\/i18n\/lang-([\w-]+)\.ts$/.exec(chunk.facadeModuleId ?? "")?.[1];
+    const lang = /\/src\/i18n\/lang-(?!cloud-|welcome-)([\w-]+)\.ts$/.exec(chunk.facadeModuleId ?? "")?.[1];
     if (!lang) continue;
     const prefix = `assets/lang-${lang}-`;
     if (!chunk.fileName.startsWith(prefix)) throw new Error(`${chunk.fileName}: the ${lang} translations' chunk is not named ${prefix}…`);
@@ -202,7 +225,9 @@ function languageChunks(bundle: Rollup.OutputBundle, boot: ReadonlySet<string>):
     visit(chunk.fileName);
     out[lang] = { prefix: `/${prefix}`, files };
   }
-  const languages = readdirSync(fileURLToPath(new URL("./src/i18n", import.meta.url))).flatMap((file) => /^lang-([\w-]+)\.ts$/.exec(file)?.[1] ?? []);
+  const languages = readdirSync(fileURLToPath(new URL("./src/i18n", import.meta.url))).flatMap(
+    (file) => /^lang-(?!cloud-|welcome-)([\w-]+)\.ts$/.exec(file)?.[1] ?? [],
+  );
   const missing = languages.filter((lang) => !out[lang]);
   if (languages.length === 0 || missing.length > 0) throw new Error(`no chunk for the translations of ${missing.join(", ") || "any language"} (src/i18n/lang-*.ts)`);
   return out;
@@ -228,6 +253,8 @@ export default defineConfig({
     // The sandboxed cloud plugin iframe (`/plugin-frame.html`) and its
     // self-contained runtime bundle (`assets/plugin-frame-runtime-<hash>.js`).
     pluginFrame({ webRoot: fileURLToPath(new URL(".", import.meta.url)) }),
+    // Strip unused Phosphor icon weights and fail build if src/ uses a stripped weight.
+    phosphorTrim(),
     react(),
     tailwindcss(),
     katexWoff2Only(),

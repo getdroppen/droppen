@@ -33,7 +33,7 @@ import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { RowMenu, type RowMenuItem } from "@/components/ui/row-menu";
 import { acpAgentsKey, splitArgs, useAcpAgents, useAcpCheck, type AcpAgentInfo } from "@/features/sessions/acp-agent";
-import { ACP_GLYPH, acpAgentGlyph } from "@/features/sessions/acp-agent-icons";
+import { ACP_GLYPH, acpAgentGlyph, useAcpAgentGlyph, useAcpAgentGlyphs } from "@/features/sessions/acp-agent-icons";
 import { applyPreset, CUSTOM_PRESET, newAgentId, type AcpAgentDraft, type AcpAgentPreset } from "@/features/sessions/acp-agent-presets";
 import { SettingField, SettingsColumn, SettingsHint, SettingsNote } from "@/features/settings/layout";
 import { useApi, useMachine } from "@/lib/machines/context";
@@ -97,6 +97,7 @@ export interface AcpCardActions {
 export function AcpAgentCard({ agent, status, actions }: { agent: AcpAgentInfo; status: AcpStatus; actions: AcpCardActions }) {
   const { t } = useTranslation();
   const ago = useAgo();
+  const glyph = useAcpAgentGlyph(agent.id);
   const items: RowMenuItem[] = [
     { id: `details-${agent.id}`, label: t("details…"), blocked: null, onSelect: () => actions.onOpen(agent.id) },
     { id: `check-${agent.id}`, label: t("check again"), blocked: null, busy: status.kind === "checking", onSelect: () => actions.onCheck(agent.id) },
@@ -107,7 +108,7 @@ export function AcpAgentCard({ agent, status, actions }: { agent: AcpAgentInfo; 
   return (
     <li data-acp-card={agent.id} className="group/card flex min-w-0 flex-col gap-3 border border-border p-3 hover:border-border-strong">
       <div className="flex min-w-0 items-start gap-2">
-        <GlyphIcon glyph={acpAgentGlyph(agent.id)} className="mt-0.5 size-4 text-muted" />
+        <GlyphIcon glyph={glyph} className="mt-0.5 size-4 text-muted" />
         <div className="min-w-0 flex-1">
           <button
             type="button"
@@ -174,6 +175,7 @@ function PresetAvailability({ preset, added }: { preset: AcpAgentPreset; added: 
 /** No agent yet: the presets as one-click starts, then any command. */
 export function AcpEmpty({ presets, onPick }: { presets: readonly AcpAgentPreset[]; onPick: (preset: string) => void }) {
   const { t } = useTranslation();
+  const glyphs = useAcpAgentGlyphs(presets.map((p) => p.id));
   return (
     <div>
       <p className="mb-2 text-[13px] leading-5 text-fg">{t("Start from a known agent, or any command:")}</p>
@@ -186,7 +188,7 @@ export function AcpEmpty({ presets, onPick }: { presets: readonly AcpAgentPreset
               className="group/card flex min-h-[5.5rem] w-full min-w-0 flex-col gap-3 border border-border p-3 text-left hover:border-border-strong"
             >
               <span className="flex min-w-0 items-start gap-2">
-                <GlyphIcon glyph={acpAgentGlyph(preset.id)} className="mt-0.5 size-4 text-muted" />
+                <GlyphIcon glyph={acpAgentGlyph(preset.id, glyphs)} className="mt-0.5 size-4 text-muted" />
                 <span className="min-w-0 flex-1">
                   <span className="block truncate text-[13px] leading-5 font-medium text-fg group-hover/card:underline group-hover/card:underline-offset-2">
                     {preset.name}
@@ -340,11 +342,12 @@ export function AcpDetailsBody({
   onCancelRemove: () => void;
 }) {
   const { t } = useTranslation();
+  const glyph = useAcpAgentGlyph(agent.id);
   const check = "check" in status ? status.check : null;
   return (
     <div data-acp-details={agent.id} className="flex flex-col gap-3">
       <div className="flex items-center gap-2">
-        <GlyphIcon glyph={acpAgentGlyph(agent.id)} className="size-4 text-muted" />
+        <GlyphIcon glyph={glyph} className="size-4 text-muted" />
         <AcpStatusWord status={status} />
       </div>
       <CheckFacts agent={agent} status={status} sessions={sessions} models={models} />
@@ -415,6 +418,7 @@ export function PresetChoices({
   onPick: (preset: string) => void;
 }) {
   const { t } = useTranslation();
+  const glyphs = useAcpAgentGlyphs(presets.map((p) => p.id));
   return (
     <div className="flex flex-col gap-2">
       <SettingsHint>{t("Start from a known agent or any command; every field stays editable.")}</SettingsHint>
@@ -427,7 +431,7 @@ export function PresetChoices({
             onClick={() => onPick(preset?.id ?? CUSTOM_PRESET)}
             className="relative -mt-px flex min-h-12 w-full min-w-0 items-center gap-2.5 border border-border bg-bg px-2.5 py-2 text-left first:mt-0 hover:bg-hover"
           >
-            <GlyphIcon glyph={preset ? acpAgentGlyph(preset.id) : ACP_GLYPH} className="size-4 text-muted" />
+            <GlyphIcon glyph={preset ? acpAgentGlyph(preset.id, glyphs) : ACP_GLYPH} className="size-4 text-muted" />
             <span className="min-w-0 flex-1">
               <span className="block truncate text-[13px] leading-5 font-medium text-fg">{preset ? preset.name : t("custom command")}</span>
               <span className="block truncate font-mono text-2xs leading-4 text-faint">

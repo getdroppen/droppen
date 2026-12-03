@@ -8,7 +8,6 @@ export const welcomeZhCN: Record<string, string> = {
   "What you've done is kept. Continue from the bar above the session list, or from Settings → General → Setup.": "已经做的都会保留。可以从会话列表上方的提示条，或 设置 → 通用 → 设置引导 继续。", // shell.laterHint
   "Skip this step": "跳过这一步", // shell.skipStep
   "Back": "上一步", // shell.back
-  "Continue": "继续", // shell.continue
   "Step {{n}} of 4": "第 {{n}} 步，共 4 步", // shell.stepOf
   "AI tools": "AI 工具", // shell.step.tools
   "Where to use it": "在哪里用", // shell.step.where
@@ -19,7 +18,6 @@ export const welcomeZhCN: Record<string, string> = {
   "Offline. Installing, signing in and Droppen need the internet; everything else works.": "现在没有联网：安装、登录和 Droppen 需要联网，其他都能用。", // shell.offline
   "Language": "语言", // shell.language
   // Welcome (A.2)
-  "Droppen for Mac": "Droppen · Mac 版", // welcome.kicker
   "Droppen for Linux": "Droppen · Linux 版",
   "Droppen is running on this device.": "Droppen 已经在这台设备上运行了。", // welcome.title
   "About three minutes to put it to work: get Claude Code or Codex ready, decide where you'll use it, then start your first session. Skip anything you like; all of it can be changed later in Settings.": "花 3 分钟左右把它用起来：准备好 Claude Code 或 Codex，决定在哪里用，然后开始第一个会话。哪一步都可以跳过，之后都能在「设置」里改。", // welcome.body
@@ -72,7 +70,6 @@ export const welcomeZhCN: Record<string, string> = {
   "Run it here": "在这里运行", // tools.runHere
   "Copy command": "复制命令", // tools.copyCommand
   "Copied": "已复制", // tools.copied
-  "Cancel": "取消", // tools.cancel
   "Official guide": "官方说明", // tools.guide
   "Installing Claude Code. It keeps going if you leave this step.": "正在安装 Claude Code，离开这一步也会继续。", // tools.installing.claude
   "Installing Codex. It keeps going if you leave this step.": "正在安装 Codex，离开这一步也会继续。", // tools.installing.codex
@@ -80,10 +77,8 @@ export const welcomeZhCN: Record<string, string> = {
   "Terminal · on this device": "终端 · 在这台设备上", // tools.terminal
   "F6 moves between the terminal and the buttons": "按 F6 在终端和按钮之间切换", // tools.f6
   "The install didn't finish (exit code 1): couldn't reach claude.ai. Check the connection and try again, or run the command in your own Terminal.": "安装没有完成（退出码 1）：连不上 claude.ai。检查网络后重试，或者在你自己的终端里运行这条命令。", // tools.failed.claude
-  "Try again": "重试", // tools.retry
   "Installed. Sign in once and Droppen can start Claude Code sessions. Your browser opens; sign in with your Claude account.": "已经装好。登录一次，Droppen 就能启动 Claude Code 会话。会打开浏览器，用你的 Claude 账号登录。", // tools.signedOut.claude
   "Installed. Sign in once and Droppen can start Codex sessions. Your browser opens; sign in with ChatGPT.": "已经装好。登录一次，Droppen 就能启动 Codex 会话。会打开浏览器，用 ChatGPT 登录。", // tools.signedOut.codex
-  "Sign in": "登录", // tools.signIn
   "Use an Anthropic Console account instead": "改用 Anthropic Console 账号", // tools.signIn.console
   "Use an OpenAI API key instead": "改用 OpenAI API key", // tools.signIn.apiKey
   "Finish signing in in your browser, then come back. Droppen notices by itself.": "在浏览器里完成登录，然后回到这里——Droppen 会自己发现。", // tools.signingIn
@@ -99,7 +94,6 @@ export const welcomeZhCN: Record<string, string> = {
   "Quota shows up after the first session.": "第一次会话之后会显示额度。", // tools.q.later
   "Use a different account": "换个账号", // tools.switch
   "Claude Code {{v}} is too old for Droppen; it needs {{min}} or later.": "Claude Code {{v}} 太旧了，Droppen 需要 {{min}} 或更新的版本。", // tools.tooOld
-  "Update": "更新", // tools.update
   "Droppen couldn't read your Terminal's settings in time (over 5 s), so a copy installed with nvm, volta or similar may be hiding. Look again, or show Droppen where it is.": "没能及时读到你终端的设置（超过 5 秒），用 nvm、volta 等装的可能没被找到。再找一次，或者告诉 Droppen 它在哪里。", // tools.notFound
   "Look again (wait longer)": "再找一次（多等一会儿）", // tools.lookAgain
   "Show where it is…": "指定位置…", // tools.choosePath
@@ -131,9 +125,7 @@ export const welcomeZhCN: Record<string, string> = {
   "Where will you use Droppen?": "你会在哪里用 Droppen？", // where.title
   "Droppen runs on this device either way. This only decides what else can reach it, and you can change it any time in Settings.": "不管选哪个，Droppen 都在这台设备上运行；这里只决定还有什么能连到它，随时可以在「设置」里改。", // where.body
   "On my phone and other devices too": "在手机和其他设备上也能用", // where.droppen.title
-  "Sign in to Droppen": "登录 Droppen", // where.droppen.action
   "Open droppen.app on your phone or any other device and carry on with this device's sessions. Content is end-to-end encrypted; droppen.app can't read it. Your browser opens to sign in or create an account.": "在手机或其他设备上打开 droppen.app，接着用这台设备上的会话。内容端到端加密，droppen.app 看不到。会打开浏览器登录或注册。", // where.droppen.body
-  "Recommended": "推荐", // where.recommended
   "Only on this device": "只在这台设备上用", // where.local.title
   "Skip": "跳过", // where.local.action
   "Everything works without an account. Nothing leaves this device except what Claude Code and Codex send to their own services.": "不需要账号，一切照常。除了 Claude Code 和 Codex 发给它们自己服务的内容，什么都不离开这台设备。", // where.local.body
@@ -147,8 +139,6 @@ export const welcomeZhCN: Record<string, string> = {
   "Set the password": "设置密码", // where.go.lan
   "Change it later in Settings → Access.": "之后在 设置 → 访问 里改。", // where.changeLater
   "droppen.app needs the internet. Choose “Only on this device” for now; sign in later from Settings → Access → Droppen.": "登录 droppen.app 需要联网。先选「只在这台设备上用」，之后在 设置 → 访问 → Droppen 里登录。", // where.offline
-  "Continue in your browser": "在浏览器里继续", // where.wait.title
-  "Sign in to droppen.app, or create an account.": "登录 droppen.app，或者注册一个账号。", // where.wait.1
   "Check that the fingerprint there matches this one, then choose Allow.": "核对那边显示的指纹和这里一致，然后点「同意」。", // where.wait.2
   "Come back here. This Mac joins your account by itself.": "回到这里，这台 Mac 会自己加入你的账号。", // where.wait.3
   "Fingerprint": "指纹", // where.fingerprint
@@ -187,7 +177,6 @@ export const welcomeZhCN: Record<string, string> = {
   "~/Droppen/first-session: empty, safe to experiment in.": "~/Droppen/first-session：空的，随便试。", // first.practice.body
   "Choose another folder…": "选择其他文件夹…", // first.other
   "Folders in Documents, Desktop or Downloads: macOS asks once whether Droppen may open them. Choose Allow.": "选「文稿」「桌面」「下载」里的文件夹时，macOS 会问一次是否允许 Droppen 打开——选「允许」。", // first.tcc
-  "{{n}} sessions": "{{n}} 个会话", // first.sessions
   "Run with": "用哪个工具", // first.agent
   "First message": "第一条消息", // first.prompt
   "Explain this project: what it does and how to run it. Don't change any files yet.": "介绍一下这个项目：它是做什么的、怎么运行。先不要修改任何文件。", // first.p.repo1
@@ -199,11 +188,9 @@ export const welcomeZhCN: Record<string, string> = {
   // Step 04 · Finishing up (A.6)
   "04 · Finishing up": "04 · 收尾", // wrap.kicker
   "A few last things": "最后几件小事", // wrap.title
-  "Start Droppen at login": "登录时启动 Droppen", // wrap.login
   "So sessions, your phone and scheduled tasks can reach this device after a restart. Droppen lives in the menu bar; closing the window doesn't stop it.": "这样重启之后，会话、手机和定时任务也能连到这台设备。Droppen 待在菜单栏里，关掉窗口不会停止它。", // wrap.login.body
   "So sessions, your phone and scheduled tasks can reach this device after a restart. Droppen lives in the system tray; closing the window doesn't stop it.": "这样重启之后，会话、手机和定时任务也能连到这台设备。Droppen 待在系统托盘里，关掉窗口不会停止它。",
   "So sessions, your phone and scheduled tasks can reach this device after a restart. Closing the window quits Droppen; start it again from the app launcher.": "这样重启之后，会话、手机和定时任务也能连到这台设备。关掉窗口会退出 Droppen；需要时从应用启动器重新打开。", // wrap.login.body, no tray host
-  "Move Droppen to Applications first.": "先把 Droppen 移到「应用程序」。", // wrap.login.move
   "Notifications": "通知", // wrap.notif
   "A macOS notification when a session finishes or asks you something.": "会话做完或在问你时，发一条 macOS 通知。", // wrap.notif.body
   "Allow notifications": "允许通知", // wrap.notif.allow
@@ -220,14 +207,6 @@ export const welcomeZhCN: Record<string, string> = {
   "Run this again from Settings → General → Setup.": "可以从 设置 → 通用 → 设置引导 再运行一次。", // wrap.rerun
   // After the guide: landing, resume bar, Settings (A.7)
   "Press Send when you're ready. Model, effort and permission are in the row below.": "准备好就按发送。模型、思考强度和权限在下面那一行。", // after.landed
-  "Setup: {{n}} steps left": "设置还差 {{n}} 步", // after.resume
-  "Setup: 1 step left": "设置还差 1 步", // after.resume, one step (new)
-  "Don't remind me": "不再提醒", // after.resume.off
-  "No AI tool is ready on this device yet.": "这台设备上还没有可用的 AI 工具。", // after.noTool
-  "Get one ready": "去准备", // after.noTool.go
-  "Setup": "设置引导", // after.settings.title
-  "Check Claude Code and Codex, change where you use Droppen, pick a first folder again.": "检查 Claude Code 和 Codex，改在哪里用，重新选第一个文件夹。", // after.settings.body
-  "Run setup again": "重新运行", // after.settings.rerun
   "Claude Code is signed in. You can go back to Droppen.": "Claude Code 已登录，可以回到 Droppen 了。", // after.signedInToast
   // Step 02 · Where to use it (A.4)
   "This device stays in your Droppen account. To take it out, use Settings → Access → Droppen.": "这台设备仍在你的 Droppen 账号里。要把它移出，请到 设置 → 访问 → Droppen。", // where.local.stays (as built)
@@ -237,7 +216,6 @@ export const welcomeZhCN: Record<string, string> = {
   "Turn it on or off any time from the Droppen icon in the system tray or in Settings → Desktop app.": "随时可以在系统托盘的 Droppen 图标或 设置 → 桌面 App 里打开或关闭。",
   "Turn it on or off any time in Settings → Desktop app.": "随时可以在 设置 → 桌面 App 里打开或关闭。", // wrap.login, no tray host
   // Step 01 · AI tools, as built: the states, forms and failures the copy table leaves to the implementation
-  "Close": "关闭",
   "macOS opened Apple's installer. Finish it there, then check again.": "macOS 已打开 Apple 的安装程序。在那里装完，再回来检查一次。",
   "Check again": "再检查一次",
   "Added to Droppen as “{{label}}”.": "已作为「{{label}}」加到 Droppen。",

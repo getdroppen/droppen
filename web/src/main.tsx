@@ -28,7 +28,7 @@ import "./lib/install";
 import { startKbNative } from "./lib/kb-native";
 import { startLocalOpen } from "./lib/auth";
 import { registerSw } from "./lib/sw-register";
-import { rootInLanguage } from "./i18n";
+import { loadLanguageBundle, rootInLanguage } from "./i18n";
 import { ICON_CONTEXT } from "./lib/icon";
 import "./index.css";
 
@@ -66,7 +66,7 @@ startBadgeSync();
 // way while the hub's hosts are read. Until a page's chunk is there, the page
 // stays as blank as it is before any script runs; when it does not come, the
 // page reloads once, then says so (`app/page-load.tsx`).
-const hubPages = () => import("./hub-pages");
+const hubPages = () => Promise.all([import("./hub-pages"), loadLanguageBundle("cloud")]).then(([mod]) => mod);
 const siteApp = () => import("./features/landing/site-app");
 const returning = !isCloud() && isReturnPath(location.pathname);
 if (!isCloud() && !returning) {

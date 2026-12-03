@@ -7,7 +7,7 @@ import { dirname, join } from "node:path";
 import test from "node:test";
 import { build, type Rollup } from "vite";
 import { VIEW_FILES, viewPrefetch, type ViewPrefetchOptions } from "../build/view-prefetch.js";
-import { fetchViews } from "../src/app/view-prefetch.js";
+import { fetchViews, PREFETCH_CONCURRENCY } from "../src/app/view-prefetch.js";
 
 /** A small app in a temporary directory, built with the plugin: `files` are its sources under `src/`. */
 async function buildApp(files: Record<string, string>, options: ViewPrefetchOptions = {}) {
@@ -161,4 +161,19 @@ test("a view whose fetch fails ends the run: the rest load when they are opened"
   for (let i = 0; i < 3; i++) await finish();
   await run;
   assert.deepEqual(events, ["idle", "fetch /assets/new-session.js", "idle", "fetch /assets/session.js"]);
+});
+
+test("a view with many files bounds concurrent fetches to PREFETCH_CONCURRENCY", async () => {
+  const files = Array.from({ length: 10 }, (_, i) => `/assets/chunk-${i}.js`);
+  const { io, pending, flush, finish } = harness();
+  const run = fetchViews([files], io);
+  await flush();
+  assert.equal(pending.size, PREFETCH_CONCURRENCY, "at most PREFETCH_CONCURRENCY requests in flight at once");
+  let maxSeen = pending.size;
+  while (pending.size > 0) {
+    await finish();
+    if (pending.size > maxSeen) maxSeen = pending.size;
+  }
+  await run;
+  assert.equal(maxSeen, PREFETCH_CONCURRENCY);
 });

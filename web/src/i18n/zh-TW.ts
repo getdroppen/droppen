@@ -1105,4 +1105,18 @@ export const zhTW: Record<string, string> = {
   "contains a rejected tool call": "包含被拒絕的工具呼叫",
   "{{n}} failed": "{{n}} 失敗",
   "{{n}} rejected": "{{n}} 拒絕",
+  // Shared UI keys moved from on-demand welcome and cloud bundles.
+  "Close": "關閉",
+  "Cancel": "取消", // tools.cancel
+  "Try again": "重試", // tools.retry
+  "{{n}} sessions": "{{n}} 個工作階段", // first.sessions
+  "Sign in": "登入", // tools.signIn
+  "Update": "更新", // tools.update
+  "Droppen for Mac": "Droppen · Mac 版", // welcome.kicker
+  "Recommended": "推薦", // where.recommended
+  "removed": "已移除",
+  "more actions": "更多操作",
+  "automatic": "自動",
+  "name": "名稱",
+  "hostname": "主機名稱",
 };

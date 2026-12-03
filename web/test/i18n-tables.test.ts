@@ -15,7 +15,13 @@ import { cloudDevicesJa, cloudDevicesZhCN, cloudDevicesZhTW } from "../src/i18n/
 import { crossDeviceJa, crossDeviceZhCN, crossDeviceZhTW } from "../src/i18n/cross-device.js";
 import { hostsJa, hostsZhCN, hostsZhTW } from "../src/i18n/hosts.js";
 import { ja } from "../src/i18n/ja.js";
+import langCloudJa from "../src/i18n/lang-cloud-ja.js";
+import langCloudZhCN from "../src/i18n/lang-cloud-zh-CN.js";
+import langCloudZhTW from "../src/i18n/lang-cloud-zh-TW.js";
 import langJa from "../src/i18n/lang-ja.js";
+import langWelcomeJa from "../src/i18n/lang-welcome-ja.js";
+import langWelcomeZhCN from "../src/i18n/lang-welcome-zh-CN.js";
+import langWelcomeZhTW from "../src/i18n/lang-welcome-zh-TW.js";
 import langZhCN from "../src/i18n/lang-zh-CN.js";
 import langZhTW from "../src/i18n/lang-zh-TW.js";
 import { linkJa, linkZhCN, linkZhTW } from "../src/i18n/link.js";
@@ -73,7 +79,11 @@ const TABLES: Record<"zh-CN" | "zh-TW" | "ja", Record<string, Table>> = {
   },
 };
 
-const CHUNKS = { "zh-CN": langZhCN, "zh-TW": langZhTW, ja: langJa } as const;
+const CHUNKS = {
+  "zh-CN": [langZhCN, langCloudZhCN, langWelcomeZhCN],
+  "zh-TW": [langZhTW, langCloudZhTW, langWelcomeZhTW],
+  ja: [langJa, langCloudJa, langWelcomeJa],
+} as const;
 
 test("no key is defined by two translation tables", () => {
   const said: string[] = [];
@@ -90,10 +100,20 @@ test("no key is defined by two translation tables", () => {
   assert.deepEqual(said, []);
 });
 
-test("the tables listed are exactly the ones each language chunk merges", () => {
+test("the tables listed are exactly the ones each language's boot and on-demand chunks merge, with no overlap", () => {
   for (const [lang, tables] of Object.entries(TABLES)) {
     const union = new Set(Object.values(tables).flatMap((table) => Object.keys(table)));
-    assert.deepEqual([...union].sort(), Object.keys(CHUNKS[lang as keyof typeof CHUNKS]).sort(), lang);
+    const chunks = CHUNKS[lang as keyof typeof CHUNKS];
+    const seen = new Set<string>();
+    const dupes: string[] = [];
+    for (const chunk of chunks) {
+      for (const key of Object.keys(chunk)) {
+        if (seen.has(key)) dupes.push(key);
+        seen.add(key);
+      }
+    }
+    assert.deepEqual(dupes, [], `${lang} has no duplicate keys across split chunks`);
+    assert.deepEqual([...union].sort(), [...seen].sort(), lang);
   }
 });
 

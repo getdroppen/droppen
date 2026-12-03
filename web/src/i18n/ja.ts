@@ -1106,4 +1106,18 @@ export const ja: Record<string, string> = {
   "contains a rejected tool call": "拒否されたツール呼び出しを含みます",
   "{{n}} failed": "{{n}} 件失敗",
   "{{n}} rejected": "{{n}} 件拒否",
+  // Shared UI keys moved from on-demand welcome and cloud bundles.
+  "Close": "閉じる",
+  "Cancel": "キャンセル", // tools.cancel
+  "Try again": "再試行", // tools.retry
+  "{{n}} sessions": "{{n}} 件のセッション", // first.sessions
+  "Sign in": "ログイン", // tools.signIn
+  "Update": "アップデート", // tools.update
+  "Droppen for Mac": "Droppen for Mac", // welcome.kicker
+  "Recommended": "おすすめ", // where.recommended
+  "removed": "削除済み",
+  "more actions": "その他の操作",
+  "automatic": "自動",
+  "name": "名前",
+  "hostname": "ホスト名",
 };

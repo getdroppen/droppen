@@ -10,14 +10,18 @@ export { matchLanguage, pickLanguage, type Language } from "./match";
 /**
  * Translation keys ARE the English source strings, so English needs no
  * resource file and a missing translation falls back to readable English.
- * Every other language is a chunk of its own (`lang-*.ts`), fetched when the
- * page first shows it: an English page downloads none of them, any other
- * page its own alone. So every table is a file of one language
- * (`cloud-devices.ja.ts`; a file two languages share would be a chunk both
- * download), and `cloud-devices.ts` and the like name a feature's three for
- * the tests.
+ * Every other language has a slim boot chunk (`lang-*.ts`) fetched when the
+ * page first shows it, plus on-demand feature bundles (`lang-cloud-*.ts`,
+ * `lang-welcome-*.ts`) fetched only when cloud mode or `/welcome` runs: an
+ * English page downloads none of them, and a local page downloads only its
+ * own boot chunk. Every table is a file of one language (`cloud-devices.ja.ts`;
+ * a file two languages share would be a chunk both download), and
+ * `cloud-devices.ts` and the like name a feature's three for the tests.
  */
 export type LanguagePref = "auto" | Language;
+
+/** On-demand translation bundles loaded only when their surface opens. */
+export type LanguageBundle = "cloud" | "welcome";
 
 /** The four, each named in its own script, as the language menus list them. */
 export const LANGUAGE_NAMES: readonly { id: Language; label: string }[] = [
@@ -66,14 +70,32 @@ function setDocumentLanguage(lang: string): void {
   if (typeof document !== "undefined" && document.documentElement) document.documentElement.lang = lang;
 }
 
-const loader = languageLoader(i18n, {
-  "zh-CN": () => import("./lang-zh-CN"),
-  "zh-TW": () => import("./lang-zh-TW"),
-  ja: () => import("./lang-ja"),
-});
+const loader = languageLoader<LanguageBundle>(
+  i18n,
+  {
+    "zh-CN": () => import("./lang-zh-CN"),
+    "zh-TW": () => import("./lang-zh-TW"),
+    ja: () => import("./lang-ja"),
+  },
+  {
+    cloud: {
+      "zh-CN": () => import("./lang-cloud-zh-CN"),
+      "zh-TW": () => import("./lang-cloud-zh-TW"),
+      ja: () => import("./lang-cloud-ja"),
+    },
+    welcome: {
+      "zh-CN": () => import("./lang-welcome-zh-CN"),
+      "zh-TW": () => import("./lang-welcome-zh-TW"),
+      ja: () => import("./lang-welcome-ja"),
+    },
+  },
+);
 
-/** `lang`'s translations into i18next, fetched once (see `LanguageLoader.load`). */
+/** `lang`'s boot translations into i18next, fetched once (see `LanguageLoader.load`). */
 export const loadLanguage = loader.load;
+
+/** Load an on-demand feature translation bundle (`cloud`, `welcome`) for the active language (or `lang`). */
+export const loadLanguageBundle = loader.loadBundle;
 
 /** Settles once the language asked for last shows, or could not be loaded. */
 export const languageShown = loader.shown;
@@ -95,11 +117,9 @@ export function applyLanguage(pref: LanguagePref): Promise<void> {
 
 /**
  * How long main.tsx's first frame waits for the reader's translations before
- * it is drawn in English, to change language when they come. The largest
- * chunk (ja: 290 kB as the local server sends it, uncompressed) takes about
- * 1.6 s on Slow 4G (1.6 Mbps, 150 ms round trips); 3 s leaves that link its
- * language first, and bounds the blank page a stalled request would
- * otherwise leave for good.
+ * it is drawn in English, to change language when they come. 3 s leaves slow
+ * mobile links their language first, and bounds the blank page a stalled
+ * request would otherwise leave for good.
  */
 const FIRST_FRAME_WAIT_MS = 3_000;
 

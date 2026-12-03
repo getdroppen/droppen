@@ -8,19 +8,20 @@
 import { localize } from "@droppen/plugin-sdk";
 import { Link, useParams, useRouterState } from "@tanstack/react-router";
 import { PuzzlePieceIcon } from "@phosphor-icons/react";
-import { useMemo } from "react";
+import { lazy, Suspense, useMemo } from "react";
 import { useTranslation } from "react-i18next";
 import { Spinner } from "@/components/ui/spinner";
 import { cn } from "@/lib/cn";
 import { isCloud } from "@/lib/hub/config";
 import { useHoldMachine, useInfoOf, useMachine } from "@/lib/machines/context";
 import { PluginBoundary } from "./boundary";
-import { CloudPluginFrame } from "./cloud-frame";
 import { hostLocale } from "./host";
 import { ReloadNotice } from "./reload-notice";
 import { useMachinePlugins, usePluginRegistry } from "./registry";
 import type { PluginStatus } from "./types";
 import { matchRoute } from "./routing";
+
+const CloudPluginFrame = lazy(() => import("./cloud-frame").then((m) => ({ default: m.CloudPluginFrame })));
 
 /**
  * A plugin page that cannot be shown, and why. `hint` says what to do about
@@ -191,12 +192,14 @@ function CloudPluginRoute() {
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col" data-plugin={id}>
       <PluginNotices status={status} />
-      <CloudPluginFrame
-        machine={machine}
-        status={status}
-        mode="route"
-        route={{ subpath, search: searchStr }}
-      />
+      <Suspense fallback={<Spinner className="flex-1" />}>
+        <CloudPluginFrame
+          machine={machine}
+          status={status}
+          mode="route"
+          route={{ subpath, search: searchStr }}
+        />
+      </Suspense>
     </div>
   );
 }

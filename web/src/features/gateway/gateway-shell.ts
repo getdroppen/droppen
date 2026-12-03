@@ -259,3 +259,25 @@ export function startGatewayShell(link: GatewayLink, opts: GatewayShellOptions):
   shell.start();
   return shell;
 }
+
+/**
+ * Construct the `GatewayLink`, bind `onBye`, and start the gateway shell.
+ * Lives in this lazy chunk so `gateway-boot.tsx` never statically pulls
+ * `GatewayLink` or `connection-log.ts` into the local boot bundle.
+ */
+export function bootGatewayShell(opts: {
+  socketUrl: () => Promise<string>;
+  openSocket: (url: string) => ReturnType<Transport["openSocket"]>;
+  onTrouble: () => void;
+  onBye: () => void;
+  user: string | null;
+}): () => void {
+  const link = new GatewayLink({
+    socketUrl: opts.socketUrl,
+    openSocket: opts.openSocket,
+    onTrouble: opts.onTrouble,
+  });
+  const offBye = link.onBye(opts.onBye);
+  startGatewayShell(link, { user: opts.user });
+  return offBye;
+}

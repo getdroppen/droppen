@@ -16,6 +16,7 @@ import {
 } from "./session-feed-state.js";
 import { createDraftStore, thinkingOf, type DraftStore } from "./stream-draft.js";
 import { isSessionSource } from "./new-session-flow";
+import { OPENING_ITEMS } from "./feed-constants.js";
 import { connLog } from "../../lib/connection-log.js";
 
 /*
@@ -191,7 +192,7 @@ export interface FeedOpen {
  * wait. Earlier ones are a `history` page away, which scrolling up or a search
  * fetches anyway.
  */
-export const OPENING_ITEMS = 100;
+export { OPENING_ITEMS };
 
 /** How long a feed waits for its device copy before connecting without it. */
 export const HYDRATE_WAIT_MS = 300;

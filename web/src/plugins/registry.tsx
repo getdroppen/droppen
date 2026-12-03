@@ -26,7 +26,7 @@ import { mq } from "@/lib/machines/query";
 import { apiFor, isOpen } from "@/lib/machines/registry";
 import { activatePlugin, activationKey, type Activation, type PluginSource } from "./activation";
 import { pluginAlias } from "./aliases";
-import { activateCloudPlugin, type CloudActivation } from "./cloud-frame";
+import type { CloudActivation } from "./cloud-frame";
 import { ConfirmHost } from "./confirm";
 import { pluginEventsFor } from "./events";
 import type { SerializedContributions } from "./frame/protocol";
@@ -259,11 +259,13 @@ export function useMachinePlugins(machine: MachineKey): CloudPluginRegistry {
     if (!live) return;
     let mounted = true;
     for (const status of running) {
-      void activateCloudPlugin(machine, status).then((result) => {
-        if (!mounted) return;
-        const key = activationKey(status);
-        setResults((old) => (old[key] === result ? old : { ...old, [key]: result }));
-      });
+      void import("./cloud-frame")
+        .then(({ activateCloudPlugin }) => activateCloudPlugin(machine, status))
+        .then((result) => {
+          if (!mounted) return;
+          const key = activationKey(status);
+          setResults((old) => (old[key] === result ? old : { ...old, [key]: result }));
+        });
     }
     return () => {
       mounted = false;

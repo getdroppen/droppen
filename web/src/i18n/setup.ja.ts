@@ -52,4 +52,19 @@ export const setupJa: Record<string, string> = {
   "The setup code is needed now. `{{command}} setup-code` on this device shows it, or run `{{command}} open` there again.":
     "セットアップコードが必要になりました。このデバイスで `{{command}} setup-code` を実行すると表示されます。または、そこでもう一度 `{{command}} open` を実行してください。",
   "That name belongs to the Droppen app's own account on this device. Pick another.": "その名前は、このデバイス上の Droppen アプリ自身のアカウントが使っています。別の名前にしてください。",
+  // Setup bars, settings, desktop-app and sign-in handoff keys shared outside /welcome.
+  "No AI tool is ready on this device yet.": "このデバイスにはまだ使える AI ツールがありません。", // after.noTool
+  "Setup: 1 step left": "セットアップ：残り 1 ステップ", // after.resume, one step (new)
+  "Setup: {{n}} steps left": "セットアップ：残り {{n}} ステップ", // after.resume
+  "Continue": "続ける", // shell.continue
+  "Get one ready": "準備する", // after.noTool.go
+  "Don't remind me": "今後表示しない", // after.resume.off
+  "Setup": "セットアップ", // after.settings.title
+  "Check Claude Code and Codex, change where you use Droppen, pick a first folder again.": "Claude Code と Codex の確認、使う場所の変更、最初のフォルダの選び直し。", // after.settings.body
+  "Run setup again": "もう一度実行", // after.settings.rerun
+  "Start Droppen at login": "ログイン時に Droppen を起動", // wrap.login
+  "Move Droppen to Applications first.": "先に Droppen を「アプリケーション」に移動してください。", // wrap.login.move
+  "Continue in your browser": "ブラウザで続けてください", // where.wait.title
+  "Sign in to droppen.app, or create an account.": "droppen.app にサインインするか、アカウントを作成します。", // where.wait.1: the app's own wording
+  "Sign in to Droppen": "Droppen にサインイン", // where.droppen.action
 };

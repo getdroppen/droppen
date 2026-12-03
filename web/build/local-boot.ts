@@ -58,6 +58,8 @@ const CLOUD_CODE: [pattern: RegExp, what: string][] = [
   [/\/src\/components\/ui\/(?:accordion|card|sheet|table)\.tsx$/, "the public pages' kit"],
   [/\/src\/(?:features\/move\/|lib\/move\/(?!types\.ts$))/, "the browser key move"],
   [/\/src\/features\/hosts\//, "the hub origin's move notice"],
+  [/\/src\/plugins\/(?:cloud-frame\.tsx|cloud-bridge\.ts)$/, "cloud mode's plugin frame"],
+  [/\/src\/i18n\/(?:lang-cloud-|cloud-devices|sign-out|hosts|move)/, "cloud mode's translations"],
 ];
 
 /** What of cloud mode `id` is when the local app's boot may not hold it, else `null`. */

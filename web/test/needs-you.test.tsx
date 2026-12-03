@@ -53,7 +53,7 @@ type SessionSummary = components["schemas"]["SessionSummary"];
 
 const i18n = makeI18n({
   lng: "en",
-  resources: { en: { translation: {} }, "zh-CN": { translation: { ...cloudDevicesZhCN, ...zhCN } } },
+  resources: { en: { translation: {} }, "zh-CN": { translation: { ...crossDeviceZhCN, ...cloudDevicesZhCN, ...zhCN } } },
   keySeparator: false,
   nsSeparator: false
 });
