@@ -137,12 +137,11 @@ impl Invocation {
         self.home.path().join("data")
     }
 
-    /// `argv` run to its end within [`ANSWER_WITHIN`], or killed and failed: for a command that
+    /// `argv` run to its end within [`ANSWER_WITHIN`], or stopped and failed: for a command that
     /// answers and exits, which a regression could keep running forever. Its output goes to files,
     /// so a loop cannot block on a full pipe either, and it stays in this test's process group, so
-    /// a runner that ends the test ends it too. A child an `up` run here started would not be
-    /// ended with it (each takes a group of its own), but no command run here should start one,
-    /// and what a regression would start (a help, a version, a usage error) exits by itself.
+    /// a runner that ends the test ends it too. A server an `up` run here started takes a group of
+    /// its own, so at the deadline [`stop_supervisor`] ends it along with `up`.
     fn run_bounded(&self, argv: &[&str]) -> (i32, String, String) {
         let (out, err) = (self.home.path().join("bounded.out"), self.home.path().join("bounded.err"));
         let mut child = self
@@ -158,8 +157,7 @@ impl Invocation {
                 break status;
             }
             if Instant::now() > deadline {
-                let _ = child.kill();
-                let _ = child.wait();
+                stop_supervisor(&mut child, self.home.path());
                 panic!("{argv:?} was still running after {ANSWER_WITHIN:?}: {}", std::fs::read_to_string(&err).unwrap_or_default());
             }
             std::thread::sleep(Duration::from_millis(50));
@@ -167,6 +165,51 @@ impl Invocation {
         let read = |path| std::fs::read_to_string(path).expect("output file");
         (status.code().expect("a normal exit, not a signal"), read(&out), read(&err))
     }
+}
+
+/// How long a supervisor that is asked to stop gets to stop its server and exit.
+const STOP_WITHIN: Duration = Duration::from_secs(10);
+
+/// Stop `up` and the server it supervises, which sits in a process group of its own. First a
+/// SIGTERM, which `up` passes on to its server, waiting for it before it exits; given
+/// [`STOP_WITHIN`]. Then a SIGKILL, to `up` and to the group of every child it still has, taken
+/// before `up` goes, wherever the server was started from. Last, any server binary still running
+/// from a path under `home` ([`common::kill_shims_serving`]).
+fn stop_supervisor(up: &mut std::process::Child, home: &Path) {
+    // SAFETY: a signal to the child this test started and has not reaped, so its pid is still its
+    // own.
+    unsafe { libc::kill(up.id() as libc::pid_t, libc::SIGTERM) };
+    let deadline = Instant::now() + STOP_WITHIN;
+    while up.try_wait().ok().flatten().is_none() {
+        if Instant::now() > deadline {
+            let children: Vec<_> = children_of(up.id()).into_iter().map(|pid| (pid, droppen_base::procs::start_token(pid))).collect();
+            let _ = up.kill();
+            let _ = up.wait();
+            for (pid, token) in children {
+                common::kill_group_of(pid, token.as_deref());
+            }
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    common::kill_shims_serving(home);
+}
+
+/// The pids whose parent is `pid`, as `ps` lists them now.
+fn children_of(pid: u32) -> Vec<u32> {
+    let Ok(output) = Command::new("/bin/ps").args(["-A", "-o", "pid=,ppid="]).output() else {
+        return Vec::new();
+    };
+    String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .filter_map(|line| {
+            let mut words = line.split_whitespace().map(|word| word.parse::<u32>().ok());
+            match (words.next().flatten(), words.next().flatten()) {
+                (Some(child), Some(parent)) if parent == pid => Some(child),
+                _ => None,
+            }
+        })
+        .collect()
 }
 
 /// A child that leads a process group of its own, ended with its group when this is dropped: when
