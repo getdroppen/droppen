@@ -96,6 +96,7 @@ import { mountAcpPermission } from "./acp-permission";
 import { mountDesktopApp } from "./desktop-app";
 import { mountQuota } from "./quota";
 import { mountSessionList } from "./session-list";
+import { mountSearchLazyFold } from "./search-lazy-fold";
 import { mountCrossSession } from "./cross-session";
 import { mountToolUse } from "./tool-use";
 import { mountUpdates } from "./updates";
@@ -1530,6 +1531,8 @@ if (fixture === "new-chat") {
   await mountAcpPermission(query);
 } else if (fixture === "session-list") {
   await mountSessionList();
+} else if (fixture === "search-lazy-fold") {
+  await mountSearchLazyFold();
 } else if (fixture === "tool-use") {
   await mountToolUse(query);
 } else if (fixture === "cross-session") {

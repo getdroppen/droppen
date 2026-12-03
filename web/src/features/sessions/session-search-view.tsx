@@ -710,7 +710,10 @@ export function useSessionSearch(host: SearchHost): SessionSearch {
 
   // ---------------------------------------------------------------- the jump
 
-  /** Scroll to the jump's row and flash it; false when there is no row to land on. */
+  /** Keys that scroll the transcript when pressed outside an editable input. */
+const SCROLL_KEYS = new Set(["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", " "]);
+
+/** Scroll to the jump's row and flash it; false when there is no row to land on. */
   const land = useCallback(
     (jump: Jump): boolean => {
       clearLandPending();
@@ -723,19 +726,23 @@ export function useSessionSearch(host: SearchHost): SessionSearch {
       if (!el) return false;
       const lazyMount = el.childElementCount === 0;
       const { openedAncestor, openedInner } = openFoldsFor(el, jump.terms, jump.match.field);
+      const needsMountWait = (openedAncestor && lazyMount) || openedInner || hasUnmountedOpenFold(el);
       hostRef.current.unpin();
-      focusTargetRect(scroller, el, jump.terms);
+      // Skip pre-mount centering when a lazy fold is about to mount so the
+      // viewport jumps once straight to the mounted match instead of flashing
+      // at the summary row first.
+      if (!needsMountWait) focusTargetRect(scroller, el, jump.terms);
       el.classList.remove("rh-search-flash");
       // Restart the animation on a row that is flashed twice in a row.
       void el.offsetWidth;
       el.classList.add("rh-search-flash");
       setTimeout(() => el.classList.remove("rh-search-flash"), FLASH_MS);
       setPaintTick((n) => n + 1);
-      if ((openedAncestor && lazyMount) || openedInner || hasUnmountedOpenFold(el)) {
+      if (needsMountWait) {
         // Lazy-mounted folds (`StepGroup`, `ToolLine`, `SystemLine`,
         // `ThinkingRow`, notices) mount their body on the React commit after
-        // opening and synchronously dispatch bubbling `FOLD_MOUNTED_EVENT` in
-        // `useLayoutEffect`. Driving follow-up opens and re-centering from that
+        // opening and dispatch bubbling `FOLD_MOUNTED_EVENT` in `useLayoutEffect`
+        // (`queueMicrotask`). Driving follow-up opens and centering from that
         // event removes any race against `requestAnimationFrame` scheduling.
         const { terms } = jump;
         const { field } = jump.match;
@@ -764,13 +771,25 @@ export function useSessionSearch(host: SearchHost): SessionSearch {
           }
         };
         const onFoldMounted = () => settle(false);
+        const onUserScroll = () => cleanup();
+        const onScrollKey = (event: KeyboardEvent) => {
+          if (SCROLL_KEYS.has(event.key) && !isEditable(event.target as Element | null)) cleanup();
+        };
         const timer = setTimeout(() => settle(true), FOLD_SETTLE_TIMEOUT_MS);
         const cleanup = () => {
           rows.removeEventListener(FOLD_MOUNTED_EVENT, onFoldMounted);
+          scroller.removeEventListener("wheel", onUserScroll);
+          scroller.removeEventListener("touchmove", onUserScroll);
+          scroller.removeEventListener("pointerdown", onUserScroll);
+          window.removeEventListener("keydown", onScrollKey);
           clearTimeout(timer);
           if (landCleanupRef.current === cleanup) landCleanupRef.current = null;
         };
         rows.addEventListener(FOLD_MOUNTED_EVENT, onFoldMounted);
+        scroller.addEventListener("wheel", onUserScroll, { passive: true });
+        scroller.addEventListener("touchmove", onUserScroll, { passive: true });
+        scroller.addEventListener("pointerdown", onUserScroll, { passive: true });
+        window.addEventListener("keydown", onScrollKey);
         landCleanupRef.current = cleanup;
       }
       return true;

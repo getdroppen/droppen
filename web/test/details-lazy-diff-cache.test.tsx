@@ -940,11 +940,13 @@ test("LOW-1: ToolLine transitioning from div (no body) to details binds OPEN_FOL
   assert.ok(details, "transitions to <details> once result arrives");
   assert.equal(details.open, false);
 
+  // Dispatch ONLY `rh-open-fold` (do NOT mutate `details.open = true` first,
+  // which would queue a native `toggle` task and bypass OPEN_FOLD_EVENT).
   await act(async () => {
-    details.open = true;
     details.dispatchEvent(new window.Event("rh-open-fold"));
   });
-  assert.match(details.textContent ?? "", /LATE_BODY_PAYLOAD/, "OPEN_FOLD_EVENT opens a details element mounted after initial render");
+  assert.equal(details.open, true, "OPEN_FOLD_EVENT opens a details element mounted after initial render");
+  assert.match(details.textContent ?? "", /LATE_BODY_PAYLOAD/, "OPEN_FOLD_EVENT mounts the lazy body via callback ref");
 });
 
 test("LOW-2: manually expanding a collapsed fold while search bar is open paints highlights on idle session", async (t) => {
@@ -1012,9 +1014,17 @@ test("LOW-2: manually expanding a collapsed fold while search bar is open paints
     captured!.openBar();
     captured!.setText("MANUAL_HIT");
   });
+  // Wait for debounce + fetch + land, then drain any follow-up rAF + 80ms paint timers completely.
   await act(async () => {
-    await new Promise((r) => setTimeout(r, 420));
+    await new Promise((r) => setTimeout(r, 320));
   });
+  await act(async () => {
+    await new Promise((r) => setTimeout(r, 150));
+  });
+  await act(async () => {
+    await new Promise((r) => setTimeout(r, 150));
+  });
+  assert.equal((highlightRegistry.get("rh-search-active")?.ranges ?? []).length, 1, "initial paint completed on active match");
   assert.equal((highlightRegistry.get("rh-search-hit")?.ranges ?? []).length, 0, "collapsed non-active row has 0 painted hit ranges");
 
   // User manually opens the collapsed first ToolLine on this idle session (no deltas, no stepping).
@@ -1022,6 +1032,8 @@ test("LOW-2: manually expanding a collapsed fold while search bar is open paints
   await act(async () => {
     firstDetails.open = true;
     firstDetails.dispatchEvent(new window.Event("toggle"));
+  });
+  await act(async () => {
     await new Promise((r) => setTimeout(r, 150));
   });
   const hitsAfterManualOpen = highlightRegistry.get("rh-search-hit")?.ranges ?? [];
@@ -1064,4 +1076,140 @@ test("LOW-5: ToolLine preserves Show all N lines expanded state across collapse 
     details.dispatchEvent(new window.Event("toggle"));
   });
   assert.match(details.textContent ?? "", /output line 25/, "expanded Show all state survives collapse and reopen");
+});
+
+/* ── 8. Pending land cancellation (user scroll, close search) & 600ms fallback ─ */
+
+test("pending lazy-fold land skips pre-mount jump, cancels on user scroll or close(), and falls back after 600ms", async (t) => {
+  const silentItem = item({ kind: "tool_use", toolName: "Bash", toolUseId: "fb-1", text: "Silent fold", detail: "FALLBACK_NEEDLE" });
+  const win: TranscriptWindow = {
+    sig: "v1",
+    items: [silentItem],
+    startIndex: 0,
+    endIndex: 1,
+    totalItems: 1,
+    hasMoreBefore: false,
+    startFp: "fp-0",
+  };
+  let captured: SessionSearch | null = null;
+  let scrollerEl: HTMLDivElement | null = null;
+  let rowEl: HTMLDivElement | null = null;
+  let detailsEl: HTMLDetailsElement | null = null;
+
+  // Custom <details> with only a <summary> (childElementCount === 1) that never
+  // dispatches FOLD_MOUNTED_EVENT, letting us test pre-mount skip, cancellation,
+  // and the 600ms fallback cleanly.
+  function FallbackHarness() {
+    const scrollRef = React.useRef<HTMLDivElement>(null);
+    const rowsRef = React.useRef<HTMLDivElement>(null);
+    captured = useSessionSearch({
+      source: "claude",
+      id: "search-fallback",
+      window: win,
+      isLoadingEarlier: false,
+      isResyncing: false,
+      historyError: null,
+      loadEarlier: () => null,
+      scrollRef,
+      rowsRef,
+      unpin: () => undefined,
+    });
+    return wrap(
+      <div
+        ref={(el) => {
+          scrollRef.current = el;
+          scrollerEl = el;
+        }}
+      >
+        <div ref={rowsRef}>
+          <div
+            data-ti={0}
+            ref={(el) => {
+              rowEl = el;
+            }}
+          >
+            <details
+              ref={(el) => {
+                detailsEl = el;
+              }}
+            >
+              <summary>Silent fold</summary>
+            </details>
+          </div>
+        </div>
+      </div>,
+    );
+  }
+
+  const host = container.appendChild(window.document.createElement("div"));
+  const root = createRoot(host);
+  t.after(async () => {
+    searchAnswer = () => ({ matches: [], total: 0, truncated: false });
+    highlightRegistry.clear();
+    await act(async () => root.unmount());
+    host.remove();
+  });
+
+  await act(async () => root.render(<FallbackHarness />));
+  Object.defineProperty(scrollerEl!, "clientHeight", { configurable: true, value: 400 });
+  Object.defineProperty(scrollerEl!, "scrollHeight", { configurable: true, value: 3000 });
+  scrollerEl!.getBoundingClientRect = () =>
+    ({ top: 0, left: 0, right: 800, bottom: 400, width: 800, height: 400, x: 0, y: 0, toJSON() {} }) as DOMRect;
+  rowEl!.getBoundingClientRect = () =>
+    ({ top: 1200, left: 0, right: 800, bottom: 1240, width: 800, height: 40, x: 0, y: 1200, toJSON() {} }) as DOMRect;
+
+  async function triggerPendingLand() {
+    detailsEl!.open = false;
+    scrollerEl!.scrollTop = 0;
+    searchAnswer = () => ({
+      matches: [{ index: 0, role: "assistant", kind: "tool_use", field: "detail", snippet: "FALLBACK_NEEDLE" }],
+      total: 1,
+      truncated: false,
+    });
+    await act(async () => {
+      captured!.openBar();
+      captured!.setText("FALLBACK_NEEDLE", false);
+    });
+    await act(async () => {
+      captured!.enter(false);
+      await new Promise((r) => setTimeout(r, 40));
+    });
+  }
+
+  // 1. Pre-mount centering is skipped while waiting; 600ms fallback centers onto the row.
+  await triggerPendingLand();
+  assert.equal(detailsEl!.open, true, "search opens the closed fold");
+  assert.equal(scrollerEl!.scrollTop, 0, "pre-mount jump is skipped while waiting for lazy fold mount");
+  await act(async () => {
+    await new Promise((r) => setTimeout(r, 680));
+  });
+  assert.equal(scrollerEl!.scrollTop, 1020, "600ms fallback centers scroller on row (1200 - (400 - 40)/2)");
+
+  // 2. User manual wheel scroll cancels pending land so fallback/mount never hijacks scrollTop.
+  await triggerPendingLand();
+  scrollerEl!.scrollTop = 250;
+  await act(async () => {
+    scrollerEl!.dispatchEvent(new window.Event("wheel", { bubbles: true }));
+    await new Promise((r) => setTimeout(r, 680));
+  });
+  assert.equal(scrollerEl!.scrollTop, 250, "manual wheel scroll cancels pending land");
+
+  // 3. Scroll key (PageDown outside editable inputs) cancels pending land.
+  await triggerPendingLand();
+  scrollerEl!.scrollTop = 300;
+  await act(async () => {
+    window.dispatchEvent(new window.KeyboardEvent("keydown", { key: "PageDown", bubbles: true }));
+    await new Promise((r) => setTimeout(r, 680));
+  });
+  assert.equal(scrollerEl!.scrollTop, 300, "PageDown scroll key cancels pending land");
+
+  // 4. Closing search cancels pending land before fallback or late FOLD_MOUNTED_EVENT fires.
+  await triggerPendingLand();
+  scrollerEl!.scrollTop = 410;
+  await act(async () => {
+    captured!.close();
+    detailsEl!.dispatchEvent(new window.Event("rh-fold-mounted", { bubbles: true }));
+    await new Promise((r) => setTimeout(r, 680));
+  });
+  assert.equal(scrollerEl!.scrollTop, 410, "closing search cancels pending land immediately");
 });
