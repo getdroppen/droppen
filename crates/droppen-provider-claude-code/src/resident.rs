@@ -504,7 +504,7 @@ pub struct ClaudeCode {
 impl ClaudeCode {
     /// Claude Code, its runs on `registry`'s host.
     pub fn new(registry: Arc<InjectionRegistry>) -> Self {
-        let models = crate::models::ClaudeModels::new(registry.host.paths.clone(), registry.host.accounts.clone());
+        let models = crate::models::ClaudeModels::new(registry.host.paths.clone(), registry.host.accounts.clone()).with_runs(registry.host.clone());
         Self {
             runs: ClaudeCodeRuns::new(registry.host.clone(), &registry.instance, registry.decoration.clone()),
             models,
@@ -521,7 +521,7 @@ impl ClaudeCode {
     /// Claude Code on runs a test made, timed as it needs.
     #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn on(runs: Arc<ClaudeCodeRuns>, registry: &InjectionRegistry) -> Self {
-        let models = crate::models::ClaudeModels::new(registry.host.paths.clone(), registry.host.accounts.clone());
+        let models = crate::models::ClaudeModels::new(registry.host.paths.clone(), registry.host.accounts.clone()).with_runs(registry.host.clone());
         Self { runs, models }
     }
 }

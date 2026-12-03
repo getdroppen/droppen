@@ -297,6 +297,12 @@ impl Driver {
         );
     }
 
+    ///
+    /// Naming a model and switching to one are two things: a name the same as
+    /// the one the process runs under is no switch, `/model` in flight or not,
+    /// but it is written down once as the CLI's own word for its model, which
+    /// is what a new session's start reports
+    /// ([`crate::models::ClaudeModels`]'s `started_on`).
     pub(super) fn canonicalize_model(&mut self, model: Option<String>) {
         let Some(model) = model else { return };
         // If a previous `/model` turn finished without an explicit confirmation
@@ -308,20 +314,27 @@ impl Driver {
             .is_some_and(|pending| pending.awaiting_init);
         if awaiting_slash && !self.replaying && self.ready {
             let pending = self.pending_slash_model.take();
-            let switched = {
+            let (switched, named) = {
                 let Some(live) = self.live.as_mut() else { return };
                 if live.running_name() == Some(model.as_str()) {
-                    false
+                    // No switch; the CLI's own word for the name, though.
+                    let named = live.resolved.is_none();
+                    live.resolved.get_or_insert(model.clone());
+                    (false, named)
                 } else {
                     live.model = Some(model.clone());
                     live.resolved = Some(model.clone());
-                    true
+                    (true, false)
                 }
             };
             if switched && pending.is_some() {
                 if let Some(picks) = self.runs.host.picks.get() {
                     picks.model_switched(Source::Claude, &self.id, &model);
                 }
+                self.publish();
+                self.note_fingerprint();
+            } else if named {
+                // Written down where a start reads it (`started_on`).
                 self.publish();
                 self.note_fingerprint();
             }
@@ -332,20 +345,29 @@ impl Driver {
         let switched_model = {
             let Some(live) = self.live.as_mut() else { return };
             if live.running_name() == Some(model.as_str()) {
-                return;
-            }
-            tracing::debug!(session = %self.id, asked = ?live.model, answered = %model, "claude named the model it is running");
-            // Only treat a post-ready `system:init` model change as a persisted
-            // `/model` switch when a `/model` command was actually sent: a
-            // spontaneous CLI model change (e.g. default-tier fallback) updates
-            // `live.resolved` without pinning an explicit `--model` override.
-            if has_in_flight_slash {
-                live.model = Some(model.clone());
-                live.resolved = Some(model.clone());
-                Some(model)
-            } else {
+                // Not a switch, whatever `/model` is in flight: the model the
+                // process was asked for, in the CLI's own word, which is what
+                // a new session's start reports (`started_on`). Written down
+                // once; a `/model` waits for the `init` that names its model.
+                if live.resolved.is_some() {
+                    return;
+                }
                 live.resolved = Some(model);
                 None
+            } else {
+                tracing::debug!(session = %self.id, asked = ?live.model, answered = %model, "claude named the model it is running");
+                // Only treat a post-ready `system:init` model change as a persisted
+                // `/model` switch when a `/model` command was actually sent: a
+                // spontaneous CLI model change (e.g. default-tier fallback) updates
+                // `live.resolved` without pinning an explicit `--model` override.
+                if has_in_flight_slash {
+                    live.model = Some(model.clone());
+                    live.resolved = Some(model.clone());
+                    Some(model)
+                } else {
+                    live.resolved = Some(model);
+                    None
+                }
             }
         };
         if let Some(model) = switched_model {

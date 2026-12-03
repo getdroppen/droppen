@@ -1534,6 +1534,124 @@ done
     );
 }
 
+/// A process whose first `system:init` comes on a `/model` turn — a session
+/// started cold by it — names there the model it was started with: the CLI's
+/// own word for its model, written down, and no switch. The `init` that names
+/// the `/model`'s own model is the switch, and it is kept.
+#[tokio::test]
+async fn a_slash_model_first_after_a_cold_start_is_switched_on_the_init_that_names_it() {
+    #[derive(Default)]
+    struct SpyPicks {
+        switched: Mutex<Vec<String>>,
+    }
+
+    impl droppen_provider::PermissionPicks for SpyPicks {
+        fn fell_back(&self, _source: Source, _id: &str, _permission: &str) {}
+        fn model_switched(&self, _source: Source, _id: &str, model: &str) {
+            self.switched.lock().expect("spy").push(model.to_string());
+        }
+    }
+
+    let body = format!(
+        r#"
+while IFS= read -r line; do
+  printf '%s\n' "$line" >> "$LOG"
+  case "$line" in
+    *"/model glm-5"*)
+      printf '%s\n' '{{"type":"system","subtype":"init","session_id":"{SESSION}","model":"claude-sonnet-4-6"}}'
+      printf '%s\n' '{{"type":"result","subtype":"success","is_error":false,"result":"ok"}}'
+      ;;
+    *)
+      printf '%s\n' '{{"type":"system","subtype":"init","session_id":"{SESSION}","model":"glm-5"}}'
+      printf '%s\n' '{{"type":"result","subtype":"success","is_error":false,"result":"ok"}}'
+      ;;
+  esac
+done
+"#
+    );
+    let asked = Fingerprint {
+        model: Some("claude-sonnet-4-6".into()),
+        ..Default::default()
+    };
+    let harness = Harness::build(
+        &preamble(),
+        &body,
+        Duration::from_secs(3600),
+        Duration::from_secs(3600),
+        Duration::from_millis(120),
+        NEVER_SETTLES,
+        Adoption {
+            live: Some(asked),
+            ..Adoption::default()
+        },
+    )
+    .await;
+    let spy = Arc::new(SpyPicks::default());
+    harness.registry.host.attach_picks(spy.clone());
+    until("the process", || harness.state().phase == Phase::Idle).await;
+
+    let before = harness.seen().len();
+    harness.send("/model glm-5");
+    until("the /model turn", || harness.seen().len() > before && harness.state().phase == Phase::Idle).await;
+    assert!(spy.switched.lock().unwrap().is_empty(), "the model it was started with is no switch");
+    let named = harness.record().payload.fingerprint.and_then(|live| live.resolved);
+    assert_eq!(named.as_deref(), Some("claude-sonnet-4-6"), "but the CLI's word for it, written down");
+
+    let before = harness.seen().len();
+    harness.send("next");
+    until("the switch", || harness.seen().len() > before && harness.state().phase == Phase::Idle && harness.state().model.as_deref() == Some("glm-5")).await;
+    assert_eq!(*spy.switched.lock().unwrap(), vec!["glm-5".to_string()], "the /model's own init is the switch, kept");
+}
+
+/// A `/model` turn the CLI answered without an `init` leaves the switch to the
+/// next one; when that one names the model the process was started with, it
+/// is no switch, but the CLI's word for its model is written down all the
+/// same, where a start reads it.
+#[tokio::test]
+async fn a_model_named_while_a_slash_model_waits_is_written_down() {
+    let body = format!(
+        r#"
+while IFS= read -r line; do
+  printf '%s\n' "$line" >> "$LOG"
+  case "$line" in
+    *"/model glm-5"*)
+      printf '%s\n' '{{"type":"result","subtype":"success","is_error":false,"result":"ok"}}'
+      ;;
+    *)
+      printf '%s\n' '{{"type":"system","subtype":"init","session_id":"{SESSION}","model":"claude-sonnet-4-6"}}'
+      printf '%s\n' '{{"type":"result","subtype":"success","is_error":false,"result":"ok"}}'
+      ;;
+  esac
+done
+"#
+    );
+    let asked = Fingerprint {
+        model: Some("claude-sonnet-4-6".into()),
+        ..Default::default()
+    };
+    let harness = Harness::build(
+        &preamble(),
+        &body,
+        Duration::from_secs(3600),
+        Duration::from_secs(3600),
+        Duration::from_millis(120),
+        NEVER_SETTLES,
+        Adoption {
+            live: Some(asked),
+            ..Adoption::default()
+        },
+    )
+    .await;
+    until("the process", || harness.state().phase == Phase::Idle).await;
+    for message in ["/model glm-5", "next"] {
+        let before = harness.seen().len();
+        harness.send(message);
+        until("the turn", || harness.seen().len() > before && harness.state().phase == Phase::Idle).await;
+    }
+    let live = harness.record().payload.fingerprint.expect("a fingerprint");
+    assert_eq!((live.model.as_deref(), live.resolved.as_deref()), (Some("claude-sonnet-4-6"), Some("claude-sonnet-4-6")));
+}
+
 /// N4: A session launched without an explicit `--model` (relying on its
 /// account's `ANTHROPIC_MODEL` or the CLI default) learns `live.resolved` from
 /// `system:init`, but MUST NOT backfill that resolved model into

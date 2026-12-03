@@ -308,10 +308,13 @@ pub struct StartedOn {
     pub model: Option<String>,
     /// The effort; `None` likewise, or none at all.
     pub effort: Option<String>,
-    /// Whether the session itself reported these. Otherwise they are what was
+    /// Whether the session itself reported both. Otherwise they are what was
     /// picked, with the CLI's own defaults where it knows them: what it is
     /// meant to run on, which it may yet refuse or move away from.
     pub confirmed: bool,
+    /// Whether the session itself reported the model, at least: a CLI may
+    /// name its model and not its effort (Claude Code's `system:init`).
+    pub model_confirmed: bool,
 }
 
 impl StartedOn {
@@ -321,6 +324,17 @@ impl StartedOn {
             model: model.map(str::to_owned),
             effort: effort.map(str::to_owned),
             confirmed: false,
+            model_confirmed: false,
+        }
+    }
+
+    /// What the session itself reported, model and effort both.
+    pub fn reported(model: Option<String>, effort: Option<String>) -> Self {
+        Self {
+            model,
+            effort,
+            confirmed: true,
+            model_confirmed: true,
         }
     }
 }

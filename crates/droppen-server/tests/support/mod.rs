@@ -52,6 +52,9 @@ pub mod common;
 ///   into a session id of its own choosing;
 /// * `fork.txt` / `fork.body` — a transcript to write on startup, for the
 ///   neighbouring-session cases;
+/// * `init_model.txt` — the model `system:init` names, as the CLI's own name for
+///   it (an alias resolved, an account's model); without it, the `--model` it
+///   was asked for, and none when it was asked for none;
 /// * `mute.txt` — take this long to say `system:init`, which is the window a
 ///   cold CLI spends being started and unable to be written to;
 /// * `drip.txt` — `<lines> <seconds>`: an assistant line this many times,
@@ -131,13 +134,16 @@ fi
 # Which id to answer under: the one the selector asked for, unless a test wants
 # a CLI that resumes into a session of its own choosing.
 session=""
+model=""
 previous=""
 for arg in "$@"; do
   case "$previous" in
     --resume|--session-id) session="$arg" ;;
+    --model) model="$arg" ;;
   esac
   previous="$arg"
 done
+if [ -f "$dir/init_model.txt" ]; then read -r model < "$dir/init_model.txt"; fi
 if [ -f "$dir/announce.txt" ]; then read -r session < "$dir/announce.txt"; fi
 
 if [ -f "$dir/fork.txt" ]; then
@@ -158,9 +164,8 @@ if [ -f "$dir/mute.txt" ]; then nap "$(cat "$dir/mute.txt")"; fi
 # line as the handshake, or refused the junk, would already be wrong.
 printf '%s\n' '{"type":"system","subtype":"hook_started"}'
 printf '%s\n' 'this line is not json'
-if [ -f "$dir/init_model.txt" ]; then
-  read -r init_model < "$dir/init_model.txt"
-  printf '{"type":"system","subtype":"init","session_id":"%s","model":"%s"}\n' "$session" "$init_model"
+if [ -n "$model" ]; then
+  printf '{"type":"system","subtype":"init","session_id":"%s","model":"%s"}\n' "$session" "$model"
 else
   printf '{"type":"system","subtype":"init","session_id":"%s"}\n' "$session"
 fi

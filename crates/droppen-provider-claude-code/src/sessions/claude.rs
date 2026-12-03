@@ -1260,13 +1260,22 @@ impl UsageFold for ClaudeUsage {
     }
 }
 
-/// The model/effort/permission a session last ran with, read from its
-/// transcript tail.
+/// The model Claude Code names on an entry it wrote itself, in the model's
+/// place.
+const SYNTHETIC_MODEL: &str = "<synthetic>";
+
+/// The model/effort/permission a session last ran with, read back from its
+/// transcript's end however far that takes ([`droppen_sessions::CliChoice::read_back`]).
+///
+/// Claude writes the model and effort on every assistant entry — but one tool
+/// result can be over a MB, and a run of them pushes the last such entry out
+/// of any fixed tail. Its own `<synthetic>` entries (a usage limit, an API
+/// error it reports in the session) are the CLI talking, not a model: they
+/// name none the session runs.
 pub async fn read_cli_choice(file_path: &Path) -> Option<droppen_sessions::CliChoice> {
-    // Claude writes model+effort on every assistant entry, so a small tail is enough.
-    droppen_sessions::CliChoice::read_tail(
+    droppen_sessions::CliChoice::read_back(
         file_path,
-        128 * 1024,
+        &["\"type\":\"assistant\"", "\"type\":\"user\""],
         |entry| {
             if entry.get("type").and_then(Value::as_str) != Some("assistant") || entry.get("isSidechain") == Some(&Value::Bool(true)) {
                 return None;
@@ -1275,8 +1284,11 @@ pub async fn read_cli_choice(file_path: &Path) -> Option<droppen_sessions::CliCh
                 .get("message")
                 .and_then(Value::as_object)
                 .and_then(|message| message.get("model"))
-                .and_then(Value::as_str)
-                .map(str::to_owned);
+                .and_then(Value::as_str);
+            if model == Some(SYNTHETIC_MODEL) {
+                return None;
+            }
+            let model = model.map(str::to_owned);
             let effort = entry.get("effort").and_then(Value::as_str).map(str::to_owned);
             (model.is_some() || effort.is_some()).then_some((model, effort))
         },
@@ -1540,6 +1552,27 @@ mod tests {
         let choice = read_cli_choice(&path).await.expect("choice");
         assert_eq!(choice.permission.0, None);
         assert_eq!(choice.model.0.as_deref(), Some("claude-opus-5"), "the model reading is unchanged");
+    }
+
+    /// The model a session runs is read however far back its last assistant
+    /// entry is — a tool result can be over a MB — and the CLI's own
+    /// `<synthetic>` notice after it names no model the session runs.
+    #[tokio::test]
+    async fn the_model_is_read_past_a_long_tool_result_and_a_synthetic_notice() {
+        let result = format!(
+            r#"{{"type":"user","timestamp":"2026-01-01T00:00:02.000Z","message":{{"content":[{{"type":"tool_result","tool_use_id":"t","content":"{}"}}]}}}}"#,
+            "x".repeat(2 * 1024 * 1024)
+        );
+        let (_dir, path) = session(&[
+            r#"{"type":"user","timestamp":"2026-01-01T00:00:00.000Z","permissionMode":"plan","message":{"content":[{"type":"text","text":"go"}]}}"#,
+            r#"{"type":"assistant","timestamp":"2026-01-01T00:00:01.000Z","message":{"model":"claude-opus-5"},"effort":"xhigh"}"#,
+            &result,
+            r#"{"type":"assistant","timestamp":"2026-01-01T00:00:03.000Z","message":{"model":"<synthetic>","content":[{"type":"text","text":"You've hit your limit"}]}}"#,
+        ]);
+        let choice = read_cli_choice(&path).await.expect("choice");
+        assert_eq!((choice.model.0.as_deref(), choice.effort.0.as_deref()), (Some("claude-opus-5"), Some("xhigh")));
+        assert_eq!(choice.permission.0.as_deref(), Some("plan"));
+        assert_eq!(choice.at.0.as_deref(), Some("2026-01-01T00:00:01.000Z"));
     }
 
     #[tokio::test]

@@ -7,10 +7,12 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 
 use futures_util::future::BoxFuture;
 
-use droppen_provider::models::{ModelInfo, ModelList, ModelListSource, Models, ModelsQuery};
+use droppen_provider::models::{ModelInfo, ModelList, ModelListSource, Models, ModelsQuery, StartedOn};
+use droppen_provider::RunHost;
 use droppen_accounts::store::{Account, AccountKind, AccountsStore};
 use droppen_http::openapi_ext::Nullable;
 use droppen_instance::paths::Paths;
@@ -87,6 +89,14 @@ pub(crate) fn claude_efforts(model: &str) -> Vec<String> {
     ladder.iter().map(|effort| (*effort).to_string()).collect()
 }
 
+/// The rung a block's `CLAUDE_CODE_EFFORT_LEVEL` names, as the CLI reads it:
+/// any case, around any space. One it does not know is no rung — the CLI runs
+/// at its own default.
+fn named_effort(value: &str) -> Option<String> {
+    let effort = value.trim().to_ascii_lowercase();
+    CLAUDE_EFFORTS.contains(&effort.as_str()).then_some(effort)
+}
+
 /// One Claude model as the picker sees it: its ladder, and the rung it runs at
 /// when the caller names none.
 ///
@@ -142,8 +152,7 @@ fn claude_env_models(vars: &BTreeMap<String, String>) -> Option<Vec<ModelInfo>> 
     let named = vars.get(CLAUDE_MODEL_VAR).map(|model| model.trim()).filter(|model| !model.is_empty())?;
     let effort = vars
         .get(CLAUDE_EFFORT_VAR)
-        .map(|effort| effort.trim().to_ascii_lowercase())
-        .filter(|effort| CLAUDE_EFFORTS.contains(&effort.as_str()))
+        .and_then(|effort| named_effort(effort))
         .unwrap_or_else(|| CLAUDE_DEFAULT_EFFORT.to_string());
     let mut models = vec![ModelInfo {
         id: named.to_string(),
@@ -208,7 +217,18 @@ pub(crate) struct ClaudeModels {
     cache: Arc<ClaudeModelCache>,
     /// The stored accounts, whose roots or env blocks name a login's models.
     accounts: Arc<AccountsStore>,
+    /// Where the residents' runs are journalled, the model each one's CLI
+    /// named with them ([`ClaudeModels::with_runs`]).
+    host: Option<Arc<RunHost>>,
 }
+
+/// How long a start waits for its CLI to name the model it runs
+/// ([`Models::started_on`]): its `system:init`, which comes as it takes its
+/// first message.
+#[cfg(not(test))]
+const NAMED_WAIT: Duration = Duration::from_secs(5);
+#[cfg(test)]
+const NAMED_WAIT: Duration = Duration::from_millis(500);
 
 impl ClaudeModels {
     /// The models of the logins in `accounts`, asked of Claude Code under `paths`.
@@ -216,6 +236,32 @@ impl ClaudeModels {
         Self {
             cache: Arc::new(ClaudeModelCache::new(paths)),
             accounts,
+            host: None,
+        }
+    }
+
+    /// These, with the runs `host` journals: what a started session's CLI
+    /// named its model is read off them.
+    pub(crate) fn with_runs(mut self, host: Arc<RunHost>) -> Self {
+        self.host = Some(host);
+        self
+    }
+
+    /// The effort a process of `model` runs at, started with `effort` under
+    /// `account`: that one, else the account's own (`CLAUDE_CODE_EFFORT_LEVEL`,
+    /// as the CLI reads it: [`named_effort`]), else none named (the CLI's own
+    /// default). None for a model that takes no effort ([`claude_efforts`]).
+    async fn effort_for(&self, model: Option<&str>, effort: Option<String>, account: Option<&str>) -> Option<String> {
+        if model.is_some_and(|model| claude_efforts(model).is_empty()) {
+            return None;
+        }
+        match (effort, account) {
+            (Some(effort), _) => Some(effort),
+            (None, Some(account)) => {
+                let vars = self.accounts.env_values(account, &[CLAUDE_EFFORT_VAR]).await;
+                vars.get(CLAUDE_EFFORT_VAR).and_then(|effort| named_effort(effort))
+            }
+            (None, None) => None,
         }
     }
 
@@ -293,6 +339,71 @@ impl Models for ClaudeModels {
             let vars = self.accounts.env_values(account_id, &[CLAUDE_MODEL_VAR]).await;
             vars.get(CLAUDE_MODEL_VAR).map(|model| model.trim()).filter(|model| !model.is_empty()).map(str::to_owned)
         })
+    }
+
+    // The model the CLI named the process' own in its `system:init` — an alias
+    // resolved, an account's `ANTHROPIC_MODEL`, its own default — confirmed,
+    // the model only: the CLI names no effort there. Else what was picked, and
+    // the account's own model where none was, unconfirmed. The effort either
+    // way is the one it was started with, else its account's own
+    // (`CLAUDE_CODE_EFFORT_LEVEL`) — and none for a model that takes none,
+    // which a `--effort` does not give one.
+    fn started_on<'a>(&'a self, query: &'a ModelsQuery, id: &'a str, model: Option<&'a str>, effort: Option<&'a str>) -> BoxFuture<'a, StartedOn> {
+        Box::pin(async move {
+            let account = query.account_id.as_deref();
+            let named = match &self.host {
+                Some(host) => named_by_cli(host, id).await,
+                None => None,
+            };
+            let model_confirmed = named.is_some();
+            let (model, effort) = match named {
+                Some((named, started_with)) => (Some(named), started_with),
+                None => {
+                    let model = match (model, account) {
+                        (Some(model), _) => Some(model.to_owned()),
+                        (None, Some(account)) => self.account_model(account).await,
+                        (None, None) => None,
+                    };
+                    (model, effort.map(str::to_owned))
+                }
+            };
+            let effort = self.effort_for(model.as_deref(), effort, account).await;
+            StartedOn {
+                model,
+                effort,
+                confirmed: false,
+                model_confirmed,
+            }
+        })
+    }
+}
+
+/// The model the resident of the session `id` runs, once its CLI named it
+/// (`system:init`, [`crate::resident::Fingerprint::resolved`]), with the effort
+/// it was started with: as its journal row says, waited for at most
+/// [`NAMED_WAIT`]. `None` when it was not named by then, or its row went: the
+/// process is gone. A row not written yet is waited for.
+async fn named_by_cli(host: &RunHost, id: &str) -> Option<(String, Option<String>)> {
+    let deadline = tokio::time::Instant::now() + NAMED_WAIT;
+    let mut seen = false;
+    loop {
+        let live = host
+            .journal
+            .read()
+            .into_iter()
+            .filter(|run| run.source == droppen_sessions::Source::Claude && run.session_id == id)
+            .find_map(|run| run.decode::<crate::resident::ClaudeRun>().ok())
+            .map(|run| run.payload.fingerprint);
+        match live {
+            Some(Some(live)) if live.resolved.is_some() => return live.resolved.map(|model| (model, live.effort)),
+            Some(_) => seen = true,
+            None if seen => return None,
+            None => {}
+        }
+        if tokio::time::Instant::now() >= deadline {
+            return None;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
     }
 }
 
@@ -438,6 +549,98 @@ mod tests {
         // still the tier the CLI refuses an --effort for.
         let haiku = models.iter().find(|model| model.id == "haiku").expect("haiku");
         assert_eq!(haiku.efforts, Nullable(Some(Vec::new())));
+    }
+
+    /// What a start reports when its CLI has named nothing (or cannot be
+    /// asked): what was picked, else what the account names — its model and
+    /// its effort — unconfirmed; and no effort for a model that takes none,
+    /// whatever `--effort` it was handed.
+    #[tokio::test]
+    async fn an_unnamed_start_reports_the_picks_and_else_the_accounts_own() {
+        let home = tempfile::tempdir().expect("tempdir");
+        let paths = Arc::new(Paths::new(home.path().to_path_buf()));
+        let accounts = Arc::new(AccountsStore::new(paths.clone(), droppen_accounts::login::Logins::stand_ins()));
+        let var = |key: &str, value: &str| droppen_base::env_block::EnvVar {
+            key: key.into(),
+            value: value.into(),
+        };
+        let account = accounts
+            .create(
+                "Gateway",
+                droppen_accounts::store::AccountProvider::Claude,
+                droppen_accounts::store::Credential::Env(vec![
+                    var("ANTHROPIC_API_KEY", "not-a-real-key"),
+                    var("ANTHROPIC_MODEL", "claude-opus-5"),
+                    var("CLAUDE_CODE_EFFORT_LEVEL", "xhigh"),
+                ]),
+            )
+            .await
+            .expect("an env account");
+        let models = ClaudeModels::new(paths, accounts);
+        let query = |account_id: Option<String>| ModelsQuery {
+            source: droppen_sessions::Source::Claude,
+            account_id,
+            acp_agent: None,
+        };
+        let under = query(Some(account.id.clone()));
+        assert_eq!(
+            models.started_on(&under, "no-such-session", None, None).await,
+            StartedOn::picked(Some("claude-opus-5"), Some("xhigh")),
+            "the account's own model and effort"
+        );
+        assert_eq!(
+            models.started_on(&under, "no-such-session", Some("claude-sonnet-5"), Some("low")).await,
+            StartedOn::picked(Some("claude-sonnet-5"), Some("low")),
+            "what was picked comes first"
+        );
+        assert_eq!(
+            models.started_on(&query(None), "no-such-session", Some("haiku"), Some("high")).await,
+            StartedOn::picked(Some("haiku"), None),
+            "haiku takes no effort, whatever it was handed"
+        );
+        assert_eq!(models.started_on(&query(None), "no-such-session", None, None).await, StartedOn::picked(None, None));
+    }
+
+    /// An account's effort as the CLI reads it — any case, around any space —
+    /// and none for one the CLI does not know, which runs at its own default.
+    #[tokio::test]
+    async fn an_accounts_effort_is_reported_as_the_cli_reads_it() {
+        let home = tempfile::tempdir().expect("tempdir");
+        let paths = Arc::new(Paths::new(home.path().to_path_buf()));
+        let accounts = Arc::new(AccountsStore::new(paths.clone(), droppen_accounts::login::Logins::stand_ins()));
+        let mut ids = Vec::new();
+        for (label, effort) in [("Spaced", " XHigh "), ("Unknown", "MAXIMUM")] {
+            let account = accounts
+                .create(
+                    label,
+                    droppen_accounts::store::AccountProvider::Claude,
+                    droppen_accounts::store::Credential::Env(vec![
+                        droppen_base::env_block::EnvVar {
+                            key: "ANTHROPIC_API_KEY".into(),
+                            value: "not-a-real-key".into(),
+                        },
+                        droppen_base::env_block::EnvVar {
+                            key: "CLAUDE_CODE_EFFORT_LEVEL".into(),
+                            value: effort.into(),
+                        },
+                    ]),
+                )
+                .await
+                .expect("an env account");
+            ids.push(account.id);
+        }
+        let models = ClaudeModels::new(paths, accounts);
+        let effort = |id: &str| {
+            let query = ModelsQuery {
+                source: droppen_sessions::Source::Claude,
+                account_id: Some(id.to_string()),
+                acp_agent: None,
+            };
+            let models = &models;
+            async move { models.started_on(&query, "no-such-session", Some("claude-opus-5"), None).await.effort }
+        };
+        assert_eq!(effort(&ids[0]).await.as_deref(), Some("xhigh"));
+        assert_eq!(effort(&ids[1]).await, None, "not a rung: the CLI's own default");
     }
 
     /// The schedule validator's side of the same open set: a model id nothing
