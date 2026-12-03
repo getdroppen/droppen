@@ -1128,34 +1128,22 @@ impl Driver {
             };
             if option.current_value.as_deref() != Some(wanted) {
                 if !option.accepts(wanted) {
-                    return Err(Unset::Refused(format!("{name} has no model \"{wanted}\"")));
+                    return Err(Unset::Refused(format!(
+                        "{name} has no model \"{wanted}\"; it offers {}",
+                        crate::offered_values(&option)
+                    )));
                 }
                 self.set_option(&name, "model", &option.id, wanted).await?;
                 model_switched = true;
             }
         }
         if let Some(wanted) = message.effort.as_deref() {
-            if let Some(option) = option_for(&self.state.options, category::THOUGHT_LEVEL).cloned() {
-                let resolved = if option.accepts(wanted) {
-                    Some(wanted.to_string())
-                } else if model_switched {
-                    // Switching from a model with `xhigh` to one capped at `high`
-                    // clamps to the closest rung the new model offers (or keeps
-                    // its default) instead of aborting the turn.
-                    resolve_effort_for_option(&option, wanted)
-                } else {
-                    return Err(Unset::Refused(format!("{name} has no effort \"{wanted}\"")));
-                };
-                if let Some(resolved) = resolved {
-                    if option.current_value.as_deref() != Some(resolved.as_str()) {
-                        self.set_option(&name, "effort", &option.id, &resolved).await?;
-                    }
+            if let Err(unset) = self.set_effort(&name, wanted, model_switched).await {
+                if model_switched {
+                    // The switch it did make is what the session runs on now.
+                    self.record_choice().await;
                 }
-            } else if !model_switched {
-                // Switching to a model with no thinking levels (e.g. an
-                // orchestrator or fixed-effort model) leaves effort unset
-                // rather than failing the turn on a stale carried value.
-                return Err(Unset::Refused(format!("{name} offers no effort to choose")));
+                return Err(unset);
             }
         }
         if let Some(picked) = message.permission.as_deref() {
@@ -1180,6 +1168,33 @@ impl Driver {
         // Published with the turn's start or its failure, not here: the session
         // reads as starting in between ([`State::preparing`]).
         Ok(())
+    }
+
+    /// Set the session's effort to `wanted`, where it differs, on the ladder of
+    /// the model it now runs: a model switch (`model_switched`) may have
+    /// narrowed that ladder, or taken it away. Never another rung than the one
+    /// asked for: the turn would run at an effort nobody picked.
+    async fn set_effort(&mut self, name: &str, wanted: &str, model_switched: bool) -> Result<(), Unset> {
+        let model = option_for(&self.state.options, category::MODEL).and_then(|option| option.current_value.clone());
+        match option_for(&self.state.options, category::THOUGHT_LEVEL).cloned() {
+            Some(option) if !option.accepts(wanted) => {
+                let efforts: Vec<String> = option.values().iter().map(|value| value.value.clone()).collect();
+                Err(Unset::Refused(match model.as_deref() {
+                    Some(model) => crate::no_effort(name, wanted, model, &efforts),
+                    None => format!("{name} has no effort \"{wanted}\"; it offers {}", crate::offered_values(&option)),
+                }))
+            }
+            Some(option) => {
+                if option.current_value.as_deref() != Some(wanted) {
+                    self.set_option(name, "effort", &option.id, wanted).await?;
+                }
+                Ok(())
+            }
+            None => Err(Unset::Refused(match model.as_deref().filter(|_| model_switched) {
+                Some(model) => crate::no_effort(name, wanted, model, &[]),
+                None => format!("{name} offers no effort to choose"),
+            })),
+        }
     }
 
     /// Set the session's permission mode to `wanted`, where it differs:
@@ -1782,59 +1797,9 @@ pub(super) fn turbo_failed(error: &str, flag: &str) -> String {
     format!("Turbo could not start: the agent would not run with {flag}, so it runs without it. {error}")
 }
 
-/// Relative intensity of common reasoning-effort names, used only to clamp a
-/// carried effort when a model switch narrows the available `thought_level`
-/// ladder (for example `xhigh` → `high`).
-fn effort_rank(value: &str) -> Option<i32> {
-    match value {
-        "none" | "off" => Some(0),
-        "minimal" | "min" => Some(1),
-        "low" => Some(2),
-        "medium" | "med" | "default" | "auto" => Some(3),
-        "high" => Some(4),
-        "xhigh" | "extra_high" | "extra-high" | "very_high" | "very-high" => Some(5),
-        "max" | "maximum" => Some(6),
-        _ => None,
-    }
-}
-
-/// Nearest effort value `option` accepts for `wanted`, preferring not to
-/// overshoot on ties; falls back to `option.current_value` when unranked.
-fn resolve_effort_for_option(option: &ConfigOption, wanted: &str) -> Option<String> {
-    if let Some(target) = effort_rank(wanted) {
-        let best = option
-            .values()
-            .into_iter()
-            .filter_map(|candidate| {
-                let rank = effort_rank(&candidate.value)?;
-                // Distance first; on ties prefer the lower/safer rung.
-                Some(((rank - target).abs(), rank > target, candidate.value.as_str()))
-            })
-            .min_by_key(|(dist, higher, _)| (*dist, *higher))
-            .map(|(_, _, value)| value.to_string());
-        if best.is_some() {
-            return best;
-        }
-    }
-    option.current_value.clone()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn effort_clamps_to_nearest_supported_rung_after_model_switch() {
-        let ladder = crate::protocol::config_options(&serde_json::json!({"configOptions": [
-            {"id": "thought_level", "name": "Thinking Level", "category": "thought_level", "type": "select", "currentValue": "medium",
-             "options": [{"value": "low", "name": "Low"}, {"value": "medium", "name": "Medium"}, {"value": "high", "name": "High"}]}
-        ]}));
-        let opt = &ladder[0];
-        assert_eq!(resolve_effort_for_option(opt, "xhigh").as_deref(), Some("high"));
-        assert_eq!(resolve_effort_for_option(opt, "max").as_deref(), Some("high"));
-        assert_eq!(resolve_effort_for_option(opt, "minimal").as_deref(), Some("low"));
-        assert_eq!(resolve_effort_for_option(opt, "custom_unknown").as_deref(), Some("medium"));
-    }
 
     #[test]
     fn a_line_the_stderr_ring_cut_is_left_out() {

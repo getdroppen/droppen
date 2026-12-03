@@ -587,8 +587,10 @@ impl StartPermissionSource {
 /// Mirrors Droppen's "New Session" UI options (`source`, `acpAgent`, `cwd`,
 /// `title`, `model`, `effort`, `permission`, `initialPrompt`). Omitted
 /// `model`/`effort` inherit the UI's stored composer defaults for CLI sources;
-/// omitted `permission` defaults to the provider's safe `auto` mode (never
-/// inheriting UI defaults, dangerous or otherwise).
+/// an ACP agent takes only what it offers, refusing anything else with what it
+/// does, and runs on its own defaults for what is omitted. Omitted
+/// `permission` defaults to the provider's safe `auto` mode (never inheriting
+/// UI defaults, dangerous or otherwise).
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StartAgentSessionBody {
@@ -605,10 +607,15 @@ pub struct StartAgentSessionBody {
     /// Optional display title (<= 200 characters).
     #[serde(default)]
     pub title: Option<String>,
-    /// Optional model id (validated against the provider's model rule; defaults to UI composer default).
+    /// Optional model id (validated against the provider's model rule, and an
+    /// ACP agent's against the models it offers; defaults to UI composer
+    /// default for a CLI source, to the agent's own for an ACP agent).
     #[serde(default)]
     pub model: Option<String>,
-    /// Optional reasoning effort (validated against flag rules; defaults to UI composer default).
+    /// Optional reasoning effort (validated against flag rules, and an ACP
+    /// agent's against the efforts its model takes; defaults to UI composer
+    /// default for a CLI source, to the rung the model starts on for an ACP
+    /// agent).
     #[serde(default)]
     pub effort: Option<String>,
     /// Optional permission/sandbox mode (validated against flag rules, dangerous modes allowed when passed explicitly; defaults to the provider's non-dangerous `auto` mode when omitted).
@@ -667,10 +674,12 @@ pub struct StartAgentSessionResponse {
     /// absent for an ACP agent, which runs on its own configuration.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account: Option<AgentAccount>,
-    /// Effective model id passed at launch, if any.
+    /// The model the session runs on: the one picked, else the default it was
+    /// started with (an ACP agent's own); absent when its CLI picks one it
+    /// does not name.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
-    /// Effective reasoning effort passed at launch, if any.
+    /// The reasoning effort the session runs at, as `model` says it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort: Option<String>,
     /// Effective permission/sandbox mode passed at launch, if any.
@@ -2529,6 +2538,11 @@ async fn execute_start_session(
         &ctx.initial_prompt,
     );
 
+    let models_query = droppen_provider::models::ModelsQuery {
+        source: ctx.source,
+        account_id: None,
+        acp_agent: ctx.acp_agent.clone(),
+    };
     let options = SendOptions {
         model: effective_model.clone(),
         effort: effective_effort.clone(),
@@ -2603,6 +2617,13 @@ async fn execute_start_session(
             discovered_title = Some(summary.title);
         }
     }
+
+    // What the session runs on, as its CLI says: what was picked — accepted,
+    // since the start was — and an ACP agent's own default for what was not.
+    let (effective_model, effective_effort) = match drive.providers.models(ctx.source) {
+        Some(models) => models.started_on(&models_query, effective_model.as_deref(), effective_effort.as_deref()).await,
+        None => (effective_model, effective_effort),
+    };
 
     let created_at = iso8601(std::time::SystemTime::now());
     let session_ref = key_of(ctx.source, &id);

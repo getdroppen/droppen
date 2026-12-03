@@ -95,67 +95,110 @@ fn build_models(
     shown: impl Fn(&str) -> String,
     usable: impl Fn(&str) -> bool,
 ) -> (Vec<ModelInfo>, u32) {
-    use std::collections::HashSet;
     use crate::protocol::{category, option_for};
 
-    let effort = option_for(options, category::THOUGHT_LEVEL);
-    let base_efforts: Vec<String> = effort
-        .map(|effort| {
-            effort
-                .values()
-                .iter()
-                .map(|value| value.value.clone())
-                .filter(|value| usable(value))
-                .collect::<Vec<_>>()
-        })
-        .unwrap_or_default();
-    let base_default = effort.and_then(|effort| effort.current_value.clone()).filter(|value| usable(value));
+    let ladders = Ladders::new(options, available_models, &usable);
     let offered = option_for(options, category::MODEL).map(|model| model.values()).unwrap_or_default();
-
-    // Activate per-model derivation only when `available_models` actually uses
-    // the `{model_id}-{effort}` variant convention for at least one listed
-    // model and effort, so agents with plain `availableModels` lists are
-    // unaffected.
-    let available_set: HashSet<&str> = available_models.iter().map(String::as_str).collect();
-    let has_per_model_variants = !base_efforts.is_empty()
-        && !available_set.is_empty()
-        && offered
-            .iter()
-            .any(|m| base_efforts.iter().any(|e| available_set.contains(format!("{}-{e}", m.value).as_str())));
-
     let models: Vec<ModelInfo> = offered
         .iter()
         .filter(|value| usable(&value.value))
         .map(|value| {
-            let (efforts, default_effort) = if base_efforts.is_empty() {
-                (Vec::new(), None)
-            } else if has_per_model_variants {
-                let matched: Vec<String> = base_efforts
-                    .iter()
-                    .filter(|e| available_set.contains(format!("{}-{e}", value.value).as_str()))
-                    .cloned()
-                    .collect();
-                if !matched.is_empty() {
-                    let def = base_default.as_ref().filter(|d| matched.contains(d)).cloned();
-                    (matched, def)
-                } else if available_set.contains(value.value.as_str()) {
-                    (Vec::new(), None)
-                } else {
-                    (base_efforts.clone(), base_default.clone())
-                }
-            } else {
-                (base_efforts.clone(), base_default.clone())
-            };
+            let ladder = ladders.of(&value.value);
             ModelInfo {
                 id: value.value.clone(),
                 label: Nullable((!value.name.is_empty() && value.name != value.value).then(|| shown(&value.name))),
-                efforts: Nullable(Some(efforts)),
-                default_effort: Nullable(default_effort),
+                efforts: Nullable(Some(ladder.efforts)),
+                default_effort: Nullable(ladder.default),
             }
         })
         .collect();
     let hidden = u32::try_from(offered.len() - models.len()).unwrap_or(u32::MAX);
     (models, hidden)
+}
+
+/// Each model's effort ladder, as an agent's session options say it: the
+/// rungs of its `thought_level` option, narrowed per model where
+/// `models.availableModels` lists `{modelId}-{effort}` variants (as
+/// Antigravity does).
+pub(crate) struct Ladders {
+    /// The `thought_level` option's rungs; empty when it publishes none.
+    base: Vec<String>,
+    /// The rung the option stands on.
+    current: Option<String>,
+    /// `models.availableModels`, when it follows the variant convention for at
+    /// least one listed model and effort: agents with plain lists are read as
+    /// publishing no per-model ladders.
+    variants: Option<std::collections::HashSet<String>>,
+}
+
+/// One model's rungs, as [`Ladders::of`] reads them.
+pub(crate) struct Ladder {
+    /// The efforts it takes; empty for a model that takes none.
+    pub(crate) efforts: Vec<String>,
+    /// The one it runs at when none is picked, when that is known.
+    pub(crate) default: Option<String>,
+    /// Whether the agent published these for this model. Otherwise they are
+    /// the session's own, which the model is assumed to share — until a
+    /// session switched to it says otherwise.
+    pub(crate) own: bool,
+}
+
+impl Ladders {
+    /// The ladders `options` and `available_models` describe, with only the
+    /// rungs `usable` keeps.
+    pub(crate) fn new(options: &[crate::protocol::ConfigOption], available_models: &[String], usable: impl Fn(&str) -> bool) -> Self {
+        use crate::protocol::{category, option_for};
+
+        let effort = option_for(options, category::THOUGHT_LEVEL);
+        let base: Vec<String> = effort
+            .map(|effort| effort.values().iter().map(|value| value.value.clone()).filter(|value| usable(value)).collect())
+            .unwrap_or_default();
+        let current = effort.and_then(|effort| effort.current_value.clone()).filter(|value| usable(value));
+        let offered = option_for(options, category::MODEL).map(|model| model.values()).unwrap_or_default();
+        let available: std::collections::HashSet<String> = available_models.iter().cloned().collect();
+        let per_model = !base.is_empty()
+            && offered
+                .iter()
+                .any(|model| base.iter().any(|effort| available.contains(&format!("{}-{effort}", model.value))));
+        Self {
+            base,
+            current,
+            variants: per_model.then_some(available),
+        }
+    }
+
+    /// The rungs `model` takes.
+    pub(crate) fn of(&self, model: &str) -> Ladder {
+        let session = || Ladder {
+            efforts: self.base.clone(),
+            default: self.current.clone(),
+            own: false,
+        };
+        if self.base.is_empty() {
+            return Ladder {
+                efforts: Vec::new(),
+                default: None,
+                own: false,
+            };
+        }
+        let Some(variants) = &self.variants else {
+            return session();
+        };
+        let efforts: Vec<String> = self.base.iter().filter(|effort| variants.contains(&format!("{model}-{effort}"))).cloned().collect();
+        if !efforts.is_empty() {
+            let default = self.current.clone().filter(|current| efforts.contains(current));
+            Ladder { efforts, default, own: true }
+        } else if variants.contains(model) {
+            // Listed bare: a model with no effort of its own.
+            Ladder {
+                efforts: Vec::new(),
+                default: None,
+                own: true,
+            }
+        } else {
+            session()
+        }
+    }
 }
 
 /// Turn an agent's `mode` configuration option — or, when absent, its legacy
@@ -259,6 +302,22 @@ impl Models for AcpModels {
     // An ACP agent has no accounts: its model is the agent's to name.
     fn account_model<'a>(&'a self, _account_id: &'a str) -> BoxFuture<'a, Option<String>> {
         Box::pin(std::future::ready(None))
+    }
+
+    // The agent's own default where nothing was picked: its fresh session's
+    // model, and the rung that model starts on ([`AcpRuns::acp_started_on`]).
+    fn started_on<'a>(&'a self, query: &'a ModelsQuery, model: Option<&'a str>, effort: Option<&'a str>) -> BoxFuture<'a, (Option<String>, Option<String>)> {
+        Box::pin(async move {
+            let agent = query
+                .acp_agent
+                .as_deref()
+                .filter(|id| crate::sessions::valid_agent_id(id))
+                .and_then(|id| crate::agents::AcpAgentRegistry::of(&self.paths).get(id));
+            match agent {
+                Some(agent) => self.runs.acp_started_on(&agent, model, effort).await,
+                None => (model.map(str::to_owned), effort.map(str::to_owned)),
+            }
+        })
     }
 
     fn model_rule(&self) -> ModelRule {

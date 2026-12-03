@@ -261,6 +261,17 @@ pub trait Models: Send + Sync {
     /// names none, and for a CLI whose accounts cannot.
     fn account_model<'a>(&'a self, account_id: &'a str) -> BoxFuture<'a, Option<String>>;
 
+    /// The model and effort a session that `query` describes, started with
+    /// `model` and `effort`, runs on: asked once the start was accepted, so
+    /// what was picked is what runs. Where nothing was picked, a CLI that
+    /// knows its own default says it; `None` is the CLI's default, unnamed.
+    ///
+    /// A built-in CLI is handed exactly what was picked, and its default is
+    /// its own or its account's: what was picked, as it was.
+    fn started_on<'a>(&'a self, _query: &'a ModelsQuery, model: Option<&'a str>, effort: Option<&'a str>) -> BoxFuture<'a, (Option<String>, Option<String>)> {
+        Box::pin(std::future::ready((model.map(str::to_owned), effort.map(str::to_owned))))
+    }
+
     /// How this CLI's model ids are spelled.
     fn model_rule(&self) -> ModelRule {
         ModelRule::NAMED
