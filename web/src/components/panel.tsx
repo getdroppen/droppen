@@ -1,5 +1,5 @@
 import { CaretDoubleLeftIcon, CaretDoubleRightIcon } from "@phosphor-icons/react";
-import { createContext, useContext, useState } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { cn } from "@/lib/cn";
 import { RegMark } from "@/components/reg-mark";
@@ -30,7 +30,14 @@ export function Panel({
     () => !!collapseKey && localStorage.getItem(`rh.panel.${collapseKey}`) === "1",
   );
   const [width, setWidth] = useState(() => loadWidth(collapseKey));
-  const toggle = () => {
+  const resizeRafRef = useRef<number | null>(null);
+  useEffect(
+    () => () => {
+      if (resizeRafRef.current !== null) cancelAnimationFrame(resizeRafRef.current);
+    },
+    [],
+  );
+  const toggle = useCallback(() => {
     setCollapsed((prev) => {
       const next = !prev;
       try {
@@ -40,7 +47,9 @@ export function Panel({
       }
       return next;
     });
-  };
+  }, [collapseKey]);
+
+  const collapseValue = useMemo(() => (collapseKey ? { toggle } : null), [collapseKey, toggle]);
 
   const startResize = (e: React.PointerEvent<HTMLDivElement>) => {
     e.preventDefault();
@@ -55,11 +64,20 @@ export function Panel({
     }
     const onMove = (ev: PointerEvent) => {
       latest = Math.min(WIDTH_MAX, Math.max(WIDTH_MIN, startWidth + (ev.clientX - startX)));
-      setWidth(latest);
+      if (resizeRafRef.current !== null) return;
+      resizeRafRef.current = requestAnimationFrame(() => {
+        resizeRafRef.current = null;
+        setWidth(latest);
+      });
     };
     const onUp = () => {
       target.removeEventListener("pointermove", onMove);
       target.removeEventListener("pointerup", onUp);
+      if (resizeRafRef.current !== null) {
+        cancelAnimationFrame(resizeRafRef.current);
+        resizeRafRef.current = null;
+      }
+      setWidth(latest);
       try {
         if (collapseKey) localStorage.setItem(`rh.panel.width.${collapseKey}`, String(latest));
       } catch {
@@ -77,7 +95,7 @@ export function Panel({
   // panel content never unmounts and the toggle is instant. Phones ignore
   // the collapsed state entirely.
   return (
-    <PanelCollapseContext.Provider value={collapseKey ? { toggle } : null}>
+    <PanelCollapseContext.Provider value={collapseValue}>
       {isCollapsed && (
         <aside className="hidden w-7 shrink-0 flex-col items-center border-r border-border bg-panel py-1.5 md:flex">
           <button

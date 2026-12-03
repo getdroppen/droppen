@@ -104,12 +104,35 @@ export function groupKeyOf(session: SessionSummary): string {
   return session.cwd ?? NO_PROJECT;
 }
 
+interface LoweredSessionText {
+  rawTitle: string;
+  rawCwd: string | null | undefined;
+  title: string;
+  cwd: string;
+}
+
+const loweredTextCache = new WeakMap<SessionSummary, LoweredSessionText>();
+
+function loweredTextOf(session: SessionSummary): LoweredSessionText {
+  const cached = loweredTextCache.get(session);
+  if (cached && cached.rawTitle === session.title && cached.rawCwd === session.cwd) {
+    return cached;
+  }
+  const entry: LoweredSessionText = {
+    rawTitle: session.title,
+    rawCwd: session.cwd,
+    title: session.title.toLowerCase(),
+    cwd: (session.cwd ?? "").toLowerCase(),
+  };
+  loweredTextCache.set(session, entry);
+  return entry;
+}
+
 /** Case-insensitive substring match over the two fields the filter box covers. */
 export function matchesQuery(session: SessionSummary, needle: string): boolean {
   if (!needle) return true;
-  return (
-    session.title.toLowerCase().includes(needle) || (session.cwd ?? "").toLowerCase().includes(needle)
-  );
+  const lowered = loweredTextOf(session);
+  return lowered.title.includes(needle) || lowered.cwd.includes(needle);
 }
 
 /**
@@ -192,7 +215,11 @@ function pushChildren(
  * rows is sorted by it as one list.
  */
 export function compareSessions(a: SessionSummary, b: SessionSummary): number {
-  return activitySortRank(a) - activitySortRank(b) || Number(b.unread) - Number(a.unread) || b.updatedAt.localeCompare(a.updatedAt);
+  return (
+    activitySortRank(a) - activitySortRank(b) ||
+    Number(b.unread) - Number(a.unread) ||
+    (a.updatedAt === b.updatedAt ? 0 : b.updatedAt > a.updatedAt ? 1 : -1)
+  );
 }
 
 /**
@@ -207,13 +234,6 @@ function dirLabelFor(session: SessionSummary, grouped: boolean, homeDir: string)
   return grouped ? shortenHome(session.cwd, homeDir) : basename(session.cwd);
 }
 
-/** The newest session start in a group: what its heading is ranked by ([`compareGroups`]). */
-function newestStart(list: readonly SessionSummary[]): string {
-  let newest = "";
-  for (const session of list) if (session.createdAt > newest) newest = session.createdAt;
-  return newest;
-}
-
 /**
  * The order directory headings sit in: the one most recently *started in*
  * first — where work was begun, not what is loudest. A message arriving in a
@@ -222,14 +242,12 @@ function newestStart(list: readonly SessionSummary[]): string {
  * while they stream. Ties fall back to `tie` (a directory, or a device and one)
  * so the order does not depend on which group happened to be listed first.
  */
-function compareGroups(
-  a: readonly SessionSummary[],
-  b: readonly SessionSummary[],
+function compareGroupKeys(
+  startedA: string,
+  startedB: string,
   tieA: string,
   tieB: string,
 ): number {
-  const startedA = newestStart(a);
-  const startedB = newestStart(b);
   if (startedA !== startedB) return startedA < startedB ? 1 : -1;
   return tieA.localeCompare(tieB);
 }
@@ -244,17 +262,21 @@ function pushRows(
     for (const session of sessions) pushSession(rows, session, dirLabelFor(session, false, input.homeDir), expanded);
     return;
   }
-  const groups = new Map<string, SessionSummary[]>();
+  const groups = new Map<string, { dir: string; list: SessionSummary[]; newestStart: string }>();
   for (const session of sessions) {
-    const key = groupKeyOf(session);
-    const bucket = groups.get(key);
-    if (bucket) bucket.push(session);
-    else groups.set(key, [session]);
+    const dir = groupKeyOf(session);
+    const bucket = groups.get(dir);
+    if (bucket) {
+      bucket.list.push(session);
+      if (session.createdAt > bucket.newestStart) bucket.newestStart = session.createdAt;
+    } else {
+      groups.set(dir, { dir, list: [session], newestStart: session.createdAt });
+    }
   }
   // Headings keep their place as messages stream; the rows inside them do not
-  // (`compareGroups`).
-  const order = [...groups.entries()].sort(([a, al], [b, bl]) => compareGroups(al, bl, a, b));
-  for (const [dir, list] of order) {
+  // (`compareGroupKeys`).
+  const order = [...groups.values()].sort((a, b) => compareGroupKeys(a.newestStart, b.newestStart, a.dir, b.dir));
+  for (const { dir, list } of order) {
     const key = collapseKey(dir);
     const isOpen = !input.collapsedDirs.has(key);
     rows.push({ type: "header", dir, collapseKey: key, list, isOpen });
@@ -279,27 +301,29 @@ function pushRows(
 export function buildSessionList(input: SessionListInput): SessionListModel {
   const limit = input.limit ?? SECTION_LIMIT;
   const needle = input.query.trim().toLowerCase();
-  const owned: SessionSummary[] = [];
+  const pinned: SessionSummary[] = [];
+  const regular: SessionSummary[] = [];
   for (const session of input.sessions) {
     if (input.source !== "all" && session.source !== input.source) continue;
     if (session.scope === "external") continue;
-    owned.push(session);
+    if (!matchesQuery(session, needle)) continue;
+    if (session.pinned) pinned.push(session);
+    else regular.push(session);
   }
 
-  const matched = owned.filter((s) => matchesQuery(s, needle));
-  // Partition before the cap and before grouping: a pin must not disappear in
-  // a folded directory or below 300 newer sessions. Keep existing order within
-  // each section, and never bypass source/search/scope filters.
-  const ordered = [...matched.filter((s) => s.pinned), ...matched.filter((s) => !s.pinned)];
-  const shown = ordered.slice(0, limit);
+  const ownedTotal = pinned.length + regular.length;
+  const pinnedShown = pinned.length <= limit ? pinned : pinned.slice(0, limit);
+  const remaining = limit - pinnedShown.length;
+  const regularShown = remaining <= 0 ? [] : regular.length <= remaining ? regular : regular.slice(0, remaining);
 
   const rows: SessionListRow[] = [];
-  for (const session of shown.filter((s) => s.pinned)) {
-    pushSession(rows, session, dirLabelFor(session, input.grouped, input.homeDir), input.expanded ?? NONE);
+  const expanded = input.expanded ?? NONE;
+  for (const session of pinnedShown) {
+    pushSession(rows, session, dirLabelFor(session, input.grouped, input.homeDir), expanded);
   }
-  pushRows(rows, shown.filter((s) => !s.pinned), input);
+  pushRows(rows, regularShown, input);
 
-  return { rows, ownedShown: shown.length, ownedTotal: matched.length };
+  return { rows, ownedShown: pinnedShown.length + regularShown.length, ownedTotal };
 }
 
 /** One device's rows, for a list of several devices' (`buildDeviceList`). */
@@ -360,40 +384,60 @@ export function buildDeviceList(input: DeviceListInput): SessionListModel {
   }
   // Stable: each device's own order (the same rule) holds within the merge.
   if (input.device === "all") tagged.sort((a, b) => compareSessions(a.session, b.session));
-  const ordered = [...tagged.filter((t) => t.session.pinned), ...tagged.filter((t) => !t.session.pinned)];
-  const shown = ordered.slice(0, limit);
+  const pinned: typeof tagged = [];
+  const regular: typeof tagged = [];
+  for (const t of tagged) {
+    if (t.session.pinned) pinned.push(t);
+    else regular.push(t);
+  }
+  const pinnedShown = pinned.length <= limit ? pinned : pinned.slice(0, limit);
+  const remaining = limit - pinnedShown.length;
+  const rest = remaining <= 0 ? [] : regular.length <= remaining ? regular : regular.slice(0, remaining);
   const rows: SessionListRow[] = [];
+  const expanded = input.expanded ?? NONE;
   const label = (t: { machine: MachineKey; session: SessionSummary }, grouped: boolean) =>
     dirLabelFor(t.session, grouped, homeDirs.get(t.machine) ?? "");
   const push = (t: { machine: MachineKey; session: SessionSummary }, grouped: boolean) =>
-    pushSession(rows, t.session, label(t, grouped), input.expanded ?? NONE, t.machine, t.machine === input.home ? null : t.machine);
-  for (const t of shown.filter((t) => t.session.pinned)) push(t, input.grouped);
-  const rest = shown.filter((t) => !t.session.pinned);
+    pushSession(rows, t.session, label(t, grouped), expanded, t.machine, t.machine === input.home ? null : t.machine);
+  for (const t of pinnedShown) push(t, input.grouped);
   if (!input.grouped) {
     for (const t of rest) push(t, false);
   } else {
-    const groups = new Map<string, { machine: MachineKey; dir: string; items: typeof rest }>();
+    const groups = new Map<
+      string,
+      { tie: string; machine: MachineKey; dir: string; items: typeof rest; sessions: SessionSummary[]; newestStart: string }
+    >();
     for (const t of rest) {
       const dir = groupKeyOf(t.session);
       const key = `${t.machine}\u0000${dir}`;
       const group = groups.get(key);
-      if (group) group.items.push(t);
-      else groups.set(key, { machine: t.machine, dir, items: [t] });
+      if (group) {
+        group.items.push(t);
+        group.sessions.push(t.session);
+        if (t.session.createdAt > group.newestStart) group.newestStart = t.session.createdAt;
+      } else {
+        groups.set(key, {
+          tie: key,
+          machine: t.machine,
+          dir,
+          items: [t],
+          sessions: [t.session],
+          newestStart: t.session.createdAt,
+        });
+      }
     }
     // Sorted by when work was started in each project, like the single-device
     // list: loudness moves rows inside a group, never the headings.
-    const order = [...groups.entries()].sort(([keyA, a], [keyB, b]) =>
-      compareGroups(a.items.map((t) => t.session), b.items.map((t) => t.session), keyA, keyB),
-    );
-    for (const [, { machine, dir, items }] of order) {
+    const order = [...groups.values()].sort((a, b) => compareGroupKeys(a.newestStart, b.newestStart, a.tie, b.tie));
+    for (const { machine, dir, items, sessions } of order) {
       const key = deviceCollapseKey(machine, input.home, dir);
       const isOpen = !input.collapsedDirs.has(key);
-      rows.push({ type: "header", dir, collapseKey: key, list: items.map((t) => t.session), isOpen, machine });
+      rows.push({ type: "header", dir, collapseKey: key, list: sessions, isOpen, machine });
       if (!isOpen) continue;
       for (const t of items) push(t, true);
     }
   }
-  return { rows, ownedShown: shown.length, ownedTotal: ordered.length };
+  return { rows, ownedShown: pinnedShown.length + rest.length, ownedTotal: tagged.length };
 }
 
 /** What a session's subagents are up to, every level of them, for its folded row. */

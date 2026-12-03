@@ -3,7 +3,7 @@ import { SourceIcon } from "@/components/source-icon";
 import { Outlet, useParams } from "@tanstack/react-router";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { RobotIcon, CaretRightIcon, FolderIcon, PushPinIcon, PlusIcon, XIcon } from "@phosphor-icons/react";
-import { memo, useCallback, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useDeferredValue, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { ApiError, errorText } from "@/api/errors";
 import type { components } from "@/api/schema";
@@ -63,10 +63,10 @@ type SessionChild = components["schemas"]["SessionChild"];
 /**
  * A relative timestamp that keeps up with the clock.
  *
- * Its own component, and on its own timer, because the row around it is
- * memoized on purpose: the feed only replaces the summaries that changed, and
- * re-rendering every row (each with a context-menu root) twice a minute to move
- * one word would give that back. This span is the only thing that repaints.
+ * Its own component backed by the shared `useTicker(30_000)` clock, because the
+ * row around it is memoized on purpose: the feed only replaces the summaries
+ * that changed, and re-rendering every row twice a minute to move one word
+ * would give that back. This span is the only thing that repaints.
  *
  * Without it the column froze at whatever it said when the feed last pushed, so
  * a quiet instance showed a list of `2m` an hour after the fact.
@@ -94,33 +94,36 @@ export function StatusBadge({ session, unread = 0 }: { session: AttentionRow; un
 }
 
 // Memoized: the feed only replaces the summaries that actually changed, so
-// unchanged rows (with their context-menu roots) skip re-rendering entirely.
+// unchanged rows skip re-rendering entirely. Right-click / long-press menus are
+// served by one shared `<ContextMenu>` at `SessionsPanel` level (`data-ctx-row`).
 // Every row here is one this server owns, so nothing in it has to hedge about
 // scope: external sessions are not listed at all (see `buildSessionList`).
 export const SessionRow = memo(function SessionRow({
   session,
   dirLabel,
   nested,
-  onArchive,
-  onRename,
-  onPin,
-  pinPending,
   machine,
   device = null,
   readOnly = false,
   expandKey,
   isOpen = false,
   onToggleChildren,
+  ctxRowKey,
+  menuOpen = false,
 }: {
   session: SessionSummary;
   /** Basename when flat, the row's own cwd under a repository heading. */
   dirLabel: string | null;
   /** Only ordinary rows inside a directory; pins stay at the top level. */
   nested: boolean;
-  onArchive: (session: SessionSummary) => void;
-  onRename: (session: SessionSummary) => void;
-  onPin: (session: SessionSummary) => void;
-  pinPending: boolean;
+  /** @deprecated Handled by the list-level shared context menu. */
+  onArchive?: (session: SessionSummary) => void;
+  /** @deprecated Handled by the list-level shared context menu. */
+  onRename?: (session: SessionSummary) => void;
+  /** @deprecated Handled by the list-level shared context menu. */
+  onPin?: (session: SessionSummary) => void;
+  /** @deprecated Handled by the list-level shared context menu. */
+  pinPending?: boolean;
   /** The device it is on (absent: the list's own). */
   machine?: MachineKey;
   /** Its device's name, in a list of several devices' (absent: this device's, or a list of one). */
@@ -131,68 +134,60 @@ export const SessionRow = memo(function SessionRow({
   expandKey?: string;
   isOpen?: boolean;
   onToggleChildren?: (expandKey: string, remote: boolean) => void;
+  /** Key used by the shared list-level context menu to identify this row. */
+  ctxRowKey?: string;
+  /** Whether the shared context menu is currently open for this row. */
+  menuOpen?: boolean;
 }) {
   const { t } = useTranslation();
   const children = session.children ?? [];
   const foldable = children.length > 0 && !!expandKey && !!onToggleChildren;
   return (
-    <ContextMenu>
-      <ContextMenuTrigger
-        render={
-          <MachineLink
-            to="/sessions/$source/$id"
-            machine={machine}
-            params={{ source: session.source, id: session.id }}
-            className={cn(
-              "relative block border-b border-border py-2 pr-2.5 pl-3 hover:bg-hover data-[popup-open]:bg-hover data-[popup-open]:ring-1 data-[popup-open]:ring-fg/40 data-[popup-open]:ring-inset",
-              nested && "pl-8 before:pointer-events-none before:absolute before:inset-y-0 before:left-4 before:w-px before:bg-border",
-            )}
-            activeProps={{ className: "bg-hover opacity-100" }}
-          >
-            {/* The strongest state, on the edge: a long list can be scanned for
-                colour before a single word of it is read. */}
-            <EdgeBar state={attentionState(session)} />
-            {/* The trunk its subagents hang off, from under its chevron down. */}
-            {foldable && isOpen && <TreeLine x={treeLineX(nested, 1)} top="title" />}
-            <div className="flex items-center gap-1.5">
-              {foldable && (
-                <TreeChevron
-                  isOpen={isOpen}
-                  label={t(isOpen ? "hide {{n}} subagents" : "show {{n}} subagents", { n: childTally(children).total })}
-                  onToggle={() => onToggleChildren(expandKey, readOnly)}
-                />
-              )}
-              {session.pinned && <span title={t("pinned session")} aria-label={t("pinned session")}><PushPinIcon className="size-3 shrink-0 text-fg" /></span>}
-              <span className={cn("min-w-0 flex-1 truncate text-[13px] leading-4.5 text-fg max-md:text-sm max-md:leading-5", unreadCountOf(session) > 0 && "font-semibold")}>{session.title}</span>
-              <StatusBadge session={session} unread={unreadCountOf(session)} />
-            </div>
-            {/* Under a chevron, the meta line starts where the title does, which
-                leaves the column below the chevron to the trunk. */}
-            <div className={cn("mt-0.5 flex items-center gap-1.5", foldable && "pl-[18px]")}>
-              {device && (
-                <span data-row-device={machine} className="max-w-[45%] shrink-0 truncate font-mono text-2xs text-muted">
-                  {device}
-                </span>
-              )}
-              <SourceIcon source={session.source} acpAgent={session.acpAgent} machine={machine} className="text-muted" />
-              {dirLabel && <span className="truncate font-mono text-2xs text-faint">{dirLabel}</span>}
-              {children.length > 0 && <SubagentCount list={children} isOpen={isOpen} />}
-              <span className="ml-auto shrink-0 font-mono text-2xs text-faint">
-                <RelativeTime iso={session.updatedAt} />
-              </span>
-            </div>
-          </MachineLink>
-        }
-      />
-      <SessionRowMenu
-        session={session}
-        readOnly={readOnly}
-        pinPending={pinPending}
-        onPin={onPin}
-        onRename={onRename}
-        onArchive={onArchive}
-      />
-    </ContextMenu>
+    <MachineLink
+      to="/sessions/$source/$id"
+      machine={machine}
+      params={{ source: session.source, id: session.id }}
+      data-ctx-row={ctxRowKey}
+      data-popup-open={menuOpen ? "" : undefined}
+      className={cn(
+        "relative block border-b border-border py-2 pr-2.5 pl-3 hover:bg-hover data-[popup-open]:bg-hover data-[popup-open]:ring-1 data-[popup-open]:ring-fg/40 data-[popup-open]:ring-inset",
+        nested && "pl-8 before:pointer-events-none before:absolute before:inset-y-0 before:left-4 before:w-px before:bg-border",
+      )}
+      activeProps={{ className: "bg-hover opacity-100" }}
+    >
+      {/* The strongest state, on the edge: a long list can be scanned for
+          colour before a single word of it is read. */}
+      <EdgeBar state={attentionState(session)} />
+      {/* The trunk its subagents hang off, from under its chevron down. */}
+      {foldable && isOpen && <TreeLine x={treeLineX(nested, 1)} top="title" />}
+      <div className="flex items-center gap-1.5">
+        {foldable && (
+          <TreeChevron
+            isOpen={isOpen}
+            label={t(isOpen ? "hide {{n}} subagents" : "show {{n}} subagents", { n: childTally(children).total })}
+            onToggle={() => onToggleChildren(expandKey, readOnly)}
+          />
+        )}
+        {session.pinned && <span title={t("pinned session")} aria-label={t("pinned session")}><PushPinIcon className="size-3 shrink-0 text-fg" /></span>}
+        <span className={cn("min-w-0 flex-1 truncate text-[13px] leading-4.5 text-fg max-md:text-sm max-md:leading-5", unreadCountOf(session) > 0 && "font-semibold")}>{session.title}</span>
+        <StatusBadge session={session} unread={unreadCountOf(session)} />
+      </div>
+      {/* Under a chevron, the meta line starts where the title does, which
+          leaves the column below the chevron to the trunk. */}
+      <div className={cn("mt-0.5 flex items-center gap-1.5", foldable && "pl-[18px]")}>
+        {device && (
+          <span data-row-device={machine} className="max-w-[45%] shrink-0 truncate font-mono text-2xs text-muted">
+            {device}
+          </span>
+        )}
+        <SourceIcon source={session.source} acpAgent={session.acpAgent} machine={machine} className="text-muted" />
+        {dirLabel && <span className="truncate font-mono text-2xs text-faint">{dirLabel}</span>}
+        {children.length > 0 && <SubagentCount list={children} isOpen={isOpen} />}
+        <span className="ml-auto shrink-0 font-mono text-2xs text-faint">
+          <RelativeTime iso={session.updatedAt} />
+        </span>
+      </div>
+    </MachineLink>
   );
 });
 
@@ -348,7 +343,7 @@ function SubagentCount({ list, isOpen }: { list: readonly SessionChild[]; isOpen
  * lives in its session's directory and opens under it. Either way, its page
  * leads back here.
  */
-const SessionChildRow = memo(function SessionChildRow({
+export const SessionChildRow = memo(function SessionChildRow({
   child,
   root,
   depth,
@@ -419,7 +414,20 @@ const SessionChildRow = memo(function SessionChildRow({
       </span>
     </MachineLink>
   );
-});
+}, (prev, next) =>
+  prev.child === next.child &&
+  prev.root === next.root &&
+  prev.depth === next.depth &&
+  prev.expandKey === next.expandKey &&
+  prev.isOpen === next.isOpen &&
+  prev.nested === next.nested &&
+  prev.onToggle === next.onToggle &&
+  prev.machine === next.machine &&
+  prev.remote === next.remote &&
+  prev.last === next.last &&
+  prev.through.length === next.through.length &&
+  prev.through.every((runs, i) => runs === next.through[i]),
+);
 
 /** A machine's unfolded sessions and subagents ([`expandKey`]); folded is the default. */
 const EXPANDED_AGENTS = "sessions.expandedAgents";
@@ -461,15 +469,43 @@ function loadCollapsedDirs(machine: MachineKey): Set<string> {
   return out;
 }
 
+function GroupHeaderMenu({
+  dir,
+  list,
+  device,
+  onNewSessionHere,
+  onArchiveFolder,
+}: {
+  dir: string;
+  list: SessionSummary[];
+  device: string | null;
+  onNewSessionHere: (dir: string) => void;
+  onArchiveFolder: (dir: string, sessions: SessionSummary[]) => void;
+}) {
+  const { t } = useTranslation();
+  const realDir = dir !== NO_PROJECT;
+  return (
+    <ContextMenuContent>
+      {realDir && !device && <ContextMenuItem onClick={() => onNewSessionHere(dir)}>{t("new session here")}</ContextMenuItem>}
+      {!device && (
+        <ContextMenuItem danger onClick={() => onArchiveFolder(dir, list)}>
+          {t("archive all ({{n}})", { n: list.length })}
+        </ContextMenuItem>
+      )}
+      {device && <ContextMenuItem disabled>{t("read-only here: this session is on another device")}</ContextMenuItem>}
+    </ContextMenuContent>
+  );
+}
+
 export const GroupHeader = memo(function GroupHeader({
   dir,
   collapseKey,
   list,
   isOpen,
   onToggle,
-  onArchiveFolder,
-  onNewSessionHere,
   device = null,
+  ctxRowKey,
+  menuOpen = false,
 }: {
   dir: string;
   /** Still `owned:`-prefixed, so folds saved before the split went away survive. */
@@ -478,10 +514,16 @@ export const GroupHeader = memo(function GroupHeader({
   isOpen: boolean;
   /** `remote`: another device's project (its fold is not written down). */
   onToggle: (collapseKey: string, remote: boolean) => void;
-  onArchiveFolder: (dir: string, sessions: SessionSummary[]) => void;
-  onNewSessionHere: (dir: string) => void;
+  /** @deprecated Handled by the list-level shared context menu. */
+  onArchiveFolder?: (dir: string, sessions: SessionSummary[]) => void;
+  /** @deprecated Handled by the list-level shared context menu. */
+  onNewSessionHere?: (dir: string) => void;
   /** Another device's project, in a list of several devices': its name (nothing can be done to it from here). */
   device?: string | null;
+  /** Key used by the shared list-level context menu to identify this heading. */
+  ctxRowKey?: string;
+  /** Whether the shared context menu is currently open for this heading. */
+  menuOpen?: boolean;
 }) {
   const { t } = useTranslation();
   const realDir = dir !== NO_PROJECT;
@@ -489,65 +531,324 @@ export const GroupHeader = memo(function GroupHeader({
   // first, and a folded one is otherwise the only place this survives at all.
   const inside = groupAttention(list);
   return (
-    <ContextMenu>
-      <ContextMenuTrigger
-        render={
-          <button
-            type="button"
-            onClick={() => onToggle(collapseKey, !!device)}
-            aria-expanded={isOpen}
-            className="relative flex h-6.5 w-full cursor-pointer items-center gap-1.5 border-b border-border bg-bg pr-2 pl-3 text-left hover:bg-hover data-[popup-open]:bg-hover data-[popup-open]:ring-1 data-[popup-open]:ring-fg/40 data-[popup-open]:ring-inset"
-          >
-            {/* The heading's own edge: the strongest state inside while folded;
-                open, its rows speak for themselves and the heading stays quiet. */}
-            {!isOpen && EDGE_CLASS[inside.strongest] && (
-              <span
-                aria-hidden="true"
-                data-edge={inside.strongest}
-                className={cn("pointer-events-none absolute inset-y-0 left-0 w-[2px]", EDGE_CLASS[inside.strongest])}
-              />
-            )}
-            <CaretRightIcon
-              className={`size-3 shrink-0 text-muted transition-transform ${isOpen ? "rotate-90" : ""}`}
-            />
-            <FolderIcon className="size-3.5 shrink-0 text-muted" />
-            <span data-label="" className="label-caps truncate text-2xs text-fg" title={dir}>
-              {realDir ? basename(dir) : dir}
-            </span>
-            {device && <span data-group-device="" className="max-w-[40%] shrink-0 truncate font-mono text-2xs text-muted">{device}</span>}
-            <span className="ml-auto flex shrink-0 items-center gap-1.5">
-              {inside.asking > 0 && (
-                <span
-                  data-activity="asking" data-signal="warn" className="inline-flex h-4 items-center bg-warn px-1 font-mono text-[10px] leading-none font-semibold tabular-nums text-on-signal"
-                  title={t("{{n}} asking you", { n: inside.asking })}
-                >
-                  {inside.asking}
-                </span>
-              )}
-              {inside.working > 0 && (
-                <span
-                  data-activity="working" data-signal="ok" className="inline-flex h-4 items-center gap-1 px-1 font-mono text-[10px] leading-none tabular-nums text-ok shadow-[inset_0_0_0_1px_color-mix(in_srgb,var(--color-ok)_60%,transparent)]"
-                  title={t("{{n}} working", { n: inside.working })}
-                >
-                  <LiveDot className="bg-ok" />
-                  {inside.working}
-                </span>
-              )}
-              <UnreadPill count={inside.unread} />
-              <span className="min-w-4 px-1 text-center font-mono text-2xs tabular-nums text-faint">{list.length}</span>
-            </span>
-          </button>
-        }
+    <button
+      type="button"
+      onClick={() => onToggle(collapseKey, !!device)}
+      aria-expanded={isOpen}
+      data-ctx-row={ctxRowKey}
+      data-popup-open={menuOpen ? "" : undefined}
+      className="relative flex h-6.5 w-full cursor-pointer items-center gap-1.5 border-b border-border bg-bg pr-2 pl-3 text-left hover:bg-hover data-[popup-open]:bg-hover data-[popup-open]:ring-1 data-[popup-open]:ring-fg/40 data-[popup-open]:ring-inset"
+    >
+      {/* The heading's own edge: the strongest state inside while folded;
+          open, its rows speak for themselves and the heading stays quiet. */}
+      {!isOpen && EDGE_CLASS[inside.strongest] && (
+        <span
+          aria-hidden="true"
+          data-edge={inside.strongest}
+          className={cn("pointer-events-none absolute inset-y-0 left-0 w-[2px]", EDGE_CLASS[inside.strongest])}
+        />
+      )}
+      <CaretRightIcon
+        className={`size-3 shrink-0 text-muted transition-transform ${isOpen ? "rotate-90" : ""}`}
       />
-      <ContextMenuContent>
-        {realDir && !device && <ContextMenuItem onClick={() => onNewSessionHere(dir)}>{t("new session here")}</ContextMenuItem>}
-        {!device && (
-          <ContextMenuItem danger onClick={() => onArchiveFolder(dir, list)}>
-            {t("archive all ({{n}})", { n: list.length })}
-          </ContextMenuItem>
+      <FolderIcon className="size-3.5 shrink-0 text-muted" />
+      <span data-label="" className="label-caps truncate text-2xs text-fg" title={dir}>
+        {realDir ? basename(dir) : dir}
+      </span>
+      {device && <span data-group-device="" className="max-w-[40%] shrink-0 truncate font-mono text-2xs text-muted">{device}</span>}
+      <span className="ml-auto flex shrink-0 items-center gap-1.5">
+        {inside.asking > 0 && (
+          <span
+            data-activity="asking" data-signal="warn" className="inline-flex h-4 items-center bg-warn px-1 font-mono text-[10px] leading-none font-semibold tabular-nums text-on-signal"
+            title={t("{{n}} asking you", { n: inside.asking })}
+          >
+            {inside.asking}
+          </span>
         )}
-        {device && <ContextMenuItem disabled>{t("read-only here: this session is on another device")}</ContextMenuItem>}
-      </ContextMenuContent>
+        {inside.working > 0 && (
+          <span
+            data-activity="working" data-signal="ok" className="inline-flex h-4 items-center gap-1 px-1 font-mono text-[10px] leading-none tabular-nums text-ok shadow-[inset_0_0_0_1px_color-mix(in_srgb,var(--color-ok)_60%,transparent)]"
+            title={t("{{n}} working", { n: inside.working })}
+          >
+            <LiveDot className="bg-ok" />
+            {inside.working}
+          </span>
+        )}
+        <UnreadPill count={inside.unread} />
+        <span className="min-w-4 px-1 text-center font-mono text-2xs tabular-nums text-faint">{list.length}</span>
+      </span>
+    </button>
+  );
+}, (prev, next) =>
+  prev.dir === next.dir &&
+  prev.collapseKey === next.collapseKey &&
+  prev.isOpen === next.isOpen &&
+  prev.onToggle === next.onToggle &&
+  prev.device === next.device &&
+  prev.ctxRowKey === next.ctxRowKey &&
+  prev.menuOpen === next.menuOpen &&
+  prev.list.length === next.list.length &&
+  prev.list.every((s, i) => s === next.list[i]),
+);
+
+function ctxKeyFromTarget(target: EventTarget | null): string | null {
+  return target instanceof Element ? (target.closest<HTMLElement>("[data-ctx-row]")?.dataset.ctxRow ?? null) : null;
+}
+
+function findMenuRow(rows: readonly SessionListRow[], machine: MachineKey, key: string): SessionListRow | null {
+  for (let i = 0; i < rows.length; i++) {
+    const row = rows[i]!;
+    if ((row.type === "session" || row.type === "header") && rowKey(row, machine) === key) return row;
+  }
+  return null;
+}
+
+function rowEstimateSize(row: SessionListRow | undefined): number {
+  return row?.type === "session" ? 53 : row?.type === "child" ? 28 : 26;
+}
+
+const EMPTY_ROWS: SessionListRow[] = [];
+
+/**
+ * Virtualized sidebar list with a single shared `<ContextMenu>` root.
+ *
+ * Memoized apart from `SessionsPanel`'s filter input state `q` so urgent
+ * keystrokes repaint `<Input>` without reconciling the virtualizer or rows,
+ * while `deferredQ` updates this list smoothly.
+ */
+const SessionVirtualList = memo(function SessionVirtualList({
+  rows,
+  hasModel,
+  isPending,
+  isError,
+  emptyText,
+  machine,
+  grouped,
+  shown,
+  unified,
+  nameOf,
+  toggleDir,
+  toggleExpanded,
+  pinPending,
+  onPin,
+  onRename,
+  onArchive,
+  onNewSessionHere,
+  onArchiveFolder,
+}: {
+  rows: SessionListRow[];
+  hasModel: boolean;
+  isPending: boolean;
+  isError: boolean;
+  emptyText: string;
+  machine: MachineKey;
+  grouped: boolean;
+  shown: DeviceChoice;
+  unified: boolean;
+  nameOf: (key: MachineKey) => string;
+  toggleDir: (key: string, remote: boolean) => void;
+  toggleExpanded: (key: string, remote: boolean) => void;
+  pinPending: boolean;
+  onPin: (session: SessionSummary) => void;
+  onRename: (session: SessionSummary) => void;
+  onArchive: (session: SessionSummary) => void;
+  onNewSessionHere: (dir: string) => void;
+  onArchiveFolder: (dir: string, list: SessionSummary[]) => void;
+}) {
+  const { t } = useTranslation();
+  const listRef = useRef<HTMLDivElement>(null);
+  const rowsRef = useRef(rows);
+  const machineRef = useRef(machine);
+  useLayoutEffect(() => {
+    rowsRef.current = rows;
+    machineRef.current = machine;
+  }, [rows, machine]);
+
+  // Keep key/size arrays referentially identical whenever a live delta updates
+  // row payloads without changing key order, so `@tanstack/virtual-core`'s
+  // `getMeasurementOptions` stays cached across both scrolls and in-place deltas.
+  const stableOrderRef = useRef<{ keys: string[]; sizes: number[] }>({ keys: [], sizes: [] });
+  const { keys: stableKeys, sizes: stableSizes } = useMemo(() => {
+    const prev = stableOrderRef.current;
+    let same = rows.length === prev.keys.length;
+    if (same) {
+      for (let i = 0; i < rows.length; i++) {
+        if (rowKey(rows[i]!, machine) !== prev.keys[i] || rowEstimateSize(rows[i]) !== prev.sizes[i]) {
+          same = false;
+          break;
+        }
+      }
+    }
+    if (same) return prev;
+    const keys = new Array<string>(rows.length);
+    const sizes = new Array<number>(rows.length);
+    for (let i = 0; i < rows.length; i++) {
+      keys[i] = rowKey(rows[i]!, machine);
+      sizes[i] = rowEstimateSize(rows[i]);
+    }
+    const next = { keys, sizes };
+    stableOrderRef.current = next;
+    return next;
+  }, [rows, machine]);
+
+  const [menuRowKey, setMenuRowKey] = useState<string | null>(null);
+  const pendingMenuKeyRef = useRef<string | null>(null);
+  const menuRowKeyRef = useRef<string | null>(null);
+  useLayoutEffect(() => {
+    menuRowKeyRef.current = menuRowKey;
+  }, [menuRowKey]);
+
+  const activeMenuRow = menuRowKey !== null ? findMenuRow(rows, machine, menuRowKey) : null;
+  const activeMenuOpen = activeMenuRow !== null;
+
+  const handleContextMenuCapture = useCallback((e: React.MouseEvent<HTMLDivElement>) => {
+    const key = ctxKeyFromTarget(e.target);
+    pendingMenuKeyRef.current = key;
+    if (menuRowKeyRef.current !== null && key !== menuRowKeyRef.current) {
+      const nextRow = key ? findMenuRow(rowsRef.current, machineRef.current, key) : null;
+      setMenuRowKey(nextRow ? key : null);
+    }
+  }, []);
+
+  const handleTouchStartCapture = useCallback((e: React.TouchEvent<HTMLDivElement>) => {
+    pendingMenuKeyRef.current = ctxKeyFromTarget(e.target);
+  }, []);
+
+  const handleMenuOpenChange = useCallback(
+    (nextOpen: boolean, details: { event?: Event; cancel: () => void }) => {
+      if (!nextOpen) {
+        setMenuRowKey(null);
+        return;
+      }
+      const key = ctxKeyFromTarget(details.event?.target ?? null) ?? pendingMenuKeyRef.current;
+      const target = key ? findMenuRow(rowsRef.current, machineRef.current, key) : null;
+      if (key && target) {
+        setMenuRowKey(key);
+      } else {
+        details.cancel();
+        setMenuRowKey(null);
+      }
+    },
+    [],
+  );
+
+  const getScrollElement = useCallback(() => listRef.current, []);
+  const estimateSize = useCallback((i: number) => stableSizes[i] ?? 53, [stableSizes]);
+  const getItemKey = useCallback((i: number) => stableKeys[i]!, [stableKeys]);
+  const virtualizer = useVirtualizer({
+    count: rows.length,
+    getScrollElement,
+    estimateSize,
+    overscan: 12,
+    getItemKey,
+  });
+
+  const triggerDiv = useMemo(
+    () => (
+      <div
+        ref={listRef}
+        onContextMenuCapture={handleContextMenuCapture}
+        onTouchStartCapture={handleTouchStartCapture}
+        className="min-h-0 flex-1 overflow-y-auto"
+      />
+    ),
+    [handleContextMenuCapture, handleTouchStartCapture],
+  );
+
+  return (
+    <ContextMenu open={activeMenuOpen} onOpenChange={handleMenuOpenChange}>
+      <ContextMenuTrigger render={triggerDiv}>
+        {isPending && <Spinner />}
+        {isError && <div data-signal="failed" className="p-3 text-2xs text-danger">{t("failed to load sessions")}</div>}
+        {hasModel && rows.length > 0 && (
+          <div style={{ height: virtualizer.getTotalSize(), position: "relative" }}>
+            {virtualizer.getVirtualItems().map((vi) => {
+              const row = rows[vi.index]!;
+              const key = String(vi.key);
+              const isMenuTarget = activeMenuOpen && menuRowKey === key;
+              return (
+                <div
+                  key={vi.key}
+                  data-index={vi.index}
+                  ref={virtualizer.measureElement}
+                  style={{
+                    position: "absolute",
+                    top: 0,
+                    left: 0,
+                    width: "100%",
+                    transform: `translateY(${vi.start}px)`,
+                  }}
+                >
+                  {row.type === "header" ? (
+                    <GroupHeader
+                      dir={row.dir}
+                      collapseKey={row.collapseKey}
+                      list={row.list}
+                      isOpen={row.isOpen}
+                      onToggle={toggleDir}
+                      device={row.machine && row.machine !== machine ? nameOf(row.machine) : null}
+                      ctxRowKey={key}
+                      menuOpen={isMenuTarget}
+                    />
+                  ) : row.type === "child" ? (
+                    <SessionChildRow
+                      child={row.child}
+                      root={row.root}
+                      depth={row.depth}
+                      expandKey={row.expandKey}
+                      isOpen={row.isOpen}
+                      nested={grouped && shown !== "needs" && !row.root.pinned}
+                      onToggle={toggleExpanded}
+                      machine={row.machine}
+                      remote={!!row.machine && row.machine !== machine}
+                      last={row.last}
+                      through={row.through}
+                    />
+                  ) : (
+                    <SessionRow
+                      session={row.session}
+                      dirLabel={row.dirLabel}
+                      nested={grouped && shown !== "needs" && !row.session.pinned}
+                      machine={row.machine}
+                      device={unified && row.machine && row.machine !== machine ? nameOf(row.machine) : null}
+                      // Only this list's own device's rows can be changed from here
+                      // (pin, rename, archive go to its server, `api`): any other
+                      // device's row is read-only, whatever its runtime says.
+                      readOnly={!!row.machine && row.machine !== machine}
+                      expandKey={row.expandKey}
+                      isOpen={row.isOpen}
+                      onToggleChildren={toggleExpanded}
+                      ctxRowKey={key}
+                      menuOpen={isMenuTarget}
+                    />
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
+        {hasModel && rows.length === 0 && (
+          <div className="p-3 text-2xs text-faint">{emptyText}</div>
+        )}
+      </ContextMenuTrigger>
+      {activeMenuRow?.type === "session" ? (
+        <SessionRowMenu
+          session={activeMenuRow.session}
+          readOnly={!!activeMenuRow.machine && activeMenuRow.machine !== machine}
+          pinPending={pinPending}
+          onPin={onPin}
+          onRename={onRename}
+          onArchive={onArchive}
+        />
+      ) : activeMenuRow?.type === "header" ? (
+        <GroupHeaderMenu
+          dir={activeMenuRow.dir}
+          list={activeMenuRow.list}
+          device={activeMenuRow.machine && activeMenuRow.machine !== machine ? nameOf(activeMenuRow.machine) : null}
+          onNewSessionHere={onNewSessionHere}
+          onArchiveFolder={onArchiveFolder}
+        />
+      ) : null}
     </ContextMenu>
   );
 });
@@ -593,6 +894,7 @@ function SessionsPanel({ detailOpen, unified, devices }: { detailOpen: boolean; 
   const machine = useMachine();
   const { t, i18n } = useTranslation();
   const [q, setQ] = useState("");
+  const deferredQ = useDeferredValue(q);
   const navigate = useMachineNavigate();
 
   // Failures used to go to `window.alert`, a modal the user has to dismiss
@@ -625,7 +927,7 @@ function SessionsPanel({ detailOpen, unified, devices }: { detailOpen: boolean; 
   );
 
 
-  const archiveFolder = async (dir: string, list: SessionSummary[]) => {
+  const archiveFolder = useCallback(async (dir: string, list: SessionSummary[]) => {
     if (!window.confirm(t('Archive all {{n}} sessions under "{{dir}}"?', { n: list.length, dir: basename(dir) }))) return;
     const results = await Promise.allSettled(
       list.map((s) =>
@@ -642,12 +944,22 @@ function SessionsPanel({ detailOpen, unified, devices }: { detailOpen: boolean; 
     if (failed) {
       setNotice(t("{{failed}}/{{total}} sessions failed to archive", { failed, total: list.length }));
     }
-  };
+  }, [api, t]);
+
+  const handleArchiveFolder = useCallback(
+    (dir: string, list: SessionSummary[]) => {
+      void archiveFolder(dir, list);
+    },
+    [archiveFolder],
+  );
 
   // On this list's device: the empty session view, in the content column.
   const startNewSession = useOpenNewSession();
   const newSessionKeys = useNewSessionShortcut();
-  const openNewSession = (cwd: string | null) => startNewSession({ machine, ...(cwd ? { cwd } : {}) });
+  const openNewSession = useCallback(
+    (cwd: string | null) => startNewSession({ machine, ...(cwd ? { cwd } : {}) }),
+    [startNewSession, machine],
+  );
 
   const { data: prefs } = useQuery({
     queryKey: mq(machine, "prefs"),
@@ -711,9 +1023,9 @@ function SessionsPanel({ detailOpen, unified, devices }: { detailOpen: boolean; 
   const homeDir = settings?.homeDir ?? "";
 
   // Several devices (S1-7): this one's rows from its feed, the others' from
-  // their copies; what needs you across all of them; which to show.
-  const homeRows = useMachineFeedSelector(machine, selectHomeRows);
-  const live = useMemo<DeviceSessions>(() => ({ machine, rows: homeRows, from: "live", asOf: null }), [machine, homeRows]);
+  // their copies; what needs you across all of them; which to show. Reuse
+  // `allSessions` directly instead of subscribing to the same store twice.
+  const live = useMemo<DeviceSessions>(() => ({ machine, rows: allSessions, from: "live", asOf: null }), [machine, allSessions]);
   const lists = useDeviceSessions(unified ? live : null, unified);
   const needs = useMemo(() => needsYou(unified ? lists : []), [unified, lists]);
   const [choice, setChoiceState] = useState<DeviceChoice>(loadDeviceChoice);
@@ -733,18 +1045,18 @@ function SessionsPanel({ detailOpen, unified, devices }: { detailOpen: boolean; 
         : buildSessionList({
             sessions: allSessions,
             source: "all",
-            query: q,
+            query: deferredQ,
             grouped,
             collapsedDirs,
             expanded,
             homeDir,
           }),
-    [unified, allSessions, q, grouped, collapsedDirs, expanded, homeDir],
+    [unified, allSessions, deferredQ, grouped, collapsedDirs, expanded, homeDir],
   );
   const deviceModel = useMemo(() => {
     if (!unified) return null;
     if (shown === "needs") {
-      const needle = q.trim().toLowerCase();
+      const needle = deferredQ.trim().toLowerCase();
       const rows: SessionListRow[] = needs.entries
         .filter((e) => matchesQuery(e.row, needle))
         .map((e) => ({ type: "session", session: e.row, dirLabel: e.row.cwd ? basename(e.row.cwd) : null, machine: e.ref.machine }));
@@ -756,28 +1068,20 @@ function SessionsPanel({ detailOpen, unified, devices }: { detailOpen: boolean; 
       lists: lists.map((l) => ({ machine: l.machine, rows: l.rows, homeDir: homeDirOf(l.machine) })),
       home: machine,
       device: shown,
-      query: q,
+      query: deferredQ,
       grouped,
       collapsedDirs,
       expanded,
     });
-  }, [unified, shown, needs, lists, q, grouped, collapsedDirs, expanded, machine, homeDir]);
+  }, [unified, shown, needs, lists, deferredQ, grouped, collapsedDirs, expanded, machine, homeDir]);
   const model = unified ? deviceModel : singleModel;
   const shownInfo = shown !== "all" && shown !== "needs" && shown !== LOCAL ? infoOf.get(shown) : undefined;
   const isPending = model === null && connected;
   const isError = model === null && !connected;
-  const rows: SessionListRow[] = model?.rows ?? [];
-
-  // Virtualized: only ~25 rows (each carrying a context-menu root) are ever
-  // mounted, so tab switches and large lists stay instant.
-  const listRef = useRef<HTMLDivElement>(null);
-  const virtualizer = useVirtualizer({
-    count: rows.length,
-    getScrollElement: () => listRef.current,
-    estimateSize: (i) => (rows[i]?.type === "session" ? 45 : rows[i]?.type === "child" ? 28 : 30),
-    overscan: 12,
-    getItemKey: (i) => rowKey(rows[i]!, machine),
-  });
+  const rows: SessionListRow[] = model?.rows ?? EMPTY_ROWS;
+  // "Yet" only when nothing narrows the list: a filter or a device pick that
+  // matches nothing is not an empty device.
+  const emptyText = deferredQ.trim() || (unified && shown !== "all") ? t("no sessions match") : t("no sessions yet");
 
   return (
     <>
@@ -831,82 +1135,26 @@ function SessionsPanel({ detailOpen, unified, devices }: { detailOpen: boolean; 
             </p>
           )}
         </div>
-        <div ref={listRef} className="min-h-0 flex-1 overflow-y-auto">
-          {isPending && <Spinner />}
-          {isError && <div data-signal="failed" className="p-3 text-2xs text-danger">{t("failed to load sessions")}</div>}
-          {model && rows.length > 0 && (
-            <div style={{ height: virtualizer.getTotalSize(), position: "relative" }}>
-              {virtualizer.getVirtualItems().map((vi) => {
-                const row = rows[vi.index]!;
-                return (
-                  <div
-                    key={vi.key}
-                    data-index={vi.index}
-                    ref={virtualizer.measureElement}
-                    style={{
-                      position: "absolute",
-                      top: 0,
-                      left: 0,
-                      width: "100%",
-                      transform: `translateY(${vi.start}px)`,
-                    }}
-                  >
-                    {row.type === "header" ? (
-                      <GroupHeader
-                        dir={row.dir}
-                        collapseKey={row.collapseKey}
-                        list={row.list}
-                        isOpen={row.isOpen}
-                        onToggle={toggleDir}
-                        onArchiveFolder={(dir, list) => void archiveFolder(dir, list)}
-                        onNewSessionHere={openNewSession}
-                        device={row.machine && row.machine !== machine ? nameOf(row.machine) : null}
-                      />
-                    ) : row.type === "child" ? (
-                      <SessionChildRow
-                        child={row.child}
-                        root={row.root}
-                        depth={row.depth}
-                        expandKey={row.expandKey}
-                        isOpen={row.isOpen}
-                        nested={grouped && shown !== "needs" && !row.root.pinned}
-                        onToggle={toggleExpanded}
-                        machine={row.machine}
-                        remote={!!row.machine && row.machine !== machine}
-                        last={row.last}
-                        through={row.through}
-                      />
-                    ) : (
-                      <SessionRow
-                        session={row.session}
-                        dirLabel={row.dirLabel}
-                        nested={grouped && shown !== "needs" && !row.session.pinned}
-                        onArchive={archive.mutate}
-                        onRename={openRename}
-                        onPin={pin.mutate}
-                        pinPending={pin.isPending}
-                        machine={row.machine}
-                        device={unified && row.machine && row.machine !== machine ? nameOf(row.machine) : null}
-                        // Only this list's own device's rows can be changed from here
-                        // (pin, rename, archive go to its server, `api`): any other
-                        // device's row is read-only, whatever its runtime says.
-                        readOnly={!!row.machine && row.machine !== machine}
-                        expandKey={row.expandKey}
-                        isOpen={row.isOpen}
-                        onToggleChildren={toggleExpanded}
-                      />
-                    )}
-                  </div>
-                );
-              })}
-            </div>
-          )}
-          {model && rows.length === 0 && (
-            // "Yet" only when nothing narrows the list: a filter or a device
-            // pick that matches nothing is not an empty device.
-            <div className="p-3 text-2xs text-faint">{q.trim() || (unified && shown !== "all") ? t("no sessions match") : t("no sessions yet")}</div>
-          )}
-        </div>
+        <SessionVirtualList
+          rows={rows}
+          hasModel={model !== null}
+          isPending={isPending}
+          isError={isError}
+          emptyText={emptyText}
+          machine={machine}
+          grouped={grouped}
+          shown={shown}
+          unified={unified}
+          nameOf={nameOf}
+          toggleDir={toggleDir}
+          toggleExpanded={toggleExpanded}
+          pinPending={pin.isPending}
+          onPin={pin.mutate}
+          onRename={openRename}
+          onArchive={archive.mutate}
+          onNewSessionHere={openNewSession}
+          onArchiveFolder={handleArchiveFolder}
+        />
       </Panel>
       <RenameSessionDialog target={renameTarget} onOpenChange={(o) => !o && setRenameTarget(null)} />
     </>
