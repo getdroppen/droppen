@@ -174,6 +174,19 @@ def process_line(line):
         spawned_children.append(proc)
         with open(p("child_pid.txt"), "w", encoding="utf-8") as fp:
             fp.write(f"{proc.pid}\n")
+    if os.path.exists(p("emit_secret_child")):
+        os.remove(p("emit_secret_child"))
+        proc = subprocess.Popen([
+            "/bin/sh",
+            "-c",
+            "sleep 60",
+            "secret-worker",
+            "Authorization: Bearer ghp_e2e_secret_token",
+            "postgres://alice:hunter2@db.local/app",
+        ])
+        spawned_children.append(proc)
+        with open(p("child_pid.txt"), "w", encoding="utf-8") as fp:
+            fp.write(f"{proc.pid}\n")
     # T2: emit an `assistant` speech line on every normal turn so restart replay
     # sees a real Speech event (proving H2 does not clear ScheduleWakeup on it).
     emit({"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": "ok"}]}})
@@ -1557,12 +1570,16 @@ async fn real_server_archive_cancels_scheduled_tasks_and_reports_them() {
     let home = tempfile::tempdir().expect("tempdir");
     let _cleanup = ResidentCleanupGuard::new(home.path());
     let probe = Probe::start_at(home.path()).await;
+    let leader_dir = make_dir(home.path(), "arch-leader");
     let ws = make_dir(home.path(), "arch-cron-ws");
     let managed = probe.managed_root();
+    probe.seed_session(&managed, LEADER_ID, &leader_dir);
+    let secret = probe.bus_secret().await;
     probe.stop().await;
 
     let path_env = install_custom_claude(home.path());
     std::fs::write(ws.join("emit_cron_create"), b"").expect("emit_cron_create");
+    std::fs::write(ws.join("emit_secret_child"), b"").expect("emit_secret_child");
 
     let server = common::spawn_server(
         home.path(),
@@ -1581,10 +1598,15 @@ async fn real_server_archive_cancels_scheduled_tasks_and_reports_them() {
     assert_eq!(s, 200, "{created}");
     let id = created["id"].as_str().expect("id").to_string();
     common::wait_for("spawned", Duration::from_secs(20), || {
-        ws.join("pid.txt").exists() && ws.join("stdin.jsonl").exists()
+        ws.join("pid.txt").exists() && ws.join("stdin.jsonl").exists() && ws.join("child_pid.txt").exists()
     })
     .await;
     let pid = read_pid(&ws);
+    let child_pid: u32 = std::fs::read_to_string(ws.join("child_pid.txt"))
+        .expect("child_pid.txt")
+        .trim()
+        .parse()
+        .expect("child pid");
     common::seed_transcript(
         &managed,
         "-arch-cron-ws",
@@ -1606,22 +1628,72 @@ async fn real_server_archive_cancels_scheduled_tasks_and_reports_them() {
         tokio::time::sleep(Duration::from_millis(40)).await;
     }
 
+    // Archive via the agent-bus endpoint so we verify BOTH the API response
+    // AND the persisted `agent_audit_log` row in `state.db` (N4 + N5 + L-6).
+    let token = droppen_drive::agents::mint_token_with_secret(
+        &secret,
+        DEFAULT_INSTANCE,
+        droppen_sessions::Source::Claude,
+        LEADER_ID,
+    );
+    let arch_req_body = json!({
+        "target": format!("claude/{id}"),
+        "reason": "e2e archive cleanup check"
+    })
+    .to_string();
     let (arch_status, arch_body) = http_request(
         server.addr,
         "POST",
-        &format!("/api/sessions/claude/{id}/archive"),
-        None,
-        None,
+        "/api/agents/sessions/archive",
+        Some(&token),
+        Some(&arch_req_body),
     )
     .await;
-    assert_eq!(arch_status, 200, "N3 E2E: archive with active cron must succeed: {arch_body}");
+    assert_eq!(arch_status, 200, "N3 E2E: archive with active cron+child must succeed: {arch_body}");
     let parsed: Value = serde_json::from_str(&arch_body).expect("json");
-    assert_eq!(parsed["accepted"], json!(true));
-    assert_eq!(parsed["cancelledScheduledTasks"], json!(["cron-e2e-1"]));
+    assert_eq!(parsed["archived"], json!(true));
+    assert_eq!(parsed["cancelledScheduledTasks"], json!(["cron-e2e-1 (*/5 * * * *)"]));
+    let terminated = parsed["terminatedChildren"]
+        .as_array()
+        .expect("terminatedChildren array");
+    assert!(
+        terminated.iter().any(|v| v.as_str() == Some(&format!("pid {child_pid}: sh"))),
+        "N4/N5 E2E: terminatedChildren must contain basename-only label for child {child_pid}: {parsed}"
+    );
+    assert!(
+        !arch_body.contains("ghp_e2e_secret_token") && !arch_body.contains("hunter2"),
+        "N4 E2E: archive response must never leak child command secrets: {arch_body}"
+    );
     common::wait_for("resident exited on archive", Duration::from_secs(15), || {
         !droppen_base::procs::alive(pid)
     })
     .await;
+    assert!(
+        !droppen_base::procs::alive(child_pid),
+        "N5 E2E: same-pgid child must have been stopped via SIGTERM on archive"
+    );
+
+    // N4 E2E: verify `agent_audit_log` in instance `state.db` records counts cleanly and ZERO secrets.
+    let db = rusqlite::Connection::open(
+        home.path().join(".local/share/remote-hand/instances/default/state.db"),
+    )
+    .expect("instance state.db");
+    let (summary, reason): (String, Option<String>) = db
+        .query_row(
+            "SELECT summary, reason FROM agent_audit_log WHERE action = 'archive_session' ORDER BY id DESC LIMIT 1",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .expect("audit row");
+    assert!(
+        summary.contains("cancelled_scheduled=1")
+            && summary.contains(&format!("terminated_children={}", terminated.len()))
+            && summary.contains("surviving_children=0"),
+        "audit summary: {summary}"
+    );
+    let combined = format!("{summary} {}", reason.unwrap_or_default());
+    assert!(!combined.contains("ghp_e2e_secret_token"), "N4: Bearer leaked in audit_log: {combined}");
+    assert!(!combined.contains("hunter2"), "N4: URL password leaked in audit_log: {combined}");
 
     server.kill();
 }

@@ -3302,7 +3302,15 @@ export interface components {
             accepted: boolean;
             /** @description Session-only scheduled tasks cancelled when the resident exited on archive. */
             cancelledScheduledTasks?: string[];
-            /** @description Non-MCP child processes running under the CLI when it exited on archive. */
+            /**
+             * @description Non-MCP child processes (`"pid N: <name>"`) still running after the
+             *     resident exited and `SIGTERM` grace elapsed.
+             */
+            survivingChildren?: string[];
+            /**
+             * @description Non-MCP child processes (`"pid N: <name>"`) confirmed stopped when the
+             *     resident exited on archive.
+             */
             terminatedChildren?: string[];
         };
         /**

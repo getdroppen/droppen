@@ -1,5 +1,12 @@
 import type { ReactNode } from "react";
+import { XIcon } from "@phosphor-icons/react";
+import { useTranslation } from "react-i18next";
 import { cn } from "@/lib/cn";
+
+const SIGNAL_CLASS = {
+  warn: "text-warn-fg shadow-[inset_2px_0_0_var(--color-warn)]",
+  danger: "text-danger shadow-[inset_2px_0_0_var(--color-danger)]",
+} as const;
 
 /**
  * A line over a composer that something is in the way, with its state edge:
@@ -16,10 +23,50 @@ export function Notice({ signal, local = false, children }: { signal: "offline" 
       data-local-signed-out={local ? "" : undefined}
       className={cn(
         "mb-1.5 px-2.5 py-1 font-mono text-2xs whitespace-pre-wrap",
-        signal === "warn" ? "text-warn-fg shadow-[inset_2px_0_0_var(--color-warn)]" : "text-danger shadow-[inset_2px_0_0_var(--color-danger)]",
+        signal === "warn" ? SIGNAL_CLASS.warn : SIGNAL_CLASS.danger,
       )}
     >
       {children}
+    </div>
+  );
+}
+
+/**
+ * Dismissible panel-header notice bar sharing [`Notice`]'s signal tokens
+ * (amber for warnings such as archive cleanup side effects, red for failures).
+ */
+export function NoticeBar({
+  signal,
+  message,
+  onDismiss,
+}: {
+  signal: "failed" | "warn";
+  message: string;
+  onDismiss: () => void;
+}) {
+  const { t } = useTranslation();
+  return (
+    <div
+      data-signal={signal}
+      data-audit-row="notice-bar"
+      className={cn(
+        "flex shrink-0 items-start gap-1.5 border-b border-border px-2.5 py-1 font-mono text-2xs",
+        signal === "warn" ? SIGNAL_CLASS.warn : SIGNAL_CLASS.danger,
+      )}
+    >
+      <span className="min-w-0 flex-1 break-words">{message}</span>
+      <button
+        type="button"
+        aria-label={t("dismiss")}
+        onClick={onDismiss}
+        data-signal={signal}
+        className={cn(
+          "flex size-4 shrink-0 items-center justify-center",
+          signal === "warn" ? "hover:bg-warn/15" : "hover:bg-danger/15",
+        )}
+      >
+        <XIcon className="size-3" />
+      </button>
     </div>
   );
 }

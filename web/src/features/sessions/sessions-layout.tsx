@@ -2,7 +2,7 @@ import { useMutation, useQuery } from "@tanstack/react-query";
 import { SourceIcon } from "@/components/source-icon";
 import { Outlet, useParams } from "@tanstack/react-router";
 import { useVirtualizer } from "@tanstack/react-virtual";
-import { RobotIcon, CaretRightIcon, FolderIcon, PushPinIcon, PlusIcon, XIcon } from "@phosphor-icons/react";
+import { RobotIcon, CaretRightIcon, FolderIcon, PushPinIcon, PlusIcon } from "@phosphor-icons/react";
 import { memo, useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { ApiError, errorText } from "@/api/errors";
@@ -17,6 +17,7 @@ import {
 import { Input } from "@/components/ui/input";
 import { Spinner } from "@/components/ui/spinner";
 import { LiveDot } from "@/components/live-dot";
+import { NoticeBar } from "@/components/notice";
 import { Content, Panel, PanelHeader } from "@/components/panel";
 import { useFeedConnected, useFeedSessions, useFeedSettings, useMachineFeedSelector, type GlobalFeedState } from "@/app/global-feed";
 import { LinkFirstRun } from "@/features/link/first-run";
@@ -865,9 +866,15 @@ export function useUnifiedDevices(): { unified: boolean; devices: readonly Machi
   return { unified: gateway !== null && devices.length > 1, devices };
 }
 
-/** Summarize any scheduled tasks or child processes cleaned up on archive. */
+export type ArchiveCleanupFields = {
+  cancelledScheduledTasks?: string[];
+  terminatedChildren?: string[];
+  survivingChildren?: string[];
+};
+
+/** Summarize any scheduled tasks or child processes cleaned up (or left running) on archive. */
 export function formatArchiveCleanup(
-  result: { cancelledScheduledTasks?: string[]; terminatedChildren?: string[] } | undefined,
+  result: ArchiveCleanupFields | undefined,
   t: (key: string, opts?: Record<string, unknown>) => string,
 ): string | null {
   const parts: string[] = [];
@@ -885,7 +892,27 @@ export function formatArchiveCleanup(
       }),
     );
   }
+  if (result?.survivingChildren?.length) {
+    parts.push(
+      t("child processes still running: {{list}}", {
+        list: result.survivingChildren.join("; "),
+      }),
+    );
+  }
   return parts.length > 0 ? t("archived ({{details}})", { details: parts.join(" · ") }) : null;
+}
+
+/** Merge cleanup fields across multiple archive responses (e.g. batch folder archive). */
+export function mergeArchiveCleanups(results: Array<ArchiveCleanupFields | undefined>): ArchiveCleanupFields {
+  const cancelledScheduledTasks: string[] = [];
+  const terminatedChildren: string[] = [];
+  const survivingChildren: string[] = [];
+  for (const r of results) {
+    if (r?.cancelledScheduledTasks?.length) cancelledScheduledTasks.push(...r.cancelledScheduledTasks);
+    if (r?.terminatedChildren?.length) terminatedChildren.push(...r.terminatedChildren);
+    if (r?.survivingChildren?.length) survivingChildren.push(...r.survivingChildren);
+  }
+  return { cancelledScheduledTasks, terminatedChildren, survivingChildren };
 }
 
 /** Notify the mounted sessions sidebar strip of a session-level cleanup notice. */
@@ -978,12 +1005,20 @@ function SessionsPanel({ detailOpen, unified, devices }: { detailOpen: boolean; 
           })
           .then((res) => {
             if (res.error) throw new Error(res.error.error);
+            return res.data;
           }),
       ),
     );
     const failed = results.filter((r) => r.status === "rejected").length;
+    const merged = mergeArchiveCleanups(
+      results.flatMap((r) => (r.status === "fulfilled" ? [r.value] : [])),
+    );
+    const cleanup = formatArchiveCleanup(merged, t);
     if (failed) {
-      setNotice(t("{{failed}}/{{total}} sessions failed to archive", { failed, total: list.length }));
+      const failText = t("{{failed}}/{{total}} sessions failed to archive", { failed, total: list.length });
+      setNotice(cleanup ? `${failText} · ${cleanup}` : failText, "error");
+    } else if (cleanup) {
+      setNotice(cleanup, "warn");
     }
   }, [api, t]);
 
@@ -1147,29 +1182,11 @@ function SessionsPanel({ detailOpen, unified, devices }: { detailOpen: boolean; 
           }
         />
         {notice && (
-          <div
-            data-signal={notice.tone === "warn" ? "warn" : "failed"}
-            className={cn(
-              "flex shrink-0 items-start gap-1.5 border-b border-border px-2.5 py-1 font-mono text-2xs",
-              notice.tone === "warn"
-                ? "text-warn-fg shadow-[inset_2px_0_0_var(--color-warn)]"
-                : "text-danger shadow-[inset_2px_0_0_var(--color-danger)]",
-            )}
-          >
-            <span className="min-w-0 flex-1 break-words">{notice.message}</span>
-            <button
-              type="button"
-              aria-label={t("dismiss")}
-              onClick={() => setNotice(null)}
-              data-signal={notice.tone === "warn" ? "warn" : "failed"}
-              className={cn(
-                "flex size-4 shrink-0 items-center justify-center",
-                notice.tone === "warn" ? "hover:bg-warn/15" : "hover:bg-danger/15",
-              )}
-            >
-              <XIcon className="size-3" />
-            </button>
-          </div>
+          <NoticeBar
+            signal={notice.tone === "warn" ? "warn" : "failed"}
+            message={notice.message}
+            onDismiss={() => setNotice(null)}
+          />
         )}
         {/* The Droppen app's first-run guide: unfinished, or never started with no AI tool ready. */}
         <SetupBars />

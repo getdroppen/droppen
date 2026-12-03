@@ -246,19 +246,26 @@ pub trait Run: Send + Sync {
     }
 }
 
-/// Side effects cleaned up when archiving an active session.
+/// Side effects cleaned up (or left running) when archiving an active session.
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize, gotcha::Schematic)]
 #[serde(rename_all = "camelCase")]
 pub struct ArchiveCleanup {
     /// In-process session-only scheduled tasks cancelled when the resident
-    /// exited on archive (for example `CronCreate` / `/loop` job ids or
+    /// exited on archive (for example `CronCreate` / `/loop` jobs or
     /// `ScheduleWakeup`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub cancelled_scheduled_tasks: Vec<String>,
-    /// Non-MCP descendant processes that were still running under the CLI
-    /// process when it exited on archive (redacted summary).
+    /// Non-MCP descendant processes (`"pid N: <name>"`, basename only) confirmed
+    /// exited after the resident retired (either exited with the CLI or stopped
+    /// by `SIGTERM` after verifying `(pid, pgid, command)`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub terminated_children: Vec<String>,
+    /// Non-MCP descendant processes (`"pid N: <name>"`, basename only) that were
+    /// still running after the resident exited and `SIGTERM` grace elapsed (or
+    /// could not be signalled because they left the CLI's process group or the
+    /// process table could not be re-read).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub surviving_children: Vec<String>,
 }
 
 /// Every provider, keyed by the [`Source`] it runs.

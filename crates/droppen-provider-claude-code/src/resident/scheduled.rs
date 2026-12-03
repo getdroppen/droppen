@@ -55,11 +55,15 @@ enum PendingCall {
     },
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct CronJob {
     /// True when no job id could be extracted from the CLI's `CronCreate`
     /// result and we fell back to keying by `tool_use_id`.
     synthetic: bool,
+    /// Human-readable schedule from `tool_use_result.humanSchedule` (or the
+    /// raw cron expression if the CLI did not report one), shown alongside the
+    /// job id when cancelled on archive.
+    schedule: Option<String>,
     /// Monotonic deadline after which this cron job no longer blocks idle
     /// retirement:
     /// * `Some(at)` — next fire + slack for one-shot; 7d + 31m cap for
@@ -198,16 +202,20 @@ impl ScheduledTasks {
                     let base_wall = line_ts.unwrap_or(wall_now);
                     let target_wall: Option<SystemTime> = if recurring {
                         Some(base_wall + MAX_RECURRING_CRON_LIFETIME)
-                    } else if let Some(explicit) = extract_next_run_time(structured, &text) {
-                        Some(explicit + ONE_SHOT_CRON_SLACK)
                     } else {
+                        let explicit = extract_next_run_time(structured, &text);
                         let base_local: chrono::DateTime<Local> = base_wall.into();
-                        match cron.as_deref().and_then(|expr| next_cron_fire(expr, base_local)) {
-                            Some(fire_local) => {
-                                let fire_wall: SystemTime = fire_local.into();
-                                Some(fire_wall + ONE_SHOT_CRON_SLACK)
-                            }
-                            None => {
+                        let computed: Option<SystemTime> = cron
+                            .as_deref()
+                            .and_then(|expr| next_cron_fire(expr, base_local))
+                            .map(Into::into);
+                        // L-1: take the later of CLI-reported `nextFireAt` and
+                        // our cron computation so neither a stale/earlier text
+                        // timestamp nor a timezone quirk can expire early.
+                        match (explicit, computed) {
+                            (Some(a), Some(b)) => Some(a.max(b) + ONE_SHOT_CRON_SLACK),
+                            (Some(t), None) | (None, Some(t)) => Some(t + ONE_SHOT_CRON_SLACK),
+                            (None, None) => {
                                 tracing::warn!(
                                     cron = cron.as_deref().unwrap_or("<missing>"),
                                     "cannot compute one-shot CronCreate firing time; failing safe by keeping resident alive until CronDelete or empty CronList"
@@ -220,6 +228,8 @@ impl ScheduledTasks {
                         Some(id) => (id, false),
                         None => (tool_use_id.to_string(), true),
                     };
+                    let schedule = extract_human_schedule(structured)
+                        .or_else(|| cron.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string));
                     match target_wall {
                         Some(target) => {
                             if let Ok(remaining) = target.duration_since(wall_now) {
@@ -228,6 +238,7 @@ impl ScheduledTasks {
                                         job_id,
                                         CronJob {
                                             synthetic,
+                                            schedule,
                                             expires_at: Some(now + remaining),
                                         },
                                     );
@@ -239,6 +250,7 @@ impl ScheduledTasks {
                                 job_id,
                                 CronJob {
                                     synthetic,
+                                    schedule,
                                     expires_at: None,
                                 },
                             );
@@ -304,18 +316,25 @@ impl ScheduledTasks {
         self.wakeup_until = None;
     }
 
-    /// Human-readable identifiers of active in-session scheduled tasks at `now`
-    /// (sorted cron job ids plus `"ScheduleWakeup"` when active).
+    /// Human-readable descriptions of active in-session scheduled tasks at
+    /// `now` (sorted cron entries formatted as `"<id> (<humanSchedule>)"` when
+    /// available, plus `"scheduled wakeup"` when active).
     pub(super) fn active_descriptions(&self, now: Instant) -> Vec<String> {
-        let mut out: Vec<String> = self
+        let mut entries: Vec<(&String, &CronJob)> = self
             .crons
             .iter()
             .filter(|(_, job)| job.expires_at.is_none_or(|until| now < until))
-            .map(|(id, _)| id.clone())
             .collect();
-        out.sort();
+        entries.sort_by(|(a, _), (b, _)| a.cmp(b));
+        let mut out: Vec<String> = entries
+            .into_iter()
+            .map(|(id, job)| match &job.schedule {
+                Some(sched) => format!("{id} ({sched})"),
+                None => id.clone(),
+            })
+            .collect();
         if self.wakeup_until.is_some_and(|until| now < until) {
-            out.push("ScheduleWakeup".to_string());
+            out.push("scheduled wakeup".to_string());
         }
         out
     }
@@ -523,22 +542,61 @@ fn parse_cron_field(raw: &str, min: u8, max: u8, kind: CronFieldKind) -> Option<
 }
 
 /// Extract an explicit next firing timestamp reported by Claude Code's
-/// `CronCreate` tool result (either structured JSON fields or an RFC3339
-/// timestamp in the result text).
+/// `CronCreate` tool result:
+/// - numeric `nextFireAt` / `nextRun` in `tool_use_result` (Claude Code emits
+///   epoch milliseconds as a JSON number, possibly float),
+/// - RFC3339 string in those fields, or
+/// - the latest RFC3339 timestamp present in the result text.
 fn extract_next_run_time(structured: Option<&Value>, text: &str) -> Option<SystemTime> {
     if let Some(obj) = structured.and_then(Value::as_object) {
-        for key in ["nextRun", "next_run", "nextFireAt", "next_fire_at", "nextRunAt", "next_run_at"] {
-            if let Some(ts) = obj.get(key).and_then(Value::as_str).and_then(parse_rfc3339_system_time) {
-                return Some(ts);
+        for key in ["nextFireAt", "next_fire_at", "nextRun", "next_run", "nextRunAt", "next_run_at"] {
+            if let Some(val) = obj.get(key) {
+                if let Some(ts) = parse_epoch_number(val) {
+                    return Some(ts);
+                }
+                if let Some(ts) = val.as_str().and_then(parse_rfc3339_system_time) {
+                    return Some(ts);
+                }
             }
         }
     }
+    let mut latest: Option<SystemTime> = None;
     for token in text.split_whitespace() {
         let cleaned = token.trim_matches(|c: char| matches!(c, '(' | ')' | ',' | '.' | ';' | '"' | '\'' | '`'));
         if cleaned.len() >= 20 && cleaned.contains('T') {
             if let Some(ts) = parse_rfc3339_system_time(cleaned) {
-                return Some(ts);
+                latest = Some(match latest {
+                    Some(prev) => prev.max(ts),
+                    None => ts,
+                });
             }
+        }
+    }
+    latest
+}
+
+fn parse_epoch_number(val: &Value) -> Option<SystemTime> {
+    let raw = val.as_f64()?;
+    if !raw.is_finite() || raw <= 0.0 {
+        return None;
+    }
+    // Values >= 1e12 are epoch milliseconds (e.g. 1764600540000.0 from Claude
+    // Code's JS Date.now()); values in [1e9, 1e12) are epoch seconds.
+    let secs = if raw >= 1_000_000_000_000.0 {
+        raw / 1_000.0
+    } else if raw >= 1_000_000_000.0 {
+        raw
+    } else {
+        return None;
+    };
+    SystemTime::UNIX_EPOCH.checked_add(Duration::from_secs_f64(secs))
+}
+
+fn extract_human_schedule(structured: Option<&Value>) -> Option<String> {
+    let obj = structured?.as_object()?;
+    for key in ["humanSchedule", "human_schedule"] {
+        if let Some(s) = obj.get(key).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
+            return Some(s.to_string());
         }
     }
     None
@@ -995,6 +1053,51 @@ mod tests {
             "N2: unparseable one-shot cron must fail safe and NEVER expire at 24h"
         );
         assert_eq!(unparseable.next_expiry(now), None);
-        assert_eq!(unparseable.active_descriptions(now), vec!["cron_unk".to_string()]);
+        assert_eq!(
+            unparseable.active_descriptions(now),
+            vec!["cron_unk (every full moon)".to_string()]
+        );
+
+        // 5. L-1 & L-6: real Claude Code CLI `tool_use_result` with numeric
+        //    epoch-ms float `nextFireAt` and `humanSchedule` (plus `max(explicit, computed)`).
+        let mut real_cli = ScheduledTasks::default();
+        real_cli.observe_at(
+            &json!({
+                "type": "assistant",
+                "message": { "content": [{ "type": "tool_use", "id": "tu-real", "name": "CronCreate", "input": { "cron": "*/3 * * * *", "recurring": false } }] }
+            }),
+            now,
+            base_wall,
+        );
+        let thirty_days_ms = (base_wall + Duration::from_secs(30 * 24 * 3600))
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .unwrap()
+            .as_secs_f64()
+            * 1000.0;
+        real_cli.observe_at(
+            &json!({
+                "type": "user",
+                "tool_use_result": {
+                    "durable": false,
+                    "humanSchedule": "Every 3 minutes",
+                    "id": "c7a04183",
+                    "nextFireAt": thirty_days_ms,
+                    "recurring": false
+                },
+                "message": { "content": [{ "type": "tool_result", "tool_use_id": "tu-real", "is_error": false, "content": "Scheduled job c7a04183 (Every 3 minutes). Next run: Dec 1 11:49pm." }] }
+            }),
+            now,
+            base_wall,
+        );
+        assert!(
+            real_cli.has_active(now + Duration::from_secs(29 * 24 * 3600)),
+            "L-1: numeric epoch-ms nextFireAt must be parsed and honoured via max(explicit, computed)"
+        );
+        assert!(!real_cli.has_active(now + Duration::from_secs(30 * 24 * 3600) + ONE_SHOT_CRON_SLACK + Duration::from_secs(2)));
+        assert_eq!(
+            real_cli.active_descriptions(now),
+            vec!["c7a04183 (Every 3 minutes)".to_string()],
+            "L-6: active_descriptions must include humanSchedule"
+        );
     }
 }

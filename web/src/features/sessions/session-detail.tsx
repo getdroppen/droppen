@@ -116,7 +116,10 @@ export function SessionDetail() {
       key={sessionKey({ machine, source, id })}
       source={source}
       id={id}
-      onArchived={() => void navigate({ to: "/sessions" })}
+      onArchived={(cleanup) => {
+        if (cleanup) emitSessionNotice(cleanup, "warn");
+        void navigate({ to: "/sessions" });
+      }}
       onOpenSession={(next, nextId) => void navigate({ to: "/sessions/$source/$id", params: { source: next, id: nextId } })}
     />
   );
@@ -324,7 +327,7 @@ export function SessionDetailInner({
   /** Instant-chat presentation: back goes to /chat, cwd and permission hidden. */
   chat?: boolean;
   /** Called after a successful archive; omitting it hides the archive action. */
-  onArchived?: () => void;
+  onArchived?: (cleanupNotice?: string | null) => void;
   /** Split-pane controls share the title row, including during loading/errors. */
   paneActions?: ReactNode;
   /**
@@ -989,9 +992,7 @@ export function SessionDetailInner({
               archiving={archive.isPending}
               onArchive={onArchived ? () => archive.mutate(summary.source, {
                 onSuccess: (result) => {
-                  const cleanup = formatArchiveCleanup(result, t);
-                  if (cleanup) emitSessionNotice(cleanup, "warn");
-                  onArchived();
+                  onArchived(formatArchiveCleanup(result, t));
                 },
                 onError: (err) => setActionError(t("archive failed: {{msg}}", { msg: errorText(err) })),
               }) : undefined}

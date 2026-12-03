@@ -678,28 +678,24 @@ impl Driver {
         Some((tokio::time::Instant::from_std(since + after), DeadlineKind::IdleCheck))
     }
 
-    /// List live non-MCP descendant processes as redacted `"pid <pid>: <cmd>"`
-    /// strings, or `Err(())` when the process table cannot be read.
-    pub(super) async fn non_mcp_children_report(&self) -> Result<Vec<String>, ()> {
+    /// List live non-MCP descendant processes under Claude's PID, or `Err(())`
+    /// when the process table cannot be read.
+    pub(super) async fn non_mcp_children(&self) -> Result<Vec<children::ChildProcess>, ()> {
         let mcp_cfg = self.runs.mcp_configs_dir.join(format!("claude-{}.json", self.sidecars.id()));
-        let raw = children::list_non_mcp_descendants(
+        children::list_non_mcp_descendants(
             &self.runs.process_cache,
             self.link.claude_pid(),
             Some(&mcp_cfg),
             &self.runs.host.paths,
             self.cwd.as_deref(),
         )
-        .await?;
-        Ok(raw
-            .into_iter()
-            .map(|(pid, cmd)| format!("pid {pid}: {}", clip(&self.runs.host.redact(&cmd))))
-            .collect())
+        .await
     }
 
     /// Whether Claude's process currently owns any live non-MCP descendant
     /// process (OS-level fallback protecting silent background work).
     pub(super) async fn has_non_mcp_children(&self) -> bool {
-        match self.non_mcp_children_report().await {
+        match self.non_mcp_children().await {
             Ok(list) => !list.is_empty(),
             Err(()) => true,
         }
@@ -730,7 +726,7 @@ impl Driver {
         let child_block = if minding_bg {
             None
         } else {
-            match self.non_mcp_children_report().await {
+            match self.non_mcp_children().await {
                 Ok(list) if list.is_empty() => None,
                 Ok(list) => Some(Ok(list)),
                 Err(()) => Some(Err(())),
@@ -738,11 +734,13 @@ impl Driver {
         };
         if minding_bg || child_block.is_some() {
             if let Some(Ok(list)) = child_block {
-                if self.last_child_block_log.is_none_or(|at| at.elapsed() >= CHILD_BLOCK_LOG_INTERVAL) {
-                    self.last_child_block_log = Some(Instant::now());
+                let pids: Vec<u32> = list.iter().map(|c| c.pid).collect();
+                if self.last_child_block_pids.as_deref() != Some(pids.as_slice()) {
+                    self.last_child_block_pids = Some(pids);
+                    let labels: Vec<String> = list.iter().map(|c| c.safe_label()).collect();
                     tracing::info!(
                         session = %self.id,
-                        children = %list.join("; "),
+                        children = %labels.join("; "),
                         "keeping idle resident claude alive because non-MCP child processes are running"
                     );
                 }
@@ -754,6 +752,7 @@ impl Driver {
             self.idle_since = Some(Instant::now());
             return;
         }
+        self.last_child_block_pids = None;
         if self.was_blocked_by_async_guard {
             // The async guard (non-MCP child or subagent activity) just
             // cleared between the last probe and now; wait one full grace
@@ -887,14 +886,11 @@ impl Driver {
                 // starves other archived residents waiting to retire.
                 self.retire_permit = None;
                 if let Some(alerts) = self.runs.host.alerts.get() {
-                    alerts.turn(
+                    alerts.retire_timeout(
                         self.runs.host.paths.clone(),
                         Source::Claude,
                         self.id.clone(),
-                        InjectionRunState::Failed,
-                        Some(msg.clone()),
-                        false,
-                        self.runs.host.driver_states_of(&*self.runs),
+                        msg.clone(),
                     );
                 }
                 for tx in self.parked_deliveries.drain(..) {
@@ -1379,6 +1375,36 @@ impl Driver {
                 }
                 _ => {}
             }
+        }
+        // N5(a): if archiving with recorded non-MCP children, re-snapshot the
+        // process table now that Claude has exited, send SIGTERM ONLY to
+        // entries matching exact `(pid, pgid == claude_pid, command)` (never
+        // SIGKILL), wait briefly for them to stop, and report exact terminated
+        // vs surviving lists using basename-only labels (N4).
+        if archive_requested && !self.retire_child_targets.is_empty() {
+            let outcome = children::terminate_verified_children(
+                &self.runs.process_cache,
+                self.retire_claude_pid,
+                &self.retire_child_targets,
+                children::CHILD_TERM_GRACE,
+                |pid| {
+                    // Safety: `pid` was verified against `(pid, pgid == claude_pid, command)`
+                    // on a fresh process snapshot right before signalling.
+                    unsafe { libc::kill(pid as libc::pid_t, libc::SIGTERM) };
+                },
+            )
+            .await;
+            if !outcome.terminated.is_empty() || !outcome.surviving.is_empty() {
+                tracing::info!(
+                    session = %self.id,
+                    terminated = %outcome.terminated.join("; "),
+                    surviving = %outcome.surviving.join("; "),
+                    "completed post-exit non-MCP child cleanup on archive"
+                );
+            }
+            self.retire_cleanup.terminated_children = outcome.terminated;
+            self.retire_cleanup.surviving_children = outcome.surviving;
+            self.retire_child_targets.clear();
         }
         // Release boot semaphore slot and unblock retire waiters + parked
         // deliveries ONLY after `journal`, `lease`, and `residents` are gone.

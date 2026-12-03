@@ -626,6 +626,40 @@ pub fn notify_account_change(paths: Arc<Paths>, title: String, body: String) {
     });
 }
 
+/// Tell the phone that a resident CLI process ignored `SIGTERM` during
+/// graceful retirement and needs manual intervention. Sent on its own alert
+/// channel rather than `notify_turn` so it never reads as "Run failed".
+pub fn notify_retire_timeout(paths: Arc<Paths>, transcripts: TranscriptSources, source: Source, id: String, message: String) {
+    tokio::spawn(async move {
+        let summary = transcripts.find_summary(&paths, source, &id).await;
+        let base_title = summary
+            .as_ref()
+            .map(|summary| summary.title.clone())
+            .unwrap_or_else(|| format!("{source} session {id}"));
+        let title = format!("{base_title} — process did not stop");
+        if !store::subscriptions(&paths).await.is_empty() {
+            let tag = format!("rh-retire-timeout-{source}-{id}");
+            let url = format!("/sessions/{source}/{id}");
+            deliver(&paths, title.clone(), message.clone(), tag, url).await;
+        }
+        let stored = crate::notify::store::read(&paths).await;
+        if !stored.is_live() {
+            return;
+        }
+        let nudge = crate::notify::Nudge {
+            title: base_title,
+            body: message,
+            subtitle: Some("Process did not stop".into()),
+            group: Some(format!("{source}-{id}")),
+            url: (!stored.base_url.is_empty()).then(|| format!("{}/sessions/{source}/{id}", stored.base_url.trim_end_matches('/'))),
+            level: crate::notify::Level::TimeSensitive,
+        };
+        if let Err(error) = crate::notify::bark::send(&stored.endpoint, &nudge).await {
+            tracing::warn!(%error, "push: the retire-timeout notice did not reach the notification channel");
+        }
+    });
+}
+
 /// Tell the phone an agent has stopped to ask something, and is waiting.
 ///
 /// The one notification that is about the *middle* of a turn: claude is

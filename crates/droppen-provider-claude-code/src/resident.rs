@@ -160,10 +160,6 @@ const DEFAULT_STALE_ARCHIVED: Duration = Duration::from_secs(10 * 60);
 /// Overridable via `DROPPEN_BOOT_RETIRE_CONCURRENCY` (clamped `>= 1`).
 const BOOT_RETIRE_CONCURRENCY: usize = 8;
 
-/// Minimum interval between repeated "idle retirement blocked by non-MCP child"
-/// info logs per driver.
-const CHILD_BLOCK_LOG_INTERVAL: Duration = Duration::from_secs(60);
-
 /// Parse `DROPPEN_RESIDENT_IDLE_MS`.
 ///
 /// Absent or unparseable values default to [`DEFAULT_RESIDENT_IDLE`] (60 s);
@@ -1443,8 +1439,10 @@ impl ClaudeCodeRuns {
             retire_permit: None,
             boot_retire_waiter: None,
             was_blocked_by_async_guard: false,
-            last_child_block_log: None,
+            last_child_block_pids: None,
             retire_cleanup: droppen_provider::ArchiveCleanup::default(),
+            retire_child_targets: Vec::new(),
+            retire_claude_pid: 0,
             parked_deliveries: Vec::new(),
             retire_waiters: Vec::new(),
             archived_at_attach: false,
@@ -1916,8 +1914,10 @@ impl ClaudeCodeRuns {
             retire_permit: None,
             boot_retire_waiter: None,
             was_blocked_by_async_guard: false,
-            last_child_block_log: None,
+            last_child_block_pids: None,
             retire_cleanup: droppen_provider::ArchiveCleanup::default(),
+            retire_child_targets: Vec::new(),
+            retire_claude_pid: 0,
             parked_deliveries: Vec::new(),
             retire_waiters: Vec::new(),
             archived_at_attach,
@@ -2251,12 +2251,20 @@ struct Driver {
     /// `has_non_mcp_children` was active, so once those clear a full grace
     /// period elapses before retiring.
     was_blocked_by_async_guard: bool,
-    /// Rate-limit timestamp for info logs reporting which non-MCP children
-    /// blocked idle retirement.
-    last_child_block_log: Option<Instant>,
-    /// Side effects (cancelled scheduled tasks, terminated non-MCP children)
-    /// captured when archiving a live resident, returned to `retire_waiters`.
+    /// Sorted PIDs of non-MCP children that last logged an idle-exit deferral
+    /// (L-4: only log again when the blocking PID set changes).
+    last_child_block_pids: Option<Vec<u32>>,
+    /// Side effects (cancelled scheduled tasks, terminated/surviving non-MCP
+    /// children) captured when archiving a live resident, returned to
+    /// `retire_waiters`.
     retire_cleanup: droppen_provider::ArchiveCleanup,
+    /// Snapshot of non-MCP children captured at archive time; kept only in
+    /// memory so `finish()` can verify `(pid, pgid, command)` before sending
+    /// `SIGTERM` (N5) without ever logging or returning raw command lines (N4).
+    retire_child_targets: Vec<children::ChildProcess>,
+    /// PID of the retiring Claude process recorded at archive time for pgid
+    /// verification during post-exit child cleanup.
+    retire_claude_pid: u32,
     /// `Cmd::Deliver` `recorded` channels that arrived while `self.retiring`
     /// was already true. Held until `Driver::finish` releases `residents` and
     /// `lease` (or rejected on archive / SIGTERM timeout).

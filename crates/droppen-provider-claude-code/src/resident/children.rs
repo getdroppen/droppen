@@ -85,15 +85,27 @@ impl ProcessTableCache {
     /// Return a recent process table snapshot, running at most one probe per
     /// TTL across all callers.
     pub(super) async fn snapshot(&self) -> Option<Vec<ProcessInfo>> {
+        self.snapshot_inner(false).await
+    }
+
+    /// Return a fresh process table snapshot, bypassing `SNAPSHOT_TTL` so
+    /// post-exit archive cleanup sees the true live OS state immediately.
+    pub(super) async fn fresh_snapshot(&self) -> Option<Vec<ProcessInfo>> {
+        self.snapshot_inner(true).await
+    }
+
+    async fn snapshot_inner(&self, force_fresh: bool) -> Option<Vec<ProcessInfo>> {
         let mut guard = self.snapshot.lock().await;
-        if let Some(cached) = guard.as_ref() {
-            let ttl = if cached.processes.is_some() {
-                SNAPSHOT_TTL
-            } else {
-                ERROR_SNAPSHOT_TTL
-            };
-            if cached.at.elapsed() < ttl {
-                return cached.processes.clone();
+        if !force_fresh {
+            if let Some(cached) = guard.as_ref() {
+                let ttl = if cached.processes.is_some() {
+                    SNAPSHOT_TTL
+                } else {
+                    ERROR_SNAPSHOT_TTL
+                };
+                if cached.at.elapsed() < ttl {
+                    return cached.processes.clone();
+                }
             }
         }
         let fresh = (self.lister)().await;
@@ -137,16 +149,165 @@ pub(super) struct McpSpec {
     identifying_args: Vec<String>,
 }
 
+/// One live non-MCP child process captured during descendant probing.
+///
+/// The raw `command` is kept ONLY in memory for exact `(pid, pgid, command)`
+/// verification before signalling on archive retirement; logs, audit records,
+/// and API responses must use [`ChildProcess::safe_label`] (`pid + basename`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct ChildProcess {
+    /// OS process id.
+    pub pid: u32,
+    /// Process group id observed at snapshot time.
+    pub pgid: u32,
+    /// Full command line observed at snapshot time (never logged or returned).
+    pub command: String,
+}
+
+impl ChildProcess {
+    /// Safe display label containing ONLY `pid` and executable basename
+    /// (never command-line arguments, preventing credential leaks in logs,
+    /// API responses, and `agent_audit_log`).
+    pub(super) fn safe_label(&self) -> String {
+        child_label(self.pid, &self.command)
+    }
+}
+
+/// Format a child process as `"pid <pid>: <basename>"` with ZERO arguments.
+pub(super) fn child_label(pid: u32, command: &str) -> String {
+    let argv0 = command.split_whitespace().next().unwrap_or("");
+    let raw_name = basename(argv0).trim_start_matches('-').trim();
+    let name = if raw_name.is_empty() { "unknown" } else { raw_name };
+    let clipped: String = name.chars().take(64).collect();
+    format!("pid {pid}: {clipped}")
+}
+
+/// Result of verifying and terminating recorded non-MCP child processes after
+/// the resident Claude process exits on archive.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(super) struct ChildTerminationOutcome {
+    /// Safe `"pid N: <basename>"` labels confirmed no longer running.
+    pub terminated: Vec<String>,
+    /// Safe `"pid N: <basename>"` labels still running (or unverified).
+    pub surviving: Vec<String>,
+}
+
+/// How long archive cleanup waits after sending `SIGTERM` to verified
+/// same-process-group children before reporting stubborn ones as surviving.
+pub(super) const CHILD_TERM_GRACE: Duration = Duration::from_millis(500);
+
+/// Poll interval while waiting for `SIGTERM`'d children to exit.
+const CHILD_TERM_POLL: Duration = Duration::from_millis(40);
+
+/// Verify each recorded child against a fresh process snapshot after Claude has
+/// exited, send `SIGTERM` ONLY to entries that still match
+/// `(pid, pgid == claude_pid, command)` (preventing PID-reuse mis-signalling),
+/// wait up to `grace` for them to exit, and return exact `terminated` vs
+/// `surviving` lists using safe `pid + basename` labels.
+pub(super) async fn terminate_verified_children<F>(
+    cache: &ProcessTableCache,
+    claude_pid: u32,
+    targets: &[ChildProcess],
+    grace: Duration,
+    mut send_sigterm: F,
+) -> ChildTerminationOutcome
+where
+    F: FnMut(u32),
+{
+    if targets.is_empty() {
+        return ChildTerminationOutcome::default();
+    }
+    let Some(procs) = cache.fresh_snapshot().await else {
+        // Process table unreadable: never send signals blindly, and honestly
+        // report recorded children as unverified/surviving.
+        return ChildTerminationOutcome {
+            terminated: Vec::new(),
+            surviving: targets.iter().map(ChildProcess::safe_label).collect(),
+        };
+    };
+
+    let (mut terminated, mut surviving, to_signal) = classify_children_for_sigterm(claude_pid, targets, &procs);
+    if to_signal.is_empty() {
+        return ChildTerminationOutcome { terminated, surviving };
+    }
+
+    for target in &to_signal {
+        send_sigterm(target.pid);
+    }
+
+    let deadline = Instant::now() + grace;
+    let mut remaining: Vec<&ChildProcess> = to_signal;
+    loop {
+        let sleep_for = deadline.saturating_duration_since(Instant::now()).min(CHILD_TERM_POLL);
+        if !sleep_for.is_zero() {
+            tokio::time::sleep(sleep_for).await;
+        }
+        let Some(procs) = cache.fresh_snapshot().await else {
+            surviving.extend(remaining.iter().map(|t| t.safe_label()));
+            break;
+        };
+        let by_pid: HashMap<u32, &ProcessInfo> = procs.iter().map(|p| (p.pid, p)).collect();
+        let mut still_alive = Vec::new();
+        for target in remaining {
+            if is_same_process(target, by_pid.get(&target.pid).copied()) {
+                still_alive.push(target);
+            } else {
+                terminated.push(target.safe_label());
+            }
+        }
+        if still_alive.is_empty() || Instant::now() >= deadline {
+            surviving.extend(still_alive.iter().map(|t| t.safe_label()));
+            break;
+        }
+        remaining = still_alive;
+    }
+
+    ChildTerminationOutcome { terminated, surviving }
+}
+
+/// Pure core classifying recorded targets against a post-exit snapshot:
+/// - already gone or replaced by a different `(pgid, command)` -> `terminated`
+/// - still alive with `pgid != claude_pid` (or invalid `claude_pid <= 1`) ->
+///   `surviving` (never signalled outside Claude's process group)
+/// - still alive with exact `(pid, pgid == claude_pid, command)` -> `to_signal`
+fn classify_children_for_sigterm<'a>(
+    claude_pid: u32,
+    targets: &'a [ChildProcess],
+    procs: &[ProcessInfo],
+) -> (Vec<String>, Vec<String>, Vec<&'a ChildProcess>) {
+    let by_pid: HashMap<u32, &ProcessInfo> = procs.iter().map(|p| (p.pid, p)).collect();
+    let mut terminated = Vec::new();
+    let mut surviving = Vec::new();
+    let mut to_signal = Vec::new();
+    for target in targets {
+        let live = by_pid.get(&target.pid).copied();
+        if !is_same_process(target, live) {
+            // Original process already exited (either gone or PID was reused).
+            terminated.push(target.safe_label());
+        } else if claude_pid > 1 && target.pgid == claude_pid {
+            to_signal.push(target);
+        } else {
+            // Detached into another process group: never signal it.
+            surviving.push(target.safe_label());
+        }
+    }
+    (terminated, surviving, to_signal)
+}
+
+fn is_same_process(target: &ChildProcess, live: Option<&ProcessInfo>) -> bool {
+    live.is_some_and(|p| p.pgid == target.pgid && p.command == target.command)
+}
+
 /// List live non-MCP descendant processes (or process-group members) under
-/// `cli_pid` as `(pid, command)` pairs, or `Err(())` when `cli_pid <= 1` or the
-/// process table cannot be read.
+/// `cli_pid`, or `Err(())` when `cli_pid <= 1` or the process table cannot be
+/// read.
 pub(super) async fn list_non_mcp_descendants(
     cache: &ProcessTableCache,
     cli_pid: u32,
     mcp_config_path: Option<&Path>,
     paths: &Arc<Paths>,
     cwd: Option<&Path>,
-) -> Result<Vec<(u32, String)>, ()> {
+) -> Result<Vec<ChildProcess>, ()> {
     if cli_pid <= 1 {
         tracing::warn!(cli_pid, "invalid cli_pid during descendant probe");
         return Err(());
@@ -199,18 +360,18 @@ pub(super) fn has_non_mcp_descendants_in(
 }
 
 /// Pure testable core listing every live non-MCP direct child or process-group
-/// member under `cli_pid` as `(pid, command)`.
+/// member under `cli_pid`.
 fn non_mcp_descendants_in(
     cli_pid: u32,
     processes: &[ProcessInfo],
     configured: &[McpSpec],
-) -> Vec<(u32, String)> {
+) -> Vec<ChildProcess> {
     let mut children_by_ppid: HashMap<u32, Vec<&ProcessInfo>> = HashMap::new();
     for proc in processes {
         children_by_ppid.entry(proc.ppid).or_default().push(proc);
     }
 
-    let mut non_mcp: Vec<(u32, String)> = Vec::new();
+    let mut non_mcp: Vec<ChildProcess> = Vec::new();
     let mut seen_non_mcp: HashSet<u32> = HashSet::new();
     let mut mcp_roots: VecDeque<u32> = VecDeque::new();
     if let Some(direct) = children_by_ppid.get(&cli_pid) {
@@ -218,7 +379,11 @@ fn non_mcp_descendants_in(
             if is_mcp_process(&child.command, configured) {
                 mcp_roots.push_back(child.pid);
             } else if seen_non_mcp.insert(child.pid) {
-                non_mcp.push((child.pid, child.command.clone()));
+                non_mcp.push(ChildProcess {
+                    pid: child.pid,
+                    pgid: child.pgid,
+                    command: child.command.clone(),
+                });
             }
         }
     }
@@ -244,10 +409,14 @@ fn non_mcp_descendants_in(
             continue;
         }
         if !is_mcp_process(&proc.command, configured) && seen_non_mcp.insert(proc.pid) {
-            non_mcp.push((proc.pid, proc.command.clone()));
+            non_mcp.push(ChildProcess {
+                pid: proc.pid,
+                pgid: proc.pgid,
+                command: proc.command.clone(),
+            });
         }
     }
-    non_mcp.sort_by_key(|(pid, _)| *pid);
+    non_mcp.sort_by_key(|c| c.pid);
     non_mcp
 }
 
@@ -774,5 +943,133 @@ mod tests {
             !is_mcp_process("python3 /Users/ada/bin/other.py --stdio", &specs),
             "L-b: different script path must NOT match"
         );
+    }
+
+    #[test]
+    fn n4_child_label_strips_all_arguments_and_secrets() {
+        let curl = child_label(
+            1234,
+            "/usr/bin/curl -H \"Authorization: Bearer ghp_secret123456\" https://alice:hunter2@db.example/api",
+        );
+        assert_eq!(curl, "pid 1234: curl");
+        assert!(!curl.contains("ghp_secret123456"));
+        assert!(!curl.contains("hunter2"));
+        assert!(!curl.contains("Bearer"));
+
+        let psql = child_label(5678, "psql postgres://admin:s3cr3t@10.0.0.5/prod");
+        assert_eq!(psql, "pid 5678: psql");
+        assert!(!psql.contains("s3cr3t"));
+
+        let mysql = child_label(9012, "mysql -pTopSecret --password=also_secret");
+        assert_eq!(mysql, "pid 9012: mysql");
+        assert!(!mysql.contains("TopSecret"));
+        assert!(!mysql.contains("also_secret"));
+
+        assert_eq!(child_label(42, "-bash -c 'export TOKEN=xyz'"), "pid 42: bash");
+        assert_eq!(child_label(43, ""), "pid 43: unknown");
+    }
+
+    #[tokio::test]
+    async fn n5_terminate_verified_children_checks_pid_pgid_and_command() {
+        let claude_pid = 1000;
+        let targets = vec![
+            // Same pid, pgid == claude_pid, same command -> MUST receive SIGTERM and exit.
+            ChildProcess {
+                pid: 1001,
+                pgid: claude_pid,
+                command: "sleep 60".into(),
+            },
+            // Same pid reused by a different command -> MUST NOT receive SIGTERM, counted terminated.
+            ChildProcess {
+                pid: 1002,
+                pgid: claude_pid,
+                command: "npm run dev".into(),
+            },
+            // Same pid reused with different pgid -> MUST NOT receive SIGTERM, counted terminated.
+            ChildProcess {
+                pid: 1003,
+                pgid: claude_pid,
+                command: "tail -f app.log".into(),
+            },
+            // Detached child (pgid != claude_pid) still alive -> MUST NOT receive SIGTERM, counted surviving.
+            ChildProcess {
+                pid: 1004,
+                pgid: 1004,
+                command: "nohup server".into(),
+            },
+            // Stubborn child in claude's pgid that ignores SIGTERM -> signalled once, counted surviving.
+            ChildProcess {
+                pid: 1005,
+                pgid: claude_pid,
+                command: "stubborn-worker --token=secret".into(),
+            },
+        ];
+
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let calls_for_lister = calls.clone();
+        let cache = ProcessTableCache::with_lister(Arc::new(move || {
+            let n = calls_for_lister.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Box::pin(async move {
+                let mut list = vec![
+                    // 1002 reused by unrelated command
+                    proc(1002, 1, claude_pid, "unrelated-daemon"),
+                    // 1003 reused with different pgid
+                    proc(1003, 1, 9999, "tail -f app.log"),
+                    // 1004 detached pgid
+                    proc(1004, 1, 1004, "nohup server"),
+                    // 1005 ignores SIGTERM and stays alive across snapshots
+                    proc(1005, 1, claude_pid, "stubborn-worker --token=secret"),
+                ];
+                if n == 0 {
+                    // 1001 is alive on the initial post-exit snapshot, then gone after SIGTERM.
+                    list.push(proc(1001, 1, claude_pid, "sleep 60"));
+                }
+                Some(list)
+            })
+        }));
+
+        let mut signalled = Vec::new();
+        let outcome = terminate_verified_children(
+            &cache,
+            claude_pid,
+            &targets,
+            Duration::from_millis(80),
+            |pid| signalled.push(pid),
+        )
+        .await;
+
+        assert_eq!(
+            signalled,
+            vec![1001, 1005],
+            "SIGTERM must ONLY be sent to exact (pid, pgid == claude_pid, command) matches"
+        );
+        assert_eq!(
+            outcome.terminated,
+            vec!["pid 1002: npm", "pid 1003: tail", "pid 1001: sleep"]
+        );
+        assert_eq!(
+            outcome.surviving,
+            vec!["pid 1004: nohup", "pid 1005: stubborn-worker"]
+        );
+        // N4: neither list ever leaks arguments/secrets.
+        for entry in outcome.terminated.iter().chain(outcome.surviving.iter()) {
+            assert!(!entry.contains("secret"), "secret leaked in {entry}");
+            assert!(!entry.contains("--token"), "args leaked in {entry}");
+        }
+
+        // Unreadable process table -> ZERO signals sent, all reported surviving.
+        let failing = ProcessTableCache::with_lister(Arc::new(|| Box::pin(async { None })));
+        let mut signalled_on_err = Vec::new();
+        let err_outcome = terminate_verified_children(
+            &failing,
+            claude_pid,
+            &targets[..1],
+            Duration::from_millis(20),
+            |pid| signalled_on_err.push(pid),
+        )
+        .await;
+        assert!(signalled_on_err.is_empty());
+        assert!(err_outcome.terminated.is_empty());
+        assert_eq!(err_outcome.surviving, vec!["pid 1001: sleep"]);
     }
 }

@@ -2337,6 +2337,10 @@ impl Alerts for StatusAlerts {
         }
         self.inner.retired(source, id);
     }
+
+    fn retire_timeout(&self, paths: Arc<Paths>, source: Source, id: String, message: String) {
+        self.inner.retire_timeout(paths, source, id, message);
+    }
 }
 
 /// Look for exits, long waits and settled `turn_end`s every [`POLL_INTERVAL`]

@@ -130,6 +130,7 @@ export const zhTW: Record<string, string> = {
   "archived ({{details}})": "已封存（{{details}}）",
   "cancelled scheduled tasks: {{list}}": "已取消排程任務：{{list}}",
   "stopped child processes: {{list}}": "已結束子程序：{{list}}",
+  "child processes still running: {{list}}": "仍在執行的子程序：{{list}}",
   "archive session": "封存工作階段",
   "auto": "自動",
   "auto follows the browser language": "自動模式跟隨瀏覽器語言",

@@ -1094,8 +1094,15 @@
             },
             "type": "array"
           },
+          "survivingChildren": {
+            "description": "Non-MCP child processes (`\"pid N: <name>\"`) still running after the\nresident exited and `SIGTERM` grace elapsed.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
           "terminatedChildren": {
-            "description": "Non-MCP child processes running under the CLI when it exited on archive.",
+            "description": "Non-MCP child processes (`\"pid N: <name>\"`) confirmed stopped when the\nresident exited on archive.",
             "items": {
               "type": "string"
             },

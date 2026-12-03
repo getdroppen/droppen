@@ -273,12 +273,14 @@ impl Driver {
                         );
                         self.scheduled.clear();
                     }
-                    let terminated_children = match self.non_mcp_children_report().await {
+                    self.retire_claude_pid = self.link.claude_pid();
+                    self.retire_child_targets = match self.non_mcp_children().await {
                         Ok(list) => {
                             if !list.is_empty() {
+                                let labels: Vec<String> = list.iter().map(|c| c.safe_label()).collect();
                                 tracing::info!(
                                     session = %self.id,
-                                    children = %list.join("; "),
+                                    children = %labels.join("; "),
                                     "archiving Claude session with running non-MCP child processes"
                                 );
                             }
@@ -294,7 +296,8 @@ impl Driver {
                     };
                     self.retire_cleanup = droppen_provider::ArchiveCleanup {
                         cancelled_scheduled_tasks,
-                        terminated_children,
+                        terminated_children: Vec::new(),
+                        surviving_children: Vec::new(),
                     };
                 }
                 if let Some(tx) = done {

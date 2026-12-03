@@ -130,6 +130,7 @@ export const zhCN: Record<string, string> = {
   "archived ({{details}})": "已归档（{{details}}）",
   "cancelled scheduled tasks: {{list}}": "已取消定时任务：{{list}}",
   "stopped child processes: {{list}}": "已结束子进程：{{list}}",
+  "child processes still running: {{list}}": "仍在运行的子进程：{{list}}",
   "archive session": "归档会话",
   "auto": "自动",
   "auto follows the browser language": "自动模式跟随浏览器语言",

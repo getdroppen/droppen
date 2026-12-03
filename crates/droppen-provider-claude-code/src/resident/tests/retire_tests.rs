@@ -1279,21 +1279,93 @@ done
         .archive(Source::Claude, SESSION)
         .await
         .expect("N3: archive must succeed with active cron and non-MCP child");
-    assert_eq!(cleanup.cancelled_scheduled_tasks, vec!["cron-n3".to_string()]);
+    assert_eq!(
+        cleanup.cancelled_scheduled_tasks,
+        vec!["cron-n3 (*/5 * * * *)".to_string()]
+    );
+    let child_pid: u32 = std::fs::read_to_string(&pid_file)
+        .expect("child_pid file")
+        .trim()
+        .parse()
+        .expect("child pid u32");
+    assert_eq!(
+        cleanup.terminated_children,
+        vec![format!("pid {child_pid}: sleep")],
+        "N4/N5: terminated_children must contain basename-only pid label for the actually-stopped sleep child"
+    );
     assert!(
-        cleanup.terminated_children.iter().any(|c| c.contains("sleep")),
-        "N3: terminated_children must list the non-MCP child: {:?}",
-        cleanup.terminated_children
+        cleanup.surviving_children.is_empty(),
+        "N5: sleep child must have been terminated by SIGTERM, not left surviving: {:?}",
+        cleanup.surviving_children
+    );
+    assert!(
+        !droppen_base::procs::alive(child_pid),
+        "N5: archive must genuinely stop the same-pgid non-MCP child via SIGTERM (no manual SIGKILL needed)"
     );
     assert!(!harness.registry.residents.lock().unwrap().contains_key(SESSION));
     assert!(crate::sessions::claude::archive::is_claude_archived(&harness.registry.host.paths, SESSION));
-    if let Ok(raw) = std::fs::read_to_string(&pid_file) {
-        if let Ok(pid) = raw.trim().parse::<u32>() {
-            unsafe { libc::kill(pid as libc::pid_t, libc::SIGKILL) };
-        }
-    }
 
-    // 2. N3: archive must ALSO succeed even when process table reading fails
+    // 2. N4/N5: a child with secret-bearing arguments that traps SIGTERM must
+    //    NOT leak credentials in `ArchiveCleanup` AND must be honestly reported
+    //    in `surviving_children` (NOT `terminated_children`).
+    let secret_stubborn_body = r#"
+while IFS= read -r line; do
+    printf '%s\n' "$line" >> "$LOG"
+    /bin/sh -c 'trap "" TERM; while [ -d "'"$(dirname "$GO")"'" ]; do sleep 0.2; done' \
+        secret-worker 'Authorization: Bearer ghp_unit_secret_token' 'postgres://alice:hunter2@db.local/app' &
+    printf '%s\n' "$!" > "${GO}.stubborn_pid"
+    printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"spawned"}'
+done
+"#;
+    let stubborn = Harness::build(
+        &preamble(),
+        secret_stubborn_body,
+        Duration::from_secs(3600),
+        Duration::from_secs(3600),
+        Duration::from_millis(120),
+        NEVER_SETTLES,
+        Adoption {
+            resident_idle: Some(Duration::from_secs(3600)),
+            ..Adoption::default()
+        },
+    )
+    .await;
+    stubborn.send("spawn stubborn child");
+    let stubborn_pid_file = stubborn.go.with_extension("stubborn_pid");
+    until("stubborn child spawned and turn idle", || {
+        stubborn_pid_file.exists() && stubborn.state().phase == Phase::Idle && log_lines(&stubborn).len() == 1
+    })
+    .await;
+    let stubborn_pid: u32 = std::fs::read_to_string(&stubborn_pid_file)
+        .expect("stubborn_pid")
+        .trim()
+        .parse()
+        .expect("stubborn pid u32");
+    let stubborn_cleanup = stubborn
+        .providers
+        .archive(Source::Claude, SESSION)
+        .await
+        .expect("archive with SIGTERM-trapping child succeeds");
+    assert!(
+        stubborn_cleanup.surviving_children.iter().any(|c| c.starts_with(&format!("pid {stubborn_pid}:"))),
+        "N5: SIGTERM-trapping child must be reported in surviving_children: {stubborn_cleanup:?}"
+    );
+    assert!(
+        !stubborn_cleanup.terminated_children.iter().any(|c| c.starts_with(&format!("pid {stubborn_pid}:"))),
+        "N5: surviving child must NOT be falsely listed in terminated_children: {stubborn_cleanup:?}"
+    );
+    for entry in stubborn_cleanup
+        .terminated_children
+        .iter()
+        .chain(stubborn_cleanup.surviving_children.iter())
+    {
+        assert!(!entry.contains("ghp_unit_secret_token"), "N4: Bearer token leaked: {entry}");
+        assert!(!entry.contains("hunter2"), "N4: URL password leaked: {entry}");
+        assert!(!entry.contains("Bearer"), "N4: args leaked: {entry}");
+    }
+    unsafe { libc::kill(stubborn_pid as libc::pid_t, libc::SIGKILL) };
+
+    // 3. N3: archive must ALSO succeed even when process table reading fails
     //    (e.g. a host without `/bin/ps` — must never deadlock archive under H1 fail-closed).
     let no_ps = Harness::build(
         &preamble(),
@@ -1361,6 +1433,11 @@ while IFS= read -r line; do :; done
             resident_idle: None,
             close_grace: Duration::from_millis(50),
             retire_term_grace: Duration::from_millis(80),
+            // T-n1: inject an empty process table so the fake shell's `sleep 0.25`
+            // cannot mask a premature retirement attempt inside `Event::Speech`.
+            process_cache: Some(children::ProcessTableCache::with_lister(Arc::new(|| {
+                Box::pin(async { Some(Vec::new()) })
+            }))),
             ..Adoption::default()
         },
     )
@@ -1396,15 +1473,17 @@ while IFS= read -r line; do :; done
 
 #[tokio::test]
 async fn t4_archived_replay_ending_in_other_line_between_turns_does_not_open_ghost_turn() {
-    // T4: an archived session whose replay ends with an `Other` line (such as
-    // `rate_limit_event` after `result`, where `replay_open` was ambiguous) while
+    // T-t4: an archived session whose replay ends with an `Event::Other` line
+    // (after `result`, so `replay_open` is definitively `true` at settle) while
     // its archived transcript ends cleanly on an assistant message (between turns)
-    // must NOT open a ghost `turn` and must retire immediately on settle.
+    // MUST consult `transcript_is_between_turns` (which requires finding the
+    // archived transcript via `find_claude_session_file_including_archived`),
+    // avoid opening a ghost `turn`, and retire immediately on settle.
     let history = format!(
         "{}\n\
          printf '%s\\n' '{{\"type\":\"assistant\",\"message\":{{\"role\":\"assistant\",\"content\":[{{\"type\":\"text\",\"text\":\"done\"}}]}}}}'\n\
          printf '%s\\n' '{{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"done\"}}'\n\
-         printf '%s\\n' '{{\"type\":\"rate_limit_event\",\"rate_limit_info\":{{\"status\":\"allowed\"}}}}'",
+         printf '%s\\n' '{{\"type\":\"stream_event\",\"event\":{{\"type\":\"ping\"}}}}'",
         preamble()
     );
     let transcript = r#"{"type":"user","message":{"role":"user","content":"hi"}}
@@ -1418,10 +1497,7 @@ async fn t4_archived_replay_ending_in_other_line_between_turns_does_not_open_gho
         NEVER_SETTLES,
         Adoption {
             attach: Some(Witness::None),
-            // Simulate a journal `turn_at` mark that was still set when the old server stopped
-            // (so `replay_open` is resolved via `transcript_in_turn`, which MUST find the
-            // archived transcript via `find_claude_session_file_including_archived`!).
-            pending_turn: Some(0),
+            pending_turn: None,
             transcript: Some(transcript.to_string()),
             resident_idle: None,
             stale_archived_after: Duration::from_secs(3600),

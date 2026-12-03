@@ -839,9 +839,14 @@ pub struct ArchiveResult {
     /// Session-only scheduled tasks cancelled when the resident exited on archive.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub cancelled_scheduled_tasks: Vec<String>,
-    /// Non-MCP child processes running under the CLI when it exited on archive.
+    /// Non-MCP child processes (`"pid N: <name>"`) confirmed stopped when the
+    /// resident exited on archive.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub terminated_children: Vec<String>,
+    /// Non-MCP child processes (`"pid N: <name>"`) still running after the
+    /// resident exited and `SIGTERM` grace elapsed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub surviving_children: Vec<String>,
 }
 
 /// Hide a session from the list.
@@ -867,6 +872,7 @@ pub async fn archive_session(State(state): State<DriveState>, ApiPath((source, i
         accepted: true,
         cancelled_scheduled_tasks: cleanup.cancelled_scheduled_tasks,
         terminated_children: cleanup.terminated_children,
+        surviving_children: cleanup.surviving_children,
     }))
 }
 

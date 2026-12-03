@@ -130,6 +130,7 @@ export const ja: Record<string, string> = {
   "archived ({{details}})": "アーカイブ済み（{{details}}）",
   "cancelled scheduled tasks: {{list}}": "キャンセルしたスケジュールタスク: {{list}}",
   "stopped child processes: {{list}}": "終了した子プロセス: {{list}}",
+  "child processes still running: {{list}}": "実行中のままの子プロセス: {{list}}",
   "archive session": "セッションをアーカイブ",
   "auto": "自動",
   "auto follows the browser language": "自動はブラウザの言語に従います",

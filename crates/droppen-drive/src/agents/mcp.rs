@@ -707,14 +707,14 @@ fn tool_definitions() -> Vec<ToolDef> {
         },
         ToolDef {
             name: "archive_session",
-            description: "Archive any owned non-chat Droppen session (matching the UI Archive action). Refuses self-archiving (400) and refuses sessions that are running, have queued messages, or have pending permissions/questions (409) unless force=true (which interrupts first and clears queued messages). Recorded in agent_audit_log with caller, target, reason, and force.",
+            description: "Archive any owned non-chat Droppen session (matching the UI Archive action). Refuses self-archiving (400) and refuses sessions that are running, have queued messages, pending permissions/questions, or active tracked background tasks (409). force=true interrupts an active turn and clears queued messages first, but does not terminate tracked background tasks. Response includes cancelledScheduledTasks, terminatedChildren, and survivingChildren when non-empty. Recorded in agent_audit_log with caller, target, reason, and force.",
             input_schema: json!({
                 "type": "object",
                 "required": ["target", "reason"],
                 "properties": {
                     "target": { "type": "string", "description": "Target session ref ('<source>/<id>') or unique Claude agentName / @agentName." },
                     "reason": { "type": "string", "description": "Required explanation for archiving (1..=1000 chars), recorded in agent_audit_log." },
-                    "force": { "type": "boolean", "description": "Optional (default false): interrupt an active turn and clear queued messages before archiving." }
+                    "force": { "type": "boolean", "description": "Optional (default false): interrupt an active turn and clear queued messages before archiving (does not stop tracked background tasks)." }
                 }
             }),
         },
