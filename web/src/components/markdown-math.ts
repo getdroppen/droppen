@@ -140,8 +140,8 @@ function paragraphEndIndex(s: string, from: number): number {
     let j = nl + 1;
     while (j < s.length) {
       const ch = s.charCodeAt(j);
-      // space (32), tab (9), '>' (62), '\r' (13)
-      if (ch === 32 || ch === 9 || ch === 62 || ch === 13) {
+      // space (32), tab (9), '>' (62) — exact match to the original `/\n[ \t>]*\n/` regex.
+      if (ch === 32 || ch === 9 || ch === 62) {
         j++;
       } else {
         break;
@@ -266,10 +266,10 @@ function typeset(tex: string, displayMode: boolean): ElementContent[] | null {
   const cacheKey = `${displayMode ? "D" : "I"}\0${tex}`;
   const cached = typesetCache.get(cacheKey);
   if (cached !== undefined) {
-    // Refresh LRU order.
+    // Refresh LRU order and return deep-cloned HAST nodes so downstream transforms can never mutate the cache.
     typesetCache.delete(cacheKey);
     typesetCache.set(cacheKey, cached);
-    return cached ? cached.slice() : null;
+    return cached ? structuredClone(cached) : null;
   }
   let refused = false;
   let result: ElementContent[] | null = null;
@@ -297,7 +297,7 @@ function typeset(tex: string, displayMode: boolean): ElementContent[] | null {
     if (oldest !== undefined) typesetCache.delete(oldest);
   }
   typesetCache.set(cacheKey, result);
-  return result ? result.slice() : null;
+  return result ? structuredClone(result) : null;
 }
 
 /**

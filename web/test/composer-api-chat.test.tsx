@@ -723,3 +723,342 @@ test("ApiChatViewInner throttles rapid SSE deltas, renders complete final conten
   });
   assert.match(host.textContent ?? "", /FINAL_STREAM_TAIL_MARKER/, "persisted final reply stays complete");
 });
+
+/* ── 6. Streaming vs single-pass Markdown parity corpus (HIGH-1 + LOW-1) ─── */
+
+test("streaming Markdown matches single-pass Markdown innerHTML across tricky CommonMark/GFM/math corpus", async (t) => {
+  const corpus: Array<{ name: string; md: string }> = [
+    {
+      name: "heading immediately followed by loose ordered list",
+      md: "## Steps\n1. Do X\n\n2. Do Y\n\n3. Do Z",
+    },
+    {
+      name: "paragraph immediately followed by loose unordered list",
+      md: "Changes:\n- first item\n\n- second item\n\n- third item",
+    },
+    {
+      name: "nested list with blank lines after heading",
+      md: "### Plan\n1. Outer one\n   - Sub A\n\n   - Sub B\n\n2. Outer two\n   1. Deep one\n\n   2. Deep two",
+    },
+    {
+      name: "paragraph immediately followed by blockquotes",
+      md: "Intro:\n> Quote line 1\n>\n> Quote line 2\n\n> Separate quote",
+    },
+    {
+      name: "deeply indented backticks inside fenced code block do not close fence",
+      md: "```text\nline\n        ```\n\nstill code\n```",
+    },
+    {
+      name: "tilde fence containing backtick fence and blank lines",
+      md: "~~~md\n```ts\nconst a = 1;\n\nconst b = 2;\n```\n~~~",
+    },
+    {
+      name: "table, display math ($$ and \\[\\]), inline math, and loose list combined",
+      md: [
+        "Summary:",
+        "1. First formula $a^2 + b^2 = c^2$",
+        "",
+        "2. Second step",
+        "",
+        "| Col A | Col B |",
+        "| --- | ---: |",
+        "| 1 | 2 |",
+        "",
+        "$$",
+        "\\int_0^1 x^2\\,dx = \\frac{1}{3}",
+        "$$",
+        "",
+        "\\[",
+        "\\sum_{k=1}^n k = \\frac{n(n+1)}{2}",
+        "\\]",
+      ].join("\n"),
+    },
+  ];
+
+  const hostStream = container.appendChild(document.createElement("div"));
+  const hostSingle = container.appendChild(document.createElement("div"));
+  const rootStream = createRoot(hostStream);
+  const rootSingle = createRoot(hostSingle);
+  t.after(async () => {
+    await act(async () => {
+      rootStream.unmount();
+      rootSingle.unmount();
+    });
+    hostStream.remove();
+    hostSingle.remove();
+  });
+
+  const normalize = (html: string) => html.replace(/>\s+</g, "><");
+  for (const sample of corpus) {
+    await act(async () => {
+      rootStream.render(
+        <MathRendering.Provider value>
+          <Markdown text={sample.md} streaming />
+        </MathRendering.Provider>,
+      );
+      rootSingle.render(
+        <MathRendering.Provider value>
+          <Markdown text={sample.md} />
+        </MathRendering.Provider>,
+      );
+    });
+    assert.equal(
+      normalize(hostStream.innerHTML),
+      normalize(hostSingle.innerHTML),
+      `streaming vs single-pass mismatch for: ${sample.name}`,
+    );
+  }
+});
+
+/* ── 7. KaTeX cache returns isolated HAST clones & CRLF math parity ──────── */
+
+test("KaTeX cache deep-clones HAST nodes so mutating one render never pollutes cached renders", () => {
+  const transform = mathKit.rehypeTypeset({ copyTitle: "Copy TeX" });
+  const makeTree = () => ({
+    type: "root" as const,
+    children: [
+      {
+        type: "element" as const,
+        tagName: "span",
+        properties: { className: ["math", "math-inline"] },
+        children: [{ type: "text" as const, value: "x^2 + 1" }],
+      },
+    ],
+  });
+  const first = makeTree();
+  transform(first as never);
+  const firstChild = first.children[0]!.children[0] as { properties?: Record<string, unknown> };
+  assert.ok(firstChild && typeof firstChild === "object");
+  // Simulate a downstream rehype plugin mutating a returned child node in place.
+  firstChild.properties = { ...(firstChild.properties ?? {}), dataMutated: "corrupted" };
+
+  const second = makeTree();
+  transform(second as never);
+  const secondChild = second.children[0]!.children[0] as { properties?: Record<string, unknown> };
+  assert.notEqual(secondChild, firstChild, "cached HAST nodes must be distinct cloned objects");
+  assert.equal(secondChild.properties?.dataMutated, undefined, "in-place mutation must not leak into cached renders");
+
+  // CRLF paragraph boundary parity with `/\n[ \t>]*\n/` (LOW-4): `\\r` is not treated as blank-line whitespace.
+  assert.equal(mathKit.prepareMath("Price $5\r\n\r\nand $10"), "Price \\$5\r\n\r\nand $10");
+});
+
+/* ── 8. Composer retries queued upload auto-send once send.isPending clears ─ */
+
+test("Composer retries sendQueued after upload finishes while a previous message send is still pending (MEDIUM-1)", async (t) => {
+  localStorage.clear();
+  const posted: Array<{ text: string; files?: string[] }> = [];
+  let releaseFirstSend: (() => void) | null = null;
+  let releaseUpload: (() => void) | null = null;
+
+  const transport: Transport = {
+    fetch: async (req: Request) => {
+      const url = new URL(req.url, "http://device.test");
+      if (url.pathname === "/api/prefs") {
+        return Response.json({ composerSend: "enter", transcriptStyle: "flat", math: "rendered", diagrams: "rendered" });
+      }
+      if (url.pathname === "/api/composer-prefs" || url.pathname.startsWith("/api/composer-prefs/")) {
+        return Response.json({ defaults: {}, sessions: {} });
+      }
+      if (url.pathname === "/api/models") {
+        return Response.json({ source: "cache", models: [{ id: "sonnet", label: "Claude Sonnet", efforts: ["high"], defaultEffort: "high" }] });
+      }
+      if (url.pathname === "/api/accounts" || url.pathname === "/api/quota") {
+        return Response.json({ accounts: [], claude: null, codex: null, local: null });
+      }
+      if (url.pathname.endsWith("/checklist")) return Response.json({ done: 0, total: 0, items: [] });
+      if (url.pathname.endsWith("/tasks")) return Response.json({ tasks: [] });
+      if (url.pathname === "/api/uploads") {
+        await new Promise<void>((resolve) => {
+          releaseUpload = resolve;
+        });
+        return Response.json({ path: "/uploads/retry-1/spec.txt", name: "spec.txt", isImage: false });
+      }
+      if (url.pathname.endsWith("/message")) {
+        const body = (await req.json()) as { text: string; files?: string[] };
+        posted.push(body);
+        if (posted.length === 1) {
+          await new Promise<void>((resolve) => {
+            releaseFirstSend = resolve;
+          });
+        }
+        return Response.json({ ok: true, qid: `q-${posted.length}` });
+      }
+      return Response.json({});
+    },
+    socketUrl: async (p: string) => p,
+    openSocket: () => ({ readyState: 0, binaryType: "blob", send() {}, close() {}, onopen: null, onmessage: null, onclose: null }) as unknown as WebSocket,
+  };
+
+  registry.setShell("local", LOCAL);
+  registry.openMachine(LOCAL, transport, {
+    info: constantStore({ key: LOCAL, name: "local", state: "online" as const, since: 0, canManage: true, live: "live" as const }),
+    ensureLive: () => undefined,
+    hold: () => () => undefined,
+    dispose: () => undefined,
+  });
+
+  const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const drafts = createDraftStore();
+  const host = container.appendChild(document.createElement("div"));
+  const root = createRoot(host);
+
+  t.after(async () => {
+    releaseUpload?.();
+    releaseFirstSend?.();
+    flushSessionDraft();
+    await act(async () => root.unmount());
+    qc.clear();
+    host.remove();
+    localStorage.clear();
+  });
+
+  let setCanSendOuter!: (next: boolean) => void;
+  function Harness() {
+    const [canSend, setCanSend] = React.useState(false);
+    setCanSendOuter = setCanSend;
+    const detail = React.useMemo(() => ({ ...makeFeedState("upload-retry-1"), canSend }) as FeedState, [canSend]);
+    return (
+      <Composer
+        source="claude"
+        id="upload-retry-1"
+        detail={detail}
+        drafts={drafts}
+        subtasks={[]}
+        onQueueChanged={() => undefined}
+      />
+    );
+  }
+
+  const app = await createMemoryRouterApp(<Harness />, qc);
+  await act(async () => {
+    root.render(app);
+    await new Promise((r) => setTimeout(r, 40));
+  });
+
+  // 1. Session busy (canSend=false): submit Message A so it queues locally.
+  const textarea = host.querySelector<HTMLTextAreaElement>("textarea")!;
+  await act(async () => {
+    setTextareaValue(textarea, "Message A");
+    textarea.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+  });
+  assert.equal(posted.length, 0, "Message A is queued while session is busy");
+
+  // 2. Attach file + type Message B + press Enter while upload is still in flight -> sendQueued=true.
+  const pasteFile = new window.File(["spec"], "spec.txt", { type: "text/plain" });
+  const pasteEv = new window.Event("paste", { bubbles: true, cancelable: true });
+  Object.defineProperty(pasteEv, "clipboardData", { value: { files: [pasteFile] } });
+  await act(async () => {
+    textarea.dispatchEvent(pasteEv);
+    setTextareaValue(textarea, "Message B with file");
+    textarea.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+    await new Promise((r) => setTimeout(r, 20));
+  });
+  assert.ok(releaseUpload, "upload is in flight");
+  assert.equal(textarea.value, "Message B with file", "Message B waits for upload");
+
+  // 3. Session becomes idle -> queue starts sending Message A (send.isPending=true).
+  await act(async () => {
+    setCanSendOuter(true);
+    await new Promise((r) => setTimeout(r, 30));
+  });
+  assert.equal(posted.length, 1, "Message A started sending");
+  assert.equal(posted[0]!.text, "Message A");
+  assert.ok(releaseFirstSend, "Message A send is still pending");
+
+  // 4. Upload finishes while Message A is STILL sending (send.isPending === true).
+  await act(async () => {
+    releaseUpload!();
+    await new Promise((r) => setTimeout(r, 30));
+  });
+  assert.equal(posted.length, 1, "Message B waits while Message A is pending");
+
+  // 5. Message A finishes -> send.isPending becomes false -> Composer MUST automatically retry and send Message B!
+  await act(async () => {
+    releaseFirstSend!();
+    await new Promise((r) => setTimeout(r, 60));
+  });
+  assert.equal(posted.length, 2, "Message B is automatically sent once send.isPending clears");
+  assert.equal(posted[1]!.text, "Message B with file");
+  assert.deepEqual(posted[1]!.files, ["/uploads/retry-1/spec.txt"]);
+  assert.equal(textarea.value, "", "textarea clears after Message B sends");
+});
+
+/* ── 9. Split-pane dual-Composer in-memory draft sync (LOW-6) ────────────── */
+
+test("two mounted Composers for the same session stay in sync immediately during debounced typing", async (t) => {
+  localStorage.clear();
+  const transport: Transport = {
+    fetch: async (req: Request) => {
+      const url = new URL(req.url, "http://device.test");
+      if (url.pathname === "/api/prefs") {
+        return Response.json({ composerSend: "enter", transcriptStyle: "flat", math: "rendered", diagrams: "rendered" });
+      }
+      if (url.pathname === "/api/composer-prefs" || url.pathname.startsWith("/api/composer-prefs/")) {
+        return Response.json({ defaults: {}, sessions: {} });
+      }
+      if (url.pathname === "/api/models") {
+        return Response.json({ source: "cache", models: [{ id: "sonnet", label: "Claude Sonnet", efforts: ["high"], defaultEffort: "high" }] });
+      }
+      if (url.pathname === "/api/accounts" || url.pathname === "/api/quota") {
+        return Response.json({ accounts: [], claude: null, codex: null, local: null });
+      }
+      if (url.pathname.endsWith("/checklist")) return Response.json({ done: 0, total: 0, items: [] });
+      if (url.pathname.endsWith("/tasks")) return Response.json({ tasks: [] });
+      return Response.json({});
+    },
+    socketUrl: async (p: string) => p,
+    openSocket: () => ({ readyState: 0, binaryType: "blob", send() {}, close() {}, onopen: null, onmessage: null, onclose: null }) as unknown as WebSocket,
+  };
+
+  registry.setShell("local", LOCAL);
+  registry.openMachine(LOCAL, transport, {
+    info: constantStore({ key: LOCAL, name: "local", state: "online" as const, since: 0, canManage: true, live: "live" as const }),
+    ensureLive: () => undefined,
+    hold: () => () => undefined,
+    dispose: () => undefined,
+  });
+
+  const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const drafts = createDraftStore();
+  const detail = makeFeedState("split-sync-1");
+  const host = container.appendChild(document.createElement("div"));
+  const root = createRoot(host);
+
+  t.after(async () => {
+    flushSessionDraft();
+    await act(async () => root.unmount());
+    qc.clear();
+    host.remove();
+    localStorage.clear();
+  });
+
+  const app = await createMemoryRouterApp(
+    <>
+      <div data-pane="left">
+        <Composer source="claude" id="split-sync-1" detail={detail} drafts={drafts} subtasks={[]} onQueueChanged={() => undefined} />
+      </div>
+      <div data-pane="right">
+        <Composer source="claude" id="split-sync-1" detail={detail} drafts={drafts} subtasks={[]} onQueueChanged={() => undefined} />
+      </div>
+    </>,
+    qc,
+  );
+  await act(async () => {
+    root.render(app);
+    await new Promise((r) => setTimeout(r, 60));
+  });
+
+  const leftTa = host.querySelector<HTMLTextAreaElement>('[data-pane="left"] textarea')!;
+  const rightTa = host.querySelector<HTMLTextAreaElement>('[data-pane="right"] textarea')!;
+  assert.ok(leftTa && rightTa, "both split-pane Composers mounted");
+
+  await act(async () => {
+    setTextareaValue(leftTa, "typed in left pane");
+  });
+  assert.equal(rightTa.value, "typed in left pane", "right pane mirrors left pane immediately before debounce flush");
+
+  await act(async () => {
+    setTextareaValue(rightTa, "edited in right pane");
+  });
+  assert.equal(leftTa.value, "edited in right pane", "left pane mirrors right pane immediately without echo loop");
+});

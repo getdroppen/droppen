@@ -692,7 +692,7 @@ export function Composer({
     ) {
       dispatchNext();
     }
-  }, [queue, canSend, failed, sendRefused, send.isPending]); // eslint-disable-line react-hooks/exhaustive-deps
+  });
 
   const { anyUploading, anyFailed } = attachmentState;
 
@@ -746,6 +746,9 @@ export function Composer({
     send.mutate({ message: out, typed: true, typedText: submittedText, attachments: submittedAttachments });
   };
 
+  // Runs each render (guarded by `sendQueued`): if `submit()` returns early
+  // while `send.isPending`, `questionPending`, `shut`, or `!stateIn` holds,
+  // the next render once those clear retries automatically.
   useEffect(() => {
     if (!sendQueued) return;
     if (anyFailed) {
@@ -753,7 +756,7 @@ export function Composer({
       return;
     }
     if (!anyUploading) submit();
-  }, [sendQueued, anyFailed, anyUploading]); // eslint-disable-line react-hooks/exhaustive-deps
+  });
 
   if (otherDevice) {
     return (
