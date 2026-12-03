@@ -119,14 +119,32 @@ impl Driver {
         match command {
             Cmd::Deliver { pending, placement, recorded } => {
                 if self.retiring {
-                    // The resident is already shutting down gracefully. Park
-                    // `recorded` until `finish()` releases `residents` and
-                    // `lease`, then drop it so `deliver_with_cold` cleanly
+                    // M1: a send arriving during an archive retirement must
+                    // NOT cold-resume onto the archived session.
+                    if self.retire_reason == Some(RetireReason::Archive) {
+                        let _ = recorded.send(LandOutcome::Rejected(
+                            "Claude session is being archived; unarchive it before sending a message".to_string(),
+                        ));
+                        return;
+                    }
+                    // M3: once SIGTERM grace has timed out, fail immediately
+                    // rather than hanging forever.
+                    if self.retire_stage == RetireStage::TimedOut {
+                        let _ = recorded.send(LandOutcome::Rejected(
+                            "Claude session is still stopping after SIGTERM; retry once the process exits".to_string(),
+                        ));
+                        return;
+                    }
+                    // Idle / boot retirement still shutting down: park
+                    // `recorded` until `finish()` releases `lease` and
+                    // `residents`, then drop it so `deliver_with_cold` cleanly
                     // cold-resumes on pass 2 without hitting `ClaimError::Busy`.
                     self.parked_deliveries.push(recorded);
                     return;
                 }
                 self.idle_since = None;
+                self.pending_boot_retire = None;
+                self.was_blocked_by_async_guard = false;
                 if let Some(hold) = self.take_hold() {
                     self.release_hold(hold, Some(&pending), "a new message was sent");
                 }
@@ -150,10 +168,10 @@ impl Driver {
                 // message where the next one reads. Before the pump, because a
                 // pump that has to respawn for it can take seconds, and the
                 // message is already safe.
-                let _ = recorded.send(Landed {
+                let _ = recorded.send(LandOutcome::Landed(Landed {
                     position: self.delivered_ahead.len() + at + 1,
                     interrupted,
-                });
+                }));
                 if interrupted {
                     self.interrupt().await;
                 }
@@ -193,12 +211,31 @@ impl Driver {
             }
             Cmd::Retire { reason, done } => {
                 if self.retiring {
+                    if self.retire_stage == RetireStage::TimedOut {
+                        if let Some(tx) = done {
+                            let _ = tx.send(Err("Claude session did not stop after SIGTERM".to_string()));
+                        }
+                        return;
+                    }
+                    if reason == RetireReason::Archive {
+                        // M1: upgrading an in-progress idle retirement to Archive
+                        // rejects any deliveries already parked so they cannot
+                        // spawn a replacement after the archive marker lands.
+                        self.retire_reason = Some(RetireReason::Archive);
+                        for tx in self.parked_deliveries.drain(..) {
+                            let _ = tx.send(LandOutcome::Rejected(
+                                "Claude session is being archived; unarchive it before sending a message".to_string(),
+                            ));
+                        }
+                    }
                     if let Some(tx) = done {
                         self.retire_waiters.push(tx);
                     }
                     return;
                 }
                 if reason == RetireReason::Archive {
+                    let now = Instant::now();
+                    self.scheduled.prune_expired(now);
                     let busy = self.turn.is_some()
                         || !self.ready
                         || self.replaying
@@ -207,11 +244,13 @@ impl Driver {
                         || self.hold.is_some()
                         || self.awaiting_user()
                         || !self.background.is_empty()
-                        || self.awaiting_background;
+                        || self.awaiting_background
+                        || self.scheduled.has_active(now)
+                        || self.has_non_mcp_children().await;
                     if busy {
                         if let Some(tx) = done {
                             let _ = tx.send(Err(
-                                "Claude session is running or has queued messages, pending prompts, or background tasks; stop it and clear the queue before archiving".to_string(),
+                                "Claude session is running or has queued messages, pending prompts, background tasks, or scheduled tasks; stop or cancel them before archiving".to_string(),
                             ));
                         }
                         return;
@@ -220,7 +259,7 @@ impl Driver {
                 if let Some(tx) = done {
                     self.retire_waiters.push(tx);
                 }
-                self.begin_retire(reason).await;
+                let _ = self.begin_retire(reason).await;
             }
         }
     }
@@ -852,11 +891,11 @@ impl Driver {
         if self.background.is_empty() {
             return;
         }
-        if self.subagents_recently_active().await || self.has_non_mcp_children().await {
+        if self.subagents_recently_active().await {
             tracing::info!(
                 session = %self.id,
                 tasks = self.background.len(),
-                "the replay's background tasks are corroborated by fresh subagent/task output or live non-MCP children; keeping them"
+                "the replay's background tasks are corroborated by fresh subagent/task output; keeping them"
             );
             return;
         }

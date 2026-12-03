@@ -80,9 +80,6 @@ impl Driver {
             // answers is over. Also reconstruct session-only scheduled tasks
             // (`CronCreate`, `/loop`, `ScheduleWakeup`) from replayed tool calls.
             Event::Speech => {
-                if !self.replay_open && self.background.is_empty() {
-                    self.scheduled.note_spontaneous_turn();
-                }
                 self.replay_open = true;
                 if let Some(value) = &value {
                     self.scheduled.observe(value);

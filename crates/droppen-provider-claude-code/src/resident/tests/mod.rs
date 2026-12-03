@@ -54,14 +54,14 @@ async fn a_send_that_waits_long_for_the_journal_is_logged_and_a_quick_one_is_not
         interrupted: false,
     };
     let (tx, rx) = tokio::sync::oneshot::channel();
-    tx.send(landed).unwrap();
-    assert_eq!(wait_recorded("s-quick", false, rx).await, Ok(landed));
+    tx.send(LandOutcome::Landed(landed)).unwrap();
+    assert_eq!(wait_recorded("s-quick", false, rx).await, Ok(LandOutcome::Landed(landed)));
     assert_eq!(logs.text(), "", "a quick journal is not logged");
 
     let (tx, rx) = tokio::sync::oneshot::channel();
     tokio::spawn(async move {
         tokio::time::sleep(Duration::from_millis(3_500)).await;
-        let _ = tx.send(landed);
+        let _ = tx.send(LandOutcome::Landed(landed));
     });
     let started = tokio::time::Instant::now();
     assert!(wait_recorded("s-slow", true, rx).await.is_ok());
@@ -79,7 +79,7 @@ async fn a_send_that_waits_long_for_the_journal_is_logged_and_a_quick_one_is_not
     );
 
     // A driver that ends without recording it: the caller still hears so.
-    let (tx, rx) = tokio::sync::oneshot::channel::<Landed>();
+    let (tx, rx) = tokio::sync::oneshot::channel::<LandOutcome>();
     tokio::spawn(async move {
         tokio::time::sleep(Duration::from_secs(5)).await;
         drop(tx);

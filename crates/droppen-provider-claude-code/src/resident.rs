@@ -142,9 +142,15 @@ const CLOSE_GRACE: Duration = Duration::from_secs(15);
 /// Overridable via `DROPPEN_RESIDENT_IDLE_MS` (`0` disables idle exit).
 const DEFAULT_RESIDENT_IDLE: Duration = Duration::from_secs(60);
 
-/// How long graceful retirement waits after sending `SIGTERM` before logging a
-/// warning. Graceful retirement never escalates to `SIGKILL`.
+/// How long graceful retirement waits after sending `SIGTERM` before timing
+/// out, releasing the boot semaphore, and failing parked sends (never `SIGKILL`).
+///
+/// Overridable via `DROPPEN_RETIRE_TERM_GRACE_MS` for tests.
 const RETIRE_TERM_GRACE: Duration = Duration::from_secs(5);
+
+/// How long a boot-adopted archived resident waits before retrying a non-blocking
+/// `try_acquire_owned` on [`ClaudeCodeRuns::retire_semaphore`].
+const BOOT_RETIRE_RETRY_DELAY: Duration = Duration::from_millis(100);
 
 /// How long an archived session's transcript must remain quiet before a stuck
 /// turn or pending prompt is treated as stale and retired gracefully.
@@ -278,10 +284,10 @@ enum Cmd {
         pending: Box<Pending>,
         /// Where it goes in the queue, and whether it stops the turn in flight.
         placement: Placement,
-        /// Answered once the message is in the journal, which is what the send
-        /// route waits for before it says `200`; see
-        /// [`ClaudeCodeRuns::deliver`].
-        recorded: tokio::sync::oneshot::Sender<Landed>,
+        /// Answered once the message is in the journal (or rejected during
+        /// archive / stuck shutdown), which is what the send route waits for
+        /// before it says `200`; see [`ClaudeCodeRuns::deliver`].
+        recorded: tokio::sync::oneshot::Sender<LandOutcome>,
     },
     /// Take a message back out of the queue before it goes in.
     Drop {
@@ -367,8 +373,11 @@ pub(super) enum RetireStage {
     None,
     /// Stdin has been closed; waiting up to `close_grace` before `SIGTERM`.
     StdinClosed,
-    /// `SIGTERM` has been sent; waiting for exit (never `SIGKILL`).
+    /// `SIGTERM` has been sent; waiting up to `retire_term_grace` for exit.
     SigtermSent,
+    /// `SIGTERM` grace elapsed without process exit; semaphore released and
+    /// deliveries rejected with a bounded error (never `SIGKILL`).
+    TimedOut,
 }
 
 /// What one chat delivery should record once its line has reached the CLI.
@@ -502,6 +511,7 @@ impl Pending {
 // ------------------------------------------------------------- the send path
 
 /// What a delivery did, for the caller to report.
+#[derive(Debug)]
 pub(crate) struct Delivery {
     /// True when the message went in behind a turn that is still running.
     pub queued: bool,
@@ -521,6 +531,17 @@ pub(crate) struct Landed {
     pub interrupted: bool,
 }
 
+/// Outcome sent back on a `Cmd::Deliver`'s `recorded` oneshot channel.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum LandOutcome {
+    /// The message was journaled on the live resident.
+    Landed(Landed),
+    /// The message must NOT fall through to cold resume (for example, the
+    /// session is being archived or its previous process refused to exit after
+    /// `SIGTERM`).
+    Rejected(String),
+}
+
 /// How long a send may wait for its resident to journal the message before
 /// the wait is logged. Normally it is milliseconds; the client calls a send
 /// it heard nothing about for 30 s "unknown", so a slow journal is worth seeing.
@@ -534,8 +555,8 @@ const SLOW_JOURNAL: Duration = Duration::from_secs(2);
 async fn wait_recorded(
     session: &str,
     queued: bool,
-    recorded: tokio::sync::oneshot::Receiver<Landed>,
-) -> Result<Landed, tokio::sync::oneshot::error::RecvError> {
+    recorded: tokio::sync::oneshot::Receiver<LandOutcome>,
+) -> Result<LandOutcome, tokio::sync::oneshot::error::RecvError> {
     let started = tokio::time::Instant::now();
     tokio::pin!(recorded);
     tokio::select! {
@@ -643,12 +664,19 @@ pub struct ClaudeCodeRuns {
     /// How long graceful retirement waits after closing stdin before sending
     /// `SIGTERM`. Defaults to [`CLOSE_GRACE`] (`DROPPEN_CLOSE_GRACE_MS`).
     close_grace: Duration,
+    /// How long graceful retirement waits after sending `SIGTERM` before timing
+    /// out, releasing the boot permit, and rejecting parked sends. Defaults to
+    /// [`RETIRE_TERM_GRACE`] (`DROPPEN_RETIRE_TERM_GRACE_MS`).
+    retire_term_grace: Duration,
     /// How long an archived session's transcript must stay quiet before a
     /// stuck turn or pending prompt is treated as stale and retired gracefully.
     /// Defaults to [`DEFAULT_STALE_ARCHIVED`] (`DROPPEN_STALE_ARCHIVED_MS`).
     stale_archived_after: Duration,
     /// Bounds concurrent boot-time retirements of already-archived residents.
     retire_semaphore: Arc<tokio::sync::Semaphore>,
+    /// Shared process snapshot + MCP config cache (serializes `/bin/ps` across
+    /// concurrent drivers and caches `.claude.json` parses off the async runtime).
+    process_cache: children::ProcessTableCache,
     /// How long the recovery ladder waits before each restart of a resident
     /// that died unexpectedly: one entry per death inside the breaker's window,
     /// the last reused past the end.
@@ -724,8 +752,10 @@ impl ClaudeCodeRuns {
             }),
             resident_idle: parse_resident_idle(droppen_base::env::var("DROPPEN_RESIDENT_IDLE_MS").as_deref()),
             close_grace: droppen_provider::env_ms("DROPPEN_CLOSE_GRACE_MS", CLOSE_GRACE),
+            retire_term_grace: droppen_provider::env_ms("DROPPEN_RETIRE_TERM_GRACE_MS", RETIRE_TERM_GRACE),
             stale_archived_after: droppen_provider::env_ms("DROPPEN_STALE_ARCHIVED_MS", DEFAULT_STALE_ARCHIVED),
             retire_semaphore: Arc::new(tokio::sync::Semaphore::new(BOOT_RETIRE_CONCURRENCY)),
+            process_cache: children::ProcessTableCache::default(),
             recovery_backoff: RECOVERY_BACKOFF,
             steer_settle: droppen_provider::env_ms("DROPPEN_STEER_SETTLE_MS", STEER_SETTLE),
             absorb_poll: droppen_provider::env_ms("DROPPEN_ABSORB_POLL_MS", ABSORB_POLL),
@@ -991,7 +1021,7 @@ impl Run for ClaudeCode {
             };
             drop(permit);
             if let Some(rx) = retiring {
-                let wait = self.runs.close_grace + RETIRE_TERM_GRACE + Duration::from_secs(5);
+                let wait = self.runs.close_grace + self.runs.retire_term_grace + Duration::from_secs(5);
                 match tokio::time::timeout(wait, rx).await {
                     Ok(Ok(Ok(()))) => {}
                     Ok(Ok(Err(reason))) => return Err(reason),
@@ -1205,17 +1235,24 @@ impl ClaudeCodeRuns {
             drop(permit);
             #[cfg(test)]
             self.host.step("posted to the resident", Source::Claude, Some(id));
-            if let Ok(landed) = wait_recorded(id, queued, recorded).await {
-                return Ok(Delivery {
-                    queued,
-                    position: queued.then_some(landed.position),
-                    interrupted: landed.interrupted,
-                });
+            match wait_recorded(id, queued, recorded).await {
+                Ok(LandOutcome::Landed(landed)) => {
+                    return Ok(Delivery {
+                        queued,
+                        position: queued.then_some(landed.position),
+                        interrupted: landed.interrupted,
+                    });
+                }
+                Ok(LandOutcome::Rejected(reason)) => {
+                    return Err(InjectError::message(reason));
+                }
+                Err(_) => {
+                    // Dropped unanswered: the driver ended before it reached this
+                    // message, which is therefore neither queued nor written down
+                    // anywhere. Silently losing it is what used to happen here.
+                    tracing::warn!(session = %id, "a resident ended before it recorded a message sent to it; sending it again");
+                }
             }
-            // Dropped unanswered: the driver ended before it reached this
-            // message, which is therefore neither queued nor written down
-            // anywhere. Silently losing it is what used to happen here.
-            tracing::warn!(session = %id, "a resident ended before it recorded a message sent to it; sending it again");
         }
         Err(InjectError::message("claude ended before this message could be recorded; send it again"))
     }
@@ -1235,7 +1272,7 @@ impl ClaudeCodeRuns {
         files: &[String],
         recipe: &Recipe,
         placement: Placement,
-    ) -> Option<(bool, tokio::sync::oneshot::Receiver<Landed>)> {
+    ) -> Option<(bool, tokio::sync::oneshot::Receiver<LandOutcome>)> {
         let mut residents = self.residents.lock().expect("residents poisoned");
         let handle = residents.get(id)?;
         let pending = Box::new(Pending::with_id(qid.to_string(), text, images.to_vec(), files.to_vec(), recipe.clone()));
@@ -1252,6 +1289,17 @@ impl ClaudeCodeRuns {
 
     /// Start a resident for this session and give it the first message.
     async fn start_resident(self: Arc<Self>, id: &str, first: Box<Pending>, permit: &mut SpawnPermit<'_>) -> Result<(), InjectError> {
+        // Never cold-start a fresh resident onto an archived session (for
+        // example if an archive completed while a send was racing retirement):
+        // `find_claude_session_file` hides archived transcripts, which would
+        // otherwise select `Selector::Fresh` (`--session-id`) and leak a live
+        // process on an archived session.
+        if crate::sessions::claude::archive::is_claude_archived(&self.host.paths, id) {
+            return Err(InjectError::message(
+                "Claude session is archived; unarchive it before sending a message",
+            ));
+        }
+
         // The whole-machine claim, held for as long as the process lives rather
         // than for one turn: a resident *is* the session's occupancy, and a
         // second instance starting its own against the same transcript is the
@@ -1353,9 +1401,12 @@ impl ClaudeCodeRuns {
             rung: 0,
             recovering: false,
             retiring: false,
+            retire_reason: None,
             retire_stage: RetireStage::None,
             retire_deadline: None,
             retire_permit: None,
+            pending_boot_retire: None,
+            was_blocked_by_async_guard: false,
             parked_deliveries: Vec::new(),
             retire_waiters: Vec::new(),
             archived_at_attach: false,
@@ -1821,9 +1872,12 @@ impl ClaudeCodeRuns {
             rung: 0,
             recovering: false,
             retiring: false,
+            retire_reason: None,
             retire_stage: RetireStage::None,
             retire_deadline: None,
             retire_permit: None,
+            pending_boot_retire: None,
+            was_blocked_by_async_guard: false,
             parked_deliveries: Vec::new(),
             retire_waiters: Vec::new(),
             archived_at_attach,
@@ -2141,17 +2195,25 @@ struct Driver {
     /// Set when this server is ending the process on purpose and an exit is
     /// therefore not a crash (idle grace retirement, archive, or boot cleanup).
     retiring: bool,
-    /// Current stage of graceful retirement (`StdinClosed` -> `SigtermSent`).
+    /// Why this resident is retiring, once `self.retiring` is set.
+    retire_reason: Option<RetireReason>,
+    /// Current stage of graceful retirement (`StdinClosed` -> `SigtermSent` -> `TimedOut`).
     retire_stage: RetireStage,
     /// Next escalation deadline for an active graceful retirement.
     retire_deadline: Option<tokio::time::Instant>,
     /// Semaphore permit held while retiring an already-archived resident at boot.
     retire_permit: Option<tokio::sync::OwnedSemaphorePermit>,
+    /// Next retry instant when boot-time retirement deferred because all
+    /// `retire_semaphore` slots were in use (keeps the driver loop responsive).
+    pending_boot_retire: Option<tokio::time::Instant>,
+    /// Set whenever `idle_shutdown` deferred because `minding_background` or
+    /// `has_non_mcp_children` was active, so once those clear a full grace
+    /// period elapses before retiring.
+    was_blocked_by_async_guard: bool,
     /// `Cmd::Deliver` `recorded` channels that arrived while `self.retiring`
     /// was already true. Held until `Driver::finish` releases `residents` and
-    /// `lease`, then dropped so `deliver_with_cold` cleanly retries pass 2 and
-    /// cold-resumes without hitting `ClaimError::Busy`.
-    parked_deliveries: Vec<tokio::sync::oneshot::Sender<Landed>>,
+    /// `lease` (or rejected on archive / SIGTERM timeout).
+    parked_deliveries: Vec<tokio::sync::oneshot::Sender<LandOutcome>>,
     /// Callers waiting on `Cmd::Retire` (such as `ClaudeCode::archive`) for
     /// this driver to finish releasing `residents`, `journal`, and `lease`.
     retire_waiters: Vec<tokio::sync::oneshot::Sender<Result<(), String>>>,

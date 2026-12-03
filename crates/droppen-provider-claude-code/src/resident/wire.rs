@@ -150,11 +150,14 @@ pub(super) fn running_turn(id: &str) -> Arc<RunEntry> {
 pub(super) enum DeadlineKind {
     /// Idle grace period elapsed; check whether the resident can retire now.
     IdleCheck,
-    /// Graceful retirement deadline elapsed (escalate `close_stdin` -> `SIGTERM`
-    /// or log if `SIGTERM` has not exited yet).
+    /// Graceful retirement deadline elapsed (escalate `close_stdin` -> `SIGTERM`,
+    /// or time out and release the boot permit without `SIGKILL`).
     RetireEscalate,
-    /// A `ScheduleWakeup` window expired without opening a spontaneous turn.
+    /// A `ScheduleWakeup` or cron window expired.
     ScheduledExpiry,
+    /// Retry acquiring a boot-time retirement semaphore slot without blocking
+    /// the driver event loop.
+    BootRetireRetry,
 }
 
 /// Which of the four futures woke the driver.

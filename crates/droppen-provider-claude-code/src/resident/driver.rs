@@ -39,9 +39,13 @@ impl Driver {
             tokio::pin!(deadline_sleep);
             // The two receivers are borrowed by hand: `select!` needs disjoint
             // borrows, and a method on `self` would take the whole of it.
+            // `biased;` ensures ready CLI output and incoming commands (such as
+            // a new `Deliver` arriving right at the idle boundary) are handled
+            // before an idle-shutdown deadline fires.
             let wake = {
                 let Driver { link, rx, .. } = &mut self;
                 tokio::select! {
+                    biased;
                     output = link.recv() => Wake::Output(output),
                     command = rx.recv() => Wake::Command(command),
                     _ = watchdog.tick() => Wake::Tick,
@@ -103,9 +107,14 @@ impl Driver {
                 Wake::Deadline(DeadlineKind::IdleCheck) => self.idle_shutdown().await,
                 Wake::Deadline(DeadlineKind::RetireEscalate) => self.on_retire_escalate(),
                 Wake::Deadline(DeadlineKind::ScheduledExpiry) => {
-                    // Scheduled wakeup window expired without opening a
-                    // spontaneous turn; the next loop iteration's
-                    // `refresh_idle_clock()` starts the full grace period.
+                    // Prune expired crons/wakeups; the next loop iteration's
+                    // `refresh_idle_clock()` starts the full grace period once
+                    // nothing scheduled remains active.
+                    self.scheduled.prune_expired(Instant::now());
+                }
+                Wake::Deadline(DeadlineKind::BootRetireRetry) => {
+                    self.pending_boot_retire = None;
+                    self.check_archived_on_settle().await;
                 }
             }
         }
@@ -182,7 +191,23 @@ impl Driver {
             Event::Speech => {
                 // The result claude built from an answer comes back as a `user`
                 // line: the question or permission it answers is over, by whatever path.
-                if self.awaiting_user() {
+                if self.retiring {
+            return;
+        }
+        // Periodically re-evaluate archived residents even when automatic idle
+        // exit is disabled (`DROPPEN_RESIDENT_IDLE_MS=0`): one kept alive at
+        // boot for a background/scheduled/child task retires once that work
+        // clears, and one stuck on a turn or prompt retires once stale.
+        if !self.replaying
+            && (self.archived_at_attach
+                || crate::sessions::claude::archive::is_claude_archived(&self.runs.host.paths, &self.id))
+        {
+            self.check_archived_on_settle().await;
+            if self.retiring {
+                return;
+            }
+        }
+        if self.awaiting_user() {
                     let answered = answered_in(line);
                     let settled: Vec<String> = self
                         .asked
@@ -563,6 +588,22 @@ impl Driver {
         // input". Both are right, and either one acted on would throw away the
         // turn the question belongs to and push the queue into the middle of
         // it. The user takes as long as they take.
+        if self.retiring {
+            return;
+        }
+        // Periodically re-evaluate archived residents even when automatic idle
+        // exit is disabled (`DROPPEN_RESIDENT_IDLE_MS=0`): one kept alive at
+        // boot for a background/scheduled/child task retires once that work
+        // clears, and one stuck on a turn or prompt retires once stale.
+        if !self.replaying
+            && (self.archived_at_attach
+                || crate::sessions::claude::archive::is_claude_archived(&self.runs.host.paths, &self.id))
+        {
+            self.check_archived_on_settle().await;
+            if self.retiring {
+                return;
+            }
+        }
         if self.awaiting_user() {
             self.idle_since = None;
             return;
@@ -650,6 +691,9 @@ impl Driver {
         if self.retiring {
             return self.retire_deadline.map(|at| (at, DeadlineKind::RetireEscalate));
         }
+        if let Some(at) = self.pending_boot_retire {
+            return Some((at, DeadlineKind::BootRetireRetry));
+        }
         if self.is_busy_for_idle() {
             return None;
         }
@@ -670,6 +714,7 @@ impl Driver {
     pub(super) async fn has_non_mcp_children(&self) -> bool {
         let mcp_cfg = self.runs.mcp_configs_dir.join(format!("claude-{}.json", self.sidecars.id()));
         children::has_non_mcp_descendants(
+            &self.runs.process_cache,
             self.link.claude_pid(),
             Some(&mcp_cfg),
             &self.runs.host.paths,
@@ -689,7 +734,9 @@ impl Driver {
     /// `SIGKILL`).
     pub(super) async fn idle_shutdown(&mut self) {
         let Some(after) = self.runs.resident_idle else { return };
-        if self.retiring || self.is_busy_for_idle() || self.scheduled.has_active(Instant::now()) {
+        let now = Instant::now();
+        self.scheduled.prune_expired(now);
+        if self.retiring || self.is_busy_for_idle() || self.scheduled.has_active(now) {
             self.idle_since = None;
             return;
         }
@@ -698,34 +745,77 @@ impl Driver {
             return;
         }
         if self.minding_background().await || self.has_non_mcp_children().await {
-            // Not idle: restart the full grace period from now so we neither
-            // retire under active children nor busy-loop `IdleCheck`.
+            // Not idle: remember that an async guard blocked retirement and
+            // restart the check clock so we neither retire under active
+            // children nor busy-loop `IdleCheck`.
+            self.was_blocked_by_async_guard = true;
             self.idle_since = Some(Instant::now());
             return;
         }
+        if self.was_blocked_by_async_guard {
+            // The async guard (non-MCP child or subagent activity) just
+            // cleared between the last probe and now; wait one full grace
+            // period from now before retiring.
+            self.was_blocked_by_async_guard = false;
+            self.idle_since = Some(Instant::now());
+            return;
+        }
+        // If a command arrived while awaiting the filesystem/process probes,
+        // let the hot resident handle it instead of forcing a cold resume.
+        if !self.rx.is_empty() {
+            return;
+        }
         tracing::info!(session = %self.id, idle_for = ?since.elapsed(), "retiring an idle resident claude");
-        self.begin_retire(RetireReason::Idle).await;
+        let _ = self.begin_retire(RetireReason::Idle).await;
     }
 
     /// Begin graceful retirement: close stdin first, then escalate to `SIGTERM`
     /// after `close_grace` if needed (never `SIGKILL`).
-    pub(super) async fn begin_retire(&mut self, reason: RetireReason) {
+    ///
+    /// For [`RetireReason::AdoptedArchived`], attempts a non-blocking acquire
+    /// on `retire_semaphore`; if all boot slots are busy, schedules a
+    /// [`DeadlineKind::BootRetireRetry`] and returns `false` without blocking
+    /// the driver event loop.
+    pub(super) async fn begin_retire(&mut self, reason: RetireReason) -> bool {
+        if self.retiring {
+            return true;
+        }
+        let permit = if reason == RetireReason::AdoptedArchived {
+            match self.runs.retire_semaphore.clone().try_acquire_owned() {
+                Ok(permit) => {
+                    if !crate::sessions::claude::archive::is_claude_archived(&self.runs.host.paths, &self.id) {
+                        return false;
+                    }
+                    Some(permit)
+                }
+                Err(_) => {
+                    self.pending_boot_retire = Some(tokio::time::Instant::now() + BOOT_RETIRE_RETRY_DELAY);
+                    return false;
+                }
+            }
+        } else {
+            None
+        };
+        self.begin_retire_with_permit(reason, permit).await;
+        true
+    }
+
+    async fn begin_retire_with_permit(
+        &mut self,
+        reason: RetireReason,
+        permit: Option<tokio::sync::OwnedSemaphorePermit>,
+    ) {
         if self.retiring {
             return;
         }
-        if reason == RetireReason::AdoptedArchived {
-            let permit = self.runs.retire_semaphore.clone().acquire_owned().await.ok();
-            // Re-check in case the session was unarchived while waiting for a slot.
-            if !crate::sessions::claude::archive::is_claude_archived(&self.runs.host.paths, &self.id) {
-                return;
-            }
-            self.retire_permit = permit;
-        }
         tracing::info!(session = %self.id, ?reason, "starting graceful retirement of resident claude");
         // Marked before stdin closes so the exit arriving on `link.recv()` is
-        // never treated as a crash and `Cmd::Deliver` parks cleanly for cold
-        // resume instead of enqueuing into a dying driver.
+        // never treated as a crash and `Cmd::Deliver` parks cleanly (or rejects
+        // on archive) instead of enqueuing into a dying driver.
         self.retiring = true;
+        self.retire_reason = Some(reason);
+        self.retire_permit = permit;
+        self.pending_boot_retire = None;
         self.idle_since = None;
         if let Some(alerts) = self.runs.host.alerts.get() {
             alerts.retired(Source::Claude, &self.id);
@@ -736,48 +826,70 @@ impl Driver {
         } else {
             self.link.kill_claude(libc::SIGTERM);
             self.retire_stage = RetireStage::SigtermSent;
-            self.retire_deadline = Some(tokio::time::Instant::now() + RETIRE_TERM_GRACE);
+            self.retire_deadline = Some(tokio::time::Instant::now() + self.runs.retire_term_grace);
         }
     }
 
     /// Escalate an in-progress graceful retirement when its deadline expires.
     ///
-    /// Escalates from stdin EOF to `SIGTERM`, and logs a warning if `SIGTERM`
-    /// still has not exited after [`RETIRE_TERM_GRACE`] — never sends `SIGKILL`.
+    /// Escalates from stdin EOF to `SIGTERM`, and after `retire_term_grace`
+    /// without exit transitions to [`RetireStage::TimedOut`]: releases the boot
+    /// semaphore permit, fails parked deliveries and archive waiters with a
+    /// bounded error, and records a visible warning — never sends `SIGKILL`.
     pub(super) fn on_retire_escalate(&mut self) {
         match self.retire_stage {
             RetireStage::StdinClosed => {
                 tracing::warn!(session = %self.id, "claude did not exit after stdin closed; sending SIGTERM");
                 self.link.kill_claude(libc::SIGTERM);
                 self.retire_stage = RetireStage::SigtermSent;
-                self.retire_deadline = Some(tokio::time::Instant::now() + RETIRE_TERM_GRACE);
+                self.retire_deadline = Some(tokio::time::Instant::now() + self.runs.retire_term_grace);
             }
             RetireStage::SigtermSent => {
-                tracing::warn!(
+                tracing::error!(
                     session = %self.id,
-                    "claude has not exited after SIGTERM during graceful retirement; leaving without SIGKILL"
+                    "claude has not exited after SIGTERM during graceful retirement; releasing boot permit and failing parked sends without SIGKILL"
                 );
+                self.recorder.lifecycle(
+                    Stage::Escalate,
+                    Some("graceful retirement timed out after SIGTERM; released boot permit and rejected parked sends without SIGKILL"),
+                );
+                self.retire_stage = RetireStage::TimedOut;
                 self.retire_deadline = None;
+                // Release the boot semaphore slot so a wedged process never
+                // starves other archived residents waiting to retire.
+                self.retire_permit = None;
+                for tx in self.parked_deliveries.drain(..) {
+                    let _ = tx.send(LandOutcome::Rejected(
+                        "Claude session is still stopping after SIGTERM; retry once the process exits".to_string(),
+                    ));
+                }
+                for tx in self.retire_waiters.drain(..) {
+                    let _ = tx.send(Err("Claude session did not stop after SIGTERM".to_string()));
+                }
             }
-            RetireStage::None => {
+            RetireStage::None | RetireStage::TimedOut => {
                 self.retire_deadline = None;
             }
         }
     }
 
     /// Evaluate an adopted session that was already archived at boot once its
-    /// replay (if any) has settled.
+    /// replay (if any) has settled (and again from the watchdog when tasks clear).
     ///
     /// * Keeps the resident alive if it still has active background tasks,
     ///   scheduled tasks, or non-MCP descendant processes.
     /// * Retires immediately (gracefully, bounded by `retire_semaphore`) if idle.
-    /// * If stuck holding a turn or pending prompt, delegates to
-    ///   [`Self::maybe_retire_stale_archived`] (10-minute stale threshold).
+    /// * If stuck holding a turn or pending prompt with no queued messages,
+    ///   delegates to [`Self::maybe_retire_stale_archived`] (10-minute stale
+    ///   threshold).
     pub(super) async fn check_archived_on_settle(&mut self) {
         if self.retiring || !crate::sessions::claude::archive::is_claude_archived(&self.runs.host.paths, &self.id) {
+            self.pending_boot_retire = None;
             return;
         }
-        if self.minding_background().await || self.scheduled.has_active(Instant::now()) || self.has_non_mcp_children().await {
+        let now = Instant::now();
+        self.scheduled.prune_expired(now);
+        if self.minding_background().await || self.scheduled.has_active(now) || self.has_non_mcp_children().await {
             tracing::info!(
                 session = %self.id,
                 "keeping adopted archived resident alive because background, scheduled, or non-MCP child work is active"
@@ -788,32 +900,67 @@ impl Driver {
             && self.pending_turn.is_none()
             && self.queue.is_empty()
             && self.delivered_ahead.is_empty()
+            && self.hold.is_none()
             && !self.awaiting_user()
         {
-            tracing::info!(session = %self.id, "retiring idle resident of already-archived session on startup");
-            self.withdraw_published_run();
-            self.begin_retire(RetireReason::AdoptedArchived).await;
+            // Try acquiring a boot permit BEFORE withdrawing any run so a
+            // session unarchived while waiting is never partially torn down.
+            match self.runs.retire_semaphore.clone().try_acquire_owned() {
+                Ok(permit) => {
+                    if !crate::sessions::claude::archive::is_claude_archived(&self.runs.host.paths, &self.id) {
+                        return;
+                    }
+                    tracing::info!(session = %self.id, "retiring idle resident of already-archived session");
+                    self.withdraw_published_run();
+                    self.begin_retire_with_permit(RetireReason::AdoptedArchived, Some(permit))
+                        .await;
+                }
+                Err(_) => {
+                    self.pending_boot_retire = Some(tokio::time::Instant::now() + BOOT_RETIRE_RETRY_DELAY);
+                }
+            }
             return;
         }
         let _ = self.maybe_retire_stale_archived().await;
     }
 
     /// If this session is archived and stuck holding a turn or pending prompt
-    /// (or `pending_turn` from a zero-byte shim) whose transcript has been quiet
-    /// for at least `stale_archived_after` (10 min default) with no background
-    /// tasks, scheduled tasks, or non-MCP children, cancel pending prompts,
-    /// withdraw the ghost turn, and retire gracefully.
+    /// (or `pending_turn` from a zero-byte shim) with NO queued/steered/held
+    /// messages, whose transcript has been quiet for at least
+    /// `stale_archived_after` (10 min default) with no background tasks,
+    /// scheduled tasks, or non-MCP children, acquire a boot slot, re-verify
+    /// archived status, and only then cancel pending prompts, withdraw the
+    /// ghost turn, and retire gracefully.
     pub(super) async fn maybe_retire_stale_archived(&mut self) -> bool {
-        if !crate::sessions::claude::archive::is_claude_archived(&self.runs.host.paths, &self.id) {
+        if self.retiring || !crate::sessions::claude::archive::is_claude_archived(&self.runs.host.paths, &self.id) {
             return false;
         }
         if self.turn.is_none() && self.pending_turn.is_none() && !self.awaiting_user() {
             return false;
         }
+        // M6: never drop queued, steered, or held messages as failed runs.
+        if !self.queue.is_empty() || !self.delivered_ahead.is_empty() || self.hold.is_some() {
+            return false;
+        }
         if !self.archived_transcript_stale().await {
             return false;
         }
-        if self.minding_background().await || self.scheduled.has_active(Instant::now()) || self.has_non_mcp_children().await {
+        let now = Instant::now();
+        self.scheduled.prune_expired(now);
+        if self.minding_background().await || self.scheduled.has_active(now) || self.has_non_mcp_children().await {
+            return false;
+        }
+        // L1: acquire the boot permit and re-verify the archive marker BEFORE
+        // cancelling prompts or dropping the turn, so an unarchive or busy
+        // semaphore never leaves the driver out of sync with the CLI.
+        let permit = match self.runs.retire_semaphore.clone().try_acquire_owned() {
+            Ok(permit) => permit,
+            Err(_) => {
+                self.pending_boot_retire = Some(tokio::time::Instant::now() + BOOT_RETIRE_RETRY_DELAY);
+                return false;
+            }
+        };
+        if !crate::sessions::claude::archive::is_claude_archived(&self.runs.host.paths, &self.id) {
             return false;
         }
         tracing::warn!(
@@ -836,7 +983,8 @@ impl Driver {
         self.note_progress(None);
         self.set_phase(Phase::Idle);
         self.publish();
-        self.begin_retire(RetireReason::AdoptedArchived).await;
+        self.begin_retire_with_permit(RetireReason::AdoptedArchived, Some(permit))
+            .await;
         true
     }
 
@@ -1047,17 +1195,10 @@ impl Driver {
     /// wrote it down first — the tombstone and the stderr tail are already on
     /// disk by the time `recv` returns `None`.
     pub(super) async fn finish(mut self) {
-        // Close the command channel and collect any messages or retire waiters
-        // that arrived while the driver was exiting so they wait until after
-        // `residents`, `journal`, and `lease` are released.
-        self.rx.close();
-        while let Ok(cmd) = self.rx.try_recv() {
-            match cmd {
-                Cmd::Deliver { recorded, .. } => self.parked_deliveries.push(recorded),
-                Cmd::Retire { done: Some(tx), .. } => self.retire_waiters.push(tx),
-                _ => {}
-            }
-        }
+        // Keep `self.rx` OPEN until after `self.lease` is released and our
+        // `residents` entry is removed so any concurrent `Deliver` arriving
+        // during `finish()` queues into `self.rx` and waits for cleanup rather
+        // than hitting `ClaimError::Busy` against our still-held lease (M2).
         // Belt and braces: every path here but one comes through
         // [`Driver::recover`], which has already done this. The exception is a
         // driver whose inbox closed, and a message reported as undelivered is
@@ -1154,6 +1295,14 @@ impl Driver {
             );
         }
 
+        self.runs.host.journal.remove(&self.record);
+        // M2: release the session lease BEFORE removing `residents` and closing
+        // `self.rx`! While `residents` still points at our open `rx`, any
+        // concurrent `post_to_existing` parks its `Deliver` inside `rx` rather
+        // than attempting `start_resident` -> `permit.claim`. Once `lease` is
+        // gone, removing `residents` and closing+draining `rx` unblocks both
+        // parked and newly arriving senders with zero `ClaimError::Busy` window.
+        self.lease.release();
         // Its own entry, and only if it is still its own: `adopt` may have moved
         // the key, and a racing send may already have put a replacement there.
         {
@@ -1161,20 +1310,38 @@ impl Driver {
             if residents.get(&self.id).is_some_and(|handle| handle.tx.same_channel(&self.tx)) {
                 residents.remove(&self.id);
             }
+            self.rx.close();
         }
-        self.runs.host.journal.remove(&self.record);
-        // The claim goes last, and outside every other lock: dropping it
-        // unlinks a file, and until it is gone this session is still ours.
-        self.lease.release();
+        let mut archive_requested = self.retire_reason == Some(RetireReason::Archive);
+        while let Ok(cmd) = self.rx.try_recv() {
+            match cmd {
+                Cmd::Deliver { recorded, .. } => self.parked_deliveries.push(recorded),
+                Cmd::Retire { reason, done } => {
+                    if reason == RetireReason::Archive {
+                        archive_requested = true;
+                    }
+                    if let Some(tx) = done {
+                        self.retire_waiters.push(tx);
+                    }
+                }
+                _ => {}
+            }
+        }
         // Release boot semaphore slot and unblock retire waiters + parked
-        // deliveries ONLY after `residents`, `journal`, and `lease` are gone so
-        // callers racing retirement cleanly cold-resume on pass 2 or commit
-        // archive without seeing stale occupancy.
+        // deliveries ONLY after `journal`, `lease`, and `residents` are gone.
         self.retire_permit = None;
         for tx in self.retire_waiters.drain(..) {
             let _ = tx.send(Ok(()));
         }
-        self.parked_deliveries.clear();
+        if archive_requested {
+            for tx in self.parked_deliveries.drain(..) {
+                let _ = tx.send(LandOutcome::Rejected(
+                    "Claude session is being archived; unarchive it before sending a message".to_string(),
+                ));
+            }
+        } else {
+            self.parked_deliveries.clear();
+        }
         #[cfg(test)]
         self.runs.host.step("resident ended", Source::Claude, Some(&self.id));
         let _ = std::fs::remove_file(self.sidecars.exit());

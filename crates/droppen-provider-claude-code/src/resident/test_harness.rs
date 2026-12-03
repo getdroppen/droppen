@@ -95,6 +95,37 @@ pub(super) fn registry_with_retire(
     close_grace: Duration,
     stale_archived_after: Duration,
 ) -> (Arc<InjectionRegistry>, Arc<ClaudeCodeRuns>) {
+    registry_with_retire_opts(
+        home,
+        stall,
+        tick,
+        step,
+        settle,
+        absorb_poll,
+        resident_idle,
+        close_grace,
+        RETIRE_TERM_GRACE,
+        stale_archived_after,
+        BOOT_RETIRE_CONCURRENCY,
+        children::ProcessTableCache::default(),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn registry_with_retire_opts(
+    home: &Path,
+    stall: Duration,
+    tick: Duration,
+    step: Duration,
+    settle: Duration,
+    absorb_poll: Duration,
+    resident_idle: Option<Duration>,
+    close_grace: Duration,
+    retire_term_grace: Duration,
+    stale_archived_after: Duration,
+    boot_retire_concurrency: usize,
+    process_cache: children::ProcessTableCache,
+) -> (Arc<InjectionRegistry>, Arc<ClaudeCodeRuns>) {
     let paths = Arc::new(Paths::new(home.to_path_buf()));
     let dirs = InstanceDirs::new(&paths.data_dir(), droppen_instance::instance::DEFAULT_INSTANCE).expect("valid name");
     dirs.create().expect("instance directories");
@@ -112,8 +143,10 @@ pub(super) fn registry_with_retire(
         stall_after: stall,
         resident_idle,
         close_grace,
+        retire_term_grace,
         stale_archived_after,
-        retire_semaphore: Arc::new(tokio::sync::Semaphore::new(BOOT_RETIRE_CONCURRENCY)),
+        retire_semaphore: Arc::new(tokio::sync::Semaphore::new(boot_retire_concurrency)),
+        process_cache,
         // Short enough that the ceiling on a parked settings change can be
         // watched inside a test, and far past anything else here waits for.
         await_background: Some(Duration::from_millis(400)),
@@ -408,8 +441,14 @@ pub(super) struct Adoption {
     pub(super) resident_idle: Option<Duration>,
     /// Graceful stdin-EOF wait before escalating to `SIGTERM`.
     pub(super) close_grace: Duration,
+    /// Graceful `SIGTERM` wait before timing out and releasing the boot permit.
+    pub(super) retire_term_grace: Duration,
     /// Stale threshold for archived sessions stuck in turn/question.
     pub(super) stale_archived_after: Duration,
+    /// Boot retirement concurrency cap.
+    pub(super) boot_retire_concurrency: usize,
+    /// Optional custom process table cache (for testing H1 fail-closed).
+    pub(super) process_cache: Option<children::ProcessTableCache>,
     /// Mark `SESSION` archived before the driver starts (simulating boot adoption
     /// of an already-archived session).
     pub(super) archived: bool,
@@ -433,7 +472,10 @@ impl Default for Adoption {
             absorb_poll: Duration::from_millis(50),
             resident_idle: None,
             close_grace: CLOSE_GRACE,
+            retire_term_grace: RETIRE_TERM_GRACE,
             stale_archived_after: DEFAULT_STALE_ARCHIVED,
+            boot_retire_concurrency: BOOT_RETIRE_CONCURRENCY,
+            process_cache: None,
             archived: false,
             pending_turn: None,
         }
@@ -570,11 +612,14 @@ impl Harness {
             absorb_poll,
             resident_idle,
             close_grace,
+            retire_term_grace,
             stale_archived_after,
+            boot_retire_concurrency,
+            process_cache,
             archived,
             pending_turn,
         } = adoption;
-        let (injections, registry) = registry_with_retire(
+        let (injections, registry) = registry_with_retire_opts(
             home.path(),
             stall,
             tick,
@@ -583,7 +628,10 @@ impl Harness {
             absorb_poll,
             resident_idle,
             close_grace,
+            retire_term_grace,
             stale_archived_after,
+            boot_retire_concurrency,
+            process_cache.unwrap_or_default(),
         );
         if archived {
             crate::sessions::claude::archive::archive_claude_session(&registry.host.paths, SESSION)
@@ -751,9 +799,12 @@ impl Harness {
                 rung: 0,
                 recovering: false,
                 retiring: false,
+                retire_reason: None,
                 retire_stage: RetireStage::None,
                 retire_deadline: None,
                 retire_permit: None,
+                pending_boot_retire: None,
+                was_blocked_by_async_guard: false,
                 parked_deliveries: Vec::new(),
                 retire_waiters: Vec::new(),
                 archived_at_attach: archived,
@@ -876,7 +927,7 @@ impl Harness {
 
     /// [`Harness::post`], to the end of the queue `placement` names: what the
     /// driver answers once the message is on disk.
-    pub(super) fn post_at(&self, pending: Pending, placement: Placement) -> tokio::sync::oneshot::Receiver<Landed> {
+    pub(super) fn post_at(&self, pending: Pending, placement: Placement) -> tokio::sync::oneshot::Receiver<LandOutcome> {
         let (recorded, landed) = tokio::sync::oneshot::channel();
         self.tx
             .send(Cmd::Deliver {

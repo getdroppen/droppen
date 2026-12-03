@@ -300,14 +300,16 @@ done
 
 #[tokio::test]
 async fn schedule_wakeup_blocks_until_expiry_then_starts_grace() {
-    // Backdate the tool_result timestamp by WAKEUP_SLACK (30 s) so
-    // `ts + delaySeconds(1) + 30s_slack = now + ~1 s` expires inside the test.
-    let ts = iso8601(SystemTime::now() - Duration::from_secs(30));
+    // L5: `delaySeconds: 10` is clamped up to Claude Code's 60 s minimum.
+    // Backdate the tool_result timestamp by 89 s so:
+    //   - without the 60 s clamp: ts + 10s + 30s = now - 49s (would expire immediately)
+    //   - with the 60 s clamp:    ts + 60s + 30s = now + ~1s (blocks past 200 ms grace, then expires)
+    let ts = iso8601(SystemTime::now() - Duration::from_secs(89));
     let body = format!(
         r#"
 while IFS= read -r line; do
     printf '%s\n' "$line" >> "$LOG"
-    printf '%s\n' '{{"type":"assistant","message":{{"role":"assistant","content":[{{"type":"tool_use","id":"tu-wk","name":"ScheduleWakeup","input":{{"delaySeconds":1}}}}]}}}}'
+    printf '%s\n' '{{"type":"assistant","message":{{"role":"assistant","content":[{{"type":"tool_use","id":"tu-wk","name":"ScheduleWakeup","input":{{"delaySeconds":10}}}}]}}}}'
     printf '%s\n' '{{"type":"user","timestamp":"{ts}","message":{{"role":"user","content":[{{"type":"tool_result","tool_use_id":"tu-wk","content":"scheduled"}}]}}}}'
     printf '%s\n' '{{"type":"result","subtype":"success","is_error":false,"result":"sleeping"}}'
 done
@@ -614,5 +616,662 @@ async fn adopted_archived_idle_retires_while_scheduled_stays_and_stale_retires()
         stored_q.state,
         QuestionState::Cancelled,
         "stale archived retirement must cancel pending questions"
+    );
+}
+
+#[tokio::test]
+async fn h1_failing_process_lister_blocks_idle_adopted_and_stale_retirement() {
+    let failing_cache = || children::ProcessTableCache::with_lister(Arc::new(|| Box::pin(async { None })));
+
+    // 1. Idle resident must NOT retire when `ps` fails/times out.
+    let idle = Harness::build(
+        &preamble(),
+        instant_reply_and_track_eof(),
+        Duration::from_secs(3600),
+        Duration::from_secs(3600),
+        Duration::from_millis(120),
+        NEVER_SETTLES,
+        Adoption {
+            resident_idle: Some(Duration::from_millis(120)),
+            process_cache: Some(failing_cache()),
+            ..Adoption::default()
+        },
+    )
+    .await;
+    idle.send("hello");
+    until("idle turn done", || idle.state().phase == Phase::Idle && log_lines(&idle).len() == 1).await;
+    tokio::time::sleep(Duration::from_millis(350)).await;
+    assert!(
+        idle.registry.residents.lock().unwrap().contains_key(SESSION),
+        "H1: idle_shutdown must fail closed when process listing returns None"
+    );
+
+    // 2. Adopted archived idle resident must NOT retire when `ps` fails.
+    let idle_history = format!(
+        "{}\nprintf '{{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"done\"}}\\n'",
+        preamble()
+    );
+    let adopted = Harness::build(
+        &idle_history,
+        instant_reply_and_track_eof(),
+        Duration::from_secs(3600),
+        Duration::from_millis(100),
+        Duration::from_millis(120),
+        NEVER_SETTLES,
+        Adoption {
+            attach: Some(Witness::None),
+            resident_idle: Some(Duration::from_millis(120)),
+            archived: true,
+            process_cache: Some(failing_cache()),
+            ..Adoption::default()
+        },
+    )
+    .await;
+    until("adopted idle settled", || adopted.state().phase == Phase::Idle).await;
+    tokio::time::sleep(Duration::from_millis(350)).await;
+    assert!(
+        adopted.registry.residents.lock().unwrap().contains_key(SESSION),
+        "H1: check_archived_on_settle must fail closed when process listing returns None"
+    );
+
+    // 3. Adopted archived stale question resident must NOT retire or cancel question when `ps` fails.
+    let question_history = format!(
+        "{}\n\
+         printf '{{\"type\":\"control_request\",\"request_id\":\"req-h1-q\",\"request\":{{\"subtype\":\"can_use_tool\",\"tool_name\":\"AskUserQuestion\",\"tool_use_id\":\"tu-h1-q\",\"input\":{{\"questions\":[{{\"question\":\"proceed?\",\"header\":\"Q\",\"options\":[{{\"label\":\"Yes\",\"description\":\"go\"}}],\"multiSelect\":false}}]}}}}}}\\n'",
+        preamble()
+    );
+    let stale = Harness::build(
+        &question_history,
+        instant_reply_and_track_eof(),
+        Duration::from_secs(3600),
+        Duration::from_millis(100),
+        Duration::from_millis(120),
+        NEVER_SETTLES,
+        Adoption {
+            attach: Some(Witness::None),
+            transcript: Some(r#"{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"tu-h1-q","name":"AskUserQuestion"}]}}"#.to_string()),
+            resident_idle: None,
+            stale_archived_after: Duration::from_secs(60),
+            archived: true,
+            process_cache: Some(failing_cache()),
+            ..Adoption::default()
+        },
+    )
+    .await;
+    tokio::time::sleep(Duration::from_millis(350)).await;
+    assert!(
+        stale.registry.residents.lock().unwrap().contains_key(SESSION),
+        "H1: maybe_retire_stale_archived must fail closed when process listing returns None"
+    );
+    let stored_q = stale.registry.host.questions().get("req-h1-q").expect("question");
+    assert_eq!(stored_q.state, QuestionState::Pending, "question must stay Pending when probe fails");
+}
+
+#[tokio::test]
+async fn h2_schedule_wakeup_survives_background_task_spontaneous_turn_and_replay_user_turn() {
+    // 1. Live: turn 1 starts background task `bg-1` AND schedules `ScheduleWakeup(delaySeconds: 60)`.
+    //    When `bg-1` finishes, CLI sends `task_notification` (emptying `background`) and opens a
+    //    spontaneous turn (`assistant` + `result`). `ScheduleWakeup` must NOT be cleared!
+    let body = r#"
+if IFS= read -r line; then
+    printf '%s\n' "$line" >> "$LOG"
+    printf '%s\n' '{"type":"system","subtype":"task_started","task_id":"bg-1","task_type":"local_bash","description":"run tests"}'
+    printf '%s\n' '{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"tu-wk-h2","name":"ScheduleWakeup","input":{"delaySeconds":60}}]}}'
+    printf '%s\n' '{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"tu-wk-h2","content":"scheduled"}]}}'
+    printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"started"}'
+fi
+while [ ! -f "${GO%/*}/bg_done" ]; do sleep 0.02; done
+printf '%s\n' '{"type":"system","subtype":"task_notification","task_id":"bg-1","status":"completed"}'
+printf '%s\n' '{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"tests finished"}]}}'
+printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"tests finished"}'
+touch "${GO}.spontaneous_done"
+while IFS= read -r line; do
+    printf '%s\n' "$line" >> "$LOG"
+done
+"#;
+    let harness = Harness::build(
+        &preamble(),
+        body,
+        Duration::from_secs(3600),
+        Duration::from_secs(3600),
+        Duration::from_millis(120),
+        NEVER_SETTLES,
+        Adoption {
+            resident_idle: Some(Duration::from_millis(150)),
+            ..Adoption::default()
+        },
+    )
+    .await;
+
+    harness.send("start bg + wakeup");
+    until("bg task active", || harness.state().phase == Phase::Idle && harness.state().background == 1).await;
+    harness.nudge("bg_done");
+    let done_marker = harness.go.with_extension("spontaneous_done");
+    until("spontaneous turn settled and bg cleared", || {
+        done_marker.exists() && harness.state().background == 0 && harness.state().phase == Phase::Idle
+    })
+    .await;
+
+    // Must stay alive well past 2x idle grace (150ms) because ScheduleWakeup is still pending!
+    tokio::time::sleep(Duration::from_millis(450)).await;
+    assert!(
+        harness.registry.residents.lock().unwrap().contains_key(SESSION),
+        "H2: spontaneous turn from background task completion must NOT clear ScheduleWakeup"
+    );
+
+    // 2. Replay: history has turn 1 with ScheduleWakeup(60s), followed by a completed USER turn
+    //    (`init` + `assistant` + `result`). Replaying the user turn must NOT clear ScheduleWakeup!
+    let now_ts = iso8601(SystemTime::now());
+    let history = format!(
+        "{}\n\
+         printf '%s\\n' '{{\"type\":\"assistant\",\"message\":{{\"role\":\"assistant\",\"content\":[{{\"type\":\"tool_use\",\"id\":\"tu-wk-r\",\"name\":\"ScheduleWakeup\",\"input\":{{\"delaySeconds\":60}}}}]}}}}'\n\
+         printf '%s\\n' '{{\"type\":\"user\",\"timestamp\":\"{now_ts}\",\"message\":{{\"role\":\"user\",\"content\":[{{\"type\":\"tool_result\",\"tool_use_id\":\"tu-wk-r\",\"content\":\"scheduled\"}}]}}}}'\n\
+         printf '%s\\n' '{{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"turn1\"}}'\n\
+         printf '%s\\n' '{{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"{SESSION}\"}}'\n\
+         printf '%s\\n' '{{\"type\":\"assistant\",\"message\":{{\"role\":\"assistant\",\"content\":[{{\"type\":\"text\",\"text\":\"user turn 2\"}}]}}}}'\n\
+         printf '%s\\n' '{{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"turn2\"}}'",
+        preamble()
+    );
+    let replayed = Harness::build(
+        &history,
+        instant_reply_and_track_eof(),
+        Duration::from_secs(3600),
+        Duration::from_secs(3600),
+        Duration::from_millis(120),
+        NEVER_SETTLES,
+        Adoption {
+            attach: Some(Witness::None),
+            resident_idle: Some(Duration::from_millis(150)),
+            ..Adoption::default()
+        },
+    )
+    .await;
+    until("replayed session idle", || replayed.state().phase == Phase::Idle).await;
+    tokio::time::sleep(Duration::from_millis(450)).await;
+    assert!(
+        replayed.registry.residents.lock().unwrap().contains_key(SESSION),
+        "H2: replayed user turn after ScheduleWakeup must NOT clear ScheduleWakeup"
+    );
+}
+
+#[tokio::test]
+async fn m1_deliver_during_archive_retirement_is_rejected_and_never_spawns_on_archived() {
+    let body = r#"
+while IFS= read -r line; do
+    printf '%s\n' "$line" >> "$LOG"
+    printf '{"type":"result","subtype":"success","is_error":false,"result":"ok"}\n'
+done
+touch "${GO}.retiring"
+sleep 0.35
+"#;
+    let harness = Harness::build(
+        &preamble(),
+        body,
+        Duration::from_secs(3600),
+        Duration::from_secs(3600),
+        Duration::from_millis(120),
+        NEVER_SETTLES,
+        Adoption {
+            resident_idle: Some(Duration::from_secs(3600)),
+            ..Adoption::default()
+        },
+    )
+    .await;
+
+    harness.send("first");
+    until("first turn idle", || harness.state().phase == Phase::Idle && log_lines(&harness).len() == 1).await;
+
+    let providers = harness.providers.clone();
+    let archive_task = tokio::spawn(async move { providers.archive(Source::Claude, SESSION).await });
+
+    let retiring_marker = harness.go.with_extension("retiring");
+    until("archive retirement in flight", || retiring_marker.exists()).await;
+
+    // A delivery arriving during Archive retirement must be explicitly rejected
+    // (never parked-and-cold-resumed onto the archived session).
+    let recipe = harness.recipe(Fingerprint::default());
+    let send_err = harness
+        .registry
+        .deliver(
+            harness.providers.gate(),
+            SESSION,
+            "racing archive msg",
+            Vec::new(),
+            Vec::new(),
+            recipe.clone(),
+            None,
+            Placement::default(),
+        )
+        .await
+        .expect_err("deliver during archive retirement must be rejected");
+    assert!(
+        send_err.to_string().contains("archived") || send_err.to_string().contains("archiving"),
+        "unexpected error: {send_err}"
+    );
+
+    archive_task.await.expect("archive task join").expect("archive succeeds");
+    assert!(crate::sessions::claude::archive::is_claude_archived(&harness.registry.host.paths, SESSION));
+    assert!(
+        !harness.registry.residents.lock().unwrap().contains_key(SESSION),
+        "M1: no live resident may remain on an archived session"
+    );
+    assert!(
+        std::fs::read_to_string(&harness.spawns).unwrap_or_default().is_empty(),
+        "M1: racing send must NOT cold-start a fresh resident onto an archived session"
+    );
+
+    // Direct deliver onto an already-archived session must also fail without spawning.
+    let direct_err = harness
+        .registry
+        .deliver(
+            harness.providers.gate(),
+            SESSION,
+            "after archive msg",
+            Vec::new(),
+            Vec::new(),
+            recipe,
+            None,
+            Placement::default(),
+        )
+        .await
+        .expect_err("deliver onto archived session must be refused");
+    assert!(direct_err.to_string().contains("archived"), "unexpected error: {direct_err}");
+    assert!(!harness.registry.residents.lock().unwrap().contains_key(SESSION));
+}
+
+#[tokio::test]
+async fn m2_deliver_during_finish_window_succeeds_without_busy_and_spawns_one_process() {
+    let body = r#"
+while IFS= read -r line; do
+    printf '%s\n' "$line" >> "$LOG"
+    printf '{"type":"result","subtype":"success","is_error":false,"result":"ok"}\n'
+    exit 0
+done
+"#;
+    let harness = Harness::build(
+        &preamble(),
+        body,
+        Duration::from_secs(3600),
+        Duration::from_secs(3600),
+        Duration::from_millis(120),
+        NEVER_SETTLES,
+        Adoption::default(),
+    )
+    .await;
+
+    // Seed a transcript so cold-resume uses `--resume`.
+    let project = crate::claude_roots::ClaudeRoots::of(&harness.registry.host.paths)
+        .projects_dir(droppen_instance::paths::ClaudeRoot::Local)
+        .join("-ws");
+    std::fs::create_dir_all(&project).expect("project dir");
+    std::fs::write(project.join(format!("{SESSION}.jsonl")), "{}\n").expect("seed transcript");
+
+    // Trigger turn 1 so fake claude replies and exits immediately (entering `finish()`).
+    harness.send("turn 1");
+    until("turn 1 read", || log_lines(&harness).len() == 1).await;
+
+    // Immediately deliver turn 2 across the `finish()` window (between process exit and lease release):
+    // must NOT fail with `ClaimError::Busy` and must start exactly one replacement process.
+    let recipe = harness.recipe(Fingerprint::default());
+    harness
+        .registry
+        .deliver(
+            harness.providers.gate(),
+            SESSION,
+            "turn 2 across finish",
+            Vec::new(),
+            Vec::new(),
+            recipe,
+            None,
+            Placement::default(),
+        )
+        .await
+        .expect("M2: deliver across finish() window must succeed cleanly without Busy");
+
+    until("turn 2 delivered to replacement", || {
+        std::fs::read_to_string(&harness.after)
+            .unwrap_or_default()
+            .contains("turn 2 across finish")
+    })
+    .await;
+    let spawns: Vec<String> = std::fs::read_to_string(&harness.spawns)
+        .unwrap_or_default()
+        .lines()
+        .map(str::to_owned)
+        .collect();
+    assert_eq!(spawns.len(), 1, "M2: must spawn exactly one replacement process: {spawns:?}");
+}
+
+#[tokio::test]
+async fn m3_sigterm_ignored_fails_parked_deliver_in_bounded_time_and_releases_boot_semaphore() {
+    // Fake claude traps SIGTERM and ignores stdin EOF so retirement hits TimedOut.
+    let stubborn = r#"
+trap '' TERM
+while IFS= read -r line; do
+    printf '%s\n' "$line" >> "$LOG"
+done
+touch "${GO}.eof"
+n=0
+while [ "$n" -lt 300 ]; do
+    [ -d "$(dirname "$GO")" ] || exit 0
+    sleep 0.05
+    n=$((n + 1))
+done
+"#;
+    let idle_history = format!(
+        "{}\nprintf '{{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"done\"}}\\n'",
+        preamble()
+    );
+    let harness = Harness::build(
+        &idle_history,
+        stubborn,
+        Duration::from_secs(3600),
+        Duration::from_secs(3600),
+        Duration::from_millis(120),
+        NEVER_SETTLES,
+        Adoption {
+            attach: Some(Witness::None),
+            resident_idle: None,
+            close_grace: Duration::from_millis(120),
+            retire_term_grace: Duration::from_millis(150),
+            boot_retire_concurrency: 1,
+            archived: true,
+            ..Adoption::default()
+        },
+    )
+    .await;
+
+    let eof_marker = harness.go.with_extension("eof");
+    until("stubborn process saw stdin EOF", || eof_marker.exists()).await;
+
+    // Park a Deliver while retiring (during StdinClosed/SigtermSent): must reject in bounded time!
+    let rx = harness.post_at(Pending::new("msg while wedged", harness.recipe(Fingerprint::default())), Placement::default());
+    let outcome = tokio::time::timeout(Duration::from_secs(3), rx)
+        .await
+        .expect("M3: parked delivery must not hang forever when SIGTERM is ignored")
+        .expect("M3: driver must reply Rejected instead of dropping silently");
+    match outcome {
+        LandOutcome::Rejected(msg) => assert!(msg.contains("SIGTERM"), "unexpected rejection: {msg}"),
+        LandOutcome::Landed(_) => panic!("expected Rejected on SIGTERM timeout"),
+    }
+
+    // Boot semaphore slot MUST be released after timeout so other archived sessions do not starve.
+    assert_eq!(
+        harness.registry.retire_semaphore.available_permits(),
+        1,
+        "M3: retire_semaphore permit must be released after SIGTERM timeout"
+    );
+
+    // Subsequent Deliver after TimedOut must fail immediately too.
+    let rx2 = harness.post_at(Pending::new("msg after timeout", harness.recipe(Fingerprint::default())), Placement::default());
+    let outcome2 = tokio::time::timeout(Duration::from_secs(1), rx2)
+        .await
+        .expect("immediate rejection after timeout")
+        .expect("rejected");
+    assert!(matches!(outcome2, LandOutcome::Rejected(_)));
+}
+
+#[tokio::test]
+async fn m5_replay_ghost_background_task_dropped_despite_unrelated_non_mcp_child() {
+    // History records a `task_started` whose output directory is empty (ghost task),
+    // AND the fake claude spawns an unrelated `sleep 60 &` child process.
+    let history = format!(
+        "{}\n\
+         sleep 60 &\n\
+         printf '%s\\n' \"$!\" > \"${{GO}}.child_pid\"\n\
+         printf '{{\"type\":\"system\",\"subtype\":\"task_started\",\"task_id\":\"ghost-1\",\"task_type\":\"local_bash\",\"description\":\"old\"}}\\n'\n\
+         printf '{{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"done\"}}\\n'",
+        preamble()
+    );
+    let harness = Harness::build(
+        &history,
+        instant_reply_and_track_eof(),
+        Duration::from_secs(3600),
+        Duration::from_secs(3600),
+        Duration::from_millis(120),
+        NEVER_SETTLES,
+        Adoption {
+            attach: Some(Witness::None),
+            resident_idle: Some(Duration::from_millis(150)),
+            ..Adoption::default()
+        },
+    )
+    .await;
+
+    let pid_file = harness.go.with_extension("child_pid");
+    until("replay settled and child pid written", || {
+        pid_file.exists() && harness.state().phase == Phase::Idle
+    })
+    .await;
+    // M5: ghost background task MUST be dropped despite the unrelated non-MCP child!
+    assert_eq!(
+        harness.state().background,
+        0,
+        "M5: unrelated non-MCP child must NOT corroborate a replayed ghost background task"
+    );
+
+    // The live non-MCP child still protects idle retirement on its own until it exits.
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    assert!(
+        harness.registry.residents.lock().unwrap().contains_key(SESSION),
+        "live non-MCP child must still block idle retirement directly"
+    );
+    let child_pid: u32 = std::fs::read_to_string(&pid_file).expect("pid").trim().parse().expect("u32");
+    unsafe { libc::kill(child_pid as libc::pid_t, libc::SIGKILL) };
+    until("resident retires once non-MCP child exits", || {
+        !harness.registry.residents.lock().unwrap().contains_key(SESSION)
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn m6_and_l1_stale_archived_respects_queue_and_non_destructive_unarchive_before_permit() {
+    // M6: stale archived resident holding a queued message must NOT retire and fail the queue.
+    let stale_q_history = format!(
+        "{}\n\
+         printf '{{\"type\":\"control_request\",\"request_id\":\"req-m6-q\",\"request\":{{\"subtype\":\"can_use_tool\",\"tool_name\":\"AskUserQuestion\",\"tool_use_id\":\"tu-m6-q\",\"input\":{{\"questions\":[{{\"question\":\"q?\",\"header\":\"Q\",\"options\":[{{\"label\":\"Yes\",\"description\":\"go\"}}],\"multiSelect\":false}}]}}}}}}\\n'",
+        preamble()
+    );
+    let m6 = Harness::build(
+        &stale_q_history,
+        instant_reply_and_track_eof(),
+        Duration::from_secs(3600),
+        Duration::from_millis(100),
+        Duration::from_millis(120),
+        NEVER_SETTLES,
+        Adoption {
+            attach: Some(Witness::None),
+            queued: vec![Queued {
+                id: "q-keep-1".into(),
+                text: "do not fail me".into(),
+                images: Vec::new(),
+                files: Vec::new(),
+                fingerprint: Fingerprint::default(),
+                steered: false,
+                rotation_attempt: 0,
+                continuation: None,
+            }],
+            transcript: Some(r#"{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"tu-m6-q","name":"AskUserQuestion"}]}}"#.to_string()),
+            resident_idle: None,
+            stale_archived_after: Duration::from_secs(60),
+            archived: true,
+            ..Adoption::default()
+        },
+    )
+    .await;
+    tokio::time::sleep(Duration::from_millis(350)).await;
+    assert!(
+        m6.registry.residents.lock().unwrap().contains_key(SESSION),
+        "M6: stale archived resident with queued messages must NOT retire"
+    );
+    assert_eq!(m6.state().queued, 1, "queued message must remain intact");
+
+    // L1: stale archived question with boot semaphore full -> unarchive BEFORE permit frees ->
+    // must NOT cancel question or retire!
+    let l1_history = format!(
+        "{}\n\
+         printf '{{\"type\":\"control_request\",\"request_id\":\"req-l1-q\",\"request\":{{\"subtype\":\"can_use_tool\",\"tool_name\":\"AskUserQuestion\",\"tool_use_id\":\"tu-l1-q\",\"input\":{{\"questions\":[{{\"question\":\"q?\",\"header\":\"Q\",\"options\":[{{\"label\":\"Yes\",\"description\":\"go\"}}],\"multiSelect\":false}}]}}}}}}\\n'",
+        preamble()
+    );
+    // Start with boot_retire_concurrency = 0 permits initially? No, use 1 and test non-blocking retry
+    // by holding the sole permit before unarchiving! To hold the permit before settle, let's test
+    // with `stale_archived_after = 60s` and `boot_retire_concurrency = 0` is awkward; instead use
+    // `boot_retire_concurrency = 1`, acquire permit via `add_permits(0)` after `Harness::build`?
+    // Even cleaner: use a fresh `boot_retire_concurrency = 1` where `archived = false` at boot,
+    // acquire the sole permit, archive on disk, wait >150ms (watchdog runs `maybe_retire_stale_archived`
+    // and sees 0 permits -> sets `pending_boot_retire` WITHOUT touching question!), then unarchive,
+    // then release the permit -> question MUST stay Pending and resident MUST stay alive!
+    let l1 = Harness::build(
+        &l1_history,
+        instant_reply_and_track_eof(),
+        Duration::from_secs(3600),
+        Duration::from_millis(60),
+        Duration::from_millis(120),
+        NEVER_SETTLES,
+        Adoption {
+            attach: Some(Witness::None),
+            transcript: Some(r#"{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"tu-l1-q","name":"AskUserQuestion"}]}}"#.to_string()),
+            resident_idle: None,
+            stale_archived_after: Duration::from_secs(60),
+            boot_retire_concurrency: 1,
+            archived: false,
+            ..Adoption::default()
+        },
+    )
+    .await;
+    until("question recorded", || l1.registry.host.questions().get("req-l1-q").is_some()).await;
+    let held_permit = l1.registry.retire_semaphore.clone().acquire_owned().await.expect("permit");
+    crate::sessions::claude::archive::archive_claude_session(&l1.registry.host.paths, SESSION)
+        .await
+        .expect("archive on disk");
+    // Watchdog runs stale check while permit is held: must NOT cancel the question!
+    tokio::time::sleep(Duration::from_millis(220)).await;
+    assert_eq!(
+        l1.registry.host.questions().get("req-l1-q").expect("q").state,
+        QuestionState::Pending,
+        "L1: question must NOT be cancelled while waiting for boot semaphore permit"
+    );
+    // Unarchive before releasing the permit: must stay alive and keep question Pending.
+    crate::sessions::claude::archive::unarchive_claude_session(&l1.registry.host.paths, SESSION)
+        .await
+        .expect("unarchive");
+    drop(held_permit);
+    tokio::time::sleep(Duration::from_millis(220)).await;
+    assert!(
+        l1.registry.residents.lock().unwrap().contains_key(SESSION),
+        "L1: unarchived session must stay alive after permit frees"
+    );
+    assert_eq!(
+        l1.registry.host.questions().get("req-l1-q").expect("q").state,
+        QuestionState::Pending,
+        "L1: question must remain Pending after unarchive"
+    );
+}
+
+#[tokio::test]
+async fn l3_full_grace_period_restarts_after_non_mcp_child_clears() {
+    let body = r#"
+while IFS= read -r line; do
+    printf '%s\n' "$line" >> "$LOG"
+    sleep 60 &
+    printf '%s\n' "$!" > "${GO}.child_pid"
+    printf '{"type":"result","subtype":"success","is_error":false,"result":"spawned"}\n'
+done
+"#;
+    let harness = Harness::build(
+        &preamble(),
+        body,
+        Duration::from_secs(3600),
+        Duration::from_secs(3600),
+        Duration::from_millis(120),
+        NEVER_SETTLES,
+        Adoption {
+            resident_idle: Some(Duration::from_millis(350)),
+            ..Adoption::default()
+        },
+    )
+    .await;
+
+    harness.send("spawn child");
+    let pid_file = harness.go.with_extension("child_pid");
+    until("child pid written", || pid_file.exists() && harness.state().phase == Phase::Idle).await;
+    let child_pid: u32 = std::fs::read_to_string(&pid_file).expect("pid").trim().parse().expect("u32");
+
+    // Wait past the first 350 ms IdleCheck (which sees the child and sets `was_blocked_by_async_guard`).
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(harness.registry.residents.lock().unwrap().contains_key(SESSION));
+
+    // Kill child right before the second 350 ms check (~700 ms).
+    let killed_at = Instant::now();
+    unsafe { libc::kill(child_pid as libc::pid_t, libc::SIGKILL) };
+
+    // Wait for retirement and verify at least a full 350 ms grace elapsed AFTER killing the child!
+    until("resident retires after full post-clear grace", || {
+        !harness.registry.residents.lock().unwrap().contains_key(SESSION)
+    })
+    .await;
+    assert!(
+        killed_at.elapsed() >= Duration::from_millis(300),
+        "L3: full grace period must restart after non-MCP child clears (elapsed {:?})",
+        killed_at.elapsed()
+    );
+}
+
+#[tokio::test]
+async fn l8_archive_rejects_active_cron_and_l12_archived_transcript_lookup() {
+    let body = r#"
+while IFS= read -r line; do
+    printf '%s\n' "$line" >> "$LOG"
+    printf '%s\n' '{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"tu-l8","name":"CronCreate","input":{"cron":"*/5 * * * *","recurring":true}}]}}'
+    printf '%s\n' '{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"tu-l8","content":"{\"id\":\"cron-l8\"}"}]}}'
+    printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"scheduled"}'
+done
+"#;
+    let harness = Harness::build(
+        &preamble(),
+        body,
+        Duration::from_secs(3600),
+        Duration::from_secs(3600),
+        Duration::from_millis(120),
+        NEVER_SETTLES,
+        Adoption {
+            resident_idle: Some(Duration::from_secs(3600)),
+            ..Adoption::default()
+        },
+    )
+    .await;
+
+    harness.send("make cron");
+    until("turn settled", || harness.state().phase == Phase::Idle && log_lines(&harness).len() == 1).await;
+
+    let err = harness
+        .providers
+        .archive(Source::Claude, SESSION)
+        .await
+        .expect_err("L8: archive must reject session with active scheduled cron job");
+    assert!(err.contains("scheduled"), "unexpected error: {err}");
+    assert!(harness.registry.residents.lock().unwrap().contains_key(SESSION));
+
+    // L12: verify `find_claude_session_file_including_archived` finds archived transcripts
+    // that `find_claude_session_file` hides.
+    let paths = &harness.registry.host.paths;
+    let project = crate::claude_roots::ClaudeRoots::of(paths)
+        .projects_dir(droppen_instance::paths::ClaudeRoot::Managed)
+        .join("-arch-ws");
+    std::fs::create_dir_all(&project).expect("project dir");
+    let archived_id = "aaaaaaaa-1111-4222-8333-444444444444";
+    let file = project.join(format!("{archived_id}.jsonl"));
+    std::fs::write(&file, "{}\n").expect("write transcript");
+    crate::sessions::claude::archive::archive_claude_session(paths, archived_id)
+        .await
+        .expect("archive");
+    assert!(
+        crate::sessions::claude::find_claude_session_file(paths, archived_id).await.is_none(),
+        "archived transcript is hidden from normal lookup"
+    );
+    assert_eq!(
+        crate::sessions::claude::find_claude_session_file_including_archived(paths, archived_id).await,
+        Some(file),
+        "L12: archived transcript must be found for stale/subagent/between-turns checks"
     );
 }

@@ -1149,9 +1149,6 @@ impl Driver {
         if self.retiring {
             return;
         }
-        if self.background.is_empty() {
-            self.scheduled.note_spontaneous_turn();
-        }
         tracing::info!(session = %self.id, "claude opened a turn of its own; following it");
         // Marked in the recording, because the forensic question a flight log is
         // read for — why does this session say it is working — has a different

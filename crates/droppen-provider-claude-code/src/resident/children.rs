@@ -8,51 +8,164 @@
 //! (e.g. a silent background shell, `Monitor` script, `sleep`, or test runner
 //! whose events were missed across a replay gap) indicates real background work
 //! and keeps the resident alive until it exits.
+//!
+//! Fails closed: if `cli_pid <= 1` or the process table cannot be read (for
+//! example `ps` fails, times out, or is absent in a minimal container), this
+//! module treats the resident as having active non-MCP children so background
+//! work is never killed on a probe failure.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant, SystemTime};
 
 use droppen_base::procs::ProcessInfo;
 use droppen_instance::paths::Paths;
+use futures_util::future::BoxFuture;
 use serde_json::Value;
+
+/// How long a successful `ps` snapshot is shared across concurrent residents
+/// (avoiding a `ps` fork storm at boot or simultaneous idle checks).
+const SNAPSHOT_TTL: Duration = Duration::from_secs(2);
+
+/// How long a failed `ps` probe is cached so a broken `ps` is neither hammered
+/// by every resident in a boot wave nor stuck stale for long.
+const ERROR_SNAPSHOT_TTL: Duration = Duration::from_millis(500);
+
+/// Pluggable process-table snapshot provider (defaults to
+/// [`droppen_base::procs::list_processes`]; overridable in tests).
+pub(super) type ProcessLister = Arc<dyn Fn() -> BoxFuture<'static, Option<Vec<ProcessInfo>>> + Send + Sync>;
+
+struct CachedSnapshot {
+    at: Instant,
+    processes: Option<Vec<ProcessInfo>>,
+}
+
+struct CachedSpecs {
+    stamp: Option<(SystemTime, u64)>,
+    specs: Vec<McpSpec>,
+}
+
+/// Shared, concurrency-bounded process snapshot and MCP-config cache owned by
+/// [`super::ClaudeCodeRuns`].
+///
+/// Serializes `/bin/ps` invocations through a `tokio::sync::Mutex` with a short
+/// TTL so dozens of residents waking up simultaneously share a single snapshot,
+/// and caches parsed `.claude.json` / `.mcp.json` files by `(mtime, len)` off
+/// the async runtime via `spawn_blocking`.
+pub(super) struct ProcessTableCache {
+    lister: ProcessLister,
+    snapshot: tokio::sync::Mutex<Option<CachedSnapshot>>,
+    spec_cache: Arc<Mutex<HashMap<PathBuf, CachedSpecs>>>,
+}
+
+impl Default for ProcessTableCache {
+    fn default() -> Self {
+        Self::with_lister(Arc::new(|| Box::pin(droppen_base::procs::list_processes())))
+    }
+}
+
+impl ProcessTableCache {
+    /// Construct a cache backed by `lister` (used by tests to inject failing or
+    /// synthetic process tables without spawning `/bin/ps`).
+    pub(super) fn with_lister(lister: ProcessLister) -> Self {
+        Self {
+            lister,
+            snapshot: tokio::sync::Mutex::new(None),
+            spec_cache: Arc::new(Mutex::new(HashMap::new())),
+        }
+    }
+
+    /// Return a recent process table snapshot, running at most one probe per
+    /// TTL across all callers.
+    pub(super) async fn snapshot(&self) -> Option<Vec<ProcessInfo>> {
+        let mut guard = self.snapshot.lock().await;
+        if let Some(cached) = guard.as_ref() {
+            let ttl = if cached.processes.is_some() {
+                SNAPSHOT_TTL
+            } else {
+                ERROR_SNAPSHOT_TTL
+            };
+            if cached.at.elapsed() < ttl {
+                return cached.processes.clone();
+            }
+        }
+        let fresh = (self.lister)().await;
+        if fresh.is_none() {
+            tracing::warn!("failed to read process table; treating resident as having active non-MCP children");
+        }
+        *guard = Some(CachedSnapshot {
+            at: Instant::now(),
+            processes: fresh.clone(),
+        });
+        fresh
+    }
+
+    /// Load configured stdio MCP specs without blocking the async runtime,
+    /// reusing cached parses whenever a file's `(mtime, len)` is unchanged.
+    async fn load_configured_mcp_specs(
+        &self,
+        mcp_config_path: Option<PathBuf>,
+        paths: Arc<Paths>,
+        cwd: Option<PathBuf>,
+    ) -> Vec<McpSpec> {
+        let cache = self.spec_cache.clone();
+        tokio::task::spawn_blocking(move || load_configured_mcp_specs_cached(&cache, mcp_config_path.as_deref(), &paths, cwd.as_deref()))
+            .await
+            .unwrap_or_default()
+    }
+}
 
 /// One configured stdio MCP server command read from Claude / Droppen MCP
 /// configuration files.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct McpSpec {
-    /// Executable path or name (e.g. `droppen-server`, `npx`, `node`).
+    /// Executable path or name (e.g. `droppen-server`, `npx`, `node`, `docker`).
     command: String,
-    /// Optional identifying non-flag argument (e.g. `mcp-agents`,
-    /// `@example/mcp-server`, `/path/to/server.js`).
-    identifying_arg: Option<String>,
+    /// Distinctive non-flag arguments after skipping generic subcommands and
+    /// flag values (e.g. `["mcp-agents"]`, `["ghcr.io/github/github-mcp-server"]`).
+    identifying_args: Vec<String>,
 }
 
 /// Whether `cli_pid` currently owns any live descendant (or process-group
 /// member) that is NOT an MCP server or part of an MCP server's subtree.
+///
+/// Fails closed: returns `true` when `cli_pid <= 1` or when reading the process
+/// table fails or times out.
 pub(super) async fn has_non_mcp_descendants(
+    cache: &ProcessTableCache,
     cli_pid: u32,
     mcp_config_path: Option<&Path>,
-    paths: &Paths,
+    paths: &Arc<Paths>,
     cwd: Option<&Path>,
 ) -> bool {
     if cli_pid <= 1 {
-        return false;
+        tracing::warn!(cli_pid, "invalid cli_pid during descendant probe; treating resident as busy");
+        return true;
     }
-    let Some(processes) = droppen_base::procs::list_processes().await else {
-        return false;
+    let Some(processes) = cache.snapshot().await else {
+        return true;
     };
-    let configured = load_configured_mcp_specs(mcp_config_path, paths, cwd);
+    let configured = cache
+        .load_configured_mcp_specs(
+            mcp_config_path.map(Path::to_path_buf),
+            paths.clone(),
+            cwd.map(Path::to_path_buf),
+        )
+        .await;
     has_non_mcp_descendants_in(cli_pid, &processes, &configured)
 }
 
 /// Pure testable core of [`has_non_mcp_descendants`].
+///
+/// Fails closed when `cli_pid <= 1`.
 pub(super) fn has_non_mcp_descendants_in(
     cli_pid: u32,
     processes: &[ProcessInfo],
     configured: &[McpSpec],
 ) -> bool {
     if cli_pid <= 1 {
-        return false;
+        return true;
     }
     let mut children_by_ppid: HashMap<u32, Vec<&ProcessInfo>> = HashMap::new();
     for proc in processes {
@@ -97,9 +210,8 @@ pub(super) fn has_non_mcp_descendants_in(
     false
 }
 
-/// Load configured stdio MCP server specs from Droppen's per-shim
-/// `--mcp-config`, the Claude roots' `.claude.json`, and `<cwd>/.mcp.json`.
-pub(super) fn load_configured_mcp_specs(
+fn load_configured_mcp_specs_cached(
+    cache: &Mutex<HashMap<PathBuf, CachedSpecs>>,
     mcp_config_path: Option<&Path>,
     paths: &Paths,
     cwd: Option<&Path>,
@@ -117,13 +229,36 @@ pub(super) fn load_configured_mcp_specs(
     }
     let mut specs = Vec::new();
     for file in files {
-        let Ok(raw) = std::fs::read_to_string(&file) else {
+        let stamp = std::fs::metadata(&file)
+            .ok()
+            .and_then(|meta| meta.modified().ok().map(|m| (m, meta.len())));
+        if let Some(cached) = cache
+            .lock()
+            .expect("mcp spec cache poisoned")
+            .get(&file)
+            .filter(|entry| entry.stamp == stamp)
+        {
+            specs.extend(cached.specs.iter().cloned());
             continue;
+        }
+        let parsed = match stamp {
+            Some(_) => std::fs::read_to_string(&file)
+                .ok()
+                .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+                .map(|value| {
+                    let mut out = Vec::new();
+                    collect_mcp_specs_from_json(&value, &mut out);
+                    out
+                })
+                .unwrap_or_default(),
+            None => Vec::new(),
         };
-        let Ok(value) = serde_json::from_str::<Value>(&raw) else {
-            continue;
-        };
-        collect_mcp_specs_from_json(&value, &mut specs);
+        specs.extend(parsed.iter().cloned());
+        let mut guard = cache.lock().expect("mcp spec cache poisoned");
+        if guard.len() >= 256 {
+            guard.clear();
+        }
+        guard.insert(file, CachedSpecs { stamp, specs: parsed });
     }
     specs
 }
@@ -149,49 +284,147 @@ fn push_server_spec(server: &Value, out: &mut Vec<McpSpec>) {
     let Some(command) = server.get("command").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) else {
         return;
     };
-    let identifying_arg = server
+    let raw_args: Vec<&str> = server
         .get("args")
         .and_then(Value::as_array)
-        .and_then(|args| {
+        .map(|args| {
             args.iter()
                 .filter_map(Value::as_str)
                 .map(str::trim)
-                .find(|arg| !arg.is_empty() && !arg.starts_with('-'))
-                .map(str::to_owned)
-        });
+                .filter(|s| !s.is_empty())
+                .collect()
+        })
+        .unwrap_or_default();
+    let spec_bin = basename(command).to_ascii_lowercase();
+    let identifying_args = extract_identifying_args(&spec_bin, &raw_args);
     out.push(McpSpec {
         command: command.to_string(),
-        identifying_arg,
+        identifying_args,
     });
+}
+
+fn extract_identifying_args(spec_bin: &str, args: &[&str]) -> Vec<String> {
+    // For shell-wrapped MCP servers (`sh -c "/opt/mcp.sh"`), keep the script
+    // argument directly after `-c`/`-lc`/`-ic`.
+    if is_shell_binary(spec_bin) {
+        let mut iter = args.iter();
+        while let Some(&arg) = iter.next() {
+            if matches!(arg, "-c" | "-lc" | "-ic") {
+                if let Some(&script) = iter.next() {
+                    return vec![script.to_string()];
+                }
+            }
+        }
+    }
+
+    let mut non_flag = Vec::new();
+    let mut distinctive = Vec::new();
+    let mut skip_next = false;
+    for &arg in args {
+        if skip_next {
+            skip_next = false;
+            continue;
+        }
+        if arg.starts_with('-') {
+            if flag_takes_separate_value(arg) {
+                skip_next = true;
+            }
+            continue;
+        }
+        if looks_like_env_assignment(arg) {
+            continue;
+        }
+        non_flag.push(arg.to_string());
+        if !is_generic_subcommand(arg) {
+            distinctive.push(arg.to_string());
+        }
+    }
+    if !distinctive.is_empty() {
+        distinctive
+    } else {
+        non_flag
+    }
+}
+
+fn flag_takes_separate_value(flag: &str) -> bool {
+    if flag.contains('=') {
+        return false;
+    }
+    matches!(
+        flag,
+        "-e" | "--env"
+            | "-v"
+            | "--volume"
+            | "-p"
+            | "--port"
+            | "-w"
+            | "--workdir"
+            | "-u"
+            | "--user"
+            | "--name"
+            | "--network"
+            | "--entrypoint"
+            | "--directory"
+            | "--cwd"
+            | "--project"
+            | "--from"
+            | "--with"
+            | "--package"
+            | "-C"
+    )
+}
+
+fn looks_like_env_assignment(arg: &str) -> bool {
+    let Some((key, _)) = arg.split_once('=') else {
+        return false;
+    };
+    !key.is_empty() && key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+}
+
+fn is_generic_subcommand(arg: &str) -> bool {
+    matches!(
+        arg.to_ascii_lowercase().as_str(),
+        "run" | "exec" | "start" | "dlx" | "x" | "run-script" | "serve" | "stdio"
+    )
 }
 
 /// Whether `command` looks like an MCP server process (either explicitly
 /// configured or matching standard MCP server invocation patterns).
 ///
 /// Interactive/subcommand shells (`sh -c ...`, `bash -c ...`, `zsh -c ...`) are
-/// NEVER matched by the heuristic fallback so a background Bash command whose
-/// body happens to contain the word "mcp" is still treated as non-MCP work.
+/// checked BEFORE non-shell configured specs and BEFORE heuristic patterns, so
+/// a background Bash command whose body happens to contain `"docker run"` or
+/// `"mcp"` is treated as non-MCP work unless a shell MCP spec explicitly
+/// matches it.
 pub(super) fn is_mcp_process(command: &str, configured: &[McpSpec]) -> bool {
     let trimmed = command.trim();
     if trimmed.is_empty() {
         return false;
     }
-    // 1. Explicit match against configured stdio MCP servers.
-    for spec in configured {
-        if matches_spec(trimmed, spec) {
-            return true;
-        }
-    }
-
     let tokens: Vec<&str> = trimmed.split_whitespace().collect();
     let Some(first) = tokens.first() else {
         return false;
     };
     let bin = basename(first).to_ascii_lowercase();
+    let is_shell_c = is_shell_binary(&bin) && tokens.iter().skip(1).any(|t| *t == "-c" || *t == "-lc" || *t == "-ic");
+
+    // 1. Explicit match against configured stdio MCP servers.
+    //    If this process is a shell `-c` invocation, ONLY match specs whose own
+    //    executable is a shell — never let a non-shell spec (`docker`, `uv`)
+    //    match a background Bash body.
+    for spec in configured {
+        let spec_bin = basename(&spec.command).to_ascii_lowercase();
+        if is_shell_c && !is_shell_binary(&spec_bin) {
+            continue;
+        }
+        if matches_spec(trimmed, &tokens, spec) {
+            return true;
+        }
+    }
 
     // 2. Shell `-c` invocations belong to Bash/Monitor tools unless explicitly
-    //    configured as an MCP server above.
-    if is_shell_binary(&bin) && tokens.iter().skip(1).any(|t| *t == "-c" || *t == "-lc" || *t == "-ic") {
+    //    configured as a shell MCP server above.
+    if is_shell_c {
         return false;
     }
 
@@ -219,25 +452,47 @@ pub(super) fn is_mcp_process(command: &str, configured: &[McpSpec]) -> bool {
     })
 }
 
-fn matches_spec(command: &str, spec: &McpSpec) -> bool {
+fn effective_exec_basename<'a>(tokens: &[&'a str]) -> Option<&'a str> {
+    let first = *tokens.first()?;
+    let bin = basename(first);
+    if bin.eq_ignore_ascii_case("env") {
+        for &tok in tokens.iter().skip(1) {
+            if tok.starts_with('-') || looks_like_env_assignment(tok) {
+                continue;
+            }
+            return Some(basename(tok));
+        }
+    }
+    Some(bin)
+}
+
+fn matches_spec(command: &str, tokens: &[&str], spec: &McpSpec) -> bool {
     let spec_bin = basename(&spec.command);
     if spec_bin.is_empty() {
         return false;
     }
-    let has_bin = command.contains(&spec.command)
-        || command
-            .split_whitespace()
-            .next()
-            .is_some_and(|first| basename(first) == spec_bin);
-    if !has_bin {
+    let Some(cmd_bin) = effective_exec_basename(tokens) else {
+        return false;
+    };
+    if !cmd_bin.eq_ignore_ascii_case(spec_bin) {
         return false;
     }
-    match &spec.identifying_arg {
-        Some(arg) => command.contains(arg),
-        // Avoid matching bare generic interpreters (`node`, `python`, `sh`) with
-        // no identifying argument against arbitrary background scripts.
-        None => !is_generic_runtime(spec_bin),
+    if spec.identifying_args.is_empty() {
+        // Avoid matching bare generic interpreters/launchers (`node`, `python`,
+        // `sh`, `docker`, `uv`) with no identifying argument against arbitrary
+        // background scripts.
+        return !is_generic_runtime(spec_bin);
     }
+    if is_shell_binary(&spec_bin.to_ascii_lowercase()) {
+        return spec.identifying_args.iter().all(|arg| command.contains(arg.as_str()));
+    }
+    spec.identifying_args.iter().all(|arg| {
+        tokens.iter().skip(1).any(|tok| {
+            *tok == arg.as_str()
+                || tok.ends_with(&format!("/{arg}"))
+                || basename(tok) == basename(arg) && arg.contains('/') && tok.ends_with(arg.as_str())
+        })
+    })
 }
 
 fn basename(path: &str) -> &str {
@@ -253,13 +508,29 @@ fn is_generic_runtime(bin: &str) -> bool {
     is_shell_binary(&lower)
         || matches!(
             lower.as_str(),
-            "node" | "python" | "python3" | "ruby" | "perl" | "npx" | "npm" | "pnpm" | "uvx" | "uv" | "bun" | "deno" | "env"
+            "node"
+                | "python"
+                | "python3"
+                | "ruby"
+                | "perl"
+                | "npx"
+                | "npm"
+                | "pnpm"
+                | "uvx"
+                | "uv"
+                | "bun"
+                | "deno"
+                | "env"
+                | "docker"
+                | "podman"
+                | "kubectl"
         )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     fn proc(pid: u32, ppid: u32, pgid: u32, command: &str) -> ProcessInfo {
         ProcessInfo {
@@ -274,7 +545,7 @@ mod tests {
     fn mcp_servers_and_their_subtrees_do_not_block_retirement() {
         let configured = vec![McpSpec {
             command: "/usr/local/bin/python3".into(),
-            identifying_arg: Some("custom_tool_bridge.py".into()),
+            identifying_args: vec!["custom_tool_bridge.py".into()],
         }];
         let procs = vec![
             proc(100, 99, 100, "claude --resume s1"),
@@ -321,5 +592,66 @@ mod tests {
             proc(200, 1, 200, "sleep 3600"),
         ];
         assert!(!has_non_mcp_descendants_in(100, &procs, &[]));
+    }
+
+    #[test]
+    fn l2_configured_docker_and_short_bins_do_not_match_unrelated_background_commands() {
+        let mut specs = Vec::new();
+        collect_mcp_specs_from_json(
+            &json!({
+                "mcpServers": {
+                    "gh": {
+                        "command": "docker",
+                        "args": ["run", "-i", "--rm", "-e", "TOKEN=1", "ghcr.io/example/gh-mcp-server"]
+                    },
+                    "uvtool": {
+                        "command": "uv",
+                        "args": ["run", "my-bridge-server"]
+                    },
+                    "shell_mcp": {
+                        "command": "/bin/sh",
+                        "args": ["-c", "/opt/my-custom-mcp.sh"]
+                    }
+                }
+            }),
+            &mut specs,
+        );
+
+        // Real configured MCPs match.
+        assert!(is_mcp_process("docker run -i --rm ghcr.io/example/gh-mcp-server", &specs));
+        assert!(is_mcp_process("uv run my-bridge-server", &specs));
+        assert!(is_mcp_process("/bin/sh -c /opt/my-custom-mcp.sh", &specs));
+
+        // Background shell running `docker run` must NOT be mistaken for MCP!
+        assert!(!is_mcp_process("/bin/zsh -c docker run --rm alpine sleep 60", &specs));
+        // Direct `docker run` of a different image must NOT match!
+        assert!(!is_mcp_process("docker run --rm postgres:16", &specs));
+        // Unrelated binary whose URL/args contain `uv` and `run` must NOT match!
+        assert!(!is_mcp_process("curl https://example.com/uv/run/my-bridge-server", &specs));
+        // Arbitrary shell command must NOT match shell MCP spec!
+        assert!(!is_mcp_process("/bin/sh -c sleep 60", &specs));
+    }
+
+    #[tokio::test]
+    async fn h1_process_list_failure_and_invalid_pid_fail_closed() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let paths = Arc::new(Paths::new(dir.path().to_path_buf()));
+        let failing = ProcessTableCache::with_lister(Arc::new(|| Box::pin(async { None })));
+        let empty = ProcessTableCache::with_lister(Arc::new(|| Box::pin(async { Some(Vec::new()) })));
+
+        assert!(
+            has_non_mcp_descendants(&failing, 12345, None, &paths, None).await,
+            "ps failure/timeout must fail closed (treat as having non-MCP children)"
+        );
+        assert!(
+            has_non_mcp_descendants(&empty, 0, None, &paths, None).await,
+            "cli_pid == 0 must fail closed"
+        );
+        assert!(
+            has_non_mcp_descendants(&empty, 1, None, &paths, None).await,
+            "cli_pid == 1 must fail closed"
+        );
+        assert!(has_non_mcp_descendants_in(0, &[], &[]));
+        assert!(has_non_mcp_descendants_in(1, &[], &[]));
     }
 }
