@@ -931,17 +931,61 @@ impl CodexRuns {
         options: &SendOptions,
         account: Option<CodexAccount>,
     ) -> Result<(String, Sent), InjectError> {
-        let message = prepare_message(&self.host.paths, text, options).await?;
         // A new thread: nobody can name it before its app server does, so no
         // other start can be for it, and the gate it takes its permit from is
         // given up at once rather than held while it starts. Its id is claimed
         // once codex has picked it.
         let Some(id) = id else {
+            let message = prepare_message(&self.host.paths, text, options).await?;
             let mut permit = gate.permit().await;
             permit.ungate();
             let (id, handle) = self.codex_spawn(&mut permit, None, cwd, options, account, None).await?;
             let sent = handle.deliver(message, Placement::default())?.taken().await?;
             return Ok((id, sent));
+        };
+        let live_message = prepare_message(&self.host.paths, text, options).await?;
+        let mut cold_options = options.starting();
+        // A stale stored permission pick must never block a send that left
+        // permission open; explicit caller choices are already validated above.
+        if options.permission.is_none()
+            && cold_options
+                .permission
+                .as_deref()
+                .is_some_and(|permission| codex_permission_flags(permission).is_err())
+        {
+            cold_options.permission = None;
+        }
+        // Likewise, drop a stale stored effort when Codex's own model cache
+        // explicitly lists this model and does not accept that rung. Stored
+        // model ids are kept even if absent from `models_cache.json` so custom
+        // endpoints/gateways work identically to Claude.
+        if options.effort.is_none() {
+            if let Some(effort) = cold_options.effort.as_deref() {
+                let (models, list_source) = crate::models::codex_models(
+                    &crate::sessions::codex::CodexHome::of(&self.host.paths).models_cache(),
+                )
+                .await;
+                if list_source == droppen_provider::models::ModelListSource::Cache {
+                    let known_efforts = cold_options
+                        .model
+                        .as_deref()
+                        .and_then(|wanted| models.iter().find(|entry| entry.id == wanted))
+                        .and_then(|entry| entry.efforts.as_ref());
+                    if let Some(efforts) = known_efforts {
+                        if !efforts.iter().any(|allowed| allowed == effort) {
+                            cold_options.effort = None;
+                        }
+                    }
+                }
+            }
+        }
+        let cold_message = if cold_options.model == options.model
+            && cold_options.effort == options.effort
+            && cold_options.permission == options.permission
+        {
+            live_message.clone()
+        } else {
+            prepare_message(&self.host.paths, text, &cold_options).await?
         };
         // The gate is held to decide where the message goes and to reserve the
         // session for it, and not while an app server starts, an old one shuts
@@ -961,7 +1005,7 @@ impl CodexRuns {
         // Into the session's own app server, running or still starting: its
         // channel keeps the order, so the gate goes before the wait.
         if let Some(handle) = existing.as_ref().filter(|handle| handle.runs_as(wanted)) {
-            let delivery = handle.deliver(message, options.placement())?;
+            let delivery = handle.deliver(live_message, options.placement())?;
             permit.ungate();
             return Ok((id.to_owned(), delivery.taken().await?));
         }
@@ -979,12 +1023,12 @@ impl CodexRuns {
         }
         // Reserved, with the message on its way: a send for this session from
         // here on queues behind it instead of starting a second app server.
-        let (starting, delivery) = self.codex_starting(id, wanted.map(str::to_owned), message)?;
+        let (starting, delivery) = self.codex_starting(id, wanted.map(str::to_owned), cold_message)?;
         permit.ungate();
         if let Some(existing) = existing {
             retire(&existing).await?;
         }
-        self.codex_spawn(&mut permit, Some(id), cwd, options, account, Some(starting)).await?;
+        self.codex_spawn(&mut permit, Some(id), cwd, &cold_options, account, Some(starting)).await?;
         let sent = delivery.taken().await?;
         Ok((id.to_owned(), sent))
     }

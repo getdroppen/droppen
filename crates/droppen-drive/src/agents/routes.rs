@@ -25,7 +25,7 @@ use droppen_provider::permissions::{self, Stored as StoredPermission};
 use droppen_provider::questions::{self, Answer, Stored as StoredQuestion};
 use droppen_provider::receipts::Kind;
 use droppen_provider::{
-    AccountChoice, AnswerOutcome, PermissionOutcome, PermissionReply, Picks, QueueAt, QueueOutcome, Reply, SendOptions,
+    AccountChoice, AnswerOutcome, PermissionOutcome, PermissionReply, QueueAt, QueueOutcome, Reply, SendOptions,
 };
 use droppen_sessions::attention::seen::key_of;
 use droppen_sessions::delivery::{
@@ -974,16 +974,53 @@ fn live_state(status: SessionStatus, pending_permission: bool, pending_question:
 /// None of this answers anything: delivering a message never routes through
 /// `answer_question`, so it can never approve a tool permission or answer a
 /// question meant for a person.
-pub(super) fn bus_send_options(drive: &crate::Drive, source: Source, id: &str) -> SendOptions {
-    let picked = drive.composer.session(source, id).unwrap_or_default();
+pub(super) async fn bus_send_options(
+    drive: &crate::Drive,
+    source: Source,
+    id: &str,
+    file_path: Option<&Path>,
+) -> SendOptions {
+    let picks = drive.cold_picks_for(source, id, file_path, false).await;
     SendOptions {
-        picks: Picks {
-            model: picked.model.0,
-            effort: picked.effort.0,
-            permission: picked.permission.0,
-        },
+        picks,
         ..SendOptions::default()
     }
+}
+
+fn observe_owned_names(
+    drive: &crate::Drive,
+    sessions: &[&SessionSummary],
+    all_meta: &HashMap<String, AgentSessionMeta>,
+) {
+    for summary in sessions {
+        if summary.scope == SessionScope::Owned
+            && drive.providers.has_resident(summary.source, &summary.id)
+        {
+            if let Some(name) = summary.agent_name.as_deref() {
+                let k = key_of(summary.source, &summary.id);
+                let seed = all_meta.get(&k).and_then(|m| m.agent_name.as_deref());
+                droppen_sessions::agent_names::observe_with_seed(
+                    &drive.paths,
+                    summary.source,
+                    &summary.id,
+                    name,
+                    seed,
+                );
+            }
+        }
+    }
+}
+
+fn preferred_agent_name(
+    summary: Option<&SessionSummary>,
+    meta: Option<&AgentSessionMeta>,
+    stored: Option<&droppen_sessions::agent_names::StoredAgentNames>,
+) -> Option<String> {
+    stored
+        .and_then(|names| names.primary())
+        .map(str::to_owned)
+        .or_else(|| meta.and_then(|m| m.agent_name.clone()).filter(|n| !n.is_empty()))
+        .or_else(|| summary.and_then(|s| s.agent_name.clone()).filter(|n| !n.is_empty()))
 }
 
 fn to_peer(
@@ -991,6 +1028,7 @@ fn to_peer(
     summary: &SessionSummary,
     pending: &PendingIndex,
     meta: Option<&AgentSessionMeta>,
+    stored_names: Option<&droppen_sessions::agent_names::StoredAgentNames>,
 ) -> (AgentPeer, Option<i64>) {
     let (pending_permission, pending_question, waiting_ms) = pending.for_session(drive, summary.source, &summary.id);
     let needs_user = pending_permission || pending_question;
@@ -1001,7 +1039,7 @@ fn to_peer(
         id: summary.id.clone(),
         scope: summary.scope,
         acp_agent: summary.acp_agent.clone(),
-        agent_name: summary.agent_name.clone().or_else(|| meta.and_then(|m| m.agent_name.clone())),
+        agent_name: preferred_agent_name(Some(summary), meta, stored_names),
         title: summary.title.clone(),
         cwd: summary.cwd.0.clone().or_else(|| meta.and_then(|m| m.cwd.clone())),
         git_branch: summary.git_branch.0.clone(),
@@ -1021,14 +1059,18 @@ fn to_peer(
     (peer, waiting_ms)
 }
 
-fn to_archived_peer(summary: &SessionSummary, meta: Option<&AgentSessionMeta>) -> (AgentPeer, Option<i64>) {
+fn to_archived_peer(
+    summary: &SessionSummary,
+    meta: Option<&AgentSessionMeta>,
+    stored_names: Option<&droppen_sessions::agent_names::StoredAgentNames>,
+) -> (AgentPeer, Option<i64>) {
     let peer = AgentPeer {
         peer_ref: key_of(summary.source, &summary.id),
         source: summary.source,
         id: summary.id.clone(),
         scope: summary.scope,
         acp_agent: summary.acp_agent.clone(),
-        agent_name: summary.agent_name.clone().or_else(|| meta.and_then(|m| m.agent_name.clone())),
+        agent_name: preferred_agent_name(Some(summary), meta, stored_names),
         title: summary.title.clone(),
         cwd: summary.cwd.0.clone().or_else(|| meta.and_then(|m| m.cwd.clone())),
         git_branch: summary.git_branch.0.clone(),
@@ -1053,6 +1095,7 @@ fn fallback_self_peer(
     caller: &AgentsCaller,
     pending: &PendingIndex,
     meta: Option<&AgentSessionMeta>,
+    stored_names: Option<&droppen_sessions::agent_names::StoredAgentNames>,
 ) -> AgentPeer {
     let (pending_permission, pending_question, waiting_ms) = pending.for_session(drive, caller.source(), caller.id());
     let needs_user = pending_permission || pending_question;
@@ -1063,7 +1106,7 @@ fn fallback_self_peer(
         id: caller.id().to_string(),
         scope: SessionScope::Owned,
         acp_agent: None,
-        agent_name: meta.and_then(|m| m.agent_name.clone()),
+        agent_name: preferred_agent_name(None, meta, stored_names),
         title: caller.key(),
         cwd: meta.and_then(|m| m.cwd.clone()),
         git_branch: None,
@@ -1087,8 +1130,14 @@ fn fallback_self_peer(
 /// `Droppen` is the name Droppen's own status receipts go by
 /// ([`super::status`]), so a session that calls itself that — by agent name or
 /// title — is named by its ref instead.
-fn sender_display_name(caller: &AgentsCaller, summary: Option<&SessionSummary>) -> String {
-    let name = chosen_display_name(caller, summary);
+fn sender_display_name(
+    paths: &Paths,
+    caller: &AgentsCaller,
+    summary: Option<&SessionSummary>,
+    meta: Option<&AgentSessionMeta>,
+) -> String {
+    let stored = droppen_sessions::agent_names::get(paths, caller.source(), caller.id());
+    let name = chosen_display_name(caller, summary, meta, stored.as_ref());
     if super::status::is_reserved_name(&name) {
         caller.key()
     } else {
@@ -1096,11 +1145,16 @@ fn sender_display_name(caller: &AgentsCaller, summary: Option<&SessionSummary>) 
     }
 }
 
-fn chosen_display_name(caller: &AgentsCaller, summary: Option<&SessionSummary>) -> String {
+fn chosen_display_name(
+    caller: &AgentsCaller,
+    summary: Option<&SessionSummary>,
+    meta: Option<&AgentSessionMeta>,
+    stored: Option<&droppen_sessions::agent_names::StoredAgentNames>,
+) -> String {
+    if let Some(name) = preferred_agent_name(summary, meta, stored) {
+        return name;
+    }
     if let Some(summary) = summary {
-        if let Some(name) = summary.agent_name.as_deref().filter(|s| !s.is_empty()) {
-            return name.to_string();
-        }
         let prefix = summary
             .acp_agent
             .as_deref()
@@ -1149,6 +1203,13 @@ impl ResolvedTarget {
         match self {
             ResolvedTarget::Summary(s) => s.cwd.0.as_deref(),
             ResolvedTarget::FreshResident { meta, .. } => meta.as_ref().and_then(|m| m.cwd.as_deref()),
+        }
+    }
+
+    fn file_path(&self) -> Option<&Path> {
+        match self {
+            ResolvedTarget::Summary(s) if !s.file_path.is_empty() => Some(Path::new(&s.file_path)),
+            _ => None,
         }
     }
 }
@@ -1202,21 +1263,36 @@ pub(super) async fn resolve_target(
         return Err(ApiError::bad_request("target is required"));
     }
 
+    observe_owned_names(drive, sessions, all_meta);
+    let all_names = droppen_sessions::agent_names::all(&drive.paths);
+
+    // Tier 1: each session's single stable canonical name (`agent_names.primary`,
+    // falling back to legacy `agent-meta.agent_name` when no canonical row
+    // exists yet). Canonical names ALWAYS take precedence over ephemeral live
+    // `<dir>-<2hex>` derived names (`unique canonical hit > unique live hit > 409`)
+    // so another session rolling a colliding derived name in the same directory
+    // can never silently hijack messages addressed to an offline canonical owner.
+    let stable_name_of = |k: &str| -> Option<&str> {
+        all_names
+            .get(k)
+            .and_then(|stored| stored.primary())
+            .or_else(|| all_meta.get(k).and_then(|m| m.agent_name.as_deref()).filter(|s| !s.is_empty()))
+    };
+
     let mut matches: Vec<ResolvedTarget> = Vec::new();
     let mut seen_keys: HashSet<String> = HashSet::new();
 
     for summary in sessions {
-        if summary.agent_name.as_deref() == Some(name) {
-            let k = key_of(summary.source, &summary.id);
-            if seen_keys.insert(k) {
-                matches.push(ResolvedTarget::Summary(Box::new((*summary).clone())));
-            }
+        let k = key_of(summary.source, &summary.id);
+        if stable_name_of(&k) == Some(name) && seen_keys.insert(k) {
+            matches.push(ResolvedTarget::Summary(Box::new((*summary).clone())));
         }
     }
 
-    // Fallback to `agent-meta` + live resident for freshly spawned sessions.
+    // Fallback to `agent-meta` / persisted canonical name + live resident for
+    // freshly spawned sessions whose transcript has not hit disk yet.
     for (k, meta) in all_meta {
-        if meta.agent_name.as_deref() != Some(name) || seen_keys.contains(k) {
+        if stable_name_of(k) != Some(name) || seen_keys.contains(k) {
             continue;
         }
         let Some(parsed) = AgentsCaller::parse(k) else {
@@ -1242,13 +1318,51 @@ pub(super) async fn resolve_target(
     }
 
     match matches.len() {
-        1 => Ok(matches.into_iter().next().expect("one match")),
-        0 => Err(ApiError::not_found(format!("target agent not found: {trimmed}"))),
-        _ => {
+        1 => return Ok(matches.into_iter().next().expect("one canonical match")),
+        n if n > 1 => {
             let mut refs: Vec<String> = matches.iter().map(ResolvedTarget::key).collect();
             refs.sort();
-            Err(ApiError::conflict(format!(
+            return Err(ApiError::conflict(format!(
                 "multiple sessions share agent name '{name}'; specify one of: {}",
+                refs.join(", ")
+            )));
+        }
+        _ => {}
+    }
+
+    // Tier 2: currently live derived peer name (`summary.agent_name`), ONLY
+    // when no session (active OR archived) owns `name` as its canonical/meta
+    // name. Allows reaching a running cold-resumed session by its current live
+    // name without letting it shadow any active or archived canonical owner.
+    let mut live_matches: Vec<ResolvedTarget> = Vec::new();
+    let mut live_seen: HashSet<String> = HashSet::new();
+    for summary in sessions {
+        if summary.agent_name.as_deref() == Some(name) {
+            let k = key_of(summary.source, &summary.id);
+            let claimed_by_other = all_names
+                .iter()
+                .any(|(other_k, stored)| other_k != &k && stored.primary() == Some(name))
+                || all_meta.iter().any(|(other_k, meta)| {
+                    other_k != &k
+                        && !all_names.contains_key(other_k)
+                        && meta.agent_name.as_deref() == Some(name)
+                });
+            if claimed_by_other {
+                continue;
+            }
+            if live_seen.insert(k) {
+                live_matches.push(ResolvedTarget::Summary(Box::new((*summary).clone())));
+            }
+        }
+    }
+    match live_matches.len() {
+        1 => Ok(live_matches.into_iter().next().expect("one live match")),
+        0 => Err(ApiError::not_found(format!("target agent not found: {trimmed}"))),
+        _ => {
+            let mut refs: Vec<String> = live_matches.iter().map(ResolvedTarget::key).collect();
+            refs.sort();
+            Err(ApiError::conflict(format!(
+                "multiple live sessions share agent name '{name}'; specify one of: {}",
                 refs.join(", ")
             )))
         }
@@ -1456,12 +1570,15 @@ pub async fn list_agents(
     let pending_questions = drive.injections.host.questions().all_pending();
     let pending = PendingIndex::from_stores(&pending_perms, &pending_questions);
     let all_meta = store::all_meta(&drive.paths);
+    let session_refs: Vec<&SessionSummary> = sessions.iter().collect();
+    observe_owned_names(drive, &session_refs, &all_meta);
+    let all_names = droppen_sessions::agent_names::all(&drive.paths);
 
     let caller_ref = caller.key();
     let caller_peer = caller_summary
         .as_ref()
-        .map(|s| to_peer(drive, s, &pending, all_meta.get(&caller_ref)).0)
-        .unwrap_or_else(|| fallback_self_peer(drive, &caller, &pending, all_meta.get(&caller_ref)));
+        .map(|s| to_peer(drive, s, &pending, all_meta.get(&caller_ref), all_names.get(&caller_ref)).0)
+        .unwrap_or_else(|| fallback_self_peer(drive, &caller, &pending, all_meta.get(&caller_ref), all_names.get(&caller_ref)));
 
     let created_by_filter = query
         .created_by
@@ -1498,7 +1615,7 @@ pub async fn list_agents(
         })
         .map(|s| {
             let k = key_of(s.source, &s.id);
-            to_peer(drive, s, &pending, all_meta.get(&k))
+            to_peer(drive, s, &pending, all_meta.get(&k), all_names.get(&k))
         })
         .filter(|(peer, _)| query.needs_user.is_none_or(|wanted| peer.needs_user == wanted))
         .filter(|(peer, _)| created_by_filter.is_none_or(|wanted| peer.created_by.as_deref() == Some(wanted)))
@@ -1541,7 +1658,7 @@ pub async fn list_agents(
                 continue;
             }
             let k = key_of(s.source, &s.id);
-            let (peer, wait) = to_archived_peer(&s, all_meta.get(&k));
+            let (peer, wait) = to_archived_peer(&s, all_meta.get(&k), all_names.get(&k));
             if query.needs_user.is_some_and(|wanted| peer.needs_user != wanted) {
                 continue;
             }
@@ -1689,7 +1806,7 @@ pub async fn send_agent_message(
         })?;
     let hop = reservation.hop();
 
-    let from_name = sender_display_name(&caller, caller_summary.as_ref());
+    let from_name = sender_display_name(&drive.paths, &caller, caller_summary.as_ref(), all_meta.get(&caller_ref));
     let wrapped = wrap_cross_session_message(&caller_ref, &from_name, hop, message);
     let qid = uuid::Uuid::new_v4().to_string();
     let queue_end = body
@@ -1704,7 +1821,7 @@ pub async fn send_agent_message(
 
     // The target's own account, model and permission mode, untouched; see
     // `bus_send_options`.
-    let mut options = bus_send_options(drive, target_source, &target_id);
+    let mut options = bus_send_options(drive, target_source, &target_id, resolved.file_path()).await;
     options.message_id = Some(qid.clone());
     options.queue_at = queue_end.into();
     options.interrupt = interrupt;
@@ -2004,12 +2121,13 @@ async fn read_transcript_common(
                 .get(&droppen_sessions::reference::title_key(source, &id))
                 .cloned()
                 .unwrap_or_else(|| target_ref.clone());
+            let stored_names = droppen_sessions::agent_names::get(&drive.paths, source, &id);
             return Ok(Json(ReadAgentTranscriptResponse {
                 target: target_ref,
                 source,
                 id,
                 scope: SessionScope::Owned,
-                agent_name: meta.and_then(|m| m.agent_name.clone()),
+                agent_name: preferred_agent_name(None, meta, stored_names.as_ref()),
                 title,
                 cwd: meta.and_then(|m| m.cwd.clone()),
                 git_branch: None,
@@ -2090,15 +2208,13 @@ async fn read_transcript_common(
     let resident = drive.providers.resident_info(source, &id);
     let queued_messages = queued_messages_from(resident.as_ref());
 
+    let stored_names = droppen_sessions::agent_names::get(&drive.paths, source, &id);
     Ok(Json(ReadAgentTranscriptResponse {
         target: target_ref,
         source,
         id,
         scope: state_now.summary.scope,
-        agent_name: state_now
-            .summary
-            .agent_name
-            .or_else(|| meta.and_then(|m| m.agent_name.clone())),
+        agent_name: preferred_agent_name(Some(&state_now.summary), meta, stored_names.as_ref()),
         title: state_now.summary.title,
         cwd: state_now.summary.cwd.0.or_else(|| meta.and_then(|m| m.cwd.clone())),
         git_branch: state_now.summary.git_branch.0,
@@ -2297,14 +2413,12 @@ pub async fn start_agent_session(
             .map(|s| s.title.clone())
             .filter(|t| !t.trim().is_empty())
             .or(fallback_title);
+        let stored_names = droppen_sessions::agent_names::get(&drive.paths, source, &recovered.id);
         return Ok(Json(StartAgentSessionResponse {
             session_ref,
             source,
             id: recovered.id,
-            agent_name: summary
-                .as_ref()
-                .and_then(|s| s.agent_name.clone())
-                .or_else(|| meta.as_ref().and_then(|m| m.agent_name.clone())),
+            agent_name: preferred_agent_name(summary.as_ref(), meta.as_ref(), stored_names.as_ref()),
             title,
             cwd: summary
                 .as_ref()
@@ -2535,7 +2649,8 @@ async fn execute_start_session(
         },
     };
 
-    let from_name = sender_display_name(&ctx.caller, ctx.caller_summary.as_ref());
+    let caller_meta = store::get_meta(&drive.paths, ctx.caller.source(), ctx.caller.id());
+    let from_name = sender_display_name(&drive.paths, &ctx.caller, ctx.caller_summary.as_ref(), caller_meta.as_ref());
     let wrapped = wrap_initial_agent_prompt(
         &caller_ref,
         &from_name,
@@ -2586,14 +2701,19 @@ async fn execute_start_session(
             tracing::warn!(session = %id, %error, "agents: cannot set title on spawned session");
         }
     }
-    if let Some(permission) = effective_permission.as_deref() {
-        if let Err(error) = drive
-            .composer
-            .record_start_permission(ctx.source, model_rule, &id, permission)
-            .await
-        {
-            tracing::warn!(session = %id, %error, "agents: cannot record start permission on spawned session");
-        }
+    if let Err(error) = drive
+        .composer
+        .record_start_choice(
+            ctx.source,
+            model_rule,
+            &id,
+            effective_model.as_deref(),
+            effective_effort.as_deref(),
+            effective_permission.as_deref(),
+        )
+        .await
+    {
+        tracing::warn!(session = %id, %error, "agents: cannot record start choices on spawned session");
     }
 
     // Short bounded poll for Claude CLI's peer `agent_name` (and `git_branch`)
@@ -2611,7 +2731,14 @@ async fn execute_start_session(
                     discovered_title = Some(summary.title.clone());
                 }
                 if let Some(name) = summary.agent_name.filter(|n| !n.is_empty()) {
-                    agent_name = Some(name);
+                    if drive.providers.has_resident(ctx.source, &id) {
+                        droppen_sessions::agent_names::observe(&drive.paths, ctx.source, &id, &name);
+                    }
+                    agent_name = Some(
+                        droppen_sessions::agent_names::get(&drive.paths, ctx.source, &id)
+                            .and_then(|s| s.primary)
+                            .unwrap_or(name),
+                    );
                     break;
                 }
             }
@@ -2794,6 +2921,9 @@ pub async fn list_pending(
         cwd: Option<String>,
     }
 
+    observe_owned_names(drive, &eligible, &all_meta);
+    let all_names = droppen_sessions::agent_names::all(&drive.paths);
+
     let mut by_id: HashMap<String, SessionCtx> = HashMap::new();
     for s in &eligible {
         let k = key_of(s.source, &s.id);
@@ -2803,7 +2933,7 @@ pub async fn list_pending(
             SessionCtx {
                 source: s.source,
                 id: s.id.clone(),
-                agent_name: s.agent_name.clone().or_else(|| meta.and_then(|m| m.agent_name.clone())),
+                agent_name: preferred_agent_name(Some(s), meta, all_names.get(&k)),
                 title: s.title.clone(),
                 cwd: s.cwd.0.clone().or_else(|| meta.and_then(|m| m.cwd.clone())),
             },
@@ -2831,7 +2961,7 @@ pub async fn list_pending(
                 SessionCtx {
                     source: parsed.source(),
                     id: parsed.id().to_string(),
-                    agent_name: meta.agent_name.clone(),
+                    agent_name: preferred_agent_name(None, Some(meta), all_names.get(k)),
                     title: k.clone(),
                     cwd: meta.cwd.clone(),
                 },
@@ -3042,7 +3172,7 @@ pub async fn answer_agent_permission(
             )
         })?;
 
-    let from_name = sender_display_name(&caller, caller_summary.as_ref());
+    let from_name = sender_display_name(&drive.paths, &caller, caller_summary.as_ref(), all_meta.get(&caller_ref));
     let by = format!("agent:{from_name} ({caller_ref})");
 
     let reply = if is_allow {
@@ -3204,7 +3334,7 @@ pub async fn answer_agent_question(
         return Err(already_settled(stored.wire()));
     }
 
-    let from_name = sender_display_name(&caller, caller_summary.as_ref());
+    let from_name = sender_display_name(&drive.paths, &caller, caller_summary.as_ref(), all_meta.get(&caller_ref));
     let attribution = format!("[由 {from_name} ({caller_ref}) 代答：{reason}]");
     let mut delivered_answer = raw_answer;
     delivered_answer.response = Some(match delivered_answer.response {
@@ -3436,6 +3566,7 @@ fn resolve_archived_target(
     raw: &str,
     archived: &[SessionSummary],
     all_meta: &HashMap<String, AgentSessionMeta>,
+    all_names: &HashMap<String, droppen_sessions::agent_names::StoredAgentNames>,
 ) -> Result<(Source, String), ApiError> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
@@ -3458,27 +3589,62 @@ fn resolve_archived_target(
         return Err(ApiError::bad_request("target is required"));
     }
 
+    // Tier 1: canonical stable name (`unique canonical hit > unique live hit > 409`).
     let mut matches: Vec<(Source, String)> = Vec::new();
     let mut seen: HashSet<String> = HashSet::new();
     for s in archived {
         let key = key_of(s.source, &s.id);
-        let matches_name = s.agent_name.as_deref() == Some(name)
-            || all_meta
-                .get(&key)
-                .and_then(|m| m.agent_name.as_deref())
-                == Some(name);
-        if matches_name && seen.insert(key) {
+        let stable = all_names
+            .get(&key)
+            .and_then(|stored| stored.primary())
+            .or_else(|| all_meta.get(&key).and_then(|m| m.agent_name.as_deref()).filter(|n| !n.is_empty()));
+        if stable == Some(name) && seen.insert(key) {
             matches.push((s.source, s.id.clone()));
         }
     }
-
     match matches.len() {
-        1 => Ok(matches.into_iter().next().expect("one archived match")),
+        1 => return Ok(matches.into_iter().next().expect("one archived canonical match")),
+        n if n > 1 => {
+            let mut refs: Vec<String> = matches.iter().map(|(s, id)| key_of(*s, id)).collect();
+            refs.sort();
+            return Err(ApiError::conflict(format!(
+                "multiple archived sessions share agent name '{name}'; specify one of: {}",
+                refs.join(", ")
+            )));
+        }
+        _ => {}
+    }
+
+    // Tier 2: live name fallback only when no session (active or archived)
+    // owns `name` canonically.
+    let mut live_matches: Vec<(Source, String)> = Vec::new();
+    let mut live_seen: HashSet<String> = HashSet::new();
+    for s in archived {
+        if s.agent_name.as_deref() == Some(name) {
+            let key = key_of(s.source, &s.id);
+            let claimed_by_other = all_names
+                .iter()
+                .any(|(other_k, stored)| other_k != &key && stored.primary() == Some(name))
+                || all_meta.iter().any(|(other_k, meta)| {
+                    other_k != &key
+                        && !all_names.contains_key(other_k)
+                        && meta.agent_name.as_deref() == Some(name)
+                });
+            if claimed_by_other {
+                continue;
+            }
+            if live_seen.insert(key) {
+                live_matches.push((s.source, s.id.clone()));
+            }
+        }
+    }
+    match live_matches.len() {
+        1 => Ok(live_matches.into_iter().next().expect("one archived live match")),
         0 => Err(ApiError::not_found(format!(
             "archived agent not found: {trimmed}"
         ))),
         _ => {
-            let mut refs: Vec<String> = matches.iter().map(|(s, id)| key_of(*s, id)).collect();
+            let mut refs: Vec<String> = live_matches.iter().map(|(s, id)| key_of(*s, id)).collect();
             refs.sort();
             Err(ApiError::conflict(format!(
                 "multiple archived sessions share agent name '{name}'; specify one of: {}",
@@ -3526,8 +3692,9 @@ pub async fn unarchive_agent_session(
         .filter(|s| !is_chat(&drive.paths, s))
         .collect();
     let all_meta = store::all_meta(&drive.paths);
+    let all_names = droppen_sessions::agent_names::all(&drive.paths);
 
-    let (target_source, target_id) = match resolve_archived_target(&body.target, &archived_owned, &all_meta) {
+    let (target_source, target_id) = match resolve_archived_target(&body.target, &archived_owned, &all_meta, &all_names) {
         Ok(found) => found,
         Err(err) => {
             if let Some(parsed) = AgentsCaller::parse(body.target.trim()) {

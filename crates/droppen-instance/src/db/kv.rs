@@ -81,6 +81,10 @@ pub mod scope {
     pub const SETUP: &str = "setup";
     /// Agent-spawned session lineage (`<source>/<id>` -> `{ createdBy, reportTo, createdAt, cwd, agentName }`).
     pub const AGENT_META: &str = "agent-meta";
+    /// Stable per-session `@agentName` identity and observed live aliases
+    /// (`<source>/<id>` -> `{ primary, aliases }`), kept across process exits
+    /// and cold `--resume` restarts.
+    pub const SESSION_AGENT_NAMES: &str = "session-agent-names";
     /// Who hears about an agent-bus session's status (`<source>/<id>` ->
     /// `{ receiptsOff, subscribers: { "<source>/<id>": [event, …] } }`).
     pub const AGENT_STATUS: &str = "agent-status";

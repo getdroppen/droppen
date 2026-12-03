@@ -316,6 +316,128 @@ fn for_model(model: Option<&str>) -> String {
     model.map(|model| format!(" for \"{model}\"")).unwrap_or_default()
 }
 
+/// Validate `(model, effort, permission)` against what `agent` offers,
+/// including per-model effort ladders ([`check_switched_effort`]) and the
+/// `known && empty` refusal when a probe proved the agent offers nothing.
+#[allow(clippy::too_many_arguments)]
+fn check_pick_values(
+    agent: &AcpAgent,
+    offered: &[ConfigOption],
+    available_models: &[String],
+    modes: Option<&SessionModes>,
+    known: bool,
+    model: Option<&str>,
+    effort: Option<&str>,
+    permission: Option<&str>,
+) -> Result<(), InjectError> {
+    let mode = permission.filter(|picked| !turbo::is(picked));
+    check_choice(agent, offered, modes, model, effort, permission)
+        .and_then(|()| {
+            if !known || !offered.is_empty() || modes.is_some() {
+                return Ok(());
+            }
+            let what = match (model, effort, mode) {
+                (Some(_), _, _) => "model",
+                (None, Some(_), _) => "effort",
+                (None, None, Some(_)) => "permission mode",
+                (None, None, None) => return Ok(()),
+            };
+            Err(InjectError::message(format!("{} offers no {what} to choose", agent.name)))
+        })
+        .and_then(|()| check_switched_effort(agent, offered, available_models, model, effort))
+}
+
+/// Whether `picks` carries any safe setting that a cold reopen would need the
+/// agent's offered options to validate before sending.
+fn has_cold_picks(picks: &droppen_provider::Picks, chat: bool) -> bool {
+    fn non_empty(value: &Option<String>) -> Option<&str> {
+        value.as_deref().map(str::trim).filter(|v| !v.is_empty())
+    }
+    let has_model = non_empty(&picks.model).is_some();
+    let has_effort = non_empty(&picks.effort).is_some();
+    let has_safe_permission = !chat
+        && non_empty(&picks.permission)
+            .is_some_and(|p| !turbo::is(p) && !droppen_provider::models::is_dangerous_permission(p));
+    has_model || has_effort || has_safe_permission
+}
+
+/// Fill settings left open on a cold ACP reopen from the session's persisted
+/// picks, validating every candidate against the target model's own ladder
+/// ([`check_choice`] + [`check_switched_effort`], never clamping) and never
+/// restoring Turbo or another dangerous permission mode without an explicit
+/// permission on the send.
+#[allow(clippy::too_many_arguments)]
+fn apply_cold_picks(
+    agent: &AcpAgent,
+    offered: &[ConfigOption],
+    available_models: &[String],
+    modes: Option<&SessionModes>,
+    known: bool,
+    picks: &droppen_provider::Picks,
+    chat: bool,
+    message: &mut Message,
+) {
+    fn pick(value: &Option<String>) -> Option<&str> {
+        value.as_deref().map(str::trim).filter(|value| !value.is_empty())
+    }
+    if message.model.is_none() {
+        if let Some(model) = pick(&picks.model) {
+            match check_pick_values(agent, offered, available_models, modes, known, Some(model), None, None) {
+                Ok(()) => message.model = Some(model.to_owned()),
+                Err(reason) => tracing::warn!(
+                    agent = %agent.id,
+                    model,
+                    %reason,
+                    "skipping stored ACP model on cold resume because the agent no longer advertises it"
+                ),
+            }
+        }
+    }
+    if message.effort.is_none() {
+        if let Some(effort) = pick(&picks.effort) {
+            match check_pick_values(
+                agent,
+                offered,
+                available_models,
+                modes,
+                known,
+                message.model.as_deref(),
+                Some(effort),
+                None,
+            ) {
+                Ok(()) => message.effort = Some(effort.to_owned()),
+                Err(reason) => tracing::warn!(
+                    agent = %agent.id,
+                    effort,
+                    model = ?message.model,
+                    %reason,
+                    "skipping stored ACP effort on cold resume because it is invalid for the target model"
+                ),
+            }
+        }
+    }
+    if !chat && message.permission.is_none() {
+        if let Some(permission) = pick(&picks.permission) {
+            if turbo::is(permission) || droppen_provider::models::is_dangerous_permission(permission) {
+                tracing::warn!(
+                    agent = %agent.id,
+                    permission,
+                    "skipping stored dangerous/Turbo ACP permission on cold resume; agent will start in its non-dangerous mode"
+                );
+            } else {
+                match check_pick_values(agent, offered, available_models, modes, known, None, None, Some(permission)) {
+                    Ok(()) => message.permission = Some(permission.to_owned()),
+                    Err(reason) => tracing::warn!(
+                        agent = %agent.id,
+                        permission,
+                        %reason,
+                        "skipping stored ACP permission on cold resume because the agent no longer advertises it"
+                    ),
+                }
+            }
+        }
+    }
+}
 /// Append the standard user and system tool directories (`~/.local/bin`,
 /// Homebrew, etc.) after `current`, preserving `current`'s order and
 /// deduplicating entries.
@@ -906,25 +1028,50 @@ impl AcpRuns {
     /// under the spawn gate, as no probe is; an agent that cannot be asked
     /// cannot run the session either, and its start is refused with why.
     ///
+    /// Returns `Ok(true)` when persisted cold picks may be applied, or
+    /// `Ok(false)` when the send carried **no** explicit picks, probed only
+    /// because persisted cold picks exist, and the probe failed — in that case
+    /// a warning is logged and the session still starts normally without
+    /// applying unchecked stored picks.
+    ///
     /// Not for a message to the session `session` while a process runs it
     /// that knows its options: they are what it is checked against, and a
     /// probe that failed would keep a working session from being sent to.
-    async fn learn_offer(self: &Arc<Self>, agent: &str, session: Option<&str>, message: &Message) -> Result<(), InjectError> {
+    async fn learn_offer(
+        self: &Arc<Self>,
+        agent: &str,
+        session: Option<&str>,
+        message: &Message,
+        cold_picks: Option<(&droppen_provider::Picks, bool)>,
+    ) -> Result<bool, InjectError> {
+        let running = session.and_then(|id| self.acp_handle(id)).filter(|handle| handle.takes_messages());
+        if running.as_ref().is_some_and(|handle| handle.knows_options()) {
+            return Ok(true);
+        }
         // Turbo alone is checked against a flag, not against what the agent offers.
         let mode = message.permission.as_deref().is_some_and(|picked| !turbo::is(picked));
-        let picks = message.model.is_some() || message.effort.is_some() || mode;
-        if !picks || self.remembered(agent).is_some() {
-            return Ok(());
-        }
-        let running = session.and_then(|id| self.acp_handle(id)).filter(|handle| handle.takes_messages());
-        if running.is_some_and(|handle| handle.knows_options()) {
-            return Ok(());
+        let explicit_picks = message.model.is_some() || message.effort.is_some() || mode;
+        let stored_picks = running.is_none() && cold_picks.is_some_and(|(picks, chat)| has_cold_picks(picks, chat));
+        if (!explicit_picks && !stored_picks) || self.remembered(agent).is_some() {
+            return Ok(true);
         }
         // One that is not configured is refused under the gate, as before.
-        let Some(agent) = AcpAgentRegistry::of(&self.host.paths).get(agent) else {
-            return Ok(());
+        let Some(agent_cfg) = AcpAgentRegistry::of(&self.host.paths).get(agent) else {
+            return Ok(true);
         };
-        self.acp_options(&agent).await.map(drop)
+        match self.acp_options(&agent_cfg).await {
+            Ok(_) => Ok(true),
+            Err(error) if !explicit_picks => {
+                tracing::warn!(
+                    agent = %agent_cfg.id,
+                    session = session.unwrap_or(""),
+                    %error,
+                    "ACP option probe failed during cold reopen with stored-only picks; skipping stored picks and starting normally"
+                );
+                Ok(false)
+            }
+            Err(error) => Err(error),
+        }
     }
 
     /// Refuse `message`'s picks that the agent does not offer
@@ -945,26 +1092,20 @@ impl AcpRuns {
         known: bool,
         message: &Message,
     ) -> Result<(), InjectError> {
-        let (model, effort) = (message.model.as_deref(), message.effort.as_deref());
-        let mode = message.permission.as_deref().filter(|picked| !turbo::is(picked));
-        check_choice(agent, offered, modes, model, effort, message.permission.as_deref())
-            .and_then(|()| {
-                if !known || !offered.is_empty() || modes.is_some() {
-                    return Ok(());
-                }
-                let what = match (model, effort, mode) {
-                    (Some(_), _, _) => "model",
-                    (None, Some(_), _) => "effort",
-                    (None, None, Some(_)) => "permission mode",
-                    (None, None, None) => return Ok(()),
-                };
-                Err(InjectError::message(format!("{} offers no {what} to choose", agent.name)))
-            })
-            .and_then(|()| check_switched_effort(agent, offered, available_models, model, effort))
-            .map_err(|refused| {
-                let said = self.host.redact(&refused.to_string());
-                InjectError::message(droppen_base::text::clip(&said, crate::agents::MAX_CHECK_ERROR))
-            })
+        check_pick_values(
+            agent,
+            offered,
+            available_models,
+            modes,
+            known,
+            message.model.as_deref(),
+            message.effort.as_deref(),
+            message.permission.as_deref(),
+        )
+        .map_err(|refused| {
+            let said = self.host.redact(&refused.to_string());
+            InjectError::message(droppen_base::text::clip(&said, crate::agents::MAX_CHECK_ERROR))
+        })
     }
 
     /// The model and effort the new session `id` of `agent`, started with
@@ -1195,7 +1336,7 @@ impl AcpRuns {
     /// send.
     pub(crate) async fn acp_start(self: &Arc<Self>, gate: &SpawnGate, agent: &str, cwd: &str, text: &str, options: &SendOptions) -> Result<String, InjectError> {
         let message = message(text, options);
-        self.learn_offer(agent, None, &message).await?;
+        let _ = self.learn_offer(agent, None, &message, None).await?;
         // The agent is read under the gate, which its removal holds too
         // ([`AcpRuns::remove_acp_agent`]).
         let mut permit = gate.permit().await;
@@ -1229,8 +1370,10 @@ impl AcpRuns {
         let (agent_id, file) = AcpTranscripts::of(&self.host.paths).locate(id)
             .await
             .ok_or_else(|| InjectError::message("ACP session not found"))?;
-        let message = message(text, options);
-        self.learn_offer(&agent_id, Some(id), &message).await?;
+        let mut message = message(text, options);
+        let apply_stored = self
+            .learn_offer(&agent_id, Some(id), &message, Some((&options.picks, options.chat)))
+            .await?;
         let mut permit = gate.permit().await;
         let agent = AcpAgentRegistry::of(&self.host.paths)
             .get(&agent_id)
@@ -1264,9 +1407,9 @@ impl AcpRuns {
                 (last.options, last.available_models, last.modes, known)
             }
         };
-        self.check_picks(&agent, &offered, &available, modes.as_ref(), known, &message)?;
         let name = agent.name.clone();
         if let Some(handle) = running {
+            self.check_picks(&agent, &offered, &available, modes.as_ref(), known, &message)?;
             // Its pick of a mode is the session's latest word on Turbo, from
             // now: a message queued behind a turn changes Turbo before any
             // message queued ahead of it runs.
@@ -1277,7 +1420,27 @@ impl AcpRuns {
             permit.ungate();
             return delivery.taken(&name).await;
         }
-        // A session reopened with no pick of a mode starts without Turbo.
+        // Cold reopen: first fill safe settings this send left open from the
+        // session's persisted picks (unless the probe failed on a stored-only
+        // send, in which case we skip unchecked stored picks and proceed),
+        // checking each against the target model's own ladder via
+        // `check_choice` + `check_switched_effort`, never clamping, and never
+        // restoring Turbo/dangerous modes; then validate the merged message
+        // with `check_picks` so any explicit effort on this send is checked
+        // against the restored target model rather than the agent's default.
+        if apply_stored {
+            apply_cold_picks(
+                &agent,
+                &offered,
+                &available,
+                modes.as_ref(),
+                known,
+                &options.picks,
+                options.chat,
+                &mut message,
+            );
+        }
+        self.check_picks(&agent, &offered, &available, modes.as_ref(), known, &message)?;
         let (starting, delivery) = self.acp_starting(&agent, id, message);
         let turbo = starting.handle.wants_turbo();
         #[cfg(test)]
@@ -3070,6 +3233,523 @@ mod tests {
         assert_eq!(
             injections.host.steps(),
             [step("agent probed", false, None), step("agent checked", false, None)]
+        );
+    }
+
+    #[test]
+    fn apply_cold_picks_fills_valid_open_settings_skips_stale_and_omits_chat_permission() {
+        let agent = AcpAgent {
+            id: "fake".into(),
+            name: "Fake".into(),
+            command: "fake".into(),
+            args: Vec::new(),
+            env: Vec::new(),
+            last_check: None,
+        };
+        let offered: Vec<ConfigOption> = serde_json::from_value(serde_json::json!([
+            {
+                "id": "model",
+                "name": "Model",
+                "category": "model",
+                "type": "select",
+                "currentValue": "default-m",
+                "options": [
+                    { "value": "default-m", "name": "Default" },
+                    { "value": "fast-m", "name": "Fast" }
+                ]
+            },
+            {
+                "id": "thought",
+                "name": "Effort",
+                "category": "thought_level",
+                "type": "select",
+                "currentValue": "medium",
+                "options": [
+                    { "value": "medium", "name": "Medium" },
+                    { "value": "high", "name": "High" }
+                ]
+            },
+            {
+                "id": "mode",
+                "name": "Mode",
+                "category": "mode",
+                "type": "select",
+                "currentValue": "ask",
+                "options": [
+                    { "value": "ask", "name": "Ask" },
+                    { "value": "auto", "name": "Auto" }
+                ]
+            }
+        ]))
+        .expect("offered");
+
+        // 1. Valid persisted picks fill open fields without overriding explicit ones.
+        let picks = droppen_provider::Picks {
+            model: Some("fast-m".into()),
+            effort: Some("high".into()),
+            permission: Some("auto".into()),
+        };
+        let mut msg = message("hello", &SendOptions::default());
+        apply_cold_picks(&agent, &offered, &[], None, true, &picks, false, &mut msg);
+        assert_eq!(msg.model.as_deref(), Some("fast-m"));
+        assert_eq!(msg.effort.as_deref(), Some("high"));
+        assert_eq!(msg.permission.as_deref(), Some("auto"));
+
+        // 2. Chats never adopt a persisted permission mode.
+        let mut chat_msg = message("hello", &SendOptions::default());
+        apply_cold_picks(&agent, &offered, &[], None, true, &picks, true, &mut chat_msg);
+        assert_eq!(chat_msg.model.as_deref(), Some("fast-m"));
+        assert_eq!(chat_msg.effort.as_deref(), Some("high"));
+        assert_eq!(chat_msg.permission, None);
+
+        // 3. Stale values the agent no longer offers are skipped.
+        let stale = droppen_provider::Picks {
+            model: Some("removed-model".into()),
+            effort: Some("removed-effort".into()),
+            permission: Some("removed-mode".into()),
+        };
+        let mut stale_msg = message("hello", &SendOptions::default());
+        apply_cold_picks(&agent, &offered, &[], None, true, &stale, false, &mut stale_msg);
+        assert_eq!(stale_msg.model, None);
+        assert_eq!(stale_msg.effort, None);
+        assert_eq!(stale_msg.permission, None);
+
+        // 3b. Per-model effort ladders: effort unique to target model is restored,
+        //     while effort absent from target model's ladder is skipped (never clamped).
+        let available = vec![
+            "default-m-medium".to_string(),
+            "default-m-high".to_string(),
+            "fast-m-high".to_string(),
+            "fast-m-max".to_string(),
+        ];
+        let wide_picks = droppen_provider::Picks {
+            model: Some("fast-m".into()),
+            effort: Some("max".into()),
+            permission: None,
+        };
+        let mut wide_msg = message("hello", &SendOptions::default());
+        apply_cold_picks(&agent, &offered, &available, None, true, &wide_picks, false, &mut wide_msg);
+        assert_eq!(wide_msg.model.as_deref(), Some("fast-m"));
+        assert_eq!(wide_msg.effort.as_deref(), Some("max"));
+
+        let bad_effort_picks = droppen_provider::Picks {
+            model: Some("fast-m".into()),
+            effort: Some("medium".into()),
+            permission: None,
+        };
+        let mut bad_effort_msg = message("hello", &SendOptions::default());
+        apply_cold_picks(&agent, &offered, &available, None, true, &bad_effort_picks, false, &mut bad_effort_msg);
+        assert_eq!(bad_effort_msg.model.as_deref(), Some("fast-m"));
+        assert_eq!(
+            bad_effort_msg.effort, None,
+            "stored effort unsupported by target model must be skipped, never clamped"
+        );
+
+        // 3c. An agent known to offer nothing skips all stored picks so
+        //     `check_picks` does not reject a flag-less cold follow-up.
+        let mut empty_agent_msg = message("hello", &SendOptions::default());
+        apply_cold_picks(&agent, &[], &[], None, true, &picks, false, &mut empty_agent_msg);
+        assert_eq!(empty_agent_msg.model, None);
+        assert_eq!(empty_agent_msg.effort, None);
+        assert_eq!(empty_agent_msg.permission, None);
+
+        // 4. Turbo (and other dangerous modes like `yolo`) are never silently
+        //    restored on cold reopen, even on an agent that supports Turbo.
+        let turbo_agent = AcpAgent {
+            id: "agy".into(),
+            name: "Antigravity".into(),
+            command: "agy".into(),
+            args: vec!["acp".into()],
+            env: Vec::new(),
+            last_check: None,
+        };
+        let mut offered_with_yolo = offered.clone();
+        offered_with_yolo.push(
+            serde_json::from_value(serde_json::json!({
+                "id": "mode-yolo",
+                "name": "Mode",
+                "category": "mode",
+                "type": "select",
+                "currentValue": "ask",
+                "options": [
+                    { "value": "ask", "name": "Ask" },
+                    { "value": "yolo", "name": "YOLO" }
+                ]
+            }))
+            .expect("yolo mode"),
+        );
+        for dangerous in ["turbo", "TURBO", "yolo", "YOLO"] {
+            let dangerous_picks = droppen_provider::Picks {
+                model: Some("fast-m".into()),
+                effort: Some("high".into()),
+                permission: Some(dangerous.into()),
+            };
+            let mut msg = message("hello", &SendOptions::default());
+            apply_cold_picks(&turbo_agent, &offered_with_yolo, &[], None, true, &dangerous_picks, false, &mut msg);
+            assert_eq!(msg.model.as_deref(), Some("fast-m"), "safe model still restored for {dangerous}");
+            assert_eq!(msg.effort.as_deref(), Some("high"), "safe effort still restored for {dangerous}");
+            assert_eq!(msg.permission, None, "cold reopen must never restore dangerous mode {dangerous}");
+        }
+    }
+
+    /// Cross-process ACP cold reopen: a session that previously ran with Turbo
+    /// and then exited must reopen WITHOUT `--dangerously-skip-permissions`
+    /// when a follow-up send carries `picks.permission = Some("turbo")` and no
+    /// explicit permission on the send itself.
+    #[tokio::test]
+    async fn cold_acp_reopen_never_restores_turbo_flag() {
+        let home = tempfile::tempdir().expect("tempdir");
+        let state = acp_alone(home.path());
+        let injections = acp_of(&state);
+        let gate = state.providers.gate();
+        let dir = workdirs(home.path(), &["work"]).remove(0);
+        let argv_log = dir.join("argv.log");
+
+        // Build a fake `agy` binary (matching `turbo::skip`'s id+program) that
+        // logs its argv on every spawn and execs the repository's stand-in ACP agent.
+        let bin_dir = home.path().join("bin");
+        std::fs::create_dir_all(&bin_dir).expect("bin dir");
+        let fake_agent = bin_dir.join("fake-agent");
+        std::fs::write(&fake_agent, include_str!("../../droppen-server/tests/support/fake_acp_agent.py")).expect("fake agent");
+        let agy_bin = bin_dir.join("agy");
+        let wrapper = format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"{}\"\nexec \"{}\" \"$@\"\n",
+            argv_log.display(),
+            fake_agent.display(),
+        );
+        std::fs::write(&agy_bin, wrapper).expect("write fake agy");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&fake_agent, std::fs::Permissions::from_mode(0o755)).expect("chmod fake");
+            std::fs::set_permissions(&agy_bin, std::fs::Permissions::from_mode(0o755)).expect("chmod agy");
+        }
+        let patch = crate::agents::AcpAgentUpdate {
+            name: None.into(),
+            command: Some(agy_bin.to_string_lossy().into_owned()).into(),
+            args: Some(vec!["--acp".into(), "--stdio".into()]).into(),
+            env: Some(String::new()).into(),
+        };
+        AcpAgentRegistry::of(&state.paths).update("agy", &patch).expect("configure agy");
+
+        // 1. Explicit start with Turbo ON passes `--dangerously-skip-permissions`.
+        let start_opts = SendOptions {
+            permission: Some("turbo".into()),
+            ..SendOptions::default()
+        };
+        let id = injections
+            .acp_start(gate, "agy", &dir.to_string_lossy(), "start in turbo", &start_opts)
+            .await
+            .expect("start with turbo");
+        until("first turn idle", || injections.acp_handle(&id).is_some_and(|h| !h.busy())).await;
+        if let Some(stopping) = injections.acp_handle(&id).expect("handle").request_stop() {
+            let _ = stopping.await;
+        }
+        until("process stopped", || injections.acp_handle(&id).is_none_or(|h| !h.alive())).await;
+
+        // 2. Cold reopen carrying only persisted `picks.permission = Some("turbo")`
+        //    (as a cross-session bus message does) must NOT pass `--dangerously-skip-permissions`.
+        let cold_opts = SendOptions {
+            picks: droppen_provider::Picks {
+                permission: Some("turbo".into()),
+                ..Default::default()
+            },
+            ..SendOptions::default()
+        };
+        injections
+            .acp_send(gate, &id, "cold follow-up", &cold_opts)
+            .await
+            .expect("cold reopen succeeds without turbo");
+        until("second turn idle", || injections.acp_handle(&id).is_some_and(|h| !h.busy())).await;
+
+        let spawns: Vec<String> = std::fs::read_to_string(&argv_log)
+            .expect("argv log")
+            .lines()
+            .map(str::to_owned)
+            .collect();
+        assert_eq!(spawns.len(), 2, "expected initial start + cold reopen: {spawns:?}");
+        assert!(
+            spawns[0].contains("--dangerously-skip-permissions"),
+            "explicit Turbo start must pass skip flag: {}",
+            spawns[0]
+        );
+        assert!(
+            !spawns[1].contains("--dangerously-skip-permissions"),
+            "cold reopen must NOT silently restore Turbo skip flag: {}",
+            spawns[1]
+        );
+        let live = injections.acp_handle(&id).expect("reopened handle");
+        assert!(!live.wants_turbo(), "reopened resident must have Turbo off");
+        if let Some(stopping) = live.request_stop() {
+            let _ = stopping.await;
+        }
+    }
+
+    /// M3 (#772 + #770): on a cold ACP reopen, effort validation must run
+    /// against the restored target model's own ladder (never the default
+    /// model's ladder) — rejecting unsupported explicit efforts synchronously
+    /// without clamping, and skipping stale stored efforts so a flag-less
+    /// follow-up does not fail mid-turn.
+    #[tokio::test]
+    async fn cold_acp_reopen_validates_efforts_against_target_model_ladder_without_clamping() {
+        let home = tempfile::tempdir().expect("tempdir");
+        // Default `fake:small` accepts low/auto/high; `openrouter:vendor/big` accepts ONLY low/high.
+        let env = "FAKE_AGENT_VARIANTS=1\nFAKE_AGENT_EFFORTS=openrouter:vendor/big=low/high";
+        let start_opts = SendOptions {
+            model: Some("openrouter:vendor/big".into()),
+            effort: Some("high".into()),
+            ..SendOptions::default()
+        };
+        let (state, id, _) = one_turn(home.path(), env, "start on big", &start_opts).await;
+        let runs = acp_of(&state);
+        let gate = state.providers.gate();
+
+        // Shut down the resident and clear cached options so `learn_offer` must
+        // probe from stored cold picks on the next send.
+        if let Some(stopping) = runs.acp_handle(&id).expect("handle").request_stop() {
+            let _ = stopping.await;
+        }
+        until("resident gone", || runs.acp_handle(&id).is_none_or(|h| !h.alive())).await;
+        runs.forget_acp_options("fake");
+
+        // 1. Caller sends explicit `effort = "auto"` (valid on default `fake:small`,
+        //    INVALID on restored `openrouter:vendor/big`) with `model = None`:
+        //    must be rejected synchronously naming `openrouter:vendor/big`'s ladder,
+        //    without spawning a process or clamping.
+        let bad_explicit = SendOptions {
+            effort: Some("auto".into()),
+            picks: droppen_provider::Picks {
+                model: Some("openrouter:vendor/big".into()),
+                effort: Some("high".into()),
+                permission: None,
+            },
+            ..SendOptions::default()
+        };
+        let err = runs
+            .acp_send(gate, &id, "try unsupported effort on cold big", &bad_explicit)
+            .await
+            .expect_err("effort unsupported by restored target model must be refused");
+        let msg = err.to_string();
+        assert!(
+            msg.contains("openrouter:vendor/big") && msg.contains("\"low\"") && msg.contains("\"high\""),
+            "refusal must name target model and its own ladder, got: {msg}"
+        );
+        assert!(
+            runs.acp_handle(&id).is_none_or(|h| !h.alive()),
+            "refused cold send must not spawn a process"
+        );
+
+        // 2. Flag-less follow-up whose stored `picks.effort` ("auto") is no longer
+        //    supported by `openrouter:vendor/big`: `apply_cold_picks` drops the
+        //    stale effort against `big`'s ladder (never clamping it) and reopens
+        //    cleanly on `openrouter:vendor/big`.
+        let stale_stored = SendOptions {
+            picks: droppen_provider::Picks {
+                model: Some("openrouter:vendor/big".into()),
+                effort: Some("auto".into()),
+                permission: None,
+            },
+            ..SendOptions::default()
+        };
+        runs.acp_send(gate, &id, "flagless with stale effort", &stale_stored)
+            .await
+            .expect("flag-less cold reopen must succeed after skipping stale effort");
+        until("reopened turn idle", || runs.acp_handle(&id).is_some_and(|h| !h.busy())).await;
+        let live = runs.acp_handle(&id).expect("live handle");
+        let opts = live.options();
+        assert_eq!(
+            option_for(&opts, category::MODEL).and_then(|o| o.current_value.as_deref()),
+            Some("openrouter:vendor/big"),
+            "stored model must still be restored"
+        );
+        if let Some(stopping) = live.request_stop() {
+            let _ = stopping.await;
+        }
+    }
+
+    /// M3 (#772 + #770): explicit `model` + `effort` restored from persisted
+    /// picks on cold reopen (where `effort` is valid on the restored wider model
+    /// even though the agent's default model does not offer it) must pass #772's
+    /// validation cleanly — both on flag-less follow-ups and effort-only sends.
+    #[tokio::test]
+    async fn cold_acp_reopen_accepts_explicit_effort_unique_to_restored_wide_model() {
+        let home = tempfile::tempdir().expect("tempdir");
+        // Default `fake:small` has only low/high; `openrouter:vendor/big` adds `max`.
+        let env = "FAKE_AGENT_VARIANTS=1\nFAKE_AGENT_EFFORTS=fake:small=low/high,openrouter:vendor/big=low/high/max";
+        let start_opts = SendOptions {
+            model: Some("openrouter:vendor/big".into()),
+            effort: Some("max".into()),
+            ..SendOptions::default()
+        };
+        let (state, id, _) = one_turn(home.path(), env, "start on big max", &start_opts).await;
+        let runs = acp_of(&state);
+        let gate = state.providers.gate();
+
+        // Stop resident & clear offer cache so `learn_offer` probes on cold reopen.
+        if let Some(stopping) = runs.acp_handle(&id).expect("handle").request_stop() {
+            let _ = stopping.await;
+        }
+        until("resident gone", || runs.acp_handle(&id).is_none_or(|h| !h.alive())).await;
+        runs.forget_acp_options("fake");
+
+        // 1. Flag-less cold reopen with persisted `big` + `max`: must NOT be
+        //    falsely rejected against default `fake:small` (`low`/`high`).
+        let flagless = SendOptions {
+            picks: droppen_provider::Picks {
+                model: Some("openrouter:vendor/big".into()),
+                effort: Some("max".into()),
+                permission: None,
+            },
+            ..SendOptions::default()
+        };
+        runs.acp_send(gate, &id, "cold flagless restore big max", &flagless)
+            .await
+            .expect("explicit restored model+effort must pass #772 validation");
+        until("flagless turn idle", || runs.acp_handle(&id).is_some_and(|h| !h.busy())).await;
+        let live = runs.acp_handle(&id).expect("reopened handle");
+        let opts = live.options();
+        assert_eq!(
+            option_for(&opts, category::MODEL).and_then(|o| o.current_value.as_deref()),
+            Some("openrouter:vendor/big")
+        );
+        assert_eq!(
+            option_for(&opts, category::THOUGHT_LEVEL).and_then(|o| o.current_value.as_deref()),
+            Some("max")
+        );
+        if let Some(stopping) = live.request_stop() {
+            let _ = stopping.await;
+        }
+        until("resident gone again", || runs.acp_handle(&id).is_none_or(|h| !h.alive())).await;
+
+        // 2. Effort-only cold reopen (`model = None, effort = Some("max")`) with
+        //    persisted `picks.model = Some("openrouter:vendor/big")`: must be
+        //    checked against restored `openrouter:vendor/big` and accepted.
+        let effort_only = SendOptions {
+            effort: Some("max".into()),
+            picks: droppen_provider::Picks {
+                model: Some("openrouter:vendor/big".into()),
+                effort: None,
+                permission: None,
+            },
+            ..SendOptions::default()
+        };
+        runs.acp_send(gate, &id, "cold effort-only max on restored big", &effort_only)
+            .await
+            .expect("effort-only cold send valid for restored model must not be falsely rejected");
+        until("effort-only turn idle", || runs.acp_handle(&id).is_some_and(|h| !h.busy())).await;
+        let live2 = runs.acp_handle(&id).expect("reopened handle 2");
+        let opts2 = live2.options();
+        assert_eq!(
+            option_for(&opts2, category::MODEL).and_then(|o| o.current_value.as_deref()),
+            Some("openrouter:vendor/big")
+        );
+        assert_eq!(
+            option_for(&opts2, category::THOUGHT_LEVEL).and_then(|o| o.current_value.as_deref()),
+            Some("max")
+        );
+        if let Some(stopping) = live2.request_stop() {
+            let _ = stopping.await;
+        }
+    }
+
+    /// When a cold ACP send carries NO explicit picks and `learn_offer` probes
+    /// only because persisted cold picks exist, a probe failure must log a
+    /// warning, skip the unchecked stored picks, and still start the session
+    /// normally — while a send with explicit picks still fails loudly on probe
+    /// failure.
+    #[tokio::test]
+    async fn cold_acp_reopen_with_stored_only_picks_proceeds_when_probe_fails() {
+        let home = tempfile::tempdir().expect("tempdir");
+        let dir = home.path().join("workspace");
+        std::fs::create_dir_all(&dir).expect("workspace");
+        let state = acp_alone(home.path());
+        let runs = acp_of(&state);
+        let gate = state.providers.gate();
+
+        let bin_dir = home.path().join("bin");
+        std::fs::create_dir_all(&bin_dir).expect("bin dir");
+        let fail_once = home.path().join("fail-next-probe");
+        let fake_agent = bin_dir.join("fake-agent");
+        std::fs::write(&fake_agent, include_str!("../../droppen-server/tests/support/fake_acp_agent.py"))
+            .expect("fake agent");
+        let wrapper_bin = bin_dir.join("flaky-acp");
+        let wrapper = format!(
+            "#!/bin/sh\nif [ -f \"{}\" ]; then rm -f \"{}\"; echo 'probe failed intentionally' >&2; exit 1; fi\nexec \"{}\" \"$@\"\n",
+            fail_once.display(),
+            fail_once.display(),
+            fake_agent.display(),
+        );
+        std::fs::write(&wrapper_bin, wrapper).expect("write wrapper");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&fake_agent, std::fs::Permissions::from_mode(0o755)).expect("chmod fake");
+            std::fs::set_permissions(&wrapper_bin, std::fs::Permissions::from_mode(0o755)).expect("chmod wrapper");
+        }
+        let patch = crate::agents::AcpAgentUpdate {
+            name: Some("Flaky".into()).into(),
+            command: Some(wrapper_bin.to_string_lossy().into_owned()).into(),
+            args: Some(vec!["--acp".into(), "--stdio".into()]).into(),
+            env: Some("FAKE_AGENT_VARIANTS=1\nFAKE_AGENT_EFFORTS=openrouter:vendor/big=low/high".into()).into(),
+        };
+        AcpAgentRegistry::of(&state.paths).update("flaky", &patch).expect("configure flaky");
+
+        // 1. Start session normally on `openrouter:vendor/big`, then stop resident and clear cache.
+        let start_opts = SendOptions {
+            model: Some("openrouter:vendor/big".into()),
+            ..SendOptions::default()
+        };
+        let id = runs
+            .acp_start(gate, "flaky", &dir.to_string_lossy(), "hello", &start_opts)
+            .await
+            .expect("initial start");
+        until("first turn idle", || runs.acp_handle(&id).is_some_and(|h| !h.busy())).await;
+        if let Some(stopping) = runs.acp_handle(&id).expect("handle").request_stop() {
+            let _ = stopping.await;
+        }
+        until("resident gone", || runs.acp_handle(&id).is_none_or(|h| !h.alive())).await;
+        runs.forget_acp_options("flaky");
+
+        // 2. Arm a 1-shot probe failure and send a flag-less message carrying ONLY stored picks:
+        //    probe fails, stored picks are skipped, and the message still delivers cleanly!
+        std::fs::write(&fail_once, "1").expect("arm fail_once");
+        let stored_only = SendOptions {
+            picks: droppen_provider::Picks {
+                model: Some("openrouter:vendor/big".into()),
+                effort: Some("high".into()),
+                permission: None,
+            },
+            ..SendOptions::default()
+        };
+        runs.acp_send(gate, &id, "stored-only follow-up", &stored_only)
+            .await
+            .expect("stored-only cold send must still succeed when probe fails");
+        until("reopened turn idle", || runs.acp_handle(&id).is_some_and(|h| !h.busy())).await;
+        let live = runs.acp_handle(&id).expect("live handle");
+        assert_eq!(
+            option_for(&live.options(), category::MODEL).and_then(|o| o.current_value.as_deref()),
+            Some("fake:small"),
+            "skipped stored picks must leave session on agent default rather than applying unchecked picks"
+        );
+        if let Some(stopping) = live.request_stop() {
+            let _ = stopping.await;
+        }
+        until("resident gone again", || runs.acp_handle(&id).is_none_or(|h| !h.alive())).await;
+        runs.forget_acp_options("flaky");
+
+        // 3. Arm a 1-shot probe failure and send an EXPLICIT pick: must still fail loudly.
+        std::fs::write(&fail_once, "1").expect("arm fail_once");
+        let explicit = SendOptions {
+            model: Some("openrouter:vendor/big".into()),
+            ..SendOptions::default()
+        };
+        let err = runs
+            .acp_send(gate, &id, "explicit pick with failing probe", &explicit)
+            .await
+            .expect_err("explicit pick must still fail when probe fails");
+        assert!(
+            err.to_string().contains("probe failed intentionally") || err.to_string().contains("Flaky"),
+            "unexpected probe failure error: {err}"
         );
     }
 }

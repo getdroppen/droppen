@@ -429,6 +429,132 @@ fn query_thread_archived(db: &Path, id: &str) -> Option<bool> {
     }
 }
 
+/// Query the rollout path recorded for thread `id` in Codex's state DB
+/// (active, archived, or subagent). Returns `Some(Some(path))` when a row with
+/// a non-empty `rollout_path` exists, `Some(None)` when the DB is readable and
+/// no such row exists, and `None` when the DB cannot be opened or queried.
+fn query_thread_rollout_path(db: &Path, id: &str) -> Option<Option<String>> {
+    let connection = open_state_db(db)?;
+    let mut statement = connection.prepare("SELECT rollout_path FROM threads WHERE id = ? LIMIT 1").ok()?;
+    match statement.query_row([id], |row| row.get::<_, Option<String>>(0)) {
+        Ok(path) => Some(path.filter(|p| !p.is_empty())),
+        Err(rusqlite::Error::QueryReturnedNoRows) => Some(None),
+        Err(_) => None,
+    }
+}
+
+/// Three-state recursive probe of a Codex rollout directory (`sessions/` or
+/// `archived_sessions/`) for thread `id`.
+///
+/// Any non-`NotFound` I/O error while reading or traversing a directory sets
+/// [`droppen_sessions::DiskPresence::Error`] unless the rollout file is found
+/// elsewhere, so boot-time orphan pruning treats errors conservatively as
+/// present.
+async fn probe_codex_dir(dir: &Path, id: &str) -> droppen_sessions::DiskPresence {
+    let mut pending: Vec<PathBuf> = vec![dir.to_path_buf()];
+    let mut had_error = false;
+    while let Some(current) = pending.pop() {
+        let mut entries = match tokio::fs::read_dir(&current).await {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => {
+                tracing::warn!(
+                    path = %current.display(),
+                    session = %id,
+                    %error,
+                    "failed to read Codex rollout directory; treating transcript as present"
+                );
+                had_error = true;
+                continue;
+            }
+        };
+        loop {
+            match entries.next_entry().await {
+                Ok(Some(entry)) => {
+                    let kind = match entry.file_type().await {
+                        Ok(kind) => kind,
+                        Err(error) => {
+                            tracing::warn!(
+                                path = %entry.path().display(),
+                                session = %id,
+                                %error,
+                                "failed to inspect Codex rollout entry; treating transcript as present"
+                            );
+                            had_error = true;
+                            continue;
+                        }
+                    };
+                    let name = entry.file_name().to_string_lossy().into_owned();
+                    if kind.is_dir() {
+                        pending.push(entry.path());
+                    } else if (kind.is_file() || kind.is_symlink())
+                        && (name.ends_with(".jsonl") || compressed::is_compressed(Path::new(&name)))
+                        && id_from_file_name(&name).as_deref() == Some(id)
+                    {
+                        return droppen_sessions::DiskPresence::Present;
+                    }
+                }
+                Ok(None) => break,
+                Err(error) => {
+                    tracing::warn!(
+                        path = %current.display(),
+                        session = %id,
+                        %error,
+                        "failed while iterating Codex rollout directory; treating transcript as present"
+                    );
+                    had_error = true;
+                    break;
+                }
+            }
+        }
+    }
+    if had_error {
+        droppen_sessions::DiskPresence::Error
+    } else {
+        droppen_sessions::DiskPresence::Missing
+    }
+}
+
+/// Three-state disk presence probe for a Codex thread across `state_5.sqlite`,
+/// `~/.codex/sessions`, and `~/.codex/archived_sessions`.
+async fn codex_disk_presence(paths: &Paths, id: &str) -> droppen_sessions::DiskPresence {
+    if !droppen_sessions::reference::is_path_segment_id(id) {
+        return droppen_sessions::DiskPresence::Missing;
+    }
+    let mut db_error = false;
+    let owned_id = id.to_string();
+    if let Some(Some(rollout_path)) = CodexHome::of(paths)
+        .on_state_db(move |db| query_thread_rollout_path(db, &owned_id))
+        .await
+        .flatten()
+    {
+        match compressed::locate(Path::new(&rollout_path)).await {
+            Ok(_) => return droppen_sessions::DiskPresence::Present,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => {
+                tracing::warn!(
+                    path = %rollout_path,
+                    session = %id,
+                    %error,
+                    "failed to stat Codex rollout path from state DB; treating transcript as present"
+                );
+                db_error = true;
+            }
+        }
+    }
+    let active = probe_codex_dir(&paths.codex_sessions(), id).await;
+    if active == droppen_sessions::DiskPresence::Present {
+        return droppen_sessions::DiskPresence::Present;
+    }
+    let archived = probe_codex_dir(&paths.codex_dir().join("archived_sessions"), id).await;
+    let combined = active.or(archived);
+    if db_error {
+        combined.or(droppen_sessions::DiskPresence::Error)
+    } else {
+        combined
+    }
+}
+
 async fn is_codex_archived(paths: &Paths, id: &str) -> bool {
     if id.is_empty() || id.contains('/') || id.contains('\\') || id.contains("..") {
         return false;
@@ -979,6 +1105,10 @@ impl droppen_sessions::Transcripts for CodexSessions {
 
     fn is_archived<'a>(&'a self, paths: &'a Paths, id: &'a str) -> BoxFuture<'a, bool> {
         Box::pin(is_codex_archived(paths, id))
+    }
+
+    fn transcript_disk_presence<'a>(&'a self, paths: &'a Paths, id: &'a str) -> BoxFuture<'a, droppen_sessions::DiskPresence> {
+        Box::pin(codex_disk_presence(paths, id))
     }
 
     // A codex thread lives under `~/.codex`, in no Claude root.
@@ -3075,5 +3205,74 @@ mod tests {
         assert!(CodexSessions.is_archived(&paths, archived_id).await);
         assert!(!CodexSessions.is_archived(&paths, active_id).await);
         assert!(!CodexSessions.is_archived(&paths, "../escape").await);
+    }
+
+    #[tokio::test]
+    async fn codex_disk_presence_treats_fs_errors_as_present() {
+        use droppen_sessions::{DiskPresence, Transcripts};
+
+        let home = tempfile::tempdir().expect("tempdir");
+        let paths = Paths::new(home.path().to_path_buf());
+        let active_id = "11111111-2222-4333-8444-555555555555";
+        let archived_id = "22222222-3333-4444-8555-666666666666";
+        let db_err_id = "33333333-4444-4555-8666-777777777777";
+        let gone_id = "44444444-5555-4666-8777-888888888888";
+
+        let day_dir = paths.codex_sessions().join("2026").join("05").join("09");
+        std::fs::create_dir_all(&day_dir).expect("sessions dir");
+        std::fs::write(day_dir.join(format!("rollout-2026-05-09T00-00-00-{active_id}.jsonl")), "{}\n")
+            .expect("active rollout");
+
+        // Replace `archived_sessions` with a regular file -> `ENOTDIR` even as UID 0.
+        let archived_dir = paths.codex_dir().join("archived_sessions");
+        std::fs::write(&archived_dir, "not-a-directory").expect("broken archived_sessions");
+
+        assert_eq!(
+            CodexSessions.transcript_disk_presence(&paths, active_id).await,
+            DiskPresence::Present,
+            "active rollout found in sessions/ still reports Present"
+        );
+        assert_eq!(
+            CodexSessions.transcript_disk_presence(&paths, gone_id).await,
+            DiskPresence::Error,
+            "I/O error on archived_sessions must report Error, never Missing"
+        );
+
+        // Fix `archived_sessions` into a real directory containing an archived `.jsonl.zst`.
+        std::fs::remove_file(&archived_dir).expect("remove broken file");
+        std::fs::create_dir_all(&archived_dir).expect("archived dir");
+        std::fs::write(
+            archived_dir.join(format!("rollout-2026-05-01T00-00-00-{archived_id}.jsonl.zst")),
+            b"zst",
+        )
+        .expect("archived compressed rollout");
+
+        // Also seed `state_5.sqlite` pointing `db_err_id` at a path through a regular file
+        // (`ENOTDIR` on `compressed::locate`) to verify DB rollout stat errors report `Error`.
+        let blocker = paths.codex_dir().join("not-a-dir-blocker");
+        std::fs::write(&blocker, "file").expect("blocker");
+        let db_path = CodexHome::of(&paths).state_db();
+        let connection = rusqlite::Connection::open(&db_path).expect("state db");
+        connection
+            .execute_batch(
+                "CREATE TABLE threads (
+                    id TEXT PRIMARY KEY,
+                    rollout_path TEXT, archived INTEGER, source TEXT, created_at INTEGER,
+                    updated_at INTEGER, cwd TEXT, title TEXT, first_user_message TEXT,
+                    cli_version TEXT, agent_nickname TEXT, agent_role TEXT
+                );",
+            )
+            .expect("schema");
+        connection
+            .execute(
+                "INSERT INTO threads (id, rollout_path, archived, source) VALUES (?, ?, 0, 'cli')",
+                rusqlite::params![db_err_id, blocker.join("rollout.jsonl").to_string_lossy().to_string()],
+            )
+            .expect("insert");
+
+        assert_eq!(CodexSessions.transcript_disk_presence(&paths, active_id).await, DiskPresence::Present);
+        assert_eq!(CodexSessions.transcript_disk_presence(&paths, archived_id).await, DiskPresence::Present);
+        assert_eq!(CodexSessions.transcript_disk_presence(&paths, db_err_id).await, DiskPresence::Error);
+        assert_eq!(CodexSessions.transcript_disk_presence(&paths, gone_id).await, DiskPresence::Missing);
     }
 }

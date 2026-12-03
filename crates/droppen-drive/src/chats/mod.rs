@@ -429,6 +429,22 @@ pub async fn new_chat(State(state): State<ChatsState>, ApiJson(body): ApiJson<Ch
     let id = state.drive.providers.start_new_session(source, &cwd.to_string_lossy(), text, &options)
         .await
         .map_err(|error| ApiError::bad_request(error.client_message("cannot create chat")))?;
+    let model_rule = state.drive.providers.model_rule(source);
+    if let Err(error) = state
+        .drive
+        .composer
+        .record_start_choice(
+            source,
+            model_rule,
+            &id,
+            options.model.as_deref(),
+            options.effort.as_deref(),
+            None,
+        )
+        .await
+    {
+        tracing::warn!(session = %id, %error, "cannot record chat start choices");
+    }
     let sent_uploads: Vec<String> = options.images.iter().chain(options.files.iter()).cloned().collect();
     if !sent_uploads.is_empty() {
         droppen_files::FileRoots::of(&state.paths).mark_uploads_sent(&sent_uploads).await;

@@ -712,6 +712,7 @@ impl Harness {
                 replay_gapped: false,
                 draft: registry.draft_writer(SESSION),
                 phase_moved: std::sync::atomic::AtomicBool::new(false),
+                pending_slash_model: None,
             }
             .run(),
         );

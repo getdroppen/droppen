@@ -476,29 +476,35 @@ impl super::ClaudeCodeRuns {
     /// Hand a message to claude for an existing session.
     pub(super) async fn claude_send(self: &Arc<Self>, gate: &SpawnGate, to: SendTo<'_>) -> Result<Sent, InjectError> {
         let SendTo { id, cwd, text, options } = to;
-        // A setting this send leaves open is "as it runs" for a resident, which
-        // keeps it (see `with_open_settings_from`). With none, this send starts
-        // one, and open would be claude's own default — `default` for the
-        // permission mode, a prompt for everything `auto` lets through — so the
-        // session's picks stand in ([`SendOptions::picks`]). A resident that
-        // exits between this look and the delivery is started as before.
-        let starting;
-        let options = if self.residents.lock().expect("residents poisoned").contains_key(id) {
-            options
-        } else {
-            starting = options.starting();
-            &starting
-        };
         // Resolved before anything is built: an unusable account must not spawn.
         let (mut env, login) = self.resume_claude_env(id, options).await?;
         self.notify_decorate(id, &mut env).await;
-        let recipe = claude_recipe(&self.host.paths, cwd, options, env, login);
+        // Build both recipes before taking `SpawnGate`:
+        // - `live_recipe` leaves open settings unset so a running resident keeps
+        //   the settings it already runs under (`with_open_settings_from`).
+        // - `cold_recipe` fills open settings from `options.picks` so a send that
+        //   ends up starting a fresh resident under the gate — including when a
+        //   live resident exits while this send is waiting on the gate or before
+        //   recording the message — never falls back to claude's own defaults.
+        let starting = options.starting();
+        let cold_recipe = claude_recipe(&self.host.paths, cwd, &starting, env.clone(), login.clone());
+        let live_recipe = claude_recipe(&self.host.paths, cwd, options, env, login);
         // A session's attachments reach claude as paths in the prompt, which
         // travels over stdin; a chat's reach the driver as paths beside it and
         // become content blocks at delivery.
         let (prompt, images, files) = claude_prompt_and_attachments(text, options);
         let delivery = self
-            .deliver(gate, id, &prompt, images, files, recipe, options.message_id.clone(), options.placement())
+            .deliver_with_cold(
+                gate,
+                id,
+                &prompt,
+                images,
+                files,
+                live_recipe,
+                cold_recipe,
+                options.message_id.clone(),
+                options.placement(),
+            )
             .await?;
         Ok(Sent {
             queued: delivery.queued,

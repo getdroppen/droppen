@@ -1289,3 +1289,329 @@ async fn a_message_out_of_the_journal_is_failed_rather_than_run_by_the_wrong_pro
         harness.after()
     );
 }
+
+/// A send whose `live_recipe` leaves settings open must still apply
+/// `cold_recipe` (carrying the session's persisted `picks`) whenever the
+/// existing resident is already closing or exits before recording the message.
+#[tokio::test]
+async fn deliver_with_cold_uses_cold_recipe_when_exiting_resident_drops_message() {
+    let harness = Harness::ordinary().await;
+    until("initial harness ready", || harness.state().phase == Phase::Idle).await;
+
+    // Simulate an exiting driver still listed in `residents` that receives
+    // `Cmd::Deliver`, clears its map entry, and drops `recorded` unanswered
+    // (the exact race window between `contains_key` and `start_resident`).
+    let (exiting_tx, mut exiting_rx) = mpsc::unbounded_channel::<Cmd>();
+    let exiting_handle = Handle {
+        tx: exiting_tx,
+        shared: Arc::new(Mutex::new(ResidentState {
+            phase: Phase::Idle,
+            stalled: false,
+            queued: 0,
+            queued_messages: Vec::new(),
+            background: 0,
+            tasks: Vec::new(),
+            awaiting_background: false,
+            turn_started_at: None,
+            question: None,
+            permission: None,
+            model: None,
+            turbo: None,
+        })),
+    };
+    {
+        let mut residents = harness.registry.residents.lock().expect("residents");
+        residents.insert(SESSION.to_string(), exiting_handle);
+    }
+    let registry_for_exit = harness.registry.clone();
+    let exiting_task = tokio::spawn(async move {
+        if let Some(Cmd::Deliver { recorded, .. }) = exiting_rx.recv().await {
+            registry_for_exit.residents.lock().expect("residents").remove(SESSION);
+            // Drop `recorded` unanswered so `deliver_with_cold` falls through
+            // to pass 2 and spawns a cold resident under `SpawnGate`.
+            drop(recorded);
+        }
+    });
+
+    let live_recipe = harness.recipe(Fingerprint::default());
+    let mut cold_recipe = harness.recipe(Fingerprint {
+        model: Some("claude-opus-4-6".into()),
+        effort: Some("high".into()),
+        permission: Some("auto".into()),
+        ..Default::default()
+    });
+    cold_recipe.args = vec![
+        "--model".into(),
+        "claude-opus-4-6".into(),
+        "--effort".into(),
+        "high".into(),
+        "--permission-mode".into(),
+        "auto".into(),
+    ];
+
+    harness
+        .registry
+        .deliver_with_cold(
+            harness.providers().gate(),
+            SESSION,
+            "after-exit",
+            Vec::new(),
+            Vec::new(),
+            live_recipe,
+            cold_recipe,
+            None,
+            Placement::default(),
+        )
+        .await
+        .expect("cold spawn succeeds on retry");
+    exiting_task.await.expect("exiting task joined");
+
+    until("cold spawn recorded", || !harness.spawns().is_empty()).await;
+    let spawn = harness.spawns().into_iter().last().expect("spawn argv");
+    assert!(spawn.contains("--model claude-opus-4-6"), "missing --model: {spawn}");
+    assert!(spawn.contains("--effort high"), "missing --effort: {spawn}");
+    assert!(spawn.contains("--permission-mode auto"), "missing --permission-mode: {spawn}");
+}
+
+/// An in-session `/model` switch persists through `PermissionPicks::model_switched`
+/// ONLY when confirmed by CLI evidence (`"Set model to …"` result text, or a
+/// changed `system:init` model after `/model`). Rejected `/model` commands
+/// (`is_error: false` with `"Model '...' not found"` / `"Unable to validate model"`),
+/// steered messages, and spontaneous non-`/model` `system:init` changes must NOT
+/// mutate `live.model` or call `model_switched`. Live fingerprint settings also
+/// fire `observe_live_settings` backfill for pre-upgrade sessions.
+#[tokio::test]
+async fn in_session_slash_model_requires_cli_confirmation_and_backfills_live_picks() {
+    #[derive(Default)]
+    struct SpyPicks {
+        switched: Mutex<Vec<(Source, String, String)>>,
+        observed: Mutex<Vec<(Source, String, Option<String>, Option<String>, Option<String>)>>,
+    }
+
+    impl droppen_provider::PermissionPicks for SpyPicks {
+        fn fell_back(&self, _source: Source, _id: &str, _permission: &str) {}
+        fn model_switched(&self, source: Source, id: &str, model: &str) {
+            self.switched.lock().expect("spy").push((source, id.to_string(), model.to_string()));
+        }
+        fn observe_live_settings(
+            &self,
+            source: Source,
+            id: &str,
+            _rule: droppen_provider::models::ModelRule,
+            model: Option<&str>,
+            effort: Option<&str>,
+            permission: Option<&str>,
+        ) {
+            self.observed.lock().expect("spy").push((
+                source,
+                id.to_string(),
+                model.map(str::to_owned),
+                effort.map(str::to_owned),
+                permission.map(str::to_owned),
+            ));
+        }
+    }
+
+    let body = format!(
+        r#"
+while IFS= read -r line; do
+  printf '%s\n' "$line" >> "$LOG"
+  case "$line" in
+    *glm-5*)
+      printf '%s\n' '{{"type":"system","subtype":"init","session_id":"{SESSION}","model":"glm-5"}}'
+      printf '%s\n' '{{"type":"result","subtype":"success","is_error":false}}'
+      ;;
+    *claude-haiku-4-5*)
+      printf '%s\n' '{{"type":"system","subtype":"init","session_id":"{SESSION}","model":"glm-5"}}'
+      printf '%s\n' '{{"type":"result","subtype":"success","is_error":false,"result":"Set model to `Haiku 4.5` for this session only"}}'
+      ;;
+    *nonexistent-bad-model*)
+      printf '%s\n' '{{"type":"system","subtype":"init","session_id":"{SESSION}","model":"claude-haiku-4-5"}}'
+      printf '%s\n' '{{"type":"result","subtype":"success","is_error":false,"result":"Model '\''nonexistent-bad-model'\'' not found"}}'
+      ;;
+    *spontaneous-drift*)
+      printf '%s\n' '{{"type":"system","subtype":"init","session_id":"{SESSION}","model":"cli-fallback-model"}}'
+      printf '%s\n' '{{"type":"result","subtype":"success","is_error":false,"result":"ok"}}'
+      ;;
+    *after-rejected*)
+      printf '%s\n' '{{"type":"system","subtype":"init","session_id":"{SESSION}","model":"claude-haiku-4-5"}}'
+      printf '%s\n' '{{"type":"result","subtype":"success","is_error":false,"result":"ok"}}'
+      ;;
+    *)
+      printf '%s\n' '{{"type":"result","subtype":"success","is_error":false,"result":"ok"}}'
+      ;;
+  esac
+done
+"#
+    );
+    let asked = Fingerprint {
+        model: Some("claude-sonnet-4-6".into()),
+        effort: Some("high".into()),
+        permission: Some("auto".into()),
+        ..Default::default()
+    };
+    let harness = Harness::build(
+        &format!(r#"printf '%s\n' '{{"type":"system","subtype":"init","session_id":"{SESSION}","model":"claude-sonnet-4-6"}}'"#),
+        &body,
+        Duration::from_secs(3600),
+        Duration::from_secs(3600),
+        Duration::from_millis(120),
+        NEVER_SETTLES,
+        Adoption {
+            live: Some(asked),
+            ..Adoption::default()
+        },
+    )
+    .await;
+    let spy = Arc::new(SpyPicks::default());
+    harness.registry.host.attach_picks(spy.clone());
+    until("initial init", || harness.state().phase == Phase::Idle).await;
+    assert!(spy.switched.lock().unwrap().is_empty(), "initial init must not fire model_switched");
+
+    // 1. CLI announces new model via `system:init` on a `/model glm-5` turn.
+    let before = harness.seen().len();
+    harness.send("/model glm-5");
+    until("glm-5 switch", || harness.seen().len() > before && harness.state().phase == Phase::Idle).await;
+    assert_eq!(harness.state().model.as_deref(), Some("glm-5"));
+    assert_eq!(
+        *spy.switched.lock().unwrap(),
+        vec![(Source::Claude, SESSION.to_string(), "glm-5".to_string())]
+    );
+    // Clean turn with explicit `live.model` fires M1 live-settings backfill.
+    assert!(
+        spy.observed.lock().unwrap().iter().any(|(src, id, m, e, p)| {
+            *src == Source::Claude
+                && id == SESSION
+                && m.as_deref() == Some("glm-5")
+                && e.as_deref() == Some("high")
+                && p.as_deref() == Some("auto")
+        }),
+        "clean turn must fire live settings backfill: {:?}",
+        *spy.observed.lock().unwrap()
+    );
+
+    // 2. Real Claude 2.1.312 confirmation: `system:init` still reports old model
+    //    on the `/model` turn itself, while `result` confirms `"Set model to …"`.
+    let before = harness.seen().len();
+    harness.send("/model claude-haiku-4-5");
+    until("haiku switch", || {
+        harness.seen().len() > before && harness.state().phase == Phase::Idle && harness.state().model.as_deref() == Some("claude-haiku-4-5")
+    })
+    .await;
+    assert_eq!(
+        *spy.switched.lock().unwrap(),
+        vec![
+            (Source::Claude, SESSION.to_string(), "glm-5".to_string()),
+            (Source::Claude, SESSION.to_string(), "claude-haiku-4-5".to_string()),
+        ]
+    );
+
+    // 3. Rejected `/model nonexistent-bad-model` returns `is_error: false` with
+    //    `"Model '...' not found"` (matching real Claude 2.1.312): must NOT
+    //    mutate `live.model` and must NOT call `model_switched`.
+    let before = harness.seen().len();
+    harness.send("/model nonexistent-bad-model");
+    until("rejected slash model", || harness.seen().len() > before && harness.state().phase == Phase::Idle).await;
+    assert_eq!(harness.state().model.as_deref(), Some("claude-haiku-4-5"), "rejected /model must not change live model");
+    assert_eq!(spy.switched.lock().unwrap().len(), 2, "rejected /model must not persist");
+
+    // Follow-up turn whose `system:init` still reports `claude-haiku-4-5` clears
+    // the awaiting_init window without persisting anything.
+    let before = harness.seen().len();
+    harness.send("after-rejected");
+    until("after rejected", || harness.seen().len() > before && harness.state().phase == Phase::Idle).await;
+    assert_eq!(spy.switched.lock().unwrap().len(), 2);
+
+    // 4. L5: Spontaneous `system:init` model change on a normal (non-`/model`)
+    //    message must NOT call `model_switched` (never pins CLI default fallback).
+    let before = harness.seen().len();
+    harness.send("spontaneous-drift");
+    until("spontaneous drift", || harness.seen().len() > before && harness.state().phase == Phase::Idle).await;
+    assert_eq!(
+        spy.switched.lock().unwrap().len(),
+        2,
+        "spontaneous init model change without /model must not persist"
+    );
+}
+
+/// N4: A session launched without an explicit `--model` (relying on its
+/// account's `ANTHROPIC_MODEL` or the CLI default) learns `live.resolved` from
+/// `system:init`, but MUST NOT backfill that resolved model into
+/// `composer_prefs` so subsequent account rotation does not pass the old
+/// account's model as `--model`.
+#[tokio::test]
+async fn resolved_default_model_is_never_backfilled_on_init_or_turn_end() {
+    #[derive(Default)]
+    struct SpyPicks {
+        observed: Mutex<Vec<(Option<String>, Option<String>, Option<String>)>>,
+    }
+
+    impl droppen_provider::PermissionPicks for SpyPicks {
+        fn fell_back(&self, _source: Source, _id: &str, _permission: &str) {}
+        fn model_switched(&self, _source: Source, _id: &str, _model: &str) {}
+        fn observe_live_settings(
+            &self,
+            _source: Source,
+            _id: &str,
+            _rule: droppen_provider::models::ModelRule,
+            model: Option<&str>,
+            effort: Option<&str>,
+            permission: Option<&str>,
+        ) {
+            self.observed.lock().expect("spy").push((
+                model.map(str::to_owned),
+                effort.map(str::to_owned),
+                permission.map(str::to_owned),
+            ));
+        }
+    }
+
+    let body = r#"
+while IFS= read -r line; do
+  printf '%s\n' "$line" >> "$LOG"
+  printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"ok"}'
+done
+"#;
+    // Launched with NO explicit `--model`, only explicit `effort: high` + `permission: auto`.
+    let asked = Fingerprint {
+        model: None,
+        effort: Some("high".into()),
+        permission: Some("auto".into()),
+        ..Default::default()
+    };
+    let harness = Harness::build(
+        &format!(r#"printf '%s\n' '{{"type":"system","subtype":"init","session_id":"{SESSION}","model":"account-a-default-model"}}'"#),
+        body,
+        Duration::from_secs(3600),
+        Duration::from_secs(3600),
+        Duration::from_millis(120),
+        NEVER_SETTLES,
+        Adoption {
+            live: Some(asked),
+            ..Adoption::default()
+        },
+    )
+    .await;
+    let spy = Arc::new(SpyPicks::default());
+    harness.registry.host.attach_picks(spy.clone());
+    until("initial init", || {
+        harness.state().phase == Phase::Idle && harness.state().model.as_deref() == Some("account-a-default-model")
+    })
+    .await;
+
+    let before = harness.seen().len();
+    harness.send("turn on account default");
+    until("turn finished", || harness.seen().len() > before && harness.state().phase == Phase::Idle).await;
+
+    let observations = spy.observed.lock().unwrap().clone();
+    assert!(!observations.is_empty(), "effort/permission still backfilled");
+    for (model, effort, perm) in &observations {
+        assert_eq!(
+            model.as_deref(),
+            None,
+            "resolved account/CLI default model must NEVER be backfilled as an explicit pick: {observations:?}"
+        );
+        assert_eq!(effort.as_deref(), Some("high"));
+        assert_eq!(perm.as_deref(), Some("auto"));
+    }
+}

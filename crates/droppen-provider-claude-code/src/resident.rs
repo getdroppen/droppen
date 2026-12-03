@@ -1042,7 +1042,28 @@ impl ClaudeCodeRuns {
         qid: Option<String>,
         placement: Placement,
     ) -> Result<Delivery, InjectError> {
+        self.deliver_with_cold(gate, id, text, images, files, recipe.clone(), recipe, qid, placement)
+            .await
+    }
+
+    /// [`Self::deliver`], carrying a separate `cold_recipe` used whenever no
+    /// live resident accepts the message under `gate` (including the retry pass
+    /// after an exiting driver drops `recorded` unanswered).
+    #[allow(clippy::too_many_arguments)]
+    async fn deliver_with_cold(
+        self: &Arc<Self>,
+        gate: &SpawnGate,
+        id: &str,
+        text: &str,
+        images: Vec<String>,
+        files: Vec<String>,
+        live_recipe: Recipe,
+        cold_recipe: Recipe,
+        qid: Option<String>,
+        placement: Placement,
+    ) -> Result<Delivery, InjectError> {
         let qid = qid.unwrap_or_else(new_uuid);
+        let mut cold_recipe = Some(cold_recipe);
         // Twice at most: the second pass is only for a driver that ended with
         // this message still in its inbox, and by the time that is known its
         // entry is gone, so the second pass starts a resident of its own.
@@ -1054,9 +1075,10 @@ impl ClaudeCodeRuns {
             // take milliseconds, so a per-key lock map would cost more than it
             // saves.
             let mut permit = gate.permit().await;
-            let Some((queued, recorded)) = self.post_to_existing(id, &qid, text, &images, &files, &recipe, placement) else {
+            let Some((queued, recorded)) = self.post_to_existing(id, &qid, text, &images, &files, &live_recipe, placement) else {
+                let spawn_recipe = cold_recipe.take().expect("start_resident runs at most once");
                 self.clone()
-                    .start_resident(id, Box::new(Pending::with_id(qid, text, images, files, recipe)), &mut permit)
+                    .start_resident(id, Box::new(Pending::with_id(qid, text, images, files, spawn_recipe)), &mut permit)
                     .await?;
                 return Ok(Delivery {
                     queued: false,
@@ -1226,7 +1248,9 @@ impl ClaudeCodeRuns {
             replay_gapped: false,
             draft: self.draft_writer(id),
             phase_moved: std::sync::atomic::AtomicBool::new(false),
+            pending_slash_model: None,
         };
+        driver.backfill_live_picks();
         tokio::spawn(driver.run());
         Ok(())
     }
@@ -1687,7 +1711,11 @@ impl ClaudeCodeRuns {
             // docs of `drafts` for why the replay does not rebuild it.
             draft: self.draft_writer(&record.session_id),
             phase_moved: std::sync::atomic::AtomicBool::new(false),
+            pending_slash_model: None,
         };
+        // Backfill missing `model`/`effort`/safe `permission` for pre-upgrade
+        // residents adopted from `runs.payload.fingerprint`.
+        driver.backfill_live_picks();
         tracing::info!(
             session = %record.session_id,
             pid = record.cli_pid,
@@ -2012,4 +2040,19 @@ struct Driver {
     /// next [`Driver::publish`], which pokes the feed again: see `set_phase`.
     /// Atomic only because the driver is shared by reference across awaits.
     phase_moved: std::sync::atomic::AtomicBool,
+    /// Pending in-session `/model <id>` command waiting for CLI confirmation
+    /// (either via a `"Set model to …"` `result` on the same turn, or via a
+    /// changed `system:init` model on the immediately following turn).
+    pending_slash_model: Option<PendingSlashModel>,
+}
+
+/// An in-session `/model <target>` request awaiting confirmation from Claude CLI.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct PendingSlashModel {
+    /// The model argument requested by `/model <target>`.
+    pub(super) target: String,
+    /// `false` while the `/model` turn itself is still in flight; `true` after
+    /// that turn finished without an explicit `"Set model to …"` confirmation,
+    /// awaiting only the very next turn's `system:init` before expiring.
+    pub(super) awaiting_init: bool,
 }

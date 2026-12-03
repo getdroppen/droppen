@@ -1036,6 +1036,14 @@ impl Driver {
             self.record_delivery(delivery);
         }
         self.receipt(&pending, ReceiptStatus::Sent);
+        if let Some(target) = parse_slash_model(&pending.text) {
+            self.pending_slash_model = Some(PendingSlashModel {
+                target,
+                awaiting_init: false,
+            });
+        } else if !self.pending_slash_model.as_ref().is_some_and(|p| p.awaiting_init) {
+            self.pending_slash_model = None;
+        }
         self.touch();
         self.set_phase(Phase::Working);
         self.turn = Some(turn);
@@ -1090,6 +1098,10 @@ impl Driver {
         self.note_progress(None);
         self.recorder.lifecycle(Stage::TurnOpen, Some("a steered message claude already had"));
         self.set_phase(Phase::Working);
+        // Never set `pending_slash_model` for a steered message: Claude may
+        // fold steered text into the running turn as plain text rather than
+        // executing `/model`, and setting it here would also clobber an active
+        // turn's pending `/model`.
         let seq = turn.seq;
         self.turn = Some(turn);
         self.arm_settle(seq, self.runs.steer_settle);
@@ -1491,6 +1503,14 @@ pub(super) fn ladder_wait(step: Duration, steer_settle: Duration, rung: u8, prov
     }
 }
 
+/// Parse a standalone `/model <id>` command sent inside a Claude session.
+///
+/// Bare `/model` queries, multi-word prompts, and invalid model names return
+/// `None`.
+pub(super) fn parse_slash_model(text: &str) -> Option<String> {
+    droppen_provider::models::parse_slash_model(text).map(str::to_owned)
+}
+
 #[cfg(test)]
 mod ladder_tests {
     use super::*;
@@ -1507,5 +1527,17 @@ mod ladder_tests {
             Duration::from_secs(3),
             "provisional turn waits past steer_settle before signalling"
         );
+    }
+
+    #[test]
+    fn parse_slash_model_accepts_only_standalone_valid_model_commands() {
+        assert_eq!(parse_slash_model("/model haiku").as_deref(), Some("haiku"));
+        assert_eq!(parse_slash_model("  /model   claude-sonnet-4-6[1m]\n").as_deref(), Some("claude-sonnet-4-6[1m]"));
+        assert_eq!(parse_slash_model("/model"), None);
+        assert_eq!(parse_slash_model("/model   "), None);
+        assert_eq!(parse_slash_model("/models haiku"), None);
+        assert_eq!(parse_slash_model("/model haiku please"), None);
+        assert_eq!(parse_slash_model("/model --bad-flag"), None);
+        assert_eq!(parse_slash_model("please run /model haiku"), None);
     }
 }

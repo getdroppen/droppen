@@ -221,6 +221,28 @@ impl ModelRule {
     }
 }
 
+/// Parse a standalone `/model <id>` command sent inside a Claude Code session.
+///
+/// Bare `/model` queries, multi-word prompts, and invalid model names return
+/// `None`. Shared between the Claude resident driver (which persists the
+/// switch) and the message send route (which avoids clobbering that switch
+/// with a pre-switch composer `model` field).
+pub fn parse_slash_model(text: &str) -> Option<&str> {
+    let trimmed = text.trim();
+    let rest = trimmed.strip_prefix("/model")?;
+    if !rest.starts_with(char::is_whitespace) {
+        return None;
+    }
+    let arg = rest.trim();
+    if arg.is_empty() || arg.contains(char::is_whitespace) {
+        return None;
+    }
+    if !ModelRule::NAMED.admits(arg) {
+        return None;
+    }
+    Some(arg)
+}
+
 /// What one CLI says about its models: the list a picker offers, the ids a
 /// start is chosen against, and which efforts and permission modes it takes.
 /// Each provider answers for its own CLI ([`crate::Provider::models`]).
@@ -359,5 +381,17 @@ mod tests {
         for safe in ["default", "auto", "accept-edits", "plan", "yolo-ish", "full", "bypass"] {
             assert!(!is_dangerous_permission(safe), "{safe}");
         }
+    }
+
+    #[test]
+    fn parse_slash_model_accepts_only_standalone_valid_model_commands() {
+        assert_eq!(parse_slash_model("/model haiku"), Some("haiku"));
+        assert_eq!(parse_slash_model("  /model   claude-sonnet-4-6[1m]\n"), Some("claude-sonnet-4-6[1m]"));
+        assert_eq!(parse_slash_model("/model"), None);
+        assert_eq!(parse_slash_model("/model   "), None);
+        assert_eq!(parse_slash_model("/models haiku"), None);
+        assert_eq!(parse_slash_model("/model haiku please"), None);
+        assert_eq!(parse_slash_model("/model --bad-flag"), None);
+        assert_eq!(parse_slash_model("please run /model haiku"), None);
     }
 }

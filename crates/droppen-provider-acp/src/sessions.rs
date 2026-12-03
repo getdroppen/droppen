@@ -153,6 +153,95 @@ impl AcpTranscripts {
         None
     }
 
+    /// Three-state disk presence probe across active and archived ACP
+    /// transcripts for session `id`.
+    ///
+    /// Distinguishes confirmed absence ([`droppen_sessions::DiskPresence::Missing`])
+    /// from filesystem errors ([`droppen_sessions::DiskPresence::Error`]) so
+    /// boot-time orphan pruning never drops metadata on a read error.
+    pub async fn disk_presence(&self, id: &str) -> droppen_sessions::DiskPresence {
+        if !valid_id(id) {
+            return droppen_sessions::DiskPresence::Missing;
+        }
+        let root = self.dir();
+        let mut entries = match tokio::fs::read_dir(&root).await {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return droppen_sessions::DiskPresence::Missing;
+            }
+            Err(error) => {
+                tracing::warn!(
+                    path = %root.display(),
+                    session = %id,
+                    %error,
+                    "failed to read ACP transcripts directory; treating transcript as present"
+                );
+                return droppen_sessions::DiskPresence::Error;
+            }
+        };
+        let mut had_error = false;
+        loop {
+            match entries.next_entry().await {
+                Ok(Some(entry)) => {
+                    let name = entry.file_name().to_string_lossy().into_owned();
+                    if !valid_agent_id(&name) {
+                        continue;
+                    }
+                    match entry.file_type().await {
+                        Ok(kind) if !kind.is_dir() && !kind.is_symlink() => continue,
+                        Ok(_) => {}
+                        Err(error) => {
+                            tracing::warn!(
+                                path = %entry.path().display(),
+                                session = %id,
+                                %error,
+                                "failed to inspect ACP agent directory; treating transcript as present"
+                            );
+                            had_error = true;
+                            continue;
+                        }
+                    }
+                    let active = root.join(&name).join(format!("{id}.jsonl"));
+                    let archived = root.join(&name).join("archived").join(format!("{id}.jsonl"));
+                    for candidate in [active, archived] {
+                        match tokio::fs::metadata(&candidate).await {
+                            Ok(metadata) if metadata.is_file() => return droppen_sessions::DiskPresence::Present,
+                            Ok(_) => {}
+                            Err(error)
+                                if error.kind() == std::io::ErrorKind::NotFound
+                                    || error.kind() == std::io::ErrorKind::NotADirectory => {}
+                            Err(error) => {
+                                tracing::warn!(
+                                    path = %candidate.display(),
+                                    session = %id,
+                                    %error,
+                                    "failed to stat ACP transcript candidate; treating transcript as present"
+                                );
+                                had_error = true;
+                            }
+                        }
+                    }
+                }
+                Ok(None) => break,
+                Err(error) => {
+                    tracing::warn!(
+                        path = %root.display(),
+                        session = %id,
+                        %error,
+                        "failed while iterating ACP transcripts directory; treating transcript as present"
+                    );
+                    had_error = true;
+                    break;
+                }
+            }
+        }
+        if had_error {
+            droppen_sessions::DiskPresence::Error
+        } else {
+            droppen_sessions::DiskPresence::Missing
+        }
+    }
+
     /// Every agent directory there is, by agent id, in id order.
     async fn agent_dirs(&self) -> Vec<String> {
         let Ok(mut entries) = tokio::fs::read_dir(self.dir()).await else {
@@ -1134,6 +1223,14 @@ impl droppen_sessions::Transcripts for AcpSessions {
         Box::pin(find_session(paths, id))
     }
 
+    fn find_file<'a>(&'a self, paths: &'a Paths, id: &'a str) -> BoxFuture<'a, Option<PathBuf>> {
+        Box::pin(async move { AcpTranscripts::of(paths).locate(id).await.map(|(_, path)| path) })
+    }
+
+    fn transcript_disk_presence<'a>(&'a self, paths: &'a Paths, id: &'a str) -> BoxFuture<'a, droppen_sessions::DiskPresence> {
+        Box::pin(async move { AcpTranscripts::of(paths).disk_presence(id).await })
+    }
+
     fn is_archived<'a>(&'a self, paths: &'a Paths, id: &'a str) -> BoxFuture<'a, bool> {
         Box::pin(async move { AcpTranscripts::of(paths).locate_archived(id).await.is_some() })
     }
@@ -2065,5 +2162,35 @@ pub(crate) mod tests {
         assert_eq!(items[1].detail.0.as_deref(), Some("- old_fn()\n+ new_fn()"));
 
         assert_eq!(items[2].text, "Inspect logs", "whitespace-only refine title must not blank text");
+    }
+
+    #[tokio::test]
+    async fn acp_disk_presence_treats_fs_errors_as_present() {
+        use droppen_sessions::DiskPresence;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let paths = Paths::new(dir.path().to_path_buf());
+        let transcripts = AcpTranscripts::of(&paths);
+
+        // Missing root -> confirmed Missing.
+        assert_eq!(transcripts.disk_presence("sess-1").await, DiskPresence::Missing);
+
+        // Regular file where `acp-sessions/` dir belongs -> ENOTDIR -> Error (never Missing).
+        std::fs::create_dir_all(transcripts.dir().parent().expect("instance dir")).expect("instance dir");
+        std::fs::write(transcripts.dir(), "not-a-directory").expect("broken acp-sessions path");
+        assert_eq!(transcripts.disk_presence("sess-1").await, DiskPresence::Error);
+
+        // Healthy directory with active + archived files + stray file.
+        std::fs::remove_file(transcripts.dir()).expect("remove broken path");
+        let agent_dir = transcripts.dir().join("agy");
+        let archived_dir = agent_dir.join("archived");
+        std::fs::create_dir_all(&archived_dir).expect("archived dir");
+        std::fs::write(transcripts.dir().join(".DS_Store"), "finder").expect("stray file");
+        std::fs::write(agent_dir.join("active-1.jsonl"), "{}\n").expect("active transcript");
+        std::fs::write(archived_dir.join("archived-1.jsonl"), "{}\n").expect("archived transcript");
+
+        assert_eq!(transcripts.disk_presence("active-1").await, DiskPresence::Present);
+        assert_eq!(transcripts.disk_presence("archived-1").await, DiskPresence::Present);
+        assert_eq!(transcripts.disk_presence("gone-1").await, DiskPresence::Missing);
     }
 }

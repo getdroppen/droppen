@@ -418,10 +418,6 @@ impl RemoteHandApp {
                 // PATH is the whole process's: a throwaway in-process server
                 // must not rewrite it.
                 state.setup.apply_overlay();
-                // The registry is the one piece of ownership state that cannot
-                // be rebuilt from the filesystem, so the owner tidies it here
-                // rather than on every list refresh.
-                droppen_provider_claude_code::sessions::claude::ClaudeCodeSessions.prune_owned(&paths).await;
                 // A codex thread this instance made before claims existed has a
                 // registry entry and no claim, which is exactly a thread the
                 // sibling instances still list. Mirroring the registry out here
@@ -443,6 +439,48 @@ impl RemoteHandApp {
                         deferred = runs.deferred,
                         "re-adopted surviving agent runs"
                     );
+                }
+                // Snapshot pre-boot owned Claude ids BEFORE the server starts
+                // accepting requests so the background boot prune below can
+                // never race a freshly spawned session whose transcript has
+                // not hit disk yet.
+                let pre_boot_claude_owned = droppen_provider_claude_code::sessions::claude::ClaudeCodeSessions
+                    .owned_ids(&paths)
+                    .await;
+                // After `adopt_all` so live residents are visible: drop
+                // confirmed-orphan per-session `composer_prefs` and
+                // `agent_names` rows in capped batches in the background, and
+                // then tidy `owned_sessions` ONLY for pre-boot sessions whose
+                // metadata has already been cleared (so deferred batches keep
+                // ownership across subsequent boots until fully drained).
+                {
+                    let drive = state.drive.clone();
+                    let prune_paths = paths.clone();
+                    let cancel = state.cancel.clone();
+                    tokio::spawn(async move {
+                        tokio::select! {
+                            () = cancel.cancelled() => {}
+                            () = async move {
+                                let _ = drive.prune_orphaned_session_metadata().await;
+                                let mut keep_claude_ids: std::collections::HashSet<String> =
+                                    std::collections::HashSet::new();
+                                for key in drive
+                                    .composer
+                                    .session_keys()
+                                    .into_iter()
+                                    .chain(droppen_sessions::agent_names::all(&prune_paths).into_keys())
+                                    .chain(drive.providers.driver_states().local_resident_keys())
+                                {
+                                    if let Some(id) = key.strip_prefix("claude/") {
+                                        keep_claude_ids.insert(id.to_string());
+                                    }
+                                }
+                                droppen_provider_claude_code::sessions::claude::ClaudeCodeSessions
+                                    .prune_owned_candidates(&prune_paths, &pre_boot_claude_owned, &keep_claude_ids)
+                                    .await;
+                            } => {}
+                        }
+                    });
                 }
                 let adopted = state.apps.readopt_all().await;
                 if adopted > 0 {

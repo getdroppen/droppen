@@ -1064,7 +1064,12 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        get?: never;
+        /**
+         * Get a session's composer choice
+         * @description One session's remembered composer choice, unaffected by the 300-entry bulk
+         *     snapshot cap on `GET /api/composer-prefs`.
+         */
+        get: operations["get_composer_session"];
         /**
          * Set a session's composer choice
          * @description Update one session's entry, and the source default with it.
@@ -3926,7 +3931,11 @@ export interface components {
             defaults: {
                 [key: string]: components["schemas"]["ComposerChoice"];
             };
-            /** @description Keyed `source/sessionId`; oldest entries beyond the cap are dropped. */
+            /**
+             * @description Keyed `source/sessionId`; the bulk snapshot includes up to
+             *     [`MAX_SESSION_ENTRIES`] newest entries. Older existing sessions remain
+             *     stored on disk and are fetched per session.
+             */
             sessions: {
                 [key: string]: components["schemas"]["ComposerChoice"];
             };
@@ -8785,6 +8794,30 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ComposerPrefs"];
+                };
+            };
+        };
+    };
+    get_composer_session: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Which CLI a session belongs to. */
+                source: components["schemas"]["Source"];
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Remembered composer choice for the session, or an empty object when none is stored */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ComposerChoice"];
                 };
             };
         };

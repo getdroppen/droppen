@@ -15,6 +15,7 @@
 //! of its `claude.ts` and `session-feed.ts`.
 
 pub mod account;
+pub mod agent_names;
 pub mod archive;
 pub mod attention;
 pub mod chat_delivery;
@@ -51,7 +52,7 @@ use droppen_http::openapi_ext::{Nullable, Optional};
 use droppen_instance::paths::{ClaudeRoot, Paths};
 use droppen_base::time::mtime_ms;
 pub use reference::SessionRef;
-pub use sources::{TranscriptSources, Transcripts};
+pub use sources::{DiskPresence, TranscriptSources, Transcripts};
 
 pub use purge::Purged;
 use account::AccountRef;
@@ -439,6 +440,18 @@ impl DriverStates {
     /// This server's resident for a session, if it has one.
     pub fn resident(&self, source: Source, id: &str) -> Option<ResidentInfo> {
         self.residents.get(&self.key(source, id)).cloned()
+    }
+
+    /// Every `<source>/<id>` key with a live resident or in-flight run on this
+    /// server (for example a freshly started session whose transcript has not
+    /// yet hit disk).
+    pub fn local_resident_keys(&self) -> Vec<String> {
+        let prefix = format!("{}/", self.server.as_str());
+        self.residents
+            .keys()
+            .chain(self.running.iter())
+            .filter_map(|scoped| scoped.strip_prefix(&prefix).map(str::to_owned))
+            .collect()
     }
 
     /// Whether this server has a run in flight for a session.

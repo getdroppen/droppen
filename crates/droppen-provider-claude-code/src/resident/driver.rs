@@ -263,14 +263,97 @@ impl Driver {
     /// left unknown: filling in the one field this line carries and defaulting
     /// the other five — the account above all — is precisely the guess that
     /// [`Fingerprint::accepted_by`] exists to refuse.
-    pub(super) fn canonicalize_model(&mut self, model: Option<String>) {
-        let Some(model) = model else { return };
-        let Some(live) = self.live.as_mut() else { return };
-        if live.running_name() == Some(model.as_str()) {
+    /// Backfill any missing fields on the session's persisted composer row from
+    /// this resident's live `Fingerprint` (upgrade compatibility for sessions
+    /// created before `composer_prefs` recorded `model` and `effort`).
+    ///
+    /// Strictly additive on the store side: existing stored fields are never
+    /// overwritten, and dangerous permissions are ignored.
+    pub(super) fn backfill_live_picks(&self) {
+        let Some(live) = self.live.as_ref() else {
+            return;
+        };
+        let Some(picks) = self.runs.host.picks.get() else {
+            return;
+        };
+        // Only backfill settings the user/caller explicitly chose on the
+        // command line (`live.model`, `live.effort`, safe `live.permission`).
+        // Never backfill `live.resolved`: a session launched without `--model`
+        // relies on its account's `ANTHROPIC_MODEL` or the CLI default, and
+        // pinning `resolved` would pass the old account's model after rotation.
+        let model = live.model.as_deref();
+        let effort = live.effort.as_deref();
+        let permission = if live.chat { None } else { live.permission.as_deref() };
+        if model.is_none() && effort.is_none() && permission.is_none() {
             return;
         }
-        tracing::debug!(session = %self.id, asked = ?live.model, answered = %model, "claude named the model it is running");
-        live.resolved = Some(model);
+        picks.observe_live_settings(
+            Source::Claude,
+            &self.id,
+            droppen_provider::models::ModelRule::NAMED,
+            model,
+            effort,
+            permission,
+        );
+    }
+
+    pub(super) fn canonicalize_model(&mut self, model: Option<String>) {
+        let Some(model) = model else { return };
+        // If a previous `/model` turn finished without an explicit confirmation
+        // string and was awaiting the next turn's `system:init`, consume that
+        // window here regardless of whether the model actually changed.
+        let awaiting_slash = self
+            .pending_slash_model
+            .as_ref()
+            .is_some_and(|pending| pending.awaiting_init);
+        if awaiting_slash && !self.replaying && self.ready {
+            let pending = self.pending_slash_model.take();
+            let switched = {
+                let Some(live) = self.live.as_mut() else { return };
+                if live.running_name() == Some(model.as_str()) {
+                    false
+                } else {
+                    live.model = Some(model.clone());
+                    live.resolved = Some(model.clone());
+                    true
+                }
+            };
+            if switched && pending.is_some() {
+                if let Some(picks) = self.runs.host.picks.get() {
+                    picks.model_switched(Source::Claude, &self.id, &model);
+                }
+                self.publish();
+                self.note_fingerprint();
+            }
+            return;
+        }
+
+        let has_in_flight_slash = !self.replaying && self.ready && self.pending_slash_model.is_some();
+        let switched_model = {
+            let Some(live) = self.live.as_mut() else { return };
+            if live.running_name() == Some(model.as_str()) {
+                return;
+            }
+            tracing::debug!(session = %self.id, asked = ?live.model, answered = %model, "claude named the model it is running");
+            // Only treat a post-ready `system:init` model change as a persisted
+            // `/model` switch when a `/model` command was actually sent: a
+            // spontaneous CLI model change (e.g. default-tier fallback) updates
+            // `live.resolved` without pinning an explicit `--model` override.
+            if has_in_flight_slash {
+                live.model = Some(model.clone());
+                live.resolved = Some(model.clone());
+                Some(model)
+            } else {
+                live.resolved = Some(model);
+                None
+            }
+        };
+        if let Some(model) = switched_model {
+            self.pending_slash_model = None;
+            if let Some(picks) = self.runs.host.picks.get() {
+                picks.model_switched(Source::Claude, &self.id, &model);
+            }
+        }
         // On the mirror too, and now: a process asked for no model (an
         // account's `ANTHROPIC_MODEL` chose it) is named here and nowhere
         // else, and the feed reads the session's window off this name.
@@ -875,6 +958,7 @@ impl Driver {
         // leave the record saying the same thing. The recording is written at
         // the same point and for the same reason, and so is the draft closed —
         // a no-op after the `result` that has already done it.
+        self.pending_slash_model = None;
         self.note_progress(None);
         self.draft.end();
         self.recorder.lifecycle(

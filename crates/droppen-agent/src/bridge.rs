@@ -256,6 +256,7 @@ pub const ROUTES: &[(&str, &str, RouteClass)] = {
         ("GET", "/api/sessions/gone-cwds", Use),
         ("GET", "/api/composer-prefs", Use),
         ("PUT", "/api/composer-prefs/{source}", Use),
+        ("GET", "/api/composer-prefs/{source}/{id}", Use),
         ("PUT", "/api/composer-prefs/{source}/{id}", Use),
         ("GET", "/api/events", Use),
         // Claude accounts: reading them uses the computer; adding, changing,
