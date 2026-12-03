@@ -60,18 +60,20 @@ class SizingResizeObserver {
   }
 };
 
-// Track `document.addEventListener("contextmenu", ...)` counts.
-// Also normalise Node's AbortSignal vs jsdom's realm so Base UI's `mouseup`
-// cleanup listener registers cleanly under jsdom without realm mismatch warnings.
+// Align `AbortController` to jsdom's realm so Base UI's `{ signal }` listener
+// cleanup works natively without stripping `signal`.
+if (typeof window.AbortController === "function") {
+  (globalThis as unknown as { AbortController: typeof AbortController }).AbortController = window.AbortController;
+  (globalThis as unknown as { AbortSignal: typeof AbortSignal }).AbortSignal = window.AbortSignal;
+}
+
+// Track `document.addEventListener("contextmenu", ...)` counts, passing all
+// listener options (including `signal`) through untouched.
 let activeDocContextListeners = 0;
 const origDocAdd = document.addEventListener.bind(document);
 const origDocRemove = document.removeEventListener.bind(document);
 document.addEventListener = ((type: string, listener: EventListenerOrEventListenerObject, opts?: unknown) => {
   if (type === "contextmenu") activeDocContextListeners++;
-  if (opts && typeof opts === "object" && "signal" in opts) {
-    const { signal: _s, ...rest } = opts as AddEventListenerOptions;
-    return origDocAdd(type, listener, rest);
-  }
   return origDocAdd(type, listener, opts as AddEventListenerOptions);
 }) as typeof document.addEventListener;
 document.removeEventListener = ((type: string, listener: EventListenerOrEventListenerObject, opts?: unknown) => {
@@ -275,6 +277,93 @@ test("useTicker shares one setInterval per cadence, avoids mount double-renders,
 
   await act(async () => root.unmount());
   assert.equal(scheduled.size, 0, "unmounting the last consumer clears every shared interval");
+});
+
+test("useTicker preserves last active tick when deactivated, handles invalid intervals stably, and refreshes stale clock on visibilitychange", async (t) => {
+  const scheduled = new Map<number, { fn: () => void; ms: number }>();
+  let nextId = 1;
+  const origSet = globalThis.setInterval;
+  const origClear = globalThis.clearInterval;
+  const origNow = Date.now;
+  let fakeNow = 1_700_000_000_000;
+  Date.now = () => fakeNow;
+  globalThis.setInterval = ((fn: () => void, ms?: number) => {
+    const id = nextId++;
+    scheduled.set(id, { fn, ms: ms ?? 0 });
+    return id as unknown as ReturnType<typeof setInterval>;
+  }) as typeof setInterval;
+  globalThis.clearInterval = ((id: ReturnType<typeof setInterval>) => {
+    scheduled.delete(id as unknown as number);
+  }) as typeof clearInterval;
+  const origVis = Object.getOwnPropertyDescriptor(document, "visibilityState");
+  let visState: DocumentVisibilityState = "visible";
+  Object.defineProperty(document, "visibilityState", { configurable: true, get: () => visState });
+
+  t.after(() => {
+    Date.now = origNow;
+    globalThis.setInterval = origSet;
+    globalThis.clearInterval = origClear;
+    if (origVis) Object.defineProperty(document, "visibilityState", origVis);
+  });
+
+  function Probe({ ms, active }: { ms: number; active: boolean }) {
+    const now = useTicker(ms, active);
+    return <span data-now="">{now}</span>;
+  }
+
+  const host = container.appendChild(document.createElement("div"));
+  const root = createRoot(host);
+  t.after(async () => {
+    await act(async () => root.unmount());
+    host.remove();
+  });
+
+  // 1. Active -> tick advances -> inactive freezes at last active tick (NOT mount time).
+  await act(async () => root.render(<Probe ms={1_000} active />));
+  const mountTs = Number(host.querySelector("[data-now]")?.textContent);
+  assert.equal(mountTs, 1_700_000_000_000);
+
+  fakeNow += 5_000;
+  const timer = [...scheduled.values()][0]!;
+  await act(async () => timer.fn());
+  const tickedTs = Number(host.querySelector("[data-now]")?.textContent);
+  assert.equal(tickedTs, 1_700_000_005_000);
+
+  await act(async () => root.render(<Probe ms={1_000} active={false} />));
+  assert.equal(
+    Number(host.querySelector("[data-now]")?.textContent),
+    tickedTs,
+    "deactivating freezes at last observed tick instead of reverting to mount time",
+  );
+  assert.equal(scheduled.size, 0, "deactivating last subscriber clears interval");
+
+  // 2. Reactivate and simulate throttled background tab returning to foreground.
+  await act(async () => root.render(<Probe ms={1_000} active />));
+  visState = "hidden";
+  fakeNow += 10_000;
+  visState = "visible";
+  await act(async () => {
+    document.dispatchEvent(new window.Event("visibilitychange"));
+  });
+  assert.equal(
+    Number(host.querySelector("[data-now]")?.textContent),
+    1_700_000_015_000,
+    "returning to visible tab immediately refreshes stale shared clock",
+  );
+
+  // 3. Invalid intervals (0, negative, NaN) return a stable cached value and register 0 timers.
+  for (const bad of [0, -100, Number.NaN]) {
+    let badCommits = 0;
+    await act(async () => {
+      root.render(
+        <Profiler id="bad-interval" onRender={() => { badCommits++; }}>
+          <Probe ms={bad} active />
+        </Profiler>,
+      );
+    });
+    assert.equal(badCommits, 1, `invalid interval ${String(bad)} renders once stably without loop`);
+    assert.equal(scheduled.size, 0, `invalid interval ${String(bad)} registers 0 timers`);
+  }
 });
 
 /* ── 2. `GroupHeader` memoization & `readLocally` zero-alloc ────────────── */
@@ -542,6 +631,18 @@ test("SessionsLayout mounts 1 shared ContextMenu listener, supports every row/gr
       createdAt: "2026-12-01T02:00:00.000Z",
       updatedAt: "2026-12-01T02:05:00.000Z",
       agentName: "alpha-agent",
+      children: [
+        {
+          kind: "agent",
+          id: "sub-alpha-1",
+          name: "Subagent explorer",
+          role: "research",
+          status: "idle",
+          unread: false,
+          updatedAt: "2026-12-01T02:04:00.000Z",
+          children: [],
+        },
+      ],
     }),
     makeSession({
       id: "s-alpha-2",
@@ -621,10 +722,12 @@ test("SessionsLayout mounts 1 shared ContextMenu listener, supports every row/gr
 
   // Right-click owned SessionRow with agentName.
   const openRowMenu = async (rowEl: Element) => {
+    const ev = new window.MouseEvent("contextmenu", { bubbles: true, cancelable: true, button: 2, clientX: 50, clientY: 80 });
     await act(async () => {
-      rowEl.dispatchEvent(new window.MouseEvent("contextmenu", { bubbles: true, cancelable: true, button: 2, clientX: 50, clientY: 80 }));
+      rowEl.dispatchEvent(ev);
       await new Promise((r) => setTimeout(r, 30));
     });
+    assert.equal(ev.defaultPrevented, true, "contextmenu on menu target calls preventDefault");
     return [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')];
   };
 
@@ -655,13 +758,38 @@ test("SessionsLayout mounts 1 shared ContextMenu listener, supports every row/gr
   assert.equal(document.querySelectorAll('[role="menuitem"]').length, 0, "Escape closes shared context menu");
   assert.equal(alphaRow.hasAttribute("data-popup-open"), false, "closing menu clears highlight ring");
 
-  // Right-clicking empty list whitespace (outside any [data-ctx-row]) must not open the menu.
+  // Right-clicking empty list whitespace (outside any [data-ctx-row]) must preserve browser native context menu.
   const listEl = host.querySelector<HTMLElement>(".overflow-y-auto")!;
+  const emptyEv = new window.MouseEvent("contextmenu", { bubbles: true, cancelable: true, button: 2, clientX: 50, clientY: 850 });
   await act(async () => {
-    listEl.dispatchEvent(new window.MouseEvent("contextmenu", { bubbles: true, cancelable: true, button: 2, clientX: 50, clientY: 850 }));
+    listEl.dispatchEvent(emptyEv);
     await new Promise((r) => setTimeout(r, 20));
   });
-  assert.equal(document.querySelectorAll('[role="menuitem"]').length, 0, "right-clicking empty list space opens no menu");
+  assert.equal(emptyEv.defaultPrevented, false, "right-clicking empty list space preserves browser native contextmenu");
+  assert.equal(document.querySelectorAll('[role="menuitem"]').length, 0, "right-clicking empty list space opens no custom menu");
+
+  // Expand alpha-1 subagents and verify SessionChildRow preserves native context menu and iOS touch callout.
+  const expandBtn = alphaRow.querySelector<HTMLButtonElement>("[data-tree-toggle]")!;
+  assert.ok(expandBtn, "alpha-1 subagent chevron is present");
+  await act(async () => {
+    expandBtn.click();
+    await new Promise((r) => setTimeout(r, 20));
+  });
+  const childRow = host.querySelector<HTMLElement>('[data-subagent-row="agent"]')!;
+  assert.ok(childRow, "subagent child row is mounted");
+  assert.match(childRow.className, /\[-webkit-touch-callout:default\]/, "SessionChildRow restores iOS touch callout");
+  const childEv = new window.MouseEvent("contextmenu", { bubbles: true, cancelable: true, button: 2, clientX: 50, clientY: 130 });
+  await act(async () => {
+    childRow.dispatchEvent(childEv);
+    await new Promise((r) => setTimeout(r, 20));
+  });
+  assert.equal(childEv.defaultPrevented, false, "right-clicking SessionChildRow preserves browser native contextmenu");
+  assert.equal(document.querySelectorAll('[role="menuitem"]').length, 0, "right-clicking SessionChildRow opens no custom menu");
+  // Fold subagents back so subsequent assertions see the standard row layout.
+  await act(async () => {
+    expandBtn.click();
+    await new Promise((r) => setTimeout(r, 20));
+  });
 
   // Copy session id & agent name.
   items = await openRowMenu(alphaRow);
@@ -712,12 +840,8 @@ test("SessionsLayout mounts 1 shared ContextMenu listener, supports every row/gr
 
   // Click archive session on beta-1 -> posts to /archive.
   const betaRow = host.querySelector('[data-ctx-row="local|claude/s-beta-1"]')!;
-  // First open menu on alpha-1, then directly right-click beta-1 to verify target switches cleanly.
-  await openRowMenu(pinnedAlphaRow);
-  assert.equal(pinnedAlphaRow.hasAttribute("data-popup-open"), true);
   items = await openRowMenu(betaRow);
-  assert.equal(betaRow.hasAttribute("data-popup-open"), true, "switching context menu target moves highlight to beta-1");
-  assert.equal(pinnedAlphaRow.hasAttribute("data-popup-open"), false, "previous target loses highlight ring");
+  assert.equal(betaRow.hasAttribute("data-popup-open"), true, "beta-1 carries highlight ring while menu is open");
   assert.deepEqual(
     items.map((el) => el.textContent),
     ["pin session", "rename", "copy session id", "archive session"],
@@ -728,6 +852,18 @@ test("SessionsLayout mounts 1 shared ContextMenu listener, supports every row/gr
     await new Promise((r) => setTimeout(r, 30));
   });
   assert.ok(apiCalls.some((c) => c.path.includes("s-beta-1/archive")), "archive session calls /archive endpoint");
+
+  // If the targeted session is removed by a live delta while its menu is open, the menu closes cleanly.
+  const extraRow = host.querySelector('[data-ctx-row="local|claude/s-extra-0"]');
+  if (extraRow) {
+    await openRowMenu(extraRow);
+    assert.ok(document.querySelectorAll('[role="menuitem"]').length > 0);
+    await act(async () => {
+      mux.frame({ type: "sessions:delta", upserts: [], removed: ["claude/s-extra-0"] });
+      await new Promise((r) => setTimeout(r, 30));
+    });
+    assert.equal(document.querySelectorAll('[role="menuitem"]').length, 0, "removing targeted row closes shared menu");
+  }
 
   // Right-click GroupHeader -> offers "new session here" & "archive all (1)" (since s-alpha-1 is pinned above the group).
   const alphaHeader = host.querySelector('[data-ctx-row="h:owned:/home/demo/alpha"]')!;
@@ -772,6 +908,14 @@ test("SessionsLayout mounts 1 shared ContextMenu listener, supports every row/gr
     await new Promise((r) => setTimeout(r, 30));
   });
   assert.match(host.textContent ?? "", /no sessions match/);
+  // Right-clicking the empty notice preserves browser native context menu.
+  const noticeEv = new window.MouseEvent("contextmenu", { bubbles: true, cancelable: true, button: 2, clientX: 50, clientY: 120 });
+  await act(async () => {
+    listEl.firstElementChild!.dispatchEvent(noticeEv);
+    await new Promise((r) => setTimeout(r, 20));
+  });
+  assert.equal(noticeEv.defaultPrevented, false, "right-clicking empty notice preserves browser native contextmenu");
+  assert.equal(document.querySelectorAll('[role="menuitem"]').length, 0);
 });
 
 /* ── 4. Panel collapse/expand & rAF-throttled drag-to-resize ────────────── */

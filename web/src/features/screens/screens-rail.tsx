@@ -110,24 +110,17 @@ function RenameScreenDialog({
  * rail plus button. Deleting a screen leaves the resources shown in it
  * untouched.
  */
-const EMPTY_SESSIONS_BY_KEY = new Map<string, never>();
-
 export function ScreensRail() {
   const { t } = useTranslation();
   const { screens, removeScreen, isScreenUnsaved, screenSaveError, treeApiFor } = useScreens();
   const [renameTarget, setRenameTarget] = useState<ScreenInfo | null>(null);
   const [emojiTarget, setEmojiTarget] = useState<ScreenInfo | null>(null);
-  const hasScreens = (screens?.length ?? 0) > 0;
-  // Every row by key, once per feed update, so each icon's lookups are cheap;
-  // skip building the map altogether when no persistent screens exist.
+  // Every row by key, once per feed update, so each icon's lookups are cheap.
   const machine = useMachine();
   const sessions = useFeedSessions();
   const byKey = useMemo(
-    () =>
-      hasScreens
-        ? new Map((sessions ?? []).map((s) => [sessionKey({ machine, source: s.source, id: s.id }), s]))
-        : EMPTY_SESSIONS_BY_KEY,
-    [hasScreens, sessions, machine],
+    () => new Map((sessions ?? []).map((s) => [sessionKey({ machine, source: s.source, id: s.id }), s])),
+    [sessions, machine],
   );
   /** What the panes on a screen are doing, from its working copy when there is one. */
   const attentionOf = (screen: ScreenInfo) => {

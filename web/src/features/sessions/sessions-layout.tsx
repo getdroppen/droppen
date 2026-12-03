@@ -116,14 +116,6 @@ export const SessionRow = memo(function SessionRow({
   dirLabel: string | null;
   /** Only ordinary rows inside a directory; pins stay at the top level. */
   nested: boolean;
-  /** @deprecated Handled by the list-level shared context menu. */
-  onArchive?: (session: SessionSummary) => void;
-  /** @deprecated Handled by the list-level shared context menu. */
-  onRename?: (session: SessionSummary) => void;
-  /** @deprecated Handled by the list-level shared context menu. */
-  onPin?: (session: SessionSummary) => void;
-  /** @deprecated Handled by the list-level shared context menu. */
-  pinPending?: boolean;
   /** The device it is on (absent: the list's own). */
   machine?: MachineKey;
   /** Its device's name, in a list of several devices' (absent: this device's, or a list of one). */
@@ -385,7 +377,7 @@ export const SessionChildRow = memo(function SessionChildRow({
       data-subagent-row={child.kind}
       title={child.role ? `${child.name} · ${child.role}` : child.name}
       className={cn(
-        "relative flex h-7 items-center gap-1.5 border-b border-border pr-2.5 hover:bg-hover max-md:h-9",
+        "relative flex h-7 items-center gap-1.5 border-b border-border pr-2.5 [-webkit-touch-callout:default] hover:bg-hover max-md:h-9",
         nested && "before:pointer-events-none before:absolute before:inset-y-0 before:left-4 before:w-px before:bg-border",
       )}
       style={{ paddingLeft: own + 10 }}
@@ -514,10 +506,6 @@ export const GroupHeader = memo(function GroupHeader({
   isOpen: boolean;
   /** `remote`: another device's project (its fold is not written down). */
   onToggle: (collapseKey: string, remote: boolean) => void;
-  /** @deprecated Handled by the list-level shared context menu. */
-  onArchiveFolder?: (dir: string, sessions: SessionSummary[]) => void;
-  /** @deprecated Handled by the list-level shared context menu. */
-  onNewSessionHere?: (dir: string) => void;
   /** Another device's project, in a list of several devices': its name (nothing can be done to it from here). */
   device?: string | null;
   /** Key used by the shared list-level context menu to identify this heading. */
@@ -693,10 +681,6 @@ const SessionVirtualList = memo(function SessionVirtualList({
 
   const [menuRowKey, setMenuRowKey] = useState<string | null>(null);
   const pendingMenuKeyRef = useRef<string | null>(null);
-  const menuRowKeyRef = useRef<string | null>(null);
-  useLayoutEffect(() => {
-    menuRowKeyRef.current = menuRowKey;
-  }, [menuRowKey]);
 
   const activeMenuRow = menuRowKey !== null ? findMenuRow(rows, machine, menuRowKey) : null;
   const activeMenuOpen = activeMenuRow !== null;
@@ -704,14 +688,23 @@ const SessionVirtualList = memo(function SessionVirtualList({
   const handleContextMenuCapture = useCallback((e: React.MouseEvent<HTMLDivElement>) => {
     const key = ctxKeyFromTarget(e.target);
     pendingMenuKeyRef.current = key;
-    if (menuRowKeyRef.current !== null && key !== menuRowKeyRef.current) {
-      const nextRow = key ? findMenuRow(rowsRef.current, machineRef.current, key) : null;
-      setMenuRowKey(nextRow ? key : null);
+    if (!key) {
+      // Non-menu areas (subagent links, list whitespace, spinner, notices):
+      // stop propagation before Base UI's React trigger and document bubble
+      // handler run so the browser's native context menu stays intact.
+      e.stopPropagation();
+      e.nativeEvent.stopPropagation();
     }
   }, []);
 
   const handleTouchStartCapture = useCallback((e: React.TouchEvent<HTMLDivElement>) => {
-    pendingMenuKeyRef.current = ctxKeyFromTarget(e.target);
+    const key = ctxKeyFromTarget(e.target);
+    pendingMenuKeyRef.current = key;
+    if (!key) {
+      // Do not start Base UI's 500ms long-press timer on subagent links or
+      // empty space while keeping the native touch event intact for the link.
+      e.stopPropagation();
+    }
   }, []);
 
   const handleMenuOpenChange = useCallback(

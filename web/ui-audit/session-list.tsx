@@ -78,18 +78,12 @@ function SessionListFixture() {
         list={row.list}
         isOpen={row.isOpen}
         onToggle={noop}
-        onArchiveFolder={noop}
-        onNewSessionHere={noop}
       />
     ) : row.type === "session" ? (
       <SessionRow
         session={row.session}
         dirLabel={row.dirLabel}
         nested={!row.session.pinned}
-        onArchive={noop}
-        onRename={noop}
-        onPin={noop}
-        pinPending={false}
         expandKey={row.expandKey}
         isOpen={row.isOpen}
         onToggleChildren={noop}
