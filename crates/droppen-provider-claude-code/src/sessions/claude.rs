@@ -827,11 +827,97 @@ pub fn is_session_id(id: &str) -> bool {
     !id.is_empty() && !id.bytes().all(|b| b == b'.') && id.chars().all(|c| c.is_alphanumeric() || c == '_' || c == '.' || c == '-')
 }
 
+/// Three-state probe of one *named* Claude root for session `id`'s transcript
+/// file (`<projects>/<project>/<id>.jsonl`).
+///
+/// Unlike [`find_in_root`], distinguishes a confirmed absence
+/// ([`droppen_sessions::DiskPresence::Missing`]) from a filesystem read error
+/// ([`droppen_sessions::DiskPresence::Error`]) so boot-time orphan pruning
+/// never deletes metadata or ownership entries when a root is unreadable.
+///
+/// The archive list is deliberately not consulted: discovery layers the hiding
+/// rule on top, while orphan pruning checks raw file presence.
+pub async fn probe_in_root(paths: &Paths, root: ClaudeRoot, id: &str) -> droppen_sessions::DiskPresence {
+    if !is_session_id(id) {
+        return droppen_sessions::DiskPresence::Missing;
+    }
+    let projects_dir = claude_roots::ClaudeRoots::of(paths).projects_dir(root);
+    let mut project_dirs = match tokio::fs::read_dir(&projects_dir).await {
+        Ok(dirs) => dirs,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return droppen_sessions::DiskPresence::Missing;
+        }
+        Err(error) => {
+            tracing::warn!(
+                path = %projects_dir.display(),
+                session = %id,
+                %error,
+                "failed to read Claude projects directory; treating transcript as present"
+            );
+            return droppen_sessions::DiskPresence::Error;
+        }
+    };
+    let mut had_error = false;
+    loop {
+        match project_dirs.next_entry().await {
+            Ok(Some(project)) => {
+                let candidate = project.path().join(format!("{id}.jsonl"));
+                match tokio::fs::metadata(&candidate).await {
+                    Ok(_) => return droppen_sessions::DiskPresence::Present,
+                    Err(error)
+                        if error.kind() == std::io::ErrorKind::NotFound
+                            || error.kind() == std::io::ErrorKind::NotADirectory =>
+                    {
+                        // A stray regular file inside `projects/` (e.g. `.DS_Store`)
+                        // produces `ENOTDIR` when stating `<file>/<id>.jsonl`; that is
+                        // not a root read error.
+                    }
+                    Err(error) => {
+                        tracing::warn!(
+                            path = %candidate.display(),
+                            session = %id,
+                            %error,
+                            "failed to stat Claude transcript candidate; treating transcript as present"
+                        );
+                        had_error = true;
+                    }
+                }
+            }
+            Ok(None) => break,
+            Err(error) => {
+                tracing::warn!(
+                    path = %projects_dir.display(),
+                    session = %id,
+                    %error,
+                    "failed while iterating Claude projects directory; treating transcript as present"
+                );
+                had_error = true;
+                break;
+            }
+        }
+    }
+    if had_error {
+        droppen_sessions::DiskPresence::Error
+    } else {
+        droppen_sessions::DiskPresence::Missing
+    }
+}
+
+/// Three-state probe across both Managed and Local Claude roots.
+async fn claude_disk_presence(paths: &Paths, id: &str) -> droppen_sessions::DiskPresence {
+    let managed = probe_in_root(paths, ClaudeRoot::Managed, id).await;
+    if managed == droppen_sessions::DiskPresence::Present {
+        return droppen_sessions::DiskPresence::Present;
+    }
+    managed.or(probe_in_root(paths, ClaudeRoot::Local, id).await)
+}
+
 /// A session's transcript in one *named* root, ignoring the other.
 ///
 /// The archive list is deliberately not consulted: this answers "is the file
-/// there", which is what the registry's boot prune needs. Discovery layers the
-/// hiding rule on top.
+/// there", which is what discovery and continuation need. Discovery layers the
+/// hiding rule on top; boot pruning uses [`probe_in_root`] so filesystem errors
+/// are never treated as confirmed absence.
 pub async fn find_in_root(paths: &Paths, root: ClaudeRoot, id: &str) -> Option<PathBuf> {
     if !is_session_id(id) {
         return None;
@@ -932,9 +1018,7 @@ impl ClaudeCodeSessions {
         }
         let mut stale: Vec<&str> = Vec::new();
         for id in ids {
-            let found = find_in_root(paths, ClaudeRoot::Managed, id).await.is_some()
-                || find_in_root(paths, ClaudeRoot::Local, id).await.is_some();
-            if !found {
+            if !claude_disk_presence(paths, id).await.treat_as_present() {
                 stale.push(id);
             }
         }
@@ -1010,11 +1094,8 @@ impl droppen_sessions::Transcripts for ClaudeCodeSessions {
         Box::pin(find_claude_session_file(paths, id))
     }
 
-    fn transcript_exists_on_disk<'a>(&'a self, paths: &'a Paths, id: &'a str) -> BoxFuture<'a, bool> {
-        Box::pin(async move {
-            find_in_root(paths, ClaudeRoot::Managed, id).await.is_some()
-                || find_in_root(paths, ClaudeRoot::Local, id).await.is_some()
-        })
+    fn transcript_disk_presence<'a>(&'a self, paths: &'a Paths, id: &'a str) -> BoxFuture<'a, droppen_sessions::DiskPresence> {
+        Box::pin(claude_disk_presence(paths, id))
     }
 
     // Managed first and archived hidden, as every lookup by id finds it.
@@ -1320,6 +1401,74 @@ mod tests {
         assert!(after.contains(Source::Claude, "deferred-orphan"), "deferred orphan must keep ownership");
         assert!(after.contains(Source::Claude, "fresh-after-boot"), "post-boot session must never be raced");
         assert!(!after.contains(Source::Claude, "cleared-orphan"), "cleared orphan is dropped");
+    }
+
+    #[tokio::test]
+    async fn probe_in_root_and_prune_treat_fs_errors_as_present() {
+        use droppen_sessions::{owned_sessions, DiskPresence, Transcripts};
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let paths = Paths::new(dir.path().to_path_buf());
+        let local_projects = claude_roots::ClaudeRoots::of(&paths).projects_dir(ClaudeRoot::Local);
+        let local_ws = local_projects.join("-w");
+        std::fs::create_dir_all(&local_ws).expect("local project dir");
+        std::fs::write(local_ws.join("alive-local.jsonl"), "{}\n").expect("alive local transcript");
+        // Stray regular file inside `projects/` (like `.DS_Store`) must NOT trigger `Error`.
+        std::fs::write(local_projects.join(".DS_Store"), "finder").expect("stray file");
+
+        // Replace managed `projects` directory with a regular file so `read_dir` fails
+        // with `ENOTDIR` reliably even when tests run as UID 0 inside a container.
+        let managed_projects = claude_roots::ClaudeRoots::of(&paths).projects_dir(ClaudeRoot::Managed);
+        std::fs::create_dir_all(managed_projects.parent().expect("managed parent")).expect("managed parent");
+        std::fs::write(&managed_projects, "not-a-directory").expect("broken managed projects");
+
+        ClaudeCodeSessions.record_owned(&paths, "alive-local").await.expect("record local");
+        ClaudeCodeSessions.record_owned(&paths, "managed-orphan").await.expect("record managed");
+
+        assert_eq!(
+            probe_in_root(&paths, ClaudeRoot::Managed, "managed-orphan").await,
+            DiskPresence::Error,
+            "unreadable/corrupt projects path must report Error, not Missing"
+        );
+        assert_eq!(
+            ClaudeCodeSessions.transcript_disk_presence(&paths, "managed-orphan").await,
+            DiskPresence::Error,
+            "Error in Managed combined with Missing in Local stays Error"
+        );
+        assert_eq!(
+            ClaudeCodeSessions.transcript_disk_presence(&paths, "alive-local").await,
+            DiskPresence::Present,
+            "Present in Local overrides Error in Managed"
+        );
+
+        let candidates = vec!["alive-local".to_string(), "managed-orphan".to_string()];
+        ClaudeCodeSessions
+            .prune_owned_candidates(&paths, &candidates, &std::collections::HashSet::new())
+            .await;
+        let owned = owned_sessions::read(&paths).await;
+        assert!(owned.contains(Source::Claude, "alive-local"));
+        assert!(
+            owned.contains(Source::Claude, "managed-orphan"),
+            "owned row must NOT be deleted when probing a root returns an I/O error"
+        );
+
+        // Once the broken managed path is removed (`NotFound`), `.DS_Store` in Local
+        // does not cause a false Error and the confirmed-missing orphan is pruned.
+        std::fs::remove_file(&managed_projects).expect("remove broken file");
+        assert_eq!(
+            ClaudeCodeSessions.transcript_disk_presence(&paths, "managed-orphan").await,
+            DiskPresence::Missing,
+            "NotFound managed root + clean local scan with stray regular file confirms Missing"
+        );
+        ClaudeCodeSessions
+            .prune_owned_candidates(&paths, &candidates, &std::collections::HashSet::new())
+            .await;
+        let owned = owned_sessions::read(&paths).await;
+        assert!(owned.contains(Source::Claude, "alive-local"));
+        assert!(
+            !owned.contains(Source::Claude, "managed-orphan"),
+            "confirmed-missing orphan is pruned once root is readable/absent"
+        );
     }
 
     #[test]

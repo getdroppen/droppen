@@ -47,13 +47,37 @@ pub(crate) const EXTERNAL: &str = "external-";
 /// reader for [`SOURCE`], the accounts on stand-in logins, and no notify
 /// channel: no notify credential, and spawns decorated with nothing.
 pub(crate) fn drive(dir: &Path) -> (Arc<Paths>, Arc<Drive>) {
-    drive_reading(dir, FakeReader { resumable: false })
+    drive_reading(
+        dir,
+        FakeReader {
+            resumable: false,
+            probe_error_on_missing: false,
+        },
+    )
+}
+
+/// [`drive`], where missing transcript probes return [`droppen_sessions::DiskPresence::Error`]
+/// (simulating an unreadable root alongside a readable one).
+pub(crate) fn drive_with_probe_error(dir: &Path) -> (Arc<Paths>, Arc<Drive>) {
+    drive_reading(
+        dir,
+        FakeReader {
+            resumable: false,
+            probe_error_on_missing: true,
+        },
+    )
 }
 
 /// [`drive`], over a reader whose parse goes on from the last one, as a real
 /// CLI's can ([`droppen_sessions::resume::Resumable`]).
 pub(crate) fn drive_resumable(dir: &Path) -> (Arc<Paths>, Arc<Drive>) {
-    drive_reading(dir, FakeReader { resumable: true })
+    drive_reading(
+        dir,
+        FakeReader {
+            resumable: true,
+            probe_error_on_missing: false,
+        },
+    )
 }
 
 fn drive_reading(dir: &Path, reader: FakeReader) -> (Arc<Paths>, Arc<Drive>) {
@@ -173,6 +197,9 @@ impl droppen_auth::AgentsCredential for NoAgents {
 struct FakeReader {
     /// Whether its parse goes on from the last one ([`drive_resumable`]).
     resumable: bool,
+    /// Whether `transcript_disk_presence` reports `DiskPresence::Error` when a
+    /// session file is not found (simulating a partial-root I/O failure).
+    probe_error_on_missing: bool,
 }
 
 /// Each line one item, from where `lines` start, after `items`.
@@ -245,6 +272,19 @@ impl Transcripts for FakeReader {
 
     fn find<'a>(&'a self, paths: &'a Paths, id: &'a str) -> BoxFuture<'a, Option<SessionSummary>> {
         Box::pin(std::future::ready(Self::row(paths, id)))
+    }
+
+    fn transcript_disk_presence<'a>(&'a self, paths: &'a Paths, id: &'a str) -> BoxFuture<'a, droppen_sessions::DiskPresence> {
+        let probe_error_on_missing = self.probe_error_on_missing;
+        Box::pin(async move {
+            if Self::row(paths, id).is_some() {
+                droppen_sessions::DiskPresence::Present
+            } else if probe_error_on_missing {
+                droppen_sessions::DiskPresence::Error
+            } else {
+                droppen_sessions::DiskPresence::Missing
+            }
+        })
     }
 
     // A fake session sits in no Claude root.

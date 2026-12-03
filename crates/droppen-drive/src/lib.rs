@@ -203,10 +203,12 @@ impl Drive {
     ///   servers sharing `config_db`, external sessions, and `defaults`
     ///   completely untouched.
     /// * Never deletes a row solely because `list()` skipped or failed to parse
-    ///   it: every candidate is verified with
-    ///   [`droppen_sessions::TranscriptSources::transcript_exists_on_disk`]
-    ///   (which also detects archived sessions whose transcript file was
-    ///   deleted on disk).
+    ///   it, or because probing a root hit a filesystem error: every candidate
+    ///   is verified with
+    ///   [`droppen_sessions::TranscriptSources::transcript_disk_presence`]
+    ///   (which detects archived sessions whose transcript file was deleted on
+    ///   disk while treating [`droppen_sessions::DiskPresence::Error`]
+    ///   conservatively as present).
     /// * Enforces per-source safety bounds: if listing returned 0 sessions for
     ///   a source, that source is skipped; otherwise a single pass deletes at
     ///   most [`PRUNE_MAX_PER_SOURCE`] (50) rows — and at most half of
@@ -297,8 +299,8 @@ impl Drive {
                 missing_confirmed.insert(key.clone(), false);
                 continue;
             };
-            let exists = self.transcripts.transcript_exists_on_disk(&self.paths, source, id).await;
-            missing_confirmed.insert(key.clone(), !exists);
+            let presence = self.transcripts.transcript_disk_presence(&self.paths, source, id).await;
+            missing_confirmed.insert(key.clone(), !presence.treat_as_present());
         }
 
         let approved_batch = select_capped_prune_batch(
@@ -529,5 +531,42 @@ mod prune_tests {
         assert_eq!((c4, n4), (0, 0), "boot 4 has zero orphans left");
         assert!(cfg.kv_get(scope::COMPOSER, &local_key(src, "live-059")).is_some());
         assert!(droppen_sessions::agent_names::get(&paths, src, "live-059").is_some());
+    }
+
+    #[tokio::test]
+    async fn prune_deletes_zero_rows_when_disk_probe_errors() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (paths, drive) = crate::fake::drive_with_probe_error(dir.path());
+        let src = crate::fake::SOURCE;
+        let cfg = droppen_instance::db::at(paths.config_db());
+        let row = json!({ "model": "opus", "updatedAt": "2026-12-03T00:00:00.000Z" }).to_string();
+
+        // One readable session (`listed == 1`, so the `listed == 0` guard does
+        // NOT trigger) plus 5 sessions whose probe returns `DiskPresence::Error`
+        // (simulating e.g. an unreadable Managed root while Local still lists).
+        crate::fake::session(&paths, "alive-1", "hi\n");
+        droppen_sessions::owned_sessions::record_as(&paths, src, "alive-1").await.expect("own alive");
+        cfg.kv_set(scope::COMPOSER, &local_key(src, "alive-1"), &row);
+        droppen_sessions::agent_names::observe(&paths, src, "alive-1", "repo-00");
+        for i in 1..=5 {
+            let id = format!("err-{i}");
+            droppen_sessions::owned_sessions::record_as(&paths, src, &id).await.expect("own err");
+            cfg.kv_set(scope::COMPOSER, &local_key(src, &id), &row);
+            droppen_sessions::agent_names::observe(&paths, src, &id, &format!("repo-{i:02x}"));
+        }
+
+        let (pc, pn) = drive.prune_orphaned_session_metadata().await;
+        assert_eq!((pc, pn), (0, 0), "filesystem probe error must delete 0 rows");
+        for i in 1..=5 {
+            let id = format!("err-{i}");
+            assert!(
+                cfg.kv_get(scope::COMPOSER, &local_key(src, &id)).is_some(),
+                "composer row for {id} must survive probe error"
+            );
+            assert!(
+                droppen_sessions::agent_names::get(&paths, src, &id).is_some(),
+                "agent name for {id} must survive probe error"
+            );
+        }
     }
 }

@@ -1013,7 +1013,7 @@ async fn real_server_schedule_cold_resume_and_boot_orphan_pruning() {
     let unparseable_id = "badc0ffe-0000-4000-8000-000000000002";
     let sibling_sess_id = "facefeed-0000-4000-8000-000000000001";
     // Unparseable transcript file exists on disk: `list()` skips it, but
-    // `transcript_exists_on_disk()` confirms it exists so boot pruning preserves its rows.
+    // `transcript_disk_presence()` confirms it exists so boot pruning preserves its rows.
     let bad_proj = managed.join("projects").join("-bad-ws");
     std::fs::create_dir_all(&bad_proj).expect("bad proj dir");
     std::fs::write(bad_proj.join(format!("{unparseable_id}.jsonl")), b"{not valid json\n").expect("corrupt jsonl");

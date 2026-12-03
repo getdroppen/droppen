@@ -22,6 +22,43 @@ use super::{CliChoice, SessionStatus, SessionSummary, Source};
 use droppen_base::time::mtime_ms;
 use droppen_instance::paths::{ClaudeRoot, Paths};
 
+/// Result of checking whether a session's transcript file still exists on disk.
+///
+/// Distinguishes a confirmed absence ([`Self::Missing`]) from an unreadable
+/// root or I/O failure ([`Self::Error`]) so boot-time orphan pruning treats
+/// errors conservatively as present and never deletes metadata or ownership
+/// records because of a transient permission or mount failure.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DiskPresence {
+    /// The transcript file (active or archived) was found on disk.
+    Present,
+    /// Every searched root was readable (or absent with `NotFound`) and did
+    /// not contain the transcript file.
+    Missing,
+    /// Probing at least one root failed with an I/O error other than
+    /// `NotFound`; absence could not be confirmed.
+    Error,
+}
+
+impl DiskPresence {
+    /// Combine two root probes: any [`Self::Present`] wins; otherwise any
+    /// [`Self::Error`] keeps the result uncertain; only two [`Self::Missing`]
+    /// answers confirm absence.
+    pub fn or(self, other: Self) -> Self {
+        match (self, other) {
+            (Self::Present, _) | (_, Self::Present) => Self::Present,
+            (Self::Error, _) | (_, Self::Error) => Self::Error,
+            (Self::Missing, Self::Missing) => Self::Missing,
+        }
+    }
+
+    /// Whether pruning must treat the transcript as present (true for both
+    /// [`Self::Present`] and [`Self::Error`]).
+    pub fn treat_as_present(self) -> bool {
+        !matches!(self, Self::Missing)
+    }
+}
+
 /// One CLI's transcripts: where its sessions are, and how one is read.
 ///
 /// Every method takes the instance's [`Paths`], because the roots a CLI's
@@ -59,11 +96,20 @@ pub trait Transcripts: Send + Sync {
     }
 
     /// Whether session `id`'s transcript file still exists on disk (active OR
-    /// archived). Unlike [`Self::find_file`], this ignores archive-hide lists
-    /// and checks the actual transcript file so an archived session whose
-    /// transcript was deleted on disk answers `false`.
-    fn transcript_exists_on_disk<'a>(&'a self, paths: &'a Paths, id: &'a str) -> BoxFuture<'a, bool> {
-        Box::pin(async move { self.find_file(paths, id).await.is_some() || self.is_archived(paths, id).await })
+    /// archived), or whether probing failed with an I/O error. Unlike
+    /// [`Self::find_file`], this ignores archive-hide lists and distinguishes
+    /// confirmed absence ([`DiskPresence::Missing`]) from filesystem errors
+    /// ([`DiskPresence::Error`]) so an archived session whose transcript was
+    /// deleted answers [`DiskPresence::Missing`] while an unreadable root
+    /// answers [`DiskPresence::Error`].
+    fn transcript_disk_presence<'a>(&'a self, paths: &'a Paths, id: &'a str) -> BoxFuture<'a, DiskPresence> {
+        Box::pin(async move {
+            if self.find_file(paths, id).await.is_some() || self.is_archived(paths, id).await {
+                DiskPresence::Present
+            } else {
+                DiskPresence::Missing
+            }
+        })
     }
 
     /// The Claude root session `id`'s transcript is in, found as
@@ -328,11 +374,12 @@ impl TranscriptSources {
     }
 
     /// Whether session `id` of `source` still has a transcript file on disk
-    /// (active or archived); see [`Transcripts::transcript_exists_on_disk`].
-    pub async fn transcript_exists_on_disk(&self, paths: &Paths, source: Source, id: &str) -> bool {
+    /// (active or archived), or whether probing failed with an I/O error; see
+    /// [`Transcripts::transcript_disk_presence`].
+    pub async fn transcript_disk_presence(&self, paths: &Paths, source: Source, id: &str) -> DiskPresence {
         match self.get(source) {
-            Some(reader) => reader.transcript_exists_on_disk(paths, id).await,
-            None => false,
+            Some(reader) => reader.transcript_disk_presence(paths, id).await,
+            None => DiskPresence::Missing,
         }
     }
 
