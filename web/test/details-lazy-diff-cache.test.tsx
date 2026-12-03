@@ -1185,16 +1185,36 @@ test("pending lazy-fold land skips pre-mount jump, cancels on user scroll or clo
   });
   assert.equal(scrollerEl!.scrollTop, 1020, "600ms fallback centers scroller on row (1200 - (400 - 40)/2)");
 
-  // 2. User manual wheel scroll cancels pending land so fallback/mount never hijacks scrollTop.
+  // 2. Trailing momentum wheel events right after initiating a jump are ignored
+  // so macOS trackpad inertia does not silently abort landing.
+  await triggerPendingLand();
+  scrollerEl!.scrollTop = 180;
+  const mountedBody = window.document.createElement("div");
+  mountedBody.textContent = "mounted content";
+  try {
+    await act(async () => {
+      scrollerEl!.dispatchEvent(new window.Event("wheel", { bubbles: true }));
+      await new Promise((r) => setTimeout(r, 20));
+      scrollerEl!.dispatchEvent(new window.Event("wheel", { bubbles: true }));
+      detailsEl!.appendChild(mountedBody);
+      detailsEl!.dispatchEvent(new window.Event("rh-fold-mounted", { bubbles: true }));
+    });
+    assert.equal(scrollerEl!.scrollTop, 1200, "trailing momentum wheel within grace window does not cancel landing (180 + 1200 - (400 - 40)/2)");
+  } finally {
+    mountedBody.remove();
+  }
+
+  // 3. Intentional wheel scroll after the grace window cancels pending land so fallback/mount never hijacks scrollTop.
   await triggerPendingLand();
   scrollerEl!.scrollTop = 250;
   await act(async () => {
+    await new Promise((r) => setTimeout(r, 170));
     scrollerEl!.dispatchEvent(new window.Event("wheel", { bubbles: true }));
-    await new Promise((r) => setTimeout(r, 680));
+    await new Promise((r) => setTimeout(r, 550));
   });
-  assert.equal(scrollerEl!.scrollTop, 250, "manual wheel scroll cancels pending land");
+  assert.equal(scrollerEl!.scrollTop, 250, "manual wheel scroll after grace window cancels pending land");
 
-  // 3. Scroll key (PageDown outside editable inputs) cancels pending land.
+  // 4. Scroll key (PageDown outside editable inputs) cancels pending land immediately.
   await triggerPendingLand();
   scrollerEl!.scrollTop = 300;
   await act(async () => {
@@ -1203,7 +1223,7 @@ test("pending lazy-fold land skips pre-mount jump, cancels on user scroll or clo
   });
   assert.equal(scrollerEl!.scrollTop, 300, "PageDown scroll key cancels pending land");
 
-  // 4. Closing search cancels pending land before fallback or late FOLD_MOUNTED_EVENT fires.
+  // 5. Closing search cancels pending land before fallback or late FOLD_MOUNTED_EVENT fires.
   await triggerPendingLand();
   scrollerEl!.scrollTop = 410;
   await act(async () => {

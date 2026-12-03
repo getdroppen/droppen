@@ -2059,6 +2059,10 @@ async function auditSearchLazyFold(theme, view, context) {
     const page = await context.newPage();
     if (raceRaf) {
       await page.addInitScript(() => {
+        // NOTE: Turning rAF into a microtask makes cancelAnimationFrame a no-op
+        // for queued callbacks and would spin infinitely if any component in
+        // this fixture ever started a recursive rAF loop. Keep the fixture free
+        // of continuous rAF loops.
         const origRaf = window.requestAnimationFrame.bind(window);
         window.requestAnimationFrame = (cb) => {
           queueMicrotask(() => cb(performance.now()));
@@ -2079,25 +2083,74 @@ async function auditSearchLazyFold(theme, view, context) {
       if ((await input.count()) === 0) await page.click("[data-audit-open-search]");
       await input.fill(query);
       await input.press("Enter");
-      await page.waitForTimeout(300);
+    };
+
+    const waitForLanded = async (needle, rowTi, requireStepGroup) => {
+      await page
+        .waitForFunction(
+          ({ needle, rowTi, requireStepGroup }) => {
+            const scroller = document.querySelector("[data-audit-scroller]");
+            const row = document.querySelector(`[data-ti="${rowTi}"]`);
+            if (!scroller || !row) return false;
+            if (requireStepGroup) {
+              const sg = document.querySelector("details[data-step-group]");
+              if (!sg || !sg.open) return false;
+            }
+            const inner = row.querySelector("details");
+            if (!inner || !inner.open) return false;
+            const activeSet = CSS.highlights?.get("rh-search-active");
+            const highlighted = activeSet ? [...activeSet].some((r) => r.toString().includes(needle)) : false;
+            if (!highlighted) return false;
+            const scrollerRect = scroller.getBoundingClientRect();
+            const scrollerCenter = (scrollerRect.top + scrollerRect.bottom) / 2;
+            const walker = document.createTreeWalker(row, NodeFilter.SHOW_TEXT);
+            for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+              const idx = n.data.indexOf(needle);
+              if (idx >= 0) {
+                const range = document.createRange();
+                range.setStart(n, idx);
+                range.setEnd(n, idx + needle.length);
+                const r = range.getBoundingClientRect();
+                const inViewport = r.height > 0 && r.top >= scrollerRect.top - 2 && r.bottom <= scrollerRect.bottom + 2;
+                const centerOffset = Math.abs((r.top + r.bottom) / 2 - scrollerCenter);
+                return inViewport && centerOffset <= 60;
+              }
+            }
+            return false;
+          },
+          { needle, rowTi, requireStepGroup },
+          { timeout: 3000 },
+        )
+        .catch(() => undefined);
     };
 
     await searchFor("AUDIT_SINGLE_LAYER_NEEDLE");
+    await waitForLanded("AUDIT_SINGLE_LAYER_NEEDLE", 25, false);
     const single = await inspectHit(page, "AUDIT_SINGLE_LAYER_NEEDLE", 25);
     if (!single.innerDetailsOpen || !single.foundText || !single.inViewport || single.centerOffsetPx === null || single.centerOffsetPx > 60 || !single.activeHighlighted) {
       failures.push({ theme, viewport: view.name, fixture: "search-lazy-fold", id: `search-lazy-fold.${mode}.single`, actual: single, expected: "expanded, centered <=60px in viewport, rh-search-active highlighted" });
     }
 
     await searchFor("AUDIT_TWO_LAYER_NEEDLE");
+    await waitForLanded("AUDIT_TWO_LAYER_NEEDLE", 32, true);
     const nested = await inspectHit(page, "AUDIT_TWO_LAYER_NEEDLE", 32);
     if (!nested.stepGroupOpen || !nested.innerDetailsOpen || !nested.foundText || !nested.inViewport || nested.centerOffsetPx === null || nested.centerOffsetPx > 60 || !nested.activeHighlighted) {
       failures.push({ theme, viewport: view.name, fixture: "search-lazy-fold", id: `search-lazy-fold.${mode}.nested`, actual: nested, expected: "StepGroup + inner ToolLine expanded, centered <=60px in viewport, rh-search-active highlighted" });
     }
 
     await searchFor("AUDIT_MANUAL_NEEDLE");
+    await page
+      .waitForFunction(
+        () => [...(CSS.highlights?.get("rh-search-active") ?? [])].some((r) => r.toString().includes("AUDIT_MANUAL_NEEDLE")),
+        undefined,
+        { timeout: 3000 },
+      )
+      .catch(() => undefined);
     const beforeManualHits = await page.evaluate(() => CSS.highlights?.get("rh-search-hit")?.size ?? 0);
     await page.locator('[data-ti="40"] details > summary').click();
-    await page.waitForTimeout(200);
+    await page
+      .waitForFunction(() => (CSS.highlights?.get("rh-search-hit")?.size ?? 0) >= 1, undefined, { timeout: 3000 })
+      .catch(() => undefined);
     const afterManualHits = await page.evaluate(() => CSS.highlights?.get("rh-search-hit")?.size ?? 0);
     if (beforeManualHits !== 0 || afterManualHits < 1) {
       failures.push({ theme, viewport: view.name, fixture: "search-lazy-fold", id: `search-lazy-fold.${mode}.manual-expand`, actual: { beforeManualHits, afterManualHits }, expected: { beforeManualHits: 0, afterManualHits: ">=1" } });

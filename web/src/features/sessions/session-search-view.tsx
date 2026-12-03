@@ -89,6 +89,10 @@ const MAX_PAINTED_RANGES = 4000;
 const FLASH_MS = 1600;
 /** Fallback timeout for a pending lazy-fold landing if no fold dispatches `FOLD_MOUNTED_EVENT`. */
 const FOLD_SETTLE_TIMEOUT_MS = 600;
+/** Grace window after `land()` starts during which trailing momentum `wheel` events do not cancel landing. */
+const LAND_WHEEL_GRACE_MS = 150;
+/** Keys that scroll the transcript when pressed outside an editable input. */
+const SCROLL_KEYS = new Set(["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", " "]);
 
 // ---------------------------------------------------------------- highlights
 
@@ -710,10 +714,7 @@ export function useSessionSearch(host: SearchHost): SessionSearch {
 
   // ---------------------------------------------------------------- the jump
 
-  /** Keys that scroll the transcript when pressed outside an editable input. */
-const SCROLL_KEYS = new Set(["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", " "]);
-
-/** Scroll to the jump's row and flash it; false when there is no row to land on. */
+  /** Scroll to the jump's row and flash it; false when there is no row to land on. */
   const land = useCallback(
     (jump: Jump): boolean => {
       clearLandPending();
@@ -770,15 +771,22 @@ const SCROLL_KEYS = new Set(["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home
             cleanup();
           }
         };
+        const landStartedAt = performance.now();
         const onFoldMounted = () => settle(false);
         const onUserScroll = () => cleanup();
+        const onWheel = () => {
+          // Ignore trailing trackpad momentum wheel events immediately after
+          // initiating a search jump so inertia does not silently abort landing.
+          if (performance.now() - landStartedAt < LAND_WHEEL_GRACE_MS) return;
+          cleanup();
+        };
         const onScrollKey = (event: KeyboardEvent) => {
           if (SCROLL_KEYS.has(event.key) && !isEditable(event.target as Element | null)) cleanup();
         };
         const timer = setTimeout(() => settle(true), FOLD_SETTLE_TIMEOUT_MS);
         const cleanup = () => {
           rows.removeEventListener(FOLD_MOUNTED_EVENT, onFoldMounted);
-          scroller.removeEventListener("wheel", onUserScroll);
+          scroller.removeEventListener("wheel", onWheel);
           scroller.removeEventListener("touchmove", onUserScroll);
           scroller.removeEventListener("pointerdown", onUserScroll);
           window.removeEventListener("keydown", onScrollKey);
@@ -786,7 +794,7 @@ const SCROLL_KEYS = new Set(["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home
           if (landCleanupRef.current === cleanup) landCleanupRef.current = null;
         };
         rows.addEventListener(FOLD_MOUNTED_EVENT, onFoldMounted);
-        scroller.addEventListener("wheel", onUserScroll, { passive: true });
+        scroller.addEventListener("wheel", onWheel, { passive: true });
         scroller.addEventListener("touchmove", onUserScroll, { passive: true });
         scroller.addEventListener("pointerdown", onUserScroll, { passive: true });
         window.addEventListener("keydown", onScrollKey);
