@@ -280,6 +280,14 @@ fn make_dir(home: &Path, name: &str) -> PathBuf {
     dir
 }
 
+async fn kill_server_and_wait(server: &common::Spawned) {
+    server.kill();
+    common::wait_for("server process to exit and release instance lock", Duration::from_secs(10), || {
+        !droppen_base::procs::alive(server.pid)
+    })
+    .await;
+}
+
 async fn http_request(
     addr: std::net::SocketAddr,
     method: &str,
@@ -364,7 +372,7 @@ async fn real_server_idle_exit_warm_reuse_cold_resume_status_and_ui() {
         DEFAULT_INSTANCE,
         &[
             ("PATH", &path_env),
-            ("DROPPEN_RESIDENT_IDLE_MS", "2000"),
+            ("DROPPEN_RESIDENT_IDLE_MS", "4000"),
             ("DROPPEN_AGENT_STATUS_POLL_MS", "100"),
         ],
     )
@@ -1060,8 +1068,9 @@ async fn real_server_boot_adopt_archived_idle_cron_and_stale_question() {
             .expect("archive");
     }
 
-    // Kill server 1 (leaving shims and fake claude processes alive).
-    server1.kill();
+    // Kill server 1 and wait for its PID to exit (releasing the instance lock)
+    // while leaving shims and fake claude processes alive.
+    kill_server_and_wait(&server1).await;
     assert!(droppen_base::procs::alive(pid_a), "shim A must outlive server 1");
     assert!(droppen_base::procs::alive(pid_b), "shim B must outlive server 1");
     assert!(droppen_base::procs::alive(pid_c), "shim C must outlive server 1");
@@ -1292,8 +1301,8 @@ async fn real_server_schedule_wakeup_and_loop_survive_spontaneous_turn_and_resta
     .await;
     tokio::time::sleep(Duration::from_millis(150)).await;
 
-    // Restart server (real shim adoption + full cursor-zero replay!).
-    server1.kill();
+    // Restart server (wait for server1 to exit & release instance lock before booting server2).
+    kill_server_and_wait(&server1).await;
     assert!(droppen_base::procs::alive(pid_b), "shim B must survive server restart");
     let server2 = common::spawn_server(
         home.path(),
@@ -1483,7 +1492,7 @@ async fn real_server_boot_concurrency_and_sigterm_timeout() {
             .expect("archive");
     }
 
-    server1.kill();
+    kill_server_and_wait(&server1).await;
 
     // Server 2 adopts all 10 archived shims with short close/term grace so the 2 wedged
     // residents time out quickly and release boot semaphore slots for the rest!
