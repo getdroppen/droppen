@@ -39,7 +39,8 @@ const fallbackStorage: AccountStorage = {
   removeItem: (k) => void memoryFallback.delete(k),
 };
 
-let crossTabReady = false;
+let crossTabChannelReady = false;
+let crossTabStorageReady = false;
 let crossTabChannel: BroadcastChannel | null = null;
 
 function unrefChannel(channel: BroadcastChannel): BroadcastChannel {
@@ -64,44 +65,69 @@ function notifyRemembered(): void {
   for (const watch of [...rememberedWatchers]) watch();
 }
 
-function applyCrossTabSeal(account: string): void {
+function applyCrossTabSeal(account: string, storage: AccountStorage | null = defaultLocalStorage()): void {
   sealedAccounts.add(account);
-  memoryFallback.delete(hostNamesKey(account));
+  const key = hostNamesKey(account);
+  if (storage) forgetIn(storage, key);
+  memoryFallback.delete(key);
   notifyRemembered();
 }
 
-function ensureCrossTab(): void {
-  if (crossTabReady) return;
-  crossTabReady = true;
-  const Channel = (globalThis as { BroadcastChannel?: typeof BroadcastChannel }).BroadcastChannel;
-  if (typeof Channel === "function") {
-    try {
-      const ch = unrefChannel(new Channel(HOST_NAMES_CHANNEL));
-      ch.addEventListener("message", (event: MessageEvent) => {
-        const data = event.data as { type?: unknown; account?: unknown } | null;
-        if (data?.type === "seal" && typeof data.account === "string" && data.account) {
-          applyCrossTabSeal(data.account);
-        }
-      });
-      crossTabChannel = ch;
-    } catch {
-      // BroadcastChannel unavailable in this environment
+/**
+ * Handle a cross-tab `storage` event for remembered host names:
+ * - key removal (`newValue === null`) seals the account and clears any raced key;
+ * - a write (`newValue !== null`) for an already-sealed account deletes the stray key;
+ * - full storage clear (`key === null`) clears the in-memory fallback.
+ */
+export function handleHostNameStorageEvent(ev: { key?: string | null; newValue?: string | null }, storage: AccountStorage | null = defaultLocalStorage()): void {
+  if (ev.key === null) {
+    memoryFallback.clear();
+    notifyRemembered();
+    return;
+  }
+  if (typeof ev.key === "string" && ev.key.startsWith(HOST_NAMES_PREFIX)) {
+    const acct = ev.key.slice(HOST_NAMES_PREFIX.length);
+    if (acct && ev.newValue === null) {
+      applyCrossTabSeal(acct, storage);
+    } else if (acct && sealedAccounts.has(acct)) {
+      // R2 race defense: another tab wrote right before learning of sign-out; delete the stray key.
+      if (storage) forgetIn(storage, ev.key);
+      memoryFallback.delete(ev.key);
+      notifyRemembered();
+    } else {
+      notifyRemembered();
     }
   }
-  const target = globalThis as unknown as { addEventListener?: (type: string, fn: (e: unknown) => void) => void };
-  target.addEventListener?.("storage", (e: unknown) => {
-    const ev = e as { key?: string | null; newValue?: string | null };
-    if (ev.key === null) {
-      memoryFallback.clear();
-      notifyRemembered();
-      return;
+}
+
+function ensureCrossTab(): void {
+  if (!crossTabChannelReady) {
+    crossTabChannelReady = true;
+    const Channel = (globalThis as { BroadcastChannel?: typeof BroadcastChannel }).BroadcastChannel;
+    if (typeof Channel === "function") {
+      try {
+        const ch = unrefChannel(new Channel(HOST_NAMES_CHANNEL));
+        ch.addEventListener("message", (event: MessageEvent) => {
+          const data = event.data as { type?: unknown; account?: unknown } | null;
+          if (data?.type === "seal" && typeof data.account === "string" && data.account) {
+            applyCrossTabSeal(data.account);
+          }
+        });
+        crossTabChannel = ch;
+      } catch {
+        // BroadcastChannel unavailable in this environment
+      }
     }
-    if (typeof ev.key === "string" && ev.key.startsWith(HOST_NAMES_PREFIX)) {
-      const acct = ev.key.slice(HOST_NAMES_PREFIX.length);
-      if (acct && ev.newValue === null) applyCrossTabSeal(acct);
-      else notifyRemembered();
+  }
+  if (!crossTabStorageReady) {
+    const target = globalThis as unknown as { addEventListener?: (type: string, fn: (e: unknown) => void) => void };
+    if (typeof target.addEventListener === "function") {
+      crossTabStorageReady = true;
+      target.addEventListener("storage", (e: unknown) => {
+        handleHostNameStorageEvent(e as { key?: string | null; newValue?: string | null });
+      });
     }
-  });
+  }
 }
 
 function broadcastSeal(account: string): void {

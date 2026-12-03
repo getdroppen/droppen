@@ -1186,6 +1186,33 @@ mod tests {
         assert!(!a.state.device_record("m-3").unwrap().host);
         assert!(a.state.device_record("m-3").unwrap().ran_ai);
 
+        let d3 = MachineIdentity::from_seed(&[36; 32]);
+        let add_d3_by_d2 = a
+            .state
+            .draft(
+                Signer::Device("d-2".into()),
+                Action::AddDevice3(droppen_proto::chain::DeviceV3 {
+                    id: "d-3".into(),
+                    sign_key: d3.sign_public(),
+                    dh_key: d3.dh_public(),
+                    flags: Flags { host: false, admin: true },
+                }),
+                104,
+            )
+            .sign(d2.signing_key());
+        a.state.apply(&add_d3_by_d2, &mut clock).unwrap();
+        let remove_d2 = a
+            .state
+            .draft(Signer::Device("d-a".into()), Action::RemoveDevice3("d-2".into()), 105)
+            .sign(&a.admin.0);
+        a.state.apply(&remove_d2, &mut clock).unwrap();
+        assert_eq!(a.state.device_record("d-2").unwrap().status, DeviceStatus::Removed);
+        assert!(device_may_be_named(&a.state, "d-2"), "removed trusted adder keeps its name");
+        assert!(
+            device_may_be_named(&a.state, "d-3"),
+            "R3: device added by a later-removed trusted adder stays trusted by history"
+        );
+
         let store = Mutex::new(BTreeMap::from([
             ("m-2".to_string(), "Studio Mac".to_string()),
             ("m-3".to_string(), "Retired Studio".to_string()),
@@ -1194,6 +1221,7 @@ mod tests {
         let devices = vec![
             serde_json::json!({"id": "d-a", "ua_label": "Mac · Safari"}),
             serde_json::json!({"id": "d-2", "ua_label": "iPhone · Safari"}),
+            serde_json::json!({"id": "d-3", "ua_label": "iPad · Safari"}),
             serde_json::json!({"id": "m-2", "ua_label": "Mac · Chrome"}),
             serde_json::json!({"id": "m-3", "ua_label": "Linux · Chrome"}),
             serde_json::json!({"id": "d-pending", "ua_label": "Windows · Firefox"}),
@@ -1203,6 +1231,7 @@ mod tests {
         let got = store.lock().unwrap().clone();
         assert_eq!(got.get("d-a").map(String::as_str), Some("Mac · Safari"));
         assert_eq!(got.get("d-2").map(String::as_str), Some("iPhone · Safari"));
+        assert_eq!(got.get("d-3").map(String::as_str), Some("iPad · Safari"));
         assert_eq!(got.get("m-2").map(String::as_str), Some("Studio Mac"), "cached host name preserved, never overwritten by ua_label");
         assert_eq!(got.get("m-3").map(String::as_str), Some("Retired Studio"), "N1: stopped host (ran_ai=true) keeps its cached name across /v1/me polls");
         assert!(!got.contains_key("d-stale"), "stale browser entry rebuilt out so cache cannot wedge");

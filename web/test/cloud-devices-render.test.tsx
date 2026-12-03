@@ -63,7 +63,7 @@ import {
 import { HubShell } from "../src/features/cloud/hub-shell.js";
 import { signOut } from "../src/features/cloud/sign-out.js";
 import { hostNamesKey } from "../src/lib/hub/account-storage.js";
-import { HOST_NAMES_CHANNEL } from "../src/lib/hub/host-names.js";
+import { handleHostNameStorageEvent, HOST_NAMES_CHANNEL } from "../src/lib/hub/host-names.js";
 import { QueryClient } from "@tanstack/react-query";
 import { PendingPasskeyBanner } from "../src/features/cloud/passkey-join.js";
 import { DeviceRow, type DeviceRowView, type RowMenuItem, rowMenuItems } from "../src/features/cloud/device-row.js";
@@ -1836,6 +1836,15 @@ test("N2 transitive trust: devices approved or added by a self-activated recover
   await recTrusted.sync();
   const childTrusted = await hub.device("tok");
   await recTrusted.append(joinAction({ id: childTrusted.deviceId, signKey: childTrusted.keys.signPublic, dhKey: childTrusted.keys.dhPublic }, { host: false, admin: true }, recTrusted.chain!));
+  // R3: also verify historical trust after an adder is later removed (`a` adds `removedAdder`, `removedAdder` adds `childOfRemoved`, then `a` removes `removedAdder`).
+  const removedAdder = await hub.device("tok");
+  await a.sync();
+  await a.append(joinAction({ id: removedAdder.deviceId, signKey: removedAdder.keys.signPublic, dhKey: removedAdder.keys.dhPublic }, { host: false, admin: true }, a.chain!));
+  await removedAdder.sync();
+  const childOfRemoved = await hub.device("tok");
+  await removedAdder.append(joinAction({ id: childOfRemoved.deviceId, signKey: childOfRemoved.keys.signPublic, dhKey: childOfRemoved.keys.dhPublic }, { host: false, admin: true }, removedAdder.chain!));
+  await a.sync();
+  await a.append({ type: "removeDevice3", id: removedAdder.deviceId });
   await a.sync();
 
   assert.equal(mayNameDevice(a.chain, pkByThief.deviceId), false, "passkey joiner approved by self-activated admin stays untrusted");
@@ -1843,6 +1852,9 @@ test("N2 transitive trust: devices approved or added by a self-activated recover
   assert.equal(mayNameDevice(a.chain, evilHostId), false, "host added by self-activated admin stays untrusted");
   assert.equal(mayNameDevice(a.chain, recTrusted.deviceId), true, "recovery admin approved by genesis is trusted");
   assert.equal(mayNameDevice(a.chain, childTrusted.deviceId), true, "device added by genesis-approved recovery admin is transitively trusted");
+  assert.equal(a.chain?.deviceRecord(removedAdder.deviceId)?.status.type, "removed");
+  assert.equal(mayNameDevice(a.chain, removedAdder.deviceId), true, "removed trusted adder still keeps its name");
+  assert.equal(mayNameDevice(a.chain, childOfRemoved.deviceId), true, "R3: device added by a later-removed trusted adder stays trusted by history");
 
   const link = quietLink();
   meStore(a, link).view = {
@@ -1935,18 +1947,34 @@ test("M1, L1, N3 & N4: sign-out, wipe, and cross-tab BroadcastChannel seal host-
       shell.stop();
     }
 
-    // N3: a seal broadcast from another tab via BroadcastChannel seals this tab too.
+    // N3 + R2: a seal broadcast from another tab via BroadcastChannel seals this tab AND deletes any stray key written before the seal arrived.
     if (typeof BroadcastChannel === "function") {
       const otherTab = new BroadcastChannel(HOST_NAMES_CHANNEL);
       try {
+        backing.set(hostNamesKey(a.account), JSON.stringify({ "m-host1": "Raced Write" }));
         otherTab.postMessage({ type: "seal", account: a.account });
         await new Promise((resolve) => setTimeout(resolve, 25));
         assert.equal(isRememberedHostNamesSealed(a.account), true, "cross-tab BroadcastChannel seal reaches this tab");
+        assert.equal(backing.has(hostNamesKey(a.account)), false, "R2: BroadcastChannel seal deletes stray key written during sign-out race");
         assert.equal(rememberHostName(a.account, "m-host1", "New Name"), false, "writes blocked after cross-tab seal");
       } finally {
         otherTab.close();
       }
     }
+
+    // R2 + R3: `storage` event fallback seals on key removal (newValue === null) and deletes stray late writes while sealed (newValue !== null).
+    unsealRememberedHostNames(a.account);
+    assert.equal(rememberHostName(a.account, "m-host1", "Studio Mac"), true);
+    handleHostNameStorageEvent({ key: hostNamesKey(a.account), newValue: null });
+    assert.equal(isRememberedHostNamesSealed(a.account), true, "R3: storage removal event seals the account");
+    assert.equal(backing.has(hostNamesKey(a.account)), false, "R2: storage removal event deletes any raced key");
+    assert.equal(rememberHostName(a.account, "m-host1", "After Storage Seal"), false);
+
+    // Simulate another tab writing back into localStorage after this tab is already sealed: storage listener removes the stray key again.
+    const stray = JSON.stringify({ "m-host1": "Late Tab Write" });
+    backing.set(hostNamesKey(a.account), stray);
+    handleHostNameStorageEvent({ key: hostNamesKey(a.account), newValue: stray });
+    assert.equal(backing.has(hostNamesKey(a.account)), false, "R2: sealed tab removes stray key written by a racing tab on storage event");
 
     // Browser wipe (`account.wipe()`) also seals & clears its storage.
     unsealRememberedHostNames(a.account);
