@@ -1028,6 +1028,12 @@ impl AcpRuns {
     /// under the spawn gate, as no probe is; an agent that cannot be asked
     /// cannot run the session either, and its start is refused with why.
     ///
+    /// Returns `Ok(true)` when persisted cold picks may be applied, or
+    /// `Ok(false)` when the send carried **no** explicit picks, probed only
+    /// because persisted cold picks exist, and the probe failed — in that case
+    /// a warning is logged and the session still starts normally without
+    /// applying unchecked stored picks.
+    ///
     /// Not for a message to the session `session` while a process runs it
     /// that knows its options: they are what it is checked against, and a
     /// probe that failed would keep a working session from being sent to.
@@ -1037,23 +1043,35 @@ impl AcpRuns {
         session: Option<&str>,
         message: &Message,
         cold_picks: Option<(&droppen_provider::Picks, bool)>,
-    ) -> Result<(), InjectError> {
+    ) -> Result<bool, InjectError> {
         let running = session.and_then(|id| self.acp_handle(id)).filter(|handle| handle.takes_messages());
         if running.as_ref().is_some_and(|handle| handle.knows_options()) {
-            return Ok(());
+            return Ok(true);
         }
         // Turbo alone is checked against a flag, not against what the agent offers.
         let mode = message.permission.as_deref().is_some_and(|picked| !turbo::is(picked));
         let explicit_picks = message.model.is_some() || message.effort.is_some() || mode;
         let stored_picks = running.is_none() && cold_picks.is_some_and(|(picks, chat)| has_cold_picks(picks, chat));
         if (!explicit_picks && !stored_picks) || self.remembered(agent).is_some() {
-            return Ok(());
+            return Ok(true);
         }
         // One that is not configured is refused under the gate, as before.
-        let Some(agent) = AcpAgentRegistry::of(&self.host.paths).get(agent) else {
-            return Ok(());
+        let Some(agent_cfg) = AcpAgentRegistry::of(&self.host.paths).get(agent) else {
+            return Ok(true);
         };
-        self.acp_options(&agent).await.map(drop)
+        match self.acp_options(&agent_cfg).await {
+            Ok(_) => Ok(true),
+            Err(error) if !explicit_picks => {
+                tracing::warn!(
+                    agent = %agent_cfg.id,
+                    session = session.unwrap_or(""),
+                    %error,
+                    "ACP option probe failed during cold reopen with stored-only picks; skipping stored picks and starting normally"
+                );
+                Ok(false)
+            }
+            Err(error) => Err(error),
+        }
     }
 
     /// Refuse `message`'s picks that the agent does not offer
@@ -1318,7 +1336,7 @@ impl AcpRuns {
     /// send.
     pub(crate) async fn acp_start(self: &Arc<Self>, gate: &SpawnGate, agent: &str, cwd: &str, text: &str, options: &SendOptions) -> Result<String, InjectError> {
         let message = message(text, options);
-        self.learn_offer(agent, None, &message, None).await?;
+        let _ = self.learn_offer(agent, None, &message, None).await?;
         // The agent is read under the gate, which its removal holds too
         // ([`AcpRuns::remove_acp_agent`]).
         let mut permit = gate.permit().await;
@@ -1353,7 +1371,8 @@ impl AcpRuns {
             .await
             .ok_or_else(|| InjectError::message("ACP session not found"))?;
         let mut message = message(text, options);
-        self.learn_offer(&agent_id, Some(id), &message, Some((&options.picks, options.chat)))
+        let apply_stored = self
+            .learn_offer(&agent_id, Some(id), &message, Some((&options.picks, options.chat)))
             .await?;
         let mut permit = gate.permit().await;
         let agent = AcpAgentRegistry::of(&self.host.paths)
@@ -1402,22 +1421,25 @@ impl AcpRuns {
             return delivery.taken(&name).await;
         }
         // Cold reopen: first fill safe settings this send left open from the
-        // session's persisted picks (checking each against the target model's
-        // own ladder via `check_choice` + `check_switched_effort`, never
-        // clamping, and never restoring Turbo/dangerous modes); then validate
-        // the merged message with `check_picks` so any explicit effort on this
-        // send is checked against the restored target model rather than the
-        // agent's default model.
-        apply_cold_picks(
-            &agent,
-            &offered,
-            &available,
-            modes.as_ref(),
-            known,
-            &options.picks,
-            options.chat,
-            &mut message,
-        );
+        // session's persisted picks (unless the probe failed on a stored-only
+        // send, in which case we skip unchecked stored picks and proceed),
+        // checking each against the target model's own ladder via
+        // `check_choice` + `check_switched_effort`, never clamping, and never
+        // restoring Turbo/dangerous modes; then validate the merged message
+        // with `check_picks` so any explicit effort on this send is checked
+        // against the restored target model rather than the agent's default.
+        if apply_stored {
+            apply_cold_picks(
+                &agent,
+                &offered,
+                &available,
+                modes.as_ref(),
+                known,
+                &options.picks,
+                options.chat,
+                &mut message,
+            );
+        }
         self.check_picks(&agent, &offered, &available, modes.as_ref(), known, &message)?;
         let (starting, delivery) = self.acp_starting(&agent, id, message);
         let turbo = starting.handle.wants_turbo();
@@ -3628,5 +3650,106 @@ mod tests {
         if let Some(stopping) = live2.request_stop() {
             let _ = stopping.await;
         }
+    }
+
+    /// When a cold ACP send carries NO explicit picks and `learn_offer` probes
+    /// only because persisted cold picks exist, a probe failure must log a
+    /// warning, skip the unchecked stored picks, and still start the session
+    /// normally — while a send with explicit picks still fails loudly on probe
+    /// failure.
+    #[tokio::test]
+    async fn cold_acp_reopen_with_stored_only_picks_proceeds_when_probe_fails() {
+        let home = tempfile::tempdir().expect("tempdir");
+        let dir = home.path().join("workspace");
+        std::fs::create_dir_all(&dir).expect("workspace");
+        let state = acp_alone(home.path());
+        let runs = acp_of(&state);
+        let gate = state.providers.gate();
+
+        let bin_dir = home.path().join("bin");
+        std::fs::create_dir_all(&bin_dir).expect("bin dir");
+        let fail_once = home.path().join("fail-next-probe");
+        let fake_agent = bin_dir.join("fake-agent");
+        std::fs::write(&fake_agent, include_str!("../../droppen-server/tests/support/fake_acp_agent.py"))
+            .expect("fake agent");
+        let wrapper_bin = bin_dir.join("flaky-acp");
+        let wrapper = format!(
+            "#!/bin/sh\nif [ -f \"{}\" ]; then rm -f \"{}\"; echo 'probe failed intentionally' >&2; exit 1; fi\nexec \"{}\" \"$@\"\n",
+            fail_once.display(),
+            fail_once.display(),
+            fake_agent.display(),
+        );
+        std::fs::write(&wrapper_bin, wrapper).expect("write wrapper");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&fake_agent, std::fs::Permissions::from_mode(0o755)).expect("chmod fake");
+            std::fs::set_permissions(&wrapper_bin, std::fs::Permissions::from_mode(0o755)).expect("chmod wrapper");
+        }
+        let patch = crate::agents::AcpAgentUpdate {
+            name: Some("Flaky".into()).into(),
+            command: Some(wrapper_bin.to_string_lossy().into_owned()).into(),
+            args: Some(vec!["--acp".into(), "--stdio".into()]).into(),
+            env: Some("FAKE_AGENT_VARIANTS=1\nFAKE_AGENT_EFFORTS=openrouter:vendor/big=low/high".into()).into(),
+        };
+        AcpAgentRegistry::of(&state.paths).update("flaky", &patch).expect("configure flaky");
+
+        // 1. Start session normally on `openrouter:vendor/big`, then stop resident and clear cache.
+        let start_opts = SendOptions {
+            model: Some("openrouter:vendor/big".into()),
+            ..SendOptions::default()
+        };
+        let id = runs
+            .acp_start(gate, "flaky", &dir.to_string_lossy(), "hello", &start_opts)
+            .await
+            .expect("initial start");
+        until("first turn idle", || runs.acp_handle(&id).is_some_and(|h| !h.busy())).await;
+        if let Some(stopping) = runs.acp_handle(&id).expect("handle").request_stop() {
+            let _ = stopping.await;
+        }
+        until("resident gone", || runs.acp_handle(&id).is_none_or(|h| !h.alive())).await;
+        runs.forget_acp_options("flaky");
+
+        // 2. Arm a 1-shot probe failure and send a flag-less message carrying ONLY stored picks:
+        //    probe fails, stored picks are skipped, and the message still delivers cleanly!
+        std::fs::write(&fail_once, "1").expect("arm fail_once");
+        let stored_only = SendOptions {
+            picks: droppen_provider::Picks {
+                model: Some("openrouter:vendor/big".into()),
+                effort: Some("high".into()),
+                permission: None,
+            },
+            ..SendOptions::default()
+        };
+        runs.acp_send(gate, &id, "stored-only follow-up", &stored_only)
+            .await
+            .expect("stored-only cold send must still succeed when probe fails");
+        until("reopened turn idle", || runs.acp_handle(&id).is_some_and(|h| !h.busy())).await;
+        let live = runs.acp_handle(&id).expect("live handle");
+        assert_eq!(
+            option_for(&live.options(), category::MODEL).and_then(|o| o.current_value.as_deref()),
+            Some("fake:small"),
+            "skipped stored picks must leave session on agent default rather than applying unchecked picks"
+        );
+        if let Some(stopping) = live.request_stop() {
+            let _ = stopping.await;
+        }
+        until("resident gone again", || runs.acp_handle(&id).is_none_or(|h| !h.alive())).await;
+        runs.forget_acp_options("flaky");
+
+        // 3. Arm a 1-shot probe failure and send an EXPLICIT pick: must still fail loudly.
+        std::fs::write(&fail_once, "1").expect("arm fail_once");
+        let explicit = SendOptions {
+            model: Some("openrouter:vendor/big".into()),
+            ..SendOptions::default()
+        };
+        let err = runs
+            .acp_send(gate, &id, "explicit pick with failing probe", &explicit)
+            .await
+            .expect_err("explicit pick must still fail when probe fails");
+        assert!(
+            err.to_string().contains("probe failed intentionally") || err.to_string().contains("Flaky"),
+            "unexpected probe failure error: {err}"
+        );
     }
 }
