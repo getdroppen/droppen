@@ -350,3 +350,63 @@ test("an empty row at the edge is passed over for the one below it", () => {
   ]);
   assert.equal(rowStartAtTop(view), 680);
 });
+
+test("rowStartAtTop binary-searches tall stacks in O(log N) layout reads", () => {
+  let rectReads = 0;
+  const rows = Array.from({ length: 800 }, (_, i) => {
+    const top = -39_000 + i * 50;
+    return {
+      getClientRects: () => [{}],
+      getBoundingClientRect: () => {
+        rectReads++;
+        return { top, bottom: top + 50, height: 50 };
+      },
+    };
+  });
+  // Row 781 spans [-39000 + 39050 = 50, 100]; row 782 spans [100, 150]; edge at 120 cuts row 782 by 20px.
+  const view = {
+    scrollTop: 39_120,
+    getBoundingClientRect: () => ({ top: 120 }),
+    querySelectorAll: () => rows,
+  };
+  assert.equal(rowStartAtTop(view), 39_100);
+  assert.ok(rectReads <= 20, `expected O(log N) rect reads on 800 rows, got ${rectReads}`);
+});
+
+test("rowStartAtTop matches linear scan across collapsed runs and boundary shapes", () => {
+  const linearReference = (edge: number, scrollTop: number, rows: { top: number; height: number }[]): number | null => {
+    for (const row of rows) {
+      if (row.height <= 0) continue;
+      if (row.top + row.height <= edge) continue;
+      const cut = edge - row.top;
+      return cut >= 1 ? Math.max(0, scrollTop - cut) : null;
+    }
+    return null;
+  };
+  const cases: { name: string; edge: number; scrollTop: number; rows: { top: number; height: number }[] }[] = [
+    { name: "empty list", edge: 100, scrollTop: 0, rows: [] },
+    { name: "all collapsed", edge: 100, scrollTop: 500, rows: Array.from({ length: 20 }, () => ({ top: 0, height: 0 })) },
+    { name: "all above edge", edge: 100, scrollTop: 500, rows: [{ top: -200, height: 50 }, { top: -150, height: 50 }] },
+    { name: "first row below edge", edge: 100, scrollTop: 500, rows: [{ top: 100, height: 40 }, { top: 140, height: 40 }] },
+    { name: "first row cut", edge: 100, scrollTop: 500, rows: [{ top: 80, height: 40 }, { top: 120, height: 40 }] },
+    { name: "last row cut after collapsed tail", edge: 100, scrollTop: 500, rows: [{ top: 0, height: 40 }, { top: 0, height: 0 }, { top: 0, height: 0 }, { top: 75, height: 60 }, { top: 0, height: 0 }] },
+    {
+      name: "interspersed collapsed StepGroups around the viewport edge",
+      edge: 120,
+      scrollTop: 5000,
+      rows: Array.from({ length: 120 }, (_, i) => {
+        // Every 3rd..8th row inside a 10-row group simulates collapsed <details> items reporting {top:0, height:0}
+        if (i % 10 >= 2 && i % 10 <= 7) return { top: 0, height: 0 };
+        const top = -2000 + i * 25;
+        return { top, height: 40 };
+      }),
+    },
+  ];
+  for (const tc of cases) {
+    assert.equal(
+      rowStartAtTop(stack(tc.edge, tc.scrollTop, tc.rows)),
+      linearReference(tc.edge, tc.scrollTop, tc.rows),
+      tc.name,
+    );
+  }
+});

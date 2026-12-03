@@ -19,7 +19,7 @@ import { CommandChip, CompactDivider, ModelFallbackNotice, modelFallbackOf, Synt
 import { crossSessionOf, droppenNoticeOf, receiptEventOf } from "@/features/sessions/cross-session";
 import { PeerMessageRow, PeerReceiptLine } from "@/features/sessions/peer-message";
 import { OPEN_FOLD_EVENT } from "@/features/sessions/session-search";
-import { countSteps, foldClassOf, modelOf, pairToolResults } from "@/features/sessions/transcript-groups";
+import { countSteps, foldClassOf, modelOf, pairToolResults, sameExternalResults } from "@/features/sessions/transcript-groups";
 import { cn } from "@/lib/cn";
 import { useApi, useMachine } from "@/lib/machines/context";
 import { mq } from "@/lib/machines/query";
@@ -65,10 +65,13 @@ export const StepGroup = memo(function StepGroup({
   items,
   base,
   live = false,
+  externalResults,
 }: {
   items: TranscriptItem[];
   base: number;
   live?: boolean;
+  /** Tool results that landed outside `items`, keyed by `toolUseId`. */
+  externalResults?: ReadonlyMap<string, TranscriptItem>;
 }) {
   const { t } = useTranslation();
   const inBubble = useContext(InBubbleContext);
@@ -89,7 +92,6 @@ export const StepGroup = memo(function StepGroup({
     el.addEventListener(OPEN_FOLD_EVENT, onOpenFold);
     return () => el.removeEventListener(OPEN_FOLD_EVENT, onOpenFold);
   }, []);
-  const parentPairing = useContext(PairingContext);
   const groupPairing = useMemo(() => pairToolResults(items), [items]);
   const counts = new Map<string, number>();
   // The same rule the fold threshold used, so a group can no longer collapse on
@@ -110,7 +112,7 @@ export const StepGroup = memo(function StepGroup({
     recordTs(item.timestamp);
     if (item.kind === "tool_use") {
       const result = item.toolUseId
-        ? (groupPairing.resultFor.get(item.toolUseId) ?? parentPairing.resultFor.get(item.toolUseId))
+        ? (groupPairing.resultFor.get(item.toolUseId) ?? externalResults?.get(item.toolUseId))
         : undefined;
       recordTs(result?.timestamp);
       const status = classifyToolStatus(item, result, false);
@@ -226,7 +228,8 @@ export const StepGroup = memo(function StepGroup({
   prev.base === next.base &&
   prev.live === next.live &&
   prev.items.length === next.items.length &&
-  prev.items.every((item, i) => item === next.items[i]),
+  prev.items.every((item, i) => item === next.items[i]) &&
+  sameExternalResults(prev.externalResults, next.externalResults),
 );
 
 /**

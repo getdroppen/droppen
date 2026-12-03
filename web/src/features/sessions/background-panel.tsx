@@ -1,5 +1,5 @@
 import { CaretRightIcon, CircleNotchIcon, SquareIcon } from "@phosphor-icons/react";
-import { useState } from "react";
+import { useState, type Ref } from "react";
 import { useTranslation } from "react-i18next";
 import { useInterval } from "usehooks-ts";
 import { LiveDot } from "@/components/live-dot";
@@ -99,6 +99,7 @@ export function BackgroundTaskPanel({
   now,
   onStop,
   stopping,
+  panelRef,
 }: {
   panel: BackgroundPanel | null;
   now?: number;
@@ -111,6 +112,8 @@ export function BackgroundTaskPanel({
   onStop?: (subtask: LiveSubtask) => void;
   /** The `taskId`s with a stop already in flight. */
   stopping?: ReadonlySet<string>;
+  /** Ref attached directly to the sticky root so the transcript scroller can observe height changes. */
+  panelRef?: Ref<HTMLDivElement>;
 }) {
   const { t } = useTranslation();
   const [, setTick] = useState(0);
@@ -144,7 +147,7 @@ export function BackgroundTaskPanel({
     // whole effect. The padding is on the wrapper and made click-through, so
     // the gap either side of the card does not swallow clicks on the messages
     // scrolling behind it.
-    <div className="pointer-events-none sticky top-0 z-20 px-2 py-2">
+    <div ref={panelRef} className="pointer-events-none sticky top-0 z-20 px-2 py-2">
       <div className="pointer-events-auto overflow-hidden border border-border-strong bg-bg">
         {foldable && (
           // The summary is the fold control rather than sitting beside one: on

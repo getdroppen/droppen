@@ -37,6 +37,8 @@ export function seedDeliveryPreview(key: string, entry: DeliveryPreview): void {
   store.change({ type: "start", entry });
 }
 
+const EMPTY_PREVIEWS: DeliveryPreview[] = [];
+
 /**
  * Session identity, not component lifetime, owns an unconfirmed display
  * receipt: `key` is the session's `sessionKey` (machine included).
@@ -49,8 +51,18 @@ export function useDeliveryPreviews(key: string, frame: DeliveryFrame, enabled: 
     return existing;
   }, [key]);
   const state = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot);
-  const current = useMemo(() => enabled ? reconcileDeliveries(state, frame) : state,
-    [state, enabled, frame.items, frame.queue, frame.startIndex, frame.totalItems, frame.receipts, frame.adoptQueue]);
+  const previews = useMemo(() => {
+    if (!enabled) return EMPTY_PREVIEWS;
+    if (state.entries.length === 0 && state.claimed.length === 0 && frame.queue.length === 0) return EMPTY_PREVIEWS;
+    // Reading `store.total()` outside the subscribed snapshot is intentional:
+    // `seenTotal` is only used inside `reconcileDeliveries` as the `after`
+    // watermark for newly adopted queue rows (never rendered directly), only
+    // advances on `frame.totalItems` (already in this memo's deps), and matches
+    // the previous frame's `state.total` before `useLayoutEffect` publishes.
+    const current = reconcileDeliveries({ ...state, total: store.total() }, frame);
+    const visible = visibleDeliveries(current, frame.queue);
+    return visible.length > 0 ? visible : EMPTY_PREVIEWS;
+  }, [store, state, enabled, frame.items, frame.queue, frame.startIndex, frame.totalItems, frame.receipts, frame.adoptQueue]);
   // Derive before rendering, commit before paint. Publishing during render would
   // update another pane while React was still rendering this one.
   useLayoutEffect(() => { if (enabled) store.reconcile(frame); },
@@ -58,7 +70,7 @@ export function useDeliveryPreviews(key: string, frame: DeliveryFrame, enabled: 
   const change = (action: DeliveryAction) => {
     if (enabled) store.change(action);
   };
-  return { previews: enabled ? visibleDeliveries(current, frame.queue) : [], change };
+  return { previews, change };
 }
 
 /**

@@ -1,0 +1,1069 @@
+// Regression tests for streaming commit, memoization, and forced-reflow fixes:
+// 1. One React commit per streaming delta (no DeliveryStore second commit)
+// 2. lastContentBottom skipped while pinned=true, still active when unpinned
+// 3. state frames skip the stick-to-bottom layout effect unless sticky panel changes
+// 4. StepGroup skips re-renders on unrelated PairingContext changes and updates on externalResults changes
+// 5. TranscriptBubble skips re-renders on historical bubbles and updates on live flip / cross-run results
+// 6. Closed search skips idle DOM/CSS.highlights work while open search paints and clears
+// 7. Stick-to-bottom (including BackgroundTaskPanel resize), prepend anchoring, and search fold-open keep working
+//
+// `import * as React` because `web/test` sits outside tsconfig's `include`.
+import * as React from "react";
+import assert from "node:assert/strict";
+import test from "node:test";
+import { installLiveDom, propsOf } from "./live-dom.js";
+import { transcriptItem as item } from "./session-fixtures.js";
+
+const container = installLiveDom({ act: true });
+(globalThis as Record<symbol, unknown>)[Symbol.for("undici.globalOrigin.1")] = new URL("http://device.test");
+
+class InspectableResizeObserver {
+  static instances = new Set<InspectableResizeObserver>();
+  observed = new Set<Element>();
+  unobserved: Element[] = [];
+  constructor(readonly cb: ResizeObserverCallback) {
+    InspectableResizeObserver.instances.add(this);
+  }
+  observe(el: Element) {
+    this.observed.add(el);
+  }
+  unobserve(el: Element) {
+    this.observed.delete(el);
+    this.unobserved.push(el);
+  }
+  disconnect() {
+    this.observed.clear();
+    InspectableResizeObserver.instances.delete(this);
+  }
+  trigger(el: Element) {
+    if (!this.observed.has(el)) return;
+    this.cb([{ target: el } as ResizeObserverEntry], this as unknown as ResizeObserver);
+  }
+}
+(globalThis as Record<string, unknown>).ResizeObserver = InspectableResizeObserver;
+(window as unknown as { Range: { prototype: Record<string, unknown> } }).Range.prototype.getBoundingClientRect ??= () => ({
+  top: 0, bottom: 20, left: 0, right: 80, width: 80, height: 20, x: 0, y: 0, toJSON() {},
+});
+
+const i18next = (await import("i18next")).default;
+const { initReactI18next } = await import("react-i18next");
+await i18next.use(initReactI18next).init({
+  lng: "en",
+  resources: {},
+  keySeparator: false,
+  nsSeparator: false,
+  interpolation: { escapeValue: false },
+});
+
+const { createRoot } = await import("react-dom/client");
+const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
+const router = await import("@tanstack/react-router");
+const { GlobalFeedProvider } = await import("../src/app/global-feed.js");
+const { MachineProvider } = await import("../src/lib/machines/context.js");
+const { LOCAL } = await import("../src/lib/machines/key.js");
+const registry = await import("../src/lib/machines/registry.js");
+const { constantStore } = await import("../src/lib/machines/store.js");
+const { SessionDetail } = await import("../src/features/sessions/session-detail.js");
+const { OPEN_FOLD_EVENT } = await import("../src/features/sessions/session-search.js");
+const { PairingContext } = await import("../src/features/sessions/transcript-context.js");
+const { externalResultsForGroup, pairToolResults } = await import("../src/features/sessions/transcript-groups.js");
+const { StepGroup } = await import("../src/features/sessions/transcript-rows.js");
+
+class FakeSocket {
+  readyState = 0;
+  binaryType = "blob";
+  sent: Record<string, unknown>[] = [];
+  onopen: ((e: unknown) => void) | null = null;
+  onmessage: ((e: { data: unknown }) => void) | null = null;
+  onclose: ((e: unknown) => void) | null = null;
+  constructor(readonly url: string) {}
+  send(data: string) {
+    this.sent.push(JSON.parse(data) as Record<string, unknown>);
+  }
+  close() {
+    this.readyState = 3;
+    this.onclose?.({});
+  }
+  open() {
+    this.readyState = 1;
+    this.onopen?.({});
+  }
+  frame(v: unknown) {
+    this.onmessage?.({ data: JSON.stringify(v) });
+  }
+}
+
+const sockets: FakeSocket[] = [];
+let transcriptStyle: "flat" | "bubble" = "flat";
+let historyResponse: Record<string, unknown> | null = null;
+let searchResponse: Record<string, unknown> | null = null;
+
+const transport = {
+  fetch: async (req: Request) => {
+    const path = new URL(req.url).pathname;
+    if (path.endsWith("/history") && historyResponse) {
+      return Response.json(historyResponse);
+    }
+    if (path.endsWith("/search") && searchResponse) {
+      return Response.json(searchResponse);
+    }
+    const answers: Record<string, unknown> = {
+      "/api/prefs": {
+        composerSend: "enter",
+        sessionGrouping: "flat",
+        transcriptStyle,
+        fontSize: "default",
+        language: "en",
+        renderMath: true,
+        renderDiagrams: true,
+      },
+      "/api/composer-prefs": { defaults: {}, sessions: {} },
+      "/api/models": {
+        models: [{ id: "model-a", label: "Model A", efforts: ["low", "high"], defaultEffort: "high" }],
+        source: "cache",
+      },
+      "/api/accounts": { accounts: [], defaultAccountId: null, defaultCodexAccountId: null },
+      "/api/stats/quota": { accounts: [], claude: null, codex: null },
+      "/api/acp-agents": { agents: [] },
+    };
+    const v = answers[path];
+    return v === undefined ? Response.json({ error: "not found" }, { status: 404 }) : Response.json(v);
+  },
+  socketUrl: async (p: string) => p,
+  openSocket: (url: string) => {
+    const s = new FakeSocket(url);
+    sockets.push(s);
+    return s;
+  },
+};
+
+registry.openMachine(
+  LOCAL,
+  transport as never,
+  {
+    info: constantStore({ key: LOCAL, name: "local", state: "online" as const, since: 0, canManage: true, live: "live" as const }),
+    ensureLive: () => undefined,
+    hold: () => () => undefined,
+    dispose: () => undefined,
+  },
+);
+
+function summaryOf(id: string, working: boolean, sizeBytes: number, updatedAt: string) {
+  return {
+    source: "claude",
+    id,
+    title: "Streaming regression session",
+    cwd: "/home/demo/project",
+    filePath: "/x.jsonl",
+    gitBranch: "main",
+    repoKey: null,
+    createdAt: "2026-12-01T00:00:00Z",
+    updatedAt,
+    sizeBytes,
+    scope: "owned",
+    status: working ? "running" : "idle",
+    activity: working ? "working" : "idle",
+    attentionAt: null,
+    unread: false,
+    unreadCount: 0,
+    resident: working
+      ? { phase: "working", queued: 0, queuedMessages: [], background: 0, tasks: [], awaitingBackground: false, stalled: false, turnStartedAt: "2026-12-01T00:00:00Z" }
+      : null,
+    claudeRoot: "managed",
+  };
+}
+
+function makeTurn(turn: number) {
+  const t0 = Date.parse("2026-12-01T00:00:00Z") + turn * 20_000;
+  const ts = (s: number) => new Date(t0 + s * 1000).toISOString();
+  return [
+    item({ role: "user", kind: "text", text: `User prompt ${turn}`, timestamp: ts(0) }),
+    item({ role: "assistant", kind: "thinking", text: `Thought ${turn}`, timestamp: ts(1) }),
+    item({ role: "assistant", kind: "tool_use", toolName: "Read", toolUseId: `t-${turn}-1`, text: "a.ts", timestamp: ts(2) }),
+    item({ role: "user", kind: "tool_result", resultOf: `t-${turn}-1`, text: "ok", timestamp: ts(3) }),
+    item({ role: "assistant", kind: "tool_use", toolName: "Bash", toolUseId: `t-${turn}-2`, text: "$ test", timestamp: ts(4) }),
+    item({ role: "user", kind: "tool_result", resultOf: `t-${turn}-2`, text: "pass", timestamp: ts(5) }),
+    item({ role: "assistant", kind: "text", text: `Answer ${turn} finished.`, timestamp: ts(6) }),
+  ];
+}
+
+async function mountSession(sessionId: string, style: "flat" | "bubble", initialItems: ReturnType<typeof item>[], startIndex = 0) {
+  transcriptStyle = style;
+  const host = document.createElement("div");
+  container.appendChild(host);
+  const commits: number[] = [];
+  const Profiled = () => (
+    <React.Profiler id="sd" onRender={(_id, _phase, dur) => commits.push(dur)}>
+      <SessionDetail />
+    </React.Profiler>
+  );
+  const rootRoute = router.createRootRoute({ component: () => <router.Outlet /> });
+  const detailRoute = router.createRoute({ getParentRoute: () => rootRoute, path: "sessions/$source/$id", component: Profiled });
+  const listRoute = router.createRoute({ getParentRoute: () => rootRoute, path: "sessions", component: () => null });
+  const rtr = router.createRouter({
+    routeTree: rootRoute.addChildren([detailRoute, listRoute]),
+    history: router.createMemoryHistory({ initialEntries: [`/sessions/claude/${sessionId}`] }),
+  });
+  await rtr.load();
+  const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const page = createRoot(host);
+  await React.act(async () => {
+    page.render(
+      <QueryClientProvider client={qc}>
+        <MachineProvider machine={LOCAL}>
+          <GlobalFeedProvider>
+            <router.RouterProvider router={rtr} />
+          </GlobalFeedProvider>
+        </MachineProvider>
+      </QueryClientProvider>,
+    );
+    await new Promise((r) => setTimeout(r, 40));
+  });
+  const mux = [...sockets].reverse().find((s) => s.url.includes("/api/events"))!;
+  if (mux.readyState === 0) {
+    await React.act(async () => {
+      mux.open();
+      mux.frame({ type: "hello" });
+      await new Promise((r) => setTimeout(r, 40));
+    });
+  }
+  for (let w = 0; w < 20; w++) {
+    if (mux.sent.some((m) => m.type === "sub" && Array.isArray(m.feeds) && (m.feeds as { id: string }[]).some((f) => f.id === sessionId))) break;
+    await React.act(async () => void (await new Promise((r) => setTimeout(r, 20))));
+  }
+  const subMsg = [...mux.sent].reverse().find((m) => m.type === "sub" && Array.isArray(m.feeds) && (m.feeds as { id: string }[]).some((f) => f.id === sessionId));
+  const subId = (subMsg?.feeds as { id: string; sub: number }[]).find((f) => f.id === sessionId)!.sub;
+  const sig = `live:${sessionId}`;
+  await React.act(async () => {
+    mux.frame({
+      sub: subId,
+      type: "snapshot",
+      sig,
+      summary: summaryOf(sessionId, true, 10_000, "2026-12-01T00:10:00Z"),
+      startIndex,
+      endIndex: startIndex + initialItems.length,
+      totalItems: startIndex + initialItems.length,
+      items: initialItems,
+      prefixFp: "fp-0",
+      hasMoreBefore: startIndex > 0,
+      canSend: true,
+      sendBlockReason: null,
+      cliChoice: { model: "model-a", effort: "high", permission: "auto", at: "2026-12-01T00:10:00Z" },
+      injection: null,
+      contextTokens: 1000,
+      contextWindow: 200_000,
+      claudeRoot: "managed",
+      account: null,
+      rotation: null,
+      receipts: [],
+      questions: [],
+    });
+    await new Promise((r) => setTimeout(r, 40));
+  });
+  return {
+    host,
+    mux,
+    subId,
+    sig,
+    commits,
+    unmount: async () => {
+      await React.act(async () => page.unmount());
+      host.remove();
+    },
+  };
+}
+
+test("StepGroup does not re-render when PairingContext changes on unrelated deltas", async (t) => {
+  const host = document.createElement("div");
+  container.appendChild(host);
+  const page = createRoot(host);
+  t.after(async () => {
+    await React.act(async () => page.unmount());
+    host.remove();
+  });
+
+  const groupItems = [
+    item({ kind: "thinking", text: "step 1", timestamp: "2026-12-01T00:00:00Z" }),
+    item({ kind: "tool_use", toolName: "Read", toolUseId: "g-1", text: "a.ts", timestamp: "2026-12-01T00:00:01Z" }),
+    item({ role: "user", kind: "tool_result", resultOf: "g-1", text: "ok", timestamp: "2026-12-01T00:00:02Z" }),
+    item({ kind: "tool_use", toolName: "Bash", toolUseId: "g-2", text: "$ test", timestamp: "2026-12-01T00:00:03Z" }),
+    item({ role: "user", kind: "tool_result", resultOf: "g-2", text: "ok", timestamp: "2026-12-01T00:00:04Z" }),
+  ];
+
+  let groupRenders = 0;
+  let updatePairing: ((next: ReturnType<typeof pairToolResults>) => void) | null = null;
+  const MemoProfilerBoundary = React.memo(function MemoProfilerBoundary() {
+    return (
+      <React.Profiler id="sg" onRender={() => { groupRenders++; }}>
+        <StepGroup items={groupItems} base={0} />
+      </React.Profiler>
+    );
+  });
+  function Harness() {
+    const [pairing, setPairing] = React.useState(() => pairToolResults(groupItems));
+    updatePairing = setPairing;
+    return (
+      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+        <PairingContext.Provider value={pairing}>
+          <MemoProfilerBoundary />
+        </PairingContext.Provider>
+      </QueryClientProvider>
+    );
+  }
+
+  await React.act(async () => {
+    page.render(<Harness />);
+  });
+  const afterMount = groupRenders;
+  assert.equal(afterMount, 1, "initial mount renders StepGroup once");
+  await React.act(async () => {
+    updatePairing?.(pairToolResults([...groupItems, item({ role: "assistant", kind: "text", text: "later delta 1" })]));
+  });
+  await React.act(async () => {
+    updatePairing?.(
+      pairToolResults([
+        ...groupItems,
+        item({ role: "assistant", kind: "text", text: "later delta 1" }),
+        item({ role: "assistant", kind: "text", text: "later delta 2" }),
+      ]),
+    );
+  });
+  assert.equal(groupRenders, afterMount, "StepGroup memo must hold across PairingContext identity churn");
+});
+
+test("StepGroup re-renders and updates its summary when externalResults changes", async (t) => {
+  const host = document.createElement("div");
+  container.appendChild(host);
+  const page = createRoot(host);
+  t.after(async () => {
+    await React.act(async () => page.unmount());
+    host.remove();
+  });
+
+  const groupItems = [
+    item({ kind: "thinking", text: "step 1", timestamp: "2026-12-01T00:00:00Z" }),
+    item({ kind: "tool_use", toolName: "Read", toolUseId: "ext-1", text: "a.ts", timestamp: "2026-12-01T00:00:01Z" }),
+    item({ role: "user", kind: "tool_result", resultOf: "ext-1", text: "ok", timestamp: "2026-12-01T00:00:02Z" }),
+    item({ kind: "tool_use", toolName: "Bash", toolUseId: "ext-2", text: "$ test", timestamp: "2026-12-01T00:00:03Z" }),
+  ];
+  const failedOutside = item({
+    role: "user",
+    kind: "tool_result",
+    resultOf: "ext-2",
+    text: "Exit code: 1",
+    isError: true,
+    timestamp: "2026-12-01T00:00:05Z",
+  });
+
+  let renders = 0;
+  let setExternal: ((m: ReadonlyMap<string, ReturnType<typeof item>> | undefined) => void) | null = null;
+  function Harness() {
+    const [ext, setExt] = React.useState<ReadonlyMap<string, ReturnType<typeof item>> | undefined>(undefined);
+    setExternal = setExt;
+    return (
+      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+        <React.Profiler id="sg-ext" onRender={() => { renders++; }}>
+          <StepGroup items={groupItems} base={0} externalResults={ext} />
+        </React.Profiler>
+      </QueryClientProvider>
+    );
+  }
+
+  await React.act(async () => {
+    page.render(<Harness />);
+  });
+  const summary = () => host.querySelector("details[data-step-group] > summary")?.textContent ?? "";
+  assert.doesNotMatch(summary(), /1 failed/, "initially has no failed badge before external result arrives");
+  const afterInitial = renders;
+
+  const pairing = pairToolResults([...groupItems, failedOutside]);
+  await React.act(async () => {
+    setExternal?.(externalResultsForGroup(groupItems, pairing));
+  });
+  assert.ok(renders > afterInitial, "StepGroup re-renders when externalResults changes");
+  assert.match(summary(), /1 failed/, "summary updates to display the out-of-group failed result");
+  assert.match(summary(), /5\.0s/, "summary updates to include the out-of-group result duration");
+});
+
+test("streaming deltas commit once, skip lastContentBottom while pinned, and state frames skip stick-to-bottom layoutEffect", async (t) => {
+  const initial = [...makeTurn(0), ...makeTurn(1), ...makeTurn(2)];
+  const sessionId = "90000000-0000-0000-0000-000000000001";
+  const view = await mountSession(sessionId, "flat", initial, 0);
+  t.after(view.unmount);
+
+  const scroller = view.host.querySelector<HTMLElement>(".transcript-scroll")!;
+  assert.ok(scroller, "transcript scroller is mounted");
+
+  // Mock layout box past LANDING_MS so only steady-state behavior is measured.
+  let scrollHeight = 5000;
+  let scrollTop = 4200;
+  let scrollTopWrites = 0;
+  let qsaDataTi = 0;
+  Object.defineProperty(scroller, "scrollHeight", { get: () => scrollHeight, configurable: true });
+  Object.defineProperty(scroller, "clientHeight", { get: () => 800, configurable: true });
+  Object.defineProperty(scroller, "scrollTop", {
+    get: () => scrollTop,
+    set: (v: number) => {
+      scrollTopWrites++;
+      scrollTop = v;
+    },
+    configurable: true,
+  });
+  const origQsa = scroller.querySelectorAll.bind(scroller);
+  scroller.querySelectorAll = ((sel: string) => {
+    if (sel === "[data-ti]") qsaDataTi++;
+    return origQsa(sel);
+  }) as typeof scroller.querySelectorAll;
+
+  // Wait past LANDING_MS (1200ms) so rowStartAtTop landing window has ended.
+  await React.act(async () => void (await new Promise((r) => setTimeout(r, 1250))));
+
+  // 1. Five streaming deltas while pinned=true: exactly 1 commit each, 0 lastContentBottom DOM queries, stick-to-bottom active.
+  view.commits.length = 0;
+  qsaDataTi = 0;
+  scrollTopWrites = 0;
+  let endIndex = initial.length;
+  for (let i = 0; i < 5; i++) {
+    scrollHeight += 80;
+    await React.act(async () => {
+      view.mux.frame({
+        sub: view.subId,
+        type: "delta",
+        sig: view.sig,
+        fromIndex: endIndex,
+        endIndex: endIndex + 1,
+        totalItems: endIndex + 1,
+        items: [item({ role: "assistant", kind: "text", text: `Stream line ${i}`, timestamp: `2026-12-01T00:11:0${i}Z` })],
+        prefixFp: "fp-0",
+      });
+    });
+    endIndex++;
+  }
+  assert.equal(view.commits.length, 5, "each delta must produce exactly one React commit (no DeliveryStore second commit)");
+  assert.equal(qsaDataTi, 0, "lastContentBottom must not query [data-ti] while pinned=true");
+  assert.equal(scrollTopWrites, 5, "pinned stream must still stick to bottom on each delta");
+  assert.equal(scrollTop, scrollHeight, "scrollTop follows new scrollHeight");
+
+  // 2. Five state frames (only sizeBytes/updatedAt change): layoutEffect skipped completely (0 scrollTop writes, 0 qsa).
+  view.commits.length = 0;
+  qsaDataTi = 0;
+  scrollTopWrites = 0;
+  for (let i = 0; i < 5; i++) {
+    await React.act(async () => {
+      view.mux.frame({
+        sub: view.subId,
+        type: "state",
+        summary: summaryOf(sessionId, true, 12_000 + i * 512, `2026-12-01T00:12:0${i}Z`),
+        canSend: true,
+        sendBlockReason: null,
+        cliChoice: { model: "model-a", effort: "high", permission: "auto", at: "2026-12-01T00:10:00Z" },
+        injection: null,
+        contextTokens: 2000 + i * 100,
+        contextWindow: 200_000,
+        claudeRoot: "managed",
+        account: null,
+        rotation: null,
+        receipts: [],
+        questions: [],
+      });
+    });
+  }
+  assert.equal(scrollTopWrites, 0, "state frames that leave items unchanged must skip stick-to-bottom layoutEffect");
+  assert.equal(qsaDataTi, 0, "state frames must not query [data-ti]");
+
+  // 3. Scrolling up unpins and calls lastContentBottom so the jump-to-bottom button still works.
+  // Mock the last row's viewport bottom below the viewport edge (like a real browser layout).
+  const allRows = scroller.querySelectorAll<HTMLElement>("[data-ti]");
+  const lastRow = allRows[allRows.length - 1]!;
+  lastRow.getBoundingClientRect = () => ({ top: 4300, bottom: 4400, left: 0, right: 800, width: 800, height: 100, x: 0, y: 4300, toJSON() {} } as DOMRect);
+  scrollTop = 1000;
+  qsaDataTi = 0;
+  await React.act(async () => {
+    propsOf(scroller).onScroll?.();
+  });
+  assert.ok(qsaDataTi > 0, "unpinned scroll still measures lastContentBottom");
+  const jumpBtn = view.host.querySelector<HTMLButtonElement>('button[aria-label="jump to the newest messages"]');
+  assert.ok(jumpBtn && !jumpBtn.className.includes("invisible"), "jump-to-bottom button still appears when scrolled up");
+
+  // 4. OPEN_FOLD_EVENT still expands a collapsed StepGroup for search jumps.
+  const closedGroup = view.host.querySelector<HTMLDetailsElement>("details[data-step-group]:not([open])");
+  assert.ok(closedGroup, "historical StepGroup starts collapsed");
+  await React.act(async () => {
+    const WinEvent = closedGroup.ownerDocument.defaultView!.Event;
+    closedGroup.dispatchEvent(new WinEvent(OPEN_FOLD_EVENT));
+  });
+  assert.equal(closedGroup.open, true, "OPEN_FOLD_EVENT opens collapsed StepGroup");
+});
+
+test("unpinned prepend anchoring preserves scroll offset after loading earlier history", async (t) => {
+  const initial = [...makeTurn(10), ...makeTurn(11)];
+  const earlier = [...makeTurn(8), ...makeTurn(9)];
+  const sessionId = "90000000-0000-0000-0000-000000000002";
+  historyResponse = {
+    sig: `live:${sessionId}`,
+    items: earlier,
+    startIndex: 56,
+    endIndex: 70,
+    totalItems: 70 + initial.length,
+    hasMoreBefore: true,
+    startFp: "fp-56",
+  };
+  const view = await mountSession(sessionId, "flat", initial, 70);
+  t.after(async () => {
+    historyResponse = null;
+    await view.unmount();
+  });
+
+  const scroller = view.host.querySelector<HTMLElement>(".transcript-scroll")!;
+  let scrollHeight = 2000;
+  let scrollTop = 1200;
+  Object.defineProperty(scroller, "scrollHeight", { get: () => scrollHeight, configurable: true });
+  Object.defineProperty(scroller, "clientHeight", { get: () => 800, configurable: true });
+  Object.defineProperty(scroller, "scrollTop", {
+    get: () => scrollTop,
+    set: (v: number) => { scrollTop = v; },
+    configurable: true,
+  });
+
+  // Scroll up to unpin, then load earlier history; grow scrollHeight only when the
+  // history response arrives (after the loading state render, matching real DOM layout).
+  scrollTop = 200;
+  await React.act(async () => {
+    propsOf(scroller).onScroll?.();
+  });
+  const earlierBtn = [...view.host.querySelectorAll<HTMLButtonElement>("button")].find((b) =>
+    b.textContent?.includes("load earlier history"),
+  );
+  assert.ok(earlierBtn, "load earlier history button is present");
+  let resolveHistory!: () => void;
+  const origFetch = transport.fetch;
+  transport.fetch = async (req: Request) => {
+    if (new URL(req.url).pathname.endsWith("/history") && historyResponse) {
+      await new Promise<void>((r) => { resolveHistory = r; });
+      scrollHeight = 3500;
+      return Response.json(historyResponse);
+    }
+    return origFetch(req);
+  };
+  try {
+    await React.act(async () => {
+      earlierBtn.click();
+      await new Promise((r) => setTimeout(r, 20));
+    });
+    await React.act(async () => {
+      resolveHistory();
+      await new Promise((r) => setTimeout(r, 40));
+    });
+  } finally {
+    transport.fetch = origFetch;
+  }
+  // Original scrollTop (200) + added height (3500 - 2000 = 1500) = 1700.
+  assert.equal(scrollTop, 1700, "prepend anchor shifts scrollTop by the prepended height delta");
+});
+
+test("state frames that mount or resize BackgroundTaskPanel keep a pinned transcript at the bottom", async (t) => {
+  const initial = [...makeTurn(0), ...makeTurn(1), ...makeTurn(2)];
+  const sessionId = "90000000-0000-0000-0000-000000000005";
+  const view = await mountSession(sessionId, "flat", initial, 0);
+  t.after(view.unmount);
+
+  const scroller = view.host.querySelector<HTMLElement>(".transcript-scroll")!;
+  let scrollHeight = 5000;
+  let scrollTop = 4200;
+  Object.defineProperty(scroller, "scrollHeight", { get: () => scrollHeight, configurable: true });
+  Object.defineProperty(scroller, "clientHeight", { get: () => 800, configurable: true });
+  Object.defineProperty(scroller, "scrollTop", {
+    get: () => scrollTop,
+    set: (v: number) => { scrollTop = v; },
+    configurable: true,
+  });
+
+  await React.act(async () => void (await new Promise((r) => setTimeout(r, 1250))));
+
+  // 1. State frame causes BackgroundTaskPanel to appear (background: 0 -> 1) and pushes scrollHeight down by 80px.
+  const baseSummary = summaryOf(sessionId, true, 12_000, "2026-12-01T00:12:00Z");
+  scrollHeight = 5080;
+  await React.act(async () => {
+    view.mux.frame({
+      sub: view.subId,
+      type: "state",
+      summary: {
+        ...baseSummary,
+        resident: {
+          ...baseSummary.resident!,
+          background: 1,
+          tasks: [
+            {
+              id: "task-1",
+              toolUseId: "tu-bg-1",
+              description: "Background build",
+              startedAt: "2026-12-01T00:12:00Z",
+              taskType: "local_bash",
+            },
+          ],
+        },
+      },
+      canSend: true,
+      sendBlockReason: null,
+      cliChoice: { model: "model-a", effort: "high", permission: "auto", at: "2026-12-01T00:10:00Z" },
+      injection: null,
+      contextTokens: 2000,
+      contextWindow: 200_000,
+      claudeRoot: "managed",
+      account: null,
+      rotation: null,
+      receipts: [],
+      questions: [],
+    });
+  });
+  assert.equal(scrollTop, 5080, "sticky BackgroundTaskPanel appearing on a state frame re-sticks scrollTop to scrollHeight");
+
+  // Verify the sticky panel root (first child of scroller) is observed by ResizeObserver without an extra wrapper.
+  const stickyPanel = scroller.firstElementChild as HTMLElement;
+  assert.ok(stickyPanel?.className.includes("sticky"), "BackgroundTaskPanel keeps sticky directly on the scroller child");
+  const ro = [...InspectableResizeObserver.instances].find((inst) => inst.observed.has(scroller));
+  assert.ok(ro, "scroller ResizeObserver is active");
+  assert.ok(ro.observed.has(stickyPanel), "ResizeObserver observes BackgroundTaskPanel's sticky root");
+
+  // 2. A second state frame adds another task row, growing the mounted sticky panel by 40px.
+  scrollHeight = 5120;
+  await React.act(async () => {
+    view.mux.frame({
+      sub: view.subId,
+      type: "state",
+      summary: {
+        ...baseSummary,
+        updatedAt: "2026-12-01T00:12:05Z",
+        resident: {
+          ...baseSummary.resident!,
+          background: 2,
+          tasks: [
+            {
+              id: "task-1",
+              toolUseId: "tu-bg-1",
+              description: "Background build",
+              startedAt: "2026-12-01T00:12:00Z",
+              taskType: "local_bash",
+            },
+            {
+              id: "task-2",
+              toolUseId: "tu-bg-2",
+              description: "Background lint",
+              startedAt: "2026-12-01T00:12:05Z",
+              taskType: "local_bash",
+            },
+          ],
+        },
+      },
+      canSend: true,
+      sendBlockReason: null,
+      cliChoice: { model: "model-a", effort: "high", permission: "auto", at: "2026-12-01T00:10:00Z" },
+      injection: null,
+      contextTokens: 2100,
+      contextWindow: 200_000,
+      claudeRoot: "managed",
+      account: null,
+      rotation: null,
+      receipts: [],
+      questions: [],
+    });
+    ro.trigger(stickyPanel);
+  });
+  assert.equal(scrollTop, 5120, "ResizeObserver on sticky BackgroundTaskPanel re-sticks scrollTop when mounted panel grows");
+
+  // 3. Clearing background tasks unmounts the panel and unobserves the old sticky element.
+  await React.act(async () => {
+    view.mux.frame({
+      sub: view.subId,
+      type: "state",
+      summary: summaryOf(sessionId, true, 12_500, "2026-12-01T00:12:10Z"),
+      canSend: true,
+      sendBlockReason: null,
+      cliChoice: { model: "model-a", effort: "high", permission: "auto", at: "2026-12-01T00:10:00Z" },
+      injection: null,
+      contextTokens: 2200,
+      contextWindow: 200_000,
+      claudeRoot: "managed",
+      account: null,
+      rotation: null,
+      receipts: [],
+      questions: [],
+    });
+  });
+  assert.ok(ro.unobserved.includes(stickyPanel), "unmounting BackgroundTaskPanel unobserves its sticky root");
+});
+
+test("shrinking a mounted BackgroundTaskPanel on a short transcript triggers automatic history top-up", async (t) => {
+  const initial = [...makeTurn(10)];
+  const earlier = [...makeTurn(9)];
+  const sessionId = "90000000-0000-0000-0000-000000000006";
+  historyResponse = {
+    sig: `live:${sessionId}`,
+    items: earlier,
+    startIndex: 63,
+    endIndex: 70,
+    totalItems: 70 + initial.length,
+    hasMoreBefore: true,
+    startFp: "fp-63",
+  };
+  const view = await mountSession(sessionId, "flat", initial, 70);
+  t.after(async () => {
+    historyResponse = null;
+    await view.unmount();
+  });
+
+  const scroller = view.host.querySelector<HTMLElement>(".transcript-scroll")!;
+  let scrollHeight = 950;
+  let scrollTop = 150;
+  Object.defineProperty(scroller, "scrollHeight", { get: () => scrollHeight, configurable: true });
+  Object.defineProperty(scroller, "clientHeight", { get: () => 800, configurable: true });
+  Object.defineProperty(scroller, "scrollTop", {
+    get: () => scrollTop,
+    set: (v: number) => { scrollTop = v; },
+    configurable: true,
+  });
+
+  let historyRequests = 0;
+  const origFetch = transport.fetch;
+  transport.fetch = async (req: Request) => {
+    if (new URL(req.url).pathname.endsWith("/history") && historyResponse) {
+      historyRequests++;
+      scrollHeight = 1600;
+      return Response.json(historyResponse);
+    }
+    return origFetch(req);
+  };
+  t.after(() => {
+    transport.fetch = origFetch;
+  });
+
+  const baseSummary = summaryOf(sessionId, true, 12_000, "2026-12-01T00:12:00Z");
+  // Mount the sticky panel with two tasks; transcript + panel fills the viewport (> 880px), so no top-up yet.
+  await React.act(async () => {
+    view.mux.frame({
+      sub: view.subId,
+      type: "state",
+      summary: {
+        ...baseSummary,
+        resident: {
+          ...baseSummary.resident!,
+          background: 2,
+          tasks: [
+            { id: "task-1", toolUseId: "tu-bg-1", description: "Background build", startedAt: "2026-12-01T00:12:00Z", taskType: "local_bash" },
+            { id: "task-2", toolUseId: "tu-bg-2", description: "Background lint", startedAt: "2026-12-01T00:12:01Z", taskType: "local_bash" },
+          ],
+        },
+      },
+      canSend: true,
+      sendBlockReason: null,
+      cliChoice: { model: "model-a", effort: "high", permission: "auto", at: "2026-12-01T00:10:00Z" },
+      injection: null,
+      contextTokens: 2000,
+      contextWindow: 200_000,
+      claudeRoot: "managed",
+      account: null,
+      rotation: null,
+      receipts: [],
+      questions: [],
+    });
+  });
+  assert.equal(historyRequests, 0, "no top-up while viewport is full");
+
+  const stickyPanel = scroller.firstElementChild as HTMLElement;
+  const ro = [...InspectableResizeObserver.instances].find((inst) => inst.observed.has(stickyPanel));
+  assert.ok(ro, "ResizeObserver is observing the mounted sticky panel");
+
+  // State frame drops one task while keeping the panel mounted (`hasPanel` stays true),
+  // shortening the scroller under `clientHeight + slack`; RO triggers top-up immediately.
+  scrollHeight = 720;
+  await React.act(async () => {
+    view.mux.frame({
+      sub: view.subId,
+      type: "state",
+      summary: {
+        ...baseSummary,
+        updatedAt: "2026-12-01T00:12:05Z",
+        resident: {
+          ...baseSummary.resident!,
+          background: 1,
+          tasks: [
+            { id: "task-1", toolUseId: "tu-bg-1", description: "Background build", startedAt: "2026-12-01T00:12:00Z", taskType: "local_bash" },
+          ],
+        },
+      },
+      canSend: true,
+      sendBlockReason: null,
+      cliChoice: { model: "model-a", effort: "high", permission: "auto", at: "2026-12-01T00:10:00Z" },
+      injection: null,
+      contextTokens: 2100,
+      contextWindow: 200_000,
+      claudeRoot: "managed",
+      account: null,
+      rotation: null,
+      receipts: [],
+      questions: [],
+    });
+    ro.trigger(stickyPanel);
+    await new Promise((r) => setTimeout(r, 30));
+  });
+  assert.equal(historyRequests, 1, "shrinking the mounted sticky panel triggers automatic history top-up");
+});
+
+test("bubble mode skips historical bubble re-renders, commits once per delta, and updates on cross-run results and live flip", async (t) => {
+  // Turn 0 has an unanswered Bash tool call (`t-cross`) inside its StepGroup so
+  // we can verify a later cross-run tool_result updates the historical bubble.
+  const turn0WithUnanswered = [
+    item({ role: "user", kind: "text", text: "User prompt 0", timestamp: "2026-12-01T00:00:00Z" }),
+    item({ role: "assistant", kind: "thinking", text: "Thought 0", timestamp: "2026-12-01T00:00:01Z" }),
+    item({ role: "assistant", kind: "tool_use", toolName: "Read", toolUseId: "t-0-1", text: "a.ts", timestamp: "2026-12-01T00:00:02Z" }),
+    item({ role: "user", kind: "tool_result", resultOf: "t-0-1", text: "ok", timestamp: "2026-12-01T00:00:03Z" }),
+    item({ role: "assistant", kind: "tool_use", toolName: "Bash", toolUseId: "t-cross", text: "$ slow", timestamp: "2026-12-01T00:00:04Z" }),
+    item({ role: "assistant", kind: "text", text: "Answer 0 finished.", timestamp: "2026-12-01T00:00:06Z" }),
+  ];
+  const initial = [...turn0WithUnanswered, ...makeTurn(1), ...makeTurn(2)];
+  const sessionId = "90000000-0000-0000-0000-000000000003";
+  const view = await mountSession(sessionId, "bubble", initial, 0);
+  t.after(view.unmount);
+
+  const scroller = view.host.querySelector<HTMLElement>(".transcript-scroll")!;
+  let scrollHeight = 4000;
+  let scrollTop = 3200;
+  Object.defineProperty(scroller, "scrollHeight", { get: () => scrollHeight, configurable: true });
+  Object.defineProperty(scroller, "clientHeight", { get: () => 800, configurable: true });
+  Object.defineProperty(scroller, "scrollTop", {
+    get: () => scrollTop,
+    set: (v: number) => { scrollTop = v; },
+    configurable: true,
+  });
+
+  assert.ok(view.host.textContent?.includes("User prompt 0"));
+  assert.ok(view.host.textContent?.includes("Answer 2 finished."));
+
+  // Record every ISO timestamp passed through `formatTime` (`Date.prototype.toLocaleString`)
+  // during 4 streaming deltas into the tail assistant bubble: none of the 5 earlier
+  // bubbles' timestamps may be formatted (only the active tail bubble + header updatedAt).
+  const origToLocaleString = Date.prototype.toLocaleString;
+  const formattedIso: string[] = [];
+  Date.prototype.toLocaleString = function (...args: Parameters<typeof origToLocaleString>) {
+    formattedIso.push(this.toISOString());
+    return origToLocaleString.apply(this, args);
+  };
+  view.commits.length = 0;
+  let endIndex = initial.length;
+  try {
+    for (let i = 0; i < 4; i++) {
+      scrollHeight += 60;
+      await React.act(async () => {
+        view.mux.frame({
+          sub: view.subId,
+          type: "delta",
+          sig: view.sig,
+          fromIndex: endIndex,
+          endIndex: endIndex + 1,
+          totalItems: endIndex + 1,
+          items: [item({ role: "assistant", kind: "text", text: `Bubble stream ${i}`, timestamp: `2026-12-01T00:11:0${i}Z` })],
+          prefixFp: "fp-0",
+        });
+      });
+      endIndex++;
+    }
+  } finally {
+    Date.prototype.toLocaleString = origToLocaleString;
+  }
+  assert.equal(view.commits.length, 4, "bubble mode commits once per streaming delta");
+  assert.ok(view.host.textContent?.includes("Bubble stream 3"));
+  const historicalBubbleTimes = [
+    "2026-12-01T00:00:00.000Z", // turn 0 user
+    "2026-12-01T00:00:01.000Z", // turn 0 assistant
+    "2026-12-01T00:00:20.000Z", // turn 1 user
+    "2026-12-01T00:00:21.000Z", // turn 1 assistant
+    "2026-12-01T00:00:40.000Z", // turn 2 user
+  ];
+  for (const ts of historicalBubbleTimes) {
+    assert.equal(
+      formattedIso.includes(ts),
+      false,
+      `historical TranscriptBubble (${ts}) must skip re-rendering during streaming deltas`,
+    );
+  }
+  assert.equal(
+    formattedIso.filter((ts) => ts === "2026-12-01T00:00:41.000Z").length,
+    4,
+    "only the active tail TranscriptBubble re-renders on each of the 4 deltas",
+  );
+
+  // Positive update path 1: a cross-run failed tool_result updates the historical bubble's StepGroup summary.
+  const firstStepSummary = () => view.host.querySelectorAll("details[data-step-group] > summary")[0]?.textContent ?? "";
+  assert.doesNotMatch(firstStepSummary(), /1 failed/, "historical StepGroup starts without failure badge");
+  await React.act(async () => {
+    view.mux.frame({
+      sub: view.subId,
+      type: "delta",
+      sig: view.sig,
+      fromIndex: endIndex,
+      endIndex: endIndex + 1,
+      totalItems: endIndex + 1,
+      items: [
+        item({
+          role: "user",
+          kind: "tool_result",
+          resultOf: "t-cross",
+          text: "Exit code: 1",
+          isError: true,
+          timestamp: "2026-12-01T00:11:10Z",
+        }),
+      ],
+      prefixFp: "fp-0",
+    });
+  });
+  endIndex++;
+  assert.match(firstStepSummary(), /1 failed/, "cross-run tool_result updates historical TranscriptBubble StepGroup");
+
+  // Positive update path 2: live -> false folds the running StepGroup inside the tail bubble.
+  const groups = view.host.querySelectorAll<HTMLDetailsElement>("details[data-step-group]");
+  const tailGroup = groups[groups.length - 1]!;
+  assert.equal(tailGroup.open, true, "tail StepGroup stays open while session is live");
+  await React.act(async () => {
+    view.mux.frame({
+      sub: view.subId,
+      type: "state",
+      summary: summaryOf(sessionId, false, 15_000, "2026-12-01T00:11:20Z"),
+      canSend: true,
+      sendBlockReason: null,
+      cliChoice: { model: "model-a", effort: "high", permission: "auto", at: "2026-12-01T00:10:00Z" },
+      injection: null,
+      contextTokens: 3000,
+      contextWindow: 200_000,
+      claudeRoot: "managed",
+      account: null,
+      rotation: null,
+      receipts: [],
+      questions: [],
+    });
+  });
+  assert.equal(tailGroup.open, false, "tail StepGroup folds inside TranscriptBubble when live flips false");
+});
+
+test("search highlights skip idle scans while closed, paint matches when open, and clear on close", async (t) => {
+  const g = globalThis as Record<string, unknown>;
+  const prevCSS = g.CSS;
+  const prevHighlight = g.Highlight;
+  let highlightSets = 0;
+  const registryMap = new Map<string, Set<Range>>();
+  const fakeHighlights = {
+    get: (k: string) => registryMap.get(k),
+    set: (k: string, v: Set<Range>) => {
+      highlightSets++;
+      registryMap.set(k, v);
+      return fakeHighlights;
+    },
+    delete: (k: string) => registryMap.delete(k),
+  };
+  class FakeHighlight extends Set<Range> {
+    priority = 0;
+  }
+  g.CSS = { highlights: fakeHighlights };
+  g.Highlight = FakeHighlight;
+
+  const initial = [...makeTurn(0), ...makeTurn(1), ...makeTurn(2)];
+  const sessionId = "90000000-0000-0000-0000-000000000004";
+  const view = await mountSession(sessionId, "flat", initial, 0);
+  t.after(async () => {
+    searchResponse = null;
+    await view.unmount();
+    if (prevCSS === undefined) delete g.CSS;
+    else g.CSS = prevCSS;
+    if (prevHighlight === undefined) delete g.Highlight;
+    else g.Highlight = prevHighlight;
+  });
+
+  const rows = view.host.querySelector<HTMLElement>(".transcript-rows")!;
+  assert.ok(rows, "transcript rows container is mounted");
+  let activeQueryCalls = 0;
+  const origRowsQsa = rows.querySelectorAll.bind(rows);
+  rows.querySelectorAll = ((sel: string) => {
+    if (sel === "[data-search-active]") activeQueryCalls++;
+    return origRowsQsa(sel);
+  }) as typeof rows.querySelectorAll;
+
+  // 1. Streaming deltas while search is closed must neither scan [data-search-active] nor touch CSS.highlights.
+  let endIndex = initial.length;
+  for (let i = 0; i < 3; i++) {
+    await React.act(async () => {
+      view.mux.frame({
+        sub: view.subId,
+        type: "delta",
+        sig: view.sig,
+        fromIndex: endIndex,
+        endIndex: endIndex + 1,
+        totalItems: endIndex + 1,
+        items: [item({ role: "assistant", kind: "text", text: `Idle stream ${i}`, timestamp: `2026-12-01T00:13:0${i}Z` })],
+        prefixFp: "fp-0",
+      });
+    });
+    endIndex++;
+  }
+  await React.act(async () => void (await new Promise((r) => setTimeout(r, 120))));
+  assert.equal(activeQueryCalls, 0, "closed search must not scan [data-search-active] during streaming");
+  assert.equal(highlightSets, 0, "closed search must not rewrite CSS.highlights during streaming");
+
+  // 2. Opening search and running a query still highlights matches and marks the active row.
+  // Answer 0 is at index 6, Answer 2 is at index 20 (each makeTurn has 7 items).
+  searchResponse = {
+    matches: [
+      { index: 6, role: "assistant", kind: "text", field: "text", snippet: "Answer 0 finished.", timestamp: "2026-12-01T00:00:06Z" },
+      { index: 20, role: "assistant", kind: "text", field: "text", snippet: "Answer 2 finished.", timestamp: "2026-12-01T00:00:46Z" },
+    ],
+    total: 2,
+    truncated: false,
+  };
+  const openBtn = view.host.querySelector<HTMLButtonElement>('button[aria-label="search in this session"]')!;
+  assert.ok(openBtn, "search open button exists");
+  await React.act(async () => {
+    openBtn.click();
+  });
+  const input = view.host.querySelector<HTMLInputElement>("input[data-session-search-input]")!;
+  assert.ok(input, "search input opens");
+  await React.act(async () => {
+    propsOf(input).onChange?.({ currentTarget: { value: "Answer" } });
+  });
+  await React.act(async () => void (await new Promise((r) => setTimeout(r, 260))));
+  await React.act(async () => void (await new Promise((r) => setTimeout(r, 140))));
+
+  assert.equal(
+    rows.querySelector("[data-search-active]")?.getAttribute("data-ti"),
+    "20",
+    "newest matching row is marked with data-search-active",
+  );
+  assert.ok((registryMap.get("rh-search-active")?.size ?? 0) > 0, "active match range is painted in CSS.highlights");
+  assert.ok((registryMap.get("rh-search-hit")?.size ?? 0) > 0, "non-active match ranges are painted in CSS.highlights");
+
+  // 3. Closing search clears both data-search-active and CSS.highlights, and returns streaming to zero idle work.
+  const closeBtn = view.host.querySelector<HTMLButtonElement>('button[aria-label="close search"]')!;
+  assert.ok(closeBtn, "search close button exists");
+  await React.act(async () => {
+    closeBtn.click();
+  });
+  await React.act(async () => void (await new Promise((r) => setTimeout(r, 140))));
+  assert.equal(rows.querySelector("[data-search-active]"), null, "closing search clears data-search-active");
+  assert.equal(registryMap.get("rh-search-active")?.size ?? 0, 0, "closing search clears active highlight");
+  assert.equal(registryMap.get("rh-search-hit")?.size ?? 0, 0, "closing search clears hit highlights");
+
+  activeQueryCalls = 0;
+  highlightSets = 0;
+  await React.act(async () => {
+    view.mux.frame({
+      sub: view.subId,
+      type: "delta",
+      sig: view.sig,
+      fromIndex: endIndex,
+      endIndex: endIndex + 1,
+      totalItems: endIndex + 1,
+      items: [item({ role: "assistant", kind: "text", text: "Post-close stream", timestamp: "2026-12-01T00:14:00Z" })],
+      prefixFp: "fp-0",
+    });
+  });
+  await React.act(async () => void (await new Promise((r) => setTimeout(r, 140))));
+  assert.equal(activeQueryCalls, 0, "deltas after closing search skip [data-search-active] scans");
+  assert.equal(highlightSets, 0, "deltas after closing search skip CSS.highlights updates");
+});

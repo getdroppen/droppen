@@ -18,7 +18,7 @@ import { BubbleRun } from "../src/features/sessions/bubble-run.js";
 import { SystemLine } from "../src/features/sessions/system-line.js";
 import { ToolLine } from "../src/features/sessions/tool-line.js";
 import { PairingContext } from "../src/features/sessions/transcript-context.js";
-import { pairToolResults } from "../src/features/sessions/transcript-groups.js";
+import { externalResultsForGroup, pairToolResults } from "../src/features/sessions/transcript-groups.js";
 import { ItemBlock, StepGroup, SubagentTool } from "../src/features/sessions/transcript-rows.js";
 import {
   ModelFallbackNotice,
@@ -722,7 +722,7 @@ test("a collapsed StepGroup surfaces overflow tool count, failed/rejected counts
   assert.match(html, /<summary[^>]*\[&amp;::-webkit-details-marker\]:hidden/);
 });
 
-test("StepGroup falls back to PairingContext when a tool result landed outside the group", () => {
+test("StepGroup surfaces out-of-group tool results passed via externalResults", () => {
   const groupCalls: TranscriptItem[] = [
     call({ toolName: "Read", toolUseId: "p1", text: "a.ts", timestamp: "2026-11-15T10:00:00Z" }),
     call({ toolName: "Bash", toolUseId: "p2", text: "test", timestamp: "2026-11-15T10:00:01Z" }),
@@ -735,11 +735,16 @@ test("StepGroup falls back to PairingContext when a tool result landed outside t
     timestamp: "2026-11-15T10:00:05Z",
   });
   const pairing = pairToolResults([...groupCalls, outsideResult]);
-  const html = draw(
-    <PairingContext.Provider value={pairing}>
-      <StepGroup items={groupCalls} base={0} />
-    </PairingContext.Provider>,
-  );
+  const external = externalResultsForGroup(groupCalls, pairing);
+  assert.equal(external?.get("p2"), outsideResult);
+  assert.equal(external?.size, 1);
+  // A self-contained group allocates no external map.
+  const selfContained = [
+    call({ toolUseId: "s1" }),
+    answer({ resultOf: "s1" }),
+  ];
+  assert.equal(externalResultsForGroup(selfContained, pairToolResults(selfContained)), undefined);
+  const html = draw(<StepGroup items={groupCalls} base={0} externalResults={external} />);
   const summary = summaryOf(html);
   assert.match(summary, /1 failed/);
   assert.match(summary, /5\.0s/);

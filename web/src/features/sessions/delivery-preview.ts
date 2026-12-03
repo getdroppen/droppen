@@ -171,20 +171,47 @@ export function changeDelivery(state: DeliveryState, action: DeliveryAction): De
   }) };
 }
 
+function sameClaimed(a: readonly number[], b: readonly number[]): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+  return true;
+}
+
+/**
+ * Whether two delivery states hold the same previews and claimed echoes,
+ * ignoring `total`. `total` advances on every transcript delta, so including
+ * it in the subscribed snapshot would notify listeners — and force a second
+ * synchronous commit before paint — on every frame even with no pending sends.
+ */
+function sameDeliveryVisible(a: DeliveryState, b: DeliveryState): boolean {
+  if (a.entries.length !== b.entries.length || !sameClaimed(a.claimed, b.claimed)) return false;
+  if (a.entries.length === 0) return true;
+  return JSON.stringify(a.entries) === JSON.stringify(b.entries);
+}
+
 /** Shared by multiple panes and kept through a layout/route remount. Never sends. */
 export function createDeliveryStore(total: number) {
+  let seenTotal = total;
   let state = emptyDeliveryState(total);
   const listeners = new Set<() => void>();
   const publish = (next: DeliveryState) => {
-    if (JSON.stringify(next) === JSON.stringify(state)) return;
+    seenTotal = Math.max(seenTotal, next.total);
+    if (sameDeliveryVisible(next, state)) return;
     state = next;
     listeners.forEach((listener) => listener());
   };
   return {
     getSnapshot: () => state,
+    total: () => seenTotal,
     subscribe: (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; },
-    change: (action: DeliveryAction) => publish(changeDelivery(state, action)),
-    reconcile: (frame: DeliveryFrame) => publish(reconcileDeliveries(state, frame)),
+    change: (action: DeliveryAction) => publish(changeDelivery({ ...state, total: seenTotal }, action)),
+    reconcile: (frame: DeliveryFrame) => {
+      if (state.entries.length === 0 && state.claimed.length === 0 && frame.queue.length === 0) {
+        seenTotal = Math.max(seenTotal, frame.totalItems);
+        return;
+      }
+      publish(reconcileDeliveries({ ...state, total: seenTotal }, frame));
+    },
     idle: () => !state.entries.length && !listeners.size,
   };
 }

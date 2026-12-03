@@ -187,15 +187,40 @@ export interface SnapSource {
 export function rowStartAtTop(scroller: SnapSource, minCut = 1): number | null {
   const edge = scroller.getBoundingClientRect().top;
   const rows = scroller.querySelectorAll("[data-ti]");
-  for (let i = 0; i < rows.length; i++) {
-    const row = rows[i]!;
-    if (row.getClientRects().length === 0) continue;
+  const visibleRect = (index: number) => {
+    const row = rows[index]!;
+    if (row.getClientRects().length === 0) return null;
     const rect = row.getBoundingClientRect();
-    if (rect.height <= 0 || rect.bottom <= edge) continue;
-    const cut = edge - rect.top;
-    return cut >= minCut ? Math.max(0, scroller.scrollTop - cut) : null;
+    return rect.height > 0 ? rect : null;
+  };
+  // Rows with layout boxes stack monotonically top-to-bottom, while rows inside
+  // collapsed folds or consumed results carry no box. Binary-search the first
+  // visible row whose bottom crosses `edge`, stepping past invisible runs at
+  // each probe.
+  let lo = 0;
+  let hi = rows.length - 1;
+  let bestRect: { top: number; bottom: number; height: number } | null = null;
+  while (lo <= hi) {
+    const mid = (lo + hi) >>> 1;
+    let probe = mid;
+    let rect: { top: number; bottom: number; height: number } | null = null;
+    while (probe <= hi) {
+      rect = visibleRect(probe);
+      if (rect !== null) break;
+      probe++;
+    }
+    if (rect === null) {
+      hi = mid - 1;
+    } else if (rect.bottom <= edge) {
+      lo = probe + 1;
+    } else {
+      bestRect = rect;
+      hi = mid - 1;
+    }
   }
-  return null;
+  if (bestRect === null) return null;
+  const cut = edge - bestRect.top;
+  return cut >= minCut ? Math.max(0, scroller.scrollTop - cut) : null;
 }
 
 /**

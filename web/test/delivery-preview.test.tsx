@@ -254,3 +254,39 @@ test("a composer send keeps its bubble until the transcript has it, beside a bus
   state = reconcileDeliveries(state, frame({ items: [assistant("thinking"), user(mine)], totalItems: 12, receipts: [receipt("c", "q", "sent")] }));
   assert.deepEqual(shown(state), []);
 });
+
+test("createDeliveryStore tracks total internally without notifying listeners on idle deltas", () => {
+  const store = createDeliveryStore(10);
+  let notifications = 0;
+  const unsub = store.subscribe(() => notifications++);
+  const initialSnapshot = store.getSnapshot();
+
+  // Streaming deltas advance totalItems while no send is pending: zero notifications,
+  // same snapshot reference so useSyncExternalStore skips a second commit.
+  for (let total = 11; total <= 25; total++) {
+    store.reconcile(frame({ items: [assistant(`chunk ${total}`)], startIndex: 10, totalItems: total }));
+  }
+  assert.equal(notifications, 0, "idle deltas must not wake subscribers");
+  assert.equal(store.getSnapshot(), initialSnapshot, "snapshot identity stays stable");
+  assert.equal(store.total(), 25, "internal high-water mark still tracks totalItems");
+
+  // A queue item adopted later inherits the advanced high-water mark.
+  const q = [queued("q-late", "hello later")];
+  store.reconcile(frame({ queue: q, receipts: [receipt("other", "q-late", "queued")], startIndex: 10, totalItems: 25 }));
+  assert.equal(notifications, 1, "adopting a real preview notifies once");
+  assert.equal(store.getSnapshot().entries[0]?.after, 25);
+
+  // Unrelated deltas while a preview is waiting do not notify until the preview changes.
+  const before = notifications;
+  store.reconcile(frame({
+    queue: q,
+    receipts: [receipt("other", "q-late", "queued")],
+    items: [assistant("still working")],
+    startIndex: 25,
+    totalItems: 26,
+  }));
+  assert.equal(notifications, before, "advancing total without changing entries/claimed does not notify");
+  assert.equal(store.total(), 26);
+
+  unsub();
+});

@@ -543,6 +543,9 @@ const ASYNC_LAUNCH_ACKS = [
 /** Which kind of child a launch receipt acknowledges, for the row's caption. */
 export type AsyncLaunchAck = "agent" | "command";
 
+/** Longest prefix in {@link ASYNC_LAUNCH_ACKS} is 29 chars; 48 leaves headroom without lowercasing 50 KB tool outputs. */
+const ASYNC_LAUNCH_PREFIX_SCAN = 48;
+
 /**
  * Whether a result is a launch receipt rather than a child reporting back.
  *
@@ -565,7 +568,9 @@ export function asyncLaunchAckOf(item: TranscriptItem): AsyncLaunchAck | null {
   if (item.isError) return null;
   for (const head of [item.text, item.detail]) {
     if (!head) continue;
-    const start = head.trimStart().toLowerCase();
+    const offset = head.search(/\S/);
+    if (offset < 0) continue;
+    const start = head.slice(offset, offset + ASYNC_LAUNCH_PREFIX_SCAN).toLowerCase();
     const hit = ASYNC_LAUNCH_ACKS.find((ack) => start.startsWith(ack.prefix));
     if (hit) return hit.kind;
   }
