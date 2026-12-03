@@ -346,6 +346,36 @@ mod tests {
         assert_eq!((choice.model.0.as_deref(), choice.permission.0.as_deref()), (Some("m:new"), Some("auto")));
     }
 
+    /// A rollout decompressed back to plain, as Codex does before it writes
+    /// again, reads as it did, and then as it grows.
+    #[tokio::test]
+    async fn a_transcript_decompressed_back_to_plain_reads_as_before() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let plain = dir.path().join("rollout.jsonl");
+        let text = [assistant("m:old"), noise(1024 * 1024)].join("\n") + "\n";
+        let packed = compressed::compressed_path(&plain);
+        std::fs::write(&packed, compressed::compress(text.as_bytes())).expect("compressed");
+        assert_eq!(model(choice_of(&plain).await).as_deref(), Some("m:old"));
+        std::fs::write(&plain, &text).expect("plain");
+        std::fs::remove_file(&packed).expect("decompressed");
+        assert_eq!(model(choice_of(&plain).await).as_deref(), Some("m:old"));
+        append(&plain, &[assistant("m:new")]);
+        assert_eq!(model(choice_of(&plain).await).as_deref(), Some("m:new"));
+    }
+
+    /// The newest user turn settles the mode even when it records none, across
+    /// readings too: a mode it does not name is not one the session runs.
+    #[tokio::test]
+    async fn a_newer_turn_without_a_mode_settles_it_across_readings() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("modes.jsonl");
+        append(&path, &[user("bypassPermissions"), assistant("m:first")]);
+        assert_eq!(choice_of(&path).await.and_then(|choice| choice.permission.0).as_deref(), Some("bypassPermissions"));
+        append(&path, &[r#"{"type":"user","timestamp":"t","message":{"content":[{"type":"text","text":"again"}]}}"#.to_owned()]);
+        let choice = choice_of(&path).await.expect("a choice");
+        assert_eq!((choice.permission.0, choice.model.0.as_deref()), (None, Some("m:first")));
+    }
+
     /// Only a line that mentions what the reader is after is parsed.
     #[tokio::test]
     async fn a_line_mentioning_nothing_wanted_is_not_read() {

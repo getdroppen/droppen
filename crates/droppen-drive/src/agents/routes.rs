@@ -683,14 +683,19 @@ pub struct StartAgentSessionResponse {
     /// The reasoning effort the session runs at, as `model` says it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort: Option<String>,
-    /// Whether `model` and `effort` are what the session itself reported: an
-    /// ACP session once its first message set them, a Codex session's first
-    /// turn, a Claude Code process naming its model (its effort is the one it
-    /// was started with; `null`, the CLI's own). Otherwise they are what it
-    /// was started with — picked, or its CLI's, account's or agent's default —
+    /// Whether `model` and `effort` are both what the session itself
+    /// reported: an ACP session once its first message set them, a Codex
+    /// session's first turn. Otherwise they are, at least in part, what it was
+    /// started with — picked, or its CLI's, account's or agent's default —
     /// which the session may yet refuse, or an agent move away from.
     #[serde(default)]
     pub choice_confirmed: bool,
+    /// Whether `model`, at least, is what the session itself reported: also a
+    /// Claude Code process naming its model, which says nothing of its effort
+    /// (that is the one it was started with, else its account's; `null`, the
+    /// CLI's own, or none for a model that takes none).
+    #[serde(default)]
+    pub model_confirmed: bool,
     /// Effective permission/sandbox mode passed at launch, if any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub permission: Option<String>,
@@ -2432,6 +2437,7 @@ pub async fn start_agent_session(
             model: fallback_model,
             effort: fallback_effort,
             choice_confirmed: false,
+            model_confirmed: false,
             permission: meta
                 .as_ref()
                 .and_then(|m| m.permission.clone())
@@ -2841,6 +2847,7 @@ async fn execute_start_session(
         model: started_on.model,
         effort: started_on.effort,
         choice_confirmed: started_on.confirmed,
+        model_confirmed: started_on.model_confirmed,
         permission: effective_permission,
         permission_source,
         created_by: caller_ref,

@@ -14,6 +14,8 @@ const CLAUDE_ID: &str = "eeeeeeee-2222-4222-8222-eeeeeeeeeeee";
 const CODEX_ID: &str = "eeeeeeee-3333-4333-8333-eeeeeeeeeeee";
 /// The id the fake Codex gives a second thread, when told to.
 const SECOND_THREAD: &str = "0199c1a1-2b3c-4d5e-8f60-998877665544";
+/// And a third.
+const THIRD_THREAD: &str = "0199c1a1-2b3c-4d5e-8f60-aabbccddeeff";
 
 /// A directory of its own under the probe's home.
 fn own_dir(probe: &Probe, name: &str) -> PathBuf {
@@ -93,9 +95,10 @@ async fn a_long_codex_session_still_says_what_it_runs() {
 }
 
 /// `start_session` answers for a Claude Code session with the model its CLI
-/// names the process' own — an alias resolved — and the effort it was started
-/// with, confirmed; a CLI that names none leaves it what was picked,
-/// unconfirmed.
+/// names the process' own — an alias resolved — confirmed as the model only:
+/// the CLI names no effort, which is the one it was started with, and none for
+/// a model that takes none. A CLI that names no model leaves it what was
+/// picked, unconfirmed.
 #[tokio::test]
 async fn start_session_answers_with_the_model_the_claude_cli_names() {
     let probe = Probe::start().await;
@@ -106,25 +109,41 @@ async fn start_session_answers_with_the_model_the_claude_cli_names() {
     std::fs::write(named.join("init_model.txt"), "claude-opus-5-20261101\n").expect("init_model.txt");
     let started = start_session(&probe, &named, json!({"model": "opus", "effort": "high"})).await;
     assert_eq!(
-        (&started["model"], &started["effort"], &started["choiceConfirmed"]),
-        (&json!("claude-opus-5-20261101"), &json!("high"), &json!(true)),
+        (&started["model"], &started["effort"], &started["modelConfirmed"], &started["choiceConfirmed"]),
+        (&json!("claude-opus-5-20261101"), &json!("high"), &json!(true), &json!(false)),
         "{started:#}"
     );
 
     // The fake names the model it was asked for, as the CLI does an id.
     let asked = own_dir(&probe, "asked");
     let started = start_session(&probe, &asked, json!({"model": "claude-sonnet-5"})).await;
-    assert_eq!((&started["model"], &started["choiceConfirmed"]), (&json!("claude-sonnet-5"), &json!(true)), "{started:#}");
+    assert_eq!((&started["model"], &started["modelConfirmed"]), (&json!("claude-sonnet-5"), &json!(true)), "{started:#}");
 
-    // Asked for none, it names none: nothing is made up.
+    // Haiku takes no effort: one it was handed is not what it runs at.
+    let haiku = own_dir(&probe, "haiku");
+    std::fs::write(haiku.join("init_model.txt"), "claude-haiku-4-5\n").expect("init_model.txt");
+    let started = start_session(&probe, &haiku, json!({"model": "haiku", "effort": "high"})).await;
+    assert_eq!(
+        (&started["model"], &started["effort"], &started["modelConfirmed"]),
+        (&json!("claude-haiku-4-5"), &Value::Null, &json!(true)),
+        "{started:#}"
+    );
+
+    // Asked for none, it names none — once the wait is over: nothing is made up.
     let unnamed = own_dir(&probe, "unnamed");
     let started = start_session(&probe, &unnamed, json!({})).await;
-    assert_eq!((&started["model"], &started["choiceConfirmed"]), (&Value::Null, &json!(false)), "{started:#}");
+    assert_eq!(
+        (&started["model"], &started["modelConfirmed"], &started["choiceConfirmed"]),
+        (&Value::Null, &json!(false), &json!(false)),
+        "{started:#}"
+    );
     probe.stop().await;
 }
 
 /// `start_session` answers for a Codex session with what its first turn says
-/// it runs on: the turn's picks, or the thread's own settings.
+/// it runs on — the turn's picks, or the thread's own settings — confirmed;
+/// with no turn to say so by the end of its wait, with the picks over the
+/// thread's own settings, unconfirmed.
 #[tokio::test]
 async fn start_session_answers_with_what_the_first_codex_turn_runs() {
     let probe = Probe::start().await;
@@ -135,8 +154,8 @@ async fn start_session_answers_with_what_the_first_codex_turn_runs() {
     std::fs::write(picked.join("codex-rollout.txt"), "").expect("flag");
     let started = start_session(&probe, &picked, json!({"source": "codex", "model": "gpt-5.9", "effort": "high"})).await;
     assert_eq!(
-        (&started["model"], &started["effort"], &started["choiceConfirmed"]),
-        (&json!("gpt-5.9"), &json!("high"), &json!(true)),
+        (&started["model"], &started["effort"], &started["choiceConfirmed"], &started["modelConfirmed"]),
+        (&json!("gpt-5.9"), &json!("high"), &json!(true), &json!(true)),
         "{started:#}"
     );
 
@@ -148,6 +167,47 @@ async fn start_session_answers_with_what_the_first_codex_turn_runs() {
         (&started["model"], &started["effort"], &started["choiceConfirmed"]),
         (&json!("test-model"), &json!("low"), &json!(true)),
         "the thread's own: {started:#}"
+    );
+
+    // No rollout to say what its turn runs on.
+    let unsaid = own_dir(&probe, "unsaid");
+    std::fs::write(unsaid.join("codex-stdout.txt"), format!("{}\n", json!({"thread_id": THIRD_THREAD}))).expect("thread");
+    let started = start_session(&probe, &unsaid, json!({"source": "codex", "effort": "high"})).await;
+    assert_eq!(
+        (&started["model"], &started["effort"], &started["choiceConfirmed"], &started["modelConfirmed"]),
+        (&json!("test-model"), &json!("high"), &json!(false), &json!(false)),
+        "the pick over the thread's own: {started:#}"
+    );
+    probe.stop().await;
+}
+
+/// The same, where Codex keeps its thread index, as it does on a machine it
+/// runs on: the session is found through it rather than by walking the
+/// rollouts.
+#[tokio::test]
+async fn start_session_finds_the_first_codex_turn_through_the_thread_index() {
+    let probe = Probe::start().await;
+    let leader_dir = own_dir(&probe, "leader");
+    probe.seed_session(&probe.managed_root(), LEADER_ID, &leader_dir);
+    std::fs::create_dir_all(probe.home.join(".codex")).expect(".codex");
+    rusqlite::Connection::open(probe.home.join(".codex/state_5.sqlite"))
+        .expect("state db")
+        .execute_batch(
+            "CREATE TABLE threads (
+                id TEXT PRIMARY KEY, title TEXT, first_user_message TEXT, cwd TEXT,
+                git_branch TEXT, updated_at INTEGER, updated_at_ms INTEGER,
+                rollout_path TEXT, archived INTEGER, source TEXT, created_at INTEGER
+             );",
+        )
+        .expect("threads");
+
+    let indexed = own_dir(&probe, "indexed");
+    std::fs::write(indexed.join("codex-rollout.txt"), "").expect("flag");
+    let started = start_session(&probe, &indexed, json!({"source": "codex", "model": "gpt-5.9", "effort": "high"})).await;
+    assert_eq!(
+        (&started["model"], &started["effort"], &started["choiceConfirmed"]),
+        (&json!("gpt-5.9"), &json!("high"), &json!(true)),
+        "{started:#}"
     );
     probe.stop().await;
 }

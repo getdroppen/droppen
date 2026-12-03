@@ -4,7 +4,8 @@
 With `codex-rollout.txt` in its working directory it writes the thread's
 rollout under the test home's `.codex/sessions`, as Codex does: its
 `session_meta`, then a `turn_context` as each turn starts, naming the model
-and effort the turn runs on — the turn's own, else the thread's.
+and effort the turn runs on — the turn's own, else the thread's — and, where
+the test home has Codex's state database, the thread's row in it.
 """
 import json
 import os
@@ -93,6 +94,15 @@ def record_turn(params):
     with rollout.open("a") as out:
         for line in lines:
             out.write(json.dumps(line) + "\n")
+    db = test_root / ".codex/state_5.sqlite"
+    if db.exists():
+        import sqlite3
+        now = int(time.time())
+        with sqlite3.connect(db) as conn:
+            conn.execute(
+                "INSERT OR REPLACE INTO threads (id, title, first_user_message, cwd, git_branch, updated_at,"
+                " updated_at_ms, rollout_path, archived, source, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, 'cli', ?)",
+                (thread, "", "", str(cwd), None, now, now * 1000, str(rollout), now))
 
 
 def emit(value):

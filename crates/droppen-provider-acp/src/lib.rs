@@ -1155,6 +1155,7 @@ impl AcpRuns {
             model,
             effort,
             confirmed: false,
+            model_confirmed: false,
         }
     }
 
@@ -1177,11 +1178,7 @@ impl AcpRuns {
                         .and_then(|option| option.current_value.clone())
                         .filter(|value| self.acp_id_shown(value))
                 };
-                return Some(droppen_provider::models::StartedOn {
-                    model: current(category::MODEL),
-                    effort: current(category::THOUGHT_LEVEL),
-                    confirmed: true,
-                });
+                return Some(droppen_provider::models::StartedOn::reported(current(category::MODEL), current(category::THOUGHT_LEVEL)));
             }
             if tokio::time::Instant::now() >= deadline {
                 return None;
@@ -1989,11 +1986,7 @@ mod tests {
             let runs = runs.clone();
             async move { runs.acp_started_on(agent, "no-such-session", model, effort).await }
         };
-        let owned = |model: Option<&str>, effort: Option<&str>| droppen_provider::models::StartedOn {
-            model: model.map(str::to_owned),
-            effort: effort.map(str::to_owned),
-            confirmed: false,
-        };
+        let owned = droppen_provider::models::StartedOn::picked;
         assert_eq!(on(None, None).await, owned(Some("m:neon"), Some("high")));
         assert_eq!(on(Some("m:carbon"), None).await, owned(Some("m:carbon"), Some("high")), "carbon takes the rung neon starts on");
         assert_eq!(on(Some("m:fixed"), None).await, owned(Some("m:fixed"), None), "no effort for a model with none");
@@ -2014,11 +2007,7 @@ mod tests {
         let agent = AcpAgentRegistry::of(&state.paths).get("fake").expect("configured");
         assert_eq!(
             acp_of(&state).acp_started_on(&agent, &id, Some("openrouter:vendor/big"), None).await,
-            droppen_provider::models::StartedOn {
-                model: Some("openrouter:vendor/big".to_owned()),
-                effort: Some("low".to_owned()),
-                confirmed: true,
-            },
+            droppen_provider::models::StartedOn::reported(Some("openrouter:vendor/big".to_owned()), Some("low".to_owned())),
             "not the rung it stood on, which big does not take"
         );
     }
@@ -2042,11 +2031,7 @@ mod tests {
         let started = runs.acp_started_on(&agent, &id, Some("openrouter:vendor/big"), None).await;
         assert_eq!(
             started,
-            droppen_provider::models::StartedOn {
-                model: Some("openrouter:vendor/big".to_owned()),
-                effort: Some("auto".to_owned()),
-                confirmed: false,
-            }
+            droppen_provider::models::StartedOn::picked(Some("openrouter:vendor/big"), Some("auto"))
         );
         until("the turn", || runs.acp_handle(&id).is_some_and(|handle| !handle.busy())).await;
     }

@@ -109,7 +109,9 @@ impl CodexModels {
 
     /// What the session `id`'s first turn says it runs on — its newest
     /// `turn_context` ([`crate::sessions::codex::read_codex_cli_choice`]) —
-    /// waited for at most [`FIRST_TURN_WAIT`].
+    /// waited for at most [`FIRST_TURN_WAIT`]. Asked a few times a second: a
+    /// machine without Codex's thread index finds a session by walking its
+    /// rollouts.
     async fn first_turn(&self, id: &str) -> Option<droppen_sessions::CliChoice> {
         let deadline = tokio::time::Instant::now() + FIRST_TURN_WAIT;
         loop {
@@ -122,7 +124,7 @@ impl CodexModels {
             if tokio::time::Instant::now() >= deadline {
                 return None;
             }
-            tokio::time::sleep(Duration::from_millis(100)).await;
+            tokio::time::sleep(Duration::from_millis(250)).await;
         }
     }
 
@@ -133,29 +135,25 @@ impl CodexModels {
 }
 
 impl Models for CodexModels {
-    // What the session's first turn says it ran with, once Codex wrote it:
-    // confirmed. Else what was picked, over the thread's own settings (its
-    // `thread/start` answer) for what was not: what that turn is handed, which
-    // Codex may still refuse — unconfirmed.
+    // What the session's first turn says it ran with, once Codex wrote it —
+    // an effort it leaves out being the thread's own, as Codex answered
+    // `thread/start`: confirmed. Else what was picked, over the thread's own
+    // settings for what was not: what that turn is handed, which Codex may
+    // still refuse — unconfirmed.
     fn started_on<'a>(&'a self, _query: &'a ModelsQuery, id: &'a str, model: Option<&'a str>, effort: Option<&'a str>) -> BoxFuture<'a, StartedOn> {
         Box::pin(async move {
+            let thread = || {
+                self.host
+                    .as_ref()
+                    .and_then(|host| crate::app_server::thread_settings(&host.journal, id))
+                    .unwrap_or_default()
+            };
             if let Some(turn) = self.first_turn(id).await {
-                return StartedOn {
-                    model: turn.model.0,
-                    effort: turn.effort.0,
-                    confirmed: true,
-                };
+                let effort = turn.effort.0.or_else(|| thread().1);
+                return StartedOn::reported(turn.model.0, effort);
             }
-            let (thread_model, thread_effort) = self
-                .host
-                .as_ref()
-                .and_then(|host| crate::app_server::thread_settings(&host.journal, id))
-                .unwrap_or_default();
-            StartedOn {
-                model: model.map(str::to_owned).or(thread_model),
-                effort: effort.map(str::to_owned).or(thread_effort),
-                confirmed: false,
-            }
+            let (thread_model, thread_effort) = thread();
+            StartedOn::picked(model.or(thread_model.as_deref()), effort.or(thread_effort.as_deref()))
         })
     }
 
