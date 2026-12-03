@@ -438,8 +438,8 @@ impl Run for FakeProvider {
         false
     }
 
-    fn archive<'a>(&'a self, _gate: &'a SpawnGate, _id: &'a str) -> BoxFuture<'a, Result<(), String>> {
-        Box::pin(std::future::ready(Ok(())))
+    fn archive<'a>(&'a self, _gate: &'a SpawnGate, _id: &'a str) -> BoxFuture<'a, Result<droppen_provider::ArchiveCleanup, String>> {
+        Box::pin(std::future::ready(Ok(droppen_provider::ArchiveCleanup::default())))
     }
 }
 

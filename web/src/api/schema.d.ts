@@ -3296,6 +3296,15 @@ export interface components {
          * @enum {string}
          */
         AppType: "vscode";
+        /** @description Result of archiving a session. */
+        ArchiveResult: {
+            /** @description Always `true` on HTTP 200. */
+            accepted: boolean;
+            /** @description Session-only scheduled tasks cancelled when the resident exited on archive. */
+            cancelledScheduledTasks?: string[];
+            /** @description Non-MCP child processes running under the CLI when it exited on archive. */
+            terminatedChildren?: string[];
+        };
         /**
          * @description How long archived sessions are kept before their data is deleted.
          *
@@ -10619,7 +10628,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["SendResult"];
+                    "application/json": components["schemas"]["ArchiveResult"];
                 };
             };
             /** @description Session not found */

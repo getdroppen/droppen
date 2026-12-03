@@ -174,6 +174,9 @@ def process_line(line):
         spawned_children.append(proc)
         with open(p("child_pid.txt"), "w", encoding="utf-8") as fp:
             fp.write(f"{proc.pid}\n")
+    # T2: emit an `assistant` speech line on every normal turn so restart replay
+    # sees a real Speech event (proving H2 does not clear ScheduleWakeup on it).
+    emit({"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": "ok"}]}})
     emit({"type": "result", "subtype": "success", "is_error": False, "result": "ok"})
 
 while stdin_open:
@@ -1431,7 +1434,10 @@ async fn real_server_boot_concurrency_and_sigterm_timeout() {
     let path_env = install_custom_claude(home.path());
     let paths = droppen_instance::paths::Paths::for_instance(home.path().to_path_buf(), DEFAULT_INSTANCE);
 
-    // Server 1 starts 10 sessions (2 ignoring SIGTERM + 8 normal) with idle exit disabled.
+    // Server 1 starts 6 sessions (2 ignoring SIGTERM + 4 normal) with idle exit disabled.
+    // On Server 2 we set `DROPPEN_BOOT_RETIRE_CONCURRENCY=2` so the 2 wedged residents
+    // saturate ALL boot semaphore slots; the 4 cooperative residents can only retire if
+    // the wedged residents release their permits on SIGTERM timeout (T3).
     let server1 = common::spawn_server(
         home.path(),
         DEFAULT_INSTANCE,
@@ -1441,7 +1447,7 @@ async fn real_server_boot_concurrency_and_sigterm_timeout() {
 
     let mut wedged = Vec::new();
     let mut normal = Vec::new();
-    for i in 0..10 {
+    for i in 0..6 {
         let ws = make_dir(home.path(), &format!("boot-conc-{i}"));
         if i < 2 {
             std::fs::write(ws.join("ignore_sigterm"), b"").expect("ignore_sigterm");
@@ -1462,7 +1468,7 @@ async fn real_server_boot_concurrency_and_sigterm_timeout() {
         }
     }
 
-    common::wait_for("all 10 residents spawned on server 1", Duration::from_secs(25), || {
+    common::wait_for("all 6 residents spawned on server 1", Duration::from_secs(25), || {
         wedged
             .iter()
             .chain(normal.iter())
@@ -1474,7 +1480,7 @@ async fn real_server_boot_concurrency_and_sigterm_timeout() {
     let wedged_pids: Vec<(String, u32)> = wedged.iter().map(|(id, ws)| (id.clone(), read_pid(ws))).collect();
     let normal_pids: Vec<(String, u32)> = normal.iter().map(|(id, ws)| (id.clone(), read_pid(ws))).collect();
 
-    // Seed transcripts & archive all 10 sessions on disk.
+    // Seed transcripts & archive all 6 sessions on disk.
     for (i, (id, ws)) in wedged.iter().chain(normal.iter()).enumerate() {
         common::seed_transcript(
             &managed,
@@ -1494,8 +1500,9 @@ async fn real_server_boot_concurrency_and_sigterm_timeout() {
 
     kill_server_and_wait(&server1).await;
 
-    // Server 2 adopts all 10 archived shims with short close/term grace so the 2 wedged
-    // residents time out quickly and release boot semaphore slots for the rest!
+    // Server 2 adopts all 6 archived shims with `DROPPEN_BOOT_RETIRE_CONCURRENCY=2`
+    // and short close/term grace so the 2 wedged residents saturate all 2 slots, time
+    // out, and release their permits so all 4 cooperative residents retire!
     let server2 = common::spawn_server(
         home.path(),
         DEFAULT_INSTANCE,
@@ -1504,12 +1511,14 @@ async fn real_server_boot_concurrency_and_sigterm_timeout() {
             ("DROPPEN_RESIDENT_IDLE_MS", "60000"),
             ("DROPPEN_CLOSE_GRACE_MS", "200"),
             ("DROPPEN_RETIRE_TERM_GRACE_MS", "300"),
+            ("DROPPEN_BOOT_RETIRE_CONCURRENCY", "2"),
         ],
     )
     .await;
 
-    // All 8 cooperative archived residents must retire cleanly despite 2 wedged residents!
-    common::wait_for("all 8 normal archived residents retire", Duration::from_secs(20), || {
+    // All 4 cooperative archived residents must retire cleanly despite 2 wedged residents
+    // saturating all 2 concurrency permits!
+    common::wait_for("all 4 normal archived residents retire after semaphore release", Duration::from_secs(20), || {
         normal_pids.iter().all(|(_, pid)| !droppen_base::procs::alive(*pid))
     })
     .await;
@@ -1538,4 +1547,81 @@ async fn real_server_boot_concurrency_and_sigterm_timeout() {
     assert_ne!(ws_status, 200, "send to wedged resident must fail with error: {ws_body}");
 
     server2.kill();
+}
+
+/// 9. N3 E2E: Archiving a live Claude session with an active session-only
+///    `CronCreate` job succeeds (200 OK), gracefully exits the resident, and
+///    reports `cancelledScheduledTasks` in the archive API response.
+#[tokio::test]
+async fn real_server_archive_cancels_scheduled_tasks_and_reports_them() {
+    let home = tempfile::tempdir().expect("tempdir");
+    let _cleanup = ResidentCleanupGuard::new(home.path());
+    let probe = Probe::start_at(home.path()).await;
+    let ws = make_dir(home.path(), "arch-cron-ws");
+    let managed = probe.managed_root();
+    probe.stop().await;
+
+    let path_env = install_custom_claude(home.path());
+    std::fs::write(ws.join("emit_cron_create"), b"").expect("emit_cron_create");
+
+    let server = common::spawn_server(
+        home.path(),
+        DEFAULT_INSTANCE,
+        &[("PATH", &path_env), ("DROPPEN_RESIDENT_IDLE_MS", "60000")],
+    )
+    .await;
+
+    let (s, created) = http_post_json(
+        server.addr,
+        "/api/sessions/new",
+        None,
+        &json!({ "source": "claude", "cwd": ws.to_string_lossy(), "text": "schedule ping" }),
+    )
+    .await;
+    assert_eq!(s, 200, "{created}");
+    let id = created["id"].as_str().expect("id").to_string();
+    common::wait_for("spawned", Duration::from_secs(20), || {
+        ws.join("pid.txt").exists() && ws.join("stdin.jsonl").exists()
+    })
+    .await;
+    let pid = read_pid(&ws);
+    common::seed_transcript(
+        &managed,
+        "-arch-cron-ws",
+        &id,
+        &[json!({
+            "type": "user",
+            "cwd": ws.to_string_lossy(),
+            "timestamp": "2026-12-03T10:00:00.000Z",
+            "message": {"role": "user", "content": "schedule ping"},
+        })],
+    );
+    let deadline = std::time::Instant::now() + Duration::from_secs(15);
+    loop {
+        let (ds, detail) = http_get_json(server.addr, &format!("/api/sessions/claude/{id}"), None).await;
+        if ds == 200 && detail["summary"]["resident"]["phase"].as_str() == Some("idle") {
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "never idle: {detail}");
+        tokio::time::sleep(Duration::from_millis(40)).await;
+    }
+
+    let (arch_status, arch_body) = http_request(
+        server.addr,
+        "POST",
+        &format!("/api/sessions/claude/{id}/archive"),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(arch_status, 200, "N3 E2E: archive with active cron must succeed: {arch_body}");
+    let parsed: Value = serde_json::from_str(&arch_body).expect("json");
+    assert_eq!(parsed["accepted"], json!(true));
+    assert_eq!(parsed["cancelledScheduledTasks"], json!(["cron-e2e-1"]));
+    common::wait_for("resident exited on archive", Duration::from_secs(15), || {
+        !droppen_base::procs::alive(pid)
+    })
+    .await;
+
+    server.kill();
 }

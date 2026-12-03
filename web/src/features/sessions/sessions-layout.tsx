@@ -3,7 +3,7 @@ import { SourceIcon } from "@/components/source-icon";
 import { Outlet, useParams } from "@tanstack/react-router";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { RobotIcon, CaretRightIcon, FolderIcon, PushPinIcon, PlusIcon, XIcon } from "@phosphor-icons/react";
-import { memo, useCallback, useDeferredValue, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { ApiError, errorText } from "@/api/errors";
 import type { components } from "@/api/schema";
@@ -865,6 +865,35 @@ export function useUnifiedDevices(): { unified: boolean; devices: readonly Machi
   return { unified: gateway !== null && devices.length > 1, devices };
 }
 
+/** Summarize any scheduled tasks or child processes cleaned up on archive. */
+export function formatArchiveCleanup(
+  result: { cancelledScheduledTasks?: string[]; terminatedChildren?: string[] } | undefined,
+  t: (key: string, opts?: Record<string, unknown>) => string,
+): string | null {
+  const parts: string[] = [];
+  if (result?.cancelledScheduledTasks?.length) {
+    parts.push(
+      t("cancelled scheduled tasks: {{list}}", {
+        list: result.cancelledScheduledTasks.join(", "),
+      }),
+    );
+  }
+  if (result?.terminatedChildren?.length) {
+    parts.push(
+      t("stopped child processes: {{list}}", {
+        list: result.terminatedChildren.join("; "),
+      }),
+    );
+  }
+  return parts.length > 0 ? t("archived ({{details}})", { details: parts.join(" · ") }) : null;
+}
+
+/** Notify the mounted sessions sidebar strip of a session-level cleanup notice. */
+export function emitSessionNotice(message: string, tone: "error" | "warn" = "warn") {
+  if (typeof window === "undefined") return;
+  window.dispatchEvent(new CustomEvent("droppen:session-notice", { detail: { message, tone } }));
+}
+
 export function SessionsLayout() {
   const machine = useMachine();
   const home = useHomeMachine();
@@ -899,7 +928,18 @@ function SessionsPanel({ detailOpen, unified, devices }: { detailOpen: boolean; 
   // Failures used to go to `window.alert`, a modal the user has to dismiss
   // before they can look at anything — including the row that failed. A strip
   // under the header says the same thing without taking the app away.
-  const [notice, setNotice] = useState<string | null>(null);
+  const [notice, setNoticeState] = useState<{ message: string; tone: "error" | "warn" } | null>(null);
+  const setNotice = useCallback((message: string | null, tone: "error" | "warn" = "error") => {
+    setNoticeState(message ? { message, tone } : null);
+  }, []);
+  useEffect(() => {
+    const onNotice = (e: Event) => {
+      const detail = (e as CustomEvent<{ message?: string; tone?: "error" | "warn" }>).detail;
+      if (detail?.message) setNotice(detail.message, detail.tone ?? "warn");
+    };
+    window.addEventListener("droppen:session-notice", onNotice);
+    return () => window.removeEventListener("droppen:session-notice", onNotice);
+  }, [setNotice]);
   const pin = useSessionPin((err) => setNotice(t("pin failed: {{msg}}", { msg: errorText(err) })));
 
   const archive = useMutation({
@@ -908,9 +948,11 @@ function SessionsPanel({ detailOpen, unified, devices }: { detailOpen: boolean; 
         params: { path: { source: s.source, id: s.id } },
       });
       if (res.error) throw new ApiError(res.error);
-      return s;
+      return { session: s, result: res.data };
     },
-    onSuccess: (s) => {
+    onSuccess: ({ session: s, result }) => {
+      const cleanup = formatArchiveCleanup(result, t);
+      if (cleanup) setNotice(cleanup, "warn");
       // The global feed pushes the list change; just leave a dead detail view.
       if (location.pathname.includes(s.id)) void navigate({ to: "/sessions" });
     },
@@ -1105,12 +1147,25 @@ function SessionsPanel({ detailOpen, unified, devices }: { detailOpen: boolean; 
           }
         />
         {notice && (
-          <div data-signal="failed" className="flex shrink-0 items-start gap-1.5 border-b border-border px-2.5 py-1 font-mono text-2xs text-danger shadow-[inset_2px_0_0_var(--color-danger)]">
-            <span className="min-w-0 flex-1 break-words">{notice}</span>
+          <div
+            data-signal={notice.tone === "warn" ? "warn" : "failed"}
+            className={cn(
+              "flex shrink-0 items-start gap-1.5 border-b border-border px-2.5 py-1 font-mono text-2xs",
+              notice.tone === "warn"
+                ? "text-warn-fg shadow-[inset_2px_0_0_var(--color-warn)]"
+                : "text-danger shadow-[inset_2px_0_0_var(--color-danger)]",
+            )}
+          >
+            <span className="min-w-0 flex-1 break-words">{notice.message}</span>
             <button
               type="button"
               aria-label={t("dismiss")}
-              onClick={() => setNotice(null)} data-signal="failed" className="flex size-4 shrink-0 items-center justify-center hover:bg-danger/15"
+              onClick={() => setNotice(null)}
+              data-signal={notice.tone === "warn" ? "warn" : "failed"}
+              className={cn(
+                "flex size-4 shrink-0 items-center justify-center",
+                notice.tone === "warn" ? "hover:bg-warn/15" : "hover:bg-danger/15",
+              )}
             >
               <XIcon className="size-3" />
             </button>

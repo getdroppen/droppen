@@ -233,9 +233,10 @@ pub struct ProcessInfo {
     pub command: String,
 }
 
-/// Snapshot every live (non-zombie) process visible to this user via `ps(1)`.
+/// Snapshot every live (non-zombie) process visible to this user via `ps(1)`,
+/// falling back to `/proc` on Linux when `/bin/ps` is absent or fails.
 ///
-/// Returns `None` if `ps` fails or times out past [`PS_TIMEOUT`].
+/// Returns `None` if neither source can be read.
 pub async fn list_processes() -> Option<Vec<ProcessInfo>> {
     let output = tokio::process::Command::new("/bin/ps")
         .args(["-eo", "pid=,ppid=,pgid=,stat=,args="])
@@ -243,11 +244,67 @@ pub async fn list_processes() -> Option<Vec<ProcessInfo>> {
         .stderr(std::process::Stdio::null())
         .kill_on_drop(true)
         .output();
-    let output = tokio::time::timeout(PS_TIMEOUT, output).await.ok()?.ok()?;
-    if !output.status.success() {
-        return None;
+    if let Ok(Ok(output)) = tokio::time::timeout(PS_TIMEOUT, output).await {
+        if output.status.success() {
+            return Some(parse_ps_output(&String::from_utf8_lossy(&output.stdout)));
+        }
     }
-    Some(parse_ps_output(&String::from_utf8_lossy(&output.stdout)))
+    #[cfg(target_os = "linux")]
+    {
+        tokio::task::spawn_blocking(list_processes_procfs).await.ok().flatten()
+    }
+    #[cfg(not(target_os = "linux"))]
+    None
+}
+
+/// Pure-Rust Linux `/proc` fallback for [`list_processes`] on minimal hosts
+/// without `/bin/ps`.
+#[cfg(target_os = "linux")]
+fn list_processes_procfs() -> Option<Vec<ProcessInfo>> {
+    let entries = std::fs::read_dir("/proc").ok()?;
+    let mut out = Vec::new();
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(pid_str) = name.to_str() else { continue };
+        let Ok(pid) = pid_str.parse::<u32>() else { continue };
+        let dir = entry.path();
+        let Ok(stat) = std::fs::read_to_string(dir.join("stat")) else { continue };
+        let Some((comm_part, after_comm)) = stat.rsplit_once(')') else { continue };
+        let mut fields = after_comm.split_whitespace();
+        let Some(state) = fields.next() else { continue };
+        if state.starts_with('Z') || state.starts_with('z') {
+            continue;
+        }
+        let Some(ppid) = fields.next().and_then(|s| s.parse::<u32>().ok()) else { continue };
+        let Some(pgid) = fields.next().and_then(|s| s.parse::<u32>().ok()) else { continue };
+        let command = std::fs::read(dir.join("cmdline"))
+            .ok()
+            .map(|bytes| {
+                bytes
+                    .split(|&b| b == 0)
+                    .filter(|part| !part.is_empty())
+                    .map(|part| String::from_utf8_lossy(part).into_owned())
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            })
+            .filter(|cmd| !cmd.trim().is_empty())
+            .unwrap_or_else(|| {
+                comm_part
+                    .split_once('(')
+                    .map(|(_, comm)| comm.to_string())
+                    .unwrap_or_default()
+            });
+        if command.trim().is_empty() {
+            continue;
+        }
+        out.push(ProcessInfo {
+            pid,
+            ppid,
+            pgid,
+            command,
+        });
+    }
+    (!out.is_empty()).then_some(out)
 }
 
 /// Parse lines emitted by `ps -eo pid=,ppid=,pgid=,stat=,args=`, skipping

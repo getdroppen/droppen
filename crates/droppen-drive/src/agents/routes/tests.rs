@@ -633,7 +633,7 @@ impl Run for MockProvider {
             false
         }
     }
-    fn archive<'a>(&'a self, _: &'a SpawnGate, id: &'a str) -> BoxFuture<'a, Result<(), String>> {
+    fn archive<'a>(&'a self, _: &'a SpawnGate, id: &'a str) -> BoxFuture<'a, Result<droppen_provider::ArchiveCleanup, String>> {
         let mut cfg = self.cfg.lock().unwrap();
         let key = (self.source, id.to_string());
         if cfg.busy_sessions.contains(&key)
@@ -644,7 +644,7 @@ impl Run for MockProvider {
             )));
         }
         cfg.archived.insert(key);
-        Box::pin(std::future::ready(Ok(())))
+        Box::pin(std::future::ready(Ok(droppen_provider::ArchiveCleanup::default())))
     }
     fn unarchive<'a>(&'a self, _: &'a SpawnGate, id: &'a str) -> BoxFuture<'a, Result<(), String>> {
         let mut cfg = self.cfg.lock().unwrap();

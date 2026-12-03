@@ -46,6 +46,10 @@ struct CachedSpecs {
     specs: Vec<McpSpec>,
 }
 
+/// Minimum interval between repeated "failed to read process table" warnings so
+/// a host without `/bin/ps` does not spam logs on every probe.
+const ERROR_WARN_INTERVAL: Duration = Duration::from_secs(60);
+
 /// Shared, concurrency-bounded process snapshot and MCP-config cache owned by
 /// [`super::ClaudeCodeRuns`].
 ///
@@ -56,6 +60,7 @@ struct CachedSpecs {
 pub(super) struct ProcessTableCache {
     lister: ProcessLister,
     snapshot: tokio::sync::Mutex<Option<CachedSnapshot>>,
+    last_error_warn: Mutex<Option<Instant>>,
     spec_cache: Arc<Mutex<HashMap<PathBuf, CachedSpecs>>>,
 }
 
@@ -72,6 +77,7 @@ impl ProcessTableCache {
         Self {
             lister,
             snapshot: tokio::sync::Mutex::new(None),
+            last_error_warn: Mutex::new(None),
             spec_cache: Arc::new(Mutex::new(HashMap::new())),
         }
     }
@@ -92,7 +98,11 @@ impl ProcessTableCache {
         }
         let fresh = (self.lister)().await;
         if fresh.is_none() {
-            tracing::warn!("failed to read process table; treating resident as having active non-MCP children");
+            let mut last = self.last_error_warn.lock().expect("last_error_warn poisoned");
+            if last.is_none_or(|at| at.elapsed() >= ERROR_WARN_INTERVAL) {
+                *last = Some(Instant::now());
+                tracing::warn!("failed to read process table; treating resident as having active non-MCP children (rate-limited to 1/min)");
+            }
         }
         *guard = Some(CachedSnapshot {
             at: Instant::now(),
@@ -127,24 +137,22 @@ pub(super) struct McpSpec {
     identifying_args: Vec<String>,
 }
 
-/// Whether `cli_pid` currently owns any live descendant (or process-group
-/// member) that is NOT an MCP server or part of an MCP server's subtree.
-///
-/// Fails closed: returns `true` when `cli_pid <= 1` or when reading the process
-/// table fails or times out.
-pub(super) async fn has_non_mcp_descendants(
+/// List live non-MCP descendant processes (or process-group members) under
+/// `cli_pid` as `(pid, command)` pairs, or `Err(())` when `cli_pid <= 1` or the
+/// process table cannot be read.
+pub(super) async fn list_non_mcp_descendants(
     cache: &ProcessTableCache,
     cli_pid: u32,
     mcp_config_path: Option<&Path>,
     paths: &Arc<Paths>,
     cwd: Option<&Path>,
-) -> bool {
+) -> Result<Vec<(u32, String)>, ()> {
     if cli_pid <= 1 {
-        tracing::warn!(cli_pid, "invalid cli_pid during descendant probe; treating resident as busy");
-        return true;
+        tracing::warn!(cli_pid, "invalid cli_pid during descendant probe");
+        return Err(());
     }
     let Some(processes) = cache.snapshot().await else {
-        return true;
+        return Err(());
     };
     let configured = cache
         .load_configured_mcp_specs(
@@ -153,12 +161,32 @@ pub(super) async fn has_non_mcp_descendants(
             cwd.map(Path::to_path_buf),
         )
         .await;
-    has_non_mcp_descendants_in(cli_pid, &processes, &configured)
+    Ok(non_mcp_descendants_in(cli_pid, &processes, &configured))
+}
+
+/// Whether `cli_pid` currently owns any live descendant (or process-group
+/// member) that is NOT an MCP server or part of an MCP server's subtree.
+///
+/// Fails closed: returns `true` when `cli_pid <= 1` or when reading the process
+/// table fails or times out.
+#[cfg(test)]
+pub(super) async fn has_non_mcp_descendants(
+    cache: &ProcessTableCache,
+    cli_pid: u32,
+    mcp_config_path: Option<&Path>,
+    paths: &Arc<Paths>,
+    cwd: Option<&Path>,
+) -> bool {
+    match list_non_mcp_descendants(cache, cli_pid, mcp_config_path, paths, cwd).await {
+        Ok(list) => !list.is_empty(),
+        Err(()) => true,
+    }
 }
 
 /// Pure testable core of [`has_non_mcp_descendants`].
 ///
 /// Fails closed when `cli_pid <= 1`.
+#[cfg(test)]
 pub(super) fn has_non_mcp_descendants_in(
     cli_pid: u32,
     processes: &[ProcessInfo],
@@ -167,18 +195,30 @@ pub(super) fn has_non_mcp_descendants_in(
     if cli_pid <= 1 {
         return true;
     }
+    !non_mcp_descendants_in(cli_pid, processes, configured).is_empty()
+}
+
+/// Pure testable core listing every live non-MCP direct child or process-group
+/// member under `cli_pid` as `(pid, command)`.
+fn non_mcp_descendants_in(
+    cli_pid: u32,
+    processes: &[ProcessInfo],
+    configured: &[McpSpec],
+) -> Vec<(u32, String)> {
     let mut children_by_ppid: HashMap<u32, Vec<&ProcessInfo>> = HashMap::new();
     for proc in processes {
         children_by_ppid.entry(proc.ppid).or_default().push(proc);
     }
 
+    let mut non_mcp: Vec<(u32, String)> = Vec::new();
+    let mut seen_non_mcp: HashSet<u32> = HashSet::new();
     let mut mcp_roots: VecDeque<u32> = VecDeque::new();
     if let Some(direct) = children_by_ppid.get(&cli_pid) {
         for child in direct {
             if is_mcp_process(&child.command, configured) {
                 mcp_roots.push_back(child.pid);
-            } else {
-                return true;
+            } else if seen_non_mcp.insert(child.pid) {
+                non_mcp.push((child.pid, child.command.clone()));
             }
         }
     }
@@ -203,11 +243,12 @@ pub(super) fn has_non_mcp_descendants_in(
         if proc.pid == cli_pid || proc.pgid != cli_pid || mcp_subtree.contains(&proc.pid) {
             continue;
         }
-        if !is_mcp_process(&proc.command, configured) {
-            return true;
+        if !is_mcp_process(&proc.command, configured) && seen_non_mcp.insert(proc.pid) {
+            non_mcp.push((proc.pid, proc.command.clone()));
         }
     }
-    false
+    non_mcp.sort_by_key(|(pid, _)| *pid);
+    non_mcp
 }
 
 fn load_configured_mcp_specs_cached(
@@ -466,6 +507,16 @@ fn effective_exec_basename<'a>(tokens: &[&'a str]) -> Option<&'a str> {
     Some(bin)
 }
 
+fn is_script_interpreter(bin: &str) -> bool {
+    let lower = bin.to_ascii_lowercase();
+    is_shell_binary(&lower)
+        || matches!(
+            lower.as_str(),
+            "python" | "python3" | "node" | "ruby" | "perl" | "deno" | "bun"
+        )
+        || lower.starts_with("python3.")
+}
+
 fn matches_spec(command: &str, tokens: &[&str], spec: &McpSpec) -> bool {
     let spec_bin = basename(&spec.command);
     if spec_bin.is_empty() {
@@ -474,7 +525,37 @@ fn matches_spec(command: &str, tokens: &[&str], spec: &McpSpec) -> bool {
     let Some(cmd_bin) = effective_exec_basename(tokens) else {
         return false;
     };
-    if !cmd_bin.eq_ignore_ascii_case(spec_bin) {
+    let direct_match = cmd_bin.eq_ignore_ascii_case(spec_bin);
+    // L-b: a configured shebang script (e.g. `"command": "/Users/x/bin/server.py"`)
+    // appears in `ps` as `python3 /Users/x/bin/server.py`. When `argv[0]` is a
+    // script interpreter, also check the first non-flag script argument against
+    // `spec.command`.
+    let (matched_exec, arg_start) = if direct_match {
+        (true, 1usize)
+    } else if is_script_interpreter(cmd_bin) && !is_generic_runtime(spec_bin) {
+        let mut found = None;
+        for (idx, &tok) in tokens.iter().enumerate().skip(1) {
+            if tok.starts_with('-') {
+                continue;
+            }
+            let script_matches = if spec.command.contains('/') {
+                tok == spec.command || tok.ends_with(&format!("/{}", spec.command.trim_start_matches('/')))
+            } else {
+                basename(tok).eq_ignore_ascii_case(spec_bin)
+            };
+            if script_matches {
+                found = Some(idx + 1);
+            }
+            break;
+        }
+        match found {
+            Some(next_idx) => (true, next_idx),
+            None => (false, 1),
+        }
+    } else {
+        (false, 1)
+    };
+    if !matched_exec {
         return false;
     }
     if spec.identifying_args.is_empty() {
@@ -483,11 +564,11 @@ fn matches_spec(command: &str, tokens: &[&str], spec: &McpSpec) -> bool {
         // background scripts.
         return !is_generic_runtime(spec_bin);
     }
-    if is_shell_binary(&spec_bin.to_ascii_lowercase()) {
+    if direct_match && is_shell_binary(&spec_bin.to_ascii_lowercase()) {
         return spec.identifying_args.iter().all(|arg| command.contains(arg.as_str()));
     }
     spec.identifying_args.iter().all(|arg| {
-        tokens.iter().skip(1).any(|tok| {
+        tokens.iter().skip(arg_start).any(|tok| {
             *tok == arg.as_str()
                 || tok.ends_with(&format!("/{arg}"))
                 || basename(tok) == basename(arg) && arg.contains('/') && tok.ends_with(arg.as_str())
@@ -653,5 +734,45 @@ mod tests {
         );
         assert!(has_non_mcp_descendants_in(0, &[], &[]));
         assert!(has_non_mcp_descendants_in(1, &[], &[]));
+    }
+
+    #[test]
+    fn lb_shebang_script_mcp_spec_matches_interpreter_invocation_in_ps() {
+        let mut specs = Vec::new();
+        collect_mcp_specs_from_json(
+            &json!({
+                "mcpServers": {
+                    "py_script": {
+                        "command": "/Users/ada/bin/server.py",
+                        "args": ["--stdio"]
+                    },
+                    "node_script": {
+                        "command": "/opt/tools/bridge.mjs",
+                        "args": []
+                    }
+                }
+            }),
+            &mut specs,
+        );
+        assert!(
+            is_mcp_process("python3 /Users/ada/bin/server.py --stdio", &specs),
+            "L-b: python3 running a configured shebang script must be recognised as MCP"
+        );
+        assert!(
+            is_mcp_process("python3 -u /Users/ada/bin/server.py --stdio", &specs),
+            "L-b: interpreter flags before the script path must be skipped"
+        );
+        assert!(
+            is_mcp_process("node /opt/tools/bridge.mjs", &specs),
+            "L-b: node running a configured script must be recognised as MCP"
+        );
+        assert!(
+            !is_mcp_process("python3 /tmp/user_background_job.py", &specs),
+            "L-b: unrelated python script must NOT match"
+        );
+        assert!(
+            !is_mcp_process("python3 /Users/ada/bin/other.py --stdio", &specs),
+            "L-b: different script path must NOT match"
+        );
     }
 }

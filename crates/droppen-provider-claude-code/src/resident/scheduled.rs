@@ -27,13 +27,15 @@ const MAX_WAKEUP_DELAY_SECS: u64 = 3600;
 /// so clock/scheduler jitter never retires the resident before the job fires.
 const ONE_SHOT_CRON_SLACK: Duration = Duration::from_secs(60);
 
-/// Maximum lifetime of a session-only `CronCreate` job (7 days, matching
-/// Claude Code's own auto-expiry for recurring session crons).
-const MAX_CRON_LIFETIME: Duration = Duration::from_secs(7 * 24 * 60 * 60);
+/// Maximum lifetime of a recurring session-only `CronCreate` job: Claude Code's
+/// 7-day auto-expiry plus up to 30 minutes of final-firing jitter (50% of up to
+/// an hour / documented 30 min max) and 1 minute slack so the documented
+/// "fire one final time" at day 7 is never cut off.
+const MAX_RECURRING_CRON_LIFETIME: Duration = Duration::from_secs(7 * 24 * 60 * 60 + 31 * 60);
 
-/// Fallback lifetime for a one-shot `CronCreate` whose cron expression could
-/// not be parsed.
-const ONE_SHOT_FALLBACK_TTL: Duration = Duration::from_secs(24 * 60 * 60);
+/// Maximum scan horizon when computing the next firing time of a one-shot
+/// `CronCreate` job (covers schedules months in the future, up to a leap year).
+const ONE_SHOT_SCAN_LIMIT: Duration = Duration::from_secs(366 * 24 * 60 * 60);
 
 /// Upper bound on any single timer wake returned by [`ScheduledTasks::next_expiry`].
 const MAX_SLEEP_STEP: Duration = Duration::from_secs(24 * 60 * 60);
@@ -59,9 +61,13 @@ struct CronJob {
     /// result and we fell back to keying by `tool_use_id`.
     synthetic: bool,
     /// Monotonic deadline after which this cron job no longer blocks idle
-    /// retirement (next fire + slack for one-shot; 7-day auto-expiry cap for
-    /// recurring jobs).
-    expires_at: Instant,
+    /// retirement:
+    /// * `Some(at)` — next fire + slack for one-shot; 7d + 31m cap for
+    ///   recurring jobs.
+    /// * `None` — fail-safe when a one-shot schedule's exact firing time could
+    ///   not be determined (unparseable expression or no match within 366d);
+    ///   kept alive until `CronDelete`, empty `CronList`, or process replacement.
+    expires_at: Option<Instant>,
 }
 
 /// Active in-process cron jobs and scheduled wakeups observed on one Claude
@@ -190,31 +196,50 @@ impl ScheduledTasks {
             match call {
                 PendingCall::CronCreate { recurring, cron } => {
                     let base_wall = line_ts.unwrap_or(wall_now);
-                    let target_wall = if recurring {
-                        base_wall + MAX_CRON_LIFETIME
+                    let target_wall: Option<SystemTime> = if recurring {
+                        Some(base_wall + MAX_RECURRING_CRON_LIFETIME)
+                    } else if let Some(explicit) = extract_next_run_time(structured, &text) {
+                        Some(explicit + ONE_SHOT_CRON_SLACK)
                     } else {
                         let base_local: chrono::DateTime<Local> = base_wall.into();
                         match cron.as_deref().and_then(|expr| next_cron_fire(expr, base_local)) {
                             Some(fire_local) => {
                                 let fire_wall: SystemTime = fire_local.into();
-                                let with_slack = fire_wall + ONE_SHOT_CRON_SLACK;
-                                let cap = base_wall + MAX_CRON_LIFETIME;
-                                with_slack.min(cap)
+                                Some(fire_wall + ONE_SHOT_CRON_SLACK)
                             }
-                            None => base_wall + ONE_SHOT_FALLBACK_TTL,
+                            None => {
+                                tracing::warn!(
+                                    cron = cron.as_deref().unwrap_or("<missing>"),
+                                    "cannot compute one-shot CronCreate firing time; failing safe by keeping resident alive until CronDelete or empty CronList"
+                                );
+                                None
+                            }
                         }
                     };
-                    if let Ok(remaining) = target_wall.duration_since(wall_now) {
-                        if !remaining.is_zero() {
-                            let (job_id, synthetic) = match extract_cron_id(structured, &text) {
-                                Some(id) => (id, false),
-                                None => (tool_use_id.to_string(), true),
-                            };
+                    let (job_id, synthetic) = match extract_cron_id(structured, &text) {
+                        Some(id) => (id, false),
+                        None => (tool_use_id.to_string(), true),
+                    };
+                    match target_wall {
+                        Some(target) => {
+                            if let Ok(remaining) = target.duration_since(wall_now) {
+                                if !remaining.is_zero() {
+                                    self.crons.insert(
+                                        job_id,
+                                        CronJob {
+                                            synthetic,
+                                            expires_at: Some(now + remaining),
+                                        },
+                                    );
+                                }
+                            }
+                        }
+                        None => {
                             self.crons.insert(
                                 job_id,
                                 CronJob {
                                     synthetic,
-                                    expires_at: now + remaining,
+                                    expires_at: None,
                                 },
                             );
                         }
@@ -264,36 +289,57 @@ impl ScheduledTasks {
 
     /// Remove crons and wakeups whose deadlines have already elapsed at `now`.
     pub(super) fn prune_expired(&mut self, now: Instant) {
-        self.crons.retain(|_, job| now < job.expires_at);
+        self.crons.retain(|_, job| job.expires_at.is_none_or(|until| now < until));
         if self.wakeup_until.is_some_and(|until| now >= until) {
             self.wakeup_until = None;
         }
     }
 
     /// Clear all tracked scheduled work (called when the process is replaced
-    /// via `relink`, since session-only crons and wakeups live only in the old
-    /// process's memory).
+    /// via `relink` or retired on archive, since session-only crons and wakeups
+    /// live only in the old process's memory).
     pub(super) fn clear(&mut self) {
         self.pending.clear();
         self.crons.clear();
         self.wakeup_until = None;
     }
 
+    /// Human-readable identifiers of active in-session scheduled tasks at `now`
+    /// (sorted cron job ids plus `"ScheduleWakeup"` when active).
+    pub(super) fn active_descriptions(&self, now: Instant) -> Vec<String> {
+        let mut out: Vec<String> = self
+            .crons
+            .iter()
+            .filter(|(_, job)| job.expires_at.is_none_or(|until| now < until))
+            .map(|(id, _)| id.clone())
+            .collect();
+        out.sort();
+        if self.wakeup_until.is_some_and(|until| now < until) {
+            out.push("ScheduleWakeup".to_string());
+        }
+        out
+    }
+
     /// Whether any active cron job or unexpired `ScheduleWakeup` must keep the
     /// resident process alive at `now`.
     pub(super) fn has_active(&self, now: Instant) -> bool {
-        self.crons.values().any(|job| now < job.expires_at) || self.wakeup_until.is_some_and(|until| now < until)
+        self.crons.values().any(|job| job.expires_at.is_none_or(|until| now < until))
+            || self.wakeup_until.is_some_and(|until| now < until)
     }
 
     /// Next instant when all currently tracked scheduled work will have expired
     /// (clamped per step to [`MAX_SLEEP_STEP`]), so the driver's event loop
     /// wakes promptly to start the full idle grace period once the last active
-    /// cron or wakeup finishes.
+    /// cron or wakeup finishes. Returns `None` if any active cron is fail-safe
+    /// (no finite expiry).
     pub(super) fn next_expiry(&self, now: Instant) -> Option<Instant> {
+        if self.crons.values().any(|job| job.expires_at.is_none()) {
+            return None;
+        }
         let latest = self
             .crons
             .values()
-            .map(|job| job.expires_at)
+            .filter_map(|job| job.expires_at)
             .chain(self.wakeup_until)
             .filter(|&until| now < until)
             .max()?;
@@ -302,30 +348,42 @@ impl ScheduledTasks {
 
     #[cfg(test)]
     pub(super) fn cron_count(&self, now: Instant) -> usize {
-        self.crons.values().filter(|job| now < job.expires_at).count()
+        self.crons
+            .values()
+            .filter(|job| job.expires_at.is_none_or(|until| now < until))
+            .count()
     }
 }
 
 /// Compute the next local wall-clock firing time strictly after `after` for a
-/// standard 5-field cron expression (`minute hour dom month dow`), scanning up
-/// to [`MAX_CRON_LIFETIME`] (7 days).
+/// standard 5-field cron expression (`minute hour dom month dow`) or standard
+/// macro (`@hourly`, `@daily`, `@midnight`, `@weekly`, `@monthly`, `@yearly`,
+/// `@annually`), scanning up to [`ONE_SHOT_SCAN_LIMIT`] (366 days).
 fn next_cron_fire(expr: &str, after: chrono::DateTime<Local>) -> Option<chrono::DateTime<Local>> {
-    let fields: Vec<&str> = expr.split_whitespace().collect();
+    let expanded = match expr.trim().to_ascii_lowercase().as_str() {
+        "@hourly" => "0 * * * *",
+        "@daily" | "@midnight" => "0 0 * * *",
+        "@weekly" => "0 0 * * 0",
+        "@monthly" => "0 0 1 * *",
+        "@yearly" | "@annually" => "0 0 1 1 *",
+        _ => expr.trim(),
+    };
+    let fields: Vec<&str> = expanded.split_whitespace().collect();
     if fields.len() != 5 {
         return None;
     }
-    let minutes = parse_cron_field(fields[0], 0, 59, false)?;
-    let hours = parse_cron_field(fields[1], 0, 23, false)?;
+    let minutes = parse_cron_field(fields[0], 0, 59, CronFieldKind::Numeric)?;
+    let hours = parse_cron_field(fields[1], 0, 23, CronFieldKind::Numeric)?;
     let dom_wild = fields[2] == "*";
-    let doms = parse_cron_field(fields[2], 1, 31, false)?;
-    let months = parse_cron_field(fields[3], 1, 12, false)?;
+    let doms = parse_cron_field(fields[2], 1, 31, CronFieldKind::Numeric)?;
+    let months = parse_cron_field(fields[3], 1, 12, CronFieldKind::Month)?;
     let dow_wild = fields[4] == "*";
-    let dows = parse_cron_field(fields[4], 0, 6, true)?;
+    let dows = parse_cron_field(fields[4], 0, 6, CronFieldKind::Dow)?;
 
     // Start on the next whole minute strictly after `after`.
     let base_secs = after.timestamp();
     let start_secs = base_secs - base_secs.rem_euclid(60) + 60;
-    let limit_secs = base_secs.saturating_add(MAX_CRON_LIFETIME.as_secs() as i64);
+    let limit_secs = base_secs.saturating_add(ONE_SHOT_SCAN_LIMIT.as_secs() as i64);
 
     let mut ts = start_secs;
     while ts <= limit_secs {
@@ -335,7 +393,8 @@ fn next_cron_fire(expr: &str, after: chrono::DateTime<Local>) -> Option<chrono::
         };
         let month = dt.month() as u8;
         if !months[month as usize] {
-            ts += 24 * 60 * 60;
+            let mins_left = (23 - dt.hour()) * 60 + (60 - dt.minute());
+            ts += (mins_left.max(1) as i64) * 60;
             continue;
         }
         let dom = dt.day() as u8;
@@ -371,8 +430,50 @@ fn next_cron_fire(expr: &str, after: chrono::DateTime<Local>) -> Option<chrono::
     None
 }
 
-fn parse_cron_field(raw: &str, min: u8, max: u8, wrap_seven_to_zero: bool) -> Option<Vec<bool>> {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CronFieldKind {
+    Numeric,
+    Month,
+    Dow,
+}
+
+fn parse_cron_atom(raw: &str, kind: CronFieldKind) -> Option<u8> {
+    if let Ok(v) = raw.parse::<u8>() {
+        return Some(v);
+    }
+    match kind {
+        CronFieldKind::Numeric => None,
+        CronFieldKind::Month => match raw.to_ascii_uppercase().as_str() {
+            "JAN" => Some(1),
+            "FEB" => Some(2),
+            "MAR" => Some(3),
+            "APR" => Some(4),
+            "MAY" => Some(5),
+            "JUN" => Some(6),
+            "JUL" => Some(7),
+            "AUG" => Some(8),
+            "SEP" => Some(9),
+            "OCT" => Some(10),
+            "NOV" => Some(11),
+            "DEC" => Some(12),
+            _ => None,
+        },
+        CronFieldKind::Dow => match raw.to_ascii_uppercase().as_str() {
+            "SUN" => Some(0),
+            "MON" => Some(1),
+            "TUE" => Some(2),
+            "WED" => Some(3),
+            "THU" => Some(4),
+            "FRI" => Some(5),
+            "SAT" => Some(6),
+            _ => None,
+        },
+    }
+}
+
+fn parse_cron_field(raw: &str, min: u8, max: u8, kind: CronFieldKind) -> Option<Vec<bool>> {
     let mut allowed = vec![false; (max as usize) + 1];
+    let parse_max = if kind == CronFieldKind::Dow { 7 } else { max };
     for part in raw.split(',') {
         let part = part.trim();
         if part.is_empty() {
@@ -391,26 +492,15 @@ fn parse_cron_field(raw: &str, min: u8, max: u8, wrap_seven_to_zero: bool) -> Op
         let (start, end) = if range_part == "*" {
             (min, max)
         } else if let Some((a, b)) = range_part.split_once('-') {
-            let mut lo = a.parse::<u8>().ok()?;
-            let mut hi = b.parse::<u8>().ok()?;
-            if wrap_seven_to_zero {
-                if lo == 7 {
-                    lo = 0;
-                }
-                if hi == 7 {
-                    hi = 0;
-                }
-            }
-            if lo < min || hi > max || lo > hi {
+            let lo = parse_cron_atom(a.trim(), kind)?;
+            let hi = parse_cron_atom(b.trim(), kind)?;
+            if lo < min || hi > parse_max || lo > hi {
                 return None;
             }
             (lo, hi)
         } else {
-            let mut v = range_part.parse::<u8>().ok()?;
-            if wrap_seven_to_zero && v == 7 {
-                v = 0;
-            }
-            if v < min || v > max {
+            let v = parse_cron_atom(range_part.trim(), kind)?;
+            if v < min || v > parse_max {
                 return None;
             }
             if part.contains('/') {
@@ -421,7 +511,8 @@ fn parse_cron_field(raw: &str, min: u8, max: u8, wrap_seven_to_zero: bool) -> Op
         };
         let mut cur = start;
         while cur <= end {
-            allowed[cur as usize] = true;
+            let slot = if kind == CronFieldKind::Dow && cur == 7 { 0 } else { cur };
+            allowed[slot as usize] = true;
             match cur.checked_add(step) {
                 Some(next) => cur = next,
                 None => break,
@@ -429,6 +520,28 @@ fn parse_cron_field(raw: &str, min: u8, max: u8, wrap_seven_to_zero: bool) -> Op
         }
     }
     allowed.iter().any(|&b| b).then_some(allowed)
+}
+
+/// Extract an explicit next firing timestamp reported by Claude Code's
+/// `CronCreate` tool result (either structured JSON fields or an RFC3339
+/// timestamp in the result text).
+fn extract_next_run_time(structured: Option<&Value>, text: &str) -> Option<SystemTime> {
+    if let Some(obj) = structured.and_then(Value::as_object) {
+        for key in ["nextRun", "next_run", "nextFireAt", "next_fire_at", "nextRunAt", "next_run_at"] {
+            if let Some(ts) = obj.get(key).and_then(Value::as_str).and_then(parse_rfc3339_system_time) {
+                return Some(ts);
+            }
+        }
+    }
+    for token in text.split_whitespace() {
+        let cleaned = token.trim_matches(|c: char| matches!(c, '(' | ')' | ',' | '.' | ';' | '"' | '\'' | '`'));
+        if cleaned.len() >= 20 && cleaned.contains('T') {
+            if let Some(ts) = parse_rfc3339_system_time(cleaned) {
+                return Some(ts);
+            }
+        }
+    }
+    None
 }
 
 fn tool_result_text(content: Option<&Value>) -> String {
@@ -592,9 +705,13 @@ mod tests {
         );
         assert!(sched.has_active(now));
         assert_eq!(sched.cron_count(now), 1);
-        assert!(sched.next_expiry(now).is_some(), "recurring crons have a bounded 7-day auto-expiry");
-        assert!(sched.has_active(now + MAX_CRON_LIFETIME - Duration::from_secs(1)));
-        assert!(!sched.has_active(now + MAX_CRON_LIFETIME + Duration::from_secs(1)));
+        assert!(sched.next_expiry(now).is_some(), "recurring crons have a bounded 7-day + jitter auto-expiry");
+        assert!(
+            sched.has_active(now + Duration::from_secs(7 * 24 * 60 * 60 + 25 * 60)),
+            "L-a: recurring cron must remain active past 7d + 25m to cover its final firing and jitter"
+        );
+        assert!(sched.has_active(now + MAX_RECURRING_CRON_LIFETIME - Duration::from_secs(1)));
+        assert!(!sched.has_active(now + MAX_RECURRING_CRON_LIFETIME + Duration::from_secs(1)));
 
         // Deleting the job clears it immediately.
         sched.observe_at(
@@ -791,5 +908,93 @@ mod tests {
             wall,
         );
         assert!(!sched.has_active(now), "wakeup whose timestamp + delay already elapsed must not block");
+    }
+
+    #[test]
+    fn n2_and_ld_one_shot_cron_beyond_7d_named_fields_dow_range_7_and_unparseable_fail_safe() {
+        let now = Instant::now();
+        let base_local = Local.with_ymd_and_hms(2026, 6, 1, 10, 0, 0).single().expect("valid local time");
+        let base_wall: SystemTime = base_local.into();
+
+        // 1. One-shot scheduled 8 days in the future (June 9 at 14:30) MUST stay active
+        //    past 24h AND past 7 days, expiring only after June 9 14:30 + slack!
+        let mut sched = ScheduledTasks::default();
+        sched.observe_at(
+            &json!({
+                "type": "assistant",
+                "message": { "content": [{ "type": "tool_use", "id": "tu-8d", "name": "CronCreate", "input": { "cron": "30 14 9 JUN *", "recurring": false } }] }
+            }),
+            now,
+            base_wall,
+        );
+        sched.observe_at(
+            &json!({
+                "type": "user",
+                "message": { "content": [{ "type": "tool_result", "tool_use_id": "tu-8d", "is_error": false, "content": "{\"id\":\"cron_8d\"}" }] }
+            }),
+            now,
+            base_wall,
+        );
+        assert!(sched.has_active(now + Duration::from_secs(25 * 3600)), "N2: must NOT expire at 24h");
+        assert!(sched.has_active(now + Duration::from_secs(8 * 24 * 3600)), "N2: must stay active past 7d until day 8 14:30");
+        assert!(
+            !sched.has_active(now + Duration::from_secs(8 * 24 * 3600 + 5 * 3600)),
+            "N2: must expire after the real day-8 firing time + slack"
+        );
+
+        // 2. L-d: named weekday (`0 9 * * MON`) and dow range ending in 7 (`0 9 * * 1-7`) parse cleanly.
+        assert!(next_cron_fire("0 9 * * MON", base_local).is_some(), "MON must parse");
+        assert!(next_cron_fire("0 9 * * 1-7", base_local).is_some(), "L-d: 1-7 dow range must parse");
+        assert!(next_cron_fire("0 9 * * 5-7", base_local).is_some(), "L-d: 5-7 dow range must parse");
+        assert!(next_cron_fire("@daily", base_local).is_some(), "@daily macro must parse");
+
+        // 3. Explicit RFC3339 nextRun in tool_result is honoured directly (e.g. 45 days ahead).
+        let mut explicit = ScheduledTasks::default();
+        explicit.observe_at(
+            &json!({
+                "type": "assistant",
+                "message": { "content": [{ "type": "tool_use", "id": "tu-exp", "name": "CronCreate", "input": { "cron": "custom-future", "recurring": false } }] }
+            }),
+            now,
+            base_wall,
+        );
+        let forty_five_days = base_wall + Duration::from_secs(45 * 24 * 3600);
+        let iso_45 = chrono::DateTime::<chrono::Utc>::from(forty_five_days).to_rfc3339();
+        explicit.observe_at(
+            &json!({
+                "type": "user",
+                "message": { "content": [{ "type": "tool_result", "tool_use_id": "tu-exp", "is_error": false, "content": format!("Scheduled cron_exp (next run {iso_45})") }] }
+            }),
+            now,
+            base_wall,
+        );
+        assert!(explicit.has_active(now + Duration::from_secs(44 * 24 * 3600)));
+        assert!(!explicit.has_active(now + Duration::from_secs(45 * 24 * 3600) + ONE_SHOT_CRON_SLACK + Duration::from_secs(2)));
+
+        // 4. N2 fail-safe: completely unparseable one-shot cron with no nextRun stays active
+        //    indefinitely (NOT dropped at 24h) until CronDelete or empty CronList.
+        let mut unparseable = ScheduledTasks::default();
+        unparseable.observe_at(
+            &json!({
+                "type": "assistant",
+                "message": { "content": [{ "type": "tool_use", "id": "tu-unk", "name": "CronCreate", "input": { "cron": "every full moon", "recurring": false } }] }
+            }),
+            now,
+            base_wall,
+        );
+        unparseable.observe_at(
+            &json!({
+                "type": "user",
+                "message": { "content": [{ "type": "tool_result", "tool_use_id": "tu-unk", "is_error": false, "content": "{\"id\":\"cron_unk\"}" }] }
+            }),
+            now,
+            base_wall,
+        );
+        assert!(
+            unparseable.has_active(now + Duration::from_secs(30 * 24 * 3600)),
+            "N2: unparseable one-shot cron must fail safe and NEVER expire at 24h"
+        );
+        assert_eq!(unparseable.next_expiry(now), None);
+        assert_eq!(unparseable.active_descriptions(now), vec!["cron_unk".to_string()]);
     }
 }

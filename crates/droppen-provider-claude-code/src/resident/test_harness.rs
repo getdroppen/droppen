@@ -167,6 +167,7 @@ pub(super) fn registry_with_retire_opts(
         decoration: droppen_provider::testing::no_decoration(),
         mcp_configs_dir: dirs.mcp_configs(),
         reading_recheck: Mutex::new(None),
+        finish_pause: Mutex::new(None),
         host: host.clone(),
     });
     let injections = droppen_provider::testing::injection_registry_on(host, dirs, droppen_provider::testing::no_decoration());
@@ -803,8 +804,10 @@ impl Harness {
                 retire_stage: RetireStage::None,
                 retire_deadline: None,
                 retire_permit: None,
-                pending_boot_retire: None,
+                boot_retire_waiter: None,
                 was_blocked_by_async_guard: false,
+                last_child_block_log: None,
+                retire_cleanup: droppen_provider::ArchiveCleanup::default(),
                 parked_deliveries: Vec::new(),
                 retire_waiters: Vec::new(),
                 archived_at_attach: archived,

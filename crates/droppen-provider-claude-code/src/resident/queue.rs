@@ -130,9 +130,10 @@ impl Driver {
                     // M3: once SIGTERM grace has timed out, fail immediately
                     // rather than hanging forever.
                     if self.retire_stage == RetireStage::TimedOut {
-                        let _ = recorded.send(LandOutcome::Rejected(
-                            "Claude session is still stopping after SIGTERM; retry once the process exits".to_string(),
-                        ));
+                        let pid = self.link.claude_pid();
+                        let _ = recorded.send(LandOutcome::Rejected(format!(
+                            "Claude session (pid {pid}) did not stop after SIGTERM; end pid {pid} manually or retry once it exits"
+                        )));
                         return;
                     }
                     // Idle / boot retirement still shutting down: park
@@ -143,7 +144,7 @@ impl Driver {
                     return;
                 }
                 self.idle_since = None;
-                self.pending_boot_retire = None;
+                self.cancel_boot_retire_waiter();
                 self.was_blocked_by_async_guard = false;
                 if let Some(hold) = self.take_hold() {
                     self.release_hold(hold, Some(&pending), "a new message was sent");
@@ -212,8 +213,11 @@ impl Driver {
             Cmd::Retire { reason, done } => {
                 if self.retiring {
                     if self.retire_stage == RetireStage::TimedOut {
+                        let pid = self.link.claude_pid();
                         if let Some(tx) = done {
-                            let _ = tx.send(Err("Claude session did not stop after SIGTERM".to_string()));
+                            let _ = tx.send(Err(format!(
+                                "Claude session (pid {pid}) did not stop after SIGTERM; end pid {pid} manually or retry once it exits"
+                            )));
                         }
                         return;
                     }
@@ -236,6 +240,13 @@ impl Driver {
                 if reason == RetireReason::Archive {
                     let now = Instant::now();
                     self.scheduled.prune_expired(now);
+                    // N3: Archive refuses ONLY genuinely busy sessions (active turn,
+                    // queue, pending prompts, or tracked background tasks — matching
+                    // Codex and ACP). Session-only scheduled tasks and non-MCP
+                    // descendant processes do NOT block archive and never depend on
+                    // fail-closed process probing: scheduled tasks are cancelled,
+                    // children are recorded best-effort, and both are returned in
+                    // `ArchiveCleanup` so UI and MCP callers see what was cleaned up.
                     let busy = self.turn.is_some()
                         || !self.ready
                         || self.replaying
@@ -244,22 +255,55 @@ impl Driver {
                         || self.hold.is_some()
                         || self.awaiting_user()
                         || !self.background.is_empty()
-                        || self.awaiting_background
-                        || self.scheduled.has_active(now)
-                        || self.has_non_mcp_children().await;
+                        || self.awaiting_background;
                     if busy {
                         if let Some(tx) = done {
                             let _ = tx.send(Err(
-                                "Claude session is running or has queued messages, pending prompts, background tasks, or scheduled tasks; stop or cancel them before archiving".to_string(),
+                                "Claude session is running or has queued messages, pending prompts, or background tasks; stop it and clear the queue before archiving".to_string(),
                             ));
                         }
                         return;
                     }
+                    let cancelled_scheduled_tasks = self.scheduled.active_descriptions(now);
+                    if !cancelled_scheduled_tasks.is_empty() {
+                        tracing::info!(
+                            session = %self.id,
+                            tasks = %cancelled_scheduled_tasks.join(", "),
+                            "cancelling session-only scheduled tasks on archive"
+                        );
+                        self.scheduled.clear();
+                    }
+                    let terminated_children = match self.non_mcp_children_report().await {
+                        Ok(list) => {
+                            if !list.is_empty() {
+                                tracing::info!(
+                                    session = %self.id,
+                                    children = %list.join("; "),
+                                    "archiving Claude session with running non-MCP child processes"
+                                );
+                            }
+                            list
+                        }
+                        Err(()) => {
+                            tracing::warn!(
+                                session = %self.id,
+                                "could not read process table while archiving Claude session; proceeding with graceful retirement"
+                            );
+                            Vec::new()
+                        }
+                    };
+                    self.retire_cleanup = droppen_provider::ArchiveCleanup {
+                        cancelled_scheduled_tasks,
+                        terminated_children,
+                    };
                 }
                 if let Some(tx) = done {
                     self.retire_waiters.push(tx);
                 }
                 let _ = self.begin_retire(reason).await;
+            }
+            Cmd::BootRetirePermit(permit) => {
+                self.on_boot_retire_permit(permit).await;
             }
         }
     }

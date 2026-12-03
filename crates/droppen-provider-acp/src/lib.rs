@@ -888,8 +888,14 @@ impl Run for Acp {
     }
 
     // The transcript moves out of the agent's list (`archive_acp`).
-    fn archive<'a>(&'a self, gate: &'a SpawnGate, id: &'a str) -> BoxFuture<'a, Result<(), String>> {
-        Box::pin(async move { self.runs.archive_acp(gate, id).await.map_err(|error| error.to_string()) })
+    fn archive<'a>(&'a self, gate: &'a SpawnGate, id: &'a str) -> BoxFuture<'a, Result<droppen_provider::ArchiveCleanup, String>> {
+        Box::pin(async move {
+            self.runs
+                .archive_acp(gate, id)
+                .await
+                .map(|()| droppen_provider::ArchiveCleanup::default())
+                .map_err(|error| error.to_string())
+        })
     }
 
     // Move the transcript back out of the agent's `archived/` directory (`unarchive_acp`).

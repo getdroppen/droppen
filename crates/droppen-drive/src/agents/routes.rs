@@ -413,6 +413,12 @@ pub struct ArchiveAgentSessionResponse {
     /// Whether an in-flight turn was interrupted before archiving.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub interrupted: bool,
+    /// Session-only scheduled tasks cancelled when the resident exited on archive.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cancelled_scheduled_tasks: Vec<String>,
+    /// Non-MCP child processes running under the CLI when it exited on archive.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub terminated_children: Vec<String>,
 }
 
 /// Request body of `POST /api/agents/sessions/unarchive`.
@@ -3530,7 +3536,7 @@ pub async fn archive_agent_session(
         }
     }
 
-    drive
+    let cleanup = drive
         .providers
         .archive(target_source, &target_id)
         .await
@@ -3538,10 +3544,22 @@ pub async fn archive_agent_session(
     droppen_sessions::chat_delivery::prune_session(&drive.paths, target_source, &target_id);
     super::status::archived(drive, &target_ref).await;
 
-    let audit_payload = format!(
+    let mut audit_payload = format!(
         "target={target_ref}\nforce={}\ninterrupted={interrupted}\nreason={reason}",
         body.force
     );
+    if !cleanup.cancelled_scheduled_tasks.is_empty() {
+        audit_payload.push_str(&format!(
+            "\ncancelled_scheduled_tasks={}",
+            cleanup.cancelled_scheduled_tasks.join(", ")
+        ));
+    }
+    if !cleanup.terminated_children.is_empty() {
+        audit_payload.push_str(&format!(
+            "\nterminated_children={}",
+            cleanup.terminated_children.join("; ")
+        ));
+    }
     store::record_audit(
         &drive.paths,
         &caller_ref,
@@ -3549,8 +3567,10 @@ pub async fn archive_agent_session(
         Some(&target_ref),
         None,
         &format!(
-            "archived session (force={}, interrupted={interrupted})",
-            body.force
+            "archived session (force={}, interrupted={interrupted}, cancelled_scheduled={}, terminated_children={})",
+            body.force,
+            cleanup.cancelled_scheduled_tasks.len(),
+            cleanup.terminated_children.len()
         ),
         Some(&reason),
         &audit_payload,
@@ -3561,6 +3581,8 @@ pub async fn archive_agent_session(
         target = %target_ref,
         force = body.force,
         interrupted,
+        cancelled_scheduled = cleanup.cancelled_scheduled_tasks.len(),
+        terminated_children = cleanup.terminated_children.len(),
         "agents: archived session"
     );
 
@@ -3569,6 +3591,8 @@ pub async fn archive_agent_session(
         target: target_ref,
         force: body.force,
         interrupted,
+        cancelled_scheduled_tasks: cleanup.cancelled_scheduled_tasks,
+        terminated_children: cleanup.terminated_children,
     }))
 }
 

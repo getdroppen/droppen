@@ -148,10 +148,6 @@ const DEFAULT_RESIDENT_IDLE: Duration = Duration::from_secs(60);
 /// Overridable via `DROPPEN_RETIRE_TERM_GRACE_MS` for tests.
 const RETIRE_TERM_GRACE: Duration = Duration::from_secs(5);
 
-/// How long a boot-adopted archived resident waits before retrying a non-blocking
-/// `try_acquire_owned` on [`ClaudeCodeRuns::retire_semaphore`].
-const BOOT_RETIRE_RETRY_DELAY: Duration = Duration::from_millis(100);
-
 /// How long an archived session's transcript must remain quiet before a stuck
 /// turn or pending prompt is treated as stale and retired gracefully.
 ///
@@ -160,7 +156,13 @@ const DEFAULT_STALE_ARCHIVED: Duration = Duration::from_secs(10 * 60);
 
 /// Maximum number of archived residents retired concurrently during startup
 /// adoption so a large backlog of archived processes does not storm the host.
+///
+/// Overridable via `DROPPEN_BOOT_RETIRE_CONCURRENCY` (clamped `>= 1`).
 const BOOT_RETIRE_CONCURRENCY: usize = 8;
+
+/// Minimum interval between repeated "idle retirement blocked by non-MCP child"
+/// info logs per driver.
+const CHILD_BLOCK_LOG_INTERVAL: Duration = Duration::from_secs(60);
 
 /// Parse `DROPPEN_RESIDENT_IDLE_MS`.
 ///
@@ -351,8 +353,11 @@ enum Cmd {
         /// Answered once the driver has removed itself from `residents`,
         /// cleared its journal record, and released its session lease (or with
         /// `Err` if `Archive` was refused because work is in flight).
-        done: Option<tokio::sync::oneshot::Sender<Result<(), String>>>,
+        done: Option<tokio::sync::oneshot::Sender<Result<droppen_provider::ArchiveCleanup, String>>>,
     },
+    /// A boot-time retirement semaphore slot became available for an already
+    /// archived resident that previously deferred when all slots were busy.
+    BootRetirePermit(tokio::sync::OwnedSemaphorePermit),
 }
 
 /// Why a Claude resident is being retired gracefully.
@@ -717,6 +722,12 @@ pub struct ClaudeCodeRuns {
     /// When a quota reading last woke the residents holding a queue; see
     /// [`ClaudeCodeRuns::recheck_holds`].
     reading_recheck: Mutex<Option<Instant>>,
+    /// Test-only pause hook inserted in [`Driver::finish`] right after
+    /// releasing `lease` and before removing `residents` / closing `rx` so
+    /// concurrency tests can deterministically land a send inside the finish
+    /// window (T1).
+    #[cfg(any(test, feature = "test-support"))]
+    finish_pause: Mutex<Option<(tokio::sync::oneshot::Sender<()>, tokio::sync::oneshot::Receiver<()>)>>,
 }
 
 impl ClaudeCodeRuns {
@@ -754,7 +765,12 @@ impl ClaudeCodeRuns {
             close_grace: droppen_provider::env_ms("DROPPEN_CLOSE_GRACE_MS", CLOSE_GRACE),
             retire_term_grace: droppen_provider::env_ms("DROPPEN_RETIRE_TERM_GRACE_MS", RETIRE_TERM_GRACE),
             stale_archived_after: droppen_provider::env_ms("DROPPEN_STALE_ARCHIVED_MS", DEFAULT_STALE_ARCHIVED),
-            retire_semaphore: Arc::new(tokio::sync::Semaphore::new(BOOT_RETIRE_CONCURRENCY)),
+            retire_semaphore: Arc::new(tokio::sync::Semaphore::new(
+                droppen_base::env::var("DROPPEN_BOOT_RETIRE_CONCURRENCY")
+                    .and_then(|raw| raw.trim().parse::<usize>().ok())
+                    .filter(|&n| n >= 1)
+                    .unwrap_or(BOOT_RETIRE_CONCURRENCY),
+            )),
             process_cache: children::ProcessTableCache::default(),
             recovery_backoff: RECOVERY_BACKOFF,
             steer_settle: droppen_provider::env_ms("DROPPEN_STEER_SETTLE_MS", STEER_SETTLE),
@@ -763,7 +779,26 @@ impl ClaudeCodeRuns {
             decoration,
             mcp_configs_dir,
             reading_recheck: Mutex::new(None),
+            #[cfg(any(test, feature = "test-support"))]
+            finish_pause: Mutex::new(None),
         })
+    }
+
+    #[cfg(test)]
+    pub(super) fn install_finish_pause(
+        &self,
+    ) -> (tokio::sync::oneshot::Receiver<()>, tokio::sync::oneshot::Sender<()>) {
+        let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
+        let (release_tx, release_rx) = tokio::sync::oneshot::channel();
+        *self.finish_pause.lock().expect("finish_pause poisoned") = Some((entered_tx, release_rx));
+        (entered_rx, release_tx)
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub(super) fn take_finish_pause(
+        &self,
+    ) -> Option<(tokio::sync::oneshot::Sender<()>, tokio::sync::oneshot::Receiver<()>)> {
+        self.finish_pause.lock().expect("finish_pause poisoned").take()
     }
 }
 
@@ -982,7 +1017,7 @@ impl Run for ClaudeCode {
     // ask the live resident to retire gracefully immediately, release the gate
     // while waiting for exit, then re-take the gate, verify no replacement
     // started, and write the archive marker.
-    fn archive<'a>(&'a self, gate: &'a SpawnGate, id: &'a str) -> BoxFuture<'a, Result<(), String>> {
+    fn archive<'a>(&'a self, gate: &'a SpawnGate, id: &'a str) -> BoxFuture<'a, Result<droppen_provider::ArchiveCleanup, String>> {
         Box::pin(async move {
             let busy_err = || {
                 "Claude session is running or has queued messages, pending prompts, or background tasks; stop it and clear the queue before archiving".to_string()
@@ -1020,10 +1055,11 @@ impl Run for ClaudeCode {
                 }
             };
             drop(permit);
+            let mut cleanup = droppen_provider::ArchiveCleanup::default();
             if let Some(rx) = retiring {
                 let wait = self.runs.close_grace + self.runs.retire_term_grace + Duration::from_secs(5);
                 match tokio::time::timeout(wait, rx).await {
-                    Ok(Ok(Ok(()))) => {}
+                    Ok(Ok(Ok(report))) => cleanup = report,
                     Ok(Ok(Err(reason))) => return Err(reason),
                     // Driver dropped before replying: process is already gone.
                     Ok(Err(_)) => {}
@@ -1052,7 +1088,7 @@ impl Run for ClaudeCode {
             // Legacy cleanup for residents started under an older build that
             // keyed Claude MCP configs by session id.
             let _ = std::fs::remove_file(self.runs.mcp_configs_dir.join(format!("claude-{id}.json")));
-            Ok(())
+            Ok(cleanup)
         })
     }
 
@@ -1405,8 +1441,10 @@ impl ClaudeCodeRuns {
             retire_stage: RetireStage::None,
             retire_deadline: None,
             retire_permit: None,
-            pending_boot_retire: None,
+            boot_retire_waiter: None,
             was_blocked_by_async_guard: false,
+            last_child_block_log: None,
+            retire_cleanup: droppen_provider::ArchiveCleanup::default(),
             parked_deliveries: Vec::new(),
             retire_waiters: Vec::new(),
             archived_at_attach: false,
@@ -1876,8 +1914,10 @@ impl ClaudeCodeRuns {
             retire_stage: RetireStage::None,
             retire_deadline: None,
             retire_permit: None,
-            pending_boot_retire: None,
+            boot_retire_waiter: None,
             was_blocked_by_async_guard: false,
+            last_child_block_log: None,
+            retire_cleanup: droppen_provider::ArchiveCleanup::default(),
             parked_deliveries: Vec::new(),
             retire_waiters: Vec::new(),
             archived_at_attach,
@@ -2203,20 +2243,27 @@ struct Driver {
     retire_deadline: Option<tokio::time::Instant>,
     /// Semaphore permit held while retiring an already-archived resident at boot.
     retire_permit: Option<tokio::sync::OwnedSemaphorePermit>,
-    /// Next retry instant when boot-time retirement deferred because all
-    /// `retire_semaphore` slots were in use (keeps the driver loop responsive).
-    pending_boot_retire: Option<tokio::time::Instant>,
+    /// Abort handle of the single background waiter task acquiring a boot
+    /// retirement semaphore slot when all slots are busy (avoids 100 ms polling
+    /// and repeated directory scans while keeping the driver loop responsive).
+    boot_retire_waiter: Option<tokio::task::AbortHandle>,
     /// Set whenever `idle_shutdown` deferred because `minding_background` or
     /// `has_non_mcp_children` was active, so once those clear a full grace
     /// period elapses before retiring.
     was_blocked_by_async_guard: bool,
+    /// Rate-limit timestamp for info logs reporting which non-MCP children
+    /// blocked idle retirement.
+    last_child_block_log: Option<Instant>,
+    /// Side effects (cancelled scheduled tasks, terminated non-MCP children)
+    /// captured when archiving a live resident, returned to `retire_waiters`.
+    retire_cleanup: droppen_provider::ArchiveCleanup,
     /// `Cmd::Deliver` `recorded` channels that arrived while `self.retiring`
     /// was already true. Held until `Driver::finish` releases `residents` and
     /// `lease` (or rejected on archive / SIGTERM timeout).
     parked_deliveries: Vec<tokio::sync::oneshot::Sender<LandOutcome>>,
     /// Callers waiting on `Cmd::Retire` (such as `ClaudeCode::archive`) for
     /// this driver to finish releasing `residents`, `journal`, and `lease`.
-    retire_waiters: Vec<tokio::sync::oneshot::Sender<Result<(), String>>>,
+    retire_waiters: Vec<tokio::sync::oneshot::Sender<Result<droppen_provider::ArchiveCleanup, String>>>,
     /// True when `attached()` observed the session was already archived at boot.
     archived_at_attach: bool,
     /// A refused weekly window of unknown scope, waiting a few seconds for the

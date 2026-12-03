@@ -235,7 +235,7 @@ pub trait Run: Send + Sync {
     /// the archive route refuses with. Each CLI keeps its archive its own way,
     /// so every provider answers. Under `gate` where the CLI must not start
     /// meanwhile.
-    fn archive<'a>(&'a self, gate: &'a SpawnGate, id: &'a str) -> BoxFuture<'a, Result<(), String>>;
+    fn archive<'a>(&'a self, gate: &'a SpawnGate, id: &'a str) -> BoxFuture<'a, Result<ArchiveCleanup, String>>;
 
     /// Restore an archived session so it returns to the session list, or explain
     /// why it could not be restored.
@@ -244,6 +244,21 @@ pub trait Run: Send + Sync {
             "unarchive is not supported for this provider".to_string(),
         )))
     }
+}
+
+/// Side effects cleaned up when archiving an active session.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize, gotcha::Schematic)]
+#[serde(rename_all = "camelCase")]
+pub struct ArchiveCleanup {
+    /// In-process session-only scheduled tasks cancelled when the resident
+    /// exited on archive (for example `CronCreate` / `/loop` job ids or
+    /// `ScheduleWakeup`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cancelled_scheduled_tasks: Vec<String>,
+    /// Non-MCP descendant processes that were still running under the CLI
+    /// process when it exited on archive (redacted summary).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub terminated_children: Vec<String>,
 }
 
 /// Every provider, keyed by the [`Source`] it runs.
@@ -570,7 +585,7 @@ impl ProviderRegistry {
 
     /// See [`Run::archive`]. A source no provider runs is refused: nothing
     /// could put its session away.
-    pub async fn archive(&self, source: Source, id: &str) -> Result<(), String> {
+    pub async fn archive(&self, source: Source, id: &str) -> Result<ArchiveCleanup, String> {
         match self.run(source) {
             Some(run) => run.archive(&self.gate, id).await,
             None => Err(format!("no provider runs {source} sessions")),

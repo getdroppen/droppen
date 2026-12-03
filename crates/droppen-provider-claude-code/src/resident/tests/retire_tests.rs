@@ -906,17 +906,27 @@ done
     std::fs::create_dir_all(&project).expect("project dir");
     std::fs::write(project.join(format!("{SESSION}.jsonl")), "{}\n").expect("seed transcript");
 
+    // T1: deterministically pause `Driver::finish()` right AFTER `lease.release()`
+    // and BEFORE removing `residents` / closing `rx`, so the concurrent `deliver()`
+    // below is guaranteed to land inside the exact `finish()` window rather than
+    // hitting the live process before exit.
+    let (entered_finish, release_finish) = harness.registry.install_finish_pause();
+
     // Trigger turn 1 so fake claude replies and exits immediately (entering `finish()`).
     harness.send("turn 1");
-    until("turn 1 read", || log_lines(&harness).len() == 1).await;
+    tokio::time::timeout(Duration::from_secs(10), entered_finish)
+        .await
+        .expect("timed out waiting for Driver::finish()")
+        .expect("finish pause sender dropped");
 
-    // Immediately deliver turn 2 across the `finish()` window (between process exit and lease release):
-    // must NOT fail with `ClaimError::Busy` and must start exactly one replacement process.
+    // `Driver::finish()` is now paused with `residents` still holding the old handle
+    // and `rx` still open (after `lease.release()`). Fire `deliver()` concurrently!
+    let reg = harness.registry.clone();
+    let providers = harness.providers.clone();
     let recipe = harness.recipe(Fingerprint::default());
-    harness
-        .registry
-        .deliver(
-            harness.providers.gate(),
+    let send_task = tokio::spawn(async move {
+        reg.deliver(
+            providers.gate(),
             SESSION,
             "turn 2 across finish",
             Vec::new(),
@@ -926,7 +936,19 @@ done
             Placement::default(),
         )
         .await
-        .expect("M2: deliver across finish() window must succeed cleanly without Busy");
+    });
+    // Give `deliver()` time to send `Cmd::Deliver` into the paused driver's `rx`
+    // and begin awaiting `recorded`.
+    tokio::time::sleep(Duration::from_millis(60)).await;
+
+    // Release `Driver::finish()`: it removes `residents`, closes + drains `rx`,
+    // drops `recorded`, and `deliver()` transparently cold-resumes without `Busy`.
+    let _ = release_finish.send(());
+
+    send_task
+        .await
+        .expect("send task join")
+        .expect("M2/T1: deliver during exact finish() window must succeed cleanly without Busy");
 
     until("turn 2 delivered to replacement", || {
         std::fs::read_to_string(&harness.after)
@@ -1218,12 +1240,16 @@ done
 }
 
 #[tokio::test]
-async fn l8_archive_rejects_active_cron_and_l12_archived_transcript_lookup() {
+async fn n3_archive_cancels_scheduled_tasks_reports_children_and_ignores_ps_failure() {
+    // 1. Archive with active CronCreate + active non-MCP child succeeds, exits
+    //    gracefully, and reports both in `ArchiveCleanup`.
     let body = r#"
 while IFS= read -r line; do
     printf '%s\n' "$line" >> "$LOG"
-    printf '%s\n' '{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"tu-l8","name":"CronCreate","input":{"cron":"*/5 * * * *","recurring":true}}]}}'
-    printf '%s\n' '{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"tu-l8","content":"{\"id\":\"cron-l8\"}"}]}}'
+    sleep 60 &
+    printf '%s\n' "$!" > "${GO}.child_pid"
+    printf '%s\n' '{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"tu-n3","name":"CronCreate","input":{"cron":"*/5 * * * *","recurring":true}}]}}'
+    printf '%s\n' '{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"tu-n3","content":"{\"id\":\"cron-n3\"}"}]}}'
     printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"scheduled"}'
 done
 "#;
@@ -1241,37 +1267,172 @@ done
     )
     .await;
 
-    harness.send("make cron");
-    until("turn settled", || harness.state().phase == Phase::Idle && log_lines(&harness).len() == 1).await;
+    harness.send("make cron and child");
+    let pid_file = harness.go.with_extension("child_pid");
+    until("turn settled and child pid written", || {
+        pid_file.exists() && harness.state().phase == Phase::Idle && log_lines(&harness).len() == 1
+    })
+    .await;
 
-    let err = harness
+    let cleanup = harness
         .providers
         .archive(Source::Claude, SESSION)
         .await
-        .expect_err("L8: archive must reject session with active scheduled cron job");
-    assert!(err.contains("scheduled"), "unexpected error: {err}");
-    assert!(harness.registry.residents.lock().unwrap().contains_key(SESSION));
-
-    // L12: verify `find_claude_session_file_including_archived` finds archived transcripts
-    // that `find_claude_session_file` hides.
-    let paths = &harness.registry.host.paths;
-    let project = crate::claude_roots::ClaudeRoots::of(paths)
-        .projects_dir(droppen_instance::paths::ClaudeRoot::Managed)
-        .join("-arch-ws");
-    std::fs::create_dir_all(&project).expect("project dir");
-    let archived_id = "aaaaaaaa-1111-4222-8333-444444444444";
-    let file = project.join(format!("{archived_id}.jsonl"));
-    std::fs::write(&file, "{}\n").expect("write transcript");
-    crate::sessions::claude::archive::archive_claude_session(paths, archived_id)
-        .await
-        .expect("archive");
+        .expect("N3: archive must succeed with active cron and non-MCP child");
+    assert_eq!(cleanup.cancelled_scheduled_tasks, vec!["cron-n3".to_string()]);
     assert!(
-        crate::sessions::claude::find_claude_session_file(paths, archived_id).await.is_none(),
-        "archived transcript is hidden from normal lookup"
+        cleanup.terminated_children.iter().any(|c| c.contains("sleep")),
+        "N3: terminated_children must list the non-MCP child: {:?}",
+        cleanup.terminated_children
     );
-    assert_eq!(
-        crate::sessions::claude::find_claude_session_file_including_archived(paths, archived_id).await,
-        Some(file),
-        "L12: archived transcript must be found for stale/subagent/between-turns checks"
+    assert!(!harness.registry.residents.lock().unwrap().contains_key(SESSION));
+    assert!(crate::sessions::claude::archive::is_claude_archived(&harness.registry.host.paths, SESSION));
+    if let Ok(raw) = std::fs::read_to_string(&pid_file) {
+        if let Ok(pid) = raw.trim().parse::<u32>() {
+            unsafe { libc::kill(pid as libc::pid_t, libc::SIGKILL) };
+        }
+    }
+
+    // 2. N3: archive must ALSO succeed even when process table reading fails
+    //    (e.g. a host without `/bin/ps` — must never deadlock archive under H1 fail-closed).
+    let no_ps = Harness::build(
+        &preamble(),
+        instant_reply_and_track_eof(),
+        Duration::from_secs(3600),
+        Duration::from_secs(3600),
+        Duration::from_millis(120),
+        NEVER_SETTLES,
+        Adoption {
+            resident_idle: Some(Duration::from_secs(3600)),
+            process_cache: Some(children::ProcessTableCache::with_lister(Arc::new(|| Box::pin(async { None })))),
+            ..Adoption::default()
+        },
+    )
+    .await;
+    no_ps.send("hi");
+    until("idle", || no_ps.state().phase == Phase::Idle && log_lines(&no_ps).len() == 1).await;
+    let cleanup = no_ps
+        .providers
+        .archive(Source::Claude, SESSION)
+        .await
+        .expect("N3: archive must succeed even when process table cannot be read");
+    assert!(cleanup.terminated_children.is_empty());
+    assert!(!no_ps.registry.residents.lock().unwrap().contains_key(SESSION));
+    assert!(crate::sessions::claude::archive::is_claude_archived(&no_ps.registry.host.paths, SESSION));
+}
+
+#[tokio::test]
+async fn n1_archived_session_notification_turn_is_not_retired_on_first_speech_line() {
+    // N1 regression test: a resident whose session is archived on disk while a
+    // background task is active finishes that task (`task_notification`, clearing
+    // `self.background` with no fresh task output file on disk so
+    // `minding_background()` is false) and immediately starts a spontaneous
+    // notification turn (`Event::Speech` before `on_speech` opens the turn).
+    // It must NOT retire on the first Speech line and must stay alive until the
+    // notification turn finishes (`result`).
+    let body = r#"
+while IFS= read -r line; do
+    printf '%s\n' "$line" >> "$LOG"
+    printf '%s\n' '{"type":"system","subtype":"task_started","task_id":"bg-n1","task_type":"local_bash","description":"bg job"}'
+    printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"started"}'
+    break
+done
+while [ ! -f "$GO" ]; do
+    [ -d "$(dirname "$GO")" ] || exit 0
+    sleep 0.02
+done
+printf '%s\n' '{"type":"system","subtype":"task_notification","task_id":"bg-n1","status":"completed"}'
+printf '%s\n' '{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"notification turn line 1"}]}}'
+sleep 0.25
+printf '%s\n' '{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"notification turn line 2"}]}}'
+printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"notification done"}'
+touch "${GO}.notified"
+while IFS= read -r line; do :; done
+"#;
+    let harness = Harness::build(
+        &preamble(),
+        body,
+        Duration::from_secs(3600),
+        // Long watchdog so only the N1 Speech-handler bug could trigger mid-turn retirement.
+        Duration::from_secs(3600),
+        Duration::from_millis(120),
+        NEVER_SETTLES,
+        Adoption {
+            resident_idle: None,
+            close_grace: Duration::from_millis(50),
+            retire_term_grace: Duration::from_millis(80),
+            ..Adoption::default()
+        },
+    )
+    .await;
+
+    harness.send("start bg");
+    until("bg task active and turn settled", || {
+        harness.state().phase == Phase::Idle && harness.state().background == 1
+    })
+    .await;
+
+    // Mark the session archived on disk while the background task is running.
+    crate::sessions::claude::archive::archive_claude_session(&harness.registry.host.paths, SESSION)
+        .await
+        .expect("archive on disk");
+
+    // Trigger background task completion + spontaneous notification turn.
+    std::fs::write(&harness.go, b"").expect("go");
+    until("notification turn opened on first Speech line", || {
+        harness.state().phase == Phase::Working
+    })
+    .await;
+    let notified = harness.go.with_extension("notified");
+    until("notification turn completed all the way to result without early retirement", || {
+        notified.exists() && harness.state().phase == Phase::Idle
+    })
+    .await;
+    assert!(
+        harness.registry.residents.lock().unwrap().contains_key(SESSION),
+        "N1: resident must not retire during Event::Speech before the notification turn completes"
     );
+}
+
+#[tokio::test]
+async fn t4_archived_replay_ending_in_other_line_between_turns_does_not_open_ghost_turn() {
+    // T4: an archived session whose replay ends with an `Other` line (such as
+    // `rate_limit_event` after `result`, where `replay_open` was ambiguous) while
+    // its archived transcript ends cleanly on an assistant message (between turns)
+    // must NOT open a ghost `turn` and must retire immediately on settle.
+    let history = format!(
+        "{}\n\
+         printf '%s\\n' '{{\"type\":\"assistant\",\"message\":{{\"role\":\"assistant\",\"content\":[{{\"type\":\"text\",\"text\":\"done\"}}]}}}}'\n\
+         printf '%s\\n' '{{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"done\"}}'\n\
+         printf '%s\\n' '{{\"type\":\"rate_limit_event\",\"rate_limit_info\":{{\"status\":\"allowed\"}}}}'",
+        preamble()
+    );
+    let transcript = r#"{"type":"user","message":{"role":"user","content":"hi"}}
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"done"}]}}"#;
+    let harness = Harness::build(
+        &history,
+        instant_reply_and_track_eof(),
+        Duration::from_secs(3600),
+        Duration::from_secs(3600),
+        Duration::from_millis(120),
+        NEVER_SETTLES,
+        Adoption {
+            attach: Some(Witness::None),
+            // Simulate a journal `turn_at` mark that was still set when the old server stopped
+            // (so `replay_open` is resolved via `transcript_in_turn`, which MUST find the
+            // archived transcript via `find_claude_session_file_including_archived`!).
+            pending_turn: Some(0),
+            transcript: Some(transcript.to_string()),
+            resident_idle: None,
+            stale_archived_after: Duration::from_secs(3600),
+            archived: true,
+            ..Adoption::default()
+        },
+    )
+    .await;
+
+    until("T4: archived resident with between-turns transcript retires immediately without ghost turn", || {
+        !harness.registry.residents.lock().unwrap().contains_key(SESSION)
+    })
+    .await;
 }

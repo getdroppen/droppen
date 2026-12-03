@@ -67,6 +67,7 @@ import {
   useSessionSearch,
 } from "@/features/sessions/session-search-view";
 import { SessionPinButton } from "@/features/sessions/session-pin";
+import { emitSessionNotice, formatArchiveCleanup } from "@/features/sessions/sessions-layout";
 import { useReportSeen } from "@/features/sessions/use-seen";
 import { FirstUnreadButton, useFirstUnread } from "@/features/sessions/first-unread-view";
 import { PaneUnreadPill, usePaneSeat } from "@/app/pane-seat";
@@ -473,6 +474,7 @@ export function SessionDetailInner({
         params: { path: { source: archiveSource, id } },
       });
       if (res.error) throw new ApiError(res.error);
+      return res.data;
     },
   });
   const [renameOpen, setRenameOpen] = useState(false);
@@ -986,7 +988,11 @@ export function SessionDetailInner({
               onRename={() => setRenameOpen(true)}
               archiving={archive.isPending}
               onArchive={onArchived ? () => archive.mutate(summary.source, {
-                onSuccess: () => onArchived(),
+                onSuccess: (result) => {
+                  const cleanup = formatArchiveCleanup(result, t);
+                  if (cleanup) emitSessionNotice(cleanup, "warn");
+                  onArchived();
+                },
                 onError: (err) => setActionError(t("archive failed: {{msg}}", { msg: errorText(err) })),
               }) : undefined}
             />

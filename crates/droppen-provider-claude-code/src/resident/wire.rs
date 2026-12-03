@@ -155,9 +155,6 @@ pub(super) enum DeadlineKind {
     RetireEscalate,
     /// A `ScheduleWakeup` or cron window expired.
     ScheduledExpiry,
-    /// Retry acquiring a boot-time retirement semaphore slot without blocking
-    /// the driver event loop.
-    BootRetireRetry,
 }
 
 /// Which of the four futures woke the driver.
