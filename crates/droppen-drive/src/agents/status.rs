@@ -2328,6 +2328,15 @@ impl Alerts for StatusAlerts {
         }
         self.inner.rotation(paths, source, id, outcome, trigger, text);
     }
+
+    fn retired(&self, source: Source, id: &str) {
+        if let Some(drive) = self.drive.upgrade() {
+            let subject = key_of(source, id);
+            let mut tracker = drive.agent_status.tracker();
+            tracker.note_turn_ended(subject, false, false, false);
+        }
+        self.inner.retired(source, id);
+    }
 }
 
 /// Look for exits, long waits and settled `turn_end`s every [`POLL_INTERVAL`]

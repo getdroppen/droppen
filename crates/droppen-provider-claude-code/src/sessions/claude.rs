@@ -937,6 +937,18 @@ pub async fn find_claude_session_file(paths: &Paths, id: &str) -> Option<PathBuf
     Some(find_claude_session(paths, id).await?.file_path)
 }
 
+/// Locate a Claude Code session's `.jsonl` transcript file on disk even if the
+/// session is archived. Used by resident drivers when inspecting stale archived
+/// transcripts or corroborating background work.
+pub(crate) async fn find_claude_session_file_including_archived(paths: &Paths, id: &str) -> Option<PathBuf> {
+    for root in [ClaudeRoot::Managed, ClaudeRoot::Local] {
+        if let Some(file_path) = find_in_root(paths, root, id).await {
+            return Some(file_path);
+        }
+    }
+    None
+}
+
 /// One session's row, with live status applied, or `None` when it is gone.
 pub async fn load_claude_summary(paths: &Paths, id: &str) -> Option<SessionSummary> {
     droppen_sessions::index::install(paths);

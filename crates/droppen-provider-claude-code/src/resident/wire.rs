@@ -145,11 +145,24 @@ pub(super) fn running_turn(id: &str) -> Arc<RunEntry> {
     RunEntry::resident_turn(id)
 }
 
-/// Which of the three futures woke the driver.
+/// Which deadline in the driver's event loop fired.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum DeadlineKind {
+    /// Idle grace period elapsed; check whether the resident can retire now.
+    IdleCheck,
+    /// Graceful retirement deadline elapsed (escalate `close_stdin` -> `SIGTERM`
+    /// or log if `SIGTERM` has not exited yet).
+    RetireEscalate,
+    /// A `ScheduleWakeup` window expired without opening a spontaneous turn.
+    ScheduledExpiry,
+}
+
+/// Which of the four futures woke the driver.
 pub(super) enum Wake {
     Output(Option<Output>),
     Command(Option<Cmd>),
     Tick,
+    Deadline(DeadlineKind),
 }
 
 /// The handful of things the driver acts on, out of everything claude writes.
@@ -284,6 +297,7 @@ pub(super) enum Event {
 ///    exists: that turn is real work, and the only thing on the stream that
 ///    says it is running is the main thread's own `assistant` and `user` events
 ///    — see [`super::Driver::on_speech`].
+#[cfg(test)]
 pub(super) fn classify(line: &str) -> Event {
     let Ok(value) = serde_json::from_str::<Value>(line) else {
         return Event::Unparseable;
@@ -376,6 +390,10 @@ pub(super) fn classify_value(value: &Value) -> Event {
         Some("rate_limit_event") if value.pointer("/rate_limit_info/unifiedWindows").is_some_and(Value::is_object) => Event::UsageReading {
             info: value["rate_limit_info"].clone(),
         },
+        // An allowed rate-limit reading without window readings is still
+        // non-work housekeeping: classifying it as `Other` would cause restart
+        // replay to open a ghost turn whenever it appears after `result`.
+        Some("rate_limit_event") => Event::Housekeeping,
         Some("control_response") => Event::ControlResponse,
         // claude asking *us*. The shapes are [`droppen_provider::questions`]'s to read,
         // and the only place they are spelled.

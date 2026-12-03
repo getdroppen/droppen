@@ -808,6 +808,13 @@ pub trait Alerts: Send + Sync {
         trigger: droppen_sessions::account::RotationTrigger,
         text: String,
     );
+    /// A resident process retired intentionally (idle grace elapsed, explicit
+    /// archive, or boot-time archived cleanup) rather than crashing mid-work.
+    ///
+    /// Status-receipt trackers use this to clear any stale `alive = true` entry
+    /// synchronously so a clean retirement never emits a spurious `exit`
+    /// receipt.
+    fn retired(&self, _source: Source, _id: &str) {}
 }
 
 /// How a host's watchdog and interrupt ladder are timed.

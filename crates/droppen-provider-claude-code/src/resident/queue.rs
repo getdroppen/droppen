@@ -118,6 +118,15 @@ impl Driver {
     pub(super) async fn on_command(&mut self, command: Cmd) {
         match command {
             Cmd::Deliver { pending, placement, recorded } => {
+                if self.retiring {
+                    // The resident is already shutting down gracefully. Park
+                    // `recorded` until `finish()` releases `residents` and
+                    // `lease`, then drop it so `deliver_with_cold` cleanly
+                    // cold-resumes on pass 2 without hitting `ClaimError::Busy`.
+                    self.parked_deliveries.push(recorded);
+                    return;
+                }
+                self.idle_since = None;
                 if let Some(hold) = self.take_hold() {
                     self.release_hold(hold, Some(&pending), "a new message was sent");
                 }
@@ -181,6 +190,37 @@ impl Driver {
             } => {
                 let outcome = self.respond_permission(&request_id, reply, by).await;
                 let _ = respond.send(outcome);
+            }
+            Cmd::Retire { reason, done } => {
+                if self.retiring {
+                    if let Some(tx) = done {
+                        self.retire_waiters.push(tx);
+                    }
+                    return;
+                }
+                if reason == RetireReason::Archive {
+                    let busy = self.turn.is_some()
+                        || !self.ready
+                        || self.replaying
+                        || !self.queue.is_empty()
+                        || !self.delivered_ahead.is_empty()
+                        || self.hold.is_some()
+                        || self.awaiting_user()
+                        || !self.background.is_empty()
+                        || self.awaiting_background;
+                    if busy {
+                        if let Some(tx) = done {
+                            let _ = tx.send(Err(
+                                "Claude session is running or has queued messages, pending prompts, or background tasks; stop it and clear the queue before archiving".to_string(),
+                            ));
+                        }
+                        return;
+                    }
+                }
+                if let Some(tx) = done {
+                    self.retire_waiters.push(tx);
+                }
+                self.begin_retire(reason).await;
             }
         }
     }
@@ -747,7 +787,7 @@ impl Driver {
     /// [`ClaudeCodeRuns::task_root`]. A replayed set of the second kind has
     /// no witness in the first place, so both are read and the newest wins.
     async fn subagents_recently_active(&self) -> bool {
-        let Some(file) = crate::sessions::claude::find_claude_session_file(&self.runs.host.paths, &self.id).await else {
+        let Some(file) = crate::sessions::claude::find_claude_session_file_including_archived(&self.runs.host.paths, &self.id).await else {
             return false;
         };
         let mut newest = newest_write(&crate::sessions::transcript::subagent_dir(&file)).await;
@@ -812,11 +852,11 @@ impl Driver {
         if self.background.is_empty() {
             return;
         }
-        if self.subagents_recently_active().await {
+        if self.subagents_recently_active().await || self.has_non_mcp_children().await {
             tracing::info!(
                 session = %self.id,
                 tasks = self.background.len(),
-                "the replay's background tasks are corroborated by fresh subagent transcripts; keeping them"
+                "the replay's background tasks are corroborated by fresh subagent/task output or live non-MCP children; keeping them"
             );
             return;
         }
@@ -1452,6 +1492,10 @@ impl Driver {
         // Known again, whatever it was before: this driver started the process
         // itself, and the record it just wrote says the same thing.
         self.live = Some(recipe.fingerprint.clone());
+        if recipe.workdir.is_some() {
+            self.cwd = recipe.workdir.clone();
+        }
+        self.started_at_wall = Some(SystemTime::now());
         self.recipe = Some(recipe.clone());
         self.ready = false;
         // A replacement is a fresh process with nothing behind it: its shim has
@@ -1462,6 +1506,9 @@ impl Driver {
         self.replay_gapped = false;
         self.pending_turn = None;
         self.idle_since = None;
+        // Session-only cron jobs and scheduled wakeups live only in the old
+        // process's memory and die with it.
+        self.scheduled.clear();
         // The background tasks belonged to the process that is gone, and they
         // went with it — claude does not hand a subagent to its successor. A
         // fresh process only announces the list when it *changes*, so a set
