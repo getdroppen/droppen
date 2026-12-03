@@ -3491,7 +3491,7 @@ mod tests {
             std::fs::create_dir_all(paths.codex_dir()).unwrap();
             let conn = rusqlite::Connection::open(paths.codex_dir().join("state_5.sqlite")).unwrap();
             conn.execute_batch(
-                "CREATE TABLE threads (id TEXT, rollout_path TEXT, archived INTEGER, updated_at INTEGER, updated_at_ms INTEGER);
+                "CREATE TABLE threads (id TEXT, rollout_path TEXT, archived INTEGER, updated_at INTEGER, updated_at_ms INTEGER, agent_nickname TEXT, agent_role TEXT, title TEXT);
                  CREATE TABLE thread_spawn_edges (parent_thread_id TEXT, child_thread_id TEXT);
                  INSERT INTO threads (id, rollout_path, archived, updated_at, updated_at_ms) VALUES ('c1', '/tmp/x', 0, 1, NULL);
                  INSERT INTO thread_spawn_edges (parent_thread_id, child_thread_id) VALUES ('parent-1', NULL);",
@@ -3501,7 +3501,7 @@ mod tests {
             let conn2 = rusqlite::Connection::open(paths.codex_dir().join("state_6.sqlite")).unwrap();
             conn2
                 .execute_batch(
-                    "CREATE TABLE threads (id TEXT, rollout_path TEXT, archived INTEGER, updated_at INTEGER, updated_at_ms INTEGER);
+                    "CREATE TABLE threads (id TEXT, rollout_path TEXT, archived INTEGER, updated_at INTEGER, updated_at_ms INTEGER, agent_nickname TEXT, agent_role TEXT, title TEXT);
                      CREATE TABLE thread_spawn_edges (parent_thread_id TEXT, child_thread_id TEXT);
                      INSERT INTO threads (id, rollout_path, archived, updated_at, updated_at_ms) VALUES ('c1', NULL, 0, 'bad-int', NULL);
                      INSERT INTO thread_spawn_edges (parent_thread_id, child_thread_id) VALUES ('parent-1', 'c1');",
@@ -3521,7 +3521,7 @@ mod tests {
             // Older state_5.sqlite has NO active edges.
             let c5 = rusqlite::Connection::open(paths.codex_dir().join("state_5.sqlite")).unwrap();
             c5.execute_batch(
-                "CREATE TABLE threads (id TEXT PRIMARY KEY, rollout_path TEXT, archived INTEGER, updated_at INTEGER, updated_at_ms INTEGER);
+                "CREATE TABLE threads (id TEXT PRIMARY KEY, rollout_path TEXT, archived INTEGER, updated_at INTEGER, updated_at_ms INTEGER, agent_nickname TEXT, agent_role TEXT, title TEXT);
                  CREATE TABLE thread_spawn_edges (parent_thread_id TEXT, child_thread_id TEXT);",
             )
             .unwrap();
@@ -3536,7 +3536,7 @@ mod tests {
 
             let c6 = rusqlite::Connection::open(paths.codex_dir().join("state_6.sqlite")).unwrap();
             c6.execute_batch(
-                "CREATE TABLE threads (id TEXT PRIMARY KEY, rollout_path TEXT, archived INTEGER, updated_at INTEGER, updated_at_ms INTEGER);
+                "CREATE TABLE threads (id TEXT PRIMARY KEY, rollout_path TEXT, archived INTEGER, updated_at INTEGER, updated_at_ms INTEGER, agent_nickname TEXT, agent_role TEXT, title TEXT);
                  CREATE TABLE thread_spawn_edges (parent_thread_id TEXT, child_thread_id TEXT);",
             )
             .unwrap();

@@ -1528,17 +1528,17 @@ async fn codex_ignored_sigterm_transitions_to_timed_out_and_alerts() {
     assert_eq!(alerts[0].0, Source::Codex);
     assert_eq!(alerts[0].1, id);
 
-    // Handle is no longer alive (TimedOut) and sending returns a clear error instead of writing into closed stdin.
+    // Handle is no longer alive (TimedOut) and sending returns a clear SIGTERM error instead of writing into closed stdin.
     assert!(
-        runs.codex_handle(&id).is_some_and(|h| !h.alive() && !h.is_retiring()),
-        "TimedOut handle must report alive()=false and is_retiring()=false"
+        runs.codex_handle(&id).is_some_and(|h| !h.alive() && h.is_retiring()),
+        "TimedOut handle must report alive()=false and is_retiring()=true"
     );
     let err = runs
         .codex_deliver(providers.gate(), Some(&id), Some(&work_str), "after timeout", &SendOptions::default(), None)
         .await
         .expect_err("send into TimedOut handle must fail cleanly");
     assert!(
-        err.to_string().contains("still exiting") || err.to_string().contains("busy") || err.to_string().contains("exited"),
+        err.to_string().contains("SIGTERM") || err.to_string().contains("still exiting"),
         "unexpected error for TimedOut send: {err}"
     );
 
@@ -1593,7 +1593,7 @@ async fn codex_idle_exit_guards_subagent_fail_closed_child_and_queue() {
     {
         let conn = rusqlite::Connection::open(&db_path).unwrap();
         conn.execute_batch(
-            "CREATE TABLE threads (id TEXT PRIMARY KEY, rollout_path TEXT, archived INTEGER, updated_at INTEGER, updated_at_ms INTEGER);
+            "CREATE TABLE threads (id TEXT PRIMARY KEY, rollout_path TEXT, archived INTEGER, updated_at INTEGER, updated_at_ms INTEGER, agent_nickname TEXT, agent_role TEXT, title TEXT);
              CREATE TABLE thread_spawn_edges (parent_thread_id TEXT, child_thread_id TEXT);",
         )
         .unwrap();
