@@ -8,16 +8,18 @@
  * - Devices that run AI (`m-…`) are named by their encrypted status stream
  *   (`useShellMachines` / `shownName`). Because removed or stopped hosts leave
  *   the active shell list, their last known names are cached per account in
- *   `localStorage` (`hostNamesKey`, plaintext; sealed and cleared on sign-out
- *   and wipe).
+ *   `localStorage` (`hostNamesKey`, the only E2E-derived plaintext note;
+ *   bounded, low-sensitivity, sealed across tabs and cleared on sign-out/wipe).
  * - Anti-spoofing rules:
  *   1. Only devices recorded on the verified chain may be named (never
  *      off-chain devices, such as new-password registrations).
  *   2. Devices currently `pending` NEVER receive a name.
- *   3. Devices that joined via recovery words or a passkey slot NEVER receive a
- *      self-reported UA label unless explicitly approved by a device-signed
- *      `approveDevice` entry (self-activation after 24h or removal before
- *      approval stays bare id).
+ *   3. Trust is transitive back to the genesis device (`addedSeq === 0`):
+ *      - a recovery/passkey joiner is trusted only if explicitly approved by a
+ *        device-signed `approveDevice` entry whose signer is itself trusted;
+ *      - a device added by `addDevice` / `addDevice3` / `addMachine` is trusted
+ *        only if the adding signer is itself trusted (so a self-activated
+ *        unapproved admin cannot bless or add named devices).
  */
 import { useEffect, useMemo, useSyncExternalStore } from "react";
 import type { ChainState } from "@/lib/e2e";
@@ -63,22 +65,44 @@ export function ownBrowserLabel(): string | null {
 }
 
 /**
- * Whether `id` is a chain-verified, trusted device that may show a display name
- * or allowlisted UA label in security alerts.
+ * Whether `id` is a chain-verified, transitively trusted device that may show a
+ * display name or allowlisted UA label in security alerts.
  *
- * Off-chain devices, `pending` devices, and recovery/passkey joiners that were
- * never explicitly approved by a device-signed `approveDevice` entry always
- * return `false`.
+ * Traces the approval / addition chain back to the genesis device
+ * (`addedSeq === 0`):
+ * - off-chain and `pending` devices return `false`;
+ * - recovery/passkey joiners require a device-signed `approveDevice` entry
+ *   whose signer is itself trusted (never self-activated or unapproved);
+ * - normally added devices (`addedSeq > 0`) require their adding signer
+ *   (`addDevice` / `addDevice3` / `addMachine`) to itself be trusted.
  */
 export function mayNameDevice(chain: DeviceNameChain | null | undefined, id: string): boolean {
+  return checkDeviceTrusted(chain, id, new Set());
+}
+
+function checkDeviceTrusted(chain: DeviceNameChain | null | undefined, id: string, visiting: Set<string>): boolean {
+  if (visiting.has(id)) return false;
   const rec = chain?.deviceRecord?.(id);
   if (!rec || rec.status.type === "pending") return false;
+  visiting.add(id);
   if (rec.viaRecovery || rec.viaPasskey !== null) {
     if (rec.activatedSeq === null) return false;
     const entry = chain?.entryAt?.(rec.activatedSeq);
-    return entry?.draft.signer.type === "device" && entry.draft.action.type === "approveDevice" && entry.draft.action.id === id;
+    if (entry?.draft.signer.type !== "device" || entry.draft.action.type !== "approveDevice" || entry.draft.action.id !== id) {
+      return false;
+    }
+    return checkDeviceTrusted(chain, entry.draft.signer.id, visiting);
   }
-  return true;
+  if (rec.addedSeq === 0) return true;
+  const entry = chain?.entryAt?.(rec.addedSeq);
+  if (entry?.draft.signer.type !== "device") return false;
+  const action = entry.draft.action;
+  const addsThis =
+    (action.type === "addDevice" && action.device.id === id) ||
+    (action.type === "addDevice3" && action.device.id === id) ||
+    (action.type === "addMachine" && action.machine.id === id);
+  if (!addsThis) return false;
+  return checkDeviceTrusted(chain, entry.draft.signer.id, visiting);
 }
 
 /**
@@ -144,11 +168,13 @@ export function resolveAccountDeviceNames(input: {
     for (const d of meDevices) {
       const label = uaLabelOf(d.uaLabel);
       if (!label || !mayName(d.id)) continue;
-      if (!recordOf(d.id)?.host) names.set(d.id, label);
+      const rec = recordOf(d.id);
+      if (!rec?.host && !rec?.ranAi) names.set(d.id, label);
     }
   }
   const cleanSelf = uaLabelOf(selfLabel);
-  if (selfId && cleanSelf && !names.has(selfId) && mayName(selfId) && !recordOf(selfId)?.host) {
+  const selfRec = selfId ? recordOf(selfId) : undefined;
+  if (selfId && cleanSelf && !names.has(selfId) && mayName(selfId) && !selfRec?.host && !selfRec?.ranAi) {
     names.set(selfId, cleanSelf);
   }
   if (shellMachines) {

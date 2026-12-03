@@ -168,20 +168,32 @@ pub fn ua_label_of(label: &str) -> Option<&str> {
     }
 }
 
-/// Whether `id` is a chain-verified, trusted device that may show a display
-/// name or allowlisted UA label in security notices:
-/// - must have a record on `chain` (never off-chain devices);
-/// - must not currently be `Pending`;
-/// - if it joined via recovery words or a passkey slot, it must have been
-///   explicitly approved by a device-signed [`Action::ApproveDevice`] entry
-///   (never self-activated after 24h or removed before approval).
+/// Whether `id` is a chain-verified, transitively trusted device that may show
+/// a display name or allowlisted UA label in security notices.
+///
+/// Traces the approval / addition chain back to the genesis device
+/// (`added_seq == 0`):
+/// - off-chain and `Pending` devices return `false`;
+/// - recovery/passkey joiners require a device-signed [`Action::ApproveDevice`]
+///   entry whose signer is itself trusted (never self-activated or unapproved);
+/// - normally added devices (`added_seq > 0`) require the adding device
+///   (`AddDevice` / `AddDevice3` / `AddMachine`) to itself be trusted.
 pub fn device_may_be_named(chain: &ChainState, id: &str) -> bool {
+    let mut visiting = Vec::new();
+    device_is_trusted(chain, id, &mut visiting)
+}
+
+fn device_is_trusted<'a>(chain: &'a ChainState, id: &'a str, visiting: &mut Vec<&'a str>) -> bool {
+    if visiting.contains(&id) {
+        return false;
+    }
     let Some(rec) = chain.device_record(id) else {
         return false;
     };
     if matches!(rec.status, DeviceStatus::Pending { .. }) {
         return false;
     }
+    visiting.push(id);
     if rec.via_recovery || rec.via_passkey.is_some() {
         let Some(seq) = rec.activated_seq.and_then(|s| usize::try_from(s).ok()) else {
             return false;
@@ -189,16 +201,44 @@ pub fn device_may_be_named(chain: &ChainState, id: &str) -> bool {
         let Some(entry) = chain.entries().get(seq) else {
             return false;
         };
-        return matches!(&entry.draft.signer, Signer::Device(_))
-            && matches!(&entry.draft.action, Action::ApproveDevice(target) if target == id);
+        let Signer::Device(approver) = &entry.draft.signer else {
+            return false;
+        };
+        if !matches!(&entry.draft.action, Action::ApproveDevice(target) if target == id) {
+            return false;
+        }
+        return device_is_trusted(chain, approver, visiting);
     }
-    true
+    if rec.added_seq == 0 {
+        return true;
+    }
+    let Some(seq) = usize::try_from(rec.added_seq).ok() else {
+        return false;
+    };
+    let Some(entry) = chain.entries().get(seq) else {
+        return false;
+    };
+    let Signer::Device(adder) = &entry.draft.signer else {
+        return false;
+    };
+    let adds_this = match &entry.draft.action {
+        Action::AddDevice(d) => d.id == id,
+        Action::AddMachine(m) => m.id == id,
+        Action::AddDevice3(d) => d.id == id,
+        _ => false,
+    };
+    if !adds_this {
+        return false;
+    }
+    device_is_trusted(chain, adder, visiting)
 }
 
 /// Rebuild the non-host (`d-…`) slice of `store` from the latest `/v1/me`
-/// `devices` array while keeping cached host (`m-…`) names intact.
+/// `devices` array while keeping cached host (`m-…`) names intact (including
+/// hosts whose AI role was stopped via `SetHost { host: false }`, tracked by
+/// `ran_ai`).
 ///
-/// Off-chain, `Pending`, and unapproved recovery/passkey devices are skipped.
+/// Off-chain, `Pending`, and untrusted recovery/passkey devices are skipped.
 /// Active browsers are inserted before removed ones so the cap
 /// (`MAX_DEVICE_NAMES`) never wedges on stale removed rows.
 pub(crate) fn refresh_me_device_names(store: &Mutex<BTreeMap<String, String>>, chain: &ChainState, devices: &[serde_json::Value]) {
@@ -208,7 +248,7 @@ pub(crate) fn refresh_me_device_names(store: &Mutex<BTreeMap<String, String>>, c
         let Some(id) = d["id"].as_str() else { continue };
         let Some(label) = d["ua_label"].as_str().and_then(ua_label_of) else { continue };
         let Some(rec) = chain.device_record(id) else { continue };
-        if rec.host || !device_may_be_named(chain, id) {
+        if rec.host || rec.ran_ai || !device_may_be_named(chain, id) {
             continue;
         }
         if rec.is_active() {
@@ -218,7 +258,7 @@ pub(crate) fn refresh_me_device_names(store: &Mutex<BTreeMap<String, String>>, c
         }
     }
     let mut names = store.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    names.retain(|id, _| chain.device_record(id).is_some_and(|r| r.host));
+    names.retain(|id, _| chain.device_record(id).is_some_and(|r| r.host || r.ran_ai));
     for (id, label) in active.into_iter().chain(removed).take(MAX_DEVICE_NAMES) {
         names.insert(id, label);
     }
@@ -1131,14 +1171,31 @@ mod tests {
             .sign(&rk);
         a.state.apply(&pending_rec, &mut clock).unwrap();
 
+        let stop_m3 = a
+            .state
+            .draft(
+                Signer::Device("d-a".into()),
+                Action::SetHost {
+                    id: "m-3".into(),
+                    host: false,
+                },
+                103,
+            )
+            .sign(&a.admin.0);
+        a.state.apply(&stop_m3, &mut clock).unwrap();
+        assert!(!a.state.device_record("m-3").unwrap().host);
+        assert!(a.state.device_record("m-3").unwrap().ran_ai);
+
         let store = Mutex::new(BTreeMap::from([
             ("m-2".to_string(), "Studio Mac".to_string()),
+            ("m-3".to_string(), "Retired Studio".to_string()),
             ("d-stale".to_string(), "Windows · Edge".to_string()),
         ]));
         let devices = vec![
             serde_json::json!({"id": "d-a", "ua_label": "Mac · Safari"}),
             serde_json::json!({"id": "d-2", "ua_label": "iPhone · Safari"}),
             serde_json::json!({"id": "m-2", "ua_label": "Mac · Chrome"}),
+            serde_json::json!({"id": "m-3", "ua_label": "Linux · Chrome"}),
             serde_json::json!({"id": "d-pending", "ua_label": "Windows · Firefox"}),
             serde_json::json!({"id": "d-offchain", "ua_label": "Linux · Chrome"}),
         ];
@@ -1147,6 +1204,7 @@ mod tests {
         assert_eq!(got.get("d-a").map(String::as_str), Some("Mac · Safari"));
         assert_eq!(got.get("d-2").map(String::as_str), Some("iPhone · Safari"));
         assert_eq!(got.get("m-2").map(String::as_str), Some("Studio Mac"), "cached host name preserved, never overwritten by ua_label");
+        assert_eq!(got.get("m-3").map(String::as_str), Some("Retired Studio"), "N1: stopped host (ran_ai=true) keeps its cached name across /v1/me polls");
         assert!(!got.contains_key("d-stale"), "stale browser entry rebuilt out so cache cannot wedge");
         assert!(!got.contains_key("d-pending"), "pending device never cached");
         assert!(!got.contains_key("d-offchain"), "off-chain device never cached");

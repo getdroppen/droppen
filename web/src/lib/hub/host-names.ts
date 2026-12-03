@@ -4,21 +4,27 @@
  * Host display names originate from end-to-end encrypted status streams. When a
  * host is removed or stops running AI, its offline copy leaves the active shell
  * list, so its last known name is kept in `localStorage` under
- * `hostNamesKey(account)` (plaintext, like other per-account browser notes in
- * `account-storage.ts`, and included in move bundles via `MOVED_PREFIXES`).
+ * `hostNamesKey(account)` (and included in move bundles via `MOVED_PREFIXES`).
+ * This is the only E2E-derived data stored in plaintext in `localStorage`; it
+ * is low-sensitivity, bounded (at most 128 hosts × 64 code points), and sealed
+ * and cleared immediately on sign-out, account deletion, and browser wipe.
  *
  * Security lifecycle:
  * - Names are sanitized (control characters and Unicode bidi overrides removed)
  *   and capped at `MAX_ALERT_NAME_LEN` (64 code points).
  * - On sign-out or browser wipe (`forgetBrowser`), the account is sealed first
- *   and then cleared from both `localStorage` and the in-memory fallback so a
- *   mounted screen (e.g. `DevicesPanel`) cannot write names back before
- *   navigation completes. A subsequent `HubShell.start()` unseals the account.
+ *   and then cleared from both `localStorage` and the in-memory fallback, and a
+ *   `BroadcastChannel` seal message notifies any other open tabs on this origin
+ *   (backed up by the `storage` event) so neither this tab nor another tab can
+ *   write names back before navigation completes. A subsequent `HubShell.start()`
+ *   unseals the account in the newly signed-in tab.
  */
 import { type AccountStorage, forgetIn, hostNamesKey, readFrom, writeTo } from "./account-storage";
 
 export const MAX_ALERT_NAME_LEN = 64;
 const MAX_REMEMBERED_HOSTS = 128;
+export const HOST_NAMES_CHANNEL = "rh.hub.host-names";
+const HOST_NAMES_PREFIX = "rh.hub.host-names.";
 
 // Control characters (Cc), Unicode bidi marks/overrides/isolates, line/paragraph separators, and BOM.
 const UNSAFE_NAME_CHARS = /[\p{Cc}\u061C\u200E\u200F\u2028-\u202E\u2066-\u2069\uFEFF]/gu;
@@ -33,18 +39,78 @@ const fallbackStorage: AccountStorage = {
   removeItem: (k) => void memoryFallback.delete(k),
 };
 
-function hostNameStorage(): AccountStorage {
+let crossTabReady = false;
+let crossTabChannel: BroadcastChannel | null = null;
+
+function unrefChannel(channel: BroadcastChannel): BroadcastChannel {
+  (channel as unknown as { unref?: () => void }).unref?.();
+  return channel;
+}
+
+function defaultLocalStorage(): Storage | null {
   try {
-    if (globalThis.localStorage) return globalThis.localStorage;
+    return globalThis.localStorage ?? null;
   } catch {
-    // fall back to in-memory storage shared across this tab
+    return null;
   }
-  return fallbackStorage;
+}
+
+function hostNameStorage(): AccountStorage {
+  return defaultLocalStorage() ?? fallbackStorage;
 }
 
 function notifyRemembered(): void {
   rememberedVersion++;
   for (const watch of [...rememberedWatchers]) watch();
+}
+
+function applyCrossTabSeal(account: string): void {
+  sealedAccounts.add(account);
+  memoryFallback.delete(hostNamesKey(account));
+  notifyRemembered();
+}
+
+function ensureCrossTab(): void {
+  if (crossTabReady) return;
+  crossTabReady = true;
+  const Channel = (globalThis as { BroadcastChannel?: typeof BroadcastChannel }).BroadcastChannel;
+  if (typeof Channel === "function") {
+    try {
+      const ch = unrefChannel(new Channel(HOST_NAMES_CHANNEL));
+      ch.addEventListener("message", (event: MessageEvent) => {
+        const data = event.data as { type?: unknown; account?: unknown } | null;
+        if (data?.type === "seal" && typeof data.account === "string" && data.account) {
+          applyCrossTabSeal(data.account);
+        }
+      });
+      crossTabChannel = ch;
+    } catch {
+      // BroadcastChannel unavailable in this environment
+    }
+  }
+  const target = globalThis as unknown as { addEventListener?: (type: string, fn: (e: unknown) => void) => void };
+  target.addEventListener?.("storage", (e: unknown) => {
+    const ev = e as { key?: string | null; newValue?: string | null };
+    if (ev.key === null) {
+      memoryFallback.clear();
+      notifyRemembered();
+      return;
+    }
+    if (typeof ev.key === "string" && ev.key.startsWith(HOST_NAMES_PREFIX)) {
+      const acct = ev.key.slice(HOST_NAMES_PREFIX.length);
+      if (acct && ev.newValue === null) applyCrossTabSeal(acct);
+      else notifyRemembered();
+    }
+  });
+}
+
+function broadcastSeal(account: string): void {
+  ensureCrossTab();
+  try {
+    crossTabChannel?.postMessage({ type: "seal", account });
+  } catch {
+    // other tabs still observe the `storage` event
+  }
 }
 
 /**
@@ -106,6 +172,7 @@ export function rememberHostNames(
 ): boolean {
   if (!account || sealedAccounts.has(account)) return false;
   const storage = opts.storage ?? hostNameStorage();
+  if (storage === defaultLocalStorage()) ensureCrossTab();
   const current = readRememberedHostNames(account, storage);
   let changed = false;
   for (const [id, raw] of entries) {
@@ -144,6 +211,7 @@ export function rememberHostName(
 /**
  * Seal `account` against further writes and forget remembered host names from
  * both `storage` and the in-memory fallback (called on sign-out and wipe).
+ * When clearing `localStorage`, broadcasts the seal to other same-origin tabs.
  */
 export function forgetRememberedHostNames(account: string | null | undefined, storage: AccountStorage = hostNameStorage()): void {
   if (!account) return;
@@ -151,11 +219,13 @@ export function forgetRememberedHostNames(account: string | null | undefined, st
   const key = hostNamesKey(account);
   forgetIn(storage, key);
   memoryFallback.delete(key);
+  if (storage === defaultLocalStorage()) broadcastSeal(account);
   notifyRemembered();
 }
 
 /** Subscribe to remembered host-name updates (for `useSyncExternalStore`). */
 export function subscribeRememberedHostNames(notify: () => void): () => void {
+  if (defaultLocalStorage()) ensureCrossTab();
   rememberedWatchers.add(notify);
   return () => rememberedWatchers.delete(notify);
 }

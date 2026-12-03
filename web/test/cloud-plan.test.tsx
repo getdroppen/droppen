@@ -351,7 +351,7 @@ test("a device registered with the password is an alert until “that was me”,
     standing: "active",
     session: { token: "t" },
     api: { me: async () => view },
-    chain: { deviceRecord: (id: string) => (id === "d-me" ? { status: { type: "active" }, host: false, viaRecovery: false, viaPasskey: null, activatedSeq: 0 } : undefined) },
+    chain: { deviceRecord: (id: string) => (id === "d-me" ? { status: { type: "active" }, host: false, ranAi: false, viaRecovery: false, viaPasskey: null, addedSeq: 0, activatedSeq: 0 } : undefined) },
   } as unknown as CloudAccount;
   const view: AccountView = {
     account: "a-reg-spoof",

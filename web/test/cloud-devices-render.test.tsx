@@ -51,6 +51,7 @@ import {
 import {
   forgetRememberedHostNames,
   formatAlertDevice,
+  isRememberedHostNamesSealed,
   mayNameDevice,
   readRememberedHostNames,
   rememberHostName,
@@ -59,8 +60,11 @@ import {
   sanitizeDeviceName,
   unsealRememberedHostNames,
 } from "../src/features/cloud/device-names.js";
+import { HubShell } from "../src/features/cloud/hub-shell.js";
 import { signOut } from "../src/features/cloud/sign-out.js";
 import { hostNamesKey } from "../src/lib/hub/account-storage.js";
+import { HOST_NAMES_CHANNEL } from "../src/lib/hub/host-names.js";
+import { QueryClient } from "@tanstack/react-query";
 import { PendingPasskeyBanner } from "../src/features/cloud/passkey-join.js";
 import { DeviceRow, type DeviceRowView, type RowMenuItem, rowMenuItems } from "../src/features/cloud/device-row.js";
 import { AddComputer, NewDeviceReady, V3Pending, v3Blocker } from "../src/features/cloud/add-computer.js";
@@ -1626,9 +1630,9 @@ test("device name resolution covers active, removed (browser & host), and exclud
       chain: {
         deviceRecord: (id: string) =>
           id === other.deviceId
-            ? ({ status: { type: "active" }, host: false, viaRecovery: false, viaPasskey: null, activatedSeq: 0 } as never)
+            ? ({ status: { type: "active" }, host: false, ranAi: false, viaRecovery: false, viaPasskey: null, addedSeq: 0, activatedSeq: 0 } as never)
             : id === "d-xyz"
-              ? ({ status: { type: "pending", joinSeq: 4 }, host: false, viaRecovery: true, viaPasskey: null, activatedSeq: null } as never)
+              ? ({ status: { type: "pending", joinSeq: 4 }, host: false, ranAi: false, viaRecovery: true, viaPasskey: null, addedSeq: 4, activatedSeq: null } as never)
               : undefined,
       },
     });
@@ -1788,7 +1792,90 @@ test("H2 anti-spoofing: self-activated or unapproved recovery/passkey devices NE
   assert.equal(alertText({ seq: 3, kind: "passkey", passkey: "activate", by: null, subject: "d-pk", atMs: 0, remove: "d-pk" }, tEn, undefined, allNamed), "d-pk activated itself with a passkey");
 });
 
-test("M1 & L1: sign-out and browser wipe seal host-name cache against mounted DevicesPanel write-back, and control/bidi chars are sanitized", async () => {
+test("N2 transitive trust: devices approved or added by a self-activated recovery admin NEVER get names, while those from a trusted approval chain DO", async () => {
+  const hub = new FakeKeysHub();
+  const a = await hub.device("tok");
+  const words = (await createV2Genesis(a, true))!;
+  await a.upgradeToV3({ writable: true });
+  const slot = await addPasskeySlot(a);
+  const phrase = words.join(" ");
+
+  // Self-activated recovery admin `recSelf` (untrusted).
+  const recSelf = await hub.device("tok");
+  await recSelf.recover(phrase);
+  await a.sync();
+  const later = Date.now() + 25 * 60 * 60 * 1000;
+  const prevChainNow = hub.chainNow;
+  const realDateNow = Date.now;
+  hub.chainNow = () => later;
+  Date.now = () => later;
+  try {
+    await recSelf.activateRecovered(phrase, later);
+    await a.sync();
+  } finally {
+    hub.chainNow = prevChainNow;
+    Date.now = realDateNow;
+  }
+  assert.equal(mayNameDevice(a.chain, recSelf.deviceId), false, "self-activated recovery admin is untrusted");
+
+  // `recSelf` tries to launder trust by (1) approving a passkey joiner, (2) adding a browser, and (3) adding an AI host.
+  const pkByThief = await hub.device("tok");
+  await passkeyJoin(pkByThief, slot);
+  await recSelf.sync();
+  await recSelf.append({ type: "approveDevice", id: pkByThief.deviceId });
+  const browserByThief = await hub.device("tok");
+  await recSelf.append(joinAction({ id: browserByThief.deviceId, signKey: browserByThief.keys.signPublic, dhKey: browserByThief.keys.dhPublic }, { host: false, admin: true }, recSelf.chain!));
+  const evilHostId = "m-evilhost0001";
+  await hub.enroll(recSelf, evilHostId, { writable: true });
+
+  // Meanwhile, genesis `a` explicitly approves `recTrusted`, and `recTrusted` adds `childTrusted`.
+  const recTrusted = await hub.device("tok");
+  await recTrusted.recover(phrase);
+  await a.sync();
+  await a.approveDevice(recTrusted.deviceId);
+  await recTrusted.sync();
+  const childTrusted = await hub.device("tok");
+  await recTrusted.append(joinAction({ id: childTrusted.deviceId, signKey: childTrusted.keys.signPublic, dhKey: childTrusted.keys.dhPublic }, { host: false, admin: true }, recTrusted.chain!));
+  await a.sync();
+
+  assert.equal(mayNameDevice(a.chain, pkByThief.deviceId), false, "passkey joiner approved by self-activated admin stays untrusted");
+  assert.equal(mayNameDevice(a.chain, browserByThief.deviceId), false, "browser added by self-activated admin stays untrusted");
+  assert.equal(mayNameDevice(a.chain, evilHostId), false, "host added by self-activated admin stays untrusted");
+  assert.equal(mayNameDevice(a.chain, recTrusted.deviceId), true, "recovery admin approved by genesis is trusted");
+  assert.equal(mayNameDevice(a.chain, childTrusted.deviceId), true, "device added by genesis-approved recovery admin is transitively trusted");
+
+  const link = quietLink();
+  meStore(a, link).view = {
+    account: a.account,
+    plan: null,
+    chainSeq: a.chain!.seq,
+    chainV3: null,
+    machines: [],
+    devices: [
+      { id: recSelf.deviceId, createdMs: null, lastSeenMs: null, inChain: true, kind: null, uaLabel: "Linux · Firefox" },
+      { id: pkByThief.deviceId, createdMs: null, lastSeenMs: null, inChain: true, kind: null, uaLabel: "Windows · Edge" },
+      { id: browserByThief.deviceId, createdMs: null, lastSeenMs: null, inChain: true, kind: null, uaLabel: "Android · Chrome" },
+      { id: recTrusted.deviceId, createdMs: null, lastSeenMs: null, inChain: true, kind: null, uaLabel: "Mac · Safari" },
+      { id: childTrusted.deviceId, createdMs: null, lastSeenMs: null, inChain: true, kind: null, uaLabel: "iPhone · Safari" },
+    ],
+  } as unknown as AccountView;
+  rememberHostName(a.account, evilHostId, "Fake Studio Mac");
+  try {
+    const html = draw(<ChainAlerts account={a} link={link} />, "zh-CN");
+    assert.ok(!html.includes("Linux · Firefox"), html);
+    assert.ok(!html.includes("Windows · Edge"), html);
+    assert.ok(!html.includes("Android · Chrome"), html);
+    assert.ok(!html.includes("Fake Studio Mac"), html);
+    assert.ok(html.includes(`${recSelf.deviceId} 把 ${browserByThief.deviceId} 加入了这个账号`), html);
+    assert.ok(html.includes(`${recSelf.deviceId} 把 ${evilHostId} 加入了这个账号：「可运行 AI」`), html);
+    assert.ok(html.includes(`Mac · Safari（${recTrusted.deviceId}） 把 iPhone · Safari（${childTrusted.deviceId}） 加入了这个账号`), html);
+  } finally {
+    forgetRememberedHostNames(a.account);
+    unsealRememberedHostNames(a.account);
+  }
+});
+
+test("M1, L1, N3 & N4: sign-out, wipe, and cross-tab BroadcastChannel seal host-name cache against mounted DevicesPanel write-back, and HubShell.start() unseals on re-login", async () => {
   const hub = new FakeKeysHub();
   const a = await hub.device("tok");
   await createV2Genesis(a, true);
@@ -1801,7 +1888,7 @@ test("M1 & L1: sign-out and browser wipe seal host-name cache against mounted De
   const tZh = i18n.getFixedT("zh-CN");
   assert.equal(formatAlertDevice("m-1", new Map([["m-1", "Lab\n\u202EMac"]]), tZh), "LabMac（m-1）");
 
-  // M1: install a fake global localStorage so DevicesPanel + signOut exercise the exact browser path.
+  // M1 + N3 + N4: install a fake global localStorage so DevicesPanel, signOut, BroadcastChannel, and HubShell.start() exercise the browser path.
   const prevStorage = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
   const backing = new Map<string, string>();
   const fakeLs = {
@@ -1815,18 +1902,53 @@ test("M1 & L1: sign-out and browser wipe seal host-name cache against mounted De
     },
   };
   Object.defineProperty(globalThis, "localStorage", { value: fakeLs, configurable: true, writable: true });
+  const link = quietLink();
   try {
     unsealRememberedHostNames(a.account);
     assert.equal(rememberHostName(a.account, "m-host1", "Studio Mac"), true);
     assert.ok(backing.has(hostNamesKey(a.account)), "host name cached before sign-out");
 
-    // Sign out while the account is open; a subsequent rememberHostNames (as from a mounted DevicesPanel effect) must NOT write it back.
+    // Mount DevicesPanel while signed in, then sign out and render DevicesPanel again: storage stays empty.
+    drive(DevicesPanel, { account: a, link }, []);
     await signOut(a, undefined, { dropPush: async () => undefined, finish: () => undefined });
+    assert.equal(isRememberedHostNamesSealed(a.account), true, "sign-out seals the account");
     assert.equal(backing.has(hostNamesKey(a.account)), false, "sign-out removes remembered host names");
+    drive(DevicesPanel, { account: a, link }, []);
     assert.equal(rememberHostNames(a.account, [["m-host1", "Studio Mac"]]), false, "sealed account refuses write-back after sign-out");
-    assert.equal(backing.has(hostNamesKey(a.account)), false, "storage stays empty after attempted write-back");
+    assert.equal(backing.has(hostNamesKey(a.account)), false, "storage stays empty after mounted DevicesPanel re-render");
 
-    // A fresh sign-in unseals the account, and browser wipe (`account.wipe()`) also seals & clears its storage.
+    // N4: starting a fresh HubShell on re-login unseals the account so names are remembered again.
+    const shell = new HubShell({
+      api: a.api,
+      account: a,
+      link,
+      relays: { online: () => false, onChange: () => () => undefined, wake: () => undefined } as never,
+      store: a.store,
+      queryClient: new QueryClient(),
+    });
+    try {
+      shell.start();
+      assert.equal(isRememberedHostNamesSealed(a.account), false, "HubShell.start() unseals the account on sign-in");
+      assert.equal(rememberHostName(a.account, "m-host1", "Studio Mac"), true, "remembering works again after HubShell.start()");
+      assert.equal(readRememberedHostNames(a.account).get("m-host1"), "Studio Mac");
+    } finally {
+      shell.stop();
+    }
+
+    // N3: a seal broadcast from another tab via BroadcastChannel seals this tab too.
+    if (typeof BroadcastChannel === "function") {
+      const otherTab = new BroadcastChannel(HOST_NAMES_CHANNEL);
+      try {
+        otherTab.postMessage({ type: "seal", account: a.account });
+        await new Promise((resolve) => setTimeout(resolve, 25));
+        assert.equal(isRememberedHostNamesSealed(a.account), true, "cross-tab BroadcastChannel seal reaches this tab");
+        assert.equal(rememberHostName(a.account, "m-host1", "New Name"), false, "writes blocked after cross-tab seal");
+      } finally {
+        otherTab.close();
+      }
+    }
+
+    // Browser wipe (`account.wipe()`) also seals & clears its storage.
     unsealRememberedHostNames(a.account);
     const deviceStorage = browserStorage(a.store);
     assert.equal(rememberHostName(a.account, "m-host1", "Studio Mac", deviceStorage), true);

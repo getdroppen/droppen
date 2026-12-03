@@ -3382,4 +3382,231 @@ mod tests {
             "this device, Studio Mac (m-1), was removed from the account (removed by admin); it no longer connects to Droppen"
         );
     }
+
+    #[test]
+    fn n2_transitive_trust_blocks_devices_approved_or_added_by_self_activated_admin() {
+        use super::alerts::{alert_account_changes, collect_device_names};
+        use droppen_aggregator::controller::device_may_be_named;
+        use droppen_proto::chain::{passkey_proof_body, DeviceV3, Flags, PasskeySlot, RECOVERY_DELAY_MS};
+        use droppen_proto::sig;
+
+        struct Capture(Arc<Mutex<Vec<(String, String)>>>);
+        impl LinkHost for Capture {
+            fn renew_push_keys<'a>(&'a self, _paths: &'a Paths) -> futures_util::future::BoxFuture<'a, std::io::Result<usize>> {
+                Box::pin(async { Ok(0) })
+            }
+            fn account_change(&self, _paths: Arc<Paths>, title: String, body: String) {
+                self.0.lock().unwrap().push((title, body));
+            }
+        }
+
+        let pushed = Arc::new(Mutex::new(Vec::new()));
+        let mut a = hosted_account(Arc::new(Capture(pushed.clone())));
+        let slot_key = MachineIdentity::from_seed(&[41; 32]);
+        let rec_self = MachineIdentity::from_seed(&[42; 32]);
+        let pk_by_thief = MachineIdentity::from_seed(&[43; 32]);
+        let browser_by_thief = MachineIdentity::from_seed(&[44; 32]);
+        let host_by_thief = MachineIdentity::from_seed(&[45; 32]);
+        let rec_trusted = MachineIdentity::from_seed(&[46; 32]);
+        let child_trusted = MachineIdentity::from_seed(&[47; 32]);
+
+        {
+            let mut names = a.shared.device_names.lock().unwrap();
+            names.insert("d-rec-self".into(), "Linux · Firefox".into());
+            names.insert("d-pk-by-thief".into(), "Windows · Edge".into());
+            names.insert("d-browser-by-thief".into(), "Android · Chrome".into());
+            names.insert("m-evil-host".into(), "Fake Studio Mac".into());
+            names.insert("d-rec-trusted".into(), "Mac · Safari".into());
+            names.insert("d-child-trusted".into(), "iPhone · Safari".into());
+        }
+
+        let mut t = 10_000u64;
+        let cred_hash = [9; 32];
+        let salt_nonce = [10; 32];
+        let proof_body = passkey_proof_body(a.hub.account(), &a.hub.account_key(), &slot_key.sign_public(), "p-2", &cred_hash, &salt_nonce);
+        let proof = sig::sign(slot_key.signing_key(), sig::PASSKEY_PROOF, &proof_body);
+        let slot = a
+            .hub
+            .draft(
+                Signer::Device("d-1".into()),
+                Action::PasskeySlotSet(PasskeySlot {
+                    slot: "p-2".into(),
+                    key: slot_key.sign_public(),
+                    proof,
+                    cred_hash,
+                    salt_nonce,
+                    grants: 0,
+                    self_activate: true,
+                }),
+                t,
+            )
+            .sign(a.d1.signing_key());
+        a.hub.apply(&slot, &mut ChainClock::history()).unwrap();
+        let rec_join = a
+            .hub
+            .draft(
+                Signer::Recovery,
+                Action::RecoveryJoin3(DeviceV3 {
+                    id: "d-rec-self".into(),
+                    sign_key: rec_self.sign_public(),
+                    dh_key: rec_self.dh_public(),
+                    flags: Flags { host: false, admin: true },
+                }),
+                t + 1,
+            )
+            .sign(&a.rk.signing);
+        a.hub.apply(&rec_join, &mut ChainClock::history()).unwrap();
+        let rec_trusted_join = a
+            .hub
+            .draft(
+                Signer::Recovery,
+                Action::RecoveryJoin3(DeviceV3 {
+                    id: "d-rec-trusted".into(),
+                    sign_key: rec_trusted.sign_public(),
+                    dh_key: rec_trusted.dh_public(),
+                    flags: Flags { host: false, admin: true },
+                }),
+                t + 2,
+            )
+            .sign(&a.rk.signing);
+        a.hub.apply(&rec_trusted_join, &mut ChainClock::history()).unwrap();
+        let pk_join = a
+            .hub
+            .draft(
+                Signer::Passkey("p-2".into()),
+                Action::AddDevice3(DeviceV3 {
+                    id: "d-pk-by-thief".into(),
+                    sign_key: pk_by_thief.sign_public(),
+                    dh_key: pk_by_thief.dh_public(),
+                    flags: Flags::NONE,
+                }),
+                t + 3,
+            )
+            .sign(slot_key.signing_key());
+        a.hub.apply(&pk_join, &mut ChainClock::history()).unwrap();
+
+        let t_join = t + 10;
+        assert!(a.shared.state.lock().unwrap().absorb(&[slot, rec_join, rec_trusted_join, pk_join], t_join).error.is_none());
+
+        // After 24h: `d-rec-self` self-activates (untrusted), then approves `d-pk-by-thief` and adds a browser + host.
+        // Meanwhile genesis `d-1` approves `d-rec-trusted`, which adds `d-child-trusted`.
+        t = t_join + RECOVERY_DELAY_MS + 10_000;
+        let rec_act = a
+            .hub
+            .draft(Signer::Recovery, Action::ActivateRecovered("d-rec-self".into()), t)
+            .sign(&a.rk.signing);
+        a.hub.apply(&rec_act, &mut ChainClock::history()).unwrap();
+        let approve_by_thief = a
+            .hub
+            .draft(Signer::Device("d-rec-self".into()), Action::ApproveDevice("d-pk-by-thief".into()), t + 1)
+            .sign(rec_self.signing_key());
+        a.hub.apply(&approve_by_thief, &mut ChainClock::history()).unwrap();
+        let add_browser_by_thief = a
+            .hub
+            .draft(
+                Signer::Device("d-rec-self".into()),
+                Action::AddDevice3(DeviceV3 {
+                    id: "d-browser-by-thief".into(),
+                    sign_key: browser_by_thief.sign_public(),
+                    dh_key: browser_by_thief.dh_public(),
+                    flags: Flags { host: false, admin: true },
+                }),
+                t + 2,
+            )
+            .sign(rec_self.signing_key());
+        a.hub.apply(&add_browser_by_thief, &mut ChainClock::history()).unwrap();
+        let add_host_by_thief = a
+            .hub
+            .draft(
+                Signer::Device("d-rec-self".into()),
+                Action::AddDevice3(DeviceV3 {
+                    id: "m-evil-host".into(),
+                    sign_key: host_by_thief.sign_public(),
+                    dh_key: host_by_thief.dh_public(),
+                    flags: Flags { host: true, admin: false },
+                }),
+                t + 3,
+            )
+            .sign(rec_self.signing_key());
+        a.hub.apply(&add_host_by_thief, &mut ChainClock::history()).unwrap();
+        let host_key_commit = a
+            .hub
+            .draft(
+                Signer::Device("d-rec-self".into()),
+                Action::KeyEpochs(droppen_proto::chain::KeyCommits {
+                    user: None,
+                    machines: vec![(
+                        "m-evil-host".into(),
+                        droppen_proto::chain::KeyCommit {
+                            epoch: 0,
+                            hash: droppen_proto::chain::machine_key_commit(a.hub.account(), "m-evil-host", 0, &[0x45; 32]),
+                        },
+                    )],
+                }),
+                t + 4,
+            )
+            .sign(rec_self.signing_key());
+        a.hub.apply(&host_key_commit, &mut ChainClock::history()).unwrap();
+
+        let approve_trusted = a
+            .hub
+            .draft(Signer::Device("d-1".into()), Action::ApproveDevice("d-rec-trusted".into()), t + 5)
+            .sign(a.d1.signing_key());
+        a.hub.apply(&approve_trusted, &mut ChainClock::history()).unwrap();
+        let add_child_trusted = a
+            .hub
+            .draft(
+                Signer::Device("d-rec-trusted".into()),
+                Action::AddDevice3(DeviceV3 {
+                    id: "d-child-trusted".into(),
+                    sign_key: child_trusted.sign_public(),
+                    dh_key: child_trusted.dh_public(),
+                    flags: Flags { host: false, admin: true },
+                }),
+                t + 6,
+            )
+            .sign(rec_trusted.signing_key());
+        a.hub.apply(&add_child_trusted, &mut ChainClock::history()).unwrap();
+
+        let rest = [
+            rec_act,
+            approve_by_thief.clone(),
+            add_browser_by_thief.clone(),
+            add_host_by_thief.clone(),
+            host_key_commit,
+            approve_trusted,
+            add_child_trusted.clone(),
+        ];
+        assert!(a.shared.state.lock().unwrap().absorb(&rest, t + 60).error.is_none());
+
+        {
+            let st = a.shared.state.lock().unwrap();
+            let chain = st.chain.as_ref().unwrap();
+            assert!(!device_may_be_named(chain, "d-rec-self"));
+            assert!(!device_may_be_named(chain, "d-pk-by-thief"), "approved by self-activated admin stays untrusted");
+            assert!(!device_may_be_named(chain, "d-browser-by-thief"), "added by self-activated admin stays untrusted");
+            assert!(!device_may_be_named(chain, "m-evil-host"), "host added by self-activated admin stays untrusted");
+            assert!(device_may_be_named(chain, "d-rec-trusted"), "approved by genesis is trusted");
+            assert!(device_may_be_named(chain, "d-child-trusted"), "added by genesis-approved admin is transitively trusted");
+        }
+
+        let names = collect_device_names(&a.shared);
+        assert!(!names.contains_key("d-pk-by-thief"));
+        assert!(!names.contains_key("d-browser-by-thief"));
+        assert!(!names.contains_key("m-evil-host"));
+        assert_eq!(names.get("d-rec-trusted").map(String::as_str), Some("Mac · Safari"));
+        assert_eq!(names.get("d-child-trusted").map(String::as_str), Some("iPhone · Safari"));
+
+        alert_account_changes(&a.shared, &[approve_by_thief, add_browser_by_thief, add_host_by_thief, add_child_trusted]);
+        let bodies: Vec<String> = pushed.lock().unwrap().iter().map(|(_, b)| b.clone()).collect();
+        assert_eq!(
+            bodies,
+            vec![
+                "device d-pk-by-thief was approved by d-rec-self",
+                "device d-browser-by-thief (can manage the account) was added by d-rec-self",
+                "device m-evil-host (runs AI) was added by d-rec-self",
+                "device iPhone · Safari (d-child-trusted) (can manage the account) was added by Mac · Safari (d-rec-trusted)",
+            ]
+        );
+    }
 }
