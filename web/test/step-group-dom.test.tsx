@@ -140,7 +140,7 @@ function allStepSummaries(): HTMLElement[] {
 
 function assertPureCssHover(label: string) {
   for (const s of allStepSummaries()) {
-    assert.ok(s.className.includes("hover:bg-hover"), `${label}: summary uses pure CSS hover:bg-hover`);
+    assert.ok(s.className.includes("[&:hover]:bg-hover"), `${label}: summary uses pure CSS [&:hover]:bg-hover`);
     assert.equal(s.hasAttribute("data-hovered"), false, `${label}: summary must not use JS data-hovered state`);
   }
 }

@@ -356,7 +356,7 @@ test("Copy buttons work after expanding Edit (lazy diffRowsAsText) and Bash card
 
 /* ── 3. Hover produces zero React commits & uses pure CSS hover ──────────── */
 
-test("hovering ToolLine and ThinkingRow triggers 0 React commits and uses CSS hover:bg-hover", async (t) => {
+test("hovering ToolLine and ThinkingRow triggers 0 React commits and uses CSS [&:hover]:bg-hover", async (t) => {
   const editCall = item({
     kind: "tool_use",
     toolName: "Edit",
@@ -394,7 +394,7 @@ test("hovering ToolLine and ThinkingRow triggers 0 React commits and uses CSS ho
   const summaries = [...host.querySelectorAll<HTMLElement>("summary")];
   assert.equal(summaries.length, 2);
   for (const summary of summaries) {
-    assert.match(summary.className, /\bhover:bg-hover\b/);
+    assert.match(summary.className, /\[&:hover\]:bg-hover/);
     assert.equal(summary.hasAttribute("data-hovered"), false);
     await act(async () => {
       summary.dispatchEvent(new window.MouseEvent("mouseover", { bubbles: true }));
@@ -758,4 +758,310 @@ test("in-session search expands 1-level and 2-level lazy folds and paints highli
   const activeD = highlightRegistry.get("rh-search-active")?.ranges ?? [];
   assert.ok(activeD.length > 0, "rh-search-active paints over 2-level lazy-mounted ToolLine body");
   assert.equal(activeD[0]!.toString(), "NESTED_STEP_NEEDLE");
+});
+
+/* ── 7. MEDIUM-1 race (rAF before commit), LOW-1 (div->details), LOW-2 (manual expand), LOW-5 (Show all), LOW-6 ─ */
+
+test("MEDIUM-1: search landing survives rAF firing before React commit for 1-level and 2-level lazy folds", async (t) => {
+  // Stub rAF to fire synchronously *before* React's MessageChannel commit,
+  // reproducing the exact r1 race where rAF1 beats setOpen(true)'s render.
+  const origRaf = window.requestAnimationFrame;
+  const origCancelRaf = window.cancelAnimationFrame;
+  const origGlobalRaf = globalThis.requestAnimationFrame;
+  const origGlobalCancelRaf = globalThis.cancelAnimationFrame;
+  let rafId = 1;
+  const syncRaf = (cb: FrameRequestCallback) => {
+    cb(performance.now());
+    return rafId++;
+  };
+  const noopCancel = () => undefined;
+  window.requestAnimationFrame = syncRaf;
+  window.cancelAnimationFrame = noopCancel;
+  globalThis.requestAnimationFrame = syncRaf;
+  globalThis.cancelAnimationFrame = noopCancel;
+
+  const origRangeRect = window.Range.prototype.getBoundingClientRect;
+  window.Range.prototype.getBoundingClientRect = function () {
+    const txt = this.toString();
+    if (txt.includes("RACE_TOP_NEEDLE") || txt.includes("RACE_NESTED_NEEDLE")) {
+      return { top: 1800, left: 0, right: 200, bottom: 1818, width: 200, height: 18, x: 0, y: 1800, toJSON() {} } as DOMRect;
+    }
+    return origRangeRect.call(this);
+  };
+
+  t.after(() => {
+    window.requestAnimationFrame = origRaf;
+    window.cancelAnimationFrame = origCancelRaf;
+    globalThis.requestAnimationFrame = origGlobalRaf;
+    globalThis.cancelAnimationFrame = origGlobalCancelRaf;
+    window.Range.prototype.getBoundingClientRect = origRangeRect;
+    searchAnswer = () => ({ matches: [], total: 0, truncated: false });
+    highlightRegistry.clear();
+  });
+
+  const topCall = item({
+    kind: "tool_use",
+    toolName: "Bash",
+    toolUseId: "race-top",
+    text: "Run race check",
+    detail: "input line\n".repeat(12),
+  });
+  const topRes = item({
+    role: "user",
+    kind: "tool_result",
+    resultOf: "race-top",
+    text: "ok",
+    detail: "deep output with RACE_TOP_NEEDLE here",
+  });
+  const nestedItems: TranscriptItem[] = [
+    item({ kind: "tool_use", toolName: "Read", toolUseId: "rn-1", text: "a.ts", detail: "a" }),
+    item({ role: "user", kind: "tool_result", resultOf: "rn-1", text: "ok" }),
+    item({ kind: "tool_use", toolName: "Bash", toolUseId: "rn-2", text: "Nested check", detail: "run" }),
+    item({ role: "user", kind: "tool_result", resultOf: "rn-2", text: "ok", detail: "deep RACE_NESTED_NEEDLE match" }),
+    item({ kind: "tool_use", toolName: "Read", toolUseId: "rn-3", text: "b.ts", detail: "b" }),
+    item({ role: "user", kind: "tool_result", resultOf: "rn-3", text: "ok" }),
+  ];
+  const allItems = [topCall, topRes, ...nestedItems];
+  const win: TranscriptWindow = {
+    sig: "v1",
+    items: allItems,
+    startIndex: 0,
+    endIndex: allItems.length,
+    totalItems: allItems.length,
+    hasMoreBefore: false,
+    startFp: "fp-0",
+  };
+
+  let captured: SessionSearch | null = null;
+  let scrollerEl: HTMLDivElement | null = null;
+  function RaceHarness() {
+    const scrollRef = React.useRef<HTMLDivElement>(null);
+    const rowsRef = React.useRef<HTMLDivElement>(null);
+    const pairing = React.useMemo(() => pairToolResults(allItems), []);
+    captured = useSessionSearch({
+      source: "claude",
+      id: "search-race",
+      window: win,
+      isLoadingEarlier: false,
+      isResyncing: false,
+      historyError: null,
+      loadEarlier: () => null,
+      scrollRef,
+      rowsRef,
+      unpin: () => undefined,
+    });
+    return wrap(
+      <PairingContext.Provider value={pairing}>
+        <div
+          ref={(el) => {
+            scrollRef.current = el;
+            scrollerEl = el;
+          }}
+        >
+          <div ref={rowsRef}>
+            <div data-ti={0}>
+              <ItemBlock item={topCall} />
+            </div>
+            <StepGroup items={nestedItems} base={2} />
+          </div>
+        </div>
+      </PairingContext.Provider>,
+    );
+  }
+
+  const host = container.appendChild(window.document.createElement("div"));
+  const root = createRoot(host);
+  t.after(async () => {
+    await act(async () => root.unmount());
+    host.remove();
+  });
+
+  await act(async () => {
+    root.render(<RaceHarness />);
+  });
+  Object.defineProperty(scrollerEl!, "clientHeight", { configurable: true, value: 400 });
+  Object.defineProperty(scrollerEl!, "scrollHeight", { configurable: true, value: 5000 });
+  scrollerEl!.getBoundingClientRect = () =>
+    ({ top: 0, left: 0, right: 800, bottom: 400, width: 800, height: 400, x: 0, y: 0, toJSON() {} }) as DOMRect;
+
+  async function runRaceQuery(query: string, index: number) {
+    scrollerEl!.scrollTop = 0;
+    searchAnswer = () => ({
+      matches: [{ index, role: "assistant", kind: "tool_result", field: "detail", snippet: query }],
+      total: 1,
+      truncated: false,
+    });
+    await act(async () => {
+      captured!.openBar();
+      captured!.setText(query);
+    });
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 380));
+    });
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 150));
+    });
+  }
+
+  // 1-level: centers onto the real Output Range (1800 - (400 - 18)/2 = 1609), NOT summary (0).
+  await runRaceQuery("RACE_TOP_NEEDLE", 1);
+  assert.ok(scrollerEl!.scrollTop > 1500, `1-level lazy fold centered on deep output range (got scrollTop=${scrollerEl!.scrollTop})`);
+  assert.equal(highlightRegistry.get("rh-search-active")?.ranges[0]?.toString(), "RACE_TOP_NEEDLE");
+
+  // 2-level: outer StepGroup mounts -> FOLD_MOUNTED_EVENT opens inner ToolLine -> inner mounts -> centers & highlights!
+  await runRaceQuery("RACE_NESTED_NEEDLE", 5);
+  const innerRow = host.querySelector<HTMLElement>('[data-ti="4"]')!;
+  assert.equal(innerRow.querySelector<HTMLDetailsElement>("details")?.open, true, "2-level inner ToolLine opened despite rAF firing before commit");
+  assert.match(innerRow.textContent ?? "", /RACE_NESTED_NEEDLE/);
+  assert.ok(scrollerEl!.scrollTop > 1500, `2-level lazy fold centered on deep output range (got scrollTop=${scrollerEl!.scrollTop})`);
+  assert.equal(highlightRegistry.get("rh-search-active")?.ranges[0]?.toString(), "RACE_NESTED_NEEDLE");
+});
+
+test("LOW-1: ToolLine transitioning from div (no body) to details binds OPEN_FOLD_EVENT via callback ref", async (t) => {
+  const host = container.appendChild(window.document.createElement("div"));
+  const root = createRoot(host);
+  t.after(async () => {
+    await act(async () => root.unmount());
+    host.remove();
+  });
+
+  const call = item({ kind: "tool_use", toolName: "Bash", toolUseId: "t-later", text: "ls" });
+  const res = item({ role: "user", kind: "tool_result", resultOf: "t-later", text: "done", detail: "LATE_BODY_PAYLOAD" });
+
+  await act(async () => {
+    root.render(wrap(<ToolLine item={call} rowClass="px-3" />));
+  });
+  assert.equal(host.querySelector("details"), null, "initially renders a plain div when hasBody=false");
+
+  await act(async () => {
+    root.render(wrap(<ToolLine item={call} result={res} rowClass="px-3" />));
+  });
+  const details = host.querySelector<HTMLDetailsElement>("details")!;
+  assert.ok(details, "transitions to <details> once result arrives");
+  assert.equal(details.open, false);
+
+  await act(async () => {
+    details.open = true;
+    details.dispatchEvent(new window.Event("rh-open-fold"));
+  });
+  assert.match(details.textContent ?? "", /LATE_BODY_PAYLOAD/, "OPEN_FOLD_EVENT opens a details element mounted after initial render");
+});
+
+test("LOW-2: manually expanding a collapsed fold while search bar is open paints highlights on idle session", async (t) => {
+  const call1 = item({ kind: "tool_use", toolName: "Bash", toolUseId: "m-1", text: "first", detail: "MANUAL_HIT alpha" });
+  const call2 = item({ kind: "tool_use", toolName: "Bash", toolUseId: "m-2", text: "second", detail: "MANUAL_HIT beta" });
+  const allItems = [call1, call2];
+  const win: TranscriptWindow = {
+    sig: "v1",
+    items: allItems,
+    startIndex: 0,
+    endIndex: allItems.length,
+    totalItems: allItems.length,
+    hasMoreBefore: false,
+    startFp: "fp-0",
+  };
+  let captured: SessionSearch | null = null;
+  function ManualHarness() {
+    const scrollRef = React.useRef<HTMLDivElement>(null);
+    const rowsRef = React.useRef<HTMLDivElement>(null);
+    const pairing = React.useMemo(() => pairToolResults(allItems), []);
+    captured = useSessionSearch({
+      source: "claude",
+      id: "search-manual",
+      window: win,
+      isLoadingEarlier: false,
+      isResyncing: false,
+      historyError: null,
+      loadEarlier: () => null,
+      scrollRef,
+      rowsRef,
+      unpin: () => undefined,
+    });
+    return wrap(
+      <PairingContext.Provider value={pairing}>
+        <div ref={scrollRef}>
+          <div ref={rowsRef}>
+            <div data-ti={0}><ItemBlock item={call1} /></div>
+            <div data-ti={1}><ItemBlock item={call2} /></div>
+          </div>
+        </div>
+      </PairingContext.Provider>,
+    );
+  }
+
+  const host = container.appendChild(window.document.createElement("div"));
+  const root = createRoot(host);
+  t.after(async () => {
+    searchAnswer = () => ({ matches: [], total: 0, truncated: false });
+    highlightRegistry.clear();
+    await act(async () => root.unmount());
+    host.remove();
+  });
+
+  await act(async () => root.render(<ManualHarness />));
+  // Search matches both index 0 and 1; newest-first lands on index 1 (`call2`), leaving `call1` collapsed.
+  searchAnswer = () => ({
+    matches: [
+      { index: 0, role: "assistant", kind: "tool_use", field: "detail", snippet: "MANUAL_HIT alpha" },
+      { index: 1, role: "assistant", kind: "tool_use", field: "detail", snippet: "MANUAL_HIT beta" },
+    ],
+    total: 2,
+    truncated: false,
+  });
+  await act(async () => {
+    captured!.openBar();
+    captured!.setText("MANUAL_HIT");
+  });
+  await act(async () => {
+    await new Promise((r) => setTimeout(r, 420));
+  });
+  assert.equal((highlightRegistry.get("rh-search-hit")?.ranges ?? []).length, 0, "collapsed non-active row has 0 painted hit ranges");
+
+  // User manually opens the collapsed first ToolLine on this idle session (no deltas, no stepping).
+  const firstDetails = host.querySelector<HTMLDetailsElement>('[data-ti="0"] details')!;
+  await act(async () => {
+    firstDetails.open = true;
+    firstDetails.dispatchEvent(new window.Event("toggle"));
+    await new Promise((r) => setTimeout(r, 150));
+  });
+  const hitsAfterManualOpen = highlightRegistry.get("rh-search-hit")?.ranges ?? [];
+  assert.ok(hitsAfterManualOpen.length > 0, "manual fold expansion while search is open paints rh-search-hit immediately");
+  assert.equal(hitsAfterManualOpen[0]!.toString(), "MANUAL_HIT");
+});
+
+test("LOW-5: ToolLine preserves Show all N lines expanded state across collapse and reopen", async (t) => {
+  const host = container.appendChild(window.document.createElement("div"));
+  const root = createRoot(host);
+  t.after(async () => {
+    await act(async () => root.unmount());
+    host.remove();
+  });
+
+  const longOutput = Array.from({ length: 25 }, (_, i) => `output line ${i + 1}`).join("\n");
+  const call = item({ kind: "tool_use", toolName: "Bash", toolUseId: "t-long", text: "cat big.log" });
+  const res = item({ role: "user", kind: "tool_result", resultOf: "t-long", text: "ok", detail: longOutput });
+
+  await act(async () => {
+    root.render(wrap(<ToolLine item={call} result={res} rowClass="px-3" />));
+  });
+  const details = host.querySelector<HTMLDetailsElement>("details")!;
+  await act(async () => {
+    details.open = true;
+    details.dispatchEvent(new window.Event("toggle"));
+  });
+  const showAllBtn = [...details.querySelectorAll("button")].find((b) => b.textContent?.includes("Show all 25 lines"))!;
+  assert.ok(showAllBtn, "long output starts in preview mode with Show all button");
+  await act(async () => showAllBtn.click());
+  assert.match(details.textContent ?? "", /output line 25/, "clicking Show all reveals full output");
+
+  // Collapse then re-open the fold.
+  await act(async () => {
+    details.open = false;
+    details.dispatchEvent(new window.Event("toggle"));
+  });
+  await act(async () => {
+    details.open = true;
+    details.dispatchEvent(new window.Event("toggle"));
+  });
+  assert.match(details.textContent ?? "", /output line 25/, "expanded Show all state survives collapse and reopen");
 });

@@ -184,14 +184,24 @@ function CollapsiblePre({
   asDiff = false,
   truncated = false,
   error = false,
+  expanded: controlledExpanded,
+  onExpandedChange,
 }: {
   text: string;
   asDiff?: boolean;
   truncated?: boolean;
   error?: boolean;
+  expanded?: boolean;
+  onExpandedChange?: (next: boolean) => void;
 }) {
   const { t } = useTranslation();
-  const [expanded, setExpanded] = useState(false);
+  const [localExpanded, setLocalExpanded] = useState(false);
+  const expanded = controlledExpanded ?? localExpanded;
+  const toggleExpanded = () => {
+    const next = !expanded;
+    if (onExpandedChange) onExpandedChange(next);
+    else setLocalExpanded(next);
+  };
   const { lineCount, isLong, previewText } = useMemo(() => {
     const lines = text.split("\n");
     const long = lines.length > COLLAPSE_LINE_LIMIT || text.length > COLLAPSE_CHAR_LIMIT;
@@ -239,7 +249,7 @@ function CollapsiblePre({
       {isLong && (
         <button
           type="button"
-          onClick={() => setExpanded((v) => !v)}
+          onClick={toggleExpanded}
           className="block w-full cursor-pointer border-t border-border px-2.5 py-1 text-left font-mono text-2xs text-muted hover:bg-hover hover:text-fg"
         >
           {expanded ? t("Collapse") : expandLabel}
@@ -356,6 +366,9 @@ export const ToolLine = memo(function ToolLine({
   const inBubble = useContext(InBubbleContext);
   const inStepGroup = useContext(InStepGroupContext);
   const fold = useLazyFold(defaultOpen);
+  // Preserve "Show all N lines" across collapsing/re-opening this card.
+  const [inputExpanded, setInputExpanded] = useState(false);
+  const [outputExpanded, setOutputExpanded] = useState(false);
   const isUse = item.kind === "tool_use";
   // Inside a folded run the steps are a real sequence, so they carry numbers
   // and inherit horizontal alignment from the step-group guide rather than
@@ -570,7 +583,7 @@ export const ToolLine = memo(function ToolLine({
     >
       <summary
         title={exact}
-        className="-mx-1 block cursor-pointer list-none px-1 py-0.5 hover:bg-hover [&::-webkit-details-marker]:hidden"
+        className="-mx-1 block cursor-pointer list-none px-1 py-0.5 [&:hover]:bg-hover [&::-webkit-details-marker]:hidden"
       >
         {rowContent}
       </summary>
@@ -596,7 +609,13 @@ export const ToolLine = memo(function ToolLine({
                 copyText={callDetail}
               />
               {callDetail && (
-                <CollapsiblePre text={callDetail} asDiff={isRawDiff} truncated={item.truncated} />
+                <CollapsiblePre
+                  text={callDetail}
+                  asDiff={isRawDiff}
+                  truncated={item.truncated}
+                  expanded={inputExpanded}
+                  onExpandedChange={setInputExpanded}
+                />
               )}
             </div>
           )}
@@ -623,6 +642,8 @@ export const ToolLine = memo(function ToolLine({
                   text={resultBody}
                   truncated={result?.truncated}
                   error={isFailed}
+                  expanded={outputExpanded}
+                  onExpandedChange={setOutputExpanded}
                 />
               )}
             </div>

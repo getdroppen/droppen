@@ -4,7 +4,7 @@
  */
 import { useQuery } from "@tanstack/react-query";
 import { CaretRightIcon, ProhibitIcon, XCircleIcon } from "@phosphor-icons/react";
-import { memo, useContext, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { ApiError, errorText } from "@/api/errors";
 import { FileChip } from "@/components/file-chip";
@@ -18,13 +18,13 @@ import type { SessionQuestion } from "@/features/sessions/session-questions";
 import { CommandChip, CompactDivider, ModelFallbackNotice, modelFallbackOf, SyntheticNotice, TurboNotice } from "@/features/sessions/transcript-notices";
 import { crossSessionOf, droppenNoticeOf, receiptEventOf } from "@/features/sessions/cross-session";
 import { PeerMessageRow, PeerReceiptLine } from "@/features/sessions/peer-message";
-import { OPEN_FOLD_EVENT } from "@/features/sessions/session-search";
+import { FOLD_MOUNTED_EVENT, OPEN_FOLD_EVENT } from "@/features/sessions/session-search";
 import { countSteps, foldClassOf, modelOf, pairToolResults, sameExternalResults } from "@/features/sessions/transcript-groups";
 import { cn } from "@/lib/cn";
 import { useApi, useMachine } from "@/lib/machines/context";
 import { mq } from "@/lib/machines/query";
 import { MessageHead, ROLE_STYLE } from "@/features/sessions/bubble-run";
-import { useLazyFold } from "@/features/sessions/lazy-fold";
+import { dispatchFoldEvent, useLazyFold } from "@/features/sessions/lazy-fold";
 import { SystemLine } from "@/features/sessions/system-line";
 import { DetailPre, ToolLine } from "@/features/sessions/tool-line";
 import { classifyToolStatus, formatToolDuration } from "@/features/sessions/tool-meta";
@@ -93,6 +93,17 @@ export const StepGroup = memo(function StepGroup({
     el.addEventListener(OPEN_FOLD_EVENT, onOpenFold);
     return () => el.removeEventListener(OPEN_FOLD_EVENT, onOpenFold);
   }, []);
+  useLayoutEffect(() => {
+    if (!open) return;
+    let cancelled = false;
+    queueMicrotask(() => {
+      if (cancelled || !detailsRef.current?.isConnected) return;
+      dispatchFoldEvent(detailsRef.current, FOLD_MOUNTED_EVENT, true);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [open]);
   const groupPairing = useMemo(() => pairToolResults(items), [items]);
   const counts = new Map<string, number>();
   // The same rule the fold threshold used, so a group can no longer collapse on
@@ -565,7 +576,7 @@ const ThinkingRow = memo(function ThinkingRow({
     >
       {/* The fold's caret, so a thinking row reads as something that opens
           rather than as a line that ends in an ellipsis. */}
-      <summary className="-mx-1 block cursor-pointer list-none px-1 py-0.5 hover:bg-hover [&::-webkit-details-marker]:hidden">
+      <summary className="-mx-1 block cursor-pointer list-none px-1 py-0.5 [&:hover]:bg-hover [&::-webkit-details-marker]:hidden">
         <span className="flex min-w-0 flex-nowrap items-center gap-1.5 font-mono text-2xs leading-4 text-faint italic">
           <CaretRightIcon data-row-caret="" className="size-3 shrink-0 not-italic group-open/thinking:rotate-90" />
           {stepNo !== null && (
