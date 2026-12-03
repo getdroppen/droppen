@@ -234,7 +234,9 @@ def run_turn(request):
     if "spawn background child" in text:
         import subprocess
         child = subprocess.Popen(["sleep", "30"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        (cwd / "acp-child-pid.txt").write_text(str(child.pid))
+        tmp = cwd / "acp-child-pid.tmp"
+        tmp.write_text(str(child.pid))
+        os.replace(tmp, cwd / "acp-child-pid.txt")
         answer(request, {"stopReason": "end_turn"})
         return
     if "post-turn permission" in text:

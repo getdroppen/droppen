@@ -1624,17 +1624,17 @@ async fn codex_idle_exit_guards_subagent_fail_closed_child_and_queue() {
     runs.codex_deliver(providers.gate(), Some(&id), Some(&work_str), "spawn-child-turn", &SendOptions::default(), None)
         .await
         .expect("turn spawning child");
+    let mut child_pid = None;
     for _ in 0..200 {
-        if work.join("child-pid.txt").exists() {
-            break;
+        if let Ok(raw) = std::fs::read_to_string(work.join("child-pid.txt")) {
+            if let Ok(pid) = raw.trim().parse::<u32>() {
+                child_pid = Some(pid);
+                break;
+            }
         }
         tokio::time::sleep(Duration::from_millis(15)).await;
     }
-    let child_pid: u32 = std::fs::read_to_string(work.join("child-pid.txt"))
-        .expect("child pid")
-        .trim()
-        .parse()
-        .expect("numeric pid");
+    let child_pid = child_pid.expect("numeric child pid");
     tokio::time::sleep(Duration::from_millis(550)).await;
     assert!(
         runs.codex_handle(&id).is_some_and(|h| h.alive()),

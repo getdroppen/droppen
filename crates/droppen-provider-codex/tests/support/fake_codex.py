@@ -158,7 +158,9 @@ try:
                 record_turn(params)
                 if (cwd / "spawn-child").exists():
                     child = subprocess.Popen(["sleep", "60"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-                    (cwd / "child-pid.txt").write_text(str(child.pid))
+                    tmp = cwd / "child-pid.tmp"
+                    tmp.write_text(str(child.pid))
+                    os.replace(tmp, cwd / "child-pid.txt")
                     (cwd / "spawn-child").unlink(missing_ok=True)
                 emit({"method": "turn/started", "params": {
                     "threadId": thread, "turn": {"id": turn, "status": "inProgress"}}})
@@ -194,7 +196,9 @@ finally:
         while (cwd / "exit-hold").exists() and time.time() < deadline:
             time.sleep(0.02)
     if (cwd / "ignore-sigterm").exists():
-        (cwd / "wedged-pid.txt").write_text(str(os.getpid()))
+        tmp = cwd / "wedged-pid.tmp"
+        tmp.write_text(str(os.getpid()))
+        os.replace(tmp, cwd / "wedged-pid.txt")
         deadline = time.time() + 15.0
         while (cwd / "ignore-sigterm").exists() and time.time() < deadline:
             time.sleep(0.05)
