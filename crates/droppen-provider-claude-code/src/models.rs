@@ -89,6 +89,14 @@ pub(crate) fn claude_efforts(model: &str) -> Vec<String> {
     ladder.iter().map(|effort| (*effort).to_string()).collect()
 }
 
+/// The rung a block's `CLAUDE_CODE_EFFORT_LEVEL` names, as the CLI reads it:
+/// any case, around any space. One it does not know is no rung — the CLI runs
+/// at its own default.
+fn named_effort(value: &str) -> Option<String> {
+    let effort = value.trim().to_ascii_lowercase();
+    CLAUDE_EFFORTS.contains(&effort.as_str()).then_some(effort)
+}
+
 /// One Claude model as the picker sees it: its ladder, and the rung it runs at
 /// when the caller names none.
 ///
@@ -144,8 +152,7 @@ fn claude_env_models(vars: &BTreeMap<String, String>) -> Option<Vec<ModelInfo>> 
     let named = vars.get(CLAUDE_MODEL_VAR).map(|model| model.trim()).filter(|model| !model.is_empty())?;
     let effort = vars
         .get(CLAUDE_EFFORT_VAR)
-        .map(|effort| effort.trim().to_ascii_lowercase())
-        .filter(|effort| CLAUDE_EFFORTS.contains(&effort.as_str()))
+        .and_then(|effort| named_effort(effort))
         .unwrap_or_else(|| CLAUDE_DEFAULT_EFFORT.to_string());
     let mut models = vec![ModelInfo {
         id: named.to_string(),
@@ -241,9 +248,9 @@ impl ClaudeModels {
     }
 
     /// The effort a process of `model` runs at, started with `effort` under
-    /// `account`: that one, else the account's own (`CLAUDE_CODE_EFFORT_LEVEL`),
-    /// else none named (the CLI's own default). None for a model that takes no
-    /// effort ([`claude_efforts`]).
+    /// `account`: that one, else the account's own (`CLAUDE_CODE_EFFORT_LEVEL`,
+    /// as the CLI reads it: [`named_effort`]), else none named (the CLI's own
+    /// default). None for a model that takes no effort ([`claude_efforts`]).
     async fn effort_for(&self, model: Option<&str>, effort: Option<String>, account: Option<&str>) -> Option<String> {
         if model.is_some_and(|model| claude_efforts(model).is_empty()) {
             return None;
@@ -252,7 +259,7 @@ impl ClaudeModels {
             (Some(effort), _) => Some(effort),
             (None, Some(account)) => {
                 let vars = self.accounts.env_values(account, &[CLAUDE_EFFORT_VAR]).await;
-                vars.get(CLAUDE_EFFORT_VAR).map(|effort| effort.trim()).filter(|effort| !effort.is_empty()).map(str::to_owned)
+                vars.get(CLAUDE_EFFORT_VAR).and_then(|effort| named_effort(effort))
             }
             (None, None) => None,
         }
@@ -592,6 +599,48 @@ mod tests {
             "haiku takes no effort, whatever it was handed"
         );
         assert_eq!(models.started_on(&query(None), "no-such-session", None, None).await, StartedOn::picked(None, None));
+    }
+
+    /// An account's effort as the CLI reads it — any case, around any space —
+    /// and none for one the CLI does not know, which runs at its own default.
+    #[tokio::test]
+    async fn an_accounts_effort_is_reported_as_the_cli_reads_it() {
+        let home = tempfile::tempdir().expect("tempdir");
+        let paths = Arc::new(Paths::new(home.path().to_path_buf()));
+        let accounts = Arc::new(AccountsStore::new(paths.clone(), droppen_accounts::login::Logins::stand_ins()));
+        let mut ids = Vec::new();
+        for (label, effort) in [("Spaced", " XHigh "), ("Unknown", "MAXIMUM")] {
+            let account = accounts
+                .create(
+                    label,
+                    droppen_accounts::store::AccountProvider::Claude,
+                    droppen_accounts::store::Credential::Env(vec![
+                        droppen_base::env_block::EnvVar {
+                            key: "ANTHROPIC_API_KEY".into(),
+                            value: "not-a-real-key".into(),
+                        },
+                        droppen_base::env_block::EnvVar {
+                            key: "CLAUDE_CODE_EFFORT_LEVEL".into(),
+                            value: effort.into(),
+                        },
+                    ]),
+                )
+                .await
+                .expect("an env account");
+            ids.push(account.id);
+        }
+        let models = ClaudeModels::new(paths, accounts);
+        let effort = |id: &str| {
+            let query = ModelsQuery {
+                source: droppen_sessions::Source::Claude,
+                account_id: Some(id.to_string()),
+                acp_agent: None,
+            };
+            let models = &models;
+            async move { models.started_on(&query, "no-such-session", Some("claude-opus-5"), None).await.effort }
+        };
+        assert_eq!(effort(&ids[0]).await.as_deref(), Some("xhigh"));
+        assert_eq!(effort(&ids[1]).await, None, "not a rung: the CLI's own default");
     }
 
     /// The schedule validator's side of the same open set: a model id nothing

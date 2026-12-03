@@ -1603,6 +1603,55 @@ done
     assert_eq!(*spy.switched.lock().unwrap(), vec!["glm-5".to_string()], "the /model's own init is the switch, kept");
 }
 
+/// A `/model` turn the CLI answered without an `init` leaves the switch to the
+/// next one; when that one names the model the process was started with, it
+/// is no switch, but the CLI's word for its model is written down all the
+/// same, where a start reads it.
+#[tokio::test]
+async fn a_model_named_while_a_slash_model_waits_is_written_down() {
+    let body = format!(
+        r#"
+while IFS= read -r line; do
+  printf '%s\n' "$line" >> "$LOG"
+  case "$line" in
+    *"/model glm-5"*)
+      printf '%s\n' '{{"type":"result","subtype":"success","is_error":false,"result":"ok"}}'
+      ;;
+    *)
+      printf '%s\n' '{{"type":"system","subtype":"init","session_id":"{SESSION}","model":"claude-sonnet-4-6"}}'
+      printf '%s\n' '{{"type":"result","subtype":"success","is_error":false,"result":"ok"}}'
+      ;;
+  esac
+done
+"#
+    );
+    let asked = Fingerprint {
+        model: Some("claude-sonnet-4-6".into()),
+        ..Default::default()
+    };
+    let harness = Harness::build(
+        &preamble(),
+        &body,
+        Duration::from_secs(3600),
+        Duration::from_secs(3600),
+        Duration::from_millis(120),
+        NEVER_SETTLES,
+        Adoption {
+            live: Some(asked),
+            ..Adoption::default()
+        },
+    )
+    .await;
+    until("the process", || harness.state().phase == Phase::Idle).await;
+    for message in ["/model glm-5", "next"] {
+        let before = harness.seen().len();
+        harness.send(message);
+        until("the turn", || harness.seen().len() > before && harness.state().phase == Phase::Idle).await;
+    }
+    let live = harness.record().payload.fingerprint.expect("a fingerprint");
+    assert_eq!((live.model.as_deref(), live.resolved.as_deref()), (Some("claude-sonnet-4-6"), Some("claude-sonnet-4-6")));
+}
+
 /// N4: A session launched without an explicit `--model` (relying on its
 /// account's `ANTHROPIC_MODEL` or the CLI default) learns `live.resolved` from
 /// `system:init`, but MUST NOT backfill that resolved model into

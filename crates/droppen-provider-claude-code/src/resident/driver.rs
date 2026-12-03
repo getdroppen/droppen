@@ -314,22 +314,27 @@ impl Driver {
             .is_some_and(|pending| pending.awaiting_init);
         if awaiting_slash && !self.replaying && self.ready {
             let pending = self.pending_slash_model.take();
-            let switched = {
+            let (switched, named) = {
                 let Some(live) = self.live.as_mut() else { return };
                 if live.running_name() == Some(model.as_str()) {
                     // No switch; the CLI's own word for the name, though.
+                    let named = live.resolved.is_none();
                     live.resolved.get_or_insert(model.clone());
-                    false
+                    (false, named)
                 } else {
                     live.model = Some(model.clone());
                     live.resolved = Some(model.clone());
-                    true
+                    (true, false)
                 }
             };
             if switched && pending.is_some() {
                 if let Some(picks) = self.runs.host.picks.get() {
                     picks.model_switched(Source::Claude, &self.id, &model);
                 }
+                self.publish();
+                self.note_fingerprint();
+            } else if named {
+                // Written down where a start reads it (`started_on`).
                 self.publish();
                 self.note_fingerprint();
             }
