@@ -681,12 +681,14 @@ const SessionVirtualList = memo(function SessionVirtualList({
 
   const [menuRowKey, setMenuRowKey] = useState<string | null>(null);
   const pendingMenuKeyRef = useRef<string | null>(null);
+  const eventMenuKeysRef = useRef(new WeakMap<Event, string | null>());
 
   const activeMenuRow = menuRowKey !== null ? findMenuRow(rows, machine, menuRowKey) : null;
   const activeMenuOpen = activeMenuRow !== null;
 
   const handleContextMenuCapture = useCallback((e: React.MouseEvent<HTMLDivElement>) => {
     const key = ctxKeyFromTarget(e.target);
+    eventMenuKeysRef.current.set(e.nativeEvent, key);
     pendingMenuKeyRef.current = key;
     if (!key) {
       // Non-menu areas (subagent links, list whitespace, spinner, notices):
@@ -698,16 +700,26 @@ const SessionVirtualList = memo(function SessionVirtualList({
   }, []);
 
   const handleTouchStartCapture = useCallback((e: React.TouchEvent<HTMLDivElement>) => {
-    pendingMenuKeyRef.current = ctxKeyFromTarget(e.target);
+    const key = ctxKeyFromTarget(e.target);
+    eventMenuKeysRef.current.set(e.nativeEvent, key);
+    pendingMenuKeyRef.current = key;
   }, []);
 
   const handleMenuOpenChange = useCallback(
     (nextOpen: boolean, details: { event?: Event; cancel: () => void }) => {
       if (!nextOpen) {
+        pendingMenuKeyRef.current = null;
         setMenuRowKey(null);
         return;
       }
-      const key = ctxKeyFromTarget(details.event?.target ?? null) ?? pendingMenuKeyRef.current;
+      // Prefer the per-event key recorded at capture time (even when null) so a
+      // delayed 500ms long-press timer on a non-menu area can never fall back to
+      // a stale pendingMenuKeyRef written by another row's contextmenu.
+      const ev = details.event;
+      const key =
+        ev && eventMenuKeysRef.current.has(ev)
+          ? eventMenuKeysRef.current.get(ev)!
+          : (ctxKeyFromTarget(ev?.target ?? null) ?? pendingMenuKeyRef.current);
       const target = key ? findMenuRow(rowsRef.current, machineRef.current, key) : null;
       if (key && target) {
         setMenuRowKey(key);

@@ -794,12 +794,32 @@ test("SessionsLayout mounts 1 shared ContextMenu listener, supports every row/gr
   childRow.addEventListener("touchstart", onChildTouch);
   const touchEv = new window.Event("touchstart", { bubbles: true, cancelable: true });
   Object.defineProperty(touchEv, "touches", { value: [{ clientX: 50, clientY: 130 }] });
+  const touchEndEv = new window.Event("touchend", { bubbles: true, cancelable: true });
   await act(async () => {
     childRow.dispatchEvent(touchEv);
+    childRow.dispatchEvent(touchEndEv);
     await new Promise((r) => setTimeout(r, 20));
   });
   childRow.removeEventListener("touchstart", onChildTouch);
   assert.equal(childTouchHits, 1, "touchstart reaches SessionChildRow so link intent preloading still runs");
+
+  // Long-pressing (>500ms) a non-menu area (SessionChildRow) must never reopen a
+  // stale row's menu even if another row's contextmenu ran while the timer was armed.
+  const longPressEv = new window.Event("touchstart", { bubbles: true, cancelable: true });
+  Object.defineProperty(longPressEv, "touches", { value: [{ clientX: 50, clientY: 130 }] });
+  await act(async () => {
+    childRow.dispatchEvent(longPressEv);
+    await new Promise((r) => setTimeout(r, 20));
+  });
+  await openRowMenu(alphaRow);
+  await act(async () => {
+    document.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    await new Promise((r) => setTimeout(r, 560));
+    childRow.dispatchEvent(new window.Event("touchend", { bubbles: true, cancelable: true }));
+  });
+  assert.equal(document.querySelectorAll('[role="menuitem"]').length, 0, "long-press on non-menu area never reopens stale row menu");
+  assert.equal(alphaRow.hasAttribute("data-popup-open"), false, "long-press on non-menu area leaves no highlight ring on prior row");
+
   // Fold subagents back so subsequent assertions see the standard row layout.
   await act(async () => {
     expandBtn.click();
