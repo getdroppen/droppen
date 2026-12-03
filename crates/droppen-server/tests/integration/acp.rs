@@ -2508,6 +2508,7 @@ async fn a_start_or_a_message_takes_only_what_the_agent_offers_and_says_what_it_
     .await;
     assert_eq!(status, 200, "{picked:#}");
     assert_eq!((&picked["model"], &picked["effort"]), (&json!("openrouter:vendor/big"), &json!("high")), "{picked:#}");
+    assert_eq!(picked["choiceConfirmed"], true, "as the session reported it: {picked:#}");
     let picked_id = picked["id"].as_str().expect("id").to_string();
     let detail = wait_for(&server, &picked_id, "the picked turn", finished).await;
     assert_eq!(detail["injection"]["state"], "ok", "{detail:#}");
@@ -2517,6 +2518,7 @@ async fn a_start_or_a_message_takes_only_what_the_agent_offers_and_says_what_it_
     let (status, plain) = post_as_acp_agent(&server, &caller_id, "/api/agents/sessions", &start_session(&dirs[3], json!({}))).await;
     assert_eq!(status, 200, "{plain:#}");
     assert_eq!((&plain["model"], &plain["effort"]), (&json!("fake:small"), &json!("auto")), "{plain:#}");
+    assert_eq!(plain["choiceConfirmed"], true, "{plain:#}");
     let plain_id = plain["id"].as_str().expect("id").to_string();
     let detail = wait_for(&server, &plain_id, "the default turn", finished).await;
     assert_eq!((&detail["cliChoice"]["model"], &detail["cliChoice"]["effort"]), (&plain["model"], &plain["effort"]));
@@ -2527,6 +2529,7 @@ async fn a_start_or_a_message_takes_only_what_the_agent_offers_and_says_what_it_
         post_as_acp_agent(&server, &caller_id, "/api/agents/sessions", &start_session(&dirs[4], json!({"model": "openrouter:vendor/big"}))).await;
     assert_eq!(status, 200, "{moved:#}");
     assert_eq!((&moved["model"], &moved["effort"]), (&json!("openrouter:vendor/big"), &json!("low")), "{moved:#}");
+    assert_eq!(moved["choiceConfirmed"], true, "{moved:#}");
     let moved_id = moved["id"].as_str().expect("id").to_string();
     let detail = wait_for(&server, &moved_id, "the moved turn", finished).await;
     assert_eq!((&detail["cliChoice"]["model"], &detail["cliChoice"]["effort"]), (&moved["model"], &moved["effort"]));
@@ -2547,6 +2550,12 @@ async fn a_start_or_a_message_takes_only_what_the_agent_offers_and_says_what_it_
         assert_eq!(status, 409, "{picks}: {refused}");
         assert_eq!(error(&refused), said, "{picks}");
     }
+    // The session runs `big`, whose rungs are its options now; `small` is held
+    // to its own, which `big`'s do not include.
+    let (status, body) = server.json("POST", &message_path, &send(json!({"model": "fake:small", "effort": "auto"}))).await;
+    assert_eq!(status, 200, "{body}");
+    let detail = wait_for(&server, &picked_id, "the switch back", |detail| finished(detail) && detail["cliChoice"]["model"] == "fake:small").await;
+    assert_eq!((&detail["injection"]["state"], &detail["cliChoice"]["effort"]), (&json!("ok"), &json!("auto")), "{detail:#}");
     let sent = calls(&dirs[2]).len();
 
     // 6. Reopened after a restart, with nothing asked of the agent since.
@@ -2563,5 +2572,59 @@ async fn a_start_or_a_message_takes_only_what_the_agent_offers_and_says_what_it_
     let detail = wait_for(&server, &picked_id, "the reopened turn", |detail| finished(detail) && detail["cliChoice"]["effort"] == "low").await;
     assert_eq!(detail["injection"]["state"], "ok", "{detail:#}");
     assert_eq!(detail["cliChoice"]["model"], "openrouter:vendor/big");
+    server.stop().await;
+}
+
+/// A `start_session` given up on while it waits for the session's first
+/// message to set its model and effort leaves the session fully on record:
+/// its lineage — which status receipts and the spawn limits read — is written
+/// before that wait, so only the answer is lost.
+#[tokio::test]
+async fn a_start_session_given_up_on_while_it_waits_leaves_the_session_on_record() {
+    let home = tempfile::tempdir().expect("tempdir");
+    let program = install_fake(home.path());
+    let dirs = workdirs(home.path(), &["work-caller", "work-slow"]);
+    let server = TestServer::start_at(home.path(), None).await;
+    configure(&server, &program).await;
+    // Every switch takes longer than a start waits for one, and the caller
+    // longer still.
+    configure_env(&server, "slow", &program, "FAKE_AGENT_SLOW=session/set_config_option=8").await;
+    let caller_id = start(&server, "fake", &dirs[0], "caller ready").await;
+    wait_for(&server, &caller_id, "the caller's turn", finished).await;
+
+    let secret = droppen_notify::notify::store::secret(&server.paths).await.expect("agent bus secret");
+    let source = droppen_sessions::Source::parse("acp").expect("acp source");
+    let token = droppen_drive::agents::mint_token_with_secret(&secret, server.paths.instance(), source, &caller_id);
+    let http = reqwest::Client::new();
+    let given_up = http
+        .post(format!("http://{}/api/agents/sessions", server.addr))
+        .bearer_auth(&token)
+        .timeout(Duration::from_secs(3))
+        .json(&json!({
+            "source": "acp",
+            "acpAgent": "slow",
+            "cwd": dirs[1],
+            "initialPrompt": "hi",
+            "model": "openrouter:vendor/big",
+            "statusReceipts": false,
+        }))
+        .send()
+        .await;
+    assert!(given_up.as_ref().is_err_and(reqwest::Error::is_timeout), "given up on while it waits: {given_up:?}");
+
+    let listed: Value = http
+        .get(format!("http://{}/api/agents?createdBy=self", server.addr))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .expect("list")
+        .json()
+        .await
+        .expect("json");
+    // The caller started nothing else.
+    let spawned = listed["agents"].as_array().expect("agents");
+    assert_eq!(spawned.len(), 1, "{listed:#}");
+    assert_eq!(spawned[0]["createdBy"], format!("acp/{caller_id}"), "{listed:#}");
+    assert_eq!(spawned[0]["reportTo"], format!("acp/{caller_id}"), "{listed:#}");
     server.stop().await;
 }

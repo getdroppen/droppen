@@ -323,6 +323,13 @@ impl Handle {
         self.shared.lock().unwrap().modes.clone()
     }
 
+    /// Whether the agent said what the session offers: a process still
+    /// starting has said nothing yet.
+    pub(super) fn knows_options(&self) -> bool {
+        let state = self.shared.lock().unwrap();
+        !state.options.is_empty() || state.modes.is_some()
+    }
+
     pub(crate) fn alive(&self) -> bool {
         !self.tx.is_closed()
     }

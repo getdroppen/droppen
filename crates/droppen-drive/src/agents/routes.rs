@@ -683,6 +683,12 @@ pub struct StartAgentSessionResponse {
     /// The reasoning effort the session runs at, as `model` says it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort: Option<String>,
+    /// Whether `model` and `effort` are what the session itself reported (an
+    /// ACP session once its first message set them). Otherwise they are what
+    /// it was started with — picked, or its CLI's or agent's default — which
+    /// the session may yet refuse, or an agent move away from.
+    #[serde(default)]
+    pub choice_confirmed: bool,
     /// Effective permission/sandbox mode passed at launch, if any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub permission: Option<String>,
@@ -2309,6 +2315,7 @@ pub async fn start_agent_session(
             account: meta.as_ref().and_then(|m| m.account.clone()),
             model: fallback_model,
             effort: fallback_effort,
+            choice_confirmed: false,
             permission: meta
                 .as_ref()
                 .and_then(|m| m.permission.clone())
@@ -2619,14 +2626,6 @@ async fn execute_start_session(
         }
     }
 
-    // What the session runs on, as its CLI says: an ACP session's own word
-    // once its first message set it, else what was picked — accepted, since
-    // the start was — and an ACP agent's own default for what was not.
-    let (effective_model, effective_effort) = match drive.providers.models(ctx.source) {
-        Some(models) => models.started_on(&models_query, &id, effective_model.as_deref(), effective_effort.as_deref()).await,
-        None => (effective_model, effective_effort),
-    };
-
     let created_at = iso8601(std::time::SystemTime::now());
     let session_ref = key_of(ctx.source, &id);
     // Before the lineage, which is what makes the `reportTo` a watcher, so a
@@ -2689,6 +2688,16 @@ async fn execute_start_session(
         async move { super::status::adopt(&drive, source, &id).await }
     });
 
+    // What the session runs on, as its CLI says: an ACP session's own word
+    // once its first message set it, else what was picked — accepted, since
+    // the start was — and an ACP agent's own default for what was not. Asked
+    // last, as it may wait for that first message: a caller that gives up
+    // meanwhile loses this answer, not the session's lineage or its record.
+    let started_on = match drive.providers.models(ctx.source) {
+        Some(models) => models.started_on(&models_query, &id, effective_model.as_deref(), effective_effort.as_deref()).await,
+        None => droppen_provider::models::StartedOn::picked(effective_model.as_deref(), effective_effort.as_deref()),
+    };
+
     Ok(StartAgentSessionResponse {
         session_ref,
         source: ctx.source,
@@ -2698,8 +2707,9 @@ async fn execute_start_session(
         cwd: ctx.resolved_cwd,
         git_branch,
         account,
-        model: effective_model,
-        effort: effective_effort,
+        model: started_on.model,
+        effort: started_on.effort,
+        choice_confirmed: started_on.confirmed,
         permission: effective_permission,
         permission_source,
         created_by: caller_ref,

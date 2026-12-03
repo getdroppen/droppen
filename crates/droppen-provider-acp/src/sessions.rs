@@ -997,6 +997,14 @@ static CHOICES: std::sync::LazyLock<droppen_sessions::util::BoundedMap<PathBuf, 
 /// read again.
 pub async fn read_cli_choice(file_path: &Path) -> Option<droppen_sessions::CliChoice> {
     let len = tokio::fs::metadata(file_path).await.ok()?.len();
+    cli_choice_through(file_path, len).await
+}
+
+/// [`read_cli_choice`] of the transcript's first `len` bytes: what was
+/// measured, and no more. Read up to wherever the file has grown to by the
+/// time it is opened, the reading would start past where the last one ended,
+/// and could miss a record written in between for good.
+async fn cli_choice_through(file_path: &Path, len: u64) -> Option<droppen_sessions::CliChoice> {
     let known = CHOICES.get(file_path).filter(|(read, _)| *read <= len);
     if let Some((read, choice)) = &known {
         if *read == len {
@@ -1004,7 +1012,7 @@ pub async fn read_cli_choice(file_path: &Path) -> Option<droppen_sessions::CliCh
         }
     }
     let budget = known.as_ref().map_or(CHOICE_SCAN_BUDGET, |(read, _)| len - read + CHOICE_OVERLAP);
-    let mut lines = droppen_sessions::util::BackwardLines::open(file_path, budget).await.ok()?;
+    let mut lines = droppen_sessions::util::BackwardLines::open_until(file_path, len, budget).await.ok()?;
     let mut newest = None;
     while let Ok(Some(line)) = lines.next_line().await {
         // Parsed only when it may be one: a long transcript is mostly deltas.
@@ -1803,6 +1811,69 @@ pub(crate) mod tests {
         // Shorter than it was read at: not the same transcript, read again.
         tokio::fs::write(&file, deltas(10)).await.unwrap();
         assert!(read_cli_choice(&file).await.is_none());
+    }
+
+    /// A record written between two readings is found by the second, whatever
+    /// was appended after the second measured the file: it reads what it
+    /// measured, from where the first ended — never from past the record,
+    /// which a reading up to the file's end by the time it is opened would
+    /// start at, and then never look behind again.
+    #[tokio::test]
+    async fn a_record_is_not_skipped_by_what_was_appended_while_it_was_read() {
+        let config = |model: &str| {
+            Record::Config {
+                model: Some(model),
+                effort: Some("high"),
+                permission: None,
+            }
+            .stamped()
+            .to_string()
+        };
+        let model = |choice: Option<droppen_sessions::CliChoice>| choice.and_then(|choice| choice.model.0);
+        let dir = tempfile::tempdir().expect("tempdir");
+        let file = dir.path().join("racing.jsonl");
+        let append = |text: &str| {
+            use std::io::Write;
+            std::fs::OpenOptions::new().create(true).append(true).open(&file).unwrap().write_all(text.as_bytes()).unwrap();
+        };
+        append(&format!("{}\n", config("m:carbon")));
+        assert_eq!(model(read_cli_choice(&file).await).as_deref(), Some("m:carbon"));
+        // The next reading measures the file with the new record in it ...
+        append(&format!("{}\n", config("m:neon")));
+        let measured = std::fs::metadata(&file).unwrap().len();
+        // ... and far more is appended before it gets to read.
+        let flood: String = (0..100)
+            .map(|n| format!("{}\n", Record::Delta { kind: "text", text: &format!("chunk {n} {}", "x".repeat(200)) }.stamped()))
+            .collect();
+        append(&flood);
+        assert_eq!(model(cli_choice_through(&file, measured).await).as_deref(), Some("m:neon"));
+        assert_eq!(model(read_cli_choice(&file).await).as_deref(), Some("m:neon"), "and it stays found");
+    }
+
+    /// A record read half-written is found once it is whole: the next reading
+    /// starts a little before where the last one ended.
+    #[tokio::test]
+    async fn a_record_read_half_written_is_found_once_whole() {
+        let record = Record::Config {
+            model: Some("m:carbon"),
+            effort: Some("high"),
+            permission: None,
+        }
+        .stamped()
+        .to_string();
+        let model = |choice: Option<droppen_sessions::CliChoice>| choice.and_then(|choice| choice.model.0);
+        let dir = tempfile::tempdir().expect("tempdir");
+        let file = dir.path().join("half.jsonl");
+        let append = |text: &str| {
+            use std::io::Write;
+            std::fs::OpenOptions::new().create(true).append(true).open(&file).unwrap().write_all(text.as_bytes()).unwrap();
+        };
+        append(&format!("{}\n", Record::Delta { kind: "text", text: "before" }.stamped()));
+        let (head, tail) = record.split_at(record.len() / 2);
+        append(head);
+        assert!(read_cli_choice(&file).await.is_none(), "nothing whole to read yet");
+        append(&format!("{tail}\n"));
+        assert_eq!(model(read_cli_choice(&file).await).as_deref(), Some("m:carbon"));
     }
 
     #[test]
