@@ -2439,15 +2439,16 @@ async fn agent_start_session_turbo_runs_agy_with_flag_and_auto_and_refuses_other
 /// an effort it does not is refused on New Session's route and on
 /// `start_session` alike, before anything of the session runs — even when
 /// nothing asked the agent for its list yet — naming what it does offer.
-/// `start_session` answers with the model and effort the session runs on,
-/// picked or the agent's own, which is what its transcript then says. A
+/// `start_session` answers with the model and effort the session runs on —
+/// picked, the agent's own, or the rung the agent moved to itself on a
+/// switch — which is what its transcript then says. A
 /// message to the session, running or reopened after a restart, is held to
 /// the same.
 #[tokio::test]
 async fn a_start_or_a_message_takes_only_what_the_agent_offers_and_says_what_it_runs_on() {
     let home = tempfile::tempdir().expect("tempdir");
     let program = install_fake(home.path());
-    let dirs = workdirs(home.path(), &["work-caller", "work-refused", "work-picked", "work-default"]);
+    let dirs = workdirs(home.path(), &["work-caller", "work-refused", "work-picked", "work-default", "work-moved"]);
     let server = TestServer::start_at(home.path(), None).await;
     // Its own ladder for `big`, none for `fixed`, published up front.
     configure_env(
@@ -2519,6 +2520,16 @@ async fn a_start_or_a_message_takes_only_what_the_agent_offers_and_says_what_it_
     let plain_id = plain["id"].as_str().expect("id").to_string();
     let detail = wait_for(&server, &plain_id, "the default turn", finished).await;
     assert_eq!((&detail["cliChoice"]["model"], &detail["cliChoice"]["effort"]), (&plain["model"], &plain["effort"]));
+
+    // A switch with no effort picked, to a model without the rung the session
+    // stands on: the agent moves to one of its own, and the answer names it.
+    let (status, moved) =
+        post_as_acp_agent(&server, &caller_id, "/api/agents/sessions", &start_session(&dirs[4], json!({"model": "openrouter:vendor/big"}))).await;
+    assert_eq!(status, 200, "{moved:#}");
+    assert_eq!((&moved["model"], &moved["effort"]), (&json!("openrouter:vendor/big"), &json!("low")), "{moved:#}");
+    let moved_id = moved["id"].as_str().expect("id").to_string();
+    let detail = wait_for(&server, &moved_id, "the moved turn", finished).await;
+    assert_eq!((&detail["cliChoice"]["model"], &detail["cliChoice"]["effort"]), (&moved["model"], &moved["effort"]));
 
     // 5. A message to the running session: its own ladder, and the switch's.
     let send = |picks: Value| {

@@ -304,9 +304,17 @@ impl Models for AcpModels {
         Box::pin(std::future::ready(None))
     }
 
-    // The agent's own default where nothing was picked: its fresh session's
-    // model, and the rung that model starts on ([`AcpRuns::acp_started_on`]).
-    fn started_on<'a>(&'a self, query: &'a ModelsQuery, model: Option<&'a str>, effort: Option<&'a str>) -> BoxFuture<'a, (Option<String>, Option<String>)> {
+    // What the session reports once its first message set its model and
+    // effort, a rung the agent moved to itself included; else the picks, and
+    // the agent's own defaults where nothing was picked
+    // ([`AcpRuns::acp_started_on`]).
+    fn started_on<'a>(
+        &'a self,
+        query: &'a ModelsQuery,
+        id: &'a str,
+        model: Option<&'a str>,
+        effort: Option<&'a str>,
+    ) -> BoxFuture<'a, (Option<String>, Option<String>)> {
         Box::pin(async move {
             let agent = query
                 .acp_agent
@@ -314,7 +322,7 @@ impl Models for AcpModels {
                 .filter(|id| crate::sessions::valid_agent_id(id))
                 .and_then(|id| crate::agents::AcpAgentRegistry::of(&self.paths).get(id));
             match agent {
-                Some(agent) => self.runs.acp_started_on(&agent, model, effort).await,
+                Some(agent) => self.runs.acp_started_on(&agent, id, model, effort).await,
                 None => (model.map(str::to_owned), effort.map(str::to_owned)),
             }
         })

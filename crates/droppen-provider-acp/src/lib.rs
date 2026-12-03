@@ -91,6 +91,12 @@ const INSTALL_HINT: &str = "Check its executable and arguments in Settings";
 /// How long a check waits for `initialize` to be answered.
 const CHECK_TIMEOUT: Duration = Duration::from_secs(30);
 
+/// How long a start waits for its first message to set the session's model
+/// and effort before it answers with what was picked instead
+/// ([`AcpRuns::acp_started_on`]): the agent is open by then, so this is a
+/// switch or two.
+const RUNNING_ON_WAIT: Duration = Duration::from_secs(5);
+
 /// A session this server already has a transcript for.
 struct Recorded {
     /// Its transcript.
@@ -896,19 +902,25 @@ impl AcpRuns {
             })
     }
 
-    /// The model and effort a new session of `agent` runs on when started
-    /// with `model` and `effort`, as what the agent offers says ([`Ladders`]):
-    /// what was picked, and for what was not, the agent's own default — its
-    /// fresh session's model, and the rung that model starts on. `None` where
-    /// the agent does not say.
+    /// The model and effort the new session `id` of `agent`, started with
+    /// `model` and `effort`, runs on: what the session reports once its first
+    /// message set them ([`AcpRuns::acp_running_on`]) — a rung the agent moved
+    /// to itself on a switch included. Until then, as what the agent offers
+    /// says ([`Ladders`]): what was picked, and for what was not, the agent's
+    /// own default — its fresh session's model, and the rung that model
+    /// starts on. `None` where the agent does not say.
     ///
     /// [`Ladders`]: models::Ladders
     pub(crate) async fn acp_started_on(
         self: &Arc<Self>,
         agent: &AcpAgent,
+        id: &str,
         model: Option<&str>,
         effort: Option<&str>,
     ) -> (Option<String>, Option<String>) {
+        if let Some(running) = self.acp_running_on(id).await {
+            return running;
+        }
         let picked = |value: Option<&str>| value.map(str::to_owned);
         let Ok(offered) = self.acp_options(agent).await else {
             return (picked(model), picked(effort));
@@ -926,6 +938,30 @@ impl AcpRuns {
                 .filter(|value| self.acp_id_shown(value)),
         });
         (model, effort)
+    }
+
+    /// The model and effort the session `id` reports once its first message
+    /// set them ([`Driver::configure`]): its options as its turn started, or
+    /// as the message failed. Waited for at most [`RUNNING_ON_WAIT`]; `None`
+    /// when they were not set by then, or no process runs it.
+    async fn acp_running_on(&self, id: &str) -> Option<(Option<String>, Option<String>)> {
+        let deadline = tokio::time::Instant::now() + RUNNING_ON_WAIT;
+        loop {
+            let handle = self.acp_handle(id)?;
+            if handle.injection().is_some() {
+                let options = handle.options();
+                let current = |category: &str| {
+                    option_for(&options, category)
+                        .and_then(|option| option.current_value.clone())
+                        .filter(|value| self.acp_id_shown(value))
+                };
+                return Some((current(category::MODEL), current(category::THOUGHT_LEVEL)));
+            }
+            if tokio::time::Instant::now() >= deadline {
+                return None;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
     }
 
     /// Whether an id an agent gave — a model, an effort — can be shown and
@@ -1673,9 +1709,10 @@ mod tests {
         let (offered, available) = per_model_ladders();
         runs.remember_acp_options("fake", &offered, &available, None);
         let agent = &agent();
+        // No process runs it: what the agent offers says.
         let on = |model: Option<&'static str>, effort: Option<&'static str>| {
             let runs = runs.clone();
-            async move { runs.acp_started_on(agent, model, effort).await }
+            async move { runs.acp_started_on(agent, "no-such-session", model, effort).await }
         };
         let owned = |model: Option<&str>, effort: Option<&str>| (model.map(str::to_owned), effort.map(str::to_owned));
         assert_eq!(on(None, None).await, owned(Some("m:neon"), Some("high")));
@@ -1683,6 +1720,24 @@ mod tests {
         assert_eq!(on(Some("m:fixed"), None).await, owned(Some("m:fixed"), None), "no effort for a model with none");
         assert_eq!(on(Some("m:carbon"), Some("low")).await, owned(Some("m:carbon"), Some("low")));
         assert_eq!(on(None, Some("xhigh")).await, owned(Some("m:neon"), Some("xhigh")));
+    }
+
+    /// Once its first message set them, a session runs on what it reports: a
+    /// rung the agent moved to itself on a switch included.
+    #[tokio::test]
+    async fn a_started_session_runs_on_what_it_reports() {
+        let home = tempfile::tempdir().expect("tempdir");
+        let picked = SendOptions {
+            model: Some("openrouter:vendor/big".into()),
+            ..SendOptions::default()
+        };
+        let (state, id, _) = one_turn(home.path(), "FAKE_AGENT_EFFORTS=openrouter:vendor/big=low/high", "hi", &picked).await;
+        let agent = AcpAgentRegistry::of(&state.paths).get("fake").expect("configured");
+        assert_eq!(
+            acp_of(&state).acp_started_on(&agent, &id, Some("openrouter:vendor/big"), None).await,
+            (Some("openrouter:vendor/big".to_owned()), Some("low".to_owned())),
+            "not the rung it stood on, which big does not take"
+        );
     }
 
     #[test]

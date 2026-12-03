@@ -674,9 +674,10 @@ pub struct StartAgentSessionResponse {
     /// absent for an ACP agent, which runs on its own configuration.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account: Option<AgentAccount>,
-    /// The model the session runs on: the one picked, else the default it was
-    /// started with (an ACP agent's own); absent when its CLI picks one it
-    /// does not name.
+    /// The model the session runs on: an ACP session's own once its first
+    /// message set it, else the one picked, else the default it was started
+    /// with (an ACP agent's own); absent when its CLI picks one it does not
+    /// name.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
     /// The reasoning effort the session runs at, as `model` says it.
@@ -2618,10 +2619,11 @@ async fn execute_start_session(
         }
     }
 
-    // What the session runs on, as its CLI says: what was picked — accepted,
-    // since the start was — and an ACP agent's own default for what was not.
+    // What the session runs on, as its CLI says: an ACP session's own word
+    // once its first message set it, else what was picked — accepted, since
+    // the start was — and an ACP agent's own default for what was not.
     let (effective_model, effective_effort) = match drive.providers.models(ctx.source) {
-        Some(models) => models.started_on(&models_query, effective_model.as_deref(), effective_effort.as_deref()).await,
+        Some(models) => models.started_on(&models_query, &id, effective_model.as_deref(), effective_effort.as_deref()).await,
         None => (effective_model, effective_effort),
     };
 
