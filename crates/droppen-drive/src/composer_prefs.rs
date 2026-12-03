@@ -2,8 +2,13 @@
 //!
 //! Port of the former TypeScript server's `composer-prefs.ts`. A choice is
 //! merged into the source's default (so new sessions inherit the latest pick)
-//! and, when a session is named, into that session's entry too. The session
-//! bucket is capped at [`MAX_SESSION_ENTRIES`], oldest `updatedAt` first.
+//! and, when a session is named, into that session's entry too. Every
+//! existing session's row is kept durably in SQLite until the session is
+//! deleted or purged (`droppen_sessions::purge::forget_settled`) or swept by
+//! boot orphan pruning once its transcript is gone. The bulk
+//! `GET /api/composer-prefs` wire snapshot is trimmed to the newest
+//! [`MAX_SESSION_ENTRIES`] rows; per-session lookups read a single row via
+//! `GET /api/composer-prefs/{source}/{id}` or [`ComposerPrefsStore::session`].
 //!
 //! The values are bounded by the same regexes the send routes accept, because
 //! they are handed to a CLI as flag values later: a stored `--dangerously-…`
@@ -26,8 +31,8 @@
 //! still find the picks; the rollback floor has since risen to a build that
 //! reads the database. Nothing reads the file any more.
 
-use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::collections::{BTreeMap, HashSet};
+use std::sync::{Arc, Mutex};
 
 use gotcha::Schematic;
 use serde::{Deserialize, Serialize};
@@ -43,12 +48,14 @@ use droppen_base::time::iso8601;
 /// Maximum number of per-session entries returned in the bulk
 /// `GET /api/composer-prefs` snapshot (newest `updatedAt` first).
 ///
-/// Every session's own row is kept durably in SQLite `scope::COMPOSER` until
-/// the session itself is deleted/purged (`droppen_sessions::purge::forget_settled`),
-/// so per-session lookups ([`ComposerPrefsStore::session`]) never lose a live
-/// or archived session's `model`, `effort` or `permission` on cold `--resume`
-/// even when more than `MAX_SESSION_ENTRIES` sessions exist on the machine.
-/// Only the bulk wire response is trimmed to bound payload size.
+/// Every existing session's own row is kept durably in SQLite `scope::COMPOSER`
+/// while its transcript exists on disk (removed by
+/// `droppen_sessions::purge::forget_settled` and by boot orphan pruning once a
+/// transcript is gone), so per-session lookups ([`ComposerPrefsStore::session`]
+/// and `GET /api/composer-prefs/{source}/{id}`) never lose an active or
+/// archived session's `model`, `effort` or `permission` even when more than
+/// `MAX_SESSION_ENTRIES` sessions exist on the machine. Only the bulk wire
+/// response is trimmed to bound payload size.
 pub const MAX_SESSION_ENTRIES: usize = 300;
 
 /// Whether `permission` drops a CLI's guard rails
@@ -92,7 +99,9 @@ pub struct ComposerChoice {
 pub struct ComposerPrefs {
     /// Per-source fallback used for new sessions and sessions without an entry.
     pub defaults: std::collections::HashMap<String, ComposerChoice>,
-    /// Keyed `source/sessionId`; oldest entries beyond the cap are dropped.
+    /// Keyed `source/sessionId`; the bulk snapshot includes up to
+    /// [`MAX_SESSION_ENTRIES`] newest entries. Older existing sessions remain
+    /// stored on disk and are fetched per session.
     pub sessions: std::collections::HashMap<String, ComposerChoice>,
 }
 
@@ -112,14 +121,14 @@ fn validate(rule: ModelRule, choice: &ComposerChoice) -> Result<(), ComposerPref
 #[derive(Clone)]
 pub struct ComposerPrefsStore {
     paths: Arc<Paths>,
-    /// All mutations funnel through this so concurrent PUTs cannot interleave
+    /// All mutations funnel through this so concurrent writes cannot interleave
     /// their read-modify-write cycles.
     ///
-    /// Still earning its keep after the JSON mirror went: [`Self::update`]
-    /// reads the current entry, merges the patch over it and writes the result
-    /// back, and two of those interleaved would drop the earlier of the two
-    /// picks. Only the stores whose write is a single row lost their lock.
-    write_lock: Arc<tokio::sync::Mutex<()>>,
+    /// Uses a synchronous mutex because every database call is synchronous
+    /// SQLite I/O and no lock is ever held across an `.await`. That also lets
+    /// driver callbacks ([`droppen_provider::PermissionPicks`]) persist
+    /// synchronously without a fire-and-forget spawn racing the next send.
+    write_lock: Arc<Mutex<()>>,
 }
 
 /// The document shape, which is how the rows are read and written: the two
@@ -185,7 +194,7 @@ impl ComposerPrefsStore {
     pub fn new(paths: Arc<Paths>) -> Self {
         Self {
             paths,
-            write_lock: Arc::new(tokio::sync::Mutex::new(())),
+            write_lock: Arc::new(Mutex::new(())),
         }
     }
 
@@ -194,7 +203,7 @@ impl ComposerPrefsStore {
         droppen_instance::db::at(self.paths.config_db())
     }
 
-    async fn read_stored(&self) -> StoredPrefs {
+    fn read_stored(&self) -> StoredPrefs {
         let mut prefs = StoredPrefs::default();
         for (key, encoded) in self.db().kv_scope(scope::COMPOSER) {
             // A row that will not parse is skipped, not fatal — one row at a
@@ -213,7 +222,7 @@ impl ComposerPrefsStore {
 
     /// Every remembered choice, as `GET /api/composer-prefs` returns it.
     pub async fn read(&self) -> ComposerPrefs {
-        self.read_stored().await.to_public()
+        self.read_stored().to_public()
     }
 
     /// One session's remembered choice, read as its one row rather than with
@@ -237,9 +246,9 @@ impl ComposerPrefsStore {
     /// ([`Self::record_start_permission`]), and nobody else's.
     pub async fn update(&self, source: Source, rule: ModelRule, session_id: Option<&str>, patch: &ComposerChoice) -> Result<ComposerPrefs, ComposerPrefsError> {
         validate(rule, patch)?;
-        let _guard = self.write_lock.lock().await;
+        let _guard = self.write_lock.lock().unwrap_or_else(|e| e.into_inner());
         let db = self.db();
-        let mut prefs = self.read_stored().await;
+        let mut prefs = self.read_stored();
         let stamp = iso8601(std::time::SystemTime::now());
 
         let for_default = ComposerChoice {
@@ -254,8 +263,9 @@ impl ComposerPrefsStore {
             // Server-free: which model and effort a person picked for a session
             // is theirs, not one server's, and these rows are already set on
             // both servers sharing this machine's state database.
-            // Rows are kept durably until the session is purged; only the bulk
-            // `to_public()` snapshot below is trimmed to `MAX_SESSION_ENTRIES`.
+            // Rows survive while the session exists (deleted on purge or boot
+            // orphan pruning); only the bulk `to_public()` snapshot is trimmed
+            // to `MAX_SESSION_ENTRIES`.
             let key = local_key(source, session_id);
             let merged = merge(prefs.sessions.get(&key), patch, &stamp);
             write_row(&db, &key, &merged);
@@ -316,7 +326,7 @@ impl ComposerPrefsStore {
         // A dangerous mode this session did not pick may be the very escalation
         // #563 caused; it never becomes the session's choice via a send.
         let safe_permission = raw_patch.permission.0.filter(|p| !is_dangerous(p));
-        let _guard = self.write_lock.lock().await;
+        let _guard = self.write_lock.lock().unwrap_or_else(|e| e.into_inner());
         let existing = self.session(source, session_id);
         let next_permission = existing
             .as_ref()
@@ -382,7 +392,7 @@ impl ComposerPrefsStore {
             return Ok(());
         }
         validate(rule, &patch)?;
-        let _guard = self.write_lock.lock().await;
+        let _guard = self.write_lock.lock().unwrap_or_else(|e| e.into_inner());
         let existing = self.session(source, session_id);
         let next_model = existing
             .as_ref()
@@ -418,27 +428,38 @@ impl ComposerPrefsStore {
     /// start, [`droppen_provider::PermissionPicks`]). The row's other fields and
     /// pick time are kept, and no default is touched.
     pub async fn fall_back_permission(&self, source: Source, session_id: &str, permission: &str) -> Result<(), ComposerPrefsError> {
+        self.fall_back_permission_sync(source, session_id, permission)
+    }
+
+    /// Synchronous implementation of [`Self::fall_back_permission`].
+    pub fn fall_back_permission_sync(&self, source: Source, session_id: &str, permission: &str) -> Result<(), ComposerPrefsError> {
         let patch = ComposerChoice {
             permission: Optional(Some(permission.to_string())),
             ..Default::default()
         };
         validate(ModelRule::NAMED, &patch)?;
-        let _guard = self.write_lock.lock().await;
+        let _guard = self.write_lock.lock().unwrap_or_else(|e| e.into_inner());
         let existing = self.session(source, session_id);
         self.write_permission(&local_key(source, session_id), existing, &patch);
         Ok(())
     }
 
-    /// Update a session's stored model after an in-session switch (such as
-    /// Claude Code's `/model` command), preserving effort, permission and pick
-    /// timestamp without touching source defaults.
+    /// Update a session's stored model after a CLI-confirmed in-session switch
+    /// (such as Claude Code's `/model` command), preserving effort, permission
+    /// and pick timestamp without touching source defaults.
     pub async fn record_switched_model(&self, source: Source, session_id: &str, model: &str) -> Result<(), ComposerPrefsError> {
+        self.record_switched_model_sync(source, session_id, model)
+    }
+
+    /// Synchronous implementation of [`Self::record_switched_model`], avoiding
+    /// a fire-and-forget spawn racing the next send or process exit.
+    pub fn record_switched_model_sync(&self, source: Source, session_id: &str, model: &str) -> Result<(), ComposerPrefsError> {
         let patch = ComposerChoice {
             model: Optional(Some(model.to_string())),
             ..Default::default()
         };
         validate(ModelRule::NAMED, &patch)?;
-        let _guard = self.write_lock.lock().await;
+        let _guard = self.write_lock.lock().unwrap_or_else(|e| e.into_inner());
         let existing = self.session(source, session_id);
         let stamp = existing
             .as_ref()
@@ -450,6 +471,118 @@ impl ComposerPrefsStore {
         }
         write_row(&self.db(), &local_key(source, session_id), &merged);
         Ok(())
+    }
+
+    /// Fill any missing `model`, `effort` or safe `permission` fields on a
+    /// session's stored choice from live runtime state (such as a pre-upgrade
+    /// resident's `Fingerprint`) or from its transcript.
+    ///
+    /// Strictly additive and tolerant per field:
+    /// * existing stored fields are never overwritten;
+    /// * dangerous permissions are always ignored (`#563`);
+    /// * invalid values (such as Claude's `"<synthetic>"` placeholder) are
+    ///   silently ignored per field without discarding other valid fields;
+    /// * source defaults are never touched, and an existing `updatedAt`
+    ///   timestamp is preserved.
+    pub fn backfill_missing_sync(
+        &self,
+        source: Source,
+        rule: ModelRule,
+        session_id: &str,
+        model: Option<&str>,
+        effort: Option<&str>,
+        permission: Option<&str>,
+    ) -> ComposerChoice {
+        let valid_model = model
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+            .filter(|v| crate::routes::validate_flags(rule, Some(v), None, None).is_ok())
+            .map(str::to_owned);
+        let valid_effort = effort
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+            .filter(|v| crate::routes::validate_flags(rule, None, Some(v), None).is_ok())
+            .map(str::to_owned);
+        let valid_permission = permission
+            .map(str::trim)
+            .filter(|v| !v.is_empty() && !is_dangerous(v))
+            .filter(|v| crate::routes::validate_flags(rule, None, None, Some(v)).is_ok())
+            .map(str::to_owned);
+
+        let _guard = self.write_lock.lock().unwrap_or_else(|e| e.into_inner());
+        let existing = self.session(source, session_id);
+        let next_model = existing
+            .as_ref()
+            .and_then(|c| c.model.0.clone())
+            .or(valid_model);
+        let next_effort = existing
+            .as_ref()
+            .and_then(|c| c.effort.0.clone())
+            .or(valid_effort);
+        let next_permission = existing
+            .as_ref()
+            .and_then(|c| c.permission.0.clone())
+            .or(valid_permission);
+        if next_model.is_none() && next_effort.is_none() && next_permission.is_none() {
+            return existing.unwrap_or_default();
+        }
+        let stamp = existing
+            .as_ref()
+            .and_then(|c| c.updated_at.0.clone())
+            .unwrap_or_else(|| iso8601(std::time::SystemTime::now()));
+        let merged = ComposerChoice {
+            model: Optional(next_model),
+            effort: Optional(next_effort),
+            permission: Optional(next_permission),
+            updated_at: Optional(Some(stamp)),
+        };
+        if existing.as_ref() != Some(&merged) {
+            write_row(&self.db(), &local_key(source, session_id), &merged);
+        }
+        merged
+    }
+
+    /// Remove per-session rows in `scope::COMPOSER` whose key (`<source>/<id>`)
+    /// is not in `keep`, for sources in `checked_sources`.
+    ///
+    /// Never removes the `defaults` row or rows belonging to sources absent
+    /// from `checked_sources`. Returns how many orphan rows were deleted.
+    pub fn prune_orphans(&self, keep: &HashSet<String>, checked_sources: &HashSet<Source>) -> usize {
+        if checked_sources.is_empty() {
+            return 0;
+        }
+        let _guard = self.write_lock.lock().unwrap_or_else(|e| e.into_inner());
+        let db = self.db();
+        let keys: Vec<String> = db
+            .kv_scope(scope::COMPOSER)
+            .into_keys()
+            .filter(|key| {
+                if key == DEFAULTS_KEY {
+                    return false;
+                }
+                let Some((src, _)) = key.split_once('/') else {
+                    return false;
+                };
+                let Some(source) = Source::parse(src) else {
+                    return false;
+                };
+                checked_sources.contains(&source) && !keep.contains(key)
+            })
+            .collect();
+        if keys.is_empty() {
+            return 0;
+        }
+        db.write(|tx| {
+            let mut deleted = 0usize;
+            for key in &keys {
+                deleted += tx.execute("DELETE FROM kv WHERE scope = ?1 AND key = ?2", (scope::COMPOSER, key))?;
+            }
+            Ok(deleted)
+        })
+        .unwrap_or_else(|error| {
+            tracing::warn!(%error, "cannot prune orphan composer-prefs rows");
+            0
+        })
     }
 
     /// Merge one permission into one row, keeping its pick time and other fields.
@@ -796,7 +929,7 @@ mod tests {
     /// SQLite so `session()` point lookups (used by cold `--resume`) never lose
     /// their settings.
     #[tokio::test]
-    async fn creating_rows_through_sends_evicts_them_down_to_the_cap() {
+    async fn bulk_snapshot_caps_send_rows_while_point_lookups_stay_durable() {
         let (_dir, store) = store();
         for n in 0..MAX_SESSION_ENTRIES + 5 {
             let id = format!("{n:04}");
@@ -820,7 +953,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn creating_rows_through_starts_evicts_them_down_to_the_cap() {
+    async fn bulk_snapshot_caps_start_rows_while_point_lookups_stay_durable() {
         let (_dir, store) = store();
         for n in 0..MAX_SESSION_ENTRIES + 5 {
             let id = format!("{n:04}");
@@ -919,26 +1052,118 @@ mod tests {
         );
         assert!(store.read().await.sessions.is_empty(), "and it leaves no row behind");
     }
+
+    #[tokio::test]
+    async fn backfill_fills_missing_safe_fields_without_overwriting_or_storing_dangerous_modes() {
+        let (_dir, store) = store();
+        // Legacy session with only permission stored (e.g. pre-upgrade agent worker).
+        store
+            .record_start_permission(Source::Claude, ModelRule::NAMED, "legacy", "acceptEdits")
+            .await
+            .expect("record");
+        let before = store.session(Source::Claude, "legacy").expect("row");
+        let after = store.backfill_missing_sync(
+            Source::Claude,
+            ModelRule::NAMED,
+            "legacy",
+            Some("claude-opus-4-6"),
+            Some("high"),
+            Some("plan"),
+        );
+        assert_eq!(after.model.as_deref(), Some("claude-opus-4-6"));
+        assert_eq!(after.effort.as_deref(), Some("high"));
+        assert_eq!(
+            after.permission.as_deref(),
+            Some("acceptEdits"),
+            "existing permission must never be overwritten"
+        );
+        assert_eq!(after.updated_at, before.updated_at, "existing updatedAt preserved");
+        assert!(store.read().await.defaults.is_empty(), "backfill never touches defaults");
+
+        // Second backfill with different model/effort must NOT overwrite already-stored values.
+        let unchanged = store.backfill_missing_sync(
+            Source::Claude,
+            ModelRule::NAMED,
+            "legacy",
+            Some("haiku"),
+            Some("low"),
+            Some("plan"),
+        );
+        assert_eq!(unchanged.model.as_deref(), Some("claude-opus-4-6"));
+        assert_eq!(unchanged.effort.as_deref(), Some("high"));
+
+        // Backfill ignores dangerous permissions (`#563`) and invalid placeholder
+        // models like `"<synthetic>"` while keeping valid fields.
+        let safe_only = store.backfill_missing_sync(
+            Source::Claude,
+            ModelRule::NAMED,
+            "fresh-legacy",
+            Some("<synthetic>"),
+            Some("medium"),
+            Some("bypassPermissions"),
+        );
+        assert_eq!(safe_only.model.0, None);
+        assert_eq!(safe_only.effort.as_deref(), Some("medium"));
+        assert_eq!(safe_only.permission.0, None, "dangerous permission must never be backfilled");
+    }
+
+    #[tokio::test]
+    async fn prune_orphans_removes_missing_sessions_and_preserves_defaults_and_kept_rows() {
+        let (_dir, store) = store();
+        store
+            .update(Source::Claude, ModelRule::NAMED, Some("alive"), &choice(Some("opus"), Some("high")))
+            .await
+            .expect("alive");
+        store
+            .record_start_choice(Source::Claude, ModelRule::NAMED, "orphan", Some("sonnet"), None, Some("plan"))
+            .await
+            .expect("orphan");
+        store
+            .record_start_choice(Source::Codex, ModelRule::NAMED, "unchecked", Some("gpt-5"), None, Some("auto"))
+            .await
+            .expect("unchecked");
+
+        let keep: HashSet<String> = ["claude/alive".to_string()].into_iter().collect();
+        let checked: HashSet<Source> = [Source::Claude].into_iter().collect();
+        let removed = store.prune_orphans(&keep, &checked);
+
+        assert_eq!(removed, 1);
+        assert!(store.session(Source::Claude, "alive").is_some());
+        assert!(store.session(Source::Claude, "orphan").is_none());
+        assert!(store.session(Source::Codex, "unchecked").is_some(), "unchecked sources preserved");
+        assert_eq!(
+            store.read().await.defaults["claude"].model.as_deref(),
+            Some("opus"),
+            "source defaults are never pruned"
+        );
+    }
 }
 
 /// A driver whose session could not run the mode it picked puts the pick back
-/// here ([`ComposerPrefsStore::fall_back_permission`]).
+/// here, and persists confirmed in-session `/model` switches or live-settings
+/// backfills synchronously so a subsequent send or exit never races them.
 impl droppen_provider::PermissionPicks for ComposerPrefsStore {
     fn fell_back(&self, source: Source, id: &str, permission: &str) {
-        let (store, id, permission) = (self.clone(), id.to_string(), permission.to_string());
-        tokio::spawn(async move {
-            if let Err(error) = store.fall_back_permission(source, &id, &permission).await {
-                tracing::warn!(session = %id, %error, "cannot put a session's permission pick back");
-            }
-        });
+        if let Err(error) = self.fall_back_permission_sync(source, id, permission) {
+            tracing::warn!(session = %id, %error, "cannot put a session's permission pick back");
+        }
     }
 
     fn model_switched(&self, source: Source, id: &str, model: &str) {
-        let (store, id, model) = (self.clone(), id.to_string(), model.to_string());
-        tokio::spawn(async move {
-            if let Err(error) = store.record_switched_model(source, &id, &model).await {
-                tracing::warn!(session = %id, %error, "cannot record a session's switched model");
-            }
-        });
+        if let Err(error) = self.record_switched_model_sync(source, id, model) {
+            tracing::warn!(session = %id, %error, "cannot record a session's switched model");
+        }
+    }
+
+    fn observe_live_settings(
+        &self,
+        source: Source,
+        id: &str,
+        rule: ModelRule,
+        model: Option<&str>,
+        effort: Option<&str>,
+        permission: Option<&str>,
+    ) {
+        let _ = self.backfill_missing_sync(source, rule, id, model, effort, permission);
     }
 }

@@ -25,7 +25,7 @@ use droppen_provider::permissions::{self, Stored as StoredPermission};
 use droppen_provider::questions::{self, Answer, Stored as StoredQuestion};
 use droppen_provider::receipts::Kind;
 use droppen_provider::{
-    AccountChoice, AnswerOutcome, PermissionOutcome, PermissionReply, Picks, QueueAt, QueueOutcome, Reply, SendOptions,
+    AccountChoice, AnswerOutcome, PermissionOutcome, PermissionReply, QueueAt, QueueOutcome, Reply, SendOptions,
 };
 use droppen_sessions::attention::seen::key_of;
 use droppen_sessions::delivery::{
@@ -974,23 +974,38 @@ fn live_state(status: SessionStatus, pending_permission: bool, pending_question:
 /// None of this answers anything: delivering a message never routes through
 /// `answer_question`, so it can never approve a tool permission or answer a
 /// question meant for a person.
-pub(super) fn bus_send_options(drive: &crate::Drive, source: Source, id: &str) -> SendOptions {
-    let picked = drive.composer.session(source, id).unwrap_or_default();
+pub(super) async fn bus_send_options(
+    drive: &crate::Drive,
+    source: Source,
+    id: &str,
+    file_path: Option<&Path>,
+) -> SendOptions {
+    let picks = drive.cold_picks_for(source, id, file_path, false).await;
     SendOptions {
-        picks: Picks {
-            model: picked.model.0,
-            effort: picked.effort.0,
-            permission: picked.permission.0,
-        },
+        picks,
         ..SendOptions::default()
     }
 }
 
-fn observe_owned_names(paths: &Paths, sessions: &[&SessionSummary]) {
+fn observe_owned_names(
+    drive: &crate::Drive,
+    sessions: &[&SessionSummary],
+    all_meta: &HashMap<String, AgentSessionMeta>,
+) {
     for summary in sessions {
-        if summary.scope == SessionScope::Owned {
+        if summary.scope == SessionScope::Owned
+            && drive.providers.has_resident(summary.source, &summary.id)
+        {
             if let Some(name) = summary.agent_name.as_deref() {
-                droppen_sessions::agent_names::observe(paths, summary.source, &summary.id, name);
+                let k = key_of(summary.source, &summary.id);
+                let seed = all_meta.get(&k).and_then(|m| m.agent_name.as_deref());
+                droppen_sessions::agent_names::observe_with_seed(
+                    &drive.paths,
+                    summary.source,
+                    &summary.id,
+                    name,
+                    seed,
+                );
             }
         }
     }
@@ -1190,6 +1205,13 @@ impl ResolvedTarget {
             ResolvedTarget::FreshResident { meta, .. } => meta.as_ref().and_then(|m| m.cwd.as_deref()),
         }
     }
+
+    fn file_path(&self) -> Option<&Path> {
+        match self {
+            ResolvedTarget::Summary(s) if !s.file_path.is_empty() => Some(Path::new(&s.file_path)),
+            _ => None,
+        }
+    }
 }
 
 /// Unified target resolver supporting `<source>/<id>`, `agentName`, `@agentName`,
@@ -1241,28 +1263,61 @@ pub(super) async fn resolve_target(
         return Err(ApiError::bad_request("target is required"));
     }
 
-    observe_owned_names(&drive.paths, sessions);
+    observe_owned_names(drive, sessions, all_meta);
     let all_names = droppen_sessions::agent_names::all(&drive.paths);
+
+    // Tier 1: currently live peer names (`summary.agent_name`). A session
+    // actively holding `name` right now always takes precedence over an
+    // offline session whose stable canonical name happened to collide in
+    // Claude Code's 256-slot `<dir>-<2hex>` derived namespace (`unique live
+    // hit > unique stable hit > 409`).
+    let mut live_matches: Vec<ResolvedTarget> = Vec::new();
+    let mut live_seen: HashSet<String> = HashSet::new();
+    for summary in sessions {
+        if summary.agent_name.as_deref() == Some(name) {
+            let k = key_of(summary.source, &summary.id);
+            if live_seen.insert(k) {
+                live_matches.push(ResolvedTarget::Summary(Box::new((*summary).clone())));
+            }
+        }
+    }
+    match live_matches.len() {
+        1 => return Ok(live_matches.into_iter().next().expect("one live match")),
+        n if n > 1 => {
+            let mut refs: Vec<String> = live_matches.iter().map(ResolvedTarget::key).collect();
+            refs.sort();
+            return Err(ApiError::conflict(format!(
+                "multiple live sessions share agent name '{name}'; specify one of: {}",
+                refs.join(", ")
+            )));
+        }
+        _ => {}
+    }
+
+    // Tier 2: each session's single stable canonical name (`agent_names.primary`,
+    // falling back to legacy `agent-meta.agent_name` when no canonical row
+    // exists yet). Never accumulates historical post-resume aliases.
+    let stable_name_of = |k: &str| -> Option<&str> {
+        all_names
+            .get(k)
+            .and_then(|stored| stored.primary())
+            .or_else(|| all_meta.get(k).and_then(|m| m.agent_name.as_deref()).filter(|s| !s.is_empty()))
+    };
 
     let mut matches: Vec<ResolvedTarget> = Vec::new();
     let mut seen_keys: HashSet<String> = HashSet::new();
 
     for summary in sessions {
         let k = key_of(summary.source, &summary.id);
-        let matches_name = summary.agent_name.as_deref() == Some(name)
-            || all_names.get(&k).is_some_and(|stored| stored.matches(name))
-            || all_meta.get(&k).and_then(|m| m.agent_name.as_deref()) == Some(name);
-        if matches_name && seen_keys.insert(k) {
+        if stable_name_of(&k) == Some(name) && seen_keys.insert(k) {
             matches.push(ResolvedTarget::Summary(Box::new((*summary).clone())));
         }
     }
 
-    // Fallback to `agent-meta` / persisted names + live resident for freshly
-    // spawned sessions whose transcript has not hit disk yet.
+    // Fallback to `agent-meta` / persisted canonical name + live resident for
+    // freshly spawned sessions whose transcript has not hit disk yet.
     for (k, meta) in all_meta {
-        let matches_name = meta.agent_name.as_deref() == Some(name)
-            || all_names.get(k).is_some_and(|stored| stored.matches(name));
-        if !matches_name || seen_keys.contains(k) {
+        if stable_name_of(k) != Some(name) || seen_keys.contains(k) {
             continue;
         }
         let Some(parsed) = AgentsCaller::parse(k) else {
@@ -1501,9 +1556,9 @@ pub async fn list_agents(
     let pending_perms = drive.injections.host.permissions().all_pending();
     let pending_questions = drive.injections.host.questions().all_pending();
     let pending = PendingIndex::from_stores(&pending_perms, &pending_questions);
-    let session_refs: Vec<&SessionSummary> = sessions.iter().collect();
-    observe_owned_names(&drive.paths, &session_refs);
     let all_meta = store::all_meta(&drive.paths);
+    let session_refs: Vec<&SessionSummary> = sessions.iter().collect();
+    observe_owned_names(drive, &session_refs, &all_meta);
     let all_names = droppen_sessions::agent_names::all(&drive.paths);
 
     let caller_ref = caller.key();
@@ -1753,7 +1808,7 @@ pub async fn send_agent_message(
 
     // The target's own account, model and permission mode, untouched; see
     // `bus_send_options`.
-    let mut options = bus_send_options(drive, target_source, &target_id);
+    let mut options = bus_send_options(drive, target_source, &target_id, resolved.file_path()).await;
     options.message_id = Some(qid.clone());
     options.queue_at = queue_end.into();
     options.interrupt = interrupt;
@@ -2663,8 +2718,14 @@ async fn execute_start_session(
                     discovered_title = Some(summary.title.clone());
                 }
                 if let Some(name) = summary.agent_name.filter(|n| !n.is_empty()) {
-                    droppen_sessions::agent_names::observe(&drive.paths, ctx.source, &id, &name);
-                    agent_name = Some(name);
+                    if drive.providers.has_resident(ctx.source, &id) {
+                        droppen_sessions::agent_names::observe(&drive.paths, ctx.source, &id, &name);
+                    }
+                    agent_name = Some(
+                        droppen_sessions::agent_names::get(&drive.paths, ctx.source, &id)
+                            .and_then(|s| s.primary)
+                            .unwrap_or(name),
+                    );
                     break;
                 }
             }
@@ -2847,7 +2908,7 @@ pub async fn list_pending(
         cwd: Option<String>,
     }
 
-    observe_owned_names(&drive.paths, &eligible);
+    observe_owned_names(drive, &eligible, &all_meta);
     let all_names = droppen_sessions::agent_names::all(&drive.paths);
 
     let mut by_id: HashMap<String, SessionCtx> = HashMap::new();
@@ -3515,17 +3576,38 @@ fn resolve_archived_target(
         return Err(ApiError::bad_request("target is required"));
     }
 
+    let mut live_matches: Vec<(Source, String)> = Vec::new();
+    let mut live_seen: HashSet<String> = HashSet::new();
+    for s in archived {
+        if s.agent_name.as_deref() == Some(name) {
+            let key = key_of(s.source, &s.id);
+            if live_seen.insert(key) {
+                live_matches.push((s.source, s.id.clone()));
+            }
+        }
+    }
+    match live_matches.len() {
+        1 => return Ok(live_matches.into_iter().next().expect("one archived live match")),
+        n if n > 1 => {
+            let mut refs: Vec<String> = live_matches.iter().map(|(s, id)| key_of(*s, id)).collect();
+            refs.sort();
+            return Err(ApiError::conflict(format!(
+                "multiple archived sessions share agent name '{name}'; specify one of: {}",
+                refs.join(", ")
+            )));
+        }
+        _ => {}
+    }
+
     let mut matches: Vec<(Source, String)> = Vec::new();
     let mut seen: HashSet<String> = HashSet::new();
     for s in archived {
         let key = key_of(s.source, &s.id);
-        let matches_name = s.agent_name.as_deref() == Some(name)
-            || all_names.get(&key).is_some_and(|stored| stored.matches(name))
-            || all_meta
-                .get(&key)
-                .and_then(|m| m.agent_name.as_deref())
-                == Some(name);
-        if matches_name && seen.insert(key) {
+        let stable = all_names
+            .get(&key)
+            .and_then(|stored| stored.primary())
+            .or_else(|| all_meta.get(&key).and_then(|m| m.agent_name.as_deref()).filter(|n| !n.is_empty()));
+        if stable == Some(name) && seen.insert(key) {
             matches.push((s.source, s.id.clone()));
         }
     }

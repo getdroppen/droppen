@@ -228,7 +228,13 @@ while IFS= read -r line; do
   fi
   if [ -f "$dir/sleep.txt" ]; then nap "$(cat "$dir/sleep.txt")"; fi
   if [ -f "$dir/exit.txt" ]; then exit "$(cat "$dir/exit.txt")"; fi
-  printf '%s\n' '{"type":"result","subtype":"success","is_error":false}'
+  if [ -f "$dir/result_text.txt" ]; then
+    result_text=$(cat "$dir/result_text.txt")
+    rm -f "$dir/result_text.txt"
+    printf '{"type":"result","subtype":"success","is_error":false,"result":"%s"}\n' "$result_text"
+  else
+    printf '%s\n' '{"type":"result","subtype":"success","is_error":false}'
+  fi
   if [ -f "$dir/exit_after_turn" ]; then
     rm -f "$dir/exit_after_turn"
     exit 0

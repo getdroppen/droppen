@@ -317,7 +317,9 @@ fn for_model(model: Option<&str>) -> String {
 }
 
 /// Fill settings left open on a cold ACP reopen from the session's persisted
-/// picks, skipping any stale value the agent no longer accepts.
+/// picks, skipping any stale value the agent no longer accepts and never
+/// restoring Turbo or another dangerous permission mode without an explicit
+/// permission on the send.
 fn apply_cold_picks(
     agent: &AcpAgent,
     offered: &[ConfigOption],
@@ -344,7 +346,9 @@ fn apply_cold_picks(
         }
     }
     if !chat && message.permission.is_none() {
-        if let Some(permission) = pick(&picks.permission) {
+        if let Some(permission) = pick(&picks.permission).filter(|permission| {
+            !turbo::is(permission) && !droppen_provider::models::is_dangerous_permission(permission)
+        }) {
             if check_choice(agent, offered, modes, None, None, Some(permission)).is_ok() {
                 message.permission = Some(permission.to_owned());
             }
@@ -1312,9 +1316,11 @@ impl AcpRuns {
             permit.ungate();
             return delivery.taken(&name).await;
         }
-        // Cold reopen: fill settings this send left open from the session's
-        // persisted picks when the agent still accepts them. A session reopened
-        // with no pick of a mode starts without Turbo.
+        // Cold reopen: fill safe settings this send left open from the
+        // session's persisted picks when the agent still accepts them.
+        // Turbo and other dangerous permission modes are never restored by
+        // `apply_cold_picks`, so a session reopened with no explicit mode
+        // starts without Turbo.
         apply_cold_picks(&agent, &offered, modes.as_ref(), &options.picks, options.chat, &mut message);
         let (starting, delivery) = self.acp_starting(&agent, id, message);
         let turbo = starting.handle.wants_turbo();
@@ -3188,5 +3194,136 @@ mod tests {
         assert_eq!(stale_msg.model, None);
         assert_eq!(stale_msg.effort, None);
         assert_eq!(stale_msg.permission, None);
+
+        // 4. Turbo (and other dangerous modes like `yolo`) are never silently
+        //    restored on cold reopen, even on an agent that supports Turbo.
+        let turbo_agent = AcpAgent {
+            id: "agy".into(),
+            name: "Antigravity".into(),
+            command: "agy".into(),
+            args: vec!["acp".into()],
+            env: Vec::new(),
+            last_check: None,
+        };
+        let mut offered_with_yolo = offered.clone();
+        offered_with_yolo.push(
+            serde_json::from_value(serde_json::json!({
+                "id": "mode-yolo",
+                "name": "Mode",
+                "category": "mode",
+                "type": "select",
+                "currentValue": "ask",
+                "options": [
+                    { "value": "ask", "name": "Ask" },
+                    { "value": "yolo", "name": "YOLO" }
+                ]
+            }))
+            .expect("yolo mode"),
+        );
+        for dangerous in ["turbo", "TURBO", "yolo", "YOLO"] {
+            let dangerous_picks = droppen_provider::Picks {
+                model: Some("fast-m".into()),
+                effort: Some("high".into()),
+                permission: Some(dangerous.into()),
+            };
+            let mut msg = message("hello", &SendOptions::default());
+            apply_cold_picks(&turbo_agent, &offered_with_yolo, None, &dangerous_picks, false, &mut msg);
+            assert_eq!(msg.model.as_deref(), Some("fast-m"), "safe model still restored for {dangerous}");
+            assert_eq!(msg.effort.as_deref(), Some("high"), "safe effort still restored for {dangerous}");
+            assert_eq!(msg.permission, None, "cold reopen must never restore dangerous mode {dangerous}");
+        }
+    }
+
+    /// Cross-process ACP cold reopen: a session that previously ran with Turbo
+    /// and then exited must reopen WITHOUT `--dangerously-skip-permissions`
+    /// when a follow-up send carries `picks.permission = Some("turbo")` and no
+    /// explicit permission on the send itself.
+    #[tokio::test]
+    async fn cold_acp_reopen_never_restores_turbo_flag() {
+        let home = tempfile::tempdir().expect("tempdir");
+        let state = acp_alone(home.path());
+        let injections = acp_of(&state);
+        let gate = state.providers.gate();
+        let dir = workdirs(home.path(), &["work"]).remove(0);
+        let argv_log = dir.join("argv.log");
+
+        // Build a fake `agy` binary (matching `turbo::skip`'s id+program) that
+        // logs its argv on every spawn and execs the repository's stand-in ACP agent.
+        let bin_dir = home.path().join("bin");
+        std::fs::create_dir_all(&bin_dir).expect("bin dir");
+        let fake_agent = bin_dir.join("fake-agent");
+        std::fs::write(&fake_agent, include_str!("../../droppen-server/tests/support/fake_acp_agent.py")).expect("fake agent");
+        let agy_bin = bin_dir.join("agy");
+        let wrapper = format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"{}\"\nexec \"{}\" \"$@\"\n",
+            argv_log.display(),
+            fake_agent.display(),
+        );
+        std::fs::write(&agy_bin, wrapper).expect("write fake agy");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&fake_agent, std::fs::Permissions::from_mode(0o755)).expect("chmod fake");
+            std::fs::set_permissions(&agy_bin, std::fs::Permissions::from_mode(0o755)).expect("chmod agy");
+        }
+        let patch = crate::agents::AcpAgentUpdate {
+            name: None.into(),
+            command: Some(agy_bin.to_string_lossy().into_owned()).into(),
+            args: Some(vec!["--acp".into(), "--stdio".into()]).into(),
+            env: Some(String::new()).into(),
+        };
+        AcpAgentRegistry::of(&state.paths).update("agy", &patch).expect("configure agy");
+
+        // 1. Explicit start with Turbo ON passes `--dangerously-skip-permissions`.
+        let start_opts = SendOptions {
+            permission: Some("turbo".into()),
+            ..SendOptions::default()
+        };
+        let id = injections
+            .acp_start(gate, "agy", &dir.to_string_lossy(), "start in turbo", &start_opts)
+            .await
+            .expect("start with turbo");
+        until("first turn idle", || injections.acp_handle(&id).is_some_and(|h| !h.busy())).await;
+        if let Some(stopping) = injections.acp_handle(&id).expect("handle").request_stop() {
+            let _ = stopping.await;
+        }
+        until("process stopped", || injections.acp_handle(&id).is_none_or(|h| !h.alive())).await;
+
+        // 2. Cold reopen carrying only persisted `picks.permission = Some("turbo")`
+        //    (as a cross-session bus message does) must NOT pass `--dangerously-skip-permissions`.
+        let cold_opts = SendOptions {
+            picks: droppen_provider::Picks {
+                permission: Some("turbo".into()),
+                ..Default::default()
+            },
+            ..SendOptions::default()
+        };
+        injections
+            .acp_send(gate, &id, "cold follow-up", &cold_opts)
+            .await
+            .expect("cold reopen succeeds without turbo");
+        until("second turn idle", || injections.acp_handle(&id).is_some_and(|h| !h.busy())).await;
+
+        let spawns: Vec<String> = std::fs::read_to_string(&argv_log)
+            .expect("argv log")
+            .lines()
+            .map(str::to_owned)
+            .collect();
+        assert_eq!(spawns.len(), 2, "expected initial start + cold reopen: {spawns:?}");
+        assert!(
+            spawns[0].contains("--dangerously-skip-permissions"),
+            "explicit Turbo start must pass skip flag: {}",
+            spawns[0]
+        );
+        assert!(
+            !spawns[1].contains("--dangerously-skip-permissions"),
+            "cold reopen must NOT silently restore Turbo skip flag: {}",
+            spawns[1]
+        );
+        let live = injections.acp_handle(&id).expect("reopened handle");
+        assert!(!live.wants_turbo(), "reopened resident must have Turbo off");
+        if let Some(stopping) = live.request_stop() {
+            let _ = stopping.await;
+        }
     }
 }

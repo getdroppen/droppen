@@ -1036,7 +1036,14 @@ impl Driver {
             self.record_delivery(delivery);
         }
         self.receipt(&pending, ReceiptStatus::Sent);
-        self.pending_slash_model = parse_slash_model(&pending.text);
+        if let Some(target) = parse_slash_model(&pending.text) {
+            self.pending_slash_model = Some(PendingSlashModel {
+                target,
+                awaiting_init: false,
+            });
+        } else if !self.pending_slash_model.as_ref().is_some_and(|p| p.awaiting_init) {
+            self.pending_slash_model = None;
+        }
         self.touch();
         self.set_phase(Phase::Working);
         self.turn = Some(turn);
@@ -1091,7 +1098,10 @@ impl Driver {
         self.note_progress(None);
         self.recorder.lifecycle(Stage::TurnOpen, Some("a steered message claude already had"));
         self.set_phase(Phase::Working);
-        self.pending_slash_model = parse_slash_model(&pending.text);
+        // Never set `pending_slash_model` for a steered message: Claude may
+        // fold steered text into the running turn as plain text rather than
+        // executing `/model`, and setting it here would also clobber an active
+        // turn's pending `/model`.
         let seq = turn.seq;
         self.turn = Some(turn);
         self.arm_settle(seq, self.runs.steer_settle);

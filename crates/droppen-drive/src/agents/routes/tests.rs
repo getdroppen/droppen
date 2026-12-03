@@ -3479,9 +3479,9 @@ async fn start_session_persists_all_choices_and_agent_name_survives_exit_and_col
     assert_eq!(choice.effort.as_deref(), Some("high"));
     assert_eq!(choice.permission.as_deref(), Some("acceptEdits"));
 
-    // 2. A UI-started session (no `agent-meta` row) observed once with a live name
-    //    remains addressable by `@name` after its process exits (`agent_name = None`,
-    //    no resident).
+    // 2. A UI-started session (no `agent-meta` row) observed once with a live
+    //    resident name (`droppen-a1`) remains addressable by `@droppen-a1`
+    //    after its process exits (`agent_name = None`, no resident).
     add_session_full(
         dir.path(),
         &cfg,
@@ -3489,17 +3489,18 @@ async fn start_session_persists_all_choices_and_agent_name_survives_exit_and_col
         "ui-sess",
         SessionScope::Owned,
         &repo_dir.to_string_lossy(),
-        Some("ui-alpha"),
+        Some("droppen-a1"),
         SessionStatus::Idle,
         "2026-10-10T00:00:01.000Z",
     );
+    cfg.lock().unwrap().residents.insert((Source::Claude, "ui-sess".to_string()));
     let listed_live = list_agents(State(state.clone()), caller_of("boss"), ApiQuery(ListAgentsQuery::default()))
         .await
         .expect("list live")
         .0;
     assert_eq!(
         listed_live.agents.iter().find(|a| a.id == "ui-sess").and_then(|a| a.agent_name.as_deref()),
-        Some("ui-alpha")
+        Some("droppen-a1")
     );
 
     // Process exits: live `summary.agent_name` disappears and resident is gone.
@@ -3516,14 +3517,14 @@ async fn start_session_persists_all_choices_and_agent_name_survives_exit_and_col
         .0;
     assert_eq!(
         listed_cold.agents.iter().find(|a| a.id == "ui-sess").and_then(|a| a.agent_name.as_deref()),
-        Some("ui-alpha"),
+        Some("droppen-a1"),
         "persisted primary name stays visible when process is gone"
     );
     let read_cold = read_agent_transcript_by_target(
         State(state.clone()),
         caller_of("boss"),
         ApiQuery(ReadAgentTranscriptByTargetQuery {
-            target: "@ui-alpha".to_string(),
+            target: "@droppen-a1".to_string(),
             ..Default::default()
         }),
     )
@@ -3531,13 +3532,13 @@ async fn start_session_persists_all_choices_and_agent_name_survives_exit_and_col
     .expect("read dead UI session by @name")
     .0;
     assert_eq!(read_cold.id, "ui-sess");
-    assert_eq!(read_cold.agent_name.as_deref(), Some("ui-alpha"));
+    assert_eq!(read_cold.agent_name.as_deref(), Some("droppen-a1"));
 
     let sent_cold = send_agent_message(
         State(state.clone()),
         caller_of("boss"),
         ApiJson(SendAgentMessageBody {
-            target: "@ui-alpha".to_string(),
+            target: "@droppen-a1".to_string(),
             message: "wake up".to_string(),
             delivery: SendDeliveryMode::Queue,
             queue_position: None,
@@ -3549,13 +3550,16 @@ async fn start_session_persists_all_choices_and_agent_name_survives_exit_and_col
     .0;
     assert_eq!(sent_cold.target, "claude/ui-sess");
 
-    // 3. Cold resume produces a brand-new live derived name (`ui-beta`): the
-    //    canonical `agentName` stays `ui-alpha`, and BOTH `@ui-alpha` and `@ui-beta`
-    //    resolve cleanly to `claude/ui-sess`.
+    // 3. Cold resume produces a brand-new live derived name (`droppen-b2`):
+    //    the canonical `agentName` stays `droppen-a1`, and while the process
+    //    is live BOTH `@droppen-a1` (stable) and `@droppen-b2` (live) resolve
+    //    to `claude/ui-sess`. Once it exits again, `@droppen-b2` is NOT
+    //    permanently hoarded (404) while `@droppen-a1` stays addressable.
     {
         let mut guard = cfg.lock().unwrap();
+        guard.residents.insert((Source::Claude, "ui-sess".to_string()));
         if let Some(s) = guard.sessions.get_mut(&(Source::Claude, "ui-sess".to_string())) {
-            s.agent_name = Some("ui-beta".to_string());
+            s.agent_name = Some("droppen-b2".to_string());
         }
     }
     let listed_resumed = list_agents(State(state.clone()), caller_of("boss"), ApiQuery(ListAgentsQuery::default()))
@@ -3564,10 +3568,10 @@ async fn start_session_persists_all_choices_and_agent_name_survives_exit_and_col
         .0;
     assert_eq!(
         listed_resumed.agents.iter().find(|a| a.id == "ui-sess").and_then(|a| a.agent_name.as_deref()),
-        Some("ui-alpha"),
+        Some("droppen-a1"),
         "canonical agentName stays stable across cold resume"
     );
-    for alias in ["@ui-alpha", "ui-alpha", "@ui-beta", "ui-beta"] {
+    for alias in ["@droppen-a1", "droppen-a1", "@droppen-b2", "droppen-b2"] {
         let resp = read_agent_transcript_by_target(
             State(state.clone()),
             caller_of("boss"),
@@ -3580,10 +3584,33 @@ async fn start_session_persists_all_choices_and_agent_name_survives_exit_and_col
         .expect(alias)
         .0;
         assert_eq!(resp.id, "ui-sess", "alias {alias} must resolve to ui-sess");
-        assert_eq!(resp.agent_name.as_deref(), Some("ui-alpha"));
+        assert_eq!(resp.agent_name.as_deref(), Some("droppen-a1"));
     }
+    {
+        let mut guard = cfg.lock().unwrap();
+        guard.residents.remove(&(Source::Claude, "ui-sess".to_string()));
+        if let Some(s) = guard.sessions.get_mut(&(Source::Claude, "ui-sess".to_string())) {
+            s.agent_name = None;
+        }
+    }
+    let gone_alias = read_agent_transcript_by_target(
+        State(state.clone()),
+        caller_of("boss"),
+        ApiQuery(ReadAgentTranscriptByTargetQuery {
+            target: "@droppen-b2".to_string(),
+            ..Default::default()
+        }),
+    )
+    .await
+    .expect_err("historical post-resume live name must not be permanently hoarded");
+    assert_eq!(gone_alias.status(), StatusCode::NOT_FOUND);
 
-    // 4. Two distinct sessions matching the same name still return 409 Conflict.
+    // 4. H1 real `<dir>-<2hex>` collision: `ui-sess` is offline with stable
+    //    name `droppen-a1`; a new live session `other-sess` gets derived name
+    //    `droppen-a1`. Live holder MUST win (`@droppen-a1` -> `other-sess`,
+    //    NO 409!), `other-sess` gets a disambiguated canonical name so list
+    //    display names stay unique, and once `other-sess` exits both sessions
+    //    resolve cleanly by their distinct canonical names.
     add_session_full(
         dir.path(),
         &cfg,
@@ -3591,19 +3618,142 @@ async fn start_session_persists_all_choices_and_agent_name_survives_exit_and_col
         "other-sess",
         SessionScope::Owned,
         &repo_dir.to_string_lossy(),
-        Some("ui-alpha"),
+        Some("droppen-a1"),
         SessionStatus::Idle,
         "2026-10-10T00:00:02.000Z",
     );
-    let conflict = read_agent_transcript_by_target(
+    cfg.lock().unwrap().residents.insert((Source::Claude, "other-sess".to_string()));
+    let live_wins = read_agent_transcript_by_target(
         State(state.clone()),
         caller_of("boss"),
         ApiQuery(ReadAgentTranscriptByTargetQuery {
-            target: "@ui-alpha".to_string(),
+            target: "@droppen-a1".to_string(),
             ..Default::default()
         }),
     )
     .await
-    .expect_err("duplicate name must still 409");
+    .expect("live session holding colliding derived name must win without 409")
+    .0;
+    assert_eq!(live_wins.id, "other-sess");
+    assert_eq!(
+        live_wins.agent_name.as_deref(),
+        Some("droppen-a1-othe"),
+        "colliding second session gets a disambiguated canonical name"
+    );
+
+    // After `other-sess` exits, `@droppen-a1` goes back to `ui-sess` and
+    // `@droppen-a1-othe` addresses `other-sess` cleanly.
+    {
+        let mut guard = cfg.lock().unwrap();
+        guard.residents.remove(&(Source::Claude, "other-sess".to_string()));
+        if let Some(s) = guard.sessions.get_mut(&(Source::Claude, "other-sess".to_string())) {
+            s.agent_name = None;
+        }
+    }
+    let back_to_first = read_agent_transcript_by_target(
+        State(state.clone()),
+        caller_of("boss"),
+        ApiQuery(ReadAgentTranscriptByTargetQuery {
+            target: "@droppen-a1".to_string(),
+            ..Default::default()
+        }),
+    )
+    .await
+    .expect("original owner resolves once colliding live process exits")
+    .0;
+    assert_eq!(back_to_first.id, "ui-sess");
+    let second_by_canonical = read_agent_transcript_by_target(
+        State(state.clone()),
+        caller_of("boss"),
+        ApiQuery(ReadAgentTranscriptByTargetQuery {
+            target: "@droppen-a1-othe".to_string(),
+            ..Default::default()
+        }),
+    )
+    .await
+    .expect("second session resolves via disambiguated canonical name")
+    .0;
+    assert_eq!(second_by_canonical.id, "other-sess");
+
+    // 5. Two legacy offline sessions sharing the same `meta.agent_name`
+    //    (e.g. pre-upgrade collision in `agent-meta`) return 409 Conflict when
+    //    both are offline, and resolve to the live holder if one is live.
+    for id in ["legacy-dup-1", "legacy-dup-2"] {
+        add_session_full(
+            dir.path(),
+            &cfg,
+            Source::Claude,
+            id,
+            SessionScope::Owned,
+            &repo_dir.to_string_lossy(),
+            None,
+            SessionStatus::Idle,
+            "2026-10-10T00:00:03.000Z",
+        );
+        store::save_meta(
+            &state.drive.paths,
+            Source::Claude,
+            id,
+            &AgentSessionMeta {
+                created_by: "claude/boss".to_string(),
+                report_to: "claude/boss".to_string(),
+                created_at: "2026-10-10T00:00:03.000Z".to_string(),
+                agent_name: Some("worker-repo-5b".to_string()),
+                cwd: Some(repo_dir.to_string_lossy().into_owned()),
+                account: None,
+                permission: None,
+                permission_source: None,
+            },
+        );
+    }
+    let conflict = read_agent_transcript_by_target(
+        State(state.clone()),
+        caller_of("boss"),
+        ApiQuery(ReadAgentTranscriptByTargetQuery {
+            target: "@worker-repo-5b".to_string(),
+            ..Default::default()
+        }),
+    )
+    .await
+    .expect_err("two offline sessions with identical legacy meta name must 409");
     assert_eq!(conflict.status(), StatusCode::CONFLICT);
+
+    // 6. L4: Legacy session with `meta.agent_name` resuming under a fresh live
+    //    name keeps its legacy meta name as its canonical primary (no jump).
+    add_session_full(
+        dir.path(),
+        &cfg,
+        Source::Claude,
+        "legacy-keep",
+        SessionScope::Owned,
+        &repo_dir.to_string_lossy(),
+        Some("droppen-99"),
+        SessionStatus::Idle,
+        "2026-10-10T00:00:04.000Z",
+    );
+    store::save_meta(
+        &state.drive.paths,
+        Source::Claude,
+        "legacy-keep",
+        &AgentSessionMeta {
+            created_by: "claude/boss".to_string(),
+            report_to: "claude/boss".to_string(),
+            created_at: "2026-10-10T00:00:04.000Z".to_string(),
+            agent_name: Some("droppen-e7".to_string()),
+            cwd: Some(repo_dir.to_string_lossy().into_owned()),
+            account: None,
+            permission: None,
+            permission_source: None,
+        },
+    );
+    cfg.lock().unwrap().residents.insert((Source::Claude, "legacy-keep".to_string()));
+    let listed_legacy = list_agents(State(state.clone()), caller_of("boss"), ApiQuery(ListAgentsQuery::default()))
+        .await
+        .expect("list legacy")
+        .0;
+    assert_eq!(
+        listed_legacy.agents.iter().find(|a| a.id == "legacy-keep").and_then(|a| a.agent_name.as_deref()),
+        Some("droppen-e7"),
+        "legacy meta.agent_name seeds primary so display name never jumps on upgrade"
+    );
 }

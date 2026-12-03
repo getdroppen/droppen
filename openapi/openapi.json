@@ -2233,7 +2233,7 @@
             "additionalProperties": {
               "$ref": "#/components/schemas/ComposerChoice"
             },
-            "description": "Keyed `source/sessionId`; oldest entries beyond the cap are dropped.",
+            "description": "Keyed `source/sessionId`; the bulk snapshot includes up to\n[`MAX_SESSION_ENTRIES`] newest entries. Older existing sessions remain\nstored on disk and are fetched per session.",
             "type": "object"
           }
         },
@@ -10110,6 +10110,46 @@
       }
     },
     "/api/composer-prefs/{source}/{id}": {
+      "get": {
+        "deprecated": false,
+        "description": "One session's remembered composer choice, unaffected by the 300-entry bulk\nsnapshot cap on `GET /api/composer-prefs`.",
+        "operationId": "get_composer_session",
+        "parameters": [
+          {
+            "description": "Which CLI a session belongs to.",
+            "in": "path",
+            "name": "source",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/Source"
+            }
+          },
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ComposerChoice"
+                }
+              }
+            },
+            "description": "Remembered composer choice for the session, or an empty object when none is stored"
+          }
+        },
+        "summary": "Get a session's composer choice",
+        "tags": [
+          "prefs"
+        ]
+      },
       "put": {
         "deprecated": false,
         "description": "Update one session's entry, and the source default with it.",

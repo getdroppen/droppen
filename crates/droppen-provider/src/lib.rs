@@ -745,11 +745,26 @@ pub trait PermissionPicks: Send + Sync {
     fn fell_back(&self, source: Source, id: &str, permission: &str);
 
     /// The session `id` of `source` switched its running model inside the
-    /// process (for example via Claude Code's `/model` command). Persists the
+    /// process (for example via a CLI-confirmed `/model` command). Persists the
     /// new model on that session's stored choice so a subsequent cold `--resume`
     /// starts with the switched model rather than reverting to the initial one.
-    /// Returns at once; the write is in the background.
     fn model_switched(&self, _source: Source, _id: &str, _model: &str) {}
+
+    /// Backfill any missing fields on a session's stored choice from live
+    /// runtime settings (such as a pre-upgrade resident's fingerprint).
+    ///
+    /// Strictly additive: existing fields are never overwritten, dangerous
+    /// permissions are ignored, and source defaults are untouched.
+    fn observe_live_settings(
+        &self,
+        _source: Source,
+        _id: &str,
+        _rule: crate::models::ModelRule,
+        _model: Option<&str>,
+        _effort: Option<&str>,
+        _permission: Option<&str>,
+    ) {
+    }
 }
 
 /// The alerts a run raises for the user's phone. The alert channels sit above

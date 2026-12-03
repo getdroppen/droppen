@@ -1441,6 +1441,10 @@ pub async fn tick(drive: &Arc<Drive>, now: i64) {
                     // If a turn settled cleanly after `seq_before` was captured,
                     // a `busy = true` reading from `looks` is stale and must not
                     // overwrite the settled state back to `true`.
+                    // Trade-off: if a brand-new turn opens and crashes within this
+                    // same poll tick before the next tick observes it, its exit
+                    // receipt would be skipped (its synchronous turn-failure
+                    // receipt still fires via `Alerts::turn`).
                     let stale_busy = busy && tracker.last_settled.get(&subject).is_some_and(|&seq| seq != seq_before && seq.wrapping_sub(seq_before) < u64::MAX / 2);
                     if !stale_busy {
                         tracker.alive.insert(subject, busy);
@@ -1894,9 +1898,14 @@ async fn deliver(drive: &Drive, receiver: &str, notice: &Notice) -> Result<Strin
     if drive.transcripts.is_archived(&drive.paths, source, id).await {
         return Err(Failure::Permanent("the receiver is archived".to_string()));
     }
-    let cwd = match drive.transcripts.find_summary(&drive.paths, source, id).await {
+    let summary = drive.transcripts.find_summary(&drive.paths, source, id).await;
+    let file_path = summary
+        .as_ref()
+        .filter(|s| !s.file_path.is_empty())
+        .map(|s| Path::new(s.file_path.as_str()));
+    let cwd = match &summary {
         Some(summary) => {
-            if !can_receive(drive, &summary) {
+            if !can_receive(drive, summary) {
                 return Err(Failure::Permanent("the receiver cannot take cross-session messages".to_string()));
             }
             let (can_send, reason) = drive.transcripts.sendability(
@@ -1911,7 +1920,7 @@ async fn deliver(drive: &Drive, receiver: &str, notice: &Notice) -> Result<Strin
                     reason.unwrap_or_else(|| "the receiver cannot accept input right now".to_string()),
                 ));
             }
-            summary.cwd.0
+            summary.cwd.0.clone()
         }
         None if drive.providers.has_resident(source, id) => store::get_meta(&drive.paths, source, id).and_then(|m| m.cwd),
         None => return Err(Failure::Transient("the receiver session was not found".to_string())),
@@ -1922,7 +1931,7 @@ async fn deliver(drive: &Drive, receiver: &str, notice: &Notice) -> Result<Strin
         .map_err(|_| Failure::Transient("rate limited".to_string()))?;
     let qid = uuid::Uuid::new_v4().to_string();
     let text = notice.render(&qid, notice.now.max(now_ms()));
-    let mut options = bus_send_options(drive, source, id);
+    let mut options = bus_send_options(drive, source, id, file_path).await;
     options.message_id = Some(qid.clone());
     // On record before it is handed over, so a turn that takes it at once
     // finds it there; taken back if it is refused.

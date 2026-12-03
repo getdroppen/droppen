@@ -25,7 +25,7 @@ use droppen_http::extract::{ApiJson, ApiPath, ApiQuery};
 use droppen_provider::permissions;
 use droppen_provider::questions::{self, Answer};
 use droppen_provider::receipts::{Kind, LOOKUP_CAP};
-use droppen_provider::{AccountChoice, AnswerOutcome, ContinueError, PermissionOutcome, PermissionReply, Picks, Reply, SendOptions};
+use droppen_provider::{AccountChoice, AnswerOutcome, ContinueError, PermissionOutcome, PermissionReply, Reply, SendOptions};
 use droppen_http::openapi_ext::{required_nullable, Nullable, Optional};
 use droppen_instance::paths::ClaudeRoot;
 use droppen_sessions::delivery::{PermissionState, QuestionState, ReceiptLookup, ReceiptStatus, SessionPermission, SessionQuestion};
@@ -443,19 +443,18 @@ async fn deliver_message(
     let requested_model = body.model.0.clone();
     let requested_effort = body.effort.0.clone();
     let requested_permission = body.permission.0.clone();
-    // Carry the session's own persisted settings for any field the send leaves
+    // Carry the session's own persisted settings (backfilling any missing
+    // fields from its transcript when available) for any field the send leaves
     // open, used only when the provider has to cold-start a process.
-    let picked = drive.composer.session(source, &id).unwrap_or_default();
+    let picks = drive
+        .cold_picks_for(source, &id, Some(Path::new(&summary.file_path)), chat)
+        .await;
     let mut options = SendOptions {
         chat,
         images,
         files: attachments,
         message_id: qid.clone(),
-        picks: Picks {
-            model: picked.model.0,
-            effort: picked.effort.0,
-            permission: if chat { None } else { picked.permission.0 },
-        },
+        picks,
         ..send_options(body.model.0, body.effort.0, body.permission.0, body.account_id)
     };
     // A chat is pinned server-side: whatever the body says, it is never
@@ -917,6 +916,25 @@ pub async fn composer_prefs(State(state): State<DriveState>) -> Json<ComposerPre
     Json(state.drive.composer.read().await)
 }
 
+/// One session's remembered composer choice, unaffected by the 300-entry bulk
+/// snapshot cap on `GET /api/composer-prefs`.
+#[api(
+    id = "get_composer_session",
+    group = "prefs",
+    summary = "Get a session's composer choice",
+    responses(200 = "Remembered composer choice for the session, or an empty object when none is stored"),
+    drop_default
+)]
+pub async fn get_composer_session(
+    State(state): State<DriveState>,
+    ApiPath((source, id)): ApiPath<(Source, String)>,
+) -> Result<Json<ComposerChoice>, ApiError> {
+    if id.chars().count() > 200 {
+        return Err(ApiError::bad_request("session id is too long"));
+    }
+    Ok(Json(state.drive.composer.session(source, &id).unwrap_or_default()))
+}
+
 /// Update the source default.
 #[api(
     id = "put_composer_default",
@@ -1004,6 +1022,7 @@ impl DriveState {
             .get("/api/sessions/gone-cwds", gone_cwds)
             .get("/api/composer-prefs", composer_prefs)
             .put("/api/composer-prefs/{source}", put_composer_default)
+            .get("/api/composer-prefs/{source}/{id}", get_composer_session)
             .put("/api/composer-prefs/{source}/{id}", put_composer_session)
             .get("/api/agents", crate::agents::list_agents)
             .post("/api/agents/send", crate::agents::send_agent_message)

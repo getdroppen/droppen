@@ -1330,11 +1330,26 @@ async fn cold_codex_resume_applies_persisted_picks_and_ignores_stale_permission(
 
     retire(&handle).await.expect("retired");
 
-    // Second cold resume with a stale/invalid permission pick must not fail.
+    // Second cold resume with a stale/invalid permission pick AND an effort not
+    // accepted by the cached model must drop both stale picks rather than fail.
+    let cache_dir = home.path().join(".codex");
+    std::fs::create_dir_all(&cache_dir).expect("codex cache dir");
+    std::fs::write(
+        cache_dir.join("models_cache.json"),
+        serde_json::json!({
+            "models": [{
+                "slug": "gpt-5.4",
+                "visibility": "list",
+                "supported_reasoning_levels": [{"effort": "low"}, {"effort": "medium"}]
+            }]
+        })
+        .to_string(),
+    )
+    .expect("models_cache.json");
     let stale_options = SendOptions {
         picks: droppen_provider::Picks {
             model: Some("gpt-5.4".into()),
-            effort: Some("medium".into()),
+            effort: Some("xhigh".into()),
             permission: Some("unknown-stale-mode".into()),
         },
         ..SendOptions::default()
@@ -1349,7 +1364,7 @@ async fn cold_codex_resume_applies_persisted_picks_and_ignores_stale_permission(
             None,
         )
         .await
-        .expect("stale stored permission is ignored instead of failing");
+        .expect("stale stored permission and effort are ignored instead of failing");
     let handle2 = codex(&providers).codex_handle(THREAD).expect("resident 2");
     for _ in 0..500 {
         if !handle2.busy() {
@@ -1357,5 +1372,22 @@ async fn cold_codex_resume_applies_persisted_picks_and_ignores_stale_permission(
         }
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
+    let requests2: Vec<serde_json::Value> = std::fs::read_to_string(&log)
+        .expect("rpc log 2")
+        .lines()
+        .filter_map(|line| serde_json::from_str(line).ok())
+        .collect();
+    let turn_starts: Vec<&serde_json::Value> = requests2.iter().filter(|r| r["method"] == "turn/start").collect();
+    assert_eq!(turn_starts.len(), 2, "two turn/start requests expected: {turn_starts:?}");
+    let second_params = &turn_starts[1]["params"];
+    assert_eq!(second_params["model"], "gpt-5.4");
+    assert!(
+        second_params.get("effort").is_none_or(serde_json::Value::is_null),
+        "stale effort not in models_cache must be dropped: {second_params}"
+    );
+    assert!(
+        second_params.get("sandboxPolicy").is_none_or(serde_json::Value::is_null),
+        "stale permission must be dropped from turn/start params: {second_params}"
+    );
     retire(&handle2).await.expect("retired 2");
 }

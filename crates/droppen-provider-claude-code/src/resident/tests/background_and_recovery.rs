@@ -1374,18 +1374,41 @@ async fn deliver_with_cold_uses_cold_recipe_when_exiting_resident_drops_message(
 }
 
 /// An in-session `/model` switch persists through `PermissionPicks::model_switched`
-/// both when the CLI announces the new model in `system:init` and when it only
-/// completes the `/model <id>` turn cleanly before exiting (matching real Claude
-/// CLI behavior where `init` updates on the following turn).
+/// ONLY when confirmed by CLI evidence (`"Set model to …"` result text, or a
+/// changed `system:init` model after `/model`). Rejected `/model` commands
+/// (`is_error: false` with `"Model '...' not found"` / `"Unable to validate model"`),
+/// steered messages, and spontaneous non-`/model` `system:init` changes must NOT
+/// mutate `live.model` or call `model_switched`. Live fingerprint settings also
+/// fire `observe_live_settings` backfill for pre-upgrade sessions.
 #[tokio::test]
-async fn in_session_slash_model_persists_via_permission_picks_on_init_and_clean_result() {
+async fn in_session_slash_model_requires_cli_confirmation_and_backfills_live_picks() {
     #[derive(Default)]
-    struct SpyPicks(Mutex<Vec<(Source, String, String)>>);
+    struct SpyPicks {
+        switched: Mutex<Vec<(Source, String, String)>>,
+        observed: Mutex<Vec<(Source, String, Option<String>, Option<String>, Option<String>)>>,
+    }
 
     impl droppen_provider::PermissionPicks for SpyPicks {
         fn fell_back(&self, _source: Source, _id: &str, _permission: &str) {}
         fn model_switched(&self, source: Source, id: &str, model: &str) {
-            self.0.lock().expect("spy").push((source, id.to_string(), model.to_string()));
+            self.switched.lock().expect("spy").push((source, id.to_string(), model.to_string()));
+        }
+        fn observe_live_settings(
+            &self,
+            source: Source,
+            id: &str,
+            _rule: droppen_provider::models::ModelRule,
+            model: Option<&str>,
+            effort: Option<&str>,
+            permission: Option<&str>,
+        ) {
+            self.observed.lock().expect("spy").push((
+                source,
+                id.to_string(),
+                model.map(str::to_owned),
+                effort.map(str::to_owned),
+                permission.map(str::to_owned),
+            ));
         }
     }
 
@@ -1398,8 +1421,24 @@ while IFS= read -r line; do
       printf '%s\n' '{{"type":"system","subtype":"init","session_id":"{SESSION}","model":"glm-5"}}'
       printf '%s\n' '{{"type":"result","subtype":"success","is_error":false}}'
       ;;
+    *claude-haiku-4-5*)
+      printf '%s\n' '{{"type":"system","subtype":"init","session_id":"{SESSION}","model":"glm-5"}}'
+      printf '%s\n' '{{"type":"result","subtype":"success","is_error":false,"result":"Set model to `Haiku 4.5` for this session only"}}'
+      ;;
+    *nonexistent-bad-model*)
+      printf '%s\n' '{{"type":"system","subtype":"init","session_id":"{SESSION}","model":"claude-haiku-4-5"}}'
+      printf '%s\n' '{{"type":"result","subtype":"success","is_error":false,"result":"Model '\''nonexistent-bad-model'\'' not found"}}'
+      ;;
+    *spontaneous-drift*)
+      printf '%s\n' '{{"type":"system","subtype":"init","session_id":"{SESSION}","model":"cli-fallback-model"}}'
+      printf '%s\n' '{{"type":"result","subtype":"success","is_error":false,"result":"ok"}}'
+      ;;
+    *after-rejected*)
+      printf '%s\n' '{{"type":"system","subtype":"init","session_id":"{SESSION}","model":"claude-haiku-4-5"}}'
+      printf '%s\n' '{{"type":"result","subtype":"success","is_error":false,"result":"ok"}}'
+      ;;
     *)
-      printf '%s\n' '{{"type":"result","subtype":"success","is_error":false}}'
+      printf '%s\n' '{{"type":"result","subtype":"success","is_error":false,"result":"ok"}}'
       ;;
   esac
 done
@@ -1427,21 +1466,32 @@ done
     let spy = Arc::new(SpyPicks::default());
     harness.registry.host.attach_picks(spy.clone());
     until("initial init", || harness.state().phase == Phase::Idle).await;
-    assert!(spy.0.lock().unwrap().is_empty(), "initial init must not fire model_switched");
+    assert!(spy.switched.lock().unwrap().is_empty(), "initial init must not fire model_switched");
 
-    // 1. CLI announces new model via `system:init`.
+    // 1. CLI announces new model via `system:init` on a `/model glm-5` turn.
     let before = harness.seen().len();
     harness.send("/model glm-5");
     until("glm-5 switch", || harness.seen().len() > before && harness.state().phase == Phase::Idle).await;
     assert_eq!(harness.state().model.as_deref(), Some("glm-5"));
     assert_eq!(
-        *spy.0.lock().unwrap(),
+        *spy.switched.lock().unwrap(),
         vec![(Source::Claude, SESSION.to_string(), "glm-5".to_string())]
     );
+    // Clean turn also fires M1 live-settings backfill.
+    assert!(
+        spy.observed.lock().unwrap().iter().any(|(src, id, m, e, p)| {
+            *src == Source::Claude
+                && id == SESSION
+                && m.as_deref() == Some("glm-5")
+                && e.as_deref() == Some("high")
+                && p.as_deref() == Some("auto")
+        }),
+        "clean turn must fire live settings backfill: {:?}",
+        *spy.observed.lock().unwrap()
+    );
 
-    // 2. CLI completes `/model claude-haiku-4-5` cleanly WITHOUT emitting a new
-    //    `system:init` yet (so if the resident exits immediately after, cold
-    //    resume still knows the switched model).
+    // 2. Real Claude 2.1.312 confirmation: `system:init` still reports old model
+    //    on the `/model` turn itself, while `result` confirms `"Set model to …"`.
     let before = harness.seen().len();
     harness.send("/model claude-haiku-4-5");
     until("haiku switch", || {
@@ -1449,10 +1499,37 @@ done
     })
     .await;
     assert_eq!(
-        *spy.0.lock().unwrap(),
+        *spy.switched.lock().unwrap(),
         vec![
             (Source::Claude, SESSION.to_string(), "glm-5".to_string()),
             (Source::Claude, SESSION.to_string(), "claude-haiku-4-5".to_string()),
         ]
+    );
+
+    // 3. Rejected `/model nonexistent-bad-model` returns `is_error: false` with
+    //    `"Model '...' not found"` (matching real Claude 2.1.312): must NOT
+    //    mutate `live.model` and must NOT call `model_switched`.
+    let before = harness.seen().len();
+    harness.send("/model nonexistent-bad-model");
+    until("rejected slash model", || harness.seen().len() > before && harness.state().phase == Phase::Idle).await;
+    assert_eq!(harness.state().model.as_deref(), Some("claude-haiku-4-5"), "rejected /model must not change live model");
+    assert_eq!(spy.switched.lock().unwrap().len(), 2, "rejected /model must not persist");
+
+    // Follow-up turn whose `system:init` still reports `claude-haiku-4-5` clears
+    // the awaiting_init window without persisting anything.
+    let before = harness.seen().len();
+    harness.send("after-rejected");
+    until("after rejected", || harness.seen().len() > before && harness.state().phase == Phase::Idle).await;
+    assert_eq!(spy.switched.lock().unwrap().len(), 2);
+
+    // 4. L5: Spontaneous `system:init` model change on a normal (non-`/model`)
+    //    message must NOT call `model_switched` (never pins CLI default fallback).
+    let before = harness.seen().len();
+    harness.send("spontaneous-drift");
+    until("spontaneous drift", || harness.seen().len() > before && harness.state().phase == Phase::Idle).await;
+    assert_eq!(
+        spy.switched.lock().unwrap().len(),
+        2,
+        "spontaneous init model change without /model must not persist"
     );
 }

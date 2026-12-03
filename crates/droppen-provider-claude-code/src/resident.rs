@@ -1250,6 +1250,7 @@ impl ClaudeCodeRuns {
             phase_moved: std::sync::atomic::AtomicBool::new(false),
             pending_slash_model: None,
         };
+        driver.backfill_live_picks();
         tokio::spawn(driver.run());
         Ok(())
     }
@@ -1712,6 +1713,9 @@ impl ClaudeCodeRuns {
             phase_moved: std::sync::atomic::AtomicBool::new(false),
             pending_slash_model: None,
         };
+        // Backfill missing `model`/`effort`/safe `permission` for pre-upgrade
+        // residents adopted from `runs.payload.fingerprint`.
+        driver.backfill_live_picks();
         tracing::info!(
             session = %record.session_id,
             pid = record.cli_pid,
@@ -2036,10 +2040,19 @@ struct Driver {
     /// next [`Driver::publish`], which pokes the feed again: see `set_phase`.
     /// Atomic only because the driver is shared by reference across awaits.
     phase_moved: std::sync::atomic::AtomicBool,
-    /// The model requested by an in-session `/model <id>` command on the turn
-    /// currently in flight, cleared when `canonicalize_model` observes a live
-    /// switch or when the turn closes. Persists the switch on clean turn
-    /// completion even if the resident exits before a subsequent turn emits
-    /// `system:init`.
-    pending_slash_model: Option<String>,
+    /// Pending in-session `/model <id>` command waiting for CLI confirmation
+    /// (either via a `"Set model to …"` `result` on the same turn, or via a
+    /// changed `system:init` model on the immediately following turn).
+    pending_slash_model: Option<PendingSlashModel>,
+}
+
+/// An in-session `/model <target>` request awaiting confirmation from Claude CLI.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct PendingSlashModel {
+    /// The model argument requested by `/model <target>`.
+    pub(super) target: String,
+    /// `false` while the `/model` turn itself is still in flight; `true` after
+    /// that turn finished without an explicit `"Set model to …"` confirmation,
+    /// awaiting only the very next turn's `system:init` before expiring.
+    pub(super) awaiting_init: bool,
 }

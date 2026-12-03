@@ -442,6 +442,18 @@ impl DriverStates {
         self.residents.get(&self.key(source, id)).cloned()
     }
 
+    /// Every `<source>/<id>` key with a live resident or in-flight run on this
+    /// server (for example a freshly started session whose transcript has not
+    /// yet hit disk).
+    pub fn local_resident_keys(&self) -> Vec<String> {
+        let prefix = format!("{}/", self.server.as_str());
+        self.residents
+            .keys()
+            .chain(self.running.iter())
+            .filter_map(|scoped| scoped.strip_prefix(&prefix).map(str::to_owned))
+            .collect()
+    }
+
     /// Whether this server has a run in flight for a session.
     fn injecting(&self, source: Source, id: &str) -> bool {
         self.running.contains(&self.key(source, id))

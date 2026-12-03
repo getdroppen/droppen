@@ -955,6 +955,30 @@ impl CodexRuns {
         {
             cold_options.permission = None;
         }
+        // Likewise, drop a stale stored effort when Codex's own model cache
+        // explicitly lists this model and does not accept that rung. Stored
+        // model ids are kept even if absent from `models_cache.json` so custom
+        // endpoints/gateways work identically to Claude.
+        if options.effort.is_none() {
+            if let Some(effort) = cold_options.effort.as_deref() {
+                let (models, list_source) = crate::models::codex_models(
+                    &crate::sessions::codex::CodexHome::of(&self.host.paths).models_cache(),
+                )
+                .await;
+                if list_source == droppen_provider::models::ModelListSource::Cache {
+                    let known_efforts = cold_options
+                        .model
+                        .as_deref()
+                        .and_then(|wanted| models.iter().find(|entry| entry.id == wanted))
+                        .and_then(|entry| entry.efforts.as_ref());
+                    if let Some(efforts) = known_efforts {
+                        if !efforts.iter().any(|allowed| allowed == effort) {
+                            cold_options.effort = None;
+                        }
+                    }
+                }
+            }
+        }
         let cold_message = if cold_options.model == options.model
             && cold_options.effort == options.effort
             && cold_options.permission == options.permission

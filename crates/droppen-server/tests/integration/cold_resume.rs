@@ -214,11 +214,60 @@ async fn cold_resume_preserves_model_effort_and_permission_across_start_and_send
     assert_eq!(d_second.flag("--permission-mode"), Some("plan"));
     probe.wait_for_injection("claude", deliver_id).await;
 
+    // Path D (L10): `POST /api/chats/new` persists `model` and `effort`
+    // without storing a permission mode; cold `--resume` restores both and
+    // never adds `--permission-mode`.
+    let chats_dir = probe.home.join(".local/share/remote-hand/chats");
+    std::fs::create_dir_all(&chats_dir).expect("chats dir");
+    std::fs::write(chats_dir.join("exit_after_turn"), b"").expect("chat exit_after_turn");
+    let chat_created = probe
+        .send_ok(
+            "POST",
+            "/api/chats/new",
+            json!({
+                "backend": "claude",
+                "text": "hello chat",
+                "model": "claude-haiku-4-5",
+                "effort": "low",
+            }),
+            200,
+        )
+        .await;
+    let chat_id = chat_created["id"].as_str().expect("chat id").to_string();
+    let chat_first = probe.wait_for_spawn_number(&chats_dir, 1).await;
+    assert_eq!(chat_first.flag("--model"), Some("claude-haiku-4-5"));
+    assert_eq!(chat_first.flag("--effort"), Some("low"));
+    assert_eq!(chat_first.flag("--permission-mode"), None);
+    probe.seed_session(&probe.managed_root(), &chat_id, &chats_dir);
+    wait_resident_gone(&probe, &chat_id).await;
+
+    let chat_pref = probe.get_json(&format!("/api/composer-prefs/claude/{chat_id}")).await;
+    assert_eq!(chat_pref["model"].as_str(), Some("claude-haiku-4-5"));
+    assert_eq!(chat_pref["effort"].as_str(), Some("low"));
+    assert!(chat_pref.get("permission").is_none(), "chats must never persist permission: {chat_pref}");
+
+    probe
+        .send_ok(
+            "POST",
+            &format!("/api/sessions/claude/{chat_id}/message"),
+            json!({ "text": "follow up chat without flags" }),
+            200,
+        )
+        .await;
+    let chat_second = probe.wait_for_spawn_number(&chats_dir, 2).await;
+    assert_eq!(chat_second.flag("--resume"), Some(chat_id.as_str()));
+    assert_eq!(chat_second.flag("--model"), Some("claude-haiku-4-5"));
+    assert_eq!(chat_second.flag("--effort"), Some("low"));
+    assert_eq!(chat_second.flag("--permission-mode"), None, "chat cold resume must not pass --permission-mode");
+    probe.wait_for_injection("claude", &chat_id).await;
+
     probe.stop().await;
 }
 
-/// 2. Switching model mid-session with `/model <id>` persists immediately on
-///    clean turn completion so an exit right afterwards cold-resumes on the
+/// 2. Switching model mid-session with `/model <id>` requires CLI confirmation
+///    (`"Set model to …"`): a rejected `/model` (`is_error: false`,
+///    `"Model '...' not found"`) must NOT persist, whereas a confirmed switch
+///    persists immediately so an exit right afterwards cold-resumes on the
 ///    switched model while keeping original `effort` and `permission`.
 #[tokio::test]
 async fn in_session_slash_model_persists_across_cold_resume() {
@@ -248,11 +297,40 @@ async fn in_session_slash_model_persists_across_cold_resume() {
     probe.seed_session(&probe.managed_root(), &id, &ws);
     probe.wait_for_injection("claude", &id).await;
 
-    // Arm `exit_after_turn` so the resident exits immediately after `/model`
-    // completes (before any subsequent turn can emit a fresh `system:init`).
-    // Also carry the pre-switch UI dropdown fields (`model: claude-sonnet-4-6`,
-    // `effort: high`, `permission: auto`) exactly like the web composer does,
-    // verifying `deliver_message` does not race and overwrite the switch back.
+    // 2a. Rejected `/model nonexistent-xyz` returns `subtype: "success", is_error: false`
+    //     with `"Model 'nonexistent-xyz' not found"` (matching real Claude 2.1.312):
+    //     must NOT overwrite the persisted model.
+    std::fs::write(ws.join("result_text.txt"), "Model 'nonexistent-xyz' not found").expect("reject text");
+    probe
+        .send_ok(
+            "POST",
+            &format!("/api/sessions/claude/{id}/message"),
+            json!({
+                "text": "/model nonexistent-xyz",
+                "model": "claude-sonnet-4-6",
+                "effort": "high",
+                "permission": "auto",
+            }),
+            200,
+        )
+        .await;
+    probe.wait_for_injection("claude", &id).await;
+    let after_reject = probe.get_json(&format!("/api/composer-prefs/claude/{id}")).await;
+    assert_eq!(
+        after_reject["model"].as_str(),
+        Some("claude-sonnet-4-6"),
+        "rejected /model must not overwrite stored model: {after_reject}"
+    );
+
+    // 2b. Confirmed `/model claude-haiku-4-5` returns `"Set model to `Haiku 4.5`
+    //     for this session only"` (matching real Claude 2.1.312) and immediately
+    //     exits (`exit_after_turn`). Also carry pre-switch UI dropdown fields
+    //     to verify `deliver_message` does not race and clobber the switch.
+    std::fs::write(
+        ws.join("result_text.txt"),
+        "Set model to `Haiku 4.5` for this session only",
+    )
+    .expect("confirm text");
     std::fs::write(ws.join("exit_after_turn"), b"").expect("exit_after_turn");
     probe
         .send_ok(
@@ -348,6 +426,13 @@ async fn more_than_300_sessions_does_not_lose_older_session_cold_resume_settings
         "oldest entry is outside the 300-item bulk window"
     );
 
+    // M3: Single-session GET still returns the older session's exact choice so
+    // the web composer never falls back to defaults and clobbers server state.
+    let single = probe.get_json(&format!("/api/composer-prefs/claude/{OLD_SESSION_ID}")).await;
+    assert_eq!(single["model"].as_str(), Some("claude-opus-4-6"));
+    assert_eq!(single["effort"].as_str(), Some("high"));
+    assert_eq!(single["permission"].as_str(), Some("auto"));
+
     // Cold resume of the oldest session still restores all three settings!
     let (status, sent) = probe
         .send_as_agent(
@@ -368,15 +453,14 @@ async fn more_than_300_sessions_does_not_lose_older_session_cold_resume_settings
     probe.stop().await;
 }
 
-/// 4. `@agentName` addressing works even after the Claude process exits (and
-///    its `<pid>.json` vanishes), and when cold `--resume` produces a new
-///    derived `<pid>.json` name, the canonical `agentName` stays stable while
-///    BOTH the original and newly derived names resolve to the session.
+/// 4. `@agentName` addressing across exit, cold resume, real `<dir>-<2hex>`
+///    collisions (H1), and spoofed `<pid>.json` registrations (M5).
 #[tokio::test]
 async fn agent_name_addressing_survives_process_exit_and_cold_resume_rotation() {
     let probe = Probe::start().await;
     let caller_dir = own_dir(&probe, "caller");
     let ws = own_dir(&probe, "named-ws");
+    let ws2 = own_dir(&probe, "named-ws-2");
     probe.seed_session(&probe.managed_root(), CALLER_ID, &caller_dir);
 
     // Start via UI (`POST /api/sessions/new`) so there is NO `agent-meta` row.
@@ -398,9 +482,42 @@ async fn agent_name_addressing_survives_process_exit_and_cold_resume_rotation() 
     probe.seed_session(&probe.managed_root(), &id, &ws);
     probe.wait_for_injection("claude", &id).await;
 
-    // Register a real live `<pid>.json` for the spawned fake `claude` process.
+    // M5: A spoofed `<pid>.json` written by an unrelated live process (this
+    // test process's PID, NOT matching `runs.cli_pid`) claiming another owned
+    // session must be ignored and NEVER persisted.
+    let victim_id = "dddddddd-7777-4777-8777-dddddddddddd";
+    let victim_ws = own_dir(&probe, "victim-ws");
+    probe.seed_session(&probe.managed_root(), victim_id, &victim_ws);
+    let spoof_reg = write_live_session_reg(
+        &probe.managed_root(),
+        std::process::id(),
+        victim_id,
+        &victim_ws,
+        "spoof-9a",
+    );
+    let (status, listed_spoof) = probe.get_as_agent(CALLER_ID, "/api/agents").await;
+    assert_eq!(status, 200, "{listed_spoof}");
+    let victim_row = listed_spoof["agents"]
+        .as_array()
+        .expect("agents")
+        .iter()
+        .find(|a| a["id"].as_str() == Some(victim_id))
+        .expect("victim listed");
+    assert_eq!(
+        victim_row["agentName"].as_str(),
+        None,
+        "unverified <pid>.json must not claim an owned session's agentName: {victim_row}"
+    );
+    let (spoof_status, _) = probe
+        .get_as_agent(CALLER_ID, "/api/agents/transcript?target=@spoof-9a")
+        .await;
+    assert_eq!(spoof_status, 404, "spoofed @name must not resolve");
+    let _ = std::fs::remove_file(&spoof_reg);
+
+    // Register a real live `<pid>.json` for the Droppen-spawned fake `claude`
+    // process (matching `runs.cli_pid` and start token) using realistic `<dir>-<2hex>`.
     let pid1 = read_pid(&ws);
-    let reg1 = write_live_session_reg(&probe.managed_root(), pid1, &id, &ws, "alpha-01");
+    let reg1 = write_live_session_reg(&probe.managed_root(), pid1, &id, &ws, "droppen-2b");
 
     let (status, listed) = probe.get_as_agent(CALLER_ID, "/api/agents").await;
     assert_eq!(status, 200, "{listed}");
@@ -410,7 +527,7 @@ async fn agent_name_addressing_survives_process_exit_and_cold_resume_rotation() 
         .iter()
         .find(|a| a["id"].as_str() == Some(id.as_str()))
         .expect("session listed");
-    assert_eq!(row["agentName"].as_str(), Some("alpha-01"));
+    assert_eq!(row["agentName"].as_str(), Some("droppen-2b"));
 
     // Terminate process 1 cleanly and remove its `<pid>.json` (simulating CLI exit).
     let _ = std::fs::remove_file(&reg1);
@@ -420,7 +537,7 @@ async fn agent_name_addressing_survives_process_exit_and_cold_resume_rotation() 
     }
     wait_resident_gone(&probe, &id).await;
 
-    // Process is gone: `list_agents` still exposes `alpha-01` and `@alpha-01`
+    // Process is gone: `list_agents` still exposes `droppen-2b` and `@droppen-2b`
     // cold-resumes the session!
     let (status, listed_cold) = probe.get_as_agent(CALLER_ID, "/api/agents").await;
     assert_eq!(status, 200, "{listed_cold}");
@@ -430,14 +547,14 @@ async fn agent_name_addressing_survives_process_exit_and_cold_resume_rotation() 
         .iter()
         .find(|a| a["id"].as_str() == Some(id.as_str()))
         .expect("cold session listed");
-    assert_eq!(cold_row["agentName"].as_str(), Some("alpha-01"));
+    assert_eq!(cold_row["agentName"].as_str(), Some("droppen-2b"));
 
     let (status, sent) = probe
         .send_as_agent(
             CALLER_ID,
             "POST",
             "/api/agents/send",
-            json!({ "target": "@alpha-01", "message": "wake by @name" }),
+            json!({ "target": "@droppen-2b", "message": "wake by @name" }),
         )
         .await;
     assert_eq!(status, 200, "{sent}");
@@ -449,10 +566,10 @@ async fn agent_name_addressing_survives_process_exit_and_cold_resume_rotation() 
     // Cold-resumed process writes a fresh `<pid2>.json` with a new derived name.
     let pid2 = read_pid(&ws);
     assert_ne!(pid1, pid2, "cold resume spawned a new process");
-    let _reg2 = write_live_session_reg(&probe.managed_root(), pid2, &id, &ws, "alpha-99");
+    let reg2 = write_live_session_reg(&probe.managed_root(), pid2, &id, &ws, "droppen-86");
 
-    // Canonical `agentName` remains `alpha-01` AND both `@alpha-01` and
-    // `@alpha-99` resolve to `claude/{id}`.
+    // Canonical `agentName` remains `droppen-2b` AND while alive both
+    // `@droppen-2b` (stable) and `@droppen-86` (live) resolve to `claude/{id}`.
     let (status, listed_resumed) = probe.get_as_agent(CALLER_ID, "/api/agents").await;
     assert_eq!(status, 200, "{listed_resumed}");
     let resumed_row = listed_resumed["agents"]
@@ -463,18 +580,85 @@ async fn agent_name_addressing_survives_process_exit_and_cold_resume_rotation() 
         .expect("resumed session listed");
     assert_eq!(
         resumed_row["agentName"].as_str(),
-        Some("alpha-01"),
+        Some("droppen-2b"),
         "canonical agentName must stay stable after cold resume"
     );
 
-    for target in ["@alpha-01", "@alpha-99"] {
+    for target in ["@droppen-2b", "@droppen-86"] {
         let (status, resp) = probe
             .get_as_agent(CALLER_ID, &format!("/api/agents/transcript?target={target}"))
             .await;
         assert_eq!(status, 200, "{target}: {resp}");
         assert_eq!(resp["id"].as_str(), Some(id.as_str()));
-        assert_eq!(resp["agentName"].as_str(), Some("alpha-01"));
+        assert_eq!(resp["agentName"].as_str(), Some("droppen-2b"));
     }
+
+    // Stop process 2 so `id` is offline again (`droppen-86` must NOT be hoarded).
+    let _ = std::fs::remove_file(&reg2);
+    // SAFETY: `pid2` is our own test fake-claude shell process spawned under `probe`.
+    unsafe {
+        libc::kill(pid2 as libc::pid_t, libc::SIGTERM);
+    }
+    wait_resident_gone(&probe, &id).await;
+    let (gone_status, _) = probe
+        .get_as_agent(CALLER_ID, "/api/agents/transcript?target=@droppen-86")
+        .await;
+    assert_eq!(gone_status, 404, "historical post-resume live name must not persist after exit");
+
+    // H1 collision: a second live session starts and happens to draw the same
+    // `<dir>-<2hex>` derived name `droppen-2b` while `id` is offline.
+    // The live holder MUST win (`@droppen-2b` -> `id2`, NO 409!) and receives
+    // a disambiguated canonical name so list display names never collide.
+    let created2 = probe
+        .send_ok(
+            "POST",
+            "/api/sessions/new",
+            json!({
+                "source": "claude",
+                "cwd": ws2.to_string_lossy(),
+                "text": "colliding derived name",
+                "permission": "auto",
+            }),
+            200,
+        )
+        .await;
+    let id2 = created2["id"].as_str().expect("id2").to_string();
+    probe.wait_for_spawn_number(&ws2, 1).await;
+    probe.seed_session(&probe.managed_root(), &id2, &ws2);
+    probe.wait_for_injection("claude", &id2).await;
+    let pid3 = read_pid(&ws2);
+    let reg3 = write_live_session_reg(&probe.managed_root(), pid3, &id2, &ws2, "droppen-2b");
+
+    let (status, live_hit) = probe
+        .get_as_agent(CALLER_ID, "/api/agents/transcript?target=@droppen-2b")
+        .await;
+    assert_eq!(status, 200, "live holder must win colliding @droppen-2b without 409: {live_hit}");
+    assert_eq!(live_hit["id"].as_str(), Some(id2.as_str()));
+    let id2_canonical = live_hit["agentName"].as_str().expect("id2 canonical").to_string();
+    assert!(
+        id2_canonical.starts_with("droppen-2b-") && id2_canonical != "droppen-2b",
+        "colliding second session gets disambiguated canonical name: {id2_canonical}"
+    );
+
+    // Once `id2` exits, `@droppen-2b` resolves back to `id` and `@<id2_canonical>`
+    // resolves cleanly to `id2`.
+    let _ = std::fs::remove_file(&reg3);
+    // SAFETY: `pid3` is our own test fake-claude shell process spawned under `probe`.
+    unsafe {
+        libc::kill(pid3 as libc::pid_t, libc::SIGTERM);
+    }
+    wait_resident_gone(&probe, &id2).await;
+
+    let (s1_status, s1_resp) = probe
+        .get_as_agent(CALLER_ID, "/api/agents/transcript?target=@droppen-2b")
+        .await;
+    assert_eq!(s1_status, 200, "{s1_resp}");
+    assert_eq!(s1_resp["id"].as_str(), Some(id.as_str()));
+    let (s2_status, s2_resp) = probe
+        .get_as_agent(CALLER_ID, &format!("/api/agents/transcript?target=@{id2_canonical}"))
+        .await;
+    assert_eq!(s2_status, 200, "{s2_resp}");
+    assert_eq!(s2_resp["id"].as_str(), Some(id2.as_str()));
 
     probe.stop().await;
 }
@@ -601,6 +785,322 @@ async fn real_server_fast_post_turn_exit_emits_only_turn_end_and_no_exit_receipt
     assert_eq!(resumed.flag("--permission-mode"), Some("auto"));
 
     server.kill();
+}
+
+/// 6. M1 upgrade backfill:
+///    - A pre-upgrade session whose resident is live (no `composer_prefs` row)
+///      backfills its `model`, `effort`, and safe `permission` from its live
+///      `Fingerprint` when a turn finishes, so cold `--resume` reproduces them.
+///    - An offline pre-upgrade session with no `composer_prefs` row backfills
+///      `model` from its transcript's last assistant message without storing any
+///      dangerous permission.
+#[tokio::test]
+async fn legacy_sessions_backfill_settings_from_live_fingerprint_and_transcript() {
+    let probe = Probe::start().await;
+    let caller_dir = own_dir(&probe, "caller");
+    let live_ws = own_dir(&probe, "legacy-live-ws");
+    let offline_ws = own_dir(&probe, "legacy-offline-ws");
+    probe.seed_session(&probe.managed_root(), CALLER_ID, &caller_dir);
+
+    // 6a. Live pre-upgrade session: start with opus/high/acceptEdits, then
+    //     delete its `composer_prefs` row (simulating pre-upgrade DB state
+    //     where only the live resident's `Fingerprint` held model/effort).
+    let created = probe
+        .send_ok(
+            "POST",
+            "/api/sessions/new",
+            json!({
+                "source": "claude",
+                "cwd": live_ws.to_string_lossy(),
+                "text": "initial legacy turn",
+                "model": "claude-opus-4-6",
+                "effort": "high",
+                "permission": "acceptEdits",
+            }),
+            200,
+        )
+        .await;
+    let live_id = created["id"].as_str().expect("live id").to_string();
+    probe.wait_for_spawn_number(&live_ws, 1).await;
+    probe.seed_session(&probe.managed_root(), &live_id, &live_ws);
+    probe.wait_for_injection("claude", &live_id).await;
+
+    // Delete the `composer_prefs` row to simulate pre-upgrade state.
+    droppen_instance::db::at(probe.config_db()).kv_remove(
+        droppen_instance::db::scope::COMPOSER,
+        &format!("claude/{live_id}"),
+    );
+    let empty = probe.get_json(&format!("/api/composer-prefs/claude/{live_id}")).await;
+    assert!(empty.get("model").is_none(), "pre-upgrade row cleared: {empty}");
+
+    // Run one flag-less bus turn and exit cleanly -> live fingerprint backfills
+    // `model`, `effort`, and safe `permission`.
+    std::fs::write(live_ws.join("exit_after_turn"), b"").expect("exit_after_turn");
+    let (status, sent) = probe
+        .send_as_agent(
+            CALLER_ID,
+            "POST",
+            "/api/agents/send",
+            json!({ "target": format!("claude/{live_id}"), "message": "turn while live" }),
+        )
+        .await;
+    assert_eq!(status, 200, "{sent}");
+    wait_resident_gone(&probe, &live_id).await;
+
+    let backfilled = probe.get_json(&format!("/api/composer-prefs/claude/{live_id}")).await;
+    assert_eq!(backfilled["model"].as_str(), Some("claude-opus-4-6"));
+    assert_eq!(backfilled["effort"].as_str(), Some("high"));
+    assert_eq!(backfilled["permission"].as_str(), Some("acceptEdits"));
+
+    // Cold resume via flag-less bus message now preserves all three!
+    let (status, sent2) = probe
+        .send_as_agent(
+            CALLER_ID,
+            "POST",
+            "/api/agents/send",
+            json!({ "target": format!("claude/{live_id}"), "message": "cold resume after backfill" }),
+        )
+        .await;
+    assert_eq!(status, 200, "{sent2}");
+    let resumed = probe.wait_for_spawn_number(&live_ws, 2).await;
+    assert_eq!(resumed.flag("--resume"), Some(live_id.as_str()));
+    assert_eq!(resumed.flag("--model"), Some("claude-opus-4-6"));
+    assert_eq!(resumed.flag("--effort"), Some("high"));
+    assert_eq!(resumed.flag("--permission-mode"), Some("acceptEdits"));
+    probe.wait_for_injection("claude", &live_id).await;
+
+    // 6b. Offline pre-upgrade session with NO `composer_prefs` row whose
+    //     transcript records assistant `message.model: "claude-sonnet-4-6"`.
+    let offline_id = "cccccccc-8888-4888-8888-cccccccccccc";
+    common::seed_transcript(
+        &probe.managed_root(),
+        "-legacy-offline-ws",
+        offline_id,
+        &[
+            json!({
+                "type": "user",
+                "cwd": offline_ws.to_string_lossy(),
+                "timestamp": "2026-12-03T10:00:00.000Z",
+                "message": {"role": "user", "content": "hi"},
+            }),
+            json!({
+                "type": "assistant",
+                "cwd": offline_ws.to_string_lossy(),
+                "timestamp": "2026-12-03T10:00:05.000Z",
+                "message": {
+                    "role": "assistant",
+                    "model": "claude-sonnet-4-6",
+                    "content": [{"type": "text", "text": "hello"}],
+                },
+            }),
+        ],
+    );
+    let (status, sent_off) = probe
+        .send_as_agent(
+            CALLER_ID,
+            "POST",
+            "/api/agents/send",
+            json!({ "target": format!("claude/{offline_id}"), "message": "wake offline legacy" }),
+        )
+        .await;
+    assert_eq!(status, 200, "{sent_off}");
+    let offline_spawn = probe.wait_for_spawn_number(&offline_ws, 1).await;
+    assert_eq!(offline_spawn.flag("--resume"), Some(offline_id));
+    assert_eq!(offline_spawn.flag("--model"), Some("claude-sonnet-4-6"));
+    assert_eq!(offline_spawn.flag("--permission-mode"), None, "must not invent a permission mode");
+    probe.wait_for_injection("claude", offline_id).await;
+
+    probe.stop().await;
+}
+
+/// 7. L10 scheduled task cold-resume E2E + M4 boot orphan pruning on a real
+///    standalone `droppen-server` binary.
+#[tokio::test]
+async fn real_server_schedule_cold_resume_and_boot_orphan_pruning() {
+    let home = tempfile::tempdir().expect("tempdir");
+    let probe = Probe::start_at(home.path()).await;
+    let caller_dir = own_dir(&probe, "caller");
+    let sched_ws = own_dir(&probe, "sched-ws");
+    let kept_ws = own_dir(&probe, "kept-ws");
+    let managed = probe.managed_root();
+    probe.seed_session(&managed, CALLER_ID, &caller_dir);
+    probe.seed_session(&managed, OLD_SESSION_ID, &kept_ws);
+
+    // Seed `defaults`, a real existing session, AND an orphan session (no
+    // transcript on disk) in both `scope::COMPOSER` and `scope::SESSION_AGENT_NAMES`.
+    let orphan_id = "deadbeef-0000-4000-8000-000000000000";
+    let config_db = droppen_instance::db::at(probe.config_db());
+    config_db.kv_set(
+        droppen_instance::db::scope::COMPOSER,
+        "defaults",
+        &json!({ "claude": { "model": "opus", "updatedAt": "2026-12-03T00:00:00.000Z" } }).to_string(),
+    );
+    config_db.kv_set(
+        droppen_instance::db::scope::COMPOSER,
+        &format!("claude/{OLD_SESSION_ID}"),
+        &json!({ "model": "claude-opus-4-6", "effort": "high", "permission": "auto", "updatedAt": "2026-12-03T00:00:00.000Z" }).to_string(),
+    );
+    config_db.kv_set(
+        droppen_instance::db::scope::COMPOSER,
+        &format!("claude/{orphan_id}"),
+        &json!({ "model": "haiku", "updatedAt": "2026-12-03T00:00:00.000Z" }).to_string(),
+    );
+    let instance_db_path = home
+        .path()
+        .join(".local/share/remote-hand/instances")
+        .join(DEFAULT_INSTANCE)
+        .join("state.db");
+    let paths = droppen_instance::paths::Paths::for_instance(home.path().to_path_buf(), DEFAULT_INSTANCE);
+    droppen_sessions::agent_names::observe(&paths, droppen_sessions::Source::Claude, OLD_SESSION_ID, "kept-1a");
+    droppen_sessions::agent_names::observe(&paths, droppen_sessions::Source::Claude, orphan_id, "orphan-9f");
+
+    let secret = probe.bus_secret().await;
+    probe.stop().await;
+
+    // Boot real standalone `droppen-server`: boot orphan pruning must drop
+    // `orphan_id` from BOTH tables while keeping `OLD_SESSION_ID` and `defaults`.
+    let server = common::spawn_server(home.path(), DEFAULT_INSTANCE, &[]).await;
+    common::wait_for("boot orphan pruning to finish", Duration::from_secs(15), || {
+        let cfg = droppen_instance::db::at(paths.config_db());
+        let inst = droppen_instance::db::at(paths.instance_db());
+        cfg.kv_get(droppen_instance::db::scope::COMPOSER, &format!("claude/{orphan_id}")).is_none()
+            && inst
+                .kv_get(
+                    droppen_instance::db::scope::SESSION_AGENT_NAMES,
+                    &format!("claude/{orphan_id}"),
+                )
+                .is_none()
+    })
+    .await;
+    let cfg = droppen_instance::db::at(paths.config_db());
+    assert!(
+        cfg.kv_get(droppen_instance::db::scope::COMPOSER, "defaults").is_some(),
+        "source defaults must survive boot orphan prune"
+    );
+    assert!(
+        cfg.kv_get(droppen_instance::db::scope::COMPOSER, &format!("claude/{OLD_SESSION_ID}")).is_some(),
+        "existing session's composer row must survive boot orphan prune"
+    );
+    assert!(
+        droppen_sessions::agent_names::get(&paths, droppen_sessions::Source::Claude, OLD_SESSION_ID).is_some(),
+        "existing session's agent name must survive boot orphan prune"
+    );
+
+    // L10: Create a scheduled task with explicit model/effort/permission, bring
+    // it due, let its first turn finish and exit cleanly, then cold-resume via
+    // agent bus and verify all three settings survive.
+    std::fs::write(sched_ws.join("exit_after_turn"), b"").expect("exit_after_turn");
+    let create_body = json!({
+        "name": "cold-resume-sched",
+        "source": "claude",
+        "expr": "* * * * *",
+        "cwd": sched_ws.to_string_lossy(),
+        "prompt": "scheduled tick",
+        "model": "claude-opus-4-6",
+        "effort": "high",
+        "permission": "auto",
+    })
+    .to_string();
+    let (status, raw) = http_plain_post(server.addr, "/api/scheduled-tasks", &create_body).await;
+    assert_eq!(status, 200, "create scheduled task: {raw}");
+
+    // Bring `nextRunAt` into the past so the runner fires immediately.
+    {
+        let conn = rusqlite::Connection::open(&instance_db_path).expect("open instance db");
+        let due = droppen_base::time::iso8601(std::time::SystemTime::now() - Duration::from_secs(1));
+        let rows: Vec<(i64, String)> = conn
+            .prepare("SELECT rowid, payload FROM scheduled_tasks")
+            .expect("query tasks")
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .expect("rows")
+            .collect::<Result<_, _>>()
+            .expect("collect");
+        assert!(!rows.is_empty());
+        for (rowid, payload) in rows {
+            let mut task: Value = serde_json::from_str(&payload).expect("task json");
+            task["nextRunAt"] = json!(due);
+            conn.execute(
+                "UPDATE scheduled_tasks SET payload = ?1 WHERE rowid = ?2",
+                rusqlite::params![task.to_string(), rowid],
+            )
+            .expect("update nextRunAt");
+        }
+    }
+
+    common::wait_for("scheduled task first spawn", Duration::from_secs(20), || {
+        support::call_count(&sched_ws) >= 1 && support::Spawn::read(&sched_ws).is_some()
+    })
+    .await;
+    let sched_first = support::Spawn::read(&sched_ws).expect("first scheduled spawn");
+    assert_eq!(sched_first.flag("--model"), Some("claude-opus-4-6"));
+    assert_eq!(sched_first.flag("--effort"), Some("high"));
+    assert_eq!(sched_first.flag("--permission-mode"), Some("auto"));
+    let sched_id = sched_first.flag("--session-id").expect("session id").to_string();
+    common::seed_transcript(
+        &managed,
+        "-sched-ws",
+        &sched_id,
+        &[json!({
+            "type": "user",
+            "cwd": sched_ws.to_string_lossy(),
+            "timestamp": "2026-12-03T10:00:00.000Z",
+            "message": {"role": "user", "content": "scheduled tick"},
+        })],
+    );
+    // Wait for first scheduled resident to exit cleanly (`exit_after_turn`).
+    let pid1 = read_pid(&sched_ws);
+    common::wait_for("scheduled resident exit", Duration::from_secs(15), || {
+        !droppen_base::procs::alive(pid1)
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+
+    // Cold-resume the scheduled session via agent bus (no flags): all three settings preserved!
+    let token = droppen_drive::agents::mint_token_with_secret(
+        &secret,
+        DEFAULT_INSTANCE,
+        droppen_sessions::Source::Claude,
+        CALLER_ID,
+    );
+    let send_body = json!({
+        "target": format!("claude/{sched_id}"),
+        "message": "cold resume scheduled session",
+    })
+    .to_string();
+    let (status, raw) = http_agent_post(server.addr, "/api/agents/send", &token, &send_body).await;
+    assert_eq!(status, 200, "cold resume scheduled: {raw}");
+    common::wait_for("scheduled session second spawn", Duration::from_secs(20), || {
+        support::call_count(&sched_ws) >= 2
+    })
+    .await;
+    let sched_second = support::Spawn::read(&sched_ws).expect("second scheduled spawn");
+    assert_eq!(sched_second.flag("--resume"), Some(sched_id.as_str()));
+    assert_eq!(sched_second.flag("--model"), Some("claude-opus-4-6"));
+    assert_eq!(sched_second.flag("--effort"), Some("high"));
+    assert_eq!(sched_second.flag("--permission-mode"), Some("auto"));
+
+    server.kill();
+}
+
+async fn http_plain_post(addr: std::net::SocketAddr, path: &str, body: &str) -> (u16, String) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let mut stream = tokio::net::TcpStream::connect(addr).await.expect("connect server");
+    let req = format!(
+        "POST {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    stream.write_all(req.as_bytes()).await.expect("write request");
+    let mut buf = Vec::new();
+    stream.read_to_end(&mut buf).await.expect("read response");
+    let raw = String::from_utf8_lossy(&buf);
+    let (head, body) = raw.split_once("\r\n\r\n").expect("http split");
+    let status = head
+        .lines()
+        .next()
+        .and_then(|l| l.split_whitespace().nth(1))
+        .and_then(|code| code.parse::<u16>().ok())
+        .expect("http status");
+    (status, body.to_string())
 }
 
 async fn http_agent_post(addr: std::net::SocketAddr, path: &str, token: &str, body: &str) -> (u16, String) {

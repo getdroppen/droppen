@@ -37,17 +37,28 @@ type Transport = import("../src/lib/transport/index.js").Transport;
 /** What the composer shows (and so sends), read off the hook the composer uses. */
 function Probe({ source, scope }: { source: Source; scope: string }) {
   const choice = useComposerChoice(source, scope, null, null);
-  return <output data-permission={choice.activePermission} />;
+  return (
+    <output
+      data-permission={choice.activePermission}
+      data-model={choice.activeModel.id}
+      data-effort={choice.activeEffort ?? ""}
+    />
+  );
 }
 
-/** A device whose composer-prefs answer is `server`, counting the reads. */
-function device(server: Doc, reads: string[]): Transport {
+/** A device whose composer-prefs answer is `server` (and optional per-session rows), counting the reads. */
+function device(server: Doc, reads: string[], singleRows?: Record<string, Record<string, string>>): Transport {
   return {
     fetch: async (request: Request) => {
       const url = new URL(request.url);
       if (url.pathname === "/api/composer-prefs") {
         reads.push(url.pathname);
         return Response.json(server);
+      }
+      if (singleRows && url.pathname.startsWith("/api/composer-prefs/")) {
+        const key = url.pathname.slice("/api/composer-prefs/".length);
+        reads.push(url.pathname);
+        return Response.json(singleRows[key] ?? {});
       }
       if (url.pathname === "/api/models") return Response.json({ models: [], source: "fallback" });
       return Response.json({ error: "not here" }, { status: 404 });
@@ -58,10 +69,16 @@ function device(server: Doc, reads: string[]): Transport {
 }
 
 /** Mount a probe over `cached` (what this page last knew) and the server's answer. */
-async function draw(source: Source, scope: string, cached: Doc, server: Doc) {
+async function draw(
+  source: Source,
+  scope: string,
+  cached: Doc,
+  server: Doc,
+  singleRows?: Record<string, Record<string, string>>,
+) {
   const reads: string[] = [];
   registry.setShell("local", LOCAL);
-  registry.openMachine(LOCAL, device(server, reads), {
+  registry.openMachine(LOCAL, device(server, reads, singleRows), {
     info: constantStore({ key: LOCAL, name: "studio", state: "online" as const, since: 0, canManage: true, live: "live" as const }),
     ensureLive: () => undefined,
     hold: () => () => undefined,
@@ -83,6 +100,8 @@ async function draw(source: Source, scope: string, cached: Doc, server: Doc) {
   });
   return {
     shown: () => domTree(container).first((node) => node.hasAttribute("data-permission"))?.getAttribute("data-permission"),
+    model: () => domTree(container).first((node) => node.hasAttribute("data-model"))?.getAttribute("data-model"),
+    effort: () => domTree(container).first((node) => node.hasAttribute("data-effort"))?.getAttribute("data-effort"),
     reads,
     root,
   };
@@ -117,5 +136,34 @@ test("opening a session a scheduled task started fetches the mode it recorded", 
   await until("the scheduled session's row", () => page.shown() === "bypass-all");
   assert.equal(page.shown(), "bypass-all");
   assert.ok(page.reads.length >= 1, "the scheduled session's row was asked for");
+  page.root.unmount();
+});
+
+test("a session outside the 300-entry bulk snapshot fetches its own row via GET /api/composer-prefs/{source}/{id}", async () => {
+  // The bulk snapshot omits `claude/older-301` (trimmed to newest 300), and
+  // the source defaults point elsewhere (`haiku` / `low` / `plan`). Without
+  // single-session lookup the composer would fall back to defaults and clobber
+  // the server row on the next send.
+  const bulk: Doc = {
+    defaults: { claude: { model: "haiku", effort: "low", permission: "plan" } },
+    sessions: {},
+  };
+  const singleRows = {
+    "claude/older-301": {
+      model: "opus",
+      effort: "high",
+      permission: "acceptEdits",
+      updatedAt: "2026-01-01T00:00:00.000Z",
+    },
+  };
+  const page = await draw("claude", "older-301", bulk, bulk, singleRows);
+  await until("the single-session row to populate model/effort/permission", () => page.model() === "opus");
+  assert.equal(page.model(), "opus", "must load the older session's stored model, not source default");
+  assert.equal(page.effort(), "high", "must load the older session's stored effort, not source default");
+  assert.equal(page.shown(), "acceptEdits", "must load the older session's stored permission");
+  assert.ok(
+    page.reads.includes("/api/composer-prefs/claude/older-301"),
+    `expected per-session GET, got ${JSON.stringify(page.reads)}`,
+  );
   page.root.unmount();
 });

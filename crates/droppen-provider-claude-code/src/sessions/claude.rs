@@ -100,6 +100,9 @@ impl FinishExt for [SessionSummary] {
         }
         let live = live_claude_sessions(paths).await;
         let titles = droppen_sessions::custom_titles(paths, Source::Claude).await;
+        mark_owned(paths, self).await;
+        let verified_runs = verified_claude_runs(paths);
+        let db = droppen_instance::db::at(paths.instance_db());
         for summary in self.iter_mut() {
             let cli = live.get(&summary.id);
             if cli.is_some() {
@@ -107,24 +110,99 @@ impl FinishExt for [SessionSummary] {
                 (summary.status, summary.asking) = (activity.status, activity.asking);
             }
             // Set on every row, live or not, so a name never outlives the
-            // registration it was read from.
-            summary.agent_name = cli.and_then(|cli| cli.name.clone());
+            // registration it was read from. For owned sessions, only trust a
+            // `<pid>.json` registration whose pid and start token match a live
+            // Droppen-spawned resident in `runs` — blocking shell-capable
+            // sessions from spoofing or squatting another session's `@name`.
+            let trusted_name = match summary.scope {
+                SessionScope::Owned => cli
+                    .filter(|cli| is_verified_resident(cli, verified_runs.get(&summary.id)))
+                    .and_then(|cli| cli.name.clone()),
+                SessionScope::External => cli.and_then(|cli| cli.name.clone()),
+            };
+            summary.agent_name = trusted_name.clone();
+            if summary.scope == SessionScope::Owned {
+                if let Some(name) = trusted_name.as_deref() {
+                    let seed = legacy_agent_meta_name(&db, &summary.id);
+                    droppen_sessions::agent_names::observe_with_seed(
+                        paths,
+                        Source::Claude,
+                        &summary.id,
+                        name,
+                        seed.as_deref(),
+                    );
+                }
+            }
             if let Some(custom) = titles.get(&summary.id) {
                 summary.title = custom.clone();
             }
         }
-        mark_owned(paths, self).await;
-        // Record every live CLI peer name observed on an owned session so
-        // `@agentName` addressing remains stable after the process exits or
-        // cold-resumes under a fresh `<pid>.json` name.
-        for summary in self.iter() {
-            if summary.scope == SessionScope::Owned {
-                if let Some(name) = summary.agent_name.as_deref() {
-                    droppen_sessions::agent_names::observe(paths, Source::Claude, &summary.id, name);
-                }
-            }
-        }
     }
+}
+
+/// Live Claude resident `(cli_pid, pid_token)` entries recorded by Droppen in
+/// this instance's `runs` journal, keyed by `session_id` (newest row wins).
+fn verified_claude_runs(paths: &Paths) -> HashMap<String, (u32, Option<String>)> {
+    let db = droppen_instance::db::at(paths.instance_db());
+    db.read(|conn| {
+        let mut stmt = conn.prepare("SELECT payload FROM runs ORDER BY ordinal")?;
+        let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
+        let mut out = HashMap::new();
+        for json in rows.flatten() {
+            let Ok(value) = serde_json::from_str::<Value>(&json) else {
+                continue;
+            };
+            if value.get("source").and_then(Value::as_str) != Some(Source::Claude.as_str()) {
+                continue;
+            }
+            let Some(session_id) = value.get("session_id").and_then(Value::as_str) else {
+                continue;
+            };
+            let Some(cli_pid) = value
+                .get("cli_pid")
+                .and_then(Value::as_u64)
+                .and_then(|pid| u32::try_from(pid).ok())
+                .filter(|&pid| pid > 0)
+            else {
+                continue;
+            };
+            let pid_token = value.get("pid_token").and_then(Value::as_str).map(str::to_owned);
+            out.insert(session_id.to_string(), (cli_pid, pid_token));
+        }
+        Ok(out)
+    })
+    .unwrap_or_default()
+}
+
+/// Whether `cli`'s `<pid>.json` registration came from the exact live process
+/// Droppen spawned for this session (matching both PID and kernel start token).
+fn is_verified_resident(cli: &LiveClaude, run: Option<&(u32, Option<String>)>) -> bool {
+    let Some((cli_pid, pid_token)) = run else {
+        return false;
+    };
+    if !cli.filename_matches_pid || cli.pid != *cli_pid {
+        return false;
+    }
+    match (pid_token.as_deref(), droppen_base::procs::start_token(cli.pid)) {
+        (Some(recorded), Some(current)) => recorded == current,
+        // Platforms without a process start token fall back to PID liveness.
+        (None, None) => droppen_base::procs::alive(cli.pid),
+        // Missing token on a platform that supports start tokens cannot verify identity.
+        _ => false,
+    }
+}
+
+/// Pre-upgrade `agent-meta.agent_name` seed for an owned Claude session, if any.
+fn legacy_agent_meta_name(db: &droppen_instance::db::Db, id: &str) -> Option<String> {
+    let key = droppen_sessions::reference::local_key(Source::Claude, id);
+    let raw = db.kv_get(droppen_instance::db::scope::AGENT_META, &key)?;
+    let value = serde_json::from_str::<Value>(&raw).ok()?;
+    value
+        .get("agentName")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|name| droppen_sessions::agent_names::is_valid_agent_name(name))
+        .map(str::to_owned)
 }
 
 /// How many transcripts the in-memory tier holds before it is emptied.
@@ -326,6 +404,12 @@ pub async fn summarize_file(file_path: &Path, id: &str, root: ClaudeRoot) -> std
 /// `sessions/<pid>.json` describes it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LiveClaude {
+    /// The OS pid recorded in the registration file (`<pid>.json`).
+    pub pid: u32,
+    /// Whether the registration file's basename was `<pid>.json` matching `pid`.
+    /// Required before trusting the registration as a Droppen-spawned resident's
+    /// `@agentName`, while liveness checks still tolerate non-numeric filenames.
+    filename_matches_pid: bool,
     /// The name other agent sessions message it by (`ListAgents`,
     /// `SendMessage`), when the registration has one.
     ///
@@ -378,16 +462,19 @@ async fn collect_live(dir: &Path, out: &mut HashMap<String, LiveClaude>) {
         return;
     };
     while let Ok(Some(entry)) = entries.next_entry().await {
-        if !entry.file_name().to_string_lossy().ends_with(".json") {
+        let file_name = entry.file_name();
+        let Some(stem) = file_name.to_str().and_then(|s| s.strip_suffix(".json")) else {
             continue;
-        }
+        };
+        let file_pid = stem.parse::<u32>().ok();
         // Stale or unreadable registration: skip it.
         let Ok(raw) = tokio::fs::read_to_string(entry.path()).await else {
             continue;
         };
-        let Some((session_id, cli)) = live_registration(&raw) else {
+        let Some((session_id, mut cli)) = live_registration(&raw) else {
             continue;
         };
+        cli.filename_matches_pid = file_pid == Some(cli.pid);
         // Two live CLIs on one session is one resuming what the other has
         // not let go of yet; the one that started last is the one answering.
         match out.get(&session_id) {
@@ -430,9 +517,17 @@ fn live_registration(raw: &str) -> Option<(String, LiveClaude)> {
         .get("name")
         .and_then(Value::as_str)
         .map(str::trim)
-        .filter(|name| !name.is_empty())
+        .filter(|name| droppen_sessions::agent_names::is_valid_agent_name(name))
         .map(str::to_owned);
-    Some((session_id.to_string(), LiveClaude { name, started_at_ms }))
+    Some((
+        session_id.to_string(),
+        LiveClaude {
+            pid,
+            filename_matches_pid: true,
+            name,
+            started_at_ms,
+        },
+    ))
 }
 
 /// A registration's `startedAt` as milliseconds since the epoch, or 0 when it
@@ -1733,6 +1828,30 @@ mod tests {
         )
         .expect("transcript");
         let me = std::process::id();
+        // Record a Droppen-spawned `runs` row for `me` so owned-session name
+        // verification trusts this test process's `<pid>.json` registration.
+        let record_run = |pid: u32, token: Option<String>| {
+            let db = droppen_instance::db::at(paths.instance_db());
+            let payload = serde_json::json!({
+                "run_id": format!("run-{pid}"),
+                "source": "claude",
+                "session_id": id,
+                "cli_pid": pid,
+                "started_at": "2026-10-10T00:00:00.000Z",
+                "pid_token": token,
+                "resident": true,
+            })
+            .to_string();
+            db.commit("test run", |tx| {
+                tx.execute("DELETE FROM runs", ())?;
+                tx.execute(
+                    "INSERT INTO runs (run_id, session_id, ordinal, payload) VALUES (?1, ?2, 1, ?3)",
+                    (format!("run-{pid}"), id, payload.as_str()),
+                )?;
+                Ok(())
+            });
+        };
+        record_run(me, droppen_base::procs::start_token(me));
         let read = || async {
             let row = load_claude_summary(&paths, id).await.expect("the row");
             let listed = list_claude_sessions(&paths, &BTreeMap::new()).await.into_iter().find(|row| row.id == id).expect("listed");
@@ -1798,6 +1917,109 @@ mod tests {
         register(&paths, ClaudeRoot::Local, dead, id, now_ms(), Some("droppen-e1"));
         let gone = read().await;
         assert_eq!((gone.agent_name, gone.status), (None, SessionStatus::Idle), "a dead CLI answers to nothing");
+    }
+
+    /// M5: An owned session rejects any `<pid>.json` whose PID or start token
+    /// does not match a Droppen-spawned resident in `runs` (or whose filename
+    /// or name charset is invalid), and never persists it to `agent_names`.
+    #[tokio::test]
+    async fn spoofed_or_unverified_pid_registration_is_never_trusted_or_persisted() {
+        let _guard = droppen_sessions::index::exclusive().await;
+        let home = tempfile::tempdir().expect("tempdir");
+        let paths = Paths::for_instance(home.path().to_path_buf(), "alice");
+        let id = "9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d";
+        let project = claude_roots::ClaudeRoots::of(&paths).projects_dir(ClaudeRoot::Managed).join("-w");
+        std::fs::create_dir_all(&project).expect("project dir");
+        std::fs::write(
+            project.join(format!("{id}.jsonl")),
+            "{\"type\":\"user\",\"cwd\":\"/w\",\"message\":{\"role\":\"user\",\"content\":\"hello\"}}\n",
+        )
+        .expect("transcript");
+        let me = std::process::id();
+
+        // 1. No `runs` entry at all: live file cannot claim or persist a name.
+        register(&paths, ClaudeRoot::Managed, me, id, now_ms(), Some("spoof-01"));
+        let unverified = load_claude_summary(&paths, id).await.expect("row");
+        assert_eq!(unverified.agent_name, None, "unverified <pid>.json must not set owned agent_name");
+        assert_eq!(
+            droppen_sessions::agent_names::get(&paths, Source::Claude, id),
+            None,
+            "unverified <pid>.json must never persist into agent_names"
+        );
+
+        // 2. `runs` row exists for the session, but with a mismatched `pid_token`.
+        let db = droppen_instance::db::at(paths.instance_db());
+        let bad_token = serde_json::json!({
+            "run_id": "run-wrong-token",
+            "source": "claude",
+            "session_id": id,
+            "cli_pid": me,
+            "started_at": "2026-10-10T00:00:00.000Z",
+            "pid_token": "0.000000-wrong",
+            "resident": true,
+        })
+        .to_string();
+        db.commit("wrong token", |tx| {
+            tx.execute(
+                "INSERT INTO runs (run_id, session_id, ordinal, payload) VALUES ('run-wrong-token', ?1, 1, ?2)",
+                (id, bad_token.as_str()),
+            )?;
+            Ok(())
+        });
+        let wrong_token = load_claude_summary(&paths, id).await.expect("row");
+        assert_eq!(wrong_token.agent_name, None, "mismatched start token must be rejected");
+        assert_eq!(droppen_sessions::agent_names::get(&paths, Source::Claude, id), None);
+
+        // 3. `runs` row matches PID + start token, but filename doesn't match PID.
+        let good_token = serde_json::json!({
+            "run_id": "run-good",
+            "source": "claude",
+            "session_id": id,
+            "cli_pid": me,
+            "started_at": "2026-10-10T00:00:00.000Z",
+            "pid_token": droppen_base::procs::start_token(me),
+            "resident": true,
+        })
+        .to_string();
+        db.commit("good token", |tx| {
+            tx.execute("DELETE FROM runs", ())?;
+            tx.execute(
+                "INSERT INTO runs (run_id, session_id, ordinal, payload) VALUES ('run-good', ?1, 1, ?2)",
+                (id, good_token.as_str()),
+            )?;
+            Ok(())
+        });
+        let live_dir = claude_roots::ClaudeRoots::of(&paths).live_dir(ClaudeRoot::Managed);
+        let _ = std::fs::remove_file(live_dir.join(format!("{me}.json")));
+        std::fs::write(
+            live_dir.join("999999.json"),
+            serde_json::json!({
+                "pid": me,
+                "sessionId": id,
+                "cwd": "/w",
+                "startedAt": now_ms(),
+                "name": "wrong-filename",
+            })
+            .to_string(),
+        )
+        .expect("wrong filename reg");
+        assert_eq!(load_claude_summary(&paths, id).await.expect("row").agent_name, None);
+        let _ = std::fs::remove_file(live_dir.join("999999.json"));
+
+        // 4. Verified PID + start token + valid filename + invalid charset -> rejected.
+        register(&paths, ClaudeRoot::Managed, me, id, now_ms(), Some("bad/name\ninject"));
+        assert_eq!(load_claude_summary(&paths, id).await.expect("row").agent_name, None);
+        assert_eq!(droppen_sessions::agent_names::get(&paths, Source::Claude, id), None);
+
+        // 5. Verified PID + start token + valid name -> trusted and persisted.
+        register(&paths, ClaudeRoot::Managed, me, id, now_ms(), Some("droppen-4a"));
+        let verified = load_claude_summary(&paths, id).await.expect("row");
+        assert_eq!(verified.agent_name.as_deref(), Some("droppen-4a"));
+        assert_eq!(
+            droppen_sessions::agent_names::get(&paths, Source::Claude, id)
+                .and_then(|s| s.primary),
+            Some("droppen-4a".to_string())
+        );
     }
 
     /// Two live CLIs on one session — a resume racing the process it replaces —

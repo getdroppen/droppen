@@ -334,25 +334,42 @@ impl Driver {
         let slash_model = self.pending_slash_model.take();
         self.close_turn(&turn, outcome, error);
         if ended_normally {
-            if let Some(model) = slash_model {
-                let mut changed = false;
-                if let Some(live) = self.live.as_mut() {
-                    if live.model.as_deref() != Some(model.as_str()) {
-                        if live.resolved.as_deref() != Some(model.as_str()) {
-                            live.resolved = None;
+            if let Some(pending) = slash_model {
+                if !pending.awaiting_init {
+                    if slash_model_confirmed(detail) {
+                        let mut changed = false;
+                        if let Some(live) = self.live.as_mut() {
+                            if live.model.as_deref() != Some(pending.target.as_str()) {
+                                if live.resolved.as_deref() != Some(pending.target.as_str()) {
+                                    live.resolved = None;
+                                }
+                                live.model = Some(pending.target.clone());
+                                changed = true;
+                            }
                         }
-                        live.model = Some(model.clone());
-                        changed = true;
+                        if changed {
+                            self.publish();
+                            self.note_fingerprint();
+                        }
+                        if let Some(picks) = self.runs.host.picks.get() {
+                            picks.model_switched(Source::Claude, &self.id, &pending.target);
+                        }
+                    } else {
+                        // Claude CLI returns `subtype: "success", is_error: false`
+                        // even when `/model <name>` is rejected ("Model '...' not found"
+                        // / "Unable to validate model: …"). Do not mutate `live` or
+                        // persist without CLI confirmation; wait only for the next
+                        // turn's `system:init` in case a CLI version changed wording.
+                        self.pending_slash_model = Some(PendingSlashModel {
+                            target: pending.target,
+                            awaiting_init: true,
+                        });
                     }
                 }
-                if changed {
-                    self.publish();
-                    self.note_fingerprint();
-                }
-                if let Some(picks) = self.runs.host.picks.get() {
-                    picks.model_switched(Source::Claude, &self.id, &model);
-                }
             }
+            // Backfill missing stored settings for pre-upgrade sessions after
+            // each clean turn.
+            self.backfill_live_picks();
         }
         // A limit on the session's own turn is where the queue used to be fed,
         // message after message, to the account that had just refused. Now the
@@ -367,6 +384,28 @@ impl Driver {
         }
         self.pump().await;
     }
+}
+
+/// Whether a Claude Code `/model` turn's `result` text confirms the switch.
+///
+/// Verified against real Claude Code 2.1.312 under `--input-format stream-json`:
+/// both accepted switches (`"Set model to `Sonnet 5.5` for this session only"`)
+/// and rejections (`"Model '...' not found"`, `"Unable to validate model: …"`,
+/// `"Current model: …"`) emit `subtype: "success", is_error: false`. Only a
+/// `"Set model to …"` result proves the CLI accepted the switch.
+fn slash_model_confirmed(detail: Option<&str>) -> bool {
+    let Some(text) = detail.map(str::trim) else {
+        return false;
+    };
+    let stripped = text
+        .strip_prefix("<local-command-stdout>")
+        .and_then(|rest| rest.strip_suffix("</local-command-stdout>"))
+        .map(str::trim)
+        .unwrap_or(text);
+    stripped.starts_with("Set model to ")
+}
+
+impl Driver {
 
     // ------------------------------------------------------------ rotation
 

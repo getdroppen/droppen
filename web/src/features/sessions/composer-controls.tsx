@@ -543,9 +543,20 @@ export function useComposerChoice(
             : doc.sessions,
         };
       });
+      if (scope) {
+        queryClient.setQueryData<ComposerChoice>(mq(machine, "composer-prefs-session", source, scope), (old) => ({
+          ...old,
+          ...stamped,
+        }));
+      }
     },
     onSuccess: (doc) => {
-      if (doc) queryClient.setQueryData(mq(machine, "composer-prefs"), doc);
+      if (doc) {
+        queryClient.setQueryData(mq(machine, "composer-prefs"), doc);
+        if (scope && prefsKey && doc.sessions[prefsKey]) {
+          queryClient.setQueryData(mq(machine, "composer-prefs-session", source, scope), doc.sessions[prefsKey]);
+        }
+      }
     },
   });
 
@@ -554,17 +565,36 @@ export function useComposerChoice(
     readMachineItem(localStorage, machine, `composer.${field}.${source}${scope ? `.${scope}` : ""}`) ?? undefined;
   const legacy = (field: "model" | "effort" | "permission"): string | undefined =>
     legacyScoped(field) ?? readMachineItem(localStorage, machine, `composer.${field}.${source}`) ?? undefined;
-  const entry = prefsKey ? prefs?.sessions[prefsKey] : undefined;
+  const bulkEntry = prefsKey ? prefs?.sessions[prefsKey] : undefined;
   const sourceDefault = prefs?.defaults[source];
-  // The server writes a session's row when it starts that session with a
-  // permission (the new-session route) or when a scheduled task starts it.
-  // This cache can predate either: the new-session pick just refreshed the
-  // defaults, and a scheduled session was never on this page before. Ask once
-  // per session for the row this cache does not have — otherwise a start in
-  // bypass would show, and send, the safe default on its second message.
-  // Guarded by the session key rather than by `updatedAt`, because the fresh
-  // default-updating write is exactly the case that must not suppress it.
-  const askedForSession = useRef<string | null>(null);
+  // The bulk `GET /api/composer-prefs` snapshot is capped at the newest 300
+  // sessions and can also predate a freshly started/scheduled session's row.
+  // When this session is absent from the bulk cache, fetch its single row
+  // directly from `GET /api/composer-prefs/{source}/{id}` so older sessions
+  // (>300) still display and send their persisted model/effort/permission
+  // instead of falling back to defaults and overwriting server state.
+  // Falls back to refetching the bulk snapshot if talking to an older server
+  // without the single-session GET endpoint.
+  const { data: singleEntry, refetch: refetchSingleEntry } = useQuery({
+    queryKey: mq(machine, "composer-prefs-session", source, scope ?? ""),
+    queryFn: async (): Promise<ComposerChoice> => {
+      const res = await api.GET("/api/composer-prefs/{source}/{id}", {
+        params: { path: { source, id: scope! } },
+      });
+      if (res.data) {
+        return res.data;
+      }
+      const bulk = (await api.GET("/api/composer-prefs")).data;
+      if (bulk) {
+        queryClient.setQueryData(mq(machine, "composer-prefs"), bulk);
+        return prefsKey ? (bulk.sessions[prefsKey] ?? {}) : {};
+      }
+      return {};
+    },
+    enabled: !!scope && prefs !== undefined && bulkEntry === undefined,
+    staleTime: 5 * 60_000,
+  });
+  const entry = bulkEntry ?? singleEntry;
   // Turbo, as the session's process runs it when one does; else as the
   // transcript last said.
   const turboOn = liveTurbo ? liveTurbo.on : cliChoice?.permission === TURBO_PERMISSION;
@@ -572,15 +602,12 @@ export function useComposerChoice(
   // pick back to the mode it runs in, which this cache has not seen yet.
   const turboFellBack = !!scope && liveTurbo?.unavailable === true;
   useEffect(() => {
-    if (turboFellBack) void refetchPrefs();
-  }, [turboFellBack, refetchPrefs]);
+    if (!turboFellBack) return;
+    void refetchPrefs();
+    if (bulkEntry === undefined) void refetchSingleEntry();
+  }, [turboFellBack, bulkEntry, refetchPrefs, refetchSingleEntry]);
   // Turbo picked on the new-session screen (no `scope`): this screen's own.
   const [turboHere, setTurboHere] = useState(false);
-  useEffect(() => {
-    if (!prefsKey || prefs === undefined || entry !== undefined || askedForSession.current === prefsKey) return;
-    askedForSession.current = prefsKey;
-    void refetchPrefs();
-  }, [prefsKey, prefs, entry, refetchPrefs]);
   const cliIsFresher = !!cliChoice?.at && (!entry?.updatedAt || cliChoice.at > entry.updatedAt);
   const pick = (field: "model" | "effort"): string | undefined => {
     const actual = cliChoice?.[field] ?? null;

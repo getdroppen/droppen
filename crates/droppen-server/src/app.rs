@@ -444,6 +444,10 @@ impl RemoteHandApp {
                         "re-adopted surviving agent runs"
                     );
                 }
+                // After `adopt_all` so live residents are visible: drop
+                // per-session `composer_prefs` and `agent_names` rows whose
+                // transcripts no longer exist on disk.
+                state.drive.prune_orphaned_session_metadata().await;
                 let adopted = state.apps.readopt_all().await;
                 if adopted > 0 {
                     tracing::info!(adopted, "re-adopted surviving apps");
