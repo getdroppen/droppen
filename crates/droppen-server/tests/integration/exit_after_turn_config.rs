@@ -801,6 +801,45 @@ async fn real_server_codex_idle_exit_cold_resume_zero_exit_receipts_and_ui_idle(
             .is_some_and(|arr| arr.iter().any(|n| n.as_str().is_some_and(|s| s.contains("xhigh")))),
         "M4: skipped Codex effort must surface in GET /api/sessions/codex/{{id}} notices: {codex_detail}"
     );
+    // N6: stale `xhigh` effort was automatically cleared from stored picks on skip
+    // (preserving `model` and `permission`), and saving a valid pick clears notices immediately.
+    let (st, prefs_after_skip) = http_json(
+        server.addr,
+        "GET",
+        &format!("/api/composer-prefs/codex/{session_id}"),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(st, 200);
+    assert!(
+        prefs_after_skip["effort"].is_null(),
+        "N6: skipped stale effort must be cleared from composer-prefs so it does not repeat: {prefs_after_skip}"
+    );
+    assert_eq!(prefs_after_skip["model"], "gpt-5.4", "N6: valid model must remain stored: {prefs_after_skip}");
+    let (st, _) = http_json(
+        server.addr,
+        "PUT",
+        &format!("/api/composer-prefs/codex/{session_id}"),
+        None,
+        Some(&json!({ "effort": "medium" })),
+    )
+    .await;
+    assert_eq!(st, 200);
+    let (st, detail_after_save) = http_json(
+        server.addr,
+        "GET",
+        &format!("/api/sessions/codex/{session_id}"),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(st, 200);
+    assert_eq!(
+        detail_after_save["notices"],
+        json!([]),
+        "N6: valid composer-prefs save must clear session notices immediately: {detail_after_save}"
+    );
 
     server.kill();
 }
@@ -1481,7 +1520,56 @@ async fn real_server_dangerous_mode_guardrails_manual_off_archive_and_removed_mo
     assert!(claude_argvs[1].contains("bypassPermissions"), "explicit pick must restore: {claude_argvs:?}");
     common::wait_for("claude pid 2 exits", Duration::from_secs(12), || !droppen_base::procs::alive(cpid2)).await;
 
-    // Archive -> unarchive -> stored permission is cleared and cold resume does NOT pass `bypassPermissions`!
+    // N7 (5a manual-off): switching Claude to `default` stops restoring `bypassPermissions`.
+    assert_eq!(
+        http_json(
+            server.addr,
+            "PUT",
+            &format!("/api/composer-prefs/claude/{claude_id}"),
+            None,
+            Some(&json!({ "permission": "default" })),
+        )
+        .await
+        .0,
+        200
+    );
+    assert_eq!(
+        http_json(
+            server.addr,
+            "POST",
+            &format!("/api/sessions/claude/{claude_id}/message"),
+            None,
+            Some(&json!({ "text": "claude manual-off turn 3" })),
+        )
+        .await
+        .0,
+        200
+    );
+    common::wait_for("claude spawn 3 (manual-off)", Duration::from_secs(10), || {
+        std::fs::read_to_string(claude_ws.join("argv.txt")).unwrap_or_default().lines().count() >= 3
+    })
+    .await;
+    let cpid3_manual = read_u32(&claude_ws.join("pid.txt"));
+    let claude_argvs: Vec<String> = std::fs::read_to_string(claude_ws.join("argv.txt")).unwrap().lines().map(str::to_owned).collect();
+    assert!(
+        !claude_argvs[2].contains("bypassPermissions"),
+        "N7: manual-off Claude cold resume must NOT restore bypassPermissions: {claude_argvs:?}"
+    );
+    common::wait_for("claude pid 3 exits", Duration::from_secs(12), || !droppen_base::procs::alive(cpid3_manual)).await;
+
+    // Re-pick `bypassPermissions`, then archive -> unarchive -> stored permission is cleared and cold resume does NOT pass `bypassPermissions`!
+    assert_eq!(
+        http_json(
+            server.addr,
+            "PUT",
+            &format!("/api/composer-prefs/claude/{claude_id}"),
+            None,
+            Some(&json!({ "permission": "bypassPermissions" })),
+        )
+        .await
+        .0,
+        200
+    );
     assert_eq!(http_json(server.addr, "POST", &format!("/api/sessions/claude/{claude_id}/archive"), None, None).await.0, 200);
     let (_, claude_after_arch) = http_json(server.addr, "GET", &format!("/api/composer-prefs/claude/{claude_id}"), None, None).await;
     assert!(claude_after_arch["permission"].is_null(), "archiving Claude must clear stored permission: {claude_after_arch}");
@@ -1500,19 +1588,19 @@ async fn real_server_dangerous_mode_guardrails_manual_off_archive_and_removed_mo
             "POST",
             &format!("/api/sessions/claude/{claude_id}/message"),
             None,
-            Some(&json!({ "text": "claude post-archive turn 3" })),
+            Some(&json!({ "text": "claude post-archive turn 4" })),
         )
         .await
         .0,
         200
     );
-    common::wait_for("claude spawn 3", Duration::from_secs(10), || {
-        std::fs::read_to_string(claude_ws.join("argv.txt")).unwrap_or_default().lines().count() >= 3
+    common::wait_for("claude spawn 4 (post-archive)", Duration::from_secs(10), || {
+        std::fs::read_to_string(claude_ws.join("argv.txt")).unwrap_or_default().lines().count() >= 4
     })
     .await;
     let claude_argvs: Vec<String> = std::fs::read_to_string(claude_ws.join("argv.txt")).unwrap().lines().map(str::to_owned).collect();
     assert!(
-        !claude_argvs[2].contains("bypassPermissions"),
+        !claude_argvs[3].contains("bypassPermissions"),
         "post-archive Claude cold resume must NOT restore bypassPermissions: {claude_argvs:?}"
     );
 
@@ -1768,8 +1856,80 @@ async fn real_server_dangerous_mode_guardrails_manual_off_archive_and_removed_mo
     })
     .await;
 
-    // Guardrail ④: pick `yolo` again, then reconfigure agent so it NO LONGER offers `yolo`.
-    // Cold resume must skip `yolo` AND emit a visible system notice in transcript items!
+    // N7 (5c archive -> unarchive): pick `yolo`, archive, unarchive -> stored `yolo` is cleared and cold resume does NOT restore `yolo`!
+    assert_eq!(
+        http_json(
+            server.addr,
+            "PUT",
+            &format!("/api/composer-prefs/acp/{acp_id}"),
+            None,
+            Some(&json!({ "permission": "yolo" })),
+        )
+        .await
+        .0,
+        200
+    );
+    let (arch_st, arch_body) = http_json(server.addr, "POST", &format!("/api/sessions/acp/{acp_id}/archive"), None, None).await;
+    assert_eq!(arch_st, 200, "N7: archive acp yolo: {arch_body}");
+    let (_, acp_after_arch) = http_json(server.addr, "GET", &format!("/api/composer-prefs/acp/{acp_id}"), None, None).await;
+    assert!(acp_after_arch["permission"].is_null(), "N7: archiving ACP must clear stored yolo: {acp_after_arch}");
+    let (st, unarch) = http_json(
+        server.addr,
+        "POST",
+        "/api/agents/sessions/unarchive",
+        Some(&token),
+        Some(&json!({ "target": format!("acp/{acp_id}") })),
+    )
+    .await;
+    assert_eq!(st, 200, "N7: unarchive acp: {unarch}");
+    let calls_before_unarch = std::fs::read_to_string(acp_ws.join("agent-calls.jsonl")).unwrap_or_default().lines().count();
+    assert_eq!(
+        http_json(
+            server.addr,
+            "POST",
+            &format!("/api/sessions/acp/{acp_id}/message"),
+            None,
+            Some(&json!({ "text": "acp post-archive turn 3" })),
+        )
+        .await
+        .0,
+        200
+    );
+    common::wait_for("acp post-archive turn 3 done", Duration::from_secs(10), || {
+        std::fs::read_to_string(acp_ws.join("agent-calls.jsonl"))
+            .unwrap_or_default()
+            .lines()
+            .filter(|l| l.contains("\"session/prompt\""))
+            .count()
+            >= 3
+    })
+    .await;
+    let post_unarch_calls: Vec<Value> = std::fs::read_to_string(acp_ws.join("agent-calls.jsonl"))
+        .unwrap()
+        .lines()
+        .skip(calls_before_unarch)
+        .filter_map(|l| serde_json::from_str(l).ok())
+        .collect();
+    assert!(
+        !post_unarch_calls.iter().any(|c| c["params"]["value"] == "yolo" || c["params"]["modeId"] == "yolo"),
+        "N7: post-archive ACP cold resume must NOT restore yolo: {post_unarch_calls:?}"
+    );
+    common::wait_for("acp post-archive idle exit", Duration::from_secs(12), || {
+        let res = tokio::task::block_in_place(|| {
+            tokio::runtime::Handle::current().block_on(http_json(
+                server.addr,
+                "GET",
+                &format!("/api/sessions/acp/{acp_id}"),
+                None,
+                None,
+            ))
+        });
+        res.1["summary"]["resident"].is_null()
+    })
+    .await;
+
+    // Guardrail ④ + N6: pick `yolo` again, then reconfigure agent so it NO LONGER offers `yolo`.
+    // Cold resume must skip `yolo`, emit a visible system notice, AND clear stale `yolo` from composer-prefs!
     assert_eq!(
         http_json(
             server.addr,
@@ -1806,30 +1966,30 @@ async fn real_server_dangerous_mode_guardrails_manual_off_archive_and_removed_mo
             "POST",
             &format!("/api/sessions/acp/{acp_id}/message"),
             None,
-            Some(&json!({ "text": "acp cold turn 3 after yolo removed" })),
+            Some(&json!({ "text": "acp cold turn 4 after yolo removed" })),
         )
         .await
         .0,
         200
     );
-    common::wait_for("acp turn 3 done", Duration::from_secs(10), || {
+    common::wait_for("acp turn 4 done", Duration::from_secs(10), || {
         std::fs::read_to_string(acp_ws.join("agent-calls.jsonl"))
             .unwrap_or_default()
             .lines()
             .filter(|l| l.contains("\"session/prompt\""))
             .count()
-            >= 3
+            >= 4
     })
     .await;
-    let turn3_calls: Vec<Value> = std::fs::read_to_string(acp_ws.join("agent-calls.jsonl"))
+    let turn4_calls: Vec<Value> = std::fs::read_to_string(acp_ws.join("agent-calls.jsonl"))
         .unwrap()
         .lines()
         .skip(calls_before)
         .filter_map(|l| serde_json::from_str(l).ok())
         .collect();
     assert!(
-        !turn3_calls.iter().any(|c| c["params"]["value"] == "yolo" || c["params"]["modeId"] == "yolo"),
-        "removed yolo must be skipped on cold resume: {turn3_calls:?}"
+        !turn4_calls.iter().any(|c| c["params"]["value"] == "yolo" || c["params"]["modeId"] == "yolo"),
+        "removed yolo must be skipped on cold resume: {turn4_calls:?}"
     );
     let (_, detail_after_skip) = http_json(
         server.addr,
@@ -1847,6 +2007,18 @@ async fn real_server_dangerous_mode_guardrails_manual_off_archive_and_removed_mo
             .any(|i| i["role"] == "system" && i["text"].as_str().is_some_and(|t| t.contains("yolo"))),
         "Guardrail ④: skipped removed `yolo` mode must surface as a visible system notice: {}",
         detail_after_skip["items"]
+    );
+    let (_, acp_prefs_after_skip) = http_json(
+        server.addr,
+        "GET",
+        &format!("/api/composer-prefs/acp/{acp_id}"),
+        None,
+        None,
+    )
+    .await;
+    assert!(
+        acp_prefs_after_skip["permission"].is_null(),
+        "N6: skipped stale ACP yolo must be cleared from composer-prefs so it does not repeat: {acp_prefs_after_skip}"
     );
 
     // --- 5d. M5: Archiving preserves SAFE permissions (`plan` on Claude, `read-only` on Codex) ---

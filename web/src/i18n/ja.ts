@@ -1138,4 +1138,11 @@ export const ja: Record<string, string> = {
   "automatic": "自動",
   "name": "名前",
   "hostname": "ホスト名",
+  "Skipped saved permission mode \"{{mode}}\" on resume because {{agent}} no longer supports it.": "{{agent}} が権限モード「{{mode}}」をサポートしなくなったため、再開時に保存済み設定をスキップしました。",
+  "Skipped saved permission mode \"{{mode}}\" on resume because {{agent}} no longer offers it.": "{{agent}} が権限モード「{{mode}}」を提供しなくなったため、再開時に保存済み設定をスキップしました。",
+  "Skipped saved model \"{{model}}\" on resume because {{agent}} no longer offers it.": "{{agent}} がモデル「{{model}}」を提供しなくなったため、再開時に保存済み設定をスキップしました。",
+  "Skipped saved effort \"{{effort}}\" on resume because {{agent}} does not support it for the active model.": "{{agent}} の現在のモデルでは推論レベル「{{effort}}」がサポートされていないため、再開時に保存済み設定をスキップしました。",
+  "Skipped saved Turbo mode on resume because {{agent}} does not support Turbo.": "{{agent}} は Turbo をサポートしていないため、再開時に保存済みの Turbo モードをスキップしました。",
+  "Could not verify saved settings for {{agent}} on resume; starting with the agent's defaults.": "再開時に {{agent}} の保存済み設定を確認できなかったため、エージェントのデフォルト設定で起動しました。",
+  "Stopped idle agent after waiting {{wait}} for startup child processes ({{children}}).": "起動時の子プロセス（{{children}}）を {{wait}} 待機した後、アイドル状態のエージェントプロセスを自動終了しました。",
 };

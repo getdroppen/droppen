@@ -4208,10 +4208,14 @@
           },
           "idleExitOverrideMs": {
             "description": "Read-only runtime override reported when `DROPPEN_RESIDENT_IDLE_MS` is\nset in the server environment (in milliseconds; `0` means disabled).\nNever stored in SQLite; ignored on `PUT /api/prefs`.",
+            "readOnly": true,
             "type": "integer"
           },
           "idleExitSeconds": {
+            "default": 60,
             "description": "Seconds an idle agent process stays warm after a turn before exiting\ngracefully; `0` disables automatic idle exit, positive values must be\nbetween `10` and `86400`. Defaults to `60`.",
+            "maximum": 86400,
+            "minimum": 0,
             "type": "integer"
           },
           "keepPinnedAlive": {

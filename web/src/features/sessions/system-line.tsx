@@ -5,6 +5,7 @@ import { useTranslation } from "react-i18next";
 import { Markdown } from "@/components/markdown";
 import { useLazyFold } from "@/features/sessions/lazy-fold";
 import { normalizeTaskStatus } from "@/features/sessions/session-activity";
+import { formatSessionNotice } from "@/features/sessions/session-notices";
 import { cn } from "@/lib/cn";
 import type { TranscriptItem } from "@/features/sessions/transcript-context";
 
@@ -49,10 +50,11 @@ export function SystemLine({
 }) {
   const { t } = useTranslation();
   const fold = useLazyFold(defaultOpen);
-  const headline = item.text.split("\n", 1)[0] ?? "";
+  const rawHeadline = item.text.split("\n", 1)[0] ?? "";
+  const headline = formatSessionNotice(rawHeadline, t);
   // The detail field where the server sets one; otherwise everything the
   // headline left behind, which is where the notification body used to live.
-  const body = item.detail ?? (item.text.length > headline.length ? item.text.slice(headline.length).trim() : "");
+  const body = item.detail ?? (item.text.length > rawHeadline.length ? item.text.slice(rawHeadline.length).trim() : "");
   const status = normalizeTaskStatus(item.taskStatus);
   // A finished background task is real news, not routine chatter — and a task
   // that failed is a different kind of news from one that worked.

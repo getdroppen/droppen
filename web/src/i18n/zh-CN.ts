@@ -1137,4 +1137,11 @@ export const zhCN: Record<string, string> = {
   "automatic": "自动",
   "name": "名字",
   "hostname": "主机名",
+  "Skipped saved permission mode \"{{mode}}\" on resume because {{agent}} no longer supports it.": "恢复会话时已跳过已保存的权限模式「{{mode}}」，因为 {{agent}} 不再支持该模式。",
+  "Skipped saved permission mode \"{{mode}}\" on resume because {{agent}} no longer offers it.": "恢复会话时已跳过已保存的权限模式「{{mode}}」，因为 {{agent}} 不再提供该模式。",
+  "Skipped saved model \"{{model}}\" on resume because {{agent}} no longer offers it.": "恢复会话时已跳过已保存的模型「{{model}}」，因为 {{agent}} 不再提供该模型。",
+  "Skipped saved effort \"{{effort}}\" on resume because {{agent}} does not support it for the active model.": "恢复会话时已跳过已保存的推理强度「{{effort}}」，因为 {{agent}} 当前模型不支持该档位。",
+  "Skipped saved Turbo mode on resume because {{agent}} does not support Turbo.": "恢复会话时已跳过已保存的 Turbo 模式，因为 {{agent}} 不支持 Turbo。",
+  "Could not verify saved settings for {{agent}} on resume; starting with the agent's defaults.": "恢复会话时无法校验 {{agent}} 的已保存设置，已按智能体默认设置启动。",
+  "Stopped idle agent after waiting {{wait}} for startup child processes ({{children}}).": "等待启动阶段子进程（{{children}}）超过 {{wait}} 后，已自动退出空闲智能体进程。",
 };

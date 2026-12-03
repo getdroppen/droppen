@@ -3843,3 +3843,99 @@ async fn start_session_persists_all_choices_and_agent_name_survives_exit_and_col
         "legacy meta.agent_name seeds primary so display name never jumps on upgrade"
     );
 }
+
+/// N1 regression: `StatusAlerts::turn` (which queries `providers.has_resident`
+/// and updates `agent_status.tracker()`) and `StatusAlerts::retired` running
+/// concurrently with a thread holding the provider's server-map lock MUST NOT
+/// deadlock. Under the old `tracker -> has_resident` lock nesting this deadlocks
+/// within a handful of iterations.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn n1_status_turn_and_retired_never_deadlock_across_provider_and_tracker_locks() {
+    let (dir, state, cfg) = build_harness();
+    let repo = dir.path().join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    for id in ["sess-a", "sess-b"] {
+        add_session_full(
+            dir.path(),
+            &cfg,
+            Source::Acp,
+            id,
+            SessionScope::Owned,
+            &repo.to_string_lossy(),
+            None,
+            SessionStatus::Idle,
+            "2026-10-10T00:00:00.000Z",
+        );
+        cfg.lock().unwrap().residents.insert((Source::Acp, id.to_string()));
+    }
+    struct NoopAlerts;
+    impl droppen_provider::Alerts for NoopAlerts {
+        fn turn(
+            &self,
+            _: Arc<droppen_instance::paths::Paths>,
+            _: Source,
+            _: String,
+            _: droppen_sessions::InjectionRunState,
+            _: Option<String>,
+            _: bool,
+            _: droppen_sessions::DriverStates,
+        ) {
+        }
+        fn question(&self, _: Arc<droppen_instance::paths::Paths>, _: Source, _: String, _: String) {}
+        fn rotation(
+            &self,
+            _: Arc<droppen_instance::paths::Paths>,
+            _: Source,
+            _: String,
+            _: droppen_sessions::account::RotationOutcome,
+            _: droppen_sessions::account::RotationTrigger,
+            _: String,
+        ) {
+        }
+    }
+    let alerts = crate::agents::status::alerts(Arc::new(NoopAlerts), &state.drive);
+    let paths = state.drive.paths.clone();
+    let cfg_t2 = cfg.clone();
+    let alerts_t1 = alerts.clone();
+    let alerts_t2 = alerts.clone();
+
+    // Thread 1 repeatedly calls `alerts.turn(...)` which queries `has_resident`
+    // (acquiring `cfg` lock) and updates `agent_status.tracker()`.
+    let t1 = tokio::task::spawn_blocking(move || {
+        for _ in 0..400 {
+            alerts_t1.turn(
+                paths.clone(),
+                Source::Acp,
+                "sess-b".to_string(),
+                droppen_sessions::InjectionRunState::Ok,
+                None,
+                false,
+                droppen_sessions::DriverStates::default(),
+            );
+            std::thread::yield_now();
+        }
+    });
+
+    // Thread 2 simulates the reverse lock order (holding the provider's `cfg`
+    // server-map lock while invoking `alerts.retired`, which acquires `tracker`).
+    // Because `status.rs` computes `has_resident` strictly outside `tracker()`,
+    // even this adversarial ordering cannot deadlock.
+    let t2 = tokio::task::spawn_blocking(move || {
+        for _ in 0..400 {
+            let _server_guard = cfg_t2.lock().unwrap();
+            alerts_t2.retired(Source::Acp, "sess-a");
+            drop(_server_guard);
+            std::thread::yield_now();
+        }
+    });
+
+    let res = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        t1.await.expect("t1 panicked");
+        t2.await.expect("t2 panicked");
+    })
+    .await;
+    assert!(
+        res.is_ok(),
+        "N1 regression: StatusAlerts::turn and StatusAlerts::retired deadlocked across tracker and provider locks"
+    );
+}

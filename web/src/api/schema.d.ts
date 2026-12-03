@@ -4900,13 +4900,14 @@ export interface components {
              *     set in the server environment (in milliseconds; `0` means disabled).
              *     Never stored in SQLite; ignored on `PUT /api/prefs`.
              */
-            idleExitOverrideMs?: number;
+            readonly idleExitOverrideMs?: number;
             /**
              * @description Seconds an idle agent process stays warm after a turn before exiting
              *     gracefully; `0` disables automatic idle exit, positive values must be
              *     between `10` and `86400`. Defaults to `60`.
+             * @default 60
              */
-            idleExitSeconds?: number;
+            idleExitSeconds: number;
             /**
              * @description Whether pinned sessions are exempt from automatic idle exit; defaults
              *     to `off`.

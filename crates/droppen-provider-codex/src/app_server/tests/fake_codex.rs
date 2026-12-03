@@ -1468,12 +1468,23 @@ async fn codex_concurrent_sends_during_idle_exit_window_both_deliver() {
     retire_all(&runs, &[&id]).await;
 }
 
-/// L10 (Codex): when an idle app-server ignores SIGTERM, the driver transitions
-/// to `TimedOut`, emits `retire_timeout`, and refuses subsequent sends cleanly
-/// instead of writing into closed stdin.
+/// L10 + N1 + N2 (Codex):
+/// 1. `alerts.retired` is invoked WITHOUT holding `codex_servers` lock (calling
+///    `runs.codex_handle` inside `retired()` would deadlock otherwise);
+/// 2. When an idle app-server ignores SIGTERM, the driver transitions to
+///    `TimedOut`, emits `retire_timeout`, KEEPS the session claim held, and
+///    refuses sends cleanly instead of writing into closed stdin;
+/// 3. Once the wedged process exits externally, the driver tears down the handle
+///    and releases the claim so the next message cold-resumes cleanly;
+/// 4. Explicitly archiving a `TimedOut` session force-reclaims the wedged process
+///    and completes archiving without restarting the server.
 #[tokio::test]
 async fn codex_ignored_sigterm_transitions_to_timed_out_and_alerts() {
-    struct SpyAlerts(std::sync::Mutex<Vec<(Source, String, String)>>);
+    struct SpyAlerts {
+        timeouts: std::sync::Mutex<Vec<(Source, String, String)>>,
+        retired_saw_visible: std::sync::Mutex<Vec<bool>>,
+        runs: Arc<CodexRuns>,
+    }
     impl droppen_provider::Alerts for SpyAlerts {
         fn turn(
             &self,
@@ -1497,15 +1508,25 @@ async fn codex_ignored_sigterm_transitions_to_timed_out_and_alerts() {
             _: String,
         ) {
         }
+        fn retired(&self, _source: Source, id: &str) {
+            // N1 + L5: acquiring `codex_servers` lock here must NOT deadlock,
+            // and the retiring handle must still report `visible() == true`.
+            let visible = self.runs.codex_handle(id).is_some_and(|h| h.visible());
+            self.retired_saw_visible.lock().unwrap().push(visible);
+        }
         fn retire_timeout(&self, _paths: Arc<Paths>, source: Source, id: String, message: String) {
-            self.0.lock().unwrap().push((source, id, message));
+            self.timeouts.lock().unwrap().push((source, id, message));
         }
     }
 
     let (_home, _path, registry, providers, work) = unheld("codex-l10");
-    let spy = Arc::new(SpyAlerts(std::sync::Mutex::new(Vec::new())));
-    registry.host.attach_alerts(spy.clone());
     let runs = codex(&providers).clone();
+    let spy = Arc::new(SpyAlerts {
+        timeouts: std::sync::Mutex::new(Vec::new()),
+        retired_saw_visible: std::sync::Mutex::new(Vec::new()),
+        runs: runs.clone(),
+    });
+    registry.host.attach_alerts(spy.clone());
     runs.set_idle_override(Some(Some(Duration::from_millis(100))));
     runs.set_retire_graces(Duration::from_millis(150), Duration::from_millis(150));
 
@@ -1518,17 +1539,27 @@ async fn codex_ignored_sigterm_transitions_to_timed_out_and_alerts() {
 
     // Wait for retire_timeout alert to fire.
     for _ in 0..400 {
-        if !spy.0.lock().unwrap().is_empty() {
+        if !spy.timeouts.lock().unwrap().is_empty() {
             break;
         }
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
-    let alerts = spy.0.lock().unwrap().clone();
+    let alerts = spy.timeouts.lock().unwrap().clone();
     assert_eq!(alerts.len(), 1, "expected 1 retire_timeout alert: {alerts:?}");
     assert_eq!(alerts[0].0, Source::Codex);
     assert_eq!(alerts[0].1, id);
+    assert_eq!(
+        spy.retired_saw_visible.lock().unwrap().as_slice(),
+        &[true],
+        "N1+L5: alerts.retired must run outside codex_servers lock while handle is still visible"
+    );
 
-    // Handle is no longer alive (TimedOut) and sending returns a clear SIGTERM error instead of writing into closed stdin.
+    // N2: While wedged in `TimedOut`, the session claim MUST stay held so no
+    // second CLI can attach to the thread, and sending returns a clear SIGTERM error.
+    assert!(
+        providers.gate().lease(Source::Codex, &id).is_err(),
+        "N2: TimedOut driver must keep session claim held while wedged process is alive"
+    );
     assert!(
         runs.codex_handle(&id).is_some_and(|h| !h.alive() && h.is_retiring()),
         "TimedOut handle must report alive()=false and is_retiring()=true"
@@ -1542,15 +1573,66 @@ async fn codex_ignored_sigterm_transitions_to_timed_out_and_alerts() {
         "unexpected error for TimedOut send: {err}"
     );
 
-    // Release the wedged fixture process so it cleans up immediately.
+    // N2 recovery: kill the wedged process externally (as the alert instructs) ->
+    // the watch loop observes exit, removes the handle, releases the claim, and
+    // the next `codex_deliver` cold-resumes cleanly!
     let _ = std::fs::remove_file(work.join("ignore-sigterm"));
-    if let Ok(pid) = std::fs::read_to_string(work.join("wedged-pid.txt"))
-        .ok()
-        .and_then(|s| s.trim().parse::<u32>().ok())
-        .ok_or(())
-    {
-        unsafe { libc::kill(pid as libc::pid_t, libc::SIGKILL) };
+    let wedged_pid = std::fs::read_to_string(work.join("wedged-pid.txt"))
+        .expect("wedged pid")
+        .trim()
+        .parse::<u32>()
+        .expect("numeric wedged pid");
+    unsafe { libc::kill(wedged_pid as libc::pid_t, libc::SIGKILL) };
+
+    for _ in 0..200 {
+        if runs.codex_handle(&id).is_none() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
     }
+    assert!(
+        runs.codex_handle(&id).is_none(),
+        "N2: handle must be removed once wedged process exits"
+    );
+    runs.codex_deliver(providers.gate(), Some(&id), Some(&work_str), "recovered-turn", &SendOptions::default(), None)
+        .await
+        .expect("N2: cold resume must succeed once wedged process exits");
+    for _ in 0..200 {
+        if sent_texts(&work).iter().any(|t| t == "recovered-turn") {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(15)).await;
+    }
+    assert!(
+        sent_texts(&work).iter().any(|t| t == "recovered-turn"),
+        "N2: recovered turn must be delivered after cold resume"
+    );
+
+    // N2 forced archive: wait for recovered-turn to retire cleanly, then arm
+    // `ignore-sigterm` BEFORE spawning a second wedged process and verify
+    // `archive_codex` force-reclaims it and archives cleanly!
+    for _ in 0..200 {
+        if runs.codex_handle(&id).is_none() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    std::fs::write(work.join("ignore-sigterm"), "").expect("re-arm ignore-sigterm");
+    let _ = std::fs::remove_file(work.join("wedged-pid.txt"));
+    runs.codex_deliver(providers.gate(), Some(&id), Some(&work_str), "wedged-for-archive", &SendOptions::default(), None)
+        .await
+        .expect("start second wedged codex");
+    for _ in 0..400 {
+        if spy.timeouts.lock().unwrap().len() >= 2 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(spy.timeouts.lock().unwrap().len() >= 2, "second TimedOut alert expected");
+    runs.archive_codex(providers.gate(), &id)
+        .await
+        .expect("N2: explicit archive must force-reclaim a TimedOut Codex process");
+    let _ = std::fs::remove_file(work.join("ignore-sigterm"));
 }
 
 /// M7 (Codex idle-exit guards):

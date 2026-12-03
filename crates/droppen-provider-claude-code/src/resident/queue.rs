@@ -1582,6 +1582,8 @@ impl Driver {
             self.cwd = recipe.workdir.clone();
         }
         self.started_at_wall = Some(SystemTime::now());
+        self.startup_children = None;
+        self.startup_children_captured = false;
         self.recipe = Some(recipe.clone());
         self.ready = false;
         // A replacement is a fresh process with nothing behind it: its shim has

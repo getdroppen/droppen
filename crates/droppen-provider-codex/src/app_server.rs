@@ -150,6 +150,7 @@ pub(crate) enum RetirePhase {
 #[derive(Debug)]
 pub(crate) struct RetireSignal {
     tx: tokio::sync::watch::Sender<RetirePhase>,
+    force_kill: tokio::sync::Notify,
 }
 
 impl Default for RetireSignal {
@@ -162,6 +163,7 @@ impl RetireSignal {
     pub(crate) fn new() -> Self {
         Self {
             tx: tokio::sync::watch::channel(RetirePhase::Active).0,
+            force_kill: tokio::sync::Notify::new(),
         }
     }
 
@@ -173,6 +175,16 @@ impl RetireSignal {
         self.tx.send_replace(phase);
     }
 
+    /// Ask a wedged (`TimedOut`) driver watch loop to send `SIGKILL` so an
+    /// explicit archive / force-archive can reclaim the session (N2).
+    pub(crate) fn request_force_kill(&self) {
+        self.force_kill.notify_one();
+    }
+
+    pub(crate) async fn wait_force_kill(&self) {
+        self.force_kill.notified().await;
+    }
+
     pub(crate) async fn wait_settled(&self) -> RetirePhase {
         let mut rx = self.tx.subscribe();
         loop {
@@ -182,6 +194,19 @@ impl RetireSignal {
             }
             if rx.changed().await.is_err() {
                 return RetirePhase::Retired;
+            }
+        }
+    }
+
+    /// Wait specifically until `RetirePhase::Retired` (even if currently `TimedOut`).
+    pub(crate) async fn wait_fully_retired(&self) {
+        let mut rx = self.tx.subscribe();
+        loop {
+            if *rx.borrow_and_update() == RetirePhase::Retired {
+                return;
+            }
+            if rx.changed().await.is_err() {
+                return;
             }
         }
     }
@@ -226,6 +251,14 @@ impl Handle {
 
     pub(crate) async fn wait_retired(&self) -> RetirePhase {
         self.retire_signal.wait_settled().await
+    }
+
+    pub(crate) fn request_force_kill(&self) {
+        self.retire_signal.request_force_kill();
+    }
+
+    pub(crate) async fn wait_fully_retired(&self) {
+        self.retire_signal.wait_fully_retired().await;
     }
 
     /// The handle of an app server about to start under `account` for
@@ -280,7 +313,10 @@ impl Handle {
     }
     pub(crate) fn visible(&self) -> bool {
         let state = self.shared.lock().unwrap();
-        !state.archived && (self.alive() || !state.queue.is_empty())
+        !state.archived
+            && (self.alive()
+                || self.retire_signal.phase() == RetirePhase::Retiring
+                || !state.queue.is_empty())
     }
     pub(crate) fn injection(&self) -> Option<Injection> {
         self.shared.lock().unwrap().injection.clone()
@@ -527,6 +563,11 @@ impl CodexRuns {
         droppen_provider::idle_exit::effective_grace(&self.host.paths, env_override, Source::Codex, id)
     }
 
+    /// Whether `DROPPEN_RESIDENT_IDLE_MS=0` explicitly disabled idle exit process-wide.
+    pub(crate) fn is_idle_disabled_by_env(&self) -> bool {
+        *self.idle_exit_override.lock().expect("idle_exit_override poisoned") == Some(None)
+    }
+
     #[cfg(test)]
     pub(crate) fn set_idle_override(&self, value: Option<Option<Duration>>) {
         *self.idle_exit_override.lock().expect("idle_exit_override poisoned") = value;
@@ -576,7 +617,7 @@ impl ProviderRuns for CodexRuns {
     fn attach(self: Arc<Self>, record: runs::RunRecord, _sidecars: shim::Sidecars, link: shim::Link, lease: SessionLease) {
         match record.decode::<CodexRun>() {
             Ok(record) => {
-                self.codex_attached(record, link, lease, None);
+                self.codex_attached(record, link, lease, None, true);
             }
             // Only a record it could read is handed over (`readable`).
             Err(error) => tracing::warn!(%error, "a run record cannot be read; that run will not be adopted"),
@@ -947,7 +988,16 @@ impl CodexRuns {
                 if handle.is_retiring() {
                     drop(permit);
                     if handle.wait_retired().await == RetirePhase::TimedOut {
-                        return Err(ArchiveError("Codex process did not exit after SIGTERM".into()));
+                        // Explicit archive of a wedged (`TimedOut`) process:
+                        // escalate to SIGKILL via the driver's watch loop and
+                        // wait for clean lease/handle teardown (N2).
+                        handle.request_force_kill();
+                        if tokio::time::timeout(Duration::from_secs(5), handle.wait_fully_retired())
+                            .await
+                            .is_err()
+                        {
+                            return Err(ArchiveError("Codex process did not exit after SIGTERM/SIGKILL".into()));
+                        }
                     }
                     continue;
                 }
@@ -971,7 +1021,13 @@ impl CodexRuns {
                         drop(permit);
                         if attempt < 3 && handle.is_retiring() {
                             if handle.wait_retired().await == RetirePhase::TimedOut {
-                                return Err(ArchiveError("Codex process did not exit after SIGTERM".into()));
+                                handle.request_force_kill();
+                                if tokio::time::timeout(Duration::from_secs(5), handle.wait_fully_retired())
+                                    .await
+                                    .is_err()
+                                {
+                                    return Err(ArchiveError("Codex process did not exit after SIGTERM/SIGKILL".into()));
+                                }
                             }
                             continue;
                         }
@@ -984,7 +1040,13 @@ impl CodexRuns {
                         Ok(result) => return result.map_err(|error| ArchiveError(error.to_string())),
                         Err(_) if attempt < 3 && handle.is_retiring() => {
                             if handle.wait_retired().await == RetirePhase::TimedOut {
-                                return Err(ArchiveError("Codex process did not exit after SIGTERM".into()));
+                                handle.request_force_kill();
+                                if tokio::time::timeout(Duration::from_secs(5), handle.wait_fully_retired())
+                                    .await
+                                    .is_err()
+                                {
+                                    return Err(ArchiveError("Codex process did not exit after SIGTERM/SIGKILL".into()));
+                                }
                             }
                             continue;
                         }
@@ -1109,6 +1171,8 @@ impl CodexRuns {
         let live_message = prepare_message(&self.host.paths, text, options).await?;
         let mut cold_options = options.starting();
         let mut skipped_notices: Vec<String> = Vec::new();
+        let mut skipped_permission = false;
+        let mut skipped_effort = false;
         // A stale stored permission pick must never block a send that left
         // permission open; explicit caller choices are already validated above.
         if options.permission.is_none() {
@@ -1125,6 +1189,7 @@ impl CodexRuns {
                         self.host.redact(permission)
                     ));
                     cold_options.permission = None;
+                    skipped_permission = true;
                 }
             }
         }
@@ -1157,6 +1222,7 @@ impl CodexRuns {
                                 self.host.redact(effort)
                             ));
                             cold_options.effort = None;
+                            skipped_effort = true;
                         }
                     }
                 }
@@ -1261,6 +1327,11 @@ impl CodexRuns {
             self.codex_spawn(&mut permit, Some(id), cwd, &cold_options, account, Some(starting)).await?;
             for notice in &skipped_notices {
                 self.host.record_notice(Source::Codex, id, notice.clone());
+            }
+            if skipped_permission || skipped_effort {
+                if let Some(picks) = self.host.picks.get() {
+                    picks.clear_stale_picks(Source::Codex, id, false, skipped_effort, skipped_permission);
+                }
             }
             let sent = delivery.taken().await?;
             return Ok((id.to_owned(), sent));
@@ -1499,7 +1570,7 @@ impl CodexRuns {
         if let Some(old) = old {
             self.host.journal.remove(&old.run_id);
         }
-        let handle = self.codex_attached(record, link, permit.lease(), starting);
+        let handle = self.codex_attached(record, link, permit.lease(), starting, false);
         Ok((id, handle))
     }
 
@@ -1511,6 +1582,7 @@ impl CodexRuns {
         link: shim::Link,
         lease: SessionLease,
         starting: Option<Starting>,
+        adopted: bool,
     ) -> Handle {
         // A finished legacy exec entry must not overwrite this driver's newer
         // finish time in the list snapshot after the session migrates.
@@ -1559,6 +1631,9 @@ impl CodexRuns {
             was_blocked_by_async_guard: false,
             last_child_block_pids: None,
             child_block_since: None,
+            startup_children: None,
+            startup_children_captured: adopted,
+            idle_retire_backoff: None,
             last_subagent_warn: None,
         };
         tokio::spawn(driver.run());

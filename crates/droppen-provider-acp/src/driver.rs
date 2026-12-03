@@ -166,6 +166,9 @@ pub(crate) struct Handle {
     /// The agent's command line or environment changed: the process ends
     /// once it has nothing to do, and the next message starts a new one.
     retire: Arc<AtomicBool>,
+    /// True strictly during `leave_if_idle`'s brief lock-free `Alerts::retired`
+    /// window (between closing `rx` and removing from `acp_servers`, N1 + L5).
+    leaving: Arc<AtomicBool>,
     /// What the session's picks say of Turbo ([`TurboWord`]).
     word: Arc<Mutex<TurboWord>>,
 }
@@ -216,6 +219,7 @@ impl Handle {
             agent: agent.into(),
             in_flight: Arc::default(),
             retire: Arc::default(),
+            leaving: Arc::default(),
             // A failed Turbo outlives its process: a stale pick of it on the
             // next message starts no retry. What is wanted is the next pick's.
             word: Arc::new(Mutex::new(TurboWord {
@@ -361,8 +365,14 @@ impl Handle {
     }
 
     /// Whether the session row should report this driver at all.
+    ///
+    /// Keeps reporting present while `leaving` is true so `leave_if_idle` can
+    /// invoke `Alerts::retired` outside the `acp_servers` lock without exposing
+    /// a `has_resident == false` gap to status polling (N1 + L5), while still
+    /// reporting `false` for a dead config-retired handle kept only for its last
+    /// turn summary.
     pub(crate) fn visible(&self) -> bool {
-        self.alive()
+        self.alive() || self.leaving.load(Ordering::Acquire)
     }
 
     pub(crate) fn injection(&self) -> Option<Injection> {
@@ -861,8 +871,16 @@ pub(super) struct Driver {
     /// Sorted PIDs of non-MCP children that last logged an idle-exit deferral.
     pub(super) last_child_block_pids: Option<Vec<u32>>,
     /// When this idle ACP agent was first continuously blocked solely by
-    /// non-MCP child processes (M3 hard fallback ceiling).
+    /// startup-era non-MCP child processes (N3 hard fallback ceiling).
     pub(super) child_block_since: Option<Instant>,
+    /// Descendants already alive before the first turn; only these are eligible
+    /// for the fallback ceiling (N3).
+    pub(super) startup_children: Option<droppen_provider::children::StartupChildren>,
+    /// Whether `startup_children` has been captured for the current process.
+    pub(super) startup_children_captured: bool,
+    /// Short retry deadline when all shared idle-retirement semaphore permits
+    /// are busy (L12).
+    pub(super) idle_retire_backoff: Option<tokio::time::Instant>,
 }
 
 impl Driver {
@@ -886,40 +904,70 @@ impl Driver {
     /// arrived first.
     fn leave_if_idle(&mut self) -> bool {
         let key = self.runs.host.key_of(Source::Acp, &self.id);
-        let mut servers = self.runs.acp_servers.lock().unwrap();
-        if !self.idle()
-            || !self.rx.is_empty()
-            || !self.perm_rx.is_empty()
-            || !self.conn.events.is_empty()
-        {
+        // Step 1: Under `acp_servers` lock, verify idle/empty, mark handle
+        // retiring (so `visible()`/`has_resident()` stays true until step 3),
+        // and close `rx`. Never invoke `alerts.retired` while holding
+        // `acp_servers` to avoid lock-order inversion with `agent_status.tracker()` (N1).
+        let claimed = {
+            let servers = self.runs.acp_servers.lock().unwrap();
+            if !self.idle()
+                || !self.rx.is_empty()
+                || !self.perm_rx.is_empty()
+                || !self.conn.events.is_empty()
+            {
+                false
+            } else {
+                if let Some(handle) = servers.get(&key).filter(|h| h.shares(&self.shared)) {
+                    handle.leaving.store(true, Ordering::Release);
+                    handle.retire();
+                }
+                self.rx.close();
+                true
+            }
+        };
+        if !claimed {
             return false;
         }
-        // L5: mark retired BEFORE removing the handle from `acp_servers` so
-        // status polling never observes `has_resident == false` while retiring.
+        // Step 2: Notify status tracking with ZERO provider locks held (N1 + L5).
         if let Some(alerts) = self.runs.host.alerts.get() {
             alerts.retired(Source::Acp, &self.id);
         }
-        if servers.get(&key).is_some_and(|handle| handle.shares(&self.shared)) {
+        // Step 3: Clear `leaving` and remove our handle from `acp_servers` if
+        // no concurrent send has already replaced it with a fresh process.
+        let mut servers = self.runs.acp_servers.lock().unwrap();
+        if let Some(handle) = servers.get(&key).filter(|handle| handle.shares(&self.shared)) {
+            handle.leaving.store(false, Ordering::Release);
             servers.remove(&key);
         }
-        self.rx.close();
         true
     }
 
-    /// Next wakeup time for the post-turn idle-exit timer (`None` when busy,
-    /// disabled, or pinned-exempt — woken immediately via `policy_rx.changed()`).
+    /// Next wakeup time for the post-turn idle-exit timer.
+    ///
+    /// Wakes immediately on `policy_rx.changed()`, and also wakes every 30s
+    /// when disabled or pinned-exempt (without an env override) so cross-process
+    /// `config.db` edits take effect promptly (N5).
     fn next_idle_deadline(&self, idle_since: Instant) -> Option<tokio::time::Instant> {
         if !self.idle() || self.state.preparing || self.wants_turbo() != self.state.turbo {
             return None;
         }
-        let after = self.runs.effective_idle_grace(&self.id)?;
-        Some(tokio::time::Instant::from_std(idle_since + after))
+        if let Some(backoff) = self.idle_retire_backoff {
+            return Some(backoff);
+        }
+        match self.runs.effective_idle_grace(&self.id) {
+            Some(after) => Some(tokio::time::Instant::from_std(idle_since + after)),
+            None if !self.runs.is_idle_disabled_by_env() => {
+                Some(tokio::time::Instant::now() + droppen_provider::idle_exit::CROSS_PROCESS_CACHE_TTL)
+            }
+            None => None,
+        }
     }
 
     /// Check whether this idle ACP agent may retire now; if so, remove its
     /// handle atomically, notify status tracking (`Alerts::retired`), shut
     /// down gracefully without clearing Turbo, and return `true`.
     async fn try_idle_exit(&mut self, idle_since: &mut Instant) -> bool {
+        self.idle_retire_backoff = None;
         if !self.idle() || self.state.preparing || self.wants_turbo() != self.state.turbo {
             self.child_block_since = None;
             return false;
@@ -965,11 +1013,12 @@ impl Driver {
             .unwrap_or_default();
             extra_specs.extend(codex_specs);
         }
-        match droppen_provider::children::list_non_mcp_descendants(
+        match droppen_provider::children::list_non_mcp_descendants_since(
             &self.runs.process_cache,
             pid,
             json_files,
             &extra_specs,
+            *idle_since,
         )
         .await
         {
@@ -978,22 +1027,38 @@ impl Driver {
                 self.child_block_since = None;
             }
             Ok(list) => {
-                let blocked_since = *self.child_block_since.get_or_insert_with(Instant::now);
-                let ceiling_reached = droppen_provider::idle_exit::child_block_max_hold()
-                    .is_some_and(|cap| blocked_since.elapsed() >= cap);
+                // N3: only pre-first-turn startup children are eligible for the
+                // fallback ceiling; turn-spawned background commands are never
+                // terminated by idle exit.
+                let all_startup = self
+                    .startup_children
+                    .as_ref()
+                    .is_some_and(|startup| startup.all_are_startup(&list));
+                let ceiling_reached = if all_startup {
+                    let blocked_since = *self.child_block_since.get_or_insert_with(Instant::now);
+                    self.runs
+                        .child_block_max_hold()
+                        .and_then(|cap| (blocked_since.elapsed() >= cap).then_some((cap, blocked_since.elapsed())))
+                } else {
+                    self.child_block_since = None;
+                    None
+                };
                 let summary = list
                     .iter()
                     .map(|c| c.safe_label())
                     .collect::<Vec<_>>()
                     .join("; ");
-                if ceiling_reached {
+                if let Some((cap, blocked_for)) = ceiling_reached {
                     tracing::warn!(
                         session = %self.id,
                         agent = %self.agent.id,
-                        blocked_for = ?blocked_since.elapsed(),
+                        ?blocked_for,
                         children = %summary,
-                        "idle child-block ceiling reached; retiring idle ACP agent"
+                        "idle startup child-block ceiling reached; retiring idle ACP agent"
                     );
+                    let notice = droppen_provider::children::format_child_ceiling_notice(cap, &summary);
+                    self.transcript.append(&[Record::Notice { message: &notice }.stamped()]).await;
+                    self.runs.host.record_notice(Source::Acp, &self.id, notice);
                     self.was_blocked_by_async_guard = false;
                     self.last_child_block_pids = None;
                     self.child_block_since = None;
@@ -1026,6 +1091,15 @@ impl Driver {
             *idle_since = Instant::now();
             return false;
         }
+        // L12: bound concurrent idle retirements across all providers via the
+        // shared host semaphore while keeping the driver loop responsive.
+        let _retire_permit = match self.runs.host.retire_semaphore().clone().try_acquire_owned() {
+            Ok(permit) => permit,
+            Err(_) => {
+                self.idle_retire_backoff = Some(tokio::time::Instant::now() + Duration::from_millis(200));
+                return false;
+            }
+        };
         if !self.leave_if_idle() {
             return false;
         }
@@ -1077,6 +1151,7 @@ impl Driver {
                     // effort is set, and a Stop is for the turn it starts.
                     self.state.preparing = true;
                     self.child_block_since = None;
+                    self.idle_retire_backoff = None;
                     self.publish();
                     if let Err(error) = self.submit(message).await {
                         self.died(&error.to_string()).await;
@@ -1250,6 +1325,16 @@ impl Driver {
     }
 
     async fn submit(&mut self, message: Message) -> Result<(), InjectError> {
+        if !self.startup_children_captured {
+            self.startup_children_captured = true;
+            if let Some(pid) = self.process.pid() {
+                self.startup_children = droppen_provider::children::capture_startup_children(
+                    &self.runs.process_cache,
+                    pid,
+                )
+                .await;
+            }
+        }
         self.transcript
             .append(&[Record::User {
                 text: &message.text,
@@ -1749,6 +1834,8 @@ impl Driver {
         let (perm_tx, perm_rx) = mpsc::unbounded_channel();
         client.attach_permissions(perm_tx);
         self.process = process;
+        self.startup_children = None;
+        self.startup_children_captured = false;
         self.stderr = stderr;
         self.client = client;
         self.conn = conn;

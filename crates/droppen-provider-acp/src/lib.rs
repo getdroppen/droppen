@@ -371,6 +371,15 @@ fn has_cold_picks(picks: &droppen_provider::Picks, chat: bool) -> bool {
 /// and explicitly persisted dangerous modes (such as `yolo`, when advertised by
 /// the agent). Any stored pick that can no longer be applied is skipped and
 /// returned as a user-visible notice for the session transcript (#770 N7).
+/// Outcome of applying stored composer picks to a cold ACP reopen (N6).
+#[derive(Debug, Default)]
+struct ColdPickOutcome {
+    notices: Vec<String>,
+    skipped_model: bool,
+    skipped_effort: bool,
+    skipped_permission: bool,
+}
+
 #[allow(clippy::too_many_arguments)]
 fn apply_cold_picks(
     agent: &AcpAgent,
@@ -381,7 +390,7 @@ fn apply_cold_picks(
     picks: &droppen_provider::Picks,
     chat: bool,
     message: &mut Message,
-) -> Vec<String> {
+) -> ColdPickOutcome {
     fn pick(value: &Option<String>) -> Option<&str> {
         value.as_deref().map(str::trim).filter(|value| !value.is_empty())
     }
@@ -393,7 +402,7 @@ fn apply_cold_picks(
             value.to_string()
         }
     };
-    let mut notices = Vec::new();
+    let mut outcome = ColdPickOutcome::default();
     if message.model.is_none() {
         if let Some(model) = pick(&picks.model) {
             match check_pick_values(agent, offered, available_models, modes, known, Some(model), None, None) {
@@ -406,7 +415,8 @@ fn apply_cold_picks(
                         %reason,
                         "skipping stored ACP model on cold resume because the agent no longer advertises it"
                     );
-                    notices.push(format!(
+                    outcome.skipped_model = true;
+                    outcome.notices.push(format!(
                         "Skipped saved model \"{label}\" on resume because {} no longer offers it.",
                         agent.name
                     ));
@@ -436,7 +446,8 @@ fn apply_cold_picks(
                         %reason,
                         "skipping stored ACP effort on cold resume because it is invalid for the target model"
                     );
-                    notices.push(format!(
+                    outcome.skipped_effort = true;
+                    outcome.notices.push(format!(
                         "Skipped saved effort \"{label}\" on resume because {} does not support it for the active model.",
                         agent.name
                     ));
@@ -455,7 +466,8 @@ fn apply_cold_picks(
                         permission,
                         "skipping stored Turbo permission on cold resume because this agent does not support Turbo"
                     );
-                    notices.push(format!(
+                    outcome.skipped_permission = true;
+                    outcome.notices.push(format!(
                         "Skipped saved Turbo mode on resume because {} does not support Turbo.",
                         agent.name
                     ));
@@ -471,7 +483,8 @@ fn apply_cold_picks(
                             %reason,
                             "skipping stored ACP permission on cold resume because the agent no longer advertises it"
                         );
-                        notices.push(format!(
+                        outcome.skipped_permission = true;
+                        outcome.notices.push(format!(
                             "Skipped saved permission mode \"{label}\" on resume because {} no longer offers it.",
                             agent.name
                         ));
@@ -480,7 +493,7 @@ fn apply_cold_picks(
             }
         }
     }
-    notices
+    outcome
 }
 /// Append the standard user and system tool directories (`~/.local/bin`,
 /// Homebrew, etc.) after `current`, preserving `current`'s order and
@@ -743,6 +756,9 @@ pub(crate) struct AcpRuns {
     /// Shared process snapshot + MCP config cache for fail-closed non-MCP
     /// descendant detection.
     process_cache: droppen_provider::children::ProcessTableCache,
+    /// Test-only override for the startup child-block ceiling (N3).
+    #[cfg(test)]
+    child_block_cap_override: Mutex<Option<Option<Duration>>>,
 }
 
 impl AcpRuns {
@@ -758,6 +774,8 @@ impl AcpRuns {
                 droppen_base::env::var(droppen_provider::idle_exit::ENV_VAR).as_deref(),
             )),
             process_cache: droppen_provider::children::ProcessTableCache::default(),
+            #[cfg(test)]
+            child_block_cap_override: Mutex::new(None),
         });
         runs
     }
@@ -768,9 +786,34 @@ impl AcpRuns {
         droppen_provider::idle_exit::effective_grace(&self.host.paths, env_override, Source::Acp, id)
     }
 
+    /// Whether `DROPPEN_RESIDENT_IDLE_MS=0` explicitly disabled idle exit process-wide.
+    pub(crate) fn is_idle_disabled_by_env(&self) -> bool {
+        *self.idle_exit_override.lock().expect("idle_exit_override poisoned") == Some(None)
+    }
+
+    /// Effective startup child-block fallback ceiling (N3).
+    pub(crate) fn child_block_max_hold(&self) -> Option<Duration> {
+        #[cfg(test)]
+        {
+            let value = *self.child_block_cap_override.lock().expect("child_block_cap_override poisoned");
+            if let Some(cap) = value {
+                return cap;
+            }
+        }
+        droppen_provider::idle_exit::child_block_max_hold()
+    }
+
     #[cfg(test)]
     pub(crate) fn set_idle_override(&self, value: Option<Option<Duration>>) {
         *self.idle_exit_override.lock().expect("idle_exit_override poisoned") = value;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_child_block_cap_override(&self, value: Option<Option<Duration>>) {
+        *self
+            .child_block_cap_override
+            .lock()
+            .expect("child_block_cap_override poisoned") = value;
     }
 }
 
@@ -1518,9 +1561,9 @@ impl AcpRuns {
             // Turbo and advertised dangerous modes), validating each against
             // the target model's own ladder and surfacing any skipped pick as a
             // user-visible transcript notice (#770 N7).
-            let mut notices = Vec::new();
+            let mut outcome = ColdPickOutcome::default();
             if apply_stored {
-                notices = apply_cold_picks(
+                outcome = apply_cold_picks(
                     &agent,
                     &offered,
                     &available,
@@ -1540,7 +1583,8 @@ impl AcpRuns {
                             if turbo::skip(&agent).is_some() {
                                 message.permission = Some(droppen_provider::models::TURBO_PERMISSION.to_owned());
                             } else {
-                                notices.push(format!(
+                                outcome.skipped_permission = true;
+                                outcome.notices.push(format!(
                                     "Skipped saved Turbo mode on resume because {} does not support Turbo.",
                                     agent.name
                                 ));
@@ -1549,7 +1593,7 @@ impl AcpRuns {
                     }
                 }
                 if has_cold_picks(&options.picks, options.chat) {
-                    notices.push(format!(
+                    outcome.notices.push(format!(
                         "Could not verify saved settings for {} on resume; starting with the agent's defaults.",
                         agent.name
                     ));
@@ -1570,7 +1614,18 @@ impl AcpRuns {
                 agent_session: header.agent_session_id.unwrap_or_else(|| id.to_string()),
                 cwd: header.cwd,
             };
-            let open = self.acp_open(&permit, &agent, id, Some(recorded), None, turbo, &notices).await?;
+            let open = self.acp_open(&permit, &agent, id, Some(recorded), None, turbo, &outcome.notices).await?;
+            if outcome.skipped_model || outcome.skipped_effort || outcome.skipped_permission {
+                if let Some(picks) = self.host.picks.get() {
+                    picks.clear_stale_picks(
+                        Source::Acp,
+                        id,
+                        outcome.skipped_model,
+                        outcome.skipped_effort,
+                        outcome.skipped_permission,
+                    );
+                }
+            }
             self.acp_attach(starting, agent, id, open);
             return delivery.taken(&name).await;
         }
@@ -1983,6 +2038,9 @@ impl AcpRuns {
             was_blocked_by_async_guard: false,
             last_child_block_pids: None,
             child_block_since: None,
+            startup_children: None,
+            startup_children_captured: false,
+            idle_retire_backoff: None,
         };
         if turbo_failed {
             driver.turbo_unavailable();
@@ -3621,7 +3679,7 @@ mod tests {
                 permission: Some(stored.into()),
             };
             let mut msg = message("hello", &SendOptions::default());
-            let notices = apply_cold_picks(&turbo_agent, &offered_with_yolo, &[], None, true, &dangerous_picks, false, &mut msg);
+            let notices = apply_cold_picks(&turbo_agent, &offered_with_yolo, &[], None, true, &dangerous_picks, false, &mut msg).notices;
             assert_eq!(msg.model.as_deref(), Some("fast-m"), "safe model still restored for {stored}");
             assert_eq!(msg.effort.as_deref(), Some("high"), "safe effort still restored for {stored}");
             assert_eq!(msg.permission.as_deref(), expected, "cold reopen permission for {stored}");
@@ -3637,7 +3695,7 @@ mod tests {
             ..Default::default()
         };
         let mut unsupported_turbo_msg = message("hello", &SendOptions::default());
-        let notices = apply_cold_picks(&agent, &offered, &[], None, true, &turbo_picks, false, &mut unsupported_turbo_msg);
+        let notices = apply_cold_picks(&agent, &offered, &[], None, true, &turbo_picks, false, &mut unsupported_turbo_msg).notices;
         assert_eq!(unsupported_turbo_msg.permission, None);
         assert_eq!(notices.len(), 1, "unsupported Turbo skip emits a notice");
     }
@@ -4191,10 +4249,11 @@ mod tests {
             effort: None,
             permission: Some("yolo".into()),
         };
-        let notices = apply_cold_picks(&plain_agent, &offered_safe_only, &[], None, true, &picks, false, &mut msg);
+        let out = apply_cold_picks(&plain_agent, &offered_safe_only, &[], None, true, &picks, false, &mut msg);
         assert_eq!(msg.permission, None, "removed yolo must be skipped");
-        assert_eq!(notices.len(), 1);
-        assert!(notices[0].contains("yolo"), "notice must name skipped mode: {notices:?}");
+        assert!(out.skipped_permission);
+        assert_eq!(out.notices.len(), 1);
+        assert!(out.notices[0].contains("yolo"), "notice must name skipped mode: {:?}", out.notices);
 
         // 2. Removed custom dangerous mode (`allow-all`) -> skipped with visible notice.
         let mut msg = message("hi", &SendOptions::default());
@@ -4203,10 +4262,11 @@ mod tests {
             effort: None,
             permission: Some("allow-all".into()),
         };
-        let notices = apply_cold_picks(&plain_agent, &offered_safe_only, &[], None, true, &picks, false, &mut msg);
+        let out = apply_cold_picks(&plain_agent, &offered_safe_only, &[], None, true, &picks, false, &mut msg);
         assert_eq!(msg.permission, None, "removed custom dangerous mode must be skipped");
-        assert_eq!(notices.len(), 1);
-        assert!(notices[0].contains("allow-all"), "notice must name skipped custom mode: {notices:?}");
+        assert!(out.skipped_permission);
+        assert_eq!(out.notices.len(), 1);
+        assert!(out.notices[0].contains("allow-all"), "notice must name skipped custom mode: {:?}", out.notices);
 
         // 3. Stored `turbo` on an agent without Turbo support -> skipped with visible notice.
         let mut msg = message("hi", &SendOptions::default());
@@ -4215,10 +4275,11 @@ mod tests {
             effort: None,
             permission: Some("turbo".into()),
         };
-        let notices = apply_cold_picks(&plain_agent, &offered_safe_only, &[], None, true, &picks, false, &mut msg);
+        let out = apply_cold_picks(&plain_agent, &offered_safe_only, &[], None, true, &picks, false, &mut msg);
         assert_eq!(msg.permission, None, "unsupported turbo must be skipped");
-        assert_eq!(notices.len(), 1);
-        assert!(notices[0].contains("Turbo"), "notice must mention Turbo: {notices:?}");
+        assert!(out.skipped_permission);
+        assert_eq!(out.notices.len(), 1);
+        assert!(out.notices[0].contains("Turbo"), "notice must mention Turbo: {:?}", out.notices);
     }
 
     /// Guardrails ② + ③ for non-Turbo dangerous modes (`yolo`): offline manual
@@ -4453,7 +4514,8 @@ mod tests {
             h.retire();
         }
 
-        // 4. Queued message blocks idle exit and drains before retiring.
+        // 4. N7: Queued message blocks idle exit and drains on the SAME warm
+        // process PID ("terse" holds turn 1 open for 500ms > 180ms grace).
         let queue_id = runs
             .acp_start(gate, "agy", w_queue.to_str().unwrap(), "terse", &SendOptions::default())
             .await
@@ -4466,9 +4528,161 @@ mod tests {
         })
         .await;
         let qlog = std::fs::read_to_string(w_queue.join("agent-calls.jsonl")).unwrap_or_default();
+        let prompt_pids: Vec<(String, u64)> = qlog
+            .lines()
+            .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+            .filter(|entry| entry["method"] == "session/prompt")
+            .filter_map(|entry| {
+                let text = entry["params"]["prompt"][0]["text"].as_str()?.to_string();
+                let pid = entry["pid"].as_u64()?;
+                Some((text, pid))
+            })
+            .collect();
+        assert_eq!(prompt_pids.len(), 2, "expected 2 prompts in {qlog}");
+        assert_eq!(prompt_pids[0].0, "terse");
+        assert_eq!(prompt_pids[1].0, "queued-acp-follow-up");
+        assert_eq!(
+            prompt_pids[0].1, prompt_pids[1].1,
+            "N7: queued follow-up MUST run on the same warm process PID (not cold restart): {prompt_pids:?}"
+        );
+    }
+
+    /// N1 + N3 (ACP):
+    /// - N1: `Alerts::retired` is called WITHOUT holding `acp_servers` lock while
+    ///   `handle.visible()` remains `true` (re-entrant `runs.acp_handle(id)`
+    ///   inside `retired()` would deadlock if `acp_servers` were held);
+    /// - N3: The startup child-block ceiling retires an agent blocked ONLY by a
+    ///   pre-first-turn startup child (and records a visible notice in both the
+    ///   transcript and `RunHost::session_notices`), while a child spawned
+    ///   DURING a turn is NEVER ended by the ceiling.
+    #[tokio::test]
+    async fn acp_n1_lock_free_retired_alert_and_n3_startup_only_child_ceiling() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        struct ReentrantRetiredAlerts {
+            runs: Arc<AcpRuns>,
+            retired_calls: AtomicUsize,
+        }
+        impl droppen_provider::Alerts for ReentrantRetiredAlerts {
+            fn turn(
+                &self,
+                _: Arc<Paths>,
+                _: Source,
+                _: String,
+                _: droppen_sessions::InjectionRunState,
+                _: Option<String>,
+                _: bool,
+                _: droppen_sessions::DriverStates,
+            ) {
+            }
+            fn question(&self, _: Arc<Paths>, _: Source, _: String, _: String) {}
+            fn rotation(
+                &self,
+                _: Arc<Paths>,
+                _: Source,
+                _: String,
+                _: droppen_sessions::account::RotationOutcome,
+                _: droppen_sessions::account::RotationTrigger,
+                _: String,
+            ) {
+            }
+            fn retired(&self, source: Source, id: &str) {
+                assert_eq!(source, Source::Acp);
+                // Re-acquiring `acp_servers` here would instantly deadlock if
+                // `leave_if_idle` held the lock across `alerts.retired` (N1).
+                let handle = self
+                    .runs
+                    .acp_handle(id)
+                    .expect("N1 + L5: retiring handle must remain visible during Alerts::retired");
+                assert!(handle.visible(), "N1 + L5: handle.visible() must stay true during Alerts::retired");
+                self.retired_calls.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+
+        let home = tempfile::tempdir().expect("tempdir");
+        let state = acp_alone(home.path());
+        let runs = acp_of(&state).clone();
+        let gate = state.providers.gate();
+        let alerts = Arc::new(ReentrantRetiredAlerts {
+            runs: runs.clone(),
+            retired_calls: AtomicUsize::new(0),
+        });
+        runs.host.attach_alerts(alerts.clone());
+
+        let [w_turn_child, w_startup_child]: [PathBuf; 2] =
+            workdirs(home.path(), &["n3-turn-child", "n3-startup-child"]).try_into().unwrap();
+        let bin_dir = home.path().join("bin");
+        std::fs::create_dir_all(&bin_dir).expect("bin dir");
+        let fake_agent = bin_dir.join("fake-agent");
+        std::fs::write(&fake_agent, include_str!("../../droppen-server/tests/support/fake_acp_agent.py"))
+            .expect("fake agent");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&fake_agent, std::fs::Permissions::from_mode(0o755)).expect("chmod fake");
+        }
+
+        runs.set_idle_override(Some(Some(Duration::from_millis(120))));
+        runs.set_child_block_cap_override(Some(Some(Duration::from_millis(350))));
+
+        // 1. Turn-spawned background child MUST NEVER be retired by the 350ms ceiling.
+        let plain_patch = crate::agents::AcpAgentUpdate {
+            name: None.into(),
+            command: Some(fake_agent.to_string_lossy().into_owned()).into(),
+            args: Some(vec!["--acp".into(), "--stdio".into()]).into(),
+            env: Some(String::new()).into(),
+        };
+        AcpAgentRegistry::of(&state.paths).update("agy", &plain_patch).expect("configure agy");
+        let turn_id = runs
+            .acp_start(gate, "agy", w_turn_child.to_str().unwrap(), "spawn background child", &SendOptions::default())
+            .await
+            .expect("start turn-child");
+        until("turn child pid written", || w_turn_child.join("acp-child-pid.txt").exists()).await;
+        let turn_child_pid: u32 = std::fs::read_to_string(w_turn_child.join("acp-child-pid.txt"))
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        // Wait well past both the 120ms idle grace AND the 350ms ceiling.
+        tokio::time::sleep(Duration::from_millis(900)).await;
         assert!(
-            qlog.contains("queued-acp-follow-up"),
-            "M7: queued ACP follow-up must run before idle retirement: {qlog}"
+            runs.acp_handle(&turn_id).is_some_and(|h| h.alive()),
+            "N3: turn-spawned background child must NEVER be killed by the startup child-block ceiling"
+        );
+        assert!(
+            runs.host.session_notices(Source::Acp, &turn_id).is_empty(),
+            "N3: turn-spawned child must not emit a ceiling notice"
+        );
+        unsafe { libc::kill(turn_child_pid as libc::pid_t, libc::SIGKILL) };
+        until("turn-child session retires once child exits", || runs.acp_handle(&turn_id).is_none()).await;
+        assert_eq!(alerts.retired_calls.load(Ordering::SeqCst), 1, "N1: Alerts::retired must fire once");
+
+        // 2. Startup-era child (already alive before turn 1) DOES trigger the
+        //    350ms ceiling, retires cleanly, and records a visible notice.
+        let startup_patch = crate::agents::AcpAgentUpdate {
+            name: None.into(),
+            command: Some(fake_agent.to_string_lossy().into_owned()).into(),
+            args: Some(vec!["--acp".into(), "--stdio".into()]).into(),
+            env: Some("FAKE_AGENT_SPAWN_STARTUP_CHILD=1".into()).into(),
+        };
+        AcpAgentRegistry::of(&state.paths).update("agy", &startup_patch).expect("configure startup child");
+        let startup_id = runs
+            .acp_start(gate, "agy", w_startup_child.to_str().unwrap(), "hello", &SendOptions::default())
+            .await
+            .expect("start startup-child");
+        until("startup child pid written", || w_startup_child.join("acp-startup-child-pid.txt").exists()).await;
+        until("startup-child session retires after ceiling", || runs.acp_handle(&startup_id).is_none()).await;
+        assert_eq!(alerts.retired_calls.load(Ordering::SeqCst), 2, "N1: Alerts::retired must fire for ceiling exit");
+        let notices = runs.host.session_notices(Source::Acp, &startup_id);
+        assert!(
+            notices.iter().any(|n| n.contains("Stopped idle agent after waiting")),
+            "N3: startup child ceiling must record a visible host notice: {notices:?}"
+        );
+        let (_, tfile) = AcpTranscripts::of(&state.paths).locate(&startup_id).await.expect("transcript");
+        let items = crate::sessions::parse_transcript(&tfile).await.expect("items");
+        assert!(
+            items.iter().any(|i| i.role == droppen_sessions::util::Role::System && i.text.contains("Stopped idle agent after waiting")),
+            "N3: startup child ceiling must also append a visible transcript notice: {items:?}"
         );
     }
 

@@ -74,6 +74,14 @@ def nap(seconds):
 spawned = cwd / "agent-spawn.json.tmp"
 spawned.write_text(json.dumps({"argv": sys.argv[1:], "env": dict(os.environ)}))
 spawned.replace(cwd / "agent-spawn.json")
+if os.environ.get("FAKE_AGENT_SPAWN_STARTUP_CHILD") == "1":
+    import subprocess
+    startup_child = subprocess.Popen(
+        ["sleep", "30"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
+    )
+    startup_tmp = cwd / "acp-startup-child-pid.tmp"
+    startup_tmp.write_text(str(startup_child.pid))
+    os.replace(startup_tmp, cwd / "acp-startup-child-pid.txt")
 calls = Path(os.environ["FAKE_AGENT_LOG"]) if os.environ.get("FAKE_AGENT_LOG") else cwd / "agent-calls.jsonl"
 stdin_log = calls.parent / "agent-stdin.jsonl"
 lock = threading.Lock()
@@ -304,7 +312,7 @@ for raw in sys.stdin:
             pending[0].set()
         continue
     params = request.get("params", {})
-    log({"method": method, "params": params, "mark": os.environ.get("FAKE_AGENT_MARK")})
+    log({"method": method, "params": params, "mark": os.environ.get("FAKE_AGENT_MARK"), "pid": os.getpid()})
     nap(slow.get(method, 0))
     if method == "session/cancel":
         done = waiting.pop(params.get("sessionId"), None)

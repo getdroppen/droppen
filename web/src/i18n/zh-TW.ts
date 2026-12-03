@@ -1137,4 +1137,11 @@ export const zhTW: Record<string, string> = {
   "automatic": "自動",
   "name": "名稱",
   "hostname": "主機名稱",
+  "Skipped saved permission mode \"{{mode}}\" on resume because {{agent}} no longer supports it.": "恢復工作階段時已略過已儲存的權限模式「{{mode}}」，因為 {{agent}} 不再支援此模式。",
+  "Skipped saved permission mode \"{{mode}}\" on resume because {{agent}} no longer offers it.": "恢復工作階段時已略過已儲存的權限模式「{{mode}}」，因為 {{agent}} 不再提供此模式。",
+  "Skipped saved model \"{{model}}\" on resume because {{agent}} no longer offers it.": "恢復工作階段時已略過已儲存的模型「{{model}}」，因為 {{agent}} 不再提供此模型。",
+  "Skipped saved effort \"{{effort}}\" on resume because {{agent}} does not support it for the active model.": "恢復工作階段時已略過已儲存的推理強度「{{effort}}」，因為 {{agent}} 目前的模型不支援此檔位。",
+  "Skipped saved Turbo mode on resume because {{agent}} does not support Turbo.": "恢復工作階段時已略過已儲存的 Turbo 模式，因為 {{agent}} 不支援 Turbo。",
+  "Could not verify saved settings for {{agent}} on resume; starting with the agent's defaults.": "恢復工作階段時無法驗證 {{agent}} 的已儲存設定，已改用代理的預設設定啟動。",
+  "Stopped idle agent after waiting {{wait}} for startup child processes ({{children}}).": "等待啟動階段子行程（{{children}}）超過 {{wait}} 後，已自動結束閒置的代理行程。",
 };

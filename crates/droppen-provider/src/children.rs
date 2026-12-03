@@ -103,16 +103,31 @@ impl ProcessTableCache {
     /// Return a recent process table snapshot, running at most one probe per
     /// TTL across all callers.
     pub async fn snapshot(&self) -> Option<Vec<ProcessInfo>> {
-        self.snapshot_inner(false).await
+        self.snapshot_inner(false, None).await
+    }
+
+    /// Return a process table snapshot taken no earlier than `min_at` (and
+    /// within `SNAPSHOT_TTL`), so post-turn idle checks never reuse a stale
+    /// pre-turn snapshot that predates a child spawned during the turn.
+    pub async fn snapshot_since(&self, min_at: Instant) -> Option<Vec<ProcessInfo>> {
+        self.snapshot_inner(false, Some(min_at)).await
     }
 
     /// Return a fresh process table snapshot, bypassing `SNAPSHOT_TTL` so
     /// post-exit archive cleanup sees the true live OS state immediately.
     pub async fn fresh_snapshot(&self) -> Option<Vec<ProcessInfo>> {
-        self.snapshot_inner(true).await
+        self.snapshot_inner(true, None).await
     }
 
-    async fn snapshot_inner(&self, force_fresh: bool) -> Option<Vec<ProcessInfo>> {
+    /// Run one serialized process-table probe without overwriting the shared
+    /// TTL cache (used for one-shot pre-first-turn startup snapshots so they
+    /// never serve stale pre-turn data to subsequent post-turn idle probes).
+    pub async fn uncached_snapshot(&self) -> Option<Vec<ProcessInfo>> {
+        let _guard = self.snapshot.lock().await;
+        (self.lister)().await
+    }
+
+    async fn snapshot_inner(&self, force_fresh: bool, min_at: Option<Instant>) -> Option<Vec<ProcessInfo>> {
         let mut guard = self.snapshot.lock().await;
         if !force_fresh {
             if let Some(cached) = guard.as_ref() {
@@ -121,7 +136,8 @@ impl ProcessTableCache {
                 } else {
                     ERROR_SNAPSHOT_TTL
                 };
-                if cached.at.elapsed() < ttl {
+                let fresh_enough = min_at.is_none_or(|since| cached.at >= since);
+                if fresh_enough && cached.at.elapsed() < ttl {
                     return cached.processes.clone();
                 }
             }
@@ -356,6 +372,78 @@ fn triple_matches(parent_pid: u32, target: &ChildProcess, live: &ProcessInfo, li
         && live.command == target.command
 }
 
+/// Snapshot of `(pid, start_token)` for descendant processes already alive
+/// during agent startup (before the first turn begins).
+///
+/// Used to narrow the idle child-block ceiling (`DROPPEN_IDLE_CHILD_BLOCK_MAX_MS`)
+/// strictly to startup-era processes (e.g. unrecognized MCP server wrappers) so
+/// long-running background commands spawned *during* a turn are never ended by
+/// the fallback ceiling (N3).
+#[derive(Debug, Clone, Default)]
+pub struct StartupChildren {
+    entries: HashSet<(u32, Option<String>)>,
+}
+
+impl StartupChildren {
+    /// Build a startup snapshot from discovered child processes.
+    pub fn from_processes(list: &[ChildProcess]) -> Self {
+        Self {
+            entries: list
+                .iter()
+                .filter(|c| c.start_token.is_some())
+                .map(|c| (c.pid, c.start_token.clone()))
+                .collect(),
+        }
+    }
+
+    /// Returns `true` iff `list` is non-empty and EVERY process in `list` was
+    /// already present in the pre-first-turn startup snapshot (verified by both
+    /// PID and `start_token` so PID reuse never falsely matches).
+    pub fn all_are_startup(&self, list: &[ChildProcess]) -> bool {
+        !list.is_empty()
+            && list
+                .iter()
+                .all(|c| c.start_token.is_some() && self.entries.contains(&(c.pid, c.start_token.clone())))
+    }
+}
+
+/// Capture every live descendant of `cli_pid` right before the first turn starts
+/// so the idle child-block ceiling only applies to startup-era children (N3).
+pub async fn capture_startup_children(cache: &ProcessTableCache, cli_pid: u32) -> Option<StartupChildren> {
+    if cli_pid <= 1 {
+        return None;
+    }
+    let processes = cache.uncached_snapshot().await?;
+    let mut children = non_mcp_descendants_in(cli_pid, &processes, &[]);
+    for child in &mut children {
+        child.start_token = cache.start_token(child.pid);
+    }
+    Some(StartupChildren::from_processes(&children))
+}
+
+/// User-visible notice explaining that an idle agent retired after reaching the
+/// startup child-process ceiling (`DROPPEN_IDLE_CHILD_BLOCK_MAX_MS`, N3).
+pub fn format_child_ceiling_notice(cap: Duration, summary: &str) -> String {
+    let wait = if cap.as_secs() >= 60 && cap.as_secs() % 60 == 0 {
+        let mins = cap.as_secs() / 60;
+        if mins == 1 {
+            "1 minute".to_string()
+        } else {
+            format!("{mins} minutes")
+        }
+    } else if cap.as_secs() >= 1 && cap.subsec_millis() == 0 {
+        let secs = cap.as_secs();
+        if secs == 1 {
+            "1 second".to_string()
+        } else {
+            format!("{secs} seconds")
+        }
+    } else {
+        format!("{}ms", cap.as_millis())
+    };
+    format!("Stopped idle agent after waiting {wait} for startup child processes ({summary}).")
+}
+
 /// List live non-MCP descendant processes (or process-group members) under
 /// `cli_pid`, or `Err(())` when `cli_pid <= 1` or the process table cannot be
 /// read.
@@ -365,11 +453,36 @@ pub async fn list_non_mcp_descendants(
     json_config_files: Vec<PathBuf>,
     extra_specs: &[McpSpec],
 ) -> Result<Vec<ChildProcess>, ()> {
+    list_non_mcp_descendants_inner(cache, cli_pid, json_config_files, extra_specs, None).await
+}
+
+/// Like [`list_non_mcp_descendants`], but requires a process snapshot taken at
+/// or after `min_at` so idle-exit checks never reuse a pre-turn cached snapshot.
+pub async fn list_non_mcp_descendants_since(
+    cache: &ProcessTableCache,
+    cli_pid: u32,
+    json_config_files: Vec<PathBuf>,
+    extra_specs: &[McpSpec],
+    min_at: Instant,
+) -> Result<Vec<ChildProcess>, ()> {
+    list_non_mcp_descendants_inner(cache, cli_pid, json_config_files, extra_specs, Some(min_at)).await
+}
+
+async fn list_non_mcp_descendants_inner(
+    cache: &ProcessTableCache,
+    cli_pid: u32,
+    json_config_files: Vec<PathBuf>,
+    extra_specs: &[McpSpec],
+    min_at: Option<Instant>,
+) -> Result<Vec<ChildProcess>, ()> {
     if cli_pid <= 1 {
         tracing::warn!(cli_pid, "invalid cli_pid during descendant probe");
         return Err(());
     }
-    let Some(processes) = cache.snapshot().await else {
+    let Some(processes) = (match min_at {
+        Some(since) => cache.snapshot_since(since).await,
+        None => cache.snapshot().await,
+    }) else {
         return Err(());
     };
     let mut configured = cache.load_json_mcp_specs(json_config_files).await;
@@ -1146,5 +1259,47 @@ inline_srv = { command = "uv", args = ["run", "custom-tool"] }
         // Shebang / interpreter bridge script matches its spec:
         let bridge_specs = vec![McpSpec::from_command_and_args("/opt/tools/bridge.mjs", &[])];
         assert!(is_mcp_process("node /opt/tools/bridge.mjs", &bridge_specs));
+    }
+
+    #[test]
+    fn startup_children_matches_only_pre_first_turn_processes_by_pid_and_token() {
+        let s1 = ChildProcess {
+            pid: 501,
+            pgid: 500,
+            start_token: Some("tok-501".into()),
+            command: "node /opt/custom-mcp.js".into(),
+        };
+        let turn_child = ChildProcess {
+            pid: 502,
+            pgid: 500,
+            start_token: Some("tok-502".into()),
+            command: "python3 train.py".into(),
+        };
+        let reused_pid = ChildProcess {
+            pid: 501,
+            pgid: 500,
+            start_token: Some("tok-501-reused".into()),
+            command: "sleep 300".into(),
+        };
+        let missing_token = ChildProcess {
+            pid: 501,
+            pgid: 500,
+            start_token: None,
+            command: "node /opt/custom-mcp.js".into(),
+        };
+        let snapshot = StartupChildren::from_processes(&[s1.clone()]);
+        assert!(snapshot.all_are_startup(&[s1.clone()]), "exact startup child matches");
+        assert!(!snapshot.all_are_startup(&[]), "empty list does not trigger ceiling");
+        assert!(
+            !snapshot.all_are_startup(&[s1.clone(), turn_child.clone()]),
+            "presence of any turn-spawned child prevents ceiling"
+        );
+        assert!(!snapshot.all_are_startup(&[turn_child]), "turn-spawned child alone never triggers");
+        assert!(!snapshot.all_are_startup(&[reused_pid]), "PID reuse with different token never matches");
+        assert!(!snapshot.all_are_startup(&[missing_token]), "missing start_token fails closed");
+        assert_eq!(
+            format_child_ceiling_notice(Duration::from_secs(1800), "pid 501: node"),
+            "Stopped idle agent after waiting 30 minutes for startup child processes (pid 501: node)."
+        );
     }
 }

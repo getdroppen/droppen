@@ -48,9 +48,14 @@ pub const MAX_IDLE_EXIT_SECONDS: u32 = 86_400;
 /// subagent threads, running ACP terminals, or `ps` failures.
 pub const DEFAULT_CHILD_BLOCK_MAX: Duration = Duration::from_secs(30 * 60);
 
-/// Fallback TTL for the shared in-process policy cache so edits from a sibling
-/// process sharing `config_db` are picked up without polling per driver.
-const CROSS_PROCESS_CACHE_TTL: Duration = Duration::from_secs(30);
+/// Maximum simultaneous graceful idle retirements across all providers (L12).
+pub const IDLE_RETIRE_CONCURRENCY: usize = 8;
+
+/// Fallback TTL for the shared in-process policy cache (and low-frequency
+/// wakeup interval for disabled / pinned-exempt idle drivers, N5) so edits
+/// from a sibling process sharing `config_db` take effect within 30 seconds
+/// with at most one shared SQLite read per 30 seconds across the whole process.
+pub const CROSS_PROCESS_CACHE_TTL: Duration = Duration::from_secs(30);
 
 /// Subscribe to idle-exit policy changes (`scope::PREFS` and `scope::SESSION_PINS`).
 pub fn subscribe() -> tokio::sync::watch::Receiver<u64> {

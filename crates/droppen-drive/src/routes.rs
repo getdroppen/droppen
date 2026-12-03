@@ -1016,6 +1016,9 @@ pub async fn put_composer_session(
     if let Some(permission) = body.permission.as_deref() {
         state.drive.providers.permission_picked(source, &id, permission);
     }
+    // N6: a valid composer preference save resolves any earlier stale-setting
+    // notice banner for this session immediately.
+    state.drive.injections.host.clear_notices(source, &id);
     Ok(Json(updated))
 }
 

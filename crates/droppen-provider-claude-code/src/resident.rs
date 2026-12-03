@@ -1442,6 +1442,9 @@ impl ClaudeCodeRuns {
             was_blocked_by_async_guard: false,
             last_child_block_pids: None,
             child_block_since: None,
+            startup_children: None,
+            startup_children_captured: false,
+            idle_retire_backoff: None,
             retire_cleanup: droppen_provider::ArchiveCleanup::default(),
             retire_child_targets: Vec::new(),
             retire_claude_pid: 0,
@@ -1918,6 +1921,11 @@ impl ClaudeCodeRuns {
             was_blocked_by_async_guard: false,
             last_child_block_pids: None,
             child_block_since: None,
+            // Adopted processes may already own turn-spawned children from before
+            // the server restarted; never treat them as startup children (N3).
+            startup_children: None,
+            startup_children_captured: true,
+            idle_retire_backoff: None,
             retire_cleanup: droppen_provider::ArchiveCleanup::default(),
             retire_child_targets: Vec::new(),
             retire_claude_pid: 0,
@@ -2258,8 +2266,16 @@ struct Driver {
     /// (L-4: only log again when the blocking PID set changes).
     last_child_block_pids: Option<Vec<u32>>,
     /// When this idle resident was first continuously blocked solely by
-    /// non-MCP child processes (M3 hard fallback ceiling).
+    /// startup-era non-MCP child processes (N3 hard fallback ceiling).
     child_block_since: Option<Instant>,
+    /// Descendants already alive before the first turn (captured at initial
+    /// `system:init`); only these are eligible for the fallback ceiling (N3).
+    startup_children: Option<children::StartupChildren>,
+    /// Whether `startup_children` has been captured (or bypassed on adoption).
+    startup_children_captured: bool,
+    /// Short retry deadline when all shared idle-retirement semaphore permits
+    /// are busy (L12), keeping the driver loop responsive to incoming commands.
+    idle_retire_backoff: Option<tokio::time::Instant>,
     /// Side effects (cancelled scheduled tasks, terminated/surviving non-MCP
     /// children) captured when archiving a live resident, returned to
     /// `retire_waiters`.

@@ -30,6 +30,7 @@ import { SessionActionsMenu } from "@/features/sessions/session-actions-menu";
 import { useMachineStateIn } from "@/features/machines/copy-mode";
 import { ModelDriftBadge } from "@/features/sessions/composer-controls";
 import { scrollTopAfterPrepend } from "@/features/sessions/session-feed-state";
+import { formatSessionNotice } from "@/features/sessions/session-notices";
 import type { FeedState } from "@/features/sessions/session-feed-pool";
 import {
   NO_UNREAD,
@@ -444,6 +445,19 @@ export function SessionDetailInner({
   // standalone it is the one piece of chrome that says "web page". The page has
   // notice strips already; this is one of them.
   const [actionError, setActionError] = useState<string | null>(null);
+  const [dismissedNotices, setDismissedNotices] = useState<string[]>([]);
+  useEffect(() => {
+    setDismissedNotices([]);
+  }, [source, id]);
+  useEffect(() => {
+    if (!data?.notices || data.notices.length === 0) {
+      setDismissedNotices((prev) => (prev.length === 0 ? prev : []));
+    }
+  }, [data?.notices]);
+  const visibleNotices = useMemo(
+    () => (data?.notices ?? []).filter((msg) => !dismissedNotices.includes(msg)),
+    [data?.notices, dismissedNotices],
+  );
   // Which rows are waiting on a stop, keyed by the CLI's `task_id`.
   //
   // A set rather than the mutation's own `isPending` because several children
@@ -1116,11 +1130,28 @@ export function SessionDetailInner({
           </button>
         </div>
       )}
-      {data?.notices && data.notices.length > 0 && (
-        <div data-signal="warn" className="flex shrink-0 flex-col gap-0.5 border-b border-border px-4 py-1 font-mono text-2xs text-warn shadow-[inset_2px_0_0_var(--color-warn)]">
-          {data.notices.map((msg, i) => (
-            <span key={i} className="min-w-0 break-words">{msg}</span>
-          ))}
+      {visibleNotices.length > 0 && (
+        <div
+          role="status"
+          data-signal="warn"
+          className="flex shrink-0 items-start gap-1.5 border-b border-border px-4 py-1 font-mono text-2xs text-warn shadow-[inset_2px_0_0_var(--color-warn)]"
+        >
+          <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+            {visibleNotices.map((msg, i) => (
+              <span key={i} className="min-w-0 break-words">
+                {formatSessionNotice(msg, t)}
+              </span>
+            ))}
+          </div>
+          <button
+            type="button"
+            aria-label={t("dismiss")}
+            onClick={() => setDismissedNotices((prev) => Array.from(new Set([...prev, ...visibleNotices])))}
+            data-signal="warn"
+            className="flex size-4 shrink-0 items-center justify-center rounded hover:bg-warn/15"
+          >
+            <XIcon className="size-3" />
+          </button>
         </div>
       )}
       <SessionSearchBar search={search} />

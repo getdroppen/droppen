@@ -11,7 +11,8 @@ use std::sync::Arc;
 use droppen_instance::paths::{ClaudeRoot, Paths};
 
 pub(super) use droppen_provider::children::{
-    terminate_verified_children, ChildProcess, ProcessTableCache, CHILD_TERM_GRACE,
+    capture_startup_children, format_child_ceiling_notice, terminate_verified_children, ChildProcess,
+    ProcessTableCache, StartupChildren, CHILD_TERM_GRACE,
 };
 
 fn claude_mcp_config_files(mcp_config_path: Option<&Path>, paths: &Paths, cwd: Option<&Path>) -> Vec<PathBuf> {
@@ -40,4 +41,18 @@ pub(super) async fn list_non_mcp_descendants(
 ) -> Result<Vec<ChildProcess>, ()> {
     let files = claude_mcp_config_files(mcp_config_path, paths, cwd);
     droppen_provider::children::list_non_mcp_descendants(cache, cli_pid, files, &[]).await
+}
+
+/// Like [`list_non_mcp_descendants`], requiring a snapshot captured at or after
+/// `min_at` so idle checks never reuse a stale pre-turn snapshot.
+pub(super) async fn list_non_mcp_descendants_since(
+    cache: &ProcessTableCache,
+    cli_pid: u32,
+    mcp_config_path: Option<&Path>,
+    paths: &Arc<Paths>,
+    cwd: Option<&Path>,
+    min_at: std::time::Instant,
+) -> Result<Vec<ChildProcess>, ()> {
+    let files = claude_mcp_config_files(mcp_config_path, paths, cwd);
+    droppen_provider::children::list_non_mcp_descendants_since(cache, cli_pid, files, &[], min_at).await
 }

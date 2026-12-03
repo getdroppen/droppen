@@ -700,6 +700,10 @@ pub struct RunHost {
     /// stored cold-resume setting was skipped on Codex because it is no longer
     /// supported). Keyed by `"<source>/<id>"`.
     notices: Mutex<HashMap<String, Vec<String>>>,
+    /// Shared concurrency limit for graceful idle retirements across all
+    /// providers (L12: prevents CPU/I/O spikes when switching from `0` to `N`
+    /// seconds wakes many idle drivers simultaneously).
+    retire_semaphore: Arc<tokio::sync::Semaphore>,
     /// What the spawn gate and the session's claim were at each traced point
     /// of a spawn; see [`testing::Step`].
     #[cfg(any(test, feature = "test-support"))]
@@ -776,6 +780,18 @@ pub trait PermissionPicks: Send + Sync {
     /// example when an ACP session is archived so Turbo is never restored
     /// after unarchiving). Model and effort picks are preserved.
     fn clear_permission(&self, _source: Source, _id: &str) {}
+
+    /// Clear specific stale persisted pick fields after cold resume skipped
+    /// them so subsequent cold resumes do not repeat the same skip and notice (N6).
+    fn clear_stale_picks(
+        &self,
+        _source: Source,
+        _id: &str,
+        _clear_model: bool,
+        _clear_effort: bool,
+        _clear_permission: bool,
+    ) {
+    }
 }
 
 /// The alerts a run raises for the user's phone. The alert channels sit above
@@ -942,6 +958,7 @@ impl RunHost {
             picks: std::sync::OnceLock::new(),
             drafts: drafts::Drafts::default(),
             notices: Mutex::new(HashMap::new()),
+            retire_semaphore: Arc::new(tokio::sync::Semaphore::new(idle_exit::IDLE_RETIRE_CONCURRENCY)),
             #[cfg(any(test, feature = "test-support"))]
             steps: Mutex::new(Vec::new()),
             gate: Mutex::new(Weak::new()),
@@ -967,6 +984,12 @@ impl RunHost {
     /// ignored.
     pub fn attach_picks(&self, picks: Arc<dyn PermissionPicks>) {
         let _ = self.picks.set(picks);
+    }
+
+    /// Shared semaphore capping simultaneous graceful idle retirements across
+    /// all providers (L12).
+    pub fn retire_semaphore(&self) -> &Arc<tokio::sync::Semaphore> {
+        &self.retire_semaphore
     }
 
     /// Record a user-visible notice for session `(source, id)` (bounded to 10
@@ -1005,13 +1028,17 @@ impl RunHost {
             .unwrap_or_default()
     }
 
-    /// Clear recorded notices for session `(source, id)` (e.g. on archive).
+    /// Clear all user-visible notices recorded for session `(source, id)` and
+    /// wake open session feeds so the UI banner clears immediately (N6).
     pub fn clear_notices(&self, source: Source, id: &str) {
         let key = droppen_sessions::reference::local_key(source, id);
-        self.notices
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(&key);
+        let removed = {
+            let mut map = self.notices.lock().unwrap_or_else(|e| e.into_inner());
+            map.remove(&key).is_some_and(|list| !list.is_empty())
+        };
+        if removed {
+            self.poke_feed(source, id);
+        }
     }
 
     /// The spawn gate of the provider registry over this host, while it lasts:

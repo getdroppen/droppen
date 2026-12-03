@@ -338,6 +338,8 @@ export function snapshotOf(m: Record<string, unknown> & Partial<FeedState>): Fee
     // Empty from a server that predates questions: every card then
     // draws the call read-only, which is all such a server could take.
     questions: m.questions ?? [],
+    permissions: m.permissions ?? [],
+    notices: m.notices ?? [],
     items,
     startIndex,
     endIndex,

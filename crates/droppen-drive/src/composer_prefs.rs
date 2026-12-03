@@ -584,6 +584,56 @@ impl ComposerPrefsStore {
         merged
     }
 
+    /// Clear specific stale stored fields (`model`, `effort`, `permission`)
+    /// from session `(source, session_id)` once cold resume has skipped them
+    /// and surfaced a notice, so subsequent cold resumes do not repeat the
+    /// same skip/notice (N6). Never touches source defaults.
+    pub fn clear_stale_picks_sync(
+        &self,
+        source: Source,
+        session_id: &str,
+        clear_model: bool,
+        clear_effort: bool,
+        clear_permission: bool,
+    ) {
+        if !clear_model && !clear_effort && !clear_permission {
+            return;
+        }
+        let _guard = self.write_lock.lock().unwrap_or_else(|e| e.into_inner());
+        let key = local_key(source, session_id);
+        let Some(mut existing) = self.session(source, session_id) else {
+            return;
+        };
+        let mut changed = false;
+        if clear_model && existing.model.0.take().is_some() {
+            changed = true;
+        }
+        if clear_effort && existing.effort.0.take().is_some() {
+            changed = true;
+        }
+        if clear_permission && existing.permission.0.take().is_some() {
+            changed = true;
+        }
+        if !changed {
+            return;
+        }
+        let db = self.db();
+        if existing.model.0.is_none() && existing.effort.0.is_none() && existing.permission.0.is_none() {
+            let _ = db.write(|tx| {
+                tx.execute(
+                    "DELETE FROM kv WHERE scope = ?1 AND key = ?2",
+                    (scope::COMPOSER, &key),
+                )?;
+                Ok(())
+            });
+        } else {
+            write_row(&db, &key, &existing);
+        }
+        if clear_permission {
+            self.mark_permission_backfill_checked(key);
+        }
+    }
+
     /// Whether session `key` (`<source>/<id>`) has already had its transcript
     /// probed for safe permission backfill in this server's lifetime.
     pub(crate) fn was_permission_backfill_checked(&self, key: &str) -> bool {
@@ -1324,5 +1374,16 @@ impl droppen_provider::PermissionPicks for ComposerPrefsStore {
 
     fn clear_permission(&self, source: Source, id: &str) {
         self.clear_permission_sync(source, id);
+    }
+
+    fn clear_stale_picks(
+        &self,
+        source: Source,
+        id: &str,
+        clear_model: bool,
+        clear_effort: bool,
+        clear_permission: bool,
+    ) {
+        self.clear_stale_picks_sync(source, id, clear_model, clear_effort, clear_permission);
     }
 }
