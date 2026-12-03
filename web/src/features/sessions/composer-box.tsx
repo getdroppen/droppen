@@ -18,7 +18,7 @@ import { authHeader, noteUnauthorized } from "@/lib/auth";
 import { cn } from "@/lib/cn";
 import { isSendKeydown, useImeComposition } from "@/lib/ime";
 import { useMachineRuntime } from "@/lib/machines/context";
-import { autoGrowTextarea, useEnterSendsModifier } from "./composer-controls";
+import { autoGrowTextarea, cancelAutoGrowTextarea, useEnterSendsModifier } from "./composer-controls";
 
 /** How many attachments one message carries at most. */
 export const MAX_ATTACHMENTS = 20;
@@ -319,6 +319,7 @@ export function ComposerBox({
   const imageInputRef = useRef<HTMLInputElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   useEffect(() => autoGrowTextarea(textareaRef.current), [text]);
+  useEffect(() => () => cancelAutoGrowTextarea(textareaRef.current), []);
   const [dragging, setDragging] = useState(false);
   const canAttach = allowAttach && !disabled;
 
@@ -381,8 +382,9 @@ export function ComposerBox({
           onSubmit();
         }}
         rows={2}
+        data-field-sizing="content"
         placeholder={placeholder}
-        className="max-h-40 min-h-11 w-full resize-none bg-transparent px-2.5 pt-2 pb-1 text-[13px] leading-5 text-fg placeholder:text-faint focus:outline-none disabled:opacity-40 md:max-h-72"
+        className="max-h-40 min-h-[calc(2lh+0.75rem)] w-full resize-none bg-transparent px-2.5 pt-2 pb-1 text-[13px] leading-5 text-fg [field-sizing:content] placeholder:text-faint focus:outline-none disabled:opacity-40 md:max-h-72"
       />
       {/* One toolbar row: attach + pickers left, send right. */}
       <div className="flex flex-wrap items-center gap-0.5 px-1.5 pb-1.5">

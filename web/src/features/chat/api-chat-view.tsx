@@ -1,12 +1,12 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useParams } from "@tanstack/react-router";
 import { CaretLeftIcon, CircleNotchIcon, PaperPlaneTiltIcon } from "@phosphor-icons/react";
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { DiagramRendering, drawsDiagrams, Markdown, MathRendering } from "@/components/markdown";
 import { Badge } from "@/components/ui/badge";
 import { Spinner } from "@/components/ui/spinner";
-import { autoGrowTextarea, useEnterSendsModifier } from "@/features/sessions/composer-controls";
+import { autoGrowTextarea, cancelAutoGrowTextarea, useEnterSendsModifier } from "@/features/sessions/composer-controls";
 import { takePendingMessage } from "@/features/chat/pending-message";
 import { authHeader, noteUnauthorized } from "@/lib/auth";
 import { cn } from "@/lib/cn";
@@ -85,24 +85,139 @@ export function ApiChatView() {
   return <ApiChatViewInner key={`${machine}:${id}`} id={id} />;
 }
 
+/** Throttle interval for committing incoming SSE deltas to React state. */
+const STREAM_FLUSH_MS = 50;
+
+const ApiChatMessage = memo(function ApiChatMessage({
+  role,
+  content,
+  model,
+  bubble,
+  streaming,
+}: {
+  role: "user" | "assistant";
+  content: string;
+  model: string;
+  bubble: boolean;
+  streaming: boolean;
+}) {
+  const { t } = useTranslation();
+  const isUser = role === "user";
+  const spinner = streaming && <CircleNotchIcon className="mt-1 size-3 animate-spin text-muted" />;
+  const inner = isUser ? (
+    <div className="whitespace-pre-wrap text-xs">{content}</div>
+  ) : (
+    <div className="text-xs">
+      <Markdown text={content} streaming={streaming} />
+      {spinner}
+    </div>
+  );
+  return (
+    <div className={cn("mb-3 flex flex-col", bubble && (isUser ? "items-end" : "items-start"))}>
+      <div className="mb-0.5 font-mono text-2xs text-faint">{isUser ? t("you") : model}</div>
+      {bubble ? (
+        <div
+          className={cn(
+            "max-w-[85%] rounded-lg border px-3 py-2",
+            isUser ? "border-accent/25 bg-accent/10" : "border-border bg-panel",
+          )}
+        >
+          {inner}
+        </div>
+      ) : isUser ? (
+        <div className="whitespace-pre-wrap rounded border border-accent/20 bg-accent/5 px-2.5 py-1.5 text-xs">
+          {content}
+        </div>
+      ) : (
+        inner
+      )}
+    </div>
+  );
+});
+
+const ApiChatInput = memo(function ApiChatInput({
+  model,
+  busy,
+  onSubmit,
+}: {
+  model: string;
+  busy: boolean;
+  onSubmit: (message: string) => void;
+}) {
+  const { t } = useTranslation();
+  const [text, setText] = useState("");
+  const enterSendsModifier = useEnterSendsModifier();
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
+  useEffect(() => autoGrowTextarea(textareaRef.current), [text]);
+  useEffect(() => () => cancelAutoGrowTextarea(textareaRef.current), []);
+
+  const submit = () => {
+    const message = text.trim();
+    if (!message || busy) return;
+    setText("");
+    onSubmit(message);
+  };
+
+  return (
+    <div className="flex items-end gap-2 p-2">
+      <textarea
+        ref={textareaRef}
+        value={text}
+        onChange={(e) => setText(e.target.value)}
+        onKeyDown={(e) => {
+          if (!isSendKeydown(e, enterSendsModifier)) return;
+          e.preventDefault();
+          submit();
+        }}
+        rows={2}
+        data-field-sizing="content"
+        placeholder={t("message {{model}}…", { model })}
+        className="max-h-40 min-h-[calc(2lh+0.75rem+2px)] flex-1 resize-none rounded border border-border bg-bg px-2 py-1.5 text-xs text-fg [field-sizing:content] placeholder:text-faint focus:border-fg focus:outline-none md:max-h-72"
+      />
+      <button
+        type="button"
+        onClick={submit}
+        disabled={busy || !text.trim()}
+        title={t("send")}
+        data-variant="primary"
+        className="flex size-7 shrink-0 items-center justify-center bg-fg text-bg hover:bg-fg/85 disabled:opacity-40"
+      >
+        {busy ? (
+          <CircleNotchIcon className="size-3.5 animate-spin" />
+        ) : (
+          <PaperPlaneTiltIcon className="size-3.5" />
+        )}
+      </button>
+    </div>
+  );
+});
+
 export function ApiChatViewInner({ id }: { id: string }) {
   const api = useApi();
   const machine = useMachine();
   const { t } = useTranslation();
-  const [text, setText] = useState("");
   const [streaming, setStreaming] = useState<string | null>(null);
   const [pendingUser, setPendingUser] = useState<string | null>(null);
+  const [pendingBaseLen, setPendingBaseLen] = useState<number | null>(null);
   const [sendError, setSendError] = useState<string | null>(null);
-  const enterSendsModifier = useEnterSendsModifier();
   const queryClient = useQueryClient();
-  const textareaRef = useRef<HTMLTextAreaElement>(null);
-  useEffect(() => autoGrowTextarea(textareaRef.current), [text]);
   const scrollRef = useRef<HTMLDivElement>(null);
   const stickToBottom = useRef(true);
   const busyRef = useRef(false);
   const abortRef = useRef<AbortController | null>(null);
+  const streamFlushRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const chatLenRef = useRef(0);
 
-  useEffect(() => () => abortRef.current?.abort(), []);
+  useEffect(
+    () => () => {
+      if (streamFlushRef.current !== null) {
+        clearTimeout(streamFlushRef.current);
+        streamFlushRef.current = null;
+      }
+      abortRef.current?.abort();
+    },
+    [],
+  );
 
   const { data: chat, isPending } = useQuery({
     queryKey: mq(machine, "api-chat", id),
@@ -112,6 +227,7 @@ export function ApiChatViewInner({ id }: { id: string }) {
       return res.data;
     },
   });
+  chatLenRef.current = chat?.messages.length ?? 0;
   const { data: prefs } = useQuery({
     queryKey: mq(machine, "prefs"),
     queryFn: async () => (await api.GET("/api/prefs")).data,
@@ -120,56 +236,84 @@ export function ApiChatViewInner({ id }: { id: string }) {
   const renderMath = prefs?.math !== "source";
   const renderDiagrams = drawsDiagrams(prefs);
 
-  const send = async (message: string) => {
-    if (busyRef.current) return;
-    busyRef.current = true;
-    const controller = new AbortController();
-    abortRef.current = controller;
-    setSendError(null);
-    setPendingUser(message);
-    setStreaming("");
-    let acc = "";
-    const { error } = await streamTurn(
-      machine,
-      id,
-      message,
-      (delta) => {
-        if (controller.signal.aborted) return;
-        acc += delta;
+  const send = useCallback(
+    async (message: string) => {
+      if (busyRef.current) return;
+      busyRef.current = true;
+      const controller = new AbortController();
+      abortRef.current = controller;
+      setSendError(null);
+      setPendingBaseLen(chatLenRef.current);
+      setPendingUser(message);
+      setStreaming("");
+      let acc = "";
+      let painted = "";
+      let paintedFirst = false;
+      const flushStream = () => {
+        if (streamFlushRef.current !== null) {
+          clearTimeout(streamFlushRef.current);
+          streamFlushRef.current = null;
+        }
+        if (controller.signal.aborted || acc === painted) return;
+        painted = acc;
         setStreaming(acc);
-      },
-      controller.signal,
-    ).catch((e: Error) => ({ error: controller.signal.aborted ? null : e.message }));
-    await queryClient.invalidateQueries({ queryKey: mq(machine, "api-chat", id) });
-    await queryClient.invalidateQueries({ queryKey: mq(machine, "chats") });
-    if (abortRef.current === controller) abortRef.current = null;
-    if (controller.signal.aborted) {
+      };
+      const { error } = await streamTurn(
+        machine,
+        id,
+        message,
+        (delta) => {
+          if (controller.signal.aborted) return;
+          acc += delta;
+          if (!paintedFirst) {
+            // Paint the first token immediately (0ms added TTFT), then throttle
+            // subsequent chunks so rapid SSE streams coalesce cleanly.
+            paintedFirst = true;
+            flushStream();
+            return;
+          }
+          if (streamFlushRef.current === null) {
+            streamFlushRef.current = setTimeout(flushStream, STREAM_FLUSH_MS);
+          }
+        },
+        controller.signal,
+      ).catch((e: Error) => ({ error: controller.signal.aborted ? null : e.message }));
+      // Always flush the complete final text immediately when the stream ends,
+      // before waiting on query invalidation.
+      flushStream();
+      await queryClient.invalidateQueries({ queryKey: mq(machine, "api-chat", id) });
+      await queryClient.invalidateQueries({ queryKey: mq(machine, "chats") });
+      if (abortRef.current === controller) abortRef.current = null;
+      if (controller.signal.aborted) {
+        busyRef.current = false;
+        return;
+      }
+      setStreaming(null);
+      setPendingUser(null);
+      setPendingBaseLen(null);
+      if (error) setSendError(error);
       busyRef.current = false;
-      return;
-    }
-    setStreaming(null);
-    setPendingUser(null);
-    if (error) setSendError(error);
-    busyRef.current = false;
-  };
+    },
+    [id, machine, queryClient],
+  );
 
   // First message stashed by the new-chat form arrives here after navigation.
   useEffect(() => {
     const pending = takePendingMessage(machine, id);
     if (pending) void send(pending);
-  }, [machine, id]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [machine, id, send]);
 
   useLayoutEffect(() => {
     const el = scrollRef.current;
     if (el && stickToBottom.current) el.scrollTop = el.scrollHeight;
   }, [chat, streaming, pendingUser]);
 
-  const submit = () => {
-    const message = text.trim();
-    if (!message || busyRef.current) return;
-    setText("");
-    void send(message);
-  };
+  const handleSubmit = useCallback(
+    (message: string) => {
+      void send(message);
+    },
+    [send],
+  );
 
   if (isPending) return <Spinner className="flex-1" />;
   if (!chat) {
@@ -183,10 +327,16 @@ export function ApiChatViewInner({ id }: { id: string }) {
     );
   }
 
+  // Once the post-stream query refetch already includes the new user+assistant
+  // pair, stop appending local pending/streaming rows so the view never flashes
+  // duplicate messages or remounts the finished reply at a shifted index.
+  const persistedArrived = pendingBaseLen !== null && chat.messages.length >= pendingBaseLen + 2;
+  const showPending = !persistedArrived && pendingUser !== null;
+  const showStreaming = !persistedArrived && streaming !== null;
   const rows = [
     ...chat.messages,
-    ...(pendingUser !== null ? [{ role: "user" as const, content: pendingUser, at: "" }] : []),
-    ...(streaming !== null ? [{ role: "assistant" as const, content: streaming, at: "" }] : []),
+    ...(showPending ? [{ role: "user" as const, content: pendingUser, at: "" }] : []),
+    ...(showStreaming ? [{ role: "assistant" as const, content: streaming, at: "" }] : []),
   ];
 
   return (
@@ -212,41 +362,16 @@ export function ApiChatViewInner({ id }: { id: string }) {
       >
         <MathRendering.Provider value={renderMath}>
         <DiagramRendering.Provider value={renderDiagrams}>
-        {rows.map((m, i) => {
-          const isUser = m.role === "user";
-          const spinner = streaming !== null && i === rows.length - 1 && (
-            <CircleNotchIcon className="mt-1 size-3 animate-spin text-muted" />
-          );
-          const inner = isUser ? (
-            <div className="whitespace-pre-wrap text-xs">{m.content}</div>
-          ) : (
-            <div className="text-xs">
-              <Markdown text={m.content} />
-              {spinner}
-            </div>
-          );
-          return (
-            <div key={i} className={cn("mb-3 flex flex-col", bubble && (isUser ? "items-end" : "items-start"))}>
-              <div className="mb-0.5 font-mono text-2xs text-faint">{isUser ? t("you") : chat.model}</div>
-              {bubble ? (
-                <div
-                  className={cn(
-                    "max-w-[85%] rounded-lg border px-3 py-2",
-                    isUser ? "border-accent/25 bg-accent/10" : "border-border bg-panel",
-                  )}
-                >
-                  {inner}
-                </div>
-              ) : isUser ? (
-                <div className="whitespace-pre-wrap rounded border border-accent/20 bg-accent/5 px-2.5 py-1.5 text-xs">
-                  {m.content}
-                </div>
-              ) : (
-                inner
-              )}
-            </div>
-          );
-        })}
+        {rows.map((m, i) => (
+          <ApiChatMessage
+            key={i}
+            role={m.role}
+            content={m.content}
+            model={chat.model}
+            bubble={bubble}
+            streaming={showStreaming && i === rows.length - 1}
+          />
+        ))}
         </DiagramRendering.Provider>
         </MathRendering.Provider>
         {rows.length === 0 && (
@@ -259,34 +384,7 @@ export function ApiChatViewInner({ id }: { id: string }) {
             {sendError}
           </div>
         )}
-        <div className="flex items-end gap-2 p-2">
-          <textarea
-            ref={textareaRef}
-            value={text}
-            onChange={(e) => setText(e.target.value)}
-            onKeyDown={(e) => {
-              if (!isSendKeydown(e, enterSendsModifier)) return;
-              e.preventDefault();
-              submit();
-            }}
-            rows={2}
-            placeholder={t("message {{model}}…", { model: chat.model })}
-            className="max-h-40 min-h-8 flex-1 resize-none rounded border border-border bg-bg px-2 py-1.5 text-xs text-fg placeholder:text-faint focus:border-fg focus:outline-none md:max-h-72"
-          />
-          <button
-            type="button"
-            onClick={submit}
-            disabled={streaming !== null || !text.trim()}
-            title={t("send")}
-            data-variant="primary" className="flex size-7 shrink-0 items-center justify-center bg-fg text-bg hover:bg-fg/85 disabled:opacity-40"
-          >
-            {streaming !== null ? (
-              <CircleNotchIcon className="size-3.5 animate-spin" />
-            ) : (
-              <PaperPlaneTiltIcon className="size-3.5" />
-            )}
-          </button>
-        </div>
+        <ApiChatInput model={chat.model} busy={streaming !== null} onSubmit={handleSubmit} />
       </div>
     </div>
   );

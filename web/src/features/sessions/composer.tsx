@@ -4,7 +4,7 @@
  */
 import { useMutation } from "@tanstack/react-query";
 import { useAcpAgentLook } from "@/features/sessions/acp-agent-icons";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { ApiError, errorText, EXTERNAL_SESSION } from "@/api/errors";
 import { useMachineStateIn, useShowingCopy } from "@/features/machines/copy-mode";
@@ -18,8 +18,18 @@ import {
   useSendHint,
   withSendHint,
   type ComposerAttachment,
+  type ComposerAttachments,
+  type StoredAttachment,
 } from "@/features/sessions/composer-box";
-import { claimSessionDraft, readSessionDraftSnapshot, sessionDraftKey, subscribeSessionDraft, writeSessionDraft } from "@/features/sessions/session-draft";
+import {
+  claimSessionDraft,
+  flushSessionDraft,
+  readSessionDraftSnapshot,
+  scheduleSessionDraftWrite,
+  sessionDraftKey,
+  subscribeSessionDraft,
+  writeSessionDraft,
+} from "@/features/sessions/session-draft";
 import type { FeedState } from "@/features/sessions/session-feed-pool";
 import {
   activityBanner,
@@ -138,6 +148,127 @@ function usePersistedQueue(
   return [state.value, update, ref];
 }
 
+interface DraftTextApi {
+  commitText: (value: string) => void;
+}
+
+/**
+ * Owns the composer's live `text` state so keystrokes re-render only the text
+ * box and send button instead of the whole `Composer` tree (activity bar,
+ * queues, model/effort/permission pickers, quota, checklist).
+ */
+function ComposerDraftBox({
+  draftKey,
+  initialText,
+  textRef,
+  readyAttachmentsRef,
+  draftSenderRef,
+  draftApiRef,
+  attachments,
+  disabled,
+  placeholder,
+  onSubmit,
+  chips,
+  sendBase,
+}: {
+  draftKey: string;
+  initialText: string;
+  textRef: React.MutableRefObject<string>;
+  readyAttachmentsRef: React.MutableRefObject<StoredAttachment[]>;
+  draftSenderRef: React.MutableRefObject<object>;
+  draftApiRef: React.MutableRefObject<DraftTextApi | null>;
+  attachments: ComposerAttachments;
+  disabled: boolean;
+  placeholder: string;
+  onSubmit: () => void;
+  chips: ReactNode;
+  sendBase: {
+    disabled: boolean;
+    label: string;
+    busy: boolean;
+    queues?: boolean;
+  };
+}) {
+  const [text, setTextState] = useState(initialText);
+  const prevDraftKeyRef = useRef(draftKey);
+
+  useEffect(() => {
+    const prev = prevDraftKeyRef.current;
+    if (prev !== draftKey) {
+      flushSessionDraft(prev);
+      prevDraftKeyRef.current = draftKey;
+      try {
+        const next = readSessionDraftSnapshot(localStorage, draftKey);
+        textRef.current = next.text;
+        setTextState(next.text);
+      } catch {
+        textRef.current = "";
+        setTextState("");
+      }
+    }
+    const unsubscribe = subscribeSessionDraft(
+      draftKey,
+      (snapshot) => {
+        textRef.current = snapshot.text;
+        setTextState(snapshot.text);
+      },
+      draftSenderRef.current,
+    );
+    return () => {
+      unsubscribe();
+      flushSessionDraft(draftKey);
+    };
+  }, [draftKey, draftSenderRef, textRef]);
+
+  draftApiRef.current = {
+    commitText: (value: string) => {
+      textRef.current = value;
+      setTextState(value);
+      try {
+        writeSessionDraft(localStorage, draftKey, value, readyAttachmentsRef.current, {
+          sender: draftSenderRef.current,
+        });
+      } catch {
+        // Accessing localStorage itself can be blocked; the in-memory draft still works.
+      }
+    },
+  };
+
+  const handleTextChange = (value: string) => {
+    textRef.current = value;
+    setTextState(value);
+    try {
+      scheduleSessionDraftWrite(localStorage, draftKey, value, readyAttachmentsRef.current, {
+        sender: draftSenderRef.current,
+      });
+    } catch {
+      // Accessing localStorage itself can be blocked; the in-memory draft still works.
+    }
+  };
+
+  const handleTextLive = (value: string) => {
+    textRef.current = value;
+    setTextState(value);
+  };
+
+  return (
+    <ComposerBox
+      attachments={attachments}
+      text={text}
+      onText={handleTextChange}
+      onTextLive={handleTextLive}
+      disabled={disabled}
+      onSubmit={onSubmit}
+      placeholder={placeholder}
+      chips={chips}
+      send={{
+        ...sendBase,
+        disabled: sendBase.disabled || (!text.trim() && attachments.attachments.length === 0),
+      }}
+    />
+  );
+}
+
 export function Composer({
   source,
   id,
@@ -175,15 +306,15 @@ export function Composer({
       return { text: "" };
     }
   });
-  const [text, setTextState] = useState(initialDraft.text);
-  const textRef = useRef(text);
-  textRef.current = text;
+  const textRef = useRef(initialDraft.text);
+  const draftSenderRef = useRef<object>({});
+  const draftApiRef = useRef<DraftTextApi | null>(null);
   // Both CLIs' instant chats can read what a message attaches. Restore any
   // ready attachments that survived a reload alongside the draft text.
   const attachmentState = useComposerAttachments(() => restoredAttachments(initialDraft.attachments ?? []));
   const attachments = attachmentState.attachments;
   const readyAttachments = useMemo(() => storedAttachments(attachments), [attachments]);
-  const readyAttachmentsKey = JSON.stringify(readyAttachments);
+  const readyAttachmentsKey = useMemo(() => JSON.stringify(readyAttachments), [readyAttachments]);
   const readyAttachmentsRef = useRef(readyAttachments);
   readyAttachmentsRef.current = readyAttachments;
   // The machine's offline copy is read-only: nothing is queued for later
@@ -196,12 +327,6 @@ export function Composer({
   // Another device's session in the local app (its gateway, S1-7): nothing
   // here can go to it — not a message, a model or an attachment — until S2.
   const otherDevice = useInfoOf(useMachine()).readOnly === true;
-  useEffect(() => {
-    return subscribeSessionDraft(draftKey, (snapshot) => {
-      textRef.current = snapshot.text;
-      setTextState(snapshot.text);
-    });
-  }, [draftKey]);
   const mountedDraftRef = useRef(false);
   useEffect(() => {
     if (!mountedDraftRef.current) {
@@ -209,16 +334,23 @@ export function Composer({
       return;
     }
     try {
-      writeSessionDraft(localStorage, draftKey, textRef.current, readyAttachmentsRef.current);
+      writeSessionDraft(localStorage, draftKey, textRef.current, readyAttachmentsRef.current, {
+        sender: draftSenderRef.current,
+      });
     } catch {
       // Accessing localStorage itself can be blocked; the in-memory draft still works.
     }
   }, [draftKey, readyAttachmentsKey]);
-  const setText = (value: string) => {
+  const setTextImmediate = (value: string) => {
+    if (draftApiRef.current) {
+      draftApiRef.current.commitText(value);
+      return;
+    }
     textRef.current = value;
-    setTextState(value);
     try {
-      writeSessionDraft(localStorage, draftKey, value, readyAttachmentsRef.current);
+      writeSessionDraft(localStorage, draftKey, value, readyAttachmentsRef.current, {
+        sender: draftSenderRef.current,
+      });
     } catch {
       // Accessing localStorage itself can be blocked; the in-memory draft still works.
     }
@@ -358,7 +490,7 @@ export function Composer({
       attachmentState.putBack(toRestore);
       readyAttachmentsRef.current = storedAttachments(toRestore);
     }
-    setText(request.typedText ?? request.message.text);
+    setTextImmediate(request.typedText ?? request.message.text);
     return true;
   };
 
@@ -560,12 +692,12 @@ export function Composer({
     ) {
       dispatchNext();
     }
-  });
+  }, [queue, canSend, failed, sendRefused, send.isPending]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const { anyUploading, anyFailed } = attachmentState;
 
   const submit = () => {
-    const submittedText = text;
+    const submittedText = textRef.current;
     const message = submittedText.trim();
     if (
       (!message && attachments.length === 0) ||
@@ -604,7 +736,7 @@ export function Composer({
     };
     // The outbox holds it from here on, so the draft goes: a reload mid-send
     // must find it in one place, not in the outbox *and* the composer.
-    setText("");
+    setTextImmediate("");
     // Busy, or already queued messages waiting: preserve order by appending.
     if (!immediate) {
       setQueue([...queueRef.current, out]);
@@ -621,7 +753,7 @@ export function Composer({
       return;
     }
     if (!anyUploading) submit();
-  }); // runs each render; guarded by sendQueued
+  }, [sendQueued, anyFailed, anyUploading]); // eslint-disable-line react-hooks/exhaustive-deps
 
   if (otherDevice) {
     return (
@@ -752,11 +884,14 @@ export function Composer({
             {t("instant chats take PNG/JPEG/GIF/WebP images up to 5 MB and UTF-8 text files up to 100 KB — other files are refused")}
           </p>
         )}
-        <ComposerBox
+        <ComposerDraftBox
+          draftKey={draftKey}
+          initialText={initialDraft.text}
+          textRef={textRef}
+          readyAttachmentsRef={readyAttachmentsRef}
+          draftSenderRef={draftSenderRef}
+          draftApiRef={draftApiRef}
           attachments={attachmentState}
-          text={text}
-          onText={setText}
-          onTextLive={setTextState}
           disabled={shut}
           onSubmit={submit}
           placeholder={
@@ -789,8 +924,8 @@ export function Composer({
             </>}
             <ChecklistChip source={source} id={id} toolTick={toolTick} />
           </>}
-          send={{
-            disabled: send.isPending || shut || !stateIn || questionPending || anyFailed || (!text.trim() && attachments.length === 0),
+          sendBase={{
+            disabled: send.isPending || shut || !stateIn || questionPending || anyFailed,
             label: sendsAnswer ? t("send as your answer") : willQueue ? t("add to queue") : t("send"),
             busy: send.isPending || sendQueued,
             queues: willQueue,
