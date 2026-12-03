@@ -632,13 +632,12 @@ pub fn notify_account_change(paths: Arc<Paths>, title: String, body: String) {
 pub fn notify_retire_timeout(paths: Arc<Paths>, transcripts: TranscriptSources, source: Source, id: String, message: String) {
     tokio::spawn(async move {
         let summary = transcripts.find_summary(&paths, source, &id).await;
-        let base_title = summary
+        let title = summary
             .as_ref()
             .map(|summary| summary.title.clone())
             .unwrap_or_else(|| format!("{source} session {id}"));
-        let title = format!("{base_title} — process did not stop");
         if !store::subscriptions(&paths).await.is_empty() {
-            let tag = format!("rh-retire-timeout-{source}-{id}");
+            let tag = attention::seen::key_of(source, &id);
             let url = format!("/sessions/{source}/{id}");
             deliver(&paths, title.clone(), message.clone(), tag, url).await;
         }
@@ -647,10 +646,10 @@ pub fn notify_retire_timeout(paths: Arc<Paths>, transcripts: TranscriptSources, 
             return;
         }
         let nudge = crate::notify::Nudge {
-            title: base_title,
+            title: "进程未退出".to_string(),
             body: message,
-            subtitle: Some("Process did not stop".into()),
-            group: Some(format!("{source}-{id}")),
+            subtitle: Some(title.clone()),
+            group: Some(title),
             url: (!stored.base_url.is_empty()).then(|| format!("{}/sessions/{source}/{id}", stored.base_url.trim_end_matches('/'))),
             level: crate::notify::Level::TimeSensitive,
         };

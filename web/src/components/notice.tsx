@@ -3,6 +3,8 @@ import { XIcon } from "@phosphor-icons/react";
 import { useTranslation } from "react-i18next";
 import { cn } from "@/lib/cn";
 
+export type NoticeSignal = "offline" | "failed" | "warn";
+
 const SIGNAL_CLASS = {
   warn: "text-warn-fg shadow-[inset_2px_0_0_var(--color-warn)]",
   danger: "text-danger shadow-[inset_2px_0_0_var(--color-danger)]",
@@ -16,7 +18,7 @@ const SIGNAL_CLASS = {
  * Shared by the surfaces that start a conversation — the new-session view and
  * the instant-chat home — so their warnings read the same.
  */
-export function Notice({ signal, local = false, children }: { signal: "offline" | "failed" | "warn"; local?: boolean; children: ReactNode }) {
+export function Notice({ signal, local = false, children }: { signal: NoticeSignal; local?: boolean; children: ReactNode }) {
   return (
     <div
       data-signal={signal}
@@ -32,15 +34,16 @@ export function Notice({ signal, local = false, children }: { signal: "offline" 
 }
 
 /**
- * Dismissible panel-header notice bar sharing [`Notice`]'s signal tokens
- * (amber for warnings such as archive cleanup side effects, red for failures).
+ * Dismissible panel-header notice bar sharing [`Notice`]'s [`NoticeSignal`]
+ * union and signal tokens (amber for warnings such as archive cleanup side
+ * effects, red for failures/offline).
  */
 export function NoticeBar({
   signal,
   message,
   onDismiss,
 }: {
-  signal: "failed" | "warn";
+  signal: NoticeSignal;
   message: string;
   onDismiss: () => void;
 }) {

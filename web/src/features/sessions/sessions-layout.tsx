@@ -17,7 +17,7 @@ import {
 import { Input } from "@/components/ui/input";
 import { Spinner } from "@/components/ui/spinner";
 import { LiveDot } from "@/components/live-dot";
-import { NoticeBar } from "@/components/notice";
+import { NoticeBar, type NoticeSignal } from "@/components/notice";
 import { Content, Panel, PanelHeader } from "@/components/panel";
 import { useFeedConnected, useFeedSessions, useFeedSettings, useMachineFeedSelector, type GlobalFeedState } from "@/app/global-feed";
 import { LinkFirstRun } from "@/features/link/first-run";
@@ -916,9 +916,9 @@ export function mergeArchiveCleanups(results: Array<ArchiveCleanupFields | undef
 }
 
 /** Notify the mounted sessions sidebar strip of a session-level cleanup notice. */
-export function emitSessionNotice(message: string, tone: "error" | "warn" = "warn") {
+export function emitSessionNotice(message: string, signal: NoticeSignal = "warn") {
   if (typeof window === "undefined") return;
-  window.dispatchEvent(new CustomEvent("droppen:session-notice", { detail: { message, tone } }));
+  window.dispatchEvent(new CustomEvent("droppen:session-notice", { detail: { message, signal } }));
 }
 
 export function SessionsLayout() {
@@ -955,14 +955,14 @@ function SessionsPanel({ detailOpen, unified, devices }: { detailOpen: boolean; 
   // Failures used to go to `window.alert`, a modal the user has to dismiss
   // before they can look at anything — including the row that failed. A strip
   // under the header says the same thing without taking the app away.
-  const [notice, setNoticeState] = useState<{ message: string; tone: "error" | "warn" } | null>(null);
-  const setNotice = useCallback((message: string | null, tone: "error" | "warn" = "error") => {
-    setNoticeState(message ? { message, tone } : null);
+  const [notice, setNoticeState] = useState<{ message: string; signal: NoticeSignal } | null>(null);
+  const setNotice = useCallback((message: string | null, signal: NoticeSignal = "failed") => {
+    setNoticeState(message ? { message, signal } : null);
   }, []);
   useEffect(() => {
     const onNotice = (e: Event) => {
-      const detail = (e as CustomEvent<{ message?: string; tone?: "error" | "warn" }>).detail;
-      if (detail?.message) setNotice(detail.message, detail.tone ?? "warn");
+      const detail = (e as CustomEvent<{ message?: string; signal?: NoticeSignal }>).detail;
+      if (detail?.message) setNotice(detail.message, detail.signal ?? "warn");
     };
     window.addEventListener("droppen:session-notice", onNotice);
     return () => window.removeEventListener("droppen:session-notice", onNotice);
@@ -1016,7 +1016,7 @@ function SessionsPanel({ detailOpen, unified, devices }: { detailOpen: boolean; 
     const cleanup = formatArchiveCleanup(merged, t);
     if (failed) {
       const failText = t("{{failed}}/{{total}} sessions failed to archive", { failed, total: list.length });
-      setNotice(cleanup ? `${failText} · ${cleanup}` : failText, "error");
+      setNotice(cleanup ? `${failText} · ${cleanup}` : failText, "failed");
     } else if (cleanup) {
       setNotice(cleanup, "warn");
     }
@@ -1183,7 +1183,7 @@ function SessionsPanel({ detailOpen, unified, devices }: { detailOpen: boolean; 
         />
         {notice && (
           <NoticeBar
-            signal={notice.tone === "warn" ? "warn" : "failed"}
+            signal={notice.signal}
             message={notice.message}
             onDismiss={() => setNotice(null)}
           />

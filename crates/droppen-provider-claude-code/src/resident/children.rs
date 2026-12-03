@@ -229,10 +229,10 @@ pub(super) struct ChildTerminationOutcome {
 
 /// How long archive cleanup waits after sending `SIGTERM` to verified
 /// same-process-group children before reporting stubborn ones as surviving.
-pub(super) const CHILD_TERM_GRACE: Duration = Duration::from_millis(500);
+pub(super) const CHILD_TERM_GRACE: Duration = Duration::from_secs(2);
 
 /// Poll interval while waiting for `SIGTERM`'d children to exit.
-const CHILD_TERM_POLL: Duration = Duration::from_millis(40);
+const CHILD_TERM_POLL: Duration = Duration::from_millis(50);
 
 /// Verify each recorded child against a fresh process snapshot after Claude has
 /// exited, send `SIGTERM` ONLY to entries that pass triple verification
@@ -291,10 +291,22 @@ where
         let mut still_alive = Vec::new();
         for target in remaining {
             let live = by_pid.get(&target.pid).copied();
-            if live.is_some_and(|p| triple_matches(claude_pid, target, p, cache.start_token(target.pid).as_deref())) {
-                still_alive.push(target);
-            } else {
+            // L4-1: a signalled process is confirmed `terminated` ONLY when its
+            // PID is gone from `procs` OR a different non-empty `start_token`
+            // proves the original process exited and its PID was reused. If the
+            // same process is still alive (even if it mutated its command title
+            // or called `setsid`), keep waiting and report it as `surviving`.
+            let confirmed_gone = match live {
+                None => true,
+                Some(_) => match (target.start_token.as_deref(), cache.start_token(target.pid).as_deref()) {
+                    (Some(expected), Some(actual)) if !expected.is_empty() && !actual.is_empty() => actual != expected,
+                    _ => false,
+                },
+            };
+            if confirmed_gone {
                 terminated.push(target.safe_label());
+            } else {
+                still_alive.push(target);
             }
         }
         if still_alive.is_empty() || Instant::now() >= deadline {
@@ -1090,6 +1102,15 @@ mod tests {
                 start_token: Some("tok-1006".into()),
                 command: "mystery-job".into(),
             },
+            // 1007 (L4-1): matches triple initially, receives SIGTERM, then mutates its
+            // command title (e.g. setproctitle/exec) while STILL ALIVE with the SAME
+            // start_token -> MUST stay in surviving, NEVER falsely reported terminated!
+            ChildProcess {
+                pid: 1007,
+                pgid: claude_pid,
+                start_token: Some("tok-1007".into()),
+                command: "node dev-server.js".into(),
+            },
         ];
 
         let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
@@ -1109,6 +1130,13 @@ mod tests {
                         proc(1005, 1, claude_pid, "stubborn-worker --token=secret"),
                         // 1006: alive, but start_token reader returns None
                         proc(1006, 1, claude_pid, "mystery-job"),
+                        // 1007: initial snapshot matches; post-SIGTERM snapshots show mutated title/pgid
+                        proc(
+                            1007,
+                            1,
+                            if n == 0 { claude_pid } else { 1007 },
+                            if n == 0 { "node dev-server.js" } else { "node shutting-down" },
+                        ),
                     ];
                     if n == 0 {
                         // 1001 is alive on the initial post-exit snapshot, then gone after SIGTERM.
@@ -1124,6 +1152,7 @@ mod tests {
                 1004 => Some("tok-1004".into()),
                 1005 => Some("tok-1005".into()),
                 1006 => None,
+                1007 => Some("tok-1007".into()),
                 _ => None,
             }),
         );
@@ -1133,14 +1162,14 @@ mod tests {
             &cache,
             claude_pid,
             &targets,
-            Duration::from_millis(80),
+            Duration::from_millis(120),
             |pid| signalled.push(pid),
         )
         .await;
 
         assert_eq!(
             signalled,
-            vec![1001, 1005],
+            vec![1001, 1005, 1007],
             "SIGTERM must ONLY be sent when ALL THREE (pgid == claude_pid, start_token, command) match"
         );
         assert_eq!(
@@ -1155,8 +1184,9 @@ mod tests {
                 "pid 1004: nohup",
                 "pid 1006: mystery-job",
                 "pid 1005: stubborn-worker",
+                "pid 1007: node",
             ],
-            "verification failures (PID reuse, detached pgid, missing start_token) and stubborn survivors must be reported in surviving"
+            "L4-1: verification failures, stubborn survivors, and still-alive title-mutated processes must all be reported in surviving"
         );
         // N4: neither list ever leaks arguments/secrets.
         for entry in outcome.terminated.iter().chain(outcome.surviving.iter()) {

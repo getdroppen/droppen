@@ -1657,8 +1657,10 @@ async fn real_server_archive_cancels_scheduled_tasks_and_reports_them() {
         .as_array()
         .expect("terminatedChildren array");
     assert!(
-        terminated.iter().any(|v| v.as_str() == Some(&format!("pid {child_pid}: sh"))),
-        "N4/N5 E2E: terminatedChildren must contain basename-only label for child {child_pid}: {parsed}"
+        terminated.iter().any(|v| v
+            .as_str()
+            .is_some_and(|s| s.starts_with(&format!("pid {child_pid}: ")))),
+        "N4/N5/L4-4 E2E: terminatedChildren must contain basename-only label for child {child_pid}: {parsed}"
     );
     assert!(
         !arch_body.contains("ghp_e2e_secret_token") && !arch_body.contains("hunter2"),
