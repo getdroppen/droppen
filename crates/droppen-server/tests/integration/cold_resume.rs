@@ -1008,13 +1008,18 @@ async fn real_server_schedule_cold_resume_and_boot_orphan_pruning() {
     // `config_db` (NOT in this instance's `owned_sessions`), plus a sibling
     // instance `state.db` sentinel that must never be opened or migrated (N2/N3).
     let orphan_id = "deadbeef-0000-4000-8000-000000000000";
+    let archived_gone_id = "deadbeef-0000-4000-8000-000000000003";
+    let archived_kept_id = "deadbeef-0000-4000-8000-000000000004";
     let unparseable_id = "badc0ffe-0000-4000-8000-000000000002";
     let sibling_sess_id = "facefeed-0000-4000-8000-000000000001";
     // Unparseable transcript file exists on disk: `list()` skips it, but
-    // `find_file()` confirms it exists so boot pruning must preserve its rows.
+    // `transcript_exists_on_disk()` confirms it exists so boot pruning preserves its rows.
     let bad_proj = managed.join("projects").join("-bad-ws");
     std::fs::create_dir_all(&bad_proj).expect("bad proj dir");
     std::fs::write(bad_proj.join(format!("{unparseable_id}.jsonl")), b"{not valid json\n").expect("corrupt jsonl");
+    // Archived session with transcript STILL on disk vs archived session whose
+    // transcript file was deleted (R4).
+    probe.seed_session(&managed, archived_kept_id, &kept_ws);
 
     let config_db = droppen_instance::db::at(probe.config_db());
     config_db.kv_set(
@@ -1031,6 +1036,16 @@ async fn real_server_schedule_cold_resume_and_boot_orphan_pruning() {
         droppen_instance::db::scope::COMPOSER,
         &format!("claude/{orphan_id}"),
         &json!({ "model": "haiku", "updatedAt": "2026-12-03T00:00:00.000Z" }).to_string(),
+    );
+    config_db.kv_set(
+        droppen_instance::db::scope::COMPOSER,
+        &format!("claude/{archived_gone_id}"),
+        &json!({ "model": "haiku", "updatedAt": "2026-12-03T00:00:00.000Z" }).to_string(),
+    );
+    config_db.kv_set(
+        droppen_instance::db::scope::COMPOSER,
+        &format!("claude/{archived_kept_id}"),
+        &json!({ "model": "claude-opus-4-6", "updatedAt": "2026-12-03T00:00:00.000Z" }).to_string(),
     );
     config_db.kv_set(
         droppen_instance::db::scope::COMPOSER,
@@ -1054,35 +1069,48 @@ async fn real_server_schedule_cold_resume_and_boot_orphan_pruning() {
     std::fs::write(&sibling_db, sibling_sentinel).expect("sibling db");
 
     let paths = droppen_instance::paths::Paths::for_instance(home.path().to_path_buf(), DEFAULT_INSTANCE);
-    droppen_sessions::owned_sessions::record_as(&paths, droppen_sessions::Source::Claude, OLD_SESSION_ID)
+    droppen_provider_claude_code::sessions::claude::archive::archive_claude_session(&paths, archived_gone_id)
         .await
-        .expect("own kept");
-    droppen_sessions::owned_sessions::record_as(&paths, droppen_sessions::Source::Claude, orphan_id)
+        .expect("archive gone");
+    droppen_provider_claude_code::sessions::claude::archive::archive_claude_session(&paths, archived_kept_id)
         .await
-        .expect("own orphan");
-    droppen_sessions::owned_sessions::record_as(&paths, droppen_sessions::Source::Claude, unparseable_id)
-        .await
-        .expect("own unparseable");
+        .expect("archive kept");
+    for owned_id in [OLD_SESSION_ID, orphan_id, archived_gone_id, archived_kept_id, unparseable_id] {
+        droppen_sessions::owned_sessions::record_as(&paths, droppen_sessions::Source::Claude, owned_id)
+            .await
+            .expect("own");
+    }
     droppen_sessions::agent_names::observe(&paths, droppen_sessions::Source::Claude, OLD_SESSION_ID, "kept-1a");
     droppen_sessions::agent_names::observe(&paths, droppen_sessions::Source::Claude, orphan_id, "orphan-9f");
+    droppen_sessions::agent_names::observe(&paths, droppen_sessions::Source::Claude, archived_gone_id, "arch-01");
+    droppen_sessions::agent_names::observe(&paths, droppen_sessions::Source::Claude, archived_kept_id, "arch-02");
     droppen_sessions::agent_names::observe(&paths, droppen_sessions::Source::Claude, unparseable_id, "bad-7c");
 
     let secret = probe.bus_secret().await;
     probe.stop().await;
 
     // Boot real standalone `droppen-server`: background boot orphan pruning
-    // must drop owned `orphan_id` from BOTH tables while keeping `OLD_SESSION_ID`,
-    // `unparseable_id`, `defaults`, sibling's `composer` row, and leaving
-    // sibling's `state.db` untouched.
+    // must drop owned `orphan_id` AND `archived_gone_id` (R4) from BOTH tables
+    // while keeping `OLD_SESSION_ID`, `archived_kept_id`, `unparseable_id`,
+    // `defaults`, sibling's `composer` row, and leaving sibling's `state.db` untouched.
     let server = common::spawn_server(home.path(), DEFAULT_INSTANCE, &[]).await;
     common::wait_for("boot orphan pruning to finish", Duration::from_secs(15), || {
         let cfg = droppen_instance::db::at(paths.config_db());
         let inst = droppen_instance::db::at(paths.instance_db());
         cfg.kv_get(droppen_instance::db::scope::COMPOSER, &format!("claude/{orphan_id}")).is_none()
+            && cfg
+                .kv_get(droppen_instance::db::scope::COMPOSER, &format!("claude/{archived_gone_id}"))
+                .is_none()
             && inst
                 .kv_get(
                     droppen_instance::db::scope::SESSION_AGENT_NAMES,
                     &format!("claude/{orphan_id}"),
+                )
+                .is_none()
+            && inst
+                .kv_get(
+                    droppen_instance::db::scope::SESSION_AGENT_NAMES,
+                    &format!("claude/{archived_gone_id}"),
                 )
                 .is_none()
     })
@@ -1095,6 +1123,14 @@ async fn real_server_schedule_cold_resume_and_boot_orphan_pruning() {
     assert!(
         cfg.kv_get(droppen_instance::db::scope::COMPOSER, &format!("claude/{OLD_SESSION_ID}")).is_some(),
         "existing session's composer row must survive boot orphan prune"
+    );
+    assert!(
+        cfg.kv_get(droppen_instance::db::scope::COMPOSER, &format!("claude/{archived_kept_id}")).is_some(),
+        "archived session whose transcript still exists on disk must survive boot orphan prune"
+    );
+    assert!(
+        droppen_sessions::agent_names::get(&paths, droppen_sessions::Source::Claude, archived_kept_id).is_some(),
+        "archived session with transcript on disk keeps its agent name"
     );
     assert!(
         cfg.kv_get(droppen_instance::db::scope::COMPOSER, &format!("claude/{unparseable_id}")).is_some(),

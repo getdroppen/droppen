@@ -1331,14 +1331,25 @@ pub(super) async fn resolve_target(
     }
 
     // Tier 2: currently live derived peer name (`summary.agent_name`), ONLY
-    // when no session owns `name` as its canonical stable name. Allows reaching
-    // a running cold-resumed session by its current live name without letting
-    // it shadow another session's canonical name.
+    // when no session (active OR archived) owns `name` as its canonical/meta
+    // name. Allows reaching a running cold-resumed session by its current live
+    // name without letting it shadow any active or archived canonical owner.
     let mut live_matches: Vec<ResolvedTarget> = Vec::new();
     let mut live_seen: HashSet<String> = HashSet::new();
     for summary in sessions {
         if summary.agent_name.as_deref() == Some(name) {
             let k = key_of(summary.source, &summary.id);
+            let claimed_by_other = all_names
+                .iter()
+                .any(|(other_k, stored)| other_k != &k && stored.primary() == Some(name))
+                || all_meta.iter().any(|(other_k, meta)| {
+                    other_k != &k
+                        && !all_names.contains_key(other_k)
+                        && meta.agent_name.as_deref() == Some(name)
+                });
+            if claimed_by_other {
+                continue;
+            }
             if live_seen.insert(k) {
                 live_matches.push(ResolvedTarget::Summary(Box::new((*summary).clone())));
             }
@@ -3604,13 +3615,24 @@ fn resolve_archived_target(
         _ => {}
     }
 
-    // Tier 2: live name fallback only when no archived session owns `name`
-    // canonically.
+    // Tier 2: live name fallback only when no session (active or archived)
+    // owns `name` canonically.
     let mut live_matches: Vec<(Source, String)> = Vec::new();
     let mut live_seen: HashSet<String> = HashSet::new();
     for s in archived {
         if s.agent_name.as_deref() == Some(name) {
             let key = key_of(s.source, &s.id);
+            let claimed_by_other = all_names
+                .iter()
+                .any(|(other_k, stored)| other_k != &key && stored.primary() == Some(name))
+                || all_meta.iter().any(|(other_k, meta)| {
+                    other_k != &key
+                        && !all_names.contains_key(other_k)
+                        && meta.agent_name.as_deref() == Some(name)
+                });
+            if claimed_by_other {
+                continue;
+            }
             if live_seen.insert(key) {
                 live_matches.push((s.source, s.id.clone()));
             }

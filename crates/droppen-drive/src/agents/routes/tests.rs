@@ -3718,6 +3718,49 @@ async fn start_session_persists_all_choices_and_agent_name_survives_exit_and_col
     .0;
     assert_eq!(second_by_canonical.id, "other-sess");
 
+    // 4b. R2: Once `ui-sess` (canonical `droppen-a1`) is archived, a live
+    //     session `other-sess` whose live derived name is `droppen-a1` MUST NOT
+    //     hijack `@droppen-a1` (returns 404 instead of misrouting to `other-sess`).
+    {
+        let mut guard = cfg.lock().unwrap();
+        guard.archived.insert((Source::Claude, "ui-sess".to_string()));
+        guard.residents.insert((Source::Claude, "other-sess".to_string()));
+        if let Some(s) = guard.sessions.get_mut(&(Source::Claude, "other-sess".to_string())) {
+            s.agent_name = Some("droppen-a1".to_string());
+        }
+    }
+    let archived_not_hijacked = read_agent_transcript_by_target(
+        State(state.clone()),
+        caller_of("boss"),
+        ApiQuery(ReadAgentTranscriptByTargetQuery {
+            target: "@droppen-a1".to_string(),
+            ..Default::default()
+        }),
+    )
+    .await
+    .expect_err("live colliding derived name must never hijack an archived session's canonical name");
+    assert_eq!(archived_not_hijacked.status(), StatusCode::NOT_FOUND);
+    let other_still_ok = read_agent_transcript_by_target(
+        State(state.clone()),
+        caller_of("boss"),
+        ApiQuery(ReadAgentTranscriptByTargetQuery {
+            target: "@droppen-a1-othe".to_string(),
+            ..Default::default()
+        }),
+    )
+    .await
+    .expect("colliding live session still reachable via its own canonical name")
+    .0;
+    assert_eq!(other_still_ok.id, "other-sess");
+    {
+        let mut guard = cfg.lock().unwrap();
+        guard.archived.remove(&(Source::Claude, "ui-sess".to_string()));
+        guard.residents.remove(&(Source::Claude, "other-sess".to_string()));
+        if let Some(s) = guard.sessions.get_mut(&(Source::Claude, "other-sess".to_string())) {
+            s.agent_name = None;
+        }
+    }
+
     // 5. Two legacy offline sessions sharing the same `meta.agent_name`
     //    (e.g. pre-upgrade collision in `agent-meta`) return 409 Conflict when
     //    both are offline, and resolve to the live holder if one is live.

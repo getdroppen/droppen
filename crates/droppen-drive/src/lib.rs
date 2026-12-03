@@ -198,30 +198,25 @@ impl Drive {
     /// Safety guarantees:
     /// * Never opens or touches sibling instances' `state.db` files.
     /// * For the machine-wide `scope::COMPOSER` table, ONLY considers keys
-    ///   owned by **this** instance (`owned_sessions`), leaving sibling
-    ///   instances, separate `DROPPEN_DATA_DIR` servers sharing `config_db`,
-    ///   external sessions, and `defaults` completely untouched.
+    ///   owned by **this** instance (`owned_sessions`, `SESSION_AGENT_NAMES`,
+    ///   `AGENT_META`), leaving sibling instances, separate `DROPPEN_DATA_DIR`
+    ///   servers sharing `config_db`, external sessions, and `defaults`
+    ///   completely untouched.
     /// * Never deletes a row solely because `list()` skipped or failed to parse
-    ///   it: every candidate is verified with `!is_archived` and `find_file == None`.
-    /// * Enforces a per-source circuit breaker: if listing returned 0 sessions
-    ///   for a source, or a single pass would delete more than
-    ///   [`PRUNE_MAX_PER_SOURCE`] rows or more than 50% of >= [`PRUNE_RATIO_MIN_TOTAL`]
-    ///   tracked rows for that source, pruning for that source is aborted and
-    ///   logged.
+    ///   it: every candidate is verified with
+    ///   [`droppen_sessions::TranscriptSources::transcript_exists_on_disk`]
+    ///   (which also detects archived sessions whose transcript file was
+    ///   deleted on disk).
+    /// * Enforces per-source safety bounds: if listing returned 0 sessions for
+    ///   a source, that source is skipped; otherwise a single pass deletes at
+    ///   most [`PRUNE_MAX_PER_SOURCE`] (50) rows — and at most half of
+    ///   tracked rows when >= [`PRUNE_RATIO_MIN_TOTAL`] rows exist — leaving
+    ///   any remaining backlog for subsequent boots rather than skipping all
+    ///   or permanently leaking ownership. Both tables are pruned using one
+    ///   unified key batch so they never drift apart.
     ///
     /// Returns `(pruned_composer, pruned_agent_names)`.
     pub async fn prune_orphaned_session_metadata(&self) -> (usize, usize) {
-        self.prune_orphaned_session_metadata_with(None).await
-    }
-
-    /// Like [`Self::prune_orphaned_session_metadata`], also treating session
-    /// ownership rows snapshotted prior to boot `prune_owned` (`extra_owned`)
-    /// as belonging to this instance so their `composer_prefs` rows can still
-    /// be cleaned up after `prune_owned` drops the `owned_sessions` row.
-    pub async fn prune_orphaned_session_metadata_with(
-        &self,
-        extra_owned: Option<&droppen_sessions::owned_sessions::OwnedSessions>,
-    ) -> (usize, usize) {
         let checked_sources: std::collections::HashSet<droppen_sessions::Source> =
             self.transcripts.iter().map(|reader| reader.source()).collect();
         if checked_sources.is_empty() {
@@ -236,10 +231,7 @@ impl Drive {
         let agent_meta_keys: std::collections::HashSet<String> =
             agents::store::all_meta(&self.paths).into_keys().collect();
         let belongs_to_this_instance = |key: &str, source: droppen_sessions::Source, id: &str| -> bool {
-            owned.contains(source, id)
-                || extra_owned.is_some_and(|pre| pre.contains(source, id))
-                || agent_name_keys.contains(key)
-                || agent_meta_keys.contains(key)
+            owned.contains(source, id) || agent_name_keys.contains(key) || agent_meta_keys.contains(key)
         };
 
         let mut listed_keys: std::collections::HashSet<String> = std::collections::HashSet::new();
@@ -255,47 +247,44 @@ impl Drive {
             }
         }
 
-        // Partition candidates by source:
-        // - `scope::COMPOSER` lives in the machine-wide `config_db`, so ONLY
-        //   keys recorded in THIS instance's private ownership/lineage tables
-        //   are eligible.
-        // - `scope::SESSION_AGENT_NAMES` lives in THIS instance's private
-        //   `state.db`, so all of its keys belong to this instance.
-        let composer_candidates: Vec<String> = self
-            .composer
-            .session_keys()
-            .into_iter()
-            .filter(|key| {
-                let Some((src, id)) = key.split_once('/') else {
-                    return false;
-                };
-                let Some(source) = droppen_sessions::Source::parse(src) else {
-                    return false;
-                };
-                checked_sources.contains(&source) && belongs_to_this_instance(key, source, id)
-            })
-            .collect();
+        // Collect the unified set of tracked candidate keys belonging to THIS
+        // instance across `scope::COMPOSER` and `scope::SESSION_AGENT_NAMES`
+        // so both tables stay in lockstep across capped multi-boot passes.
+        let mut composer_eligible: std::collections::HashSet<String> = std::collections::HashSet::new();
+        for key in self.composer.session_keys() {
+            let Some((src, id)) = key.split_once('/') else {
+                continue;
+            };
+            let Some(source) = droppen_sessions::Source::parse(src) else {
+                continue;
+            };
+            if checked_sources.contains(&source) && belongs_to_this_instance(&key, source, id) {
+                composer_eligible.insert(key);
+            }
+        }
 
-        let agent_name_candidates: Vec<String> = agent_name_keys
-            .into_iter()
-            .filter(|key| {
-                let Some((src, _)) = key.split_once('/') else {
-                    return false;
-                };
-                let Some(source) = droppen_sessions::Source::parse(src) else {
-                    return false;
-                };
-                checked_sources.contains(&source)
-            })
+        let mut name_eligible: std::collections::HashSet<String> = std::collections::HashSet::new();
+        for key in agent_name_keys {
+            let Some((src, _)) = key.split_once('/') else {
+                continue;
+            };
+            let Some(source) = droppen_sessions::Source::parse(src) else {
+                continue;
+            };
+            if checked_sources.contains(&source) {
+                name_eligible.insert(key);
+            }
+        }
+
+        let all_candidates: Vec<String> = composer_eligible
+            .union(&name_eligible)
+            .cloned()
             .collect();
 
         // Confirm on-disk absence once per unique candidate key not already
         // proven live or listed.
         let mut missing_confirmed: std::collections::HashMap<String, bool> = std::collections::HashMap::new();
-        for key in composer_candidates.iter().chain(agent_name_candidates.iter()) {
-            if missing_confirmed.contains_key(key) {
-                continue;
-            }
+        for key in &all_candidates {
             if live_keys.contains(key) || listed_keys.contains(key) {
                 missing_confirmed.insert(key.clone(), false);
                 continue;
@@ -308,23 +297,25 @@ impl Drive {
                 missing_confirmed.insert(key.clone(), false);
                 continue;
             };
-            let archived = self.transcripts.is_archived(&self.paths, source, id).await;
-            let exists = archived || self.transcripts.find_file(&self.paths, source, id).await.is_some();
+            let exists = self.transcripts.transcript_exists_on_disk(&self.paths, source, id).await;
             missing_confirmed.insert(key.clone(), !exists);
         }
 
-        let composer_to_delete = select_keys_within_circuit_breaker(
-            "composer_prefs",
-            &composer_candidates,
+        let approved_batch = select_capped_prune_batch(
+            &all_candidates,
             &missing_confirmed,
             &listed_count_by_source,
         );
-        let names_to_delete = select_keys_within_circuit_breaker(
-            "agent_names",
-            &agent_name_candidates,
-            &missing_confirmed,
-            &listed_count_by_source,
-        );
+        let composer_to_delete: Vec<String> = approved_batch
+            .iter()
+            .filter(|key| composer_eligible.contains(*key))
+            .cloned()
+            .collect();
+        let names_to_delete: Vec<String> = approved_batch
+            .iter()
+            .filter(|key| name_eligible.contains(*key))
+            .cloned()
+            .collect();
 
         let pruned_composer = self.composer.delete_keys(&composer_to_delete);
         let pruned_names = droppen_sessions::agent_names::delete_keys(&self.paths, &names_to_delete);
@@ -340,16 +331,22 @@ impl Drive {
     }
 }
 
-/// Absolute cap on orphan rows pruned per source in a single boot pass.
+/// Absolute cap on orphan session keys pruned per source in a single boot pass;
+/// any remaining backlog stays owned and is drained on subsequent boots.
 const PRUNE_MAX_PER_SOURCE: usize = 50;
 
-/// Minimum tracked rows for a source before the proportional circuit breaker
-/// (>50% missing in a single pass) engages.
+/// Minimum tracked rows for a source before the proportional batch cap
+/// (at most half of tracked rows per boot pass) engages.
 const PRUNE_RATIO_MIN_TOTAL: usize = 10;
 
-/// Apply the per-source circuit breaker before deleting confirmed-missing keys.
-fn select_keys_within_circuit_breaker(
-    store_name: &str,
+/// Select a deterministic, bounded batch of confirmed-missing keys per source.
+///
+/// * If listing returned 0 active+archived sessions for a source (`listed == 0`),
+///   that source is skipped entirely (protects against unreadable roots).
+/// * Otherwise, at most `min(PRUNE_MAX_PER_SOURCE, ratio_cap)` keys are deleted
+///   per pass, leaving the rest for subsequent boots so a real backlog drains
+///   steadily instead of leaking permanently.
+fn select_capped_prune_batch(
     candidates: &[String],
     missing_confirmed: &std::collections::HashMap<String, bool>,
     listed_count_by_source: &std::collections::HashMap<droppen_sessions::Source, usize>,
@@ -373,13 +370,13 @@ fn select_keys_within_circuit_breaker(
     }
 
     let mut approved = Vec::new();
-    for (source, keys) in missing_by_source {
+    for (source, mut keys) in missing_by_source {
+        keys.sort();
         let to_delete = keys.len();
         let total = total_by_source.get(&source).copied().unwrap_or(to_delete);
         let listed = listed_count_by_source.get(&source).copied().unwrap_or(0);
         if listed == 0 {
             tracing::warn!(
-                store = store_name,
                 source = source.as_str(),
                 total,
                 to_delete,
@@ -387,26 +384,22 @@ fn select_keys_within_circuit_breaker(
             );
             continue;
         }
-        if to_delete > PRUNE_MAX_PER_SOURCE {
+        let ratio_cap = if total >= PRUNE_RATIO_MIN_TOTAL && to_delete * 2 > total {
+            (total / 2).max(1)
+        } else {
+            to_delete
+        };
+        let cap = PRUNE_MAX_PER_SOURCE.min(ratio_cap);
+        if to_delete > cap {
             tracing::warn!(
-                store = store_name,
                 source = source.as_str(),
                 total,
                 to_delete,
-                cap = PRUNE_MAX_PER_SOURCE,
-                "skipping orphan metadata prune: candidate count exceeds per-pass safety cap"
+                batch_cap = cap,
+                deferred = to_delete - cap,
+                "capping orphan metadata prune pass; deferred keys remain owned for subsequent boots"
             );
-            continue;
-        }
-        if total >= PRUNE_RATIO_MIN_TOTAL && to_delete * 2 > total {
-            tracing::warn!(
-                store = store_name,
-                source = source.as_str(),
-                total,
-                to_delete,
-                "skipping orphan metadata prune: >50% of tracked rows missing in a single pass"
-            );
-            continue;
+            keys.truncate(cap);
         }
         approved.extend(keys);
     }
@@ -473,7 +466,7 @@ mod prune_tests {
     }
 
     #[tokio::test]
-    async fn prune_circuit_breaker_blocks_empty_listing_and_mass_deletes() {
+    async fn prune_caps_backlog_and_drains_cleanly_across_multiple_boots() {
         let dir = tempfile::tempdir().expect("tempdir");
         let (paths, drive) = crate::fake::drive(dir.path());
         let src = crate::fake::SOURCE;
@@ -486,11 +479,12 @@ mod prune_tests {
         droppen_sessions::agent_names::observe(&paths, src, "s1", "repo-01");
 
         let (pc, pn) = drive.prune_orphaned_session_metadata().await;
-        assert_eq!((pc, pn), (0, 0), "empty listing must trip circuit breaker");
+        assert_eq!((pc, pn), (0, 0), "empty listing must skip pruning");
         assert!(cfg.kv_get(scope::COMPOSER, &local_key(src, "s1")).is_some());
         assert!(droppen_sessions::agent_names::get(&paths, src, "s1").is_some());
 
-        // 2. Proportional circuit breaker: 12 owned rows, 1 alive + 11 missing (>50% of >=10).
+        // 2. Proportional cap: 12 owned rows (1 alive + 11 missing):
+        //    Boot 1 caps at 6 (12/2), Boot 2 drains the remaining 5 in lockstep!
         crate::fake::session(&paths, "alive-only", "hi\n");
         droppen_sessions::owned_sessions::record_as(&paths, src, "alive-only").await.expect("own");
         cfg.kv_set(scope::COMPOSER, &local_key(src, "alive-only"), &row);
@@ -502,25 +496,38 @@ mod prune_tests {
             droppen_sessions::agent_names::observe(&paths, src, &id, &format!("repo-{i:02x}"));
         }
 
-        let (pc2, pn2) = drive.prune_orphaned_session_metadata().await;
-        assert_eq!((pc2, pn2), (0, 0), ">50% deletion ratio must trip circuit breaker");
-        assert!(cfg.kv_get(scope::COMPOSER, &local_key(src, "s1")).is_some());
+        let (pc_b1, pn_b1) = drive.prune_orphaned_session_metadata().await;
+        assert_eq!((pc_b1, pn_b1), (6, 6), "boot 1 caps deletion at half of 12 tracked rows");
+        let (pc_b2, pn_b2) = drive.prune_orphaned_session_metadata().await;
+        assert_eq!((pc_b2, pn_b2), (5, 5), "boot 2 drains the remaining 5 orphans");
+        assert!(cfg.kv_get(scope::COMPOSER, &local_key(src, "alive-only")).is_some());
+        assert!(droppen_sessions::agent_names::get(&paths, src, "alive-only").is_some());
 
-        // 3. Absolute cap circuit breaker: >50 missing rows even when ratio <50% (60 alive, 55 missing).
+        // 3. Absolute cap (50 per pass) + multi-boot drain: 60 alive + 120 missing
+        //    drains across 3 boots (50 + 50 + 20) in lockstep across both tables!
         for i in 0..60 {
-            let id = format!("live-{i}");
+            let id = format!("live-{i:03}");
             crate::fake::session(&paths, &id, "ok\n");
             droppen_sessions::owned_sessions::record_as(&paths, src, &id).await.expect("own");
             cfg.kv_set(scope::COMPOSER, &local_key(src, &id), &row);
+            droppen_sessions::agent_names::observe(&paths, src, &id, &format!("live-{i:03}"));
         }
-        for i in 12..=55 {
-            let id = format!("s{i}");
+        for i in 0..120 {
+            let id = format!("backlog-{i:03}");
             droppen_sessions::owned_sessions::record_as(&paths, src, &id).await.expect("own");
             cfg.kv_set(scope::COMPOSER, &local_key(src, &id), &row);
+            droppen_sessions::agent_names::observe(&paths, src, &id, &format!("back-{i:03}"));
         }
 
-        let (pc3, _) = drive.prune_orphaned_session_metadata().await;
-        assert_eq!(pc3, 0, ">50 missing rows in one pass must trip absolute circuit breaker");
-        assert!(cfg.kv_get(scope::COMPOSER, &local_key(src, "s55")).is_some());
+        let (c1, n1) = drive.prune_orphaned_session_metadata().await;
+        assert_eq!((c1, n1), (50, 50), "boot 1 drains first 50");
+        let (c2, n2) = drive.prune_orphaned_session_metadata().await;
+        assert_eq!((c2, n2), (50, 50), "boot 2 drains next 50");
+        let (c3, n3) = drive.prune_orphaned_session_metadata().await;
+        assert_eq!((c3, n3), (20, 20), "boot 3 drains final 20");
+        let (c4, n4) = drive.prune_orphaned_session_metadata().await;
+        assert_eq!((c4, n4), (0, 0), "boot 4 has zero orphans left");
+        assert!(cfg.kv_get(scope::COMPOSER, &local_key(src, "live-059")).is_some());
+        assert!(droppen_sessions::agent_names::get(&paths, src, "live-059").is_some());
     }
 }

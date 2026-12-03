@@ -895,13 +895,45 @@ impl ClaudeCodeSessions {
     /// would be worse than keeping a stale line.
     pub async fn prune_owned(&self, paths: &Paths) {
         let owned = droppen_sessions::owned_sessions::read(paths).await;
-        let ids: Vec<String> = owned.ids(Source::Claude).map(str::to_owned).collect();
+        let candidates: Vec<String> = owned.ids(Source::Claude).map(str::to_owned).collect();
+        self.prune_owned_candidates(paths, &candidates, &std::collections::HashSet::new()).await;
+    }
+
+    /// Snapshot the session ids currently recorded as owned by this instance
+    /// for Claude Code (used before binding the listener so background boot
+    /// pruning never races freshly created sessions).
+    pub async fn owned_ids(&self, paths: &Paths) -> Vec<String> {
+        droppen_sessions::owned_sessions::read(paths)
+            .await
+            .ids(Source::Claude)
+            .map(str::to_owned)
+            .collect()
+    }
+
+    /// Like [`Self::prune_owned`], restricting pruning to `candidates`
+    /// snapshotted before the server started accepting requests (so a
+    /// background boot prune can never race a freshly created session whose
+    /// transcript has not hit disk yet) and preserving any id in `keep_ids`
+    /// (for example, orphans whose `composer_prefs` or `agent_names` rows were
+    /// deferred to a subsequent boot pass by the prune batch cap).
+    pub async fn prune_owned_candidates(
+        &self,
+        paths: &Paths,
+        candidates: &[String],
+        keep_ids: &std::collections::HashSet<String>,
+    ) {
+        let ids: Vec<&str> = candidates
+            .iter()
+            .map(String::as_str)
+            .filter(|id| !keep_ids.contains(*id))
+            .collect();
         if ids.is_empty() {
             return;
         }
-        let mut stale: Vec<String> = Vec::new();
+        let mut stale: Vec<&str> = Vec::new();
         for id in ids {
-            let found = find_in_root(paths, ClaudeRoot::Managed, &id).await.is_some() || find_in_root(paths, ClaudeRoot::Local, &id).await.is_some();
+            let found = find_in_root(paths, ClaudeRoot::Managed, id).await.is_some()
+                || find_in_root(paths, ClaudeRoot::Local, id).await.is_some();
             if !found {
                 stale.push(id);
             }
@@ -976,6 +1008,13 @@ impl droppen_sessions::Transcripts for ClaudeCodeSessions {
     // the live overlay, and reading the transcript needs neither.
     fn find_file<'a>(&'a self, paths: &'a Paths, id: &'a str) -> BoxFuture<'a, Option<PathBuf>> {
         Box::pin(find_claude_session_file(paths, id))
+    }
+
+    fn transcript_exists_on_disk<'a>(&'a self, paths: &'a Paths, id: &'a str) -> BoxFuture<'a, bool> {
+        Box::pin(async move {
+            find_in_root(paths, ClaudeRoot::Managed, id).await.is_some()
+                || find_in_root(paths, ClaudeRoot::Local, id).await.is_some()
+        })
     }
 
     // Managed first and archived hidden, as every lookup by id finds it.
@@ -1266,6 +1305,21 @@ mod tests {
         // Idempotent, and a no-op on a registry with nothing to drop.
         ClaudeCodeSessions.prune_owned(&paths).await;
         assert_eq!(owned_sessions::read(&paths).await, owned);
+
+        // R1: `prune_owned_candidates` preserves deferred ids whose metadata has
+        // not been pruned yet (and ignores any new session not in the pre-boot
+        // candidate snapshot) so subsequent boots still recognize deferred
+        // orphans as owned and concurrent requests are never raced.
+        ClaudeCodeSessions.record_owned(&paths, "deferred-orphan").await.expect("record");
+        ClaudeCodeSessions.record_owned(&paths, "cleared-orphan").await.expect("record");
+        ClaudeCodeSessions.record_owned(&paths, "fresh-after-boot").await.expect("record");
+        let pre_boot = vec!["deferred-orphan".to_string(), "cleared-orphan".to_string()];
+        let keep: std::collections::HashSet<String> = ["deferred-orphan".to_string()].into_iter().collect();
+        ClaudeCodeSessions.prune_owned_candidates(&paths, &pre_boot, &keep).await;
+        let after = owned_sessions::read(&paths).await;
+        assert!(after.contains(Source::Claude, "deferred-orphan"), "deferred orphan must keep ownership");
+        assert!(after.contains(Source::Claude, "fresh-after-boot"), "post-boot session must never be raced");
+        assert!(!after.contains(Source::Claude, "cleared-orphan"), "cleared orphan is dropped");
     }
 
     #[test]

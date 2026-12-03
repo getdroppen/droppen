@@ -187,11 +187,15 @@ pub fn observe_with_seed(paths: &Paths, source: Source, id: &str, name: &str, le
                 }
             }
         }
-        // Also reserve legacy `agent-meta.agentName` values for pre-upgrade
-        // sessions that have not yet been migrated into `SESSION_AGENT_NAMES`
-        // so a new session cannot claim their name and force a 409 or display
-        // name jump when the legacy session later runs.
-        {
+        // For new sessions (no legacy `agent-meta` seed), also reserve
+        // `scope::AGENT_META.agentName` values for pre-upgrade sessions that
+        // have not yet been migrated into `SESSION_AGENT_NAMES` so a new
+        // session cannot steal an unobserved legacy session's name.
+        // When `seed.is_some()` (a legacy session migrating its own meta name),
+        // only already-claimed `SESSION_AGENT_NAMES` rows count as taken so
+        // when two pre-upgrade sessions shared a duplicate meta name the first
+        // one migrated keeps the unsuffixed name instead of both jumping.
+        if seed.is_none() {
             let mut stmt = tx.prepare("SELECT key, value FROM kv WHERE scope = ?1 AND key != ?2")?;
             let mut rows = stmt.query((scope::AGENT_META, &key))?;
             while let Some(row) = rows.next()? {
@@ -402,6 +406,29 @@ mod tests {
         observe_with_seed(&paths, Source::Claude, "legacy-9999", "droppen-ff", Some("droppen-2b"));
         let legacy_stored = get(&paths, Source::Claude, "legacy-9999").expect("legacy stored");
         assert_eq!(legacy_stored.primary(), Some("droppen-2b"));
+    }
+
+    #[test]
+    fn duplicate_legacy_meta_names_let_first_session_keep_unsuffixed_name() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let paths = Paths::new(dir.path().to_path_buf());
+
+        // Two pre-upgrade sessions share the same legacy `agent-meta.agentName`.
+        for id in ["aaaa1111", "bbbb2222"] {
+            db(&paths).kv_set(
+                scope::AGENT_META,
+                &format!("claude/{id}"),
+                r#"{"createdBy":"claude/boss","reportTo":"claude/boss","createdAt":"2026-01-01T00:00:00Z","agentName":"repo-5b"}"#,
+            );
+        }
+
+        // First legacy session migrated keeps the original unsuffixed name;
+        // only the second gets disambiguated.
+        observe_with_seed(&paths, Source::Claude, "aaaa1111", "repo-99", Some("repo-5b"));
+        observe_with_seed(&paths, Source::Claude, "bbbb2222", "repo-88", Some("repo-5b"));
+
+        assert_eq!(get(&paths, Source::Claude, "aaaa1111").unwrap().primary(), Some("repo-5b"));
+        assert_eq!(get(&paths, Source::Claude, "bbbb2222").unwrap().primary(), Some("repo-5b-bbbb"));
     }
 
     #[test]

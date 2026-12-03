@@ -58,6 +58,14 @@ pub trait Transcripts: Send + Sync {
         Box::pin(async move { self.find(paths, id).await.map(|summary| PathBuf::from(summary.file_path)) })
     }
 
+    /// Whether session `id`'s transcript file still exists on disk (active OR
+    /// archived). Unlike [`Self::find_file`], this ignores archive-hide lists
+    /// and checks the actual transcript file so an archived session whose
+    /// transcript was deleted on disk answers `false`.
+    fn transcript_exists_on_disk<'a>(&'a self, paths: &'a Paths, id: &'a str) -> BoxFuture<'a, bool> {
+        Box::pin(async move { self.find_file(paths, id).await.is_some() || self.is_archived(paths, id).await })
+    }
+
     /// The Claude root session `id`'s transcript is in, found as
     /// [`Self::find_file`] finds it, or `None` when there is no such session.
     /// A CLI whose sessions live in no Claude root answers `None`.
@@ -317,6 +325,15 @@ impl TranscriptSources {
     /// [`Transcripts::find_file`].
     pub async fn find_file(&self, paths: &Paths, source: Source, id: &str) -> Option<PathBuf> {
         self.get(source)?.find_file(paths, id).await
+    }
+
+    /// Whether session `id` of `source` still has a transcript file on disk
+    /// (active or archived); see [`Transcripts::transcript_exists_on_disk`].
+    pub async fn transcript_exists_on_disk(&self, paths: &Paths, source: Source, id: &str) -> bool {
+        match self.get(source) {
+            Some(reader) => reader.transcript_exists_on_disk(paths, id).await,
+            None => false,
+        }
     }
 
     /// Whether session `id` of `source` is explicitly archived; see

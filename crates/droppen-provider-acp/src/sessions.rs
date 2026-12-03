@@ -1138,6 +1138,13 @@ impl droppen_sessions::Transcripts for AcpSessions {
         Box::pin(async move { AcpTranscripts::of(paths).locate(id).await.map(|(_, path)| path) })
     }
 
+    fn transcript_exists_on_disk<'a>(&'a self, paths: &'a Paths, id: &'a str) -> BoxFuture<'a, bool> {
+        Box::pin(async move {
+            let transcripts = AcpTranscripts::of(paths);
+            transcripts.locate(id).await.is_some() || transcripts.locate_archived(id).await.is_some()
+        })
+    }
+
     fn is_archived<'a>(&'a self, paths: &'a Paths, id: &'a str) -> BoxFuture<'a, bool> {
         Box::pin(async move { AcpTranscripts::of(paths).locate_archived(id).await.is_some() })
     }
