@@ -811,6 +811,7 @@ impl AcpRuns {
     #[cfg(test)]
     pub(crate) fn set_idle_override(&self, value: Option<Option<Duration>>) {
         *self.idle_exit_override.lock().expect("idle_exit_override poisoned") = value;
+        droppen_provider::idle_exit::notify_changed();
     }
 
     #[cfg(test)]
