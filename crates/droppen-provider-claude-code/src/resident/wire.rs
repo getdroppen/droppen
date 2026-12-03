@@ -305,7 +305,7 @@ pub(super) fn classify(line: &str) -> Event {
     classify_value(&value)
 }
 
-/// [`classify`], for a line the caller has already parsed.
+/// Classify one parsed JSON line from Claude's `stream-json` stdout.
 pub(super) fn classify_value(value: &Value) -> Event {
     let subtype = value.get("subtype").and_then(Value::as_str);
     match value.get("type").and_then(Value::as_str) {

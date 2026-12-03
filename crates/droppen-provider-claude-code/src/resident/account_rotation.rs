@@ -1117,7 +1117,7 @@ impl Driver {
     ///
     /// # What may not open one
     ///
-    /// Everything hangs off the discriminator in [`classify`], and the
+    /// Everything hangs off the discriminator in [`classify_value`], and the
     /// exclusions are the load-bearing part:
     ///
     /// * a **forwarded child event** — a background subagent's stream,
