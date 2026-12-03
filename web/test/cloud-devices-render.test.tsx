@@ -1991,3 +1991,67 @@ test("M1, L1, N3 & N4: sign-out, wipe, and cross-tab BroadcastChannel seal host-
     else delete (globalThis as Record<string, unknown>).localStorage;
   }
 });
+
+test("S1 two-tab seal grace window: raced write within grace is deleted, but a stale signed-out tab never deletes or re-seals a new session after re-login", async () => {
+  type HostNamesModule = typeof import("../src/lib/hub/host-names.js");
+  // Load three independent module instances to simulate Tab A (signs out), Tab B (stays open stale), and Tab A2 (re-logs in).
+  const [tabA, tabB, tabA2] = (await Promise.all([
+    import("../src/lib/hub/host-names.js?tab=s1-a"),
+    import("../src/lib/hub/host-names.js?tab=s1-b"),
+    import("../src/lib/hub/host-names.js?tab=s1-a2"),
+  ])) as [HostNamesModule, HostNamesModule, HostNamesModule];
+
+  const acct = "a-s1-twotabs";
+  const key = hostNamesKey(acct);
+  const backing = new Map<string, string>();
+  const sharedStorage = {
+    getItem: (k: string) => backing.get(k) ?? null,
+    setItem: (k: string, v: string) => void backing.set(k, v),
+    removeItem: (k: string) => void backing.delete(k),
+  };
+
+  // 1) Sign-out race within grace window: Tab A signs out at t0, Tab B races a write before seeing the seal.
+  const t0 = 1_700_000_000_000;
+  assert.equal(tabA.rememberHostName(acct, "m-1", "Studio Mac", sharedStorage), true);
+  tabA.forgetRememberedHostNames(acct, sharedStorage, t0);
+  assert.equal(backing.has(key), false);
+  // Tab B races a write at t0 + 100ms before processing Tab A's deletion event.
+  assert.equal(tabB.rememberHostName(acct, "m-1", "Raced Write", sharedStorage), true);
+  const racedVal = backing.get(key)!;
+  assert.ok(racedVal);
+  // Tab A handles Tab B's raced write within the 5s grace window -> deletes the stray key.
+  tabA.handleHostNameStorageEvent({ key, newValue: racedVal }, sharedStorage, t0 + 500);
+  assert.equal(backing.has(key), false, "raced write within grace window is deleted");
+  // Tab B handles Tab A's removal event -> Tab B seals itself at t0 + 500.
+  tabB.handleHostNameStorageEvent({ key, newValue: null }, sharedStorage, t0 + 500);
+  assert.equal(tabB.isRememberedHostNamesSealed(acct), true);
+  assert.equal(tabB.rememberHostName(acct, "m-1", "Blocked", sharedStorage), false);
+
+  // 2) After grace window expires, user re-logs in on fresh Tab A2 while stale Tab B is still open.
+  const tAfterGrace = t0 + 500 + tabB.SEAL_RACE_GRACE_MS + 1_000;
+  assert.equal(tabA2.rememberHostName(acct, "m-1", "Studio Mac", sharedStorage), true);
+  const newVal = backing.get(key)!;
+  assert.ok(newVal);
+
+  // Wire storage event forwarding from Tab B back to Tab A2 (would fire if Tab B deleted the key).
+  let tabBDeletedKey = false;
+  const watchedStorage = {
+    getItem: (k: string) => backing.get(k) ?? null,
+    setItem: (k: string, v: string) => void backing.set(k, v),
+    removeItem: (k: string) => {
+      const existed = backing.delete(k);
+      if (existed) {
+        tabBDeletedKey = true;
+        tabA2.handleHostNameStorageEvent({ key: k, newValue: null }, sharedStorage, tAfterGrace);
+      }
+    },
+  };
+  // Stale Tab B receives Tab A2's write after the grace window: MUST NOT delete key or cascade-seal Tab A2.
+  tabB.handleHostNameStorageEvent({ key, newValue: newVal }, watchedStorage, tAfterGrace);
+  assert.equal(tabBDeletedKey, false, "stale sealed tab must not delete key past grace window");
+  assert.equal(backing.get(key), newVal, "new session's host-name cache survives");
+  assert.equal(tabA2.isRememberedHostNamesSealed(acct), false, "new session Tab A2 is not cascade-sealed");
+  assert.equal(tabA2.rememberHostName(acct, "m-2", "Lab Mac", sharedStorage), true, "new session can keep remembering hosts");
+  assert.equal(tabB.isRememberedHostNamesSealed(acct), true, "stale Tab B itself stays sealed");
+  assert.equal(tabB.rememberHostName(acct, "m-3", "Stale Write", sharedStorage), false, "stale Tab B still cannot write");
+});

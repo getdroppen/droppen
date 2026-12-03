@@ -25,13 +25,20 @@ export const MAX_ALERT_NAME_LEN = 64;
 const MAX_REMEMBERED_HOSTS = 128;
 export const HOST_NAMES_CHANNEL = "rh.hub.host-names";
 const HOST_NAMES_PREFIX = "rh.hub.host-names.";
+/**
+ * Short window after sealing during which a tab deletes stray cross-tab writes
+ * racing sign-out. After this window, a write from another tab is treated as a
+ * fresh signed-in session and left intact so an unrefreshed signed-out tab
+ * cannot break host-name caching or cascade a seal back to the new session.
+ */
+export const SEAL_RACE_GRACE_MS = 5_000;
 
 // Control characters (Cc), Unicode bidi marks/overrides/isolates, line/paragraph separators, and BOM.
 const UNSAFE_NAME_CHARS = /[\p{Cc}\u061C\u200E\u200F\u2028-\u202E\u2066-\u2069\uFEFF]/gu;
 
 let rememberedVersion = 0;
 const rememberedWatchers = new Set<() => void>();
-const sealedAccounts = new Set<string>();
+const sealedAt = new Map<string, number>();
 const memoryFallback = new Map<string, string>();
 const fallbackStorage: AccountStorage = {
   getItem: (k) => memoryFallback.get(k) ?? null,
@@ -65,8 +72,8 @@ function notifyRemembered(): void {
   for (const watch of [...rememberedWatchers]) watch();
 }
 
-function applyCrossTabSeal(account: string, storage: AccountStorage | null = defaultLocalStorage()): void {
-  sealedAccounts.add(account);
+function applyCrossTabSeal(account: string, storage: AccountStorage | null = defaultLocalStorage(), now = Date.now()): void {
+  sealedAt.set(account, now);
   const key = hostNamesKey(account);
   if (storage) forgetIn(storage, key);
   memoryFallback.delete(key);
@@ -76,10 +83,17 @@ function applyCrossTabSeal(account: string, storage: AccountStorage | null = def
 /**
  * Handle a cross-tab `storage` event for remembered host names:
  * - key removal (`newValue === null`) seals the account and clears any raced key;
- * - a write (`newValue !== null`) for an already-sealed account deletes the stray key;
+ * - a write (`newValue !== null`) for an account sealed within
+ *   `SEAL_RACE_GRACE_MS` deletes the stray raced key; past that grace window,
+ *   writes are left alone so a stale signed-out tab never clobbers or re-seals
+ *   a new session after re-login;
  * - full storage clear (`key === null`) clears the in-memory fallback.
  */
-export function handleHostNameStorageEvent(ev: { key?: string | null; newValue?: string | null }, storage: AccountStorage | null = defaultLocalStorage()): void {
+export function handleHostNameStorageEvent(
+  ev: { key?: string | null; newValue?: string | null },
+  storage: AccountStorage | null = defaultLocalStorage(),
+  now = Date.now(),
+): void {
   if (ev.key === null) {
     memoryFallback.clear();
     notifyRemembered();
@@ -87,12 +101,16 @@ export function handleHostNameStorageEvent(ev: { key?: string | null; newValue?:
   }
   if (typeof ev.key === "string" && ev.key.startsWith(HOST_NAMES_PREFIX)) {
     const acct = ev.key.slice(HOST_NAMES_PREFIX.length);
+    const sealedSince = acct ? sealedAt.get(acct) : undefined;
     if (acct && ev.newValue === null) {
-      applyCrossTabSeal(acct, storage);
-    } else if (acct && sealedAccounts.has(acct)) {
-      // R2 race defense: another tab wrote right before learning of sign-out; delete the stray key.
-      if (storage) forgetIn(storage, ev.key);
-      memoryFallback.delete(ev.key);
+      applyCrossTabSeal(acct, storage, now);
+    } else if (acct && sealedSince !== undefined) {
+      const age = now - sealedSince;
+      if (age >= 0 && age <= SEAL_RACE_GRACE_MS) {
+        // Within the sign-out race grace window: delete the stray raced key.
+        if (storage) forgetIn(storage, ev.key);
+        memoryFallback.delete(ev.key);
+      }
       notifyRemembered();
     } else {
       notifyRemembered();
@@ -152,18 +170,18 @@ export function sanitizeDeviceName(raw: string | null | undefined): string | nul
 }
 
 /** Seal `account` so no subsequent write can repopulate its remembered host names until unsealed. */
-export function sealRememberedHostNames(account: string | null | undefined): void {
-  if (account) sealedAccounts.add(account);
+export function sealRememberedHostNames(account: string | null | undefined, now = Date.now()): void {
+  if (account) sealedAt.set(account, now);
 }
 
 /** Re-enable remembering host names for `account` (called when a new shell starts on sign-in). */
 export function unsealRememberedHostNames(account: string | null | undefined): void {
-  if (account) sealedAccounts.delete(account);
+  if (account) sealedAt.delete(account);
 }
 
 /** Whether `account` is currently sealed against host-name writes. */
 export function isRememberedHostNamesSealed(account: string | null | undefined): boolean {
-  return Boolean(account && sealedAccounts.has(account));
+  return Boolean(account && sealedAt.has(account));
 }
 
 /** Read the last seen names of hosts (`m-…`) cached for `account`. */
@@ -196,7 +214,7 @@ export function rememberHostNames(
   entries: Iterable<readonly [string, string | null | undefined]>,
   opts: { storage?: AccountStorage; allowed?: (id: string) => boolean } = {},
 ): boolean {
-  if (!account || sealedAccounts.has(account)) return false;
+  if (!account || sealedAt.has(account)) return false;
   const storage = opts.storage ?? hostNameStorage();
   if (storage === defaultLocalStorage()) ensureCrossTab();
   const current = readRememberedHostNames(account, storage);
@@ -239,9 +257,9 @@ export function rememberHostName(
  * both `storage` and the in-memory fallback (called on sign-out and wipe).
  * When clearing `localStorage`, broadcasts the seal to other same-origin tabs.
  */
-export function forgetRememberedHostNames(account: string | null | undefined, storage: AccountStorage = hostNameStorage()): void {
+export function forgetRememberedHostNames(account: string | null | undefined, storage: AccountStorage = hostNameStorage(), now = Date.now()): void {
   if (!account) return;
-  sealedAccounts.add(account);
+  sealedAt.set(account, now);
   const key = hostNamesKey(account);
   forgetIn(storage, key);
   memoryFallback.delete(key);
