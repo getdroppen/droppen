@@ -1,10 +1,10 @@
-import { Fragment, useSyncExternalStore, type ReactNode } from "react";
+import { Fragment, useCallback, useRef, useSyncExternalStore, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
+import { usePaneVisible } from "@/app/pane-visibility";
 import { formatDuration } from "@/lib/format";
 import { approxTokens, type DraftStore, type Thinking } from "./stream-draft";
 import type { TurnProgress } from "./session-activity";
 
-const NO_STORE = () => () => {};
 const NOT_THINKING: Thinking = { tokens: null, movedAt: null };
 const notThinking = () => NOT_THINKING;
 
@@ -18,7 +18,23 @@ const notThinking = () => NOT_THINKING;
  * count wakes only the words that print it.
  */
 export function useThinking(store: DraftStore | undefined): Thinking {
-  return useSyncExternalStore(store?.subscribe ?? NO_STORE, store?.get ?? notThinking, store?.get ?? notThinking);
+  const visible = usePaneVisible();
+  const storeRef = useRef(store);
+  const snapshotRef = useRef<Thinking>(store ? store.get() : NOT_THINKING);
+  const subscribe = useCallback(
+    (onChange: () => void) => (!visible || !store ? () => undefined : store.subscribe(onChange)),
+    [store, visible],
+  );
+  const getSnapshot = useCallback(() => {
+    if (storeRef.current !== store) {
+      storeRef.current = store;
+      snapshotRef.current = store ? store.get() : NOT_THINKING;
+    } else if (visible) {
+      snapshotRef.current = store ? store.get() : NOT_THINKING;
+    }
+    return snapshotRef.current;
+  }, [store, visible]);
+  return useSyncExternalStore(subscribe, getSnapshot, store?.get ?? notThinking);
 }
 
 /**

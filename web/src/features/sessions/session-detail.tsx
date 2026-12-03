@@ -70,6 +70,7 @@ import { SessionPinButton } from "@/features/sessions/session-pin";
 import { useReportSeen } from "@/features/sessions/use-seen";
 import { FirstUnreadButton, useFirstUnread } from "@/features/sessions/first-unread-view";
 import { PaneUnreadPill, usePaneSeat } from "@/app/pane-seat";
+import { usePaneVisible } from "@/app/pane-visibility";
 import {
   bubbleRuns,
   chunkItems,
@@ -336,6 +337,9 @@ export function SessionDetailInner({
   const api = useApi();
   const machine = useMachine();
   const session = useSessionRef(source, id);
+  const paneVisible = usePaneVisible();
+  const paneVisibleRef = useRef(paneVisible);
+  paneVisibleRef.current = paneVisible;
   // How a row's link to another session opens it: in this pane's place when
   // the view shows sessions in its own place, else on its page.
   const openSessionNav = useOpenSessionNav(onOpenSession);
@@ -736,7 +740,11 @@ export function SessionDetailInner({
     itemPaging: search.itemPaging,
     window: data,
   });
-  useReportSeen(session, { attentive: seat?.attentive ?? true, atBottom, onArrival: firstUnread.onArrival });
+  useReportSeen(session, {
+    attentive: paneVisible && (seat?.attentive ?? true),
+    atBottom,
+    onArrival: firstUnread.onArrival,
+  });
 
   /** Take the pin back if what took it away left the view at the newest row. */
   const settlePin = useCallback(() => {
@@ -797,6 +805,9 @@ export function SessionDetailInner({
     const rows = rowsRef.current;
     if (!hasFeed || !el || !rows) return;
     const observer = new ResizeObserver(() => {
+      // A hidden keep-alive screen (`display: none`) reports 0×0 boxes: ignore
+      // until it is visible again so scroll position and pin state stay intact.
+      if (!paneVisibleRef.current || el.clientHeight === 0) return;
       if (stickToBottom.current) {
         el.scrollTop = el.scrollHeight;
         // An image decoding during the open is a re-landing too — see the
@@ -925,15 +936,47 @@ export function SessionDetailInner({
     firstUnread.check();
   }, [source, id, hasFeed, hasPanel, windowItems, windowStart, windowEnd, windowHasMore, isLoadingEarlier, isResyncing, historyError, search.jumping, beginLoadEarlier, publishPin, settlePin, firstUnread.check]);
 
+  const wasVisible = useRef(paneVisible);
+  useLayoutEffect(() => {
+    const returned = paneVisible && !wasVisible.current;
+    wasVisible.current = paneVisible;
+    if (!returned || !hasFeed) return;
+    const el = scrollRef.current;
+    if (!el || el.clientHeight === 0) return;
+    // Toggling `display: none` on a keep-alive screen resets browser `scrollTop`
+    // to 0; restore the pinned bottom or the reader's saved scroll offset.
+    if (stickToBottom.current) {
+      el.scrollTop = el.scrollHeight;
+      lastScrollTop.current = el.scrollTop;
+    } else if (el.scrollTop !== lastScrollTop.current) {
+      el.scrollTop = lastScrollTop.current;
+    }
+    publishPin(stickToBottom.current, boxOf(el));
+    firstUnread.check();
+  }, [paneVisible, hasFeed, publishPin, firstUnread.check]);
+
   if (isPending || isError || !data) {
     return (
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-        {paneActions && (
-          <SessionHeader
-            titleRow={<span className="min-w-0 flex-1 truncate text-xs font-medium">{feedTitle ?? id.slice(0, 8)}</span>}
-            paneActions={paneActions}
-          />
-        )}
+        <SessionHeader
+          titleRow={
+            <>
+              {!paneActions && (
+                <MachineLink
+                  to={chat ? "/chat" : "/sessions"}
+                  title={t("back")}
+                  className="flex size-9 shrink-0 items-center justify-center text-muted hover:bg-hover md:hidden"
+                >
+                  <CaretLeftIcon className="size-4" />
+                </MachineLink>
+              )}
+              <span className="min-w-0 flex-1 truncate text-[13px] font-semibold max-md:text-[15px]">
+                {feedTitle ?? id.slice(0, 8)}
+              </span>
+            </>
+          }
+          paneActions={paneActions}
+        />
         {isPending ? <SessionOpening opening={opening} live={info.live} /> : (
           <div data-signal="failed" className="flex flex-1 items-center justify-center font-mono text-xs text-danger">
             {t("session not found")}
@@ -1111,7 +1154,7 @@ export function SessionDetailInner({
         ref={scrollRef}
         onScroll={() => {
           const el = scrollRef.current;
-          if (!el) return;
+          if (!el || !paneVisibleRef.current || el.clientHeight === 0) return;
           const box = boxOf(el);
           // Mid-jump, prepending history keeps the scroller anchored at the
           // bottom until `land()` scrolls up; re-pinning on that scroll event

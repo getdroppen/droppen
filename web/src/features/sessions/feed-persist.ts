@@ -53,6 +53,8 @@ async function owner(): Promise<string | null | undefined> {
   }
 }
 
+const knownIndexes = new Map<string, Set<string>>();
+
 async function load<T>(key: string): Promise<T | null> {
   const [record, who] = await Promise.all([
     cacheTransact<unknown>("readonly", (store, done) => {
@@ -65,7 +67,10 @@ async function load<T>(key: string): Promise<T | null> {
   const read = readCopy<T>(record, who);
   if ("value" in read) return read.value;
   // Another user's copy on this device: none of it is ours to show.
-  if ("foreign" in read) void cacheClear();
+  if ("foreign" in read) {
+    knownIndexes.clear();
+    void cacheClear();
+  }
   return null;
 }
 
@@ -75,8 +80,25 @@ async function load<T>(key: string): Promise<T | null> {
  */
 export function devicePersistFor(machine: MachineKey): FeedPersist {
   const index = machineCacheKey(machine, FEEDS_INDEX);
+  if (keptHere(machine) && !knownIndexes.has(index)) {
+    // Warm the key index once in the background so subsequent cold switches to
+    // uncached sessions skip the IndexedDB lookup and open the socket at once.
+    void cacheTransact<unknown>("readonly", (store, done) => {
+      const request = store.get(index);
+      request.onsuccess = () => done(request.result);
+    }).then((raw) => {
+      if (knownIndexes.has(index)) return;
+      const keys = Array.isArray(raw) ? raw.filter((k): k is string => typeof k === "string") : [];
+      knownIndexes.set(index, new Set(keys));
+    });
+  }
   return {
     peek: (key) => (keptHere(machine) ? null : copyFeedNow(machine, key)),
+    has: (key) => {
+      if (!keptHere(machine)) return null;
+      const known = knownIndexes.get(index);
+      return known ? known.has(key) : null;
+    },
     load: (key) =>
       (keptHere(machine) ? load<FeedState>(machineCacheKey(machine, feedCopyKey(key))) : copyFeedRead(machine, key)).then((data) =>
         data && typeof data === "object" && Array.isArray(data.items) && data.summary ? data : null,
@@ -84,6 +106,11 @@ export function devicePersistFor(machine: MachineKey): FeedPersist {
     save(key, data) {
       const who = currentUser();
       if (who === undefined || !keptHere(machine)) return;
+      const existing = knownIndexes.get(index);
+      if (existing) {
+        const { kept } = nextFeedIndex([...existing], key);
+        knownIndexes.set(index, new Set(kept));
+      }
       const record: CopyRecord<FeedState> = { v: COPY_SCHEMA, owner: who, value: data };
       // One transaction: the copy, the index naming it, and the sweep of every
       // copy the index no longer names — so two tabs saving at once cannot leave
@@ -93,6 +120,7 @@ export function devicePersistFor(machine: MachineKey): FeedPersist {
         const read = store.get(index);
         read.onsuccess = () => {
           const { kept } = nextFeedIndex(read.result, key);
+          knownIndexes.set(index, new Set(kept));
           store.put(kept, index);
           const keys = store.getAllKeys();
           keys.onsuccess = () => {

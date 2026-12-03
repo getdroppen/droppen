@@ -9,11 +9,12 @@
  * put it on the machine the view is about (`useMachine()`).
  */
 import { Link, Navigate, Outlet, useNavigate, useParams, useRouterState } from "@tanstack/react-router";
-import { useCallback, useState, type ComponentProps, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type ComponentProps, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { MachineProvider, useHoldMachine, useHomeMachine, useIsOpen, useMachine } from "@/lib/machines/context";
 import type { MachineKey } from "@/lib/machines/key";
 import { machineOfPath, machineTarget, plainHomeAddress, splitMachinePath } from "@/lib/machines/routes";
+import { prefetchSession } from "@/features/sessions/session-prefetch";
 import { GlobalFeedProvider } from "./global-feed";
 
 /**
@@ -114,6 +115,9 @@ function NotOnThisPage({ machine }: { machine: MachineKey }) {
 
 type LinkProps = ComponentProps<typeof Link>;
 
+/** Hover dwell before warming a session feed so sweeping across rows opens no sockets. */
+const PREFETCH_HOVER_MS = 100;
+
 /**
  * A `<Link>` to `to` — written as the home's route (`/sessions/$source/$id`)
  * — on `machine` (default: the view's). Everything else is the link's own.
@@ -123,6 +127,9 @@ export function MachineLink({
   params,
   search,
   machine,
+  onPointerDown,
+  onMouseEnter,
+  onMouseLeave,
   ...rest
 }: Omit<LinkProps, "to" | "params" | "search"> & {
   to: string;
@@ -133,8 +140,65 @@ export function MachineLink({
 }) {
   const viewMachine = useMachine();
   const home = useHomeMachine();
-  const target = machineTarget(machine ?? viewMachine, to, params, home);
-  return <Link {...(rest as LinkProps)} to={target.to as never} params={target.params as never} search={search as never} />;
+  const targetMachine = machine ?? viewMachine;
+  const target = machineTarget(targetMachine, to, params, home);
+  const hoverTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const sessionTarget =
+    to === "/sessions/$source/$id" && params?.source && params?.id
+      ? { machine: targetMachine, source: params.source, id: params.id }
+      : null;
+
+  useEffect(
+    () => () => {
+      if (hoverTimer.current !== undefined) clearTimeout(hoverTimer.current);
+    },
+    [],
+  );
+
+  const handlePointerDown = sessionTarget
+    ? (e: React.PointerEvent<HTMLAnchorElement>) => {
+        if (hoverTimer.current !== undefined) {
+          clearTimeout(hoverTimer.current);
+          hoverTimer.current = undefined;
+        }
+        prefetchSession(sessionTarget.machine, sessionTarget.source, sessionTarget.id);
+        (onPointerDown as ((ev: React.PointerEvent<HTMLAnchorElement>) => void) | undefined)?.(e);
+      }
+    : onPointerDown;
+
+  const handleMouseEnter = sessionTarget
+    ? (e: React.MouseEvent<HTMLAnchorElement>) => {
+        if (hoverTimer.current !== undefined) clearTimeout(hoverTimer.current);
+        const { machine: m, source: s, id: i } = sessionTarget;
+        hoverTimer.current = setTimeout(() => {
+          hoverTimer.current = undefined;
+          prefetchSession(m, s, i);
+        }, PREFETCH_HOVER_MS);
+        (onMouseEnter as ((ev: React.MouseEvent<HTMLAnchorElement>) => void) | undefined)?.(e);
+      }
+    : onMouseEnter;
+
+  const handleMouseLeave = sessionTarget
+    ? (e: React.MouseEvent<HTMLAnchorElement>) => {
+        if (hoverTimer.current !== undefined) {
+          clearTimeout(hoverTimer.current);
+          hoverTimer.current = undefined;
+        }
+        (onMouseLeave as ((ev: React.MouseEvent<HTMLAnchorElement>) => void) | undefined)?.(e);
+      }
+    : onMouseLeave;
+
+  return (
+    <Link
+      {...(rest as LinkProps)}
+      to={target.to as never}
+      params={target.params as never}
+      search={search as never}
+      onPointerDown={handlePointerDown as never}
+      onMouseEnter={handleMouseEnter as never}
+      onMouseLeave={handleMouseLeave as never}
+    />
+  );
 }
 
 /** What {@link useMachineNavigate} takes: a navigation written as the home's. */

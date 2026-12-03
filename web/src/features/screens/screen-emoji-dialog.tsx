@@ -1,14 +1,14 @@
 import { SquaresFourIcon } from "@phosphor-icons/react";
 import { useId, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { useScreens, type ScreenInfo } from "@/app/screens";
+import { useScreenActions, type ScreenInfo } from "@/app/screens";
 import { Dialog, DialogContent } from "@/components/ui/dialog";
 import { isImeKeydown } from "@/lib/ime";
 import { isScreenEmoji, SCREEN_EMOJIS } from "./screen-emoji";
 
 export function ScreenEmojiDialog({ screen, onClose }: { screen: ScreenInfo; onClose: () => void }) {
   const { t } = useTranslation();
-  const { setScreenEmoji } = useScreens();
+  const { setScreenEmoji } = useScreenActions();
   const inputId = useId();
   const [value, setValue] = useState(screen.emoji ?? "");
   const [error, setError] = useState<string | null>(null);

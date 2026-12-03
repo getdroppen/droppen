@@ -135,9 +135,13 @@ export interface GlobalFeedStore {
    *
    * While any reader holds it, the session's row in `sessions` shows nothing
    * unread — see `readLocally` for why. Counted, so two panes showing one
-   * session do not cancel each other.
+   * session do not cancel each other. When `deferRelease` is set, releasing
+   * coalesces its store commit into a microtask so unmounting one session view
+   * and mounting the next in the same React commit notifies listeners once.
    */
-  markReading: (session: SessionRef) => () => void;
+  markReading: (session: SessionRef, options?: { deferRelease?: boolean }) => () => void;
+  /** The server's own row for `session` before local read-masking, or undefined. */
+  rawSessionRow: (session: SessionRef) => SessionSummary | undefined;
 }
 
 type FeedContent = Omit<GlobalFeedState, "machine">;
@@ -156,6 +160,7 @@ export function createGlobalFeedStore(machine: MachineKey, initial: FeedContent 
   // Remembered against the two things it is made of, so a patch that touches
   // neither (a reconnect) hands back the very same array and wakes nobody.
   let readingVersion = 0;
+  let releaseFlushPending = false;
   let made: { from: SessionSummary[] | null; version: number; rows: SessionSummary[] | null } = {
     from: raw,
     version: 0,
@@ -168,6 +173,7 @@ export function createGlobalFeedStore(machine: MachineKey, initial: FeedContent 
     return made.rows;
   };
   const commit = (next: GlobalFeedState) => {
+    releaseFlushPending = false;
     if (
       next.connected === snapshot.connected &&
       next.settings === snapshot.settings &&
@@ -192,7 +198,7 @@ export function createGlobalFeedStore(machine: MachineKey, initial: FeedContent 
       if ("sessions" in patch) raw = patch.sessions ?? null;
       commit({ ...snapshot, ...patch, machine, sessions: visible() });
     },
-    markReading(session) {
+    markReading(session, options) {
       if (session.machine !== machine) return () => undefined;
       const key = sessionKey(session);
       reading.set(key, (reading.get(key) ?? 0) + 1);
@@ -206,8 +212,22 @@ export function createGlobalFeedStore(machine: MachineKey, initial: FeedContent 
         if (left > 0) reading.set(key, left);
         else reading.delete(key);
         readingVersion += 1;
+        if (options?.deferRelease) {
+          if (!releaseFlushPending) {
+            releaseFlushPending = true;
+            queueMicrotask(() => {
+              if (!releaseFlushPending) return;
+              commit({ ...snapshot, sessions: visible() });
+            });
+          }
+          return;
+        }
         commit({ ...snapshot, sessions: visible() });
       };
+    },
+    rawSessionRow(session) {
+      if (session.machine !== machine) return undefined;
+      return raw?.find((s) => s.source === session.source && s.id === session.id);
     },
     onScreens(listener) {
       screenListeners.add(listener);

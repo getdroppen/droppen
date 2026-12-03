@@ -4,7 +4,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useFeedSessions } from "@/app/global-feed";
 import type { PaneNode } from "@/app/pane-tree";
-import { useScreens, type ScreenInfo } from "@/app/screens";
+import { useScreenActions, useScreens, type ScreenInfo } from "@/app/screens";
 import { LiveDot } from "@/components/live-dot";
 import { formatUnread, screenAttention, sessionsInLayout } from "@/features/sessions/session-attention";
 import {
@@ -29,7 +29,7 @@ function RenameScreenDialog({
 }) {
   const { t } = useTranslation();
   const inputRef = useRef<HTMLInputElement>(null);
-  const { renameScreen } = useScreens();
+  const { renameScreen } = useScreenActions();
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
 

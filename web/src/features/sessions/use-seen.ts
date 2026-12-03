@@ -186,9 +186,11 @@ export function useReportSeen(session: SessionRef, reporting: SeenReporting = {}
   }, [reading, attentive, arrive, schedule]);
 
   // The optimistic half: while it is being read, it reads as read.
+  // `deferRelease` coalesces leaving one session and entering the next in the
+  // same React commit into a single store notification instead of two.
   useEffect(() => {
     if (!reading) return;
-    return store.markReading({ machine, source, id });
+    return store.markReading({ machine, source, id }, { deferRelease: true });
   }, [store, machine, source, id, reading]);
 
   useEffect(() => {

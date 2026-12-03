@@ -195,7 +195,10 @@ export interface FeedOpen {
 export { OPENING_ITEMS };
 
 /** How long a feed waits for its device copy before connecting without it. */
-export const HYDRATE_WAIT_MS = 300;
+export const HYDRATE_WAIT_MS = 35;
+
+/** How long a prefetched (unviewed) feed socket stays open if never opened. */
+export const PREFETCH_IDLE_MS = 15_000;
 
 /** How many of a window's newest items are kept on the device. */
 export const PERSIST_ITEMS = 60;
@@ -215,6 +218,13 @@ export interface FeedPersist {
    * copy only ever read from storage has none.
    */
   peek?(key: string): FeedState | null;
+  /**
+   * Fast synchronous hint for whether `key` might exist in storage. Returning
+   * `false` guarantees no persisted copy exists, letting a cold session connect
+   * immediately without waiting on an IndexedDB miss. Returning `true` or
+   * `null` (unknown, e.g. index not yet read) falls back to {@link load}.
+   */
+  has?(key: string): boolean | null;
   save(key: string, data: FeedState): void;
 }
 
@@ -424,7 +434,7 @@ export class SessionFeed {
       // In memory already: the view's first frame is the transcript, and the
       // first attach resumes from it without waiting for anything.
       this.view = { ...this.view, data: held, connection: "cached" };
-    } else if (persist) {
+    } else if (persist && persist.has?.(this.key) !== false) {
       // Bounded: the copy is worth a moment's wait, never a transcript that
       // does not connect because the device's storage stopped answering. A
       // copy that turns up later is not used — by then the socket is asking
@@ -531,6 +541,19 @@ export class SessionFeed {
     clearTimeout(this.idleTimer);
     this.idleTimer = undefined;
     this.start();
+  }
+
+  /**
+   * Warm the socket ahead of an imminent switch (pointerdown/hover intent),
+   * without registering a viewer. If nobody opens it within `idleMs`, the
+   * socket closes on its own while keeping any fetched window cached.
+   */
+  prefetch(idleMs: number): void {
+    if (this.viewers.size > 0 || this.run !== null) return;
+    if (this.view.data !== null && this.view.connection !== "cached") return;
+    this.start();
+    clearTimeout(this.idleTimer);
+    this.idleTimer = setTimeout(() => this.stop(), idleMs);
   }
 
   /** That view stops; `idleMs` later the socket follows, if nobody came back. */
@@ -1079,6 +1102,8 @@ export interface SessionFeedPool {
   feed(source: string, id: string): SessionFeed;
   /** A view starts showing `feed`; the call returned is the view going away. */
   acquire(feed: SessionFeed, pinned: PinSource): () => void;
+  /** Warm a session feed ahead of a switch, bounded by `idleSockets`. */
+  prefetch(source: string, id: string, idleMs?: number): void;
   /** The feeds held, oldest first; for tests and diagnostics. */
   held(): SessionFeed[];
   /**
@@ -1154,6 +1179,17 @@ export function createSessionFeedPool(
         feed.detach(pinned, limits.idleMs);
         enforce();
       };
+    },
+    prefetch(source, id, idleMs = PREFETCH_IDLE_MS) {
+      if (limits.idleSockets <= 0) return;
+      const feed = this.feed(source, id);
+      if (feed.watched || feed.running) return;
+      const view = feed.getView();
+      if (view.data !== null && view.connection !== "cached") return;
+      feeds.delete(feed.key);
+      feeds.set(feed.key, feed);
+      feed.prefetch(Math.min(idleMs, limits.idleMs));
+      enforce();
     },
     held: () => [...feeds.values()],
     dispose() {

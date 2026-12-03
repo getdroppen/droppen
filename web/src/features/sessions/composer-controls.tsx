@@ -196,7 +196,7 @@ export function useEnterSendsModifier(): boolean {
   const { data } = useQuery({
     queryKey: mq(machine, "prefs"),
     queryFn: async () => (await api.GET("/api/prefs")).data,
-    staleTime: 30_000,
+    staleTime: 5 * 60_000,
   });
   if (data) return data.composerSend === "modifier";
   return readMachineItem(localStorage, machine, "composer.enterToSend") === "modifier";
@@ -592,7 +592,7 @@ export function useComposerChoice(
       return {};
     },
     enabled: !!scope && prefs !== undefined && bulkEntry === undefined,
-    staleTime: 30_000,
+    staleTime: 5 * 60_000,
   });
   const entry = bulkEntry ?? singleEntry;
   // Turbo, as the session's process runs it when one does; else as the

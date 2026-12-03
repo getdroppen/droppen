@@ -7,18 +7,22 @@
  * modules, so the views every mode shares (a session, a terminal) read it
  * without loading them.
  */
-import { useSyncExternalStore } from "react";
+import { useCallback, useSyncExternalStore } from "react";
 import type { CloudMode, SwitchingTransport } from "@/lib/transport/switching";
 import type { Transport } from "@/lib/transport/types";
 import { useMachineRuntime } from "@/lib/machines/context";
 import { useStore } from "@/lib/machines/store";
 
+const noopUnsubscribe = () => undefined;
+
 /** Whether the page is on the machine (`live`) or its copy (`offline`); `live` outside cloud mode. */
 export function useCloudMode(transport: SwitchingTransport | null | undefined): CloudMode {
-  return useSyncExternalStore(
-    (notify) => (transport ? transport.onMode(notify) : () => undefined),
-    () => transport?.current ?? "live",
+  const subscribe = useCallback(
+    (notify: () => void) => (transport ? transport.onMode(notify) : noopUnsubscribe),
+    [transport],
   );
+  const getSnapshot = useCallback((): CloudMode => transport?.current ?? "live", [transport]);
+  return useSyncExternalStore(subscribe, getSnapshot);
 }
 
 /** A transport that switches between a machine and its offline copy (cloud mode's), or `null`. */

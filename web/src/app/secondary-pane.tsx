@@ -15,6 +15,7 @@ import { ApiChatViewInner, FilesBrowser, NewSessionView, SessionDetailInner } fr
 import { paneMachine, usesMachine, withMachine, type PaneContent } from "./pane-tree";
 import { MachineView } from "./machine-route";
 import { usePaneTreeMixed } from "./pane-tree-view";
+import { usePaneVisible } from "./pane-visibility";
 import { cloudParts } from "./cloud-parts";
 import { basename, formatRelative } from "@/lib/format";
 import { hostLocale } from "@/plugins/host";
@@ -578,6 +579,7 @@ function PaneLeafBody({
 }) {
   const api = useApi();
   const machine = useMachine();
+  const paneVisible = usePaneVisible();
   const { t: tr } = useTranslation();
 
   const { data: terminals } = useQuery({
@@ -654,7 +656,7 @@ function PaneLeafBody({
           <MissingContent note={tr("this terminal has exited")} onReset={() => setContent({ kind: "picker" })} />
         ) : (
           <div className="min-h-0 flex-1">
-            <XtermPane id={content.id} visible />
+            <XtermPane id={content.id} visible={paneVisible} />
           </div>
         ))}
     </div>

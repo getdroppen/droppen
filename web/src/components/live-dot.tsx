@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from "react";
+import { usePaneVisible } from "@/app/pane-visibility";
 import { cn } from "@/lib/cn";
 import { usePrefersReducedMotion } from "@/lib/reduced-motion";
 
@@ -85,8 +86,11 @@ export function useHeartbeat(enabled = true): number {
  * override it, and `size-*` likewise.
  */
 export function LiveDot({ className, title }: { className?: string; title?: string }) {
-  // Under reduced motion the dot holds still, lit: the colour still says "live".
-  const beatNow = useHeartbeat(!usePrefersReducedMotion());
+  // Under reduced motion or in a hidden keep-alive screen / background tab the
+  // dot holds still so no 1 Hz re-renders run off screen.
+  const reducedMotion = usePrefersReducedMotion();
+  const visible = usePaneVisible();
+  const beatNow = useHeartbeat(!reducedMotion && visible);
   return (
     <span
       title={title}
