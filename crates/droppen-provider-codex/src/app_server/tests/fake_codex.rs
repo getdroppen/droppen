@@ -1917,4 +1917,52 @@ async fn codex_r3a_force_kill_strict_token_main_pid_only_and_reports_cleanup() {
         cleanup.surviving_children.is_empty(),
         "no surviving children expected after child accepted SIGTERM: {cleanup:?}"
     );
+
+    // Part 3 (R4-2): When the process table cannot be read during `TimedOut`
+    // explicit-archive force-kill, report child status explicitly as unknown
+    // instead of claiming zero surviving children.
+    let _ = std::fs::remove_file(work.join("wedged-pid.txt"));
+    std::fs::write(work.join("ignore-sigterm"), "").expect("arm ignore-sigterm 3");
+    let (id3, _) = runs
+        .codex_deliver(providers.gate(), None, Some(&work_str), "ps-unavailable", &SendOptions::default(), None)
+        .await
+        .expect("start wedged codex 3");
+    for _ in 0..400 {
+        if spy.count.load(std::sync::atomic::Ordering::SeqCst) >= 3 && work.join("wedged-pid.txt").exists() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(spy.count.load(std::sync::atomic::Ordering::SeqCst) >= 3, "expected TimedOut 3");
+    let wedged_pid3 = std::fs::read_to_string(work.join("wedged-pid.txt"))
+        .expect("wedged pid 3")
+        .trim()
+        .parse::<u32>()
+        .expect("numeric pid 3");
+    // Swap in a failing process-table lister ONLY after entering TimedOut so
+    // the pre-TimedOut idle-exit probe can retire normally, then archive!
+    runs.set_process_cache_for_test(droppen_provider::children::ProcessTableCache::with_lister(Arc::new(
+        || Box::pin(std::future::ready(None)),
+    )));
+    let cleanup3 = runs
+        .archive_codex(providers.gate(), &id3)
+        .await
+        .expect("R4-2: archive succeeds even when ps is unavailable");
+    let _ = std::fs::remove_file(work.join("ignore-sigterm"));
+    assert_eq!(
+        cleanup3.force_killed.as_deref(),
+        Some(format!("pid {wedged_pid3}: codex").as_str()),
+        "R4-2: force_killed falls back to pid + codex basename when ps is unavailable: {cleanup3:?}"
+    );
+    assert!(
+        cleanup3.terminated_children.is_empty(),
+        "no children can be claimed terminated when ps failed: {cleanup3:?}"
+    );
+    assert!(
+        cleanup3
+            .surviving_children
+            .iter()
+            .any(|s| s.contains("unknown") && s.contains("process table")),
+        "R4-2: ps failure must explicitly report unknown child status in surviving_children: {cleanup3:?}"
+    );
 }

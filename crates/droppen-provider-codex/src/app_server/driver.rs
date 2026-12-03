@@ -105,8 +105,9 @@ impl Driver {
     pub(super) async fn submit(&mut self, index: usize, steer: bool) -> Result<(), InjectError> {
         if !steer && !self.startup_children_captured {
             self.startup_children_captured = true;
+            let process_cache = self.runs.process_cache();
             self.startup_children = droppen_provider::children::capture_startup_children(
-                &self.runs.process_cache,
+                &process_cache,
                 self.record.cli_pid,
             )
             .await;
@@ -378,8 +379,9 @@ impl Driver {
         if let Some(cwd) = self.record.cwd.as_deref() {
             json_files.push(Path::new(cwd).join(".mcp.json"));
         }
+        let process_cache = self.runs.process_cache();
         match droppen_provider::children::list_non_mcp_descendants_since(
-            &self.runs.process_cache,
+            &process_cache,
             self.record.cli_pid,
             json_files,
             &extra_specs,
@@ -547,7 +549,17 @@ impl Driver {
                 );
             }
             let mut force_kill_rx = self.retire_signal.take_force_kill_rx();
-            while procs::is_same_process(self.record.cli_pid, self.record.pid_token.as_deref()) {
+            // R4-5: If the original record lacked a `pid_token`, snapshot the
+            // currently observed start token once for watch-loop liveness ONLY
+            // (never used to authorize SIGKILL — `is_same_process_strict` still
+            // checks `self.record.pid_token`) so subsequent PID reuse breaks
+            // out of the watch loop cleanly instead of wedging forever.
+            let watch_token = self
+                .record
+                .pid_token
+                .clone()
+                .or_else(|| procs::start_token(self.record.cli_pid));
+            while procs::is_same_process(self.record.cli_pid, watch_token.as_deref()) {
                 tokio::select! {
                     maybe_reply = async {
                         match force_kill_rx.as_mut() {
@@ -560,10 +572,9 @@ impl Driver {
                             continue;
                         };
                         let cli_pid = self.record.cli_pid;
+                        let process_cache = self.runs.process_cache();
                         // Snapshot main process basename and non-MCP children BEFORE signalling.
-                        let main_label = self
-                            .runs
-                            .process_cache
+                        let main_label = process_cache
                             .fresh_snapshot()
                             .await
                             .and_then(|procs| {
@@ -583,27 +594,26 @@ impl Driver {
                         if let Some(cwd) = self.record.cwd.as_deref() {
                             json_files.push(Path::new(cwd).join(".mcp.json"));
                         }
-                        let child_targets = droppen_provider::children::list_non_mcp_descendants(
-                            &self.runs.process_cache,
+                        let child_probe = droppen_provider::children::list_non_mcp_descendants(
+                            &process_cache,
                             cli_pid,
                             json_files,
                             &extra_specs,
                         )
-                        .await
-                        .unwrap_or_default();
+                        .await;
 
                         // R3-A #1: Strict fail-closed start-token verification
                         // immediately before SIGKILL. If missing or mismatched,
                         // refuse to kill.
                         if !procs::is_same_process_strict(cli_pid, self.record.pid_token.as_deref()) {
-                            if !procs::is_same_process(cli_pid, self.record.pid_token.as_deref()) {
+                            if !procs::is_same_process(cli_pid, watch_token.as_deref()) {
                                 // Process exited or PID was already recycled by a stranger;
                                 // do NOT signal, just complete teardown cleanly.
                                 force_kill_waiters.push(reply);
                                 break;
                             }
                             let msg = format!(
-                                "Refusing to SIGKILL Codex process (pid {cli_pid}): start token is missing or cannot be verified"
+                                "Refusing to SIGKILL Codex process (pid {cli_pid}): start token is missing or cannot be verified; stop pid {cli_pid} manually or restart the server and retry"
                             );
                             tracing::error!(
                                 session = %self.record.session_id,
@@ -639,26 +649,42 @@ impl Driver {
                             continue;
                         }
 
-                        // R3-A #2: Children follow #773's triple-verified SIGTERM
-                        // cleanup and honest terminated/surviving reporting.
-                        let outcome = droppen_provider::children::terminate_verified_children(
-                            &self.runs.process_cache,
-                            cli_pid,
-                            &child_targets,
-                            droppen_provider::children::CHILD_TERM_GRACE,
-                            |pid| {
-                                // SAFETY: `terminate_verified_children` triple-verified
-                                // `(pgid, start_token, command)` before calling this closure.
-                                unsafe {
-                                    libc::kill(pid as libc::pid_t, libc::SIGTERM);
-                                }
-                            },
-                        )
-                        .await;
+                        // R3-A #2 + R4-2: Children follow #773's triple-verified
+                        // SIGTERM cleanup and honest terminated/surviving reporting.
+                        // If the process table could not be read before SIGKILL,
+                        // report the unknown child state explicitly rather than
+                        // claiming zero surviving children.
+                        let (terminated_children, surviving_children) = match child_probe {
+                            Ok(child_targets) => {
+                                let outcome = droppen_provider::children::terminate_verified_children(
+                                    &process_cache,
+                                    cli_pid,
+                                    &child_targets,
+                                    droppen_provider::children::CHILD_TERM_GRACE,
+                                    |pid| {
+                                        // SAFETY: `terminate_verified_children` triple-verified
+                                        // `(pgid, start_token, command)` before calling this closure.
+                                        unsafe {
+                                            libc::kill(pid as libc::pid_t, libc::SIGTERM);
+                                        }
+                                    },
+                                )
+                                .await;
+                                (outcome.terminated, outcome.surviving)
+                            }
+                            Err(()) => {
+                                tracing::warn!(
+                                    session = %self.record.session_id,
+                                    pid = cli_pid,
+                                    "process table unavailable during timed-out Codex archive cleanup; reporting child status as unknown"
+                                );
+                                (Vec::new(), vec!["unknown (process table unavailable)".to_string()])
+                            }
+                        };
                         force_kill_cleanup = Some(droppen_provider::ArchiveCleanup {
                             cancelled_scheduled_tasks: Vec::new(),
-                            terminated_children: outcome.terminated,
-                            surviving_children: outcome.surviving,
+                            terminated_children,
+                            surviving_children,
                             force_killed: Some(main_label),
                         });
                         force_kill_waiters.push(reply);

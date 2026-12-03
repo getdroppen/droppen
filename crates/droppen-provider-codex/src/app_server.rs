@@ -197,7 +197,7 @@ impl RetireSignal {
             self.wait_fully_retired().await;
             return Ok(droppen_provider::ArchiveCleanup::default());
         }
-        match tokio::time::timeout(Duration::from_secs(8), reply_rx).await {
+        match tokio::time::timeout(Duration::from_secs(15), reply_rx).await {
             Ok(Ok(Ok(cleanup))) => {
                 self.wait_fully_retired().await;
                 Ok(cleanup)
@@ -208,7 +208,9 @@ impl RetireSignal {
                 self.wait_fully_retired().await;
                 Ok(droppen_provider::ArchiveCleanup::default())
             }
-            Err(_) => Err("Codex process did not exit after SIGTERM/SIGKILL".into()),
+            Err(_) => Err(
+                "Codex force-archive cleanup is still in progress; retry archiving shortly".into(),
+            ),
         }
     }
 
@@ -537,7 +539,7 @@ pub(crate) struct CodexRuns {
     idle_exit_override: Mutex<Option<Option<Duration>>>,
     /// Shared process snapshot + MCP config cache for fail-closed non-MCP
     /// descendant detection.
-    process_cache: droppen_provider::children::ProcessTableCache,
+    process_cache: std::sync::RwLock<Arc<droppen_provider::children::ProcessTableCache>>,
     /// How long idle retirement waits after closing stdin before sending `SIGTERM` (ms).
     close_grace_ms: std::sync::atomic::AtomicU64,
     /// How long idle retirement waits after `SIGTERM` before giving up (ms, no `SIGKILL`).
@@ -557,7 +559,9 @@ impl CodexRuns {
             idle_exit_override: Mutex::new(droppen_provider::idle_exit::parse_env_idle_ms(
                 droppen_base::env::var(droppen_provider::idle_exit::ENV_VAR).as_deref(),
             )),
-            process_cache: droppen_provider::children::ProcessTableCache::default(),
+            process_cache: std::sync::RwLock::new(Arc::new(
+                droppen_provider::children::ProcessTableCache::default(),
+            )),
             close_grace_ms: std::sync::atomic::AtomicU64::new(
                 droppen_provider::env_ms("DROPPEN_CLOSE_GRACE_MS", IDLE_CLOSE_GRACE).as_millis() as u64,
             ),
@@ -604,6 +608,18 @@ impl CodexRuns {
     pub(crate) fn set_idle_override(&self, value: Option<Option<Duration>>) {
         *self.idle_exit_override.lock().expect("idle_exit_override poisoned") = value;
         droppen_provider::idle_exit::notify_changed();
+    }
+
+    pub(crate) fn process_cache(&self) -> Arc<droppen_provider::children::ProcessTableCache> {
+        self.process_cache
+            .read()
+            .expect("process_cache poisoned")
+            .clone()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_process_cache_for_test(&self, cache: droppen_provider::children::ProcessTableCache) {
+        *self.process_cache.write().expect("process_cache poisoned") = Arc::new(cache);
     }
 
     #[cfg(test)]
