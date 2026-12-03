@@ -2059,14 +2059,46 @@ async function auditSearchLazyFold(theme, view, context) {
     const page = await context.newPage();
     if (raceRaf) {
       await page.addInitScript(() => {
-        // NOTE: Turning rAF into a microtask makes cancelAnimationFrame a no-op
-        // for queued callbacks and would spin infinitely if any component in
-        // this fixture ever started a recursive rAF loop. Keep the fixture free
-        // of continuous rAF loops.
         const origRaf = window.requestAnimationFrame.bind(window);
+        const origCancel = window.cancelAnimationFrame.bind(window);
+        const cancelled = new Set();
+        const nativeIds = new Map();
+        let nextId = 1;
+        let burst = 0;
+        let resetScheduled = false;
         window.requestAnimationFrame = (cb) => {
-          queueMicrotask(() => cb(performance.now()));
-          return origRaf(() => {});
+          const id = nextId++;
+          if (burst >= 8) {
+            // Yield to real rAF if a loop schedules >8 frames in one macrotask
+            // so recursive rAF callers cannot starve the event loop.
+            const nativeId = origRaf((t) => {
+              nativeIds.delete(id);
+              if (!cancelled.delete(id)) cb(t);
+            });
+            nativeIds.set(id, nativeId);
+            return id;
+          }
+          burst++;
+          if (!resetScheduled) {
+            resetScheduled = true;
+            setTimeout(() => {
+              burst = 0;
+              resetScheduled = false;
+            }, 0);
+          }
+          queueMicrotask(() => {
+            if (cancelled.delete(id)) return;
+            cb(performance.now());
+          });
+          return id;
+        };
+        window.cancelAnimationFrame = (id) => {
+          cancelled.add(id);
+          const nativeId = nativeIds.get(id);
+          if (nativeId !== undefined) {
+            nativeIds.delete(id);
+            origCancel(nativeId);
+          }
         };
       });
     }
@@ -2119,7 +2151,7 @@ async function auditSearchLazyFold(theme, view, context) {
             return false;
           },
           { needle, rowTi, requireStepGroup },
-          { timeout: 3000 },
+          { polling: 50, timeout: 3000 },
         )
         .catch(() => undefined);
     };
@@ -2143,13 +2175,13 @@ async function auditSearchLazyFold(theme, view, context) {
       .waitForFunction(
         () => [...(CSS.highlights?.get("rh-search-active") ?? [])].some((r) => r.toString().includes("AUDIT_MANUAL_NEEDLE")),
         undefined,
-        { timeout: 3000 },
+        { polling: 50, timeout: 3000 },
       )
       .catch(() => undefined);
     const beforeManualHits = await page.evaluate(() => CSS.highlights?.get("rh-search-hit")?.size ?? 0);
     await page.locator('[data-ti="40"] details > summary').click();
     await page
-      .waitForFunction(() => (CSS.highlights?.get("rh-search-hit")?.size ?? 0) >= 1, undefined, { timeout: 3000 })
+      .waitForFunction(() => (CSS.highlights?.get("rh-search-hit")?.size ?? 0) >= 1, undefined, { polling: 50, timeout: 3000 })
       .catch(() => undefined);
     const afterManualHits = await page.evaluate(() => CSS.highlights?.get("rh-search-hit")?.size ?? 0);
     if (beforeManualHits !== 0 || afterManualHits < 1) {
