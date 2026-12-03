@@ -40,6 +40,7 @@
  * strings are imported from the page that owns them.
  */
 import "@/index.css";
+import "react-isokit/styles.css";
 import { createRoot } from "react-dom/client";
 import { GlobalFeedProvider } from "@/app/global-feed";
 import { ChatHome } from "@/features/chat/chat-home";
@@ -91,7 +92,7 @@ import { AcpDetailsBody, AcpTabView } from "@/features/settings/agents/acp-tab";
 import { AgentsTabStrip } from "@/features/settings/agents/agents-section";
 import { acpStatus, acpSignal, type AcpCheck } from "@/features/settings/agents/agents-tabs";
 import { SettingRow, SettingsSection } from "@/features/settings/layout";
-import { applyLanguage, type LanguagePref } from "@/i18n";
+import { applyLanguage, loadLanguageBundle, type LanguagePref } from "@/i18n";
 import { mountAcpPermission } from "./acp-permission";
 import { mountDesktopApp } from "./desktop-app";
 import { mountQuota } from "./quota";
@@ -1521,6 +1522,11 @@ async function mountSessionAudit(): Promise<void> {
 function LandingFixture() {
   return <LandingPage release={null} />;
 }
+
+// Fixture copy goes through i18n (including cloud and welcome fixtures):
+// mark both on-demand bundles active so every fixture's `applyLanguage` awaits them.
+void loadLanguageBundle("cloud");
+void loadLanguageBundle("welcome");
 
 // Fixture copy goes through i18n: English unless `&lang=` names another app
 // language.
