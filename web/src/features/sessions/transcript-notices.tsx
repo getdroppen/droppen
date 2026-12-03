@@ -2,6 +2,7 @@ import { ArrowRightIcon, LightningIcon, WarningIcon } from "@phosphor-icons/reac
 import { useTranslation } from "react-i18next";
 import type { components } from "@/api/schema";
 import { Markdown } from "@/components/markdown";
+import { useLazyFold } from "@/features/sessions/lazy-fold";
 import { cn } from "@/lib/cn";
 
 type TranscriptItem = components["schemas"]["TranscriptItem"];
@@ -20,8 +21,15 @@ type TranscriptItem = components["schemas"]["TranscriptItem"];
  * The summary itself is behind a fold. It is worth being able to read (it is
  * the only record of what was dropped) and worth never having to scroll past.
  */
-export function CompactDivider({ item }: { item: TranscriptItem }) {
+export function CompactDivider({
+  item,
+  defaultOpen = false,
+}: {
+  item: TranscriptItem;
+  defaultOpen?: boolean;
+}) {
   const { t } = useTranslation();
+  const fold = useLazyFold(defaultOpen);
   const rule = <span className="h-px flex-1 bg-border" aria-hidden="true" />;
   const label = (
     <span className="flex shrink-0 items-baseline gap-2 px-2">
@@ -34,17 +42,21 @@ export function CompactDivider({ item }: { item: TranscriptItem }) {
     return <div className="flex items-center px-3 py-2">{rule}{label}{rule}</div>;
   }
   return (
-    <details className="px-3 py-2">
+    <details ref={fold.ref} open={fold.open} onToggle={fold.onToggle} className="px-3 py-2">
       <summary className="flex cursor-pointer list-none items-center hover:opacity-75">
         {rule}
         {label}
         <span className="shrink-0 pr-2 font-mono text-2xs text-faint/70">{t("read the summary")}</span>
         {rule}
       </summary>
-      <div className="mt-2 max-h-96 overflow-auto rounded border border-border bg-raised/40 p-2 text-2xs leading-4 whitespace-pre-wrap text-muted">
-        {item.detail}
-      </div>
-      {item.truncated && <span data-signal="warn" className="font-mono text-2xs text-warn-fg">{t("…[truncated]")}</span>}
+      {fold.open && (
+        <>
+          <div className="mt-2 max-h-96 overflow-auto rounded border border-border bg-raised/40 p-2 text-2xs leading-4 whitespace-pre-wrap text-muted">
+            {item.detail}
+          </div>
+          {item.truncated && <span data-signal="warn" className="font-mono text-2xs text-warn-fg">{t("…[truncated]")}</span>}
+        </>
+      )}
     </details>
   );
 }
@@ -59,8 +71,15 @@ export function CompactDivider({ item }: { item: TranscriptItem }) {
  * monospace line among all the other faint grey monospace lines, which is the
  * complaint this answers.
  */
-export function CommandChip({ item }: { item: TranscriptItem }) {
+export function CommandChip({
+  item,
+  defaultOpen = false,
+}: {
+  item: TranscriptItem;
+  defaultOpen?: boolean;
+}) {
   const { t } = useTranslation();
+  const fold = useLazyFold(defaultOpen);
   const head = (
     <>
       <span className="shrink-0 px-1.5 py-px font-mono text-2xs font-bold text-fg shadow-[inset_0_0_0_1px_var(--color-border-strong)]">
@@ -77,21 +96,23 @@ export function CommandChip({ item }: { item: TranscriptItem }) {
   // `/compact` over the image limit writes its reason to stderr, and without
   // this the chip looked exactly like one that did nothing.
   return (
-    <details className="px-3 py-1">
+    <details ref={fold.ref} open={fold.open} onToggle={fold.onToggle} className="px-3 py-1">
       <summary className="-mx-1 flex cursor-pointer list-none items-baseline gap-2 rounded px-1 hover:bg-hover">
         {head}
         <span className={cn("shrink-0 font-mono text-2xs", item.isError ? "text-danger" : "text-faint/70")}>
           {t(item.isError ? "failed" : "command output")}
         </span>
       </summary>
-      <div
-        className={cn(
-          "mt-1 ml-1 border-l pl-2 text-2xs leading-4 whitespace-pre-wrap",
-          item.isError ? "border-danger/40 text-danger" : "border-border text-faint",
-        )}
-      >
-        {item.detail}
-      </div>
+      {fold.open && (
+        <div
+          className={cn(
+            "mt-1 ml-1 border-l pl-2 text-2xs leading-4 whitespace-pre-wrap",
+            item.isError ? "border-danger/40 text-danger" : "border-border text-faint",
+          )}
+        >
+          {item.detail}
+        </div>
+      )}
     </details>
   );
 }

@@ -207,3 +207,47 @@ export function diffStats(rows: DiffRow[]): { adds: number; dels: number } {
   }
   return { adds, dels };
 }
+
+export interface CachedDiff {
+  rows: DiffRow[] | null;
+  stats: { adds: number; dels: number } | null;
+}
+
+const NO_DIFF: CachedDiff = { rows: null, stats: null };
+
+interface DiffCacheEntry {
+  toolName: string | null;
+  detail: string | null;
+  hunks: PatchHunk[] | null | undefined;
+  value: CachedDiff;
+}
+
+const diffCache = new WeakMap<object, DiffCacheEntry>();
+
+/**
+ * Memoized {@link diffRowsFor} + {@link diffStats} keyed by transcript item
+ * object identity, so re-renders, step-group collapses, and re-mounts never
+ * repeat the quadratic LCS diff while `toolName`, `detail`, and `hunks` hold.
+ */
+export function cachedDiffFor(
+  item: { toolName: string | null; detail: string | null },
+  hunks: PatchHunk[] | null | undefined,
+): CachedDiff {
+  if (!item.toolName || !DIFF_TOOLS.has(item.toolName)) return NO_DIFF;
+  // Treat undefined, null, and empty hunks identically so a tool_result arriving
+  // without a structuredPatch still hits the cache computed when the call ran.
+  const patch = hunks && hunks.length > 0 ? hunks : null;
+  const cached = diffCache.get(item);
+  if (
+    cached &&
+    cached.toolName === item.toolName &&
+    cached.detail === item.detail &&
+    cached.hunks === patch
+  ) {
+    return cached.value;
+  }
+  const rows = diffRowsFor(item.toolName, item.detail, patch);
+  const value: CachedDiff = rows ? { rows, stats: diffStats(rows) } : NO_DIFF;
+  diffCache.set(item, { toolName: item.toolName, detail: item.detail, hunks: patch, value });
+  return value;
+}

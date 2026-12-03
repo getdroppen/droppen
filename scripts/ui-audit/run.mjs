@@ -2317,7 +2317,6 @@ async function auditToolUse(theme, view, context) {
                   kind: row.getAttribute("data-step-row"),
                   open: row.tagName === "DETAILS" ? row.open : false,
                   cssHover: summary ? summary.matches(":hover") : false,
-                  dataHovered: summary ? summary.hasAttribute("data-hovered") : false,
                   bg,
                   painted,
                 };
@@ -2330,11 +2329,11 @@ async function auditToolUse(theme, view, context) {
           );
           const bad = state.rows.filter((r) =>
             r === state.expected
-              ? !r.cssHover || !r.dataHovered || !r.painted
-              : r.cssHover || r.dataHovered || r.painted,
+              ? !r.cssHover || !r.painted
+              : r.cssHover || r.painted,
           );
           if (!state.expected || bad.length > 0) {
-            fail("tool-use.mixed-hover-isolation", { label, expected: state.expected, bad }, "only the hovered row has :hover, data-hovered, and bg-hover");
+            fail("tool-use.mixed-hover-isolation", { label, expected: state.expected, bad }, "only the hovered row has :hover and bg-hover");
           }
         };
 

@@ -3,6 +3,7 @@
  */
 import { useTranslation } from "react-i18next";
 import { Markdown } from "@/components/markdown";
+import { useLazyFold } from "@/features/sessions/lazy-fold";
 import { normalizeTaskStatus } from "@/features/sessions/session-activity";
 import { cn } from "@/lib/cn";
 import type { TranscriptItem } from "@/features/sessions/transcript-context";
@@ -34,6 +35,7 @@ export function SystemLine({
   item,
   rowClass,
   joined = false,
+  defaultOpen = false,
 }: {
   item: TranscriptItem;
   rowClass: string;
@@ -42,8 +44,11 @@ export function SystemLine({
    * wearing the outcome. See `ToolPairing.noticeJoined`.
    */
   joined?: boolean;
+  /** Initial disclosure state (collapsed by default so Markdown body mounts lazily). */
+  defaultOpen?: boolean;
 }) {
   const { t } = useTranslation();
+  const fold = useLazyFold(defaultOpen);
   const headline = item.text.split("\n", 1)[0] ?? "";
   // The detail field where the server sets one; otherwise everything the
   // headline left behind, which is where the notification body used to live.
@@ -92,18 +97,19 @@ export function SystemLine({
     );
   }
   return (
-    <details data-signal={signal} className={rowClass}>
+    <details ref={fold.ref} open={fold.open} onToggle={fold.onToggle} data-signal={signal} className={rowClass}>
       <summary
         title={joined ? t("reported on the card that launched it, above") : undefined}
         className={cn(line, "cursor-pointer list-none hover:bg-hover")}
       >
         {headline}
       </summary>
-      {item.background ? (
-        <Markdown text={body} className="mt-1 mb-1 text-muted" />
-      ) : (
-        <div className="mt-1 mb-1 text-2xs leading-4 whitespace-pre-wrap text-faint">{item.text}</div>
-      )}
+      {fold.open &&
+        (item.background ? (
+          <Markdown text={body} className="mt-1 mb-1 text-muted" />
+        ) : (
+          <div className="mt-1 mb-1 text-2xs leading-4 whitespace-pre-wrap text-faint">{item.text}</div>
+        ))}
     </details>
   );
 }

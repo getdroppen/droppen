@@ -50,14 +50,14 @@ test("a compact draws a labelled divider, not a message", () => {
   assert.match(html, /manual · 540084 → 5180 tokens/, "what it cost is the reason to notice it");
 });
 
-test("the dropped summary is readable but folded away", () => {
-  const html = draw(<CompactDivider item={COMPACT} />);
-  assert.match(html, /<details/);
-  assert.doesNotMatch(html, /<details[^>]*\bopen\b/, "nobody scrolls back to re-read a summary");
-  assert.match(html, /read the summary/, "the fold says what is behind it");
-  // In the markup either way — the browser hides it — so this asserts the
-  // expanded state is not empty.
-  assert.match(html, /This session is being continued/);
+test("the dropped summary is readable when opened and omitted while folded away", () => {
+  const closed = draw(<CompactDivider item={COMPACT} />);
+  assert.match(closed, /<details/);
+  assert.doesNotMatch(closed, /<details[^>]*\bopen\b/, "nobody scrolls back to re-read a summary");
+  assert.match(closed, /read the summary/, "the fold says what is behind it");
+  assert.doesNotMatch(closed, /This session is being continued/, "folded body is lazily mounted on open");
+  const opened = draw(<CompactDivider item={COMPACT} defaultOpen />);
+  assert.match(opened, /This session is being continued/);
 });
 
 test("a boundary with no summary is a rule and nothing to open", () => {
@@ -71,14 +71,18 @@ test("a boundary with no summary is a rule and nothing to open", () => {
 /* ── slash commands ─────────────────────────────────────────────────────── */
 
 test("a command is a chip carrying its name, its arguments and its output", () => {
-  const html = draw(
+  const closed = draw(
     <CommandChip item={item({ kind: "command", toolName: "/goal", text: "ship the PWA", detail: "Goal set: ship the PWA" })} />,
   );
-  assert.match(html, /\/goal/);
-  assert.match(html, /ship the PWA/);
-  assert.match(html, /font-mono/, "a command reads as typed input, not as prose");
-  assert.match(html, /command output/, "the stdout is behind a fold of its own");
-  assert.match(html, /Goal set: ship the PWA/);
+  assert.match(closed, /\/goal/);
+  assert.match(closed, /ship the PWA/);
+  assert.match(closed, /font-mono/, "a command reads as typed input, not as prose");
+  assert.match(closed, /command output/, "the stdout is behind a fold of its own");
+  assert.doesNotMatch(closed, /Goal set: ship the PWA/, "stdout stays unmounted while collapsed");
+  const opened = draw(
+    <CommandChip item={item({ kind: "command", toolName: "/goal", text: "ship the PWA", detail: "Goal set: ship the PWA" })} defaultOpen />,
+  );
+  assert.match(opened, /Goal set: ship the PWA/);
 });
 
 test("an argument-less command with no output is one line", () => {
@@ -92,6 +96,7 @@ test("a command that failed says so instead of calling stderr its output", () =>
   // "command output" made it read like an answer.
   const html = draw(
     <CommandChip
+      defaultOpen
       item={item({
         kind: "command",
         toolName: "/compact",

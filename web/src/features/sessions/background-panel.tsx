@@ -3,6 +3,7 @@ import { useState, type Ref } from "react";
 import { useTranslation } from "react-i18next";
 import { useInterval } from "usehooks-ts";
 import { LiveDot } from "@/components/live-dot";
+import { useLazyFold } from "@/features/sessions/lazy-fold";
 import {
   backgroundFold,
   type FoldStorage,
@@ -100,6 +101,7 @@ export function BackgroundTaskPanel({
   onStop,
   stopping,
   panelRef,
+  defaultTasksOpen = false,
 }: {
   panel: BackgroundPanel | null;
   now?: number;
@@ -114,6 +116,8 @@ export function BackgroundTaskPanel({
   stopping?: ReadonlySet<string>;
   /** Ref attached directly to the sticky root so the transcript scroller can observe height changes. */
   panelRef?: Ref<HTMLDivElement>;
+  /** Initial disclosure state for per-task prompt folds (collapsed by default). */
+  defaultTasksOpen?: boolean;
 }) {
   const { t } = useTranslation();
   const [, setTick] = useState(0);
@@ -194,6 +198,7 @@ export function BackgroundTaskPanel({
                   now={now}
                   onStop={onStop}
                   stopping={stopping}
+                  defaultOpen={defaultTasksOpen}
                 />
               ))}
             </div>
@@ -260,13 +265,16 @@ function SubtaskRow({
   now,
   onStop,
   stopping,
+  defaultOpen = false,
 }: {
   subtask: LiveSubtask;
   now?: number;
   onStop?: (subtask: LiveSubtask) => void;
   stopping?: ReadonlySet<string>;
+  defaultOpen?: boolean;
 }) {
   const { t } = useTranslation();
+  const fold = useLazyFold(defaultOpen);
   // The CLI's own clock first. `startedAt` is when *this server* first heard of
   // the task, so after a restart every child claims to have begun at the
   // restart; `durationMs` has been counting since the child actually began.
@@ -352,11 +360,7 @@ function SubtaskRow({
     );
   }
   return (
-    // `details` rather than a state hook, which is what every other fold in the
-    // transcript uses: the browser owns the open/closed bit, so the panel
-    // re-renders on the socket's schedule — every 30s at least, for the
-    // durations — without ever losing what the user opened.
-    <details className={cn("group/task", divider)}>
+    <details ref={fold.ref} open={fold.open} onToggle={fold.onToggle} className={cn("group/task", divider)}>
       <summary
         title={subtask.meta ?? t("show what this task is running")}
         className={cn(ROW, "cursor-pointer list-none hover:bg-hover")}
@@ -364,12 +368,14 @@ function SubtaskRow({
         {line}
         <CaretRightIcon className="size-3 shrink-0 self-center text-faint transition-transform group-open/task:rotate-90" />
       </summary>
-      {/* The transcript's own `DetailPre`, in the panel's smaller box: the
-          prompt is the thing being quoted, so it is drawn where the rest of
-          this UI draws quoted tool input. */}
-      <pre className="mx-2.5 mt-0.5 mb-1.5 max-h-48 overflow-y-auto rounded bg-raised p-2 font-mono text-2xs leading-4 whitespace-pre-wrap text-muted">
-        {subtask.detail}
-      </pre>
+      {fold.open && (
+        /* The transcript's own `DetailPre`, in the panel's smaller box: the
+           prompt is the thing being quoted, so it is drawn where the rest of
+           this UI draws quoted tool input. */
+        <pre className="mx-2.5 mt-0.5 mb-1.5 max-h-48 overflow-y-auto rounded bg-raised p-2 font-mono text-2xs leading-4 whitespace-pre-wrap text-muted">
+          {subtask.detail}
+        </pre>
+      )}
     </details>
   );
 }

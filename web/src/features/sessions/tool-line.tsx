@@ -21,10 +21,11 @@ import {
   WrenchIcon,
   XCircleIcon,
 } from "@phosphor-icons/react";
-import { memo, useContext, useState } from "react";
+import { memo, useContext, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { LightboxImage } from "@/components/image-lightbox";
 import { LiveDot } from "@/components/live-dot";
+import { useLazyFold } from "@/features/sessions/lazy-fold";
 import { asyncLaunchAckOf } from "@/features/sessions/session-activity";
 import {
   classifyToolStatus,
@@ -35,10 +36,16 @@ import {
   toolSummaryOf,
   type ToolCategory,
 } from "@/features/sessions/tool-meta";
-import { InBubbleContext, InStepGroupContext, StepNumberContext, type TranscriptItem } from "@/features/sessions/transcript-context";
+import {
+  InBubbleContext,
+  InStepGroupContext,
+  LiveContext,
+  StepNumberContext,
+  type TranscriptItem,
+} from "@/features/sessions/transcript-context";
 import { useCopy } from "@/lib/clipboard";
 import { cn } from "@/lib/cn";
-import { diffRowsFor, diffStats, DIFF_MAX_ROWS, type DiffRow } from "@/lib/diff";
+import { cachedDiffFor, DIFF_MAX_ROWS, type DiffRow } from "@/lib/diff";
 import { formatExactTime } from "@/lib/format";
 import type { IconComponent } from "@/lib/icon";
 
@@ -92,14 +99,20 @@ export function DetailPre({ item }: { item: TranscriptItem }) {
   );
 }
 
-function CopyButton({ text }: { text: string }) {
+function countLines(text: string): number {
+  let count = 1;
+  for (let i = text.indexOf("\n"); i >= 0; i = text.indexOf("\n", i + 1)) count++;
+  return count;
+}
+
+function CopyButton({ text }: { text: string | (() => string) }) {
   const { t } = useTranslation();
   const { copied, copy } = useCopy();
   const label = copied ? t("copied") : t("copy");
   return (
     <button
       type="button"
-      onClick={() => copy(text)}
+      onClick={() => copy(typeof text === "function" ? text() : text)}
       aria-label={label}
       title={label}
       className="inline-flex shrink-0 cursor-pointer items-center gap-1 font-mono text-2xs text-faint hover:text-fg"
@@ -127,7 +140,7 @@ function SectionHeader({
   meta?: string | null;
   lineCount?: number;
   stats?: { adds: number; dels: number } | null;
-  copyText?: string | null;
+  copyText?: string | (() => string) | null;
 }) {
   const { t } = useTranslation();
   return (
@@ -179,20 +192,25 @@ function CollapsiblePre({
 }) {
   const { t } = useTranslation();
   const [expanded, setExpanded] = useState(false);
-  const lines = text.split("\n");
-  const isLong = lines.length > COLLAPSE_LINE_LIMIT || text.length > COLLAPSE_CHAR_LIMIT;
-  let shownText = text;
-  if (isLong && !expanded) {
-    const lineClamped =
-      lines.length > PREVIEW_LINES ? lines.slice(0, PREVIEW_LINES).join("\n") : text;
-    shownText =
-      lineClamped.length > PREVIEW_CHARS
-        ? `${lineClamped.slice(0, PREVIEW_CHARS)}…`
-        : lineClamped;
-  }
+  const { lineCount, isLong, previewText } = useMemo(() => {
+    const lines = text.split("\n");
+    const long = lines.length > COLLAPSE_LINE_LIMIT || text.length > COLLAPSE_CHAR_LIMIT;
+    let preview = text;
+    if (long) {
+      const lineClamped =
+        lines.length > PREVIEW_LINES ? lines.slice(0, PREVIEW_LINES).join("\n") : text;
+      preview =
+        lineClamped.length > PREVIEW_CHARS
+          ? `${lineClamped.slice(0, PREVIEW_CHARS)}…`
+          : lineClamped;
+    }
+    return { lineCount: lines.length, isLong: long, previewText: preview };
+  }, [text]);
+  const shownText = isLong && !expanded ? previewText : text;
+  const shownDiffLines = useMemo(() => (asDiff ? shownText.split("\n") : null), [asDiff, shownText]);
   const expandLabel =
-    lines.length > PREVIEW_LINES
-      ? t("Show all {{n}} lines", { n: lines.length })
+    lineCount > PREVIEW_LINES
+      ? t("Show all {{n}} lines", { n: lineCount })
       : t("Show full output");
 
   return (
@@ -206,8 +224,8 @@ function CollapsiblePre({
           error && !asDiff ? "text-danger" : "text-fg/85",
         )}
       >
-        {asDiff
-          ? shownText.split("\n").map((line, i) => (
+        {shownDiffLines
+          ? shownDiffLines.map((line, i) => (
               <span key={i} className={detailLineClass(line)}>
                 {line}
                 {"\n"}
@@ -300,6 +318,17 @@ function ResultImages({ paths }: { paths: string[] }) {
 }
 
 /**
+ * Leaf subscriber to {@link LiveContext} mounted only on unanswered `tool_use`
+ * rows so completed calls and prose skip re-rendering when a turn starts/ends,
+ * and an open in-flight row never unmounts when its result arrives.
+ */
+function LiveToolRunningDot() {
+  const { t } = useTranslation();
+  const live = useContext(LiveContext);
+  return live ? <LiveDot title={t("still running")} className="bg-ok" /> : null;
+}
+
+/**
  * One tool call, with the result it produced folded into the same card when
  * that result is inside the loaded window. Edits render as a diff instead of
  * the raw old/new blob, and their success output — "the file has been
@@ -314,16 +343,19 @@ export const ToolLine = memo(function ToolLine({
   item,
   result,
   live,
+  defaultOpen = false,
 }: {
   item: TranscriptItem;
   result?: TranscriptItem;
-  /** The session is working, so an unanswered call is running rather than lost. */
+  /** Explicit override; when omitted, unanswered calls read {@link LiveContext}. */
   live?: boolean;
+  /** Initial disclosure state (collapsed by default so body DOM mounts lazily). */
+  defaultOpen?: boolean;
 }) {
   const { t } = useTranslation();
   const inBubble = useContext(InBubbleContext);
   const inStepGroup = useContext(InStepGroupContext);
-  const [hovered, setHovered] = useState(false);
+  const fold = useLazyFold(defaultOpen);
   const isUse = item.kind === "tool_use";
   // Inside a folded run the steps are a real sequence, so they carry numbers
   // and inherit horizontal alignment from the step-group guide rather than
@@ -340,8 +372,9 @@ export const ToolLine = memo(function ToolLine({
   const isFailed = status.kind === "failed";
   const isRejected = status.kind === "rejected";
 
-  const rows = isUse ? diffRowsFor(item.toolName, item.detail, result?.structuredPatch) : null;
-  const stats = rows ? diffStats(rows) : null;
+  const { rows, stats } = isUse
+    ? cachedDiffFor(item, result?.structuredPatch)
+    : { rows: null, stats: null };
   // A diff is its own report; everything else still wants its output shown.
   const showResultBody = result !== undefined && (rows === null || result.isError);
   const resultText = ack
@@ -468,6 +501,7 @@ export const ToolLine = memo(function ToolLine({
         )}
         {duration && <span className="shrink-0 tabular-nums text-faint">{duration}</span>}
         {status.kind === "running" && <LiveDot title={t("still running")} className="bg-ok" />}
+        {status.kind === "idle" && isUse && !result && live === undefined && <LiveToolRunningDot />}
         {status.kind === "rejected" && (
           <span
             data-signal="rejected"
@@ -527,72 +561,74 @@ export const ToolLine = memo(function ToolLine({
     isUse && (item.toolName === "Edit" || item.toolName === "edit" || item.toolName === "apply_patch");
 
   return (
-    <details data-step-row="tool" className={cn("group/tool", rowClass)}>
+    <details
+      ref={fold.ref}
+      open={fold.open}
+      onToggle={fold.onToggle}
+      data-step-row="tool"
+      className={cn("group/tool", rowClass)}
+    >
       <summary
         title={exact}
-        data-hovered={hovered ? "" : undefined}
-        onMouseEnter={() => setHovered(true)}
-        onMouseLeave={() => setHovered(false)}
-        className={cn(
-          "-mx-1 block cursor-pointer list-none px-1 py-0.5 hover:bg-hover [&::-webkit-details-marker]:hidden",
-          hovered && "bg-hover",
-        )}
+        className="-mx-1 block cursor-pointer list-none px-1 py-0.5 hover:bg-hover [&::-webkit-details-marker]:hidden"
       >
         {rowContent}
       </summary>
-      <div className="mt-1.5 mb-2 divide-y divide-border border border-border bg-raised">
-        {rows !== null && (
-          <div>
-            <SectionHeader
-              title={t("Diff")}
-              meta={inputMeta}
-              stats={stats}
-              copyText={item.detail ?? diffRowsAsText(rows)}
-            />
-            <DiffRows rows={rows} />
-          </div>
-        )}
-        {hasInputSection && (
-          <div>
-            <SectionHeader
-              title={t("Input")}
-              meta={inputMeta}
-              lineCount={callDetail ? callDetail.split("\n").length : undefined}
-              copyText={callDetail}
-            />
-            {callDetail && (
-              <CollapsiblePre text={callDetail} asDiff={isRawDiff} truncated={item.truncated} />
-            )}
-          </div>
-        )}
-        {resultImages && resultImages.length > 0 && <ResultImages paths={resultImages} />}
-        {hasOutputSection && (
-          <div>
-            <SectionHeader
-              title={
-                isRejected
-                  ? t("Rejected")
-                  : isFailed
-                    ? rows !== null
-                      ? t("the edit failed")
-                      : t("Error")
-                    : t("Output")
-              }
-              signal={isFailed ? "failed" : isRejected ? "rejected" : undefined}
-              meta={result?.meta}
-              lineCount={resultBody ? resultBody.split("\n").length : undefined}
-              copyText={resultBody}
-            />
-            {resultBody && (
-              <CollapsiblePre
-                text={resultBody}
-                truncated={result?.truncated}
-                error={isFailed}
+      {fold.open && (
+        <div className="mt-1.5 mb-2 divide-y divide-border border border-border bg-raised">
+          {rows !== null && (
+            <div>
+              <SectionHeader
+                title={t("Diff")}
+                meta={inputMeta}
+                stats={stats}
+                copyText={item.detail ?? (() => diffRowsAsText(rows))}
               />
-            )}
-          </div>
-        )}
-      </div>
+              <DiffRows rows={rows} />
+            </div>
+          )}
+          {hasInputSection && (
+            <div>
+              <SectionHeader
+                title={t("Input")}
+                meta={inputMeta}
+                lineCount={callDetail ? countLines(callDetail) : undefined}
+                copyText={callDetail}
+              />
+              {callDetail && (
+                <CollapsiblePre text={callDetail} asDiff={isRawDiff} truncated={item.truncated} />
+              )}
+            </div>
+          )}
+          {resultImages && resultImages.length > 0 && <ResultImages paths={resultImages} />}
+          {hasOutputSection && (
+            <div>
+              <SectionHeader
+                title={
+                  isRejected
+                    ? t("Rejected")
+                    : isFailed
+                      ? rows !== null
+                        ? t("the edit failed")
+                        : t("Error")
+                      : t("Output")
+                }
+                signal={isFailed ? "failed" : isRejected ? "rejected" : undefined}
+                meta={result?.meta}
+                lineCount={resultBody ? countLines(resultBody) : undefined}
+                copyText={resultBody}
+              />
+              {resultBody && (
+                <CollapsiblePre
+                  text={resultBody}
+                  truncated={result?.truncated}
+                  error={isFailed}
+                />
+              )}
+            </div>
+          )}
+        </div>
+      )}
     </details>
   );
 });

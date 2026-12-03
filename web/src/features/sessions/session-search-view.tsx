@@ -166,22 +166,31 @@ function openDetails(fold: HTMLDetailsElement): boolean {
  * hit, and inside the row every fold between the row and the first hit —
  * except one whose own summary line holds the hit, which already shows it.
  *
- * Returns `true` when at least one ancestor `<details>` was opened.
+ * Returns whether an ancestor `<details>` or an inner `<details>` was opened
+ * so callers know when a lazy-mounted body needs a follow-up frame to center
+ * and repaint highlights.
  */
-function openFoldsFor(el: HTMLElement, terms: readonly string[], field: SearchMatch["field"]): boolean {
+function openFoldsFor(
+  el: HTMLElement,
+  terms: readonly string[],
+  field: SearchMatch["field"],
+): { openedAncestor: boolean; openedInner: boolean } {
   let openedAncestor = false;
+  let openedInner = false;
   for (let fold = el.parentElement?.closest("details"); fold; fold = fold.parentElement?.closest("details")) {
     if (openDetails(fold)) openedAncestor = true;
   }
   const node = firstHitNode(el, terms);
   if (!node) {
-    // Nothing on screen spells the hit (a field this row draws differently),
-    // so open the row's own fold when the match was in its body.
-    if (field === "detail") {
-      const own = el.querySelector("details");
-      if (own) openDetails(own);
+    // Nothing mounted on screen spells the hit (a lazy-mounted `<details>`
+    // body or a field drawn differently), so open any closed fold inside the
+    // row whenever a search query or detail match is targeting it.
+    if (field === "detail" || terms.length > 0) {
+      for (const own of el.querySelectorAll("details")) {
+        if (openDetails(own)) openedInner = true;
+      }
     }
-    return openedAncestor;
+    return { openedAncestor, openedInner };
   }
   for (
     let fold = node.parentElement?.closest("details") ?? null;
@@ -189,9 +198,9 @@ function openFoldsFor(el: HTMLElement, terms: readonly string[], field: SearchMa
     fold = fold.parentElement?.closest("details") ?? null
   ) {
     const summary = fold.querySelector(":scope > summary");
-    if (!summary?.contains(node)) openDetails(fold);
+    if (!summary?.contains(node) && openDetails(fold)) openedInner = true;
   }
-  return openedAncestor;
+  return { openedAncestor, openedInner };
 }
 
 /** Scroll `scroller` so `rect` sits in its middle, or at its top when taller. */
@@ -694,7 +703,7 @@ export function useSessionSearch(host: SearchHost): SessionSearch {
       const el = rowFor(rows, renderedIndex);
       if (!el) return false;
       const lazyMount = el.childElementCount === 0;
-      const openedAncestor = openFoldsFor(el, jump.terms, jump.match.field);
+      const { openedAncestor, openedInner } = openFoldsFor(el, jump.terms, jump.match.field);
       hostRef.current.unpin();
       focusTargetRect(scroller, el, jump.terms);
       el.classList.remove("rh-search-flash");
@@ -703,24 +712,29 @@ export function useSessionSearch(host: SearchHost): SessionSearch {
       el.classList.add("rh-search-flash");
       setTimeout(() => el.classList.remove("rh-search-flash"), FLASH_MS);
       setPaintTick((n) => n + 1);
-      if (openedAncestor && lazyMount) {
-        // A collapsed `StepGroup` mounts its `<ItemBlock />` children on the
-        // React commit after opening; follow up once mounted to open inner
-        // folds, re-center on the real rect, and repaint highlights.
+      if ((openedAncestor && lazyMount) || openedInner) {
+        // Lazy-mounted folds (`StepGroup`, `ToolLine`, `SystemLine`,
+        // `ThinkingRow`, notices) mount their body on the React commit after
+        // opening; follow up once mounted to open nested inner folds, re-center
+        // on the real text range, and repaint highlights.
         const { terms } = jump;
         const { field } = jump.match;
-        landFrameRef.current = requestAnimationFrame(() => {
-          landFrameRef.current = null;
-          const currentRows = hostRef.current.rowsRef.current;
-          const currentScroller = hostRef.current.scrollRef.current;
-          if (!currentRows || !currentScroller) return;
-          const fresh = rowFor(currentRows, renderedIndex);
-          if (!fresh) return;
-          openFoldsFor(fresh, terms, field);
-          hostRef.current.unpin();
-          focusTargetRect(currentScroller, fresh, terms);
-          setPaintTick((n) => n + 1);
-        });
+        const settleAfterMount = (allowSecondPass: boolean) => {
+          landFrameRef.current = requestAnimationFrame(() => {
+            landFrameRef.current = null;
+            const currentRows = hostRef.current.rowsRef.current;
+            const currentScroller = hostRef.current.scrollRef.current;
+            if (!currentRows || !currentScroller) return;
+            const fresh = rowFor(currentRows, renderedIndex);
+            if (!fresh) return;
+            const nested = openFoldsFor(fresh, terms, field);
+            hostRef.current.unpin();
+            focusTargetRect(currentScroller, fresh, terms);
+            setPaintTick((n) => n + 1);
+            if (allowSecondPass && nested.openedInner) settleAfterMount(false);
+          });
+        };
+        settleAfterMount(openedAncestor && lazyMount);
       }
       return true;
     },

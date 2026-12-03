@@ -1,9 +1,9 @@
 // What a transcript row says about time, about boilerplate, and about a
 // background task's report.
 //
-// `react-dom/server` with no DOM, like `session-activity-render.test.tsx`: the
-// folds are native `<details>`, so both the collapsed summary and the expanded
-// body are in the markup and the browser owns the toggle.
+// `react-dom/server` with no DOM, like `session-activity-render.test.tsx`:
+// collapsed folds mount their body lazily when opened, so tests asserting on
+// expanded bodies pass `defaultOpen` / `defaultResultOpen`.
 //
 // `import * as React` because the test directory is outside the tsconfig's
 // `include`, so tsx compiles JSX here with the classic runtime.
@@ -64,19 +64,20 @@ function visibleText(html: string): string {
 test("a tool summary shows its icon, tool name, description and failure exit code", () => {
   const description = "Prepare key file, check available keys, confirm upstream clone and free space";
   const command = "umask 077; mkdir -p ~/.config/example";
-  const html = draw(
-    <ToolLine
-      item={call({ text: description, meta: `$ ${command}`, detail: command })}
-      result={answer({ text: "Exit code 1", detail: "Permission denied", isError: true })}
-    />,
-  );
-  const summary = summaryOf(html);
+  const props = {
+    item: call({ text: description, meta: `$ ${command}`, detail: command }),
+    result: answer({ text: "Exit code 1", detail: "Permission denied", isError: true }),
+  };
+  const collapsed = draw(<ToolLine {...props} />);
+  const summary = summaryOf(collapsed);
   assert.match(summary, /<svg/, "uses a Phosphor category icon instead of the gear character");
   assert.doesNotMatch(summary, /⚙/);
   assert.equal(visibleText(summary), `Bash${description}failed · exit 1`);
   assert.doesNotMatch(summary, /umask|mkdir|Permission denied/);
   assert.match(summary, /data-tool-name/, "tool name is visible on the collapsed row");
   assert.match(summary, /data-signal="failed"/, "failure carries the failed signal");
+  assert.doesNotMatch(collapsed, /<pre|Permission denied|aria-label="copy"/, "collapsed fold omits body DOM until expanded");
+  const html = draw(<ToolLine {...props} defaultOpen />);
   assert.match(html, /<pre[^>]*>umask 077; mkdir/);
   assert.match(html, /Permission denied/);
   assert.match(html, /aria-label="copy"/, "expanded input and error sections include copy buttons");
@@ -87,6 +88,7 @@ test("Codex's exit metadata shows duration inline and keeps metadata in the outp
     <ToolLine
       item={call({ toolName: "exec_command", text: "Run the checks", meta: "/workspace", detail: "cargo test" })}
       result={answer({ text: "42 tests passed", meta: "1.25s · exit 0" })}
+      defaultOpen
     />,
   );
   const summary = summaryOf(html);
@@ -116,6 +118,7 @@ test("a codex command that yielded reads as running in the background, not compl
         meta: "running · session 87142 · 1.0s",
         detail: "Downloading torch",
       })}
+      defaultOpen
     />,
   );
   assert.equal(visibleText(summaryOf(html)), "shelluv run long.py1.0sbackground");
@@ -133,7 +136,7 @@ test("an exit-code phrase inside output is not promoted to a status code", () =>
 
 test("a failed call without an exit code keeps a compact failure status", () => {
   const html = draw(
-    <ToolLine item={call({ text: "Read config" })} result={answer({ text: "Access denied to a long file path", isError: true })} />,
+    <ToolLine item={call({ text: "Read config" })} result={answer({ text: "Access denied to a long file path", isError: true })} defaultOpen />,
   );
   assert.equal(visibleText(summaryOf(html)), "BashRead configfailed");
   assert.match(summaryOf(html), /text-danger/);
@@ -158,38 +161,39 @@ test("a user or policy rejection renders as rejected in amber instead of failed"
 });
 
 test("without a description a command-only Bash call keeps its command visible on the row", () => {
-  const html = draw(<ToolLine item={call({ text: "$ cargo test" })} />);
+  const html = draw(<ToolLine item={call({ text: "$ cargo test" })} defaultOpen />);
   assert.equal(visibleText(summaryOf(html)), "Bashcargo test");
   assert.match(html, /<pre[^>]*>\$ cargo test<\/pre>/);
 });
 
 test("a command caption remains accessible when an older item has no detail", () => {
-  const html = draw(<ToolLine item={call({ text: "Run checks", meta: "$ cargo test" })} />);
+  const html = draw(<ToolLine item={call({ text: "Run checks", meta: "$ cargo test" })} defaultOpen />);
   assert.equal(visibleText(summaryOf(html)), "BashRun checks");
   assert.match(html, /<pre[^>]*>\$ cargo test<\/pre>/);
 });
 
 test("an Edit row surfaces inline diff stats on its collapsed summary and a Copy button in the Diff header", () => {
-  const html = draw(
-    <ToolLine
-      item={call({ toolName: "Edit", text: "docs/release.md" })}
-      result={answer({
-        text: "The file docs/release.md has been updated.",
-        structuredPatch: [
-          {
-            oldStart: 10,
-            oldLines: 3,
-            newStart: 10,
-            newLines: 4,
-            lines: [" ctx", "-old", "+new1", "+new2"],
-          },
-        ],
-      })}
-    />,
-  );
-  const summary = summaryOf(html);
+  const props = {
+    item: call({ toolName: "Edit", text: "docs/release.md" }),
+    result: answer({
+      text: "The file docs/release.md has been updated.",
+      structuredPatch: [
+        {
+          oldStart: 10,
+          oldLines: 3,
+          newStart: 10,
+          newLines: 4,
+          lines: [" ctx", "-old", "+new1", "+new2"],
+        },
+      ],
+    }),
+  };
+  const collapsed = draw(<ToolLine {...props} />);
+  const summary = summaryOf(collapsed);
   assert.equal(visibleText(summary), "Editdocs/release.md+2−1");
   assert.match(summary, /data-diff=""/);
+  assert.doesNotMatch(collapsed, />Diff<|aria-label="copy"/, "collapsed Edit row omits diff DOM until opened");
+  const html = draw(<ToolLine {...props} defaultOpen />);
   assert.match(html, />Diff</);
   assert.match(html, /aria-label="copy"/);
 });
@@ -200,6 +204,7 @@ test("long tool output collapses after 20 lines with a Show all toggle", () => {
     <ToolLine
       item={call({ text: "Run full matrix" })}
       result={answer({ text: "35 lines", detail: thirtyFiveLines })}
+      defaultOpen
     />,
   );
   assert.match(html, /Show all 35 lines/);
@@ -215,6 +220,7 @@ test("single-line huge JSON output clamps by character count and says Show full 
     <ToolLine
       item={call({ toolName: "tracker:upsert_issue", text: "Sync issue" })}
       result={answer({ text: hugeLine })}
+      defaultOpen
     />,
   );
   assert.match(html, /Show full output/);
@@ -289,6 +295,7 @@ test("a launch receipt reads as a sentence, not as internal metadata", () => {
       result={answer({
         text: "Async agent launched successfully. (This tool result is internal metadata and should be ignored.)",
       })}
+      defaultOpen
     />,
   );
   assert.match(html, /async agent started/);
@@ -297,13 +304,13 @@ test("a launch receipt reads as a sentence, not as internal metadata", () => {
 
 test("a background shell launch says so in the same breath", () => {
   const html = draw(
-    <ToolLine item={call()} result={answer({ text: "Command running in background (id: 7)" })} />,
+    <ToolLine item={call()} result={answer({ text: "Command running in background (id: 7)" })} defaultOpen />,
   );
   assert.match(html, /running in the background/);
 });
 
 test("a real result is left exactly as the server wrote it", () => {
-  const html = draw(<ToolLine item={call()} result={answer({ text: "42 tests passed" })} />);
+  const html = draw(<ToolLine item={call()} result={answer({ text: "42 tests passed" })} defaultOpen />);
   assert.match(html, /42 tests passed/);
 });
 
@@ -311,7 +318,7 @@ test("a real result is left exactly as the server wrote it", () => {
 
 test("images on a result render as thumbnails rather than as a count", () => {
   const html = draw(
-    <ToolLine item={call({ toolName: "Read", text: "shot.png" })} result={answer({ images: ["/tmp/shot.png"] })} />,
+    <ToolLine item={call({ toolName: "Read", text: "shot.png" })} result={answer({ images: ["/tmp/shot.png"] })} defaultOpen />,
   );
   assert.match(html, /<img/);
   assert.match(html, /shot\.png/);
@@ -322,17 +329,15 @@ test("images on a result render as thumbnails rather than as a count", () => {
 test("a background report is rendered as Markdown, not as a wall of text", () => {
   // Real history holds a twenty-two kilobyte report with tables in it that was
   // delivered as pre-wrapped plain text, which is the same as not delivering it.
-  const html = draw(
-    <SystemLine
-      item={item({
-        kind: "text",
-        role: "system",
-        background: true,
-        text: "⏱ review finished\n\n| file | verdict |\n| --- | --- |\n| a.ts | ok |",
-      })}
-      rowClass=""
-    />,
-  );
+  const report = item({
+    kind: "text",
+    role: "system",
+    background: true,
+    text: "⏱ review finished\n\n| file | verdict |\n| --- | --- |\n| a.ts | ok |",
+  });
+  const collapsed = draw(<SystemLine item={report} rowClass="" />);
+  assert.doesNotMatch(collapsed, /<table/, "collapsed background report omits Markdown DOM until opened");
+  const html = draw(<SystemLine item={report} rowClass="" defaultOpen />);
   assert.match(html, /<table/);
   assert.match(html, /verdict/);
 });
@@ -362,6 +367,7 @@ test("ordinary system chatter stays quiet and stays literal", () => {
     <SystemLine
       item={item({ kind: "text", role: "system", text: "Request interrupted by user\nfor tool use" })}
       rowClass=""
+      defaultOpen
     />,
   );
   assert.match(html, /text-faint/);
@@ -422,19 +428,18 @@ test("a headline that merely says the word 'failed' is not a failure", () => {
 test("the report body arrives in `detail` now, and is still Markdown", () => {
   // The server split the notice in two: one headline in `text`, the whole
   // report in `detail`. The summary must be the line, not the document.
-  const html = draw(
-    <SystemLine
-      item={item({
-        kind: "text",
-        role: "system",
-        background: true,
-        text: "⏱ review the diff",
-        detail: "## verdict\n\n- one\n- two",
-        taskStatus: "completed",
-      })}
-      rowClass=""
-    />,
-  );
+  const report = item({
+    kind: "text",
+    role: "system",
+    background: true,
+    text: "⏱ review the diff",
+    detail: "## verdict\n\n- one\n- two",
+    taskStatus: "completed",
+  });
+  const collapsed = draw(<SystemLine item={report} rowClass="" />);
+  assert.match(collapsed, /<summary[^>]*>⏱ review the diff<\/summary>/);
+  assert.doesNotMatch(collapsed, /<h2/, "collapsed detail report omits body DOM until opened");
+  const html = draw(<SystemLine item={report} rowClass="" defaultOpen />);
   assert.match(html, /<summary[^>]*>⏱ review the diff<\/summary>/);
   assert.match(html, /<h2/);
   assert.match(html, /<li[^>]*>one<\/li>/);
@@ -504,14 +509,16 @@ test("a subagent nobody can account for says so instead of guessing", () => {
 });
 
 test("the subagent's own receipt is folded onto its card, not left in the stream", () => {
-  const html = draw(
-    <SubagentTool
-      item={agentCall()}
-      session={session}
-      taskStatus="completed"
-      result={answer({ text: "reviewed 4 files", detail: "a.ts: ok\nb.ts: ok" })}
-    />,
-  );
+  const props = {
+    item: agentCall(),
+    session,
+    taskStatus: "completed" as const,
+    result: answer({ text: "reviewed 4 files", detail: "a.ts: ok\nb.ts: ok" }),
+  };
+  const collapsed = draw(<SubagentTool {...props} />);
+  assert.match(collapsed, /reviewed 4 files/);
+  assert.doesNotMatch(collapsed, /a\.ts: ok/, "collapsed subagent result omits detail DOM until opened");
+  const html = draw(<SubagentTool {...props} defaultResultOpen />);
   assert.match(html, /reviewed 4 files/);
   assert.match(html, /a\.ts: ok/);
 });
