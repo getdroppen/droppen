@@ -91,6 +91,24 @@ const INSTALL_HINT: &str = "Check its executable and arguments in Settings";
 /// How long a check waits for `initialize` to be answered.
 const CHECK_TIMEOUT: Duration = Duration::from_secs(30);
 
+/// How long a start waits for its first message to set the session's model
+/// and effort before it answers with what was picked instead
+/// ([`AcpRuns::acp_started_on`]): the agent is open by then, so this is a
+/// switch or two.
+#[cfg(not(test))]
+const RUNNING_ON_WAIT: Duration = Duration::from_secs(5);
+#[cfg(test)]
+const RUNNING_ON_WAIT: Duration = Duration::from_millis(500);
+
+/// How long a probe that found an agent offering nothing is believed
+/// ([`AcpOffered::found_nothing`]): long enough that picks made of it in a row
+/// do not each start it again, short enough that one it offers something
+/// again is asked soon.
+#[cfg(not(test))]
+const EMPTY_OFFER_TTL: Duration = Duration::from_secs(60);
+#[cfg(test)]
+const EMPTY_OFFER_TTL: Duration = Duration::from_millis(300);
+
 /// A session this server already has a transcript for.
 struct Recorded {
     /// Its transcript.
@@ -149,11 +167,13 @@ fn check_options(agent: &AcpAgent, options: &SendOptions) -> Result<(), InjectEr
 
 /// Refuse a model, effort or permission mode the agent does not offer, when
 /// what it offers is known; with nothing known yet, the agent itself answers
-/// when it is set.
+/// when it is set. A refusal names what the agent does offer.
 ///
 /// When a message is switching to a different model, the new model may publish
-/// a different `thought_level` ladder (or omit it altogether), so `effort` is
-/// deferred to [`Driver::configure`] once the model switch completes.
+/// a different `thought_level` ladder (or omit it altogether): `effort` is
+/// checked against that model's own ladder where the agent publishes one
+/// ([`check_switched_effort`]), and otherwise by [`Driver::configure`] once the
+/// model switch completes.
 fn check_choice(
     agent: &AcpAgent,
     offered: &[ConfigOption],
@@ -186,7 +206,11 @@ fn check_choice(
         }
         (Some(wanted), Some(option)) => {
             if !option.accepts(wanted) {
-                return Err(InjectError::message(format!("{} has no model \"{wanted}\"", agent.name)));
+                return Err(InjectError::message(format!(
+                    "{} has no model \"{wanted}\"; it offers {}",
+                    agent.name,
+                    offered_values(option)
+                )));
             }
             option.current_value.as_deref() != Some(wanted)
         }
@@ -197,7 +221,12 @@ fn check_choice(
             match option_for(offered, category::THOUGHT_LEVEL) {
                 None => return Err(InjectError::message(format!("{} offers no effort to choose", agent.name))),
                 Some(option) if !option.accepts(wanted) => {
-                    return Err(InjectError::message(format!("{} has no effort \"{wanted}\"", agent.name)));
+                    return Err(InjectError::message(format!(
+                        "{} has no effort \"{wanted}\"{}; it offers {}",
+                        agent.name,
+                        for_model(model_option.and_then(|option| option.current_value.as_deref())),
+                        offered_values(option)
+                    )));
                 }
                 Some(_) => {}
             }
@@ -207,15 +236,17 @@ fn check_choice(
         if let Some(option) = option_for(offered, category::MODE) {
             if !option.accepts(wanted) {
                 return Err(InjectError::message(format!(
-                    "{} has no permission mode \"{wanted}\"",
-                    agent.name
+                    "{} has no permission mode \"{wanted}\"; it offers {}",
+                    agent.name,
+                    offered_values(option)
                 )));
             }
         } else if let Some(modes) = modes {
             if !modes.accepts(wanted) {
                 return Err(InjectError::message(format!(
-                    "{} has no permission mode \"{wanted}\"",
-                    agent.name
+                    "{} has no permission mode \"{wanted}\"; it offers {}",
+                    agent.name,
+                    offered_list(modes.available_modes.iter().map(|mode| mode.id.as_str()))
                 )));
             }
         } else {
@@ -226,6 +257,63 @@ fn check_choice(
         }
     }
     Ok(())
+}
+
+/// Refuse an effort the model a message switches to does not take, where the
+/// agent publishes that model's own ladder ([`models::Ladders`]): checked
+/// before anything starts rather than after the switch. A model the agent
+/// publishes no ladder for is left to [`Driver::configure`].
+fn check_switched_effort(
+    agent: &AcpAgent,
+    offered: &[ConfigOption],
+    available_models: &[String],
+    model: Option<&str>,
+    effort: Option<&str>,
+) -> Result<(), InjectError> {
+    let (Some(model), Some(effort)) = (model, effort) else {
+        return Ok(());
+    };
+    let current = option_for(offered, category::MODEL).and_then(|option| option.current_value.as_deref());
+    if current == Some(model) {
+        return Ok(());
+    }
+    let ladder = models::Ladders::new(offered, available_models, |_| true).of(model);
+    if !ladder.own || ladder.efforts.iter().any(|rung| rung == effort) {
+        return Ok(());
+    }
+    Err(InjectError::message(no_effort(&agent.name, effort, model, &ladder.efforts)))
+}
+
+/// The refusal of `effort` on `model`, which takes `efforts`.
+fn no_effort(name: &str, effort: &str, model: &str, efforts: &[String]) -> String {
+    if efforts.is_empty() {
+        format!("{name} has no effort \"{effort}\" for \"{model}\": that model takes no effort")
+    } else {
+        format!(
+            "{name} has no effort \"{effort}\" for \"{model}\"; it offers {}",
+            offered_list(efforts.iter().map(String::as_str))
+        )
+    }
+}
+
+/// What `option` may be set to, as a refusal names it.
+fn offered_values(option: &ConfigOption) -> String {
+    offered_list(option.values().into_iter().map(|value| value.value.as_str()))
+}
+
+/// `values`, as a refusal names them: quoted, in the order offered.
+fn offered_list<'a>(values: impl IntoIterator<Item = &'a str>) -> String {
+    let quoted: Vec<String> = values.into_iter().map(|value| format!("\"{value}\"")).collect();
+    if quoted.is_empty() {
+        "nothing".to_string()
+    } else {
+        quoted.join(", ")
+    }
+}
+
+/// ` for "<model>"`, when the model is known.
+fn for_model(model: Option<&str>) -> String {
+    model.map(|model| format!(" for \"{model}\"")).unwrap_or_default()
 }
 
 /// Append the standard user and system tool directories (`~/.local/bin`,
@@ -393,6 +481,8 @@ struct Open {
     started: Started,
     transcript: driver::Transcript,
     options: Vec<ConfigOption>,
+    /// Its `models.availableModels`, for each model's own effort ladder.
+    available_models: Vec<String>,
     modes: Option<SessionModes>,
     /// Where it runs, which a restart for Turbo reopens it in.
     workdir: PathBuf,
@@ -450,6 +540,17 @@ pub(crate) struct AcpOffered {
     pub(crate) available_models: Vec<String>,
     /// Optional legacy top-level `modes` block.
     pub(crate) modes: Option<SessionModes>,
+    /// When a probe found it offers nothing: remembered for
+    /// [`EMPTY_OFFER_TTL`] only, as an agent may offer nothing just for a while
+    /// (signed out, say).
+    pub(crate) found_nothing: Option<std::time::Instant>,
+}
+
+impl AcpOffered {
+    /// Whether it offers nothing: no option, and no legacy mode.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.options.is_empty() && self.modes.is_none()
+    }
 }
 
 /// The ACP agents' runs: the agent process behind each session, what each
@@ -701,20 +802,37 @@ impl AcpRuns {
     /// nothing remembered, a probe opens a session in a scratch directory,
     /// reads its options and closes it, so it leaves no conversation behind.
     pub(crate) async fn acp_options(self: &Arc<Self>, agent: &AcpAgent) -> Result<AcpOffered, InjectError> {
-        if let Some(offered) = self.acp_options.lock().unwrap().get(&agent.id) {
-            return Ok(offered.clone());
+        if let Some(offered) = self.remembered(&agent.id) {
+            return Ok(offered);
         }
         // One probe per agent at a time: a page that asks twice gets the first
         // answer, and a slow agent does not hold up another's list.
         let gate = self.acp_probes.lock().unwrap().entry(agent.id.clone()).or_default().clone();
         let _probing = gate.lock().await;
-        if let Some(offered) = self.acp_options.lock().unwrap().get(&agent.id) {
-            return Ok(offered.clone());
+        if let Some(offered) = self.remembered(&agent.id) {
+            return Ok(offered);
         }
         let scratch = scratch("probe").map_err(|error| InjectError::Internal(error.to_string()))?;
-        let offered = self.probe(agent, &scratch).await?;
-        self.remember_acp_options(&agent.id, &offered.options, &offered.available_models, offered.modes.as_ref());
+        let mut offered = self.probe(agent, &scratch).await?;
+        // An agent that offers nothing is remembered as such too, rather than
+        // asked again for every pick made of it — for a while.
+        if offered.is_empty() {
+            offered.found_nothing = Some(std::time::Instant::now());
+        }
+        self.acp_options.lock().unwrap().insert(agent.id.clone(), offered.clone());
         Ok(offered)
+    }
+
+    /// What the agent `agent` is remembered to offer: nothing remembered, or a
+    /// probe's word that it offers nothing once [`EMPTY_OFFER_TTL`] is over,
+    /// is `None`.
+    fn remembered(&self, agent: &str) -> Option<AcpOffered> {
+        self.acp_options
+            .lock()
+            .unwrap()
+            .get(agent)
+            .filter(|offered| offered.found_nothing.is_none_or(|at| at.elapsed() < EMPTY_OFFER_TTL))
+            .cloned()
     }
 
     async fn probe(&self, agent: &AcpAgent, scratch: &ScratchDir) -> Result<AcpOffered, InjectError> {
@@ -743,6 +861,7 @@ impl AcpRuns {
             options: opened.options,
             available_models: opened.available_models,
             modes: opened.modes,
+            found_nothing: None,
         })
     }
 
@@ -761,6 +880,7 @@ impl AcpRuns {
                     options: options.to_vec(),
                     available_models: available_models.to_vec(),
                     modes: modes.cloned(),
+                    found_nothing: None,
                 },
             );
         }
@@ -770,6 +890,163 @@ impl AcpRuns {
     /// start may run a different configuration.
     pub(crate) fn forget_acp_options(&self, agent: &str) {
         self.acp_options.lock().unwrap().remove(agent);
+    }
+
+    /// What the agent `agent` last offered: its options, its models' own
+    /// ladders and its legacy modes; `None` when that is not known.
+    fn offered(&self, agent: &str) -> Option<AcpOffered> {
+        self.remembered(agent)
+    }
+
+    /// Ask the agent `agent` what it offers before `message`'s pick of a model,
+    /// an effort or a permission mode is checked, when nothing it offers is
+    /// remembered: otherwise a pick on an agent nobody has asked since this
+    /// server started goes unchecked until the turn, after the session exists,
+    /// and the start that made it has already been answered as accepted. Not
+    /// under the spawn gate, as no probe is; an agent that cannot be asked
+    /// cannot run the session either, and its start is refused with why.
+    ///
+    /// Not for a message to the session `session` while a process runs it
+    /// that knows its options: they are what it is checked against, and a
+    /// probe that failed would keep a working session from being sent to.
+    async fn learn_offer(self: &Arc<Self>, agent: &str, session: Option<&str>, message: &Message) -> Result<(), InjectError> {
+        // Turbo alone is checked against a flag, not against what the agent offers.
+        let mode = message.permission.as_deref().is_some_and(|picked| !turbo::is(picked));
+        let picks = message.model.is_some() || message.effort.is_some() || mode;
+        if !picks || self.remembered(agent).is_some() {
+            return Ok(());
+        }
+        let running = session.and_then(|id| self.acp_handle(id)).filter(|handle| handle.takes_messages());
+        if running.is_some_and(|handle| handle.knows_options()) {
+            return Ok(());
+        }
+        // One that is not configured is refused under the gate, as before.
+        let Some(agent) = AcpAgentRegistry::of(&self.host.paths).get(agent) else {
+            return Ok(());
+        };
+        self.acp_options(&agent).await.map(drop)
+    }
+
+    /// Refuse `message`'s picks that the agent does not offer
+    /// ([`check_choice`], [`check_switched_effort`]), saying what it does as
+    /// the model list shows it ([`AcpRuns::acp_id_shown`]): with anything that
+    /// looks like a credential taken out, but not the agent's own variables'
+    /// values, which often name its model.
+    ///
+    /// `known` says what it offers was asked: then offering nothing is no
+    /// longer "not known yet", which [`check_choice`] lets through, and every
+    /// pick is refused.
+    fn check_picks(
+        &self,
+        agent: &AcpAgent,
+        offered: &[ConfigOption],
+        available_models: &[String],
+        modes: Option<&SessionModes>,
+        known: bool,
+        message: &Message,
+    ) -> Result<(), InjectError> {
+        let (model, effort) = (message.model.as_deref(), message.effort.as_deref());
+        let mode = message.permission.as_deref().filter(|picked| !turbo::is(picked));
+        check_choice(agent, offered, modes, model, effort, message.permission.as_deref())
+            .and_then(|()| {
+                if !known || !offered.is_empty() || modes.is_some() {
+                    return Ok(());
+                }
+                let what = match (model, effort, mode) {
+                    (Some(_), _, _) => "model",
+                    (None, Some(_), _) => "effort",
+                    (None, None, Some(_)) => "permission mode",
+                    (None, None, None) => return Ok(()),
+                };
+                Err(InjectError::message(format!("{} offers no {what} to choose", agent.name)))
+            })
+            .and_then(|()| check_switched_effort(agent, offered, available_models, model, effort))
+            .map_err(|refused| {
+                let said = self.host.redact(&refused.to_string());
+                InjectError::message(droppen_base::text::clip(&said, crate::agents::MAX_CHECK_ERROR))
+            })
+    }
+
+    /// The model and effort the new session `id` of `agent`, started with
+    /// `model` and `effort`, runs on: what the session reports once its first
+    /// message set them ([`AcpRuns::acp_running_on`]) — a rung the agent moved
+    /// to itself on a switch included. Until then, as what the agent offers
+    /// says ([`Ladders`]): what was picked, and for what was not, the agent's
+    /// own default — its fresh session's model, and the rung that model
+    /// starts on. `None` where the agent does not say.
+    ///
+    /// [`Ladders`]: models::Ladders
+    pub(crate) async fn acp_started_on(
+        self: &Arc<Self>,
+        agent: &AcpAgent,
+        id: &str,
+        model: Option<&str>,
+        effort: Option<&str>,
+    ) -> droppen_provider::models::StartedOn {
+        // What the agent is remembered to offer, without asking it: the start
+        // just checked its picks against that, and asking now could take far
+        // longer than the wait it is bounded by. Nothing remembered answers
+        // with what was picked.
+        let offered = self.remembered(&agent.id);
+        // An agent that offers nothing has no options to wait for.
+        if offered.as_ref().is_none_or(|offered| !offered.is_empty()) {
+            if let Some(running) = self.acp_running_on(id).await {
+                return running;
+            }
+        }
+        let picked = |value: Option<&str>| value.map(str::to_owned);
+        let Some(offered) = offered else {
+            return droppen_provider::models::StartedOn::picked(model, effort);
+        };
+        let default_model = option_for(&offered.options, category::MODEL)
+            .and_then(|option| option.current_value.clone())
+            .filter(|value| self.acp_id_shown(value));
+        let model = picked(model).or(default_model);
+        // Nothing sets an effort nobody picked: the session keeps the rung it
+        // stands on, where its model takes that rung.
+        let effort = picked(effort).or_else(|| match model.as_deref() {
+            Some(model) => models::Ladders::new(&offered.options, &offered.available_models, |value| self.acp_id_shown(value)).of(model).default,
+            None => option_for(&offered.options, category::THOUGHT_LEVEL)
+                .and_then(|option| option.current_value.clone())
+                .filter(|value| self.acp_id_shown(value)),
+        });
+        droppen_provider::models::StartedOn {
+            model,
+            effort,
+            confirmed: false,
+        }
+    }
+
+    /// The model and effort the session `id` reports once its first message
+    /// set them ([`Driver::configure`]): its options as its turn started, or
+    /// as the message failed. Waited for at most [`RUNNING_ON_WAIT`]; `None`
+    /// when they were not set by then, or no process runs it — or another
+    /// does by then. Only a process that has started a turn of its own set
+    /// them: a handle that carries a turn's end may carry the last process's
+    /// ([`Handle::new`]), with options nothing set yet.
+    async fn acp_running_on(&self, id: &str) -> Option<droppen_provider::models::StartedOn> {
+        let deadline = tokio::time::Instant::now() + RUNNING_ON_WAIT;
+        let process = self.acp_handle(id)?.shared();
+        loop {
+            let handle = self.acp_handle(id).filter(|handle| handle.shares(&process))?;
+            if handle.turns() > 0 {
+                let options = handle.options();
+                let current = |category: &str| {
+                    option_for(&options, category)
+                        .and_then(|option| option.current_value.clone())
+                        .filter(|value| self.acp_id_shown(value))
+                };
+                return Some(droppen_provider::models::StartedOn {
+                    model: current(category::MODEL),
+                    effort: current(category::THOUGHT_LEVEL),
+                    confirmed: true,
+                });
+            }
+            if tokio::time::Instant::now() >= deadline {
+                return None;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
     }
 
     /// Whether an id an agent gave — a model, an effort — can be shown and
@@ -917,6 +1194,8 @@ impl AcpRuns {
     /// message: a slow agent, or one that never answers, holds up no other
     /// send.
     pub(crate) async fn acp_start(self: &Arc<Self>, gate: &SpawnGate, agent: &str, cwd: &str, text: &str, options: &SendOptions) -> Result<String, InjectError> {
+        let message = message(text, options);
+        self.learn_offer(agent, None, &message).await?;
         // The agent is read under the gate, which its removal holds too
         // ([`AcpRuns::remove_acp_agent`]).
         let mut permit = gate.permit().await;
@@ -924,24 +1203,12 @@ impl AcpRuns {
             .get(agent)
             .ok_or_else(|| InjectError::message(format!("no ACP agent \"{agent}\" is configured; add it in Settings")))?;
         check_options(&agent, options)?;
-        let message = message(text, options);
         // Checked before anything starts, against what the agent last offered:
         // a refused pick must not leave a new, empty session behind.
-        let (offered, modes) = self
-            .acp_options
-            .lock()
-            .unwrap()
-            .get(&agent.id)
-            .map(|o| (o.options.clone(), o.modes.clone()))
-            .unwrap_or_default();
-        check_choice(
-            &agent,
-            &offered,
-            modes.as_ref(),
-            message.model.as_deref(),
-            message.effort.as_deref(),
-            message.permission.as_deref(),
-        )?;
+        let last = self.offered(&agent.id);
+        let known = last.is_some();
+        let AcpOffered { options: offered, available_models: available, modes, .. } = last.unwrap_or_default();
+        self.check_picks(&agent, &offered, &available, modes.as_ref(), known, &message)?;
         let name = agent.name.clone();
         let id = new_uuid();
         let (starting, delivery) = self.acp_starting(&agent, &id, message);
@@ -962,12 +1229,13 @@ impl AcpRuns {
         let (agent_id, file) = AcpTranscripts::of(&self.host.paths).locate(id)
             .await
             .ok_or_else(|| InjectError::message("ACP session not found"))?;
+        let message = message(text, options);
+        self.learn_offer(&agent_id, Some(id), &message).await?;
         let mut permit = gate.permit().await;
         let agent = AcpAgentRegistry::of(&self.host.paths)
             .get(&agent_id)
             .ok_or_else(|| InjectError::message(crate::agents::removed(&agent_id)))?;
         check_options(&agent, options)?;
-        let message = message(text, options);
         let current = self.acp_handle(id).filter(Handle::alive);
         // Its configuration changed while it had work: that work ends on the
         // process it started on, and nothing more is given to it. One with
@@ -980,25 +1248,23 @@ impl AcpRuns {
         }
         let running = current.filter(Handle::takes_messages);
         // Checked before anything starts, against the session's own options
-        // when it is running and what the agent last offered otherwise.
-        let (offered, modes) = match &running {
-            Some(handle) => (handle.options(), handle.modes()),
-            None => self
-                .acp_options
-                .lock()
-                .unwrap()
-                .get(&agent.id)
-                .map(|o| (o.options.clone(), o.modes.clone()))
-                .unwrap_or_default(),
+        // when a process runs it that knows them, and what the agent last
+        // offered otherwise — a process still starting has none yet; a model's
+        // own ladder is the agent's either way.
+        let last = self.offered(&agent.id);
+        let (offered, available, modes, known) = match running.as_ref().filter(|handle| handle.knows_options()) {
+            Some(handle) => {
+                let own = handle.available_models();
+                let available = if own.is_empty() { last.map(|last| last.available_models).unwrap_or_default() } else { own };
+                (handle.options(), available, handle.modes(), true)
+            }
+            None => {
+                let known = last.is_some();
+                let last = last.unwrap_or_default();
+                (last.options, last.available_models, last.modes, known)
+            }
         };
-        check_choice(
-            &agent,
-            &offered,
-            modes.as_ref(),
-            message.model.as_deref(),
-            message.effort.as_deref(),
-            message.permission.as_deref(),
-        )?;
+        self.check_picks(&agent, &offered, &available, modes.as_ref(), known, &message)?;
         let name = agent.name.clone();
         if let Some(handle) = running {
             // Its pick of a mode is the session's latest word on Turbo, from
@@ -1232,6 +1498,7 @@ impl AcpRuns {
             started,
             transcript,
             options: opened.options,
+            available_models: opened.available_models,
             modes: opened.modes,
             workdir,
             turbo: on,
@@ -1278,6 +1545,7 @@ impl AcpRuns {
             started: Started { process, stderr, client, conn },
             transcript,
             options,
+            available_models,
             modes,
             workdir,
             turbo,
@@ -1297,7 +1565,7 @@ impl AcpRuns {
             stderr,
             transcript,
             translator: Translator::default(),
-            state: State::opened(options, modes, starting.handle.injection()).with_turbo(turbo, offered),
+            state: State::opened(options, modes, starting.handle.injection()).with_turbo(turbo, offered).with_models(available_models),
             shared: starting.handle.shared(),
             rx,
             perm_rx,
@@ -1426,9 +1694,20 @@ mod tests {
         ]}));
         assert!(check_choice(agent, &offered, None, Some("a:y"), Some("high"), Some("accept-edits")).is_ok());
         assert!(check_choice(agent, &offered, None, None, None, None).is_ok());
-        assert!(check_choice(agent, &offered, None, Some("a:z"), None, None).is_err());
-        assert!(check_choice(agent, &offered, None, None, Some("ultra"), None).is_err());
-        assert!(check_choice(agent, &offered, None, None, None, Some("nope")).is_err());
+        // A refusal names what the agent offers instead.
+        let said = |refused: Result<(), InjectError>| refused.expect_err("refused").to_string();
+        assert_eq!(
+            said(check_choice(agent, &offered, None, Some("a:z"), None, None)),
+            r#"Fake agent has no model "a:z"; it offers "a:x", "a:y""#
+        );
+        assert_eq!(
+            said(check_choice(agent, &offered, None, None, Some("ultra"), None)),
+            r#"Fake agent has no effort "ultra" for "a:x"; it offers "auto", "high""#
+        );
+        assert_eq!(
+            said(check_choice(agent, &offered, None, None, None, Some("nope"))),
+            r#"Fake agent has no permission mode "nope"; it offers "default", "accept-edits""#
+        );
         assert!(
             check_choice(agent, &[], None, Some("anything"), Some("goes"), Some("anything")).is_ok(),
             "unknown yet: the agent answers"
@@ -1444,7 +1723,7 @@ mod tests {
         }));
         assert!(check_choice(agent, model_only, legacy.as_ref(), None, None, Some("plan")).is_ok());
         let refused_legacy = check_choice(agent, model_only, legacy.as_ref(), None, None, Some("auto")).expect_err("not in legacy modes");
-        assert!(refused_legacy.to_string().contains("has no permission mode \"auto\""), "{refused_legacy}");
+        assert_eq!(refused_legacy.to_string(), r#"Fake agent has no permission mode "auto"; it offers "default", "plan""#);
         assert!(check_choice(agent, &[], legacy.as_ref(), None, None, Some("plan")).is_ok());
         assert!(check_choice(agent, &[], legacy.as_ref(), None, None, Some("bad")).is_err());
         // Turbo only where a skip-all flag is known for the agent, whatever it
@@ -1467,6 +1746,287 @@ mod tests {
         assert!(check_choice(agent, &offered, None, Some("a:y"), Some("xhigh"), None).is_ok());
         // Keeping the current model still rejects unknown efforts upfront.
         assert!(check_choice(agent, &offered, None, Some("a:x"), Some("xhigh"), None).is_err());
+    }
+
+    /// The options an agent that publishes each model's own ladder answers a
+    /// fresh session with, as Antigravity does: a session-level ladder for
+    /// the model it starts on, and `{model}-{effort}` variants for every model.
+    fn per_model_ladders() -> (Vec<ConfigOption>, Vec<String>) {
+        let answer = json!({
+            "configOptions": [
+                {"id": "model", "name": "Model", "category": "model", "type": "select", "currentValue": "m:neon",
+                 "options": [{"value": "m:neon", "name": "Neon"}, {"value": "m:carbon", "name": "Carbon"}, {"value": "m:fixed", "name": "Fixed"}]},
+                {"id": "thought_level", "name": "Thinking", "category": "thought_level", "type": "select", "currentValue": "high",
+                 "options": [{"value": "low", "name": "Low"}, {"value": "high", "name": "High"}, {"value": "xhigh", "name": "Extra"}]},
+            ],
+            "models": {"availableModels": [
+                {"modelId": "m:neon-low"}, {"modelId": "m:neon-high"}, {"modelId": "m:neon-xhigh"},
+                {"modelId": "m:carbon-low"}, {"modelId": "m:carbon-high"},
+                {"modelId": "m:fixed"},
+            ]}
+        });
+        (crate::protocol::config_options(&answer), crate::protocol::available_model_ids(&answer))
+    }
+
+    /// The effort of a message that switches models is checked against the
+    /// ladder of the model it switches to, where the agent publishes one, and
+    /// refused before anything starts with that model's rungs — never clamped
+    /// to another rung.
+    #[test]
+    fn an_effort_is_checked_against_the_ladder_of_the_model_switched_to() {
+        let agent = &agent();
+        let (offered, available) = per_model_ladders();
+        let check = |model: Option<&str>, effort: Option<&str>| check_switched_effort(agent, &offered, &available, model, effort);
+        assert!(check(Some("m:carbon"), Some("high")).is_ok());
+        assert_eq!(
+            check(Some("m:carbon"), Some("xhigh")).expect_err("carbon tops out at high").to_string(),
+            r#"Fake agent has no effort "xhigh" for "m:carbon"; it offers "low", "high""#
+        );
+        assert_eq!(
+            check(Some("m:fixed"), Some("low")).expect_err("no ladder at all").to_string(),
+            r#"Fake agent has no effort "low" for "m:fixed": that model takes no effort"#
+        );
+        // The model it runs already is checked against the session's ladder
+        // ([`check_choice`]), and a model or effort left out is no switch.
+        assert!(check(Some("m:neon"), Some("xhigh")).is_ok());
+        assert!(check(Some("m:carbon"), None).is_ok());
+        assert!(check(None, Some("xhigh")).is_ok());
+        // With no ladder of its own published, the model's is learnt once
+        // switched to ([`Driver::configure`]).
+        assert!(check_switched_effort(agent, &offered, &[], Some("m:carbon"), Some("xhigh")).is_ok());
+
+        // A session running a narrower model offers only that model's rungs;
+        // the model it switches to is held to its own, not to those.
+        let on_carbon = crate::protocol::config_options(&json!({"configOptions": [
+            {"id": "model", "name": "Model", "category": "model", "type": "select", "currentValue": "m:carbon",
+             "options": [{"value": "m:neon", "name": "Neon"}, {"value": "m:carbon", "name": "Carbon"}, {"value": "m:fixed", "name": "Fixed"}]},
+            {"id": "thought_level", "name": "Thinking", "category": "thought_level", "type": "select", "currentValue": "high",
+             "options": [{"value": "low", "name": "Low"}, {"value": "high", "name": "High"}]},
+        ]}));
+        assert!(check_switched_effort(agent, &on_carbon, &available, Some("m:neon"), Some("xhigh")).is_ok(), "neon's own rung");
+        assert_eq!(
+            check_switched_effort(agent, &on_carbon, &available, Some("m:neon"), Some("ultra")).expect_err("not neon's").to_string(),
+            r#"Fake agent has no effort "ultra" for "m:neon"; it offers "low", "high", "xhigh""#
+        );
+    }
+
+    /// What a session started with or without a model and an effort runs on,
+    /// as the agent says it: the picks, and its own defaults for the rest —
+    /// the model a fresh session runs, and the rung that model starts on.
+    #[tokio::test]
+    async fn a_start_runs_on_the_picks_and_else_on_the_agents_defaults() {
+        let home = tempfile::tempdir().expect("tempdir");
+        let state = acp_alone(home.path());
+        let runs = acp_of(&state);
+        let (offered, available) = per_model_ladders();
+        runs.remember_acp_options("fake", &offered, &available, None);
+        let agent = &agent();
+        // No process runs it: what the agent offers says.
+        let on = |model: Option<&'static str>, effort: Option<&'static str>| {
+            let runs = runs.clone();
+            async move { runs.acp_started_on(agent, "no-such-session", model, effort).await }
+        };
+        let owned = |model: Option<&str>, effort: Option<&str>| droppen_provider::models::StartedOn {
+            model: model.map(str::to_owned),
+            effort: effort.map(str::to_owned),
+            confirmed: false,
+        };
+        assert_eq!(on(None, None).await, owned(Some("m:neon"), Some("high")));
+        assert_eq!(on(Some("m:carbon"), None).await, owned(Some("m:carbon"), Some("high")), "carbon takes the rung neon starts on");
+        assert_eq!(on(Some("m:fixed"), None).await, owned(Some("m:fixed"), None), "no effort for a model with none");
+        assert_eq!(on(Some("m:carbon"), Some("low")).await, owned(Some("m:carbon"), Some("low")));
+        assert_eq!(on(None, Some("xhigh")).await, owned(Some("m:neon"), Some("xhigh")));
+    }
+
+    /// Once its first message set them, a session runs on what it reports: a
+    /// rung the agent moved to itself on a switch included.
+    #[tokio::test]
+    async fn a_started_session_runs_on_what_it_reports() {
+        let home = tempfile::tempdir().expect("tempdir");
+        let picked = SendOptions {
+            model: Some("openrouter:vendor/big".into()),
+            ..SendOptions::default()
+        };
+        let (state, id, _) = one_turn(home.path(), "FAKE_AGENT_EFFORTS=openrouter:vendor/big=low/high", "hi", &picked).await;
+        let agent = AcpAgentRegistry::of(&state.paths).get("fake").expect("configured");
+        assert_eq!(
+            acp_of(&state).acp_started_on(&agent, &id, Some("openrouter:vendor/big"), None).await,
+            droppen_provider::models::StartedOn {
+                model: Some("openrouter:vendor/big".to_owned()),
+                effort: Some("low".to_owned()),
+                confirmed: true,
+            },
+            "not the rung it stood on, which big does not take"
+        );
+    }
+
+    /// A session whose first message has not set its model and effort by the
+    /// time a start stops waiting runs on what it was started with, as far as
+    /// the answer can say — and the answer says it is not confirmed.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_start_that_waits_too_long_says_its_choice_is_unconfirmed() {
+        let home = tempfile::tempdir().expect("tempdir");
+        let state = acp_alone(home.path());
+        let runs = acp_of(&state);
+        configure_fake(&state.paths, home.path(), "fake", "FAKE_AGENT_SLOW=session/set_config_option=2");
+        let dir = workdirs(home.path(), &["work"]).remove(0);
+        let picked = SendOptions {
+            model: Some("openrouter:vendor/big".into()),
+            ..SendOptions::default()
+        };
+        let id = runs.acp_start(state.providers.gate(), "fake", &dir.to_string_lossy(), "hi", &picked).await.expect("started");
+        let agent = AcpAgentRegistry::of(&state.paths).get("fake").expect("configured");
+        let started = runs.acp_started_on(&agent, &id, Some("openrouter:vendor/big"), None).await;
+        assert_eq!(
+            started,
+            droppen_provider::models::StartedOn {
+                model: Some("openrouter:vendor/big".to_owned()),
+                effort: Some("auto".to_owned()),
+                confirmed: false,
+            }
+        );
+        until("the turn", || runs.acp_handle(&id).is_some_and(|handle| !handle.busy())).await;
+    }
+
+    /// A handle that keeps the last turn's end on view but knows no options —
+    /// another process's, starting — is not the session's word on what it
+    /// runs: a start that finds it answers unconfirmed.
+    #[tokio::test]
+    async fn a_handle_that_knows_no_options_is_not_the_sessions_word() {
+        let home = tempfile::tempdir().expect("tempdir");
+        let (state, id, _) = one_turn(home.path(), "", "hi", &SendOptions::default()).await;
+        let runs = acp_of(&state);
+        let ended = runs.acp_handle(&id).expect("its handle");
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let starting = Handle::new(tx, "fake", Some(&ended));
+        assert!(starting.injection().is_some() && !starting.knows_options(), "the last turn's end, and no options");
+        runs.acp_servers.lock().unwrap().insert(runs.host.key_of(Source::Acp, &id), starting.clone());
+        assert_eq!(runs.acp_running_on(&id).await, None);
+        let agent = AcpAgentRegistry::of(&state.paths).get("fake").expect("configured");
+        assert!(!runs.acp_started_on(&agent, &id, None, None).await.confirmed);
+
+        // Nor once it knows its options, before a turn of its own set them.
+        *starting.shared().lock().unwrap() = State::opened(ended.options(), ended.modes(), ended.injection());
+        assert!(starting.knows_options() && starting.injection().is_some() && starting.turns() == 0);
+        assert_eq!(runs.acp_running_on(&id).await, None);
+    }
+
+    /// A start answers within its bound: with nothing remembered of what the
+    /// agent offers, it does not ask the agent, and answers with the picks.
+    #[tokio::test]
+    async fn a_start_does_not_ask_the_agent_to_say_what_it_runs_on() {
+        let home = tempfile::tempdir().expect("tempdir");
+        let state = acp_alone(home.path());
+        let runs = acp_of(&state);
+        configure_fake(&state.paths, home.path(), "fake", "");
+        let agent = AcpAgentRegistry::of(&state.paths).get("fake").expect("configured");
+        assert_eq!(
+            runs.acp_started_on(&agent, "no-such-session", Some("fake:small"), None).await,
+            droppen_provider::models::StartedOn::picked(Some("fake:small"), None)
+        );
+        assert!(runs.offered("fake").is_none(), "the agent was not asked");
+    }
+
+    /// A running session's own list says each model's ladder when what the
+    /// agent offers is not remembered (after a restart, say): a message that
+    /// switches models is held to it before it is taken, and the agent is not
+    /// asked again for it.
+    #[tokio::test]
+    async fn a_running_session_checks_a_switch_against_its_own_list() {
+        let home = tempfile::tempdir().expect("tempdir");
+        let env = "FAKE_AGENT_VARIANTS=1\nFAKE_AGENT_EFFORTS=openrouter:vendor/big=low/high";
+        let (state, id, _) = one_turn(home.path(), env, "hi", &SendOptions::default()).await;
+        let runs = acp_of(&state);
+        runs.forget_acp_options("fake");
+        let picked = SendOptions {
+            model: Some("openrouter:vendor/big".into()),
+            effort: Some("auto".into()),
+            ..SendOptions::default()
+        };
+        let refused = runs.acp_send(state.providers.gate(), &id, "x", &picked).await.expect_err("refused");
+        assert_eq!(refused.to_string(), r#"fake has no effort "auto" for "openrouter:vendor/big"; it offers "low", "high""#);
+        assert!(runs.offered("fake").is_none(), "the agent was not asked again");
+    }
+
+    /// An agent known to offer nothing refuses every pick before anything
+    /// starts — what it offers is asked once, and believed for a while — and
+    /// runs a session that picks nothing.
+    #[tokio::test]
+    async fn an_agent_that_offers_nothing_refuses_every_pick() {
+        let home = tempfile::tempdir().expect("tempdir");
+        let state = acp_alone(home.path());
+        let runs = acp_of(&state);
+        let gate = state.providers.gate();
+        let log = home.path().join("calls.jsonl");
+        configure_fake(&state.paths, home.path(), "fake", &format!("FAKE_AGENT_OFFERS_NOTHING=1\nFAKE_AGENT_LOG={}", log.display()));
+        let dir = workdirs(home.path(), &["work"]).remove(0);
+        let cwd = dir.to_string_lossy();
+        let probes = || std::fs::read_to_string(&log).unwrap_or_default().matches("\"initialize\"").count();
+        let model = SendOptions {
+            model: Some("m".into()),
+            ..SendOptions::default()
+        };
+        for (picked, said) in [
+            (model.clone(), "fake offers no model to choose"),
+            (
+                SendOptions {
+                    effort: Some("high".into()),
+                    ..SendOptions::default()
+                },
+                "fake offers no effort to choose",
+            ),
+            (
+                SendOptions {
+                    permission: Some("auto".into()),
+                    ..SendOptions::default()
+                },
+                "fake offers no permission mode to choose",
+            ),
+        ] {
+            let refused = runs.acp_start(gate, "fake", &cwd, "hi", &picked).await.expect_err("refused");
+            assert_eq!(refused.to_string(), said);
+        }
+        assert_eq!(probes(), 1, "asked once, and remembered");
+        tokio::time::sleep(EMPTY_OFFER_TTL).await;
+        runs.acp_start(gate, "fake", &cwd, "hi", &model).await.expect_err("still refused");
+        assert_eq!(probes(), 2, "asked again once that is old");
+        assert!(runs.acp_servers.lock().unwrap().is_empty(), "nothing was started");
+
+        let id = runs.acp_start(gate, "fake", &cwd, "hi", &SendOptions::default()).await.expect("started");
+        until("the turn", || runs.acp_handle(&id).is_some_and(|handle| !handle.busy())).await;
+        assert_eq!(runs.acp_handle(&id).and_then(|handle| handle.injection()).map(|turn| turn.state), Some(droppen_sessions::InjectionRunState::Ok));
+    }
+
+    /// A message sent while the session's process is still starting is checked
+    /// as one to a session no process runs: against what the agent offers,
+    /// before it is taken — the starting process has said nothing yet.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_message_to_a_starting_session_is_checked_before_it_is_taken() {
+        let home = tempfile::tempdir().expect("tempdir");
+        let (state, id, dir) = one_turn(home.path(), "", "hello", &SendOptions::default()).await;
+        let runs = acp_of(&state);
+        let slow = crate::agents::AcpAgentUpdate {
+            name: None.into(),
+            command: None.into(),
+            args: None.into(),
+            env: Some("FAKE_AGENT_SLOW=session/load=3".to_string()).into(),
+        };
+        runs.reconfigure_acp_agent(state.providers.gate(), "fake", &slow).await.expect("reconfigured");
+        until("the process to go", || runs.acp_handle(&id).is_some_and(|handle| !handle.alive())).await;
+        let reopening = {
+            let (runs, providers, id) = (runs.clone(), state.providers.clone(), id.clone());
+            tokio::spawn(async move { runs.acp_send(providers.gate(), &id, "again", &SendOptions::default()).await })
+        };
+        until("session/load", || was_sent(&dir, "session/load")).await;
+        assert!(runs.acp_handle(&id).is_some_and(|handle| handle.alive() && !handle.knows_options()), "still starting");
+        let picked = SendOptions {
+            model: Some("not-a-model".into()),
+            ..SendOptions::default()
+        };
+        let refused = runs.acp_send(state.providers.gate(), &id, "x", &picked).await.expect_err("refused");
+        assert_eq!(refused.to_string(), r#"fake has no model "not-a-model"; it offers "fake:small", "openrouter:vendor/big""#);
+        reopening.await.expect("joined").expect("taken");
+        until("the reopened turn", || runs.acp_handle(&id).is_some_and(|handle| !handle.busy())).await;
     }
 
     #[test]
@@ -2029,8 +2589,9 @@ mod tests {
 
     /// A Stop names the turn it means, and stops no other. Two messages are
     /// sent while the agent starts, then a Stop, then a third. The first turn
-    /// is over before the driver reads the Stop: the agent has no model by
-    /// the name it asks for, so it ends at once. The Stop then leaves the
+    /// is over before the driver reads the Stop: the agent no longer has the
+    /// model it asks for — which it offered when it was last asked — so it
+    /// ends at once. The Stop then leaves the
     /// second turn running. The third message is taken only once the driver
     /// has read the Stop. A Stop sent now names the second turn, and stops it.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -2047,6 +2608,11 @@ mod tests {
         };
         injections.reconfigure_acp_agent(gate, "fake", &slow).await.expect("reconfigured");
         until("the process to go", || injections.acp_handle(&id).is_some_and(|handle| !handle.alive())).await;
+        let stale = crate::protocol::config_options(&json!({"configOptions": [
+            {"id": "model", "name": "Model", "category": "model", "type": "select", "currentValue": "fake:small",
+             "options": [{"value": "fake:small", "name": "Small"}, {"value": "no-such-model", "name": "Gone"}]},
+        ]}));
+        injections.remember_acp_options("fake", &stale, &[], None);
         let send = |text: &'static str, model: Option<&'static str>| {
             let (injections, providers, id) = (injections.clone(), state.providers.clone(), id.clone());
             tokio::spawn(async move {
@@ -2271,21 +2837,63 @@ mod tests {
         );
     }
 
-    /// A model the agent does not have fails the message before its turn: the
+    /// A model the agent does not have is refused before the session exists,
+    /// with the ones it has — asked of the agent first when nobody had. One it
+    /// no longer has since it was asked fails the message before its turn: the
     /// message is written down, then why, and nothing of a turn.
     #[tokio::test]
-    async fn a_model_the_agent_does_not_have_is_written_down_as_an_error() {
+    async fn a_model_the_agent_does_not_have_is_refused_or_written_down_as_an_error() {
         let home = tempfile::tempdir().expect("tempdir");
+        let state = acp_alone(home.path());
+        let runs = acp_of(&state);
+        let gate = state.providers.gate();
+        configure_fake(&state.paths, home.path(), "fake", "");
+        let dir = workdirs(home.path(), &["work"]).remove(0);
         let picked = SendOptions {
             model: Some("not-a-model".into()),
             ..SendOptions::default()
         };
-        let (state, id, _) = one_turn(home.path(), "", "hi", &picked).await;
+        let refused = runs.acp_start(gate, "fake", &dir.to_string_lossy(), "hi", &picked).await.expect_err("refused");
+        assert_eq!(refused.to_string(), r#"fake has no model "not-a-model"; it offers "fake:small", "openrouter:vendor/big""#);
+        assert!(!was_sent(&dir, "session/new"), "no session was opened for it");
+        assert!(runs.acp_servers.lock().unwrap().is_empty(), "and none is left behind");
+
+        // What the agent offered when it was asked, which it no longer does.
+        let stale = crate::protocol::config_options(&json!({"configOptions": [
+            {"id": "model", "name": "Model", "category": "model", "type": "select", "currentValue": "fake:small",
+             "options": [{"value": "fake:small", "name": "Small"}, {"value": "not-a-model", "name": "Gone"}]},
+        ]}));
+        runs.remember_acp_options("fake", &stale, &[], None);
+        let id = runs.acp_start(gate, "fake", &dir.to_string_lossy(), "hi", &picked).await.expect("started");
+        until("the turn", || runs.acp_handle(&id).is_some_and(|handle| !handle.busy())).await;
         assert_eq!(
             transcript_lines(&state.paths, &id).await[1..],
             [
                 r#"{"text":"hi","images":[],"files":[],"type":"user","timestamp":"<timestamp>"}"#,
-                r#"{"message":"fake has no model \"not-a-model\"","type":"error","timestamp":"<timestamp>"}"#,
+                r#"{"message":"fake has no model \"not-a-model\"; it offers \"fake:small\", \"openrouter:vendor/big\"","type":"error","timestamp":"<timestamp>"}"#,
+            ]
+        );
+    }
+
+    /// An effort the model a message switches to does not take, where the
+    /// agent says so only once switched, fails the message before its turn
+    /// with that model's rungs: never another rung than the one asked for.
+    /// What the session was switched to is written down, as it runs on it.
+    #[tokio::test]
+    async fn an_effort_the_switched_model_does_not_take_is_written_down_as_an_error() {
+        let home = tempfile::tempdir().expect("tempdir");
+        let picked = SendOptions {
+            model: Some("openrouter:vendor/big".into()),
+            effort: Some("auto".into()),
+            ..SendOptions::default()
+        };
+        let (state, id, _) = one_turn(home.path(), "FAKE_AGENT_EFFORTS=openrouter:vendor/big=low/high", "hi", &picked).await;
+        assert_eq!(
+            transcript_lines(&state.paths, &id).await[1..],
+            [
+                r#"{"text":"hi","images":[],"files":[],"type":"user","timestamp":"<timestamp>"}"#,
+                r#"{"model":"openrouter:vendor/big","effort":"low","permission":"default","type":"config","timestamp":"<timestamp>"}"#,
+                r#"{"message":"fake has no effort \"auto\" for \"openrouter:vendor/big\"; it offers \"low\", \"high\"","type":"error","timestamp":"<timestamp>"}"#,
             ]
         );
     }

@@ -1,10 +1,11 @@
 //! An ACP agent's model list: the values of the `model` option it publishes.
 
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use futures_util::future::BoxFuture;
 
-use droppen_provider::models::{ModelInfo, ModelList, ModelListSource, ModelRule, Models, ModelsQuery, PermissionModeInfo};
+use droppen_provider::models::{ModelInfo, ModelList, ModelListSource, ModelRule, Models, ModelsQuery, PermissionModeInfo, StartedOn};
 use crate::AcpRuns;
 use droppen_http::openapi_ext::{Nullable, Optional};
 use droppen_instance::paths::Paths;
@@ -86,76 +87,152 @@ impl AcpModels {
 /// inheriting the default model's ladder: e.g. `claude-opus-5-5` keeps
 /// `low..high` without `xhigh`, and `gpt-oss-120b-medium` gets `[]`.
 ///
-/// When an agent publishes no `thought_level` option at all, every model gets
-/// `Some(vec![])` (`[]`) rather than `None`, so the composer knows the model
-/// has no effort ladder and hides the picker instead of inventing a fallback.
+/// When an agent publishes no `thought_level` option at all, and no ladder per
+/// model, every model gets `Some(vec![])` (`[]`) rather than `None`, so the
+/// composer knows the model has no effort ladder and hides the picker instead
+/// of inventing a fallback.
 fn build_models(
     options: &[crate::protocol::ConfigOption],
     available_models: &[String],
     shown: impl Fn(&str) -> String,
     usable: impl Fn(&str) -> bool,
 ) -> (Vec<ModelInfo>, u32) {
-    use std::collections::HashSet;
     use crate::protocol::{category, option_for};
 
-    let effort = option_for(options, category::THOUGHT_LEVEL);
-    let base_efforts: Vec<String> = effort
-        .map(|effort| {
-            effort
-                .values()
-                .iter()
-                .map(|value| value.value.clone())
-                .filter(|value| usable(value))
-                .collect::<Vec<_>>()
-        })
-        .unwrap_or_default();
-    let base_default = effort.and_then(|effort| effort.current_value.clone()).filter(|value| usable(value));
+    let ladders = Ladders::new(options, available_models, &usable);
     let offered = option_for(options, category::MODEL).map(|model| model.values()).unwrap_or_default();
-
-    // Activate per-model derivation only when `available_models` actually uses
-    // the `{model_id}-{effort}` variant convention for at least one listed
-    // model and effort, so agents with plain `availableModels` lists are
-    // unaffected.
-    let available_set: HashSet<&str> = available_models.iter().map(String::as_str).collect();
-    let has_per_model_variants = !base_efforts.is_empty()
-        && !available_set.is_empty()
-        && offered
-            .iter()
-            .any(|m| base_efforts.iter().any(|e| available_set.contains(format!("{}-{e}", m.value).as_str())));
-
     let models: Vec<ModelInfo> = offered
         .iter()
         .filter(|value| usable(&value.value))
         .map(|value| {
-            let (efforts, default_effort) = if base_efforts.is_empty() {
-                (Vec::new(), None)
-            } else if has_per_model_variants {
-                let matched: Vec<String> = base_efforts
-                    .iter()
-                    .filter(|e| available_set.contains(format!("{}-{e}", value.value).as_str()))
-                    .cloned()
-                    .collect();
-                if !matched.is_empty() {
-                    let def = base_default.as_ref().filter(|d| matched.contains(d)).cloned();
-                    (matched, def)
-                } else if available_set.contains(value.value.as_str()) {
-                    (Vec::new(), None)
-                } else {
-                    (base_efforts.clone(), base_default.clone())
-                }
-            } else {
-                (base_efforts.clone(), base_default.clone())
-            };
+            let ladder = ladders.of(&value.value);
             ModelInfo {
                 id: value.value.clone(),
                 label: Nullable((!value.name.is_empty() && value.name != value.value).then(|| shown(&value.name))),
-                efforts: Nullable(Some(efforts)),
-                default_effort: Nullable(default_effort),
+                efforts: Nullable(Some(ladder.efforts)),
+                default_effort: Nullable(ladder.default),
             }
         })
         .collect();
     let hidden = u32::try_from(offered.len() - models.len()).unwrap_or(u32::MAX);
     (models, hidden)
+}
+
+/// Each model's effort ladder, as an agent's session options say it: its own
+/// where `models.availableModels` lists `{modelId}-{effort}` variants (as
+/// Antigravity does), else the rungs of the session's `thought_level` option.
+pub(crate) struct Ladders {
+    /// The `thought_level` option's rungs, for the model the session runs;
+    /// empty when it publishes none.
+    base: Vec<String>,
+    /// The rung the option stands on.
+    current: Option<String>,
+    /// Each model's own rungs, by model id, in the order the agent lists them
+    /// (empty for a model listed bare: it takes none); `None` for an agent
+    /// whose list follows no variant convention.
+    own: Option<HashMap<String, Vec<String>>>,
+}
+
+/// One model's rungs, as [`Ladders::of`] reads them.
+pub(crate) struct Ladder {
+    /// The efforts it takes; empty for a model that takes none.
+    pub(crate) efforts: Vec<String>,
+    /// The one it runs at when none is picked, when that is known.
+    pub(crate) default: Option<String>,
+    /// Whether the agent published these for this model. Otherwise they are
+    /// the session's own, which the model is assumed to share — until a
+    /// session switched to it says otherwise.
+    pub(crate) own: bool,
+}
+
+impl Ladders {
+    /// The ladders `options` and `available_models` describe, with only the
+    /// rungs `usable` keeps.
+    ///
+    /// A listed id is a variant of the longest model id it extends by `-`,
+    /// and its rung what follows; one that is itself a model id (a model may
+    /// be named after another, as `gemini-pro-orchestrator-neon` is) is that
+    /// model, listed bare. A model's own rungs are its variants' — not
+    /// narrowed to the session's, which are the rungs of the model it runs —
+    /// once one of them is one of the session's rungs; a session with none
+    /// takes a suffix two models share for one instead. A list that only
+    /// looks like variants (a model the `model` option leaves out, named after
+    /// one it has: `-preview`, `-latest`) makes no rung up.
+    pub(crate) fn new(options: &[crate::protocol::ConfigOption], available_models: &[String], usable: impl Fn(&str) -> bool) -> Self {
+        use crate::protocol::{category, option_for};
+
+        let effort = option_for(options, category::THOUGHT_LEVEL);
+        let base: Vec<String> = effort
+            .map(|effort| effort.values().iter().map(|value| value.value.clone()).filter(|value| usable(value)).collect())
+            .unwrap_or_default();
+        let current = effort.and_then(|effort| effort.current_value.clone()).filter(|value| usable(value));
+        let models: Vec<&str> = option_for(options, category::MODEL)
+            .map(|model| model.values().into_iter().map(|value| value.value.as_str()).collect())
+            .unwrap_or_default();
+        let mut bare: Vec<&str> = Vec::new();
+        let mut suffixes: HashMap<&str, Vec<String>> = HashMap::new();
+        for listed in available_models {
+            if let Some(model) = models.iter().find(|model| **model == listed.as_str()) {
+                bare.push(model);
+                continue;
+            }
+            let extended = models
+                .iter()
+                .filter(|model| listed.len() > model.len() + 1 && listed.starts_with(*model) && listed.as_bytes()[model.len()] == b'-')
+                .max_by_key(|model| model.len());
+            if let Some(model) = extended {
+                suffixes.entry(model).or_default().push(listed[model.len() + 1..].to_string());
+            }
+        }
+        // The rungs the agent names: the session's — or, when it has none, any
+        // two models share, which with a ladder to go by would also read a
+        // shared `-preview` as one.
+        let mut named: HashSet<&str> = base.iter().map(String::as_str).collect();
+        if named.is_empty() {
+            let mut seen: HashSet<&str> = HashSet::new();
+            for rung in suffixes.values().flat_map(|rungs| rungs.iter().map(String::as_str).collect::<HashSet<_>>()) {
+                if !seen.insert(rung) {
+                    named.insert(rung);
+                }
+            }
+        }
+        let mut own: HashMap<String, Vec<String>> = HashMap::new();
+        for (model, rungs) in &suffixes {
+            if rungs.iter().any(|rung| named.contains(rung.as_str())) {
+                let mut rungs: Vec<String> = rungs.iter().filter(|rung| usable(rung)).cloned().collect();
+                // The session's order first, as the composer has always shown it.
+                rungs.sort_by_key(|rung| base.iter().position(|known| known == rung).unwrap_or(usize::MAX));
+                own.insert((*model).to_string(), rungs);
+            }
+        }
+        let variants = !own.is_empty();
+        if variants {
+            for model in bare {
+                own.entry(model.to_string()).or_default();
+            }
+        }
+        Self {
+            base,
+            current,
+            own: variants.then_some(own),
+        }
+    }
+
+    /// The rungs `model` takes.
+    pub(crate) fn of(&self, model: &str) -> Ladder {
+        match self.own.as_ref().and_then(|own| own.get(model)) {
+            Some(efforts) => Ladder {
+                default: self.current.clone().filter(|current| efforts.contains(current)),
+                efforts: efforts.clone(),
+                own: true,
+            },
+            None => Ladder {
+                efforts: self.base.clone(),
+                default: self.current.clone(),
+                own: false,
+            },
+        }
+    }
 }
 
 /// Turn an agent's `mode` configuration option — or, when absent, its legacy
@@ -261,6 +338,30 @@ impl Models for AcpModels {
         Box::pin(std::future::ready(None))
     }
 
+    // What the session reports once its first message set its model and
+    // effort, a rung the agent moved to itself included; else the picks, and
+    // the agent's own defaults where nothing was picked
+    // ([`AcpRuns::acp_started_on`]).
+    fn started_on<'a>(
+        &'a self,
+        query: &'a ModelsQuery,
+        id: &'a str,
+        model: Option<&'a str>,
+        effort: Option<&'a str>,
+    ) -> BoxFuture<'a, StartedOn> {
+        Box::pin(async move {
+            let agent = query
+                .acp_agent
+                .as_deref()
+                .filter(|id| crate::sessions::valid_agent_id(id))
+                .and_then(|id| crate::agents::AcpAgentRegistry::of(&self.paths).get(id));
+            match agent {
+                Some(agent) => self.runs.acp_started_on(&agent, id, model, effort).await,
+                None => StartedOn::picked(model, effort),
+            }
+        })
+    }
+
     fn model_rule(&self) -> ModelRule {
         ModelRule::new(ACP_MODEL_PATTERN, 200)
     }
@@ -313,6 +414,90 @@ mod tests {
         assert_eq!(models[1].default_effort.0.as_deref(), Some("high"));
         assert_eq!(models[2].efforts.0.as_deref(), Some([].as_slice()));
         assert_eq!(models[2].default_effort.0, None);
+    }
+
+    /// A model's own rungs are its variants', wider than the session's when
+    /// it runs a narrower model; a listed id is the variant of the longest
+    /// model id it extends, and one that is itself a model id is that model.
+    #[test]
+    fn each_model_has_the_rungs_its_own_variants_list() {
+        let answer = json!({
+            "configOptions": [
+                {"id": "model", "name": "Model", "category": "model", "type": "select", "currentValue": "m:narrow",
+                 "options": [
+                     {"value": "m:narrow", "name": "Narrow"},
+                     {"value": "m:wide", "name": "Wide"},
+                     {"value": "m:orch", "name": "Orchestrator"},
+                     {"value": "m:orch-neon", "name": "Orchestrator (Neon)"},
+                 ]},
+                {"id": "thought_level", "name": "Thinking", "category": "thought_level", "type": "select", "currentValue": "high",
+                 "options": [{"value": "low", "name": "Low"}, {"value": "high", "name": "High"}]},
+            ],
+            "models": {"availableModels": [
+                {"modelId": "m:narrow-low"}, {"modelId": "m:narrow-high"},
+                {"modelId": "m:wide-max"}, {"modelId": "m:wide-high"}, {"modelId": "m:wide-low"},
+                {"modelId": "m:orch"}, {"modelId": "m:orch-neon"}, {"modelId": "m:orch-neon-high"},
+            ]}
+        });
+        let ladders = Ladders::new(&config_options(&answer), &available_model_ids(&answer), |_| true);
+        let rungs = |model: &str| {
+            let ladder = ladders.of(model);
+            (ladder.efforts, ladder.default, ladder.own)
+        };
+        let owned = |rungs: &[&str]| rungs.iter().map(|rung| (*rung).to_string()).collect::<Vec<_>>();
+        assert_eq!(rungs("m:wide"), (owned(&["low", "high", "max"]), Some("high".into()), true), "the session's order, then the rest");
+        assert_eq!(rungs("m:orch"), (Vec::new(), None, true), "listed bare, not as m:orch's \"neon\"");
+        assert_eq!(rungs("m:orch-neon"), (owned(&["high"]), Some("high".into()), true));
+        assert_eq!(rungs("m:unlisted"), (owned(&["low", "high"]), Some("high".into()), false), "the session's, assumed");
+    }
+
+    /// A list that only looks like variants makes no rung up: a suffix counts
+    /// once one of a model's is a rung the agent names — the session's, or
+    /// one another model lists too.
+    #[test]
+    fn a_suffix_is_a_rung_only_where_the_agent_names_rungs() {
+        let answer = |current: &str, rungs: serde_json::Value, available: &[&str]| {
+            json!({
+                "configOptions": [
+                    {"id": "model", "name": "Model", "category": "model", "type": "select", "currentValue": current,
+                     "options": [{"value": "x", "name": "X"}, {"value": "y", "name": "Y"}, {"value": "z", "name": "Z"}]},
+                    {"id": "thought_level", "name": "Thinking", "category": "thought_level", "type": "select", "currentValue": "low",
+                     "options": rungs},
+                ],
+                "models": {"availableModels": available.iter().map(|id| json!({"modelId": id})).collect::<Vec<_>>()}
+            })
+        };
+        let ladders = |answer: serde_json::Value| Ladders::new(&config_options(&answer), &available_model_ids(&answer), |_| true);
+        let owned = |rungs: &[&str]| rungs.iter().map(|rung| (*rung).to_string()).collect::<Vec<_>>();
+        let low_high = json!([{"value": "low", "name": "Low"}, {"value": "high", "name": "High"}]);
+
+        // `x-lite` and `x-5-low` are models the option leaves out, not rungs of
+        // `x`: it keeps the session's, and `z`, listed bare, is not read as
+        // taking none.
+        let mismatched = ladders(answer("x", low_high.clone(), &["x-lite", "x-5-low", "y-low", "y-high", "z"]));
+        let x = mismatched.of("x");
+        assert_eq!((x.efforts, x.own), (owned(&["low", "high"]), false));
+        let y = mismatched.of("y");
+        assert_eq!((y.efforts, y.own), (owned(&["low", "high"]), true));
+        assert_eq!(mismatched.of("z").efforts, Vec::<String>::new(), "z is listed bare among real variants");
+        let only_lookalikes = ladders(answer("x", low_high.clone(), &["x-lite", "y"]));
+        assert!(!only_lookalikes.of("y").own, "no variant convention: y is not read as taking none");
+
+        // With the session's ladder to go by, a suffix models share is not a
+        // rung for that: `-preview` and `-latest` are models the option leaves
+        // out, and `x` and `y` keep the session's rungs.
+        let previews = ladders(answer("x", low_high, &["x-preview", "y-preview", "x-latest", "y-latest", "z-low", "z-high"]));
+        for model in ["x", "y"] {
+            let ladder = previews.of(model);
+            assert_eq!((ladder.efforts, ladder.own), (owned(&["low", "high"]), false), "{model}");
+        }
+        assert_eq!(previews.of("z").efforts, owned(&["low", "high"]));
+
+        // A session on a model with no ladder still learns them from what two
+        // models share.
+        let shared = ladders(answer("x", json!([]), &["x", "y-low", "y-max", "z-low"]));
+        assert_eq!(shared.of("y").efforts, owned(&["low", "max"]));
+        assert_eq!(shared.of("x").efforts, Vec::<String>::new());
     }
 
     #[test]

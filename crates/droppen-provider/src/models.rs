@@ -261,9 +261,45 @@ pub trait Models: Send + Sync {
     /// names none, and for a CLI whose accounts cannot.
     fn account_model<'a>(&'a self, account_id: &'a str) -> BoxFuture<'a, Option<String>>;
 
+    /// The model and effort the session `id`, which `query` describes and
+    /// which was just started with `model` and `effort`, runs on: asked once
+    /// the start was accepted. A CLI that can say what the session itself
+    /// reports does, and says it was confirmed; one that knows its own
+    /// default names it where nothing was picked.
+    ///
+    /// A built-in CLI is handed exactly what was picked, and its default is
+    /// its own or its account's: what was picked, as it was, unconfirmed.
+    fn started_on<'a>(&'a self, _query: &'a ModelsQuery, _id: &'a str, model: Option<&'a str>, effort: Option<&'a str>) -> BoxFuture<'a, StartedOn> {
+        Box::pin(std::future::ready(StartedOn::picked(model, effort)))
+    }
+
     /// How this CLI's model ids are spelled.
     fn model_rule(&self) -> ModelRule {
         ModelRule::NAMED
+    }
+}
+
+/// What a session runs on, as [`Models::started_on`] says it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct StartedOn {
+    /// The model; `None` is its CLI's default, unnamed.
+    pub model: Option<String>,
+    /// The effort; `None` likewise, or none at all.
+    pub effort: Option<String>,
+    /// Whether the session itself reported these. Otherwise they are what was
+    /// picked, with the CLI's own defaults where it knows them: what it is
+    /// meant to run on, which it may yet refuse or move away from.
+    pub confirmed: bool,
+}
+
+impl StartedOn {
+    /// What was picked, as it was, unconfirmed.
+    pub fn picked(model: Option<&str>, effort: Option<&str>) -> Self {
+        Self {
+            model: model.map(str::to_owned),
+            effort: effort.map(str::to_owned),
+            confirmed: false,
+        }
     }
 }
 

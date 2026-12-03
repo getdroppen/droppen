@@ -972,20 +972,74 @@ pub fn spoken_texts(entry: &Map<String, Value>) -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// How many transcripts' newest `config` record [`read_cli_choice`] remembers.
+const CHOICES_MAX: usize = 256;
+/// How far before the end it last read [`read_cli_choice`] reads again: the
+/// line it ended on may have been half-written then. More than a `config`
+/// record ever takes.
+const CHOICE_OVERLAP: u64 = 4 * 1024;
+/// The most [`read_cli_choice`] reads back for a transcript it has not read.
+const CHOICE_SCAN_BUDGET: u64 = 256 * 1024 * 1024;
+
+/// The newest `config` record of each transcript [`read_cli_choice`] read,
+/// with how long the transcript was then.
+static CHOICES: std::sync::LazyLock<droppen_sessions::util::BoundedMap<PathBuf, (u64, Option<droppen_sessions::CliChoice>)>> =
+    std::sync::LazyLock::new(|| droppen_sessions::util::BoundedMap::new(CHOICES_MAX));
+
 /// The model, effort and permission mode the session last ran on: its newest `config` record.
+///
+/// One is written only when the choice changes (the driver's `record_choice`),
+/// so in a long session it lies far behind the end: the transcript is read
+/// back as far as it takes, not a fixed tail — which a long first turn alone
+/// outgrows, leaving the composer on the agent's default model. A transcript
+/// only grows, so a reading is remembered with the length it was made at and
+/// the next one reads only what was written since; one shorter than that is
+/// read again.
 pub async fn read_cli_choice(file_path: &Path) -> Option<droppen_sessions::CliChoice> {
-    let lines = read_tail_lines(file_path, HEAD_BYTES as u64).await.ok()?;
-    lines.iter().rev().filter_map(|line| try_parse(line)).find_map(|entry| {
-        if entry.get("type").and_then(Value::as_str) != Some("config") {
-            return None;
+    let len = tokio::fs::metadata(file_path).await.ok()?.len();
+    cli_choice_through(file_path, len).await
+}
+
+/// [`read_cli_choice`] of the transcript's first `len` bytes: what was
+/// measured, and no more. Read up to wherever the file has grown to by the
+/// time it is opened, the reading would start past where the last one ended,
+/// and could miss a record written in between for good.
+async fn cli_choice_through(file_path: &Path, len: u64) -> Option<droppen_sessions::CliChoice> {
+    let known = CHOICES.get(file_path).filter(|(read, _)| *read <= len);
+    if let Some((read, choice)) = &known {
+        if *read == len {
+            return choice.clone();
         }
-        let field = |key: &str| entry.get(key).and_then(Value::as_str).map(str::to_owned);
-        Some(droppen_sessions::CliChoice {
-            model: Nullable(field("model")),
-            effort: Nullable(field("effort")),
-            permission: Nullable(field("permission")),
-            at: Nullable(field("timestamp")),
-        })
+    }
+    let budget = known.as_ref().map_or(CHOICE_SCAN_BUDGET, |(read, _)| len - read + CHOICE_OVERLAP);
+    let mut lines = droppen_sessions::util::BackwardLines::open_until(file_path, len, budget).await.ok()?;
+    let mut newest = None;
+    while let Ok(Some(line)) = lines.next_line().await {
+        // Parsed only when it may be one: a long transcript is mostly deltas.
+        if !line.contains("\"config\"") {
+            continue;
+        }
+        if let Some(choice) = try_parse(&line).as_ref().and_then(config_choice) {
+            newest = Some(choice);
+            break;
+        }
+    }
+    let choice = newest.or_else(|| known.and_then(|(_, choice)| choice));
+    CHOICES.insert(file_path.to_path_buf(), (len, choice.clone()));
+    choice
+}
+
+/// The choice a `config` record states.
+fn config_choice(entry: &Map<String, Value>) -> Option<droppen_sessions::CliChoice> {
+    if entry.get("type").and_then(Value::as_str) != Some("config") {
+        return None;
+    }
+    let field = |key: &str| entry.get(key).and_then(Value::as_str).map(str::to_owned);
+    Some(droppen_sessions::CliChoice {
+        model: Nullable(field("model")),
+        effort: Nullable(field("effort")),
+        permission: Nullable(field("permission")),
+        at: Nullable(field("timestamp")),
     })
 }
 
@@ -1714,6 +1768,112 @@ pub(crate) mod tests {
         assert_eq!(choice.model.0.as_deref(), Some("m1"));
         assert_eq!(choice.effort.0.as_deref(), Some("high"));
         assert_eq!(choice.permission.0.as_deref(), Some("accept-edits"));
+    }
+
+    /// The choice is written down only when it changes, so a long session's
+    /// is far behind the end: it is found however far back it is, and the
+    /// transcript growing after it — a turn longer than any tail — does not
+    /// lose it, nor hide a newer one written later.
+    #[tokio::test]
+    async fn the_choice_is_found_however_far_behind_the_end_it_was_written() {
+        let config = |model: &str| {
+            Record::Config {
+                model: Some(model),
+                effort: Some("high"),
+                permission: None,
+            }
+            .stamped()
+            .to_string()
+        };
+        let deltas = |count: usize| -> String {
+            (0..count)
+                .map(|n| format!("{}\n", Record::Delta { kind: "text", text: &format!("chunk {n} {}", "x".repeat(200)) }.stamped()))
+                .collect()
+        };
+        let model = |choice: Option<droppen_sessions::CliChoice>| choice.and_then(|choice| choice.model.0);
+        let dir = tempfile::tempdir().expect("tempdir");
+        let file = dir.path().join("long.jsonl");
+        // Well past 64 KiB of answer after the one record of the choice.
+        tokio::fs::write(&file, format!("{}\n{}", config("m:carbon"), deltas(1_000))).await.unwrap();
+        assert!(tokio::fs::metadata(&file).await.unwrap().len() > 4 * 64 * 1024);
+        assert_eq!(model(read_cli_choice(&file).await).as_deref(), Some("m:carbon"));
+
+        // Written through before it is read, as the driver's appends are.
+        let append = |text: String| {
+            use std::io::Write;
+            std::fs::OpenOptions::new().append(true).open(&file).unwrap().write_all(text.as_bytes()).unwrap();
+        };
+        append(deltas(500));
+        assert_eq!(model(read_cli_choice(&file).await).as_deref(), Some("m:carbon"), "still there as it grows");
+        append(format!("{}\n{}", config("m:neon"), deltas(500)));
+        assert_eq!(model(read_cli_choice(&file).await).as_deref(), Some("m:neon"), "the newer one wins");
+
+        // Shorter than it was read at: not the same transcript, read again.
+        tokio::fs::write(&file, deltas(10)).await.unwrap();
+        assert!(read_cli_choice(&file).await.is_none());
+    }
+
+    /// A record written between two readings is found by the second, whatever
+    /// was appended after the second measured the file: it reads what it
+    /// measured, from where the first ended — never from past the record,
+    /// which a reading up to the file's end by the time it is opened would
+    /// start at, and then never look behind again.
+    #[tokio::test]
+    async fn a_record_is_not_skipped_by_what_was_appended_while_it_was_read() {
+        let config = |model: &str| {
+            Record::Config {
+                model: Some(model),
+                effort: Some("high"),
+                permission: None,
+            }
+            .stamped()
+            .to_string()
+        };
+        let model = |choice: Option<droppen_sessions::CliChoice>| choice.and_then(|choice| choice.model.0);
+        let dir = tempfile::tempdir().expect("tempdir");
+        let file = dir.path().join("racing.jsonl");
+        let append = |text: &str| {
+            use std::io::Write;
+            std::fs::OpenOptions::new().create(true).append(true).open(&file).unwrap().write_all(text.as_bytes()).unwrap();
+        };
+        append(&format!("{}\n", config("m:carbon")));
+        assert_eq!(model(read_cli_choice(&file).await).as_deref(), Some("m:carbon"));
+        // The next reading measures the file with the new record in it ...
+        append(&format!("{}\n", config("m:neon")));
+        let measured = std::fs::metadata(&file).unwrap().len();
+        // ... and far more is appended before it gets to read.
+        let flood: String = (0..100)
+            .map(|n| format!("{}\n", Record::Delta { kind: "text", text: &format!("chunk {n} {}", "x".repeat(200)) }.stamped()))
+            .collect();
+        append(&flood);
+        assert_eq!(model(cli_choice_through(&file, measured).await).as_deref(), Some("m:neon"));
+        assert_eq!(model(read_cli_choice(&file).await).as_deref(), Some("m:neon"), "and it stays found");
+    }
+
+    /// A record read half-written is found once it is whole: the next reading
+    /// starts a little before where the last one ended.
+    #[tokio::test]
+    async fn a_record_read_half_written_is_found_once_whole() {
+        let record = Record::Config {
+            model: Some("m:carbon"),
+            effort: Some("high"),
+            permission: None,
+        }
+        .stamped()
+        .to_string();
+        let model = |choice: Option<droppen_sessions::CliChoice>| choice.and_then(|choice| choice.model.0);
+        let dir = tempfile::tempdir().expect("tempdir");
+        let file = dir.path().join("half.jsonl");
+        let append = |text: &str| {
+            use std::io::Write;
+            std::fs::OpenOptions::new().create(true).append(true).open(&file).unwrap().write_all(text.as_bytes()).unwrap();
+        };
+        append(&format!("{}\n", Record::Delta { kind: "text", text: "before" }.stamped()));
+        let (head, tail) = record.split_at(record.len() / 2);
+        append(head);
+        assert!(read_cli_choice(&file).await.is_none(), "nothing whole to read yet");
+        append(&format!("{tail}\n"));
+        assert_eq!(model(read_cli_choice(&file).await).as_deref(), Some("m:carbon"));
     }
 
     #[test]

@@ -21,7 +21,13 @@ makes it take that long over a request, after writing it down, so a test can
 act while the request is in flight; `FAKE_AGENT_DEAF` the same, but after
 answering, without reading what it is sent meanwhile. `FAKE_AGENT_TITLE` is
 what it calls itself, and `FAKE_AGENT_FIRST_MODEL` a model it offers before the
-others, which its sessions start on.
+others, which its sessions start on; `FAKE_AGENT_LAST_MODEL` one it offers after
+them. `FAKE_AGENT_EFFORTS=<model>=<effort>/<effort>,...` gives those models an
+effort ladder of their own (an empty one: no effort option at all), which a
+session publishes once switched to one — a rung it does not have becomes its
+first — and `FAKE_AGENT_VARIANTS=1` lists every model's ladder up front as
+`models.availableModels` `{model}-{effort}` variants, as Antigravity does.
+`FAKE_AGENT_OFFERS_NOTHING=1` makes its sessions offer no option and no mode.
 """
 import json
 import os
@@ -83,7 +89,19 @@ asked = [0]
 MODELS = [("fake:small", "Small"), ("openrouter:vendor/big", "Big")]
 if os.environ.get("FAKE_AGENT_FIRST_MODEL"):
     MODELS.insert(0, (os.environ["FAKE_AGENT_FIRST_MODEL"], "First"))
+if os.environ.get("FAKE_AGENT_LAST_MODEL"):
+    MODELS.append((os.environ["FAKE_AGENT_LAST_MODEL"], "Last"))
 EFFORTS = ["auto", "low", "high"]
+LADDERS = {
+    model: [effort for effort in efforts.split("/") if effort]
+    for model, efforts in (pair.split("=", 1) for pair in os.environ.get("FAKE_AGENT_EFFORTS", "").split(",") if "=" in pair)
+}
+VARIANTS = os.environ.get("FAKE_AGENT_VARIANTS") == "1"
+OFFERS_NOTHING = os.environ.get("FAKE_AGENT_OFFERS_NOTHING") == "1"
+
+
+def ladder(model):
+    return LADDERS.get(model, EFFORTS)
 MODES = [("default", "Default"), ("accept-edits", "Accept edits"), ("auto", "Auto"), ("plan", "Plan")]
 NO_MODES = os.environ.get("FAKE_AGENT_NO_MODES") == "1"
 LEGACY_MODES = os.environ.get("FAKE_AGENT_LEGACY_MODES") == "1"
@@ -108,14 +126,18 @@ def session_state(session):
 
 
 def config_options(session):
+    if OFFERS_NOTHING:
+        return []
     current = session_state(session)
     opts = [
         {"id": "model", "name": "Model", "category": "model", "type": "select",
          "currentValue": current["model"], "options": [{"value": v, "name": n} for v, n in MODELS]},
-        {"id": "reasoning_effort", "name": "Reasoning effort", "category": "thought_level", "type": "select",
-         "currentValue": current["reasoning_effort"], "options": [{"value": v, "name": v.title()} for v in EFFORTS]},
-        {"id": "fast", "name": "Fast", "type": "boolean", "currentValue": False},
     ]
+    if ladder(current["model"]):
+        opts.append({"id": "reasoning_effort", "name": "Reasoning effort", "category": "thought_level", "type": "select",
+                     "currentValue": current["reasoning_effort"],
+                     "options": [{"value": v, "name": v.title()} for v in ladder(current["model"])]})
+    opts.append({"id": "fast", "name": "Fast", "type": "boolean", "currentValue": False})
     if not NO_MODES and not LEGACY_MODES:
         opts.append({
             "id": "mode", "name": "Mode", "category": "mode", "type": "select",
@@ -124,8 +146,13 @@ def config_options(session):
     return opts
 
 
+def available_models():
+    return [{"modelId": f"{model}-{effort}" if effort else model}
+            for model, _ in MODELS for effort in (ladder(model) or [None])]
+
+
 def legacy_modes(session):
-    if NO_MODES:
+    if NO_MODES or OFFERS_NOTHING:
         return None
     current = session_state(session)
     return {
@@ -263,20 +290,25 @@ for raw in sys.stdin:
         session = "f00dfeed0123456789abcdef01234567"
         runtime.pop(session, None)
         body = {"sessionId": session, "configOptions": config_options(session)}
+        if VARIANTS:
+            body["models"] = {"currentModelId": session_state(session)["model"], "availableModels": available_models()}
         modes = legacy_modes(session)
         if modes is not None:
             body["modes"] = modes
         answer(request, body)
     elif method == "session/set_config_option":
         session, config, value = params["sessionId"], params["configId"], params["value"]
-        allowed = {"model": [v for v, _ in MODELS], "reasoning_effort": EFFORTS}
+        allowed = {"model": [v for v, _ in MODELS], "reasoning_effort": ladder(session_state(session)["model"])}
         if not NO_MODES and not LEGACY_MODES:
             allowed["mode"] = [v for v, _ in MODES]
         choices = allowed.get(config)
         if choices is None or value not in choices or (config, value) in refused:
             emit({"jsonrpc": "2.0", "id": request["id"], "error": {"code": -32602, "message": f"invalid {config}: {value}"}})
         else:
-            session_state(session)[config] = value
+            state = session_state(session)
+            state[config] = value
+            if config == "model" and state["reasoning_effort"] not in ladder(value):
+                state["reasoning_effort"] = (ladder(value) or [None])[0]
             answer(request, {"configOptions": config_options(session)})
     elif method == "session/set_mode":
         session, mode_id = params["sessionId"], params["modeId"]
@@ -294,6 +326,8 @@ for raw in sys.stdin:
         update(session, chunk("user_message_chunk", "an old question"))
         update(session, chunk("agent_message_chunk", "an old answer"))
         body = {"configOptions": config_options(session)}
+        if VARIANTS:
+            body["models"] = {"currentModelId": session_state(session)["model"], "availableModels": available_models()}
         modes = legacy_modes(session)
         if modes is not None:
             body["modes"] = modes

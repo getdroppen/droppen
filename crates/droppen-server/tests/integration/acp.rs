@@ -2090,9 +2090,9 @@ async fn turbo_runs_this_sessions_process_with_the_flag_and_auto_and_a_switch_re
     server.stop().await;
 }
 
-/// The live state, not the transcript, says the session is in Turbo: with the
-/// last `config` record pushed out of the window a reader looks at, the process
-/// still runs with the flag and the session still says so.
+/// A session in Turbo says so however far back its last `config` record is:
+/// the process still runs with the flag, its live state says so, and so does
+/// its transcript, read back as far as that record.
 #[tokio::test]
 async fn a_long_turbo_session_still_says_turbo_when_its_config_record_is_far_back() {
     let home = tempfile::tempdir().expect("tempdir");
@@ -2110,7 +2110,7 @@ async fn a_long_turbo_session_still_says_turbo_when_its_config_record_is_far_bac
         .await;
     assert_eq!(status, 200, "{body}");
     let detail = wait_for(&server, &id, "the long turn", |d| finished(d) && texts(d).len() >= 10).await;
-    assert_ne!(detail["cliChoice"]["permission"], "turbo", "the transcript's tail no longer says so: {:#}", detail["cliChoice"]);
+    assert_eq!(detail["cliChoice"]["permission"], "turbo", "the transcript still says so: {:#}", detail["cliChoice"]);
     assert_eq!(live(&detail)["on"], true, "{detail:#}");
     assert_eq!(flagged_in(&log, &workdir), [true]);
     server.stop().await;
@@ -2432,5 +2432,199 @@ async fn agent_start_session_turbo_runs_agy_with_flag_and_auto_and_refuses_other
     );
     assert!(calls(&dirs[3]).is_empty(), "non-agy agent must not be spawned");
 
+    server.stop().await;
+}
+
+/// What a start or a message may pick is what the agent offers. A model or
+/// an effort it does not is refused on New Session's route and on
+/// `start_session` alike, before anything of the session runs — even when
+/// nothing asked the agent for its list yet — naming what it does offer.
+/// `start_session` answers with the model and effort the session runs on —
+/// picked, the agent's own, or the rung the agent moved to itself on a
+/// switch — which is what its transcript then says. A
+/// message to the session, running or reopened after a restart, is held to
+/// the same.
+#[tokio::test]
+async fn a_start_or_a_message_takes_only_what_the_agent_offers_and_says_what_it_runs_on() {
+    let home = tempfile::tempdir().expect("tempdir");
+    let program = install_fake(home.path());
+    let dirs = workdirs(home.path(), &["work-caller", "work-refused", "work-picked", "work-default", "work-moved"]);
+    let server = TestServer::start_at(home.path(), None).await;
+    // Its own ladder for `big`, none for `fixed`, published up front.
+    configure_env(
+        &server,
+        "fake",
+        &program,
+        "FAKE_AGENT_EFFORTS=openrouter:vendor/big=low/high,fake:fixed=\nFAKE_AGENT_VARIANTS=1\nFAKE_AGENT_LAST_MODEL=fake:fixed",
+    )
+    .await;
+    let error = |body: &str| serde_json::from_str::<Value>(body).expect("a JSON refusal")["error"].as_str().unwrap_or_default().to_string();
+    let no_model = r#"fake has no model "fake:nope"; it offers "fake:small", "openrouter:vendor/big", "fake:fixed""#;
+    let no_auto_on_big = r#"fake has no effort "auto" for "openrouter:vendor/big"; it offers "low", "high""#;
+    let no_effort_on_fixed = r#"fake has no effort "high" for "fake:fixed": that model takes no effort"#;
+
+    // 1. New Session's route, with nothing asked of the agent before.
+    for (model, effort, said) in [
+        ("fake:nope", None, no_model),
+        ("openrouter:vendor/big", Some("auto"), no_auto_on_big),
+        ("fake:fixed", Some("high"), no_effort_on_fixed),
+    ] {
+        let mut body = json!({"source": "acp", "acpAgent": "fake", "cwd": dirs[1], "text": "hi", "model": model});
+        if let Some(effort) = effort {
+            body["effort"] = json!(effort);
+        }
+        let (status, refused) = server.json("POST", "/api/sessions/new", &body).await;
+        assert_eq!(status, 409, "{model} {effort:?}: {refused}");
+        assert_eq!(error(&refused), said);
+    }
+    assert!(calls(&dirs[1]).is_empty(), "nothing of a session ran");
+
+    // 2. `start_session`, in the same words.
+    let caller_id = start(&server, "fake", &dirs[0], "caller ready").await;
+    wait_for(&server, &caller_id, "the caller's turn", finished).await;
+    let start_session = |cwd: &PathBuf, picks: Value| {
+        let mut body = json!({"source": "acp", "acpAgent": "fake", "cwd": cwd, "initialPrompt": "hi", "statusReceipts": false});
+        body.as_object_mut().unwrap().extend(picks.as_object().unwrap().clone());
+        body
+    };
+    for (picks, said) in [
+        (json!({"model": "fake:nope"}), no_model),
+        (json!({"model": "openrouter:vendor/big", "effort": "auto"}), no_auto_on_big),
+        (json!({"model": "fake:fixed", "effort": "high"}), no_effort_on_fixed),
+    ] {
+        let (status, refused) = post_as_acp_agent(&server, &caller_id, "/api/agents/sessions", &start_session(&dirs[1], picks.clone())).await;
+        assert_eq!(status, 409, "{picks}: {refused:#}");
+        assert_eq!(refused["error"], said, "{picks}");
+    }
+    assert!(calls(&dirs[1]).is_empty(), "nothing of a session ran");
+
+    // 3. Picked: the answer names what runs, and the transcript says the same.
+    let (status, picked) = post_as_acp_agent(
+        &server,
+        &caller_id,
+        "/api/agents/sessions",
+        &start_session(&dirs[2], json!({"model": "openrouter:vendor/big", "effort": "high"})),
+    )
+    .await;
+    assert_eq!(status, 200, "{picked:#}");
+    assert_eq!((&picked["model"], &picked["effort"]), (&json!("openrouter:vendor/big"), &json!("high")), "{picked:#}");
+    assert_eq!(picked["choiceConfirmed"], true, "as the session reported it: {picked:#}");
+    let picked_id = picked["id"].as_str().expect("id").to_string();
+    let detail = wait_for(&server, &picked_id, "the picked turn", finished).await;
+    assert_eq!(detail["injection"]["state"], "ok", "{detail:#}");
+    assert_eq!((&detail["cliChoice"]["model"], &detail["cliChoice"]["effort"]), (&picked["model"], &picked["effort"]));
+
+    // 4. Nothing picked: the agent's own defaults, named.
+    let (status, plain) = post_as_acp_agent(&server, &caller_id, "/api/agents/sessions", &start_session(&dirs[3], json!({}))).await;
+    assert_eq!(status, 200, "{plain:#}");
+    assert_eq!((&plain["model"], &plain["effort"]), (&json!("fake:small"), &json!("auto")), "{plain:#}");
+    assert_eq!(plain["choiceConfirmed"], true, "{plain:#}");
+    let plain_id = plain["id"].as_str().expect("id").to_string();
+    let detail = wait_for(&server, &plain_id, "the default turn", finished).await;
+    assert_eq!((&detail["cliChoice"]["model"], &detail["cliChoice"]["effort"]), (&plain["model"], &plain["effort"]));
+
+    // A switch with no effort picked, to a model without the rung the session
+    // stands on: the agent moves to one of its own, and the answer names it.
+    let (status, moved) =
+        post_as_acp_agent(&server, &caller_id, "/api/agents/sessions", &start_session(&dirs[4], json!({"model": "openrouter:vendor/big"}))).await;
+    assert_eq!(status, 200, "{moved:#}");
+    assert_eq!((&moved["model"], &moved["effort"]), (&json!("openrouter:vendor/big"), &json!("low")), "{moved:#}");
+    assert_eq!(moved["choiceConfirmed"], true, "{moved:#}");
+    let moved_id = moved["id"].as_str().expect("id").to_string();
+    let detail = wait_for(&server, &moved_id, "the moved turn", finished).await;
+    assert_eq!((&detail["cliChoice"]["model"], &detail["cliChoice"]["effort"]), (&moved["model"], &moved["effort"]));
+
+    // 5. A message to the running session: its own ladder, and the switch's.
+    let send = |picks: Value| {
+        let mut body = json!({"text": "again"});
+        body.as_object_mut().unwrap().extend(picks.as_object().unwrap().clone());
+        body
+    };
+    let message_path = format!("/api/sessions/acp/{picked_id}/message");
+    for (picks, said) in [
+        (json!({"model": "fake:nope"}), no_model),
+        (json!({"effort": "auto"}), no_auto_on_big),
+        (json!({"model": "fake:fixed", "effort": "high"}), no_effort_on_fixed),
+    ] {
+        let (status, refused) = server.json("POST", &message_path, &send(picks.clone())).await;
+        assert_eq!(status, 409, "{picks}: {refused}");
+        assert_eq!(error(&refused), said, "{picks}");
+    }
+    // The session runs `big`, whose rungs are its options now; `small` is held
+    // to its own, which `big`'s do not include.
+    let (status, body) = server.json("POST", &message_path, &send(json!({"model": "fake:small", "effort": "auto"}))).await;
+    assert_eq!(status, 200, "{body}");
+    let detail = wait_for(&server, &picked_id, "the switch back", |detail| finished(detail) && detail["cliChoice"]["model"] == "fake:small").await;
+    assert_eq!((&detail["injection"]["state"], &detail["cliChoice"]["effort"]), (&json!("ok"), &json!("auto")), "{detail:#}");
+    let sent = calls(&dirs[2]).len();
+
+    // 6. Reopened after a restart, with nothing asked of the agent since.
+    server.stop().await;
+    let server = TestServer::start_at(home.path(), None).await;
+    for (picks, said) in [(json!({"model": "fake:nope"}), no_model), (json!({"model": "fake:fixed", "effort": "high"}), no_effort_on_fixed)] {
+        let (status, refused) = server.json("POST", &message_path, &send(picks.clone())).await;
+        assert_eq!(status, 409, "{picks}: {refused}");
+        assert_eq!(error(&refused), said, "{picks}");
+    }
+    assert_eq!(calls(&dirs[2]).len(), sent, "the session's agent was not started for them");
+    let (status, body) = server.json("POST", &message_path, &send(json!({"model": "openrouter:vendor/big", "effort": "low"}))).await;
+    assert_eq!(status, 200, "{body}");
+    let detail = wait_for(&server, &picked_id, "the reopened turn", |detail| finished(detail) && detail["cliChoice"]["effort"] == "low").await;
+    assert_eq!(detail["injection"]["state"], "ok", "{detail:#}");
+    assert_eq!(detail["cliChoice"]["model"], "openrouter:vendor/big");
+    server.stop().await;
+}
+
+/// A `start_session` given up on while it waits for the session's first
+/// message to set its model and effort leaves the session fully on record:
+/// its lineage — which status receipts and the spawn limits read — is written
+/// before that wait, so only the answer is lost.
+#[tokio::test]
+async fn a_start_session_given_up_on_while_it_waits_leaves_the_session_on_record() {
+    let home = tempfile::tempdir().expect("tempdir");
+    let program = install_fake(home.path());
+    let dirs = workdirs(home.path(), &["work-caller", "work-slow"]);
+    let server = TestServer::start_at(home.path(), None).await;
+    configure(&server, &program).await;
+    // Every switch takes longer than a start waits for one, and the caller
+    // longer still.
+    configure_env(&server, "slow", &program, "FAKE_AGENT_SLOW=session/set_config_option=8").await;
+    let caller_id = start(&server, "fake", &dirs[0], "caller ready").await;
+    wait_for(&server, &caller_id, "the caller's turn", finished).await;
+
+    let secret = droppen_notify::notify::store::secret(&server.paths).await.expect("agent bus secret");
+    let source = droppen_sessions::Source::parse("acp").expect("acp source");
+    let token = droppen_drive::agents::mint_token_with_secret(&secret, server.paths.instance(), source, &caller_id);
+    let http = reqwest::Client::new();
+    let given_up = http
+        .post(format!("http://{}/api/agents/sessions", server.addr))
+        .bearer_auth(&token)
+        .timeout(Duration::from_secs(3))
+        .json(&json!({
+            "source": "acp",
+            "acpAgent": "slow",
+            "cwd": dirs[1],
+            "initialPrompt": "hi",
+            "model": "openrouter:vendor/big",
+            "statusReceipts": false,
+        }))
+        .send()
+        .await;
+    assert!(given_up.as_ref().is_err_and(reqwest::Error::is_timeout), "given up on while it waits: {given_up:?}");
+
+    let listed: Value = http
+        .get(format!("http://{}/api/agents?createdBy=self", server.addr))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .expect("list")
+        .json()
+        .await
+        .expect("json");
+    // The caller started nothing else.
+    let spawned = listed["agents"].as_array().expect("agents");
+    assert_eq!(spawned.len(), 1, "{listed:#}");
+    assert_eq!(spawned[0]["createdBy"], format!("acp/{caller_id}"), "{listed:#}");
+    assert_eq!(spawned[0]["reportTo"], format!("acp/{caller_id}"), "{listed:#}");
     server.stop().await;
 }

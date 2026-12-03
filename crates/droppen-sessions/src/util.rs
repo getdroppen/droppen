@@ -578,8 +578,16 @@ pub struct BackwardLines {
 impl BackwardLines {
     /// Open `path` for backwards reading, reading at most `budget` bytes.
     pub async fn open(path: &Path, budget: u64) -> std::io::Result<Self> {
+        Self::open_until(path, u64::MAX, budget).await
+    }
+
+    /// [`BackwardLines::open`], from `end` back rather than from the end the
+    /// file has when it is opened: a caller that measured the file reads what
+    /// it measured, not also what was appended since — which would push the
+    /// start of its budget past what it meant to read.
+    pub async fn open_until(path: &Path, end: u64, budget: u64) -> std::io::Result<Self> {
         let file = tokio::fs::File::open(path).await?;
-        let size = file.metadata().await?.len();
+        let size = file.metadata().await?.len().min(end);
         Ok(Self {
             file,
             cursor: size,
