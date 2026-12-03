@@ -698,13 +698,7 @@ const SessionVirtualList = memo(function SessionVirtualList({
   }, []);
 
   const handleTouchStartCapture = useCallback((e: React.TouchEvent<HTMLDivElement>) => {
-    const key = ctxKeyFromTarget(e.target);
-    pendingMenuKeyRef.current = key;
-    if (!key) {
-      // Do not start Base UI's 500ms long-press timer on subagent links or
-      // empty space while keeping the native touch event intact for the link.
-      e.stopPropagation();
-    }
+    pendingMenuKeyRef.current = ctxKeyFromTarget(e.target);
   }, []);
 
   const handleMenuOpenChange = useCallback(

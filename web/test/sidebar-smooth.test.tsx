@@ -351,7 +351,10 @@ test("useTicker preserves last active tick when deactivated, handles invalid int
     "returning to visible tab immediately refreshes stale shared clock",
   );
 
-  // 3. Invalid intervals (0, negative, NaN) return a stable cached value and register 0 timers.
+  // 3. Invalid intervals (0, negative, NaN) return a stable cached value even
+  // when Date.now() advances on every call (catching uncached getSnapshot loops)
+  // and register 0 timers.
+  Date.now = () => ++fakeNow;
   for (const bad of [0, -100, Number.NaN]) {
     let badCommits = 0;
     await act(async () => {
@@ -785,6 +788,18 @@ test("SessionsLayout mounts 1 shared ContextMenu listener, supports every row/gr
   });
   assert.equal(childEv.defaultPrevented, false, "right-clicking SessionChildRow preserves browser native contextmenu");
   assert.equal(document.querySelectorAll('[role="menuitem"]').length, 0, "right-clicking SessionChildRow opens no custom menu");
+  // Touchstart must still reach SessionChildRow so TanStack Link intent preloading runs on touch devices.
+  let childTouchHits = 0;
+  const onChildTouch = () => { childTouchHits++; };
+  childRow.addEventListener("touchstart", onChildTouch);
+  const touchEv = new window.Event("touchstart", { bubbles: true, cancelable: true });
+  Object.defineProperty(touchEv, "touches", { value: [{ clientX: 50, clientY: 130 }] });
+  await act(async () => {
+    childRow.dispatchEvent(touchEv);
+    await new Promise((r) => setTimeout(r, 20));
+  });
+  childRow.removeEventListener("touchstart", onChildTouch);
+  assert.equal(childTouchHits, 1, "touchstart reaches SessionChildRow so link intent preloading still runs");
   // Fold subagents back so subsequent assertions see the standard row layout.
   await act(async () => {
     expandBtn.click();
@@ -855,15 +870,14 @@ test("SessionsLayout mounts 1 shared ContextMenu listener, supports every row/gr
 
   // If the targeted session is removed by a live delta while its menu is open, the menu closes cleanly.
   const extraRow = host.querySelector('[data-ctx-row="local|claude/s-extra-0"]');
-  if (extraRow) {
-    await openRowMenu(extraRow);
-    assert.ok(document.querySelectorAll('[role="menuitem"]').length > 0);
-    await act(async () => {
-      mux.frame({ type: "sessions:delta", upserts: [], removed: ["claude/s-extra-0"] });
-      await new Promise((r) => setTimeout(r, 30));
-    });
-    assert.equal(document.querySelectorAll('[role="menuitem"]').length, 0, "removing targeted row closes shared menu");
-  }
+  assert.ok(extraRow, "extra-0 row is mounted");
+  await openRowMenu(extraRow);
+  assert.ok(document.querySelectorAll('[role="menuitem"]').length > 0);
+  await act(async () => {
+    mux.frame({ type: "sessions:delta", upserts: [], removed: ["claude/s-extra-0"] });
+    await new Promise((r) => setTimeout(r, 30));
+  });
+  assert.equal(document.querySelectorAll('[role="menuitem"]').length, 0, "removing targeted row closes shared menu");
 
   // Right-click GroupHeader -> offers "new session here" & "archive all (1)" (since s-alpha-1 is pinned above the group).
   const alphaHeader = host.querySelector('[data-ctx-row="h:owned:/home/demo/alpha"]')!;
