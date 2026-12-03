@@ -8,47 +8,54 @@
  * - Devices that run AI (`m-…`) are named by their encrypted status stream
  *   (`useShellMachines` / `shownName`). Because removed or stopped hosts leave
  *   the active shell list, their last known names are cached per account in
- *   `localStorage` (`hostNamesKey`) and cleared on sign-out and wipe.
- * - Anti-spoofing rule: a device whose chain status is `pending` (recovery or
- *   passkey join awaiting approval) NEVER displays a self-reported UA label —
- *   it always falls back to its bare full device id.
+ *   `localStorage` (`hostNamesKey`, plaintext; sealed and cleared on sign-out
+ *   and wipe).
+ * - Anti-spoofing rules:
+ *   1. Only devices recorded on the verified chain may be named (never
+ *      off-chain devices, such as new-password registrations).
+ *   2. Devices currently `pending` NEVER receive a name.
+ *   3. Devices that joined via recovery words or a passkey slot NEVER receive a
+ *      self-reported UA label unless explicitly approved by a device-signed
+ *      `approveDevice` entry (self-activation after 24h or removal before
+ *      approval stays bare id).
  */
 import { useEffect, useMemo, useSyncExternalStore } from "react";
 import type { ChainState } from "@/lib/e2e";
 import type { CloudAccount } from "@/lib/hub/account";
-import { type AccountStorage, forgetIn, hostNamesKey, readFrom, writeTo } from "@/lib/hub/account-storage";
+import {
+  forgetRememberedHostNames,
+  isRememberedHostNamesSealed,
+  MAX_ALERT_NAME_LEN,
+  readRememberedHostNames,
+  rememberedHostNamesVersion,
+  rememberHostName,
+  rememberHostNames,
+  sanitizeDeviceName,
+  sealRememberedHostNames,
+  subscribeRememberedHostNames,
+  unsealRememberedHostNames,
+} from "@/lib/hub/host-names";
 import type { HubLink } from "@/lib/hub/link";
 import { type MeStore, meStore } from "@/lib/hub/me";
 import { uaLabel, uaLabelOf } from "@/lib/hub/ua-label";
 import { useShellMachines } from "@/features/machines/shells";
 
-type T = (key: string, opts?: Record<string, unknown>) => string;
-
-const MAX_REMEMBERED_NAME_LEN = 200;
-const MAX_REMEMBERED_HOSTS = 128;
-
-let rememberedVersion = 0;
-const rememberedWatchers = new Set<() => void>();
-const memoryFallback = new Map<string, string>();
-const fallbackStorage: AccountStorage = {
-  getItem: (k) => memoryFallback.get(k) ?? null,
-  setItem: (k, v) => void memoryFallback.set(k, v),
-  removeItem: (k) => void memoryFallback.delete(k),
+export {
+  forgetRememberedHostNames,
+  isRememberedHostNamesSealed,
+  MAX_ALERT_NAME_LEN,
+  readRememberedHostNames,
+  rememberHostName,
+  rememberHostNames,
+  sanitizeDeviceName,
+  sealRememberedHostNames,
+  unsealRememberedHostNames,
 };
 
-function hostNameStorage(): AccountStorage {
-  try {
-    if (globalThis.localStorage) return globalThis.localStorage;
-  } catch {
-    // fall back to in-memory storage shared across this tab
-  }
-  return fallbackStorage;
-}
+type T = (key: string, opts?: Record<string, unknown>) => string;
 
-function notifyRemembered(): void {
-  rememberedVersion++;
-  for (const watch of [...rememberedWatchers]) watch();
-}
+/** Minimal chain surface needed to verify whether a device may be named. */
+export type DeviceNameChain = Partial<Pick<ChainState, "deviceRecord" | "entryAt">>;
 
 /** This page's own browser label ("Mac · Safari"), as the hub would make it of its User-Agent. */
 export function ownBrowserLabel(): string | null {
@@ -56,91 +63,40 @@ export function ownBrowserLabel(): string | null {
 }
 
 /**
+ * Whether `id` is a chain-verified, trusted device that may show a display name
+ * or allowlisted UA label in security alerts.
+ *
+ * Off-chain devices, `pending` devices, and recovery/passkey joiners that were
+ * never explicitly approved by a device-signed `approveDevice` entry always
+ * return `false`.
+ */
+export function mayNameDevice(chain: DeviceNameChain | null | undefined, id: string): boolean {
+  const rec = chain?.deviceRecord?.(id);
+  if (!rec || rec.status.type === "pending") return false;
+  if (rec.viaRecovery || rec.viaPasskey !== null) {
+    if (rec.activatedSeq === null) return false;
+    const entry = chain?.entryAt?.(rec.activatedSeq);
+    return entry?.draft.signer.type === "device" && entry.draft.action.type === "approveDevice" && entry.draft.action.id === id;
+  }
+  return true;
+}
+
+/**
  * Format a device reference for a security alert: `Name (id)` (or `Name（id）`
  * in CJK via i18n) when a verified name is known, else the complete device id
- * without truncation or empty parentheses.
+ * without truncation or empty parentheses. Control and bidi characters are
+ * stripped and names are capped at 64 code points.
  */
 export function formatAlertDevice(id: string, names: ReadonlyMap<string, string> | null | undefined, t: T): string {
-  const raw = names?.get(id)?.trim();
-  const name = raw && raw !== id ? raw : null;
+  const clean = sanitizeDeviceName(names?.get(id));
+  const name = clean && clean !== id ? clean : null;
   if (!name) return id;
   return t("{{name}} ({{id}})", { name, id });
 }
 
-/** Read the last seen names of hosts (`m-…`) cached for `account`. */
-export function readRememberedHostNames(account: string | null | undefined, storage: AccountStorage = hostNameStorage()): Map<string, string> {
-  const out = new Map<string, string>();
-  if (!account) return out;
-  const raw = readFrom(storage, hostNamesKey(account));
-  if (!raw) return out;
-  try {
-    const parsed: unknown = JSON.parse(raw);
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return out;
-    for (const [id, value] of Object.entries(parsed as Record<string, unknown>)) {
-      if (typeof value !== "string") continue;
-      const trimmed = value.trim().slice(0, MAX_REMEMBERED_NAME_LEN);
-      if (id && trimmed && trimmed !== id) out.set(id, trimmed);
-    }
-  } catch {
-    // ignore corrupt storage
-  }
-  return out;
-}
-
-/** Record seen display names of hosts for `account` so removed or stopped hosts retain their names. Returns whether anything changed. */
-export function rememberHostNames(
-  account: string | null | undefined,
-  entries: Iterable<readonly [string, string | null | undefined]>,
-  opts: { storage?: AccountStorage; allowed?: (id: string) => boolean } = {},
-): boolean {
-  if (!account) return false;
-  const storage = opts.storage ?? hostNameStorage();
-  const current = readRememberedHostNames(account, storage);
-  let changed = false;
-  for (const [id, raw] of entries) {
-    if (!id || typeof raw !== "string") continue;
-    const name = raw.trim().slice(0, MAX_REMEMBERED_NAME_LEN);
-    if (!name || name === id) continue;
-    if (opts.allowed && !opts.allowed(id)) continue;
-    if (current.get(id) !== name) {
-      current.delete(id);
-      current.set(id, name);
-      changed = true;
-    }
-  }
-  if (!changed) return false;
-  while (current.size > MAX_REMEMBERED_HOSTS) {
-    const oldest = current.keys().next().value;
-    if (oldest === undefined) break;
-    current.delete(oldest);
-  }
-  writeTo(storage, hostNamesKey(account), JSON.stringify(Object.fromEntries(current)));
-  notifyRemembered();
-  return true;
-}
-
-/** Record one host's display name for `account`. */
-export function rememberHostName(account: string | null | undefined, id: string, name: string | null | undefined, storage?: AccountStorage): boolean {
-  return rememberHostNames(account, [[id, name]], { storage });
-}
-
-/** Forget remembered host names for `account` (called on sign-out). */
-export function forgetRememberedHostNames(account: string | null | undefined, storage: AccountStorage = hostNameStorage()): void {
-  if (!account) return;
-  forgetIn(storage, hostNamesKey(account));
-  notifyRemembered();
-}
-
 /** Live view of remembered host names for `account`. */
 export function useRememberedHostNames(account: string | null | undefined): ReadonlyMap<string, string> {
-  const version = useSyncExternalStore(
-    (notify) => {
-      rememberedWatchers.add(notify);
-      return () => rememberedWatchers.delete(notify);
-    },
-    () => rememberedVersion,
-    () => rememberedVersion,
-  );
+  const version = useSyncExternalStore(subscribeRememberedHostNames, rememberedHostNamesVersion, rememberedHostNamesVersion);
   return useMemo(() => readRememberedHostNames(account), [account, version]);
 }
 
@@ -162,8 +118,8 @@ export function useMe(account: CloudAccount | null | undefined, link?: HubLink |
 
 /**
  * Pure name resolver combining `/v1/me` browser UA labels, live host names,
- * and remembered host names while enforcing the anti-spoofing rule for
- * `pending` devices.
+ * and remembered host names while enforcing on-chain trust and anti-spoofing
+ * rules (`mayNameDevice`).
  */
 export function resolveAccountDeviceNames(input: {
   meDevices?: readonly { id: string; uaLabel?: string | null }[] | null;
@@ -171,23 +127,17 @@ export function resolveAccountDeviceNames(input: {
   rememberedHosts?: ReadonlyMap<string, string> | null;
   selfId?: string | null;
   selfLabel?: string | null;
-  chain?: Partial<Pick<ChainState, "deviceRecord">> | null;
-  /** When true, only devices already recorded on `chain` (and not `pending`) receive names. */
-  chainOnly?: boolean;
+  chain?: DeviceNameChain | null;
 }): Map<string, string> {
-  const { meDevices, shellMachines, rememberedHosts, selfId, selfLabel, chain, chainOnly = false } = input;
+  const { meDevices, shellMachines, rememberedHosts, selfId, selfLabel, chain } = input;
   const names = new Map<string, string>();
   const recordOf = (id: string) => chain?.deviceRecord?.(id);
-  const mayName = (id: string): boolean => {
-    const rec = recordOf(id);
-    if (rec?.status.type === "pending") return false;
-    if (chainOnly && !rec) return false;
-    return true;
-  };
+  const mayName = (id: string): boolean => mayNameDevice(chain, id);
+
   if (rememberedHosts) {
     for (const [id, raw] of rememberedHosts) {
-      const trimmed = raw.trim();
-      if (trimmed && trimmed !== id && mayName(id)) names.set(id, trimmed);
+      const clean = sanitizeDeviceName(raw);
+      if (clean && clean !== id && mayName(id)) names.set(id, clean);
     }
   }
   if (meDevices) {
@@ -197,45 +147,40 @@ export function resolveAccountDeviceNames(input: {
       if (!recordOf(d.id)?.host) names.set(d.id, label);
     }
   }
-  if (selfId && selfLabel && !names.has(selfId) && mayName(selfId) && !recordOf(selfId)?.host) {
-    names.set(selfId, selfLabel);
+  const cleanSelf = uaLabelOf(selfLabel);
+  if (selfId && cleanSelf && !names.has(selfId) && mayName(selfId) && !recordOf(selfId)?.host) {
+    names.set(selfId, cleanSelf);
   }
   if (shellMachines) {
     for (const m of shellMachines) {
-      const trimmed = m.name.trim();
-      if (trimmed && trimmed !== m.key && mayName(m.key)) names.set(m.key, trimmed);
+      const clean = sanitizeDeviceName(m.name);
+      if (clean && clean !== m.key && mayName(m.key)) names.set(m.key, clean);
     }
   }
   return names;
 }
 
 /**
- * Resolve every device's display name for security alerts on `account`.
- * Safe to call even with minimal test doubles.
+ * Resolve every trusted on-chain device's display name for security alerts on
+ * `account`. Safe to call even with minimal test doubles.
  */
-export function useAccountDeviceNames(
-  account: CloudAccount | null | undefined,
-  link?: HubLink | null,
-  opts: { chainOnly?: boolean } = {},
-): ReadonlyMap<string, string> {
+export function useAccountDeviceNames(account: CloudAccount | null | undefined, link?: HubLink | null): ReadonlyMap<string, string> {
   const me = useMe(account, link);
   const machines = useShellMachines();
   const remembered = useRememberedHostNames(account?.account);
   const chain = account?.chain ?? null;
+  const machinesKey = machines.map((m) => `${m.key}\t${m.name}`).join("\n");
 
   useEffect(() => {
     if (!account?.account || !machines.length) return;
     rememberHostNames(
       account.account,
       machines.map((m) => [m.key, m.name] as const),
-      {
-        allowed: (id) => {
-          const rec = chain?.deviceRecord?.(id);
-          return rec?.status.type !== "pending";
-        },
-      },
+      { allowed: (id) => mayNameDevice(chain, id) },
     );
-  }, [account?.account, chain, machines]);
+    // `machinesKey` captures every `(key, name)` change without re-running on identical snapshots.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [account?.account, chain, machinesKey]);
 
   return useMemo(
     () =>
@@ -246,8 +191,7 @@ export function useAccountDeviceNames(
         selfId: account?.deviceId,
         selfLabel: ownBrowserLabel(),
         chain,
-        chainOnly: opts.chainOnly,
       }),
-    [me?.view?.devices, machines, remembered, account?.deviceId, chain, opts.chainOnly],
+    [me?.view?.devices, machines, remembered, account?.deviceId, chain],
   );
 }

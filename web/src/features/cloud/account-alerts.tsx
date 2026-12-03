@@ -380,6 +380,7 @@ export function alertText(
   const fmt = (id: string | null | undefined) => (id ? formatAlertDevice(id, names, t) : "?");
   const by = fmt(alert.by);
   const device = fmt(alert.subject);
+  const bareDevice = alert.subject ?? "?";
   switch (alert.kind) {
     case "addDevice": {
       const f = alert.flags;
@@ -391,7 +392,8 @@ export function alertText(
     case "removeDevice":
       return t("{{by}} removed {{device}} from this account", { by, device });
     case "recoveryJoin":
-      return t("{{device}} came back into this account with the recovery words", { device });
+      // Recovery joins never show a self-reported UA label (anti-spoofing), even after self-activation or removal.
+      return t("{{device}} came back into this account with the recovery words", { device: bareDevice });
     case "setRecoveryKey":
       return t("{{by}} made new recovery words for this account", { by });
     case "keyEpochs":
@@ -415,9 +417,10 @@ export function alertText(
         case "slotRemove":
           return t("{{by}} stopped new devices joining with a passkey", { by });
         case "join":
-          return t("a passkey added {{device}} to this account (it waits to be approved)", { device });
+          // Passkey joins and self-activations always use the bare id (anti-spoofing).
+          return t("a passkey added {{device}} to this account (it waits to be approved)", { device: bareDevice });
         default:
-          return t("{{device}} activated itself with a passkey", { device });
+          return t("{{device}} activated itself with a passkey", { device: bareDevice });
       }
     case "renewalPause": {
       // Host identity rotation §3.4 rule 10: control paused over hosts while identity keys are renewed, a note.
@@ -553,9 +556,12 @@ function HeldChanges({ account, names }: { account: CloudAccount; names?: Readon
   const { t } = useTranslation();
   const changes = account.heldChanges().filter((c) => !((c.kind === "activateRecovered" || c.kind === "passkeyActivate") && c.subject === account.heldBack?.device));
   if (!changes.length) return null;
+  const held = account.heldBack?.device;
+  const fmt = (id: string) => (id === held ? id : formatAlertDevice(id, names, t));
   const say = (c: HeldChange): string => {
-    const by = c.by ? formatAlertDevice(c.by, names, t) : t("the recovery words");
-    const subject = c.subject ? formatAlertDevice(c.subject, names, t) : "";
+    const by = c.by ? fmt(c.by) : t("the recovery words");
+    const subject = c.subject ? fmt(c.subject) : "";
+    const bareSubject = c.subject ?? "";
     switch (c.kind) {
       case "addDevice":
         return t("{{by}} added {{subject}}", { by, subject });
@@ -565,9 +571,9 @@ function HeldChanges({ account, names }: { account: CloudAccount; names?: Readon
         return t("{{by}} approved {{subject}}", { by, subject });
       case "activateRecovered":
       case "passkeyActivate":
-        return t("{{subject}} activated itself", { subject });
+        return t("{{subject}} activated itself", { subject: bareSubject });
       case "recoveryJoin":
-        return t("{{subject}} joined with the recovery words", { subject });
+        return t("{{subject}} joined with the recovery words", { subject: bareSubject });
       case "addMachine":
         return t("{{by}} added {{subject}} (can run AI)", { by, subject });
       case "removeMachine":
@@ -602,7 +608,7 @@ function VetoTargetLine({ target, held, names }: { target: VetoTarget; held: str
   const how = target.id === held ? null : target.by ? t("brought in by {{by}}", { by: formatAlertDevice(target.by, names, t) }) : t("came in with the recovery words");
   return (
     <li data-testid={`veto-target-${target.id}`}>
-      <span className="font-mono text-fg">{label}</span>
+      <span className={cn("text-fg", label === target.id && "font-mono")}>{label}</span>
       {how && <span className="text-muted"> · {how}</span>}
       {target.host && <span className="text-muted"> · {t("can run AI")}</span>}
     </li>
@@ -778,7 +784,7 @@ export function PendingRecoveryBanner({ account, link, names: given }: { account
   const { t } = useTranslation();
   useAccountVersion(account);
   // Only already-trusted devices on this browser's chain get names here; pending and unapproved devices stay bare ids (anti-spoofing).
-  const trustedNames = useAccountDeviceNames(account, link, { chainOnly: true });
+  const trustedNames = useAccountDeviceNames(account, link);
   const names = given ?? trustedNames;
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);

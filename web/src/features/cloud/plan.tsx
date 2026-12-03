@@ -461,7 +461,6 @@ export function UsagePanel({
  */
 export function RegisteredDeviceAlerts({ account, link }: { account: CloudAccount; link: HubLink }) {
   const store = useMe(account, link);
-  const names = useAccountDeviceNames(account, link);
   if (!store || account.standing !== "active") return null;
   const alerts = registrationAlerts(store.registrations(), {
     self: account.deviceId,
@@ -469,18 +468,20 @@ export function RegisteredDeviceAlerts({ account, link }: { account: CloudAccoun
     dismissed: store.dismissed,
     now: Date.now(),
   });
-  return <RegistrationList alerts={alerts} names={names} onDismiss={(device) => store.dismiss(device)} />;
+  return <RegistrationList alerts={alerts} onDismiss={(device) => store.dismiss(device)} />;
 }
 
-/** The alerts themselves (exported for the render tests). */
+/**
+ * The alerts themselves (exported for the render tests).
+ *
+ * Devices shown here are off-chain, unapproved password registrations: they
+ * always render their bare full device id (never a self-reported UA label).
+ */
 export function RegistrationList({
   alerts,
-  names,
   onDismiss,
 }: {
   alerts: { device: string; createdMs: number }[];
-  /** Device id → its browser's short name, where known. */
-  names?: ReadonlyMap<string, string> | null;
   onDismiss: (device: string) => void;
 }) {
   const { t } = useTranslation();
@@ -495,7 +496,7 @@ export function RegistrationList({
               <span className="mt-0.5 inline-flex h-4 shrink-0 items-center bg-warn px-1 font-mono text-[10px] leading-none font-semibold text-on-signal">{t("check")}</span>
               <span className="min-w-0 flex-1 text-xs leading-5 text-fg" title={formatExactTime(iso)}>
                 {t("A new device signed in with your password ({{device}}, {{time}}). If it was not you, change your password.", {
-                  device: formatAlertDevice(a.device, names, t),
+                  device: a.device,
                   time: formatRelative(iso),
                 })}
               </span>

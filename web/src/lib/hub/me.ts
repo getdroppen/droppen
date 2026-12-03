@@ -173,7 +173,6 @@ export class MeStore {
       const created = typeof message.created_ms === "number" && Number.isFinite(message.created_ms) ? message.created_ms : this.now();
       this.noteRegistered(message.device, created);
       this.emit();
-      this.soon();
       return true;
     }
     return false;

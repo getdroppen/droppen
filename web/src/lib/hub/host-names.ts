@@ -1,0 +1,166 @@
+/*
+ * Per-account cache of last-seen AI host (`m-…`) display names.
+ *
+ * Host display names originate from end-to-end encrypted status streams. When a
+ * host is removed or stops running AI, its offline copy leaves the active shell
+ * list, so its last known name is kept in `localStorage` under
+ * `hostNamesKey(account)` (plaintext, like other per-account browser notes in
+ * `account-storage.ts`, and included in move bundles via `MOVED_PREFIXES`).
+ *
+ * Security lifecycle:
+ * - Names are sanitized (control characters and Unicode bidi overrides removed)
+ *   and capped at `MAX_ALERT_NAME_LEN` (64 code points).
+ * - On sign-out or browser wipe (`forgetBrowser`), the account is sealed first
+ *   and then cleared from both `localStorage` and the in-memory fallback so a
+ *   mounted screen (e.g. `DevicesPanel`) cannot write names back before
+ *   navigation completes. A subsequent `HubShell.start()` unseals the account.
+ */
+import { type AccountStorage, forgetIn, hostNamesKey, readFrom, writeTo } from "./account-storage";
+
+export const MAX_ALERT_NAME_LEN = 64;
+const MAX_REMEMBERED_HOSTS = 128;
+
+// Control characters (Cc), Unicode bidi marks/overrides/isolates, line/paragraph separators, and BOM.
+const UNSAFE_NAME_CHARS = /[\p{Cc}\u061C\u200E\u200F\u2028-\u202E\u2066-\u2069\uFEFF]/gu;
+
+let rememberedVersion = 0;
+const rememberedWatchers = new Set<() => void>();
+const sealedAccounts = new Set<string>();
+const memoryFallback = new Map<string, string>();
+const fallbackStorage: AccountStorage = {
+  getItem: (k) => memoryFallback.get(k) ?? null,
+  setItem: (k, v) => void memoryFallback.set(k, v),
+  removeItem: (k) => void memoryFallback.delete(k),
+};
+
+function hostNameStorage(): AccountStorage {
+  try {
+    if (globalThis.localStorage) return globalThis.localStorage;
+  } catch {
+    // fall back to in-memory storage shared across this tab
+  }
+  return fallbackStorage;
+}
+
+function notifyRemembered(): void {
+  rememberedVersion++;
+  for (const watch of [...rememberedWatchers]) watch();
+}
+
+/**
+ * Strip control characters and Unicode bidi control characters, trim, and cap
+ * to `MAX_ALERT_NAME_LEN` Unicode code points. Returns `null` when empty.
+ */
+export function sanitizeDeviceName(raw: string | null | undefined): string | null {
+  if (typeof raw !== "string") return null;
+  const cleaned = raw.replace(UNSAFE_NAME_CHARS, "").trim();
+  if (!cleaned) return null;
+  const truncated = Array.from(cleaned).slice(0, MAX_ALERT_NAME_LEN).join("").trim();
+  return truncated || null;
+}
+
+/** Seal `account` so no subsequent write can repopulate its remembered host names until unsealed. */
+export function sealRememberedHostNames(account: string | null | undefined): void {
+  if (account) sealedAccounts.add(account);
+}
+
+/** Re-enable remembering host names for `account` (called when a new shell starts on sign-in). */
+export function unsealRememberedHostNames(account: string | null | undefined): void {
+  if (account) sealedAccounts.delete(account);
+}
+
+/** Whether `account` is currently sealed against host-name writes. */
+export function isRememberedHostNamesSealed(account: string | null | undefined): boolean {
+  return Boolean(account && sealedAccounts.has(account));
+}
+
+/** Read the last seen names of hosts (`m-…`) cached for `account`. */
+export function readRememberedHostNames(account: string | null | undefined, storage: AccountStorage = hostNameStorage()): Map<string, string> {
+  const out = new Map<string, string>();
+  if (!account) return out;
+  const raw = readFrom(storage, hostNamesKey(account));
+  if (!raw) return out;
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return out;
+    for (const [id, value] of Object.entries(parsed as Record<string, unknown>)) {
+      if (typeof value !== "string") continue;
+      const clean = sanitizeDeviceName(value);
+      if (id && clean && clean !== id) out.set(id, clean);
+    }
+  } catch {
+    // ignore corrupt storage
+  }
+  return out;
+}
+
+/**
+ * Record seen display names of hosts for `account` so removed or stopped hosts
+ * retain their names. No-ops while `account` is sealed. Returns whether
+ * anything changed.
+ */
+export function rememberHostNames(
+  account: string | null | undefined,
+  entries: Iterable<readonly [string, string | null | undefined]>,
+  opts: { storage?: AccountStorage; allowed?: (id: string) => boolean } = {},
+): boolean {
+  if (!account || sealedAccounts.has(account)) return false;
+  const storage = opts.storage ?? hostNameStorage();
+  const current = readRememberedHostNames(account, storage);
+  let changed = false;
+  for (const [id, raw] of entries) {
+    if (!id) continue;
+    const name = sanitizeDeviceName(raw);
+    if (!name || name === id) continue;
+    if (opts.allowed && !opts.allowed(id)) continue;
+    if (current.get(id) !== name) {
+      current.delete(id);
+      current.set(id, name);
+      changed = true;
+    }
+  }
+  if (!changed) return false;
+  while (current.size > MAX_REMEMBERED_HOSTS) {
+    const oldest = current.keys().next().value;
+    if (oldest === undefined) break;
+    current.delete(oldest);
+  }
+  writeTo(storage, hostNamesKey(account), JSON.stringify(Object.fromEntries(current)));
+  notifyRemembered();
+  return true;
+}
+
+/** Record one host's display name for `account`. */
+export function rememberHostName(
+  account: string | null | undefined,
+  id: string,
+  name: string | null | undefined,
+  opts?: AccountStorage | { storage?: AccountStorage; allowed?: (id: string) => boolean },
+): boolean {
+  const resolved = opts && "getItem" in opts ? { storage: opts } : opts;
+  return rememberHostNames(account, [[id, name]], resolved);
+}
+
+/**
+ * Seal `account` against further writes and forget remembered host names from
+ * both `storage` and the in-memory fallback (called on sign-out and wipe).
+ */
+export function forgetRememberedHostNames(account: string | null | undefined, storage: AccountStorage = hostNameStorage()): void {
+  if (!account) return;
+  sealedAccounts.add(account);
+  const key = hostNamesKey(account);
+  forgetIn(storage, key);
+  memoryFallback.delete(key);
+  notifyRemembered();
+}
+
+/** Subscribe to remembered host-name updates (for `useSyncExternalStore`). */
+export function subscribeRememberedHostNames(notify: () => void): () => void {
+  rememberedWatchers.add(notify);
+  return () => rememberedWatchers.delete(notify);
+}
+
+/** Monotonic version counter for `useSyncExternalStore`. */
+export function rememberedHostNamesVersion(): number {
+  return rememberedVersion;
+}

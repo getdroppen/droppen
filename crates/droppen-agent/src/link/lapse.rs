@@ -31,7 +31,7 @@ pub(crate) fn on_removed(shared: &Arc<Shared>, why: &str) {
         shared.host.account_change(
             Arc::new(shared.paths.clone()),
             "Droppen: this device was removed".into(),
-            format!("{me} was removed from the account ({why}); it no longer connects to Droppen"),
+            format!("this device, {me}, was removed from the account ({why}); it no longer connects to Droppen"),
         );
     }
     shared.cancel.cancel();
