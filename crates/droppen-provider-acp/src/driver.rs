@@ -59,6 +59,9 @@ pub(super) struct State {
     options: Vec<ConfigOption>,
     /// Legacy top-level `modes` block, when the agent reported one.
     modes: Option<SessionModes>,
+    /// The `models.availableModels` the agent opened the session with: each
+    /// model's own effort ladder, where it lists them so.
+    available_models: Vec<String>,
     /// Oldest pending permission prompt's request id, if any.
     permission: Option<String>,
     /// The process runs with the agent's skip-all flag: the session is in
@@ -93,6 +96,13 @@ impl State {
             injection,
             ..Self::default()
         }
+    }
+
+    /// This state with the `models.availableModels` the agent opened the
+    /// session with.
+    pub(super) fn with_models(mut self, available_models: Vec<String>) -> Self {
+        self.available_models = available_models;
+        self
     }
 
     /// This state with the process's Turbo: whether it runs with the agent's
@@ -321,6 +331,11 @@ impl Handle {
     /// The session's legacy `modes` block as it stands, if any.
     pub(super) fn modes(&self) -> Option<SessionModes> {
         self.shared.lock().unwrap().modes.clone()
+    }
+
+    /// The `models.availableModels` the agent opened the session with.
+    pub(super) fn available_models(&self) -> Vec<String> {
+        self.shared.lock().unwrap().available_models.clone()
     }
 
     /// Whether the agent said what the session offers: a process still
@@ -1538,6 +1553,7 @@ impl Driver {
         self.perm_rx = perm_rx;
         self.state.options = opened.options;
         self.state.modes = opened.modes;
+        self.state.available_models = opened.available_models;
         self.state.turbo = skip.is_some() && failed.is_none();
         let shown = self.skip().map(|skip| skip.args.join(" ")).unwrap_or_default();
         let mut records = self.translator.flush();

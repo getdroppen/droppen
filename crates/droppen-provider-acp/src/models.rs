@@ -1,6 +1,6 @@
 //! An ACP agent's model list: the values of the `model` option it publishes.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use futures_util::future::BoxFuture;
@@ -152,8 +152,12 @@ impl Ladders {
     /// A listed id is a variant of the longest model id it extends by `-`,
     /// and its rung what follows; one that is itself a model id (a model may
     /// be named after another, as `gemini-pro-orchestrator-neon` is) is that
-    /// model, listed bare. A model's own rungs are its variants' alone — not
-    /// narrowed to the session's, which are the rungs of the model it runs.
+    /// model, listed bare. A model's own rungs are its variants' — not
+    /// narrowed to the session's, which are the rungs of the model it runs —
+    /// once one of them is a rung the agent names: one of the session's, or
+    /// one another model lists too. A list that only looks like variants (a
+    /// model the `model` option leaves out, named after one it has) makes no
+    /// rung up.
     pub(crate) fn new(options: &[crate::protocol::ConfigOption], available_models: &[String], usable: impl Fn(&str) -> bool) -> Self {
         use crate::protocol::{category, option_for};
 
@@ -165,11 +169,11 @@ impl Ladders {
         let models: Vec<&str> = option_for(options, category::MODEL)
             .map(|model| model.values().into_iter().map(|value| value.value.as_str()).collect())
             .unwrap_or_default();
-        let mut own: HashMap<String, Vec<String>> = HashMap::new();
-        let mut variants = false;
+        let mut bare: Vec<&str> = Vec::new();
+        let mut suffixes: HashMap<&str, Vec<String>> = HashMap::new();
         for listed in available_models {
-            if models.contains(&listed.as_str()) {
-                own.entry(listed.clone()).or_default();
+            if let Some(model) = models.iter().find(|model| **model == listed.as_str()) {
+                bare.push(model);
                 continue;
             }
             let extended = models
@@ -177,16 +181,31 @@ impl Ladders {
                 .filter(|model| listed.len() > model.len() + 1 && listed.starts_with(*model) && listed.as_bytes()[model.len()] == b'-')
                 .max_by_key(|model| model.len());
             if let Some(model) = extended {
-                let rung = &listed[model.len() + 1..];
-                variants = true;
-                if usable(rung) {
-                    own.entry((*model).to_string()).or_default().push(rung.to_string());
-                }
+                suffixes.entry(model).or_default().push(listed[model.len() + 1..].to_string());
             }
         }
-        // The session's order first, as the composer has always shown it.
-        for rungs in own.values_mut() {
-            rungs.sort_by_key(|rung| base.iter().position(|known| known == rung).unwrap_or(usize::MAX));
+        // The rungs the agent names: the session's, and any two models share.
+        let mut named: HashSet<&str> = base.iter().map(String::as_str).collect();
+        let mut seen: HashSet<&str> = HashSet::new();
+        for rung in suffixes.values().flat_map(|rungs| rungs.iter().map(String::as_str).collect::<HashSet<_>>()) {
+            if !seen.insert(rung) {
+                named.insert(rung);
+            }
+        }
+        let mut own: HashMap<String, Vec<String>> = HashMap::new();
+        for (model, rungs) in &suffixes {
+            if rungs.iter().any(|rung| named.contains(rung.as_str())) {
+                let mut rungs: Vec<String> = rungs.iter().filter(|rung| usable(rung)).cloned().collect();
+                // The session's order first, as the composer has always shown it.
+                rungs.sort_by_key(|rung| base.iter().position(|known| known == rung).unwrap_or(usize::MAX));
+                own.insert((*model).to_string(), rungs);
+            }
+        }
+        let variants = !own.is_empty();
+        if variants {
+            for model in bare {
+                own.entry(model.to_string()).or_default();
+            }
         }
         Self {
             base,
@@ -426,6 +445,45 @@ mod tests {
         assert_eq!(rungs("m:orch"), (Vec::new(), None, true), "listed bare, not as m:orch's \"neon\"");
         assert_eq!(rungs("m:orch-neon"), (owned(&["high"]), Some("high".into()), true));
         assert_eq!(rungs("m:unlisted"), (owned(&["low", "high"]), Some("high".into()), false), "the session's, assumed");
+    }
+
+    /// A list that only looks like variants makes no rung up: a suffix counts
+    /// once one of a model's is a rung the agent names — the session's, or
+    /// one another model lists too.
+    #[test]
+    fn a_suffix_is_a_rung_only_where_the_agent_names_rungs() {
+        let answer = |current: &str, rungs: serde_json::Value, available: &[&str]| {
+            json!({
+                "configOptions": [
+                    {"id": "model", "name": "Model", "category": "model", "type": "select", "currentValue": current,
+                     "options": [{"value": "x", "name": "X"}, {"value": "y", "name": "Y"}, {"value": "z", "name": "Z"}]},
+                    {"id": "thought_level", "name": "Thinking", "category": "thought_level", "type": "select", "currentValue": "low",
+                     "options": rungs},
+                ],
+                "models": {"availableModels": available.iter().map(|id| json!({"modelId": id})).collect::<Vec<_>>()}
+            })
+        };
+        let ladders = |answer: serde_json::Value| Ladders::new(&config_options(&answer), &available_model_ids(&answer), |_| true);
+        let owned = |rungs: &[&str]| rungs.iter().map(|rung| (*rung).to_string()).collect::<Vec<_>>();
+        let low_high = json!([{"value": "low", "name": "Low"}, {"value": "high", "name": "High"}]);
+
+        // `x-lite` and `x-5-low` are models the option leaves out, not rungs of
+        // `x`: it keeps the session's, and `z`, listed bare, is not read as
+        // taking none.
+        let mismatched = ladders(answer("x", low_high.clone(), &["x-lite", "x-5-low", "y-low", "y-high", "z"]));
+        let x = mismatched.of("x");
+        assert_eq!((x.efforts, x.own), (owned(&["low", "high"]), false));
+        let y = mismatched.of("y");
+        assert_eq!((y.efforts, y.own), (owned(&["low", "high"]), true));
+        assert_eq!(mismatched.of("z").efforts, Vec::<String>::new(), "z is listed bare among real variants");
+        let only_lookalikes = ladders(answer("x", low_high, &["x-lite", "y"]));
+        assert!(!only_lookalikes.of("y").own, "no variant convention: y is not read as taking none");
+
+        // A session on a model with no ladder still learns them from what two
+        // models share.
+        let shared = ladders(answer("x", json!([]), &["x", "y-low", "y-max", "z-low"]));
+        assert_eq!(shared.of("y").efforts, owned(&["low", "max"]));
+        assert_eq!(shared.of("x").efforts, Vec::<String>::new());
     }
 
     #[test]

@@ -27,6 +27,7 @@ effort ladder of their own (an empty one: no effort option at all), which a
 session publishes once switched to one — a rung it does not have becomes its
 first — and `FAKE_AGENT_VARIANTS=1` lists every model's ladder up front as
 `models.availableModels` `{model}-{effort}` variants, as Antigravity does.
+`FAKE_AGENT_OFFERS_NOTHING=1` makes its sessions offer no option and no mode.
 """
 import json
 import os
@@ -96,6 +97,7 @@ LADDERS = {
     for model, efforts in (pair.split("=", 1) for pair in os.environ.get("FAKE_AGENT_EFFORTS", "").split(",") if "=" in pair)
 }
 VARIANTS = os.environ.get("FAKE_AGENT_VARIANTS") == "1"
+OFFERS_NOTHING = os.environ.get("FAKE_AGENT_OFFERS_NOTHING") == "1"
 
 
 def ladder(model):
@@ -124,6 +126,8 @@ def session_state(session):
 
 
 def config_options(session):
+    if OFFERS_NOTHING:
+        return []
     current = session_state(session)
     opts = [
         {"id": "model", "name": "Model", "category": "model", "type": "select",
@@ -148,7 +152,7 @@ def available_models():
 
 
 def legacy_modes(session):
-    if NO_MODES:
+    if NO_MODES or OFFERS_NOTHING:
         return None
     current = session_state(session)
     return {
