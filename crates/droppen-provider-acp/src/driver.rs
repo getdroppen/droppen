@@ -338,6 +338,13 @@ impl Handle {
         self.shared.lock().unwrap().available_models.clone()
     }
 
+    /// How many turns this handle's process has started, a message refused
+    /// before its turn included: its own, never the last process's
+    /// ([`Handle::new`] keeps only how that one's last turn ended).
+    pub(super) fn turns(&self) -> u64 {
+        self.shared.lock().unwrap().turns
+    }
+
     /// Whether the agent said what the session offers: a process still
     /// starting has said nothing yet.
     pub(super) fn knows_options(&self) -> bool {

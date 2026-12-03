@@ -983,7 +983,11 @@ impl AcpRuns {
         model: Option<&str>,
         effort: Option<&str>,
     ) -> droppen_provider::models::StartedOn {
-        let offered = self.acp_options(agent).await.ok();
+        // What the agent is remembered to offer, without asking it: the start
+        // just checked its picks against that, and asking now could take far
+        // longer than the wait it is bounded by. Nothing remembered answers
+        // with what was picked.
+        let offered = self.remembered(&agent.id);
         // An agent that offers nothing has no options to wait for.
         if offered.as_ref().is_none_or(|offered| !offered.is_empty()) {
             if let Some(running) = self.acp_running_on(id).await {
@@ -1017,15 +1021,15 @@ impl AcpRuns {
     /// set them ([`Driver::configure`]): its options as its turn started, or
     /// as the message failed. Waited for at most [`RUNNING_ON_WAIT`]; `None`
     /// when they were not set by then, or no process runs it — or another
-    /// does by then, which may not have set them. A handle that carries a
-    /// turn's end but knows no options is one such ([`Handle::new`] keeps the
-    /// last turn's end on view): not one that set them.
+    /// does by then. Only a process that has started a turn of its own set
+    /// them: a handle that carries a turn's end may carry the last process's
+    /// ([`Handle::new`]), with options nothing set yet.
     async fn acp_running_on(&self, id: &str) -> Option<droppen_provider::models::StartedOn> {
         let deadline = tokio::time::Instant::now() + RUNNING_ON_WAIT;
         let process = self.acp_handle(id)?.shared();
         loop {
             let handle = self.acp_handle(id).filter(|handle| handle.shares(&process))?;
-            if handle.injection().is_some() && handle.knows_options() {
+            if handle.turns() > 0 {
                 let options = handle.options();
                 let current = |category: &str| {
                     option_for(&options, category)
@@ -1896,10 +1900,31 @@ mod tests {
         let (tx, _rx) = mpsc::unbounded_channel();
         let starting = Handle::new(tx, "fake", Some(&ended));
         assert!(starting.injection().is_some() && !starting.knows_options(), "the last turn's end, and no options");
-        runs.acp_servers.lock().unwrap().insert(runs.host.key_of(Source::Acp, &id), starting);
+        runs.acp_servers.lock().unwrap().insert(runs.host.key_of(Source::Acp, &id), starting.clone());
         assert_eq!(runs.acp_running_on(&id).await, None);
         let agent = AcpAgentRegistry::of(&state.paths).get("fake").expect("configured");
         assert!(!runs.acp_started_on(&agent, &id, None, None).await.confirmed);
+
+        // Nor once it knows its options, before a turn of its own set them.
+        *starting.shared().lock().unwrap() = State::opened(ended.options(), ended.modes(), ended.injection());
+        assert!(starting.knows_options() && starting.injection().is_some() && starting.turns() == 0);
+        assert_eq!(runs.acp_running_on(&id).await, None);
+    }
+
+    /// A start answers within its bound: with nothing remembered of what the
+    /// agent offers, it does not ask the agent, and answers with the picks.
+    #[tokio::test]
+    async fn a_start_does_not_ask_the_agent_to_say_what_it_runs_on() {
+        let home = tempfile::tempdir().expect("tempdir");
+        let state = acp_alone(home.path());
+        let runs = acp_of(&state);
+        configure_fake(&state.paths, home.path(), "fake", "");
+        let agent = AcpAgentRegistry::of(&state.paths).get("fake").expect("configured");
+        assert_eq!(
+            runs.acp_started_on(&agent, "no-such-session", Some("fake:small"), None).await,
+            droppen_provider::models::StartedOn::picked(Some("fake:small"), None)
+        );
+        assert!(runs.offered("fake").is_none(), "the agent was not asked");
     }
 
     /// A running session's own list says each model's ladder when what the

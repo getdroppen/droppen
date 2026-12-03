@@ -154,10 +154,10 @@ impl Ladders {
     /// be named after another, as `gemini-pro-orchestrator-neon` is) is that
     /// model, listed bare. A model's own rungs are its variants' — not
     /// narrowed to the session's, which are the rungs of the model it runs —
-    /// once one of them is a rung the agent names: one of the session's, or
-    /// one another model lists too. A list that only looks like variants (a
-    /// model the `model` option leaves out, named after one it has) makes no
-    /// rung up.
+    /// once one of them is one of the session's rungs; a session with none
+    /// takes a suffix two models share for one instead. A list that only
+    /// looks like variants (a model the `model` option leaves out, named after
+    /// one it has: `-preview`, `-latest`) makes no rung up.
     pub(crate) fn new(options: &[crate::protocol::ConfigOption], available_models: &[String], usable: impl Fn(&str) -> bool) -> Self {
         use crate::protocol::{category, option_for};
 
@@ -184,12 +184,16 @@ impl Ladders {
                 suffixes.entry(model).or_default().push(listed[model.len() + 1..].to_string());
             }
         }
-        // The rungs the agent names: the session's, and any two models share.
+        // The rungs the agent names: the session's — or, when it has none, any
+        // two models share, which with a ladder to go by would also read a
+        // shared `-preview` as one.
         let mut named: HashSet<&str> = base.iter().map(String::as_str).collect();
-        let mut seen: HashSet<&str> = HashSet::new();
-        for rung in suffixes.values().flat_map(|rungs| rungs.iter().map(String::as_str).collect::<HashSet<_>>()) {
-            if !seen.insert(rung) {
-                named.insert(rung);
+        if named.is_empty() {
+            let mut seen: HashSet<&str> = HashSet::new();
+            for rung in suffixes.values().flat_map(|rungs| rungs.iter().map(String::as_str).collect::<HashSet<_>>()) {
+                if !seen.insert(rung) {
+                    named.insert(rung);
+                }
             }
         }
         let mut own: HashMap<String, Vec<String>> = HashMap::new();
@@ -476,8 +480,18 @@ mod tests {
         let y = mismatched.of("y");
         assert_eq!((y.efforts, y.own), (owned(&["low", "high"]), true));
         assert_eq!(mismatched.of("z").efforts, Vec::<String>::new(), "z is listed bare among real variants");
-        let only_lookalikes = ladders(answer("x", low_high, &["x-lite", "y"]));
+        let only_lookalikes = ladders(answer("x", low_high.clone(), &["x-lite", "y"]));
         assert!(!only_lookalikes.of("y").own, "no variant convention: y is not read as taking none");
+
+        // With the session's ladder to go by, a suffix models share is not a
+        // rung for that: `-preview` and `-latest` are models the option leaves
+        // out, and `x` and `y` keep the session's rungs.
+        let previews = ladders(answer("x", low_high, &["x-preview", "y-preview", "x-latest", "y-latest", "z-low", "z-high"]));
+        for model in ["x", "y"] {
+            let ladder = previews.of(model);
+            assert_eq!((ladder.efforts, ladder.own), (owned(&["low", "high"]), false), "{model}");
+        }
+        assert_eq!(previews.of("z").efforts, owned(&["low", "high"]));
 
         // A session on a model with no ladder still learns them from what two
         // models share.
