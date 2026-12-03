@@ -40,13 +40,15 @@ use droppen_provider::models::ModelRule;
 use droppen_sessions::Source;
 use droppen_base::time::iso8601;
 
-/// How many per-session entries survive; the oldest beyond it are dropped.
+/// Maximum number of per-session entries returned in the bulk
+/// `GET /api/composer-prefs` snapshot (newest `updatedAt` first).
 ///
-/// Not a cap the *writes* need any more: a pick is one upserted row, so the
-/// table would not care about the three-hundred-and-first session. The reads
-/// need it. [`ComposerPrefsStore::read`] assembles the whole scope on every
-/// `GET /api/composer-prefs`, and a pick for a session nobody has opened in a
-/// year is not worth carrying through that for the life of the install.
+/// Every session's own row is kept durably in SQLite `scope::COMPOSER` until
+/// the session itself is deleted/purged (`droppen_sessions::purge::forget_settled`),
+/// so per-session lookups ([`ComposerPrefsStore::session`]) never lose a live
+/// or archived session's `model`, `effort` or `permission` on cold `--resume`
+/// even when more than `MAX_SESSION_ENTRIES` sessions exist on the machine.
+/// Only the bulk wire response is trimmed to bound payload size.
 pub const MAX_SESSION_ENTRIES: usize = 300;
 
 /// Whether `permission` drops a CLI's guard rails
@@ -130,9 +132,11 @@ struct StoredPrefs {
 
 impl StoredPrefs {
     fn to_public(&self) -> ComposerPrefs {
+        let mut sessions = self.sessions.clone();
+        evict_oldest(&mut sessions);
         ComposerPrefs {
             defaults: self.defaults.clone().into_iter().collect(),
-            sessions: self.sessions.clone().into_iter().collect(),
+            sessions: sessions.into_iter().collect(),
         }
     }
 }
@@ -250,16 +254,12 @@ impl ComposerPrefsStore {
             // Server-free: which model and effort a person picked for a session
             // is theirs, not one server's, and these rows are already set on
             // both servers sharing this machine's state database.
+            // Rows are kept durably until the session is purged; only the bulk
+            // `to_public()` snapshot below is trimmed to `MAX_SESSION_ENTRIES`.
             let key = local_key(source, session_id);
             let merged = merge(prefs.sessions.get(&key), patch, &stamp);
             write_row(&db, &key, &merged);
             prefs.sessions.insert(key, merged);
-
-            // Eviction is the one part that still touches every session, and it
-            // now happens only past the cap rather than on every pick. The rows
-            // it drops are named, so a session someone else is picking for at
-            // the same moment is not caught up in it.
-            evict(&db, &mut prefs.sessions);
         }
 
         Ok(prefs.to_public())
@@ -273,68 +273,143 @@ impl ComposerPrefsStore {
     /// permission — an explicit pick or the mode the session started with — is
     /// left alone, and a dangerous mode is never stored this way at all. Only
     /// [`Self::update`] (an explicit pick in that session) may change a
-    /// permission or store a dangerous one; [`Self::record_start_permission`]
+    /// permission or store a dangerous one; [`Self::record_start_choice`]
     /// stores the explicit choice a new session was started with.
     ///
     /// The default row is deliberately untouched — this records a run, it is
     /// not a pick, and a message must not change what the next brand-new
     /// session starts from. A row created here has no earlier pick of its own,
     /// so it is stamped with the moment it first appears.
-    ///
-    /// The one row is read and written on its own rather than by scanning the
-    /// scope: this runs on the message-send path. Only a row's *first* write
-    /// can grow the bucket, so the cap is applied only then.
     pub async fn pin_permission(&self, source: Source, rule: ModelRule, session_id: &str, permission: &str) -> Result<(), ComposerPrefsError> {
-        let patch = ComposerChoice {
-            permission: Optional(Some(permission.to_string())),
+        self.pin_sent_choice(source, rule, session_id, None, None, Some(permission)).await
+    }
+
+    /// Record the model, effort and (safe, missing) permission a message just
+    /// ran under so a subsequent cold `--resume` reproduces the exact settings.
+    ///
+    /// Preserves all `#563` permission guarantees:
+    /// * a dangerous permission carried by a send is ignored (never stored);
+    /// * an existing permission on the session is never overwritten;
+    /// * `model` and `effort` explicitly carried on the send update the session's
+    ///   remembered values because the CLI actually ran under them;
+    /// * the source `defaults` row is never touched, and an existing row's
+    ///   `updatedAt` pick timestamp is preserved.
+    pub async fn pin_sent_choice(
+        &self,
+        source: Source,
+        rule: ModelRule,
+        session_id: &str,
+        model: Option<&str>,
+        effort: Option<&str>,
+        permission: Option<&str>,
+    ) -> Result<(), ComposerPrefsError> {
+        let raw_patch = ComposerChoice {
+            model: Optional(model.map(str::to_owned)),
+            effort: Optional(effort.map(str::to_owned)),
+            permission: Optional(permission.map(str::to_owned)),
             ..Default::default()
         };
-        validate(rule, &patch)?;
-        if is_dangerous(permission) {
-            // A dangerous mode this session did not pick may be the very
-            // escalation #563 caused; it never becomes the session's choice.
+        if raw_patch.model.0.is_none() && raw_patch.effort.0.is_none() && raw_patch.permission.0.is_none() {
             return Ok(());
         }
+        validate(rule, &raw_patch)?;
+        // A dangerous mode this session did not pick may be the very escalation
+        // #563 caused; it never becomes the session's choice via a send.
+        let safe_permission = raw_patch.permission.0.filter(|p| !is_dangerous(p));
         let _guard = self.write_lock.lock().await;
         let existing = self.session(source, session_id);
-        if existing.as_ref().and_then(|choice| choice.permission.0.as_deref()).is_some() {
+        let next_permission = existing
+            .as_ref()
+            .and_then(|c| c.permission.0.clone())
+            .or(safe_permission);
+        let next_model = raw_patch
+            .model
+            .0
+            .or_else(|| existing.as_ref().and_then(|c| c.model.0.clone()));
+        let next_effort = raw_patch
+            .effort
+            .0
+            .or_else(|| existing.as_ref().and_then(|c| c.effort.0.clone()));
+        if next_model.is_none() && next_effort.is_none() && next_permission.is_none() {
             return Ok(());
         }
-        let created = existing.is_none();
-        self.write_permission(&local_key(source, session_id), existing, &patch);
-        if created {
-            self.evict_sessions().await;
+        let stamp = existing
+            .as_ref()
+            .and_then(|c| c.updated_at.0.clone())
+            .unwrap_or_else(|| iso8601(std::time::SystemTime::now()));
+        let merged = ComposerChoice {
+            model: Optional(next_model),
+            effort: Optional(next_effort),
+            permission: Optional(next_permission),
+            updated_at: Optional(Some(stamp)),
+        };
+        if existing.as_ref() == Some(&merged) {
+            return Ok(());
         }
+        write_row(&self.db(), &local_key(source, session_id), &merged);
         Ok(())
     }
 
     /// Record the permission a new session was explicitly started with.
-    ///
-    /// The new-session screen shows this choice, danger styling included,
-    /// before anything is sent, and a scheduled task's mode is its own
-    /// configuration. It is therefore an explicit choice — unlike a value a
-    /// later message may carry — and a dangerous one is stored as such. Only
-    /// called for a session this server just created, so there is no earlier
-    /// pick to preserve; a row that already names a permission is left as it
-    /// is — a replay of the same start, or the session's driver having put the
-    /// pick back already because the started mode would not run
-    /// ([`Self::fall_back_permission`]), which may land first.
     pub async fn record_start_permission(&self, source: Source, rule: ModelRule, session_id: &str, permission: &str) -> Result<(), ComposerPrefsError> {
+        self.record_start_choice(source, rule, session_id, None, None, Some(permission)).await
+    }
+
+    /// Record the model, effort and permission a new session was explicitly
+    /// started with (UI New Session, MCP `start_session`, or scheduled task).
+    ///
+    /// Every field is filled only when the session does not already hold one
+    /// (so a driver's [`Self::fall_back_permission`] that raced ahead of this
+    /// write is preserved). Because a start's permission is an explicit choice,
+    /// dangerous modes are stored as such. The source `defaults` row is never
+    /// modified.
+    pub async fn record_start_choice(
+        &self,
+        source: Source,
+        rule: ModelRule,
+        session_id: &str,
+        model: Option<&str>,
+        effort: Option<&str>,
+        permission: Option<&str>,
+    ) -> Result<(), ComposerPrefsError> {
         let patch = ComposerChoice {
-            permission: Optional(Some(permission.to_string())),
+            model: Optional(model.map(str::to_owned)),
+            effort: Optional(effort.map(str::to_owned)),
+            permission: Optional(permission.map(str::to_owned)),
             ..Default::default()
         };
+        if patch.model.0.is_none() && patch.effort.0.is_none() && patch.permission.0.is_none() {
+            return Ok(());
+        }
         validate(rule, &patch)?;
         let _guard = self.write_lock.lock().await;
         let existing = self.session(source, session_id);
-        if existing.as_ref().and_then(|choice| choice.permission.0.as_deref()).is_some() {
+        let next_model = existing
+            .as_ref()
+            .and_then(|c| c.model.0.clone())
+            .or(patch.model.0);
+        let next_effort = existing
+            .as_ref()
+            .and_then(|c| c.effort.0.clone())
+            .or(patch.effort.0);
+        let next_permission = existing
+            .as_ref()
+            .and_then(|c| c.permission.0.clone())
+            .or(patch.permission.0);
+        let stamp = existing
+            .as_ref()
+            .and_then(|c| c.updated_at.0.clone())
+            .unwrap_or_else(|| iso8601(std::time::SystemTime::now()));
+        let merged = ComposerChoice {
+            model: Optional(next_model),
+            effort: Optional(next_effort),
+            permission: Optional(next_permission),
+            updated_at: Optional(Some(stamp)),
+        };
+        if existing.as_ref() == Some(&merged) {
             return Ok(());
         }
-        let created = existing.is_none();
-        self.write_permission(&local_key(source, session_id), existing, &patch);
-        if created {
-            self.evict_sessions().await;
-        }
+        write_row(&self.db(), &local_key(source, session_id), &merged);
         Ok(())
     }
 
@@ -350,24 +425,31 @@ impl ComposerPrefsStore {
         validate(ModelRule::NAMED, &patch)?;
         let _guard = self.write_lock.lock().await;
         let existing = self.session(source, session_id);
-        let created = existing.is_none();
         self.write_permission(&local_key(source, session_id), existing, &patch);
-        if created {
-            self.evict_sessions().await;
-        }
         Ok(())
     }
 
-    /// Trim the session bucket to [`MAX_SESSION_ENTRIES`] after a row was added.
-    ///
-    /// Every active session now gets a row from its first send or start, not
-    /// only from a pick, so without this the bucket grew for the life of the
-    /// install. Deciding which rows are oldest needs the bucket; that is one
-    /// scope read per session created, not per message.
-    async fn evict_sessions(&self) {
-        let db = self.db();
-        let mut prefs = self.read_stored().await;
-        evict(&db, &mut prefs.sessions);
+    /// Update a session's stored model after an in-session switch (such as
+    /// Claude Code's `/model` command), preserving effort, permission and pick
+    /// timestamp without touching source defaults.
+    pub async fn record_switched_model(&self, source: Source, session_id: &str, model: &str) -> Result<(), ComposerPrefsError> {
+        let patch = ComposerChoice {
+            model: Optional(Some(model.to_string())),
+            ..Default::default()
+        };
+        validate(ModelRule::NAMED, &patch)?;
+        let _guard = self.write_lock.lock().await;
+        let existing = self.session(source, session_id);
+        let stamp = existing
+            .as_ref()
+            .and_then(|c| c.updated_at.0.clone())
+            .unwrap_or_else(|| iso8601(std::time::SystemTime::now()));
+        let merged = merge(existing.as_ref(), &patch, &stamp);
+        if existing.as_ref() == Some(&merged) {
+            return Ok(());
+        }
+        write_row(&self.db(), &local_key(source, session_id), &merged);
+        Ok(())
     }
 
     /// Merge one permission into one row, keeping its pick time and other fields.
@@ -392,18 +474,7 @@ fn write_row(db: &Db, key: &str, value: &impl Serialize) {
     }
 }
 
-/// Drop the least recently written entries down to the cap, and their rows.
-fn evict(db: &Db, sessions: &mut BTreeMap<String, ComposerChoice>) {
-    let before: Vec<String> = sessions.keys().cloned().collect();
-    evict_oldest(sessions);
-    for key in before {
-        if !sessions.contains_key(&key) {
-            db.kv_remove(scope::COMPOSER, &key);
-        }
-    }
-}
-
-/// Drop the least recently written entries down to the cap.
+/// Keep only the newest [`MAX_SESSION_ENTRIES`] entries for the bulk wire snapshot.
 fn evict_oldest(sessions: &mut BTreeMap<String, ComposerChoice>) {
     if sessions.len() <= MAX_SESSION_ENTRIES {
         return;
@@ -720,22 +791,32 @@ mod tests {
         assert!(prefs.defaults.is_empty(), "and no default is invented from it");
     }
 
-    /// Every active session now gets a row from its first send or start, not
-    /// only from a pick, so creating rows has to respect the cap too.
+    /// The bulk `GET /api/composer-prefs` snapshot is capped at
+    /// `MAX_SESSION_ENTRIES`, while older sessions' rows remain durable in
+    /// SQLite so `session()` point lookups (used by cold `--resume`) never lose
+    /// their settings.
     #[tokio::test]
     async fn creating_rows_through_sends_evicts_them_down_to_the_cap() {
         let (_dir, store) = store();
         for n in 0..MAX_SESSION_ENTRIES + 5 {
             let id = format!("{n:04}");
-            store.pin_permission(Source::Claude, ModelRule::NAMED, &id, "plan").await.expect("pin");
+            store
+                .pin_sent_choice(Source::Claude, ModelRule::NAMED, &id, Some("opus"), Some("high"), Some("plan"))
+                .await
+                .expect("pin");
         }
         let prefs = store.read().await;
-        assert_eq!(prefs.sessions.len(), MAX_SESSION_ENTRIES, "the bucket is capped");
-        assert!(!prefs.sessions.contains_key("claude/0000"), "the oldest row went first");
+        assert_eq!(prefs.sessions.len(), MAX_SESSION_ENTRIES, "the bulk snapshot is capped");
+        assert!(!prefs.sessions.contains_key("claude/0000"), "oldest omitted from bulk snapshot");
         assert!(
             prefs.sessions.contains_key(&format!("claude/{:04}", MAX_SESSION_ENTRIES + 4)),
             "the newest row stayed"
         );
+        // Point lookup for the oldest existing session still returns all three fields.
+        let oldest = store.session(Source::Claude, "0000").expect("oldest session row must survive on disk");
+        assert_eq!(oldest.model.as_deref(), Some("opus"));
+        assert_eq!(oldest.effort.as_deref(), Some("high"));
+        assert_eq!(oldest.permission.as_deref(), Some("plan"));
     }
 
     #[tokio::test]
@@ -743,15 +824,71 @@ mod tests {
         let (_dir, store) = store();
         for n in 0..MAX_SESSION_ENTRIES + 5 {
             let id = format!("{n:04}");
-            store.record_start_permission(Source::Codex, ModelRule::NAMED, &id, "read-only").await.expect("record");
+            store
+                .record_start_choice(Source::Codex, ModelRule::NAMED, &id, Some("gpt-5"), Some("high"), Some("read-only"))
+                .await
+                .expect("record");
         }
         let prefs = store.read().await;
-        assert_eq!(prefs.sessions.len(), MAX_SESSION_ENTRIES, "the bucket is capped");
-        assert!(!prefs.sessions.contains_key("codex/0000"), "the oldest row went first");
+        assert_eq!(prefs.sessions.len(), MAX_SESSION_ENTRIES, "the bulk snapshot is capped");
+        assert!(!prefs.sessions.contains_key("codex/0000"), "oldest omitted from bulk snapshot");
         assert!(
             prefs.sessions.contains_key(&format!("codex/{:04}", MAX_SESSION_ENTRIES + 4)),
             "the newest row stayed"
         );
+        let oldest = store.session(Source::Codex, "0000").expect("oldest session row must survive on disk");
+        assert_eq!(oldest.model.as_deref(), Some("gpt-5"));
+        assert_eq!(oldest.effort.as_deref(), Some("high"));
+        assert_eq!(oldest.permission.as_deref(), Some("read-only"));
+    }
+
+    #[tokio::test]
+    async fn start_send_and_model_switch_persist_model_effort_and_permission() {
+        let (_dir, store) = store();
+        store
+            .record_start_choice(
+                Source::Claude,
+                ModelRule::NAMED,
+                "s1",
+                Some("haiku"),
+                Some("xhigh"),
+                Some("bypassPermissions"),
+            )
+            .await
+            .expect("record start");
+        let row = store.session(Source::Claude, "s1").expect("row");
+        assert_eq!(row.model.as_deref(), Some("haiku"));
+        assert_eq!(row.effort.as_deref(), Some("xhigh"));
+        assert_eq!(row.permission.as_deref(), Some("bypassPermissions"));
+        assert!(store.read().await.defaults.is_empty(), "start must not touch defaults");
+
+        // In-session /model updates only model, preserving effort & permission.
+        store
+            .record_switched_model(Source::Claude, "s1", "claude-sonnet-4-6")
+            .await
+            .expect("switch");
+        let switched = store.session(Source::Claude, "s1").expect("row");
+        assert_eq!(switched.model.as_deref(), Some("claude-sonnet-4-6"));
+        assert_eq!(switched.effort.as_deref(), Some("xhigh"));
+        assert_eq!(switched.permission.as_deref(), Some("bypassPermissions"));
+        assert_eq!(switched.updated_at, row.updated_at);
+
+        // Sending a message updates explicit model/effort without replacing permission.
+        store
+            .pin_sent_choice(
+                Source::Claude,
+                ModelRule::NAMED,
+                "s1",
+                Some("opus"),
+                Some("medium"),
+                Some("plan"),
+            )
+            .await
+            .expect("pin");
+        let sent = store.session(Source::Claude, "s1").expect("row");
+        assert_eq!(sent.model.as_deref(), Some("opus"));
+        assert_eq!(sent.effort.as_deref(), Some("medium"));
+        assert_eq!(sent.permission.as_deref(), Some("bypassPermissions"));
     }
 
     /// The row's `updatedAt` is the pick time the composer orders a transcript
@@ -792,6 +929,15 @@ impl droppen_provider::PermissionPicks for ComposerPrefsStore {
         tokio::spawn(async move {
             if let Err(error) = store.fall_back_permission(source, &id, &permission).await {
                 tracing::warn!(session = %id, %error, "cannot put a session's permission pick back");
+            }
+        });
+    }
+
+    fn model_switched(&self, source: Source, id: &str, model: &str) {
+        let (store, id, model) = (self.clone(), id.to_string(), model.to_string());
+        tokio::spawn(async move {
+            if let Err(error) = store.record_switched_model(source, &id, &model).await {
+                tracing::warn!(session = %id, %error, "cannot record a session's switched model");
             }
         });
     }

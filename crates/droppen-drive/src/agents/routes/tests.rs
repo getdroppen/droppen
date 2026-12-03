@@ -3425,3 +3425,185 @@ async fn archive_and_unarchive_session_enforce_guardrails_list_archived_and_audi
             && e.summary.contains("force=true, interrupted=true")
     }));
 }
+
+#[tokio::test]
+async fn start_session_persists_all_choices_and_agent_name_survives_exit_and_cold_resume() {
+    let (dir, state, cfg) = build_harness();
+    let repo_dir = dir.path().join("workspace");
+    std::fs::create_dir_all(&repo_dir).expect("mkdir");
+    add_session_full(
+        dir.path(),
+        &cfg,
+        Source::Claude,
+        "boss",
+        SessionScope::Owned,
+        &repo_dir.to_string_lossy(),
+        Some("boss-main"),
+        SessionStatus::Running,
+        "2026-10-10T00:00:00.000Z",
+    );
+    {
+        let mut guard = cfg.lock().unwrap();
+        guard.spawn_creates_transcript = true;
+        guard.spawn_agent_name = Some("spawned-01".to_string());
+    }
+
+    // 1. `start_session` persists model, effort, and permission into composer_prefs.
+    let started = start_agent_session(
+        State(state.clone()),
+        caller_of("boss"),
+        ApiJson(StartAgentSessionBody {
+            source: Some(Source::Claude),
+            acp_agent: None,
+            cwd: repo_dir.to_string_lossy().into_owned(),
+            initial_prompt: "run checks".to_string(),
+            title: None,
+            model: Some("claude-opus-4-6".to_string()),
+            effort: Some("high".to_string()),
+            permission: Some("acceptEdits".to_string()),
+            account: None,
+            report_to: None,
+            idempotency_key: None,
+            status_receipts: Some(true),
+        }),
+    )
+    .await
+    .expect("start_session")
+    .0;
+    let choice = state
+        .drive
+        .composer
+        .session(Source::Claude, &started.id)
+        .expect("persisted start choices");
+    assert_eq!(choice.model.as_deref(), Some("claude-opus-4-6"));
+    assert_eq!(choice.effort.as_deref(), Some("high"));
+    assert_eq!(choice.permission.as_deref(), Some("acceptEdits"));
+
+    // 2. A UI-started session (no `agent-meta` row) observed once with a live name
+    //    remains addressable by `@name` after its process exits (`agent_name = None`,
+    //    no resident).
+    add_session_full(
+        dir.path(),
+        &cfg,
+        Source::Claude,
+        "ui-sess",
+        SessionScope::Owned,
+        &repo_dir.to_string_lossy(),
+        Some("ui-alpha"),
+        SessionStatus::Idle,
+        "2026-10-10T00:00:01.000Z",
+    );
+    let listed_live = list_agents(State(state.clone()), caller_of("boss"), ApiQuery(ListAgentsQuery::default()))
+        .await
+        .expect("list live")
+        .0;
+    assert_eq!(
+        listed_live.agents.iter().find(|a| a.id == "ui-sess").and_then(|a| a.agent_name.as_deref()),
+        Some("ui-alpha")
+    );
+
+    // Process exits: live `summary.agent_name` disappears and resident is gone.
+    {
+        let mut guard = cfg.lock().unwrap();
+        guard.residents.remove(&(Source::Claude, "ui-sess".to_string()));
+        if let Some(s) = guard.sessions.get_mut(&(Source::Claude, "ui-sess".to_string())) {
+            s.agent_name = None;
+        }
+    }
+    let listed_cold = list_agents(State(state.clone()), caller_of("boss"), ApiQuery(ListAgentsQuery::default()))
+        .await
+        .expect("list cold")
+        .0;
+    assert_eq!(
+        listed_cold.agents.iter().find(|a| a.id == "ui-sess").and_then(|a| a.agent_name.as_deref()),
+        Some("ui-alpha"),
+        "persisted primary name stays visible when process is gone"
+    );
+    let read_cold = read_agent_transcript_by_target(
+        State(state.clone()),
+        caller_of("boss"),
+        ApiQuery(ReadAgentTranscriptByTargetQuery {
+            target: "@ui-alpha".to_string(),
+            ..Default::default()
+        }),
+    )
+    .await
+    .expect("read dead UI session by @name")
+    .0;
+    assert_eq!(read_cold.id, "ui-sess");
+    assert_eq!(read_cold.agent_name.as_deref(), Some("ui-alpha"));
+
+    let sent_cold = send_agent_message(
+        State(state.clone()),
+        caller_of("boss"),
+        ApiJson(SendAgentMessageBody {
+            target: "@ui-alpha".to_string(),
+            message: "wake up".to_string(),
+            delivery: SendDeliveryMode::Queue,
+            queue_position: None,
+            reason: None,
+        }),
+    )
+    .await
+    .expect("send to dead UI session by @name")
+    .0;
+    assert_eq!(sent_cold.target, "claude/ui-sess");
+
+    // 3. Cold resume produces a brand-new live derived name (`ui-beta`): the
+    //    canonical `agentName` stays `ui-alpha`, and BOTH `@ui-alpha` and `@ui-beta`
+    //    resolve cleanly to `claude/ui-sess`.
+    {
+        let mut guard = cfg.lock().unwrap();
+        if let Some(s) = guard.sessions.get_mut(&(Source::Claude, "ui-sess".to_string())) {
+            s.agent_name = Some("ui-beta".to_string());
+        }
+    }
+    let listed_resumed = list_agents(State(state.clone()), caller_of("boss"), ApiQuery(ListAgentsQuery::default()))
+        .await
+        .expect("list resumed")
+        .0;
+    assert_eq!(
+        listed_resumed.agents.iter().find(|a| a.id == "ui-sess").and_then(|a| a.agent_name.as_deref()),
+        Some("ui-alpha"),
+        "canonical agentName stays stable across cold resume"
+    );
+    for alias in ["@ui-alpha", "ui-alpha", "@ui-beta", "ui-beta"] {
+        let resp = read_agent_transcript_by_target(
+            State(state.clone()),
+            caller_of("boss"),
+            ApiQuery(ReadAgentTranscriptByTargetQuery {
+                target: alias.to_string(),
+                ..Default::default()
+            }),
+        )
+        .await
+        .expect(alias)
+        .0;
+        assert_eq!(resp.id, "ui-sess", "alias {alias} must resolve to ui-sess");
+        assert_eq!(resp.agent_name.as_deref(), Some("ui-alpha"));
+    }
+
+    // 4. Two distinct sessions matching the same name still return 409 Conflict.
+    add_session_full(
+        dir.path(),
+        &cfg,
+        Source::Claude,
+        "other-sess",
+        SessionScope::Owned,
+        &repo_dir.to_string_lossy(),
+        Some("ui-alpha"),
+        SessionStatus::Idle,
+        "2026-10-10T00:00:02.000Z",
+    );
+    let conflict = read_agent_transcript_by_target(
+        State(state.clone()),
+        caller_of("boss"),
+        ApiQuery(ReadAgentTranscriptByTargetQuery {
+            target: "@ui-alpha".to_string(),
+            ..Default::default()
+        }),
+    )
+    .await
+    .expect_err("duplicate name must still 409");
+    assert_eq!(conflict.status(), StatusCode::CONFLICT);
+}

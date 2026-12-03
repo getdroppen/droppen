@@ -107,6 +107,8 @@ for arg in "$@"; do printf '%s\0' "$arg" >> "$dir/argv.tmp"; done
 env > "$dir/env.tmp"
 mv "$dir/argv.tmp" "$dir/argv.bin"
 mv "$dir/env.tmp" "$dir/env.txt"
+printf '%s\n' "$$" > "$dir/pid.tmp"
+mv "$dir/pid.tmp" "$dir/pid.txt"
 echo call >> "$dir/calls.txt"
 : > "$dir/spawn.done"
 
@@ -156,7 +158,12 @@ if [ -f "$dir/mute.txt" ]; then nap "$(cat "$dir/mute.txt")"; fi
 # line as the handshake, or refused the junk, would already be wrong.
 printf '%s\n' '{"type":"system","subtype":"hook_started"}'
 printf '%s\n' 'this line is not json'
-printf '{"type":"system","subtype":"init","session_id":"%s"}\n' "$session"
+if [ -f "$dir/init_model.txt" ]; then
+  read -r init_model < "$dir/init_model.txt"
+  printf '{"type":"system","subtype":"init","session_id":"%s","model":"%s"}\n' "$session" "$init_model"
+else
+  printf '{"type":"system","subtype":"init","session_id":"%s"}\n' "$session"
+fi
 
 # The turn claude opens for itself. A background task that finishes while the
 # session is between turns wakes the main agent, and the CLI runs a whole turn
@@ -222,6 +229,10 @@ while IFS= read -r line; do
   if [ -f "$dir/sleep.txt" ]; then nap "$(cat "$dir/sleep.txt")"; fi
   if [ -f "$dir/exit.txt" ]; then exit "$(cat "$dir/exit.txt")"; fi
   printf '%s\n' '{"type":"result","subtype":"success","is_error":false}'
+  if [ -f "$dir/exit_after_turn" ]; then
+    rm -f "$dir/exit_after_turn"
+    exit 0
+  fi
 done
 exit 0
 "#;
@@ -511,6 +522,24 @@ impl Probe {
         let (status, raw) = self
             .server
             .request(method, path, &[("Content-Type", "application/json"), ("Authorization", &bearer)], &encoded)
+            .await;
+        (status, parse(&raw))
+    }
+
+    /// The bus secret configured for this probe's instance, for minting agent
+    /// bearer tokens against a standalone server launched over the same home.
+    pub async fn bus_secret(&self) -> Vec<u8> {
+        droppen_notify::notify::store::secret(&self.server.paths).await.expect("the bus's secret")
+    }
+
+    /// A `GET` request on the agent bus from the claude session `caller`.
+    pub async fn get_as_agent(&self, caller: &str, path: &str) -> (u16, Value) {
+        let secret = droppen_notify::notify::store::secret(&self.server.paths).await.expect("the bus's secret");
+        let token = droppen_drive::agents::mint_token_with_secret(&secret, &self.instance, droppen_sessions::Source::Claude, caller);
+        let bearer = format!("Bearer {token}");
+        let (status, raw) = self
+            .server
+            .request("GET", path, &[("Authorization", &bearer)], &[])
             .await;
         (status, parse(&raw))
     }

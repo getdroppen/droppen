@@ -1036,6 +1036,7 @@ impl Driver {
             self.record_delivery(delivery);
         }
         self.receipt(&pending, ReceiptStatus::Sent);
+        self.pending_slash_model = parse_slash_model(&pending.text);
         self.touch();
         self.set_phase(Phase::Working);
         self.turn = Some(turn);
@@ -1090,6 +1091,7 @@ impl Driver {
         self.note_progress(None);
         self.recorder.lifecycle(Stage::TurnOpen, Some("a steered message claude already had"));
         self.set_phase(Phase::Working);
+        self.pending_slash_model = parse_slash_model(&pending.text);
         let seq = turn.seq;
         self.turn = Some(turn);
         self.arm_settle(seq, self.runs.steer_settle);
@@ -1491,6 +1493,14 @@ pub(super) fn ladder_wait(step: Duration, steer_settle: Duration, rung: u8, prov
     }
 }
 
+/// Parse a standalone `/model <id>` command sent inside a Claude session.
+///
+/// Bare `/model` queries, multi-word prompts, and invalid model names return
+/// `None`.
+pub(super) fn parse_slash_model(text: &str) -> Option<String> {
+    droppen_provider::models::parse_slash_model(text).map(str::to_owned)
+}
+
 #[cfg(test)]
 mod ladder_tests {
     use super::*;
@@ -1507,5 +1517,17 @@ mod ladder_tests {
             Duration::from_secs(3),
             "provisional turn waits past steer_settle before signalling"
         );
+    }
+
+    #[test]
+    fn parse_slash_model_accepts_only_standalone_valid_model_commands() {
+        assert_eq!(parse_slash_model("/model haiku").as_deref(), Some("haiku"));
+        assert_eq!(parse_slash_model("  /model   claude-sonnet-4-6[1m]\n").as_deref(), Some("claude-sonnet-4-6[1m]"));
+        assert_eq!(parse_slash_model("/model"), None);
+        assert_eq!(parse_slash_model("/model   "), None);
+        assert_eq!(parse_slash_model("/models haiku"), None);
+        assert_eq!(parse_slash_model("/model haiku please"), None);
+        assert_eq!(parse_slash_model("/model --bad-flag"), None);
+        assert_eq!(parse_slash_model("please run /model haiku"), None);
     }
 }

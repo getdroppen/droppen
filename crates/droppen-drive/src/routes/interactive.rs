@@ -392,14 +392,7 @@ async fn settle_expired(
     // The composer's own choice for this session, so the message runs where a
     // message typed into the composer would have: the process that comes back
     // for it must not be one the user never picked.
-    let choice = drive
-        .composer
-        .read()
-        .await
-        .sessions
-        .get(&format!("{source}/{id}"))
-        .cloned()
-        .unwrap_or_default();
+    let choice = drive.composer.session(source, id).unwrap_or_default();
     // An answer that has to become a message follows the same rule as a send:
     // a chat is pinned server-side and is never restarted with a permission
     // mode, whatever a stored composer row says.

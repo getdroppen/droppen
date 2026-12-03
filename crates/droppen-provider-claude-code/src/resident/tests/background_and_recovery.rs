@@ -1289,3 +1289,170 @@ async fn a_message_out_of_the_journal_is_failed_rather_than_run_by_the_wrong_pro
         harness.after()
     );
 }
+
+/// A send whose `live_recipe` leaves settings open must still apply
+/// `cold_recipe` (carrying the session's persisted `picks`) whenever the
+/// existing resident is already closing or exits before recording the message.
+#[tokio::test]
+async fn deliver_with_cold_uses_cold_recipe_when_exiting_resident_drops_message() {
+    let harness = Harness::ordinary().await;
+    until("initial harness ready", || harness.state().phase == Phase::Idle).await;
+
+    // Simulate an exiting driver still listed in `residents` that receives
+    // `Cmd::Deliver`, clears its map entry, and drops `recorded` unanswered
+    // (the exact race window between `contains_key` and `start_resident`).
+    let (exiting_tx, mut exiting_rx) = mpsc::unbounded_channel::<Cmd>();
+    let exiting_handle = Handle {
+        tx: exiting_tx,
+        shared: Arc::new(Mutex::new(ResidentState {
+            phase: Phase::Idle,
+            stalled: false,
+            queued: 0,
+            queued_messages: Vec::new(),
+            background: 0,
+            tasks: Vec::new(),
+            awaiting_background: false,
+            turn_started_at: None,
+            question: None,
+            permission: None,
+            model: None,
+            turbo: None,
+        })),
+    };
+    {
+        let mut residents = harness.registry.residents.lock().expect("residents");
+        residents.insert(SESSION.to_string(), exiting_handle);
+    }
+    let registry_for_exit = harness.registry.clone();
+    let exiting_task = tokio::spawn(async move {
+        if let Some(Cmd::Deliver { recorded, .. }) = exiting_rx.recv().await {
+            registry_for_exit.residents.lock().expect("residents").remove(SESSION);
+            // Drop `recorded` unanswered so `deliver_with_cold` falls through
+            // to pass 2 and spawns a cold resident under `SpawnGate`.
+            drop(recorded);
+        }
+    });
+
+    let live_recipe = harness.recipe(Fingerprint::default());
+    let mut cold_recipe = harness.recipe(Fingerprint {
+        model: Some("claude-opus-4-6".into()),
+        effort: Some("high".into()),
+        permission: Some("auto".into()),
+        ..Default::default()
+    });
+    cold_recipe.args = vec![
+        "--model".into(),
+        "claude-opus-4-6".into(),
+        "--effort".into(),
+        "high".into(),
+        "--permission-mode".into(),
+        "auto".into(),
+    ];
+
+    harness
+        .registry
+        .deliver_with_cold(
+            harness.providers().gate(),
+            SESSION,
+            "after-exit",
+            Vec::new(),
+            Vec::new(),
+            live_recipe,
+            cold_recipe,
+            None,
+            Placement::default(),
+        )
+        .await
+        .expect("cold spawn succeeds on retry");
+    exiting_task.await.expect("exiting task joined");
+
+    until("cold spawn recorded", || !harness.spawns().is_empty()).await;
+    let spawn = harness.spawns().into_iter().last().expect("spawn argv");
+    assert!(spawn.contains("--model claude-opus-4-6"), "missing --model: {spawn}");
+    assert!(spawn.contains("--effort high"), "missing --effort: {spawn}");
+    assert!(spawn.contains("--permission-mode auto"), "missing --permission-mode: {spawn}");
+}
+
+/// An in-session `/model` switch persists through `PermissionPicks::model_switched`
+/// both when the CLI announces the new model in `system:init` and when it only
+/// completes the `/model <id>` turn cleanly before exiting (matching real Claude
+/// CLI behavior where `init` updates on the following turn).
+#[tokio::test]
+async fn in_session_slash_model_persists_via_permission_picks_on_init_and_clean_result() {
+    #[derive(Default)]
+    struct SpyPicks(Mutex<Vec<(Source, String, String)>>);
+
+    impl droppen_provider::PermissionPicks for SpyPicks {
+        fn fell_back(&self, _source: Source, _id: &str, _permission: &str) {}
+        fn model_switched(&self, source: Source, id: &str, model: &str) {
+            self.0.lock().expect("spy").push((source, id.to_string(), model.to_string()));
+        }
+    }
+
+    let body = format!(
+        r#"
+while IFS= read -r line; do
+  printf '%s\n' "$line" >> "$LOG"
+  case "$line" in
+    *glm-5*)
+      printf '%s\n' '{{"type":"system","subtype":"init","session_id":"{SESSION}","model":"glm-5"}}'
+      printf '%s\n' '{{"type":"result","subtype":"success","is_error":false}}'
+      ;;
+    *)
+      printf '%s\n' '{{"type":"result","subtype":"success","is_error":false}}'
+      ;;
+  esac
+done
+"#
+    );
+    let asked = Fingerprint {
+        model: Some("claude-sonnet-4-6".into()),
+        effort: Some("high".into()),
+        permission: Some("auto".into()),
+        ..Default::default()
+    };
+    let harness = Harness::build(
+        &format!(r#"printf '%s\n' '{{"type":"system","subtype":"init","session_id":"{SESSION}","model":"claude-sonnet-4-6"}}'"#),
+        &body,
+        Duration::from_secs(3600),
+        Duration::from_secs(3600),
+        Duration::from_millis(120),
+        NEVER_SETTLES,
+        Adoption {
+            live: Some(asked),
+            ..Adoption::default()
+        },
+    )
+    .await;
+    let spy = Arc::new(SpyPicks::default());
+    harness.registry.host.attach_picks(spy.clone());
+    until("initial init", || harness.state().phase == Phase::Idle).await;
+    assert!(spy.0.lock().unwrap().is_empty(), "initial init must not fire model_switched");
+
+    // 1. CLI announces new model via `system:init`.
+    let before = harness.seen().len();
+    harness.send("/model glm-5");
+    until("glm-5 switch", || harness.seen().len() > before && harness.state().phase == Phase::Idle).await;
+    assert_eq!(harness.state().model.as_deref(), Some("glm-5"));
+    assert_eq!(
+        *spy.0.lock().unwrap(),
+        vec![(Source::Claude, SESSION.to_string(), "glm-5".to_string())]
+    );
+
+    // 2. CLI completes `/model claude-haiku-4-5` cleanly WITHOUT emitting a new
+    //    `system:init` yet (so if the resident exits immediately after, cold
+    //    resume still knows the switched model).
+    let before = harness.seen().len();
+    harness.send("/model claude-haiku-4-5");
+    until("haiku switch", || {
+        harness.seen().len() > before && harness.state().phase == Phase::Idle && harness.state().model.as_deref() == Some("claude-haiku-4-5")
+    })
+    .await;
+    assert_eq!(
+        *spy.0.lock().unwrap(),
+        vec![
+            (Source::Claude, SESSION.to_string(), "glm-5".to_string()),
+            (Source::Claude, SESSION.to_string(), "claude-haiku-4-5".to_string()),
+        ]
+    );
+}

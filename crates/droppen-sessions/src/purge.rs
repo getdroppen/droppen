@@ -63,6 +63,7 @@ pub async fn forget_settled(paths: &Paths, source: Source, id: &str) {
 
     let instance = droppen_instance::db::at(paths.instance_db());
     instance.kv_remove(scope::SESSION_PINS, &key);
+    crate::agent_names::forget(paths, source, id);
     if let Err(error) = instance.write(|tx| tx.execute("DELETE FROM chat_deliveries WHERE source = ?1 AND session_id = ?2", (source.as_str(), id))) {
         tracing::warn!(session = %id, %error, "cannot forget a session's chat deliveries");
     }
@@ -87,6 +88,7 @@ mod tests {
         config.kv_set(scope::COMPOSER, &key, "{}");
         let instance = droppen_instance::db::at(paths.instance_db());
         instance.kv_set(scope::SESSION_PINS, &key, "1");
+        crate::agent_names::observe(paths, source, id, &format!("agent-{id}"));
         instance
             .write(|tx| {
                 tx.execute(
@@ -106,6 +108,7 @@ mod tests {
             || droppen_instance::db::at(paths.config_db()).kv_get(scope::SEEN, &key).is_some()
             || droppen_instance::db::at(paths.config_db()).kv_get(scope::COMPOSER, &key).is_some()
             || droppen_instance::db::at(paths.instance_db()).kv_get(scope::SESSION_PINS, &key).is_some()
+            || crate::agent_names::get(paths, source, id).is_some()
     }
 
     #[tokio::test]

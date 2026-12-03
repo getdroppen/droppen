@@ -296,22 +296,23 @@ async fn fire(state: &ScheduleState, task: ScheduledTask) {
     match state.drive.providers.start_new_session(task.source, &cwd, &task.prompt, &options).await {
         Ok(id) => {
             tracing::info!(task = %task.name, source = %task.source, session = %id, "a scheduled task started a session");
-            // The session started with the task's configured mode, which is an
-            // explicit choice, so that mode is the session's own from now on:
-            // opening it in a composer must not show (or send) the latest pick
-            // from some other session (#563). The route that starts sessions by
-            // hand records it in `start_session`; a fired task starts the CLI
-            // itself, so it records here. A dangerous task mode is stored as
-            // such — the settings screen chose it for these runs.
-            if let Some(permission) = options.permission.as_deref() {
-                if let Err(error) = state
-                    .drive
-                    .composer
-                    .record_start_permission(task.source, state.drive.providers.model_rule(task.source), &id, permission)
-                    .await
-                {
-                    tracing::warn!(session = %id, %error, "cannot record the scheduled session's permission");
-                }
+            // The session started with the task's configured model, effort and
+            // permission, which are explicit choices, so they stay this
+            // session's own across cold `--resume` restarts (#563).
+            if let Err(error) = state
+                .drive
+                .composer
+                .record_start_choice(
+                    task.source,
+                    state.drive.providers.model_rule(task.source),
+                    &id,
+                    options.model.as_deref(),
+                    options.effort.as_deref(),
+                    options.permission.as_deref(),
+                )
+                .await
+            {
+                tracing::warn!(session = %id, %error, "cannot record the scheduled session's startup settings");
             }
             record(&paths, &task.id, |stored| {
                 stored.last_run_at = Nullable(Some(at.clone()));
@@ -463,11 +464,15 @@ mod tests {
         let mut task = task("0 * * * *", true);
         task.cwd = cwd.to_string_lossy().into_owned();
         task.skip_if_busy = false;
+        task.model = Nullable(Some("claude-opus-4-6".into()));
+        task.effort = Nullable(Some("high".into()));
         task.permission = Nullable(Some("bypassPermissions".into()));
 
         fire(&state, task).await;
 
         let row = drive.composer.session(Source::Claude, "scheduled-1").expect("the session's row");
+        assert_eq!(row.model.as_deref(), Some("claude-opus-4-6"), "the task's model is the session's");
+        assert_eq!(row.effort.as_deref(), Some("high"), "the task's effort is the session's");
         assert_eq!(row.permission.as_deref(), Some("bypassPermissions"), "the task's mode is the session's");
         assert!(drive.composer.read().await.defaults.is_empty(), "and it is not a source default");
     }

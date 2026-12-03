@@ -618,6 +618,13 @@ struct Tracker {
     /// Watched sessions that had a process at the last look, and whether it
     /// had work in flight then.
     alive: HashMap<String, bool>,
+    /// Monotonic sequence bumped whenever a turn closes cleanly (no remaining
+    /// work), paired with `last_settled` so an in-flight `tick()` that read
+    /// `busy = true` before the turn closed cannot overwrite the settled state
+    /// back to `true` with its stale snapshot.
+    turn_seq: u64,
+    /// Per-subject `turn_seq` at the latest clean turn settlement.
+    last_settled: HashMap<String, u64>,
     /// Turns that ended before anybody watched their session, by session: a
     /// spawned session's first turn can end before `start_session` has written
     /// its lineage down ([`adopt`]).
@@ -648,6 +655,24 @@ struct Tracker {
 }
 
 impl Tracker {
+    /// Update `alive` for a turn that just closed. When no work remains, also
+    /// bump `turn_seq` / `last_settled` so any concurrent `tick()` snapshot
+    /// captured before this turn closed cannot clobber `alive` back to `true`.
+    fn note_turn_ended(&mut self, subject: String, has_resident: bool, busy: bool, only_if_tracked: bool) {
+        if !busy {
+            self.turn_seq = self.turn_seq.wrapping_add(1);
+            self.last_settled.insert(subject.clone(), self.turn_seq);
+        }
+        if only_if_tracked && !self.alive.contains_key(&subject) {
+            return;
+        }
+        if has_resident {
+            self.alive.insert(subject, busy);
+        } else if !busy {
+            self.alive.remove(&subject);
+        }
+    }
+
     fn stash(&mut self, subject: String, ended: TurnEnded, now: Instant) {
         self.unclaimed.retain(|_, (at, _)| now.saturating_duration_since(*at) < UNCLAIMED_TTL);
         if self.unclaimed.len() >= UNCLAIMED_MAX {
@@ -970,9 +995,9 @@ async fn turn_ended_as(drive: &Arc<Drive>, source: Source, id: &str, mut ended: 
             tracker.stash(subject.clone(), ended, Instant::now());
             None
         } else {
-            if drive.providers.has_resident(source, id) {
-                tracker.alive.insert(subject.clone(), busy_after(&ended));
-            }
+            // Update `alive`, clearing any stale `alive = true` entry if the
+            // resident already exited cleanly before this async handler ran.
+            tracker.note_turn_ended(subject.clone(), drive.providers.has_resident(source, id), busy_after(&ended), false);
             Some((found, ended))
         }
     };
@@ -1009,9 +1034,7 @@ pub(super) async fn adopt(drive: &Arc<Drive>, source: Source, id: &str) {
         if found.is_empty() {
             return;
         }
-        if drive.providers.has_resident(source, id) {
-            tracker.alive.insert(subject.clone(), busy_after(&ended));
-        }
+        tracker.note_turn_ended(subject.clone(), drive.providers.has_resident(source, id), busy_after(&ended), false);
         (found, ended)
     };
     report_turn(drive, source, id, &subject, &found, ended).await;
@@ -1394,6 +1417,7 @@ pub async fn tick(drive: &Arc<Drive>, now: i64) {
             built
         }
     };
+    let seq_before = drive.agent_status.tracker().turn_seq;
     let pending = Prompts::pending(drive);
     let looks: Vec<(String, Option<bool>)> = watched
         .keys()
@@ -1409,11 +1433,18 @@ pub async fn tick(drive: &Arc<Drive>, now: i64) {
     let exited: Vec<String> = {
         let mut tracker = drive.agent_status.tracker();
         tracker.alive.retain(|subject, _| watched.contains_key(subject));
+        tracker.last_settled.retain(|subject, _| watched.contains_key(subject));
         looks
             .into_iter()
             .filter_map(|(subject, look)| match look {
                 Some(busy) => {
-                    tracker.alive.insert(subject, busy);
+                    // If a turn settled cleanly after `seq_before` was captured,
+                    // a `busy = true` reading from `looks` is stale and must not
+                    // overwrite the settled state back to `true`.
+                    let stale_busy = busy && tracker.last_settled.get(&subject).is_some_and(|&seq| seq != seq_before && seq.wrapping_sub(seq_before) < u64::MAX / 2);
+                    if !stale_busy {
+                        tracker.alive.insert(subject, busy);
+                    }
                     None
                 }
                 // An idle process that went — closed for being idle, or dead
@@ -1938,6 +1969,7 @@ impl Facts {
     async fn read(drive: &Drive, source: Source, id: &str) -> Facts {
         let summary = drive.transcripts.find_summary(&drive.paths, source, id).await;
         let meta = store::get_meta(&drive.paths, source, id);
+        let stored_names = droppen_sessions::agent_names::get(&drive.paths, source, id);
         let last = match &summary {
             Some(summary) => drive
                 .transcripts
@@ -1948,17 +1980,23 @@ impl Facts {
             None => None,
         };
         Facts {
-            name: display_name(summary.as_ref(), meta.as_ref()),
+            name: display_name(summary.as_ref(), meta.as_ref(), stored_names.as_ref()),
             last,
             length: summary.map(|s| s.size_bytes),
         }
     }
 }
 
-fn display_name(summary: Option<&SessionSummary>, meta: Option<&AgentSessionMeta>) -> Option<String> {
-    let agent = summary
-        .and_then(|s| s.agent_name.clone())
+fn display_name(
+    summary: Option<&SessionSummary>,
+    meta: Option<&AgentSessionMeta>,
+    stored_names: Option<&droppen_sessions::agent_names::StoredAgentNames>,
+) -> Option<String> {
+    let agent = stored_names
+        .and_then(|names| names.primary())
+        .map(str::to_owned)
         .or_else(|| meta.and_then(|m| m.agent_name.clone()))
+        .or_else(|| summary.and_then(|s| s.agent_name.clone()))
         .map(|name| one_line(&name, NAME_CHARS))
         .filter(|name| !name.is_empty());
     if let Some(agent) = agent {
@@ -2252,6 +2290,14 @@ impl Alerts for StatusAlerts {
             drove: Drove::default(),
         });
         let session = id.clone();
+        // Update `tracker.alive` synchronously before spawning `turn_ended_as`
+        // so an immediate post-turn resident exit racing with `tick` cannot
+        // observe a stale `alive = true` and emit a spurious `exit` receipt.
+        if let (Some(ended), Some(drive)) = (&ended, self.drive.upgrade()) {
+            let subject = key_of(source, &session);
+            let mut tracker = drive.agent_status.tracker();
+            tracker.note_turn_ended(subject, drive.providers.has_resident(source, &session), busy_after(ended), true);
+        }
         self.inner.turn(paths, source, id, outcome, error, interrupted, driver);
         let Some(ended) = ended else { return };
         let Ok(runtime) = tokio::runtime::Handle::try_current() else { return };

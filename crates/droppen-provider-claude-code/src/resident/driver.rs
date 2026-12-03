@@ -265,12 +265,33 @@ impl Driver {
     /// [`Fingerprint::accepted_by`] exists to refuse.
     pub(super) fn canonicalize_model(&mut self, model: Option<String>) {
         let Some(model) = model else { return };
-        let Some(live) = self.live.as_mut() else { return };
-        if live.running_name() == Some(model.as_str()) {
-            return;
+        let switched_model = {
+            let Some(live) = self.live.as_mut() else { return };
+            if live.running_name() == Some(model.as_str()) {
+                return;
+            }
+            tracing::debug!(session = %self.id, asked = ?live.model, answered = %model, "claude named the model it is running");
+            // On startup (`!self.ready` or first `resolved`), keep the asked
+            // alias beside `resolved` so both names satisfy the resident. Once
+            // the resident is already live with a resolved name, a different
+            // `init` model is an in-process `/model` switch: update both fields
+            // (so future restarts carry the new model) and persist it for cold
+            // resume.
+            if !self.replaying && self.ready && live.resolved.is_some() {
+                live.model = Some(model.clone());
+                live.resolved = Some(model.clone());
+                Some(model)
+            } else {
+                live.resolved = Some(model);
+                None
+            }
+        };
+        if let Some(model) = switched_model {
+            self.pending_slash_model = None;
+            if let Some(picks) = self.runs.host.picks.get() {
+                picks.model_switched(Source::Claude, &self.id, &model);
+            }
         }
-        tracing::debug!(session = %self.id, asked = ?live.model, answered = %model, "claude named the model it is running");
-        live.resolved = Some(model);
         // On the mirror too, and now: a process asked for no model (an
         // account's `ANTHROPIC_MODEL` chose it) is named here and nowhere
         // else, and the feed reads the session's window off this name.
@@ -875,6 +896,7 @@ impl Driver {
         // leave the record saying the same thing. The recording is written at
         // the same point and for the same reason, and so is the draft closed —
         // a no-op after the `result` that has already done it.
+        self.pending_slash_model = None;
         self.note_progress(None);
         self.draft.end();
         self.recorder.lifecycle(

@@ -114,6 +114,16 @@ impl FinishExt for [SessionSummary] {
             }
         }
         mark_owned(paths, self).await;
+        // Record every live CLI peer name observed on an owned session so
+        // `@agentName` addressing remains stable after the process exits or
+        // cold-resumes under a fresh `<pid>.json` name.
+        for summary in self.iter() {
+            if summary.scope == SessionScope::Owned {
+                if let Some(name) = summary.agent_name.as_deref() {
+                    droppen_sessions::agent_names::observe(paths, Source::Claude, &summary.id, name);
+                }
+            }
+        }
     }
 }
 

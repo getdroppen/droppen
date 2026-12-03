@@ -25,7 +25,7 @@ use droppen_http::extract::{ApiJson, ApiPath, ApiQuery};
 use droppen_provider::permissions;
 use droppen_provider::questions::{self, Answer};
 use droppen_provider::receipts::{Kind, LOOKUP_CAP};
-use droppen_provider::{AccountChoice, AnswerOutcome, ContinueError, PermissionOutcome, PermissionReply, Reply, SendOptions};
+use droppen_provider::{AccountChoice, AnswerOutcome, ContinueError, PermissionOutcome, PermissionReply, Picks, Reply, SendOptions};
 use droppen_http::openapi_ext::{required_nullable, Nullable, Optional};
 use droppen_instance::paths::ClaudeRoot;
 use droppen_sessions::delivery::{PermissionState, QuestionState, ReceiptLookup, ReceiptStatus, SessionPermission, SessionQuestion};
@@ -218,21 +218,24 @@ async fn start_session(state: DriveState, body: NewSession, qid: Option<String>)
     if !sent_uploads.is_empty() {
         droppen_files::FileRoots::of(&drive.paths).mark_uploads_sent(&sent_uploads).await;
     }
-    // The mode this session started under is its own from now on. A pick in
-    // another session moves only the source default, which an existing session
-    // never reads; recording it here keeps that true even for a client that
-    // does not pin it itself (#563). This is the start's explicit choice, so a
-    // dangerous mode is stored as such.
-    if let Some(permission) = options.permission.as_deref() {
-        if let Err(error) = drive
-            .composer
-            .record_start_permission(body.source, drive.providers.model_rule(body.source), &id, permission)
-            .await
-        {
-            // The process is already running: a preference row that could not
-            // be written is not a reason to tell the client the start failed.
-            tracing::warn!(session = %id, %error, "cannot record the new session's permission");
-        }
+    // Record the model, effort and permission this session started under so a
+    // subsequent cold `--resume` reproduces the exact settings (#563). This is
+    // the start's explicit choice, so a dangerous mode is stored as such.
+    if let Err(error) = drive
+        .composer
+        .record_start_choice(
+            body.source,
+            drive.providers.model_rule(body.source),
+            &id,
+            options.model.as_deref(),
+            options.effort.as_deref(),
+            options.permission.as_deref(),
+        )
+        .await
+    {
+        // The process is already running: a preference row that could not be
+        // written is not a reason to tell the client the start failed.
+        tracing::warn!(session = %id, %error, "cannot record the new session's startup settings");
     }
     // The sidebar has to show the new session before its first transcript line
     // lands, so the refresh names it and the feed retries until it appears.
@@ -437,12 +440,22 @@ async fn deliver_message(
         }
     }
 
+    let requested_model = body.model.0.clone();
+    let requested_effort = body.effort.0.clone();
     let requested_permission = body.permission.0.clone();
+    // Carry the session's own persisted settings for any field the send leaves
+    // open, used only when the provider has to cold-start a process.
+    let picked = drive.composer.session(source, &id).unwrap_or_default();
     let mut options = SendOptions {
         chat,
         images,
         files: attachments,
         message_id: qid.clone(),
+        picks: Picks {
+            model: picked.model.0,
+            effort: picked.effort.0,
+            permission: if chat { None } else { picked.permission.0 },
+        },
         ..send_options(body.model.0, body.effort.0, body.permission.0, body.account_id)
     };
     // A chat is pinned server-side: whatever the body says, it is never
@@ -470,26 +483,31 @@ async fn deliver_message(
     if !sent_uploads.is_empty() {
         droppen_files::FileRoots::of(&drive.paths).mark_uploads_sent(&sent_uploads).await;
     }
-    // A session that had no mode of its own gets the one this message ran
-    // with — unless that mode is dangerous, which a message may carry from a
-    // stale cache or an older build and must never turn into the session's
-    // choice. An existing permission (a pick, or the mode the session started
-    // with) is never overwritten here; only an explicit pick in the session
-    // can change it. The row is written only after the CLI took the message:
-    // an answer delivered into a turn in flight (above) changed no process,
-    // and a send that failed did not run with anything.
-    // A chat has no permission of its own to record: the mode in the body was
-    // dropped above, and a row here would only resurface in a later restore.
-    if !chat {
-        if let Some(permission) = requested_permission.as_deref() {
-            if let Err(error) = drive
-                .composer
-                .pin_permission(source, drive.providers.model_rule(source), &id, permission)
-                .await
-            {
-                tracing::warn!(session = %id, %error, "cannot fill the session's permission");
-            }
-        }
+    // Remember the model, effort and (safe, missing) permission this message
+    // ran under so a later cold `--resume` reproduces the session's settings.
+    // Preserves `#563`: a dangerous permission on a send is never stored, and
+    // an existing permission is never overwritten. Chats never store a
+    // permission mode. For a standalone `/model <id>` command, omit
+    // `requested_model` (which carries the pre-switch UI dropdown value) so it
+    // cannot race with and clobber the driver's `record_switched_model` write.
+    let pin_model = if droppen_provider::models::parse_slash_model(&body.text).is_some() {
+        None
+    } else {
+        requested_model.as_deref()
+    };
+    if let Err(error) = drive
+        .composer
+        .pin_sent_choice(
+            source,
+            drive.providers.model_rule(source),
+            &id,
+            pin_model,
+            requested_effort.as_deref(),
+            if chat { None } else { requested_permission.as_deref() },
+        )
+        .await
+    {
+        tracing::warn!(session = %id, %error, "cannot record the session's sent settings");
     }
     Ok(SendMessageResult {
         accepted: true,

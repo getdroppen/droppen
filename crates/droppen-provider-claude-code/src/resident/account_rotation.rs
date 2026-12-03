@@ -331,7 +331,29 @@ impl Driver {
         // which the session may move ahead of a limit, before anything else
         // goes into the process.
         let ended_normally = limit.is_none() && turn.ladder.is_none() && !is_error;
+        let slash_model = self.pending_slash_model.take();
         self.close_turn(&turn, outcome, error);
+        if ended_normally {
+            if let Some(model) = slash_model {
+                let mut changed = false;
+                if let Some(live) = self.live.as_mut() {
+                    if live.model.as_deref() != Some(model.as_str()) {
+                        if live.resolved.as_deref() != Some(model.as_str()) {
+                            live.resolved = None;
+                        }
+                        live.model = Some(model.clone());
+                        changed = true;
+                    }
+                }
+                if changed {
+                    self.publish();
+                    self.note_fingerprint();
+                }
+                if let Some(picks) = self.runs.host.picks.get() {
+                    picks.model_switched(Source::Claude, &self.id, &model);
+                }
+            }
+        }
         // A limit on the session's own turn is where the queue used to be fed,
         // message after message, to the account that had just refused. Now the
         // pump waits for the decision, and the decision may be to move.

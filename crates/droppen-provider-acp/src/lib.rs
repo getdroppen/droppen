@@ -316,6 +316,41 @@ fn for_model(model: Option<&str>) -> String {
     model.map(|model| format!(" for \"{model}\"")).unwrap_or_default()
 }
 
+/// Fill settings left open on a cold ACP reopen from the session's persisted
+/// picks, skipping any stale value the agent no longer accepts.
+fn apply_cold_picks(
+    agent: &AcpAgent,
+    offered: &[ConfigOption],
+    modes: Option<&SessionModes>,
+    picks: &droppen_provider::Picks,
+    chat: bool,
+    message: &mut Message,
+) {
+    fn pick(value: &Option<String>) -> Option<&str> {
+        value.as_deref().map(str::trim).filter(|value| !value.is_empty())
+    }
+    if message.model.is_none() {
+        if let Some(model) = pick(&picks.model) {
+            if check_choice(agent, offered, modes, Some(model), None, None).is_ok() {
+                message.model = Some(model.to_owned());
+            }
+        }
+    }
+    if message.effort.is_none() {
+        if let Some(effort) = pick(&picks.effort) {
+            if check_choice(agent, offered, modes, message.model.as_deref(), Some(effort), None).is_ok() {
+                message.effort = Some(effort.to_owned());
+            }
+        }
+    }
+    if !chat && message.permission.is_none() {
+        if let Some(permission) = pick(&picks.permission) {
+            if check_choice(agent, offered, modes, None, None, Some(permission)).is_ok() {
+                message.permission = Some(permission.to_owned());
+            }
+        }
+    }
+}
 /// Append the standard user and system tool directories (`~/.local/bin`,
 /// Homebrew, etc.) after `current`, preserving `current`'s order and
 /// deduplicating entries.
@@ -1229,7 +1264,7 @@ impl AcpRuns {
         let (agent_id, file) = AcpTranscripts::of(&self.host.paths).locate(id)
             .await
             .ok_or_else(|| InjectError::message("ACP session not found"))?;
-        let message = message(text, options);
+        let mut message = message(text, options);
         self.learn_offer(&agent_id, Some(id), &message).await?;
         let mut permit = gate.permit().await;
         let agent = AcpAgentRegistry::of(&self.host.paths)
@@ -1277,7 +1312,10 @@ impl AcpRuns {
             permit.ungate();
             return delivery.taken(&name).await;
         }
-        // A session reopened with no pick of a mode starts without Turbo.
+        // Cold reopen: fill settings this send left open from the session's
+        // persisted picks when the agent still accepts them. A session reopened
+        // with no pick of a mode starts without Turbo.
+        apply_cold_picks(&agent, &offered, modes.as_ref(), &options.picks, options.chat, &mut message);
         let (starting, delivery) = self.acp_starting(&agent, id, message);
         let turbo = starting.handle.wants_turbo();
         #[cfg(test)]
@@ -3071,5 +3109,84 @@ mod tests {
             injections.host.steps(),
             [step("agent probed", false, None), step("agent checked", false, None)]
         );
+    }
+
+    #[test]
+    fn apply_cold_picks_fills_valid_open_settings_skips_stale_and_omits_chat_permission() {
+        let agent = AcpAgent {
+            id: "fake".into(),
+            name: "Fake".into(),
+            command: "fake".into(),
+            args: Vec::new(),
+            env: Vec::new(),
+            last_check: None,
+        };
+        let offered: Vec<ConfigOption> = serde_json::from_value(serde_json::json!([
+            {
+                "id": "model",
+                "name": "Model",
+                "category": "model",
+                "type": "select",
+                "currentValue": "default-m",
+                "options": [
+                    { "value": "default-m", "name": "Default" },
+                    { "value": "fast-m", "name": "Fast" }
+                ]
+            },
+            {
+                "id": "thought",
+                "name": "Effort",
+                "category": "thought_level",
+                "type": "select",
+                "currentValue": "medium",
+                "options": [
+                    { "value": "medium", "name": "Medium" },
+                    { "value": "high", "name": "High" }
+                ]
+            },
+            {
+                "id": "mode",
+                "name": "Mode",
+                "category": "mode",
+                "type": "select",
+                "currentValue": "ask",
+                "options": [
+                    { "value": "ask", "name": "Ask" },
+                    { "value": "auto", "name": "Auto" }
+                ]
+            }
+        ]))
+        .expect("offered");
+
+        // 1. Valid persisted picks fill open fields without overriding explicit ones.
+        let picks = droppen_provider::Picks {
+            model: Some("fast-m".into()),
+            effort: Some("high".into()),
+            permission: Some("auto".into()),
+        };
+        let mut msg = message("hello", &SendOptions::default());
+        apply_cold_picks(&agent, &offered, None, &picks, false, &mut msg);
+        assert_eq!(msg.model.as_deref(), Some("fast-m"));
+        assert_eq!(msg.effort.as_deref(), Some("high"));
+        assert_eq!(msg.permission.as_deref(), Some("auto"));
+
+        // 2. Chats never adopt a persisted permission mode.
+        let mut chat_msg = message("hello", &SendOptions::default());
+        apply_cold_picks(&agent, &offered, None, &picks, true, &mut chat_msg);
+        assert_eq!(chat_msg.model.as_deref(), Some("fast-m"));
+        assert_eq!(chat_msg.effort.as_deref(), Some("high"));
+        assert_eq!(chat_msg.permission, None);
+
+        // 3. Stale values the agent no longer offers are silently skipped.
+        let stale = droppen_provider::Picks {
+            model: Some("removed-model".into()),
+            effort: Some("removed-effort".into()),
+            permission: Some("removed-mode".into()),
+        };
+        let mut stale_msg = message("hello", &SendOptions::default());
+        apply_cold_picks(&agent, &offered, None, &stale, false, &mut stale_msg);
+        assert_eq!(stale_msg.model, None);
+        assert_eq!(stale_msg.effort, None);
+        assert_eq!(stale_msg.permission, None);
     }
 }

@@ -743,6 +743,13 @@ pub trait PermissionPicks: Send + Sync {
     /// stored pick becomes `permission`, so nothing sends the failed mode again
     /// until somebody picks it. Returns at once; the write is in the background.
     fn fell_back(&self, source: Source, id: &str, permission: &str);
+
+    /// The session `id` of `source` switched its running model inside the
+    /// process (for example via Claude Code's `/model` command). Persists the
+    /// new model on that session's stored choice so a subsequent cold `--resume`
+    /// starts with the switched model rather than reverting to the initial one.
+    /// Returns at once; the write is in the background.
+    fn model_switched(&self, _source: Source, _id: &str, _model: &str) {}
 }
 
 /// The alerts a run raises for the user's phone. The alert channels sit above

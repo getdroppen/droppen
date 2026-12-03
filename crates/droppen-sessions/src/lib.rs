@@ -15,6 +15,7 @@
 //! of its `claude.ts` and `session-feed.ts`.
 
 pub mod account;
+pub mod agent_names;
 pub mod archive;
 pub mod attention;
 pub mod chat_delivery;

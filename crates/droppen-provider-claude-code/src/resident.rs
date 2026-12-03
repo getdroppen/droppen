@@ -1042,7 +1042,28 @@ impl ClaudeCodeRuns {
         qid: Option<String>,
         placement: Placement,
     ) -> Result<Delivery, InjectError> {
+        self.deliver_with_cold(gate, id, text, images, files, recipe.clone(), recipe, qid, placement)
+            .await
+    }
+
+    /// [`Self::deliver`], carrying a separate `cold_recipe` used whenever no
+    /// live resident accepts the message under `gate` (including the retry pass
+    /// after an exiting driver drops `recorded` unanswered).
+    #[allow(clippy::too_many_arguments)]
+    async fn deliver_with_cold(
+        self: &Arc<Self>,
+        gate: &SpawnGate,
+        id: &str,
+        text: &str,
+        images: Vec<String>,
+        files: Vec<String>,
+        live_recipe: Recipe,
+        cold_recipe: Recipe,
+        qid: Option<String>,
+        placement: Placement,
+    ) -> Result<Delivery, InjectError> {
         let qid = qid.unwrap_or_else(new_uuid);
+        let mut cold_recipe = Some(cold_recipe);
         // Twice at most: the second pass is only for a driver that ended with
         // this message still in its inbox, and by the time that is known its
         // entry is gone, so the second pass starts a resident of its own.
@@ -1054,9 +1075,10 @@ impl ClaudeCodeRuns {
             // take milliseconds, so a per-key lock map would cost more than it
             // saves.
             let mut permit = gate.permit().await;
-            let Some((queued, recorded)) = self.post_to_existing(id, &qid, text, &images, &files, &recipe, placement) else {
+            let Some((queued, recorded)) = self.post_to_existing(id, &qid, text, &images, &files, &live_recipe, placement) else {
+                let spawn_recipe = cold_recipe.take().expect("start_resident runs at most once");
                 self.clone()
-                    .start_resident(id, Box::new(Pending::with_id(qid, text, images, files, recipe)), &mut permit)
+                    .start_resident(id, Box::new(Pending::with_id(qid, text, images, files, spawn_recipe)), &mut permit)
                     .await?;
                 return Ok(Delivery {
                     queued: false,
@@ -1226,6 +1248,7 @@ impl ClaudeCodeRuns {
             replay_gapped: false,
             draft: self.draft_writer(id),
             phase_moved: std::sync::atomic::AtomicBool::new(false),
+            pending_slash_model: None,
         };
         tokio::spawn(driver.run());
         Ok(())
@@ -1687,6 +1710,7 @@ impl ClaudeCodeRuns {
             // docs of `drafts` for why the replay does not rebuild it.
             draft: self.draft_writer(&record.session_id),
             phase_moved: std::sync::atomic::AtomicBool::new(false),
+            pending_slash_model: None,
         };
         tracing::info!(
             session = %record.session_id,
@@ -2012,4 +2036,10 @@ struct Driver {
     /// next [`Driver::publish`], which pokes the feed again: see `set_phase`.
     /// Atomic only because the driver is shared by reference across awaits.
     phase_moved: std::sync::atomic::AtomicBool,
+    /// The model requested by an in-session `/model <id>` command on the turn
+    /// currently in flight, cleared when `canonicalize_model` observes a live
+    /// switch or when the turn closes. Persists the switch on clean turn
+    /// completion even if the resident exits before a subsequent turn emits
+    /// `system:init`.
+    pending_slash_model: Option<String>,
 }

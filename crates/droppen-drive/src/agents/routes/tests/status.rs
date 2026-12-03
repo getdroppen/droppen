@@ -1475,3 +1475,111 @@ async fn the_push_alerts_get_every_call_unchanged() {
         ]
     );
 }
+
+/// If a resident exits right after completing a turn cleanly — whether before
+/// `turn_ended` runs or between `StatusAlerts::turn` and `tick` — the watcher
+/// gets only `turn_end` and never a spurious `exit` receipt. Exiting while work
+/// is still queued still reports `exit`.
+#[tokio::test]
+async fn fast_post_turn_exit_emits_turn_end_and_no_spurious_exit_receipt() {
+    let (dir, state, cfg) = harness_with_boss();
+    let worker = start_worker(&state, dir.path(), "boss", Value::Null).await;
+    let key = (Source::Claude, worker.clone());
+
+    // Race 1: tick observes busy -> resident exits cleanly -> turn_ended runs -> tick runs.
+    cfg.lock().unwrap().busy_sessions.insert(key.clone());
+    status::tick(&state.drive, now_ms()).await;
+    {
+        let mut guard = cfg.lock().unwrap();
+        guard.residents.remove(&key);
+        guard.busy_sessions.remove(&key);
+    }
+    say(&cfg, &worker, "finished cleanly before exit");
+    ended(&state, &worker, InjectionRunState::Ok, None).await;
+    status::tick(&state.drive, now_ms()).await;
+    let sent = sent_to(&cfg, "boss");
+    assert_eq!(sent.len(), 1, "only turn_end, no spurious exit: {sent:#?}");
+    assert!(sent[0].contains(" event=\"turn_end\" "), "{}", sent[0]);
+
+    // Race 2: tick observes busy -> StatusAlerts::turn fires synchronously -> resident exits ->
+    // tick runs BEFORE async turn_ended_as has run -> still no spurious exit.
+    let alerts = status::alerts(Arc::new(droppen_provider::testing::TurnAlerts::default()), &state.drive);
+    {
+        let mut guard = cfg.lock().unwrap();
+        guard.residents.insert(key.clone());
+        guard.busy_sessions.insert(key.clone());
+    }
+    status::tick(&state.drive, now_ms()).await;
+    say(&cfg, &worker, "second clean finish");
+    alerts.turn(
+        state.paths.clone(),
+        Source::Claude,
+        worker.clone(),
+        InjectionRunState::Ok,
+        None,
+        false,
+        DriverStates::default(),
+    );
+    {
+        let mut guard = cfg.lock().unwrap();
+        guard.residents.remove(&key);
+        guard.busy_sessions.remove(&key);
+    }
+    status::tick(&state.drive, now_ms()).await;
+    let sent = until_sent(&cfg, "boss", 2).await;
+    assert_eq!(sent.len(), 2, "second turn_end only, no exit: {sent:#?}");
+    assert!(sent[1].contains(" event=\"turn_end\" "), "{}", sent[1]);
+    assert!(sent.iter().all(|m| !m.contains(" event=\"exit\" ")), "zero exits: {sent:#?}");
+
+    // Contrast: dying with work still in flight (queued > 0) MUST still emit `exit`.
+    {
+        let mut guard = cfg.lock().unwrap();
+        guard.residents.insert(key.clone());
+        guard.busy_sessions.insert(key.clone());
+    }
+    send(&state, "boss", &format!("claude/{worker}"), "queued behind turn").await;
+    status::tick(&state.drive, now_ms()).await;
+    {
+        let mut guard = cfg.lock().unwrap();
+        guard.residents.remove(&key);
+        guard.busy_sessions.remove(&key);
+        guard.queues.remove(&key);
+    }
+    status::tick(&state.drive, now_ms()).await;
+    let sent = sent_to(&cfg, "boss");
+    assert_eq!(sent.len(), 3, "genuine exit with queued work still reports exit: {sent:#?}");
+    assert!(sent[2].contains(" event=\"exit\" "), "{}", sent[2]);
+}
+
+/// Simulates the 60s post-turn grace exit lifecycle: turn ends cleanly, several
+/// status ticks observe the resident idle, and then the resident exits cleanly.
+/// Must emit only `turn_end` and zero `exit` receipts.
+#[tokio::test]
+async fn delayed_grace_period_clean_exit_emits_no_spurious_exit_receipt() {
+    let (dir, state, cfg) = harness_with_boss();
+    let worker = start_worker(&state, dir.path(), "boss", Value::Null).await;
+    let key = (Source::Claude, worker.clone());
+
+    cfg.lock().unwrap().busy_sessions.insert(key.clone());
+    status::tick(&state.drive, now_ms()).await;
+
+    // Turn finishes cleanly while resident stays alive for its grace window.
+    cfg.lock().unwrap().busy_sessions.remove(&key);
+    say(&cfg, &worker, "done, waiting out grace period");
+    ended(&state, &worker, InjectionRunState::Ok, None).await;
+    let sent = sent_to(&cfg, "boss");
+    assert_eq!(sent.len(), 1);
+    assert!(sent[0].contains(" event=\"turn_end\" "), "{}", sent[0]);
+
+    // Multiple idle ticks run during the grace window.
+    for offset in [10_000, 20_000, 30_000, 60_000] {
+        status::tick(&state.drive, now_ms() + offset).await;
+    }
+
+    // Grace period expires: resident exits cleanly.
+    cfg.lock().unwrap().residents.remove(&key);
+    status::tick(&state.drive, now_ms() + 70_000).await;
+
+    let sent = sent_to(&cfg, "boss");
+    assert_eq!(sent.len(), 1, "delayed clean exit must emit zero exit receipts: {sent:#?}");
+}

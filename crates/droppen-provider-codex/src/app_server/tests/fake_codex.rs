@@ -1274,3 +1274,88 @@ async fn codex_mcp_config_timing_cleanup_and_orphan_sweep() {
     retire_all(codex(&adopt_providers), &[ADOPTED_ID]).await;
     assert!(!adopted_cfg.exists(), "retiring the adopted run deletes its config");
 }
+
+/// A cold Codex `thread/resume` fills open `model`, `effort`, and `permission`
+/// from `SendOptions::picks` (and drops an unrecognized stale permission pick
+/// rather than failing the send).
+#[tokio::test]
+async fn cold_codex_resume_applies_persisted_picks_and_ignores_stale_permission() {
+    const THREAD: &str = "0199c1a1-0000-4000-8000-000000000099";
+    let home = tempfile::tempdir().expect("tempdir");
+    let (_path, registry) = fake_codex_registry(home.path(), "codex-cold-picks");
+    let providers = codex_only(&registry);
+    let work = home.path().join("work");
+    std::fs::create_dir_all(&work).expect("work");
+    let log = work.join("codex-stdin.jsonl");
+
+    let options = SendOptions {
+        picks: droppen_provider::Picks {
+            model: Some("gpt-5.4".into()),
+            effort: Some("high".into()),
+            permission: Some("read-only".into()),
+        },
+        ..SendOptions::default()
+    };
+    codex(&providers)
+        .codex_deliver(
+            providers.gate(),
+            Some(THREAD),
+            Some(work.to_str().expect("utf8")),
+            "cold resume with picks",
+            &options,
+            None,
+        )
+        .await
+        .expect("cold resume succeeds");
+
+    let handle = codex(&providers).codex_handle(THREAD).expect("resident");
+    for _ in 0..500 {
+        if !handle.busy() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let requests: Vec<serde_json::Value> = std::fs::read_to_string(&log)
+        .expect("rpc log")
+        .lines()
+        .filter_map(|line| serde_json::from_str(line).ok())
+        .collect();
+    let turn_start = requests
+        .iter()
+        .find(|r| r["method"] == "turn/start")
+        .expect("turn/start recorded");
+    assert_eq!(turn_start["params"]["model"], "gpt-5.4");
+    assert_eq!(turn_start["params"]["effort"], "high");
+    assert_eq!(turn_start["params"]["sandboxPolicy"]["type"], "readOnly");
+
+    retire(&handle).await.expect("retired");
+
+    // Second cold resume with a stale/invalid permission pick must not fail.
+    let stale_options = SendOptions {
+        picks: droppen_provider::Picks {
+            model: Some("gpt-5.4".into()),
+            effort: Some("medium".into()),
+            permission: Some("unknown-stale-mode".into()),
+        },
+        ..SendOptions::default()
+    };
+    codex(&providers)
+        .codex_deliver(
+            providers.gate(),
+            Some(THREAD),
+            Some(work.to_str().expect("utf8")),
+            "cold resume with stale perm",
+            &stale_options,
+            None,
+        )
+        .await
+        .expect("stale stored permission is ignored instead of failing");
+    let handle2 = codex(&providers).codex_handle(THREAD).expect("resident 2");
+    for _ in 0..500 {
+        if !handle2.busy() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    retire(&handle2).await.expect("retired 2");
+}

@@ -21,6 +21,7 @@ mod chats_cli;
 mod cli_argv;
 mod codex;
 mod codex_archive;
+mod cold_resume;
 mod drive;
 mod enroll_lock;
 mod env_names;
