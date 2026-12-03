@@ -6,8 +6,14 @@
 
 use std::io::Write;
 use std::process::{Command, Output, Stdio};
+use std::time::{Duration, Instant};
 
 use droppen_http::SERVER_VERSION;
+
+use crate::common;
+
+/// How long a command that answers and exits is given to exit.
+const ANSWER_WITHIN: Duration = Duration::from_secs(20);
 
 struct Invocation {
     home: tempfile::TempDir,
@@ -38,18 +44,9 @@ impl Invocation {
         self.run_command(command, argv, b"")
     }
 
-    fn run_command(&self, mut command: Command, argv: &[&str], stdin: &[u8]) -> Output {
-        let mut child = command
-            .args(argv)
-            .env("HOME", self.home.path())
-            .env("DROPPEN_DATA_DIR", self.home.path().join("data"))
-            .env("DROPPEN_CONFIG_DIR", self.home.path().join("config"))
-            .env("APP_INSTANCE", "probe")
-            .env("APP_SERVER__PORT", "0")
-            .env("APP_SERVER__HOST", "127.0.0.1")
-            .env_remove("APP_AUTH__ENABLED")
-            .env_remove("DROPPEN_NOTIFY_URL")
-            .env_remove("DROPPEN_NOTIFY_TOKEN")
+    fn run_command(&self, command: Command, argv: &[&str], stdin: &[u8]) -> Output {
+        let mut child = self
+            .prepare(command, argv)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -57,6 +54,57 @@ impl Invocation {
             .expect("spawn the server binary");
         child.stdin.as_mut().expect("stdin").write_all(stdin).expect("write stdin");
         child.wait_with_output().expect("wait")
+    }
+
+    /// `command` with `argv`, in this invocation's home.
+    fn prepare(&self, mut command: Command, argv: &[&str]) -> Command {
+        command
+            .args(argv)
+            .env("HOME", self.home.path())
+            .env("DROPPEN_DATA_DIR", self.data())
+            .env("DROPPEN_CONFIG_DIR", self.home.path().join("config"))
+            .env("APP_INSTANCE", "probe")
+            .env("APP_SERVER__PORT", "0")
+            .env("APP_SERVER__HOST", "127.0.0.1")
+            .env_remove("APP_AUTH__ENABLED")
+            .env_remove("DROPPEN_NOTIFY_URL")
+            .env_remove("DROPPEN_NOTIFY_TOKEN");
+        command
+    }
+
+    fn data(&self) -> std::path::PathBuf {
+        self.home.path().join("data")
+    }
+
+    /// `argv` run to its end within [`ANSWER_WITHIN`], or killed and failed: for a command that
+    /// answers and exits, which a regression could keep running forever. Its output goes to files,
+    /// so a loop cannot block on a full pipe either, and it stays in this test's process group, so
+    /// a runner that ends the test ends it too. A child an `up` run here started would not be
+    /// ended with it (each takes a group of its own), but no command run here should start one,
+    /// and what a regression would start (a help, a version, a usage error) exits by itself.
+    fn run_bounded(&self, argv: &[&str]) -> (i32, String, String) {
+        let (out, err) = (self.home.path().join("bounded.out"), self.home.path().join("bounded.err"));
+        let mut child = self
+            .prepare(Command::new(env!("CARGO_BIN_EXE_droppen-server")), argv)
+            .stdin(Stdio::null())
+            .stdout(std::fs::File::create(&out).expect("stdout file"))
+            .stderr(std::fs::File::create(&err).expect("stderr file"))
+            .spawn()
+            .expect("spawn the server binary");
+        let deadline = Instant::now() + ANSWER_WITHIN;
+        let status = loop {
+            if let Some(status) = child.try_wait().expect("try_wait") {
+                break status;
+            }
+            if Instant::now() > deadline {
+                let _ = child.kill();
+                let _ = child.wait();
+                panic!("{argv:?} was still running after {ANSWER_WITHIN:?}: {}", std::fs::read_to_string(&err).unwrap_or_default());
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        };
+        let read = |path| std::fs::read_to_string(path).expect("output file");
+        (status.code().expect("a normal exit, not a signal"), read(&out), read(&err))
     }
 }
 
@@ -593,5 +641,146 @@ fn the_legacy_tails_are_untouched() {
         assert_eq!(code(&output), 2, "{argv:?}");
         assert!(stdout(&output).is_empty(), "{argv:?}");
         assert!(!stderr(&output).is_empty(), "{argv:?}");
+    }
+}
+
+/// `up --help` and `-h` print `up`'s own help and exit 0. A command line after `up` that would not
+/// start a server is answered once instead: the help or version it asks for (exit 0), or a usage
+/// error (exit 2). None starts a supervisor or a server, or installs a binary. Each used to become
+/// the server's command line: `up` restarted a server that printed and exited 0 every 200 ms,
+/// forever, and held a usage error (exit 2) against the binary until it moved it aside as `.bad`.
+#[test]
+fn up_answers_its_help_and_refuses_what_would_not_serve_without_starting_anything() {
+    let invocation = Invocation::new();
+    let store = invocation.data().join("bin");
+    for (argv, says) in [
+        (vec!["up", "--help"], "Usage: droppen-server up [--] [serve ...]"),
+        (vec!["up", "-h"], "Usage: droppen-server up [--] [serve ...]"),
+        (vec!["up", "--", "--help"], "Usage: droppen-server [COMMAND]"),
+        (vec!["up", "--version"], SERVER_VERSION),
+        (vec!["up", "-V"], SERVER_VERSION),
+    ] {
+        let (code, out, err) = invocation.run_bounded(&argv);
+        assert_eq!(code, 0, "{argv:?}: {err}");
+        assert!(out.contains(says), "{argv:?} prints {says:?}: {out}");
+        assert!(err.is_empty(), "{argv:?}: {err}");
+        assert!(!store.exists(), "{argv:?} installed nothing");
+    }
+    for argv in [
+        vec!["up", "--bogus"],
+        vec!["up", "bogus"],
+        vec!["up", "--port", "9000"],
+        vec!["up", "--", "user", "list"],
+    ] {
+        let (code, out, err) = invocation.run_bounded(&argv);
+        assert_eq!(code, 2, "{argv:?}: {err}");
+        assert!(out.is_empty(), "{argv:?}: {out}");
+        assert!(err.contains("does not start one") && err.contains("Usage: droppen-server up [--] [serve ...]"), "{argv:?}: {err}");
+        assert!(!err.contains("[rh-up]"), "{argv:?} started no supervisor: {err}");
+        assert!(!store.exists(), "{argv:?} installed nothing");
+    }
+}
+
+/// A usage error never touches an installed binary: with one in place, as a service has it, `up`
+/// refuses the line and leaves the binary where it is, with no `.bad` beside it. The stand-in exits
+/// 2 as a server refusing its arguments would, so a supervisor that ran it would move it aside
+/// after three tries.
+#[cfg(unix)]
+#[test]
+fn a_usage_error_moves_no_binary_aside() {
+    use std::os::unix::fs::PermissionsExt;
+    let invocation = Invocation::new();
+    let store = invocation.data().join("bin");
+    std::fs::create_dir_all(&store).expect("store");
+    let installed = store.join("remote-hand-server");
+    std::fs::write(&installed, "#!/bin/sh\nexit 2\n").expect("installed binary");
+    std::fs::set_permissions(&installed, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    for argv in [vec!["up", "--port", "9000"], vec!["up", "bogus"], vec!["up", "--", "--bogus"]] {
+        let (code, _, err) = invocation.run_bounded(&argv);
+        assert_eq!(code, 2, "{argv:?}: {err}");
+        assert!(!err.contains("[rh-up]"), "{argv:?} started no supervisor: {err}");
+        assert_eq!(std::fs::read_to_string(&installed).expect("still installed"), "#!/bin/sh\nexit 2\n", "{argv:?}");
+        let names: Vec<_> = std::fs::read_dir(&store).expect("store").map(|entry| entry.expect("entry").file_name()).collect();
+        assert_eq!(names, ["remote-hand-server"], "{argv:?} moved nothing aside");
+    }
+}
+
+/// `up -- serve`, the way the installed service runs it, still supervises a server: one start,
+/// a port that answers, and a stop passed on to it.
+#[cfg(unix)]
+#[test]
+fn up_still_supervises_serve() {
+    use std::os::unix::process::CommandExt;
+    let invocation = Invocation::new();
+    let log = invocation.home.path().join("up.log");
+    let file = std::fs::File::create(&log).expect("up.log");
+    // A group of its own, which its reaper ends if the test process dies before it is stopped.
+    let child = invocation
+        .prepare(Command::new(env!("CARGO_BIN_EXE_droppen-server")), &["up", "--", "serve"])
+        .stdin(Stdio::null())
+        .stdout(file.try_clone().expect("log"))
+        .stderr(file)
+        .process_group(0)
+        .spawn()
+        .expect("start up");
+    let _reaper = common::Reaper::watch(Some(child.id()), invocation.home.path(), "probe");
+    // Declared after the reaper, so dropped before it: a failing assert below stops `up` and its
+    // server here, which the reaper, released as the test unwinds, would not.
+    let mut up = StopOnDrop { up: child, home: invocation.home.path().to_path_buf() };
+    let port_file = invocation.data().join("instances/probe/server.port");
+    let deadline = Instant::now() + Duration::from_secs(60);
+    loop {
+        let port = std::fs::read_to_string(&port_file).ok().and_then(|text| text.trim().parse::<u16>().ok());
+        if port.is_some_and(|port| std::net::TcpStream::connect(("127.0.0.1", port)).is_ok()) {
+            break;
+        }
+        if let Ok(Some(status)) = up.up.try_wait() {
+            panic!("up exited ({status}) before its server answered: {}", std::fs::read_to_string(&log).unwrap_or_default());
+        }
+        assert!(Instant::now() < deadline, "no server answered under up: {}", std::fs::read_to_string(&log).unwrap_or_default());
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(up.stop(), "up did not stop on SIGTERM");
+    let said = std::fs::read_to_string(&log).expect("up.log");
+    assert_eq!(said.lines().filter(|line| line.starts_with("[rh-up] started ")).count(), 1, "{said}");
+    assert!(said.contains("[rh-up] supervising `serve`"), "{said}");
+}
+
+/// A running `up` on `home`, stopped when it is dropped, with whatever server it leaves there.
+struct StopOnDrop {
+    up: std::process::Child,
+    home: std::path::PathBuf,
+}
+
+impl StopOnDrop {
+    /// SIGTERM, which `up` passes on to its server before it exits, and up to ten seconds for it
+    /// to go; then a SIGKILL. Whether it went in time.
+    fn stop(&mut self) -> bool {
+        if self.up.try_wait().ok().flatten().is_some() {
+            return true;
+        }
+        // SAFETY: a signal to the process this test started and has not reaped, so its pid is
+        // still its own.
+        unsafe { libc::kill(self.up.id() as libc::pid_t, libc::SIGTERM) };
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while self.up.try_wait().ok().flatten().is_none() {
+            if Instant::now() > deadline {
+                let _ = self.up.kill();
+                let _ = self.up.wait();
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        true
+    }
+}
+
+impl Drop for StopOnDrop {
+    fn drop(&mut self) {
+        self.stop();
+        // A server leads a group of its own, so a SIGKILL to `up`, or an `up` that died before
+        // passing a stop on, leaves it running: ended here by the binary it runs from, under
+        // this home.
+        common::kill_shims_serving(&self.home);
     }
 }
