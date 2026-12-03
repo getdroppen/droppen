@@ -1266,37 +1266,12 @@ pub(super) async fn resolve_target(
     observe_owned_names(drive, sessions, all_meta);
     let all_names = droppen_sessions::agent_names::all(&drive.paths);
 
-    // Tier 1: currently live peer names (`summary.agent_name`). A session
-    // actively holding `name` right now always takes precedence over an
-    // offline session whose stable canonical name happened to collide in
-    // Claude Code's 256-slot `<dir>-<2hex>` derived namespace (`unique live
-    // hit > unique stable hit > 409`).
-    let mut live_matches: Vec<ResolvedTarget> = Vec::new();
-    let mut live_seen: HashSet<String> = HashSet::new();
-    for summary in sessions {
-        if summary.agent_name.as_deref() == Some(name) {
-            let k = key_of(summary.source, &summary.id);
-            if live_seen.insert(k) {
-                live_matches.push(ResolvedTarget::Summary(Box::new((*summary).clone())));
-            }
-        }
-    }
-    match live_matches.len() {
-        1 => return Ok(live_matches.into_iter().next().expect("one live match")),
-        n if n > 1 => {
-            let mut refs: Vec<String> = live_matches.iter().map(ResolvedTarget::key).collect();
-            refs.sort();
-            return Err(ApiError::conflict(format!(
-                "multiple live sessions share agent name '{name}'; specify one of: {}",
-                refs.join(", ")
-            )));
-        }
-        _ => {}
-    }
-
-    // Tier 2: each session's single stable canonical name (`agent_names.primary`,
+    // Tier 1: each session's single stable canonical name (`agent_names.primary`,
     // falling back to legacy `agent-meta.agent_name` when no canonical row
-    // exists yet). Never accumulates historical post-resume aliases.
+    // exists yet). Canonical names ALWAYS take precedence over ephemeral live
+    // `<dir>-<2hex>` derived names (`unique canonical hit > unique live hit > 409`)
+    // so another session rolling a colliding derived name in the same directory
+    // can never silently hijack messages addressed to an offline canonical owner.
     let stable_name_of = |k: &str| -> Option<&str> {
         all_names
             .get(k)
@@ -1343,13 +1318,40 @@ pub(super) async fn resolve_target(
     }
 
     match matches.len() {
-        1 => Ok(matches.into_iter().next().expect("one match")),
-        0 => Err(ApiError::not_found(format!("target agent not found: {trimmed}"))),
-        _ => {
+        1 => return Ok(matches.into_iter().next().expect("one canonical match")),
+        n if n > 1 => {
             let mut refs: Vec<String> = matches.iter().map(ResolvedTarget::key).collect();
             refs.sort();
-            Err(ApiError::conflict(format!(
+            return Err(ApiError::conflict(format!(
                 "multiple sessions share agent name '{name}'; specify one of: {}",
+                refs.join(", ")
+            )));
+        }
+        _ => {}
+    }
+
+    // Tier 2: currently live derived peer name (`summary.agent_name`), ONLY
+    // when no session owns `name` as its canonical stable name. Allows reaching
+    // a running cold-resumed session by its current live name without letting
+    // it shadow another session's canonical name.
+    let mut live_matches: Vec<ResolvedTarget> = Vec::new();
+    let mut live_seen: HashSet<String> = HashSet::new();
+    for summary in sessions {
+        if summary.agent_name.as_deref() == Some(name) {
+            let k = key_of(summary.source, &summary.id);
+            if live_seen.insert(k) {
+                live_matches.push(ResolvedTarget::Summary(Box::new((*summary).clone())));
+            }
+        }
+    }
+    match live_matches.len() {
+        1 => Ok(live_matches.into_iter().next().expect("one live match")),
+        0 => Err(ApiError::not_found(format!("target agent not found: {trimmed}"))),
+        _ => {
+            let mut refs: Vec<String> = live_matches.iter().map(ResolvedTarget::key).collect();
+            refs.sort();
+            Err(ApiError::conflict(format!(
+                "multiple live sessions share agent name '{name}'; specify one of: {}",
                 refs.join(", ")
             )))
         }
@@ -3576,29 +3578,7 @@ fn resolve_archived_target(
         return Err(ApiError::bad_request("target is required"));
     }
 
-    let mut live_matches: Vec<(Source, String)> = Vec::new();
-    let mut live_seen: HashSet<String> = HashSet::new();
-    for s in archived {
-        if s.agent_name.as_deref() == Some(name) {
-            let key = key_of(s.source, &s.id);
-            if live_seen.insert(key) {
-                live_matches.push((s.source, s.id.clone()));
-            }
-        }
-    }
-    match live_matches.len() {
-        1 => return Ok(live_matches.into_iter().next().expect("one archived live match")),
-        n if n > 1 => {
-            let mut refs: Vec<String> = live_matches.iter().map(|(s, id)| key_of(*s, id)).collect();
-            refs.sort();
-            return Err(ApiError::conflict(format!(
-                "multiple archived sessions share agent name '{name}'; specify one of: {}",
-                refs.join(", ")
-            )));
-        }
-        _ => {}
-    }
-
+    // Tier 1: canonical stable name (`unique canonical hit > unique live hit > 409`).
     let mut matches: Vec<(Source, String)> = Vec::new();
     let mut seen: HashSet<String> = HashSet::new();
     for s in archived {
@@ -3611,14 +3591,38 @@ fn resolve_archived_target(
             matches.push((s.source, s.id.clone()));
         }
     }
-
     match matches.len() {
-        1 => Ok(matches.into_iter().next().expect("one archived match")),
+        1 => return Ok(matches.into_iter().next().expect("one archived canonical match")),
+        n if n > 1 => {
+            let mut refs: Vec<String> = matches.iter().map(|(s, id)| key_of(*s, id)).collect();
+            refs.sort();
+            return Err(ApiError::conflict(format!(
+                "multiple archived sessions share agent name '{name}'; specify one of: {}",
+                refs.join(", ")
+            )));
+        }
+        _ => {}
+    }
+
+    // Tier 2: live name fallback only when no archived session owns `name`
+    // canonically.
+    let mut live_matches: Vec<(Source, String)> = Vec::new();
+    let mut live_seen: HashSet<String> = HashSet::new();
+    for s in archived {
+        if s.agent_name.as_deref() == Some(name) {
+            let key = key_of(s.source, &s.id);
+            if live_seen.insert(key) {
+                live_matches.push((s.source, s.id.clone()));
+            }
+        }
+    }
+    match live_matches.len() {
+        1 => Ok(live_matches.into_iter().next().expect("one archived live match")),
         0 => Err(ApiError::not_found(format!(
             "archived agent not found: {trimmed}"
         ))),
         _ => {
-            let mut refs: Vec<String> = matches.iter().map(|(s, id)| key_of(*s, id)).collect();
+            let mut refs: Vec<String> = live_matches.iter().map(|(s, id)| key_of(*s, id)).collect();
             refs.sort();
             Err(ApiError::conflict(format!(
                 "multiple archived sessions share agent name '{name}'; specify one of: {}",

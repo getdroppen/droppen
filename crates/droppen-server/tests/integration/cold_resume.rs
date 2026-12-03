@@ -422,7 +422,7 @@ async fn more_than_300_sessions_does_not_lose_older_session_cold_resume_settings
     let count = prefs["sessions"].as_object().expect("sessions map").len();
     assert_eq!(count, 300, "GET /api/composer-prefs stays capped at 300");
     assert!(
-        prefs["sessions"].get(&format!("claude/{OLD_SESSION_ID}")).is_none(),
+        prefs["sessions"].get(format!("claude/{OLD_SESSION_ID}")).is_none(),
         "oldest entry is outside the 300-item bulk window"
     );
 
@@ -605,10 +605,11 @@ async fn agent_name_addressing_survives_process_exit_and_cold_resume_rotation() 
         .await;
     assert_eq!(gone_status, 404, "historical post-resume live name must not persist after exit");
 
-    // H1 collision: a second live session starts and happens to draw the same
-    // `<dir>-<2hex>` derived name `droppen-2b` while `id` is offline.
-    // The live holder MUST win (`@droppen-2b` -> `id2`, NO 409!) and receives
-    // a disambiguated canonical name so list display names never collide.
+    // N1 canonical-first collision & hijack resistance: a second live session
+    // starts and draws the same `<dir>-<2hex>` derived name `droppen-2b` while
+    // `id` is offline. Canonical owner `id` MUST STILL win (`@droppen-2b` -> `id`),
+    // while `id2` receives a unique disambiguated canonical name (`droppen-2b-<id4>`)
+    // so it is addressable without hijacking `id`.
     let created2 = probe
         .send_ok(
             "POST",
@@ -629,19 +630,36 @@ async fn agent_name_addressing_survives_process_exit_and_cold_resume_rotation() 
     let pid3 = read_pid(&ws2);
     let reg3 = write_live_session_reg(&probe.managed_root(), pid3, &id2, &ws2, "droppen-2b");
 
-    let (status, live_hit) = probe
+    let (status, canonical_hit) = probe
         .get_as_agent(CALLER_ID, "/api/agents/transcript?target=@droppen-2b")
         .await;
-    assert_eq!(status, 200, "live holder must win colliding @droppen-2b without 409: {live_hit}");
-    assert_eq!(live_hit["id"].as_str(), Some(id2.as_str()));
-    let id2_canonical = live_hit["agentName"].as_str().expect("id2 canonical").to_string();
+    assert_eq!(status, 200, "canonical owner must win over colliding live derived name: {canonical_hit}");
+    assert_eq!(
+        canonical_hit["id"].as_str(),
+        Some(id.as_str()),
+        "colliding live session must never hijack @droppen-2b from offline canonical owner"
+    );
+    let (list_status, listed) = probe.get_as_agent(CALLER_ID, "/api/agents").await;
+    assert_eq!(list_status, 200, "{listed}");
+    let id2_canonical = listed["agents"]
+        .as_array()
+        .expect("agents array")
+        .iter()
+        .find(|a| a["id"].as_str() == Some(id2.as_str()))
+        .and_then(|a| a["agentName"].as_str())
+        .expect("id2 canonical name")
+        .to_string();
     assert!(
         id2_canonical.starts_with("droppen-2b-") && id2_canonical != "droppen-2b",
         "colliding second session gets disambiguated canonical name: {id2_canonical}"
     );
+    let (live2_status, live2_hit) = probe
+        .get_as_agent(CALLER_ID, &format!("/api/agents/transcript?target=@{id2_canonical}"))
+        .await;
+    assert_eq!(live2_status, 200, "{live2_hit}");
+    assert_eq!(live2_hit["id"].as_str(), Some(id2.as_str()));
 
-    // Once `id2` exits, `@droppen-2b` resolves back to `id` and `@<id2_canonical>`
-    // resolves cleanly to `id2`.
+    // Once `id2` exits, both sessions remain addressable by their distinct canonical names.
     let _ = std::fs::remove_file(&reg3);
     // SAFETY: `pid3` is our own test fake-claude shell process spawned under `probe`.
     unsafe {
@@ -869,8 +887,58 @@ async fn legacy_sessions_backfill_settings_from_live_fingerprint_and_transcript(
     assert_eq!(resumed.flag("--permission-mode"), Some("acceptEdits"));
     probe.wait_for_injection("claude", &live_id).await;
 
-    // 6b. Offline pre-upgrade session with NO `composer_prefs` row whose
-    //     transcript records assistant `message.model: "claude-sonnet-4-6"`.
+    // 6b. N4: A session launched WITHOUT an explicit `--model` (relying on its
+    //     account's `ANTHROPIC_MODEL` or CLI default) must NOT pin the
+    //     resolved/transcript model into `composer_prefs`, so subsequent cold
+    //     resume (including after account rotation) omits `--model`.
+    let default_ws = own_dir(&probe, "legacy-default-ws");
+    std::fs::write(default_ws.join("exit_after_turn"), b"").expect("exit_after_turn");
+    let created_default = probe
+        .send_ok(
+            "POST",
+            "/api/sessions/new",
+            json!({
+                "source": "claude",
+                "cwd": default_ws.to_string_lossy(),
+                "text": "account default turn",
+                "permission": "auto",
+            }),
+            200,
+        )
+        .await;
+    let default_id = created_default["id"].as_str().expect("default id").to_string();
+    probe.wait_for_spawn_number(&default_ws, 1).await;
+    probe.seed_session(&probe.managed_root(), &default_id, &default_ws);
+    wait_resident_gone(&probe, &default_id).await;
+
+    let default_prefs = probe.get_json(&format!("/api/composer-prefs/claude/{default_id}")).await;
+    assert!(
+        default_prefs.get("model").is_none(),
+        "default/resolved model must never be pinned as explicit pick: {default_prefs}"
+    );
+    let (status, sent_def) = probe
+        .send_as_agent(
+            CALLER_ID,
+            "POST",
+            "/api/agents/send",
+            json!({ "target": format!("claude/{default_id}"), "message": "cold resume after rotation" }),
+        )
+        .await;
+    assert_eq!(status, 200, "{sent_def}");
+    let resumed_default = probe.wait_for_spawn_number(&default_ws, 2).await;
+    assert_eq!(resumed_default.flag("--resume"), Some(default_id.as_str()));
+    assert_eq!(
+        resumed_default.flag("--model"),
+        None,
+        "cold resume of account-default session must omit --model so rotated account's model applies"
+    );
+    assert_eq!(resumed_default.flag("--permission-mode"), Some("auto"));
+    probe.wait_for_injection("claude", &default_id).await;
+
+    // 6c. N4 offline transcript backfill: an offline pre-upgrade session with
+    //     NO `composer_prefs` row whose transcript records `permissionMode: "acceptEdits"`
+    //     and assistant `message.model: "claude-sonnet-4-6"` backfills ONLY the
+    //     safe `permission` and NEVER pins the transcript's resolved `model`.
     let offline_id = "cccccccc-8888-4888-8888-cccccccccccc";
     common::seed_transcript(
         &probe.managed_root(),
@@ -880,6 +948,7 @@ async fn legacy_sessions_backfill_settings_from_live_fingerprint_and_transcript(
             json!({
                 "type": "user",
                 "cwd": offline_ws.to_string_lossy(),
+                "permissionMode": "acceptEdits",
                 "timestamp": "2026-12-03T10:00:00.000Z",
                 "message": {"role": "user", "content": "hi"},
             }),
@@ -906,8 +975,16 @@ async fn legacy_sessions_backfill_settings_from_live_fingerprint_and_transcript(
     assert_eq!(status, 200, "{sent_off}");
     let offline_spawn = probe.wait_for_spawn_number(&offline_ws, 1).await;
     assert_eq!(offline_spawn.flag("--resume"), Some(offline_id));
-    assert_eq!(offline_spawn.flag("--model"), Some("claude-sonnet-4-6"));
-    assert_eq!(offline_spawn.flag("--permission-mode"), None, "must not invent a permission mode");
+    assert_eq!(
+        offline_spawn.flag("--model"),
+        None,
+        "transcript-observed model must NOT be pinned as an explicit --model pick"
+    );
+    assert_eq!(
+        offline_spawn.flag("--permission-mode"),
+        Some("acceptEdits"),
+        "safe permissionMode from transcript still backfills"
+    );
     probe.wait_for_injection("claude", offline_id).await;
 
     probe.stop().await;
@@ -926,9 +1003,19 @@ async fn real_server_schedule_cold_resume_and_boot_orphan_pruning() {
     probe.seed_session(&managed, CALLER_ID, &caller_dir);
     probe.seed_session(&managed, OLD_SESSION_ID, &kept_ws);
 
-    // Seed `defaults`, a real existing session, AND an orphan session (no
-    // transcript on disk) in both `scope::COMPOSER` and `scope::SESSION_AGENT_NAMES`.
+    // Seed `defaults`, a real existing owned session, an owned orphan session
+    // (transcript deleted from disk), AND a foreign/sibling session in shared
+    // `config_db` (NOT in this instance's `owned_sessions`), plus a sibling
+    // instance `state.db` sentinel that must never be opened or migrated (N2/N3).
     let orphan_id = "deadbeef-0000-4000-8000-000000000000";
+    let unparseable_id = "badc0ffe-0000-4000-8000-000000000002";
+    let sibling_sess_id = "facefeed-0000-4000-8000-000000000001";
+    // Unparseable transcript file exists on disk: `list()` skips it, but
+    // `find_file()` confirms it exists so boot pruning must preserve its rows.
+    let bad_proj = managed.join("projects").join("-bad-ws");
+    std::fs::create_dir_all(&bad_proj).expect("bad proj dir");
+    std::fs::write(bad_proj.join(format!("{unparseable_id}.jsonl")), b"{not valid json\n").expect("corrupt jsonl");
+
     let config_db = droppen_instance::db::at(probe.config_db());
     config_db.kv_set(
         droppen_instance::db::scope::COMPOSER,
@@ -945,20 +1032,48 @@ async fn real_server_schedule_cold_resume_and_boot_orphan_pruning() {
         &format!("claude/{orphan_id}"),
         &json!({ "model": "haiku", "updatedAt": "2026-12-03T00:00:00.000Z" }).to_string(),
     );
+    config_db.kv_set(
+        droppen_instance::db::scope::COMPOSER,
+        &format!("claude/{unparseable_id}"),
+        &json!({ "model": "claude-opus-4-6", "updatedAt": "2026-12-03T00:00:00.000Z" }).to_string(),
+    );
+    config_db.kv_set(
+        droppen_instance::db::scope::COMPOSER,
+        &format!("claude/{sibling_sess_id}"),
+        &json!({ "model": "claude-opus-4-6", "updatedAt": "2026-12-03T00:00:00.000Z" }).to_string(),
+    );
     let instance_db_path = home
         .path()
         .join(".local/share/remote-hand/instances")
         .join(DEFAULT_INSTANCE)
         .join("state.db");
+    let sibling_dir = home.path().join(".local/share/remote-hand/instances/sibling");
+    std::fs::create_dir_all(&sibling_dir).expect("sibling dir");
+    let sibling_db = sibling_dir.join("state.db");
+    let sibling_sentinel = b"unopened-sibling-db-sentinel";
+    std::fs::write(&sibling_db, sibling_sentinel).expect("sibling db");
+
     let paths = droppen_instance::paths::Paths::for_instance(home.path().to_path_buf(), DEFAULT_INSTANCE);
+    droppen_sessions::owned_sessions::record_as(&paths, droppen_sessions::Source::Claude, OLD_SESSION_ID)
+        .await
+        .expect("own kept");
+    droppen_sessions::owned_sessions::record_as(&paths, droppen_sessions::Source::Claude, orphan_id)
+        .await
+        .expect("own orphan");
+    droppen_sessions::owned_sessions::record_as(&paths, droppen_sessions::Source::Claude, unparseable_id)
+        .await
+        .expect("own unparseable");
     droppen_sessions::agent_names::observe(&paths, droppen_sessions::Source::Claude, OLD_SESSION_ID, "kept-1a");
     droppen_sessions::agent_names::observe(&paths, droppen_sessions::Source::Claude, orphan_id, "orphan-9f");
+    droppen_sessions::agent_names::observe(&paths, droppen_sessions::Source::Claude, unparseable_id, "bad-7c");
 
     let secret = probe.bus_secret().await;
     probe.stop().await;
 
-    // Boot real standalone `droppen-server`: boot orphan pruning must drop
-    // `orphan_id` from BOTH tables while keeping `OLD_SESSION_ID` and `defaults`.
+    // Boot real standalone `droppen-server`: background boot orphan pruning
+    // must drop owned `orphan_id` from BOTH tables while keeping `OLD_SESSION_ID`,
+    // `unparseable_id`, `defaults`, sibling's `composer` row, and leaving
+    // sibling's `state.db` untouched.
     let server = common::spawn_server(home.path(), DEFAULT_INSTANCE, &[]).await;
     common::wait_for("boot orphan pruning to finish", Duration::from_secs(15), || {
         let cfg = droppen_instance::db::at(paths.config_db());
@@ -980,6 +1095,23 @@ async fn real_server_schedule_cold_resume_and_boot_orphan_pruning() {
     assert!(
         cfg.kv_get(droppen_instance::db::scope::COMPOSER, &format!("claude/{OLD_SESSION_ID}")).is_some(),
         "existing session's composer row must survive boot orphan prune"
+    );
+    assert!(
+        cfg.kv_get(droppen_instance::db::scope::COMPOSER, &format!("claude/{unparseable_id}")).is_some(),
+        "unparseable transcript that still exists on disk must NOT be pruned"
+    );
+    assert!(
+        droppen_sessions::agent_names::get(&paths, droppen_sessions::Source::Claude, unparseable_id).is_some(),
+        "unparseable transcript's agent name must NOT be pruned"
+    );
+    assert!(
+        cfg.kv_get(droppen_instance::db::scope::COMPOSER, &format!("claude/{sibling_sess_id}")).is_some(),
+        "sibling/foreign instance's composer row must never be deleted"
+    );
+    assert_eq!(
+        std::fs::read(&sibling_db).expect("sibling db"),
+        sibling_sentinel,
+        "sibling instance state.db must never be opened, migrated, or set aside"
     );
     assert!(
         droppen_sessions::agent_names::get(&paths, droppen_sessions::Source::Claude, OLD_SESSION_ID).is_some(),

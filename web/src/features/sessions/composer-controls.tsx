@@ -592,7 +592,7 @@ export function useComposerChoice(
       return {};
     },
     enabled: !!scope && prefs !== undefined && bulkEntry === undefined,
-    staleTime: 5 * 60_000,
+    staleTime: 30_000,
   });
   const entry = bulkEntry ?? singleEntry;
   // Turbo, as the session's process runs it when one does; else as the

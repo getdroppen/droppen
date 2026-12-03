@@ -418,6 +418,10 @@ impl RemoteHandApp {
                 // PATH is the whole process's: a throwaway in-process server
                 // must not rewrite it.
                 state.setup.apply_overlay();
+                // Snapshot owned sessions BEFORE `prune_owned` drops missing
+                // Claude entries so the background metadata prune below still
+                // knows those sessions belonged to this instance.
+                let pre_prune_owned = droppen_sessions::owned_sessions::read(&paths).await;
                 // The registry is the one piece of ownership state that cannot
                 // be rebuilt from the filesystem, so the owner tidies it here
                 // rather than on every list refresh.
@@ -445,9 +449,18 @@ impl RemoteHandApp {
                     );
                 }
                 // After `adopt_all` so live residents are visible: drop
-                // per-session `composer_prefs` and `agent_names` rows whose
-                // transcripts no longer exist on disk.
-                state.drive.prune_orphaned_session_metadata().await;
+                // confirmed-orphan per-session `composer_prefs` and
+                // `agent_names` rows in the background so boot stays fast.
+                {
+                    let drive = state.drive.clone();
+                    let cancel = state.cancel.clone();
+                    tokio::spawn(async move {
+                        tokio::select! {
+                            () = cancel.cancelled() => {}
+                            _ = drive.prune_orphaned_session_metadata_with(Some(&pre_prune_owned)) => {}
+                        }
+                    });
+                }
                 let adopted = state.apps.readopt_all().await;
                 if adopted > 0 {
                     tracing::info!(adopted, "re-adopted surviving apps");

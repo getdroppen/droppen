@@ -3605,12 +3605,13 @@ async fn start_session_persists_all_choices_and_agent_name_survives_exit_and_col
     .expect_err("historical post-resume live name must not be permanently hoarded");
     assert_eq!(gone_alias.status(), StatusCode::NOT_FOUND);
 
-    // 4. H1 real `<dir>-<2hex>` collision: `ui-sess` is offline with stable
-    //    name `droppen-a1`; a new live session `other-sess` gets derived name
-    //    `droppen-a1`. Live holder MUST win (`@droppen-a1` -> `other-sess`,
-    //    NO 409!), `other-sess` gets a disambiguated canonical name so list
-    //    display names stay unique, and once `other-sess` exits both sessions
-    //    resolve cleanly by their distinct canonical names.
+    // 4. N1 canonical-first collision & hijack resistance: `ui-sess` is offline
+    //    with canonical name `droppen-a1`; a new live session `other-sess` gets
+    //    colliding derived name `droppen-a1`. Canonical MUST win (`@droppen-a1`
+    //    still routes to `ui-sess` — NEVER hijacked by live `other-sess`),
+    //    `other-sess` gets a disambiguated canonical name `droppen-a1-othe`,
+    //    and repeated attacker spawns with derived name `droppen-a1` also fail
+    //    to hijack `@droppen-a1`.
     add_session_full(
         dir.path(),
         &cfg,
@@ -3623,7 +3624,7 @@ async fn start_session_persists_all_choices_and_agent_name_survives_exit_and_col
         "2026-10-10T00:00:02.000Z",
     );
     cfg.lock().unwrap().residents.insert((Source::Claude, "other-sess".to_string()));
-    let live_wins = read_agent_transcript_by_target(
+    let canonical_wins = read_agent_transcript_by_target(
         State(state.clone()),
         caller_of("boss"),
         ApiQuery(ReadAgentTranscriptByTargetQuery {
@@ -3632,17 +3633,59 @@ async fn start_session_persists_all_choices_and_agent_name_survives_exit_and_col
         }),
     )
     .await
-    .expect("live session holding colliding derived name must win without 409")
+    .expect("canonical owner must win over colliding live derived name")
     .0;
-    assert_eq!(live_wins.id, "other-sess");
-    assert_eq!(
-        live_wins.agent_name.as_deref(),
-        Some("droppen-a1-othe"),
-        "colliding second session gets a disambiguated canonical name"
-    );
+    assert_eq!(canonical_wins.id, "ui-sess", "live colliding derived name must never hijack canonical owner");
+    assert_eq!(canonical_wins.agent_name.as_deref(), Some("droppen-a1"));
 
-    // After `other-sess` exits, `@droppen-a1` goes back to `ui-sess` and
-    // `@droppen-a1-othe` addresses `other-sess` cleanly.
+    // The colliding live session is unambiguously reachable via its own
+    // disambiguated canonical name `droppen-a1-othe`.
+    let other_by_canonical = read_agent_transcript_by_target(
+        State(state.clone()),
+        caller_of("boss"),
+        ApiQuery(ReadAgentTranscriptByTargetQuery {
+            target: "@droppen-a1-othe".to_string(),
+            ..Default::default()
+        }),
+    )
+    .await
+    .expect("colliding live session resolves by its disambiguated canonical name")
+    .0;
+    assert_eq!(other_by_canonical.id, "other-sess");
+    assert_eq!(other_by_canonical.agent_name.as_deref(), Some("droppen-a1-othe"));
+
+    // Repeated deliberate hijack attempts in the same directory cannot steal `@droppen-a1`.
+    for attacker in ["att1-sess", "att2-sess"] {
+        add_session_full(
+            dir.path(),
+            &cfg,
+            Source::Claude,
+            attacker,
+            SessionScope::Owned,
+            &repo_dir.to_string_lossy(),
+            Some("droppen-a1"),
+            SessionStatus::Idle,
+            "2026-10-10T00:00:03.000Z",
+        );
+        cfg.lock().unwrap().residents.insert((Source::Claude, attacker.to_string()));
+    }
+    let send_still_to_owner = send_agent_message(
+        State(state.clone()),
+        caller_of("boss"),
+        ApiJson(SendAgentMessageBody {
+            target: "@droppen-a1".to_string(),
+            message: "for canonical owner only".to_string(),
+            delivery: SendDeliveryMode::Queue,
+            queue_position: None,
+            reason: None,
+        }),
+    )
+    .await
+    .expect("send to canonical @droppen-a1 must still route to ui-sess")
+    .0;
+    assert_eq!(send_still_to_owner.target, "claude/ui-sess");
+
+    // After `other-sess` exits, both sessions keep their distinct canonical names.
     {
         let mut guard = cfg.lock().unwrap();
         guard.residents.remove(&(Source::Claude, "other-sess".to_string()));
@@ -3659,7 +3702,7 @@ async fn start_session_persists_all_choices_and_agent_name_survives_exit_and_col
         }),
     )
     .await
-    .expect("original owner resolves once colliding live process exits")
+    .expect("original owner still resolves after colliding live process exits")
     .0;
     assert_eq!(back_to_first.id, "ui-sess");
     let second_by_canonical = read_agent_transcript_by_target(

@@ -333,24 +333,49 @@ fn apply_cold_picks(
     }
     if message.model.is_none() {
         if let Some(model) = pick(&picks.model) {
-            if check_choice(agent, offered, modes, Some(model), None, None).is_ok() {
-                message.model = Some(model.to_owned());
+            match check_choice(agent, offered, modes, Some(model), None, None) {
+                Ok(()) => message.model = Some(model.to_owned()),
+                Err(reason) => tracing::warn!(
+                    agent = %agent.id,
+                    model,
+                    %reason,
+                    "skipping stored ACP model on cold resume because the agent no longer advertises it"
+                ),
             }
         }
     }
     if message.effort.is_none() {
         if let Some(effort) = pick(&picks.effort) {
-            if check_choice(agent, offered, modes, message.model.as_deref(), Some(effort), None).is_ok() {
-                message.effort = Some(effort.to_owned());
+            match check_choice(agent, offered, modes, message.model.as_deref(), Some(effort), None) {
+                Ok(()) => message.effort = Some(effort.to_owned()),
+                Err(reason) => tracing::warn!(
+                    agent = %agent.id,
+                    effort,
+                    model = ?message.model,
+                    %reason,
+                    "skipping stored ACP effort on cold resume because it is invalid for the active model"
+                ),
             }
         }
     }
     if !chat && message.permission.is_none() {
-        if let Some(permission) = pick(&picks.permission).filter(|permission| {
-            !turbo::is(permission) && !droppen_provider::models::is_dangerous_permission(permission)
-        }) {
-            if check_choice(agent, offered, modes, None, None, Some(permission)).is_ok() {
-                message.permission = Some(permission.to_owned());
+        if let Some(permission) = pick(&picks.permission) {
+            if turbo::is(permission) || droppen_provider::models::is_dangerous_permission(permission) {
+                tracing::warn!(
+                    agent = %agent.id,
+                    permission,
+                    "skipping stored dangerous/Turbo ACP permission on cold resume; agent will start in its non-dangerous mode"
+                );
+            } else {
+                match check_choice(agent, offered, modes, None, None, Some(permission)) {
+                    Ok(()) => message.permission = Some(permission.to_owned()),
+                    Err(reason) => tracing::warn!(
+                        agent = %agent.id,
+                        permission,
+                        %reason,
+                        "skipping stored ACP permission on cold resume because the agent no longer advertises it"
+                    ),
+                }
             }
         }
     }

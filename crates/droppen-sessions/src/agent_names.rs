@@ -18,8 +18,8 @@
 //!   receives a deterministic `<base>-<id_prefix>` suffix inside the same SQLite
 //!   write transaction so two sessions never claim identical stable names.
 //! * While a resident is running, its current live `<pid>.json` name is also
-//!   addressable as a live alias and takes precedence over offline stable names
-//!   on collision (`unique live hit > unique stable hit > 409`).
+//!   addressable as a live alias when it does not collide with another
+//!   session's canonical stable name (`unique canonical hit > unique live hit > 409`).
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -187,6 +187,27 @@ pub fn observe_with_seed(paths: &Paths, source: Source, id: &str, name: &str, le
                 }
             }
         }
+        // Also reserve legacy `agent-meta.agentName` values for pre-upgrade
+        // sessions that have not yet been migrated into `SESSION_AGENT_NAMES`
+        // so a new session cannot claim their name and force a 409 or display
+        // name jump when the legacy session later runs.
+        {
+            let mut stmt = tx.prepare("SELECT key, value FROM kv WHERE scope = ?1 AND key != ?2")?;
+            let mut rows = stmt.query((scope::AGENT_META, &key))?;
+            while let Some(row) = rows.next()? {
+                let raw: String = row.get(1)?;
+                if let Ok(meta) = serde_json::from_str::<serde_json::Value>(&raw) {
+                    if let Some(legacy_name) = meta
+                        .get("agentName")
+                        .and_then(serde_json::Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                    {
+                        taken.insert(legacy_name.to_string());
+                    }
+                }
+            }
+        }
 
         let chosen = disambiguate(base, id, &taken);
         let stored = StoredAgentNames { primary: Some(chosen) };
@@ -245,6 +266,37 @@ pub fn forget(paths: &Paths, source: Source, id: &str) {
     }
 }
 
+/// Delete specific persisted agent-name keys (`<source>/<id>`) that the caller
+/// has confirmed are orphaned. Returns how many rows were removed.
+pub fn delete_keys(paths: &Paths, keys: &[String]) -> usize {
+    if keys.is_empty() {
+        return 0;
+    }
+    let store = db(paths);
+    let removed = store
+        .write(|tx| {
+            let mut deleted = 0usize;
+            for key in keys {
+                deleted += tx.execute(
+                    "DELETE FROM kv WHERE scope = ?1 AND key = ?2",
+                    (scope::SESSION_AGENT_NAMES, key),
+                )?;
+            }
+            Ok(deleted)
+        })
+        .unwrap_or_else(|error| {
+            tracing::warn!(%error, "cannot delete orphan agent-name rows");
+            0
+        });
+    if let Ok(mut cache) = OBSERVED.lock() {
+        let db_path = paths.instance_db();
+        for key in keys {
+            cache.remove(&(db_path.clone(), key.clone()));
+        }
+    }
+    removed
+}
+
 /// Remove persisted agent-name rows whose session key (`<source>/<id>`) is not
 /// in `keep` (for sessions whose transcripts no longer exist on disk), leaving
 /// rows for sources absent from `checked_sources` untouched.
@@ -268,31 +320,7 @@ pub fn prune_orphans(paths: &Paths, keep: &HashSet<String>, checked_sources: &Ha
             checked_sources.contains(&source) && !keep.contains(key)
         })
         .collect();
-    if keys.is_empty() {
-        return 0;
-    }
-    let removed = store
-        .write(|tx| {
-            let mut deleted = 0usize;
-            for key in &keys {
-                deleted += tx.execute(
-                    "DELETE FROM kv WHERE scope = ?1 AND key = ?2",
-                    (scope::SESSION_AGENT_NAMES, key),
-                )?;
-            }
-            Ok(deleted)
-        })
-        .unwrap_or_else(|error| {
-            tracing::warn!(%error, "cannot prune orphan agent-name rows");
-            0
-        });
-    if let Ok(mut cache) = OBSERVED.lock() {
-        let db_path = paths.instance_db();
-        for key in &keys {
-            cache.remove(&(db_path.clone(), key.clone()));
-        }
-    }
-    removed
+    delete_keys(paths, &keys)
 }
 
 #[cfg(test)]
@@ -348,6 +376,32 @@ mod tests {
         observe_with_seed(&paths, Source::Claude, "legacy-1", "droppen-99", Some("droppen-a5"));
         let stored = get(&paths, Source::Claude, "legacy-1").expect("stored");
         assert_eq!(stored.primary(), Some("droppen-a5"), "legacy meta name seeds primary");
+    }
+
+    #[test]
+    fn legacy_agent_meta_names_are_reserved_in_taken_set() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let paths = Paths::new(dir.path().to_path_buf());
+
+        // Pre-upgrade session has only `scope::AGENT_META` (`agentName`) and
+        // has not yet been observed into `SESSION_AGENT_NAMES`.
+        db(&paths).kv_set(
+            scope::AGENT_META,
+            "claude/legacy-9999",
+            r#"{"createdBy":"claude/boss","reportTo":"claude/boss","createdAt":"2026-01-01T00:00:00Z","agentName":"droppen-2b"}"#,
+        );
+
+        // A brand-new session arriving with derived name `droppen-2b` must NOT
+        // steal the unobserved legacy session's name.
+        observe(&paths, Source::Claude, "abcd1234-new", "droppen-2b");
+        let new_stored = get(&paths, Source::Claude, "abcd1234-new").expect("new stored");
+        assert_eq!(new_stored.primary(), Some("droppen-2b-abcd"));
+
+        // When the legacy session later runs, it keeps its original display name
+        // without jumping.
+        observe_with_seed(&paths, Source::Claude, "legacy-9999", "droppen-ff", Some("droppen-2b"));
+        let legacy_stored = get(&paths, Source::Claude, "legacy-9999").expect("legacy stored");
+        assert_eq!(legacy_stored.primary(), Some("droppen-2b"));
     }
 
     #[test]

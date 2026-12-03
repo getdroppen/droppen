@@ -276,7 +276,12 @@ impl Driver {
         let Some(picks) = self.runs.host.picks.get() else {
             return;
         };
-        let model = live.model.as_deref().or(live.resolved.as_deref());
+        // Only backfill settings the user/caller explicitly chose on the
+        // command line (`live.model`, `live.effort`, safe `live.permission`).
+        // Never backfill `live.resolved`: a session launched without `--model`
+        // relies on its account's `ANTHROPIC_MODEL` or the CLI default, and
+        // pinning `resolved` would pass the old account's model after rotation.
+        let model = live.model.as_deref();
         let effort = live.effort.as_deref();
         let permission = if live.chat { None } else { live.permission.as_deref() };
         if model.is_none() && effort.is_none() && permission.is_none() {
@@ -324,7 +329,7 @@ impl Driver {
         }
 
         let has_in_flight_slash = !self.replaying && self.ready && self.pending_slash_model.is_some();
-        let (switched_model, learned_initial_resolved) = {
+        let switched_model = {
             let Some(live) = self.live.as_mut() else { return };
             if live.running_name() == Some(model.as_str()) {
                 return;
@@ -337,11 +342,10 @@ impl Driver {
             if has_in_flight_slash {
                 live.model = Some(model.clone());
                 live.resolved = Some(model.clone());
-                (Some(model), false)
+                Some(model)
             } else {
-                let first_resolved = live.resolved.is_none();
                 live.resolved = Some(model);
-                (None, first_resolved)
+                None
             }
         };
         if let Some(model) = switched_model {
@@ -349,8 +353,6 @@ impl Driver {
             if let Some(picks) = self.runs.host.picks.get() {
                 picks.model_switched(Source::Claude, &self.id, &model);
             }
-        } else if learned_initial_resolved {
-            self.backfill_live_picks();
         }
         // On the mirror too, and now: a process asked for no model (an
         // account's `ANTHROPIC_MODEL` chose it) is named here and nowhere

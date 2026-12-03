@@ -129,6 +129,10 @@ pub struct ComposerPrefsStore {
     /// driver callbacks ([`droppen_provider::PermissionPicks`]) persist
     /// synchronously without a fire-and-forget spawn racing the next send.
     write_lock: Arc<Mutex<()>>,
+    /// Session keys (`<source>/<id>`) whose transcripts were already probed
+    /// for safe permission backfill, avoiding repeated tail reads when a
+    /// transcript carries no permission mode.
+    permission_backfill_checked: Arc<Mutex<HashSet<String>>>,
 }
 
 /// The document shape, which is how the rows are read and written: the two
@@ -195,6 +199,7 @@ impl ComposerPrefsStore {
         Self {
             paths,
             write_lock: Arc::new(Mutex::new(())),
+            permission_backfill_checked: Arc::new(Mutex::new(HashSet::new())),
         }
     }
 
@@ -542,6 +547,61 @@ impl ComposerPrefsStore {
         merged
     }
 
+    /// Whether session `key` (`<source>/<id>`) has already had its transcript
+    /// probed for safe permission backfill in this server's lifetime.
+    pub(crate) fn was_permission_backfill_checked(&self, key: &str) -> bool {
+        self.permission_backfill_checked
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains(key)
+    }
+
+    /// Record that session `key` (`<source>/<id>`) has had its transcript
+    /// probed for safe permission backfill (bounded to 4096 entries).
+    pub(crate) fn mark_permission_backfill_checked(&self, key: String) {
+        let mut checked = self
+            .permission_backfill_checked
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if checked.len() >= 4096 {
+            checked.clear();
+        }
+        checked.insert(key);
+    }
+
+    /// All persisted per-session keys (`<source>/<id>`) in `scope::COMPOSER`,
+    /// excluding `defaults`.
+    pub fn session_keys(&self) -> Vec<String> {
+        self.db()
+            .kv_scope(scope::COMPOSER)
+            .into_keys()
+            .filter(|key| key != DEFAULTS_KEY)
+            .collect()
+    }
+
+    /// Delete specific confirmed-orphan per-session keys (`<source>/<id>`) from
+    /// `scope::COMPOSER`, never touching `defaults`. Returns how many rows were
+    /// removed.
+    pub fn delete_keys(&self, keys: &[String]) -> usize {
+        let filtered: Vec<&String> = keys.iter().filter(|k| k.as_str() != DEFAULTS_KEY).collect();
+        if filtered.is_empty() {
+            return 0;
+        }
+        let _guard = self.write_lock.lock().unwrap_or_else(|e| e.into_inner());
+        let db = self.db();
+        db.write(|tx| {
+            let mut deleted = 0usize;
+            for key in &filtered {
+                deleted += tx.execute("DELETE FROM kv WHERE scope = ?1 AND key = ?2", (scope::COMPOSER, key.as_str()))?;
+            }
+            Ok(deleted)
+        })
+        .unwrap_or_else(|error| {
+            tracing::warn!(%error, "cannot delete orphan composer-prefs rows");
+            0
+        })
+    }
+
     /// Remove per-session rows in `scope::COMPOSER` whose key (`<source>/<id>`)
     /// is not in `keep`, for sources in `checked_sources`.
     ///
@@ -551,15 +611,10 @@ impl ComposerPrefsStore {
         if checked_sources.is_empty() {
             return 0;
         }
-        let _guard = self.write_lock.lock().unwrap_or_else(|e| e.into_inner());
-        let db = self.db();
-        let keys: Vec<String> = db
-            .kv_scope(scope::COMPOSER)
-            .into_keys()
+        let keys: Vec<String> = self
+            .session_keys()
+            .into_iter()
             .filter(|key| {
-                if key == DEFAULTS_KEY {
-                    return false;
-                }
                 let Some((src, _)) = key.split_once('/') else {
                     return false;
                 };
@@ -569,20 +624,7 @@ impl ComposerPrefsStore {
                 checked_sources.contains(&source) && !keep.contains(key)
             })
             .collect();
-        if keys.is_empty() {
-            return 0;
-        }
-        db.write(|tx| {
-            let mut deleted = 0usize;
-            for key in &keys {
-                deleted += tx.execute("DELETE FROM kv WHERE scope = ?1 AND key = ?2", (scope::COMPOSER, key))?;
-            }
-            Ok(deleted)
-        })
-        .unwrap_or_else(|error| {
-            tracing::warn!(%error, "cannot prune orphan composer-prefs rows");
-            0
-        })
+        self.delete_keys(&keys)
     }
 
     /// Merge one permission into one row, keeping its pick time and other fields.

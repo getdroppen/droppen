@@ -1477,7 +1477,7 @@ done
         *spy.switched.lock().unwrap(),
         vec![(Source::Claude, SESSION.to_string(), "glm-5".to_string())]
     );
-    // Clean turn also fires M1 live-settings backfill.
+    // Clean turn with explicit `live.model` fires M1 live-settings backfill.
     assert!(
         spy.observed.lock().unwrap().iter().any(|(src, id, m, e, p)| {
             *src == Source::Claude
@@ -1532,4 +1532,86 @@ done
         2,
         "spontaneous init model change without /model must not persist"
     );
+}
+
+/// N4: A session launched without an explicit `--model` (relying on its
+/// account's `ANTHROPIC_MODEL` or the CLI default) learns `live.resolved` from
+/// `system:init`, but MUST NOT backfill that resolved model into
+/// `composer_prefs` so subsequent account rotation does not pass the old
+/// account's model as `--model`.
+#[tokio::test]
+async fn resolved_default_model_is_never_backfilled_on_init_or_turn_end() {
+    #[derive(Default)]
+    struct SpyPicks {
+        observed: Mutex<Vec<(Option<String>, Option<String>, Option<String>)>>,
+    }
+
+    impl droppen_provider::PermissionPicks for SpyPicks {
+        fn fell_back(&self, _source: Source, _id: &str, _permission: &str) {}
+        fn model_switched(&self, _source: Source, _id: &str, _model: &str) {}
+        fn observe_live_settings(
+            &self,
+            _source: Source,
+            _id: &str,
+            _rule: droppen_provider::models::ModelRule,
+            model: Option<&str>,
+            effort: Option<&str>,
+            permission: Option<&str>,
+        ) {
+            self.observed.lock().expect("spy").push((
+                model.map(str::to_owned),
+                effort.map(str::to_owned),
+                permission.map(str::to_owned),
+            ));
+        }
+    }
+
+    let body = r#"
+while IFS= read -r line; do
+  printf '%s\n' "$line" >> "$LOG"
+  printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"ok"}'
+done
+"#;
+    // Launched with NO explicit `--model`, only explicit `effort: high` + `permission: auto`.
+    let asked = Fingerprint {
+        model: None,
+        effort: Some("high".into()),
+        permission: Some("auto".into()),
+        ..Default::default()
+    };
+    let harness = Harness::build(
+        &format!(r#"printf '%s\n' '{{"type":"system","subtype":"init","session_id":"{SESSION}","model":"account-a-default-model"}}'"#),
+        body,
+        Duration::from_secs(3600),
+        Duration::from_secs(3600),
+        Duration::from_millis(120),
+        NEVER_SETTLES,
+        Adoption {
+            live: Some(asked),
+            ..Adoption::default()
+        },
+    )
+    .await;
+    let spy = Arc::new(SpyPicks::default());
+    harness.registry.host.attach_picks(spy.clone());
+    until("initial init", || {
+        harness.state().phase == Phase::Idle && harness.state().model.as_deref() == Some("account-a-default-model")
+    })
+    .await;
+
+    let before = harness.seen().len();
+    harness.send("turn on account default");
+    until("turn finished", || harness.seen().len() > before && harness.state().phase == Phase::Idle).await;
+
+    let observations = spy.observed.lock().unwrap().clone();
+    assert!(!observations.is_empty(), "effort/permission still backfilled");
+    for (model, effort, perm) in &observations {
+        assert_eq!(
+            model.as_deref(),
+            None,
+            "resolved account/CLI default model must NEVER be backfilled as an explicit pick: {observations:?}"
+        );
+        assert_eq!(effort.as_deref(), Some("high"));
+        assert_eq!(perm.as_deref(), Some("auto"));
+    }
 }
