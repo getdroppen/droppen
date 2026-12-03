@@ -257,13 +257,13 @@ pub struct ArchiveCleanup {
     pub cancelled_scheduled_tasks: Vec<String>,
     /// Non-MCP descendant processes (`"pid N: <name>"`, basename only) confirmed
     /// exited after the resident retired (either exited with the CLI or stopped
-    /// by `SIGTERM` after verifying `(pid, pgid, command)`).
+    /// by `SIGTERM` after triple-verifying `(pgid, start_token, command)`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub terminated_children: Vec<String>,
     /// Non-MCP descendant processes (`"pid N: <name>"`, basename only) that were
-    /// still running after the resident exited and `SIGTERM` grace elapsed (or
-    /// could not be signalled because they left the CLI's process group or the
-    /// process table could not be re-read).
+    /// still running after the resident exited and `SIGTERM` grace elapsed, or
+    /// could not be signalled because triple verification failed (PID reuse,
+    /// detached pgid, missing start time, or unreadable process table).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub surviving_children: Vec<String>,
 }
