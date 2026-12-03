@@ -200,6 +200,9 @@ impl Harness {
             // every test here drives a mock socket whose "CLI" is this very
             // process, so the live branch would otherwise wait out the lot.
             retire_wait: Duration::from_millis(100),
+            idle_since: None,
+            was_blocked_by_async_guard: false,
+            last_child_block_pids: None,
         };
         Self {
             driver,
@@ -1569,4 +1572,43 @@ async fn a_named_messages_receipt_follows_it_into_codex_and_out_of_the_queue() {
         .unwrap();
     assert_eq!(rx.await.unwrap(), QueueOutcome::Done);
     assert_eq!(status(&receipts, &second_id), Some(ReceiptStatus::Failed));
+}
+
+#[tokio::test]
+async fn codex_idle_policy_honors_override_prefs_and_pinned_exemption() {
+    let h = Harness::new().await;
+    let runs = &h.driver.runs;
+    let paths = &runs.host.paths;
+
+    runs.set_idle_override(None);
+    assert_eq!(
+        runs.effective_idle_grace("thread-a"),
+        Some(droppen_provider::idle_exit::DEFAULT_IDLE_EXIT)
+    );
+
+    // Override beats DB pref; 0 disables.
+    runs.set_idle_override(Some(Some(Duration::from_millis(250))));
+    assert_eq!(runs.effective_idle_grace("thread-a"), Some(Duration::from_millis(250)));
+
+    // Pinning only exempts when keepPinnedAlive == "on".
+    droppen_sessions::pins::set(paths, Source::Codex, "thread-a", true).expect("pin");
+    assert_eq!(runs.effective_idle_grace("thread-a"), Some(Duration::from_millis(250)));
+    droppen_instance::db::at(paths.config_db())
+        .write(|tx| {
+            tx.execute(
+                "INSERT OR REPLACE INTO kv (scope, key, value) VALUES (?1, ?2, ?3)",
+                (droppen_instance::db::scope::PREFS, "keepPinnedAlive", "on"),
+            )?;
+            Ok(())
+        })
+        .expect("set keepPinnedAlive");
+    assert_eq!(runs.effective_idle_grace("thread-a"), None);
+    assert_eq!(runs.effective_idle_grace("thread-b"), Some(Duration::from_millis(250)));
+
+    // Unpinning restores idle exit immediately.
+    droppen_sessions::pins::set(paths, Source::Codex, "thread-a", false).expect("unpin");
+    assert_eq!(runs.effective_idle_grace("thread-a"), Some(Duration::from_millis(250)));
+
+    // No active subagent threads in an empty home.
+    assert!(!crate::sessions::codex::has_active_subagent_threads(paths, "thread-a").await);
 }

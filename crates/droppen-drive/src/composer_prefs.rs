@@ -449,6 +449,32 @@ impl ComposerPrefsStore {
         Ok(())
     }
 
+    /// Clear any stored permission pick for session `session_id` of `source`
+    /// while preserving its `model`, `effort`, and `updatedAt` (or removing the
+    /// row if no fields remain). Never touches source defaults.
+    pub fn clear_permission_sync(&self, source: Source, session_id: &str) {
+        let _guard = self.write_lock.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(mut existing) = self.session(source, session_id) else {
+            return;
+        };
+        if existing.permission.0.is_none() {
+            return;
+        }
+        existing.permission = Optional(None);
+        let key = local_key(source, session_id);
+        if existing.model.0.is_none() && existing.effort.0.is_none() {
+            let _ = self.db().write(|tx| {
+                tx.execute(
+                    "DELETE FROM kv WHERE scope = ?1 AND key = ?2",
+                    (scope::COMPOSER, &key),
+                )?;
+                Ok(())
+            });
+        } else {
+            write_row(&self.db(), &key, &existing);
+        }
+    }
+
     /// Update a session's stored model after a CLI-confirmed in-session switch
     /// (such as Claude Code's `/model` command), preserving effort, permission
     /// and pick timestamp without touching source defaults.
@@ -1207,5 +1233,9 @@ impl droppen_provider::PermissionPicks for ComposerPrefsStore {
         permission: Option<&str>,
     ) {
         let _ = self.backfill_missing_sync(source, rule, id, model, effort, permission);
+    }
+
+    fn clear_permission(&self, source: Source, id: &str) {
+        self.clear_permission_sync(source, id);
     }
 }

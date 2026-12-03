@@ -4186,6 +4186,14 @@ export interface components {
          */
         ItemKind: "text" | "thinking" | "tool_use" | "tool_result" | "compact" | "command";
         /**
+         * @description Whether pinned sessions are exempt from automatic idle exit.
+         *
+         *     Opt-in: off by default so pinned sessions still release resident memory once
+         *     idle unless the user explicitly asks to keep them warm.
+         * @enum {string}
+         */
+        KeepPinnedAlive: "off" | "on";
+        /**
          * @description UI language.
          * @enum {string}
          */
@@ -4887,6 +4895,16 @@ export interface components {
             diagrams?: components["schemas"]["DiagramStyle"];
             /** @description UI scale. */
             fontSize: components["schemas"]["FontSize"];
+            /**
+             * @description Seconds an idle agent process stays warm after a turn before exiting
+             *     gracefully; `0` disables automatic idle exit. Defaults to `60`.
+             */
+            idleExitSeconds?: number;
+            /**
+             * @description Whether pinned sessions are exempt from automatic idle exit; defaults
+             *     to `off`.
+             */
+            keepPinnedAlive?: components["schemas"]["KeepPinnedAlive"];
             /** @description UI language; `auto` follows the browser locale. */
             language: components["schemas"]["Language"];
             /** @description How LaTeX math in a message renders; a body without it means `rendered`. */

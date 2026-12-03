@@ -257,6 +257,53 @@ export function PreferencesSection() {
           <LoadingValue />
         )}
       </SettingRow>
+      <SettingRow
+        className="mt-3"
+        label={t("idle agent exit")}
+        hint={t("stop idle agent processes after a turn · resumes on next message")}
+      >
+        {prefs ? (() => {
+          const idleSeconds = prefs.idleExitSeconds ?? 60;
+          const presets = [
+            { value: "0", label: t("keep running") },
+            { value: "30", label: t("30 seconds") },
+            { value: "60", label: t("60 seconds") },
+            { value: "300", label: t("5 minutes") },
+            { value: "900", label: t("15 minutes") },
+            { value: "1800", label: t("30 minutes") },
+          ];
+          const valueStr = String(idleSeconds);
+          const options = presets.some((o) => o.value === valueStr)
+            ? presets
+            : [...presets, { value: valueStr, label: `${idleSeconds}s` }];
+          return (
+            <SelectField
+              aria-label={t("idle agent exit")}
+              value={valueStr}
+              options={options}
+              onValueChange={(v) => save.mutate({ ...prefs, idleExitSeconds: Number(v) })}
+            />
+          );
+        })() : (
+          <LoadingValue />
+        )}
+      </SettingRow>
+      <SettingRow
+        className="mt-3"
+        label={t("keep pinned sessions warm")}
+        hint={t("skip automatic idle exit for pinned sessions")}
+      >
+        {prefs ? (
+          <SettingSwitch
+            on={prefs.keepPinnedAlive === "on"}
+            disabled={save.isPending || (prefs.idleExitSeconds ?? 60) === 0}
+            label={prefs.keepPinnedAlive === "on" ? t("enabled") : t("disabled")}
+            onChange={(on) => save.mutate({ ...prefs, keepPinnedAlive: on ? "on" : "off" })}
+          />
+        ) : (
+          <LoadingValue />
+        )}
+      </SettingRow>
     </SettingsSection>
   );
 }

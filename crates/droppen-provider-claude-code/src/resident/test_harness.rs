@@ -141,7 +141,7 @@ pub(super) fn registry_with_retire_opts(
     let claude = Arc::new(ClaudeCodeRuns {
         residents: Mutex::new(HashMap::new()),
         stall_after: stall,
-        resident_idle,
+        resident_idle_override: Some(resident_idle),
         close_grace,
         retire_term_grace,
         stale_archived_after,

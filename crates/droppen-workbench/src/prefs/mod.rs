@@ -180,8 +180,32 @@ impl ArchivedRetention {
     }
 }
 
+/// Default post-turn idle grace period in seconds before a resident CLI exits.
+pub const DEFAULT_IDLE_EXIT_SECONDS: u32 = 60;
+
+/// Maximum configurable post-turn idle grace period in seconds (24 hours).
+pub const MAX_IDLE_EXIT_SECONDS: u32 = 86_400;
+
+fn default_idle_exit_seconds() -> u32 {
+    DEFAULT_IDLE_EXIT_SECONDS
+}
+
+/// Whether pinned sessions are exempt from automatic idle exit.
+///
+/// Opt-in: off by default so pinned sessions still release resident memory once
+/// idle unless the user explicitly asks to keep them warm.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, Schematic)]
+#[serde(rename_all = "lowercase")]
+pub enum KeepPinnedAlive {
+    /// Pinned sessions retire after the normal idle grace period.
+    #[default]
+    Off,
+    /// Pinned sessions stay resident while idle instead of auto-exiting.
+    On,
+}
+
 /// The stored UI preferences.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, Schematic)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schematic)]
 #[serde(rename_all = "camelCase")]
 pub struct Prefs {
     /// How the session list is grouped.
@@ -216,6 +240,32 @@ pub struct Prefs {
     // before the setting means, since nothing deleted archived data then.
     #[serde(default)]
     pub archived_retention: ArchivedRetention,
+    /// Seconds an idle agent process stays warm after a turn before exiting
+    /// gracefully; `0` disables automatic idle exit. Defaults to `60`.
+    #[serde(default = "default_idle_exit_seconds")]
+    pub idle_exit_seconds: u32,
+    /// Whether pinned sessions are exempt from automatic idle exit; defaults
+    /// to `off`.
+    #[serde(default)]
+    pub keep_pinned_alive: KeepPinnedAlive,
+}
+
+impl Default for Prefs {
+    fn default() -> Self {
+        Self {
+            session_grouping: SessionGrouping::default(),
+            composer_send: ComposerSend::default(),
+            font_size: FontSize::default(),
+            language: Language::default(),
+            transcript_style: TranscriptStyle::default(),
+            math: MathStyle::default(),
+            diagrams: DiagramStyle::default(),
+            subagent_tree: SubagentTree::default(),
+            archived_retention: ArchivedRetention::default(),
+            idle_exit_seconds: DEFAULT_IDLE_EXIT_SECONDS,
+            keep_pinned_alive: KeepPinnedAlive::default(),
+        }
+    }
 }
 
 /// Reading a parsed preferences object.
@@ -241,6 +291,15 @@ impl PrefsValueExt for Value {
     }
 
     fn prefs_from_value(&self) -> Prefs {
+        let idle_exit_seconds = self
+            .get("idleExitSeconds")
+            .and_then(|value| match value {
+                Value::Number(n) => n.as_u64().and_then(|v| u32::try_from(v).ok()),
+                Value::String(s) => s.trim().parse::<u32>().ok(),
+                _ => None,
+            })
+            .filter(|&secs| secs <= MAX_IDLE_EXIT_SECONDS)
+            .unwrap_or(DEFAULT_IDLE_EXIT_SECONDS);
         Prefs {
             session_grouping: self.prefs_field("sessionGrouping"),
             composer_send: self.prefs_field("composerSend"),
@@ -251,6 +310,8 @@ impl PrefsValueExt for Value {
             diagrams: self.prefs_field("diagrams"),
             subagent_tree: self.prefs_field("subagentTree"),
             archived_retention: self.prefs_field("archivedRetention"),
+            idle_exit_seconds,
+            keep_pinned_alive: self.prefs_field("keepPinnedAlive"),
         }
     }
 }
@@ -286,14 +347,18 @@ impl PrefsStore {
     fn store(&self) -> std::sync::Arc<droppen_instance::db::Db> {
         let db = droppen_instance::db::at(&self.db);
         db.import_once(scope::PREFS, || {
-            // Only string values cross: a field of the wrong JSON type would read
-            // as its default anyway, and importing it would put a value in the
-            // table that nothing can ever parse.
+            // Only string and integer values cross: a field of the wrong JSON
+            // type would read as its default anyway, and importing it would put
+            // a value in the table that nothing can ever parse.
             let Value::Object(map) = self.parse_file() else {
                 return Vec::new();
             };
             map.into_iter()
-                .filter_map(|(key, value)| Some((key, value.as_str()?.to_string())))
+                .filter_map(|(key, value)| match value {
+                    Value::String(s) => Some((key, s)),
+                    Value::Number(n) => Some((key, n.to_string())),
+                    _ => None,
+                })
                 .collect()
         });
         db
@@ -341,7 +406,11 @@ impl PrefsStore {
             .as_object()
             .into_iter()
             .flatten()
-            .filter_map(|(key, value)| Some((key.clone(), value.as_str()?.to_string())))
+            .filter_map(|(key, value)| match value {
+                Value::String(s) => Some((key.clone(), s.clone())),
+                Value::Number(n) => Some((key.clone(), n.to_string())),
+                _ => None,
+            })
             .collect();
         // Replaced whole rather than upserted field by field, because that is
         // what this route means: the client PUTs the entire object, and a
@@ -371,6 +440,11 @@ pub async fn get_prefs(State(state): State<PrefsState>) -> Json<Prefs> {
 /// Persist the UI preferences and hand them straight back.
 #[api(id = "put_prefs", group = "prefs", summary = "Update UI preferences", responses(200 = "Updated preferences"), drop_default)]
 pub async fn put_prefs(State(state): State<PrefsState>, ApiJson(prefs): ApiJson<Prefs>) -> Result<Json<Prefs>, ApiError> {
+    if prefs.idle_exit_seconds > MAX_IDLE_EXIT_SECONDS {
+        return Err(ApiError::bad_request(format!(
+            "idleExitSeconds must be at most {MAX_IDLE_EXIT_SECONDS}"
+        )));
+    }
     let store = PrefsStore::of(&state.paths);
     let before = store.read().await;
     store.write(&prefs)
@@ -428,6 +502,8 @@ mod tests {
         assert_eq!(prefs.diagrams, DiagramStyle::Rendered, "and so are diagrams drawn");
         assert_eq!(prefs.subagent_tree, SubagentTree::Off, "opt-in");
         assert_eq!(prefs.archived_retention, ArchivedRetention::Never, "nothing is deleted until asked");
+        assert_eq!(prefs.idle_exit_seconds, DEFAULT_IDLE_EXIT_SECONDS);
+        assert_eq!(prefs.keep_pinned_alive, KeepPinnedAlive::Off);
     }
 
     #[test]
@@ -442,10 +518,14 @@ mod tests {
             "diagrams": "source",
             "subagentTree": "on",
             "archivedRetention": "7d",
+            "idleExitSeconds": 300,
+            "keepPinnedAlive": "on",
         });
         let prefs = (raw).prefs_from_value();
         assert_eq!(prefs.subagent_tree, SubagentTree::On);
         assert_eq!(prefs.archived_retention, ArchivedRetention::Day7);
+        assert_eq!(prefs.idle_exit_seconds, 300);
+        assert_eq!(prefs.keep_pinned_alive, KeepPinnedAlive::On);
         assert_eq!(prefs.session_grouping, SessionGrouping::Directory);
         assert_eq!(prefs.composer_send, ComposerSend::Modifier);
         assert_eq!(prefs.font_size, FontSize::Xlarge);
@@ -496,6 +576,8 @@ mod tests {
             diagrams: DiagramStyle::Source,
             subagent_tree: SubagentTree::On,
             archived_retention: ArchivedRetention::Day7,
+            idle_exit_seconds: 120,
+            keep_pinned_alive: KeepPinnedAlive::On,
         };
         let encoded = serde_json::to_value(&prefs).expect("encode");
         assert_eq!(encoded["subagentTree"], "on", "a string, which is what the store keeps");
@@ -507,6 +589,8 @@ mod tests {
         assert_eq!(encoded["math"], "source");
         assert_eq!(encoded["diagrams"], "source");
         assert_eq!(encoded["archivedRetention"], "7d", "a window is its short wire spelling");
+        assert_eq!(encoded["idleExitSeconds"], 120);
+        assert_eq!(encoded["keepPinnedAlive"], "on");
     }
 
     #[test]
@@ -572,6 +656,8 @@ mod tests {
             diagrams: DiagramStyle::Source,
             subagent_tree: SubagentTree::On,
             archived_retention: ArchivedRetention::Day7,
+            idle_exit_seconds: 0,
+            keep_pinned_alive: KeepPinnedAlive::On,
         }
     }
 
@@ -658,8 +744,17 @@ mod tests {
             "a window keeps its short spelling"
         );
         assert_eq!(
+            reopened.kv_scope(scope::PREFS).get("idleExitSeconds").map(String::as_str),
+            Some("0"),
+            "idle exit seconds stored as its decimal spelling"
+        );
+        assert_eq!(
+            reopened.kv_scope(scope::PREFS).get("keepPinnedAlive").map(String::as_str),
+            Some("on"),
+        );
+        assert_eq!(
             reopened.kv_scope(scope::PREFS).len(),
-            9,
+            11,
             "one row per field, and the row is the wire spelling"
         );
     }

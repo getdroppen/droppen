@@ -21,9 +21,11 @@ use droppen_base::time::iso8601;
 use gotcha::Schematic;
 
 pub mod chat_attachments;
+pub mod children;
 pub mod common;
 pub mod drafts;
 pub mod gate;
+pub mod idle_exit;
 pub mod models;
 pub mod permissions;
 pub mod questions;
@@ -765,6 +767,11 @@ pub trait PermissionPicks: Send + Sync {
         _permission: Option<&str>,
     ) {
     }
+
+    /// Clear any persisted permission pick for session `id` of `source` (for
+    /// example when an ACP session is archived so Turbo is never restored
+    /// after unarchiving). Model and effort picks are preserved.
+    fn clear_permission(&self, _source: Source, _id: &str) {}
 }
 
 /// The alerts a run raises for the user's phone. The alert channels sit above

@@ -27,8 +27,6 @@ use droppen_sessions::delivery::{PermissionOption, PermissionOptionKind, Permiss
 use droppen_sessions::{Injection, InjectionRunState, Source};
 use droppen_base::time::iso8601;
 
-/// How long an agent process with nothing to do is kept.
-pub(super) const IDLE_EXIT: Duration = Duration::from_secs(30 * 60);
 /// How much of the agent's stderr is kept for the message a failure is
 /// reported with.
 const STDERR_TAIL: usize = 4 * 1024;
@@ -195,6 +193,12 @@ impl Delivery {
         self.reply
             .await
             .map_err(|_| InjectError::message(format!("{name} exited before it took the message")))
+    }
+
+    /// Raw receiver await so [`super::AcpRuns::acp_send`] can retry transparently
+    /// if a warm driver retired cleanly on idle before receiving this message.
+    pub(super) async fn taken_raw(self) -> Result<Sent, oneshot::error::RecvError> {
+        self.reply.await
     }
 }
 
@@ -513,6 +517,11 @@ pub(super) struct Process(Child);
 impl Process {
     pub(super) fn new(child: Child) -> Self {
         Self(child)
+    }
+
+    /// The OS process id of the agent process while it is alive.
+    pub(super) fn pid(&self) -> Option<u32> {
+        self.0.id()
     }
 
     /// Wait up to `grace` for it to exit on its own, then [`Process::kill`] it
@@ -846,6 +855,11 @@ pub(super) struct Driver {
     pub(super) workdir: PathBuf,
     /// What the session's picks say of Turbo; its handle's, shared.
     pub(super) word: Arc<Mutex<TurboWord>>,
+    /// Whether an async idle guard (running terminal or non-MCP child) recently
+    /// blocked retirement, so a full grace period runs once it clears.
+    pub(super) was_blocked_by_async_guard: bool,
+    /// Sorted PIDs of non-MCP children that last logged an idle-exit deferral.
+    pub(super) last_child_block_pids: Option<Vec<u32>>,
 }
 
 impl Driver {
@@ -862,14 +876,124 @@ impl Driver {
             && self.pending_permissions.is_empty()
     }
 
-    /// Take this driver's handle out of the runs' map, if it is still
-    /// the one there.
-    fn leave(&self) {
+    /// Atomically remove this driver's handle from `acp_servers` and close its
+    /// inbox ONLY if nothing is in flight or queued. Returns `false` if a
+    /// concurrent send arrived first.
+    fn leave_if_idle(&mut self) -> bool {
         let key = self.runs.host.key_of(Source::Acp, &self.id);
         let mut servers = self.runs.acp_servers.lock().unwrap();
+        if !self.idle() || !self.rx.is_empty() {
+            return false;
+        }
         if servers.get(&key).is_some_and(|handle| handle.shares(&self.shared)) {
             servers.remove(&key);
         }
+        self.rx.close();
+        true
+    }
+
+    /// Next wakeup time for the post-turn idle-exit timer, respecting
+    /// `DROPPEN_RESIDENT_IDLE_MS`, live `scope::PREFS`, and `keepPinnedAlive`.
+    fn next_idle_deadline(&self, idle_since: Instant) -> Option<tokio::time::Instant> {
+        if !self.idle() || self.state.preparing || self.wants_turbo() != self.state.turbo {
+            return None;
+        }
+        let now = Instant::now();
+        if let Some(after) = self.runs.effective_idle_grace(&self.id) {
+            let target = idle_since + after;
+            let wake = if self.runs.idle_override().is_none() {
+                target.min(now + droppen_provider::idle_exit::LIVE_POLICY_POLL)
+            } else {
+                target
+            };
+            return Some(tokio::time::Instant::from_std(wake));
+        }
+        if self.runs.idle_override() != Some(None) {
+            return Some(tokio::time::Instant::from_std(
+                now + droppen_provider::idle_exit::LIVE_POLICY_POLL,
+            ));
+        }
+        None
+    }
+
+    /// Check whether this idle ACP agent may retire now; if so, remove its
+    /// handle atomically, notify status tracking (`Alerts::retired`), shut
+    /// down gracefully without clearing Turbo, and return `true`.
+    async fn try_idle_exit(&mut self, idle_since: &mut Instant) -> bool {
+        if !self.idle() || self.state.preparing || self.wants_turbo() != self.state.turbo {
+            return false;
+        }
+        let Some(after) = self.runs.effective_idle_grace(&self.id) else {
+            return false;
+        };
+        if idle_since.elapsed() < after {
+            return false;
+        }
+        if self.client.has_running_terminals() {
+            self.was_blocked_by_async_guard = true;
+            *idle_since = Instant::now();
+            return false;
+        }
+        let pid = self.process.pid().unwrap_or(0);
+        let json_files = vec![self.workdir.join(".mcp.json")];
+        match droppen_provider::children::list_non_mcp_descendants(
+            &self.runs.process_cache,
+            pid,
+            json_files,
+            &[],
+        )
+        .await
+        {
+            Ok(list) if list.is_empty() => {
+                self.last_child_block_pids = None;
+            }
+            Ok(list) => {
+                let pids: Vec<u32> = list.iter().map(|c| c.pid).collect();
+                if self.last_child_block_pids.as_deref() != Some(pids.as_slice()) {
+                    self.last_child_block_pids = Some(pids);
+                    let summary = list
+                        .iter()
+                        .map(|c| c.safe_label())
+                        .collect::<Vec<_>>()
+                        .join("; ");
+                    tracing::info!(
+                        session = %self.id,
+                        agent = %self.agent.id,
+                        children = %summary,
+                        "keeping idle ACP agent alive because non-MCP child processes are running"
+                    );
+                }
+                self.was_blocked_by_async_guard = true;
+                *idle_since = Instant::now();
+                return false;
+            }
+            Err(()) => {
+                // Fail closed when the process table cannot be read.
+                self.was_blocked_by_async_guard = true;
+                *idle_since = Instant::now();
+                return false;
+            }
+        }
+        if self.was_blocked_by_async_guard {
+            self.was_blocked_by_async_guard = false;
+            *idle_since = Instant::now();
+            return false;
+        }
+        if !self.leave_if_idle() {
+            return false;
+        }
+        tracing::info!(
+            session = %self.id,
+            agent = %self.agent.id,
+            idle_for = ?idle_since.elapsed(),
+            "retiring an idle ACP agent"
+        );
+        if let Some(alerts) = self.runs.host.alerts.get() {
+            alerts.retired(Source::Acp, &self.id);
+        }
+        self.exit_idle().await;
+        self.runs.host.announce(Source::Acp, &self.id);
+        true
     }
 
     pub(super) async fn run(mut self) {
@@ -896,6 +1020,7 @@ impl Driver {
                     self.died(&error.to_string()).await;
                     return;
                 }
+                idle_since = Instant::now();
                 if self.retire.load(Ordering::Acquire) && !leaving {
                     break;
                 }
@@ -911,11 +1036,14 @@ impl Driver {
                         self.died(&error.to_string()).await;
                         return;
                     }
+                    idle_since = Instant::now();
                 }
             }
-            let idle_deadline = idle_since + IDLE_EXIT;
+            let idle_deadline = self.next_idle_deadline(idle_since);
             let interrupt_deadline = self.interrupt_since.map(|at| at + self.runs.host.interrupt_step);
+            let mut reset_idle = true;
             tokio::select! {
+                biased;
                 event = self.conn.events.recv() => match event {
                     Some(Event::Update(notification)) => {
                         if notification.session_id == self.agent_session {
@@ -968,12 +1096,15 @@ impl Driver {
                         return;
                     }
                 },
-                _ = tokio::time::sleep_until(idle_deadline.into()), if self.idle() => {
-                    // Gone from the map first, so the next message starts a new
-                    // process instead of finding this one on its way out.
-                    self.leave();
-                    self.exit().await;
-                    return;
+                _ = async {
+                    if let Some(deadline) = idle_deadline {
+                        tokio::time::sleep_until(deadline).await;
+                    }
+                }, if idle_deadline.is_some() => {
+                    if self.try_idle_exit(&mut idle_since).await {
+                        return;
+                    }
+                    reset_idle = false;
                 }
                 _ = async {
                     if let Some(deadline) = interrupt_deadline {
@@ -984,7 +1115,9 @@ impl Driver {
                     return;
                 }
             }
-            idle_since = Instant::now();
+            if reset_idle {
+                idle_since = Instant::now();
+            }
         }
     }
 
@@ -1433,10 +1566,22 @@ impl Driver {
     }
 
     /// End the process politely: an ACP agent over stdio exits when its input
-    /// closes.
+    /// closes. Used for explicit stops (archive / agent reconfiguration), where
+    /// Turbo is recorded as turned off.
     async fn exit(&mut self) {
         self.cancel_permissions();
         self.turbo_gone().await;
+        self.rx.close();
+        self.client.kill_all();
+        self.conn.close().await;
+        self.process.end(Duration::from_secs(10)).await;
+    }
+
+    /// End the process politely on idle exit: preserves Turbo in the transcript
+    /// (`config.permission = "turbo"`) so the UI remains consistent while
+    /// offline and the next message seamlessly cold-resumes in Turbo.
+    async fn exit_idle(&mut self) {
+        self.cancel_permissions();
         self.rx.close();
         self.client.kill_all();
         self.conn.close().await;

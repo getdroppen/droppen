@@ -27,11 +27,18 @@ pub(super) struct Driver {
     pub(super) starting: Arc<Mutex<Option<String>>>,
     pub(super) archive_reply: Option<oneshot::Sender<Result<(), InjectError>>>,
     pub(super) archive_since: Instant,
-    /// Set by [`Cmd::Retire`]: leave the loop without reporting a death.
+    /// Set by [`Cmd::Retire`] or idle retirement: leave the loop without reporting a death.
     pub(super) retiring: bool,
     /// How long [`Cmd::Retire`] waits for the CLI to exit; a field rather than
     /// the constant so a test can drive the timeout in milliseconds.
     pub(super) retire_wait: Duration,
+    /// When the Codex session became idle with no turn, queue, or pending RPC.
+    pub(super) idle_since: Option<Instant>,
+    /// Whether an async idle guard (subagent thread or non-MCP child) recently
+    /// blocked retirement, so a full grace period runs once it clears.
+    pub(super) was_blocked_by_async_guard: bool,
+    /// Sorted PIDs of non-MCP children that last logged an idle-exit deferral.
+    pub(super) last_child_block_pids: Option<Vec<u32>>,
 }
 
 impl Driver {
@@ -144,13 +151,25 @@ impl Driver {
             return;
         }
         let mut tick = tokio::time::interval(Duration::from_secs(1));
+        self.refresh_idle_clock();
         loop {
+            let idle_deadline = self.next_idle_deadline();
             let outcome = tokio::select! {
+                biased;
                 output = self.link.recv() => match output {
                     Some(output) => self.output(output).await,
                     None => Err(InjectError::message("Codex App Server disconnected; undelivered messages remain in the session journal")),
                 },
                 cmd = self.rx.recv() => match cmd { Some(cmd) => self.command(cmd).await, None => break },
+                _ = async {
+                    match idle_deadline {
+                        Some(at) => tokio::time::sleep_until(at).await,
+                        None => std::future::pending::<()>().await,
+                    }
+                } => {
+                    self.idle_shutdown().await;
+                    Ok(())
+                }
                 _ = tick.tick() => self.tick().await,
             };
             if let Err(error) = outcome {
@@ -209,7 +228,189 @@ impl Driver {
                     self.checkpoint();
                 }
             }
+            self.refresh_idle_clock();
         }
+    }
+
+    /// Whether any synchronous driver state currently prevents idle exit.
+    fn is_busy_for_idle(&self) -> bool {
+        self.retiring
+            || self.state.archived
+            || self.state.archive_request.is_some()
+            || self.state.active.is_some()
+            || !self.state.queue.is_empty()
+            || !self.replies.is_empty()
+            || self.link.at() < self.link.total()
+            || self.starting.lock().unwrap().is_some()
+    }
+
+    /// Keep `idle_since` aligned with the driver's synchronous busy state.
+    fn refresh_idle_clock(&mut self) {
+        if self.is_busy_for_idle() {
+            self.idle_since = None;
+        } else if self.idle_since.is_none() && self.runs.idle_override() != Some(None) {
+            self.idle_since = Some(Instant::now());
+        }
+    }
+
+    /// Next wakeup time for the idle-exit timer (`None` when busy or hard-disabled).
+    fn next_idle_deadline(&self) -> Option<tokio::time::Instant> {
+        if self.is_busy_for_idle() {
+            return None;
+        }
+        let since = self.idle_since?;
+        let now = Instant::now();
+        if let Some(after) = self.runs.effective_idle_grace(&self.record.session_id) {
+            let target = since + after;
+            let wake = if self.runs.idle_override().is_none() {
+                target.min(now + droppen_provider::idle_exit::LIVE_POLICY_POLL)
+            } else {
+                target
+            };
+            return Some(tokio::time::Instant::from_std(wake));
+        }
+        if self.runs.idle_override() != Some(None) {
+            return Some(tokio::time::Instant::from_std(
+                now + droppen_provider::idle_exit::LIVE_POLICY_POLL,
+            ));
+        }
+        None
+    }
+
+    /// Gracefully retire an idle Codex app-server after its configured grace
+    /// period, unless active subagent threads or non-MCP descendant processes
+    /// are still running.
+    async fn idle_shutdown(&mut self) {
+        if self.is_busy_for_idle() {
+            self.idle_since = None;
+            return;
+        }
+        let Some(after) = self.runs.effective_idle_grace(&self.record.session_id) else {
+            return;
+        };
+        let since = *self.idle_since.get_or_insert_with(Instant::now);
+        if since.elapsed() < after {
+            return;
+        }
+        if crate::sessions::codex::has_active_subagent_threads(&self.runs.host.paths, &self.record.session_id).await {
+            self.was_blocked_by_async_guard = true;
+            self.idle_since = Some(Instant::now());
+            return;
+        }
+        let codex_toml = crate::sessions::codex::CodexHome::of(&self.runs.host.paths).config();
+        let extra_specs = tokio::task::spawn_blocking(move || {
+            droppen_provider::children::collect_mcp_specs_from_codex_toml(&codex_toml)
+        })
+        .await
+        .unwrap_or_default();
+        let mut json_files = Vec::new();
+        if let Some(cwd) = self.record.cwd.as_deref() {
+            json_files.push(Path::new(cwd).join(".mcp.json"));
+        }
+        match droppen_provider::children::list_non_mcp_descendants(
+            &self.runs.process_cache,
+            self.record.cli_pid,
+            json_files,
+            &extra_specs,
+        )
+        .await
+        {
+            Ok(list) if list.is_empty() => {
+                self.last_child_block_pids = None;
+            }
+            Ok(list) => {
+                let pids: Vec<u32> = list.iter().map(|c| c.pid).collect();
+                if self.last_child_block_pids.as_deref() != Some(pids.as_slice()) {
+                    self.last_child_block_pids = Some(pids);
+                    let summary = list
+                        .iter()
+                        .map(|c| c.safe_label())
+                        .collect::<Vec<_>>()
+                        .join("; ");
+                    tracing::info!(
+                        session = %self.record.session_id,
+                        children = %summary,
+                        "keeping idle codex app-server alive because non-MCP child processes are running"
+                    );
+                }
+                self.was_blocked_by_async_guard = true;
+                self.idle_since = Some(Instant::now());
+                return;
+            }
+            Err(()) => {
+                // Fail closed when the process table cannot be read.
+                self.was_blocked_by_async_guard = true;
+                self.idle_since = Some(Instant::now());
+                return;
+            }
+        }
+        if self.was_blocked_by_async_guard {
+            self.was_blocked_by_async_guard = false;
+            self.idle_since = Some(Instant::now());
+            return;
+        }
+        // If a command arrived while awaiting probes, keep the warm process.
+        if !self.rx.is_empty() {
+            return;
+        }
+        tracing::info!(
+            session = %self.record.session_id,
+            idle_for = ?since.elapsed(),
+            "retiring an idle codex app-server"
+        );
+        if tokio::time::timeout(self.runs.close_grace, self.link.close_stdin()).await.is_err() {
+            tracing::warn!(
+                session = %self.record.session_id,
+                pid = self.record.cli_pid,
+                "idle codex app-server did not accept stdin EOF; escalating to SIGTERM"
+            );
+        }
+        let close_deadline = Instant::now() + self.runs.close_grace;
+        while procs::is_same_process(self.record.cli_pid, self.record.pid_token.as_deref())
+            && Instant::now() < close_deadline
+        {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        if procs::is_same_process(self.record.cli_pid, self.record.pid_token.as_deref()) {
+            self.link.kill_claude(libc::SIGTERM);
+            let term_deadline = Instant::now() + self.runs.retire_term_grace;
+            while procs::is_same_process(self.record.cli_pid, self.record.pid_token.as_deref())
+                && Instant::now() < term_deadline
+            {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        }
+        if procs::is_same_process(self.record.cli_pid, self.record.pid_token.as_deref()) {
+            tracing::warn!(
+                session = %self.record.session_id,
+                pid = self.record.cli_pid,
+                "idle codex app-server ignored SIGTERM (never sending SIGKILL); keeping claim until it exits"
+            );
+            self.idle_since = Some(Instant::now());
+            return;
+        }
+        self.retiring = true;
+        if let Some(alerts) = self.runs.host.alerts.get() {
+            alerts.retired(Source::Codex, &self.record.session_id);
+        }
+        self.runs.host.journal.remove(&self.record.run_id);
+        self.runs.host.withdraw_run(Source::Codex, &self.record.session_id);
+        self.runs.remove_mcp_config(self.record.shim.as_deref());
+        // Release lease BEFORE removing the handle and closing `rx` so any
+        // racing send that retries sees zero ClaimError::Busy window.
+        self.lease.release();
+        {
+            let mut servers = self.runs.codex_servers.lock().unwrap();
+            if servers
+                .get(&self.record.session_id)
+                .is_some_and(|handle| Arc::ptr_eq(&handle.shared, &self.shared))
+            {
+                servers.remove(&self.record.session_id);
+            }
+            self.rx.close();
+        }
+        while let Ok(_cmd) = self.rx.try_recv() {}
+        self.runs.host.announce(Source::Codex, &self.record.session_id);
     }
 
     pub(super) async fn command(&mut self, cmd: Cmd) -> Result<(), InjectError> {

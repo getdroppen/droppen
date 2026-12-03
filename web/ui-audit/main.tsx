@@ -196,6 +196,23 @@ function SettingsFixture() {
             onValueChange={() => undefined}
           />
         </Row>
+        <Row id="idle-agent-exit" label="Idle agent exit" hint="Stop idle agent processes after a turn · resumes on next message">
+          <SelectField
+            value="60"
+            options={[
+              { value: "0", label: "Keep running" },
+              { value: "30", label: "30 seconds" },
+              { value: "60", label: "60 seconds" },
+              { value: "300", label: "5 minutes" },
+              { value: "900", label: "15 minutes" },
+              { value: "1800", label: "30 minutes" },
+            ]}
+            onValueChange={() => undefined}
+          />
+        </Row>
+        <Row id="keep-pinned-warm" label="Keep pinned sessions warm" hint="Skip automatic idle exit for pinned sessions">
+          <Switch on={false} label="Disabled" onChange={() => undefined} className="font-sans-text text-xs font-medium" />
+        </Row>
       </SettingsSection>
     </div>
   );

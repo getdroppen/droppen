@@ -640,9 +640,20 @@ impl Driver {
     pub(super) fn refresh_idle_clock(&mut self) {
         if self.retiring || self.is_busy_for_idle() || self.scheduled.has_active(Instant::now()) {
             self.idle_since = None;
-        } else if self.idle_since.is_none() && self.runs.resident_idle.is_some() {
+        } else if self.idle_since.is_none() && self.runs.resident_idle_override != Some(None) {
             self.idle_since = Some(Instant::now());
         }
+    }
+
+    /// Effective post-turn idle grace for this session right now, honoring
+    /// `DROPPEN_RESIDENT_IDLE_MS`, live `scope::PREFS`, and `keepPinnedAlive`.
+    fn effective_idle_grace(&self) -> Option<Duration> {
+        droppen_provider::idle_exit::effective_grace(
+            &self.runs.host.paths,
+            self.runs.resident_idle_override,
+            Source::Claude,
+            &self.id,
+        )
     }
 
     /// Whether any non-async driver state currently blocks idle retirement.
@@ -673,9 +684,23 @@ impl Driver {
                 .next_expiry(now)
                 .map(|at| (tokio::time::Instant::from_std(at), DeadlineKind::ScheduledExpiry));
         }
-        let after = self.runs.resident_idle?;
         let since = self.idle_since?;
-        Some((tokio::time::Instant::from_std(since + after), DeadlineKind::IdleCheck))
+        if let Some(after) = self.effective_idle_grace() {
+            let target = since + after;
+            let wake = if self.runs.resident_idle_override.is_none() {
+                target.min(now + droppen_provider::idle_exit::LIVE_POLICY_POLL)
+            } else {
+                target
+            };
+            return Some((tokio::time::Instant::from_std(wake), DeadlineKind::IdleCheck));
+        }
+        if self.runs.resident_idle_override != Some(None) {
+            return Some((
+                tokio::time::Instant::from_std(now + droppen_provider::idle_exit::LIVE_POLICY_POLL),
+                DeadlineKind::IdleCheck,
+            ));
+        }
+        None
     }
 
     /// List live non-MCP descendant processes under Claude's PID, or `Err(())`
@@ -711,7 +736,7 @@ impl Driver {
     /// runs before graceful retirement (`close_stdin` -> `SIGTERM`, never
     /// `SIGKILL`).
     pub(super) async fn idle_shutdown(&mut self) {
-        let Some(after) = self.runs.resident_idle else { return };
+        let Some(after) = self.effective_idle_grace() else { return };
         let now = Instant::now();
         self.scheduled.prune_expired(now);
         if self.retiring || self.is_busy_for_idle() || self.scheduled.has_active(now) {

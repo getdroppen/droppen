@@ -38,6 +38,8 @@ async fn prefs_round_trip_and_leave_no_file_behind() {
             "diagrams": "rendered",
             "subagentTree": "off",
             "archivedRetention": "never",
+            "idleExitSeconds": 60,
+            "keepPinnedAlive": "off",
         })
     );
 
@@ -51,6 +53,8 @@ async fn prefs_round_trip_and_leave_no_file_behind() {
         "diagrams": "source",
         "subagentTree": "on",
         "archivedRetention": "7d",
+        "idleExitSeconds": 300,
+        "keepPinnedAlive": "on",
     });
     let (status, body) = server.json("PUT", "/api/prefs", &wanted).await;
     assert_eq!(status, 200, "PUT /api/prefs -> {status}: {body}");
@@ -74,6 +78,8 @@ async fn prefs_round_trip_and_leave_no_file_behind() {
             "composerSend=modifier",
             "diagrams=source",
             "fontSize=xlarge",
+            "idleExitSeconds=300",
+            "keepPinnedAlive=on",
             "language=zh-CN",
             "math=source",
             "sessionGrouping=directory",

@@ -81,6 +81,10 @@ const RPC_TIMEOUT: Duration = Duration::from_secs(30);
 /// replacement started beside a process that still holds the thread's writer
 /// lock is two CLIs on one transcript, billed to two different accounts.
 const RETIRE_EXIT_WAIT: Duration = Duration::from_secs(30);
+/// How long idle retirement waits after closing stdin before escalating to `SIGTERM`.
+const IDLE_CLOSE_GRACE: Duration = Duration::from_secs(2);
+/// How long idle retirement waits after `SIGTERM` before giving up (never `SIGKILL`).
+const IDLE_TERM_GRACE: Duration = Duration::from_secs(5);
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -402,6 +406,16 @@ pub(crate) struct CodexRuns {
     mcp_configs_dir: PathBuf,
     /// The app server behind each session, by session id.
     codex_servers: Mutex<HashMap<String, Handle>>,
+    /// Explicit override for post-turn idle grace (`None` reads live
+    /// `scope::PREFS`; `Some(None)` disables; `Some(Some(d))` overrides base grace).
+    idle_exit_override: Mutex<Option<Option<Duration>>>,
+    /// Shared process snapshot + MCP config cache for fail-closed non-MCP
+    /// descendant detection.
+    process_cache: droppen_provider::children::ProcessTableCache,
+    /// How long idle retirement waits after closing stdin before sending `SIGTERM`.
+    close_grace: Duration,
+    /// How long idle retirement waits after `SIGTERM` before giving up (no `SIGKILL`).
+    retire_term_grace: Duration,
 }
 
 impl CodexRuns {
@@ -412,8 +426,30 @@ impl CodexRuns {
             decoration,
             mcp_configs_dir,
             codex_servers: Mutex::new(HashMap::new()),
+            idle_exit_override: Mutex::new(droppen_provider::idle_exit::parse_env_idle_ms(
+                droppen_base::env::var(droppen_provider::idle_exit::ENV_VAR).as_deref(),
+            )),
+            process_cache: droppen_provider::children::ProcessTableCache::default(),
+            close_grace: droppen_provider::env_ms("DROPPEN_CLOSE_GRACE_MS", IDLE_CLOSE_GRACE),
+            retire_term_grace: droppen_provider::env_ms("DROPPEN_RETIRE_TERM_GRACE_MS", IDLE_TERM_GRACE),
         });
         runs
+    }
+
+    /// Current effective post-turn idle grace for Codex session `id`.
+    pub(crate) fn effective_idle_grace(&self, id: &str) -> Option<Duration> {
+        let env_override = *self.idle_exit_override.lock().expect("idle_exit_override poisoned");
+        droppen_provider::idle_exit::effective_grace(&self.host.paths, env_override, Source::Codex, id)
+    }
+
+    /// Raw override value (`None` = read live DB prefs, `Some(None)` = disabled).
+    pub(crate) fn idle_override(&self) -> Option<Option<Duration>> {
+        *self.idle_exit_override.lock().expect("idle_exit_override poisoned")
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_idle_override(&self, value: Option<Option<Duration>>) {
+        *self.idle_exit_override.lock().expect("idle_exit_override poisoned") = value;
     }
 
     /// Best-effort cleanup of the per-app-server `0600` MCP credentials file
@@ -1011,46 +1047,65 @@ impl CodexRuns {
         // session for it, and not while an app server starts, an old one shuts
         // down or the driver takes the message: those take minutes at worst,
         // and every other send would wait them out.
-        let mut permit = gate.permit().await;
-        if let Some(handle) = self.codex_handle(id) {
-            let state = handle.shared.lock().unwrap();
-            if state.archived || state.archive_request.is_some() {
-                return Err(InjectError::message(
-                    "Codex session is archived or awaiting archive confirmation; refresh the session list",
-                ));
+        for attempt in 0..3 {
+            let mut permit = gate.permit().await;
+            if let Some(handle) = self.codex_handle(id) {
+                let state = handle.shared.lock().unwrap();
+                if state.archived || state.archive_request.is_some() {
+                    return Err(InjectError::message(
+                        "Codex session is archived or awaiting archive confirmation; refresh the session list",
+                    ));
+                }
             }
-        }
-        let wanted = account.as_ref().map(|account| account.id.as_str());
-        let existing = self.codex_handle(id).filter(Handle::alive);
-        // Into the session's own app server, running or still starting: its
-        // channel keeps the order, so the gate goes before the wait.
-        if let Some(handle) = existing.as_ref().filter(|handle| handle.runs_as(wanted)) {
-            let delivery = handle.deliver(live_message, options.placement())?;
+            let wanted = account.as_ref().map(|account| account.id.as_str());
+            let existing = self.codex_handle(id).filter(Handle::alive);
+            // Into the session's own app server, running or still starting: its
+            // channel keeps the order, so the gate goes before the wait.
+            if let Some(handle) = existing.as_ref().filter(|handle| handle.runs_as(wanted)) {
+                match handle.deliver(live_message.clone(), options.placement()) {
+                    Ok(delivery) => {
+                        permit.ungate();
+                        match delivery.taken_raw().await {
+                            Ok(result) => return Ok((id.to_owned(), result?)),
+                            Err(_) if attempt < 2 && self.codex_handle(id).is_none() => {
+                                // Driver retired cleanly while idle before
+                                // taking this message; retry and cold-resume.
+                                continue;
+                            }
+                            Err(_) => return Err(InjectError::message("Codex App Server disconnected")),
+                        }
+                    }
+                    Err(_) if attempt < 2 && self.codex_handle(id).is_none() => {
+                        drop(permit);
+                        continue;
+                    }
+                    Err(error) => return Err(error),
+                }
+            }
+            // A live app-server holds the credential it was started with, so a
+            // message for another account cannot go into it. From idle the process
+            // is retired and resumed under the new one; mid-turn it is the same
+            // refusal a second message would get, because killing a turn the user is
+            // watching is not what changing an account means.
+            if existing.as_ref().is_some_and(Handle::busy) {
+                return Err(InjectError::message("a message is already running for this session"));
+            }
+            // Also excludes a legacy codex exec inherited during this upgrade.
+            if self.codex_injection(id).is_some_and(|injection| injection.state == InjectionRunState::Running) {
+                return Err(InjectError::message("a message is already running for this session"));
+            }
+            // Reserved, with the message on its way: a send for this session from
+            // here on queues behind it instead of starting a second app server.
+            let (starting, delivery) = self.codex_starting(id, wanted.map(str::to_owned), cold_message)?;
             permit.ungate();
-            return Ok((id.to_owned(), delivery.taken().await?));
+            if let Some(existing) = existing {
+                retire(&existing).await?;
+            }
+            self.codex_spawn(&mut permit, Some(id), cwd, &cold_options, account, Some(starting)).await?;
+            let sent = delivery.taken().await?;
+            return Ok((id.to_owned(), sent));
         }
-        // A live app-server holds the credential it was started with, so a
-        // message for another account cannot go into it. From idle the process
-        // is retired and resumed under the new one; mid-turn it is the same
-        // refusal a second message would get, because killing a turn the user is
-        // watching is not what changing an account means.
-        if existing.as_ref().is_some_and(Handle::busy) {
-            return Err(InjectError::message("a message is already running for this session"));
-        }
-        // Also excludes a legacy codex exec inherited during this upgrade.
-        if self.codex_injection(id).is_some_and(|injection| injection.state == InjectionRunState::Running) {
-            return Err(InjectError::message("a message is already running for this session"));
-        }
-        // Reserved, with the message on its way: a send for this session from
-        // here on queues behind it instead of starting a second app server.
-        let (starting, delivery) = self.codex_starting(id, wanted.map(str::to_owned), cold_message)?;
-        permit.ungate();
-        if let Some(existing) = existing {
-            retire(&existing).await?;
-        }
-        self.codex_spawn(&mut permit, Some(id), cwd, &cold_options, account, Some(starting)).await?;
-        let sent = delivery.taken().await?;
-        Ok((id.to_owned(), sent))
+        Err(InjectError::message("Codex App Server disconnected"))
     }
 
     /// Reserve session `id` for an app server about to start under `account`
@@ -1338,6 +1393,9 @@ impl CodexRuns {
             archive_since: Instant::now(),
             retiring: false,
             retire_wait: RETIRE_EXIT_WAIT,
+            idle_since: None,
+            was_blocked_by_async_guard: false,
+            last_child_block_pids: None,
         };
         tokio::spawn(driver.run());
         handle
@@ -1388,6 +1446,12 @@ impl Delivery {
     /// What the driver answers: the message taken, or why not.
     async fn taken(self) -> Result<Sent, InjectError> {
         self.0.await.map_err(|_| InjectError::message("Codex App Server disconnected"))?
+    }
+
+    /// Raw receiver await so callers can distinguish a clean channel close
+    /// (e.g. idle retirement) from an explicit refusal.
+    async fn taken_raw(self) -> Result<Result<Sent, InjectError>, oneshot::error::RecvError> {
+        self.0.await
     }
 }
 

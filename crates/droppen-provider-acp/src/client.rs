@@ -197,6 +197,16 @@ impl Client {
         *self.permissions.lock().unwrap() = Some(tx);
     }
 
+    /// Whether any client-managed terminal spawned by the agent is still
+    /// running (has not yet recorded an exit status).
+    pub(super) fn has_running_terminals(&self) -> bool {
+        self.terminals
+            .lock()
+            .unwrap()
+            .values()
+            .any(|terminal| terminal.exit.borrow().is_none())
+    }
+
     /// Kill every terminal still running: the agent's process is gone, and
     /// nothing is left to read them or to stop them later. Each is signalled
     /// here; the signals after the first, for a child it missed, go on a task

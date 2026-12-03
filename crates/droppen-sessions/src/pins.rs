@@ -29,6 +29,13 @@ pub fn set(paths: &Paths, source: Source, id: &str, pinned: bool) -> rusqlite::R
     })
 }
 
+/// Whether session `id` of `source` is currently pinned on this instance.
+pub fn is_pinned(paths: &Paths, source: Source, id: &str) -> bool {
+    droppen_instance::db::at(paths.instance_db())
+        .kv_get(scope::SESSION_PINS, &key(source, id))
+        .is_some()
+}
+
 /// Overlay current instance pins, including clearing stale cached values.
 pub fn apply(paths: &Paths, sessions: &mut [SessionSummary]) {
     let pins = droppen_instance::db::at(paths.instance_db()).kv_scope(scope::SESSION_PINS);
@@ -55,6 +62,10 @@ mod tests {
         assert_eq!(reopened.kv_scope(scope::SESSION_PINS).len(), 2);
         assert!(reopened.kv_get(scope::SESSION_PINS, "claude/same").is_none());
         assert_eq!(reopened.kv_get(scope::SESSION_PINS, "codex/same").as_deref(), Some("1"));
+        assert!(!is_pinned(&a, Source::Claude, "same"));
+        assert!(is_pinned(&a, Source::Codex, "same"));
+        assert!(is_pinned(&a, Source::Claude, "other"));
+        assert!(!is_pinned(&b, Source::Codex, "same"));
         assert!(droppen_instance::db::at(b.instance_db()).kv_scope(scope::SESSION_PINS).is_empty());
     }
 }

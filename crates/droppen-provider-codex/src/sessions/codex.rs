@@ -75,6 +75,11 @@ impl CodexHome {
         self.0.join("session_index.jsonl")
     }
 
+    /// Codex's configuration file (`~/.codex/config.toml`).
+    pub fn config(&self) -> PathBuf {
+        self.0.join("config.toml")
+    }
+
     /// Codex's cache of the models its backend offers.
     pub fn models_cache(&self) -> PathBuf {
         self.0.join("models_cache.json")
@@ -693,6 +698,41 @@ async fn last_turn_failed(path: &Path) -> bool {
             .unwrap_or(false),
         Err(_) => false,
     }
+}
+
+/// Whether `parent_id` currently has any live delegated subagent thread
+/// (recursively up to depth 8) whose rollout is still running.
+pub(crate) async fn has_active_subagent_threads(paths: &Paths, parent_id: &str) -> bool {
+    let spawned = spawned_threads(paths).await;
+    if spawned.is_empty() {
+        return false;
+    }
+    let mut by_parent: HashMap<&str, Vec<&SpawnedThread>> = HashMap::new();
+    for thread in &spawned {
+        by_parent.entry(thread.parent_id.as_str()).or_default().push(thread);
+    }
+    let mut stack: Vec<(&str, usize)> = vec![(parent_id, 0)];
+    let mut visited: std::collections::HashSet<&str> = std::collections::HashSet::new();
+    visited.insert(parent_id);
+    while let Some((current, depth)) = stack.pop() {
+        if depth >= 8 {
+            continue;
+        }
+        let Some(children) = by_parent.get(current) else {
+            continue;
+        };
+        for child in children {
+            if !visited.insert(child.id.as_str()) {
+                continue;
+            }
+            let (working, _failed) = spawned_thread_state(child).await;
+            if working {
+                return true;
+            }
+            stack.push((child.id.as_str(), depth + 1));
+        }
+    }
+    false
 }
 
 /// Codex children of `parent`, nested; `depth` guards against a cycle in a
