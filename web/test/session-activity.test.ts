@@ -630,6 +630,36 @@ test("a launch that failed is not a receipt, whatever it says", () => {
   );
 });
 
+test("asyncLaunchAckOf matches through leading whitespace without scanning huge payloads", () => {
+  const huge = "line of output\n".repeat(4000);
+  assert.equal(
+    asyncLaunchAckOf(item({ kind: "tool_result", role: "user", text: "ok", detail: huge })),
+    null,
+  );
+  assert.equal(
+    asyncLaunchAckOf(
+      item({
+        kind: "tool_result",
+        role: "user",
+        text: "   ",
+        detail: `${" ".repeat(60)}\n\t  Command Running In Background (id: 9)\n${huge}`,
+      }),
+    ),
+    "command",
+  );
+  assert.equal(
+    asyncLaunchAckOf(
+      item({
+        kind: "tool_result",
+        role: "user",
+        text: "  \n  ASYNC AGENT LAUNCHED successfully",
+        detail: huge,
+      }),
+    ),
+    "agent",
+  );
+});
+
 /* ── how a subagent card ends up ────────────────────────────────────────── */
 
 const receipt = item({

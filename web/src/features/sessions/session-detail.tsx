@@ -10,6 +10,7 @@ import {
   XIcon,
 } from "@phosphor-icons/react";
 import {
+  memo,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -72,8 +73,10 @@ import { PaneUnreadPill, usePaneSeat } from "@/app/pane-seat";
 import {
   bubbleRuns,
   chunkItems,
+  externalResultsForGroup,
   firstTimestamp,
   pairToolResults,
+  sameExternalResults,
   type Chunk,
 } from "@/features/sessions/transcript-groups";
 import { useFeedSessionTitle } from "@/app/global-feed";
@@ -97,6 +100,7 @@ import {
   QuestionsContext,
   RunningTasksContext,
   type SubagentCtx,
+  type TranscriptItem,
   type TranscriptStyle,
 } from "@/features/sessions/transcript-context";
 import { ItemBlock, StepGroup } from "@/features/sessions/transcript-rows";
@@ -179,8 +183,9 @@ function boxOf(el: HTMLElement): ScrollBox {
  * component's *second* render is not otherwise observable from a test.
  *
  * Everything listed is something a frame changes and nothing is something a
- * render creates. `chunks` is memoized on the same `items` array this reads,
- * and `subagentSession` on the route.
+ * render creates. `chunks` and `pairing` are memoized on the same `data?.items`
+ * array this reads (with `chunks` also keyed on `live`), and `subagentSession`
+ * on the route.
  *
  * What is *not* listed matters as much. `canSend` and `sendBlockReason` used to
  * be, for a question card that answered through the composer; they flip at the
@@ -198,6 +203,112 @@ export function transcriptRowDeps(
 ): readonly unknown[] {
   return [chunks, transcriptStyle, data?.items, data?.startIndex, subagentSession, live];
 }
+
+function sameChunks(a: readonly Chunk[], b: readonly Chunk[]): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    const x = a[i]!;
+    const y = b[i]!;
+    if (x.kind !== y.kind || x.index !== y.index) return false;
+    if (x.kind === "item" && y.kind === "item") {
+      if (x.item !== y.item) return false;
+    } else if (x.kind === "group" && y.kind === "group") {
+      if (x.items.length !== y.items.length) return false;
+      for (let j = 0; j < x.items.length; j++) if (x.items[j] !== y.items[j]) return false;
+    }
+  }
+  return true;
+}
+
+function sameExternalByIndex(
+  a: ReadonlyMap<number, ReadonlyMap<string, TranscriptItem>> | undefined,
+  b: ReadonlyMap<number, ReadonlyMap<string, TranscriptItem>> | undefined,
+): boolean {
+  if (a === b) return true;
+  if (!a || !b || a.size !== b.size) return false;
+  for (const [idx, map] of a) if (!sameExternalResults(map, b.get(idx))) return false;
+  return true;
+}
+
+/**
+ * Single row/group renderer shared by flat and bubble layouts so `data-ti`,
+ * `<StepGroup>`, and `<ItemBlock>` stay identical across both views.
+ */
+function renderTranscriptChunk(
+  chunk: Chunk,
+  {
+    startIndex,
+    live,
+    externalResults,
+    subagentSession,
+  }: {
+    startIndex: number;
+    live: boolean;
+    externalResults: ReadonlyMap<string, TranscriptItem> | undefined;
+    subagentSession: SubagentCtx | undefined;
+  },
+) {
+  return chunk.kind === "group" ? (
+    <StepGroup
+      key={`group:${startIndex + chunk.index}`}
+      items={chunk.items}
+      base={startIndex + chunk.index}
+      live={live}
+      externalResults={externalResults}
+    />
+  ) : (
+    <div key={`item:${startIndex + chunk.index}`} data-ti={startIndex + chunk.index}>
+      <ItemBlock item={chunk.item} subagentSession={subagentSession} />
+    </div>
+  );
+}
+
+/**
+ * Memoizes a bubble run by chunk item identity so finished turns skip
+ * reconciling `<BubbleRun>` / `<MessageHead>` / `formatTime` on every delta
+ * while context updates (`PairingContext`, `QuestionsContext`, `LiveContext`)
+ * still reach any `<ItemBlock>` inside.
+ */
+const TranscriptBubble = memo(function TranscriptBubble({
+  role,
+  model,
+  chunks,
+  startIndex,
+  runningIndex,
+  subagentSession,
+  externalByIndex,
+}: {
+  role: "assistant" | "user" | "peer";
+  model: string | null;
+  chunks: Chunk[];
+  startIndex: number;
+  runningIndex: number;
+  subagentSession: SubagentCtx | undefined;
+  externalByIndex: ReadonlyMap<number, ReadonlyMap<string, TranscriptItem>> | undefined;
+}) {
+  const body = chunks.map((chunk) =>
+    renderTranscriptChunk(chunk, {
+      startIndex,
+      live: chunk.index === runningIndex,
+      externalResults: chunk.kind === "group" ? externalByIndex?.get(chunk.index) : undefined,
+      subagentSession,
+    }),
+  );
+  if (role === "peer") return <PeerBubble>{body}</PeerBubble>;
+  return (
+    <BubbleRun role={role} model={model} timestamp={firstTimestamp(chunks)}>
+      {body}
+    </BubbleRun>
+  );
+}, (prev, next) =>
+  prev.role === next.role &&
+  prev.model === next.model &&
+  prev.startIndex === next.startIndex &&
+  prev.runningIndex === next.runningIndex &&
+  prev.subagentSession === next.subagentSession &&
+  sameChunks(prev.chunks, next.chunks) &&
+  sameExternalByIndex(prev.externalByIndex, next.externalByIndex),
+);
 
 export function SessionDetailInner({
   source,
@@ -237,10 +348,23 @@ export function SessionDetailInner({
   // And this session looked at: shown from the copy, its copy comes first.
   useViewSession(machine, source, id);
   const scrollRef = useRef<HTMLDivElement>(null);
-  // The one box that holds every row, and the only thing whose height changing
-  // means "the transcript got taller" — the panel and the load-earlier control
-  // are siblings of it inside the same scroller.
+  // The one box that holds every transcript row inside the scroller; the
+  // `ResizeObserver` below watches the scroller, this box, and the sticky
+  // panel root so height changes in any of the three re-stick a pinned view.
   const rowsRef = useRef<HTMLDivElement>(null);
+  // Sticky `BackgroundTaskPanel` sits inside the scroller outside `rowsRef` and
+  // occupies flow height; observe its root directly so state-frame height changes
+  // still chase the bottom without wrapping it (a wrapper would break `sticky`).
+  const panelNodeRef = useRef<HTMLDivElement | null>(null);
+  const resizeObserverRef = useRef<ResizeObserver | null>(null);
+  const topUpIfShortRef = useRef<((box: ScrollBox) => void) | null>(null);
+  const attachPanelRef = useCallback((node: HTMLDivElement | null) => {
+    const prev = panelNodeRef.current;
+    if (prev === node) return;
+    if (prev) resizeObserverRef.current?.unobserve(prev);
+    panelNodeRef.current = node;
+    if (node) resizeObserverRef.current?.observe(node);
+  }, []);
   const prependAnchor = useRef<{
     startIndex: number;
     scrollHeight: number;
@@ -473,29 +597,38 @@ export function SessionDetailInner({
     // Every row carries its absolute index (`data-ti`): the one thing the
     // in-session search needs to find the row a match is drawn in. A wrapper
     // rather than a prop, because a row is a dozen different components.
+    const runningIndex = running ? running.index : -1;
     const renderChunk = (chunk: Chunk) =>
-      chunk.kind === "group" ? (
-        <StepGroup
-          key={`group:${startIndex + chunk.index}`}
-          items={chunk.items}
-          base={startIndex + chunk.index}
-          live={chunk === running}
-        />
-      ) : (
-        <div key={`item:${startIndex + chunk.index}`} data-ti={startIndex + chunk.index}>
-          <ItemBlock item={chunk.item} subagentSession={subagentSession} />
-        </div>
-      );
+      renderTranscriptChunk(chunk, {
+        startIndex,
+        live: chunk === running,
+        externalResults: chunk.kind === "group" ? externalResultsForGroup(chunk.items, pairing) : undefined,
+        subagentSession,
+      });
 
     if (transcriptStyle !== "bubble") return chunks.map(renderChunk);
     return bubbleRuns(chunks).map((run) => {
       const key = `run:${startIndex + run.chunks[0]!.index}`;
       if (run.role === "system") return run.chunks.map(renderChunk);
-      if (run.role === "peer") return <PeerBubble key={key}>{run.chunks.map(renderChunk)}</PeerBubble>;
+      let externalByIndex: Map<number, ReadonlyMap<string, TranscriptItem>> | undefined;
+      let runRunningIndex = -1;
+      for (const chunk of run.chunks) {
+        if (chunk.kind !== "group") continue;
+        if (chunk.index === runningIndex) runRunningIndex = chunk.index;
+        const ext = externalResultsForGroup(chunk.items, pairing);
+        if (ext) (externalByIndex ??= new Map()).set(chunk.index, ext);
+      }
       return (
-        <BubbleRun key={key} role={run.role} model={run.model} timestamp={firstTimestamp(run.chunks)}>
-          {run.chunks.map(renderChunk)}
-        </BubbleRun>
+        <TranscriptBubble
+          key={key}
+          role={run.role}
+          model={run.model}
+          chunks={run.chunks}
+          startIndex={startIndex}
+          runningIndex={runRunningIndex}
+          subagentSession={subagentSession}
+          externalByIndex={externalByIndex}
+        />
       );
     });
   }, transcriptRowDeps(chunks, transcriptStyle, data, subagentSession, live));
@@ -510,7 +643,7 @@ export function SessionDetailInner({
       setAtBottom(pinned);
     }
     const el = scrollRef.current;
-    const next = showJumpToBottom(pinned, box, el && lastContentBottom(el, el.scrollTop));
+    const next = showJumpToBottom(pinned, box, !pinned && el ? lastContentBottom(el, el.scrollTop) : null);
     if (next !== jumpShownRef.current) {
       jumpShownRef.current = next;
       setJumpShown(next);
@@ -674,12 +807,17 @@ export function SessionDetailInner({
         }
         lastScrollTop.current = el.scrollTop;
       }
-      publishPin(stickToBottom.current, boxOf(el));
+      const box = boxOf(el);
+      publishPin(stickToBottom.current, box);
+      topUpIfShortRef.current?.(box);
     });
-    // The viewport as well as the content: a phone keyboard opening, or the
-    // composer growing a line, shortens the box without touching the rows.
+    // The viewport, the transcript rows, and the sticky background-task panel
+    // (when mounted): a phone keyboard opening, the composer growing, or a state
+    // frame resizing the sticky panel all shift the distance to the bottom.
+    resizeObserverRef.current = observer;
     observer.observe(el);
     observer.observe(rows);
+    if (panelNodeRef.current) observer.observe(panelNodeRef.current);
     // A hand on the transcript ends the landing window; programmatic scrolls
     // (the opening stick, a jump, the fixture's own) do not.
     const stopLanding = () => {
@@ -689,6 +827,8 @@ export function SessionDetailInner({
     el.addEventListener("touchmove", stopLanding, { passive: true });
     el.addEventListener("pointerdown", stopLanding);
     return () => {
+      resizeObserverRef.current = null;
+      topUpIfShortRef.current = null;
       observer.disconnect();
       el.removeEventListener("wheel", stopLanding);
       el.removeEventListener("touchmove", stopLanding);
@@ -696,11 +836,47 @@ export function SessionDetailInner({
     };
   }, [hasFeed, publishPin]);
 
+  const bgPanel = data
+    ? backgroundPanel({
+        row: data.summary,
+        subtasks,
+        injectionRunning: data.injection?.state === "running",
+      })
+    : null;
+  const hasPanel = bgPanel !== null;
+  const windowItems = data?.items;
+  const windowStart = data?.startIndex ?? 0;
+  const windowEnd = data?.endIndex ?? 0;
+  const windowHasMore = data?.hasMoreBefore ?? false;
+
   useLayoutEffect(() => {
     const el = scrollRef.current;
-    if (!el || !data) return;
+    if (!el || !hasFeed || !windowItems) {
+      topUpIfShortRef.current = null;
+      return;
+    }
 
-    const cursor = trackUnread(unreadCursor.current, data.endIndex, stickToBottom.current);
+    const topUpIfShort = (currentBox: ScrollBox) => {
+      if (
+        !search.jumping &&
+        !isResyncing &&
+        shouldTopUpHistory({
+          hasMoreBefore: windowHasMore,
+          loading: isLoadingEarlier,
+          failed: historyError !== null,
+          startIndex: windowStart,
+          alreadyLoadedFrom: autoLoadedFrom.current,
+          loadedItems: windowItems.length,
+          box: currentBox,
+        })
+      ) {
+        autoLoadedFrom.current = windowStart;
+        beginLoadEarlier(true);
+      }
+    };
+    topUpIfShortRef.current = topUpIfShort;
+
+    const cursor = trackUnread(unreadCursor.current, windowEnd, stickToBottom.current);
     if (cursor.count !== unreadCursor.current.count) setUnread(cursor.count);
     unreadCursor.current = cursor;
 
@@ -720,7 +896,7 @@ export function SessionDetailInner({
       }
       lastScrollTop.current = el.scrollTop;
     } else if (anchor) {
-      if (data.startIndex < anchor.startIndex) {
+      if (windowStart < anchor.startIndex) {
         el.scrollTop = scrollTopAfterPrepend(
           el.scrollTop,
           anchor.scrollHeight,
@@ -733,7 +909,8 @@ export function SessionDetailInner({
       }
       lastScrollTop.current = el.scrollTop;
     }
-    publishPin(stickToBottom.current, boxOf(el));
+    const box = boxOf(el);
+    publishPin(stickToBottom.current, box);
     // A page of history that has settled in — or a request that came back with
     // nothing — leaves the view where the anchor put it; if that is the bottom
     // (a short transcript), it is pinned again. Never mid-jump: while a jump is
@@ -742,26 +919,11 @@ export function SessionDetailInner({
     if (loadingWas.current && !isLoadingEarlier && !search.jumping) settlePin();
     loadingWas.current = isLoadingEarlier;
 
-    if (
-      !search.jumping &&
-      !isResyncing &&
-      shouldTopUpHistory({
-        hasMoreBefore: data.hasMoreBefore,
-        loading: isLoadingEarlier,
-        failed: historyError !== null,
-        startIndex: data.startIndex,
-        alreadyLoadedFrom: autoLoadedFrom.current,
-        loadedItems: data.items.length,
-        box: boxOf(el),
-      })
-    ) {
-      autoLoadedFrom.current = data.startIndex;
-      beginLoadEarlier(true);
-    }
+    topUpIfShort(box);
     // A transcript too short to scroll never fires a scroll event, and its
     // first unread message may be on screen from the start.
     firstUnread.check();
-  }, [source, id, data, isLoadingEarlier, isResyncing, historyError, search.jumping, beginLoadEarlier, publishPin, settlePin, firstUnread.check]);
+  }, [source, id, hasFeed, hasPanel, windowItems, windowStart, windowEnd, windowHasMore, isLoadingEarlier, isResyncing, historyError, search.jumping, beginLoadEarlier, publishPin, settlePin, firstUnread.check]);
 
   if (isPending || isError || !data) {
     return (
@@ -987,11 +1149,8 @@ export function SessionDetailInner({
             nothing, so scrolling up to read while you wait would otherwise
             take away the only evidence that anything is still happening. */}
         <BackgroundTaskPanel
-          panel={backgroundPanel({
-            row: summary,
-            subtasks,
-            injectionRunning: data.injection?.state === "running",
-          })}
+          panel={bgPanel}
+          panelRef={attachPanelRef}
           stopping={stoppingTasks}
           onStop={(subtask) => {
             const taskId = subtask.taskId;
@@ -1058,8 +1217,9 @@ export function SessionDetailInner({
             <span className="text-faint/70">{t("send a message below to start the session")}</span>
           </div>
         ))}
-        {/* One box around every row, so the observer below can tell "the
-            transcript grew" from "the panel above it did". Deliberately not a
+        {/* One box around every row, observed alongside the scroller and sticky
+            panel root so height changes in any of them keep a pinned view at the
+            bottom. Deliberately not a
             virtual list — dynamic heights, stick-to-bottom and prepend
             anchoring all fight it, and it would take the rows out of the DOM,
             so Ctrl+F would stop finding them. `content-visibility` was the

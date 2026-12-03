@@ -104,8 +104,12 @@ const painted = new Map<object, { hits: Range[]; active: Range[] }>();
 
 function paint(owner: object, hits: Range[], active: Range[]) {
   if (!highlightsSupported()) return;
-  if (hits.length === 0 && active.length === 0) painted.delete(owner);
-  else painted.set(owner, { hits, active });
+  if (hits.length === 0 && active.length === 0) {
+    if (!painted.has(owner)) return;
+    painted.delete(owner);
+  } else {
+    painted.set(owner, { hits, active });
+  }
   const hit = new Highlight();
   const current = new Highlight();
   current.priority = 1;
@@ -812,18 +816,27 @@ export function useSessionSearch(host: SearchHost): SessionSearch {
   // One identity per view for the shared highlight registry.
   const [owner] = useState(() => ({}));
   const paintTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const hadPaint = useRef(false);
   const paintNowRef = useRef<() => void>(() => {});
   useLayoutEffect(() => {
     paintNowRef.current = () => {
       const rows = hostRef.current.rowsRef.current;
       const view = resultRef.current;
       const held = hostRef.current.window;
-      if (!rows) return;
-      for (const marked of rows.querySelectorAll("[data-search-active]")) marked.removeAttribute("data-search-active");
       if (!open || !view || view.terms.length === 0) {
-        paint(owner, [], []);
+        if (hadPaint.current) {
+          if (rows) {
+            for (const marked of rows.querySelectorAll("[data-search-active]")) {
+              marked.removeAttribute("data-search-active");
+            }
+          }
+          paint(owner, [], []);
+          hadPaint.current = false;
+        }
         return;
       }
+      if (!rows) return;
+      for (const marked of rows.querySelectorAll("[data-search-active]")) marked.removeAttribute("data-search-active");
       const index = activeIndexRef.current;
       const active = index !== null && held ? rowFor(rows, renderedIndexFor(held.items, held.startIndex, index)) : null;
       active?.setAttribute("data-search-active", "");
@@ -831,12 +844,16 @@ export function useSessionSearch(host: SearchHost): SessionSearch {
       const activeRanges = active ? rangesIn(textNodes(active), view.terms, MAX_PAINTED_RANGES) : [];
       const hits = rangesIn(textNodes(rows, active), view.terms, MAX_PAINTED_RANGES - activeRanges.length);
       paint(owner, hits, activeRanges);
+      hadPaint.current = true;
     };
   });
   // Throttled rather than debounced: a live session re-renders the window
   // twice a second, and a debounce would never let the paint happen. The
-  // timer reads whatever is current when it fires.
+  // timer reads whatever is current when it fires. Skip scheduling altogether
+  // while search is closed and nothing is painted so streaming deltas never
+  // walk the transcript DOM or rebuild CSS.highlights idly.
   useEffect(() => {
+    if (!open && !hadPaint.current) return;
     if (paintTimer.current !== null) return;
     paintTimer.current = setTimeout(() => {
       paintTimer.current = null;

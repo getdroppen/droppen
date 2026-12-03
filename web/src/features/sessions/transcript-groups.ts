@@ -265,6 +265,45 @@ export function pairToolResults(items: TranscriptItem[]): ToolPairing {
 }
 
 /**
+ * Only the tool results a [`StepGroup`] needs from outside its own `items`.
+ *
+ * Reading [`PairingContext`] inside `StepGroup` forced every folded group in
+ * the window to re-render on every delta, because `pairing` is rebuilt whenever
+ * `items` grows. Extracting the rare cross-group answers here keeps finished
+ * groups' props identical across deltas so `memo(StepGroup)` holds.
+ */
+export function externalResultsForGroup(
+  items: readonly TranscriptItem[],
+  pairing: ToolPairing,
+): ReadonlyMap<string, TranscriptItem> | undefined {
+  let localResults: Set<string> | undefined;
+  let external: Map<string, TranscriptItem> | undefined;
+  for (const item of items) {
+    if (item.kind === "tool_result" && item.resultOf) {
+      (localResults ??= new Set()).add(item.resultOf);
+    }
+  }
+  for (const item of items) {
+    if (item.kind !== "tool_use" || !item.toolUseId) continue;
+    if (localResults?.has(item.toolUseId)) continue;
+    const result = pairing.resultFor.get(item.toolUseId);
+    if (result) (external ??= new Map()).set(item.toolUseId, result);
+  }
+  return external;
+}
+
+/** Structural identity equality for {@link externalResultsForGroup} maps. */
+export function sameExternalResults(
+  a: ReadonlyMap<string, TranscriptItem> | undefined,
+  b: ReadonlyMap<string, TranscriptItem> | undefined,
+): boolean {
+  if (a === b) return true;
+  if (!a || !b || a.size !== b.size) return false;
+  for (const [id, result] of a) if (b.get(id) !== result) return false;
+  return true;
+}
+
+/**
  * `peer` is another session's message: nobody's turn on this screen — not
  * the person's, not this session's agent's — so a bubble of its own.
  */
