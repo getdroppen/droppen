@@ -96,9 +96,11 @@ pub(crate) fn account_change_in(entry: &Entry, prev: Option<&Entry>, paused: Opt
     account_change_with_names(entry, prev, paused, &BTreeMap::new())
 }
 
-/// Like [`account_change_in`], formatting known devices as `Name (id)` while
-/// keeping pending-join subjects as bare ids (anti-spoofing) and falling back
-/// to the full id whenever no name is known.
+/// Format an account-change alert for `entry`, with what an ending renewal
+/// pause marker names (`paused`, from this agent's chain: [`pause_notice_edges`]):
+/// its start's removals, and for a completion only the control that comes back.
+/// Known devices are formatted as `Name (id)`, while pending-join subjects stay
+/// bare ids (anti-spoofing) and unknown devices fall back to the full id.
 pub(crate) fn account_change_with_names(
     entry: &Entry,
     prev: Option<&Entry>,
