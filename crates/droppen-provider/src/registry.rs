@@ -273,6 +273,12 @@ pub struct ArchiveCleanup {
     /// detached pgid, missing start time, or unreadable process table).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub surviving_children: Vec<String>,
+    /// Main resident process (`"pid N: <name>"`, basename only) force-killed
+    /// with `SIGKILL` on explicit archive after it ignored `SIGTERM` during
+    /// idle retirement (`TimedOut` exception only, after strict start-token
+    /// verification).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub force_killed: Option<String>,
 }
 
 /// Every provider, keyed by the [`Source`] it runs.

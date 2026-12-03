@@ -1145,4 +1145,9 @@ export const ja: Record<string, string> = {
   "Skipped saved Turbo mode on resume because {{agent}} does not support Turbo.": "{{agent}} は Turbo をサポートしていないため、再開時に保存済みの Turbo モードをスキップしました。",
   "Could not verify saved settings for {{agent}} on resume; starting with the agent's defaults.": "再開時に {{agent}} の保存済み設定を確認できなかったため、エージェントのデフォルト設定で起動しました。",
   "Stopped idle agent after waiting {{wait}} for startup child processes ({{children}}).": "起動時の子プロセス（{{children}}）を {{wait}} 待機した後、アイドル状態のエージェントプロセスを自動終了しました。",
+  "1 minute": "1 分",
+  "{{n}} minutes": "{{n}} 分",
+  "1 second": "1 秒",
+  "{{n}}ms": "{{n}} ミリ秒",
+  "force-stopped stuck process: {{list}}": "応答しないプロセスを強制終了しました：{{list}}",
 };

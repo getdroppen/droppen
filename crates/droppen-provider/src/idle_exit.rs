@@ -51,10 +51,22 @@ pub const DEFAULT_CHILD_BLOCK_MAX: Duration = Duration::from_secs(30 * 60);
 /// Maximum simultaneous graceful idle retirements across all providers (L12).
 pub const IDLE_RETIRE_CONCURRENCY: usize = 8;
 
+/// Jittered backoff (1–2 s) when all [`IDLE_RETIRE_CONCURRENCY`] permits are
+/// busy so large idle batches stagger cleanly without hammering SQLite or `ps`
+/// (R3-D).
+pub fn retire_backoff(session_id: &str) -> Duration {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in session_id.as_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
+    }
+    Duration::from_millis(1_000 + (hash % 1_000))
+}
+
 /// Fallback TTL for the shared in-process policy cache (and low-frequency
-/// wakeup interval for disabled / pinned-exempt idle drivers, N5) so edits
-/// from a sibling process sharing `config_db` take effect within 30 seconds
-/// with at most one shared SQLite read per 30 seconds across the whole process.
+/// wakeup interval for idle drivers without an env override, N5 + R3-E) so
+/// edits from a sibling process sharing `config_db` take effect in ~30–60 s
+/// with at most one shared SQLite read per 30 s across the whole process.
 pub const CROSS_PROCESS_CACHE_TTL: Duration = Duration::from_secs(30);
 
 /// Subscribe to idle-exit policy changes (`scope::PREFS` and `scope::SESSION_PINS`).

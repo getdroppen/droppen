@@ -1041,6 +1041,33 @@ impl RunHost {
         }
     }
 
+    /// Clear user-visible notices for session `(source, id)` that match
+    /// `predicate`, preserving unrelated notices (for example startup-child
+    /// retirement notices when saving composer preferences, R3-G).
+    pub fn clear_notices_matching<F>(&self, source: Source, id: &str, mut predicate: F)
+    where
+        F: FnMut(&str) -> bool,
+    {
+        let key = droppen_sessions::reference::local_key(source, id);
+        let removed = {
+            let mut map = self.notices.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(list) = map.get_mut(&key) {
+                let before = list.len();
+                list.retain(|msg| !predicate(msg));
+                let changed = list.len() != before;
+                if list.is_empty() {
+                    map.remove(&key);
+                }
+                changed
+            } else {
+                false
+            }
+        };
+        if removed {
+            self.poke_feed(source, id);
+        }
+    }
+
     /// The spawn gate of the provider registry over this host, while it lasts:
     /// for a driver that starts its session's process again by itself.
     pub fn spawn_gate(&self) -> Option<Arc<gate::SpawnGate>> {

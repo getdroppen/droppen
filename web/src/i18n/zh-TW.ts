@@ -1144,4 +1144,9 @@ export const zhTW: Record<string, string> = {
   "Skipped saved Turbo mode on resume because {{agent}} does not support Turbo.": "恢復工作階段時已略過已儲存的 Turbo 模式，因為 {{agent}} 不支援 Turbo。",
   "Could not verify saved settings for {{agent}} on resume; starting with the agent's defaults.": "恢復工作階段時無法驗證 {{agent}} 的已儲存設定，已改用代理的預設設定啟動。",
   "Stopped idle agent after waiting {{wait}} for startup child processes ({{children}}).": "等待啟動階段子行程（{{children}}）超過 {{wait}} 後，已自動結束閒置的代理行程。",
+  "1 minute": "1 分鐘",
+  "{{n}} minutes": "{{n}} 分鐘",
+  "1 second": "1 秒",
+  "{{n}}ms": "{{n}} 毫秒",
+  "force-stopped stuck process: {{list}}": "已強制結束無回應行程：{{list}}",
 };

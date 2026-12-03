@@ -1094,6 +1094,10 @@
             },
             "type": "array"
           },
+          "forceKilled": {
+            "description": "Main resident process (`\"pid N: <name>\"`, basename only) force-killed\nwith `SIGKILL` on explicit archive after ignoring `SIGTERM` during idle\nretirement (`TimedOut` exception only).",
+            "type": "string"
+          },
           "survivingChildren": {
             "description": "Non-MCP child processes (`\"pid N: <name>\"`) still running after the\nresident exited and `SIGTERM` grace elapsed.",
             "items": {

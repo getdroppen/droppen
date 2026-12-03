@@ -870,9 +870,10 @@ export type ArchiveCleanupFields = {
   cancelledScheduledTasks?: string[];
   terminatedChildren?: string[];
   survivingChildren?: string[];
+  forceKilled?: string | string[] | null;
 };
 
-/** Summarize any scheduled tasks or child processes cleaned up (or left running) on archive. */
+/** Summarize any scheduled tasks, force-stopped stuck processes, or child processes cleaned up on archive. */
 export function formatArchiveCleanup(
   result: ArchiveCleanupFields | undefined,
   t: (key: string, opts?: Record<string, unknown>) => string,
@@ -882,6 +883,18 @@ export function formatArchiveCleanup(
     parts.push(
       t("cancelled scheduled tasks: {{list}}", {
         list: result.cancelledScheduledTasks.join(", "),
+      }),
+    );
+  }
+  const forceKilledList = Array.isArray(result?.forceKilled)
+    ? result.forceKilled.filter(Boolean)
+    : result?.forceKilled
+      ? [result.forceKilled]
+      : [];
+  if (forceKilledList.length) {
+    parts.push(
+      t("force-stopped stuck process: {{list}}", {
+        list: forceKilledList.join("; "),
       }),
     );
   }
@@ -907,12 +920,23 @@ export function mergeArchiveCleanups(results: Array<ArchiveCleanupFields | undef
   const cancelledScheduledTasks: string[] = [];
   const terminatedChildren: string[] = [];
   const survivingChildren: string[] = [];
+  const forceKilled: string[] = [];
   for (const r of results) {
     if (r?.cancelledScheduledTasks?.length) cancelledScheduledTasks.push(...r.cancelledScheduledTasks);
     if (r?.terminatedChildren?.length) terminatedChildren.push(...r.terminatedChildren);
     if (r?.survivingChildren?.length) survivingChildren.push(...r.survivingChildren);
+    if (Array.isArray(r?.forceKilled)) {
+      forceKilled.push(...r.forceKilled.filter(Boolean));
+    } else if (r?.forceKilled) {
+      forceKilled.push(r.forceKilled);
+    }
   }
-  return { cancelledScheduledTasks, terminatedChildren, survivingChildren };
+  return {
+    cancelledScheduledTasks,
+    terminatedChildren,
+    survivingChildren,
+    ...(forceKilled.length ? { forceKilled } : {}),
+  };
 }
 
 /** Notify the mounted sessions sidebar strip of a session-level cleanup notice. */

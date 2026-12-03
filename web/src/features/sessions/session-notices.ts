@@ -15,6 +15,28 @@ const UNVERIFIED_SETTINGS =
 const STARTUP_CHILD_CEILING =
   /^Stopped idle agent after waiting (.+) for startup child processes \((.+)\)\.$/;
 
+const WAIT_MINUTES = /^(\d+) minutes?$/;
+const WAIT_SECONDS = /^(\d+) seconds?$/;
+const WAIT_MS = /^(\d+)ms$/;
+
+function formatNoticeWait(raw: string, t: TFunction): string {
+  let m = WAIT_MINUTES.exec(raw);
+  if (m) {
+    const n = Number(m[1]);
+    return n === 1 ? t("1 minute") : t("{{n}} minutes", { n });
+  }
+  m = WAIT_SECONDS.exec(raw);
+  if (m) {
+    const n = Number(m[1]);
+    return n === 1 ? t("1 second") : t("{{n}} seconds", { n });
+  }
+  m = WAIT_MS.exec(raw);
+  if (m) {
+    return t("{{n}}ms", { n: Number(m[1]) });
+  }
+  return raw;
+}
+
 /**
  * Translate known server-emitted session notices into the active UI locale
  * while preserving unknown notices verbatim.
@@ -63,7 +85,7 @@ export function formatSessionNotice(raw: string, t: TFunction): string {
   match = STARTUP_CHILD_CEILING.exec(raw);
   if (match) {
     return t("Stopped idle agent after waiting {{wait}} for startup child processes ({{children}}).", {
-      wait: match[1],
+      wait: formatNoticeWait(match[1] ?? "", t),
       children: match[2],
     });
   }

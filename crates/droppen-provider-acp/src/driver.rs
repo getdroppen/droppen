@@ -326,6 +326,12 @@ impl Handle {
         self.retire.load(Ordering::Acquire)
     }
 
+    /// Whether this handle is currently inside `leave_if_idle`'s brief lock-free
+    /// `Alerts::retired` window (rx closed, awaiting removal from `acp_servers`, R3-B).
+    pub(super) fn leaving(&self) -> bool {
+        self.leaving.load(Ordering::Acquire)
+    }
+
     /// What the driver reads of its handle.
     pub(super) fn counters(&self) -> (Arc<AtomicUsize>, Arc<AtomicBool>) {
         (self.in_flight.clone(), self.retire.clone())
@@ -944,9 +950,9 @@ impl Driver {
 
     /// Next wakeup time for the post-turn idle-exit timer.
     ///
-    /// Wakes immediately on `policy_rx.changed()`, and also wakes every 30s
-    /// when disabled or pinned-exempt (without an env override) so cross-process
-    /// `config.db` edits take effect promptly (N5).
+    /// Wakes immediately on `policy_rx.changed()`, and caps idle sleeps at 30s
+    /// when no env override is active so cross-process `config.db` edits take
+    /// effect within ~30–60s without per-session SQLite polling (N5 + R3-E).
     fn next_idle_deadline(&self, idle_since: Instant) -> Option<tokio::time::Instant> {
         if !self.idle() || self.state.preparing || self.wants_turbo() != self.state.turbo {
             return None;
@@ -955,7 +961,15 @@ impl Driver {
             return Some(backoff);
         }
         match self.runs.effective_idle_grace(&self.id) {
-            Some(after) => Some(tokio::time::Instant::from_std(idle_since + after)),
+            Some(after) => {
+                let target = tokio::time::Instant::from_std(idle_since + after);
+                let capped = if !self.runs.has_idle_env_override() {
+                    target.min(tokio::time::Instant::now() + droppen_provider::idle_exit::CROSS_PROCESS_CACHE_TTL)
+                } else {
+                    target
+                };
+                Some(capped)
+            }
             None if !self.runs.is_idle_disabled_by_env() => {
                 Some(tokio::time::Instant::now() + droppen_provider::idle_exit::CROSS_PROCESS_CACHE_TTL)
             }
@@ -984,6 +998,17 @@ impl Driver {
             *idle_since = Instant::now();
             return false;
         }
+        // L12 + R3-D: acquire the shared idle-retirement permit BEFORE running
+        // async MCP/TOML/ps probes so a large batch of idle sessions staggers
+        // cleanly without a probe storm; dropped immediately if a guard blocks.
+        let _retire_permit = match self.runs.host.retire_semaphore().clone().try_acquire_owned() {
+            Ok(permit) => permit,
+            Err(_) => {
+                self.idle_retire_backoff =
+                    Some(tokio::time::Instant::now() + droppen_provider::idle_exit::retire_backoff(&self.id));
+                return false;
+            }
+        };
         let pid = self.process.pid().unwrap_or(0);
         // M3 + L11: include workspace `.mcp.json`, known user-level MCP configs
         // for preset agents (Gemini, Antigravity, Claude, Codex), and
@@ -1091,15 +1116,6 @@ impl Driver {
             *idle_since = Instant::now();
             return false;
         }
-        // L12: bound concurrent idle retirements across all providers via the
-        // shared host semaphore while keeping the driver loop responsive.
-        let _retire_permit = match self.runs.host.retire_semaphore().clone().try_acquire_owned() {
-            Ok(permit) => permit,
-            Err(_) => {
-                self.idle_retire_backoff = Some(tokio::time::Instant::now() + Duration::from_millis(200));
-                return false;
-            }
-        };
         if !self.leave_if_idle() {
             return false;
         }

@@ -199,6 +199,27 @@ finally:
         tmp = cwd / "wedged-pid.tmp"
         tmp.write_text(str(os.getpid()))
         os.replace(tmp, cwd / "wedged-pid.txt")
+        spawned_child = False
         deadline = time.time() + 15.0
         while (cwd / "ignore-sigterm").exists() and time.time() < deadline:
+            if not spawned_child and (cwd / "spawn-wedged-child").exists():
+                spawned_child = True
+                child_code = (
+                    "import os, pathlib, signal, sys, time\n"
+                    "cwd = pathlib.Path(sys.argv[1])\n"
+                    "def on_term(_sig, _frame):\n"
+                    "    (cwd / 'wedged-child-got-sigterm').write_text(str(os.getpid()))\n"
+                    "    sys.exit(0)\n"
+                    "signal.signal(signal.SIGTERM, on_term)\n"
+                    "tmp = cwd / 'wedged-child-pid.tmp'\n"
+                    "tmp.write_text(str(os.getpid()))\n"
+                    "os.replace(tmp, cwd / 'wedged-child-pid.txt')\n"
+                    "time.sleep(20)\n"
+                )
+                subprocess.Popen(
+                    [sys.executable, "-c", child_code, str(cwd)],
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
             time.sleep(0.05)

@@ -791,6 +791,11 @@ impl AcpRuns {
         *self.idle_exit_override.lock().expect("idle_exit_override poisoned") == Some(None)
     }
 
+    /// Whether an explicit `DROPPEN_RESIDENT_IDLE_MS` override is active.
+    pub(crate) fn has_idle_env_override(&self) -> bool {
+        self.idle_exit_override.lock().expect("idle_exit_override poisoned").is_some()
+    }
+
     /// Effective startup child-block fallback ceiling (N3).
     pub(crate) fn child_block_max_hold(&self) -> Option<Duration> {
         #[cfg(test)]
@@ -1545,11 +1550,18 @@ impl AcpRuns {
                     Ok(sent) => return Ok(sent),
                     Err(_)
                         if attempt < 4
-                            && !self.acp_handle(id).is_some_and(|cur| cur.shares(&handle.shared())) =>
+                            && !self.acp_handle(id).is_some_and(|cur| {
+                                cur.shares(&handle.shared()) && !cur.leaving() && !cur.retiring()
+                            }) =>
                     {
-                        // Warm driver retired cleanly on idle before receiving
-                        // this message (or a sibling send already replaced it);
-                        // retry against the replacement or cold-reopen.
+                        // R3-B: Warm driver retired cleanly on idle before
+                        // receiving this message (including mid-`leave_if_idle`
+                        // before Step 3 removes the handle, or when a sibling
+                        // send already replaced it); yield briefly if still
+                        // removing its handle, then retry.
+                        if self.acp_handle(id).is_some_and(|cur| cur.shares(&handle.shared()) && cur.leaving()) {
+                            tokio::time::sleep(Duration::from_millis(10)).await;
+                        }
                         continue;
                     }
                     Err(_) => {
@@ -4805,5 +4817,135 @@ mod tests {
             Some("accept-edits"),
             "M5: archiving must preserve safe permission in ACP transcript"
         );
+    }
+
+    /// R3-B (ACP): when `leave_if_idle` has closed `rx` and set `leaving = true`
+    /// in Step 1 and is executing `Alerts::retired` in Step 2 (so the old handle
+    /// is still present in `acp_servers` with `cur.shares(&handle.shared())`),
+    /// both the retry guard for an already-selected handle AND a concurrent
+    /// `acp_send` must treat the handle as leaving and retry cleanly into a cold
+    /// reopen instead of failing with "exited before it took the message".
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn acp_r3b_send_retries_during_leave_if_idle_window() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        struct SlowRetiredAlerts {
+            entered: Arc<tokio::sync::Notify>,
+            release: Arc<AtomicBool>,
+        }
+        impl droppen_provider::Alerts for SlowRetiredAlerts {
+            fn turn(
+                &self,
+                _: Arc<Paths>,
+                _: Source,
+                _: String,
+                _: droppen_sessions::InjectionRunState,
+                _: Option<String>,
+                _: bool,
+                _: droppen_sessions::DriverStates,
+            ) {
+            }
+            fn question(&self, _: Arc<Paths>, _: Source, _: String, _: String) {}
+            fn rotation(
+                &self,
+                _: Arc<Paths>,
+                _: Source,
+                _: String,
+                _: droppen_sessions::account::RotationOutcome,
+                _: droppen_sessions::account::RotationTrigger,
+                _: String,
+            ) {
+            }
+            fn retired(&self, _source: Source, _id: &str) {
+                self.entered.notify_waiters();
+                let deadline = std::time::Instant::now() + Duration::from_secs(2);
+                while !self.release.load(Ordering::Acquire) && std::time::Instant::now() < deadline {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+            }
+        }
+
+        let home = tempfile::tempdir().expect("tempdir");
+        let state = acp_alone(home.path());
+        let runs = acp_of(&state).clone();
+        let gate = state.providers.gate();
+        let [work]: [PathBuf; 1] = workdirs(home.path(), &["r3b-window"]).try_into().unwrap();
+        let bin_dir = home.path().join("bin");
+        std::fs::create_dir_all(&bin_dir).expect("bin dir");
+        let fake_agent = bin_dir.join("fake-agent");
+        std::fs::write(&fake_agent, include_str!("../../droppen-server/tests/support/fake_acp_agent.py"))
+            .expect("fake agent");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&fake_agent, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let patch = crate::agents::AcpAgentUpdate {
+            name: None.into(),
+            command: Some(fake_agent.to_string_lossy().into_owned()).into(),
+            args: Some(vec!["--acp".into(), "--stdio".into()]).into(),
+            env: Some(String::new()).into(),
+        };
+        AcpAgentRegistry::of(&state.paths).update("agy", &patch).expect("configure agy");
+
+        let entered = Arc::new(tokio::sync::Notify::new());
+        let release = Arc::new(AtomicBool::new(false));
+        runs.host.attach_alerts(Arc::new(SlowRetiredAlerts {
+            entered: entered.clone(),
+            release: release.clone(),
+        }));
+        runs.set_idle_override(Some(Some(Duration::from_millis(120))));
+
+        let id = runs
+            .acp_start(gate, "agy", work.to_str().unwrap(), "initial", &SendOptions::default())
+            .await
+            .expect("start");
+        let old_handle = runs.acp_handle(&id).expect("initial handle");
+
+        // Park the driver right inside `leave_if_idle` Step 2 (`leaving == true`,
+        // `rx` closed, old handle still in `acp_servers`).
+        tokio::time::timeout(Duration::from_secs(5), entered.notified())
+            .await
+            .expect("entered leave_if_idle Step 2");
+        let cur = runs.acp_handle(&id).expect("handle still present in Step 2");
+        assert!(cur.shares(&old_handle.shared()), "same handle still in map during Step 2");
+        assert!(cur.leaving() && !cur.alive(), "handle must report leaving()=true, alive()=false");
+        // Verify the exact retry predicate allows retry during Step 2.
+        assert!(
+            !runs
+                .acp_handle(&id)
+                .is_some_and(|h| h.shares(&old_handle.shared()) && !h.leaving() && !h.retiring()),
+            "R3-B: retry predicate must allow retry when handle is in leave_if_idle Step 2"
+        );
+
+        let send_task = {
+            let runs = runs.clone();
+            let providers = state.providers.clone();
+            let id = id.clone();
+            tokio::spawn(async move {
+                runs.acp_send(providers.gate(), &id, "r3b-after-leaving", &SendOptions::default())
+                    .await
+            })
+        };
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        runs.set_idle_override(Some(None));
+        release.store(true, Ordering::Release);
+
+        send_task
+            .await
+            .expect("join send")
+            .expect("R3-B: concurrent send during leave_if_idle window must succeed");
+        until("second turn delivered", || {
+            runs.acp_handle(&id).is_some_and(|h| h.alive() && !h.busy())
+        })
+        .await;
+        let (_, tfile) = AcpTranscripts::of(&state.paths).locate(&id).await.expect("transcript");
+        let items = crate::sessions::parse_transcript(&tfile).await.expect("items");
+        assert!(
+            items.iter().any(|i| i.text.contains("r3b-after-leaving")),
+            "R3-B: message sent during leaving window must be delivered: {items:?}"
+        );
+        runs.set_idle_override(Some(Some(Duration::from_millis(80))));
+        until("final retired", || runs.acp_handle(&id).is_none()).await;
     }
 }

@@ -705,7 +705,18 @@ impl Driver {
             return Some((backoff, DeadlineKind::IdleCheck));
         }
         match self.effective_idle_grace() {
-            Some(after) => Some((tokio::time::Instant::from_std(since + after), DeadlineKind::IdleCheck)),
+            Some(after) => {
+                let target = tokio::time::Instant::from_std(since + after);
+                // N5 + R3-E: when no env override is active, cap sleep at 30s so
+                // cross-process `config.db` edits take effect in ~30–60s without
+                // per-session SQLite polling.
+                let capped = if self.runs.resident_idle_override.is_none() {
+                    target.min(tokio::time::Instant::now() + droppen_provider::idle_exit::CROSS_PROCESS_CACHE_TTL)
+                } else {
+                    target
+                };
+                Some((capped, DeadlineKind::IdleCheck))
+            }
             // N5: when disabled or pinned-exempt (without an env override),
             // still wake every 30s so cross-process `config.db` edits take effect.
             None if self.runs.resident_idle_override != Some(None) => Some((
@@ -777,6 +788,17 @@ impl Driver {
         if since.elapsed() < after {
             return;
         }
+        // L12 + R3-D: acquire the shared idle-retirement permit BEFORE running
+        // async background/ps probes so a large batch of idle sessions staggers
+        // cleanly without a probe storm; dropped immediately if a guard blocks.
+        let permit = match self.runs.host.retire_semaphore().clone().try_acquire_owned() {
+            Ok(permit) => permit,
+            Err(_) => {
+                self.idle_retire_backoff =
+                    Some(tokio::time::Instant::now() + droppen_provider::idle_exit::retire_backoff(&self.id));
+                return;
+            }
+        };
         let minding_bg = self.minding_background().await;
         if minding_bg {
             self.child_block_since = None;
@@ -858,15 +880,6 @@ impl Driver {
         if !self.rx.is_empty() {
             return;
         }
-        // L12: bound concurrent idle retirements (e.g. when switching idleExitSeconds
-        // from 0 -> N with many idle sessions) via the shared host semaphore.
-        let permit = match self.runs.host.retire_semaphore().clone().try_acquire_owned() {
-            Ok(permit) => permit,
-            Err(_) => {
-                self.idle_retire_backoff = Some(tokio::time::Instant::now() + Duration::from_millis(200));
-                return;
-            }
-        };
         tracing::info!(session = %self.id, idle_for = ?since.elapsed(), "retiring an idle resident claude");
         self.begin_retire_with_permit(RetireReason::Idle, Some(permit)).await;
     }

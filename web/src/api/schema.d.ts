@@ -3303,6 +3303,12 @@ export interface components {
             /** @description Session-only scheduled tasks cancelled when the resident exited on archive. */
             cancelledScheduledTasks?: string[];
             /**
+             * @description Main resident process (`"pid N: <name>"`, basename only) force-killed
+             *     with `SIGKILL` on explicit archive after ignoring `SIGTERM` during idle
+             *     retirement (`TimedOut` exception only).
+             */
+            forceKilled?: string;
+            /**
              * @description Non-MCP child processes (`"pid N: <name>"`) still running after the
              *     resident exited and `SIGTERM` grace elapsed.
              */

@@ -1746,3 +1746,175 @@ async fn codex_idle_exit_guards_subagent_fail_closed_child_and_queue() {
         "queued message must have run before retirement: {texts:?}"
     );
 }
+
+/// R3-A (Codex `TimedOut` explicit-archive SIGKILL exception):
+/// 1. When `pid_token` is missing, strict verification MUST refuse `SIGKILL`,
+///    return an explicit error, and leave the process untouched;
+/// 2. When `pid_token` matches, explicit archive MUST `SIGKILL` ONLY the main
+///    Codex PID (never its process group): a same-pgid child receives `SIGTERM`
+///    via #773's `terminate_verified_children` (proving it was not group-killed),
+///    and `ArchiveCleanup` records `force_killed` as `"pid <pid>: <basename>"`
+///    with zero command-line arguments alongside `terminated_children`.
+#[tokio::test]
+async fn codex_r3a_force_kill_strict_token_main_pid_only_and_reports_cleanup() {
+    struct TimeoutSpy {
+        count: std::sync::atomic::AtomicUsize,
+    }
+    impl droppen_provider::Alerts for TimeoutSpy {
+        fn turn(
+            &self,
+            _: Arc<Paths>,
+            _: Source,
+            _: String,
+            _: droppen_sessions::InjectionRunState,
+            _: Option<String>,
+            _: bool,
+            _: droppen_sessions::DriverStates,
+        ) {
+        }
+        fn question(&self, _: Arc<Paths>, _: Source, _: String, _: String) {}
+        fn rotation(
+            &self,
+            _: Arc<Paths>,
+            _: Source,
+            _: String,
+            _: droppen_sessions::account::RotationOutcome,
+            _: droppen_sessions::account::RotationTrigger,
+            _: String,
+        ) {
+        }
+        fn retire_timeout(&self, _: Arc<Paths>, _: Source, _: String, _: String) {
+            self.count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+
+    let (_home, _path, registry, providers, work) = unheld("codex-r3a");
+    let runs = codex(&providers).clone();
+    let spy = Arc::new(TimeoutSpy {
+        count: std::sync::atomic::AtomicUsize::new(0),
+    });
+    registry.host.attach_alerts(spy.clone());
+    runs.set_idle_override(Some(Some(Duration::from_millis(100))));
+    runs.set_retire_graces(Duration::from_millis(120), Duration::from_millis(120));
+
+    // Part 1: missing `pid_token` -> refuses SIGKILL and keeps process alive.
+    runs.set_drop_pid_token_for_test(true);
+    std::fs::write(work.join("ignore-sigterm"), "").expect("arm ignore-sigterm");
+    let work_str = work.to_string_lossy().into_owned();
+    let (id1, _) = runs
+        .codex_deliver(providers.gate(), None, Some(&work_str), "missing-token", &SendOptions::default(), None)
+        .await
+        .expect("start wedged codex 1");
+    for _ in 0..400 {
+        if spy.count.load(std::sync::atomic::Ordering::SeqCst) >= 1 && work.join("wedged-pid.txt").exists() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(spy.count.load(std::sync::atomic::Ordering::SeqCst) >= 1, "expected TimedOut 1");
+    let wedged_pid1 = std::fs::read_to_string(work.join("wedged-pid.txt"))
+        .expect("wedged pid 1")
+        .trim()
+        .parse::<u32>()
+        .expect("numeric pid 1");
+
+    let err = runs
+        .archive_codex(providers.gate(), &id1)
+        .await
+        .expect_err("R3-A: missing pid_token must refuse SIGKILL");
+    assert!(
+        err.to_string().contains("start token"),
+        "expected strict start-token refusal error: {err}"
+    );
+    assert!(
+        droppen_base::procs::alive(wedged_pid1),
+        "R3-A: wedged process must remain alive when strict start-token check refuses SIGKILL"
+    );
+
+    // Clean up part 1 externally so the driver releases its claim cleanly.
+    let _ = std::fs::remove_file(work.join("ignore-sigterm"));
+    unsafe { libc::kill(wedged_pid1 as libc::pid_t, libc::SIGKILL) };
+    for _ in 0..200 {
+        if runs.codex_handle(&id1).is_none() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(runs.codex_handle(&id1).is_none(), "part 1 handle cleaned up");
+
+    // Part 2: matching `pid_token` + same-pgid child -> SIGKILL ONLY main PID;
+    // child receives SIGTERM (writes marker) and cleanup reports basename only.
+    runs.set_drop_pid_token_for_test(false);
+    let _ = std::fs::remove_file(work.join("wedged-pid.txt"));
+    let _ = std::fs::remove_file(work.join("wedged-child-pid.txt"));
+    let _ = std::fs::remove_file(work.join("wedged-child-got-sigterm"));
+    std::fs::write(work.join("ignore-sigterm"), "").expect("arm ignore-sigterm 2");
+
+    let (id2, _) = runs
+        .codex_deliver(providers.gate(), None, Some(&work_str), "strict-kill", &SendOptions::default(), None)
+        .await
+        .expect("start wedged codex 2");
+    for _ in 0..400 {
+        if spy.count.load(std::sync::atomic::Ordering::SeqCst) >= 2 && work.join("wedged-pid.txt").exists() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(spy.count.load(std::sync::atomic::Ordering::SeqCst) >= 2, "expected TimedOut 2");
+    // Spawn the same-pgid child ONLY AFTER `TimedOut` so the earlier `Retiring`
+    // SIGTERM has already passed and only post-SIGKILL `terminate_verified_children`
+    // can signal it.
+    std::fs::write(work.join("spawn-wedged-child"), "").expect("arm spawn-wedged-child");
+    for _ in 0..200 {
+        if work.join("wedged-child-pid.txt").exists() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(work.join("wedged-child-pid.txt").exists(), "wedged child spawned");
+    let wedged_pid2 = std::fs::read_to_string(work.join("wedged-pid.txt"))
+        .expect("wedged pid 2")
+        .trim()
+        .parse::<u32>()
+        .expect("numeric pid 2");
+    let child_pid = std::fs::read_to_string(work.join("wedged-child-pid.txt"))
+        .expect("child pid")
+        .trim()
+        .parse::<u32>()
+        .expect("numeric child pid");
+
+    let cleanup = runs
+        .archive_codex(providers.gate(), &id2)
+        .await
+        .expect("R3-A: matching pid_token must force-reclaim main PID and archive cleanly");
+    let _ = std::fs::remove_file(work.join("ignore-sigterm"));
+    let _ = std::fs::remove_file(work.join("spawn-wedged-child"));
+
+    let fk = cleanup
+        .force_killed
+        .as_deref()
+        .expect("R3-A: force_killed must record the force-killed main PID");
+    assert!(
+        fk.starts_with(&format!("pid {wedged_pid2}: ")),
+        "force_killed must identify main pid with basename only: {fk}"
+    );
+    assert!(
+        !fk.contains("app-server") && !fk.contains("--"),
+        "R3-A: force_killed must never contain command-line arguments: {fk}"
+    );
+    assert!(
+        work.join("wedged-child-got-sigterm").exists(),
+        "R3-A: same-pgid child must receive SIGTERM via triple verification, NOT group SIGKILL!"
+    );
+    assert!(
+        cleanup
+            .terminated_children
+            .iter()
+            .any(|label| label.starts_with(&format!("pid {child_pid}: "))),
+        "R3-A: SIGTERM'd child must be reported in terminated_children: {cleanup:?}"
+    );
+    assert!(
+        cleanup.surviving_children.is_empty(),
+        "no surviving children expected after child accepted SIGTERM: {cleanup:?}"
+    );
+}

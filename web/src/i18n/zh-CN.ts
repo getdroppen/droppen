@@ -1144,4 +1144,9 @@ export const zhCN: Record<string, string> = {
   "Skipped saved Turbo mode on resume because {{agent}} does not support Turbo.": "恢复会话时已跳过已保存的 Turbo 模式，因为 {{agent}} 不支持 Turbo。",
   "Could not verify saved settings for {{agent}} on resume; starting with the agent's defaults.": "恢复会话时无法校验 {{agent}} 的已保存设置，已按智能体默认设置启动。",
   "Stopped idle agent after waiting {{wait}} for startup child processes ({{children}}).": "等待启动阶段子进程（{{children}}）超过 {{wait}} 后，已自动退出空闲智能体进程。",
+  "1 minute": "1 分钟",
+  "{{n}} minutes": "{{n}} 分钟",
+  "1 second": "1 秒",
+  "{{n}}ms": "{{n}} 毫秒",
+  "force-stopped stuck process: {{list}}": "已强制结束无响应进程：{{list}}",
 };

@@ -23,6 +23,10 @@ describe("formatSessionNotice", () => {
     "Skipped saved Turbo mode on resume because Plain Agent does not support Turbo.",
     "Could not verify saved settings for Fake Agent on resume; starting with the agent's defaults.",
     "Stopped idle agent after waiting 30 minutes for startup child processes (pid 42: node).",
+    "Stopped idle agent after waiting 1 minute for startup child processes (pid 42: node).",
+    "Stopped idle agent after waiting 45 seconds for startup child processes (pid 42: node).",
+    "Stopped idle agent after waiting 1 second for startup child processes (pid 42: node).",
+    "Stopped idle agent after waiting 500ms for startup child processes (pid 42: node).",
   ];
 
   it("preserves English sentences verbatim", () => {
@@ -32,7 +36,7 @@ describe("formatSessionNotice", () => {
     }
   });
 
-  it("localizes all known notice templates in zh-CN, zh-TW, and ja", () => {
+  it("localizes all known notice templates and wait durations in zh-CN, zh-TW, and ja", () => {
     for (const [label, dict] of [
       ["zh-CN", zhCN],
       ["zh-TW", zhTW],
@@ -43,6 +47,10 @@ describe("formatSessionNotice", () => {
         const out = formatSessionNotice(raw, t);
         assert.notEqual(out, raw, `${label} must translate: ${raw}`);
         assert.ok(!out.includes("{{"), `${label} must interpolate all placeholders: ${out}`);
+        assert.ok(
+          !/\b(minutes?|seconds?)\b|\dms\b/.test(out),
+          `${label} must not leave raw English wait units: ${out}`,
+        );
       }
     }
   });

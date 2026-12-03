@@ -298,6 +298,7 @@ impl Driver {
                         cancelled_scheduled_tasks,
                         terminated_children: Vec::new(),
                         surviving_children: Vec::new(),
+                        force_killed: None,
                     };
                 }
                 if let Some(tx) = done {

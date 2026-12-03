@@ -212,6 +212,8 @@ impl McpSpec {
 pub struct ChildProcess {
     /// OS process id.
     pub pid: u32,
+    /// Parent OS process id observed at snapshot time.
+    pub ppid: u32,
     /// Process group id observed at snapshot time.
     pub pgid: u32,
     /// Immutable OS process start token (`droppen_base::procs::start_token`)
@@ -397,13 +399,31 @@ impl StartupChildren {
     }
 
     /// Returns `true` iff `list` is non-empty and EVERY process in `list` was
-    /// already present in the pre-first-turn startup snapshot (verified by both
-    /// PID and `start_token` so PID reuse never falsely matches).
+    /// either directly present in the pre-first-turn startup snapshot (verified
+    /// by both PID and `start_token`) OR is a descendant of such a verified
+    /// startup-era process in `list` (for example a late-spawned `node` child
+    /// under a startup `npm exec` wrapper, R3-C).
     pub fn all_are_startup(&self, list: &[ChildProcess]) -> bool {
-        !list.is_empty()
-            && list
-                .iter()
-                .all(|c| c.start_token.is_some() && self.entries.contains(&(c.pid, c.start_token.clone())))
+        if list.is_empty() {
+            return false;
+        }
+        let by_pid: HashMap<u32, &ChildProcess> = list.iter().map(|c| (c.pid, c)).collect();
+        list.iter().all(|child| {
+            let mut cur = child;
+            let mut visited = HashSet::new();
+            loop {
+                if !visited.insert(cur.pid) {
+                    return false;
+                }
+                if cur.start_token.is_some() && self.entries.contains(&(cur.pid, cur.start_token.clone())) {
+                    return true;
+                }
+                match by_pid.get(&cur.ppid) {
+                    Some(parent) => cur = parent,
+                    None => return false,
+                }
+            }
+        })
     }
 }
 
@@ -530,6 +550,7 @@ pub fn non_mcp_descendants_in(
             } else if seen_non_mcp.insert(child.pid) {
                 non_mcp.push(ChildProcess {
                     pid: child.pid,
+                    ppid: child.ppid,
                     pgid: child.pgid,
                     start_token: None,
                     command: child.command.clone(),
@@ -561,6 +582,7 @@ pub fn non_mcp_descendants_in(
         if !is_mcp_process(&proc.command, configured) && seen_non_mcp.insert(proc.pid) {
             non_mcp.push(ChildProcess {
                 pid: proc.pid,
+                ppid: proc.ppid,
                 pgid: proc.pgid,
                 start_token: None,
                 command: proc.command.clone(),
@@ -1092,48 +1114,56 @@ args = ["/opt/custom_bridge.py", "--stdio"]
         let targets = vec![
             ChildProcess {
                 pid: 10_001,
+                ppid: parent_pid,
                 pgid: parent_pid,
                 start_token: Some("tok-gone".into()),
                 command: "echo done".into(),
             },
             ChildProcess {
                 pid: 1001,
+                ppid: parent_pid,
                 pgid: parent_pid,
                 start_token: Some("tok-1001".into()),
                 command: "sleep 60".into(),
             },
             ChildProcess {
                 pid: 1002,
+                ppid: parent_pid,
                 pgid: parent_pid,
                 start_token: Some("tok-1002-old".into()),
                 command: "npm run dev".into(),
             },
             ChildProcess {
                 pid: 1003,
+                ppid: parent_pid,
                 pgid: parent_pid,
                 start_token: Some("tok-1003".into()),
                 command: "tail -f app.log".into(),
             },
             ChildProcess {
                 pid: 1004,
+                ppid: parent_pid,
                 pgid: 1004,
                 start_token: Some("tok-1004".into()),
                 command: "nohup server".into(),
             },
             ChildProcess {
                 pid: 1005,
+                ppid: parent_pid,
                 pgid: parent_pid,
                 start_token: Some("tok-1005".into()),
                 command: "stubborn-worker --token=secret".into(),
             },
             ChildProcess {
                 pid: 1006,
+                ppid: parent_pid,
                 pgid: parent_pid,
                 start_token: Some("tok-1006".into()),
                 command: "mystery-job".into(),
             },
             ChildProcess {
                 pid: 1007,
+                ppid: parent_pid,
                 pgid: parent_pid,
                 start_token: Some("tok-1007".into()),
                 command: "node dev-server.js".into(),
@@ -1265,30 +1295,49 @@ inline_srv = { command = "uv", args = ["run", "custom-tool"] }
     fn startup_children_matches_only_pre_first_turn_processes_by_pid_and_token() {
         let s1 = ChildProcess {
             pid: 501,
+            ppid: 500,
             pgid: 500,
             start_token: Some("tok-501".into()),
+            command: "npm exec custom-mcp".into(),
+        };
+        let late_grandchild = ChildProcess {
+            pid: 511,
+            ppid: 501,
+            pgid: 500,
+            start_token: Some("tok-511".into()),
             command: "node /opt/custom-mcp.js".into(),
         };
         let turn_child = ChildProcess {
             pid: 502,
+            ppid: 500,
             pgid: 500,
             start_token: Some("tok-502".into()),
             command: "python3 train.py".into(),
         };
         let reused_pid = ChildProcess {
             pid: 501,
+            ppid: 500,
             pgid: 500,
             start_token: Some("tok-501-reused".into()),
             command: "sleep 300".into(),
         };
         let missing_token = ChildProcess {
             pid: 501,
+            ppid: 500,
             pgid: 500,
             start_token: None,
             command: "node /opt/custom-mcp.js".into(),
         };
         let snapshot = StartupChildren::from_processes(&[s1.clone()]);
         assert!(snapshot.all_are_startup(&[s1.clone()]), "exact startup child matches");
+        assert!(
+            snapshot.all_are_startup(&[s1.clone(), late_grandchild.clone()]),
+            "R3-C: late-spawned descendant of verified startup child counts as startup-era"
+        );
+        assert!(
+            !snapshot.all_are_startup(&[reused_pid.clone(), late_grandchild]),
+            "R3-C: descendant of reused PID must NOT count as startup-era"
+        );
         assert!(!snapshot.all_are_startup(&[]), "empty list does not trigger ceiling");
         assert!(
             !snapshot.all_are_startup(&[s1.clone(), turn_child.clone()]),

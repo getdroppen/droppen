@@ -147,10 +147,13 @@ pub(crate) enum RetirePhase {
     TimedOut,
 }
 
+pub(crate) type ForceKillReply = oneshot::Sender<Result<droppen_provider::ArchiveCleanup, String>>;
+
 #[derive(Debug)]
 pub(crate) struct RetireSignal {
     tx: tokio::sync::watch::Sender<RetirePhase>,
-    force_kill: tokio::sync::Notify,
+    force_kill_tx: mpsc::UnboundedSender<ForceKillReply>,
+    force_kill_rx: Mutex<Option<mpsc::UnboundedReceiver<ForceKillReply>>>,
 }
 
 impl Default for RetireSignal {
@@ -161,9 +164,11 @@ impl Default for RetireSignal {
 
 impl RetireSignal {
     pub(crate) fn new() -> Self {
+        let (force_kill_tx, force_kill_rx) = mpsc::unbounded_channel();
         Self {
             tx: tokio::sync::watch::channel(RetirePhase::Active).0,
-            force_kill: tokio::sync::Notify::new(),
+            force_kill_tx,
+            force_kill_rx: Mutex::new(Some(force_kill_rx)),
         }
     }
 
@@ -175,14 +180,36 @@ impl RetireSignal {
         self.tx.send_replace(phase);
     }
 
-    /// Ask a wedged (`TimedOut`) driver watch loop to send `SIGKILL` so an
-    /// explicit archive / force-archive can reclaim the session (N2).
-    pub(crate) fn request_force_kill(&self) {
-        self.force_kill.notify_one();
+    /// Take the receiver for explicit-archive force-kill requests (called once
+    /// by the driver when entering its `TimedOut` watch loop).
+    pub(crate) fn take_force_kill_rx(&self) -> Option<mpsc::UnboundedReceiver<ForceKillReply>> {
+        self.force_kill_rx.lock().expect("force_kill_rx poisoned").take()
     }
 
-    pub(crate) async fn wait_force_kill(&self) {
-        self.force_kill.notified().await;
+    /// Ask a wedged (`TimedOut`) driver watch loop to strictly verify process
+    /// identity and force-kill ONLY the main Codex PID (never its process
+    /// group), then clean up children with triple-verified `SIGTERM` and report
+    /// the resulting [`droppen_provider::ArchiveCleanup`] (N2 + R3-A).
+    pub(crate) async fn force_kill_timed_out(&self) -> Result<droppen_provider::ArchiveCleanup, String> {
+        let (reply_tx, reply_rx) = oneshot::channel();
+        if self.force_kill_tx.send(reply_tx).is_err() {
+            // Driver already finished teardown and exited on its own.
+            self.wait_fully_retired().await;
+            return Ok(droppen_provider::ArchiveCleanup::default());
+        }
+        match tokio::time::timeout(Duration::from_secs(8), reply_rx).await {
+            Ok(Ok(Ok(cleanup))) => {
+                self.wait_fully_retired().await;
+                Ok(cleanup)
+            }
+            Ok(Ok(Err(reason))) => Err(reason),
+            Ok(Err(_)) => {
+                // Driver exited without sending a force-kill result (e.g., process exited externally).
+                self.wait_fully_retired().await;
+                Ok(droppen_provider::ArchiveCleanup::default())
+            }
+            Err(_) => Err("Codex process did not exit after SIGTERM/SIGKILL".into()),
+        }
     }
 
     pub(crate) async fn wait_settled(&self) -> RetirePhase {
@@ -253,12 +280,8 @@ impl Handle {
         self.retire_signal.wait_settled().await
     }
 
-    pub(crate) fn request_force_kill(&self) {
-        self.retire_signal.request_force_kill();
-    }
-
-    pub(crate) async fn wait_fully_retired(&self) {
-        self.retire_signal.wait_fully_retired().await;
+    pub(crate) async fn force_kill_timed_out(&self) -> Result<droppen_provider::ArchiveCleanup, String> {
+        self.retire_signal.force_kill_timed_out().await
     }
 
     /// The handle of an app server about to start under `account` for
@@ -519,6 +542,8 @@ pub(crate) struct CodexRuns {
     close_grace_ms: std::sync::atomic::AtomicU64,
     /// How long idle retirement waits after `SIGTERM` before giving up (ms, no `SIGKILL`).
     retire_term_grace_ms: std::sync::atomic::AtomicU64,
+    #[cfg(test)]
+    drop_pid_token_for_test: std::sync::atomic::AtomicBool,
 }
 
 impl CodexRuns {
@@ -539,6 +564,8 @@ impl CodexRuns {
             retire_term_grace_ms: std::sync::atomic::AtomicU64::new(
                 droppen_provider::env_ms("DROPPEN_RETIRE_TERM_GRACE_MS", IDLE_TERM_GRACE).as_millis() as u64,
             ),
+            #[cfg(test)]
+            drop_pid_token_for_test: std::sync::atomic::AtomicBool::new(false),
         });
         runs
     }
@@ -568,9 +595,20 @@ impl CodexRuns {
         *self.idle_exit_override.lock().expect("idle_exit_override poisoned") == Some(None)
     }
 
+    /// Whether an explicit `DROPPEN_RESIDENT_IDLE_MS` override is active.
+    pub(crate) fn has_idle_env_override(&self) -> bool {
+        self.idle_exit_override.lock().expect("idle_exit_override poisoned").is_some()
+    }
+
     #[cfg(test)]
     pub(crate) fn set_idle_override(&self, value: Option<Option<Duration>>) {
         *self.idle_exit_override.lock().expect("idle_exit_override poisoned") = value;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_drop_pid_token_for_test(&self, drop_token: bool) {
+        self.drop_pid_token_for_test
+            .store(drop_token, std::sync::atomic::Ordering::Relaxed);
     }
 
     /// Best-effort cleanup of the per-app-server `0600` MCP credentials file
@@ -808,7 +846,6 @@ impl Run for Codex {
             self.runs
                 .archive_codex(gate, id)
                 .await
-                .map(|()| droppen_provider::ArchiveCleanup::default())
                 .map_err(|error| error.to_string())
         })
     }
@@ -979,7 +1016,12 @@ impl CodexRuns {
 
     /// A loaded thread's writer owns its archive operation too. A separate
     /// `codex archive` cannot acquire that writer lock, even between turns.
-    pub(crate) async fn archive_codex(self: &Arc<Self>, gate: &SpawnGate, id: &str) -> Result<(), droppen_sessions::archive::ArchiveError> {
+    pub(crate) async fn archive_codex(
+        self: &Arc<Self>,
+        gate: &SpawnGate,
+        id: &str,
+    ) -> Result<droppen_provider::ArchiveCleanup, droppen_sessions::archive::ArchiveError> {
+        let mut cleanup = droppen_provider::ArchiveCleanup::default();
         for attempt in 0..4 {
             // Match delivery's gate: no new resident or accepted message can slip
             // between selecting the archive path and committing its result.
@@ -989,15 +1031,10 @@ impl CodexRuns {
                     drop(permit);
                     if handle.wait_retired().await == RetirePhase::TimedOut {
                         // Explicit archive of a wedged (`TimedOut`) process:
-                        // escalate to SIGKILL via the driver's watch loop and
-                        // wait for clean lease/handle teardown (N2).
-                        handle.request_force_kill();
-                        if tokio::time::timeout(Duration::from_secs(5), handle.wait_fully_retired())
-                            .await
-                            .is_err()
-                        {
-                            return Err(ArchiveError("Codex process did not exit after SIGTERM/SIGKILL".into()));
-                        }
+                        // strictly verify process identity, SIGKILL ONLY the
+                        // main PID, and clean up children via triple-verified
+                        // SIGTERM (N2 + R3-A).
+                        cleanup = handle.force_kill_timed_out().await.map_err(ArchiveError)?;
                     }
                     continue;
                 }
@@ -1009,7 +1046,7 @@ impl CodexRuns {
                 {
                     let state = handle.shared.lock().unwrap();
                     if state.archived {
-                        return Ok(());
+                        return Ok(cleanup);
                     }
                     if !state.queue.is_empty() {
                         return Err(ArchiveError("Codex has queued messages; send or remove them before archiving".into()));
@@ -1021,13 +1058,7 @@ impl CodexRuns {
                         drop(permit);
                         if attempt < 3 && handle.is_retiring() {
                             if handle.wait_retired().await == RetirePhase::TimedOut {
-                                handle.request_force_kill();
-                                if tokio::time::timeout(Duration::from_secs(5), handle.wait_fully_retired())
-                                    .await
-                                    .is_err()
-                                {
-                                    return Err(ArchiveError("Codex process did not exit after SIGTERM/SIGKILL".into()));
-                                }
+                                cleanup = handle.force_kill_timed_out().await.map_err(ArchiveError)?;
                             }
                             continue;
                         }
@@ -1037,16 +1068,10 @@ impl CodexRuns {
                     // SpawnGate before waiting up to RPC_TIMEOUT on the reply.
                     drop(permit);
                     match rx.await {
-                        Ok(result) => return result.map_err(|error| ArchiveError(error.to_string())),
+                        Ok(result) => return result.map(|()| cleanup).map_err(|error| ArchiveError(error.to_string())),
                         Err(_) if attempt < 3 && handle.is_retiring() => {
                             if handle.wait_retired().await == RetirePhase::TimedOut {
-                                handle.request_force_kill();
-                                if tokio::time::timeout(Duration::from_secs(5), handle.wait_fully_retired())
-                                    .await
-                                    .is_err()
-                                {
-                                    return Err(ArchiveError("Codex process did not exit after SIGTERM/SIGKILL".into()));
-                                }
+                                cleanup = handle.force_kill_timed_out().await.map_err(ArchiveError)?;
                             }
                             continue;
                         }
@@ -1124,7 +1149,7 @@ impl CodexRuns {
                 self.remove_mcp_config(record.shim.as_deref());
                 self.host.journal.remove(&record.run_id);
             }
-            return Ok(());
+            return Ok(cleanup);
         }
         Err(ArchiveError("Codex App Server retired before confirming archive".into()))
     }
@@ -1555,7 +1580,20 @@ impl CodexRuns {
             cwd: Some(cwd.to_string_lossy().into()),
             cli_pid: link.claude_pid(),
             started_at: iso8601(SystemTime::now()),
-            pid_token: procs::start_token(link.claude_pid()),
+            pid_token: {
+                #[cfg(test)]
+                {
+                    if self.drop_pid_token_for_test.load(std::sync::atomic::Ordering::Relaxed) {
+                        None
+                    } else {
+                        procs::start_token(link.claude_pid())
+                    }
+                }
+                #[cfg(not(test))]
+                {
+                    procs::start_token(link.claude_pid())
+                }
+            },
             // Older binaries must adopt this as an opaque PID, never attach a
             // Claude stream-json driver to the Codex JSON-RPC socket.
             resident: false,
