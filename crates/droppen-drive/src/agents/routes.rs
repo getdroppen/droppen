@@ -683,10 +683,12 @@ pub struct StartAgentSessionResponse {
     /// The reasoning effort the session runs at, as `model` says it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort: Option<String>,
-    /// Whether `model` and `effort` are what the session itself reported (an
-    /// ACP session once its first message set them). Otherwise they are what
-    /// it was started with — picked, or its CLI's or agent's default — which
-    /// the session may yet refuse, or an agent move away from.
+    /// Whether `model` and `effort` are what the session itself reported: an
+    /// ACP session once its first message set them, a Codex session's first
+    /// turn, a Claude Code process naming its model (its effort is the one it
+    /// was started with; `null`, the CLI's own). Otherwise they are what it
+    /// was started with — picked, or its CLI's, account's or agent's default —
+    /// which the session may yet refuse, or an agent move away from.
     #[serde(default)]
     pub choice_confirmed: bool,
     /// Effective permission/sandbox mode passed at launch, if any.
@@ -2661,9 +2663,11 @@ async fn execute_start_session(
         &ctx.initial_prompt,
     );
 
+    // The login the session runs under: an account's own model is what its
+    // CLI runs when none is picked.
     let models_query = droppen_provider::models::ModelsQuery {
         source: ctx.source,
-        account_id: None,
+        account_id: account.as_ref().and_then(|account| account.id.clone()),
         acp_agent: ctx.acp_agent.clone(),
     };
     let options = SendOptions {

@@ -341,6 +341,25 @@ pub(crate) struct CodexRun {
     pub(crate) codex_account: Option<String>,
 }
 
+/// The app-server run of the session `id` that `journal` keeps.
+fn app_server_record(journal: &runs::RunsFile, id: &str) -> Option<runs::RunRecord<CodexRun>> {
+    journal
+        .read()
+        .into_iter()
+        .filter(|r| r.source == Source::Codex && r.session_id == id)
+        .filter_map(|r| r.decode::<CodexRun>().ok())
+        .find(|r| r.payload.codex.is_some())
+}
+
+/// The model and effort the thread of the session `id` was opened with, as
+/// Codex answered `thread/start` or `thread/resume` ([`State::settings`]):
+/// what a turn that names neither runs on. `None` until it answered.
+pub(crate) fn thread_settings(journal: &runs::RunsFile, id: &str) -> Option<(Option<String>, Option<String>)> {
+    let settings = app_server_record(journal, id)?.payload.codex?.settings;
+    let named = |key: &str| settings.get(key).and_then(Value::as_str).map(str::to_owned);
+    (!settings.is_null()).then(|| (named("model"), named("effort")))
+}
+
 /// Codex, as the provider registry knows it.
 pub struct Codex {
     /// Its sessions' app servers.
@@ -352,7 +371,7 @@ pub struct Codex {
 impl Codex {
     /// Codex, its runs on `registry`'s host.
     pub fn new(registry: Arc<InjectionRegistry>) -> Self {
-        let models = crate::models::CodexModels::new(registry.host.paths.clone());
+        let models = crate::models::CodexModels::new(registry.host.paths.clone()).with_runs(registry.host.clone());
         Self {
             runs: CodexRuns::new(
                 registry.host.clone(),
@@ -786,12 +805,7 @@ impl CodexRuns {
 
     /// The row of session `id`'s app server, as Codex reads it.
     fn app_server_record(&self, id: &str) -> Option<runs::RunRecord<CodexRun>> {
-        self.host.journal
-            .read()
-            .into_iter()
-            .filter(|r| r.source == Source::Codex && r.session_id == id)
-            .filter_map(|r| r.decode::<CodexRun>().ok())
-            .find(|r| r.payload.codex.is_some())
+        app_server_record(&self.host.journal, id)
     }
 
     pub(crate) fn codex_handle(&self, id: &str) -> Option<Handle> {

@@ -19,6 +19,7 @@ mod auth;
 mod chats;
 mod chats_cli;
 mod cli_argv;
+mod cli_choice;
 mod codex;
 mod codex_archive;
 mod cold_resume;

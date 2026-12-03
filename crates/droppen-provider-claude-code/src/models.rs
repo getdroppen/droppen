@@ -7,10 +7,12 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 
 use futures_util::future::BoxFuture;
 
-use droppen_provider::models::{ModelInfo, ModelList, ModelListSource, Models, ModelsQuery};
+use droppen_provider::models::{ModelInfo, ModelList, ModelListSource, Models, ModelsQuery, StartedOn};
+use droppen_provider::RunHost;
 use droppen_accounts::store::{Account, AccountKind, AccountsStore};
 use droppen_http::openapi_ext::Nullable;
 use droppen_instance::paths::Paths;
@@ -208,7 +210,18 @@ pub(crate) struct ClaudeModels {
     cache: Arc<ClaudeModelCache>,
     /// The stored accounts, whose roots or env blocks name a login's models.
     accounts: Arc<AccountsStore>,
+    /// Where the residents' runs are journalled, the model each one's CLI
+    /// named with them ([`ClaudeModels::with_runs`]).
+    host: Option<Arc<RunHost>>,
 }
+
+/// How long a start waits for its CLI to name the model it runs
+/// ([`Models::started_on`]): its `system:init`, which comes as it takes its
+/// first message.
+#[cfg(not(test))]
+const NAMED_WAIT: Duration = Duration::from_secs(5);
+#[cfg(test)]
+const NAMED_WAIT: Duration = Duration::from_millis(500);
 
 impl ClaudeModels {
     /// The models of the logins in `accounts`, asked of Claude Code under `paths`.
@@ -216,7 +229,15 @@ impl ClaudeModels {
         Self {
             cache: Arc::new(ClaudeModelCache::new(paths)),
             accounts,
+            host: None,
         }
+    }
+
+    /// These, with the runs `host` journals: what a started session's CLI
+    /// named its model is read off them.
+    pub(crate) fn with_runs(mut self, host: Arc<RunHost>) -> Self {
+        self.host = Some(host);
+        self
     }
 
     /// The Claude list for one login: the local one, or a stored account's.
@@ -293,6 +314,61 @@ impl Models for ClaudeModels {
             let vars = self.accounts.env_values(account_id, &[CLAUDE_MODEL_VAR]).await;
             vars.get(CLAUDE_MODEL_VAR).map(|model| model.trim()).filter(|model| !model.is_empty()).map(str::to_owned)
         })
+    }
+
+    // The model the CLI named the process' own in its `system:init` — an alias
+    // resolved, an account's `ANTHROPIC_MODEL`, its own default — with the
+    // effort it was started with (`None`: its own, which it names only in the
+    // transcript): confirmed. Else what was picked, and the account's own model
+    // where none was: unconfirmed.
+    fn started_on<'a>(&'a self, query: &'a ModelsQuery, id: &'a str, model: Option<&'a str>, effort: Option<&'a str>) -> BoxFuture<'a, StartedOn> {
+        Box::pin(async move {
+            if let Some(named) = match &self.host {
+                Some(host) => named_by_cli(host, id).await,
+                None => None,
+            } {
+                return named;
+            }
+            let model = match (model, query.account_id.as_deref()) {
+                (Some(model), _) => Some(model.to_owned()),
+                (None, Some(account)) => self.account_model(account).await,
+                (None, None) => None,
+            };
+            StartedOn {
+                model,
+                effort: effort.map(str::to_owned),
+                confirmed: false,
+            }
+        })
+    }
+}
+
+/// What the resident of the session `id` runs, once its CLI named the model
+/// (`system:init`, [`crate::resident::Fingerprint::resolved`]): as its journal
+/// row says, waited for at most [`NAMED_WAIT`]. `None` when it was not named
+/// by then, or the session has no run: its process is gone.
+async fn named_by_cli(host: &RunHost, id: &str) -> Option<StartedOn> {
+    let deadline = tokio::time::Instant::now() + NAMED_WAIT;
+    loop {
+        let live = host
+            .journal
+            .read()
+            .into_iter()
+            .filter(|run| run.source == droppen_sessions::Source::Claude && run.session_id == id)
+            .find_map(|run| run.decode::<crate::resident::ClaudeRun>().ok())
+            .map(|run| run.payload.fingerprint);
+        let Some(live) = live else { return None };
+        if let Some(model) = live.as_ref().and_then(|live| live.resolved.clone()) {
+            return Some(StartedOn {
+                model: Some(model),
+                effort: live.and_then(|live| live.effort),
+                confirmed: true,
+            });
+        }
+        if tokio::time::Instant::now() >= deadline {
+            return None;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
     }
 }
 

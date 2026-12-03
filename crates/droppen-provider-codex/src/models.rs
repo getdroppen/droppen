@@ -2,11 +2,13 @@
 
 use std::path::Path;
 use std::sync::Arc;
+use std::time::Duration;
 
 use futures_util::future::BoxFuture;
 use serde_json::Value;
 
-use droppen_provider::models::{ModelInfo, ModelList, ModelListSource, Models, ModelsQuery};
+use droppen_provider::models::{ModelInfo, ModelList, ModelListSource, Models, ModelsQuery, StartedOn};
+use droppen_provider::RunHost;
 use droppen_http::openapi_ext::Nullable;
 use droppen_instance::paths::Paths;
 
@@ -79,12 +81,49 @@ pub async fn codex_models(cache: &Path) -> (Vec<ModelInfo>, ModelListSource) {
 pub(crate) struct CodexModels {
     /// The instance's paths, which say where Codex's home is.
     paths: Arc<Paths>,
+    /// Where the app servers' runs are journalled, each thread's own settings
+    /// with them ([`CodexModels::with_runs`]).
+    host: Option<Arc<RunHost>>,
 }
+
+/// How long a start waits for its session's first turn to say what it runs
+/// on ([`Models::started_on`]): the `turn_context` Codex writes as the turn
+/// starts.
+#[cfg(not(test))]
+const FIRST_TURN_WAIT: Duration = Duration::from_secs(5);
+#[cfg(test)]
+const FIRST_TURN_WAIT: Duration = Duration::from_millis(500);
 
 impl CodexModels {
     /// The models of the Codex under `paths`.
     pub(crate) fn new(paths: Arc<Paths>) -> Self {
-        Self { paths }
+        Self { paths, host: None }
+    }
+
+    /// These, with the runs `host` journals: a started thread's own settings
+    /// are read off them.
+    pub(crate) fn with_runs(mut self, host: Arc<RunHost>) -> Self {
+        self.host = Some(host);
+        self
+    }
+
+    /// What the session `id`'s first turn says it runs on — its newest
+    /// `turn_context` ([`crate::sessions::codex::read_codex_cli_choice`]) —
+    /// waited for at most [`FIRST_TURN_WAIT`].
+    async fn first_turn(&self, id: &str) -> Option<droppen_sessions::CliChoice> {
+        let deadline = tokio::time::Instant::now() + FIRST_TURN_WAIT;
+        loop {
+            if let Some(session) = crate::sessions::codex::find_codex_session(&self.paths, id).await {
+                let choice = crate::sessions::codex::read_codex_cli_choice(Path::new(&session.file_path)).await;
+                if let Some(choice) = choice.filter(|choice| choice.model.0.is_some() || choice.effort.0.is_some()) {
+                    return Some(choice);
+                }
+            }
+            if tokio::time::Instant::now() >= deadline {
+                return None;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
     }
 
     /// What Codex's own cache lists, or the static fallback.
@@ -94,6 +133,32 @@ impl CodexModels {
 }
 
 impl Models for CodexModels {
+    // What the session's first turn says it ran with, once Codex wrote it:
+    // confirmed. Else what was picked, over the thread's own settings (its
+    // `thread/start` answer) for what was not: what that turn is handed, which
+    // Codex may still refuse — unconfirmed.
+    fn started_on<'a>(&'a self, _query: &'a ModelsQuery, id: &'a str, model: Option<&'a str>, effort: Option<&'a str>) -> BoxFuture<'a, StartedOn> {
+        Box::pin(async move {
+            if let Some(turn) = self.first_turn(id).await {
+                return StartedOn {
+                    model: turn.model.0,
+                    effort: turn.effort.0,
+                    confirmed: true,
+                };
+            }
+            let (thread_model, thread_effort) = self
+                .host
+                .as_ref()
+                .and_then(|host| crate::app_server::thread_settings(&host.journal, id))
+                .unwrap_or_default();
+            StartedOn {
+                model: model.map(str::to_owned).or(thread_model),
+                effort: effort.map(str::to_owned).or(thread_effort),
+                confirmed: false,
+            }
+        })
+    }
+
     fn list<'a>(&'a self, _query: &'a ModelsQuery) -> BoxFuture<'a, Result<ModelList, String>> {
         Box::pin(async move {
             let (models, source) = self.cached().await;

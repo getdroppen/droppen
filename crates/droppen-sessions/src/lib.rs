@@ -787,6 +787,8 @@ pub enum InjectionRunState {
     Failed,
 }
 
+mod choice;
+
 /// The model/effort/permission a session actually ran with, per its own
 /// transcript.
 #[derive(Debug, Clone, Serialize, Deserialize, Schematic)]
@@ -802,54 +804,6 @@ pub struct CliChoice {
 }
 
 impl CliChoice {
-    /// The newest model/effort pair and permission mode a transcript's tail
-    /// names.
-    ///
-    /// Both CLIs record the pair once per turn — Claude on every assistant
-    /// entry, Codex in the `turn_context` that opens one — so the newest entry
-    /// that names either is what the session is set to run. `extract` reads one
-    /// entry and returns its pair, or `None` when the entry says nothing about
-    /// them.
-    ///
-    /// `permission_of` returns `None` for an entry that says nothing about the
-    /// mode, `Some(None)` for the newest entry that would carry it but did not,
-    /// and `Some(Some(mode))` for a reading. The scan stops at the first
-    /// settled answer, so a transcript from a CLI that recorded the mode only
-    /// on its first turn cannot contribute a stale — possibly broader — mode.
-    pub async fn read_tail(
-        path: &Path,
-        tail_bytes: u64,
-        extract: impl Fn(&serde_json::Map<String, serde_json::Value>) -> Option<(Option<String>, Option<String>)>,
-        permission_of: impl Fn(&serde_json::Map<String, serde_json::Value>) -> Option<Option<String>>,
-    ) -> Option<Self> {
-        let lines = util::read_tail_lines(path, tail_bytes).await.ok()?;
-        let mut pair = None;
-        let mut permission: Option<Option<String>> = None;
-        for line in lines.iter().rev() {
-            let Some(entry) = util::try_parse(line) else { continue };
-            if pair.is_none() {
-                if let Some((model, effort)) = extract(&entry) {
-                    let at = entry.get("timestamp").and_then(serde_json::Value::as_str).map(str::to_owned);
-                    pair = Some((model, effort, at));
-                }
-            }
-            if permission.is_none() {
-                permission = permission_of(&entry);
-            }
-            if pair.is_some() && permission.is_some() {
-                break;
-            }
-        }
-        let (model, effort, at) = pair.unwrap_or((None, None, None));
-        let permission = permission.flatten();
-        (model.is_some() || effort.is_some() || permission.is_some()).then(|| Self {
-            model: Nullable(model),
-            effort: Nullable(effort),
-            permission: Nullable(permission),
-            at: Nullable(at),
-        })
-    }
-
     /// The choice with its model named as the session's process runs it or the
     /// next message asks for it (`asked`): the long-context marker the
     /// transcript leaves out goes back on when the two name the same model, as
@@ -1299,9 +1253,9 @@ mod tests {
             for line in lines {
                 writeln!(file, "{line}").expect("write");
             }
-            CliChoice::read_tail(
+            CliChoice::read_back(
                 &path,
-                64 * 1024,
+                &["\"type\":\"assistant\"", "\"type\":\"user\""],
                 |entry| {
                     if entry.get("type").and_then(serde_json::Value::as_str) != Some("assistant") {
                         return None;

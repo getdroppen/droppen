@@ -1,5 +1,11 @@
 #!/usr/bin/env python3
-"""A bounded, local App Server fixture; never talks to a real model."""
+"""A bounded, local App Server fixture; never talks to a real model.
+
+With `codex-rollout.txt` in its working directory it writes the thread's
+rollout under the test home's `.codex/sessions`, as Codex does: its
+`session_meta`, then a `turn_context` as each turn starts, naming the model
+and effort the turn runs on — the turn's own, else the thread's.
+"""
 import json
 import os
 from pathlib import Path
@@ -67,6 +73,26 @@ active = None
 sequence = 0
 timer = None
 lock = threading.RLock()
+# The thread's own model and effort, as `thread/start` answered them.
+settings = {}
+
+
+def record_turn(params):
+    if not (cwd / "codex-rollout.txt").exists():
+        return
+    rollout = test_root / ".codex/sessions/2026/01/01" / f"rollout-2026-01-01T00-00-00-{thread}.jsonl"
+    rollout.parent.mkdir(parents=True, exist_ok=True)
+    lines = []
+    if not rollout.exists():
+        lines.append({"type": "session_meta", "timestamp": "2026-01-01T00:00:00.000Z",
+                      "payload": {"id": thread, "cwd": str(cwd)}})
+    lines.append({"type": "turn_context", "timestamp": "2026-01-01T00:00:01.000Z", "payload": {
+        "model": params.get("model") or settings.get("model"),
+        "effort": params.get("effort") or settings.get("reasoningEffort"),
+        "approval_policy": "never", "sandbox_policy": {"type": "workspace-write"}}})
+    with rollout.open("a") as out:
+        for line in lines:
+            out.write(json.dumps(line) + "\n")
 
 
 def emit(value):
@@ -110,10 +136,12 @@ try:
                 # A planned answer replaces the settings: a key it leaves out is absent.
                 if (cwd / "thread-settings.json").exists():
                     result = {"thread": result["thread"], **json.loads((cwd / "thread-settings.json").read_text())}
+                settings = result
             elif method == "turn/start":
                 sequence += 1
                 active = f"turn-{sequence}"
                 turn = active
+                record_turn(params)
                 emit({"method": "turn/started", "params": {
                     "threadId": thread, "turn": {"id": turn, "status": "inProgress"}}})
                 result = {"turn": {"id": turn, "status": "inProgress"}}

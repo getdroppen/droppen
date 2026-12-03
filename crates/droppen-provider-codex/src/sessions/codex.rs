@@ -88,9 +88,6 @@ const ACTIVE_WINDOW_MS: i64 = 15 * 60 * 1000;
 const HEAD_BYTES: usize = 512 * 1024;
 /// `readTailLines`' default in the former TypeScript server's `util.ts`.
 const TAIL_BYTES: u64 = 64 * 1024;
-/// Codex only writes `turn_context` at each turn start, and a turn's output can
-/// run long, so the model/effort reading needs a much deeper tail than Claude's.
-const CHOICE_TAIL_BYTES: u64 = 1024 * 1024;
 
 
 /// Is this session doing anything, judged from the tail of its transcript?
@@ -1379,25 +1376,15 @@ pub async fn find_codex_session(paths: &Paths, id: &str) -> Option<SessionSummar
     summaries.pop()
 }
 
-/// Per-file cache for [`read_codex_cli_choice`], keyed on the on-disk path,
-/// mtime and size. Every open session view polls its model every 2 s; without
-/// this, five or more open views on compressed rollouts thrash the 4-entry
-/// decoded-tail LRU in `droppen_sessions::compressed` and re-decode in full
-/// on every poll.
-static CHOICE_CACHE: LazyLock<FileCache<Option<CliChoice>>> = LazyLock::new(|| FileCache::new(CACHE_MAX));
-
-/// The model/effort/permission a Codex session last ran with.
+/// The model/effort/permission a Codex session last ran with: its newest
+/// `turn_context`, however far back ([`CliChoice::read_back`]). Codex writes
+/// one only as a turn starts, and a turn's output can run to many MB.
 ///
 /// Port of `codexChoice` in the former TypeScript server's `session-choice.ts`.
 pub async fn read_codex_cli_choice(file_path: &Path) -> Option<CliChoice> {
-    let (found, metadata) = compressed::locate(file_path).await.ok()?;
-    let (mtime, len) = (mtime_ms(&metadata), metadata.len());
-    if let Some(cached) = CHOICE_CACHE.get(&found, mtime, len) {
-        return cached;
-    }
-    let choice = CliChoice::read_tail(
+    CliChoice::read_back(
         file_path,
-        CHOICE_TAIL_BYTES,
+        &["\"turn_context\""],
         |entry| {
             let payload = turn_payload(entry)?;
             let model = payload.get("model").and_then(Value::as_str).map(str::to_owned);
@@ -1409,9 +1396,7 @@ pub async fn read_codex_cli_choice(file_path: &Path) -> Option<CliChoice> {
             Some(permission_of_turn(payload))
         },
     )
-    .await;
-    CHOICE_CACHE.put(&found, mtime, len, choice.clone());
-    choice
+    .await
 }
 
 /// A `turn_context`'s payload, which is where one codex turn says how it ran.
@@ -1848,7 +1833,8 @@ fn push_reasoning(items: &mut ItemLog, payload: &serde_json::Map<String, Value>,
 }
 
 /// Per-file cache for [`read_codex_context`], keyed on the on-disk path, mtime
-/// and size; sibling of [`CHOICE_CACHE`].
+/// and size: every open session view polls it every 2 s, and a compressed
+/// rollout is decoded whole to read it.
 static CONTEXT_CACHE: LazyLock<FileCache<Option<ContextUsage>>> = LazyLock::new(|| FileCache::new(CACHE_MAX));
 
 /// Codex's occupancy: the newest `token_count` event's `last_token_usage`.
@@ -2221,6 +2207,23 @@ mod tests {
             "the sandbox the newest turn ran in"
         );
         assert_eq!(choice.at.as_ref().map(String::as_str), Some("2026-05-09T17:00:00.000Z"));
+    }
+
+    /// Codex writes a `turn_context` only as a turn starts, and one turn's
+    /// output can run to many MB: the reading goes back as far as it takes.
+    #[tokio::test]
+    async fn the_cli_choice_is_read_past_a_long_turn() {
+        let output = format!(
+            r#"{{"type":"response_item","timestamp":"2026-05-09T17:00:01.000Z","payload":{{"type":"function_call_output","output":"{}"}}}}"#,
+            "x".repeat(3 * 1024 * 1024)
+        );
+        let (_dir, path) = rollout(&[
+            r#"{"type":"turn_context","timestamp":"2026-05-09T17:00:00.000Z","payload":{"model":"gpt-5.5","effort":"high","approval_policy":"never","sandbox_policy":{"type":"workspace-write"}}}"#,
+            &output,
+        ]);
+        let choice = read_codex_cli_choice(&path).await.expect("choice");
+        assert_eq!((choice.model.as_ref().map(String::as_str), choice.effort.as_ref().map(String::as_str)), (Some("gpt-5.5"), Some("high")));
+        assert_eq!(choice.permission.as_ref().map(String::as_str), Some("auto"));
     }
 
     /// Each droppen mode round-trips to the policy codex records for it, and a
