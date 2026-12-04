@@ -129,6 +129,11 @@ while IFS= read -r path; do
     desktop/README.md|desktop/SIGNING.md|crates/droppen-server/README.md) continue ;;
   esac
 
+  # Checks secrets-scan runs, and secrets-scan runs on every pull request.
+  case "$path" in
+    scripts/check-http-clients.mjs|scripts/check-http-clients.test.mjs) continue ;;
+  esac
+
   matched=0
 
   case "$path" in

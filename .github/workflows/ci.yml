@@ -548,6 +548,17 @@ jobs:
       # check runs.
       - name: The open-source boundary
         run: node scripts/check-open-boundary.mjs
+      # Every HTTP client in crates/ and desktop/ takes no proxy from the
+      # environment (`pnpm check:http-clients`), here for the same reason: a
+      # client for this computer's server, an agent's bridge or a hub would
+      # hand a proxy named by HTTP_PROXY or ALL_PROXY its token, and a red
+      # result must block the merge whichever tree changed. The few clients
+      # that go out to an address the user chose are listed in the script,
+      # each with why. Node alone, no install.
+      - name: The HTTP clients take no proxy
+        run: |
+          node --test scripts/check-http-clients.test.mjs
+          node scripts/check-http-clients.mjs
       - name: Install gitleaks
         run: |
           tgz="gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"

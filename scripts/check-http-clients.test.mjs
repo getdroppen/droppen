@@ -1,17 +1,22 @@
 // Tests for scripts/check-http-clients.mjs: `node --test scripts/check-http-clients.test.mjs`.
 //
-// The client finder over made-up Rust, and the whole check over small
-// made-up trees with a made-up OUTBOUND. The real thing is
-// `pnpm check:http-clients`.
+// The client finder over made-up Rust, the whole check over small made-up
+// trees with a made-up OUTBOUND, and the script run through a symbolic link.
+// The real thing is `pnpm check:http-clients`.
 
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { cpSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { after, describe, test } from "node:test";
 import { chainAt, checkHttpClients, clientsIn } from "./check-http-clients.mjs";
 
-describe("clients in a file", () => {
+/** `[made, noProxy]` of each client in `src`. */
+const made = (src) => clientsIn(src).map((c) => [c.made, c.noProxy]);
+
+describe("reqwest clients in a file", () => {
   test("a builder chain with and without `.no_proxy()`", () => {
     const src = [
       "let a = reqwest::Client::builder()",
@@ -21,27 +26,43 @@ describe("clients in a file", () => {
       'let b = reqwest::Client::builder().timeout(T).build().map_err(|e| format!("{e}"))?;',
     ].join("\n");
     assert.deepEqual(clientsIn(src), [
-      { line: 1, made: "Client::builder", noProxy: true },
-      { line: 5, made: "Client::builder", noProxy: false },
+      { line: 1, made: "reqwest::Client::builder", noProxy: true, off: ".no_proxy()" },
+      { line: 5, made: "reqwest::Client::builder", noProxy: false, off: ".no_proxy()" },
     ]);
   });
 
-  test("`new()` and `default()` always take a proxy", () => {
-    const src = "let a = reqwest::Client::new();\nlet b = reqwest::Client::default();\nlet c = reqwest::ClientBuilder::new().no_proxy().build();";
-    assert.deepEqual(
-      clientsIn(src).map((c) => [c.made, c.noProxy]),
-      [
-        ["Client::new", false],
-        ["Client::default", false],
-        ["ClientBuilder::new", true],
-      ],
-    );
+  test("`new()` and `default()` always take a proxy, called or passed on", () => {
+    const src = [
+      "let a = reqwest::Client::new();",
+      "let b = reqwest::Client::default();",
+      "let c = reqwest::ClientBuilder::new().no_proxy().build();",
+      "let d = given.unwrap_or_else(reqwest::Client::new);",
+      "let e = reqwest::blocking::Client::new();",
+    ].join("\n");
+    assert.deepEqual(made(src), [
+      ["reqwest::Client::new", false],
+      ["reqwest::Client::default", false],
+      ["reqwest::ClientBuilder::new", true],
+      ["reqwest::Client::new", false],
+      ["reqwest::Client::new", false],
+    ]);
+  });
+
+  test("`reqwest::get` and `reqwest::blocking::get` send on a client made as it comes", () => {
+    assert.deepEqual(made('let page = reqwest::get(url).await?;\nlet page = reqwest::blocking::get("http://127.0.0.1:1/")?;'), [
+      ["reqwest::get", false],
+      ["reqwest::get", false],
+    ]);
+    // a type or module named like it is not the function
+    assert.deepEqual(made("let m = reqwest::Method::GET; let n = reqwest::get_thing;"), []);
   });
 
   test("the chain ends at `.build()` or with its expression", () => {
     // a `.no_proxy()` after the client is built, or in the next statement, is another client's
     assert.equal(clientsIn("let a = reqwest::Client::builder().build(); let b = x.no_proxy();")[0].noProxy, false);
     assert.equal(clientsIn("f(reqwest::Client::builder().timeout(T), y.no_proxy());")[0].noProxy, false);
+    // so a chain that goes on in a later statement is reported (chain it in one expression)
+    assert.equal(clientsIn("let b = reqwest::Client::builder(); let c = b.no_proxy().build();")[0].noProxy, false);
     // passed to a function unbuilt, inside a closure, with nested calls
     assert.equal(clientsIn("let c = client(reqwest::Client::builder().for_updates());")[0].noProxy, false);
     const closure = "HTTP.get_or_init(|| { reqwest::Client::builder().redirect(Policy::custom(|a| a.stop())).no_proxy().build().ok() })";
@@ -52,24 +73,81 @@ describe("clients in a file", () => {
   });
 
   test("comments are not code", () => {
-    const src = "/// Unlike `reqwest::Client::new()`, this takes no proxy.\n// reqwest::Client::builder().build()\nfn f() {}";
+    const src = "/// Unlike `reqwest::Client::new()` or `reqwest::get`, this takes no proxy.\n// reqwest::Client::builder().build()\nfn f() {}";
     assert.deepEqual(clientsIn(src), []);
     assert.equal(clientsIn("let a = reqwest::Client::builder() /* .no_proxy() */ .build();")[0].noProxy, false);
   });
 
-  test("unqualified, only where reqwest's `Client` is imported", () => {
-    assert.deepEqual(clientsIn("let c = Client::new(dir, env);\nlet d = Client::new();"), []);
-    const imported = "use reqwest::{header, Client};\nlet d = Client::new();\nlet e = Client::builder().no_proxy().build();";
+  test("unqualified, in any file that names reqwest", () => {
+    // another crate's `Client` in a file that does not
+    assert.deepEqual(made("let c = Client::new(dir, env);\nlet d = Client::new();"), []);
+    // in one that does, whatever its `use` looks like; `new` with arguments is not reqwest's
+    const src = "use reqwest::{header::{HeaderMap, HeaderValue}, Client};\nlet d = Client::new();\nlet e = Client::builder().no_proxy().build();\nlet f = Client::new(dir);";
     assert.deepEqual(
-      clientsIn(imported).map((c) => [c.line, c.made, c.noProxy]),
+      clientsIn(src).map((c) => [c.line, c.made, c.noProxy]),
       [
-        [2, "Client::new", false],
-        [3, "Client::builder", true],
+        [2, "reqwest::Client::new", false],
+        [3, "reqwest::Client::builder", true],
       ],
     );
-    assert.equal(clientsIn("use reqwest::Client;\nlet d = Client::default();").length, 1);
+    assert.deepEqual(made("fn f(c: &reqwest::Client) {}\nlet d = Client::default();"), [["reqwest::Client::default", false]]);
     // a qualified match is not counted again as an unqualified one
     assert.equal(clientsIn("use reqwest::Client;\nlet d = reqwest::Client::new();").length, 1);
+  });
+
+  test("the names `use` and `type` give", () => {
+    assert.deepEqual(made("use reqwest::Client as Http;\nlet a = Http::new();\nlet b = Http::builder().no_proxy().build();"), [
+      ["reqwest::Client::new", false],
+      ["reqwest::Client::builder", true],
+    ]);
+    assert.deepEqual(made("use reqwest::{blocking::{Client as Blocking, get as fetch}};\nlet a = Blocking::new();\nlet b = fetch(url)?;"), [
+      ["reqwest::Client::new", false],
+      ["reqwest::get", false],
+    ]);
+    assert.deepEqual(made("type Http = reqwest::Client;\nlet a = Http::new();"), [["reqwest::Client::new", false]]);
+    // a glob brings the functions in; a call of another `get` (a method, a path, a definition) is not one
+    assert.deepEqual(made("use reqwest::*;\nfn get(x: u8) {}\nlet a = get(url);\nlet b = map.get(k); let c = self::get(1);"), [
+      ["reqwest::get", false],
+    ]);
+    assert.deepEqual(made("use reqwest::get;\nlet a = get(url).await?;"), [["reqwest::get", false]]);
+  });
+});
+
+describe("ureq agents in a file", () => {
+  test("a configuration with and without `.proxy(None)`", () => {
+    const src = [
+      "let a: ureq::Agent = ureq::Agent::config_builder().max_redirects(0).proxy(None).build().into();",
+      "let b: ureq::Agent = ureq::Agent::config_builder().max_redirects(0).build().into();",
+      "let c = ureq::config::Config::builder().proxy(Some(p)).build();",
+    ].join("\n");
+    assert.deepEqual(clientsIn(src), [
+      { line: 1, made: "ureq::Agent::config_builder", noProxy: true, off: ".proxy(None)" },
+      { line: 2, made: "ureq::Agent::config_builder", noProxy: false, off: ".proxy(None)" },
+      { line: 3, made: "ureq::Config::builder", noProxy: false, off: ".proxy(None)" },
+    ]);
+  });
+
+  test("an agent made as it comes, and the crate's own request functions", () => {
+    const src = [
+      "use ureq::Agent;",
+      "let a = ureq::Agent::new_with_defaults();",
+      "let b = Agent::new_with_config(ureq::config::Config::default());",
+      'let c = ureq::get("http://127.0.0.1:1/").call()?;',
+      "let d = ureq::post(url).send(body)?;",
+      "let e = ureq::agent();",
+      "let f = http::Request::get(url).body(())?.with_default_agent().call()?;",
+    ].join("\n");
+    assert.deepEqual(made(src), [
+      ["ureq::Agent::new_with_defaults", false],
+      ["ureq::Config::default", false],
+      ["ureq::get", false],
+      ["ureq::post", false],
+      ["ureq::agent", false],
+      [".with_default_agent()", false],
+    ]);
+    // `Agent::config_builder()` unqualified counts in a file that names ureq, not in one that does not
+    assert.deepEqual(made("use ureq::Agent;\nlet a = Agent::config_builder().proxy(None).build();"), [["ureq::Agent::config_builder", true]]);
+    assert.deepEqual(made("let a = Agent::config_builder().build(); let r = x.with_default_agent();"), []);
   });
 });
 
@@ -93,6 +171,7 @@ describe("the whole check", () => {
       "crates/a/src/lib.rs": loopback,
       "crates/b/src/hook.rs": proxied + proxied,
       "crates/a/target/debug/build/x.rs": proxied,
+      "desktop/core/src/server.rs": "let a: ureq::Agent = ureq::Agent::config_builder().proxy(None).build().into();\n",
       "desktop/src-tauri/src/updater.rs": proxied,
     });
     const outbound = [
@@ -101,15 +180,20 @@ describe("the whole check", () => {
     ];
     const { problems, notes } = checkHttpClients(root, outbound);
     assert.deepEqual(problems, []);
-    assert.match(notes[0], /^4 reqwest clients under crates, desktop: 1 take no proxy, 3 outbound in 2 listed files$/);
+    assert.equal(notes[0], "5 reqwest and ureq clients under crates, desktop: 2 take no proxy, 3 outbound in 2 listed files");
   });
 
-  test("an unlisted client that takes a proxy is a problem, with where", () => {
-    const root = tree({ "crates/a/src/lib.rs": loopback + proxied, "crates/a/tests/t.rs": "let h = reqwest::Client::new();" });
+  test("an unlisted client that takes a proxy is a problem, with where and what keeps it off", () => {
+    const root = tree({
+      "crates/a/src/lib.rs": loopback + proxied,
+      "crates/a/tests/t.rs": "let h = reqwest::get(url);",
+      "desktop/core/src/x.rs": "let a: ureq::Agent = ureq::Agent::config_builder().build().into();",
+    });
     const { problems } = checkHttpClients(root, []);
     assert.deepEqual(problems, [
-      "crates/a/src/lib.rs:2: `Client::builder()` takes a proxy from the environment",
-      "crates/a/tests/t.rs:1: `Client::new()` takes a proxy from the environment",
+      "crates/a/src/lib.rs:2: `reqwest::Client::builder` takes a proxy from the environment (`.no_proxy()` keeps it off)",
+      "crates/a/tests/t.rs:1: `reqwest::get` takes a proxy from the environment (`.no_proxy()` keeps it off)",
+      "desktop/core/src/x.rs:1: `ureq::Agent::config_builder` takes a proxy from the environment (`.proxy(None)` keeps it off)",
     ]);
   });
 
@@ -129,5 +213,18 @@ describe("the whole check", () => {
     assert.deepEqual(checkHttpClients(fixed, [{ file: "crates/c/src/chat.rs", clients: 1, why: "chats" }]).problems, [
       "OUTBOUND lists 1 clients in crates/c/src/chat.rs, which has 0: drop the entry",
     ]);
+  });
+
+  test("run through a symbolic link, it still checks (and fails)", () => {
+    const here = dirname(fileURLToPath(import.meta.url));
+    const root = tree({ "crates/a/src/lib.rs": "let h = reqwest::Client::new();\n" });
+    mkdirSync(join(root, "scripts"));
+    for (const name of ["check-http-clients.mjs", "check-open-boundary.mjs"]) cpSync(join(here, name), join(root, "scripts", name));
+    const linked = mkdtempSync(join(tmpdir(), "check-http-clients-link-"));
+    roots.push(linked);
+    symlinkSync(root, join(linked, "repo"));
+    const run = spawnSync(process.execPath, [join(linked, "repo", "scripts", "check-http-clients.mjs")], { encoding: "utf8" });
+    assert.equal(run.status, 1, run.stdout + run.stderr);
+    assert.match(run.stderr, /crates\/a\/src\/lib\.rs:1: `reqwest::Client::new`/);
   });
 });
