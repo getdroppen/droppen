@@ -400,8 +400,8 @@ async fn forward_request(
 
     if status.is_success() || is_json(&content_type) {
         let raw = read_bounded_body(upstream, header_timeout, limits.max_response_bytes, &server.id).await?;
-        let text = String::from_utf8_lossy(&raw);
-        let redacted = redactor.redact_json(&text);
+        let text = String::from_utf8_lossy(&raw).into_owned();
+        let redacted = redact_off_thread(&redactor, text, Redactor::redact_json).await;
         return build_response(status, forwarded_headers, Body::from(redacted));
     }
 
@@ -573,7 +573,7 @@ async fn read_error_snippet(mut response: reqwest::Response, timeout: Duration, 
             _ => break,
         }
     }
-    clip(&redact_bounded(&buf, truncated, |text| redactor.redact(text)), MAX_PROXY_ERROR_BYTES)
+    clip(&redact_bounded(&buf, truncated, |text| redactor.redact_json(text)), MAX_PROXY_ERROR_BYTES)
 }
 
 /// Stream an upstream `text/event-stream` response line-by-line with zero
@@ -614,8 +614,9 @@ fn stream_redacted_sse(
                 Ok(Ok(Some(chunk))) => chunk,
                 Ok(Ok(None)) => {
                     if !line_buf.is_empty() {
-                        let text = String::from_utf8_lossy(&line_buf);
-                        send_by(&tx, Ok(Bytes::from(redactor.redact_sse(&text))), stream_deadline, &server_id).await;
+                        let text = String::from_utf8_lossy(&line_buf).into_owned();
+                        let redacted = redact_off_thread(&redactor, text, Redactor::redact_sse).await;
+                        send_by(&tx, Ok(Bytes::from(redacted)), stream_deadline, &server_id).await;
                     }
                     return;
                 }
@@ -648,8 +649,9 @@ fn stream_redacted_sse(
             // stream incrementally without buffering the whole response.
             if let Some(last_nl) = line_buf.iter().rposition(|&b| b == b'\n') {
                 let complete = line_buf.drain(..=last_nl).collect::<Vec<u8>>();
-                let text = String::from_utf8_lossy(&complete);
-                if !send_by(&tx, Ok(Bytes::from(redactor.redact_sse(&text))), stream_deadline, &server_id).await {
+                let text = String::from_utf8_lossy(&complete).into_owned();
+                let redacted = redact_off_thread(&redactor, text, Redactor::redact_sse).await;
+                if !send_by(&tx, Ok(Bytes::from(redacted)), stream_deadline, &server_id).await {
                     return;
                 }
             }
@@ -658,6 +660,20 @@ fn stream_redacted_sse(
 
     let stream = stream::unfold(rx, |mut rx| async move { rx.recv().await.map(|item| (item, rx)) });
     Body::from_stream(stream)
+}
+
+/// Text at least this long is redacted on a blocking thread rather than on a
+/// runtime worker, which 32 large answers at once could otherwise hold.
+const REDACT_OFF_THREAD_BYTES: usize = 256 * 1024;
+
+/// `redact` applied to `text`, on a blocking thread when `text` is long.
+async fn redact_off_thread(redactor: &Arc<Redactor>, text: String, redact: fn(&Redactor, &str) -> String) -> String {
+    if text.len() < REDACT_OFF_THREAD_BYTES {
+        return redact(redactor, &text);
+    }
+    let redactor = Arc::clone(redactor);
+    // A redaction that panicked shows nothing rather than the text.
+    tokio::task::spawn_blocking(move || redact(&redactor, &text)).await.unwrap_or_default()
 }
 
 /// Hand `item` to the client's side of an SSE stream, waiting for room no
@@ -1072,19 +1088,31 @@ mod tests {
     #[tokio::test]
     async fn an_upstream_that_refuses_the_stored_credentials_is_a_502_not_a_401() {
         const SECRET: &str = "example-refused-aaaaaaaa";
-        let (_dir, host) = make_host(vec![&format!("Bearer {SECRET}")]);
+        // r3 R3-1: echoed in a JSON body with `+` escaped as .NET writes it.
+        const PLUS_SECRET: &str = "example+refused/bbbbbbbb=";
+        let (_dir, host) = make_host(vec![&format!("Bearer {SECRET}"), &format!("Bearer {PLUS_SECRET}")]);
         let stub = spawn_stub(
             Router::new()
                 .route(
                     "/401",
                     any(|| async { (StatusCode::UNAUTHORIZED, [("www-authenticate", "Bearer")], format!("bad token {SECRET}")) }),
                 )
-                .route("/403", any(|| async { (StatusCode::FORBIDDEN, format!("no access for {SECRET}")) })),
+                .route("/403", any(|| async { (StatusCode::FORBIDDEN, format!("no access for {SECRET}")) }))
+                .route(
+                    "/json",
+                    any(|| async {
+                        (
+                            StatusCode::UNAUTHORIZED,
+                            [("content-type", "application/json")],
+                            format!(r#"{{"error":"bad key {}","also":"{SECRET}"}}"#, PLUS_SECRET.replace('+', "\\u002B")),
+                        )
+                    }),
+                ),
         )
         .await;
         let client = make_http_client();
-        for status in [401u16, 403] {
-            let server = http_server("example-memory", format!("http://{stub}/{status}"), vec![]);
+        for (path, status) in [("401", 401u16), ("403", 403), ("json", 401)] {
+            let server = http_server("example-memory", format!("http://{stub}/{path}"), vec![]);
             let res = forward_request(
                 up(&client, &server, &host),
                 Method::POST,
@@ -1103,6 +1131,7 @@ mod tests {
             assert_eq!(body["error"], "upstream_auth_failed");
             let detail = body["detail"].as_str().expect("detail");
             assert!(detail.contains("[redacted]") && !detail.contains(SECRET), "{detail}");
+            assert!(!detail.contains("bbbbbbbb"), "{path}: {detail}");
         }
     }
 
