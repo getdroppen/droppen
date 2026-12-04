@@ -20,7 +20,6 @@ import { ReloadNotice } from "./reload-notice";
 import { useMachinePlugins, usePluginRegistry } from "./registry";
 import type { PluginStatus } from "./types";
 import { matchRoute } from "./routing";
-
 import { LazyCloudPluginFrame } from "./lazy-cloud-frame";
 
 /**

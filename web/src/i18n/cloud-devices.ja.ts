@@ -142,7 +142,6 @@ export const cloudDevicesJa: Record<string, string> = {
   "your new recovery words": "新しいリカバリーワード",
   "your recovery words": "リカバリーワード",
   "devices": "デバイス",
-  "close": "閉じる",
   "active": "有効",
   "waiting for approval": "承認待ち",
   "add a device": "デバイスを追加",

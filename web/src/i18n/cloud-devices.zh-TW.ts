@@ -142,7 +142,6 @@ export const cloudDevicesZhTW: Record<string, string> = {
   "your new recovery words": "你的新復原詞",
   "your recovery words": "你的復原詞",
   "devices": "裝置",
-  "close": "關閉",
   "active": "有效",
   "waiting for approval": "等待核准",
   "add a device": "新增裝置",

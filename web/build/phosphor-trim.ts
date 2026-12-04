@@ -9,8 +9,9 @@
  * (`src/lib/icon.ts` sets `regular` app-wide). Removing the unused entries
  * from each icon's `Map` keeps only the allowlisted weights; wrapping the
  * trimmed `Map` so `.get()` falls back to `regular` ensures an unexpected
- * weight degrades cleanly instead of rendering an empty `<svg>`, while the
- * build-time AST audit flags stripped or dynamic weights across JSX,
+ * weight degrades cleanly instead of rendering an empty `<svg>` (falling back
+ * silently without a runtime warning if a call site slips past static audit),
+ * while the build-time AST audit flags stripped or dynamic weights across JSX,
  * `IconContext`, and `createElement`/`jsx` call sites.
  */
 import { readdirSync, readFileSync } from "node:fs";
@@ -34,6 +35,9 @@ export const EXTRA_PHOSPHOR_WEIGHTS: Readonly<Record<string, readonly PhosphorWe
 
 const PHOSPHOR_PKG = "@phosphor-icons/react";
 const DEF_FILE = /\/@phosphor-icons\/react\/dist\/defs\/([A-Za-z0-9_-]+)(?:\.es)?\.(?:mjs|js)(?:\?|$)/;
+const ALL_PHOSPHOR_WEIGHTS: ReadonlySet<string> = new Set<PhosphorWeight>(["thin", "light", "regular", "bold", "fill", "duotone"]);
+/** Component identifier or property name that looks like a passed-through icon (`Icon`, `NavIcon`, `item.Icon`). */
+const ICON_LIKE_NAME = /^(?:[A-Z][A-Za-z0-9]*)?Icon$/;
 
 /** Canonical def name for an imported Phosphor icon component (`WindowsLogoIcon` → `WindowsLogo`). */
 export function canonicalIconName(exportedName: string): string {
@@ -245,18 +249,31 @@ export function auditPhosphorSource(fileLabel: string, source: string): string[]
     violations.push(`${loc(ownerNode)}: ${label} uses a dynamic value that cannot be checked against trimmed Phosphor weights`);
   };
 
+  const isIconLikeTag = (expr: ts.Expression): boolean => {
+    const unwrapped = unwrapExpression(expr);
+    if (ts.isIdentifier(unwrapped)) return ICON_LIKE_NAME.test(unwrapped.text);
+    if (ts.isPropertyAccessExpression(unwrapped)) return ICON_LIKE_NAME.test(unwrapped.name.text);
+    return false;
+  };
+
   const checkWeightValue = (
     value: string | null,
     canonical: string | null,
+    isKnownPhosphor: boolean,
     tagLabel: string,
     propNode: ts.Node,
   ) => {
     if (value === null) {
+      // Dynamic `weight={expr}` is strictly rejected on known Phosphor icons;
+      // unknown non-Phosphor components may accept arbitrary domain `weight`
+      // values, and any unforeseen icon wrapper degrades via the runtime fallback.
+      if (!isKnownPhosphor) return;
       violations.push(
         `${loc(propNode)}: <${tagLabel} weight={...}> uses a dynamic Phosphor weight; use a static allowlisted weight or add it to EXTRA_PHOSPHOR_WEIGHTS in build/phosphor-trim.ts`,
       );
       return;
     }
+    if (!isKnownPhosphor && !ALL_PHOSPHOR_WEIGHTS.has(value)) return;
     const allowed = canonical ? allowedWeightsFor(canonical) : defaultAllowed;
     if (!allowed.has(value as PhosphorWeight)) {
       violations.push(
@@ -293,10 +310,10 @@ export function auditPhosphorSource(fileLabel: string, source: string): string[]
         ((ts.isIdentifier(p.name) && p.name.text === "weight") || (ts.isStringLiteral(p.name) && p.name.text === "weight"))
       ) {
         spreadAfterExplicit = null;
-        checkWeightValue(staticStringValue(p.initializer), canonical, tagLabel, p);
+        checkWeightValue(staticStringValue(p.initializer), canonical, isKnownPhosphor, tagLabel, p);
       } else if (ts.isShorthandPropertyAssignment(p) && p.name.text === "weight") {
         spreadAfterExplicit = null;
-        checkWeightValue(null, canonical, tagLabel, p);
+        checkWeightValue(null, canonical, isKnownPhosphor, tagLabel, p);
       }
     }
     if (spreadAfterExplicit) {
@@ -324,13 +341,11 @@ export function auditPhosphorSource(fileLabel: string, source: string): string[]
     }
 
     const { canonical, isKnownPhosphor } = resolvePhosphorTarget(tagName);
-    // Guard every non-intrinsic JSX tag (capitalized component OR property-access tag like `<item.Icon />`)
-    // against passing disallowed `weight` props, even in files without a direct Phosphor import.
-    const isComponentTag =
-      isKnownPhosphor ||
-      (ts.isIdentifier(tagName) && /^[A-Z]/.test(tagName.text)) ||
-      ts.isPropertyAccessExpression(tagName);
-    if (!isComponentTag) return;
+    // Audit known Phosphor icon imports strictly, plus icon-named wrapper/member
+    // tags (`<Icon>`, `<item.Icon>`) for stripped Phosphor weight literals, without
+    // false-positiving on unrelated UI components like `<Text weight="semibold">`
+    // or `<Bar weight={w}>`.
+    if (!isKnownPhosphor && !isIconLikeTag(tagName)) return;
 
     // Track whether a spread on a known Phosphor icon is followed by an explicit weight override.
     let unguardedSpread: ts.JsxSpreadAttribute | null = null;
@@ -348,7 +363,7 @@ export function auditPhosphorSource(fileLabel: string, source: string): string[]
       }
       if (prop.name.getText(sf) !== "weight") continue;
       unguardedSpread = null;
-      checkWeightValue(staticJsxString(prop.initializer), canonical, tagText, prop);
+      checkWeightValue(staticJsxString(prop.initializer), canonical, isKnownPhosphor, tagText, prop);
     }
     if (unguardedSpread) {
       violations.push(
@@ -384,11 +399,7 @@ export function auditPhosphorSource(fileLabel: string, source: string): string[]
     }
 
     const { canonical, isKnownPhosphor } = resolvePhosphorTarget(target);
-    const isComponentTarget =
-      isKnownPhosphor ||
-      (ts.isIdentifier(target) && /^[A-Z]/.test(target.text)) ||
-      ts.isPropertyAccessExpression(target);
-    if (!isComponentTarget) return;
+    if (!isKnownPhosphor && !isIconLikeTag(target)) return;
     checkPropsObject(propsArg, canonical, isKnownPhosphor, tagText);
   };
 

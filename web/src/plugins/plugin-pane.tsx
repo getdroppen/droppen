@@ -21,7 +21,6 @@ import { hostLocale } from "./host";
 import { PLUGIN_PAGE_PANE_ID, validPaneState, type PluginPaneContent } from "./pane-content";
 import { useMachinePlugins, usePluginRegistry } from "./registry";
 import { matchRoute } from "./routing";
-
 import { LazyCloudPluginFrame } from "./lazy-cloud-frame";
 
 export interface PluginPaneOption {

@@ -133,12 +133,31 @@ test("every table translates the same keys in all three languages", () => {
 });
 
 test("on-demand cloud and welcome translation keys are not referenced via t() by local boot/app modules", () => {
+  // Static guard covering direct `t("literal")` calls (indirect lookups via
+  // constant tables such as `STEP_LABEL` are verified by table-partition tests).
   const srcRoot = fileURLToPath(new URL("../src", import.meta.url));
   const cloudOnlyKeys = new Set(Object.keys(langCloudZhCN));
   const welcomeOnlyKeys = new Set(Object.keys(langWelcomeZhCN));
 
-  const isCloudFile = (rel: string) => cloudCode(`/src/${rel}`) !== null;
-  const isWelcomeFile = (rel: string) => rel.startsWith("features/setup/");
+  // Public landing/site pages do not load `lang-cloud-*`, so exclude `features/landing/`.
+  const isCloudFile = (rel: string) => cloudCode(`/src/${rel}`) !== null && !rel.startsWith("features/landing/");
+  // Only modules mounted exclusively inside `/welcome` may rely on `lang-welcome-*`
+  // (`bars.tsx`, `settings-section.tsx`, `toast.tsx`, etc. render outside `/welcome` and are checked).
+  const WELCOME_ONLY_FILES = new Set([
+    "features/setup/welcome-view.tsx",
+    "features/setup/screens.tsx",
+    "features/setup/frame.tsx",
+    "features/setup/tool-card.tsx",
+    "features/setup/tools-advanced.tsx",
+    "features/setup/tools-model.ts",
+    "features/setup/tools-parts.tsx",
+    "features/setup/tools-step.tsx",
+    "features/setup/where-sign-in.tsx",
+    "features/setup/first-model.ts",
+    "features/setup/first-session.ts",
+    "features/setup/first-step.tsx",
+  ]);
+  const isWelcomeFile = (rel: string) => WELCOME_ONLY_FILES.has(rel);
   const isI18nFile = (rel: string) => rel.startsWith("i18n/");
 
   const violations: string[] = [];

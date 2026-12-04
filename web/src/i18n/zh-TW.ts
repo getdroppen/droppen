@@ -524,6 +524,8 @@ export const zhTW: Record<string, string> = {
   "connection lost — reconnecting…": "連線已中斷，重新連線中…",
   "showing the copy saved on this device — updating…": "正在顯示這台裝置上保存的副本 — 更新中…",
   "the terminal could not be loaded": "終端載入失敗",
+  "failed to load plugin": "外掛載入失敗",
+  "close": "關閉",
   "the page could not be loaded": "頁面載入失敗",
   "this session is no longer available on the server — what is below is the last copy loaded": "伺服器上已找不到這個工作階段 — 下面顯示的是最後一次載入到的內容",
   "nothing in this transcript yet": "這個工作階段還沒有任何內容",

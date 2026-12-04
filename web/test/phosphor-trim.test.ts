@@ -161,6 +161,21 @@ test("auditPhosphorSource catches spread props, createElement/jsx, member tags, 
     export const Bad = ({ Icon }: { Icon: ComponentType<{ weight?: string }> }) => <Icon weight="fill" />;
   `;
   assert.equal(auditPhosphorSource("local-comp.tsx", localComponentBad).length, 1);
+
+  // 6. Non-icon UI components using their own `weight` prop (typography/charts) must not false-positive
+  const nonIconComponents = `
+    import { createElement } from "react";
+    export const Ok = ({ w }: { w: number }) => (
+      <>
+        <Text weight="semibold">Title</Text>
+        <Text weight="bold">Strong</Text>
+        <Bar weight={w} />
+        {createElement(Text, { weight: "semibold" })}
+        {createElement(Bar, { weight: w })}
+      </>
+    );
+  `;
+  assert.deepEqual(auditPhosphorSource("non-icon.tsx", nonIconComponents), []);
 });
 
 test("the real web/src codebase has zero disallowed or dynamic Phosphor weights", () => {

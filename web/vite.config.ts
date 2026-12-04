@@ -109,7 +109,11 @@ const ON_DEMAND = [
  *   (`xterm-pane`, math, diagrams) load strictly on demand.
  */
 const PREFETCH = {
-  first: ["src/features/sessions/new-session-view.tsx", "src/features/sessions/session-detail.tsx"],
+  first: [
+    "src/features/sessions/new-session-view.tsx",
+    "src/features/sessions/session-detail.tsx",
+    "src/features/sessions/subagent-view.tsx",
+  ],
   skip: [
     "src/features/auth/login-view.tsx",
     "src/features/auth/setup-view.tsx",

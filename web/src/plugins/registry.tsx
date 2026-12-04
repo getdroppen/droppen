@@ -192,15 +192,6 @@ function InstalledPluginRegistry({ children }: { children: ReactNode }) {
 const selectFeedSettings = (state: GlobalFeedState) => state.settings;
 
 /**
- * Cloud-enabled plugins on `machine`, for `droppen.app` (`docs/plugins/cloud.md` §6).
- *
- * Subscribes to `machine`'s feed (`settings.plugins` + `plugins` frames), falls
- * back to `GET /api/plugins` while the machine is online, and activates every
- * cloud-enabled plugin once per `(machine, id, build)` inside a hidden
- * sandboxed iframe. In local mode returns an empty snapshot (use
- * {@link usePluginRegistry} there).
- */
-/**
  * Load `cloud-frame` on demand and activate one running plugin on `machine`.
  * Chunk load failures are caught and converted to `{ ok: false }` so the plugin
  * surfaces in `errors` instead of staying stuck in `loading`.
@@ -218,6 +209,15 @@ export function activateCloudPluginSafe(
     }));
 }
 
+/**
+ * Cloud-enabled plugins on `machine`, for `droppen.app` (`docs/plugins/cloud.md` §6).
+ *
+ * Subscribes to `machine`'s feed (`settings.plugins` + `plugins` frames), falls
+ * back to `GET /api/plugins` while the machine is online, and activates every
+ * cloud-enabled plugin once per `(machine, id, build)` inside a hidden
+ * sandboxed iframe. In local mode returns an empty snapshot (use
+ * {@link usePluginRegistry} there).
+ */
 export function useMachinePlugins(machine: MachineKey): CloudPluginRegistry {
   const cloud = isCloud();
   const info = useInfoOf(machine);
