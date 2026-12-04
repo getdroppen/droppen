@@ -1587,7 +1587,7 @@ async fn two_acp_sessions_discover_and_message_each_other_through_the_agent_bus(
         .to_string();
     assert!(token_a.starts_with("rha1."), "{token_a}");
 
-    let http = reqwest::Client::new();
+    let http = reqwest::Client::builder().no_proxy().build().expect("a client");
 
     // Even with server auth off, `/api/agents` requires a verified `AgentsGrant`,
     // and a `rhn1` notify token minted from the same secret is never accepted.
@@ -1815,7 +1815,7 @@ async fn an_interrupt_sent_to_the_head_of_an_acp_queue_runs_before_the_backlog()
     let id_b = start(&server, "fake", &work_b, "beta task").await;
     wait_for(&server, &id_b, "beta's first turn", finished).await;
     let (bus, token) = agent_bus(&work_a);
-    let http = reqwest::Client::new();
+    let http = reqwest::Client::builder().no_proxy().build().expect("a client");
     let target = format!("acp/{id_b}");
     let post = |path: &str, body: Value| {
         let request = http.post(format!("{bus}{path}")).bearer_auth(&token).json(&body);
@@ -2595,7 +2595,7 @@ async fn a_start_session_given_up_on_while_it_waits_leaves_the_session_on_record
     let secret = droppen_notify::notify::store::secret(&server.paths).await.expect("agent bus secret");
     let source = droppen_sessions::Source::parse("acp").expect("acp source");
     let token = droppen_drive::agents::mint_token_with_secret(&secret, server.paths.instance(), source, &caller_id);
-    let http = reqwest::Client::new();
+    let http = reqwest::Client::builder().no_proxy().build().expect("a client");
     let given_up = http
         .post(format!("http://{}/api/agents/sessions", server.addr))
         .bearer_auth(&token)

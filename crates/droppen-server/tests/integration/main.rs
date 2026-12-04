@@ -32,6 +32,7 @@ mod files;
 mod global_feed;
 mod inject;
 mod inject_restart;
+mod loopback_proxy;
 mod origin;
 mod ownership;
 mod probe;
