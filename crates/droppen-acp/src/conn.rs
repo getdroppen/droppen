@@ -135,9 +135,6 @@ pub struct Opened {
     /// The extra MCP servers it was opened without, because the agent would
     /// not open it with them.
     pub dropped: Vec<String>,
-    /// The extra MCP servers it was not given, because they run a local
-    /// command; the caller fills it in.
-    pub unsupported: Vec<String>,
     /// What keeps the extra MCP servers' tokens good, for the process to hold
     /// ([`droppen_provider::McpLease`]); the caller fills it in.
     pub lease: Option<std::sync::Arc<dyn droppen_provider::McpLease>>,
@@ -363,7 +360,6 @@ impl Conn {
                     available_models: available_model_ids(&created),
                     modes: session_modes(&created),
                     dropped: Vec::new(),
-                    unsupported: Vec::new(),
                     lease: None,
                 })
             }
@@ -394,7 +390,6 @@ impl Conn {
                     available_models: available_model_ids(&loaded),
                     modes: session_modes(&loaded),
                     dropped: Vec::new(),
-                    unsupported: Vec::new(),
                     lease: None,
                 })
             }

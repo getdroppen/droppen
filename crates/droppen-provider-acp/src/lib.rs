@@ -75,7 +75,6 @@ use crate::sessions::{read_header, store as acp_store, Record};
 use droppen_sessions::{Injection, SessionSummary, Source};
 use droppen_http::error::ApiError;
 use droppen_acp::runtime::Transcript;
-use droppen_sessions::util::McpNoticeReason;
 pub(crate) use driver::Handle;
 use driver::{Cmd, Delivery, Driver, Message, State};
 use crate::sessions::Translator;
@@ -549,9 +548,9 @@ pub(crate) struct AcpRuns {
     /// [`droppen_provider::RunHost::key_of`].
     acp_servers: Mutex<HashMap<String, Handle>>,
     /// The extra MCP servers each session was last told it runs without, by
-    /// session id and [`McpNoticeReason`], so a session reopened as it was is
-    /// not told again ([`AcpRuns::mcp_notices`]).
-    mcp_noticed: Mutex<HashMap<(String, McpNoticeReason), Vec<String>>>,
+    /// session id, so a session reopened as it was is not told again
+    /// ([`AcpRuns::mcp_notices`]).
+    mcp_noticed: Mutex<HashMap<String, Vec<String>>>,
     /// What each ACP agent last said it offers, by agent id: its model list
     /// and effort ladder, for the composer; see [`AcpRuns::acp_options`].
     acp_options: OptionCache,
@@ -1440,7 +1439,7 @@ impl AcpRuns {
             return Err(busy());
         }
         self.acp_servers.lock().unwrap_or_else(|e| e.into_inner()).remove(&self.host.key_of(Source::Acp, id));
-        self.mcp_noticed.lock().unwrap_or_else(|e| e.into_inner()).retain(|(session, _), _| session != id);
+        self.mcp_noticed.lock().unwrap_or_else(|e| e.into_inner()).remove(id);
         // M5: archiving clears dangerous permission modes (Turbo, `yolo`, etc.)
         // from both the transcript and stored composer picks while preserving
         // safe selections (`plan`, `accept-edits`, `default`, `model`, `effort`).
@@ -1584,7 +1583,7 @@ impl AcpRuns {
             let clean = self.redact_acp(agent, notice);
             said.push(Record::Notice { message: &clean }.stamped());
         }
-        for notice in self.mcp_notices(id, &opened.dropped, &opened.unsupported) {
+        if let Some(notice) = self.mcp_notices(id, &opened.dropped) {
             said.push(Record::McpNotice(&notice).stamped());
         }
         transcript.append(&said).await;
@@ -3742,9 +3741,9 @@ mod tests {
 
         // 5. What the session was told of its extra MCP servers goes with it
         //    on archive (r1 L6).
-        assert_eq!(runs.mcp_notices(&id, &["example-memory".to_string()], &[]).len(), 1);
+        assert!(runs.mcp_notices(&id, &["example-memory".to_string()]).is_some());
         runs.archive_acp(gate, &id).await.expect("archive");
-        assert!(runs.mcp_noticed.lock().unwrap().keys().all(|(session, _)| session != &id), "forgotten on archive");
+        assert!(!runs.mcp_noticed.lock().unwrap().contains_key(&id), "forgotten on archive");
     }
 
     /// Guardrail ④: stored `yolo`, custom agent-defined dangerous modes, and

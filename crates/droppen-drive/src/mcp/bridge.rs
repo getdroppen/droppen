@@ -85,8 +85,9 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const REQUEST_IDLE_TIMEOUT: Duration = Duration::from_secs(315);
 /// How long an `initialize` waits for its answer: an agent starts its MCP
 /// servers while it opens a session, and one hanging upstream must not keep
-/// the session from opening.
-const INITIALIZE_TIMEOUT: Duration = Duration::from_secs(30);
+/// the session from opening. Long enough for a hosted command fetched on its
+/// first run (`npx`, `uvx`), well inside an agent's two minutes to start.
+const INITIALIZE_TIMEOUT: Duration = Duration::from_secs(90);
 /// Best-effort timeout for `DELETE` session teardown on `stdin` EOF.
 const DELETE_SESSION_TIMEOUT: Duration = Duration::from_secs(2);
 /// Maximum error detail bytes included in synthesized JSON-RPC errors.

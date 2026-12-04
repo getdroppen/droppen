@@ -123,7 +123,7 @@ impl Driver {
         self.state.available_models = opened.available_models;
         self.mcp_lease = opened.lease;
         let mut records = self.translator.flush();
-        for notice in self.runs.mcp_notices(&self.id, &opened.dropped, &opened.unsupported) {
+        if let Some(notice) = self.runs.mcp_notices(&self.id, &opened.dropped) {
             records.push(Record::McpNotice(&notice).stamped());
         }
         self.transcript.append(&records).await;
