@@ -1067,3 +1067,179 @@ test("search highlights skip idle scans while closed, paint matches when open, a
   assert.equal(activeQueryCalls, 0, "deltas after closing search skip [data-search-active] scans");
   assert.equal(highlightSets, 0, "deltas after closing search skip CSS.highlights updates");
 });
+
+test("bubble mode skips re-rendering all existing TranscriptBubbles when prepending a 100-item history page", async (t) => {
+  // Build 200 items = 20 turns of 10 items each (user + thinking + Read/result + Bash/result + answer + follow-up),
+  // using distinct timestamps per bubble so `formatTime` (`Date.prototype.toLocaleString`) identifies exact bubble renders.
+  const baseEpoch = Date.parse("2026-12-01T01:00:00.000Z");
+  const isoAt = (idx: number) => new Date(baseEpoch + idx * 1000).toISOString();
+  const makePage = (startTurn: number, turnCount: number, unansweredTurn = -1) => {
+    const out: ReturnType<typeof item>[] = [];
+    for (let tIdx = startTurn; tIdx < startTurn + turnCount; tIdx++) {
+      const base = tIdx * 10;
+      out.push(
+        item({ role: "user", kind: "text", text: `Prompt ${tIdx}`, timestamp: isoAt(base) }),
+        item({ role: "assistant", kind: "thinking", text: `Thought ${tIdx}`, timestamp: isoAt(base + 1) }),
+        item({ role: "assistant", kind: "tool_use", toolName: "Read", toolUseId: `p-${tIdx}-r`, text: `f${tIdx}.ts`, timestamp: isoAt(base + 2) }),
+        item({ role: "user", kind: "tool_result", resultOf: `p-${tIdx}-r`, text: "ok", timestamp: isoAt(base + 3) }),
+        item({ role: "assistant", kind: "tool_use", toolName: "Bash", toolUseId: `p-${tIdx}-b`, text: `$ test ${tIdx}`, timestamp: isoAt(base + 4) }),
+        ...(tIdx === unansweredTurn
+          ? [item({ role: "assistant", kind: "text", text: `Waiting on bash ${tIdx}`, timestamp: isoAt(base + 5) })]
+          : [item({ role: "user", kind: "tool_result", resultOf: `p-${tIdx}-b`, text: "pass", timestamp: isoAt(base + 5) })]),
+        item({ role: "assistant", kind: "text", text: `Answer ${tIdx}`, timestamp: isoAt(base + 6) }),
+        ...(tIdx % 2 === 1
+          ? [item({ role: "system", kind: "system", text: `System notice ${tIdx}`, timestamp: isoAt(base + 7) })]
+          : [item({ role: "assistant", kind: "text", text: `Detail ${tIdx}`, timestamp: isoAt(base + 7) })]),
+        item({ role: "user", kind: "text", text: `Follow-up ${tIdx}`, timestamp: isoAt(base + 8) }),
+        item({ role: "assistant", kind: "text", text: `Ack ${tIdx}`, timestamp: isoAt(base + 9) }),
+      );
+    }
+    return out;
+  };
+
+  // Initial window holds items [100..199] (turns 10..19); turn 12 has an unanswered Bash tool (`p-12-b`).
+  const earlierPage = makePage(0, 10); // 100 items, indices [0..99]
+  const initialPage = makePage(10, 10, 12); // 100 items, indices [100..199]
+  assert.equal(earlierPage.length, 100);
+  assert.equal(initialPage.length, 100);
+
+  const sessionId = "90000000-0000-0000-0000-000000000099";
+  historyResponse = {
+    sig: `live:${sessionId}`,
+    items: earlierPage,
+    startIndex: 0,
+    endIndex: 100,
+    totalItems: 200,
+    hasMoreBefore: false,
+  };
+  t.after(() => {
+    historyResponse = null;
+  });
+
+  const view = await mountSession(sessionId, "bubble", initialPage, 100);
+  t.after(view.unmount);
+
+  const scroller = view.host.querySelector<HTMLElement>(".transcript-scroll")!;
+  let scrollHeight = 6000;
+  let scrollTop = 5200;
+  Object.defineProperty(scroller, "scrollHeight", { get: () => scrollHeight, configurable: true });
+  Object.defineProperty(scroller, "clientHeight", { get: () => 800, configurable: true });
+  Object.defineProperty(scroller, "scrollTop", {
+    get: () => scrollTop,
+    set: (v: number) => { scrollTop = v; },
+    configurable: true,
+  });
+
+  // Record DOM identity of existing rows (including a system row at 117) before prepend
+  // so we prove neither bubbles nor system rows are remounted when prepending.
+  const existingRow100 = view.host.querySelector('[data-ti="100"]');
+  const existingSystemRow117 = view.host.querySelector('[data-ti="117"]');
+  const existingRow199 = view.host.querySelector('[data-ti="199"]');
+  assert.ok(existingRow100 && existingSystemRow117 && existingRow199, "initial window [100..199] including system row is mounted");
+
+  // Collect timestamps belonging to existing bubbles [100..199] vs newly prepended bubbles [0..99].
+  const existingBubbleTimes = new Set<string>();
+  for (let tIdx = 10; tIdx < 20; tIdx++) {
+    const base = tIdx * 10;
+    existingBubbleTimes.add(isoAt(base));     // user prompt
+    existingBubbleTimes.add(isoAt(base + 1)); // assistant run
+    existingBubbleTimes.add(isoAt(base + 8)); // user follow-up
+    existingBubbleTimes.add(isoAt(base + 9)); // assistant ack
+  }
+  const prependedBubbleTimes = new Set<string>();
+  for (let tIdx = 0; tIdx < 10; tIdx++) {
+    const base = tIdx * 10;
+    prependedBubbleTimes.add(isoAt(base));
+    prependedBubbleTimes.add(isoAt(base + 1));
+    prependedBubbleTimes.add(isoAt(base + 8));
+    prependedBubbleTimes.add(isoAt(base + 9));
+  }
+
+  // Trigger real history prepend via the "load earlier" control while recording every `formatTime` call.
+  const earlierBtn = [...view.host.querySelectorAll("button")].find((b) =>
+    /earlier|load/i.test(b.textContent ?? ""),
+  );
+  assert.ok(earlierBtn, "load earlier button is mounted when hasMoreBefore is true");
+  const origToLocaleString = Date.prototype.toLocaleString;
+  const formattedIso: string[] = [];
+  Date.prototype.toLocaleString = function (...args: Parameters<typeof origToLocaleString>) {
+    formattedIso.push(this.toISOString());
+    return origToLocaleString.apply(this, args);
+  };
+  try {
+    scrollTop = 200;
+    await React.act(async () => {
+      earlierBtn.click();
+      await new Promise((r) => setTimeout(r, 80));
+    });
+  } finally {
+    Date.prototype.toLocaleString = origToLocaleString;
+  }
+
+  // Verify the 100-item history page mounted cleanly.
+  assert.ok(view.host.querySelector('[data-ti="0"]'), "prepended item 0 mounted");
+  assert.ok(view.host.querySelector('[data-ti="99"]'), "prepended item 99 mounted");
+  assert.equal(view.host.querySelector('[data-ti="100"]'), existingRow100, "existing row 100 DOM node preserved");
+  assert.equal(view.host.querySelector('[data-ti="117"]'), existingSystemRow117, "existing system row 117 DOM node preserved (flatMap keeps stable key)");
+  assert.equal(view.host.querySelector('[data-ti="199"]'), existingRow199, "existing row 199 DOM node preserved");
+
+  // Every existing bubble [100..199] must have 0 re-renders on prepend.
+  const rerenderedExisting = formattedIso.filter((ts) => existingBubbleTimes.has(ts));
+  assert.equal(
+    rerenderedExisting.length,
+    0,
+    `existing TranscriptBubbles must render 0 times on 100-item prepend (got ${rerenderedExisting.length})`,
+  );
+
+  // Every newly prepended bubble [0..99] must have rendered exactly once.
+  for (const ts of prependedBubbleTimes) {
+    assert.equal(
+      formattedIso.filter((x) => x === ts).length,
+      1,
+      `newly prepended TranscriptBubble (${ts}) should render once`,
+    );
+  }
+
+  // Positive check 1: a cross-run failed tool_result arriving after prepend still updates turn 12's StepGroup
+  // via absolute index keying (`externalByAbsIndex`).
+  const turn12GroupSummary = () => {
+    const groups = [...view.host.querySelectorAll("details[data-step-group] > summary")];
+    return groups[12]?.textContent ?? "";
+  };
+  assert.doesNotMatch(turn12GroupSummary(), /1 failed/, "turn 12 StepGroup starts without failure badge");
+  await React.act(async () => {
+    view.mux.frame({
+      sub: view.subId,
+      type: "delta",
+      sig: view.sig,
+      fromIndex: 200,
+      endIndex: 201,
+      totalItems: 201,
+      items: [
+        item({
+          role: "user",
+          kind: "tool_result",
+          resultOf: "p-12-b",
+          text: "Exit code: 1",
+          isError: true,
+          timestamp: isoAt(200),
+        }),
+      ],
+      prefixFp: "fp-1",
+    });
+  });
+  assert.match(turn12GroupSummary(), /1 failed/, "cross-run tool_result updates existing StepGroup after prepend");
+
+  // Positive check 2: live -> false after prepend still folds the running tail StepGroup (`runningAbsIndex`).
+  const allGroups = view.host.querySelectorAll<HTMLDetailsElement>("details[data-step-group]");
+  const tailGroup = allGroups[allGroups.length - 1]!;
+  assert.equal(tailGroup.open, true, "tail StepGroup stays open across prepend while live");
+  await React.act(async () => {
+    view.mux.frame({
+      sub: view.subId,
+      type: "state",
+      summary: summaryOf(sessionId, false, 15_000, isoAt(201)),
+    });
+  });
+  assert.equal(tailGroup.open, false, "tail StepGroup folds when live flips false after prepend");
+});

@@ -210,12 +210,17 @@ export function transcriptRowDeps(
   return [chunks, transcriptStyle, data?.items, data?.startIndex, subagentSession, live];
 }
 
-function sameChunks(a: readonly Chunk[], b: readonly Chunk[]): boolean {
+function sameChunks(
+  a: readonly Chunk[],
+  aStart: number,
+  b: readonly Chunk[],
+  bStart: number,
+): boolean {
   if (a.length !== b.length) return false;
   for (let i = 0; i < a.length; i++) {
     const x = a[i]!;
     const y = b[i]!;
-    if (x.kind !== y.kind || x.index !== y.index) return false;
+    if (x.kind !== y.kind || aStart + x.index !== bStart + y.index) return false;
     if (x.kind === "item" && y.kind === "item") {
       if (x.item !== y.item) return false;
     } else if (x.kind === "group" && y.kind === "group") {
@@ -270,36 +275,38 @@ function renderTranscriptChunk(
 }
 
 /**
- * Memoizes a bubble run by chunk item identity so finished turns skip
- * reconciling `<BubbleRun>` / `<MessageHead>` / `formatTime` on every delta
- * while context updates (`PairingContext`, `QuestionsContext`, `LiveContext`)
- * still reach any `<ItemBlock>` inside.
+ * Memoizes a bubble run by absolute chunk index (`startIndex + chunk.index`)
+ * and chunk item identity so finished turns skip reconciling `<BubbleRun>` /
+ * `<MessageHead>` / `formatTime` on streaming deltas, history prepends, and
+ * head trims, while context updates (`PairingContext`, `QuestionsContext`,
+ * `LiveContext`) still reach any `<ItemBlock>` inside.
  */
 const TranscriptBubble = memo(function TranscriptBubble({
   role,
   model,
   chunks,
   startIndex,
-  runningIndex,
+  runningAbsIndex,
   subagentSession,
-  externalByIndex,
+  externalByAbsIndex,
 }: {
   role: "assistant" | "user" | "peer";
   model: string | null;
   chunks: Chunk[];
   startIndex: number;
-  runningIndex: number;
+  runningAbsIndex: number;
   subagentSession: SubagentCtx | undefined;
-  externalByIndex: ReadonlyMap<number, ReadonlyMap<string, TranscriptItem>> | undefined;
+  externalByAbsIndex: ReadonlyMap<number, ReadonlyMap<string, TranscriptItem>> | undefined;
 }) {
-  const body = chunks.map((chunk) =>
-    renderTranscriptChunk(chunk, {
+  const body = chunks.map((chunk) => {
+    const absIndex = startIndex + chunk.index;
+    return renderTranscriptChunk(chunk, {
       startIndex,
-      live: chunk.index === runningIndex,
-      externalResults: chunk.kind === "group" ? externalByIndex?.get(chunk.index) : undefined,
+      live: absIndex === runningAbsIndex,
+      externalResults: chunk.kind === "group" ? externalByAbsIndex?.get(absIndex) : undefined,
       subagentSession,
-    }),
-  );
+    });
+  });
   if (role === "peer") return <PeerBubble>{body}</PeerBubble>;
   return (
     <BubbleRun role={role} model={model} timestamp={firstTimestamp(chunks)}>
@@ -309,11 +316,10 @@ const TranscriptBubble = memo(function TranscriptBubble({
 }, (prev, next) =>
   prev.role === next.role &&
   prev.model === next.model &&
-  prev.startIndex === next.startIndex &&
-  prev.runningIndex === next.runningIndex &&
+  prev.runningAbsIndex === next.runningAbsIndex &&
   prev.subagentSession === next.subagentSession &&
-  sameChunks(prev.chunks, next.chunks) &&
-  sameExternalByIndex(prev.externalByIndex, next.externalByIndex),
+  sameChunks(prev.chunks, prev.startIndex, next.chunks, next.startIndex) &&
+  sameExternalByIndex(prev.externalByAbsIndex, next.externalByAbsIndex),
 );
 
 export function SessionDetailInner({
@@ -627,7 +633,7 @@ export function SessionDetailInner({
     // Every row carries its absolute index (`data-ti`): the one thing the
     // in-session search needs to find the row a match is drawn in. A wrapper
     // rather than a prop, because a row is a dozen different components.
-    const runningIndex = running ? running.index : -1;
+    const runningAbsIndex = running ? startIndex + running.index : -1;
     const renderChunk = (chunk: Chunk) =>
       renderTranscriptChunk(chunk, {
         startIndex,
@@ -637,16 +643,17 @@ export function SessionDetailInner({
       });
 
     if (transcriptStyle !== "bubble") return chunks.map(renderChunk);
-    return bubbleRuns(chunks).map((run) => {
+    return bubbleRuns(chunks).flatMap((run) => {
       const key = `run:${startIndex + run.chunks[0]!.index}`;
       if (run.role === "system") return run.chunks.map(renderChunk);
-      let externalByIndex: Map<number, ReadonlyMap<string, TranscriptItem>> | undefined;
-      let runRunningIndex = -1;
+      let externalByAbsIndex: Map<number, ReadonlyMap<string, TranscriptItem>> | undefined;
+      let runRunningAbsIndex = -1;
       for (const chunk of run.chunks) {
         if (chunk.kind !== "group") continue;
-        if (chunk.index === runningIndex) runRunningIndex = chunk.index;
+        const absIndex = startIndex + chunk.index;
+        if (absIndex === runningAbsIndex) runRunningAbsIndex = absIndex;
         const ext = externalResultsForGroup(chunk.items, pairing);
-        if (ext) (externalByIndex ??= new Map()).set(chunk.index, ext);
+        if (ext) (externalByAbsIndex ??= new Map()).set(absIndex, ext);
       }
       return (
         <TranscriptBubble
@@ -655,9 +662,9 @@ export function SessionDetailInner({
           model={run.model}
           chunks={run.chunks}
           startIndex={startIndex}
-          runningIndex={runRunningIndex}
+          runningAbsIndex={runRunningAbsIndex}
           subagentSession={subagentSession}
-          externalByIndex={externalByIndex}
+          externalByAbsIndex={externalByAbsIndex}
         />
       );
     });
