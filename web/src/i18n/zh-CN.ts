@@ -577,6 +577,9 @@ export const zhCN: Record<string, string> = {
   "Turbo applies after the current turn": "Turbo 在当前这一轮结束后生效",
   "Turbo on": "Turbo 已开启",
   "Turbo off": "Turbo 已关闭",
+  /* extra MCP servers a session runs without, and why */
+  "This session runs without the extra MCP servers {{servers}}: the agent could not start with them. Check them in Settings.": "这个会话没有加载额外的 MCP 服务器 {{servers}}：智能体无法带着它们启动。请在设置里检查。",
+  "This session runs without the extra MCP servers {{servers}}: servers that run a local command are not supported in sessions yet, and a later version adds them.": "这个会话没有加载额外的 MCP 服务器 {{servers}}：会话暂不支持运行本地命令的服务器，后续版本会提供。",
   /* the model picker's list is a guess, and the session is running the wrong model */
   "model list is a static fallback — the CLI's own list could not be read":
     "模型列表来自静态兜底，CLI 数据不可用",

@@ -16,7 +16,7 @@ use droppen_sessions::resume::{Resumable, ResumableLines, Resumed};
 use droppen_sessions::tool_display::diff_of;
 use droppen_sessions::util::{
     first_line_of, make_item, make_tool_item, read_head_lines, read_tail_lines, title_line, try_parse, FileCache, FileRef, ItemKind,
-    Role, ToolDisplay, TranscriptItem, TurboChange,
+    McpNotice, McpNoticeReason, Role, ToolDisplay, TranscriptItem, TurboChange,
 };
 use droppen_sessions::{Purged, SessionActivity, SessionScope, SessionStatus, SessionSummary, Source};
 use futures_util::future::BoxFuture;
@@ -214,6 +214,14 @@ pub enum Record<'a> {
         #[serde(skip_serializing_if = "Option::is_none")]
         mode: Option<&'a str>,
     },
+    /// `mcp_notice`: the session runs without the extra MCP `servers`, for
+    /// `reason`.
+    McpNotice {
+        /// Why the session runs without them.
+        reason: McpNoticeReason,
+        /// The ids of the servers it runs without.
+        servers: &'a [String],
+    },
 }
 
 impl Record<'_> {
@@ -235,6 +243,7 @@ impl Record<'_> {
             Record::Error { .. } => "error",
             Record::Notice { .. } => "notice",
             Record::Turbo { .. } => "turbo",
+            Record::McpNotice { .. } => "mcp_notice",
         }
     }
 
@@ -780,6 +789,14 @@ impl AcpParser {
                             mode: mode.map(str::to_owned),
                         });
                         items.push(item);
+                    }
+                    "mcp_notice" => {
+                        let notice = serde_json::from_value::<McpNotice>(Value::Object(entry.clone())).ok().filter(|notice| !notice.servers.is_empty());
+                        if let Some(notice) = notice {
+                            let mut item = make_item(Role::System, ItemKind::Text, &notice.english(), at);
+                            item.mcp_notice = Some(notice);
+                            items.push(item);
+                        }
                     }
                     _ => {}
                 }

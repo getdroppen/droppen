@@ -135,6 +135,9 @@ pub struct Opened {
     /// The extra MCP servers it was opened without, because the agent would
     /// not open it with them.
     pub dropped: Vec<String>,
+    /// The extra MCP servers it was not given, because they run a local
+    /// command; the caller fills it in.
+    pub unsupported: Vec<String>,
 }
 
 /// One agent's connection.
@@ -334,6 +337,7 @@ impl Conn {
                     available_models: available_model_ids(&created),
                     modes: session_modes(&created),
                     dropped: Vec::new(),
+                    unsupported: Vec::new(),
                 })
             }
             Some(id) => {
@@ -363,6 +367,7 @@ impl Conn {
                     available_models: available_model_ids(&loaded),
                     modes: session_modes(&loaded),
                     dropped: Vec::new(),
+                    unsupported: Vec::new(),
                 })
             }
         }

@@ -27,6 +27,9 @@ import {
 } from "../src/features/sessions/transcript-notices.js";
 import { transcriptItem as item } from "./session-fixtures.js";
 import { makeI18n, pageDraw } from "./render.js";
+import { ja } from "../src/i18n/ja.js";
+import { zhCN } from "../src/i18n/zh-CN.js";
+import { zhTW } from "../src/i18n/zh-TW.js";
 
 type TranscriptItem = components["schemas"]["TranscriptItem"];
 
@@ -546,6 +549,38 @@ test("the process going into Turbo is drawn in the danger colour, in the page's 
   assert.doesNotMatch(off, /data-signal="danger"/);
   // The same words without the structured part stay one quiet line.
   assert.doesNotMatch(draw(<ItemBlock item={item({ kind: "text", role: "system", text: "Turbo on: x" })} />), /data-turbo/);
+});
+
+test("extra MCP servers a session runs without are a warning in the page's words, naming the servers as written", () => {
+  const refused = item({
+    kind: "text",
+    role: "system",
+    text: "The agent could not start with the extra MCP server example-broken, so this session runs without it. Check it in Settings.",
+    mcpNotice: { reason: "agent_refused", servers: ["example-broken"] },
+  });
+  const html = draw(<ItemBlock item={refused} />);
+  assert.match(html, /data-mcp-notice="agent_refused"/);
+  assert.match(html, /data-signal="warn"/);
+  assert.equal(
+    visibleText(html),
+    "This session runs without the extra MCP servers example-broken: the agent could not start with them. Check them in Settings.",
+  );
+  const local = { ...refused, mcpNotice: { reason: "stdio_unsupported" as const, servers: ["example-local", "example-other"] } };
+  assert.match(visibleText(draw(<ItemBlock item={local} />)), /example-local, example-other: servers that run a local command are not supported in sessions yet/);
+  // Every language the app ships says it, with the servers kept as they are.
+  for (const [lng, table, words] of [
+    ["zh-CN", zhCN, /^这个会话没有加载额外的 MCP 服务器 example-local, example-other：会话暂不支持/],
+    ["zh-TW", zhTW, /^這個工作階段沒有載入額外的 MCP 伺服器 example-local, example-other：/],
+    ["ja", ja, /^このセッションは追加の MCP サーバー example-local, example-other なしで/],
+  ] as const) {
+    const page = pageDraw(makeI18n({ lng, resources: { [lng]: { translation: table } } }), (node) => (
+      <QueryClientProvider client={queryClient}>{node}</QueryClientProvider>
+    ));
+    assert.match(visibleText(page(<ItemBlock item={local} />, lng)), words, lng);
+    assert.match(visibleText(page(<ItemBlock item={refused} />, lng)), /example-broken/, lng);
+  }
+  // The same words without the structured part stay one quiet line.
+  assert.doesNotMatch(draw(<ItemBlock item={{ ...refused, mcpNotice: undefined }} />), /data-mcp-notice/);
 });
 
 test("a model swap is drawn as news rather than as another grey line", () => {
