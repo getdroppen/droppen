@@ -198,6 +198,9 @@ pub(super) struct FsGuard {
     /// nanoseconds, for the tests to set it back or ahead.
     #[cfg(test)]
     clock: Arc<std::sync::atomic::AtomicI64>,
+    /// [`UNLISTED_FOR`], for the tests to shorten.
+    #[cfg(test)]
+    unlisted_for: Duration,
 }
 
 /// Paths no file request reaches, whatever they lead to.
@@ -207,6 +210,21 @@ const NEVER: [&str; 2] = ["/dev", "/proc"];
 /// changed for the look to be sure to have seen it: the slack for a
 /// filesystem that keeps times to the second.
 const STATE_FILES_SLACK: Duration = Duration::from_secs(2);
+
+/// How long a look that could not list a directory of theirs holds: every
+/// file with more than one name it did not find is refused meanwhile, with no
+/// look again; then the next such question looks again.
+const UNLISTED_FOR: Duration = Duration::from_secs(30);
+
+/// Why a file is taken for one of Droppen's own state files.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Theirs {
+    /// It is one: it was found in their directories.
+    Found,
+    /// It might be: a directory of theirs, in the `config` or the `data`
+    /// one, could not be listed.
+    Unlisted(&'static str),
+}
 
 /// How far behind the monotonic clock the wall clock may fall, since a look
 /// began, before the look's start by the wall clock is not taken at its word:
@@ -238,9 +256,9 @@ struct Look {
     /// monotonic clock, to tell the wall clock was set back since.
     wall: std::time::SystemTime,
     steady: std::time::Instant,
-    /// Whether it listed every directory; one that did not refuses every
-    /// file with more than one name it did not find.
-    complete: bool,
+    /// Which state directory had one it could not list, if one had: such a
+    /// look refuses every file with more than one name it did not find.
+    unlisted: Option<&'static str>,
 }
 
 /// What was last seen in each set of state directories, by them, and the
@@ -280,7 +298,18 @@ impl FsGuard {
             pause: Duration::ZERO,
             #[cfg(test)]
             clock: Arc::default(),
+            #[cfg(test)]
+            unlisted_for: UNLISTED_FOR,
         }
+    }
+
+    /// [`UNLISTED_FOR`], as the guard has it.
+    fn unlisted_for(&self) -> Duration {
+        #[cfg(test)]
+        let held = self.unlisted_for;
+        #[cfg(not(test))]
+        let held = UNLISTED_FOR;
+        held
     }
 
     /// The wall clock, as the guard reads it.
@@ -319,7 +348,8 @@ impl FsGuard {
     /// One unchanged since is not among them, at once (a package manager's
     /// links made long ago). A look that could not list every directory
     /// counts every file with more than one name it did not find as one of
-    /// theirs (fail closed).
+    /// theirs (fail closed), for [`UNLISTED_FOR`] without looking again, and
+    /// the next such question after looks again.
     ///
     /// A look runs outside the lock, one at a time: what is found, or seen
     /// unchanged, meanwhile is answered at once. A question that needs a look
@@ -328,9 +358,9 @@ impl FsGuard {
     /// done, and which counts as begun after the question by its number, not
     /// by a clock: a clock set back costs one more look, never one after
     /// another.
-    fn in_state(&self, meta: &std::fs::Metadata) -> bool {
+    fn in_state(&self, meta: &std::fs::Metadata) -> Option<Theirs> {
         if self.denied.is_empty() {
-            return false;
+            return None;
         }
         let id = (meta.dev(), meta.ino());
         let changed = seen_by_a_look_after(meta.ctime(), meta.ctime_nsec());
@@ -341,10 +371,13 @@ impl FsGuard {
         loop {
             let state = by.entry(self.denied.clone()).or_default();
             if state.files.contains(&id) {
-                return true;
+                return Some(Theirs::Found);
             }
-            if let Some(look) = state.last.filter(|look| look.number > asked || self.saw_change(*look, changed)) {
-                return !look.complete;
+            if let Some(look) = state.last {
+                let held = look.unlisted.is_some() && look.steady.elapsed() < self.unlisted_for();
+                if held || look.number > asked || (look.unlisted.is_none() && self.saw_change(look, changed)) {
+                    return look.unlisted.map(Theirs::Unlisted);
+                }
             }
             if state.looking {
                 by = seen.looked.wait(by).unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -360,9 +393,9 @@ impl FsGuard {
             state.looking = false;
             seen.looked.notify_all();
             match found {
-                Ok((files, complete)) => {
+                Ok((files, unlisted)) => {
                     state.files = files;
-                    state.last = Some(Look { number, wall, steady, complete });
+                    state.last = Some(Look { number, wall, steady, unlisted });
                     #[cfg(test)]
                     {
                         state.looks += 1;
@@ -381,10 +414,10 @@ impl FsGuard {
 
     /// The device and inode of every regular file in the state directories,
     /// the uploads aside; no symlink followed, each directory looked in once.
-    /// And whether every directory could be listed: one that could not (its
-    /// mode, a race with its removal aside) is logged, by which state
-    /// directory it is in, not by its name.
-    fn state_files(&self) -> (HashSet<(u64, u64)>, bool) {
+    /// And which state directory had one that could not be listed (its
+    /// mode; a race with its removal aside), if one had, which is logged by
+    /// that, not by its name.
+    fn state_files(&self) -> (HashSet<(u64, u64)>, Option<&'static str>) {
         let id = |meta: &std::fs::Metadata| (meta.dev(), meta.ino());
         // The uploads are not looked in, nor any directory twice.
         let mut looked: HashSet<(u64, u64)> = self
@@ -394,14 +427,15 @@ impl FsGuard {
             .map(|meta| id(&meta))
             .collect();
         let mut files = HashSet::new();
-        let mut complete = true;
+        let mut unlisted = None;
         let gone = |error: &std::io::Error| error.kind() == std::io::ErrorKind::NotFound;
         let mut dirs: Vec<(PathBuf, usize)> = self.denied.iter().cloned().zip(0..).collect();
         while let Some((dir, root)) = dirs.pop() {
             let mut failed = |error: &std::io::Error| {
-                if !gone(error) && std::mem::replace(&mut complete, false) {
+                if !gone(error) && unlisted.is_none() {
                     let within = if root == 0 { "config" } else { "data" };
-                    tracing::warn!(within, kind = ?error.kind(), "acp file guard: a directory of Droppen's own state could not be listed; files with more than one name are refused");
+                    unlisted = Some(within);
+                    tracing::warn!(within, kind = ?error.kind(), "acp file guard: a directory of Droppen's own state could not be listed; files with more than one name are refused until it can");
                 }
             };
             let entries = match std::fs::read_dir(&dir) {
@@ -429,7 +463,7 @@ impl FsGuard {
         }
         #[cfg(test)]
         std::thread::sleep(self.pause);
-        (files, complete)
+        (files, unlisted)
     }
 
     /// Why the agent may not reach the file `meta` describes: it is not a
@@ -438,13 +472,23 @@ impl FsGuard {
         if !meta.is_file() {
             return Err(Error::new(INVALID_PARAMS, format!("refusing {}: not a regular file", asked.display())));
         }
-        if meta.nlink() > 1 && self.in_state(meta) {
-            return Err(Error::new(
+        if meta.nlink() <= 1 {
+            return Ok(());
+        }
+        match self.in_state(meta) {
+            Some(Theirs::Found) => Err(Error::new(
                 INVALID_PARAMS,
                 format!("refusing {}: it is a file of Droppen's own state directory", asked.display()),
-            ));
+            )),
+            Some(Theirs::Unlisted(within)) => Err(Error::new(
+                INVALID_PARAMS,
+                format!(
+                    "refusing {}: it has more than one name, and a directory in Droppen's own {within} directory could not be listed to tell whether it is one of Droppen's files; fix that directory's permissions",
+                    asked.display()
+                ),
+            )),
+            None => Ok(()),
         }
-        Ok(())
     }
 
     /// Why the agent may not reach the file at `real`, a path the filesystem
@@ -1368,11 +1412,14 @@ mod tests {
         assert!(FsGuard::of(&paths).open_to_read(&work.join("meanwhile-key.json")).is_err());
     }
 
-    /// r6 R6-2: a directory of theirs that cannot be listed makes every file
-    /// with more than one name not found refused, a session's own links
-    /// included, until one can; a file with one name is not asked about.
+    /// r6 R6-2, r7 R7-1: a directory of theirs that cannot be listed makes
+    /// every file with more than one name not found refused, the session's
+    /// own links included, saying why; for a while without looking again,
+    /// then looked through again: still not listed, refused for another
+    /// while after one look; listed, the session's own link is its own again.
+    /// A file with one name is not asked about.
     #[test]
-    fn a_directory_of_theirs_that_cannot_be_listed_refuses_every_link_not_found() {
+    fn a_directory_of_theirs_that_cannot_be_listed_refuses_every_link_not_found_for_a_while() {
         use std::os::unix::fs::PermissionsExt;
         // SAFETY: `geteuid` has no preconditions.
         if unsafe { libc::geteuid() } == 0 {
@@ -1386,18 +1433,39 @@ mod tests {
         std::fs::hard_link(locked.join("secret.json"), work.join("secret.json")).unwrap();
         let own = linked(&paths, &work, "own");
         std::fs::write(work.join("single.txt"), "single").unwrap();
-        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o111)).unwrap();
-        let guard = FsGuard::of(&paths);
+        let held = Duration::from_millis(400);
+        let guard = FsGuard {
+            unlisted_for: held,
+            ..FsGuard::of(&paths)
+        };
+        let mode = |mode: u32| std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(mode)).unwrap();
+
+        mode(0o111);
         let secret = guard.open_to_read(&work.join("secret.json"));
-        let own_link = guard.open_to_read(&own);
+        let own_held = guard.open_to_read(&own);
         let single = guard.open_to_read(&work.join("single.txt"));
-        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
-        assert!(secret.is_err(), "the link into the directory not listed");
-        assert!(own_link.is_err(), "fail closed: every link not found");
+        let looks_held = guard.looks();
+        std::thread::sleep(held + Duration::from_millis(100));
+        let own_again = guard.open_to_read(&own);
+        let looks_again = guard.looks();
+        mode(0o755);
+        let own_still_held = guard.open_to_read(&own);
+        let looks_still = guard.looks();
+        std::thread::sleep(held + Duration::from_millis(100));
+        let own_listed = guard.open_to_read(&own);
+        let secret_listed = guard.open_to_read(&work.join("secret.json"));
+
+        let why = secret.expect_err("the link into the directory not listed");
+        assert!(why.message.contains("could not be listed") && why.message.contains("own data directory"), "{}", why.message);
+        assert!(!why.message.contains("locked"), "the directory not named");
+        assert!(own_held.is_err(), "fail closed: every link not found");
         assert!(single.is_ok());
-        // Listed again: the session's own link is its own again.
-        assert!(guard.open_to_read(&own).is_ok());
-        assert!(guard.open_to_read(&work.join("secret.json")).is_err());
+        assert_eq!(looks_held, 1, "no look again meanwhile");
+        assert!(own_again.is_err(), "still not listed");
+        assert_eq!(looks_again, 2, "one look once the while is over");
+        assert!(own_still_held.is_err() && looks_still == 2, "listed now, but held for its while");
+        assert!(own_listed.is_ok(), "listed: its own link is its own again");
+        assert!(secret_listed.expect_err("found").message.contains("own state directory"));
     }
 
     /// r1 H1: a file is judged where its descriptor says it is, which is
