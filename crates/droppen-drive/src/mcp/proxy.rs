@@ -30,7 +30,8 @@
 //!   * `DELETE` session teardown timeout: capped at [`PROXY_DELETE_TIMEOUT_SECS`] (5 s).
 //!   * SSE (`text/event-stream`) per-chunk idle timeout:
 //!     `max(server_timeout, PROXY_SSE_MIN_IDLE_TIMEOUT)` (at least 60 s).
-//!   * SSE total stream duration cap: [`PROXY_SSE_MAX_DURATION`] (600 s).
+//!   * SSE total stream duration cap: [`PROXY_SSE_MAX_DURATION`] (600 s), a
+//!     client that stays connected without reading included.
 //! * **Size and concurrency limits**:
 //!   * Request body cap (`POST`): [`MAX_PROXY_REQUEST_BYTES`] (16 MiB).
 //!   * Response body cap (JSON or cumulative SSE bytes): [`MAX_PROXY_RESPONSE_BYTES`] (16 MiB).
@@ -41,7 +42,9 @@
 //!   snippets pass through one [`Redactor`] snapshot of the stored secrets,
 //!   taken when the request arrives, before leaving the proxy, scrubbing
 //!   configured upstream secrets even if an upstream server reflects them in a
-//!   response. An error snippet is redacted before it is clipped.
+//!   response. JSON (a body, an SSE `data:` line) is redacted on its decoded
+//!   strings, whatever escapes the upstream's encoder chose. An error snippet
+//!   is redacted before it is clipped.
 //! * **Upstream sessions**: `Mcp-Session-Id` is passed through as is and is
 //!   not bound to the token's session: a session holding a token for this
 //!   server and knowing another session's id could drive that upstream
@@ -398,7 +401,7 @@ async fn forward_request(
     if status.is_success() || is_json(&content_type) {
         let raw = read_bounded_body(upstream, header_timeout, limits.max_response_bytes, &server.id).await?;
         let text = String::from_utf8_lossy(&raw);
-        let redacted = redactor.redact(&text);
+        let redacted = redactor.redact_json(&text);
         return build_response(status, forwarded_headers, Body::from(redacted));
     }
 
@@ -576,7 +579,8 @@ async fn read_error_snippet(mut response: reqwest::Response, timeout: Duration, 
 /// Stream an upstream `text/event-stream` response line-by-line with zero
 /// full-response buffering, redacting every line against `redactor` so
 /// secrets split across TCP chunk boundaries cannot leak. `permit` is held
-/// until the stream ends.
+/// until the stream ends, which `max_duration` bounds even for a client that
+/// stays connected but stops reading: a send waits no longer than that.
 fn stream_redacted_sse(
     mut response: reqwest::Response,
     redactor: Arc<Redactor>,
@@ -596,7 +600,7 @@ fn stream_redacted_sse(
         loop {
             let Some(until_max) = stream_deadline.checked_duration_since(tokio::time::Instant::now()) else {
                 tracing::warn!(server_id = %server_id, "mcp proxy SSE stream reached max duration");
-                let _ = tx.send(Err(std::io::Error::new(std::io::ErrorKind::TimedOut, "SSE max duration"))).await;
+                let _ = tx.try_send(Err(std::io::Error::new(std::io::ErrorKind::TimedOut, "SSE max duration")));
                 return;
             };
             let wait = idle_timeout.min(until_max);
@@ -611,24 +615,20 @@ fn stream_redacted_sse(
                 Ok(Ok(None)) => {
                     if !line_buf.is_empty() {
                         let text = String::from_utf8_lossy(&line_buf);
-                        let _ = tx.send(Ok(Bytes::from(redactor.redact(&text)))).await;
+                        send_by(&tx, Ok(Bytes::from(redactor.redact_sse(&text))), stream_deadline, &server_id).await;
                     }
                     return;
                 }
                 Ok(Err(_)) => {
-                    let _ = tx
-                        .send(Err(std::io::Error::new(
-                            std::io::ErrorKind::UnexpectedEof,
-                            "upstream SSE stream error",
-                        )))
-                        .await;
+                    let _ = tx.try_send(Err(std::io::Error::new(
+                        std::io::ErrorKind::UnexpectedEof,
+                        "upstream SSE stream error",
+                    )));
                     return;
                 }
                 Err(_) => {
                     tracing::warn!(server_id = %server_id, "mcp proxy SSE stream idle timeout");
-                    let _ = tx
-                        .send(Err(std::io::Error::new(std::io::ErrorKind::TimedOut, "SSE idle timeout")))
-                        .await;
+                    let _ = tx.try_send(Err(std::io::Error::new(std::io::ErrorKind::TimedOut, "SSE idle timeout")));
                     return;
                 }
             };
@@ -636,12 +636,10 @@ fn stream_redacted_sse(
             total_bytes = total_bytes.saturating_add(chunk.len());
             if total_bytes > max_bytes {
                 tracing::warn!(server_id = %server_id, max_bytes, "mcp proxy SSE stream exceeded size limit");
-                let _ = tx
-                    .send(Err(std::io::Error::new(
-                        std::io::ErrorKind::InvalidData,
-                        "SSE response exceeded size limit",
-                    )))
-                    .await;
+                let _ = tx.try_send(Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "SSE response exceeded size limit",
+                )));
                 return;
             }
 
@@ -651,7 +649,7 @@ fn stream_redacted_sse(
             if let Some(last_nl) = line_buf.iter().rposition(|&b| b == b'\n') {
                 let complete = line_buf.drain(..=last_nl).collect::<Vec<u8>>();
                 let text = String::from_utf8_lossy(&complete);
-                if tx.send(Ok(Bytes::from(redactor.redact(&text)))).await.is_err() {
+                if !send_by(&tx, Ok(Bytes::from(redactor.redact_sse(&text))), stream_deadline, &server_id).await {
                     return;
                 }
             }
@@ -660,6 +658,25 @@ fn stream_redacted_sse(
 
     let stream = stream::unfold(rx, |mut rx| async move { rx.recv().await.map(|item| (item, rx)) });
     Body::from_stream(stream)
+}
+
+/// Hand `item` to the client's side of an SSE stream, waiting for room no
+/// later than `deadline`. Whether the stream goes on: `false` once the client
+/// went away or stopped reading. (The ends of a stream are `try_send`: a
+/// client that is not reading has no use for why it ended.)
+async fn send_by(
+    tx: &mpsc::Sender<Result<Bytes, std::io::Error>>,
+    item: Result<Bytes, std::io::Error>,
+    deadline: tokio::time::Instant,
+    server_id: &str,
+) -> bool {
+    match tokio::time::timeout_at(deadline, tx.send(item)).await {
+        Ok(sent) => sent.is_ok(),
+        Err(_) => {
+            tracing::warn!(server_id = %server_id, "mcp proxy SSE client stopped reading; stream ended at its max duration");
+            false
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1093,33 +1110,51 @@ mod tests {
     #[tokio::test]
     async fn a_json_escaped_reflection_of_a_stored_credential_is_redacted() {
         let (_dir, host) = make_host(vec!["Bearer example/escaped/aaaaaaaa"]);
-        let stub = spawn_stub(Router::new().route(
-            "/mcp",
-            any(|| async {
-                (
-                    StatusCode::OK,
-                    [("content-type", "application/json")],
-                    r#"{"jsonrpc":"2.0","id":1,"result":{"a":"example\/escaped\/aaaaaaaa","b":"example\u002fescaped\u002faaaaaaaa"}}"#,
+        // `c` and the SSE line escape `/` in upper case, as .NET does: no
+        // listed form matches that, only the decoded string does (r2 N4).
+        let stub = spawn_stub(
+            Router::new()
+                .route(
+                    "/mcp",
+                    any(|| async {
+                        (
+                            StatusCode::OK,
+                            [("content-type", "application/json")],
+                            r#"{"jsonrpc":"2.0","id":1,"result":{"a":"example\/escaped\/aaaaaaaa","b":"example\u002fescaped\u002faaaaaaaa","c":"example\u002Fescaped\u002Faaaaaaaa"}}"#,
+                        )
+                    }),
                 )
-            }),
-        ))
-        .await;
-        let server = http_server("example-memory", format!("http://{stub}/mcp"), vec![]);
-        let client = make_http_client();
-        let res = forward_request(
-            up(&client, &server, &host),
-            Method::POST,
-            &HeaderMap::new(),
-            Some(Bytes::from_static(b"{}")),
-            Duration::from_secs(5),
-            ProxyLimits::default(),
+                .route(
+                    "/sse",
+                    any(|| async {
+                        (
+                            StatusCode::OK,
+                            [("content-type", "text/event-stream")],
+                            "data: {\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"c\":\"example\\u002Fescaped\\u002Faaaaaaaa\"}}\n\n",
+                        )
+                    }),
+                ),
         )
-        .await
-        .expect("answered");
-        let text = body_text(res).await;
-        assert!(!text.contains("aaaaaaaa"), "{text}");
-        let parsed: serde_json::Value = serde_json::from_str(&text).expect("still JSON");
-        assert_eq!(parsed["result"]["a"], "[redacted]");
+        .await;
+        let client = make_http_client();
+        for path in ["mcp", "sse"] {
+            let server = http_server("example-memory", format!("http://{stub}/{path}"), vec![]);
+            let res = forward_request(
+                up(&client, &server, &host),
+                Method::POST,
+                &HeaderMap::new(),
+                Some(Bytes::from_static(b"{}")),
+                Duration::from_secs(5),
+                ProxyLimits::default(),
+            )
+            .await
+            .expect("answered");
+            let text = body_text(res).await;
+            assert!(!text.contains("aaaaaaaa"), "{path}: {text}");
+            let json = text.trim().strip_prefix("data: ").unwrap_or(&text);
+            let parsed: serde_json::Value = serde_json::from_str(json).expect("still JSON");
+            assert_eq!(parsed["result"]["c"], "[redacted]", "{path}");
+        }
     }
 
     /// L3: an exchange redacts against the secrets read when it started, not
@@ -1205,6 +1240,58 @@ mod tests {
         })
         .await;
         assert!(freed.is_ok(), "the slot comes back when the client goes away, not at the idle timeout");
+    }
+
+    /// N3: a client that stays connected but stops reading cannot hold its
+    /// slot past the stream's max duration.
+    #[tokio::test]
+    async fn a_stalled_reader_gives_its_slot_back_at_the_max_duration() {
+        let (_dir, host) = make_host(vec![]);
+        let stub = spawn_stub(Router::new().route(
+            "/flood",
+            any(|| async {
+                let event = Bytes::from(format!("data: {}\n\n", "x".repeat(16 * 1024)));
+                let flood = stream::repeat_with(move || Ok::<Bytes, std::io::Error>(event.clone()));
+                Response::builder()
+                    .status(StatusCode::OK)
+                    .header("content-type", "text/event-stream")
+                    .body(Body::from_stream(flood))
+                    .expect("sse")
+            }),
+        ))
+        .await;
+        let server = http_server("example-memory", format!("http://{stub}/flood"), vec![]);
+        let client = make_http_client();
+        let slots = Arc::new(tokio::sync::Semaphore::new(1));
+        let permit = Arc::clone(&slots).try_acquire_owned().expect("slot");
+        let res = forward_request(
+            Upstream {
+                http: &client,
+                server: &server,
+                redactor: Arc::clone(&host),
+                permit: Some(permit),
+            },
+            Method::POST,
+            &HeaderMap::new(),
+            Some(Bytes::from_static(b"{}")),
+            Duration::from_secs(5),
+            ProxyLimits {
+                sse_max_duration: Duration::from_millis(300),
+                ..ProxyLimits::default()
+            },
+        )
+        .await
+        .expect("answered");
+        // Held, never read: the stream's buffer fills and its sends wait.
+        let body = res.into_body();
+        let freed = tokio::time::timeout(Duration::from_secs(3), async {
+            while slots.available_permits() == 0 {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await;
+        assert!(freed.is_ok(), "the slot comes back at the max duration though the client is still connected");
+        drop(body);
     }
 
     /// L11: an SSE stream ends when upstream goes quiet, and when it runs too long.

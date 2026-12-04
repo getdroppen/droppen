@@ -24,10 +24,15 @@
 //!
 //! `initialize` never carries an `Mcp-Session-Id`. When a request carrying one
 //! is answered `404`, the upstream session has expired (a restart, an idle
-//! timeout): the bridge forgets it, sends the client's last `initialize` again
-//! on its behalf, then `notifications/initialized`, and retries the request
-//! once in the new session. The agent behind `stdin` never sees the HTTP
-//! session layer.
+//! timeout): the bridge sends the client's last `initialize` again on its
+//! behalf, then `notifications/initialized`, and retries the request once in
+//! the new session. The agent behind `stdin` never sees the HTTP session
+//! layer. The expired id stays current until a new one replaces it, so a
+//! request sent meanwhile meets the same `404` and waits for the recovery
+//! rather than going out with no session. A recovery that fails is tried
+//! again by the next request to meet the `404`, after a backoff (from
+//! `RECOVERY_BACKOFF`, doubling, at most `MAX_RECOVERY_BACKOFF`); a
+//! request inside the backoff fails at once, saying when the next try is.
 //!
 //! # Errors on `stdout`
 //!
@@ -73,6 +78,10 @@ const REQUEST_IDLE_TIMEOUT: Duration = Duration::from_secs(315);
 const DELETE_SESSION_TIMEOUT: Duration = Duration::from_secs(2);
 /// Maximum error detail bytes included in synthesized JSON-RPC errors.
 const MAX_ERROR_DETAIL_BYTES: usize = 512;
+/// The wait after a first failed session recovery; it doubles per failure.
+const RECOVERY_BACKOFF: Duration = Duration::from_millis(500);
+/// The longest wait between session recovery attempts.
+const MAX_RECOVERY_BACKOFF: Duration = Duration::from_secs(30);
 
 const HEADER_MCP_SESSION_ID: &str = "mcp-session-id";
 const HEADER_MCP_PROTOCOL_VERSION: &str = "mcp-protocol-version";
@@ -85,6 +94,7 @@ pub struct BridgeConfig {
     token: String,
     server_name: String,
     idle_timeout: Duration,
+    recovery_backoff: Duration,
 }
 
 impl std::fmt::Debug for BridgeConfig {
@@ -127,6 +137,7 @@ impl BridgeConfig {
             token,
             server_name,
             idle_timeout,
+            recovery_backoff: RECOVERY_BACKOFF,
         })
     }
 
@@ -166,6 +177,15 @@ fn validate_loopback_proxy_url(raw: &str) -> Result<String, String> {
     Ok(id.to_string())
 }
 
+/// How recovering an expired upstream session went so far.
+#[derive(Default)]
+struct Recovery {
+    /// Failed attempts in a row.
+    failures: u32,
+    /// After a failure, no attempt before this.
+    next_attempt: Option<tokio::time::Instant>,
+}
+
 /// Shared runtime state across concurrent requests in one bridge process.
 struct BridgeSession<W: Write + Send + 'static> {
     config: BridgeConfig,
@@ -176,7 +196,7 @@ struct BridgeSession<W: Write + Send + 'static> {
     last_initialize: RwLock<Option<Value>>,
     /// Held while one request recovers the session, so others hitting the same
     /// `404` wait for it and use the new session instead of starting their own.
-    recovering: tokio::sync::Mutex<()>,
+    recovering: tokio::sync::Mutex<Recovery>,
     writer: Mutex<W>,
 }
 
@@ -233,16 +253,18 @@ impl<W: Write + Send + 'static> BridgeSession<W> {
         };
         if response.status() == reqwest::StatusCode::NOT_FOUND {
             if let Some(stale) = sent_sid.as_deref() {
-                if self.recover_session(stale).await {
-                    let sid = self.session_id.read().await.clone();
-                    response = match self.post(&body, sid.as_deref()).await {
-                        Ok(response) => response,
-                        Err(message) => {
-                            self.emit_errors(&request_ids, -32004, &message);
-                            return;
-                        }
-                    };
+                if let Err(message) = self.recover_session(stale).await {
+                    self.emit_errors(&request_ids, -32002, &message);
+                    return;
                 }
+                let sid = self.session_id.read().await.clone();
+                response = match self.post(&body, sid.as_deref()).await {
+                    Ok(response) => response,
+                    Err(message) => {
+                        self.emit_errors(&request_ids, -32004, &message);
+                        return;
+                    }
+                };
             }
         }
 
@@ -354,31 +376,58 @@ impl<W: Write + Send + 'static> BridgeSession<W> {
         }
     }
 
-    /// The upstream session `stale` answered `404`: forget it and initialize
-    /// again with the client's last `initialize`. Whether the request is worth
-    /// retrying, in the session now current.
-    async fn recover_session(&self, stale: &str) -> bool {
-        let _one_at_a_time = self.recovering.lock().await;
-        {
-            let mut current = self.session_id.write().await;
-            if current.as_deref().is_some_and(|sid| sid != stale) {
-                // Another request recovered while this one waited.
-                return true;
-            }
-            *current = None;
+    /// The upstream session `stale` answered `404`: initialize again with the
+    /// client's last `initialize` and make the new session current. `stale`
+    /// stays current until then, also when the attempt fails, so the next
+    /// request to meet the `404` tries again once the backoff is over.
+    async fn recover_session(&self, stale: &str) -> Result<(), String> {
+        let mut recovery = self.recovering.lock().await;
+        if self.session_id.read().await.as_deref() != Some(stale) {
+            // Another request recovered while this one waited.
+            return Ok(());
         }
+        let name = &self.config.server_name;
+        let now = tokio::time::Instant::now();
+        if let Some(next) = recovery.next_attempt.filter(|next| *next > now) {
+            return Err(format!(
+                "MCP server \"{name}\" session expired and could not be started again; next attempt in {} ms",
+                (next - now).as_millis()
+            ));
+        }
+        match self.reinitialize().await {
+            Ok(sid) => {
+                *recovery = Recovery::default();
+                *self.session_id.write().await = sid.clone();
+                let initialized = json!({ "jsonrpc": "2.0", "method": "notifications/initialized" });
+                if let Ok(body) = serde_json::to_vec(&initialized) {
+                    let _ = self.post(&body, sid.as_deref()).await;
+                }
+                Ok(())
+            }
+            Err(reason) => {
+                recovery.failures = recovery.failures.saturating_add(1);
+                let doublings = recovery.failures.saturating_sub(1).min(16);
+                let backoff = self.config.recovery_backoff.saturating_mul(1 << doublings).min(MAX_RECOVERY_BACKOFF);
+                recovery.next_attempt = Some(tokio::time::Instant::now() + backoff);
+                Err(format!(
+                    "MCP server \"{name}\" session expired and starting it again failed ({reason}); next attempt in {} ms",
+                    backoff.as_millis()
+                ))
+            }
+        }
+    }
+
+    /// Send the client's last `initialize` again, as the bridge's own: the new
+    /// session's id (none from a server without sessions) once it is answered.
+    async fn reinitialize(&self) -> Result<Option<String>, String> {
         let Some(mut initialize) = self.last_initialize.read().await.clone() else {
-            return false;
+            return Err("no initialize from the client to send again".to_string());
         };
         initialize["id"] = json!(REINITIALIZE_ID);
-        let Ok(body) = serde_json::to_vec(&initialize) else {
-            return false;
-        };
-        let Ok(response) = self.post(&body, None).await else {
-            return false;
-        };
+        let body = serde_json::to_vec(&initialize).map_err(|error| format!("cannot encode initialize: {error}"))?;
+        let response = self.post(&body, None).await?;
         if !response.status().is_success() {
-            return false;
+            return Err(format!("HTTP {}", response.status().as_u16()));
         }
         let sid = response
             .headers()
@@ -388,14 +437,9 @@ impl<W: Write + Send + 'static> BridgeSession<W> {
             .filter(|s| !s.is_empty())
             .map(str::to_string);
         if !self.initialize_answered(response).await {
-            return false;
+            return Err("initialize was not answered".to_string());
         }
-        *self.session_id.write().await = sid.clone();
-        let initialized = json!({ "jsonrpc": "2.0", "method": "notifications/initialized" });
-        if let Ok(body) = serde_json::to_vec(&initialized) {
-            let _ = self.post(&body, sid.as_deref()).await;
-        }
-        true
+        Ok(sid)
     }
 
     /// Whether the answer to the bridge's own `initialize` is a result, read
@@ -833,7 +877,7 @@ async fn serve_lines<W: Write + Send + 'static>(
         session_id: RwLock::new(None),
         protocol_version: RwLock::new(None),
         last_initialize: RwLock::new(None),
-        recovering: tokio::sync::Mutex::new(()),
+        recovering: tokio::sync::Mutex::new(Recovery::default()),
         writer: Mutex::new(writer),
     });
 
@@ -1278,6 +1322,121 @@ mod tests {
         .map(|(name, sid)| (name.to_string(), sid.map(str::to_string)))
         .collect();
         assert_eq!(seen, expected);
+    }
+
+    /// r2 N1/N2: a failed recovery keeps the expired session current, so the
+    /// next request to meet its `404` tries again once the backoff is over; a
+    /// request inside the backoff fails at once without an `initialize`; and a
+    /// request sent while a recovery runs carries the old id and waits for it,
+    /// never going out with no session.
+    #[tokio::test]
+    async fn a_failed_recovery_is_tried_again_after_a_backoff_and_no_request_goes_out_sessionless() {
+        let seen: Arc<Mutex<Vec<(String, Option<String>)>>> = Arc::default();
+        let initializes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let stub = Router::new().route(
+            "/api/mcp-proxy/example-memory",
+            any({
+                let seen = Arc::clone(&seen);
+                let initializes = Arc::clone(&initializes);
+                move |method: gotcha::axum::http::Method, headers: HeaderMap, body: Bytes| {
+                    let seen = Arc::clone(&seen);
+                    let initializes = Arc::clone(&initializes);
+                    async move {
+                        let sid = headers.get("mcp-session-id").and_then(|v| v.to_str().ok()).map(str::to_string);
+                        if method == gotcha::axum::http::Method::DELETE {
+                            seen.lock().unwrap().push(("DELETE".into(), sid));
+                            return Response::builder().status(StatusCode::NO_CONTENT).body(Body::empty()).unwrap();
+                        }
+                        let req: Value = serde_json::from_slice(&body).expect("json");
+                        let name = req["method"].as_str().unwrap_or("").to_string();
+                        seen.lock().unwrap().push((name.clone(), sid.clone()));
+                        let answer = |sid: Option<&str>| {
+                            let mut builder = Response::builder().status(StatusCode::OK).header("content-type", "application/json");
+                            if let Some(sid) = sid {
+                                builder = builder.header("mcp-session-id", sid);
+                            }
+                            builder
+                                .body(Body::from(format!(r#"{{"jsonrpc":"2.0","id":{},"result":{{"ok":true}}}}"#, req["id"])))
+                                .unwrap()
+                        };
+                        match name.as_str() {
+                            "initialize" => match initializes.fetch_add(1, Ordering::SeqCst) + 1 {
+                                1 => answer(Some("sid-1")),
+                                // The upstream is still coming back.
+                                2 => Response::builder().status(StatusCode::SERVICE_UNAVAILABLE).body(Body::empty()).unwrap(),
+                                _ => {
+                                    tokio::time::sleep(Duration::from_millis(400)).await;
+                                    answer(Some("sid-2"))
+                                }
+                            },
+                            "notifications/initialized" => Response::builder().status(StatusCode::ACCEPTED).body(Body::empty()).unwrap(),
+                            _ => match sid.as_deref() {
+                                Some("sid-2") => answer(None),
+                                Some(_) => Response::builder().status(StatusCode::NOT_FOUND).body(Body::empty()).unwrap(),
+                                None => Response::builder().status(StatusCode::BAD_REQUEST).body(Body::empty()).unwrap(),
+                            },
+                        }
+                    }
+                }
+            }),
+        );
+        let addr = spawn(stub).await;
+        let mut config = config_for(addr, "rhm1.stub-token");
+        config.recovery_backoff = Duration::from_millis(1500);
+        let (tx, rx) = mpsc::channel(16);
+        let out = SharedBuf::default();
+        let bridge = tokio::spawn(serve_lines(rx, out.clone(), config, MAX_CONCURRENT_REQUESTS));
+        let answer = |id: i64| {
+            let out = out.clone();
+            async move {
+                tokio::time::timeout(Duration::from_secs(10), async {
+                    loop {
+                        if let Some(line) = out.lines().into_iter().find(|v| v["id"] == id) {
+                            return line;
+                        }
+                        tokio::time::sleep(Duration::from_millis(10)).await;
+                    }
+                })
+                .await
+                .expect("answered")
+            }
+        };
+        let send = |text: String| {
+            let tx = tx.clone();
+            async move { tx.send(Ok(line(&text))).await.expect("send") }
+        };
+        let request = |id: i64| format!(r#"{{"jsonrpc":"2.0","id":{id},"method":"tools/list"}}"#);
+
+        send(r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26"}}"#.into()).await;
+        assert_eq!(answer(1).await["result"]["ok"], true);
+
+        // The session expired and the first recovery fails: a clear error.
+        send(request(2)).await;
+        let failed = answer(2).await;
+        assert_eq!(failed["error"]["code"], -32002, "{failed}");
+        assert!(failed["error"]["message"].as_str().unwrap_or("").contains("HTTP 503"), "{failed}");
+        // Inside the backoff: no new attempt, the error says when.
+        send(request(3)).await;
+        let waiting = answer(3).await;
+        assert!(waiting["error"]["message"].as_str().unwrap_or("").contains("next attempt in"), "{waiting}");
+        assert_eq!(initializes.load(Ordering::SeqCst), 2, "no initialize inside the backoff");
+
+        // After it: the next request recovers; one sent meanwhile waits for it.
+        tokio::time::sleep(Duration::from_millis(1600)).await;
+        send(request(4)).await;
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        send(request(5)).await;
+        assert_eq!(answer(4).await["result"]["ok"], true);
+        assert_eq!(answer(5).await["result"]["ok"], true);
+        assert_eq!(initializes.load(Ordering::SeqCst), 3, "one recovery for both");
+
+        drop(tx);
+        tokio::time::timeout(Duration::from_secs(10), bridge).await.expect("ends").expect("joins").expect("bridge ok");
+        let seen = seen.lock().unwrap().clone();
+        for (name, sid) in &seen {
+            assert!(name == "initialize" || sid.is_some(), "{name} went out with no session: {seen:?}");
+        }
+        assert_eq!(seen.last(), Some(&("DELETE".to_string(), Some("sid-2".to_string()))), "{seen:?}");
     }
 
     /// L5: with every slot held by requests waiting on the client, the

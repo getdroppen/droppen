@@ -4,6 +4,12 @@
 //! The proxy and the checks redact many pieces of one exchange (every SSE
 //! line, every tool name), so they read the stored secrets once, at its start,
 //! into a [`Redactor`] rather than going back to the database per piece.
+//!
+//! JSON is redacted as JSON ([`Redactor::redact_json`]): each string is
+//! decoded, redacted and, if that changed it, written back escaped. However an
+//! upstream's encoder chose to escape a credential (`\u002B` for `+`, `\u0026`
+//! for `&`, any mix), the decoded string holds it plainly. Only text that is
+//! not JSON falls back to matching the escaped forms one by one.
 
 use droppen_base::process_env::{credential_variants, redact_secrets, redact_values};
 use droppen_provider::RunHost;
@@ -47,6 +53,73 @@ impl Redactor {
         }
         redact_secrets(&redact_values(text, self.values.iter().map(String::as_str)))
     }
+
+    /// `text` redacted string by string when it is a JSON document, each
+    /// string decoded first; [`Self::redact`] when it is not. Only a string
+    /// that held a value is written anew: every other byte stays as it came.
+    pub(crate) fn redact_json(&self, text: &str) -> String {
+        if serde_json::from_str::<serde::de::IgnoredAny>(text).is_err() {
+            return self.redact(text);
+        }
+        let mut out = String::with_capacity(text.len());
+        let mut rest = text;
+        while let Some(start) = rest.find('"') {
+            out.push_str(&rest[..start]);
+            let literal = &rest[start..start + string_literal_len(&rest[start..])];
+            match serde_json::from_str::<String>(literal) {
+                Ok(decoded) => {
+                    let redacted = self.redact(&decoded);
+                    if redacted == decoded {
+                        out.push_str(literal);
+                    } else {
+                        out.push_str(&serde_json::to_string(&redacted).unwrap_or_else(|_| "\"[redacted]\"".into()));
+                    }
+                }
+                Err(_) => out.push_str(&self.redact(literal)),
+            }
+            rest = &rest[start + literal.len()..];
+        }
+        out.push_str(rest);
+        out
+    }
+
+    /// Complete lines of an event stream: each `data:` line's payload through
+    /// [`Self::redact_json`], every other line through [`Self::redact`].
+    pub(crate) fn redact_sse(&self, text: &str) -> String {
+        let mut out = String::with_capacity(text.len());
+        for line in text.split_inclusive('\n') {
+            let (body, end) = match line.strip_suffix("\r\n").or_else(|| line.strip_suffix('\n')) {
+                Some(body) => (body, &line[body.len()..]),
+                None => (line, ""),
+            };
+            match body.strip_prefix("data:") {
+                Some(payload) => {
+                    let (space, payload) = payload.strip_prefix(' ').map_or(("", payload), |rest| (" ", rest));
+                    out.push_str("data:");
+                    out.push_str(space);
+                    out.push_str(&self.redact_json(payload));
+                }
+                None => out.push_str(&self.redact(body)),
+            }
+            out.push_str(end);
+        }
+        out
+    }
+}
+
+/// Length in bytes of the JSON string literal `text` starts with (its opening
+/// `"` through its closing one), or all of `text` when it never closes.
+fn string_literal_len(text: &str) -> usize {
+    let bytes = text.as_bytes();
+    let mut at = 1;
+    while at < bytes.len() {
+        match bytes[at] {
+            b'\\' => at += 2,
+            b'"' => return at + 1,
+            _ => at += 1,
+        }
+    }
+    bytes.len()
 }
 
 /// The forms `value` takes inside a JSON string, other than itself: the
@@ -119,6 +192,35 @@ mod tests {
         let accented = "example-clé-aaaaaaaa";
         let redactor = Redactor::of([accented.to_string()]);
         assert!(!redactor.redact(r#"{"echo":"example-clé-aaaaaaaa"}"#).contains("aaaaaaaa"));
+    }
+
+    /// N4: escapes the forms cannot list, as real encoders write them: .NET's
+    /// `System.Text.Json` (`\u002B`, upper case, `/` and `=` left alone) and
+    /// Go's `encoding/json` (`\u0026` only), in a body and in an SSE line.
+    #[test]
+    fn json_is_redacted_on_its_decoded_strings_whatever_the_escapes() {
+        let dotnet = "example+key/aaaaaaaa=";
+        let go = "example&key=bbbbbbbb";
+        let redactor = Redactor::of([dotnet.to_string(), go.to_string()]);
+        let dotnet_wire = "example\\u002Bkey/aaaaaaaa=";
+        let go_wire = "example\\u0026key=bbbbbbbb";
+
+        let body = format!(r#"{{"jsonrpc":"2.0","id":7,"error":{{"message":"bad key {dotnet_wire}","data":{{"{go_wire}":["{go_wire}"]}}}}}}"#);
+        let out = redactor.redact_json(&body);
+        assert!(!out.contains("aaaaaaaa") && !out.contains("bbbbbbbb"), "{out}");
+        let value: serde_json::Value = serde_json::from_str(&out).expect("still JSON");
+        assert_eq!(value["error"]["message"], "bad key [redacted]");
+        assert_eq!(value["error"]["data"]["[redacted]"][0], "[redacted]");
+        assert_eq!(value["id"], 7);
+
+        let sse = format!("event: message\r\ndata: {{\"result\":\"{go_wire}\"}}\r\n\ndata:{{\"x\":\"{dotnet_wire}\"}}\n");
+        let out = redactor.redact_sse(&sse);
+        assert_eq!(out, "event: message\r\ndata: {\"result\":\"[redacted]\"}\r\n\ndata:{\"x\":\"[redacted]\"}\n");
+
+        // Untouched JSON keeps its bytes; text that is not JSON still gets the forms.
+        let clean = "{ \"b\" : 1.50, \"a\":\"caf\\u00e9\" }";
+        assert_eq!(redactor.redact_json(clean), clean);
+        assert_eq!(redactor.redact_json(&format!("not json {go}")), "not json [redacted]");
     }
 
     #[test]
