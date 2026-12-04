@@ -14,8 +14,8 @@ use serde::{Deserialize, Serialize};
 
 use droppen_base::env_block::{parse_env_block, EnvVar};
 use droppen_base::process_env::{
-    redact_values_and_secrets, AGENTS_CONFIG_ENV, AGENTS_TOKEN_ENV, AGENTS_URL_ENV, DESKTOP_APP_ENV,
-    NOTIFY_TOKEN_ENV, NOTIFY_URL_ENV, SHELL_READ_ENV,
+    AGENTS_CONFIG_ENV, AGENTS_TOKEN_ENV, AGENTS_URL_ENV, DESKTOP_APP_ENV, NOTIFY_TOKEN_ENV, NOTIFY_URL_ENV,
+    SHELL_READ_ENV,
 };
 use droppen_base::time::iso8601;
 use droppen_http::openapi_ext::{double_option, Optional};
@@ -96,6 +96,28 @@ const DENIED_MCP_ENV_KEYS: &[&str] = &[
 
 /// Serialize read-modify-write updates to `mcp_servers` within this process.
 static WRITES: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Typed error returned by [`McpServerStore::upsert`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StoreError {
+    /// Client supplied invalid input or exceeded instance limits (`400`).
+    Invalid(String),
+    /// Existing stored row cannot be parsed by this binary version and is
+    /// refused rather than silently overwritten (`409`).
+    Conflict(String),
+    /// Database I/O or serialization failure (`500`).
+    Internal(String),
+}
+
+impl fmt::Display for StoreError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Invalid(msg) | Self::Conflict(msg) | Self::Internal(msg) => f.write_str(msg),
+        }
+    }
+}
+
+impl std::error::Error for StoreError {}
 
 /// Transport used to reach an extra MCP server.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Schematic)]
@@ -295,12 +317,40 @@ impl fmt::Debug for McpServer {
 }
 
 impl McpServer {
-    /// Client-visible projection: only `headerNames` and `envNames`, never
-    /// values, and `lastCheck` without its `error` detail.
+    /// Client-visible projection for primary credentials: echoes `headerNames`,
+    /// `envNames`, query-masked `url`, and `args`/`argsCount`, never credential
+    /// values or `lastCheck.error`.
     pub fn info(&self) -> McpServerInfo {
-        let (url, command, args) = match self.transport {
-            McpTransport::Http => (Some(self.url.clone()).into(), None.into(), None.into()),
-            McpTransport::Stdio => (None.into(), Some(self.command.clone()).into(), Some(self.args.clone()).into()),
+        self.project(true)
+    }
+
+    /// Client-visible projection for a device on the cloud bridge, where the
+    /// list is a `Use` route: same as [`Self::info`], except `args` is omitted
+    /// (only `argsCount` is returned) so CLI flags carrying keys stay local.
+    /// The server cannot tell an admin device from another here, so every
+    /// bridged device gets this projection.
+    pub fn info_for_use(&self) -> McpServerInfo {
+        self.project(false)
+    }
+
+    fn project(&self, include_args: bool) -> McpServerInfo {
+        let (url, command, args, args_count) = match self.transport {
+            McpTransport::Http => (
+                Some(mask_url_query(&self.url)).into(),
+                None.into(),
+                None.into(),
+                None.into(),
+            ),
+            McpTransport::Stdio => (
+                None.into(),
+                Some(self.command.clone()).into(),
+                if include_args {
+                    Some(self.args.clone()).into()
+                } else {
+                    None.into()
+                },
+                Some(u32::try_from(self.args.len()).unwrap_or(u32::MAX)).into(),
+            ),
         };
         McpServerInfo {
             id: self.id.clone(),
@@ -312,6 +362,7 @@ impl McpServer {
             header_names: self.headers.iter().map(|h| h.name.clone()).collect(),
             command,
             args,
+            args_count,
             env_names: self.env.iter().map(|v| v.key.clone()).collect(),
             timeout_secs: self.timeout_secs.into(),
             last_check: self.last_check.clone().map(McpServerCheck::without_error).into(),
@@ -326,7 +377,8 @@ impl McpServer {
     }
 
     /// Exact credential values held by this server (HTTP header values,
-    /// stdio env values, and sufficiently long URL query parameter values).
+    /// stdio env values, and both raw percent-encoded and decoded URL query
+    /// parameter values of at least 8 bytes).
     pub fn secret_values(&self) -> Vec<String> {
         let mut secrets = Vec::new();
         for header in &self.headers {
@@ -345,17 +397,33 @@ impl McpServer {
         secrets
     }
 
-    /// Whether `other` has the same runtime connection/execution configuration
-    /// (so a check result for `self` still describes `other`).
-    pub fn same_runtime_config(&self, other: &McpServer) -> bool {
-        self.transport == other.transport
-            && self.url == other.url
-            && self.headers == other.headers
-            && self.command == other.command
-            && self.args == other.args
-            && self.env == other.env
-            && self.timeout_secs == other.timeout_secs
+    /// Runtime connection/execution fingerprint for comparing whether a
+    /// connectivity check still describes this configuration.
+    fn runtime_config(&self) -> RuntimeConfig<'_> {
+        RuntimeConfig {
+            transport: self.transport,
+            url: &self.url,
+            headers: &self.headers,
+            command: &self.command,
+            args: &self.args,
+            env: &self.env,
+            timeout_secs: self.timeout_secs,
+        }
     }
+}
+
+/// Borrowed view of the fields that determine runtime connection/execution
+/// behavior; used as the single source of truth for `lastCheck` invalidation
+/// and concurrent `record_check` verification.
+#[derive(PartialEq, Eq)]
+struct RuntimeConfig<'a> {
+    transport: McpTransport,
+    url: &'a str,
+    headers: &'a [HttpHeader],
+    command: &'a str,
+    args: &'a [String],
+    env: &'a [EnvVar],
+    timeout_secs: Option<u32>,
 }
 
 /// Client-visible representation of one extra MCP server: only header and
@@ -373,7 +441,8 @@ pub struct McpServerInfo {
     pub transport: McpTransport,
     /// ACP agent ids this server applies to; empty means all ACP agents.
     pub agents: Vec<String>,
-    /// Endpoint URL for `http` servers.
+    /// Endpoint URL for `http` servers; any query parameter values are masked
+    /// (`?key=[redacted]`) and never echoed back.
     #[serde(default, skip_serializing_if = "Optional::is_none")]
     pub url: Optional<String>,
     /// Configured HTTP header names, in order. Values are never returned.
@@ -381,9 +450,13 @@ pub struct McpServerInfo {
     /// Executable path or command name for `stdio` servers.
     #[serde(default, skip_serializing_if = "Optional::is_none")]
     pub command: Optional<String>,
-    /// Command-line arguments for `stdio` servers.
+    /// Command-line arguments for `stdio` servers; omitted for a device that
+    /// reaches this over the cloud bridge, which sees `argsCount` only.
     #[serde(default, skip_serializing_if = "Optional::is_none")]
     pub args: Optional<Vec<String>>,
+    /// Number of configured command-line arguments for `stdio` servers.
+    #[serde(default, skip_serializing_if = "Optional::is_none")]
+    pub args_count: Optional<u32>,
     /// Configured environment variable names, in order. Values are never returned.
     pub env_names: Vec<String>,
     /// Per-request timeout override in seconds (`1..=300`), if set.
@@ -406,9 +479,26 @@ pub struct McpServerList {
     pub servers: Vec<McpServerInfo>,
 }
 
+/// Reject an explicit JSON `null` on a credential patch field so callers cannot
+/// accidentally believe `null` clears a stored secret when it would have been
+/// silently kept. Absent keys still hit `#[serde(default)]` -> `Optional(None)`.
+fn deserialize_non_null_optional<'de, D, T>(deserializer: D) -> Result<Optional<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    match Option::<T>::deserialize(deserializer)? {
+        Some(value) => Ok(Optional(Some(value))),
+        None => Err(serde::de::Error::custom(
+            "must not be null; omit the field to keep the stored value or pass an empty value to clear it",
+        )),
+    }
+}
+
 /// Request body of `PUT /api/mcp-servers/{id}`; every field follows patch
-/// semantics (absent leaves the stored value untouched).
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, Schematic)]
+/// semantics (absent leaves the stored value untouched). Explicit `null` on
+/// credential fields (`url`, `headers`, `env`) is rejected with `400`.
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize, Schematic)]
 #[serde(rename_all = "camelCase")]
 pub struct McpServerUpdate {
     /// Display name; `""` resets to the id, absent leaves it alone.
@@ -423,11 +513,19 @@ pub struct McpServerUpdate {
     /// Restrict to specific ACP agent ids; `[]` applies to all ACP agents, absent leaves it alone.
     #[serde(default, skip_serializing_if = "Optional::is_none")]
     pub agents: Optional<Vec<String>>,
-    /// Endpoint URL for `http` servers; required when creating an `http` server, absent leaves it alone.
-    #[serde(default, skip_serializing_if = "Optional::is_none")]
+    /// Endpoint URL for `http` servers; required when creating an `http` server, absent leaves it alone (`null` returns 400).
+    #[serde(
+        default,
+        deserialize_with = "deserialize_non_null_optional",
+        skip_serializing_if = "Optional::is_none"
+    )]
     pub url: Optional<String>,
-    /// HTTP headers for `http` servers; replaces all stored headers, `[]` clears them, absent leaves them alone.
-    #[serde(default, skip_serializing_if = "Optional::is_none")]
+    /// HTTP headers for `http` servers; replaces all stored headers, `[]` clears them, absent leaves them alone (`null` returns 400).
+    #[serde(
+        default,
+        deserialize_with = "deserialize_non_null_optional",
+        skip_serializing_if = "Optional::is_none"
+    )]
     pub headers: Optional<Vec<McpHeaderInput>>,
     /// Executable path or command name for `stdio` servers; required when creating a `stdio` server, absent leaves it alone.
     #[serde(default, skip_serializing_if = "Optional::is_none")]
@@ -435,16 +533,46 @@ pub struct McpServerUpdate {
     /// Command-line arguments for `stdio` servers; replaces all args, `[]` clears them, absent leaves them alone.
     #[serde(default, skip_serializing_if = "Optional::is_none")]
     pub args: Optional<Vec<String>>,
-    /// `KEY=VALUE`-per-line environment block for `stdio` servers; `""` clears them, absent leaves them alone.
-    #[serde(default, skip_serializing_if = "Optional::is_none")]
+    /// `KEY=VALUE`-per-line environment block for `stdio` servers; `""` clears them, absent leaves them alone (`null` returns 400).
+    #[serde(
+        default,
+        deserialize_with = "deserialize_non_null_optional",
+        skip_serializing_if = "Optional::is_none"
+    )]
     pub env: Optional<String>,
     /// Per-request timeout in seconds (`1..=300`); `null` resets to default (30s), absent leaves it alone.
     #[serde(default, deserialize_with = "double_option", skip_serializing_if = "Option::is_none")]
     pub timeout_secs: Option<Option<u32>>,
 }
 
+/// Written out so `url` query values, `headers` values and the `env` block are
+/// never formatted into logs or panic messages.
+impl fmt::Debug for McpServerUpdate {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let masked_url = self.url.0.as_deref().map(mask_url_query);
+        let header_names: Option<Vec<&str>> = self
+            .headers
+            .0
+            .as_ref()
+            .map(|hs| hs.iter().map(|h| h.name.as_str()).collect());
+        let env_marker = self.env.0.as_ref().map(|_| "[redacted]");
+        f.debug_struct("McpServerUpdate")
+            .field("name", &self.name.0)
+            .field("enabled", &self.enabled.0)
+            .field("transport", &self.transport.0)
+            .field("agents", &self.agents.0)
+            .field("url", &masked_url)
+            .field("header_names", &header_names)
+            .field("command", &self.command.0)
+            .field("args_count", &self.args.0.as_ref().map(Vec::len))
+            .field("env", &env_marker)
+            .field("timeout_secs", &self.timeout_secs)
+            .finish()
+    }
+}
+
 /// Serialized row stored in `instance_db`'s `mcp_servers` table.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Stored {
     #[serde(default)]
@@ -472,6 +600,25 @@ struct Stored {
     created_at: String,
     #[serde(default)]
     updated_at: String,
+}
+
+impl fmt::Debug for Stored {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let header_names: Vec<&str> = self.headers.iter().map(|h| h.name.as_str()).collect();
+        let env_names: Vec<&str> = self.env.iter().map(|v| v.key.as_str()).collect();
+        f.debug_struct("Stored")
+            .field("name", &self.name)
+            .field("enabled", &self.enabled)
+            .field("transport", &self.transport)
+            .field("agents", &self.agents)
+            .field("url", &sanitize_url_for_log(&self.url))
+            .field("header_names", &header_names)
+            .field("command", &self.command)
+            .field("args_count", &self.args.len())
+            .field("env_names", &env_names)
+            .field("timeout_secs", &self.timeout_secs)
+            .finish_non_exhaustive()
+    }
 }
 
 fn default_enabled() -> bool {
@@ -507,14 +654,16 @@ impl Stored {
         })
     }
 
-    fn same_runtime_config(&self, server: &McpServer) -> bool {
-        self.transport == server.transport
-            && self.url == server.url
-            && self.headers == server.headers
-            && self.command == server.command
-            && self.args == server.args
-            && self.env == server.env
-            && self.timeout_secs == server.timeout_secs
+    fn runtime_config(&self) -> RuntimeConfig<'_> {
+        RuntimeConfig {
+            transport: self.transport,
+            url: &self.url,
+            headers: &self.headers,
+            command: &self.command,
+            args: &self.args,
+            env: &self.env,
+            timeout_secs: self.timeout_secs,
+        }
     }
 }
 
@@ -541,6 +690,11 @@ pub fn validate_server_id(id: &str) -> Result<(), String> {
 
 /// Validate an HTTP MCP endpoint URL (`http://` or `https://`, with host,
 /// without embedded credentials or control characters).
+///
+/// Note: private/loopback hosts are permitted so self-hosted and local MCP
+/// servers work (only primary credentials / `Posture` may configure or check
+/// them). Plain `http://` to a non-loopback host transmits `Authorization`
+/// headers in cleartext; the Web UI warns users accordingly.
 pub fn validate_url(raw: &str) -> Result<String, String> {
     let url = raw.trim();
     if url.is_empty() {
@@ -565,31 +719,81 @@ pub fn validate_url(raw: &str) -> Result<String, String> {
     Ok(url.to_string())
 }
 
+/// `scheme://host[:port]/path` of `parsed`, without userinfo, query or fragment.
+fn url_base(parsed: &reqwest::Url) -> Option<String> {
+    let host = parsed.host_str()?;
+    Some(match parsed.port() {
+        Some(port) => format!("{}://{}:{}{}", parsed.scheme(), host, port, parsed.path()),
+        None => format!("{}://{}{}", parsed.scheme(), host, parsed.path()),
+    })
+}
+
 /// Return `scheme://host[:port]/path` for safe logging and auditing, stripping
 /// any userinfo, query string, and fragment.
 pub fn sanitize_url_for_log(raw: &str) -> String {
+    reqwest::Url::parse(raw.trim())
+        .ok()
+        .and_then(|parsed| url_base(&parsed))
+        .unwrap_or_default()
+}
+
+/// Return `scheme://host[:port]/path` with query parameter names preserved and
+/// every query value masked as `[redacted]` (bare query tokens without `=` are
+/// masked completely; fragments and userinfo are stripped). Used for API
+/// responses (`McpServer::info`) so URL query credentials are never echoed.
+/// A credential in the URL *path* is not recognized; it belongs in a header.
+pub fn mask_url_query(raw: &str) -> String {
     let Ok(parsed) = reqwest::Url::parse(raw.trim()) else {
         return String::new();
     };
-    let Some(host) = parsed.host_str() else {
+    let Some(base) = url_base(&parsed) else {
         return String::new();
     };
-    match parsed.port() {
-        Some(port) => format!("{}://{}:{}{}", parsed.scheme(), host, port, parsed.path()),
-        None => format!("{}://{}{}", parsed.scheme(), host, parsed.path()),
+    let Some(raw_query) = parsed.query() else {
+        return base;
+    };
+    let masked: Vec<String> = raw_query
+        .split('&')
+        .filter(|seg| !seg.is_empty())
+        .map(|seg| match seg.split_once('=') {
+            Some((key, _)) if !key.is_empty() => format!("{key}=[redacted]"),
+            _ => "[redacted]".to_string(),
+        })
+        .collect();
+    if masked.is_empty() {
+        base
+    } else {
+        format!("{base}?{}", masked.join("&"))
     }
 }
 
 /// Extract URL query parameter values of at least [`MIN_QUERY_SECRET_LEN`]
-/// bytes so they are also scrubbed by exact-value redaction.
+/// bytes in **both** their raw percent-encoded form and percent-decoded form so
+/// exact-value redaction catches encoded URLs (e.g. in logs or error snippets)
+/// as well as decoded echoes.
 pub fn url_query_secrets(raw: &str) -> Vec<String> {
     let Ok(parsed) = reqwest::Url::parse(raw.trim()) else {
         return Vec::new();
     };
-    parsed
-        .query_pairs()
-        .filter_map(|(_, value)| (value.len() >= MIN_QUERY_SECRET_LEN).then(|| value.into_owned()))
-        .collect()
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    if let Some(raw_query) = parsed.query() {
+        for seg in raw_query.split('&').filter(|s| !s.is_empty()) {
+            let candidate = match seg.split_once('=') {
+                Some((_, val)) => val,
+                None => seg,
+            };
+            if candidate.len() >= MIN_QUERY_SECRET_LEN && seen.insert(candidate.to_string()) {
+                out.push(candidate.to_string());
+            }
+        }
+    }
+    for (_, value) in parsed.query_pairs() {
+        if value.len() >= MIN_QUERY_SECRET_LEN && seen.insert(value.as_ref().to_string()) {
+            out.push(value.into_owned());
+        }
+    }
+    out
 }
 
 /// Validate a list of HTTP header inputs without ever quoting rejected values.
@@ -723,53 +927,61 @@ impl McpServerStore {
     }
 
     /// Create or patch the MCP server `id`. Returns `(saved, created)`.
-    pub fn upsert(&self, id: &str, patch: &McpServerUpdate) -> Result<(McpServer, bool), String> {
-        validate_server_id(id)?;
+    ///
+    /// Refuses with [`StoreError::Conflict`] (`409`) if an existing row for
+    /// `id` cannot be parsed by this binary version (forward-compatibility
+    /// protection against overwriting rows written by a newer release).
+    pub fn upsert(&self, id: &str, patch: &McpServerUpdate) -> Result<(McpServer, bool), StoreError> {
+        validate_server_id(id).map_err(StoreError::Invalid)?;
         let _writing = WRITES.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         let db = droppen_instance::db::at(&self.0);
-        let rows = db.list_mcp_server_rows();
-        let existing = rows.get(id).and_then(|raw| serde_json::from_str::<Stored>(raw).ok());
+        let rows = db
+            .try_list_mcp_server_rows()
+            .map_err(|error| StoreError::Internal(format!("cannot read MCP servers: {error}")))?;
+        let existing = match rows.get(id) {
+            Some(raw) => match serde_json::from_str::<Stored>(raw) {
+                Ok(stored) => Some(stored),
+                Err(_) => {
+                    tracing::warn!(server_id = %id, "mcp: refusing to overwrite unparseable mcp_servers row");
+                    return Err(StoreError::Conflict(format!(
+                        "stored MCP server \"{id}\" uses an unrecognized format; refusing to overwrite"
+                    )));
+                }
+            },
+            None => None,
+        };
         let created = existing.is_none();
         if created && rows.len() >= MAX_SERVERS {
-            return Err(format!("at most {MAX_SERVERS} extra MCP servers can be configured per instance"));
+            return Err(StoreError::Invalid(format!(
+                "at most {MAX_SERVERS} extra MCP servers can be configured per instance"
+            )));
         }
 
         let now = iso8601(std::time::SystemTime::now());
-        let (mut next, prev_runtime) = match existing {
-            Some(stored) => {
-                let prev = (
-                    stored.transport,
-                    stored.url.clone(),
-                    stored.headers.clone(),
-                    stored.command.clone(),
-                    stored.args.clone(),
-                    stored.env.clone(),
-                    stored.timeout_secs,
-                );
-                (stored, Some(prev))
-            }
+        let prev_snapshot = existing.clone();
+        let mut next = match existing {
+            Some(stored) => stored,
             None => {
                 let Some(transport) = patch.transport.0 else {
-                    return Err("transport (\"http\" or \"stdio\") is required when creating an MCP server".into());
+                    return Err(StoreError::Invalid(
+                        "transport (\"http\" or \"stdio\") is required when creating an MCP server".into(),
+                    ));
                 };
-                (
-                    Stored {
-                        name: String::new(),
-                        enabled: true,
-                        transport,
-                        agents: Vec::new(),
-                        url: String::new(),
-                        headers: Vec::new(),
-                        command: String::new(),
-                        args: Vec::new(),
-                        env: Vec::new(),
-                        timeout_secs: None,
-                        last_check: None,
-                        created_at: now.clone(),
-                        updated_at: now.clone(),
-                    },
-                    None,
-                )
+                Stored {
+                    name: String::new(),
+                    enabled: true,
+                    transport,
+                    agents: Vec::new(),
+                    url: String::new(),
+                    headers: Vec::new(),
+                    command: String::new(),
+                    args: Vec::new(),
+                    env: Vec::new(),
+                    timeout_secs: None,
+                    last_check: None,
+                    created_at: now.clone(),
+                    updated_at: now.clone(),
+                }
             }
         };
 
@@ -796,12 +1008,16 @@ impl McpServerStore {
         match next.transport {
             McpTransport::Http => {
                 if patch.command.0.is_some() || patch.args.0.is_some() || patch.env.0.is_some() {
-                    return Err("command, args, and env apply only to stdio MCP servers".into());
+                    return Err(StoreError::Invalid(
+                        "command, args, and env apply only to stdio MCP servers".into(),
+                    ));
                 }
             }
             McpTransport::Stdio => {
                 if patch.url.0.is_some() || patch.headers.0.is_some() {
-                    return Err("url and headers apply only to http MCP servers".into());
+                    return Err(StoreError::Invalid(
+                        "url and headers apply only to http MCP servers".into(),
+                    ));
                 }
             }
         }
@@ -809,7 +1025,9 @@ impl McpServerStore {
         if let Some(name) = patch.name.as_deref() {
             let name = name.trim();
             if name.len() > MAX_NAME || name.chars().any(char::is_control) {
-                return Err(format!("the MCP server name must be a single line of at most {MAX_NAME} bytes"));
+                return Err(StoreError::Invalid(format!(
+                    "the MCP server name must be a single line of at most {MAX_NAME} bytes"
+                )));
             }
             next.name = name.to_string();
         }
@@ -817,12 +1035,14 @@ impl McpServerStore {
             next.enabled = enabled;
         }
         if let Some(agents) = patch.agents.0.as_deref() {
-            next.agents = validate_agents(agents)?;
+            next.agents = validate_agents(agents).map_err(StoreError::Invalid)?;
         }
         if let Some(timeout) = patch.timeout_secs {
             if let Some(secs) = timeout {
                 if !(MIN_TIMEOUT_SECS..=MAX_TIMEOUT_SECS).contains(&secs) {
-                    return Err(format!("timeoutSecs must be between {MIN_TIMEOUT_SECS} and {MAX_TIMEOUT_SECS}"));
+                    return Err(StoreError::Invalid(format!(
+                        "timeoutSecs must be between {MIN_TIMEOUT_SECS} and {MAX_TIMEOUT_SECS}"
+                    )));
                 }
             }
             next.timeout_secs = timeout;
@@ -831,42 +1051,35 @@ impl McpServerStore {
         match next.transport {
             McpTransport::Http => {
                 if let Some(url) = patch.url.as_deref() {
-                    next.url = validate_url(url)?;
+                    next.url = validate_url(url).map_err(StoreError::Invalid)?;
                 }
                 if let Some(headers) = patch.headers.0.as_deref() {
-                    next.headers = validate_headers(headers)?;
+                    next.headers = validate_headers(headers).map_err(StoreError::Invalid)?;
                 }
                 if next.url.trim().is_empty() {
-                    return Err("an HTTP MCP server requires a URL".into());
+                    return Err(StoreError::Invalid("an HTTP MCP server requires a URL".into()));
                 }
             }
             McpTransport::Stdio => {
                 if let Some(command) = patch.command.as_deref() {
-                    next.command = validate_command(command)?;
+                    next.command = validate_command(command).map_err(StoreError::Invalid)?;
                 }
                 if let Some(args) = patch.args.0.as_deref() {
-                    next.args = validate_args(args)?;
+                    next.args = validate_args(args).map_err(StoreError::Invalid)?;
                 }
                 if let Some(block) = patch.env.as_deref() {
-                    next.env = parse_env(block)?;
+                    next.env = parse_env(block).map_err(StoreError::Invalid)?;
                 }
                 if next.command.trim().is_empty() {
-                    return Err("a stdio MCP server requires an executable command".into());
+                    return Err(StoreError::Invalid(
+                        "a stdio MCP server requires an executable command".into(),
+                    ));
                 }
             }
         }
 
-        if let Some(prev) = prev_runtime {
-            let runtime_changed = (
-                next.transport,
-                &next.url,
-                &next.headers,
-                &next.command,
-                &next.args,
-                &next.env,
-                next.timeout_secs,
-            ) != (prev.0, &prev.1, &prev.2, &prev.3, &prev.4, &prev.5, prev.6);
-            if runtime_changed {
+        if let Some(prev) = prev_snapshot {
+            if next.runtime_config() != prev.runtime_config() {
                 next.last_check = None;
             }
         }
@@ -875,12 +1088,12 @@ impl McpServerStore {
         }
         next.updated_at = now;
 
-        let encoded = serde_json::to_string(&next).map_err(|error| error.to_string())?;
+        let encoded = serde_json::to_string(&next).map_err(|error| StoreError::Internal(error.to_string()))?;
         db.put_mcp_server_row(id, &encoded)
-            .map_err(|error| format!("cannot save MCP server: {error}"))?;
+            .map_err(|error| StoreError::Internal(format!("cannot save MCP server: {error}")))?;
         let saved = next
             .into_server(id)
-            .ok_or_else(|| "MCP server configuration is incomplete".to_string())?;
+            .ok_or_else(|| StoreError::Invalid("MCP server configuration is incomplete".to_string()))?;
         Ok((saved, created))
     }
 
@@ -915,7 +1128,7 @@ impl McpServerStore {
         else {
             return false;
         };
-        if !stored.same_runtime_config(server) {
+        if stored.runtime_config() != server.runtime_config() {
             return false;
         }
         stored.last_check = Some(check.clone());
@@ -925,16 +1138,54 @@ impl McpServerStore {
         }
     }
 
-    /// Every secret value across all MCP servers configured in this instance.
-    pub fn all_secrets(&self) -> Vec<String> {
-        self.list().iter().flat_map(McpServer::secret_values).collect()
+    /// Every secret value across all MCP servers configured in this instance,
+    /// together with whether every stored row parsed cleanly.
+    ///
+    /// A row this binary cannot parse (one a newer release wrote, say) still
+    /// gives up what looks like a credential in it: header and env values and
+    /// URL query values, read from the JSON as it is ([`loose_row_secrets`]).
+    pub fn try_all_secrets(&self) -> Result<(Vec<String>, bool), String> {
+        let rows = droppen_instance::db::at(&self.0)
+            .try_list_mcp_server_rows()
+            .map_err(|error| error.to_string())?;
+        let mut all_parsed = true;
+        let mut secrets = Vec::new();
+        for (id, raw) in rows {
+            let parsed = validate_server_id(&id)
+                .ok()
+                .and_then(|()| serde_json::from_str::<Stored>(&raw).ok())
+                .and_then(|stored| stored.into_server(&id));
+            match parsed {
+                Some(server) => secrets.extend(server.secret_values()),
+                None => {
+                    all_parsed = false;
+                    tracing::warn!("mcp: an mcp_servers row does not parse; redacting its credential-shaped values");
+                    secrets.extend(loose_row_secrets(&raw));
+                }
+            }
+        }
+        Ok((secrets, all_parsed))
     }
+}
 
-    /// Redact all stored MCP server secrets and `sk-…` patterns from `text`.
-    pub fn redact(&self, text: &str) -> String {
-        let secrets = self.all_secrets();
-        redact_values_and_secrets(text, secrets.iter().map(String::as_str))
+/// Credential-shaped values of a stored row this binary cannot parse: every
+/// `value` string under `headers` and `env`, and the query values of `url`.
+fn loose_row_secrets(raw: &str) -> Vec<String> {
+    let Ok(row) = serde_json::from_str::<serde_json::Value>(raw) else {
+        return Vec::new();
+    };
+    let mut secrets: Vec<String> = ["headers", "env"]
+        .iter()
+        .filter_map(|field| row.get(field)?.as_array())
+        .flatten()
+        .filter_map(|pair| pair.get("value")?.as_str())
+        .filter(|value| !value.is_empty())
+        .map(str::to_string)
+        .collect();
+    if let Some(url) = row.get("url").and_then(serde_json::Value::as_str) {
+        secrets.extend(url_query_secrets(url));
     }
+    secrets
 }
 
 #[cfg(test)]
@@ -1031,7 +1282,9 @@ mod tests {
         // Exact-value redaction covers both full headers, bare bearer tokens,
         // and stdio env values.
         let sample = "failed Bearer example-mcp-aaaaaaaa / bare example-mcp-aaaaaaaa / env example-env-cccccccc";
-        let redacted = store.redact(sample);
+        let (secrets, all_parsed) = store.try_all_secrets().expect("secrets");
+        assert!(all_parsed);
+        let redacted = droppen_base::process_env::redact_values_and_secrets(sample, secrets.iter().map(String::as_str));
         assert!(!redacted.contains("example-mcp-aaaaaaaa"), "{redacted}");
         assert!(!redacted.contains("example-env-cccccccc"), "{redacted}");
         assert_eq!(redacted, "failed [redacted] / bare [redacted] / env [redacted]");
@@ -1161,7 +1414,8 @@ mod tests {
         let secret = "example-hdr-eeeeeeee";
         let crlf_err = store
             .upsert("h1", &http_create("https://mcp.example.test/mcp", vec![("X-Custom", &format!("{secret}\r\nX-Evil: 1"))]))
-            .expect_err("crlf rejected");
+            .expect_err("crlf rejected")
+            .to_string();
         assert!(!crlf_err.contains(secret), "error must not quote secret value: {crlf_err}");
         assert!(store.upsert("h2", &http_create("https://mcp.example.test/mcp", vec![("Host", "evil.test")])).is_err());
         assert!(store.upsert("h3", &http_create("https://mcp.example.test/mcp", vec![("Content-Type", "text/plain")])).is_err());
@@ -1217,10 +1471,153 @@ mod tests {
     }
 
     #[test]
-    fn sanitize_url_strips_query_and_extracts_long_query_secrets() {
-        let url = "https://mcp.example.test:8443/v1/mcp?api_key=example-qry-ffffffff&v=2#frag";
+    fn sanitize_url_masks_query_values_and_extracts_both_raw_and_decoded_secrets() {
+        let url = "https://mcp.example.test:8443/v1/mcp?api_key=example%2Fqry%2Fffffffff&v=2#frag";
         assert_eq!(sanitize_url_for_log(url), "https://mcp.example.test:8443/v1/mcp");
-        assert_eq!(url_query_secrets(url), vec!["example-qry-ffffffff".to_string()]);
+        assert_eq!(
+            mask_url_query(url),
+            "https://mcp.example.test:8443/v1/mcp?api_key=[redacted]&v=[redacted]"
+        );
+        assert_eq!(
+            mask_url_query("https://mcp.example.test/mcp?baresecrettoken"),
+            "https://mcp.example.test/mcp?[redacted]"
+        );
+        assert_eq!(
+            mask_url_query("https://mcp.example.test/mcp"),
+            "https://mcp.example.test/mcp"
+        );
+        let secrets = url_query_secrets(url);
+        assert!(secrets.contains(&"example%2Fqry%2Fffffffff".to_string()), "{secrets:?}");
+        assert!(secrets.contains(&"example/qry/ffffffff".to_string()), "{secrets:?}");
+    }
+
+    #[test]
+    fn debug_formats_of_update_and_stored_never_leak_credentials() {
+        let update = McpServerUpdate {
+            transport: Some(McpTransport::Stdio).into(),
+            url: Some("https://mcp.example.test/mcp?api_key=example-q-aaaaaaaa".into()).into(),
+            headers: Some(vec![McpHeaderInput {
+                name: "Authorization".into(),
+                value: "Bearer example-h-bbbbbbbb".into(),
+            }])
+            .into(),
+            env: Some("API_KEY=example-e-cccccccc".into()).into(),
+            ..Default::default()
+        };
+        let dbg_update = format!("{update:?}");
+        for leak in ["example-q-aaaaaaaa", "example-h-bbbbbbbb", "example-e-cccccccc"] {
+            assert!(!dbg_update.contains(leak), "McpServerUpdate Debug leaked {leak}: {dbg_update}");
+        }
+
+        let stored = Stored {
+            name: "n".into(),
+            enabled: true,
+            transport: McpTransport::Stdio,
+            agents: vec![],
+            url: "https://mcp.example.test/mcp?api_key=example-q-aaaaaaaa".into(),
+            headers: vec![HttpHeader {
+                name: "Authorization".into(),
+                value: "Bearer example-h-bbbbbbbb".into(),
+            }],
+            command: "example-bin".into(),
+            args: vec!["--flag".into()],
+            env: vec![EnvVar {
+                key: "API_KEY".into(),
+                value: "example-e-cccccccc".into(),
+            }],
+            timeout_secs: None,
+            last_check: None,
+            created_at: String::new(),
+            updated_at: String::new(),
+        };
+        let dbg_stored = format!("{stored:?}");
+        for leak in ["example-q-aaaaaaaa", "example-h-bbbbbbbb", "example-e-cccccccc"] {
+            assert!(!dbg_stored.contains(leak), "Stored Debug leaked {leak}: {dbg_stored}");
+        }
+    }
+
+    #[test]
+    fn explicit_null_on_credential_patch_fields_is_rejected_and_use_projection_hides_args() {
+        for bad in [r#"{"headers":null}"#, r#"{"env":null}"#, r#"{"url":null}"#] {
+            let err = serde_json::from_str::<McpServerUpdate>(bad).expect_err(bad);
+            assert!(err.to_string().contains("must not be null"), "{bad}: {err}");
+        }
+        // Omitted credential fields still deserialize cleanly (patch semantics).
+        let ok: McpServerUpdate = serde_json::from_str(r#"{"enabled":false}"#).expect("omitted ok");
+        assert!(ok.headers.is_none() && ok.env.is_none() && ok.url.is_none());
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = store_at(dir.path(), "default");
+        let (saved, _) = store
+            .upsert("s1", &stdio_create("example-bin", &["--secret-flag", "val"], None))
+            .expect("create stdio");
+        let primary = saved.info();
+        assert_eq!(primary.args.0.as_deref(), Some(&["--secret-flag".to_string(), "val".to_string()][..]));
+        assert_eq!(primary.args_count.0, Some(2));
+        let use_view = saved.info_for_use();
+        assert_eq!(use_view.args.0, None, "Use-class devices must not receive raw args");
+        assert_eq!(use_view.args_count.0, Some(2));
+    }
+
+    #[test]
+    fn max_32_servers_enforced_and_unparseable_row_returns_conflict() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = store_at(dir.path(), "default");
+        for i in 0..MAX_SERVERS {
+            store
+                .upsert(&format!("srv-{i:02}"), &http_create("https://mcp.example.test/mcp", vec![]))
+                .unwrap_or_else(|e| panic!("server {i} failed: {e}"));
+        }
+        let over = store
+            .upsert("srv-32", &http_create("https://mcp.example.test/mcp", vec![]))
+            .expect_err("33rd server must fail");
+        assert!(matches!(over, StoreError::Invalid(_)), "{over:?}");
+
+        // Inject a row written by a hypothetical future version (unknown transport).
+        let db = droppen_instance::db::at(&store.0);
+        db.put_mcp_server_row("future-srv", r#"{"transport":"future_proto","url":"https://mcp.example.test"}"#)
+            .expect("put future row");
+        let conflict = store
+            .upsert("future-srv", &http_create("https://mcp.example.test/mcp", vec![]))
+            .expect_err("must not overwrite unparseable row");
+        assert!(matches!(conflict, StoreError::Conflict(_)), "{conflict:?}");
+        assert!(
+            db.get_mcp_server_row("future-srv").unwrap().contains("future_proto"),
+            "future row must remain untouched"
+        );
+    }
+
+    /// A row this binary cannot parse still has its credential-shaped values
+    /// redacted, rather than silently dropping out of the redaction set.
+    #[test]
+    fn unparseable_row_still_contributes_its_credentials_to_redaction() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = store_at(dir.path(), "default");
+        store
+            .upsert("example-ok", &http_create("https://mcp.example.test/mcp", vec![("X-Api-Key", "example-ok-aaaaaaaa")]))
+            .expect("parseable row");
+        droppen_instance::db::at(&store.0)
+            .put_mcp_server_row(
+                "future-srv",
+                r#"{"transport":"future_proto","url":"https://mcp.example.test/mcp?key=example%2Ffut%2Fbbbbbbbb",
+                    "headers":[{"name":"Authorization","value":"Bearer example-fut-cccccccc"}],
+                    "env":[{"key":"TOKEN","value":"example-fut-dddddddd"}],"extra":{"value":"not-a-credential"}}"#,
+            )
+            .expect("future row");
+
+        let (secrets, all_parsed) = store.try_all_secrets().expect("secrets");
+        assert!(!all_parsed);
+        for expected in [
+            "example-ok-aaaaaaaa",
+            "example%2Ffut%2Fbbbbbbbb",
+            "example/fut/bbbbbbbb",
+            "Bearer example-fut-cccccccc",
+            "example-fut-dddddddd",
+        ] {
+            assert!(secrets.iter().any(|s| s == expected), "{expected} missing from {} secrets", secrets.len());
+        }
+        assert!(!secrets.iter().any(|s| s == "not-a-credential"));
+        assert_eq!(store.list().len(), 1, "the unparseable row is not listed");
     }
 
     /// Only the database layer (`droppen-instance/src/db/{migrations,mcp}.rs`)

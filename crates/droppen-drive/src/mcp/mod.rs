@@ -2,18 +2,39 @@
 //!
 //! Each Droppen instance stores its configured extra MCP servers in
 //! `instance_db`'s `mcp_servers` table (`0600` SQLite WAL), completely isolated
-//! from sibling instances and never written to TOML. Credentials (HTTP headers
-//! and stdio environment variables) are write-only on the HTTP API: list and
-//! mutation responses echo only `headerNames` and `envNames`, and every stored
-//! secret value is fed into [`droppen_provider::RunHost::redact`] via the
+//! from sibling instances and never written to TOML. Credentials (HTTP headers,
+//! URL query parameter values, and stdio environment variables) are write-only
+//! on the HTTP API: list and mutation responses echo only `headerNames`,
+//! `envNames`, and query-masked URLs, and every stored secret value is fed into
+//! [`droppen_provider::RunHost::redact`] via the
 //! [`droppen_provider::ExtraSecrets`] port so values are scrubbed before
 //! reaching errors, stderr tails, transcripts, or check diagnostics.
+//!
+//! # Redaction Boundaries
+//!
+//! Exact-value redaction scrubs configured header values, stdio env values, and
+//! URL query parameter values (both raw percent-encoded and percent-decoded
+//! forms) with common auth-scheme prefixes (`Bearer`, `Basic`, `Token`,
+//! `ApiKey`, `Digest`) stripped to also catch bare echoed tokens. Boundaries:
+//! * Only exact matches of at least 8 bytes (`MIN_REDACTABLE_SECRET`) are
+//!   scrubbed; shorter values are ignored to avoid corrupting normal prose.
+//! * `Basic` base64 payloads are not decoded into `user:pass` substrings.
+//! * Case-altered, JSON-escaped, or arbitrarily transformed reflections are
+//!   not matched.
+//! * A credential in the URL *path* is not recognized as one (only query
+//!   values are); it belongs in a header.
+//! * Diagnostics are redacted before they are clipped, so a bound never cuts
+//!   a value into an unrecognizable piece (HTTP error snippets, stderr tails).
+//! * If reading `instance_db` fails, [`McpServers`] keeps the last secret set
+//!   it read; a row this binary cannot parse still contributes its header,
+//!   env and URL query values, and is refused (`409`) rather than overwritten.
 
 pub mod check;
 pub mod routes;
 pub mod store;
 
-use std::sync::Arc;
+use std::collections::HashSet;
+use std::sync::{Arc, Mutex};
 
 use droppen_instance::paths::Paths;
 use droppen_provider::ExtraSecrets;
@@ -21,7 +42,7 @@ use droppen_provider::ExtraSecrets;
 pub use routes::McpState;
 pub use store::{
     HttpHeader, McpHeaderInput, McpServer, McpServerCheck, McpServerCheckState, McpServerInfo, McpServerList,
-    McpServerStore, McpServerUpdate, McpTransport,
+    McpServerStore, McpServerUpdate, McpTransport, StoreError,
 };
 
 /// Service handle for this instance's extra MCP server configuration and
@@ -29,6 +50,9 @@ pub use store::{
 pub struct McpServers {
     paths: Arc<Paths>,
     http: reqwest::Client,
+    /// Last successfully loaded secret set so transient DB read/parse errors
+    /// never silently disable exact-value redaction.
+    last_known_secrets: Mutex<Vec<String>>,
 }
 
 impl McpServers {
@@ -40,7 +64,16 @@ impl McpServers {
             .redirect(reqwest::redirect::Policy::none())
             .build()
             .expect("HTTP client for MCP checks");
-        Self { paths, http }
+        let initial = McpServerStore::of(&paths)
+            .try_all_secrets()
+            .ok()
+            .map(|(secrets, _)| secrets)
+            .unwrap_or_default();
+        Self {
+            paths,
+            http,
+            last_known_secrets: Mutex::new(initial),
+        }
     }
 
     /// Backing store over `paths.instance_db()`.
@@ -52,10 +85,83 @@ impl McpServers {
     pub(crate) fn http(&self) -> &reqwest::Client {
         &self.http
     }
+
+    /// Refresh and return all known MCP credential values for exact-value
+    /// redaction. On DB read failure, retains the last successfully read set;
+    /// on partial parse failure (e.g. a row written by a newer binary), merges
+    /// freshly parsed secrets with the cached set so known secrets are never
+    /// silently dropped.
+    pub fn refresh_secrets(&self) -> Vec<String> {
+        let mut cache = self
+            .last_known_secrets
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        match self.store().try_all_secrets() {
+            Ok((secrets, true)) => {
+                *cache = secrets.clone();
+                secrets
+            }
+            Ok((secrets, false)) => {
+                let mut seen: HashSet<String> = secrets.iter().cloned().collect();
+                let mut merged = secrets;
+                for prev in cache.iter() {
+                    if seen.insert(prev.clone()) {
+                        merged.push(prev.clone());
+                    }
+                }
+                *cache = merged.clone();
+                merged
+            }
+            Err(error) => {
+                tracing::warn!(%error, "mcp: cannot read mcp_servers for redaction; keeping cached secrets");
+                cache.clone()
+            }
+        }
+    }
 }
 
 impl ExtraSecrets for McpServers {
     fn secrets(&self) -> Vec<String> {
-        self.store().all_secrets()
+        self.refresh_secrets()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn secret_cache_survives_db_corruption_instead_of_failing_open() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let paths = Arc::new(Paths::for_instance(dir.path().to_path_buf(), "default"));
+        let svc = McpServers::new(paths.clone());
+
+        let secret = "example-cache-aaaaaaaa";
+        svc.store()
+            .upsert(
+                "example-memory",
+                &McpServerUpdate {
+                    transport: Some(McpTransport::Http).into(),
+                    url: Some("https://mcp.example.test/mcp".into()).into(),
+                    headers: Some(vec![McpHeaderInput {
+                        name: "Authorization".into(),
+                        value: format!("Bearer {secret}"),
+                    }])
+                    .into(),
+                    ..Default::default()
+                },
+            )
+            .expect("upsert");
+
+        let seeded = svc.secrets();
+        assert!(seeded.iter().any(|s| s.contains(secret)), "initial secrets loaded: {seeded:?}");
+
+        // Overwrite the DB file with garbage so reads fail: cache must retain the secret!
+        std::fs::write(paths.instance_db(), b"not-a-sqlite-db").expect("corrupt db");
+        let fallback = svc.secrets();
+        assert!(
+            fallback.iter().any(|s| s.contains(secret)),
+            "DB read failure must keep last known secrets instead of failing open: {fallback:?}"
+        );
     }
 }

@@ -10,27 +10,40 @@ use rusqlite::OptionalExtension;
 use super::Db;
 
 impl Db {
-    /// Every stored MCP server row in `id` order (`id -> raw JSON payload`).
-    pub fn list_mcp_server_rows(&self) -> BTreeMap<String, String> {
+    /// Every stored MCP server row in `id` order (`id -> raw JSON payload`),
+    /// returning database errors instead of silently degrading to an empty map.
+    pub fn try_list_mcp_server_rows(&self) -> rusqlite::Result<BTreeMap<String, String>> {
         self.read(|conn| {
             let mut stmt = conn.prepare("SELECT id, payload FROM mcp_servers ORDER BY id")?;
             let rows = stmt.query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))?;
-            Ok(rows.filter_map(Result::ok).collect())
+            let mut out = BTreeMap::new();
+            for row in rows {
+                let (id, payload) = row?;
+                out.insert(id, payload);
+            }
+            Ok(out)
         })
-        .unwrap_or_else(|error| {
+    }
+
+    /// Every stored MCP server row in `id` order (`id -> raw JSON payload`).
+    pub fn list_mcp_server_rows(&self) -> BTreeMap<String, String> {
+        self.try_list_mcp_server_rows().unwrap_or_else(|error| {
             tracing::error!(database = %self.path().display(), %error, "cannot read mcp_servers from the state database");
             BTreeMap::new()
         })
     }
 
-    /// One stored MCP server payload by `id`, or `None`.
-    pub fn get_mcp_server_row(&self, id: &str) -> Option<String> {
+    /// One stored MCP server payload by `id`, returning database errors to the caller.
+    pub fn try_get_mcp_server_row(&self, id: &str) -> rusqlite::Result<Option<String>> {
         self.read(|conn| {
             conn.query_row("SELECT payload FROM mcp_servers WHERE id = ?1", [id], |row| row.get::<_, String>(0))
                 .optional()
         })
-        .ok()
-        .flatten()
+    }
+
+    /// One stored MCP server payload by `id`, or `None`.
+    pub fn get_mcp_server_row(&self, id: &str) -> Option<String> {
+        self.try_get_mcp_server_row(id).ok().flatten()
     }
 
     /// Insert or replace one MCP server payload atomically.

@@ -3205,11 +3205,15 @@
             "type": "array"
           },
           "args": {
-            "description": "Command-line arguments for `stdio` servers.",
+            "description": "Command-line arguments for `stdio` servers; omitted for a device that\nreaches this over the cloud bridge, which sees `argsCount` only.",
             "items": {
               "type": "string"
             },
             "type": "array"
+          },
+          "argsCount": {
+            "description": "Number of configured command-line arguments for `stdio` servers.",
+            "type": "integer"
           },
           "command": {
             "description": "Executable path or command name for `stdio` servers.",
@@ -3262,7 +3266,7 @@
             "type": "string"
           },
           "url": {
-            "description": "Endpoint URL for `http` servers.",
+            "description": "Endpoint URL for `http` servers; any query parameter values are masked\n(`?key=[redacted]`) and never echoed back.",
             "type": "string"
           }
         },
@@ -3296,7 +3300,7 @@
         "type": "object"
       },
       "McpServerUpdate": {
-        "description": "Request body of `PUT /api/mcp-servers/{id}`; every field follows patch\nsemantics (absent leaves the stored value untouched).",
+        "description": "Request body of `PUT /api/mcp-servers/{id}`; every field follows patch\nsemantics (absent leaves the stored value untouched). Explicit `null` on\ncredential fields (`url`, `headers`, `env`) is rejected with `400`.",
         "properties": {
           "agents": {
             "description": "Restrict to specific ACP agent ids; `[]` applies to all ACP agents, absent leaves it alone.",
@@ -3321,11 +3325,11 @@
             "type": "boolean"
           },
           "env": {
-            "description": "`KEY=VALUE`-per-line environment block for `stdio` servers; `\"\"` clears them, absent leaves them alone.",
+            "description": "`KEY=VALUE`-per-line environment block for `stdio` servers; `\"\"` clears them, absent leaves them alone (`null` returns 400).",
             "type": "string"
           },
           "headers": {
-            "description": "HTTP headers for `http` servers; replaces all stored headers, `[]` clears them, absent leaves them alone.",
+            "description": "HTTP headers for `http` servers; replaces all stored headers, `[]` clears them, absent leaves them alone (`null` returns 400).",
             "items": {
               "$ref": "#/components/schemas/McpHeaderInput"
             },
@@ -3351,7 +3355,7 @@
             "description": "Transport (`http` or `stdio`); required when creating a new server, absent leaves it alone."
           },
           "url": {
-            "description": "Endpoint URL for `http` servers; required when creating an `http` server, absent leaves it alone.",
+            "description": "Endpoint URL for `http` servers; required when creating an `http` server, absent leaves it alone (`null` returns 400).",
             "type": "string"
           }
         },
@@ -10736,7 +10740,7 @@
     "/api/mcp-servers": {
       "get": {
         "deprecated": false,
-        "description": "List extra MCP servers configured for this instance. Returns header and\nenvironment variable names only — never values — and omits `lastCheck.error`.",
+        "description": "List extra MCP servers configured for this instance. Returns header and\nenvironment variable names and query-masked URLs only — never credential\nvalues — and omits `lastCheck.error`. A device reaching this over the cloud\nbridge (a `Use` route there) receives `argsCount` without the raw `args`.",
         "operationId": "mcp_servers",
         "parameters": [],
         "responses": {
@@ -10748,7 +10752,7 @@
                 }
               }
             },
-            "description": "Configured extra MCP servers for this instance (header and env names only, never values)"
+            "description": "Configured extra MCP servers for this instance (header/env names and query-masked URLs only, never values)"
           },
           "403": {
             "content": {
@@ -10821,7 +10825,7 @@
       },
       "put": {
         "deprecated": false,
-        "description": "Create or patch an extra MCP server for this instance.\n\nHeader and environment values are write-only and never echoed back.\nConfiguring `stdio` or `http` MCP servers requires a primary user\ncredential (session and agent tokens receive `403`), and every mutation is\nrecorded in the instance audit log without credentials.",
+        "description": "Create or patch an extra MCP server for this instance.\n\nHeader values, environment values, and URL query values are write-only and\nnever echoed back (URL query values are masked in responses). Explicit\n`null` on `url`, `headers`, or `env` returns `400`. Configuring `stdio` or\n`http` MCP servers requires a primary user credential (session and agent\ntokens receive `403`). In open mode (`auth.enabled = false`) any\nunauthenticated loopback caller passes, as on `/api/acp/agents`: a local\nprocess can then set up a `stdio` server, which runs a command of its\nchoosing as this server's user. A plain `http://` URL to a host other than\nloopback sends the configured headers in cleartext. Every mutation is\nrecorded in `agent_audit_log` without credentials (retention shared with\nthe agent bus audit: 10,000 rows or 30 days).",
         "operationId": "put_mcp_server",
         "parameters": [
           {
@@ -10841,7 +10845,7 @@
               }
             }
           },
-          "description": "Request body of `PUT /api/mcp-servers/{id}`; every field follows patch\nsemantics (absent leaves the stored value untouched).",
+          "description": "Request body of `PUT /api/mcp-servers/{id}`; every field follows patch\nsemantics (absent leaves the stored value untouched). Explicit `null` on\ncredential fields (`url`, `headers`, `env`) is rejected with `400`.",
           "required": true
         },
         "responses": {
@@ -10853,7 +10857,7 @@
                 }
               }
             },
-            "description": "The MCP server as now configured (header and env names only, never values)"
+            "description": "The MCP server as now configured (header/env names and query-masked URL only, never values)"
           },
           "400": {
             "content": {
@@ -10863,7 +10867,7 @@
                 }
               }
             },
-            "description": "Invalid id, transport, URL, headers, command, arguments, environment block, or timeout"
+            "description": "Invalid id, transport, URL, headers, command, arguments, environment block, explicit null on credential fields, or timeout"
           },
           "403": {
             "content": {
@@ -10874,6 +10878,16 @@
               }
             },
             "description": "Primary user credential required (session and agent tokens are refused)"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Stored row uses an unrecognized format and cannot be safely overwritten"
           }
         },
         "summary": "Add or update an extra MCP server",
@@ -10936,7 +10950,7 @@
       },
       "post": {
         "deprecated": false,
-        "description": "Run an active read-only connectivity check (`initialize` + `tools/list`)\nagainst a configured extra MCP server and record the redacted result.",
+        "description": "Run an active read-only connectivity check (`initialize` + `tools/list`)\nagainst a configured extra MCP server and record the redacted result.\n\nA `stdio` check runs the configured command as this server's user, for at\nmost 30 seconds, and stops its whole process group afterwards. HTTP checks\nreach loopback and private hosts too, so self-hosted servers work (only a\nprimary credential or a `Posture` device may call this route); plain\n`http://` to a host other than loopback sends the configured headers in\ncleartext. Records a secret-free `mcp_server_check` audit entry (id,\ntransport and state only; retention shared with the agent bus audit:\n10,000 rows or 30 days).",
         "operationId": "check_mcp_server",
         "parameters": [
           {

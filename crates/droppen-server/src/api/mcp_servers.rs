@@ -117,11 +117,28 @@ async fn mcp_routes_enforce_bridge_posture_plugin_refusal_and_host_redaction() {
         Some(json!({
             "transport": "stdio",
             "command": "/usr/local/bin/example-mcp",
+            "args": ["--api-key", "example-arg-cccccccc"],
             "env": format!("API_SECRET={stdio_secret}")
         })),
     )
     .await;
     assert_eq!(status, 200, "{body:#}");
+
+    // L8: Use-class bridged device gets `argsCount` only, never `args`.
+    let cloud_headers = [
+        (droppen_http::bridge::CREDENTIAL_HEADER, cred.as_str()),
+        (droppen_http::bridge::DEVICE_HEADER, "d-1"),
+    ];
+    let (status, cloud_list) = send(&mut router, "GET", "/api/mcp-servers", &cloud_headers, None).await;
+    assert_eq!(status, 200, "{cloud_list:#}");
+    let cloud_stdio = cloud_list["servers"]
+        .as_array()
+        .expect("servers")
+        .iter()
+        .find(|s| s["id"] == "example-stdio")
+        .expect("example-stdio");
+    assert!(cloud_stdio.get("args").is_none(), "cloud Use device must not receive args: {cloud_stdio:#}");
+    assert_eq!(cloud_stdio["argsCount"], 2);
 
     let raw = format!(
         "stderr: failed auth Bearer {http_secret} (bare {http_secret}) and env {stdio_secret}"

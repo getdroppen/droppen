@@ -24,13 +24,26 @@ impl std::fmt::Display for InvalidEnvBlock {
 impl std::error::Error for InvalidEnvBlock {}
 
 /// One `KEY=VALUE` pair of an env-mode account, in the order it was typed.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+///
+/// Implements [`std::fmt::Debug`] manually so `value` is never formatted into
+/// logs, panics, or tracing fields.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EnvVar {
     /// The variable's name. Shown back to the user; never a secret.
     pub key: String,
     /// Its value. Part of no list response and never logged; read back only by
     /// the explicit `AccountsStore::env_block` route the editor calls.
     pub value: String,
+}
+
+impl std::fmt::Debug for EnvVar {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("EnvVar")
+            .field("key", &self.key)
+            .field("value", &"[redacted]")
+            .finish()
+    }
 }
 
 /// Variables a block may not set, because this server sets them.
@@ -262,5 +275,17 @@ mod tests {
         assert_eq!(sized(8192).len(), 8192);
         assert!(parse_env_block(&sized(8192)).is_ok(), "8192 bytes is the limit, not past it");
         assert!(refused(&sized(8193)).contains("8 KiB"));
+    }
+
+    #[test]
+    fn env_var_debug_never_prints_value() {
+        let var = EnvVar {
+            key: "EXAMPLE_TOKEN".to_string(),
+            value: "example-secret-aaaaaaaa".to_string(),
+        };
+        let formatted = format!("{var:?}");
+        assert!(formatted.contains("EXAMPLE_TOKEN"), "{formatted}");
+        assert!(formatted.contains("[redacted]"), "{formatted}");
+        assert!(!formatted.contains("example-secret-aaaaaaaa"), "{formatted}");
     }
 }

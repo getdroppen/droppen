@@ -9,6 +9,7 @@
 //! stored.
 
 use std::process::Stdio;
+use std::sync::Arc;
 use std::time::Duration;
 
 use gotcha::axum::http::header::{HeaderName, HeaderValue};
@@ -21,7 +22,8 @@ use droppen_base::text::clip;
 use droppen_base::time::iso8601;
 
 use super::store::{
-    McpServer, McpServerCheck, McpServerCheckState, McpTransport, MAX_CHECK_TOOLS, MAX_CHECK_WORD,
+    sanitize_url_for_log, McpServer, McpServerCheck, McpServerCheckState, McpTransport, MAX_CHECK_TOOLS,
+    MAX_CHECK_WORD, MAX_HEADER_VALUE,
 };
 
 /// MCP protocol version advertised during connectivity checks.
@@ -33,8 +35,15 @@ const MAX_CHECK_TIMEOUT_SECS: u32 = 30;
 const MAX_RESPONSE_BYTES: usize = 1024 * 1024;
 /// Maximum response snippet included in HTTP error diagnostics.
 const MAX_ERROR_SNIPPET_BYTES: usize = 512;
+/// Read headroom for HTTP error snippets so secrets up to [`MAX_HEADER_VALUE`]
+/// spanning byte 512 are redacted whole before whitespace collapsing and clipping.
+const MAX_ERROR_SNIPPET_READ_BYTES: usize = MAX_ERROR_SNIPPET_BYTES + MAX_HEADER_VALUE;
 /// Maximum stderr bytes retained from a stdio server check.
 const MAX_STDERR_BYTES: usize = 8 * 1024;
+/// Longest stderr line kept raw while it is still arriving (see [`StderrTail`]).
+const STDERR_REDACT_WINDOW: usize = MAX_STDERR_BYTES + MAX_HEADER_VALUE;
+/// How long a stdio server's process group gets between `SIGTERM` and `SIGKILL`.
+const STDIO_STOP_GRACE: Duration = Duration::from_millis(200);
 /// Maximum JSON-RPC lines read from a stdio server before giving up.
 const MAX_STDIO_LINES: usize = 64;
 /// Best-effort timeout for closing an HTTP MCP session (`DELETE`).
@@ -43,15 +52,22 @@ const DELETE_SESSION_TIMEOUT: Duration = Duration::from_secs(2);
 /// Run a read-only connectivity check (`initialize` + `tools/list`) against
 /// `server`, redacting all server-supplied strings and diagnostics through
 /// `redact`.
+///
+/// Note on HTTP networking (design trade-off): checks intentionally allow
+/// loopback and private network targets so self-hosted MCP servers work; only
+/// primary credentials / `Posture` may invoke this endpoint. Plain `http://`
+/// endpoints on non-loopback hosts transmit configured `Authorization` headers
+/// in cleartext.
 pub async fn check_server(
     http: &reqwest::Client,
     server: &McpServer,
-    redact: impl Fn(&str) -> String + Send + Sync,
+    redact: impl Fn(&str) -> String + Send + Sync + 'static,
 ) -> McpServerCheck {
     let timeout = Duration::from_secs(u64::from(server.effective_timeout_secs().min(MAX_CHECK_TIMEOUT_SECS)));
+    let redact: Arc<dyn Fn(&str) -> String + Send + Sync> = Arc::new(redact);
     match server.transport {
-        McpTransport::Http => check_http(http, server, timeout, &redact).await,
-        McpTransport::Stdio => check_stdio(server, timeout, &redact).await,
+        McpTransport::Http => check_http(http, server, timeout, redact.as_ref()).await,
+        McpTransport::Stdio => check_stdio(server, timeout, redact).await,
     }
 }
 
@@ -341,7 +357,9 @@ async fn post_http_jsonrpc(
         .json(payload);
 
     let response = req.send().await.map_err(|error| {
-        let message = redact(&format!("cannot reach MCP server: {error}"));
+        let safe_url = sanitize_url_for_log(&server.url);
+        let safe_err = error.without_url();
+        let message = redact(&format!("cannot reach MCP server ({safe_url}): {safe_err}"));
         McpServerCheck::ended(McpServerCheckState::Unreachable, Some(message))
     })?;
 
@@ -392,9 +410,15 @@ async fn post_http_jsonrpc(
     }
 
     let body = if content_type.starts_with("text/event-stream") {
-        read_sse_jsonrpc(response, expected_id, deadline, redact).await?
+        read_sse_jsonrpc(response, expected_id, deadline).await?
     } else if content_type.starts_with("application/json") {
-        let bytes = read_bounded_bytes(response, MAX_RESPONSE_BYTES, deadline).await?;
+        let (bytes, truncated) = read_bounded_bytes(response, MAX_RESPONSE_BYTES, deadline).await?;
+        if truncated {
+            return Err(McpServerCheck::ended(
+                McpServerCheckState::ProtocolError,
+                Some("MCP endpoint response exceeded 1 MiB limit".into()),
+            ));
+        }
         let parsed: Value = serde_json::from_slice(&bytes).map_err(|_| {
             McpServerCheck::ended(
                 McpServerCheckState::ProtocolError,
@@ -428,20 +452,35 @@ async fn read_error_snippet(
     deadline: tokio::time::Instant,
     redact: &(dyn Fn(&str) -> String + Send + Sync),
 ) -> String {
-    let Ok(bytes) = read_bounded_bytes(response, MAX_ERROR_SNIPPET_BYTES, deadline).await else {
+    let Ok((bytes, truncated)) = read_bounded_bytes(response, MAX_ERROR_SNIPPET_READ_BYTES, deadline).await else {
         return String::new();
     };
-    let text = String::from_utf8_lossy(&bytes);
-    let collapsed: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    clip(&redact(&collapsed), MAX_ERROR_SNIPPET_BYTES)
+    let mut text = String::from_utf8_lossy(&bytes).into_owned();
+    // If we stopped before EOF at the read ceiling, drop any trailing partial
+    // non-whitespace fragment so a secret cut across the read ceiling cannot
+    // survive as an unredacted prefix after whitespace collapse.
+    if truncated {
+        if let Some(last_ws) = text.rfind(char::is_whitespace) {
+            text.truncate(last_ws);
+        } else {
+            text.clear();
+        }
+    }
+    // Always redact BEFORE collapsing whitespace and BEFORE clipping to 512 B.
+    let redacted = redact(&text);
+    let collapsed: String = redacted.split_whitespace().collect::<Vec<_>>().join(" ");
+    clip(&collapsed, MAX_ERROR_SNIPPET_BYTES)
 }
 
+/// Read up to `limit` bytes from `response`, returning `(bytes, truncated)`
+/// where `truncated` is `true` if the upstream sent at least `limit + 1` bytes.
 async fn read_bounded_bytes(
     mut response: reqwest::Response,
     limit: usize,
     deadline: tokio::time::Instant,
-) -> Result<Vec<u8>, McpServerCheck> {
+) -> Result<(Vec<u8>, bool), McpServerCheck> {
     let mut buf = Vec::new();
+    let mut truncated = false;
     loop {
         let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
         if remaining.is_zero() {
@@ -458,11 +497,13 @@ async fn read_bounded_bytes(
         })?;
         match next {
             Ok(Some(chunk)) => {
-                let take = (limit.saturating_sub(buf.len())).min(chunk.len());
-                buf.extend_from_slice(&chunk[..take]);
-                if buf.len() >= limit {
+                let space = limit.saturating_sub(buf.len());
+                if chunk.len() > space {
+                    buf.extend_from_slice(&chunk[..space]);
+                    truncated = true;
                     break;
                 }
+                buf.extend_from_slice(&chunk);
             }
             Ok(None) => break,
             Err(_) => {
@@ -473,7 +514,7 @@ async fn read_bounded_bytes(
             }
         }
     }
-    Ok(buf)
+    Ok((buf, truncated))
 }
 
 /// Incrementally read a `text/event-stream` response until a JSON-RPC message
@@ -483,7 +524,6 @@ async fn read_sse_jsonrpc(
     mut response: reqwest::Response,
     expected_id: i64,
     deadline: tokio::time::Instant,
-    _redact: &(dyn Fn(&str) -> String + Send + Sync),
 ) -> Result<Value, McpServerCheck> {
     let mut raw = Vec::new();
     let mut cursor = 0usize;
@@ -587,7 +627,7 @@ fn extract_jsonrpc_by_id(value: Value, expected_id: i64) -> Option<Value> {
 async fn check_stdio(
     server: &McpServer,
     timeout: Duration,
-    redact: &(dyn Fn(&str) -> String + Send + Sync),
+    redact: Arc<dyn Fn(&str) -> String + Send + Sync>,
 ) -> McpServerCheck {
     let env = clean_env(server.env.iter().map(|var| (var.key.as_str(), var.value.as_str())));
     let Some(resolved) = resolve_on_path(&server.command, &env) else {
@@ -604,6 +644,11 @@ async fn check_stdio(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
+    // Isolate the stdio server in its own process group so wrapper scripts
+    // (`sh -c`, `npx`, `uvx`) and all their grandchildren are terminated cleanly
+    // on completion or timeout.
+    #[cfg(unix)]
+    command.process_group(0);
     apply_env(&mut command, &env);
 
     let mut child = match command.spawn() {
@@ -615,26 +660,23 @@ async fn check_stdio(
             );
         }
     };
+    let child_pid = child.id();
 
     let mut stdin = child.stdin.take().expect("piped stdin");
     let stdout = child.stdout.take().expect("piped stdout");
     let stderr = child.stderr.take().expect("piped stderr");
 
-    let stderr_task = tokio::spawn(async move {
+    let mut tail = StderrTail::new(Arc::clone(&redact));
+    let mut stderr_task = tokio::spawn(async move {
         let mut reader = stderr;
-        let mut buf = Vec::new();
         let mut chunk = [0u8; 1024];
         while let Ok(n) = reader.read(&mut chunk).await {
             if n == 0 {
                 break;
             }
-            buf.extend_from_slice(&chunk[..n]);
-            if buf.len() > MAX_STDERR_BYTES {
-                let drop_len = buf.len() - MAX_STDERR_BYTES;
-                buf.drain(..drop_len);
-            }
+            tail.push(&chunk[..n]);
         }
-        String::from_utf8_lossy(&buf).trim().to_string()
+        tail.finish()
     });
 
     let deadline = tokio::time::Instant::now() + timeout;
@@ -643,7 +685,7 @@ async fn check_stdio(
     let outcome: Result<McpServerCheck, (McpServerCheckState, String)> = async {
         write_stdio_json(&mut stdin, &initialize_request(), deadline).await?;
         let init_msg = read_stdio_jsonrpc(&mut lines, 1, deadline).await?;
-        let init = parse_initialize_response(&init_msg, redact).map_err(|check| {
+        let init = parse_initialize_response(&init_msg, redact.as_ref()).map_err(|check| {
             (
                 check.state,
                 check.error.0.unwrap_or_else(|| "MCP initialize failed".to_string()),
@@ -653,7 +695,7 @@ async fn check_stdio(
         write_stdio_json(&mut stdin, &initialized_notification(), deadline).await?;
         write_stdio_json(&mut stdin, &tools_list_request(), deadline).await?;
         let tools_msg = read_stdio_jsonrpc(&mut lines, 2, deadline).await?;
-        let (count, names) = parse_tools_response(&tools_msg, redact).map_err(|check| {
+        let (count, names) = parse_tools_response(&tools_msg, redact.as_ref()).map_err(|check| {
             (
                 check.state,
                 check.error.0.unwrap_or_else(|| "MCP tools/list failed".to_string()),
@@ -663,14 +705,30 @@ async fn check_stdio(
     }
     .await;
 
+    // Close stdin, then stop the whole process group so a wrapper's children
+    // (`sh -c`, `npx`, `uvx`) never outlive the check as orphans.
     drop(stdin);
+    if outcome.is_ok() {
+        let _ = tokio::time::timeout(Duration::from_millis(100), child.wait()).await;
+    }
+    #[cfg(unix)]
+    if let Some(pid) = child_pid {
+        droppen_base::procs::stop_group(pid, STDIO_STOP_GRACE).await;
+    }
     let _ = child.kill().await;
     let _ = tokio::time::timeout(Duration::from_secs(2), child.wait()).await;
-    let stderr_tail = tokio::time::timeout(Duration::from_secs(1), stderr_task)
-        .await
-        .ok()
-        .and_then(Result::ok)
-        .unwrap_or_default();
+
+    // Join the stderr task; if something outside the group still holds the
+    // pipe past 1 s, abort it and wait for the abort so no task is left behind.
+    let stderr_tail = match tokio::time::timeout(Duration::from_secs(1), &mut stderr_task).await {
+        Ok(Ok(tail)) => tail,
+        Ok(Err(_)) => String::new(),
+        Err(_) => {
+            stderr_task.abort();
+            let _ = stderr_task.await;
+            String::new()
+        }
+    };
 
     match outcome {
         Ok(check) => check,
@@ -683,6 +741,87 @@ async fn check_stdio(
             McpServerCheck::ended(state, Some(full))
         }
     }
+}
+
+/// The redacted tail of a stdio server's stderr, bounded while it streams.
+///
+/// Nothing is dropped before it is redacted, so a cut never leaves a readable
+/// piece of a secret behind. Complete lines are redacted as they arrive and
+/// only then trimmed to the last [`MAX_STDERR_BYTES`]; the line still arriving
+/// stays raw until its newline. No stored secret spans a newline (header
+/// values, env values and URLs are single-line), and neither does a `sk-…`
+/// key the pattern layer catches, so each is redacted whole. A single line
+/// longer than [`STDERR_REDACT_WINDOW`] is settled at its last whitespace.
+struct StderrTail {
+    redact: Arc<dyn Fn(&str) -> String + Send + Sync>,
+    /// Redacted text, trimmed to [`MAX_STDERR_BYTES`] after each settle.
+    settled: String,
+    /// Raw bytes since the last settle: whole lines, then the one arriving.
+    pending: Vec<u8>,
+    /// Index of the last newline in `pending`, if any.
+    last_newline: Option<usize>,
+}
+
+impl StderrTail {
+    fn new(redact: Arc<dyn Fn(&str) -> String + Send + Sync>) -> Self {
+        Self {
+            redact,
+            settled: String::new(),
+            pending: Vec::new(),
+            last_newline: None,
+        }
+    }
+
+    fn push(&mut self, bytes: &[u8]) {
+        if let Some(newline) = bytes.iter().rposition(|&b| b == b'\n') {
+            self.last_newline = Some(self.pending.len() + newline);
+        }
+        self.pending.extend_from_slice(bytes);
+        if self.pending.len() <= MAX_STDERR_BYTES {
+            return;
+        }
+        let split = match self.last_newline {
+            Some(newline) => newline + 1,
+            None if self.pending.len() > STDERR_REDACT_WINDOW => self
+                .pending
+                .iter()
+                .rposition(u8::is_ascii_whitespace)
+                .map_or_else(|| complete_utf8_len(&self.pending), |space| space + 1),
+            None => return,
+        };
+        self.last_newline = None;
+        let rest = self.pending.split_off(split);
+        let lines = std::mem::replace(&mut self.pending, rest);
+        self.settled.push_str(&(self.redact)(&String::from_utf8_lossy(&lines)));
+        self.settled = trim_tail_utf8(&self.settled, MAX_STDERR_BYTES);
+    }
+
+    fn finish(mut self) -> String {
+        let last = std::mem::take(&mut self.pending);
+        self.settled.push_str(&(self.redact)(&String::from_utf8_lossy(&last)));
+        trim_tail_utf8(&self.settled, MAX_STDERR_BYTES).trim().to_string()
+    }
+}
+
+/// Length of the longest prefix of `bytes` that does not end inside a
+/// multi-byte UTF-8 character.
+fn complete_utf8_len(bytes: &[u8]) -> usize {
+    match std::str::from_utf8(bytes) {
+        Err(error) if error.error_len().is_none() => error.valid_up_to(),
+        _ => bytes.len(),
+    }
+}
+
+/// Keep the trailing at-most `max_bytes` of `text` on a valid UTF-8 boundary.
+fn trim_tail_utf8(text: &str, max_bytes: usize) -> String {
+    if text.len() <= max_bytes {
+        return text.to_string();
+    }
+    let mut start = text.len() - max_bytes;
+    while start < text.len() && !text.is_char_boundary(start) {
+        start += 1;
+    }
+    text[start..].to_string()
 }
 
 async fn write_stdio_json(
@@ -716,10 +855,13 @@ async fn read_stdio_jsonrpc(
             return Err((McpServerCheckState::Unreachable, "MCP server check timed out".into()));
         }
         let mut line = String::new();
-        let read = tokio::time::timeout(remaining, reader.read_line(&mut line))
-            .await
-            .map_err(|_| (McpServerCheckState::Unreachable, "MCP server check timed out".into()))?
-            .map_err(|error| (McpServerCheckState::Failed, format!("cannot read MCP server stdout: {error}")))?;
+        let read = {
+            let mut limited = (&mut *reader).take((MAX_RESPONSE_BYTES + 1) as u64);
+            tokio::time::timeout(remaining, limited.read_line(&mut line))
+                .await
+                .map_err(|_| (McpServerCheckState::Unreachable, "MCP server check timed out".into()))?
+                .map_err(|error| (McpServerCheckState::Failed, format!("cannot read MCP server stdout: {error}")))?
+        };
         if read == 0 {
             return Err((
                 McpServerCheckState::Failed,
@@ -862,7 +1004,7 @@ mod tests {
             .build()
             .unwrap();
         let secrets = server.secret_values();
-        let result = check_server(&client, &server, |t| {
+        let result = check_server(&client, &server, move |t| {
             redact_values_and_secrets(t, secrets.iter().map(String::as_str))
         })
         .await;
@@ -903,7 +1045,7 @@ mod tests {
             .build()
             .unwrap();
         let secrets = server.secret_values();
-        let result = check_server(&client, &server, |t| {
+        let result = check_server(&client, &server, move |t| {
             redact_values_and_secrets(t, secrets.iter().map(String::as_str))
         })
         .await;
@@ -963,7 +1105,7 @@ done
             updated_at: String::new(),
         };
         let secrets = ok_server.secret_values();
-        let ok_res = check_server(&client, &ok_server, |t| {
+        let ok_res = check_server(&client, &ok_server, move |t| {
             redact_values_and_secrets(t, secrets.iter().map(String::as_str))
         })
         .await;
@@ -985,7 +1127,7 @@ done
             ..ok_server
         };
         let secrets = fail_server.secret_values();
-        let fail_res = check_server(&client, &fail_server, |t| {
+        let fail_res = check_server(&client, &fail_server, move |t| {
             redact_values_and_secrets(t, secrets.iter().map(String::as_str))
         })
         .await;
@@ -993,5 +1135,335 @@ done
         let err = fail_res.error.0.expect("error");
         assert!(!err.contains("example-std-cccccccc"), "stderr secret leaked: {err}");
         assert!(err.contains("[redacted]"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn http_check_redacts_boundary_spanning_and_encoded_secrets_and_rejects_redirect_oversize_and_truncated_sse() {
+        let secret = "example-bnd-0123456789abcdef0123";
+        let spaced_secret = "example-spc  with  spaces";
+        let encoded_query = "example%2Fqry%2Fffffffff";
+
+        let app = Router::new()
+            .route(
+                "/auth-boundary",
+                post({
+                    let secret = secret.to_string();
+                    move || {
+                        let secret = secret.clone();
+                        async move {
+                            // `secret` starts at byte 500, so its first 12 bytes sit
+                            // before the 512-byte snippet bound and the rest after it;
+                            // `spaced_secret` (consecutive spaces) opens the body.
+                            let pad = "A".repeat(467);
+                            (
+                                StatusCode::UNAUTHORIZED,
+                                format!("{spaced_secret} {pad} token={secret} trailing"),
+                            )
+                        }
+                    }
+                }),
+            )
+            .route(
+                "/redirect",
+                post(|| async { (StatusCode::FOUND, [("location", "https://other.example.test/mcp")], "moved") }),
+            )
+            .route(
+                "/oversize",
+                post(|| async {
+                    (
+                        StatusCode::OK,
+                        [("content-type", "application/json")],
+                        "x".repeat(MAX_RESPONSE_BYTES + 64),
+                    )
+                }),
+            )
+            .route(
+                "/truncated-sse",
+                post(|| async {
+                    (
+                        StatusCode::OK,
+                        [("content-type", "text/event-stream")],
+                        "data: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/progress\"}\n\n",
+                    )
+                }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        tokio::spawn(async move {
+            let _ = gotcha::axum::serve(listener, app).await;
+        });
+
+        let client = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .expect("client");
+
+        // 1. M1: secret spanning byte 512 + secret with consecutive spaces redacted BEFORE collapse & clip.
+        let bearer_header = format!("Bearer {secret}");
+        let auth_server = http_server(
+            format!("http://{addr}/auth-boundary"),
+            vec![("Authorization", bearer_header.as_str()), ("X-Spaced", spaced_secret)],
+        );
+        let secrets = auth_server.secret_values();
+        let res = check_server(&client, &auth_server, move |t| {
+            redact_values_and_secrets(t, secrets.iter().map(String::as_str))
+        })
+        .await;
+        assert_eq!(res.state, McpServerCheckState::AuthError);
+        let err = res.error.0.expect("error");
+        assert!(!err.contains("example-bnd-"), "boundary-spanning secret prefix leaked: {err}");
+        assert!(!err.contains("example-spc"), "spaced secret leaked after collapse: {err}");
+        assert!(err.contains("token=[redacted]"), "the secret is redacted whole, then clipped: {err}");
+
+        // 2. M2: unreachable URL with a percent-encoded query secret. The
+        //    redactor knows only the decoded form, as before the fix: the
+        //    error must not carry the URL at all.
+        let dead_server = http_server(
+            format!("http://127.0.0.1:1/mcp?api_key={encoded_query}"),
+            vec![],
+        );
+        let decoded_only = redactor(&["example/qry/ffffffff"]);
+        let res = check_server(&client, &dead_server, move |t| decoded_only(t)).await;
+        assert_eq!(res.state, McpServerCheckState::Unreachable);
+        let err = res.error.0.expect("error");
+        assert!(!err.contains(encoded_query), "encoded query secret leaked: {err}");
+        assert!(!err.contains("example/qry/ffffffff"), "decoded query secret leaked: {err}");
+
+        // 3. L3: 3xx redirect -> ProtocolError.
+        let redir_server = http_server(format!("http://{addr}/redirect"), vec![]);
+        let res = check_server(&client, &redir_server, |t| t.to_string()).await;
+        assert_eq!(res.state, McpServerCheckState::ProtocolError, "{res:?}");
+
+        // 4. L3: > 1 MiB JSON response -> ProtocolError naming the limit.
+        let big_server = http_server(format!("http://{addr}/oversize"), vec![]);
+        let res = check_server(&client, &big_server, |t| t.to_string()).await;
+        assert_eq!(res.state, McpServerCheckState::ProtocolError, "{res:?}");
+        assert!(res.error.0.as_deref().is_some_and(|e| e.contains("1 MiB")), "{res:?}");
+
+        // 5. L3: SSE ending without matching JSON-RPC id -> ProtocolError.
+        let sse_server = http_server(format!("http://{addr}/truncated-sse"), vec![]);
+        let res = check_server(&client, &sse_server, |t| t.to_string()).await;
+        assert_eq!(res.state, McpServerCheckState::ProtocolError, "{res:?}");
+    }
+
+    /// An SSE stream that never sends the answer stops being read at 1 MiB,
+    /// well before the check's timeout, instead of buffering without bound.
+    #[tokio::test]
+    async fn http_sse_stream_is_cut_at_1_mib_without_waiting_for_the_timeout() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let upstream = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.expect("accept");
+            let mut request = [0u8; 4096];
+            let _ = socket.read(&mut request).await;
+            socket
+                .write_all(b"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\n")
+                .await
+                .expect("head");
+            let event = b"data: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/progress\"}\n\n";
+            let mut sent = 0;
+            while sent <= MAX_RESPONSE_BYTES + event.len() {
+                if socket.write_all(event).await.is_err() {
+                    return;
+                }
+                sent += event.len();
+            }
+            // Hold the stream open: only the 1 MiB bound can end the read.
+            tokio::time::sleep(Duration::from_secs(30)).await;
+        });
+
+        let client = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .expect("client");
+        let server = McpServer {
+            timeout_secs: Some(20),
+            ..http_server(format!("http://{addr}/mcp"), vec![])
+        };
+        let started = std::time::Instant::now();
+        let res = check_server(&client, &server, |t| t.to_string()).await;
+        upstream.abort();
+        assert_eq!(res.state, McpServerCheckState::ProtocolError, "{res:?}");
+        assert!(started.elapsed() < Duration::from_secs(10), "cut by size, not by the timeout: {:?}", started.elapsed());
+    }
+
+    /// Redact closure over `secrets` plus the `sk-…` pattern layer, as the
+    /// check route builds it.
+    fn redactor(secrets: &[&str]) -> Arc<dyn Fn(&str) -> String + Send + Sync> {
+        let secrets: Vec<String> = secrets.iter().map(|s| (*s).to_string()).collect();
+        Arc::new(move |text: &str| redact_values_and_secrets(text, secrets.iter().map(String::as_str)))
+    }
+
+    /// Whether `text` shows any `window`-byte piece of `secret`.
+    fn shows_piece_of(text: &str, secret: &str, window: usize) -> bool {
+        secret.as_bytes().windows(window).any(|piece| text.contains(std::str::from_utf8(piece).expect("ascii")))
+    }
+
+    #[test]
+    fn stderr_tail_never_cuts_a_secret_into_a_readable_piece() {
+        let secret = "example-tail-0123456789abcdef012";
+        // An unknown `sk-` key only the pattern layer knows.
+        let unknown = "sk-ant-api03-example0123456789abcdefghij";
+        // `trail` puts the last-8-KiB cut inside the secret (7790), inside the
+        // unknown key (7830), or past both (8172).
+        for chunk in [1usize, 7, 1000, 1024, 4096] {
+            for lead in [0usize, 8150, 8170, 8180, 16_380, 24_560] {
+                for trail in [7790usize, 7830, 8172] {
+                    let mut stream = Vec::new();
+                    stream.extend(std::iter::repeat_n(b'a', lead));
+                    stream.extend_from_slice(format!("\nfailed {secret} and {unknown}\n").as_bytes());
+                    stream.extend(std::iter::repeat_n(b'z', trail));
+                    stream.push(b'\n');
+                    stream.extend(std::iter::repeat_n(b'y', 300));
+                    let mut tail = StderrTail::new(redactor(&[secret]));
+                    for piece in stream.chunks(chunk) {
+                        tail.push(piece);
+                    }
+                    let out = tail.finish();
+                    let case = format!("chunk={chunk} lead={lead} trail={trail}");
+                    assert!(out.len() <= MAX_STDERR_BYTES, "{case}: {} bytes", out.len());
+                    assert!(!shows_piece_of(&out, secret, 10), "{case}: {out}");
+                    assert!(!shows_piece_of(&out, &unknown[7..], 10), "{case}: {out}");
+                    assert!(out.ends_with(&"y".repeat(300)), "{case}: the newest bytes are kept");
+                }
+            }
+        }
+
+        // One line longer than the window, no newline, with the keys arriving
+        // as it overflows: settled at its last whitespace, so neither is cut.
+        for chunk in [1usize, 7, 1024] {
+            let mut tail = StderrTail::new(redactor(&[secret]));
+            let line = format!("{} {secret} {unknown} {}", "b".repeat(STDERR_REDACT_WINDOW - 10), "c".repeat(100));
+            for piece in line.as_bytes().chunks(chunk) {
+                tail.push(piece);
+            }
+            let out = tail.finish();
+            assert!(!shows_piece_of(&out, secret, 10), "chunk={chunk}: {out}");
+            assert!(!shows_piece_of(&out, &unknown[7..], 10), "chunk={chunk}: {out}");
+        }
+
+        // Multi-byte characters split across reads survive intact, even in a
+        // line with no whitespace that overflows the window.
+        let mut tail = StderrTail::new(redactor(&[]));
+        let text = "é".repeat(20_000);
+        for piece in text.as_bytes().chunks(1023) {
+            tail.push(piece);
+        }
+        let out = tail.finish();
+        assert!(!out.contains('\u{fffd}'), "no replacement characters from split reads");
+        assert!(out.chars().all(|c| c == 'é'));
+    }
+
+    /// A stdio server at `script` (made executable) with one env secret.
+    #[cfg(unix)]
+    fn stdio_server(dir: &std::path::Path, name: &str, script: &str, secret: &str, timeout_secs: u32) -> McpServer {
+        use std::os::unix::fs::PermissionsExt;
+        let path = dir.join(name);
+        std::fs::write(&path, script).expect("write script");
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        McpServer {
+            id: "example-stdio".into(),
+            name: "example-stdio".into(),
+            enabled: true,
+            transport: McpTransport::Stdio,
+            agents: vec![],
+            url: String::new(),
+            headers: vec![],
+            command: path.to_string_lossy().into_owned(),
+            args: vec![],
+            env: vec![EnvVar {
+                key: "EXAMPLE_TOKEN".into(),
+                value: secret.into(),
+            }],
+            timeout_secs: Some(timeout_secs),
+            last_check: None,
+            created_at: String::new(),
+            updated_at: String::new(),
+        }
+    }
+
+    /// M1: stderr prints a 32-byte secret, then 8172 bytes of filler, so the
+    /// last 8 KiB start 12 bytes into the secret.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn stdio_check_redacts_stderr_before_keeping_its_last_8_kib() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let secret = "example-tail-0123456789abcdef012";
+        let server = stdio_server(
+            dir.path(),
+            "stderr-boundary.sh",
+            "#!/bin/sh\nprintf '%s' \"$EXAMPLE_TOKEN\" >&2\nhead -c 8172 /dev/zero | tr '\\0' 'x' >&2\nexit 1\n",
+            secret,
+            5,
+        );
+        let secrets = server.secret_values();
+        let res = check_server(&reqwest::Client::new(), &server, move |t| {
+            redact_values_and_secrets(t, secrets.iter().map(String::as_str))
+        })
+        .await;
+        assert_eq!(res.state, McpServerCheckState::Failed);
+        let err = res.error.0.expect("error");
+        assert!(!shows_piece_of(&err, secret, 10), "stderr boundary suffix leaked: {err}");
+        assert!(err.contains("stderr: [redacted]x"), "{err}");
+    }
+
+    /// L5: stdout writes more than 1 MiB without a newline and stays open: the
+    /// read stops at the bound instead of growing until the timeout.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn stdio_check_bounds_a_stdout_line_without_waiting_for_the_timeout() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let server = stdio_server(
+            dir.path(),
+            "giant-stdout.sh",
+            "#!/bin/sh\nhead -c 1100000 /dev/zero | tr '\\0' 'a'\nsleep 30\n",
+            "example-giant-aaaaaaaa",
+            20,
+        );
+        let started = std::time::Instant::now();
+        let res = check_server(&reqwest::Client::new(), &server, |t| t.to_string()).await;
+        assert_eq!(res.state, McpServerCheckState::ProtocolError, "{res:?}");
+        assert!(started.elapsed() < Duration::from_secs(10), "cut by size, not by the timeout: {:?}", started.elapsed());
+    }
+
+    /// M4: a wrapper starts a background grandchild and hangs; once the check
+    /// times out, the whole process group is gone, grandchild included.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn stdio_check_stops_the_whole_process_group_on_timeout() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let pid_file = dir.path().join("grandchild.pid");
+        let server = stdio_server(
+            dir.path(),
+            "hang-grandchild.sh",
+            &format!("#!/bin/sh\nsleep 60 &\necho $! > \"{}\"\nsleep 60\n", pid_file.display()),
+            "example-hang-aaaaaaaa",
+            1,
+        );
+        let res = check_server(&reqwest::Client::new(), &server, |t| t.to_string()).await;
+        assert_eq!(res.state, McpServerCheckState::Unreachable, "{res:?}");
+
+        let grandchild_pid: i32 = std::fs::read_to_string(&pid_file)
+            .expect("grandchild pid written")
+            .trim()
+            .parse()
+            .expect("numeric pid");
+        // Give the kernel a brief moment to reap the killed grandchild.
+        let mut alive = true;
+        for _ in 0..20 {
+            // SAFETY: signal 0 probes whether the grandchild pid still exists.
+            let rc = unsafe { libc::kill(grandchild_pid as libc::pid_t, 0) };
+            if rc != 0 {
+                alive = false;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        if alive {
+            // Clean up before failing so the test never leaves an orphan.
+            // SAFETY: the pid this test's own script wrote.
+            unsafe { libc::kill(grandchild_pid as libc::pid_t, libc::SIGKILL) };
+        }
+        assert!(!alive, "grandchild pid {grandchild_pid} must be terminated with its process group");
     }
 }

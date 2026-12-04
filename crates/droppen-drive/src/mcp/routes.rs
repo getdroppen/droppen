@@ -3,15 +3,28 @@
 //!
 //! Security properties enforced here:
 //! * **No credential echo**: `GET /api/mcp-servers` and `PUT /api/mcp-servers/{id}`
-//!   return [`McpServerInfo`] containing `headerNames` / `envNames` only.
+//!   return [`McpServerInfo`] containing `headerNames`, `envNames`, and
+//!   query-masked URLs (`?key=[redacted]`) only. Devices on the cloud bridge
+//!   receive `argsCount` instead of raw `args`.
 //! * **Primary credentials only**: session notify tokens (`rhn1`), agent-bus
 //!   tokens (`rha1`), MCP proxy tokens (`rhm1`), bridged plugin frames
 //!   (`X-Rh-Plugin`), and `cloud:agent-sync` are refused with `403`. In
 //!   `droppen-agent::bridge::ROUTES`, mutations and checks are classified
 //!   `Posture` (admin device + 12 h fresh view) and list is `Use`.
-//! * **Audit logging without secrets**: every create, update, and delete writes
-//!   a row to `agent_audit_log` in `instance_db` containing metadata only
-//!   (never header values, env values, URL query strings, or raw args).
+//!   *Note on open mode (`auth.enabled = false`)*: as with `/api/acp/agents`,
+//!   open mode disables authentication for unauthenticated loopback callers,
+//!   meaning any local process can configure/check `stdio` MCP servers (scoped
+//!   token `403` refusals are advisory in open mode).
+//! * **HTTP check networking**: `POST /api/mcp-servers/{id}/check` allows
+//!   loopback and private network endpoints (so self-hosted MCP servers work;
+//!   only primary credentials / `Posture` can invoke it). Plain `http://` to a
+//!   non-loopback host sends `Authorization` headers in cleartext.
+//! * **Audit logging without secrets**: every create, update, delete, and check
+//!   writes a row to `agent_audit_log` in `instance_db` (`mcp_server_create`,
+//!   `mcp_server_update`, `mcp_server_delete`, `mcp_server_check`) containing
+//!   metadata only (never header values, env values, URL query strings, raw
+//!   args, or error text). These entries share `agent_audit_log`'s retention
+//!   policy (10,000 rows / 30 days).
 
 use std::sync::Arc;
 
@@ -34,7 +47,8 @@ use crate::Drive;
 
 use super::check::check_server;
 use super::store::{
-    sanitize_url_for_log, McpServer, McpServerCheck, McpServerInfo, McpServerList, McpServerUpdate, McpTransport,
+    sanitize_url_for_log, McpServer, McpServerCheck, McpServerCheckState, McpServerInfo, McpServerList,
+    McpServerUpdate, McpTransport, StoreError,
 };
 
 /// State slice used by `/api/mcp-servers*` routes.
@@ -127,6 +141,14 @@ impl McpCaller {
         Ok(())
     }
 
+    /// Whether the caller arrived over the cloud bridge (`cloud:<device>`),
+    /// which accesses `GET /api/mcp-servers` under the `Use` route class.
+    fn is_cloud(&self) -> bool {
+        self.identity
+            .as_ref()
+            .is_some_and(|id| id.username.starts_with("cloud:"))
+    }
+
     /// Audit attribution string for `agent_audit_log.caller_ref`.
     fn audit_ref(&self) -> String {
         match &self.identity {
@@ -212,13 +234,65 @@ fn record_mcp_audit(drive: &Drive, caller: &McpCaller, action: &str, server: &Mc
     );
 }
 
+/// Write a secret-free audit record for an active connectivity check
+/// (`mcp_server_check`), recording only `id`, `transport`, and outcome `state`
+/// (shared `agent_audit_log` retention: 10,000 rows / 30 days).
+fn record_mcp_check_audit(drive: &Drive, caller: &McpCaller, server: &McpServer, check: &McpServerCheck) {
+    let caller_ref = caller.audit_ref();
+    let target_ref = format!("mcp/{}", server.id);
+    let state = check_state_str(check.state);
+    let summary = format!(
+        "mcp_server_check {} MCP server {} (state={state})",
+        server.transport.as_str(),
+        server.id
+    );
+    let canonical = format!(
+        "action=mcp_server_check\nid={}\ntransport={}\nstate={state}",
+        server.id,
+        server.transport.as_str()
+    );
+    let digest = sha256_hex(canonical.as_bytes());
+    let created_ms = now_ms();
+    droppen_instance::db::at(drive.paths.instance_db()).record_agent_audit(&NewAgentAudit {
+        created_ms,
+        caller_ref: &caller_ref,
+        action: "mcp_server_check",
+        target_ref: Some(&target_ref),
+        request_id: None,
+        summary: &summary,
+        reason: None,
+        content_sha256: &digest,
+    });
+    tracing::info!(
+        caller = %caller_ref,
+        action = "mcp_server_check",
+        server_id = %server.id,
+        transport = server.transport.as_str(),
+        state = state,
+        sha256 = %digest,
+        "mcp: check audit"
+    );
+}
+
+fn check_state_str(state: McpServerCheckState) -> &'static str {
+    match state {
+        McpServerCheckState::Ready => "ready",
+        McpServerCheckState::AuthError => "auth_error",
+        McpServerCheckState::Unreachable => "unreachable",
+        McpServerCheckState::ProtocolError => "protocol_error",
+        McpServerCheckState::Failed => "failed",
+    }
+}
+
 /// List extra MCP servers configured for this instance. Returns header and
-/// environment variable names only — never values — and omits `lastCheck.error`.
+/// environment variable names and query-masked URLs only — never credential
+/// values — and omits `lastCheck.error`. A device reaching this over the cloud
+/// bridge (a `Use` route there) receives `argsCount` without the raw `args`.
 #[api(
     id = "mcp_servers",
     group = "mcp",
     summary = "List extra MCP servers",
-    responses(200 = "Configured extra MCP servers for this instance (header and env names only, never values)"),
+    responses(200 = "Configured extra MCP servers for this instance (header/env names and query-masked URLs only, never values)"),
     errors(403 = "Scoped session or agent token refused")
 )]
 pub async fn list_mcp_servers(
@@ -234,31 +308,46 @@ pub async fn list_mcp_servers(
             },
         ));
     }
+    let is_cloud = caller.is_cloud();
     let servers = state
         .drive
         .mcp
         .store()
         .list()
         .iter()
-        .map(McpServer::info)
+        .map(|server| {
+            if is_cloud {
+                server.info_for_use()
+            } else {
+                server.info()
+            }
+        })
         .collect();
     Ok(Json(McpServerList { servers }))
 }
 
 /// Create or patch an extra MCP server for this instance.
 ///
-/// Header and environment values are write-only and never echoed back.
-/// Configuring `stdio` or `http` MCP servers requires a primary user
-/// credential (session and agent tokens receive `403`), and every mutation is
-/// recorded in the instance audit log without credentials.
+/// Header values, environment values, and URL query values are write-only and
+/// never echoed back (URL query values are masked in responses). Explicit
+/// `null` on `url`, `headers`, or `env` returns `400`. Configuring `stdio` or
+/// `http` MCP servers requires a primary user credential (session and agent
+/// tokens receive `403`). In open mode (`auth.enabled = false`) any
+/// unauthenticated loopback caller passes, as on `/api/acp/agents`: a local
+/// process can then set up a `stdio` server, which runs a command of its
+/// choosing as this server's user. A plain `http://` URL to a host other than
+/// loopback sends the configured headers in cleartext. Every mutation is
+/// recorded in `agent_audit_log` without credentials (retention shared with
+/// the agent bus audit: 10,000 rows or 30 days).
 #[api(
     id = "put_mcp_server",
     group = "mcp",
     summary = "Add or update an extra MCP server",
-    responses(200 = "The MCP server as now configured (header and env names only, never values)"),
+    responses(200 = "The MCP server as now configured (header/env names and query-masked URL only, never values)"),
     errors(
-        400 = "Invalid id, transport, URL, headers, command, arguments, environment block, or timeout",
-        403 = "Primary user credential required (session and agent tokens are refused)"
+        400 = "Invalid id, transport, URL, headers, command, arguments, environment block, explicit null on credential fields, or timeout",
+        403 = "Primary user credential required (session and agent tokens are refused)",
+        409 = "Stored row uses an unrecognized format and cannot be safely overwritten"
     )
 )]
 pub async fn put_mcp_server(
@@ -268,12 +357,12 @@ pub async fn put_mcp_server(
     ApiJson(body): ApiJson<McpServerUpdate>,
 ) -> Result<Json<McpServerInfo>, ApiError> {
     caller.require_primary(&state.drive.auth)?;
-    let (saved, created) = state
-        .drive
-        .mcp
-        .store()
-        .upsert(&id, &body)
-        .map_err(ApiError::bad_request)?;
+    let (saved, created) = state.drive.mcp.store().upsert(&id, &body).map_err(|err| match err {
+        StoreError::Invalid(msg) => ApiError::bad_request(msg),
+        StoreError::Conflict(msg) => ApiError::conflict(msg),
+        StoreError::Internal(msg) => ApiError::internal(msg),
+    })?;
+    let _ = state.drive.mcp.refresh_secrets();
     let action = if created { "mcp_server_create" } else { "mcp_server_update" };
     record_mcp_audit(&state.drive, &caller, action, &saved);
     Ok(Json(saved.info()))
@@ -303,12 +392,22 @@ pub async fn delete_mcp_server(
         .remove(&id)
         .map_err(ApiError::internal)?
         .ok_or_else(|| ApiError::not_found("no such MCP server"))?;
+    let _ = state.drive.mcp.refresh_secrets();
     record_mcp_audit(&state.drive, &caller, "mcp_server_delete", &removed);
     Ok(Json(SendResult { accepted: true }))
 }
 
 /// Run an active read-only connectivity check (`initialize` + `tools/list`)
 /// against a configured extra MCP server and record the redacted result.
+///
+/// A `stdio` check runs the configured command as this server's user, for at
+/// most 30 seconds, and stops its whole process group afterwards. HTTP checks
+/// reach loopback and private hosts too, so self-hosted servers work (only a
+/// primary credential or a `Posture` device may call this route); plain
+/// `http://` to a host other than loopback sends the configured headers in
+/// cleartext. Records a secret-free `mcp_server_check` audit entry (id,
+/// transport and state only; retention shared with the agent bus audit:
+/// 10,000 rows or 30 days).
 #[api(
     id = "check_mcp_server",
     group = "mcp",
@@ -331,10 +430,11 @@ pub async fn check_mcp_server(
         .ok_or_else(|| ApiError::not_found("no such MCP server"))?;
     let host = state.drive.injections.host.clone();
     let extra_secrets = server.secret_values();
-    let redact = |text: &str| {
+    let redact = move |text: &str| {
         // Scrub the snapshot of secrets sent during this check first (longest
-        // first, including bare bearer tokens), then pass through `host.redact`
-        // for all other instance MCP/account credentials and `sk-…` patterns.
+        // first, including bare bearer tokens and raw/decoded query values),
+        // then pass through `host.redact` for all other instance MCP/account
+        // credentials and `sk-…` patterns.
         let variants: Vec<&str> = extra_secrets
             .iter()
             .flat_map(|value| droppen_base::process_env::credential_variants(value))
@@ -344,6 +444,7 @@ pub async fn check_mcp_server(
     };
     let result = check_server(state.drive.mcp.http(), &server, redact).await;
     store.record_check(&server, &result);
+    record_mcp_check_audit(&state.drive, &caller, &server, &result);
     Ok(Json(result))
 }
 
@@ -525,5 +626,114 @@ mod tests {
         };
         assert_eq!(anon.require_primary(&guarded).unwrap_err().status(), StatusCode::FORBIDDEN);
         assert!(anon.require_primary(&open).is_ok());
+    }
+
+    /// Direct handler-level defense-in-depth test (bypassing `droppen_auth::guard`):
+    /// every mutation/check handler refuses scoped grants, scoped bearers,
+    /// plugins, `cloud:agent-sync`, and missing identity with `403`, and
+    /// `list_mcp_servers` strips `args` (keeping `argsCount`) for `cloud:` callers.
+    #[tokio::test]
+    async fn handlers_enforce_primary_credentials_directly_without_guard_and_filter_use_args() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (_paths, drive) = crate::fake::drive(dir.path());
+        let state = McpState { drive: drive.clone() };
+
+        let primary = McpCaller {
+            identity: Some(AuthIdentity {
+                username: "ada".into(),
+                token_sha256: Some("tok".into()),
+            }),
+            has_scoped_grant: false,
+            has_plugin_caller: false,
+            has_scoped_bearer: false,
+        };
+        let scoped = McpCaller {
+            identity: None,
+            has_scoped_grant: true,
+            has_plugin_caller: false,
+            has_scoped_bearer: false,
+        };
+        let cloud_use = McpCaller {
+            identity: Some(AuthIdentity {
+                username: "cloud:dev-1".into(),
+                token_sha256: None,
+            }),
+            has_scoped_grant: false,
+            has_plugin_caller: false,
+            has_scoped_bearer: false,
+        };
+        let agent_sync = McpCaller {
+            identity: Some(AuthIdentity {
+                username: "cloud:agent-sync".into(),
+                token_sha256: None,
+            }),
+            has_scoped_grant: false,
+            has_plugin_caller: false,
+            has_scoped_bearer: false,
+        };
+
+        // Primary creates a stdio server with args.
+        let body = McpServerUpdate {
+            transport: Some(McpTransport::Stdio).into(),
+            command: Some("example-bin".into()).into(),
+            args: Some(vec!["--token".into(), "example-arg-aaaaaaaa".into()]).into(),
+            ..Default::default()
+        };
+        let created = put_mcp_server(
+            State(state.clone()),
+            primary.clone(),
+            ApiPath("example-stdio".into()),
+            ApiJson(body.clone()),
+        )
+        .await
+        .expect("primary put ok")
+        .0;
+        assert_eq!(created.args.0.as_ref().map(Vec::len), Some(2));
+        assert_eq!(created.args_count.0, Some(2));
+
+        // Scoped caller directly invoking EVERY handler gets 403 even without guard.
+        assert_eq!(
+            list_mcp_servers(State(state.clone()), scoped.clone()).await.unwrap_err().status(),
+            StatusCode::FORBIDDEN
+        );
+        for bad in [scoped.clone(), agent_sync.clone()] {
+            assert_eq!(
+                put_mcp_server(State(state.clone()), bad.clone(), ApiPath("example-stdio".into()), ApiJson(body.clone()))
+                    .await
+                    .unwrap_err()
+                    .status(),
+                StatusCode::FORBIDDEN
+            );
+            assert_eq!(
+                delete_mcp_server(State(state.clone()), bad.clone(), ApiPath("example-stdio".into()))
+                    .await
+                    .unwrap_err()
+                    .status(),
+                StatusCode::FORBIDDEN
+            );
+            assert_eq!(
+                check_mcp_server(State(state.clone()), bad.clone(), ApiPath("example-stdio".into()))
+                    .await
+                    .unwrap_err()
+                    .status(),
+                StatusCode::FORBIDDEN
+            );
+            assert_eq!(
+                last_mcp_server_check(State(state.clone()), bad, ApiPath("example-stdio".into()))
+                    .await
+                    .unwrap_err()
+                    .status(),
+                StatusCode::FORBIDDEN
+            );
+        }
+
+        // Primary list keeps args + argsCount; Use-class cloud caller gets argsCount only (args omitted).
+        let primary_list = list_mcp_servers(State(state.clone()), primary).await.expect("primary list").0;
+        assert_eq!(primary_list.servers[0].args.0.as_ref().map(Vec::len), Some(2));
+        assert_eq!(primary_list.servers[0].args_count.0, Some(2));
+
+        let cloud_list = list_mcp_servers(State(state), cloud_use).await.expect("cloud list").0;
+        assert_eq!(cloud_list.servers[0].args.0, None, "cloud Use device must not receive raw args");
+        assert_eq!(cloud_list.servers[0].args_count.0, Some(2));
     }
 }

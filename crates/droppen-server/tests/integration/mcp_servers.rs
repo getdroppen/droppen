@@ -73,6 +73,9 @@ async fn crud_patch_never_echoes_credentials_and_writes_secret_free_audit_log() 
     let http_secret = "example-mcp-aaaaaaaa";
     let http_api_key = "example-key-bbbbbbbb";
     let url_query_secret = "example-qry-cccccccc";
+    // A percent-encoded query value: neither its encoded nor decoded form may echo.
+    let encoded_query_secret = "example%2Fsig%2Fhhhhhhhh";
+    let decoded_query_secret = "example/sig/hhhhhhhh";
     let stdio_secret = "example-env-dddddddd";
 
     // Create HTTP MCP server.
@@ -84,7 +87,7 @@ async fn crud_patch_never_echoes_credentials_and_writes_secret_free_audit_log() 
         Some(&json!({
             "name": "Example Memory",
             "transport": "http",
-            "url": format!("https://mcp.example.test/v1/mcp?api_key={url_query_secret}"),
+            "url": format!("https://mcp.example.test/v1/mcp?api_key={url_query_secret}&sig={encoded_query_secret}"),
             "headers": [
                 { "name": "Authorization", "value": format!("Bearer {http_secret}") },
                 { "name": "X-Api-Key", "value": http_api_key }
@@ -97,13 +100,28 @@ async fn crud_patch_never_echoes_credentials_and_writes_secret_free_audit_log() 
     assert_eq!(status, 200, "{body}");
     assert!(!body.contains(http_secret), "PUT response leaked Authorization value: {body}");
     assert!(!body.contains(http_api_key), "PUT response leaked X-Api-Key value: {body}");
+    assert!(!body.contains(url_query_secret), "PUT response leaked URL query secret: {body}");
+    assert!(!body.contains(encoded_query_secret), "PUT response leaked encoded query secret: {body}");
+    assert!(!body.contains(decoded_query_secret), "PUT response leaked decoded query secret: {body}");
     let created_http: Value = serde_json::from_str(&body).expect("json");
     assert_eq!(created_http["id"], "example-memory");
     assert_eq!(created_http["enabled"], true);
     assert_eq!(created_http["transport"], "http");
+    assert_eq!(
+        created_http["url"],
+        "https://mcp.example.test/v1/mcp?api_key=[redacted]&sig=[redacted]",
+        "PUT response must mask URL query values while keeping param names"
+    );
     assert_eq!(created_http["headerNames"], json!(["Authorization", "X-Api-Key"]));
     assert_eq!(created_http["envNames"], json!([]));
     assert_eq!(created_http["timeoutSecs"], 45);
+
+    // Explicit `null` on credential patch fields (`headers`, `url`, `env`) returns 400 (never silently keeps old value).
+    for null_patch in [json!({ "headers": null }), json!({ "url": null }), json!({ "env": null })] {
+        let (status, err_body) =
+            req_with_token(&server, "PUT", "/api/mcp-servers/example-memory", &token, Some(&null_patch)).await;
+        assert_eq!(status, 400, "explicit null {null_patch} must return 400: {err_body}");
+    }
 
     // Patch semantics: toggle enabled without resending headers -> headers survive.
     let (status, body) = req_with_token(
@@ -139,6 +157,8 @@ async fn crud_patch_never_echoes_credentials_and_writes_secret_free_audit_log() 
     assert!(!body.contains(stdio_secret), "PUT response leaked stdio env value: {body}");
     let created_stdio: Value = serde_json::from_str(&body).expect("json");
     assert_eq!(created_stdio["transport"], "stdio");
+    assert_eq!(created_stdio["args"], json!(["--stdio"]));
+    assert_eq!(created_stdio["argsCount"], 1);
     assert_eq!(created_stdio["envNames"], json!(["EXAMPLE_TOKEN", "MODE"]));
     assert_eq!(created_stdio["headerNames"], json!([]));
 
@@ -153,14 +173,32 @@ async fn crud_patch_never_echoes_credentials_and_writes_secret_free_audit_log() 
     .await;
     assert_eq!(status, 400);
 
-    // List never echoes header or env values.
+    // List never echoes header, env, or URL query values.
     let (status, body) = req_with_token(&server, "GET", "/api/mcp-servers", &token, None).await;
     assert_eq!(status, 200, "{body}");
     assert!(!body.contains(http_secret), "GET list leaked http secret: {body}");
     assert!(!body.contains(http_api_key), "GET list leaked api key: {body}");
+    assert!(!body.contains(url_query_secret), "GET list leaked URL query secret: {body}");
+    assert!(!body.contains(encoded_query_secret), "GET list leaked encoded query secret: {body}");
+    assert!(!body.contains(decoded_query_secret), "GET list leaked decoded query secret: {body}");
     assert!(!body.contains(stdio_secret), "GET list leaked stdio secret: {body}");
     let list: Value = serde_json::from_str(&body).expect("json");
     assert_eq!(list["servers"].as_array().expect("servers").len(), 2);
+
+    // Unparseable future row returns 409 Conflict instead of being overwritten.
+    let db = droppen_instance::db::at(server.paths.instance_db());
+    db.put_mcp_server_row("future-mcp", r#"{"transport":"future","url":"https://mcp.example.test"}"#)
+        .expect("seed future row");
+    let (status, body) = req_with_token(
+        &server,
+        "PUT",
+        "/api/mcp-servers/future-mcp",
+        &token,
+        Some(&json!({ "transport": "http", "url": "https://mcp.example.test/mcp" })),
+    )
+    .await;
+    assert_eq!(status, 409, "unparseable row must return 409 Conflict: {body}");
+    db.delete_mcp_server_row("future-mcp").expect("cleanup future row");
 
     // Delete both servers; deleting twice returns 404.
     let (status, _) = req_with_token(&server, "DELETE", "/api/mcp-servers/example-memory", &token, None).await;
@@ -188,7 +226,7 @@ async fn crud_patch_never_echoes_credentials_and_writes_secret_free_audit_log() 
             "{} {} {:?} {} {:?} {}",
             entry.caller_ref, entry.action, entry.target_ref, entry.summary, entry.reason, entry.content_sha256
         );
-        for secret in [http_secret, http_api_key, url_query_secret, stdio_secret] {
+        for secret in [http_secret, http_api_key, url_query_secret, encoded_query_secret, decoded_query_secret, stdio_secret] {
             assert!(!combined.contains(secret), "audit row leaked secret: {combined}");
         }
     }
@@ -384,6 +422,23 @@ async fn check_routes_classify_outcomes_and_redact_reflected_credentials() {
     let check_json: Value = serde_json::from_str(&check_body).expect("json");
     assert!(check_json["error"].as_str().expect("error").contains("[redacted]"));
 
+    // An unreachable endpoint whose URL carries a percent-encoded query
+    // credential: the connection error names neither form of it.
+    let encoded = "example%2Fdead%2Fiiiiiiii";
+    let (status, body) = server
+        .json(
+            "PUT",
+            "/api/mcp-servers/example-dead",
+            &json!({ "transport": "http", "url": format!("http://127.0.0.1:1/mcp?api_key={encoded}") }),
+        )
+        .await;
+    assert_eq!(status, 200, "{body}");
+    let (status, body) = server.request("POST", "/api/mcp-servers/example-dead/check", &[], &[]).await;
+    assert_eq!(status, 200, "{body}");
+    let dead: Value = serde_json::from_str(&body).expect("json");
+    assert_eq!(dead["state"], "unreachable", "{body}");
+    assert!(!body.contains(encoded) && !body.contains("example/dead/iiiiiiii"), "check leaked the query credential: {body}");
+
     // Stdio check redacts env secret echoed on stderr.
     #[cfg(unix)]
     {
@@ -411,6 +466,19 @@ async fn check_routes_classify_outcomes_and_redact_reflected_credentials() {
         let stdio_res: Value = serde_json::from_str(&body).expect("json");
         assert_eq!(stdio_res["state"], "failed");
         assert!(stdio_res["error"].as_str().expect("error").contains("[redacted]"), "{body}");
+
+        // L4: check calls write `mcp_server_check` audit entries with id/transport/state only (zero secrets).
+        let db = droppen_instance::db::at(server.paths.instance_db());
+        let check_audits: Vec<_> = db
+            .list_agent_audit(None, 50)
+            .into_iter()
+            .filter(|e| e.action == "mcp_server_check")
+            .collect();
+        assert!(check_audits.len() >= 3, "expected >=3 check audit entries: {check_audits:?}");
+        for entry in &check_audits {
+            assert!(!entry.summary.contains(http_secret), "check audit leaked http secret: {}", entry.summary);
+            assert!(!entry.summary.contains(stdio_secret), "check audit leaked stdio secret: {}", entry.summary);
+        }
     }
 
     mcp_task.abort();
