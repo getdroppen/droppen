@@ -25,6 +25,11 @@
 //!   values are); it belongs in a header.
 //! * Diagnostics are redacted before they are clipped, so a bound never cuts
 //!   a value into an unrecognizable piece (HTTP error snippets, stderr tails).
+//! * A stderr line longer than 16 KiB is redacted in pieces cut at whitespace;
+//!   a value with whitespace in it (a passphrase) that such a cut falls inside
+//!   is not recognized, and its halves can be shown. A run of more than
+//!   16 KiB without whitespace is left out with the rest of its line, so a
+//!   value that starts inside it is not shown at all.
 //! * If reading `instance_db` fails, [`McpServers`] keeps the last secret set
 //!   it read; a row this binary cannot parse still contributes its header,
 //!   env and URL query values, and is refused (`409`) rather than overwritten.

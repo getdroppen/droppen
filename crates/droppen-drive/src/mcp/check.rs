@@ -768,9 +768,12 @@ impl Drop for GroupGuard {
 /// values, env values and URLs are single-line), and neither does a `sk-…`
 /// key the pattern layer catches, so each is redacted whole. A single line
 /// longer than [`STDERR_REDACT_WINDOW`] is settled at its last whitespace; a
-/// run that long with no whitespace in it is left out whole, the rest of it up
-/// to its next whitespace or newline included, and [`LONG_RUN_OMITTED`] said
-/// in its place, so no piece of a value in it is kept.
+/// run that long with no whitespace in it is left out whole, the rest of its
+/// line included, and [`LONG_RUN_OMITTED`] said in its place, so no piece of a
+/// value in it is kept: not even of one with spaces in it (a passphrase) that
+/// starts in the run and goes on past it. Settling at a whitespace can still
+/// cut such a value in two, each half redacted on its own; that boundary is
+/// in the module docs.
 struct StderrTail {
     redact: Arc<dyn Fn(&str) -> String + Send + Sync>,
     /// Redacted text, trimmed to [`MAX_STDERR_BYTES`] after each settle.
@@ -779,7 +782,7 @@ struct StderrTail {
     pending: Vec<u8>,
     /// Index of the last newline in `pending`, if any.
     last_newline: Option<usize>,
-    /// Dropping the rest of a run too long to keep, up to its next whitespace.
+    /// Dropping the rest of a line whose run was too long to keep.
     skipping: bool,
 }
 
@@ -799,7 +802,7 @@ impl StderrTail {
 
     fn push(&mut self, bytes: &[u8]) {
         let bytes = if self.skipping {
-            match bytes.iter().position(u8::is_ascii_whitespace) {
+            match bytes.iter().position(|&b| b == b'\n') {
                 Some(at) => {
                     self.skipping = false;
                     &bytes[at..]
@@ -1387,6 +1390,27 @@ done
                 assert!(!shows_piece_of(&out, &unknown[7..], 10), "{case}: {out}");
                 assert!(out.contains(LONG_RUN_OMITTED), "{case}: says what it left out");
                 assert!(out.ends_with(&"y".repeat(300)), "{case}: the next line is kept");
+            }
+        }
+
+        // r3 L2: a value with spaces in it (a passphrase) right after such a
+        // run: no word of it survives, the rest of the line goes with the run.
+        // (The run outgrows the window before the value arrives; a cut that
+        // falls inside the value is the documented boundary.)
+        let phrase = "example-phrase wordAAAA1 wordBBBB2 wordCCCC3 wordDDDD4";
+        for chunk in [1usize, 7, 256] {
+            for lead in [STDERR_REDACT_WINDOW + 300, STDERR_REDACT_WINDOW + 2000] {
+                let mut tail = StderrTail::new(redactor(&[phrase]));
+                let line = format!("{}{phrase} and more\n{}", "b".repeat(lead), "y".repeat(300));
+                for piece in line.as_bytes().chunks(chunk) {
+                    tail.push(piece);
+                }
+                let out = tail.finish();
+                let case = format!("chunk={chunk} lead={lead}");
+                for word in phrase.split(' ') {
+                    assert!(!out.contains(word), "{case}: {word} kept: {out}");
+                }
+                assert!(out.contains(LONG_RUN_OMITTED) && out.ends_with(&"y".repeat(300)), "{case}: {out}");
             }
         }
 

@@ -778,9 +778,10 @@ fn is_masked_query_value(value: &str) -> bool {
 /// `raw` with each query value [`mask_url_query`] masked put back from
 /// `stored`, so a client that saves the URL it was shown keeps the
 /// credential rather than replacing it with the mask. A masked `name=` takes
-/// the saved value of the same occurrence of `name`; a masked bare token, the
-/// saved bare token in the same position. A mask with no saved value to stand
-/// for is refused: the client cannot have seen one.
+/// the saved value of the same occurrence of `name` (counting every `name=`,
+/// masked or not); a masked bare token, the saved bare token in the same
+/// position among the bare ones. A mask with no saved value to stand for is
+/// refused: the client cannot have seen one.
 fn unmask_url_query(raw: &str, stored: &str) -> Result<String, String> {
     let raw = raw.trim();
     let (main, fragment) = match raw.split_once('#') {
@@ -811,22 +812,37 @@ fn unmask_url_query(raw: &str, stored: &str) -> Result<String, String> {
         }
     }
     let missing = || "the URL has a masked query value ([redacted]) with no saved value to keep; enter the value itself".to_string();
-    let mut named_seen: HashMap<String, usize> = HashMap::new();
+    // Occurrences are counted over every segment, masked or typed in, so the
+    // second `name=` takes the second saved value whatever the first holds.
+    let mut named_seen: HashMap<&str, usize> = HashMap::new();
     let mut bare_seen = 0;
     let mut segments = Vec::new();
     for segment in query.split('&') {
-        if let Some(name) = masked_name(segment) {
-            let seen = named_seen.entry(name.clone()).or_default();
-            let value = saved_named.get(name.as_str()).and_then(|values| values.get(*seen)).ok_or_else(missing)?;
-            *seen += 1;
-            segments.push(format!("{name}={value}"));
-        } else if masked_bare(segment) {
-            let saved = saved_bare.get(bare_seen).ok_or_else(missing)?;
-            bare_seen += 1;
-            segments.push((*saved).to_string());
-        } else {
+        if segment.is_empty() {
             segments.push(segment.to_string());
+            continue;
         }
+        match segment.split_once('=') {
+            Some((name, _)) if !name.is_empty() => {
+                let seen = named_seen.entry(name).or_default();
+                let at = *seen;
+                *seen += 1;
+                if masked_name(segment).is_some() {
+                    let value = saved_named.get(name).and_then(|values| values.get(at)).ok_or_else(missing)?;
+                    segments.push(format!("{name}={value}"));
+                    continue;
+                }
+            }
+            _ => {
+                let at = bare_seen;
+                bare_seen += 1;
+                if masked_bare(segment) {
+                    segments.push(saved_bare.get(at).ok_or_else(missing)?.to_string());
+                    continue;
+                }
+            }
+        }
+        segments.push(segment.to_string());
     }
     let mut url = format!("{before}?{}", segments.join("&"));
     if let Some(fragment) = fragment {
@@ -1571,6 +1587,25 @@ mod tests {
         assert_eq!(
             store.get("example-http").expect("server").url,
             "https://mcp.example.test/mcp?api_key=example-q-11111111&v=3&api_key=example-q-44444444&example-bare-33333333#top"
+        );
+
+        // r3 L1: the first of two typed in, the second still masked: the second
+        // keeps the second saved value, for a name and for bare tokens.
+        store
+            .upsert(
+                "example-dup",
+                &http_create("https://mcp.example.test/mcp?k=example-k-aaaaaaaa&k=example-k-bbbbbbbb&example-bare-cccccccc&example-bare-dddddddd", vec![]),
+            )
+            .expect("create dup");
+        store
+            .upsert(
+                "example-dup",
+                &update("https://mcp.example.test/mcp?k=example-k-xxxxxxxx&k=[redacted]&example-bare-yyyyyyyy&[redacted]"),
+            )
+            .expect("first typed in");
+        assert_eq!(
+            store.get("example-dup").expect("server").url,
+            "https://mcp.example.test/mcp?k=example-k-xxxxxxxx&k=example-k-bbbbbbbb&example-bare-yyyyyyyy&example-bare-dddddddd"
         );
 
         // A mask for a parameter, occurrence or bare token that has no saved
