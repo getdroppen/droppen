@@ -1304,9 +1304,14 @@ mod tests {
         let junk = call(&one, 1, "junk", json!({})).await;
         assert_eq!(junk.len(), 1, "{junk:?}");
         assert_eq!(junk[0]["result"]["content"][0]["text"], "after the junk");
-        let smuggled = call(&one, 2, "smuggle", json!({"size": MAX_PROXY_RESPONSE_BYTES + 1})).await;
-        assert_eq!(smuggled.len(), 1);
-        assert_eq!(smuggled[0]["result"]["content"][0]["text"], "genuine");
+        // The message right past the bound (a line not drained at all would
+        // give it away), and right past the first block it is drained by (one
+        // drained by a block alone would).
+        for (id, size) in [(2, MAX_PROXY_RESPONSE_BYTES + 1), (3, MAX_PROXY_RESPONSE_BYTES + 1 + 64 * 1024)] {
+            let smuggled = call(&one, id, "smuggle", json!({"size": size})).await;
+            assert_eq!(smuggled.len(), 1, "{size}");
+            assert_eq!(smuggled[0]["result"]["content"][0]["text"], "genuine", "{size}");
+        }
         hosts.stop(one.sid(), "test").await;
     }
 
