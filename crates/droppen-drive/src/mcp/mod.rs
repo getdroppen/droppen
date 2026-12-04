@@ -261,6 +261,20 @@ impl McpServers {
         &self.stdio
     }
 
+    /// Stop every process of the `stdio` servers now, the caller blocked a
+    /// few seconds at most: this server is on its way out, and nothing it
+    /// started for them is to outlive it. How many there were.
+    pub fn stop_hosted(&self) -> usize {
+        self.stdio.stop_all()
+    }
+
+    /// Stop what an earlier run of this server left of the processes of the
+    /// `stdio` servers, dying without stopping them: for the owner of the
+    /// instance, at its start, before it serves. How many process groups.
+    pub fn reclaim_hosted(&self) -> usize {
+        self.stdio.reclaim()
+    }
+
     /// Whether `caller`'s session was revoked after its token was issued.
     ///
     /// A database that cannot be read answers "not revoked" here, but the
