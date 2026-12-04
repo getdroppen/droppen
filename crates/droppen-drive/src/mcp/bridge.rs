@@ -36,14 +36,18 @@
 //!
 //! # Token renewal
 //!
-//! An `rhm1` token lives 24 hours and a session can live longer. Once three
-//! quarters of its token's lifetime are gone, the bridge trades it on
+//! An `rhm1` token lives 24 hours and a session can live longer. Once half
+//! of its token's lifetime is gone by the wall clock, the bridge trades it on
 //! `POST <url>/token` for a new one with the same scope and uses that from
-//! then on. A failed trade is tried again after a backoff (30 s, doubling, at
-//! most 10 min); a refused one (the session archived, the server gone, the
-//! token expired) is not, and the refusal an expired token then meets names
-//! why the renewal failed. The bridge says so on stderr too, without the
-//! token. Every token it has held is scrubbed from what it writes.
+//! then on. It sleeps a minute at most at a time and looks at the clock
+//! again, so a machine that slept through the time is noticed as it wakes.
+//! A failed trade is tried again after a backoff (30 s, doubling, at most
+//! 10 min); a refused one (the process ended, the server gone, the token
+//! expired) is not. A token that expired all the same (the machine slept
+//! past it) is replaced by Droppen, which starts the session's agent anew
+//! before its next turn; until then a call says so, and why the renewal
+//! failed. The bridge says so on stderr too, without the token. Every token
+//! it has held is scrubbed from what it writes.
 //!
 //! # Errors on `stdout`
 //!
@@ -102,6 +106,8 @@ const MAX_RECOVERY_BACKOFF: Duration = Duration::from_secs(30);
 const RENEW_RETRY: Duration = Duration::from_secs(30);
 /// The longest wait between token renewal attempts.
 const MAX_RENEW_RETRY: Duration = Duration::from_secs(600);
+/// The longest the bridge sleeps before it looks at the wall clock again.
+const CLOCK_STEP: Duration = Duration::from_secs(60);
 /// How long one token renewal may take.
 const RENEW_TIMEOUT: Duration = Duration::from_secs(30);
 /// The most of a renewal's answer read.
@@ -120,6 +126,11 @@ pub struct BridgeConfig {
     idle_timeout: Duration,
     recovery_backoff: Duration,
     renew_retry: Duration,
+    initialize_timeout: Duration,
+    /// The wall clock, Unix milliseconds.
+    clock: fn() -> u64,
+    /// The longest a wait for a renewal sleeps before it reads `clock` again.
+    clock_step: Duration,
 }
 
 impl std::fmt::Debug for BridgeConfig {
@@ -164,6 +175,9 @@ impl BridgeConfig {
             idle_timeout,
             recovery_backoff: RECOVERY_BACKOFF,
             renew_retry: RENEW_RETRY,
+            initialize_timeout: INITIALIZE_TIMEOUT,
+            clock: wall_clock,
+            clock_step: CLOCK_STEP,
         })
     }
 
@@ -284,7 +298,7 @@ impl<W: Write + Send + 'static> BridgeSession<W> {
             self.session_id.read().await.clone()
         };
         let patience = if is_initialize {
-            INITIALIZE_TIMEOUT.min(self.config.idle_timeout)
+            self.config.initialize_timeout.min(self.config.idle_timeout)
         } else {
             self.config.idle_timeout
         };
@@ -470,7 +484,7 @@ impl<W: Write + Send + 'static> BridgeSession<W> {
         };
         initialize["id"] = json!(REINITIALIZE_ID);
         let body = serde_json::to_vec(&initialize).map_err(|error| format!("cannot encode initialize: {error}"))?;
-        let patience = INITIALIZE_TIMEOUT.min(self.config.idle_timeout);
+        let patience = self.config.initialize_timeout.min(self.config.idle_timeout);
         let response = self.post(&body, None, patience).await?;
         if !response.status().is_success() {
             return Err(format!("HTTP {}", response.status().as_u16()));
@@ -746,8 +760,9 @@ impl<W: Write + Send + 'static> BridgeSession<W> {
             if let Some(code) = proxy_code {
                 let mut message = format!("Droppen refused this request for MCP server \"{name}\" ({code})");
                 if code == "mcp_proxy_token_expired" {
+                    message.push_str(": its token has expired; the session's next turn starts it anew with a new one");
                     if let Some(reason) = self.renewal_error.lock().ok().and_then(|error| error.clone()) {
-                        message.push_str(&format!("; renewing the token failed ({reason})"));
+                        message.push_str(&format!(" (renewing the token failed: {reason})"));
                     }
                 }
                 self.emit_errors(request_ids, -32005, &message);
@@ -930,19 +945,28 @@ pub async fn run() -> Result<(), String> {
 
 /// The bridge's HTTP client: no redirects, and never a proxy from the
 /// environment, since the only address it talks to is the loopback one.
-/// Renew `session`'s token whenever three quarters of its lifetime are gone,
-/// until a renewal is refused. A token whose lifetime cannot be read is never
-/// renewed.
+/// The wall clock, Unix milliseconds.
+fn wall_clock() -> u64 {
+    u64::try_from(droppen_base::time::now_ms()).unwrap_or(0)
+}
+
+/// Renew `session`'s token whenever half its lifetime is gone by the wall
+/// clock, until a renewal is refused. A token whose lifetime cannot be read
+/// is never renewed.
 async fn keep_token_fresh<W: Write + Send + 'static>(session: Arc<BridgeSession<W>>) {
     let mut failures: u32 = 0;
     loop {
         let Some((issued, expires)) = token_lifetime(&session.token()) else {
             return;
         };
-        let renew_at = issued.saturating_add((expires - issued) / 4 * 3);
-        let now = u64::try_from(droppen_base::time::now_ms()).unwrap_or(0);
-        if renew_at > now {
-            tokio::time::sleep(Duration::from_millis(renew_at - now)).await;
+        let renew_at = issued.saturating_add((expires - issued) / 2);
+        // A sleep does not count the time the machine slept; the clock does.
+        loop {
+            let now = (session.config.clock)();
+            if now >= renew_at {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(renew_at - now).min(session.config.clock_step)).await;
         }
         match session.renew_token().await {
             Ok(()) => failures = 0,
@@ -1573,6 +1597,7 @@ mod tests {
             agent_id: "example-agent",
             server_id: "example-memory",
             generation: "gen-1",
+            nonce: "nonce-1",
         };
         crate::mcp::mint_proxy_token_with_secret_at(b"test-secret-aaaaaaaaaaaaaaaaaaaa", "default", scope, now - age_ms, Duration::from_millis(ttl_ms))
             .expect("mint")
@@ -1723,7 +1748,75 @@ mod tests {
         let refused = answer_to(&out, 1).await;
         assert_eq!(refused["error"]["code"], -32005, "{refused}");
         let message = refused["error"]["message"].as_str().unwrap_or("");
-        assert!(message.contains("mcp_proxy_token_expired") && message.contains("renewing the token failed (HTTP 401 mcp_proxy_token_revoked)"), "{message}");
+        assert!(message.contains("mcp_proxy_token_expired") && message.contains("next turn"), "{message}");
+        assert!(message.contains("renewing the token failed: HTTP 401 mcp_proxy_token_revoked"), "{message}");
+        drop(tx);
+        tokio::time::timeout(Duration::from_secs(10), bridge).await.expect("ends").expect("joins").expect("bridge ok");
+    }
+
+    static FAKE_NOW: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+    fn fake_clock() -> u64 {
+        FAKE_NOW.load(Ordering::SeqCst)
+    }
+
+    /// r1 M2: the wait for a renewal reads the wall clock again at least once
+    /// a step, so a clock that jumps past the renewal time (a machine that
+    /// slept) renews at once rather than after the sleep it began with.
+    #[tokio::test]
+    async fn a_wall_clock_that_jumps_past_the_renewal_renews_at_once() {
+        let now = u64::try_from(droppen_base::time::now_ms()).expect("now");
+        FAKE_NOW.store(now, Ordering::SeqCst);
+        // An hour to live: renewed half an hour in, by the wall clock.
+        let first = proxy_token(0, 3_600_000);
+        let renewals = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let stub = Router::new().route(
+            "/api/mcp-proxy/example-memory/token",
+            any({
+                let renewals = Arc::clone(&renewals);
+                move || {
+                    renewals.fetch_add(1, Ordering::SeqCst);
+                    let token = proxy_token(0, 3_600_000);
+                    async move {
+                        Response::builder()
+                            .status(StatusCode::OK)
+                            .header("content-type", "application/json")
+                            .body(Body::from(json!({ "token": token }).to_string()))
+                            .unwrap()
+                    }
+                }
+            }),
+        );
+        let addr = spawn(stub).await;
+        let mut config = config_for(addr, &first);
+        config.clock = fake_clock;
+        config.clock_step = Duration::from_millis(20);
+        let (tx, _out, bridge) = start_bridge(config);
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert_eq!(renewals.load(Ordering::SeqCst), 0, "not before half its life");
+        FAKE_NOW.store(now + 31 * 60 * 1000, Ordering::SeqCst);
+        until("renewed after the clock jumped", || renewals.load(Ordering::SeqCst) >= 1).await;
+        drop(tx);
+        tokio::time::timeout(Duration::from_secs(10), bridge).await.expect("ends").expect("joins").expect("bridge ok");
+    }
+
+    /// r1 L8: an upstream that never answers `initialize` is given up on at
+    /// the initialize bound, not after the much longer idle one.
+    #[tokio::test]
+    async fn an_initialize_that_hangs_is_given_up_on_at_its_own_bound() {
+        let stub = Router::new().route("/api/mcp-proxy/example-memory", any(|| std::future::pending::<Response<Body>>()));
+        let addr = spawn(stub).await;
+        let mut config = config_for(addr, "rhm1.stub-token");
+        config.idle_timeout = Duration::from_secs(8);
+        config.initialize_timeout = Duration::from_millis(200);
+        let (tx, out, bridge) = start_bridge(config);
+        let started = std::time::Instant::now();
+        tx.send(Ok(line(r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26"}}"#)))
+            .await
+            .expect("send");
+        let failed = answer_to(&out, 1).await;
+        assert_eq!(failed["error"]["code"], -32004, "{failed}");
+        assert!(started.elapsed() < Duration::from_secs(4), "{:?}", started.elapsed());
         drop(tx);
         tokio::time::timeout(Duration::from_secs(10), bridge).await.expect("ends").expect("joins").expect("bridge ok");
     }

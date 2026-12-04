@@ -254,10 +254,11 @@ pub trait Run: Send + Sync {
 
     /// The extra MCP servers the sessions of `agents` (every agent when empty)
     /// are given have changed ([`crate::SpawnDecoration::extra_mcp_servers`]):
-    /// end the processes they run in, so each one's next message starts with
-    /// the servers as they are now. One with nothing to do is stopped now; one
-    /// with a turn running or messages waiting ends once they are done. Only a
-    /// provider that attaches extra MCP servers does anything.
+    /// give them the servers as they are now. A process with nothing to do is
+    /// stopped now, and the session's next message starts one; one with a
+    /// turn running or messages waiting is started anew between turns, its
+    /// session reloaded, and takes messages meanwhile. Only a provider that
+    /// attaches extra MCP servers does anything.
     fn renew_extra_mcp<'a>(&'a self, _gate: &'a SpawnGate, _agents: &'a [String]) -> BoxFuture<'a, ()> {
         Box::pin(std::future::ready(()))
     }

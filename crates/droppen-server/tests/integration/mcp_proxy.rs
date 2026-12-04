@@ -82,20 +82,32 @@ fn generation(server: &common::TestServer, id: &str) -> String {
     McpServerStore::of(&server.paths).get(id).expect("server configured").generation
 }
 
-fn scope<'a>(session_id: &'a str, server_id: &'a str, generation: &'a str) -> TokenScope<'a> {
+fn scope<'a>(session_id: &'a str, server_id: &'a str, generation: &'a str, nonce: &'a str) -> TokenScope<'a> {
     TokenScope {
         source: Source::Acp,
         session_id,
         agent_id: "example-agent",
         server_id,
         generation,
+        nonce,
     }
+}
+
+/// The nonce of a process of `session_id` on `server`, as one the server
+/// started holds: live for the rest of the test.
+fn process(server: &common::TestServer, session_id: &str) -> String {
+    static LEASES: std::sync::Mutex<Vec<droppen_drive::mcp::lease::Lease>> = std::sync::Mutex::new(Vec::new());
+    let lease = droppen_drive::mcp::lease::Lease::new(&server.paths, Source::Acp, session_id);
+    let nonce = lease.nonce().to_string();
+    LEASES.lock().unwrap().push(lease);
+    nonce
 }
 
 /// An `rhm1` token for `session_id` to reach server `id` as it is now.
 async fn mint(server: &common::TestServer, session_id: &str, id: &str) -> String {
     let generation = generation(server, id);
-    mint_proxy_token(&server.paths, DEFAULT_INSTANCE, scope(session_id, id, &generation))
+    let nonce = process(server, session_id);
+    mint_proxy_token(&server.paths, DEFAULT_INSTANCE, scope(session_id, id, &generation, &nonce))
         .await
         .expect("mint rhm1")
 }
@@ -147,10 +159,11 @@ async fn rhm1_proxy_rejects_forged_expired_wrong_scope_and_other_capabilities() 
     let secret = droppen_notify::notify::store::secret(&server.paths).await.expect("secret");
     let valid_rhm1 = mint(&server, "sess-1", "example-memory").await;
     let memory_generation = generation(&server, "example-memory");
+    let nonce = process(&server, "sess-1");
     let expired_rhm1 = mint_proxy_token_with_secret_at(
         &secret,
         DEFAULT_INSTANCE,
-        scope("sess-1", "example-memory", &memory_generation),
+        scope("sess-1", "example-memory", &memory_generation, &nonce),
         u64::try_from(now_ms()).unwrap_or(0).saturating_sub(120_000),
         Duration::from_secs(60),
     )
@@ -158,7 +171,7 @@ async fn rhm1_proxy_rejects_forged_expired_wrong_scope_and_other_capabilities() 
     let wrong_instance_rhm1 = mint_proxy_token_with_secret_at(
         &secret,
         "other-instance",
-        scope("sess-1", "example-memory", &memory_generation),
+        scope("sess-1", "example-memory", &memory_generation, &nonce),
         u64::try_from(now_ms()).unwrap_or(0),
         Duration::from_secs(60),
     )
@@ -285,7 +298,8 @@ async fn a_live_rhm1_is_renewed_and_an_expired_or_revoked_one_is_not() {
     let secret = droppen_notify::notify::store::secret(&server.paths).await.expect("secret");
     let generation = generation(&server, "example-memory");
     let now = u64::try_from(now_ms()).unwrap_or(0);
-    let live = mint_proxy_token_with_secret_at(&secret, DEFAULT_INSTANCE, scope("sess-1", "example-memory", &generation), now - 60_000, Duration::from_secs(3600))
+    let nonce = process(&server, "sess-1");
+    let live = mint_proxy_token_with_secret_at(&secret, DEFAULT_INSTANCE, scope("sess-1", "example-memory", &generation, &nonce), now - 60_000, Duration::from_secs(3600))
         .expect("live rhm1");
     let (status, body) = renew("/api/mcp-proxy/example-memory/token", live.clone()).await;
     assert_eq!(status, 200, "{body}");
@@ -301,7 +315,7 @@ async fn a_live_rhm1_is_renewed_and_an_expired_or_revoked_one_is_not() {
     let expired = mint_proxy_token_with_secret_at(
         &secret,
         DEFAULT_INSTANCE,
-        scope("sess-1", "example-memory", &generation),
+        scope("sess-1", "example-memory", &generation, &nonce),
         u64::try_from(now_ms()).unwrap_or(0).saturating_sub(120_000),
         Duration::from_secs(60),
     )

@@ -128,6 +128,9 @@ pub(super) struct Opened {
     /// The extra MCP servers it was not given, because they run a local
     /// command; the caller fills it in.
     pub(super) unsupported: Vec<String>,
+    /// What keeps the extra MCP servers' tokens good, for the process to hold
+    /// ([`droppen_provider::McpLease`]); the caller fills it in.
+    pub(super) lease: Option<std::sync::Arc<dyn droppen_provider::McpLease>>,
 }
 
 /// One agent's connection.
@@ -224,9 +227,12 @@ impl Conn {
 
     /// Initialize, then create or reopen the session, attaching the host's MCP
     /// servers and `extra`, the instance's own. An agent that will not open the
-    /// session with `extra` is asked again without the servers its refusal
-    /// names, or without any of them when it names none, so a failing extra
-    /// server never costs the session; [`Opened::dropped`] says which.
+    /// session with `extra` is asked again, at most twice, so a failing extra
+    /// server never costs the session; [`Opened::dropped`] says which it runs
+    /// without. A refusal about MCP that names some of them leaves those out,
+    /// then all; one about MCP that names none, or a try that takes too long,
+    /// leaves all out; any other is tried again as it was once, then without
+    /// any. Each try has [`super::START_TIMEOUT`] of its own.
     pub(super) async fn open(
         &mut self,
         id: Option<&str>,
@@ -237,31 +243,54 @@ impl Conn {
         let init = self.initialize().await?;
         let mut attempt = extra;
         let mut dropped: Vec<String> = Vec::new();
+        let mut tries = 0;
         loop {
+            tries += 1;
             let mut all = mcp_servers.clone();
             all.extend(attempt.iter().cloned());
-            let error = match self.open_with(&init, id, workdir, all).await {
-                Ok(mut opened) => {
+            let opening = self.open_with(&init, id, workdir, all);
+            let outcome = if attempt.is_empty() {
+                Some(opening.await)
+            } else {
+                tokio::time::timeout(super::START_TIMEOUT, opening).await.ok()
+            };
+            let error = match outcome {
+                Some(Ok(mut opened)) => {
                     opened.dropped = dropped;
                     return Ok(opened);
                 }
-                Err(error) if attempt.is_empty() => return Err(error),
-                Err(error) => error,
+                Some(Err(error)) if attempt.is_empty() => return Err(error),
+                Some(Err(error)) => Some(error),
+                // Too long: one of them is likely hanging as it starts.
+                None => None,
             };
             // What a failed reload replayed is not this session's history
             // twice. Nothing but updates comes before a session is open, and
             // the end of the agent, which ends this too.
             while let Ok(event) = self.events.try_recv() {
                 if matches!(event, Event::Closed) {
-                    return Err(error);
+                    return Err(error.unwrap_or_else(|| InjectError::message("the agent exited")));
                 }
             }
-            let said = error.to_string();
-            let named = |server: &droppen_provider::StdioMcpServer| names(&said, &server.name);
-            let keep: Vec<droppen_provider::StdioMcpServer> = if attempt.iter().any(named) {
-                attempt.iter().filter(|server| !named(server)).cloned().collect()
-            } else {
-                Vec::new()
+            let keep: Vec<droppen_provider::StdioMcpServer> = match &error {
+                Some(_) if tries >= 3 => Vec::new(),
+                Some(error) => {
+                    let said = agent_said(&error.to_string());
+                    let named = |server: &droppen_provider::StdioMcpServer| names(&said, &server.name);
+                    if !about_mcp(&said, &attempt) {
+                        // Not about the servers: once more as it was, then without.
+                        if tries == 1 {
+                            tracing::warn!("acp: the agent would not open the session; trying once more");
+                            continue;
+                        }
+                        Vec::new()
+                    } else if tries == 1 && attempt.iter().any(named) {
+                        attempt.iter().filter(|server| !named(server)).cloned().collect()
+                    } else {
+                        Vec::new()
+                    }
+                }
+                None => Vec::new(),
             };
             let left_out: Vec<String> = attempt
                 .iter()
@@ -311,6 +340,7 @@ impl Conn {
                     modes: session_modes(&created),
                     dropped: Vec::new(),
                     unsupported: Vec::new(),
+                    lease: None,
                 })
             }
             Some(id) => {
@@ -341,6 +371,7 @@ impl Conn {
                     modes: session_modes(&loaded),
                     dropped: Vec::new(),
                     unsupported: Vec::new(),
+                    lease: None,
                 })
             }
         }
@@ -534,6 +565,19 @@ async fn read(stdout: ChildStdout, writer: Writer, pending: Arc<Mutex<Pending>>,
     let _ = events.send(Event::Closed);
 }
 
+
+/// What the agent itself said in a refusal: the message, without the
+/// `"{method} failed: "` this client puts in front of it.
+fn agent_said(error: &str) -> String {
+    error.split_once(" failed: ").map_or(error, |(_, said)| said).to_string()
+}
+
+/// Whether what the agent said is about the MCP servers it was given: it says
+/// MCP, or names one of `servers` in quotes.
+fn about_mcp(said: &str, servers: &[droppen_provider::StdioMcpServer]) -> bool {
+    said.to_ascii_lowercase().contains("mcp")
+        || servers.iter().any(|server| ["\"", "'", "`"].iter().any(|quote| said.contains(&format!("{quote}{}{quote}", server.name))))
+}
 
 /// Whether `text` names the server `name`: as a word of its own, not as part
 /// of a longer id.

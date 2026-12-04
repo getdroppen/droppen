@@ -12,6 +12,9 @@
 //! * **Agent**: the ACP agent id the session runs, checked against the server's
 //!   `agents` filter on every request (`403 mcp_proxy_agent_not_allowed`), so
 //!   narrowing the filter takes effect at once.
+//! * **Process**: `nonce` names the process of the session the token was
+//!   issued to ([`super::lease`]); once that process ends, the token is
+//!   refused (`401 mcp_proxy_token_revoked`), renewed or not.
 //! * **Target server**: `server_id` must match the `{id}` path parameter of
 //!   `/api/mcp-proxy/{id}` (mismatch returns `403 mcp_proxy_server_mismatch`),
 //!   and `generation` must match the server row's: a server deleted and
@@ -36,9 +39,10 @@
 //! for a new one on `POST /api/mcp-proxy/{id}/token` once three quarters of
 //! its lifetime are gone. The new token has exactly the old one's scope and a
 //! fresh lifetime. The trade is checked like a proxied request (signature,
-//! expiry, generation, agent filter, the server enabled), and is refused for
-//! a revoked session: archiving a session ends its renewals, which is what
-//! bounds them. An expired token cannot be renewed.
+//! expiry, generation, agent filter, the server enabled, the process alive),
+//! and is refused for a revoked session. What bounds the renewals is the
+//! process: once it ends, so do they. An expired token cannot be renewed;
+//! the session's process is started anew before its next turn instead.
 //!
 //! # Refusals
 //!
@@ -107,6 +111,7 @@ struct ProxyTokenClaims {
     agent_id: String,
     server_id: String,
     generation: String,
+    nonce: String,
     iat_ms: u64,
     exp_ms: u64,
 }
@@ -125,6 +130,8 @@ pub struct TokenScope<'a> {
     pub server_id: &'a str,
     /// That server row's generation ([`super::McpServer::generation`]).
     pub generation: &'a str,
+    /// The process of the session it is issued to ([`super::lease::Lease`]).
+    pub nonce: &'a str,
 }
 
 /// The `(session, server_id)` proved by a verified, unexpired `rhm1` bearer token.
@@ -140,6 +147,7 @@ pub struct McpProxyCaller {
     agent_id: String,
     server_id: String,
     generation: String,
+    nonce: String,
     iat_ms: u64,
     exp_ms: u64,
 }
@@ -173,6 +181,11 @@ impl McpProxyCaller {
     /// Generation of the server row the token was minted against.
     pub fn generation(&self) -> &str {
         &self.generation
+    }
+
+    /// The process of the session the token was issued to.
+    pub fn nonce(&self) -> &str {
+        &self.nonce
     }
 
     /// Token issue timestamp (Unix milliseconds).
@@ -238,8 +251,8 @@ pub fn token_lifetime(token: &str) -> Option<(u64, u64)> {
 /// Mint a stateless `rhm1` capability token for `scope` using an explicit
 /// `secret`, `issued_at_ms`, and `ttl` (clamped to `[1ms, MAX_TOKEN_TTL]`).
 ///
-/// Returns `None` if `session_id`, `agent_id` or `generation` is empty or
-/// `server_id` is not a valid extra MCP server slug.
+/// Returns `None` if `session_id`, `agent_id`, `generation` or `nonce` is
+/// empty or `server_id` is not a valid extra MCP server slug.
 pub fn mint_token_with_secret_at(
     secret: &[u8],
     instance: &str,
@@ -250,6 +263,7 @@ pub fn mint_token_with_secret_at(
     if scope.session_id.is_empty()
         || scope.agent_id.is_empty()
         || scope.generation.is_empty()
+        || scope.nonce.is_empty()
         || validate_server_id(scope.server_id).is_err()
     {
         return None;
@@ -265,6 +279,7 @@ pub fn mint_token_with_secret_at(
         agent_id: scope.agent_id.to_string(),
         server_id: scope.server_id.to_string(),
         generation: scope.generation.to_string(),
+        nonce: scope.nonce.to_string(),
         iat_ms: issued_at_ms,
         exp_ms,
     };
@@ -299,7 +314,7 @@ pub async fn mint_token(paths: &Paths, instance: &str, scope: TokenScope<'_>) ->
 /// [`McpProxyRefusal::Expired`] for a genuine token past `exp_ms`;
 /// [`McpProxyRefusal::Invalid`] for anything else that does not verify: wrong
 /// prefix/domain, bad MAC, wrong instance, malformed JSON, unknown `source`,
-/// empty `session_id`, `agent_id` or `generation`, invalid `server_id`, or an
+/// empty `session_id`, `agent_id`, `generation` or `nonce`, invalid `server_id`, or an
 /// inverted or over-long TTL (`> MAX_TOKEN_TTL`).
 pub fn verify_token_with_secret_at(
     secret: &[u8],
@@ -315,6 +330,7 @@ pub fn verify_token_with_secret_at(
     if claims.session_id.is_empty()
         || claims.agent_id.is_empty()
         || claims.generation.is_empty()
+        || claims.nonce.is_empty()
         || validate_server_id(&claims.server_id).is_err()
     {
         return Err(invalid);
@@ -333,6 +349,7 @@ pub fn verify_token_with_secret_at(
         agent_id: claims.agent_id,
         server_id: claims.server_id,
         generation: claims.generation,
+        nonce: claims.nonce,
         iat_ms: claims.iat_ms,
         exp_ms: claims.exp_ms,
     })
@@ -378,6 +395,7 @@ mod tests {
             agent_id: "example-agent",
             server_id,
             generation: "gen-1",
+            nonce: "nonce-1",
         }
     }
 

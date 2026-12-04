@@ -370,9 +370,17 @@ pub async fn put_mcp_server(
     let action = if created { "mcp_server_create" } else { "mcp_server_update" };
     record_mcp_audit(&state.drive, &caller, action, &saved);
     if let Some(agents) = attachment_change(before.as_ref(), Some(&saved)) {
-        state.drive.providers.renew_extra_mcp(&agents).await;
+        renew_in_background(&state, agents);
     }
     Ok(Json(if caller.is_cloud() { saved.info_for_use() } else { saved.info() }))
+}
+
+/// Give `agents`' sessions their extra MCP servers anew, on a task of its
+/// own: it waits for the spawn gate, which a session starting holds, and the
+/// change it follows is saved already.
+fn renew_in_background(state: &McpState, agents: Vec<String>) {
+    let providers = state.drive.providers.clone();
+    tokio::spawn(async move { providers.renew_extra_mcp(&agents).await });
 }
 
 /// The ACP agents whose sessions are given another set of extra MCP servers
@@ -421,7 +429,7 @@ pub async fn delete_mcp_server(
     let _ = state.drive.mcp.refresh_secrets();
     record_mcp_audit(&state.drive, &caller, "mcp_server_delete", &removed);
     if let Some(agents) = attachment_change(Some(&removed), None) {
-        state.drive.providers.renew_extra_mcp(&agents).await;
+        renew_in_background(&state, agents);
     }
     Ok(Json(SendResult { accepted: true }))
 }

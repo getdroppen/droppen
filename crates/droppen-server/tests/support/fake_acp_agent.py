@@ -35,9 +35,12 @@ and only the server's own variables (and `PATH`), and runs `initialize`,
 `notifications/initialized` and `tools/list` on it; what each answered goes to
 `agent-mcp.jsonl` beside the call log, and what it wrote to stderr to
 `mcp-<name>.stderr`. A prompt `call mcp <server> <tool>` calls that tool and
-says what came back. `FAKE_AGENT_MCP_STRICT=1` refuses to open a session when
+says what came back. A prompt `read file <path>` asks the client for the file
+(`fs/read_text_file`) and says what it got. `FAKE_AGENT_MCP_STRICT=1` refuses to open a session when
 one of its servers fails to start, naming it, as some agents do;
-`FAKE_AGENT_MCP_STRICT=quiet` refuses without saying which.
+`FAKE_AGENT_MCP_STRICT=quiet` refuses without saying which;
+`FAKE_AGENT_MCP_STRICT=flaky` refuses the first session it is asked to open
+with MCP servers for a reason of its own that mentions them in passing.
 """
 import json
 import os
@@ -222,6 +225,20 @@ def start_mcp(servers):
     return failed
 
 
+flaky_left = [1 if os.environ.get("FAKE_AGENT_MCP_STRICT") == "flaky" else 0]
+
+
+def flaky(request, servers):
+    """Refuse once, for a reason that is not about the servers, naming them."""
+    if not flaky_left[0] or not servers:
+        return False
+    flaky_left[0] -= 1
+    names = ", ".join(server["name"] for server in servers)
+    emit({"jsonrpc": "2.0", "id": request["id"],
+          "error": {"code": -32603, "message": f"too many requests while loading {names}; try again"}})
+    return True
+
+
 def refuse_for_mcp(request, failed):
     """Refuse to open a session one of whose MCP servers failed, if strict."""
     if not failed or not MCP_STRICT:
@@ -350,6 +367,16 @@ def run_turn(request):
         update(session, chunk("agent_message_chunk", f"mcp said: {said}"))
         answer(request, {"stopReason": "end_turn"})
         return
+    if text.startswith("read file "):
+        path = text[len("read file "):].strip()
+        read = ask("fs/read_text_file", {"sessionId": session, "path": path})
+        if "result" in read:
+            said = f"read: {read['result'].get('content', '')}"
+        else:
+            said = f"refused {read.get('error', {}).get('code')}"
+        update(session, chunk("agent_message_chunk", said))
+        answer(request, {"stopReason": "end_turn"})
+        return
     if "leave terminal running" in text:
         ask("terminal/create", {"sessionId": session, "command": "/bin/sh", "args": ["-c", "sleep 30"]})
         answer(request, {"stopReason": "end_turn"})
@@ -439,7 +466,7 @@ for raw in sys.stdin:
             "promptCapabilities": {"image": True, "embeddedContext": True}},
             "agentInfo": {"name": "fake-agent", "title": os.environ.get("FAKE_AGENT_TITLE", "Fake agent"), "version": "0.1.0"}})
     elif method == "session/new":
-        if refuse_for_mcp(request, start_mcp(params.get("mcpServers", []))):
+        if flaky(request, params.get("mcpServers", [])) or refuse_for_mcp(request, start_mcp(params.get("mcpServers", []))):
             continue
         session = "f00dfeed0123456789abcdef01234567"
         runtime.pop(session, None)
@@ -476,7 +503,7 @@ for raw in sys.stdin:
         runtime.pop(params["sessionId"], None)
         answer(request, {})
     elif method == "session/load":
-        if refuse_for_mcp(request, start_mcp(params.get("mcpServers", []))):
+        if flaky(request, params.get("mcpServers", [])) or refuse_for_mcp(request, start_mcp(params.get("mcpServers", []))):
             continue
         session = params["sessionId"]
         update(session, chunk("user_message_chunk", "an old question"))
