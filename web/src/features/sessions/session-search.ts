@@ -26,6 +26,8 @@ export type SessionSearchResult = components["schemas"]["SessionSearchResult"];
 export const SEARCH_DEBOUNCE_MS = 200;
 /** Custom event signalling a lazy-mounted `<details>` (such as `StepGroup`) to open its React state. */
 export const OPEN_FOLD_EVENT = "rh-open-fold";
+/** Bubbling event dispatched from `useLayoutEffect` right after a lazy-mounted `<details>` commits its body. */
+export const FOLD_MOUNTED_EVENT = "rh-fold-mounted";
 /** How many matches one search asks for. */
 export const SEARCH_LIMIT = 200;
 /**

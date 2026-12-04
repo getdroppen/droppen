@@ -1219,11 +1219,14 @@ export function SessionDetailInner({
         ))}
         {/* One box around every row, observed alongside the scroller and sticky
             panel root so height changes in any of them keep a pinned view at the
-            bottom. Deliberately not a
-            virtual list — dynamic heights, stick-to-bottom and prepend
-            anchoring all fight it, and it would take the rows out of the DOM,
-            so Ctrl+F would stop finding them. `content-visibility` was the
-            cheap half of that trade and it is gone too: see `index.css`.
+            bottom. Deliberately not a virtual list — dynamic heights,
+            stick-to-bottom and prepend anchoring all fight it, and taking
+            message rows out of the DOM breaks visible text selection and
+            in-page find. Collapsed `<details>` bodies mount lazily on open to
+            keep DOM weight low (browser native Ctrl+F only searches mounted
+            text; Droppen's built-in search expands and highlights collapsed
+            matches). `content-visibility` was the cheap half of that trade and
+            it is gone too: see `index.css`.
             What keeps the bill for that finite is `trimLiveWindow`: every row
             here stays laid out, so the number of them has to be bounded by
             something, and it is the window rather than the renderer.

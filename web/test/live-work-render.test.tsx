@@ -101,23 +101,21 @@ test("every child is a row, with no count and no fold in front of them", () => {
 });
 
 test("a child expands onto what it was actually handed", () => {
-  const html = draw(
-    <BackgroundTaskPanel
-      now={NOW}
-      panel={{
-        kind: "background",
-        count: 1,
-        subtasks: [
-          subtask({ text: "explore the repo", detail: "Read every route file and report the auth checks." }),
-        ],
-      }}
-    />,
-  );
-  assert.match(html, /<details/, "the row is its own fold");
-  assert.doesNotMatch(html, /<details[^>]*\bopen\b/, "a prompt is many lines; it opens on request");
-  assert.match(html, /explore the repo/, "the description stays on the summary line");
-  assert.match(html, /Read every route file and report the auth checks\./);
-  assert.match(html, /<pre/, "quoted like every other tool input in this UI");
+  const panel = {
+    kind: "background" as const,
+    count: 1,
+    subtasks: [
+      subtask({ text: "explore the repo", detail: "Read every route file and report the auth checks." }),
+    ],
+  };
+  const closed = draw(<BackgroundTaskPanel now={NOW} panel={panel} />);
+  assert.match(closed, /<details/, "the row is its own fold");
+  assert.doesNotMatch(closed, /<details[^>]*\bopen\b/, "a prompt is many lines; it opens on request");
+  assert.match(closed, /explore the repo/, "the description stays on the summary line");
+  assert.doesNotMatch(closed, /<pre/, "prompt body mounts lazily when expanded");
+  const opened = draw(<BackgroundTaskPanel now={NOW} panel={panel} defaultTasksOpen />);
+  assert.match(opened, /Read every route file and report the auth checks\./);
+  assert.match(opened, /<pre/, "quoted like every other tool input in this UI");
 });
 
 test("a child with nothing recorded is a plain row, promising nothing", () => {

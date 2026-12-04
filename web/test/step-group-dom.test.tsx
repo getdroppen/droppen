@@ -13,7 +13,7 @@ after(() => {
   (window as unknown as { close(): void }).close();
 });
 
-const { act } = await import("react");
+const { Profiler, act } = await import("react");
 const { createRoot } = await import("react-dom/client");
 const { I18nextProvider } = await import("react-i18next");
 const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
@@ -95,15 +95,20 @@ afterEach(async () => {
   root = null;
 });
 
+let groupRenderCount = 0;
+
 async function mountMixed(base = 0, live = false) {
   const pairing = pairToolResults(MIXED_ITEMS);
+  groupRenderCount = 0;
   root = createRoot(container);
   await act(async () => {
     root!.render(
       <I18nextProvider i18n={i18n}>
         <QueryClientProvider client={queryClient}>
           <PairingContext.Provider value={pairing}>
-            <StepGroup items={MIXED_ITEMS} base={base} live={live} />
+            <Profiler id="step-group" onRender={() => { groupRenderCount++; }}>
+              <StepGroup items={MIXED_ITEMS} base={base} live={live} />
+            </Profiler>
           </PairingContext.Provider>
         </QueryClientProvider>
       </I18nextProvider>,
@@ -133,20 +138,14 @@ function allStepSummaries(): HTMLElement[] {
   return [...container.querySelectorAll<HTMLElement>("[data-step-row] > summary")];
 }
 
-function assertOnlyHovered(expected: HTMLElement, label: string) {
-  const hovered = allStepSummaries().filter((s) => s.hasAttribute("data-hovered"));
-  assert.equal(hovered.length, 1, `${label}: exactly one row should carry data-hovered`);
-  assert.equal(hovered[0], expected, `${label}: hovered row must be the target row`);
-  assert.ok(expected.className.includes("bg-hover"), `${label}: hovered row must have bg-hover`);
+function assertPureCssHover(label: string) {
   for (const s of allStepSummaries()) {
-    if (s !== expected) {
-      assert.equal(s.hasAttribute("data-hovered"), false, `${label}: non-target row must not have data-hovered`);
-      assert.equal(/\bbg-hover\b/.test(s.className.replace(/hover:bg-hover/g, "")), false, `${label}: non-target row must not carry active bg-hover`);
-    }
+    assert.ok(s.className.includes("[&:hover]:bg-hover"), `${label}: summary uses pure CSS [&:hover]:bg-hover`);
+    assert.equal(s.hasAttribute("data-hovered"), false, `${label}: summary must not use JS data-hovered state`);
   }
 }
 
-test("hovering and toggling thinking and tool rows stays strictly bound to each row", async () => {
+test("hovering causes zero re-renders and toggling thinking and tool rows stays strictly bound to each row", async () => {
   await mountMixed(0, false);
   const groupDetails = container.querySelector<HTMLDetailsElement>("details.group\\/steps")!;
   assert.equal(groupDetails.open, false);
@@ -159,40 +158,38 @@ test("hovering and toggling thinking and tool rows stays strictly bound to each 
   const toolRows = () => [...container.querySelectorAll<HTMLDetailsElement>('[data-step-row="tool"]')];
   assert.equal(thinkingRows().length, 3);
   assert.equal(toolRows().length, 3);
+  assertPureCssHover("after expand");
 
-  // Hover thinking #1, #2, #3 and tool #1, #2 in sequence
+  // Hover thinking #1, #2, #3 and tool #1, #2 in sequence: zero React commits.
   const t1 = thinkingRows()[0]!.querySelector<HTMLElement>(":scope > summary")!;
   const t2 = thinkingRows()[1]!.querySelector<HTMLElement>(":scope > summary")!;
   const t3 = thinkingRows()[2]!.querySelector<HTMLElement>(":scope > summary")!;
   const b1 = toolRows()[0]!.querySelector<HTMLElement>(":scope > summary")!;
   const b2 = toolRows()[1]!.querySelector<HTMLElement>(":scope > summary")!;
 
+  const commitsBeforeHover = groupRenderCount;
   await moveHover(null, t1);
-  assertOnlyHovered(t1, "thinking #1");
-
   await moveHover(t1, t2);
-  assertOnlyHovered(t2, "thinking #2");
-
   await moveHover(t2, t3);
-  assertOnlyHovered(t3, "thinking #3");
-
   await moveHover(t3, b1);
-  assertOnlyHovered(b1, "tool #1");
-
   await moveHover(b1, b2);
-  assertOnlyHovered(b2, "tool #2");
+  assert.equal(groupRenderCount, commitsBeforeHover, "hovering step rows must not trigger React re-renders");
 
-  // Open thinking #2 and verify ONLY thinking #2 is open; StepGroup stays open
+  // Open thinking #2 and verify ONLY thinking #2 is open and mounts its body; StepGroup stays open
+  assert.equal(thinkingRows()[1]!.children.length, 1, "collapsed thinking row defers body mount");
   await toggleDetails(thinkingRows()[1]!, true);
   assert.equal(groupDetails.open, true);
   assert.equal(thinkingRows()[0]!.open, false);
+  assert.equal(thinkingRows()[0]!.children.length, 1, "sibling collapsed thinking row stays lazy");
   assert.equal(thinkingRows()[1]!.open, true);
+  assert.equal(thinkingRows()[1]!.children.length, 2, "opened thinking row mounts its body");
   assert.equal(thinkingRows()[2]!.open, false);
   assert.equal(toolRows().some((d) => d.open), false);
 
-  // Hover thinking #3 while thinking #2 is open
+  // Hover thinking #3 while thinking #2 is open: still zero React commits
+  const commitsBeforeHover2 = groupRenderCount;
   await moveHover(b2, t3);
-  assertOnlyHovered(t3, "thinking #3 while #2 open");
+  assert.equal(groupRenderCount, commitsBeforeHover2, "hovering while a sibling is open triggers zero commits");
 
   // Collapse and re-expand StepGroup, then hover thinking #2
   await moveHover(t3, null);
@@ -201,9 +198,11 @@ test("hovering and toggling thinking and tool rows stays strictly bound to each 
   await toggleDetails(groupDetails, true);
   assert.equal(groupDetails.open, true);
 
+  const commitsBeforeHover3 = groupRenderCount;
   const t2After = thinkingRows()[1]!.querySelector<HTMLElement>(":scope > summary")!;
   await moveHover(null, t2After);
-  assertOnlyHovered(t2After, "thinking #2 after re-expand");
+  assert.equal(groupRenderCount, commitsBeforeHover3, "hovering after StepGroup re-expand triggers zero commits");
+  assertPureCssHover("after re-expand");
 });
 
 test("stepRowKey gives distinct keys and preserves toolUseId identity when earlier items prepend", () => {

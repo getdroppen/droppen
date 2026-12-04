@@ -18,7 +18,7 @@
  *   --theme <t>          light | dark | both (default both)
  *   --viewport <v>       desktop | mobile | both (default both)
  *   --channel <name>     Playwright browser channel, e.g. chrome (default: bundled Chromium)
- *   --fixture <f>        settings | devices | agents | new-chat | cloud-bar | connection-log | session-opening | no-copy | session-from-copy | welcome | desktop-app | updates | session-list | acp-permission | tool-use | cross-session | quota | both (default both: every fixture)
+ *   --fixture <f>        settings | devices | agents | new-chat | cloud-bar | connection-log | session-opening | no-copy | session-from-copy | welcome | desktop-app | updates | session-list | search-lazy-fold | acp-permission | tool-use | cross-session | quota | both (default both: every fixture)
  *   --url <url>          skip the fixture and audit a running page
  *   --check              exit 1 if any target invariant fails
  *   --no-screenshots     skip writing PNG screenshots (all measurements and checks still run)
@@ -84,6 +84,7 @@ const runSessionFromCopy = which === "both" || which === "session-from-copy";
 const runWelcome = which === "both" || which === "welcome";
 const runDesktopApp = which === "both" || which === "desktop-app";
 const runSessionList = which === "both" || which === "session-list";
+const runSearchLazyFold = which === "both" || which === "search-lazy-fold";
 const runUpdates = which === "both" || which === "updates";
 const runAcpPermission = which === "both" || which === "acp-permission";
 const runToolUse = which === "both" || which === "tool-use";
@@ -1999,6 +2000,201 @@ async function auditSessionList(theme, view, context) {
   await page.close();
 }
 
+/**
+ * Real-browser verification of in-session search over lazy-mounted `<details>`
+ * folds (1-level `ToolLine`, 2-level `StepGroup -> ToolLine`, and manual fold
+ * expansion on an idle session). Runs both normal scheduling and a deterministic
+ * rAF-before-commit race (rAF firing before React's MessageChannel commit) so
+ * any regression back to rAF-based settling fails this audit gate.
+ */
+async function auditSearchLazyFold(theme, view, context) {
+  const inspectHit = async (page, needle, rowTi) =>
+    page.evaluate(
+      ({ needle, rowTi }) => {
+        const scroller = document.querySelector("[data-audit-scroller]");
+        const row = document.querySelector(`[data-ti="${rowTi}"]`);
+        const sg = document.querySelector("details[data-step-group]");
+        const innerDetails = row?.querySelector("details");
+        const scrollerRect = scroller.getBoundingClientRect();
+        let hitRect = null;
+        let foundText = false;
+        if (row) {
+          const walker = document.createTreeWalker(row, NodeFilter.SHOW_TEXT);
+          for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+            const idx = n.data.indexOf(needle);
+            if (idx >= 0) {
+              foundText = true;
+              const range = document.createRange();
+              range.setStart(n, idx);
+              range.setEnd(n, idx + needle.length);
+              const r = range.getBoundingClientRect();
+              hitRect = { top: +r.top.toFixed(1), bottom: +r.bottom.toFixed(1), height: +r.height.toFixed(1) };
+              break;
+            }
+          }
+        }
+        const activeSet = CSS.highlights?.get("rh-search-active");
+        const activeTexts = activeSet ? [...activeSet].map((r) => r.toString()) : [];
+        const inViewport =
+          hitRect !== null &&
+          hitRect.height > 0 &&
+          hitRect.top >= scrollerRect.top - 2 &&
+          hitRect.bottom <= scrollerRect.bottom + 2;
+        const scrollerCenter = (scrollerRect.top + scrollerRect.bottom) / 2;
+        const hitCenter = hitRect ? (hitRect.top + hitRect.bottom) / 2 : null;
+        const centerOffsetPx = hitCenter !== null ? +Math.abs(hitCenter - scrollerCenter).toFixed(1) : null;
+        return {
+          stepGroupOpen: sg ? sg.open : null,
+          innerDetailsOpen: innerDetails ? innerDetails.open : null,
+          foundText,
+          inViewport,
+          centerOffsetPx,
+          activeHighlighted: activeTexts.some((t) => t.includes(needle)),
+        };
+      },
+      { needle, rowTi },
+    );
+
+  const runMode = async (mode, raceRaf) => {
+    const page = await context.newPage();
+    if (raceRaf) {
+      await page.addInitScript(() => {
+        const origRaf = window.requestAnimationFrame.bind(window);
+        const origCancel = window.cancelAnimationFrame.bind(window);
+        const cancelled = new Set();
+        const nativeIds = new Map();
+        let nextId = 1;
+        let burst = 0;
+        let resetScheduled = false;
+        window.requestAnimationFrame = (cb) => {
+          const id = nextId++;
+          if (burst >= 8) {
+            // Yield to real rAF if a loop schedules >8 frames in one macrotask
+            // so recursive rAF callers cannot starve the event loop.
+            const nativeId = origRaf((t) => {
+              nativeIds.delete(id);
+              if (!cancelled.delete(id)) cb(t);
+            });
+            nativeIds.set(id, nativeId);
+            return id;
+          }
+          burst++;
+          if (!resetScheduled) {
+            resetScheduled = true;
+            setTimeout(() => {
+              burst = 0;
+              resetScheduled = false;
+            }, 0);
+          }
+          queueMicrotask(() => {
+            if (cancelled.delete(id)) return;
+            cb(performance.now());
+          });
+          return id;
+        };
+        window.cancelAnimationFrame = (id) => {
+          cancelled.add(id);
+          const nativeId = nativeIds.get(id);
+          if (nativeId !== undefined) {
+            nativeIds.delete(id);
+            origCancel(nativeId);
+          }
+        };
+      });
+    }
+    await page.goto(`${base}ui-audit/index.html?fixture=search-lazy-fold&theme=${theme}`);
+    await page.evaluate(() => document.fonts.ready);
+    await page.waitForSelector("[data-audit-open-search]");
+
+    const searchFor = async (query) => {
+      await page.evaluate(() => {
+        const s = document.querySelector("[data-audit-scroller]");
+        s.scrollTop = s.scrollHeight;
+      });
+      const input = page.locator("input[data-session-search-input]");
+      if ((await input.count()) === 0) await page.click("[data-audit-open-search]");
+      await input.fill(query);
+      await input.press("Enter");
+    };
+
+    const waitForLanded = async (needle, rowTi, requireStepGroup) => {
+      await page
+        .waitForFunction(
+          ({ needle, rowTi, requireStepGroup }) => {
+            const scroller = document.querySelector("[data-audit-scroller]");
+            const row = document.querySelector(`[data-ti="${rowTi}"]`);
+            if (!scroller || !row) return false;
+            if (requireStepGroup) {
+              const sg = document.querySelector("details[data-step-group]");
+              if (!sg || !sg.open) return false;
+            }
+            const inner = row.querySelector("details");
+            if (!inner || !inner.open) return false;
+            const activeSet = CSS.highlights?.get("rh-search-active");
+            const highlighted = activeSet ? [...activeSet].some((r) => r.toString().includes(needle)) : false;
+            if (!highlighted) return false;
+            const scrollerRect = scroller.getBoundingClientRect();
+            const scrollerCenter = (scrollerRect.top + scrollerRect.bottom) / 2;
+            const walker = document.createTreeWalker(row, NodeFilter.SHOW_TEXT);
+            for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+              const idx = n.data.indexOf(needle);
+              if (idx >= 0) {
+                const range = document.createRange();
+                range.setStart(n, idx);
+                range.setEnd(n, idx + needle.length);
+                const r = range.getBoundingClientRect();
+                const inViewport = r.height > 0 && r.top >= scrollerRect.top - 2 && r.bottom <= scrollerRect.bottom + 2;
+                const centerOffset = Math.abs((r.top + r.bottom) / 2 - scrollerCenter);
+                return inViewport && centerOffset <= 60;
+              }
+            }
+            return false;
+          },
+          { needle, rowTi, requireStepGroup },
+          { polling: 50, timeout: 3000 },
+        )
+        .catch(() => undefined);
+    };
+
+    await searchFor("AUDIT_SINGLE_LAYER_NEEDLE");
+    await waitForLanded("AUDIT_SINGLE_LAYER_NEEDLE", 25, false);
+    const single = await inspectHit(page, "AUDIT_SINGLE_LAYER_NEEDLE", 25);
+    if (!single.innerDetailsOpen || !single.foundText || !single.inViewport || single.centerOffsetPx === null || single.centerOffsetPx > 60 || !single.activeHighlighted) {
+      failures.push({ theme, viewport: view.name, fixture: "search-lazy-fold", id: `search-lazy-fold.${mode}.single`, actual: single, expected: "expanded, centered <=60px in viewport, rh-search-active highlighted" });
+    }
+
+    await searchFor("AUDIT_TWO_LAYER_NEEDLE");
+    await waitForLanded("AUDIT_TWO_LAYER_NEEDLE", 32, true);
+    const nested = await inspectHit(page, "AUDIT_TWO_LAYER_NEEDLE", 32);
+    if (!nested.stepGroupOpen || !nested.innerDetailsOpen || !nested.foundText || !nested.inViewport || nested.centerOffsetPx === null || nested.centerOffsetPx > 60 || !nested.activeHighlighted) {
+      failures.push({ theme, viewport: view.name, fixture: "search-lazy-fold", id: `search-lazy-fold.${mode}.nested`, actual: nested, expected: "StepGroup + inner ToolLine expanded, centered <=60px in viewport, rh-search-active highlighted" });
+    }
+
+    await searchFor("AUDIT_MANUAL_NEEDLE");
+    await page
+      .waitForFunction(
+        () => [...(CSS.highlights?.get("rh-search-active") ?? [])].some((r) => r.toString().includes("AUDIT_MANUAL_NEEDLE")),
+        undefined,
+        { polling: 50, timeout: 3000 },
+      )
+      .catch(() => undefined);
+    const beforeManualHits = await page.evaluate(() => CSS.highlights?.get("rh-search-hit")?.size ?? 0);
+    await page.locator('[data-ti="40"] details > summary').click();
+    await page
+      .waitForFunction(() => (CSS.highlights?.get("rh-search-hit")?.size ?? 0) >= 1, undefined, { polling: 50, timeout: 3000 })
+      .catch(() => undefined);
+    const afterManualHits = await page.evaluate(() => CSS.highlights?.get("rh-search-hit")?.size ?? 0);
+    if (beforeManualHits !== 0 || afterManualHits < 1) {
+      failures.push({ theme, viewport: view.name, fixture: "search-lazy-fold", id: `search-lazy-fold.${mode}.manual-expand`, actual: { beforeManualHits, afterManualHits }, expected: { beforeManualHits: 0, afterManualHits: ">=1" } });
+    }
+    results.push({ mode: `search-lazy-fold-${mode}`, theme, viewport: view.name, single, nested, beforeManualHits, afterManualHits });
+    await page.close();
+  };
+
+  await runMode("normal", false);
+  await runMode("raf-race", true);
+}
+
 /** The languages the composer's pickers are drawn in, and each one's names for the two controls: words about the control, so translated. */
 const PICKER_NAMES = {
   en: { effort: "effort", permission: "permission" },
@@ -2317,7 +2513,6 @@ async function auditToolUse(theme, view, context) {
                   kind: row.getAttribute("data-step-row"),
                   open: row.tagName === "DETAILS" ? row.open : false,
                   cssHover: summary ? summary.matches(":hover") : false,
-                  dataHovered: summary ? summary.hasAttribute("data-hovered") : false,
                   bg,
                   painted,
                 };
@@ -2330,11 +2525,11 @@ async function auditToolUse(theme, view, context) {
           );
           const bad = state.rows.filter((r) =>
             r === state.expected
-              ? !r.cssHover || !r.dataHovered || !r.painted
-              : r.cssHover || r.dataHovered || r.painted,
+              ? !r.cssHover || !r.painted
+              : r.cssHover || r.painted,
           );
           if (!state.expected || bad.length > 0) {
-            fail("tool-use.mixed-hover-isolation", { label, expected: state.expected, bad }, "only the hovered row has :hover, data-hovered, and bg-hover");
+            fail("tool-use.mixed-hover-isolation", { label, expected: state.expected, bad }, "only the hovered row has :hover and bg-hover");
           }
         };
 
@@ -2765,6 +2960,7 @@ try {
             if (runUpdates) await auditUpdates(theme, view, context);
             if (runAcpPermission) await auditAcpPermission(theme, view, context);
             if (runToolUse) await auditToolUse(theme, view, context);
+            if (runSearchLazyFold && theme === "light" && view.name === "mobile") await auditSearchLazyFold(theme, view, context);
             if (runCrossSession) await auditCrossSession(theme, view, context);
             if (runQuota) await auditQuota(theme, view, context);
           } finally {

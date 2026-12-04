@@ -51,6 +51,7 @@ import { formatInt, formatTime } from "@/lib/format";
 import type { IconComponent } from "@/lib/icon";
 import { isImeKeydown } from "@/lib/ime";
 import {
+  FOLD_MOUNTED_EVENT,
   highlightSegments,
   hitRanges,
   JUMP_IDLE,
@@ -71,6 +72,7 @@ import {
   type JumpOwner,
   type SearchMatch,
 } from "@/features/sessions/session-search";
+import { dispatchFoldEvent } from "@/features/sessions/lazy-fold";
 import { MAX_HISTORY_ITEMS } from "@/features/sessions/session-feed-state";
 import { useApi } from "@/lib/machines/context";
 import { isSessionSource } from "./new-session-flow";
@@ -85,6 +87,12 @@ const AHEAD_WAIT_MS = 6000;
 const MAX_PAINTED_RANGES = 4000;
 /** How long the landed row stays lit. */
 const FLASH_MS = 1600;
+/** Fallback timeout for a pending lazy-fold landing if no fold dispatches `FOLD_MOUNTED_EVENT`. */
+const FOLD_SETTLE_TIMEOUT_MS = 600;
+/** Grace window after `land()` starts during which trailing momentum `wheel` events do not cancel landing. */
+const LAND_WHEEL_GRACE_MS = 150;
+/** Keys that scroll the transcript when pressed outside an editable input. */
+const SCROLL_KEYS = new Set(["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", " "]);
 
 // ---------------------------------------------------------------- highlights
 
@@ -157,8 +165,16 @@ function firstHitNode(el: Element, terms: readonly string[]): Text | null {
 function openDetails(fold: HTMLDetailsElement): boolean {
   if (fold.open) return false;
   fold.open = true;
-  fold.dispatchEvent(new Event(OPEN_FOLD_EVENT));
+  dispatchFoldEvent(fold, OPEN_FOLD_EVENT);
   return true;
+}
+
+/** True when `el` contains an open `<details>` whose lazy body has not committed yet (only its `<summary>` child). */
+function hasUnmountedOpenFold(el: Element): boolean {
+  for (const d of el.querySelectorAll("details[open]")) {
+    if (d.childElementCount <= 1) return true;
+  }
+  return false;
 }
 
 /**
@@ -166,22 +182,40 @@ function openDetails(fold: HTMLDetailsElement): boolean {
  * hit, and inside the row every fold between the row and the first hit —
  * except one whose own summary line holds the hit, which already shows it.
  *
- * Returns `true` when at least one ancestor `<details>` was opened.
+ * Returns whether an ancestor `<details>` or an inner `<details>` was opened
+ * so callers know to wait for `FOLD_MOUNTED_EVENT` before re-centering and
+ * repainting highlights.
  */
-function openFoldsFor(el: HTMLElement, terms: readonly string[], field: SearchMatch["field"]): boolean {
+function openFoldsFor(
+  el: HTMLElement,
+  terms: readonly string[],
+  field: SearchMatch["field"],
+): { openedAncestor: boolean; openedInner: boolean } {
   let openedAncestor = false;
+  let openedInner = false;
   for (let fold = el.parentElement?.closest("details"); fold; fold = fold.parentElement?.closest("details")) {
     if (openDetails(fold)) openedAncestor = true;
   }
   const node = firstHitNode(el, terms);
   if (!node) {
-    // Nothing on screen spells the hit (a field this row draws differently),
-    // so open the row's own fold when the match was in its body.
-    if (field === "detail") {
-      const own = el.querySelector("details");
-      if (own) openDetails(own);
+    // Nothing mounted on screen spells the hit: open closed `<details>` whose
+    // lazy body is not mounted yet (`childElementCount <= 1`), avoiding
+    // unrelated folds whose mounted content was already checked. Fall back to
+    // the first closed `<details>` when `field === "detail"` for non-lazy folds.
+    if (field === "detail" || terms.length > 0) {
+      let openedLazy = false;
+      for (const own of el.querySelectorAll("details")) {
+        if (!own.open && own.childElementCount <= 1 && openDetails(own)) {
+          openedInner = true;
+          openedLazy = true;
+        }
+      }
+      if (!openedLazy && field === "detail") {
+        const own = el.querySelector("details");
+        if (own && openDetails(own)) openedInner = true;
+      }
     }
-    return openedAncestor;
+    return { openedAncestor, openedInner };
   }
   for (
     let fold = node.parentElement?.closest("details") ?? null;
@@ -189,9 +223,9 @@ function openFoldsFor(el: HTMLElement, terms: readonly string[], field: SearchMa
     fold = fold.parentElement?.closest("details") ?? null
   ) {
     const summary = fold.querySelector(":scope > summary");
-    if (!summary?.contains(node)) openDetails(fold);
+    if (!summary?.contains(node) && openDetails(fold)) openedInner = true;
   }
-  return openedAncestor;
+  return { openedAncestor, openedInner };
 }
 
 /** Scroll `scroller` so `rect` sits in its middle, or at its top when taller. */
@@ -443,7 +477,7 @@ export function useSessionSearch(host: SearchHost): SessionSearch {
   /** The query of the newest request: what the debounce need not send again. */
   const requestedRef = useRef<string | null>(null);
   const jumpRef = useRef<Jump | null>(null);
-  const landFrameRef = useRef<number | null>(null);
+  const landCleanupRef = useRef<(() => void) | null>(null);
   const resultRef = useRef<ResultView | null>(null);
   const positionRef = useRef(-1);
   useLayoutEffect(() => {
@@ -457,11 +491,9 @@ export function useSessionSearch(host: SearchHost): SessionSearch {
     activeIndexRef.current = activeIndex;
   });
 
-  const clearLandFrame = useCallback(() => {
-    if (landFrameRef.current !== null) {
-      cancelAnimationFrame(landFrameRef.current);
-      landFrameRef.current = null;
-    }
+  const clearLandPending = useCallback(() => {
+    landCleanupRef.current?.();
+    landCleanupRef.current = null;
   }, []);
 
   /** End the jump in flight, telling whoever asked for it how. */
@@ -474,7 +506,7 @@ export function useSessionSearch(host: SearchHost): SessionSearch {
   }, []);
 
   const cancelJump = useCallback(() => {
-    clearLandFrame();
+    clearLandPending();
     const active = jumpRef.current;
     if (active) {
       if (active.inflight) hostRef.current.cancelLoadEarlier?.();
@@ -482,11 +514,11 @@ export function useSessionSearch(host: SearchHost): SessionSearch {
     } else {
       dispatchJump({ type: "cancel" });
     }
-  }, [clearLandFrame, settleJump]);
+  }, [clearLandPending, settleJump]);
 
   const startJump = useCallback(
     (match: Jump["match"], terms: string[], owner: JumpOwner, onSettled?: (outcome: JumpOutcome) => void) => {
-      clearLandFrame();
+      clearLandPending();
       // A jump replaced by another is one its caller is no longer waiting on.
       if (jumpRef.current?.inflight) hostRef.current.cancelLoadEarlier?.();
       settleJump("cancelled");
@@ -506,7 +538,7 @@ export function useSessionSearch(host: SearchHost): SessionSearch {
       dispatchJump({ type: "start", owner });
       setJumpTick((n) => n + 1);
     },
-    [clearLandFrame, settleJump],
+    [clearLandPending, settleJump],
   );
 
   // Cancel any in-flight search or jump on session switch or unmount, aborting
@@ -514,7 +546,7 @@ export function useSessionSearch(host: SearchHost): SessionSearch {
   const cancelForSession = host.cancelLoadEarlier;
   useEffect(() => {
     return () => {
-      clearLandFrame();
+      clearLandPending();
       abortRef.current?.abort();
       abortRef.current = null;
       const active = jumpRef.current;
@@ -523,7 +555,7 @@ export function useSessionSearch(host: SearchHost): SessionSearch {
         settleJump("cancelled");
       }
     };
-  }, [host.source, host.id, cancelForSession, clearLandFrame, settleJump]);
+  }, [host.source, host.id, cancelForSession, clearLandPending, settleJump]);
 
   const runSearch = useCallback(
     async (query: string, mode: "jump" | "keep") => {
@@ -685,7 +717,7 @@ export function useSessionSearch(host: SearchHost): SessionSearch {
   /** Scroll to the jump's row and flash it; false when there is no row to land on. */
   const land = useCallback(
     (jump: Jump): boolean => {
-      clearLandFrame();
+      clearLandPending();
       const { rowsRef, scrollRef, window: held } = hostRef.current;
       const rows = rowsRef.current;
       const scroller = scrollRef.current;
@@ -694,37 +726,83 @@ export function useSessionSearch(host: SearchHost): SessionSearch {
       const el = rowFor(rows, renderedIndex);
       if (!el) return false;
       const lazyMount = el.childElementCount === 0;
-      const openedAncestor = openFoldsFor(el, jump.terms, jump.match.field);
+      const { openedAncestor, openedInner } = openFoldsFor(el, jump.terms, jump.match.field);
+      const needsMountWait = (openedAncestor && lazyMount) || openedInner || hasUnmountedOpenFold(el);
       hostRef.current.unpin();
-      focusTargetRect(scroller, el, jump.terms);
+      // Skip pre-mount centering when a lazy fold is about to mount so the
+      // viewport jumps once straight to the mounted match instead of flashing
+      // at the summary row first.
+      if (!needsMountWait) focusTargetRect(scroller, el, jump.terms);
       el.classList.remove("rh-search-flash");
       // Restart the animation on a row that is flashed twice in a row.
       void el.offsetWidth;
       el.classList.add("rh-search-flash");
       setTimeout(() => el.classList.remove("rh-search-flash"), FLASH_MS);
       setPaintTick((n) => n + 1);
-      if (openedAncestor && lazyMount) {
-        // A collapsed `StepGroup` mounts its `<ItemBlock />` children on the
-        // React commit after opening; follow up once mounted to open inner
-        // folds, re-center on the real rect, and repaint highlights.
+      if (needsMountWait) {
+        // Lazy-mounted folds (`StepGroup`, `ToolLine`, `SystemLine`,
+        // `ThinkingRow`, notices) mount their body on the React commit after
+        // opening and dispatch bubbling `FOLD_MOUNTED_EVENT` in `useLayoutEffect`
+        // (`queueMicrotask`). Driving follow-up opens and centering from that
+        // event removes any race against `requestAnimationFrame` scheduling.
         const { terms } = jump;
         const { field } = jump.match;
-        landFrameRef.current = requestAnimationFrame(() => {
-          landFrameRef.current = null;
+        const settle = (forceCenter: boolean) => {
           const currentRows = hostRef.current.rowsRef.current;
           const currentScroller = hostRef.current.scrollRef.current;
-          if (!currentRows || !currentScroller) return;
+          if (!currentRows || !currentScroller) {
+            cleanup();
+            return;
+          }
           const fresh = rowFor(currentRows, renderedIndex);
-          if (!fresh) return;
-          openFoldsFor(fresh, terms, field);
-          hostRef.current.unpin();
-          focusTargetRect(currentScroller, fresh, terms);
+          if (!fresh) {
+            cleanup();
+            return;
+          }
+          // Ignore an unrelated fold mounting before our own outer StepGroup
+          // has committed its rows (unless the safety timeout fired).
+          if (!forceCenter && lazyMount && fresh.childElementCount === 0) return;
+          const nested = openFoldsFor(fresh, terms, field);
           setPaintTick((n) => n + 1);
-        });
+          const stillPending = nested.openedAncestor || nested.openedInner || hasUnmountedOpenFold(fresh);
+          if (forceCenter || !stillPending) {
+            hostRef.current.unpin();
+            focusTargetRect(currentScroller, fresh, terms);
+            cleanup();
+          }
+        };
+        const landStartedAt = performance.now();
+        const onFoldMounted = () => settle(false);
+        const onUserScroll = () => cleanup();
+        const onWheel = () => {
+          // Ignore trailing trackpad momentum wheel events immediately after
+          // initiating a search jump so inertia does not silently abort landing.
+          if (performance.now() - landStartedAt < LAND_WHEEL_GRACE_MS) return;
+          cleanup();
+        };
+        const onScrollKey = (event: KeyboardEvent) => {
+          if (SCROLL_KEYS.has(event.key) && !isEditable(event.target as Element | null)) cleanup();
+        };
+        const timer = setTimeout(() => settle(true), FOLD_SETTLE_TIMEOUT_MS);
+        const cleanup = () => {
+          rows.removeEventListener(FOLD_MOUNTED_EVENT, onFoldMounted);
+          scroller.removeEventListener("wheel", onWheel);
+          scroller.removeEventListener("touchmove", onUserScroll);
+          scroller.removeEventListener("pointerdown", onUserScroll);
+          window.removeEventListener("keydown", onScrollKey);
+          clearTimeout(timer);
+          if (landCleanupRef.current === cleanup) landCleanupRef.current = null;
+        };
+        rows.addEventListener(FOLD_MOUNTED_EVENT, onFoldMounted);
+        scroller.addEventListener("wheel", onWheel, { passive: true });
+        scroller.addEventListener("touchmove", onUserScroll, { passive: true });
+        scroller.addEventListener("pointerdown", onUserScroll, { passive: true });
+        window.addEventListener("keydown", onScrollKey);
+        landCleanupRef.current = cleanup;
       }
       return true;
     },
-    [clearLandFrame],
+    [clearLandPending],
   );
 
   const loaded = host.window;
@@ -847,6 +925,17 @@ export function useSessionSearch(host: SearchHost): SessionSearch {
       hadPaint.current = true;
     };
   });
+  // Repaint highlights whenever a user manually expands a lazy-mounted fold
+  // while the search bar is open (even on an idle session with no deltas).
+  useEffect(() => {
+    if (!open) return;
+    const rows = host.rowsRef.current;
+    if (!rows) return;
+    const onFoldMounted = () => setPaintTick((n) => n + 1);
+    rows.addEventListener(FOLD_MOUNTED_EVENT, onFoldMounted);
+    return () => rows.removeEventListener(FOLD_MOUNTED_EVENT, onFoldMounted);
+  }, [open, host.rowsRef, loaded]);
+
   // Throttled rather than debounced: a live session re-renders the window
   // twice a second, and a debounce would never let the paint happen. The
   // timer reads whatever is current when it fires. Skip scheduling altogether

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import type { components } from "../src/api/schema.js";
 import {
+  cachedDiffFor,
   diffRowsFor,
   diffStats,
   editsFromDetail,
@@ -199,4 +200,30 @@ test("diffRowsFor leaves non-edit tools alone", () => {
 test("diffStats counts the whole change, not just the drawn rows", () => {
   const rows = diffRowsFor("Write", "one\ntwo\nthree", null)!;
   assert.deepEqual(diffStats(rows), { adds: 3, dels: 0 });
+});
+
+test("cachedDiffFor reuses computed rows and stats across calls and normalises empty hunks", () => {
+  const item = { toolName: "Edit", detail: ["- a", "- b", "+ a", "+ c"].join("\n") };
+  const first = cachedDiffFor(item, undefined);
+  assert.ok(first.rows && first.stats);
+  assert.deepEqual(first.stats, { adds: 1, dels: 1 });
+  assert.equal(cachedDiffFor(item, null), first, "null hunks hit the same cached entry as undefined");
+  assert.equal(cachedDiffFor(item, []), first, "empty hunks array hits the same cached entry");
+  assert.equal(cachedDiffFor(item, undefined).rows, first.rows, "rows array identity is preserved");
+
+  // When structuredPatch hunks arrive on a tool_result, the cache invalidates and uses real line numbers.
+  const patch = [hunk({ oldStart: 42, newStart: 42, lines: [" a", "-b", "+c", "+d"] })];
+  const withPatch = cachedDiffFor(item, patch);
+  assert.notEqual(withPatch, first);
+  assert.deepEqual(withPatch.stats, { adds: 2, dels: 1 });
+  assert.equal(withPatch.rows?.[0]?.oldLn, 42);
+  assert.equal(cachedDiffFor(item, patch), withPatch, "repeated calls with the same patch reference hit cache");
+});
+
+test("cachedDiffFor returns a shared empty result for non-diff tools without caching noise", () => {
+  const bash = { toolName: "Bash", detail: "echo hi" };
+  const res1 = cachedDiffFor(bash, null);
+  const res2 = cachedDiffFor({ toolName: "Read", detail: "file.ts" }, undefined);
+  assert.deepEqual(res1, { rows: null, stats: null });
+  assert.equal(res1, res2);
 });

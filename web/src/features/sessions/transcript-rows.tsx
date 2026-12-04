@@ -4,7 +4,7 @@
  */
 import { useQuery } from "@tanstack/react-query";
 import { CaretRightIcon, ProhibitIcon, XCircleIcon } from "@phosphor-icons/react";
-import { memo, useContext, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { ApiError, errorText } from "@/api/errors";
 import { FileChip } from "@/components/file-chip";
@@ -18,12 +18,13 @@ import type { SessionQuestion } from "@/features/sessions/session-questions";
 import { CommandChip, CompactDivider, ModelFallbackNotice, modelFallbackOf, SyntheticNotice, TurboNotice } from "@/features/sessions/transcript-notices";
 import { crossSessionOf, droppenNoticeOf, receiptEventOf } from "@/features/sessions/cross-session";
 import { PeerMessageRow, PeerReceiptLine } from "@/features/sessions/peer-message";
-import { OPEN_FOLD_EVENT } from "@/features/sessions/session-search";
+import { FOLD_MOUNTED_EVENT, OPEN_FOLD_EVENT } from "@/features/sessions/session-search";
 import { countSteps, foldClassOf, modelOf, pairToolResults, sameExternalResults } from "@/features/sessions/transcript-groups";
 import { cn } from "@/lib/cn";
 import { useApi, useMachine } from "@/lib/machines/context";
 import { mq } from "@/lib/machines/query";
 import { MessageHead, ROLE_STYLE } from "@/features/sessions/bubble-run";
+import { dispatchFoldEvent, useLazyFold } from "@/features/sessions/lazy-fold";
 import { SystemLine } from "@/features/sessions/system-line";
 import { DetailPre, ToolLine } from "@/features/sessions/tool-line";
 import { classifyToolStatus, formatToolDuration } from "@/features/sessions/tool-meta";
@@ -92,6 +93,17 @@ export const StepGroup = memo(function StepGroup({
     el.addEventListener(OPEN_FOLD_EVENT, onOpenFold);
     return () => el.removeEventListener(OPEN_FOLD_EVENT, onOpenFold);
   }, []);
+  useLayoutEffect(() => {
+    if (!open) return;
+    let cancelled = false;
+    queueMicrotask(() => {
+      if (cancelled || !detailsRef.current?.isConnected) return;
+      dispatchFoldEvent(detailsRef.current, FOLD_MOUNTED_EVENT, true);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [open]);
   const groupPairing = useMemo(() => pairToolResults(items), [items]);
   const counts = new Map<string, number>();
   // The same rule the fold threshold used, so a group can no longer collapse on
@@ -336,8 +348,15 @@ const OUTCOME_MARK: Record<Exclude<AgentOutcome, "running">, { glyph: string; cl
  * card — a second line saying the thing the card's own ✓ already says. The
  * terminal receipt belongs to the card.
  */
-function AgentResultLine({ result }: { result: TranscriptItem }) {
+function AgentResultLine({
+  result,
+  defaultOpen = false,
+}: {
+  result: TranscriptItem;
+  defaultOpen?: boolean;
+}) {
   const { t } = useTranslation();
+  const fold = useLazyFold(defaultOpen);
   const ack = asyncLaunchAckOf(result);
   const text = ack
     ? ack === "agent"
@@ -359,11 +378,36 @@ function AgentResultLine({ result }: { result: TranscriptItem }) {
   );
   if (!result.detail) return <div className="px-3 py-[3px] pl-9">{row}</div>;
   return (
-    <details className="px-3 py-[3px] pl-9">
+    <details ref={fold.ref} open={fold.open} onToggle={fold.onToggle} className="px-3 py-[3px] pl-9">
       <summary className="-mx-1 cursor-pointer list-none rounded px-1 hover:bg-hover">{row}</summary>
-      <DetailPre item={result} />
+      {fold.open && <DetailPre item={result} />}
     </details>
   );
+}
+
+/**
+ * Leaf subscriber to {@link LiveContext} mounted only for unanswered foreground
+ * subagents so finished subagent cards skip re-rendering at turn boundaries.
+ */
+function LiveSubagentMark({ fallbackTitle }: { fallbackTitle: string }) {
+  const { t } = useTranslation();
+  const live = useContext(LiveContext);
+  if (live) return <LiveDot className="bg-ok" title={t("this subagent is still running")} />;
+  const mark = OUTCOME_MARK.unknown;
+  return (
+    <span className={cn("shrink-0", mark.className)} title={fallbackTitle}>
+      {mark.glyph}
+    </span>
+  );
+}
+
+/** Syncs {@link LiveContext} to an expanded, unanswered subagent card's poll interval. */
+function SubagentLivePoller({ onLive }: { onLive: (live: boolean) => void }) {
+  const live = useContext(LiveContext);
+  useEffect(() => {
+    onLive(live);
+  }, [live, onLive]);
+  return null;
 }
 
 /**
@@ -378,13 +422,14 @@ function AgentResultLine({ result }: { result: TranscriptItem }) {
  * notification pages out of the window), and a card that recomputed freely
  * would go from ✓ back to ⊘ for work that is demonstrably over.
  */
-export function SubagentTool({
+export const SubagentTool = memo(function SubagentTool({
   item,
   session,
   result,
   taskStatus,
   residentRunning = false,
-  live = false,
+  live,
+  defaultResultOpen = false,
 }: {
   item: TranscriptItem;
   session: SubagentCtx;
@@ -394,11 +439,14 @@ export function SubagentTool({
   taskStatus?: string;
   /** The resident is minding this `tool_use` id right now. */
   residentRunning?: boolean;
-  /** The session has a turn in flight. */
+  /** Explicit override; when omitted, unanswered foreground cards read {@link LiveContext}. */
   live?: boolean;
+  /** Initial disclosure state for the folded receipt line (collapsed by default). */
+  defaultResultOpen?: boolean;
 }) {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
+  const [openLive, setOpenLive] = useState(false);
 
   // A ref rather than state: the latch changes nothing about what would be
   // rendered on its own, it only refuses to un-render a verdict already shown,
@@ -406,10 +454,16 @@ export function SubagentTool({
   const latch = useRef<AgentOutcome | null>(null);
   latch.current = latchOutcome(
     latch.current,
-    subagentOutcome({ result, taskStatus, residentRunning, live }),
+    subagentOutcome({ result, taskStatus, residentRunning, live: Boolean(live) }),
   );
   const outcome = latch.current;
-  const query = useAgentTranscript(session, item.agent ?? null, open, outcome === "running");
+  const needsLive = live === undefined && !result && !residentRunning && outcome === "unknown";
+  const query = useAgentTranscript(
+    session,
+    item.agent ?? null,
+    open,
+    outcome === "running" || (needsLive && openLive),
+  );
   const data = query.data;
   const mark = outcome === "running" ? null : OUTCOME_MARK[outcome];
   const markTitle =
@@ -423,6 +477,7 @@ export function SubagentTool({
 
   return (
     <div className="border-b border-border">
+      {open && needsLive && <SubagentLivePoller onLive={setOpenLive} />}
       <button
         type="button"
         onClick={() => setOpen((o) => !o)}
@@ -436,7 +491,9 @@ export function SubagentTool({
             {data.agentType ?? ""} · {t("{{n}} items", { n: data.totalItems })}
           </span>
         )}
-        {mark ? (
+        {needsLive ? (
+          <LiveSubagentMark fallbackTitle={markTitle} />
+        ) : mark ? (
           <span className={cn("shrink-0", mark.className)} title={markTitle}>
             {mark.glyph}
           </span>
@@ -444,11 +501,11 @@ export function SubagentTool({
           <LiveDot className="bg-ok" title={t("this subagent is still running")} />
         )}
       </button>
-      {result && <AgentResultLine result={result} />}
+      {result && <AgentResultLine result={result} defaultOpen={defaultResultOpen} />}
       {open && <AgentTranscriptBody query={query} session={session} />}
     </div>
   );
-}
+});
 
 interface ItemBlockProps {
   item: TranscriptItem;
@@ -503,25 +560,23 @@ const ThinkingRow = memo(function ThinkingRow({
   const { t } = useTranslation();
   const stepNo = useContext(StepNumberContext);
   const inStepGroup = useContext(InStepGroupContext);
-  const [hovered, setHovered] = useState(false);
+  const fold = useLazyFold(false);
   const rowClass = inBubble
     ? "py-[3px]"
     : inStepGroup
       ? "border-b border-border py-[3px]"
       : "border-b border-border px-4 py-[3px]";
   return (
-    <details data-step-row="thinking" className={cn(rowClass, "group/thinking")}>
+    <details
+      ref={fold.ref}
+      open={fold.open}
+      onToggle={fold.onToggle}
+      data-step-row="thinking"
+      className={cn(rowClass, "group/thinking")}
+    >
       {/* The fold's caret, so a thinking row reads as something that opens
           rather than as a line that ends in an ellipsis. */}
-      <summary
-        data-hovered={hovered ? "" : undefined}
-        onMouseEnter={() => setHovered(true)}
-        onMouseLeave={() => setHovered(false)}
-        className={cn(
-          "-mx-1 block cursor-pointer list-none px-1 py-0.5 hover:bg-hover [&::-webkit-details-marker]:hidden",
-          hovered && "bg-hover",
-        )}
-      >
+      <summary className="-mx-1 block cursor-pointer list-none px-1 py-0.5 [&:hover]:bg-hover [&::-webkit-details-marker]:hidden">
         <span className="flex min-w-0 flex-nowrap items-center gap-1.5 font-mono text-2xs leading-4 text-faint italic">
           <CaretRightIcon data-row-caret="" className="size-3 shrink-0 not-italic group-open/thinking:rotate-90" />
           {stepNo !== null && (
@@ -535,7 +590,9 @@ const ThinkingRow = memo(function ThinkingRow({
           </span>
         </span>
       </summary>
-      <div className="mt-1 mb-1 text-2xs leading-4 whitespace-pre-wrap text-faint italic">{item.text}</div>
+      {fold.open && (
+        <div className="mt-1 mb-1 text-2xs leading-4 whitespace-pre-wrap text-faint italic">{item.text}</div>
+      )}
     </details>
   );
 });
@@ -561,7 +618,6 @@ const ItemRow = memo(function ItemRow({
 }) {
   const { t } = useTranslation();
   const inBubble = useContext(InBubbleContext);
-  const live = useContext(LiveContext);
   // Which model wrote this row, and whether anything above it has said so: a
   // bubble's header speaks for its rows, but only about its own model — a
   // subagent ran on whatever model *it* was handed, which the card knows
@@ -579,7 +635,6 @@ const ItemRow = memo(function ItemRow({
         result={result}
         taskStatus={taskStatus}
         residentRunning={residentRunning}
-        live={live}
       />
     );
   }
@@ -587,7 +642,7 @@ const ItemRow = memo(function ItemRow({
     return <QuestionCard item={item} record={question} session={questionSession} />;
   }
   if (item.kind === "tool_use" || item.kind === "tool_result") {
-    return <ToolLine item={item} result={result} live={live} />;
+    return <ToolLine item={item} result={result} />;
   }
 
   if (item.kind === "thinking") {
