@@ -382,7 +382,7 @@ test("Composer isolates typing renders, avoids per-keystroke storage I/O, suppor
   });
   const textarea = host.querySelector<HTMLTextAreaElement>("textarea")!;
   assert.ok(textarea, "Composer textarea is mounted");
-  assert.equal(textarea.dataset.fieldSizing, "content", "Composer textarea opts into CSS field-sizing: content");
+  assert.equal(textarea.dataset.fieldSizing, undefined, "ComposerBox uses rAF-coalesced auto-grow for pixel-exact overflow parity");
 
   // Instrument Storage.prototype getItem/setItem during typing (jsdom's
   // localStorage is a Storage Proxy where own-property assignment writes a key).
@@ -772,6 +772,34 @@ test("streaming Markdown matches single-pass Markdown innerHTML across tricky Co
         "\\sum_{k=1}^n k = \\frac{n(n+1)}{2}",
         "\\]",
       ].join("\n"),
+    },
+    {
+      name: "type-1 HTML block (<pre>) containing blank lines",
+      md: "<pre>\nline 1\n\nline 2\n</pre>\n\nParagraph after pre.",
+    },
+    {
+      name: "type-1 HTML block (<script>/<style>) containing blank lines",
+      md: "<style>\n.a { color: red; }\n\n.b { color: blue; }\n</style>\n\nParagraph after style.",
+    },
+    {
+      name: "same-line $$ display math spanning a blank line (unclosed flow math)",
+      md: "$$x = 1\n\n+ 2$$\n\nAfter display math.",
+    },
+    {
+      name: "same-line $$ display math spanning a blank line with standalone closing $$",
+      md: "$$x = 1\n\n+ 2\n$$\n\nAfter display math.",
+    },
+    {
+      name: "3-space indented fence with 4-to-6-space indented closing-looking lines inside",
+      md: "   ```text\nline\n    ```\n\n      ```\n\nstill inside fence\n   ```",
+    },
+    {
+      name: "reference link definition inside blockquote referenced from another block",
+      md: "> [g]: https://example.com\n\nVisit [Guide][g] now.",
+    },
+    {
+      name: "reference link definition with escaped closing bracket in label",
+      md: "[x\\]y]: https://example.com\n\nVisit [Escaped][x\\]y] now.",
     },
   ];
 

@@ -382,9 +382,8 @@ export function ComposerBox({
           onSubmit();
         }}
         rows={2}
-        data-field-sizing="content"
         placeholder={placeholder}
-        className="max-h-40 w-full resize-none bg-transparent px-2.5 pt-2 pb-1 text-[13px] leading-5 text-fg placeholder:text-faint focus:outline-none disabled:opacity-40 supports-[field-sizing:content]:min-h-[calc(2lh+0.75rem+2px)] supports-[field-sizing:content]:pb-[calc(0.25rem+2px)] supports-[field-sizing:content]:[field-sizing:content] md:max-h-72"
+        className="max-h-40 min-h-11 w-full resize-none bg-transparent px-2.5 pt-2 pb-1 text-[13px] leading-5 text-fg placeholder:text-faint focus:outline-none disabled:opacity-40 md:max-h-72"
       />
       {/* One toolbar row: attach + pickers left, send right. */}
       <div className="flex flex-wrap items-center gap-0.5 px-1.5 pb-1.5">

@@ -5,13 +5,12 @@
  * re-parses as chunks arrive.
  */
 
-/** Fenced code opener/closer (``` or ~~~), capturing blockquote prefix, leading indent, and fence run. */
-const FENCE_RE = /^((?:[ \t]*>)*)([ \t]*)(`{3,}|~{3,})/;
-/** Standalone `$$` display math delimiter line. */
-const DOLLAR_MATH_LINE_RE = /^(?:[ \t]*>)*[ \t]*\$\$[ \t]*\r?$/;
-/** Standalone `\[` / `\]` display math delimiter lines. */
-const BRACKET_MATH_OPEN_RE = /^(?:[ \t]*>)*[ \t]*\\\[[ \t]*\r?$/;
-const BRACKET_MATH_CLOSE_RE = /^(?:[ \t]*>)*[ \t]*\\\][ \t]*\r?$/;
+/** Fenced code opener/closer (``` or ~~~), capturing blockquote prefix (including optional space after `>`), leading indent, and fence run. */
+const FENCE_RE = /^((?:[ \t]*> ?)*)([ \t]*)(`{3,}|~{3,})/;
+/** Standalone `$$` display math delimiter line (only this closes a remark-math flow math block). */
+const DOLLAR_MATH_LINE_RE = /^(?:[ \t]*> ?)*[ \t]*\$\$[ \t]*\r?$/;
+/** CommonMark §4.6 Type-1 HTML block opener (`<pre>`, `<script>`, `<style>`, `<textarea>`), which may span blank lines. */
+const HTML_TYPE1_OPEN_RE = /^(?:[ \t]*> ?)*[ \t]*<(pre|script|style|textarea)(?:[\s>]|$)/i;
 /** Top-level list item start (unordered or ordered). */
 const LIST_ITEM_RE = /^ {0,3}(?:[-+*]|\d{1,9}[.)])(?:[ \t]|$)/;
 /** Top-level blockquote start. */
@@ -20,8 +19,48 @@ const BLOCKQUOTE_RE = /^ {0,3}>/;
 const INDENTED_RE = /^(?: {2,}|\t)/;
 /** Blank line. */
 const BLANK_RE = /^[ \t]*\r?$/;
-/** Reference link or GFM footnote definition — may be referenced from any other block. */
-const REF_DEF_RE = /^[ \t]{0,3}\[[^\]]+\]:/m;
+/**
+ * Reference link or GFM footnote definition — may appear at top level, inside
+ * blockquotes/lists, or contain escaped `]` in the label, and may be referenced
+ * from any other block. Conservative over-matching is always safe (it only
+ * falls back to single-pass rendering).
+ */
+const REF_DEF_RE = /^(?:[ \t]*(?:>|[-+*]|\d{1,9}[.)]))*[ \t]*\[(?:\\.|[^\]\\])+\]:/m;
+
+/** Strip inline backtick code spans so delimiters like `` `$$` `` do not toggle math state. */
+function stripInlineCode(line: string): string {
+  return line.replace(/(`+)[^`]*?\1/g, "");
+}
+
+/** Count unescaped `$$` tokens on a line (outside inline code spans). */
+function countUnescapedDoubleDollar(line: string): number {
+  const s = stripInlineCode(line);
+  let count = 0;
+  for (let i = 0; i < s.length - 1; i++) {
+    if (s[i] === "\\") {
+      i++;
+      continue;
+    }
+    if (s[i] === "$" && s[i + 1] === "$") {
+      count++;
+      i++;
+    }
+  }
+  return count;
+}
+
+/** Whether a line has an unescaped `token` (`\[` or `\]`) outside inline code spans. */
+function hasUnescapedBracketMath(line: string, open: boolean): boolean {
+  const s = stripInlineCode(line);
+  const target = open ? "[" : "]";
+  for (let i = 0; i < s.length - 1; i++) {
+    if (s[i] === "\\") {
+      if (s[i + 1] === target) return true;
+      i++;
+    }
+  }
+  return false;
+}
 
 /** Column width of leading spaces/tabs (CommonMark: tab advances to next multiple of 4). */
 function indentWidth(ws: string): number {
@@ -56,7 +95,7 @@ export function splitMarkdownBlocks(text: string): string[] {
 
   let fenceChar: string | null = null;
   let fenceLen = 0;
-  let fenceIndent = 0;
+  let fenceMaxCloseIndent = 3;
   let fenceQuotes = 0;
   let inDollarMath = false;
   let inBracketMath = false;
@@ -66,7 +105,10 @@ export function splitMarkdownBlocks(text: string): string[] {
     const line = lines[i]!;
 
     // 1. Fenced code block tracking (highest precedence — nothing inside a fence closes math/HTML or splits).
-    // CommonMark §4.5: a closing fence may be indented at most 3 spaces beyond its opening context.
+    // CommonMark §4.5: a closing fence may be indented 0–3 spaces relative to its
+    // enclosing container. Top-level / blockquote containers have indent 0 (max 3);
+    // inside a list, conservatively cap at max(3, openingIndent) so indented lines
+    // never close the fence early (extra merging is always parity-safe).
     if (fenceChar !== null) {
       const m = FENCE_RE.exec(line);
       if (
@@ -74,24 +116,26 @@ export function splitMarkdownBlocks(text: string): string[] {
         m[3]![0] === fenceChar &&
         m[3]!.length >= fenceLen &&
         quoteDepth(m[1]!) === fenceQuotes &&
-        indentWidth(m[2]!) <= fenceIndent + 3 &&
+        indentWidth(m[2]!) <= fenceMaxCloseIndent &&
         line.slice(m[0].length).trim() === ""
       ) {
         fenceChar = null;
         fenceLen = 0;
-        fenceIndent = 0;
+        fenceMaxCloseIndent = 3;
         fenceQuotes = 0;
       }
       continue;
     }
 
-    // 2. Display math block tracking (`$$` and `\[ ... \]`).
+    // 2. Display math block tracking (`$$` — standalone or same-line — and `\[ ... \]`).
+    // remark-math flow math blocks only close on a standalone `$$` line, so keep
+    // `inDollarMath` active until `DOLLAR_MATH_LINE_RE` matches.
     if (inDollarMath) {
       if (DOLLAR_MATH_LINE_RE.test(line)) inDollarMath = false;
       continue;
     }
     if (inBracketMath) {
-      if (BRACKET_MATH_CLOSE_RE.test(line)) inBracketMath = false;
+      if (hasUnescapedBracketMath(line, false)) inBracketMath = false;
       continue;
     }
 
@@ -138,27 +182,36 @@ export function splitMarkdownBlocks(text: string): string[] {
     if (fenceMatch) {
       const ch = fenceMatch[3]![0]!;
       const rest = line.slice(fenceMatch[0].length);
-      // CommonMark: backtick fence info string cannot contain backticks.
-      if (!(ch === "`" && rest.includes("`"))) {
+      const openIndent = indentWidth(fenceMatch[2]!);
+      // CommonMark §4.5: backtick fence info string cannot contain backticks,
+      // and top-level opening fences may be indented at most 3 spaces.
+      if (!(ch === "`" && rest.includes("`")) && (hasList || openIndent <= 3)) {
         fenceChar = ch;
         fenceLen = fenceMatch[3]!.length;
-        fenceIndent = indentWidth(fenceMatch[2]!);
+        fenceMaxCloseIndent = hasList ? Math.max(3, openIndent) : 3;
         fenceQuotes = quoteDepth(fenceMatch[1]!);
         continue;
       }
     }
 
-    if (DOLLAR_MATH_LINE_RE.test(line)) {
+    if (countUnescapedDoubleDollar(line) % 2 === 1) {
       inDollarMath = true;
       continue;
     }
-    if (BRACKET_MATH_OPEN_RE.test(line)) {
+    if (hasUnescapedBracketMath(line, true) && !hasUnescapedBracketMath(line, false)) {
       inBracketMath = true;
       continue;
     }
     const commentStart = line.indexOf("<!--");
     if (commentStart >= 0 && line.indexOf("-->", commentStart + 4) < 0) {
       inHtmlComment = true;
+      continue;
+    }
+    // CommonMark §4.6 Type-1 HTML blocks (`<pre>`, `<script>`, `<style>`, `<textarea>`)
+    // outside code fences may span blank lines and emit raw text nodes adjacent to
+    // following blocks; fall back to single-pass rendering for exact DOM parity.
+    if (HTML_TYPE1_OPEN_RE.test(line)) {
+      return [text];
     }
   }
 
