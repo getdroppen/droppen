@@ -359,7 +359,7 @@ async fn stdio_post(
             HostError::Full => refuse(
                 StatusCode::TOO_MANY_REQUESTS,
                 "mcp_stdio_capacity",
-                "this server, or this session, runs as many processes as it may; close a session or retry later",
+                "this server, or this session's agent with it, runs as many processes as it may; close a session or retry later",
             ),
             HostError::Unstartable(said) => ApiError::new(StatusCode::BAD_GATEWAY, Redactor::snapshot(&state.drive.injections.host).redact(&said)),
             HostError::Gone => refuse(StatusCode::BAD_GATEWAY, "mcp_server_exited", "the MCP server exited"),

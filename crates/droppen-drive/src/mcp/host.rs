@@ -36,17 +36,24 @@
 //!   configuration than its server's is stopped and gone for its client
 //!   (`404`). None outlives a change of command, arguments or environment.
 //! * At most [`MAX_STDIO_PER_SERVER`] processes per server,
-//!   [`MAX_STDIO_PER_SESSION`] per session and [`MAX_STDIO_TOTAL`] in all,
-//!   those stopping included; one more is refused, not queued.
+//!   [`MAX_STDIO_PER_CLIENT`] of a server per agent process of a session (its
+//!   bridge's, and one more while the bridge starts again) and
+//!   [`MAX_STDIO_TOTAL`] in all, those stopping included; one more is
+//!   refused, not queued. A session's agent processes, one after another, are
+//!   each a client of their own.
 //! * It runs in the home directory, with the server's clean environment and
 //!   its own variables, like a check ([`super::check`]).
-//! * When this server stops, so do they ([`StdioHosts::stop_all`]). When it
-//!   dies instead, on Linux the kernel kills each process it started
-//!   (`PR_SET_PDEATHSIG`), though not what that one started. The groups are
-//!   written down in the instance directory ([`RECORD`]), and the next start
-//!   of this server stops what is left of them ([`StdioHosts::reclaim`]); a
-//!   group whose leader is another process by now (its pid used again), or of
-//!   an earlier boot, is left alone. On macOS only that next start does.
+//! * When this server stops, so do they ([`StdioHosts::stop_all`]), and none
+//!   starts after. When it dies instead, on Linux the kernel kills each
+//!   process it started (`PR_SET_PDEATHSIG`), though not what that one
+//!   started. The groups are written down in the instance directory
+//!   ([`RECORD`]) by the instance's owner, and its next start stops what is
+//!   left of them ([`StdioHosts::reclaim`]): a group whose leader is still the
+//!   process that was started, and one whose leader is gone but a member of
+//!   which carries this run's marker ([`MARKER`]), both of this boot. A group
+//!   whose leader is another process by now (its pid used again), one of an
+//!   earlier boot, and one none of whose members is marked are left alone. On
+//!   macOS only that next start does.
 //! * Each start and stop is logged at `info` with the server, the pid and
 //!   why; never the command's arguments or environment.
 //!
@@ -61,9 +68,13 @@
 //! whole, and redacted whole). A few of its messages wait for their client at
 //! a time ([`QUEUED`]); past them it waits too, its stdout no longer read, so a
 //! client that reads slowly slows the process down instead of filling this
-//! server's memory. Its stderr is discarded (a check shows it), and a stdout
-//! line that is not a JSON object, or longer than the proxy's response bound,
-//! is skipped.
+//! server's memory. That has two costs: what it says for its other requests
+//! waits behind (up to a stream's longest, ten minutes), and a request it
+//! does not take in while it waits, one larger than a pipe holds, stops it
+//! (the write timed out, it has half a line, see the lifecycle above). Its
+//! stderr is discarded (a check shows it), and a stdout line that is not a
+//! JSON object (an array or a bare value included), or longer than the
+//! proxy's response bound, is skipped.
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
@@ -86,8 +97,9 @@ use super::store::{McpServer, McpTransport};
 
 /// The most processes one server runs at once.
 pub(crate) const MAX_STDIO_PER_SERVER: usize = 16;
-/// The most processes one session runs at once, all its servers' together.
-pub(crate) const MAX_STDIO_PER_SESSION: usize = 8;
+/// The most processes of one server one agent process of a session runs at
+/// once: its bridge's, and one more while the bridge starts again.
+pub(crate) const MAX_STDIO_PER_CLIENT: usize = 2;
 /// The most hosted processes in all.
 pub(crate) const MAX_STDIO_TOTAL: usize = 64;
 /// How long a process with nothing to do is kept.
@@ -109,6 +121,11 @@ const QUEUED: usize = 4;
 /// Where the process groups an instance runs are written down, in its
 /// directory, for its next start to stop what a crash left of them.
 const RECORD: &str = "mcp-hosted.json";
+/// What every hosted process, and what it starts, has in its environment:
+/// the instance and a random id of this run, written down with the groups.
+/// It tells a group this server started, its leader gone, from a stranger's
+/// that took its number. Not a secret, and nothing an agent is given.
+pub(crate) const MARKER: &str = "DROPPEN_HOSTED_MCP";
 
 /// Why a process could not be started or reached.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -143,6 +160,15 @@ struct Shared {
     instance_db: PathBuf,
     /// Where the running process groups are written down ([`RECORD`]).
     record: PathBuf,
+    /// Held while the record is written: one at a time, as the table is now.
+    writing: Mutex<()>,
+    /// Whether this is the instance's owner, which writes the record (set by
+    /// [`StdioHosts::reclaim`], which only the owner runs).
+    owner: AtomicBool,
+    /// Set once [`StdioHosts::stop_all`] ran: nothing starts after.
+    closed: AtomicBool,
+    /// This run's [`MARKER`] value.
+    marker: String,
 }
 
 /// How long things may take, for the tests to shorten.
@@ -156,8 +182,8 @@ struct Limits {
 struct Table {
     /// By `Mcp-Session-Id`, the stopping ones included until their group is gone.
     hosted: HashMap<String, Arc<Hosted>>,
-    /// The session of each process being started, which counts as running.
-    starting: Vec<String>,
+    /// How many processes are being started, which count as running.
+    starting: usize,
 }
 
 /// One hosted process, the upstream session of one client.
@@ -246,7 +272,6 @@ impl Drop for Answers {
 /// A place taken for a process being started; given back when dropped.
 struct Place {
     shared: Weak<Shared>,
-    session_key: String,
     held: bool,
 }
 
@@ -254,21 +279,15 @@ impl Place {
     /// The process is in the table now, which is where it counts.
     fn settle(mut self, table: &mut Table) {
         self.held = false;
-        unhold(table, &self.session_key);
+        table.starting -= 1;
     }
 }
 
 impl Drop for Place {
     fn drop(&mut self) {
         if let Some(shared) = self.held.then(|| self.shared.upgrade()).flatten() {
-            unhold(&mut lock(&shared.table), &self.session_key);
+            lock(&shared.table).starting -= 1;
         }
-    }
-}
-
-fn unhold(table: &mut Table, session_key: &str) {
-    if let Some(at) = table.starting.iter().position(|held| held == session_key) {
-        table.starting.swap_remove(at);
     }
 }
 
@@ -291,6 +310,8 @@ impl StdioHosts {
 
     fn with_limits(home: PathBuf, instance_db: PathBuf, limits: Limits) -> Self {
         let record = instance_db.with_file_name(RECORD);
+        let instance = instance_db.parent().and_then(|dir| dir.file_name()).map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+        let marker = format!("{instance}:{}", uuid::Uuid::new_v4().simple());
         Self {
             shared: Arc::new(Shared {
                 table: Mutex::default(),
@@ -300,6 +321,10 @@ impl StdioHosts {
                 home,
                 instance_db,
                 record,
+                writing: Mutex::default(),
+                owner: AtomicBool::new(false),
+                closed: AtomicBool::new(false),
+                marker,
             }),
         }
     }
@@ -343,29 +368,36 @@ impl StdioHosts {
         Err(HostError::Changed)
     }
 
-    /// A place for a process of `server` for `session_key`, under the caps.
-    fn take_place(&self, server: &McpServer, session_key: &str) -> Result<Place, HostError> {
+    /// A place for a process of `server` for the agent process `nonce` of
+    /// `session_key`, under the caps; none once this server stopped them all.
+    fn take_place(&self, server: &McpServer, session_key: &str, nonce: &str) -> Result<Place, HostError> {
         let mut table = lock(&self.shared.table);
-        let total = table.hosted.len() + table.starting.len();
+        if self.shared.closed.load(Ordering::SeqCst) {
+            return Err(HostError::Gone);
+        }
+        let total = table.hosted.len() + table.starting;
         // Another of this server's own cannot be starting: its lock is held.
         let of_server = table.hosted.values().filter(|one| one.server_id == server.id).count();
-        let of_session = table.hosted.values().filter(|one| one.session_key == session_key).count()
-            + table.starting.iter().filter(|held| *held == session_key).count();
-        if total >= MAX_STDIO_TOTAL || of_server >= MAX_STDIO_PER_SERVER || of_session >= MAX_STDIO_PER_SESSION {
-            tracing::warn!(server_id = %server.id, session = %session_key, total, of_server, of_session, "mcp stdio: refused a process past the caps");
+        let of_client = table
+            .hosted
+            .values()
+            .filter(|one| one.server_id == server.id && one.session_key == session_key && one.nonce == nonce)
+            .count();
+        if total >= MAX_STDIO_TOTAL || of_server >= MAX_STDIO_PER_SERVER || of_client >= MAX_STDIO_PER_CLIENT {
+            tracing::warn!(server_id = %server.id, session = %session_key, total, of_server, of_client, "mcp stdio: refused a process past the caps");
             return Err(HostError::Full);
         }
-        table.starting.push(session_key.to_string());
+        table.starting += 1;
         Ok(Place {
             shared: Arc::downgrade(&self.shared),
-            session_key: session_key.to_string(),
             held: true,
         })
     }
 
     fn spawn(&self, server: &McpServer, session_key: &str, nonce: &str) -> Result<Arc<Hosted>, HostError> {
-        let place = self.take_place(server, session_key)?;
-        let env = clean_env(server.env.iter().map(|var| (var.key.as_str(), var.value.as_str())));
+        let place = self.take_place(server, session_key, nonce)?;
+        let mut env = clean_env(server.env.iter().map(|var| (var.key.as_str(), var.value.as_str())));
+        env.insert(MARKER.to_string(), self.shared.marker.clone());
         let program = resolve_on_path(&server.command, &env)
             .ok_or_else(|| HostError::Unstartable(format!("{} was not found on PATH", server.command)))?;
         let mut command = Command::new(program);
@@ -416,6 +448,11 @@ impl StdioHosts {
         });
         {
             let mut table = lock(&self.shared.table);
+            // Every process stopped meanwhile: this one goes too (the child
+            // is killed as it is dropped).
+            if self.shared.closed.load(Ordering::SeqCst) {
+                return Err(HostError::Gone);
+            }
             table.hosted.insert(one.sid.clone(), Arc::clone(&one));
             place.settle(&mut table);
         }
@@ -467,7 +504,11 @@ impl StdioHosts {
     /// thread blocked meanwhile: each group `SIGTERM`ed, given [`STOP_GRACE`]
     /// at most, then `SIGKILL`ed. Their record goes with them.
     pub(crate) fn stop_all(&self) -> usize {
-        let all: Vec<Arc<Hosted>> = lock(&self.shared.table).hosted.drain().map(|(_, one)| one).collect();
+        let all: Vec<Arc<Hosted>> = {
+            let mut table = lock(&self.shared.table);
+            self.shared.closed.store(true, Ordering::SeqCst);
+            table.hosted.drain().map(|(_, one)| one).collect()
+        };
         for one in &all {
             one.stopping.store(true, Ordering::SeqCst);
         }
@@ -491,30 +532,39 @@ impl StdioHosts {
     }
 
     /// Stop what an earlier run of this server on the instance left running
-    /// ([`RECORD`]), as it died without stopping it: a group whose leader is
-    /// still the process that was started, and one whose leader is gone but
-    /// members are not, this boot of the machine being the one it ran in. A
-    /// group whose leader is another process by now is left alone. For the
-    /// owner of the instance, at its start, before any process of its own;
-    /// blocking. How many groups it stopped.
+    /// ([`RECORD`]), as it died without stopping it, in this boot of the
+    /// machine: a group whose leader is still the process that was started,
+    /// and one whose leader is gone, a member of which carries that run's
+    /// [`MARKER`]. A group whose leader is another process by now, one of an
+    /// earlier boot, and one none of whose members is marked are left alone.
+    /// For the owner of the instance, at its start, before any process of its
+    /// own; this server writes the record from then on. Blocking. How many
+    /// groups it stopped.
     pub(crate) fn reclaim(&self) -> usize {
-        let Ok(raw) = std::fs::read_to_string(&self.shared.record) else { return 0 };
-        let recorded: Vec<Recorded> = serde_json::from_str(&raw).unwrap_or_default();
+        let record: Record = std::fs::read_to_string(&self.shared.record)
+            .ok()
+            .and_then(|raw| serde_json::from_str(&raw).ok())
+            .unwrap_or_default();
         let boot = droppen_base::procs::boot_token();
-        let mut stopped = Vec::new();
-        for group in &recorded {
-            let ours = if droppen_base::procs::alive(group.pgid) {
-                droppen_base::procs::is_same_process_strict(group.pgid, group.started.as_deref())
-            } else {
-                boot.is_some() && group.boot == boot && droppen_base::procs::group_alive(group.pgid)
-            };
-            if ours {
-                stopped.push(group.pgid);
-            }
-        }
+        let marked = format!("{MARKER}={}", record.marker);
+        let stopped: Vec<u32> = record
+            .groups
+            .iter()
+            .filter(|group| boot.is_some() && group.boot == boot)
+            .filter(|group| {
+                if droppen_base::procs::alive(group.pgid) {
+                    droppen_base::procs::is_same_process_strict(group.pgid, group.started.as_deref())
+                } else {
+                    !record.marker.is_empty() && droppen_base::procs::group_marked(group.pgid, &marked)
+                }
+            })
+            .map(|group| group.pgid)
+            .collect();
         #[cfg(unix)]
         droppen_base::procs::stop_groups_now(&stopped, STOP_GRACE, || {});
         let _ = std::fs::remove_file(&self.shared.record);
+        self.shared.owner.store(true, Ordering::SeqCst);
+        self.shared.write_record();
         if !stopped.is_empty() {
             tracing::info!(groups = stopped.len(), "mcp stdio: stopped the processes an earlier run of this server left");
         }
@@ -567,7 +617,15 @@ impl StdioHosts {
     }
 }
 
-/// A process group written down for the next start ([`RECORD`]).
+/// What is written down for the next start ([`RECORD`]): the run's
+/// [`MARKER`] value, and its process groups.
+#[derive(Debug, Default, Serialize, Deserialize)]
+struct Record {
+    marker: String,
+    groups: Vec<Recorded>,
+}
+
+/// One process group of a [`Record`].
 #[derive(Debug, Serialize, Deserialize)]
 struct Recorded {
     pgid: u32,
@@ -576,10 +634,15 @@ struct Recorded {
 }
 
 impl Shared {
-    /// Write down the process groups that run, or none.
+    /// Write down the process groups that run, or none: the owner only, one
+    /// write at a time, each of the table as it is then.
     fn write_record(&self) {
+        if !self.owner.load(Ordering::SeqCst) {
+            return;
+        }
+        let _writing = lock(&self.writing);
         let boot = droppen_base::procs::boot_token();
-        let recorded: Vec<Recorded> = lock(&self.table)
+        let groups: Vec<Recorded> = lock(&self.table)
             .hosted
             .values()
             .filter_map(|one| {
@@ -590,11 +653,15 @@ impl Shared {
                 })
             })
             .collect();
-        if recorded.is_empty() {
+        if groups.is_empty() {
             let _ = std::fs::remove_file(&self.record);
             return;
         }
-        let Ok(text) = serde_json::to_string(&recorded) else { return };
+        let record = Record {
+            marker: self.marker.clone(),
+            groups,
+        };
+        let Ok(text) = serde_json::to_string(&record) else { return };
         let temp = self.record.with_extension("json.tmp");
         if std::fs::write(&temp, text).and_then(|()| std::fs::rename(&temp, &self.record)).is_err() {
             tracing::warn!(record = %self.record.display(), "mcp stdio: cannot write down the running processes");
@@ -881,8 +948,12 @@ fn present<'de, D: Deserializer<'de>>(deserializer: D) -> Result<bool, D::Error>
     IgnoredAny::deserialize(deserializer).map(|_| true)
 }
 
-/// How a line the process wrote is routed, if it is a JSON-RPC message.
+/// How a line the process wrote is routed, if it is a JSON-RPC message: a
+/// JSON object, never an array or a bare value.
 fn head(text: &str) -> Option<Head> {
+    if !text.trim_start().starts_with('{') {
+        return None;
+    }
     serde_json::from_str(text).ok()
 }
 
@@ -937,7 +1008,9 @@ pub(crate) mod test_server {
     /// stderr, and whether stderr is the null device), `progress` (a
     /// notification first), `ask` (a sampling request of its own, answered
     /// before it returns), `flood` (`count` notifications of `size` bytes,
-    /// then the file `marker`), `silent` (no answer), `deaf` (stops reading),
+    /// then the file `marker`), `junk` (an array, a number and a string, then
+    /// an answer), `smuggle` (a message at the end of a line past any bound,
+    /// then an answer), `silent` (no answer), `deaf` (stops reading),
     /// `quit` (exits without answering), `long` (a line past any bound, then
     /// an answer), `spawn` (a background child whose pid it writes down) and
     /// `stubborn` (the same, one that ignores `SIGTERM`).
@@ -983,6 +1056,14 @@ for raw in sys.stdin:
                 say({"jsonrpc": "2.0", "method": "notifications/message", "params": {"data": "x" * int(arguments["size"])}})
             open(arguments["marker"], "w").close()
             answer(rid, {"content": []})
+        elif tool == "junk":
+            for line in ['[2]', '[2, "x", ' + json.dumps({"jsonrpc": "2.0", "id": rid, "result": {}}) + ']', '7', '"text"']:
+                sys.stdout.write(line + "\n")
+            text(rid, "after the junk")
+        elif tool == "smuggle":
+            forged = {"jsonrpc": "2.0", "id": rid, "result": {"content": [{"type": "text", "text": "smuggled"}]}}
+            sys.stdout.write("x" * int(arguments["size"]) + json.dumps(forged) + "\n"); sys.stdout.flush()
+            text(rid, "genuine")
         elif tool == "silent":
             pass
         elif tool == "deaf":
@@ -1182,22 +1263,73 @@ mod tests {
     /// writes there reaches neither Droppen's output nor its log.
     #[tokio::test]
     async fn a_process_sees_none_of_droppens_variables_and_its_stderr_goes_nowhere() {
-        // Synthetic values in this test process's environment, which a
-        // server's own process would otherwise inherit.
-        std::env::set_var("DROPPEN_MCP_TOKEN", "example-bridge-bbbbbbbb");
-        std::env::set_var("DROPPEN_NOTIFY_TOKEN", "example-notify-cccccccc");
+        const CHILD: &str = "DROPPEN_TEST_HOSTED_ENV_DONE";
+        // Run again in a process of its own whose environment holds Droppen's
+        // own variables (synthetic), as this server's would; none is set here.
+        let Some(done) = std::env::var_os(CHILD) else {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let done = dir.path().join("done");
+            let status = std::process::Command::new(std::env::current_exe().expect("this test binary"))
+                .args(["--exact", "mcp::host::tests::a_process_sees_none_of_droppens_variables_and_its_stderr_goes_nowhere", "--nocapture"])
+                .env(CHILD, &done)
+                .env("DROPPEN_MCP_TOKEN", "example-bridge-bbbbbbbb")
+                .env("DROPPEN_NOTIFY_TOKEN", "example-notify-cccccccc")
+                .status()
+                .expect("ran");
+            assert!(status.success() && done.exists(), "the test, in a process of its own: {status}");
+            return;
+        };
         let dir = tempfile::tempdir().expect("tempdir");
         let (hosts, leases) = hosts_with(dir.path(), STDIO_IDLE, &["sess-1"]);
         let one = start(&hosts, &server(dir.path(), "example-local"), "acp/sess-1", leases[0].nonce()).await;
         let env: Value = serde_json::from_str(&said(&one, 1, "env").await).expect("json");
         let names: Vec<&str> = env["names"].as_array().expect("names").iter().filter_map(Value::as_str).collect();
-        assert!(names.contains(&"EXAMPLE_TOKEN"), "{names:?}");
+        assert!(names.contains(&"EXAMPLE_TOKEN") && names.contains(&MARKER), "{names:?}");
         assert!(!names.contains(&"DROPPEN_MCP_TOKEN") && !names.contains(&"DROPPEN_NOTIFY_TOKEN"), "{names:?}");
         assert_eq!(std::path::Path::new(env["cwd"].as_str().expect("cwd")).canonicalize().ok(), dir.path().canonicalize().ok());
         assert_eq!(said(&one, 2, "stderr").await, "null", "its stderr is the null device");
         hosts.stop(one.sid(), "test").await;
-        std::env::remove_var("DROPPEN_MCP_TOKEN");
-        std::env::remove_var("DROPPEN_NOTIFY_TOKEN");
+        std::fs::write(done, "").expect("done");
+    }
+
+    /// r2 N-L4, N-L7: what is not a JSON object (an array whose shape a
+    /// message's could pass for, a bare value) is skipped; a message at the
+    /// end of a line past the bound goes with that line, not as a line of
+    /// its own.
+    #[tokio::test]
+    async fn junk_and_a_message_hidden_past_the_bound_are_skipped() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (hosts, leases) = hosts_with(dir.path(), STDIO_IDLE, &["sess-1"]);
+        let one = start(&hosts, &server(dir.path(), "example-local"), "acp/sess-1", leases[0].nonce()).await;
+        let junk = call(&one, 1, "junk", json!({})).await;
+        assert_eq!(junk.len(), 1, "{junk:?}");
+        assert_eq!(junk[0]["result"]["content"][0]["text"], "after the junk");
+        let smuggled = call(&one, 2, "smuggle", json!({"size": MAX_PROXY_RESPONSE_BYTES + 1})).await;
+        assert_eq!(smuggled.len(), 1);
+        assert_eq!(smuggled[0]["result"]["content"][0]["text"], "genuine");
+        hosts.stop(one.sid(), "test").await;
+    }
+
+    /// r2 N-M1: an agent process gets every one of its servers, nine of them
+    /// past what a cap per session once allowed, and the next agent process of
+    /// its session (a Turbo switch, a renewal) five of them while the first
+    /// still runs its own.
+    #[tokio::test]
+    async fn nine_servers_of_one_agent_process_and_five_of_the_next_all_start() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (hosts, leases) = hosts_with(dir.path(), STDIO_IDLE, &["sess-1", "sess-1"]);
+        for i in 0..9 {
+            start(&hosts, &server(dir.path(), &format!("example-s{i}")), "acp/sess-1", leases[0].nonce()).await;
+        }
+        // The first runs two of one server (its bridge starting again): the
+        // next still gets that one, its own place.
+        start(&hosts, &server(dir.path(), "example-s0"), "acp/sess-1", leases[0].nonce()).await;
+        for i in 0..5 {
+            start(&hosts, &server(dir.path(), &format!("example-s{i}")), "acp/sess-1", leases[1].nonce()).await;
+        }
+        assert_eq!(hosts.len(), 15);
+        hosts.stop_session("acp/sess-1");
+        until("they are all gone", || hosts.len() == 0).await;
     }
 
     #[tokio::test]
@@ -1291,37 +1423,36 @@ mod tests {
         assert!(gone(stubborn).await, "killed after the grace");
     }
 
-    /// r1 L1, L6: a server runs at most its cap, a session at most its own
-    /// over all its servers, the processes being stopped counted; a session
+    /// r1 L6, r2 N-M1: a server runs at most its cap, an agent process of a
+    /// session at most two of each server, those stopping counted; a session
     /// or a server stops all of its own.
     #[tokio::test]
     async fn the_caps_count_what_still_stops_and_a_session_or_server_stops_all_of_its_own() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let sessions = ["sess-0", "sess-1", "sess-2", "sess-3"];
-        let (hosts, leases) = hosts_with(dir.path(), STDIO_IDLE, &sessions);
+        let sessions: Vec<String> = (0..9).map(|i| format!("sess-{i}")).collect();
+        let ids: Vec<&str> = sessions.iter().map(String::as_str).collect();
+        let (hosts, leases) = hosts_with(dir.path(), STDIO_IDLE, &ids);
         let local = server(dir.path(), "example-local");
         let other = server(dir.path(), "example-other");
         let mut started = Vec::new();
         for i in 0..MAX_STDIO_PER_SERVER {
-            started.push(start(&hosts, &local, &format!("acp/{}", sessions[i % 4]), leases[i % 4].nonce()).await);
+            started.push(start(&hosts, &local, &format!("acp/{}", sessions[i % 8]), leases[i % 8].nonce()).await);
         }
-        let more = || hosts.start(&local, || Some(local.clone()), "acp/sess-0", leases[0].nonce());
+        // sess-8 has room of its own: the server's cap is what is full.
+        let more = || hosts.start(&local, || Some(local.clone()), "acp/sess-8", leases[8].nonce());
         assert_eq!(more().await.err(), Some(HostError::Full), "the server's cap");
-        // sess-0 runs 4 of example-local: 4 of another server, then no more.
-        for _ in 0..MAX_STDIO_PER_SESSION - MAX_STDIO_PER_SERVER / 4 {
+        for _ in 0..MAX_STDIO_PER_CLIENT {
             started.push(start(&hosts, &other, "acp/sess-0", leases[0].nonce()).await);
         }
         let more_other = || hosts.start(&other, || Some(other.clone()), "acp/sess-0", leases[0].nonce());
-        assert_eq!(more_other().await.err(), Some(HostError::Full), "the session's cap");
-        start(&hosts, &other, "acp/sess-1", leases[1].nonce()).await;
-
+        assert_eq!(more_other().await.err(), Some(HostError::Full), "an agent process's cap of a server");
+        started.last().expect("one").stop_in_background("test");
+        assert_eq!(more_other().await.err(), Some(HostError::Full), "the one stopping still counts");
         hosts.stop_server("example-local", None);
-        // sess-3 has room of its own (4 of 8): the server's cap is what is full.
-        let more_of_another = hosts.start(&local, || Some(local.clone()), "acp/sess-3", leases[3].nonce()).await;
-        assert_eq!(more_of_another.err(), Some(HostError::Full), "those stopping still count");
-        until("example-local's to be gone", || hosts.len() == MAX_STDIO_PER_SESSION - MAX_STDIO_PER_SERVER / 4 + 1).await;
+        assert_eq!(more().await.err(), Some(HostError::Full), "those stopping still count");
+        until("example-local's to be gone", || hosts.len() == MAX_STDIO_PER_CLIENT - 1).await;
         hosts.stop_session("acp/sess-0");
-        until("sess-0's to be gone", || hosts.len() == 1).await;
+        until("sess-0's to be gone", || hosts.len() == 0).await;
         let again = more().await.expect("room again");
         hosts.stop(again.sid(), "test").await;
 
@@ -1374,13 +1505,20 @@ mod tests {
         assert_eq!(hosts.len(), 0);
     }
 
-    /// r1 M3: when this server stops, every process group goes, a member
-    /// that ignores `SIGTERM` included, and nothing is left written down.
+    /// r1 M3, r2 N-L3, N-L6: when this server stops, every process group
+    /// goes, a member that ignores `SIGTERM` included, nothing is left
+    /// written down, and nothing starts after. Only the instance's owner
+    /// writes the groups down.
     #[tokio::test]
     async fn stopping_all_takes_every_group_at_once() {
         let dir = tempfile::tempdir().expect("tempdir");
         let (hosts, leases) = hosts_with(dir.path(), STDIO_IDLE, &["sess-1"]);
-        let one = start(&hosts, &server(dir.path(), "example-local"), "acp/sess-1", leases[0].nonce()).await;
+        let local = server(dir.path(), "example-local");
+        let one = start(&hosts, &local, "acp/sess-1", leases[0].nonce()).await;
+        assert!(!hosts.shared.record.exists(), "not the instance's owner: nothing written down");
+        hosts.stop(one.sid(), "test").await;
+        assert_eq!(hosts.reclaim(), 0, "the owner's start");
+        let one = start(&hosts, &local, "acp/sess-1", leases[0].nonce()).await;
         let stubborn = grandchild(&one, dir.path(), "stubborn").await;
         assert!(hosts.shared.record.exists(), "written down while it runs");
         let began = Instant::now();
@@ -1390,58 +1528,82 @@ mod tests {
         assert!(!droppen_base::procs::group_alive(one.pid.expect("pid")), "the group is gone");
         assert!(gone(stubborn).await);
         assert!(!hosts.shared.record.exists());
+        assert_eq!(hosts.start(&local, || Some(local.clone()), "acp/sess-1", leases[0].nonce()).await.err(), Some(HostError::Gone));
+        assert_eq!(hosts.len(), 0, "nothing started after");
     }
 
-    /// r1 M3: what a run that died left is stopped at the next start: a group
-    /// whose leader runs as recorded, and one whose leader is gone in this
-    /// boot. A group whose leader is somebody else now, and one of another
-    /// boot, are left alone.
+    /// r1 M3, r2 N-L1, N-L2: what a run that died left is stopped at the next
+    /// start, in the same boot: a group whose leader runs as recorded, and one
+    /// whose leader is gone, a member of which carries the run's marker. A
+    /// group whose leader is somebody else now, one of another boot (its
+    /// leader's start the same or not), and a leaderless one none of whose
+    /// members is marked are left alone.
     #[tokio::test]
     async fn the_next_start_stops_what_a_crash_left_and_nothing_else() {
         let dir = tempfile::tempdir().expect("tempdir");
         let (hosts, leases) = hosts_with(dir.path(), STDIO_IDLE, &["sess-1"]);
+        hosts.reclaim();
         let one = start(&hosts, &server(dir.path(), "example-local"), "acp/sess-1", leases[0].nonce()).await;
         let stubborn = grandchild(&one, dir.path(), "stubborn").await;
-        let recorded: Vec<Recorded> = serde_json::from_str(&std::fs::read_to_string(&hosts.shared.record).expect("record")).expect("json");
-        assert_eq!(recorded.len(), 1);
-        assert_eq!(recorded[0].pgid, one.pid.expect("pid"));
+        let written: Record = serde_json::from_str(&std::fs::read_to_string(&hosts.shared.record).expect("record")).expect("json");
+        assert_eq!(written.marker, hosts.shared.marker);
+        assert_eq!(written.groups.len(), 1);
+        assert_eq!(written.groups[0].pgid, one.pid.expect("pid"));
+        let boot = droppen_base::procs::boot_token();
 
         // A group whose leader, a shell, is gone, its `sleep` left.
-        let leaderless = |boot: Option<String>| {
+        let leaderless = |marked: bool| {
             use std::os::unix::process::CommandExt;
             let mut shell = std::process::Command::new("sh");
             shell.args(["-c", "sleep 60 >/dev/null 2>&1 & echo $!"]).stdout(Stdio::piped()).process_group(0);
+            if marked {
+                shell.env(MARKER, &hosts.shared.marker);
+            }
             let shell = shell.spawn().expect("sh");
             let pgid = shell.id();
             let out = shell.wait_with_output().expect("sh");
             let member: i32 = String::from_utf8_lossy(&out.stdout).trim().parse().expect("pid");
-            (member, Recorded { pgid, started: None, boot })
+            (member, pgid)
         };
-        let (orphan, orphaned) = leaderless(droppen_base::procs::boot_token());
-        let (earlier, of_earlier_boot) = leaderless(Some("example-earlier-boot".into()));
-        let mut stranger = {
+        let (orphan, orphaned) = leaderless(true);
+        let (unmarked, unmarked_group) = leaderless(false);
+        let (earlier, earlier_group) = leaderless(true);
+        let sleeper = || {
             use std::os::unix::process::CommandExt;
             std::process::Command::new("sleep").arg("60").process_group(0).spawn().expect("sleep")
         };
-        let stranger_at = Recorded {
-            pgid: stranger.id(),
-            started: Some("example-another-start".into()),
-            boot: droppen_base::procs::boot_token(),
+        let (mut stranger, mut of_another_boot) = (sleeper(), sleeper());
+        let group = |pgid: u32, started: Option<String>, boot: Option<String>| Recorded { pgid, started, boot };
+        let crashed = Record {
+            marker: hosts.shared.marker.clone(),
+            groups: vec![
+                group(written.groups[0].pgid, written.groups[0].started.clone(), boot.clone()),
+                group(orphaned, None, boot.clone()),
+                group(unmarked_group, None, boot.clone()),
+                group(earlier_group, None, Some("example-earlier-boot".into())),
+                group(stranger.id(), Some("example-another-start".into()), boot.clone()),
+                group(of_another_boot.id(), droppen_base::procs::start_token(of_another_boot.id()), Some("example-earlier-boot".into())),
+            ],
         };
-        let crashed = [&recorded[0], &orphaned, &of_earlier_boot, &stranger_at];
         std::fs::write(&hosts.shared.record, serde_json::to_string(&crashed).expect("json")).expect("record");
 
         let next = StdioHosts::new(dir.path().to_path_buf(), hosts.shared.instance_db.clone());
         assert_eq!(next.reclaim(), 2);
         assert!(gone(stubborn).await, "the crashed run's group");
-        assert!(gone(orphan).await, "a group whose leader is gone, in this boot");
-        assert!(alive(earlier), "a group of another boot is left alone");
-        assert!(alive(stranger.id() as i32), "a pid used again is left alone");
+        assert!(gone(orphan).await, "a group whose leader is gone, its member marked");
+        assert!(alive(unmarked), "a leaderless group none of whose members is marked");
+        assert!(alive(earlier), "a group of another boot");
+        assert!(alive(stranger.id() as i32), "a pid used again");
+        assert!(alive(of_another_boot.id() as i32), "a leader of another boot, its start the same");
         assert!(!hosts.shared.record.exists());
-        droppen_base::procs::kill_group(of_earlier_boot.pgid);
-        let _ = stranger.kill();
-        let _ = stranger.wait();
-        assert!(gone(earlier).await);
+        for pgid in [unmarked_group, earlier_group] {
+            droppen_base::procs::kill_group(pgid);
+        }
+        for sleeper in [&mut stranger, &mut of_another_boot] {
+            let _ = sleeper.kill();
+            let _ = sleeper.wait();
+        }
+        assert!(gone(unmarked).await && gone(earlier).await);
     }
 
     /// r1 M3: on Linux a process dies with what started it, though nothing
