@@ -235,8 +235,12 @@ if os.path.exists(p("ignore_sigterm")):
     sys.exit(0)
 
 if os.path.exists(p("eof_delay.txt")):
+    # Read before `eof_seen` appears: the test may remove the file as soon as
+    # it sees that. `eof_slept` then marks the delay as served in full.
+    delay = float(open(p("eof_delay.txt")).read().strip() or "0")
     open(p("eof_seen"), "w").close()
-    time.sleep(float(open(p("eof_delay.txt")).read().strip() or "0"))
+    time.sleep(delay)
+    open(p("eof_slept"), "w").close()
 sys.exit(0)
 "#;
 
@@ -1202,6 +1206,10 @@ async fn real_server_send_racing_idle_retire_cold_resumes_cleanly() {
 
     // Fire a message directly into the retiring window!
     let _ = std::fs::remove_file(ws.join("eof_delay.txt"));
+    assert!(
+        !ws.join("eof_slept").exists(),
+        "the racing send must go out while pid1 is still in its exit delay"
+    );
     let (send_status, send_body) = http_post_json(
         server.addr,
         &format!("/api/sessions/claude/{id}/message"),
@@ -1219,6 +1227,9 @@ async fn real_server_send_racing_idle_retire_cold_resumes_cleanly() {
                 .contains("racing message during retire")
     })
     .await;
+    // pid1 exited by serving its whole delay rather than early, so the window
+    // the send was aimed at really stayed open.
+    assert!(ws.join("eof_slept").exists(), "pid1 must sit out its exit delay before the cold resume");
     let resumed = support::Spawn::read(&ws).expect("resumed spawn");
     assert_eq!(resumed.flag("--resume"), Some(id.as_str()));
     assert_eq!(resumed.flag("--model"), Some("claude-sonnet-4-6"));
