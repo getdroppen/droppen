@@ -604,15 +604,23 @@ function longSession(total: number) {
   return { frame, asked, fetchHistory };
 }
 
-test("scroll-back asks for the one page before the window, as it always did", async (t) => {
+test("scroll-back asks for the one page before the window and commits 100 items per step", async (t) => {
   const session = longSession(10_000);
   const { sockets, feed } = await opened(t, { fetchHistory: session.fetchHistory });
   sockets[0]!.open();
   sockets[0]!.frame(session.frame);
   await feed.loadEarlier();
   assert.deepEqual(session.asked, [{ before: 9800, fp: "start@9800" }], "no `from`: a page");
-  const data = feed.getView().data!;
-  assert.deepEqual([data.startIndex, data.endIndex, data.items.length, data.startFp], [9600, 10_000, 400, "start@9600"]);
+  const firstStep = feed.getView().data!;
+  assert.deepEqual([firstStep.startIndex, firstStep.endIndex, firstStep.items.length], [9700, 10_000, 300]);
+  // Second step serves the remaining 100 buffered items with no extra network request and restores `startFp`.
+  await feed.loadEarlier();
+  assert.equal(session.asked.length, 1, "second 100-item step comes from the prefetched 200-item buffer");
+  const secondStep = feed.getView().data!;
+  assert.deepEqual(
+    [secondStep.startIndex, secondStep.endIndex, secondStep.items.length, secondStep.startFp],
+    [9600, 10_000, 400, "start@9600"],
+  );
 });
 
 test("a jump to a message nine pages back costs one history request, and the window then holds it", async (t) => {

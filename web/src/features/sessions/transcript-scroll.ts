@@ -129,7 +129,13 @@ export function pinOnSettle(pinned: boolean, box: ScrollBox): boolean {
  * scroller's own end, those rows keep the button up while every line on screen
  * is readable. Without a measurement, the end of the box is the end.
  */
-export function showJumpToBottom(pinned: boolean, box: ScrollBox, contentBottom?: number | null): boolean {
+export function showJumpToBottom(
+  pinned: boolean,
+  box: ScrollBox,
+  contentBottom?: number | null,
+  hasMoreAfter = false,
+): boolean {
+  if (hasMoreAfter) return true;
   if (pinned) return false;
   const gap =
     contentBottom == null
@@ -318,15 +324,149 @@ export const NO_UNREAD: UnreadCursor = { endIndex: -1, count: 0 };
  * leaves `endIndex` alone, so reading back through a session never invents
  * unread messages.
  */
-export function trackUnread(prev: UnreadCursor, endIndex: number, pinned: boolean): UnreadCursor {
-  if (pinned) return { endIndex, count: 0 };
+export function trackUnread(prev: UnreadCursor, totalItems: number, pinned: boolean): UnreadCursor {
+  if (pinned) return { endIndex: totalItems, count: 0 };
   // A reconnect replaces the window rather than extending it, and a count
   // carried across that has nothing left to refer to.
-  if (prev.endIndex < 0 || endIndex < prev.endIndex) return { endIndex, count: 0 };
-  return { endIndex, count: prev.count + (endIndex - prev.endIndex) };
+  if (prev.endIndex < 0 || totalItems < prev.endIndex) return { endIndex: totalItems, count: 0 };
+  return { endIndex: totalItems, count: prev.count + (totalItems - prev.endIndex) };
 }
 
 /** The badge text, kept to three characters so the button stays a button. */
 export function unreadLabel(count: number): string {
   return count > 99 ? "99+" : String(count);
+}
+
+/**
+ * Element-based anchor captured before a sliding-window prepend (tail trim) or
+ * append (head trim), so `scrollTop` can be shifted by the exact delta of a
+ * surviving row even when items are added at one end and trimmed from the other
+ * in the same React commit.
+ */
+export interface ViewportAnchor {
+  /** Which attribute identifies the anchored element (`data-ti` or `data-ti-group`). */
+  kind: "item" | "group";
+  /** Absolute transcript index carried by that element. */
+  index: number;
+  /** `anchor.getBoundingClientRect().top - scroller.getBoundingClientRect().top` before commit. */
+  offsetTop: number;
+  /** `true` when layout geometry was non-zero; `false` in headless/jsdom tests. */
+  hasLayout: boolean;
+  /** Window bounds and `scrollHeight` at capture time (used for detection & jsdom fallback). */
+  startIndex: number;
+  endIndex: number;
+  scrollHeight: number;
+}
+
+/**
+ * Capture a visible row inside `rows` to hold steady across a window shift.
+ *
+ * - `edge === "top"` (before `loadEarlier` / tail trim): picks the topmost
+ *   visible laid-out row, preferring an index strictly after `startIndex` so
+ *   a boundary step-group merge cannot shift its key.
+ * - `edge === "bottom"` (before `loadLater` / head trim): picks the bottommost
+ *   visible laid-out row, which is guaranteed to remain inside the window after
+ *   older items at the head are trimmed away.
+ */
+export function captureViewportAnchor(
+  scroller: HTMLElement,
+  rows: HTMLElement | null,
+  edge: "top" | "bottom",
+  bounds: { startIndex: number; endIndex: number },
+): ViewportAnchor {
+  const scrollerRect = scroller.getBoundingClientRect();
+  const hasLayout = scrollerRect.height > 0 || scroller.clientHeight > 0;
+  let chosen: { kind: "item" | "group"; index: number; offsetTop: number } | null = null;
+  let fallback: { kind: "item" | "group"; index: number; offsetTop: number } | null = null;
+  if (rows && hasLayout) {
+    const candidates = rows.querySelectorAll<HTMLElement>("[data-ti], [data-ti-group]");
+    const topEdge = scrollerRect.top + 1;
+    const bottomEdge = scrollerRect.bottom - 1;
+    const inspect = (el: HTMLElement): { kind: "item" | "group"; index: number; offsetTop: number; boundary: boolean } | null => {
+      const rect = el.getBoundingClientRect();
+      if (rect.height <= 0) return null;
+      if (rect.bottom <= topEdge || rect.top >= bottomEdge) return null;
+      const ti = el.getAttribute("data-ti");
+      if (ti !== null) {
+        const index = Number(ti);
+        if (!Number.isInteger(index)) return null;
+        return {
+          kind: "item",
+          index,
+          offsetTop: rect.top - scrollerRect.top,
+          boundary: edge === "top" ? index <= bounds.startIndex : index >= bounds.endIndex - 1,
+        };
+      }
+      const group = el.getAttribute("data-ti-group");
+      if (group !== null) {
+        const index = Number(group);
+        if (!Number.isInteger(index)) return null;
+        return {
+          kind: "group",
+          index,
+          offsetTop: rect.top - scrollerRect.top,
+          boundary: edge === "top" ? index <= bounds.startIndex : index >= bounds.endIndex - 1,
+        };
+      }
+      return null;
+    };
+    if (edge === "top") {
+      for (let i = 0; i < candidates.length; i++) {
+        const hit = inspect(candidates[i]!);
+        if (!hit) continue;
+        if (!fallback) fallback = hit;
+        if (!hit.boundary) {
+          chosen = hit;
+          break;
+        }
+      }
+    } else {
+      for (let i = candidates.length - 1; i >= 0; i--) {
+        const hit = inspect(candidates[i]!);
+        if (!hit) continue;
+        if (!fallback) fallback = hit;
+        if (!hit.boundary) {
+          chosen = hit;
+          break;
+        }
+      }
+    }
+  }
+  const picked = chosen ?? fallback;
+  return {
+    kind: picked?.kind ?? "item",
+    index: picked?.index ?? (edge === "top" ? bounds.startIndex : Math.max(bounds.startIndex, bounds.endIndex - 1)),
+    offsetTop: picked?.offsetTop ?? 0,
+    hasLayout: picked !== null,
+    startIndex: bounds.startIndex,
+    endIndex: bounds.endIndex,
+    scrollHeight: scroller.scrollHeight,
+  };
+}
+
+/**
+ * Compute how many pixels `scroller.scrollTop` must move so `anchor` stays at
+ * the exact same viewport offset after a window commit, or `null` when layout
+ * geometry is unavailable (e.g. jsdom) or the anchored row is no longer present.
+ */
+export function anchorScrollDelta(
+  scroller: HTMLElement,
+  rows: HTMLElement | null,
+  anchor: ViewportAnchor,
+): number | null {
+  if (!anchor.hasLayout || !rows) return null;
+  let target: HTMLElement | null =
+    anchor.kind === "group"
+      ? rows.querySelector<HTMLElement>(`[data-ti-group="${anchor.index}"]`)
+      : rows.querySelector<HTMLElement>(`[data-ti="${anchor.index}"]`);
+  // If a boundary step-group merged with prepended steps, its `data-ti-group`
+  // base shifted earlier, while `[data-ti="${anchor.index}"]` still lives inside it.
+  if (!target && anchor.kind === "group") {
+    target = rows.querySelector<HTMLElement>(`[data-ti="${anchor.index}"]`)?.closest<HTMLElement>("[data-ti-group]") ?? null;
+  }
+  if (!target) return null;
+  const rect = target.getBoundingClientRect();
+  if (rect.height <= 0) return null;
+  const newOffset = rect.top - scroller.getBoundingClientRect().top;
+  return newOffset - anchor.offsetTop;
 }

@@ -5,7 +5,7 @@
 import { useCallback, useEffect, useMemo, useRef, useSyncExternalStore, type RefObject } from "react";
 import type { components } from "@/api/schema";
 import type { TranscriptHistoryPage } from "@/features/sessions/session-feed-state";
-import { createSessionFeedPool, type FeedConnection, type FeedOpening, type FeedState, type FeedView } from "@/features/sessions/session-feed-pool";
+import { createSessionFeedPool, type FeedConnection, type FeedOpening, type FeedState, type FeedView, type SavedScroll } from "@/features/sessions/session-feed-pool";
 import { isSessionSource } from "@/features/sessions/new-session-flow";
 import { registerSessionPrefetcher } from "@/features/sessions/session-prefetch";
 import type { DraftStore } from "@/features/sessions/stream-draft";
@@ -44,14 +44,25 @@ interface SessionFeedResult {
   opening: FeedOpening | null;
   /** One page before the window, or with `from` everything back to that index ([`SessionFeed.loadEarlier`]). `null` when already loading or resyncing. */
   loadEarlier: (from?: number) => Promise<void> | null;
+  /** One page after a tail-trimmed window ([`SessionFeed.loadLater`]). `null` when already loading or resyncing. */
+  loadLater: () => Promise<void> | null;
+  /** Replace the window around an out-of-window item index ([`SessionFeed.jumpToWindow`]). */
+  jumpToWindow: (target: number) => Promise<void> | null;
+  /** Jump directly back to the newest live tail when `hasMoreAfter` is true. */
+  jumpToTail: () => Promise<void> | null;
   /** Abort any in-flight `loadEarlier` request. */
   cancelLoadEarlier: () => void;
   /** Synchronous check for whether the feed store is currently loading or resyncing (ahead of render). */
   isHistoryBusy: () => boolean;
   isLoadingEarlier: boolean;
+  isLoadingLater: boolean;
   /** Whether a socket resync has been requested and not yet answered. */
   isResyncing: boolean;
   historyError: string | null;
+  laterHistoryError: string | null;
+  /** Save and read the last scroll state for instant session-switch restoration. */
+  saveScroll: (saved: SavedScroll | null) => void;
+  getSavedScroll: () => SavedScroll | null;
   /** Re-attach the socket, which re-snapshots state the server just rewrote. */
   refresh: () => void;
   /**
@@ -158,7 +169,16 @@ export function useSessionFeed(
     }
     return snapshotRef.current;
   }, [feed, visible]);
-  const { data, connection, isLoadingEarlier, isResyncing, historyError, opening } = useSyncExternalStore(
+  const {
+    data,
+    connection,
+    isLoadingEarlier,
+    isLoadingLater,
+    isResyncing,
+    historyError,
+    laterHistoryError,
+    opening,
+  } = useSyncExternalStore(
     subscribe,
     getSnapshot,
     feed.getView,
@@ -166,16 +186,32 @@ export function useSessionFeed(
   const loadEarlier = useCallback(
     (from?: number): Promise<void> | null => {
       const view = feed.getView();
-      if (view.isLoadingEarlier || view.isResyncing) return null;
+      if (view.isLoadingEarlier || view.isLoadingLater || view.isResyncing) return null;
       return feed.loadEarlier(from);
     },
     [feed],
   );
+  const loadLater = useCallback((): Promise<void> | null => {
+    const view = feed.getView();
+    if (view.isLoadingEarlier || view.isLoadingLater || view.isResyncing) return null;
+    return feed.loadLater();
+  }, [feed]);
+  const jumpToWindow = useCallback(
+    (target: number): Promise<void> | null => {
+      const view = feed.getView();
+      if (view.isResyncing) return null;
+      return feed.jumpToWindow(target);
+    },
+    [feed],
+  );
+  const jumpToTail = useCallback((): Promise<void> | null => feed.jumpToTail(), [feed]);
   const cancelLoadEarlier = useCallback(() => feed.cancelLoadEarlier(), [feed]);
   const isHistoryBusy = useCallback(() => {
     const view = feed.getView();
-    return view.isLoadingEarlier || view.isResyncing;
+    return view.isLoadingEarlier || view.isLoadingLater || view.isResyncing;
   }, [feed]);
+  const saveScroll = useCallback((saved: SavedScroll | null) => feed.saveScroll(saved), [feed]);
+  const getSavedScroll = useCallback(() => feed.getSavedScroll(), [feed]);
   const refresh = useCallback(() => feed.reattach(), [feed]);
   const refreshState = useCallback(() => feed.refreshState(), [feed]);
   return {
@@ -188,11 +224,18 @@ export function useSessionFeed(
     connection,
     opening,
     loadEarlier,
+    loadLater,
+    jumpToWindow,
+    jumpToTail,
     cancelLoadEarlier,
     isHistoryBusy,
     isLoadingEarlier,
+    isLoadingLater,
     isResyncing,
     historyError,
+    laterHistoryError,
+    saveScroll,
+    getSavedScroll,
     refresh,
     refreshState,
   };

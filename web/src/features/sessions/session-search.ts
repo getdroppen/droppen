@@ -337,7 +337,7 @@ export type PageInStep =
  */
 export function planPageIn(input: {
   target: number;
-  window: { startIndex: number; endIndex: number; hasMoreBefore: boolean };
+  window: { startIndex: number; endIndex: number; totalItems?: number; hasMoreBefore: boolean; hasMoreAfter?: boolean };
   /** A history request is out — this jump's or anybody's. */
   loading: boolean;
   /** Requests this jump has made so far. */
@@ -347,7 +347,14 @@ export function planPageIn(input: {
   rangeSize?: number;
 }): PageInStep {
   const { target, window } = input;
-  if (target >= window.endIndex) return { kind: "ahead" };
+  const total = window.totalItems ?? window.endIndex;
+  const hasMoreAfter = window.hasMoreAfter ?? window.endIndex < total;
+  if (target >= window.endIndex) {
+    if (!hasMoreAfter || target >= total) return { kind: "ahead" };
+    if (input.loading) return { kind: "wait" };
+    if (input.pagesLoaded >= input.budget) return { kind: "fail", reason: "budget" };
+    return { kind: "load", from: jumpReach(target), requestsLeft: 1 };
+  }
   const from = jumpReach(target);
   if (
     target >= window.startIndex &&

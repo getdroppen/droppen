@@ -350,6 +350,7 @@ export interface SearchHost {
     endIndex: number;
     totalItems: number;
     hasMoreBefore: boolean;
+    hasMoreAfter?: boolean;
   } | null;
   isLoadingEarlier: boolean;
   /** Whether the feed's socket is currently resyncing after a stale window or gap. */
@@ -362,6 +363,12 @@ export interface SearchHost {
    * `null` when no request went out (one is already in flight).
    */
   loadEarlier: (from?: number) => Promise<void> | null;
+  /**
+   * Replace the sliding window with a centered slice `[target-200, target+400]`
+   * when jumping to an out-of-window match (either earlier or later than the
+   * current window). When omitted, falls back to `loadEarlier(from)`.
+   */
+  jumpToWindow?: (target: number) => Promise<void> | null;
   /** Abort any in-flight history fetch when a jump is cancelled. */
   cancelLoadEarlier?: () => void;
   /** Synchronous check for whether the feed is loading or resyncing (ahead of React render). */
@@ -850,9 +857,13 @@ export function useSessionSearch(host: SearchHost): SessionSearch {
         return () => clearTimeout(timer);
       }
       case "load": {
-        // The whole way back to the item in one request, up to the server's
-        // cap; a page at a time from a server that predates ranges.
-        const request = host.loadEarlier(next.from);
+        // When the sliding window supports direct replacement (`jumpToWindow`),
+        // jump straight to `[target - 200, target + 400]` in a single request
+        // (working for both earlier and later out-of-window targets). Otherwise
+        // fall back to `loadEarlier(next.from)` for legacy callers/tests.
+        const request = host.jumpToWindow
+          ? host.jumpToWindow(jump.match.index)
+          : host.loadEarlier(next.from);
         if (!request) {
           if (!host.isLoadingEarlier && !host.isResyncing && !host.isBusy?.()) fail();
           return;
@@ -860,7 +871,11 @@ export function useSessionSearch(host: SearchHost): SessionSearch {
         jump.inflight = true;
         jump.askedAt = loaded.startIndex;
         jump.pagesLoaded += 1;
-        dispatchJump({ type: "page", loaded: jump.pagesLoaded, total: jump.pagesLoaded + next.requestsLeft - 1 });
+        dispatchJump({
+          type: "page",
+          loaded: jump.pagesLoaded,
+          total: host.jumpToWindow ? jump.pagesLoaded : jump.pagesLoaded + next.requestsLeft - 1,
+        });
         void request.finally(() => {
           jump.inflight = false;
           // Re-plan even when the window did not move: a refused page leaves
@@ -873,14 +888,16 @@ export function useSessionSearch(host: SearchHost): SessionSearch {
         fail();
         return;
     }
-    // `host.loadEarlier` is read fresh on every run and deliberately not a
-    // dependency: it changes identity with every window, which the window
-    // fields already say.
+    // `host.loadEarlier` and `host.jumpToWindow` are read fresh on every run
+    // and deliberately not dependencies: they change identity with every window,
+    // which the window fields already say.
   }, [
     jumpTick,
     loaded?.startIndex,
     loaded?.endIndex,
+    loaded?.totalItems,
     loaded?.hasMoreBefore,
+    loaded?.hasMoreAfter,
     loaded?.items,
     host.isLoadingEarlier,
     host.isResyncing,

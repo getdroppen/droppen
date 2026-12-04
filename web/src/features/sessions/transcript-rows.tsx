@@ -161,6 +161,7 @@ export const StepGroup = memo(function StepGroup({
     <details
       ref={detailsRef}
       data-step-group=""
+      data-ti-group={base}
       className={cn("group/steps", !inBubble && "border-b border-border")}
       open={open}
       onToggle={(e) => {
