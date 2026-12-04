@@ -1,9 +1,8 @@
 /*
- * The lines a session says when it runs without some of the instance's extra
+ * The line a session says when it runs without some of the instance's extra
  * MCP servers (`?fixture=mcp-notice`, `&lang=en|zh-CN|zh-TW|ja`): the agent
- * would not start with one of them, and two run a local command, which
- * sessions are not given yet. Between ordinary turns, in both transcript
- * styles.
+ * would not start with one, then not with two. Between ordinary turns, in both
+ * transcript styles.
  *
  * 100% synthetic data.
  */
@@ -47,9 +46,9 @@ const ITEMS: TranscriptItem[] = [
   ),
   item(
     "system",
-    "Extra MCP servers that run a local command are not supported in sessions yet, so this session runs without example-local, example-notes. A later version adds them.",
+    "The agent could not start with the extra MCP servers example-local, example-notes, so this session runs without them. Check them in Settings.",
     1,
-    { mcpNotice: { reason: "stdio_unsupported", servers: ["example-local", "example-notes"] } } as Partial<TranscriptItem>,
+    { mcpNotice: { reason: "agent_refused", servers: ["example-local", "example-notes"] } } as Partial<TranscriptItem>,
   ),
   item("assistant", "Found it in **example-memory**: the release waits for the escape fix, then ships on Thursday.", 2, { model: "example-model" }),
 ];

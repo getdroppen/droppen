@@ -565,19 +565,17 @@ test("extra MCP servers a session runs without are a warning in the page's words
     visibleText(html),
     "This session runs without the extra MCP servers example-broken: the agent could not start with them. Check them in Settings.",
   );
-  const local = { ...refused, mcpNotice: { reason: "stdio_unsupported" as const, servers: ["example-local", "example-other"] } };
-  assert.match(visibleText(draw(<ItemBlock item={local} />)), /example-local, example-other: servers that run a local command are not supported in sessions yet/);
+  const several = { ...refused, mcpNotice: { reason: "agent_refused" as const, servers: ["example-broken", "example-other"] } };
   // Every language the app ships says it, with the servers kept as they are.
   for (const [lng, table, words] of [
-    ["zh-CN", zhCN, /^这个会话没有加载额外的 MCP 服务器 example-local, example-other：会话暂不支持/],
-    ["zh-TW", zhTW, /^這個工作階段沒有載入額外的 MCP 伺服器 example-local, example-other：/],
-    ["ja", ja, /^このセッションは追加の MCP サーバー example-local, example-other なしで/],
+    ["zh-CN", zhCN, /^这个会话没有加载额外的 MCP 服务器 example-broken, example-other：智能体无法带着它们启动/],
+    ["zh-TW", zhTW, /^這個工作階段沒有載入額外的 MCP 伺服器 example-broken, example-other：代理無法帶著它們啟動/],
+    ["ja", ja, /^このセッションは追加の MCP サーバー example-broken, example-other なしで/],
   ] as const) {
     const page = pageDraw(makeI18n({ lng, resources: { [lng]: { translation: table } } }), (node) => (
       <QueryClientProvider client={queryClient}>{node}</QueryClientProvider>
     ));
-    assert.match(visibleText(page(<ItemBlock item={local} />, lng)), words, lng);
-    assert.match(visibleText(page(<ItemBlock item={refused} />, lng)), /example-broken/, lng);
+    assert.match(visibleText(page(<ItemBlock item={several} />, lng)), words, lng);
   }
   // The same words without the structured part stay one quiet line.
   assert.doesNotMatch(draw(<ItemBlock item={{ ...refused, mcpNotice: undefined }} />), /data-mcp-notice/);

@@ -200,14 +200,11 @@ export function TurboNotice({ change, rowClass }: { change: NonNullable<Transcri
 /** What each reason for leaving extra MCP servers out says, with the servers' ids. */
 const MCP_NOTICE_TEXT = {
   agent_refused: "This session runs without the extra MCP servers {{servers}}: the agent could not start with them. Check them in Settings.",
-  stdio_unsupported:
-    "This session runs without the extra MCP servers {{servers}}: servers that run a local command are not supported in sessions yet, and a later version adds them.",
 } as const;
 
 /**
  * The session runs without some of the instance's extra MCP servers
- * (`mcpNotice`): the agent would not start with them, or they run a local
- * command, which sessions are not given yet. A warning line, because a tool
+ * (`mcpNotice`): the agent would not start with them. A warning line, because a tool
  * the user set up is missing and nothing else says so; in the page's
  * language, the servers' ids as they are written.
  */

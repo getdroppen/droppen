@@ -769,9 +769,9 @@ pub(crate) struct AcpRuns {
     /// [`droppen_provider::RunHost::key_of`].
     acp_servers: Mutex<HashMap<String, Handle>>,
     /// The extra MCP servers each session was last told it runs without, by
-    /// session id and [`McpNoticeReason`], so a session reopened as it was is
-    /// not told again ([`AcpRuns::mcp_notices`]).
-    mcp_noticed: Mutex<HashMap<(String, McpNoticeReason), Vec<String>>>,
+    /// session id, so a session reopened as it was is not told again
+    /// ([`AcpRuns::mcp_notices`]).
+    mcp_noticed: Mutex<HashMap<String, Vec<String>>>,
     /// What each ACP agent last said it offers, by agent id: its model list
     /// and effort ladder, for the composer; see [`AcpRuns::acp_options`].
     acp_options: Mutex<HashMap<String, AcpOffered>>,
@@ -856,7 +856,6 @@ impl AcpRuns {
         let opening = started.conn.open(reopen, workdir, mcp_servers.clone(), extra.servers, self.open_try());
         match tokio::time::timeout(open_timeout(&names), opening).await {
             Ok(Ok(mut opened)) => {
-                opened.unsupported = extra.unsupported;
                 opened.lease = extra.lease;
                 Ok((started, opened))
             }
@@ -867,7 +866,6 @@ impl AcpRuns {
                 match tokio::time::timeout(START_TIMEOUT, started.conn.open(reopen, workdir, mcp_servers, Vec::new(), START_TIMEOUT)).await {
                     Ok(Ok(mut opened)) => {
                         opened.dropped = names;
-                        opened.unsupported = extra.unsupported;
                         Ok((started, opened))
                     }
                     failed => {
@@ -1513,28 +1511,20 @@ impl AcpRuns {
     }
 
     /// What session `id` is to be told about the extra MCP servers it runs
-    /// without: the agent refused `dropped`, and `unsupported` run a local
-    /// command, which sessions are not given yet. Each reason is said once
-    /// for as long as its servers stay the same, so a session reopened as it
-    /// was is not told again; the `stdio` ones also go to the log, by name.
-    pub(crate) fn mcp_notices(&self, id: &str, dropped: &[String], unsupported: &[String]) -> Vec<McpNotice> {
+    /// without because the agent refused them (`dropped`): said once for as
+    /// long as they stay the same, so a session reopened as it was is not told
+    /// again.
+    pub(crate) fn mcp_notices(&self, id: &str, dropped: &[String]) -> Option<McpNotice> {
         let mut noticed = self.mcp_noticed.lock().unwrap();
-        let mut notices = Vec::new();
-        for (reason, servers) in [(McpNoticeReason::AgentRefused, dropped), (McpNoticeReason::StdioUnsupported, unsupported)] {
-            let said = noticed.entry((id.to_string(), reason)).or_default();
-            if said.as_slice() == servers {
-                continue;
-            }
-            *said = servers.to_vec();
-            if servers.is_empty() {
-                continue;
-            }
-            if reason == McpNoticeReason::StdioUnsupported {
-                tracing::info!(session = %id, servers = %servers.join(","), reason = "stdio extra MCP servers are not given to sessions yet", "acp: extra MCP servers left out");
-            }
-            notices.push(McpNotice { reason, servers: servers.to_vec() });
+        let said = noticed.entry(id.to_string()).or_default();
+        if said.as_slice() == dropped {
+            return None;
         }
-        notices
+        *said = dropped.to_vec();
+        (!dropped.is_empty()).then(|| McpNotice {
+            reason: McpNoticeReason::AgentRefused,
+            servers: dropped.to_vec(),
+        })
     }
 
     /// End the processes `agent`'s sessions run in, so each one's next message
@@ -1905,7 +1895,7 @@ impl AcpRuns {
             return Err(busy());
         }
         self.acp_servers.lock().unwrap().remove(&self.host.key_of(Source::Acp, id));
-        self.mcp_noticed.lock().unwrap().retain(|(session, _), _| session != id);
+        self.mcp_noticed.lock().unwrap().remove(id);
         // M5: archiving clears dangerous permission modes (Turbo, `yolo`, etc.)
         // from both the transcript and stored composer picks while preserving
         // safe selections (`plan`, `accept-edits`, `default`, `model`, `effort`).
@@ -2109,7 +2099,7 @@ impl AcpRuns {
             let clean = self.redact_acp(agent, notice);
             said.push(Record::Notice { message: &clean }.stamped());
         }
-        for notice in self.mcp_notices(id, &opened.dropped, &opened.unsupported) {
+        if let Some(notice) = self.mcp_notices(id, &opened.dropped) {
             said.push(Record::McpNotice { reason: notice.reason, servers: &notice.servers }.stamped());
         }
         if let Some(skip) = skip {
@@ -4464,9 +4454,9 @@ mod tests {
         runs.acp_send(gate, &id, "back in turbo", &re_turbo).await.expect("re-turbo");
         until("third turn retired", || runs.acp_handle(&id).is_none()).await;
         // What the session was told of its extra MCP servers goes with it (r1 L6).
-        assert_eq!(runs.mcp_notices(&id, &["example-memory".to_string()], &[]).len(), 1);
+        assert!(runs.mcp_notices(&id, &["example-memory".to_string()]).is_some());
         runs.archive_acp(gate, &id).await.expect("archive");
-        assert!(runs.mcp_noticed.lock().unwrap().keys().all(|(session, _)| session != &id), "forgotten on archive");
+        assert!(!runs.mcp_noticed.lock().unwrap().contains_key(&id), "forgotten on archive");
         assert_eq!(
             spy.0.lock().unwrap().as_slice(),
             &[(Source::Acp, id.clone())],

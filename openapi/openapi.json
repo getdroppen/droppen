@@ -3162,8 +3162,7 @@
       "McpNoticeReason": {
         "description": "Why a session runs without some of its extra MCP servers.",
         "enum": [
-          "agent_refused",
-          "stdio_unsupported"
+          "agent_refused"
         ],
         "type": "string"
       },

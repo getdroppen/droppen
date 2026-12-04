@@ -352,11 +352,8 @@ pub trait McpLease: Send + Sync {
 #[derive(Clone, Default)]
 pub struct ExtraMcp {
     /// Each a stdio bridge to Droppen's loopback proxy, carrying a token for
-    /// this session and never the upstream's credentials.
+    /// this session and never the server's credentials.
     pub servers: Vec<StdioMcpServer>,
-    /// The ids of those the session would get but is not given yet: ones that
-    /// run a local command (`stdio`).
-    pub unsupported: Vec<String>,
     /// What keeps the tokens in `servers` good ([`McpLease`]), for the process
     /// that is given them to hold.
     pub lease: Option<std::sync::Arc<dyn McpLease>>,
@@ -366,7 +363,6 @@ impl std::fmt::Debug for ExtraMcp {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ExtraMcp")
             .field("servers", &self.servers)
-            .field("unsupported", &self.unsupported)
             .field("lease", &self.lease.is_some())
             .finish()
     }
@@ -388,8 +384,10 @@ pub trait SpawnDecoration: Send + Sync {
     }
 
     /// The instance's extra MCP servers that session `id` of `source`, running
-    /// the ACP agent `agent`, is given besides the host's own ([`ExtraMcp`]).
-    /// Only the ACP provider asks.
+    /// the ACP agent `agent`, is given besides the host's own ([`ExtraMcp`]):
+    /// each a stdio bridge to Droppen's loopback proxy, carrying a token for
+    /// this session and never the server's credentials. Only the ACP provider
+    /// asks.
     fn extra_mcp_servers<'a>(&'a self, _source: Source, _id: &'a str, _agent: &'a str) -> BoxFuture<'a, ExtraMcp> {
         Box::pin(async { ExtraMcp::default() })
     }

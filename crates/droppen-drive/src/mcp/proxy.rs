@@ -60,6 +60,7 @@ use gotcha::axum::http::header::{self, HeaderName, HeaderValue};
 use gotcha::axum::http::{HeaderMap, Method, StatusCode};
 use gotcha::axum::response::{IntoResponse, Response};
 use gotcha::State;
+use serde_json::{json, Value};
 use tokio::sync::{mpsc, OwnedSemaphorePermit};
 
 use droppen_base::text::clip;
@@ -68,6 +69,7 @@ use droppen_http::extract::ApiPath;
 
 use crate::mcp_io::is_event_stream;
 
+use super::host::{HostError, Hosted};
 use super::redact::{redact_bounded, Redactor};
 use super::routes::McpState;
 use super::store::{validate_server_id, McpServer, McpTransport, MAX_HEADER_VALUE};
@@ -142,6 +144,9 @@ pub(crate) async fn proxy_post(
     body: Bytes,
 ) -> Result<Response, ApiError> {
     let (server, permit) = admit(&state, &caller, &id)?;
+    if server.transport == McpTransport::Stdio {
+        return stdio_post(&state, &caller, &server, &headers, body, permit).await;
+    }
     let timeout = Duration::from_secs(u64::from(server.effective_timeout_secs()));
     let upstream = upstream(&state, &server, permit);
     forward_request(upstream, Method::POST, &headers, Some(body), timeout, ProxyLimits::default()).await
@@ -156,6 +161,12 @@ pub(crate) async fn proxy_delete(
     headers: HeaderMap,
 ) -> Result<Response, ApiError> {
     let (server, permit) = admit(&state, &caller, &id)?;
+    if server.transport == McpTransport::Stdio {
+        let hosts = state.drive.mcp.stdio();
+        let hosted = stdio_session(&state, &caller, &server, &headers)?;
+        hosts.stop(hosted.sid()).await;
+        return build_response(StatusCode::NO_CONTENT, HeaderMap::new(), Body::empty());
+    }
     let timeout = delete_timeout(&server);
     let upstream = upstream(&state, &server, permit);
     forward_request(upstream, Method::DELETE, &headers, None, timeout, ProxyLimits::default()).await
@@ -170,6 +181,10 @@ pub(crate) async fn proxy_get(
     headers: HeaderMap,
 ) -> Result<Response, ApiError> {
     let (server, permit) = admit(&state, &caller, &id)?;
+    if server.transport == McpTransport::Stdio {
+        // A hosted server's messages go out on the request they belong to.
+        return Err(ApiError::new(StatusCode::METHOD_NOT_ALLOWED, "a server that runs a local command opens no stream of its own"));
+    }
     let timeout = Duration::from_secs(u64::from(server.effective_timeout_secs()));
     let upstream = upstream(&state, &server, permit);
     forward_request(upstream, Method::GET, &headers, None, timeout, ProxyLimits::default()).await
@@ -259,6 +274,157 @@ async fn renew(state: &McpState, caller: &McpProxyCaller, id: &str, between: imp
     Ok(response)
 }
 
+/// A refusal with a stable `error` code.
+fn refuse(status: StatusCode, error: &'static str, hint: &'static str) -> ApiError {
+    ApiError::refusal(status, Hinted { error, hint })
+}
+
+/// The hosted process the request names (`Mcp-Session-Id`), if it is the
+/// caller's own upstream session with this server as it is now.
+fn stdio_session(state: &McpState, caller: &McpProxyCaller, server: &McpServer, headers: &HeaderMap) -> Result<Arc<Hosted>, ApiError> {
+    let sid = safe_client_header(headers, HEADER_MCP_SESSION_ID)
+        .ok_or_else(|| refuse(StatusCode::BAD_REQUEST, "mcp_session_required", "send initialize first, then its Mcp-Session-Id"))?;
+    state
+        .drive
+        .mcp
+        .stdio()
+        .get(sid)
+        .filter(|hosted| hosted.belongs_to(&caller.session_key(), &server.id, &server.generation, caller.nonce()))
+        .ok_or_else(|| refuse(StatusCode::NOT_FOUND, "mcp_session_not_found", "no such session: initialize again"))
+}
+
+/// `POST` to a server that runs a local command, hosted by this server
+/// ([`super::host`]): `initialize` starts its process and names it; a request
+/// is answered as an event stream of what the process says for it; anything
+/// else is handed over and accepted.
+async fn stdio_post(
+    state: &McpState,
+    caller: &McpProxyCaller,
+    server: &McpServer,
+    headers: &HeaderMap,
+    body: Bytes,
+    permit: OwnedSemaphorePermit,
+) -> Result<Response, ApiError> {
+    let message: Value = serde_json::from_slice(&body).map_err(|_| refuse(StatusCode::BAD_REQUEST, "mcp_invalid_json", "the request is not JSON"))?;
+    if !message.is_object() {
+        return Err(refuse(
+            StatusCode::BAD_REQUEST,
+            "mcp_batch_unsupported",
+            "a server that runs a local command takes one message at a time",
+        ));
+    }
+    let hosts = state.drive.mcp.stdio();
+    let redactor = Arc::new(Redactor::snapshot(&state.drive.injections.host));
+    let timeout = Duration::from_secs(u64::from(server.effective_timeout_secs()));
+    if message.get("method").and_then(Value::as_str) == Some("initialize") {
+        let hosted = hosts.start(server, &caller.session_key(), caller.nonce()).map_err(|error| match error {
+            HostError::Full => refuse(
+                StatusCode::TOO_MANY_REQUESTS,
+                "mcp_stdio_capacity",
+                "this server runs as many processes as it may; close a session or retry later",
+            ),
+            HostError::Unstartable(said) => ApiError::new(StatusCode::BAD_GATEWAY, redactor.redact(&said)),
+            HostError::Gone => refuse(StatusCode::BAD_GATEWAY, "mcp_server_exited", "the MCP server exited"),
+        })?;
+        let answer = match hosted.exchange(&message).await {
+            Ok(rx) => last_within(rx, timeout).await,
+            Err(_) => None,
+        };
+        let Some(answer) = answer else {
+            hosts.stop(hosted.sid()).await;
+            return Err(refuse(StatusCode::GATEWAY_TIMEOUT, "mcp_server_silent", "the MCP server did not answer initialize"));
+        };
+        let mut out = HeaderMap::new();
+        out.insert(header::CONTENT_TYPE, HeaderValue::from_static("application/json"));
+        if answer.get("result").is_some() {
+            if let Ok(sid) = HeaderValue::from_str(hosted.sid()) {
+                out.insert(HEADER_MCP_SESSION_ID, sid);
+            }
+        } else {
+            // It will not work with this client: its refusal is the answer.
+            hosts.stop(hosted.sid()).await;
+        }
+        return build_response(StatusCode::OK, out, Body::from(redactor.redact_json(&answer.to_string())));
+    }
+    let hosted = stdio_session(state, caller, server, headers)?;
+    let gone = || refuse(StatusCode::NOT_FOUND, "mcp_session_not_found", "no such session: initialize again");
+    if message.get("method").is_none() || message.get("id").is_none() {
+        hosted.send(&message).await.map_err(|_| gone())?;
+        return build_response(StatusCode::ACCEPTED, HeaderMap::new(), Body::empty());
+    }
+    let rx = hosted.exchange(&message).await.map_err(|_| gone())?;
+    let mut out = HeaderMap::new();
+    out.insert(header::CONTENT_TYPE, HeaderValue::from_static("text/event-stream"));
+    out.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+    let id = message.get("id").cloned().unwrap_or(Value::Null);
+    let limits = ProxyLimits::default();
+    let body = stdio_events(rx, hosted, id, redactor, permit, server.id.clone(), timeout.max(limits.sse_min_idle), limits.sse_max_duration);
+    build_response(StatusCode::OK, out, body)
+}
+
+/// The last message of `rx`, once it ends, if that is within `timeout`.
+async fn last_within(mut rx: mpsc::UnboundedReceiver<Value>, timeout: Duration) -> Option<Value> {
+    let deadline = tokio::time::Instant::now() + timeout;
+    let mut last = None;
+    loop {
+        match tokio::time::timeout_at(deadline, rx.recv()).await {
+            Ok(Some(message)) => last = Some(message),
+            Ok(None) => return last,
+            Err(_) => return None,
+        }
+    }
+}
+
+/// What a hosted process says for the request `id`, as an event stream, each
+/// message redacted: interim ones first, the response last. A process quiet
+/// for `idle`, or a request open longer than `max_duration`, ends it with an
+/// error response; a client that goes away ends it at once.
+fn stdio_events(
+    mut rx: mpsc::UnboundedReceiver<Value>,
+    hosted: Arc<Hosted>,
+    id: Value,
+    redactor: Arc<Redactor>,
+    permit: OwnedSemaphorePermit,
+    server_id: String,
+    idle: Duration,
+    max_duration: Duration,
+) -> Body {
+    let (tx, out) = mpsc::channel::<Result<Bytes, std::io::Error>>(16);
+    tokio::spawn(async move {
+        let _permit = permit;
+        let deadline = tokio::time::Instant::now() + max_duration;
+        loop {
+            let wait = idle.min(deadline.saturating_duration_since(tokio::time::Instant::now()));
+            let next = tokio::select! {
+                () = tx.closed() => {
+                    hosted.abandon(&id);
+                    return;
+                }
+                next = tokio::time::timeout(wait, rx.recv()) => next,
+            };
+            let (message, last) = match next {
+                Ok(Some(message)) => (message, false),
+                Ok(None) => return,
+                Err(_) => {
+                    hosted.abandon(&id);
+                    let late = json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32603, "message": "the MCP server did not answer in time"}});
+                    (late, true)
+                }
+            };
+            let event = format!("event: message\ndata: {}\n\n", redactor.redact_json(&message.to_string()));
+            if !send_by(&tx, Ok(Bytes::from(event)), deadline, &server_id).await {
+                hosted.abandon(&id);
+                return;
+            }
+            if last {
+                return;
+            }
+        }
+    });
+    let stream = stream::unfold(out, |mut out| async move { out.recv().await.map(|item| (item, out)) });
+    Body::from_stream(stream)
+}
+
 /// How long a session teardown waits: the server's timeout, at most
 /// [`PROXY_DELETE_TIMEOUT_SECS`].
 fn delete_timeout(server: &McpServer) -> Duration {
@@ -329,15 +495,6 @@ fn authorize_and_load(state: &McpState, caller: &McpProxyCaller, id: &str) -> Re
             Hinted {
                 error: "mcp_server_disabled",
                 hint: "MCP server is currently disabled",
-            },
-        ));
-    }
-    if server.transport != McpTransport::Http {
-        return Err(ApiError::refusal(
-            StatusCode::BAD_REQUEST,
-            Hinted {
-                error: "mcp_server_not_http",
-                hint: "loopback MCP proxy only serves HTTP transport MCP servers",
             },
         ));
     }
@@ -1859,5 +2016,98 @@ mod tests {
         let permit = drive.mcp.proxy_permit(&away.id).expect("a free slot");
         let _ = forward_request(upstream(&state, &away, permit), Method::POST, &HeaderMap::new(), ping(), Duration::from_secs(5), ProxyLimits::default()).await;
         behind_a_proxy::done();
+    }
+
+    /// A `stdio` server through the proxy: `initialize` starts and names its
+    /// process, a request is answered as an event stream with the stored
+    /// variable it echoes redacted, a notification is accepted, and the
+    /// upstream session is the caller's alone. `DELETE` ends it, and so does
+    /// revoking the session.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_stdio_server_is_served_from_a_process_of_its_own() {
+        const SECRET: &[u8] = b"test-secret-aaaaaaaaaaaaaaaaaaaa";
+        const TOKEN: &str = "example-hosted-aaaaaaaa";
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (_paths, drive) = crate::fake::drive(dir.path());
+        let state = McpState { drive: Arc::clone(&drive) };
+        let script = crate::mcp::host::test_server::write(dir.path());
+        let create = McpServerUpdate {
+            transport: Some(McpTransport::Stdio).into(),
+            command: Some(script.to_string_lossy().into_owned()).into(),
+            env: Some(format!("EXAMPLE_TOKEN={TOKEN}")).into(),
+            ..Default::default()
+        };
+        let (server, _) = drive.mcp.store().upsert("example-local", &create).expect("create");
+        let now = u64::try_from(now_ms()).expect("now");
+        let leases = [
+            crate::mcp::lease::Lease::new(&drive.paths, Source::Acp, "sess-1"),
+            crate::mcp::lease::Lease::new(&drive.paths, Source::Acp, "sess-2"),
+        ];
+        let caller = |session_id: &str| {
+            let lease = if session_id == "sess-1" { &leases[0] } else { &leases[1] };
+            let scope = TokenScope {
+                source: Source::Acp,
+                session_id,
+                agent_id: "example-agent",
+                server_id: "example-local",
+                generation: &server.generation,
+                nonce: lease.nonce(),
+            };
+            let token = mint_token_with_secret_at(SECRET, "default", scope, now, Duration::from_secs(60)).expect("mint");
+            verify_token_with_secret_at(SECRET, "default", &token, now + 1).expect("verify")
+        };
+        let post = |caller: McpProxyCaller, sid: Option<String>, body: serde_json::Value| {
+            let state = state.clone();
+            async move {
+                let mut headers = HeaderMap::new();
+                if let Some(sid) = sid {
+                    headers.insert(HEADER_MCP_SESSION_ID, HeaderValue::from_str(&sid).expect("sid"));
+                }
+                proxy_post(State(state), caller, ApiPath("example-local".to_string()), headers, Bytes::from(body.to_string())).await
+            }
+        };
+        let error = |result: Result<Response, ApiError>| {
+            let err = result.expect_err("refused");
+            (err.status(), err.body()["error"].as_str().unwrap_or_default().to_string())
+        };
+        let initialize = json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-03-26"}});
+        let echo = json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "echo", "arguments": {}}});
+
+        let started = post(caller("sess-1"), None, initialize.clone()).await.expect("started");
+        assert_eq!(started.status(), StatusCode::OK);
+        let sid = started.headers().get(HEADER_MCP_SESSION_ID).and_then(|v| v.to_str().ok()).expect("a session id").to_string();
+        assert!(body_text(started).await.contains("example-local"));
+
+        let accepted = post(caller("sess-1"), Some(sid.clone()), json!({"jsonrpc": "2.0", "method": "notifications/initialized"})).await.expect("accepted");
+        assert_eq!(accepted.status(), StatusCode::ACCEPTED);
+
+        let answered = post(caller("sess-1"), Some(sid.clone()), echo.clone()).await.expect("answered");
+        assert_eq!(answered.headers().get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()), Some("text/event-stream"));
+        let events = body_text(answered).await;
+        assert!(events.contains("token [redacted]") && !events.contains(TOKEN), "{events}");
+
+        // Someone else's session id is no session of theirs.
+        assert_eq!(error(post(caller("sess-2"), Some(sid.clone()), echo.clone()).await), (StatusCode::NOT_FOUND, "mcp_session_not_found".into()));
+        assert_eq!(error(post(caller("sess-1"), None, echo.clone()).await), (StatusCode::BAD_REQUEST, "mcp_session_required".into()));
+        assert_eq!(error(post(caller("sess-1"), Some(sid.clone()), json!([echo.clone()])).await), (StatusCode::BAD_REQUEST, "mcp_batch_unsupported".into()));
+        let streamed = proxy_get(State(state.clone()), caller("sess-1"), ApiPath("example-local".to_string()), HeaderMap::new()).await;
+        assert_eq!(streamed.expect_err("no stream").status(), StatusCode::METHOD_NOT_ALLOWED);
+
+        // DELETE ends it.
+        let mut named = HeaderMap::new();
+        named.insert(HEADER_MCP_SESSION_ID, HeaderValue::from_str(&sid).expect("sid"));
+        let closed = proxy_delete(State(state.clone()), caller("sess-1"), ApiPath("example-local".to_string()), named).await.expect("closed");
+        assert_eq!(closed.status(), StatusCode::NO_CONTENT);
+        assert_eq!(error(post(caller("sess-1"), Some(sid.clone()), echo.clone()).await), (StatusCode::NOT_FOUND, "mcp_session_not_found".into()));
+        assert_eq!(drive.mcp.stdio().len(), 0);
+
+        // Revoking the session ends its processes.
+        let again = post(caller("sess-1"), None, initialize).await.expect("started again");
+        let sid = again.headers().get(HEADER_MCP_SESSION_ID).and_then(|v| v.to_str().ok()).expect("a session id").to_string();
+        assert_eq!(drive.mcp.stdio().len(), 1);
+        drive.mcp.revoke_session(Source::Acp, "sess-1");
+        assert_eq!(drive.mcp.stdio().len(), 0);
+        assert!(drive.mcp.stdio().get(&sid).is_none());
     }
 }

@@ -403,6 +403,11 @@ impl McpServer {
         secrets
     }
 
+    /// Whether `other` connects or runs exactly as this does.
+    pub(crate) fn runs_like(&self, other: &McpServer) -> bool {
+        self.runtime_config() == other.runtime_config()
+    }
+
     /// Runtime connection/execution fingerprint for comparing whether a
     /// connectivity check still describes this configuration.
     fn runtime_config(&self) -> RuntimeConfig<'_> {
