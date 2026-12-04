@@ -191,9 +191,13 @@ pub(super) struct FsGuard {
     /// What of them a session reaches: the uploads.
     allowed: Vec<PathBuf>,
     /// How long a look through the state directories takes beyond its own
-    /// time, for the tests to watch one under way.
+    /// time, once it listed them, for the tests to watch one under way.
     #[cfg(test)]
     pause: Duration,
+    /// How far the guard's wall clock is set off from the system's, in
+    /// nanoseconds, for the tests to set it back or ahead.
+    #[cfg(test)]
+    clock: Arc<std::sync::atomic::AtomicI64>,
 }
 
 /// Paths no file request reaches, whatever they lead to.
@@ -204,19 +208,39 @@ const NEVER: [&str; 2] = ["/dev", "/proc"];
 /// filesystem that keeps times to the second.
 const STATE_FILES_SLACK: Duration = Duration::from_secs(2);
 
+/// How far behind the monotonic clock the wall clock may fall, since a look
+/// began, before the look's start by the wall clock is not taken at its word:
+/// a clock set back would pass a change made after the look for one before.
+const CLOCK_DRIFT: Duration = Duration::from_secs(1);
+
 /// The device and inode of every regular file in some state directories,
-/// the uploads aside, as of the last look through them, and the look under
-/// way, if one is.
+/// the uploads aside, as of the last look through them, and whether a look
+/// is under way.
 #[derive(Debug, Default)]
 struct StateFiles {
-    /// When the last look began, by the wall clock.
-    at: Option<std::time::SystemTime>,
+    last: Option<Look>,
     files: HashSet<(u64, u64)>,
-    /// When the look under way began.
-    looking: Option<std::time::SystemTime>,
+    /// How many looks were begun: the number of the last one.
+    begun: u64,
+    looking: bool,
     /// How many looks there were.
     #[cfg(test)]
     looks: usize,
+}
+
+/// One look through the state directories.
+#[derive(Debug, Clone, Copy)]
+struct Look {
+    /// Its place among the looks: one begun after a question has a higher
+    /// number than any begun before it, whatever the clocks say.
+    number: u64,
+    /// When it began, by the wall clock, for the files' `ctime`s, and by the
+    /// monotonic clock, to tell the wall clock was set back since.
+    wall: std::time::SystemTime,
+    steady: std::time::Instant,
+    /// Whether it listed every directory; one that did not refuses every
+    /// file with more than one name it did not find.
+    complete: bool,
 }
 
 /// What was last seen in each set of state directories, by them, and the
@@ -234,17 +258,16 @@ fn seen() -> &'static Seen {
     })
 }
 
-/// The time a look must have begun after to have seen a file whose `ctime`
-/// is `secs`.`nanos`, asked about at `now`: [`STATE_FILES_SLACK`] after the
-/// change, or `now` if that is sooner (one begun after the question sees the
-/// tree as it is), or `now` too when the change is past telling (fail
-/// closed: a look of its own).
-fn seen_by_a_look_after(secs: i64, nanos: i64, now: std::time::SystemTime) -> std::time::SystemTime {
+/// The time a look must have begun after, by the wall clock, to have seen a
+/// file whose `ctime` is `secs`.`nanos`: [`STATE_FILES_SLACK`] after the
+/// change. `None` when the change is past telling (before 1970, or the
+/// slack past the last time there is): no look but one begun after the
+/// question will do (fail closed).
+fn seen_by_a_look_after(secs: i64, nanos: i64) -> Option<std::time::SystemTime> {
     u64::try_from(secs)
         .ok()
         .and_then(|secs| std::time::UNIX_EPOCH.checked_add(Duration::new(secs, u32::try_from(nanos).unwrap_or(0))))
         .and_then(|changed| changed.checked_add(STATE_FILES_SLACK))
-        .map_or(now, |after| after.min(now))
 }
 
 impl FsGuard {
@@ -255,7 +278,38 @@ impl FsGuard {
             allowed: vec![paths.uploads_dir()],
             #[cfg(test)]
             pause: Duration::ZERO,
+            #[cfg(test)]
+            clock: Arc::default(),
         }
+    }
+
+    /// The wall clock, as the guard reads it.
+    fn wall(&self) -> std::time::SystemTime {
+        let now = std::time::SystemTime::now();
+        #[cfg(test)]
+        let now = {
+            let offset = self.clock.load(std::sync::atomic::Ordering::SeqCst);
+            let by = Duration::from_nanos(offset.unsigned_abs());
+            if offset < 0 {
+                now - by
+            } else {
+                now + by
+            }
+        };
+        now
+    }
+
+    /// Whether `look` began after a change whose slack ends at `changed`, by
+    /// the wall clock, the wall clock not having been set back since it
+    /// began (by more than [`CLOCK_DRIFT`] against the monotonic clock).
+    fn saw_change(&self, look: Look, changed: Option<std::time::SystemTime>) -> bool {
+        let Some(changed) = changed else { return false };
+        let steady = look.steady.elapsed();
+        let trusted = match self.wall().duration_since(look.wall) {
+            Ok(wall) => wall + CLOCK_DRIFT >= steady,
+            Err(behind) => steady + behind.duration() <= CLOCK_DRIFT,
+        };
+        trusted && look.wall > changed
     }
 
     /// Whether the file `meta` describes is one in the state directories,
@@ -263,44 +317,52 @@ impl FsGuard {
     /// not found that changed since the last look began (its `ctime`): a new
     /// state file, or a new link to one, which gives its inode a new `ctime`.
     /// One unchanged since is not among them, at once (a package manager's
-    /// links made long ago).
+    /// links made long ago). A look that could not list every directory
+    /// counts every file with more than one name it did not find as one of
+    /// theirs (fail closed).
     ///
     /// A look runs outside the lock, one at a time: what is found, or seen
     /// unchanged, meanwhile is answered at once. A question that needs a look
-    /// waits for the one under way if that began late enough, and otherwise
-    /// for the next, which one of those waiting starts once it is done.
+    /// waits for the one under way if that began after the change, and
+    /// otherwise for the next, which one of those waiting starts once it is
+    /// done, and which counts as begun after the question by its number, not
+    /// by a clock: a clock set back costs one more look, never one after
+    /// another.
     fn in_state(&self, meta: &std::fs::Metadata) -> bool {
         if self.denied.is_empty() {
             return false;
         }
         let id = (meta.dev(), meta.ino());
-        let after = seen_by_a_look_after(meta.ctime(), meta.ctime_nsec(), std::time::SystemTime::now());
+        let changed = seen_by_a_look_after(meta.ctime(), meta.ctime_nsec());
         let seen = seen();
         let mut by = seen.by.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        // The looks begun before the question.
+        let asked = by.entry(self.denied.clone()).or_default().begun;
         loop {
             let state = by.entry(self.denied.clone()).or_default();
             if state.files.contains(&id) {
                 return true;
             }
-            if state.at.is_some_and(|began| began > after) {
-                return false;
+            if let Some(look) = state.last.filter(|look| look.number > asked || self.saw_change(*look, changed)) {
+                return !look.complete;
             }
-            if state.looking.is_some() {
+            if state.looking {
                 by = seen.looked.wait(by).unwrap_or_else(|poisoned| poisoned.into_inner());
                 continue;
             }
-            let began = std::time::SystemTime::now();
-            state.looking = Some(began);
+            state.begun += 1;
+            state.looking = true;
+            let (number, wall, steady) = (state.begun, self.wall(), std::time::Instant::now());
             drop(by);
             let found = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.state_files()));
             by = seen.by.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
             let state = by.entry(self.denied.clone()).or_default();
-            state.looking = None;
+            state.looking = false;
             seen.looked.notify_all();
             match found {
-                Ok(files) => {
+                Ok((files, complete)) => {
                     state.files = files;
-                    state.at = Some(began);
+                    state.last = Some(Look { number, wall, steady, complete });
                     #[cfg(test)]
                     {
                         state.looks += 1;
@@ -319,9 +381,10 @@ impl FsGuard {
 
     /// The device and inode of every regular file in the state directories,
     /// the uploads aside; no symlink followed, each directory looked in once.
-    fn state_files(&self) -> HashSet<(u64, u64)> {
-        #[cfg(test)]
-        std::thread::sleep(self.pause);
+    /// And whether every directory could be listed: one that could not (its
+    /// mode, a race with its removal aside) is logged, by which state
+    /// directory it is in, not by its name.
+    fn state_files(&self) -> (HashSet<(u64, u64)>, bool) {
         let id = |meta: &std::fs::Metadata| (meta.dev(), meta.ino());
         // The uploads are not looked in, nor any directory twice.
         let mut looked: HashSet<(u64, u64)> = self
@@ -331,19 +394,42 @@ impl FsGuard {
             .map(|meta| id(&meta))
             .collect();
         let mut files = HashSet::new();
-        let mut dirs = self.denied.clone();
-        while let Some(dir) = dirs.pop() {
-            let Ok(entries) = std::fs::read_dir(&dir) else { continue };
-            for entry in entries.flatten() {
-                let Ok(meta) = entry.metadata() else { continue };
+        let mut complete = true;
+        let gone = |error: &std::io::Error| error.kind() == std::io::ErrorKind::NotFound;
+        let mut dirs: Vec<(PathBuf, usize)> = self.denied.iter().cloned().zip(0..).collect();
+        while let Some((dir, root)) = dirs.pop() {
+            let mut failed = |error: &std::io::Error| {
+                if !gone(error) && std::mem::replace(&mut complete, false) {
+                    let within = if root == 0 { "config" } else { "data" };
+                    tracing::warn!(within, kind = ?error.kind(), "acp file guard: a directory of Droppen's own state could not be listed; files with more than one name are refused");
+                }
+            };
+            let entries = match std::fs::read_dir(&dir) {
+                Ok(entries) => entries,
+                Err(error) => {
+                    failed(&error);
+                    continue;
+                }
+            };
+            for entry in entries {
+                let meta = match entry.and_then(|entry| entry.metadata().map(|meta| (entry.path(), meta))) {
+                    Ok(found) => found,
+                    Err(error) => {
+                        failed(&error);
+                        continue;
+                    }
+                };
+                let (path, meta) = meta;
                 if meta.is_file() {
                     files.insert(id(&meta));
                 } else if meta.is_dir() && looked.insert(id(&meta)) {
-                    dirs.push(entry.path());
+                    dirs.push((path, root));
                 }
             }
         }
-        files
+        #[cfg(test)]
+        std::thread::sleep(self.pause);
+        (files, complete)
     }
 
     /// Why the agent may not reach the file `meta` describes: it is not a
@@ -1122,9 +1208,9 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&key).unwrap(), "example-key-ffffffff");
     }
 
-    /// r5 R5-2: a change too long ago, too far ahead or past telling asks
-    /// for a look begun after the question itself; one well in the past, a
-    /// look begun the slack after it.
+    /// r5 R5-2: a change is seen by a look begun the slack after it; one
+    /// past telling (before 1970, or the slack past the last time there is)
+    /// by none but a look begun after the question.
     #[test]
     fn a_change_past_telling_asks_for_a_look_of_its_own() {
         let now = std::time::SystemTime::now();
@@ -1134,13 +1220,9 @@ mod tests {
         };
         let long_ago = now - Duration::from_secs(3600);
         let (secs, nanos) = at(long_ago);
-        assert_eq!(seen_by_a_look_after(secs, nanos, now), long_ago + STATE_FILES_SLACK);
-        let (secs, nanos) = at(now - Duration::from_millis(500));
-        assert_eq!(seen_by_a_look_after(secs, nanos, now), now, "changed within the slack");
-        let (secs, nanos) = at(now + Duration::from_secs(3600));
-        assert_eq!(seen_by_a_look_after(secs, nanos, now), now, "a clock ahead");
-        assert_eq!(seen_by_a_look_after(-5, 0, now), now, "before 1970");
-        assert_eq!(seen_by_a_look_after(i64::MAX - 1, 0, now), now, "the slack past the last time there is");
+        assert_eq!(seen_by_a_look_after(secs, nanos), Some(long_ago + STATE_FILES_SLACK));
+        assert_eq!(seen_by_a_look_after(-5, 0), None, "before 1970");
+        assert_eq!(seen_by_a_look_after(i64::MAX - 1, 0), None, "the slack past the last time there is");
     }
 
     /// r5 R5-1: questions that need a look at once share one, and while it
@@ -1190,6 +1272,132 @@ mod tests {
             assert!(asker.join().unwrap(), "the new state file is refused through its link");
         }
         assert_eq!(guard.looks(), 2, "one look for the four");
+    }
+
+    /// A guard of `paths`, its looks taking `pause` more, and a link of the
+    /// session's own (`name` and `name-link`) in `work`.
+    fn linked(paths: &droppen_instance::paths::Paths, work: &Path, name: &str) -> PathBuf {
+        std::fs::write(work.join(name), name).unwrap();
+        std::fs::hard_link(work.join(name), work.join(format!("{name}-link"))).unwrap();
+        work.join(format!("{name}-link"))
+    }
+
+    fn guard_home() -> (tempfile::TempDir, droppen_instance::paths::Paths, PathBuf) {
+        let home = tempfile::tempdir().unwrap();
+        let paths = droppen_instance::paths::Paths::for_instance(home.path().to_path_buf(), "default");
+        let work = home.path().join("work");
+        for dir in [paths.instance_dir().join("agent"), paths.config_dir(), work.clone()] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        (home, paths, work)
+    }
+
+    fn set_clock(guard: &FsGuard, by: i64) {
+        guard.clock.store(by, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// r6 R6-1: the clock set back while a question waits for a look costs
+    /// one more look, not one after another until the clock catches up.
+    #[test]
+    fn a_clock_set_back_costs_one_more_look_at_most() {
+        let (_home, paths, work) = guard_home();
+        let guard = FsGuard::of(&paths);
+        let slow = FsGuard {
+            pause: Duration::from_millis(600),
+            ..guard.clone()
+        };
+        let link = linked(&paths, &work, "fresh");
+        // A look under way, begun before the question.
+        let first = {
+            let (slow, link) = (slow.clone(), link.clone());
+            std::thread::spawn(move || slow.open_to_read(&link).is_ok())
+        };
+        std::thread::sleep(Duration::from_millis(100));
+        let (tx, rx) = std::sync::mpsc::channel();
+        {
+            let (guard, link) = (guard.clone(), link.clone());
+            std::thread::spawn(move || tx.send(guard.open_to_read(&link).is_ok()));
+        }
+        std::thread::sleep(Duration::from_millis(100));
+        set_clock(&guard, -10_000_000_000);
+        let answered = rx.recv_timeout(Duration::from_secs(3));
+        set_clock(&guard, 0);
+        assert_eq!(answered, Ok(true), "answered after one more look, not looking until the clock catches up");
+        assert!(first.join().unwrap());
+    }
+
+    /// r6 R6-1: a look whose start reads later by the wall clock than it
+    /// was (the clock set back after it began) does not pass a link made
+    /// after it for one it saw.
+    #[test]
+    fn a_clock_set_back_does_not_pass_a_new_link_for_one_seen() {
+        let (_home, paths, work) = guard_home();
+        let guard = FsGuard::of(&paths);
+        let own = linked(&paths, &work, "own");
+        set_clock(&guard, 10_000_000_000);
+        assert!(guard.open_to_read(&own).is_ok());
+        set_clock(&guard, 0);
+        let key = paths.instance_dir().join("agent").join("later-key.json");
+        std::fs::write(&key, "example-key-hhhhhhhh").unwrap();
+        std::fs::hard_link(&key, work.join("later-key.json")).unwrap();
+        assert!(guard.open_to_read(&work.join("later-key.json")).is_err());
+        assert_eq!(guard.looks(), 2);
+    }
+
+    /// r6 V3: a look counts from when it began: a state file made, and linked
+    /// to, while it ran, after it listed its directory, is looked for again.
+    #[test]
+    fn a_state_file_made_while_a_look_runs_is_looked_for_again() {
+        let (_home, paths, work) = guard_home();
+        let slow = FsGuard {
+            pause: STATE_FILES_SLACK + Duration::from_millis(500),
+            ..FsGuard::of(&paths)
+        };
+        // Unchanged since well before the look: it asks for none after it.
+        let own = linked(&paths, &work, "own");
+        std::thread::sleep(STATE_FILES_SLACK + Duration::from_millis(100));
+        let looking = {
+            let (slow, own) = (slow.clone(), own.clone());
+            std::thread::spawn(move || slow.open_to_read(&own).is_ok())
+        };
+        std::thread::sleep(Duration::from_millis(200));
+        let key = paths.instance_dir().join("agent").join("meanwhile-key.json");
+        std::fs::write(&key, "example-key-iiiiiiii").unwrap();
+        std::fs::hard_link(&key, work.join("meanwhile-key.json")).unwrap();
+        assert!(looking.join().unwrap());
+        assert!(FsGuard::of(&paths).open_to_read(&work.join("meanwhile-key.json")).is_err());
+    }
+
+    /// r6 R6-2: a directory of theirs that cannot be listed makes every file
+    /// with more than one name not found refused, a session's own links
+    /// included, until one can; a file with one name is not asked about.
+    #[test]
+    fn a_directory_of_theirs_that_cannot_be_listed_refuses_every_link_not_found() {
+        use std::os::unix::fs::PermissionsExt;
+        // SAFETY: `geteuid` has no preconditions.
+        if unsafe { libc::geteuid() } == 0 {
+            // Root lists every directory whatever its mode.
+            return;
+        }
+        let (_home, paths, work) = guard_home();
+        let locked = paths.instance_dir().join("locked");
+        std::fs::create_dir_all(&locked).unwrap();
+        std::fs::write(locked.join("secret.json"), "example-secret-jjjjjjjj").unwrap();
+        std::fs::hard_link(locked.join("secret.json"), work.join("secret.json")).unwrap();
+        let own = linked(&paths, &work, "own");
+        std::fs::write(work.join("single.txt"), "single").unwrap();
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o111)).unwrap();
+        let guard = FsGuard::of(&paths);
+        let secret = guard.open_to_read(&work.join("secret.json"));
+        let own_link = guard.open_to_read(&own);
+        let single = guard.open_to_read(&work.join("single.txt"));
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(secret.is_err(), "the link into the directory not listed");
+        assert!(own_link.is_err(), "fail closed: every link not found");
+        assert!(single.is_ok());
+        // Listed again: the session's own link is its own again.
+        assert!(guard.open_to_read(&own).is_ok());
+        assert!(guard.open_to_read(&work.join("secret.json")).is_err());
     }
 
     /// r1 H1: a file is judged where its descriptor says it is, which is
