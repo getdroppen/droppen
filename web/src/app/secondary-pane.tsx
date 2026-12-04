@@ -6,6 +6,7 @@ import { localize } from "@droppen/plugin-sdk";
 import { useTranslation } from "react-i18next";
 import { useChatList } from "@/features/chat/use-chat-list";
 import { Input } from "@/components/ui/input";
+import { NoticeBar } from "@/components/notice";
 import { Spinner } from "@/components/ui/spinner";
 import { StatusBadge } from "@/features/sessions/sessions-layout";
 import { unreadCountOf } from "@/features/sessions/session-attention";
@@ -442,6 +443,7 @@ export function PaneLeafContent({
     (next: PaneContent, on: MachineKey = machine) => onChange(withMachine(next, on, home)),
     [onChange, machine, home],
   );
+  const [archiveNotice, setArchiveNotice] = useState<string | null>(null);
   const showDevice = usesMachine(content) && (mixed || machine !== home);
   if (content.kind !== "picker" && !isOpen(machine)) {
     // A device this page does not have: a screen saved on droppen.app read by
@@ -464,11 +466,17 @@ export function PaneLeafContent({
           <span className="min-w-0 flex-1 truncate font-mono text-2xs text-muted">{tr("pick content for this pane")}</span>
           <PaneActions content={content} onSwitch={() => undefined} onClose={onClose} />
         </header>
+        {archiveNotice && (
+          <NoticeBar signal="warn" message={archiveNotice} onDismiss={() => setArchiveNotice(null)} />
+        )}
         <PanePicker
           machine={machine}
           // A picker naming no device picks from `defaultMachine`, so one moved to any other — the home too — names it.
           onMachine={(next) => onChange(next === fallback ? { kind: "picker" } : { kind: "picker", machine: next })}
-          onPick={(picked, on) => setContent(picked, on ?? machine)}
+          onPick={(picked, on) => {
+            setArchiveNotice(null);
+            setContent(picked, on ?? machine);
+          }}
         />
       </div>
     );
@@ -479,6 +487,7 @@ export function PaneLeafContent({
         content={content}
         setContent={setContent}
         onClose={onClose}
+        onArchivedNotice={(msg) => setArchiveNotice(msg ?? null)}
         device={showDevice ? <DeviceChip machine={machine} /> : null}
       />
     </MachineView>
@@ -567,12 +576,14 @@ function PaneLeafBody({
   content,
   setContent,
   onClose,
+  onArchivedNotice,
   device,
 }: {
   content: PaneContent;
   /** `machine`: the device the new content is on, when not this pane's (a new session moved to another). */
   setContent: (content: PaneContent, machine?: MachineKey) => void;
   onClose: () => void;
+  onArchivedNotice?: (notice?: string | null) => void;
   /** The device's name in the header, when the pane says it. */
   device: ReactNode;
 }) {
@@ -624,7 +635,10 @@ function PaneLeafBody({
             source={content.source}
             id={content.id}
             paneActions={paneActions}
-            onArchived={() => setContent({ kind: "picker" })}
+            onArchived={(cleanup) => {
+              onArchivedNotice?.(cleanup);
+              setContent({ kind: "picker" });
+            }}
             onOpenSession={(source, id) => setContent({ kind: "session", source, id })}
           />
         )}

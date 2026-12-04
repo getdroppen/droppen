@@ -1,9 +1,13 @@
+import { useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Outlet } from "@tanstack/react-router";
 import { RobotIcon, PlusIcon, SparkleIcon, TerminalIcon, XIcon } from "@phosphor-icons/react";
 import { useTranslation } from "react-i18next";
+import { NoticeBar } from "@/components/notice";
 import { Spinner } from "@/components/ui/spinner";
 import { Content, Panel, PanelHeader } from "@/components/panel";
+import { formatArchiveCleanup } from "@/features/sessions/sessions-layout";
+import { ApiError, errorText } from "@/api/errors";
 import { formatRelative } from "@/lib/format";
 import { useApi, useMachine } from "@/lib/machines/context";
 import { mq } from "@/lib/machines/query";
@@ -22,22 +26,29 @@ export function ChatLayout() {
   const pathname = useSectionPath();
   const { data: chats, isPending } = useChatList();
   const detailOpen = pathname !== "/chat";
+  const [notice, setNotice] = useState<{ message: string; signal: "failed" | "warn" } | null>(null);
 
   const remove = useMutation({
     mutationFn: async (chat: { kind: "claude" | "codex" | "api"; id: string }) => {
       if (chat.kind === "api") {
-        await api.DELETE("/api/api-chats/{id}", { params: { path: { id: chat.id } } });
+        const res = await api.DELETE("/api/api-chats/{id}", { params: { path: { id: chat.id } } });
+        if (res.error) throw new ApiError(res.error);
+        return { chat, result: undefined };
       } else {
-        await api.POST("/api/sessions/{source}/{id}/archive", {
+        const res = await api.POST("/api/sessions/{source}/{id}/archive", {
           params: { path: { source: chat.kind, id: chat.id } },
         });
+        if (res.error) throw new ApiError(res.error);
+        return { chat, result: res.data };
       }
-      return chat;
     },
-    onSuccess: (chat) => {
+    onSuccess: ({ chat, result }) => {
+      const cleanup = formatArchiveCleanup(result, t);
+      if (cleanup) setNotice({ message: cleanup, signal: "warn" });
       void queryClient.invalidateQueries({ queryKey: mq(machine, "chats") });
       if (pathname.includes(chat.id)) void navigate({ to: "/chat" });
     },
+    onError: (err: Error) => setNotice({ message: t("archive failed: {{msg}}", { msg: errorText(err) }), signal: "failed" }),
   });
 
   return (
@@ -55,6 +66,9 @@ export function ChatLayout() {
             </MachineLink>
           }
         />
+        {notice && (
+          <NoticeBar signal={notice.signal} message={notice.message} onDismiss={() => setNotice(null)} />
+        )}
         <div className="min-h-0 flex-1 overflow-y-auto">
           {isPending && <Spinner />}
           {chats?.map((chat) => (

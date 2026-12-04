@@ -2,8 +2,8 @@ import { useMutation, useQuery } from "@tanstack/react-query";
 import { SourceIcon } from "@/components/source-icon";
 import { Outlet, useParams } from "@tanstack/react-router";
 import { useVirtualizer } from "@tanstack/react-virtual";
-import { RobotIcon, CaretRightIcon, FolderIcon, PushPinIcon, PlusIcon, XIcon } from "@phosphor-icons/react";
-import { memo, useCallback, useDeferredValue, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { RobotIcon, CaretRightIcon, FolderIcon, PushPinIcon, PlusIcon } from "@phosphor-icons/react";
+import { memo, useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { ApiError, errorText } from "@/api/errors";
 import type { components } from "@/api/schema";
@@ -17,6 +17,7 @@ import {
 import { Input } from "@/components/ui/input";
 import { Spinner } from "@/components/ui/spinner";
 import { LiveDot } from "@/components/live-dot";
+import { NoticeBar, type NoticeSignal } from "@/components/notice";
 import { Content, Panel, PanelHeader } from "@/components/panel";
 import { useFeedConnected, useFeedSessions, useFeedSettings, useMachineFeedSelector, type GlobalFeedState } from "@/app/global-feed";
 import { LinkFirstRun } from "@/features/link/first-run";
@@ -865,6 +866,61 @@ export function useUnifiedDevices(): { unified: boolean; devices: readonly Machi
   return { unified: gateway !== null && devices.length > 1, devices };
 }
 
+export type ArchiveCleanupFields = {
+  cancelledScheduledTasks?: string[];
+  terminatedChildren?: string[];
+  survivingChildren?: string[];
+};
+
+/** Summarize any scheduled tasks or child processes cleaned up (or left running) on archive. */
+export function formatArchiveCleanup(
+  result: ArchiveCleanupFields | undefined,
+  t: (key: string, opts?: Record<string, unknown>) => string,
+): string | null {
+  const parts: string[] = [];
+  if (result?.cancelledScheduledTasks?.length) {
+    parts.push(
+      t("cancelled scheduled tasks: {{list}}", {
+        list: result.cancelledScheduledTasks.join(", "),
+      }),
+    );
+  }
+  if (result?.terminatedChildren?.length) {
+    parts.push(
+      t("stopped child processes: {{list}}", {
+        list: result.terminatedChildren.join("; "),
+      }),
+    );
+  }
+  if (result?.survivingChildren?.length) {
+    parts.push(
+      t("child processes still running: {{list}}", {
+        list: result.survivingChildren.join("; "),
+      }),
+    );
+  }
+  return parts.length > 0 ? t("archived ({{details}})", { details: parts.join(" · ") }) : null;
+}
+
+/** Merge cleanup fields across multiple archive responses (e.g. batch folder archive). */
+export function mergeArchiveCleanups(results: Array<ArchiveCleanupFields | undefined>): ArchiveCleanupFields {
+  const cancelledScheduledTasks: string[] = [];
+  const terminatedChildren: string[] = [];
+  const survivingChildren: string[] = [];
+  for (const r of results) {
+    if (r?.cancelledScheduledTasks?.length) cancelledScheduledTasks.push(...r.cancelledScheduledTasks);
+    if (r?.terminatedChildren?.length) terminatedChildren.push(...r.terminatedChildren);
+    if (r?.survivingChildren?.length) survivingChildren.push(...r.survivingChildren);
+  }
+  return { cancelledScheduledTasks, terminatedChildren, survivingChildren };
+}
+
+/** Notify the mounted sessions sidebar strip of a session-level cleanup notice. */
+export function emitSessionNotice(message: string, signal: NoticeSignal = "warn") {
+  if (typeof window === "undefined") return;
+  window.dispatchEvent(new CustomEvent("droppen:session-notice", { detail: { message, signal } }));
+}
+
 export function SessionsLayout() {
   const machine = useMachine();
   const home = useHomeMachine();
@@ -899,7 +955,18 @@ function SessionsPanel({ detailOpen, unified, devices }: { detailOpen: boolean; 
   // Failures used to go to `window.alert`, a modal the user has to dismiss
   // before they can look at anything — including the row that failed. A strip
   // under the header says the same thing without taking the app away.
-  const [notice, setNotice] = useState<string | null>(null);
+  const [notice, setNoticeState] = useState<{ message: string; signal: NoticeSignal } | null>(null);
+  const setNotice = useCallback((message: string | null, signal: NoticeSignal = "failed") => {
+    setNoticeState(message ? { message, signal } : null);
+  }, []);
+  useEffect(() => {
+    const onNotice = (e: Event) => {
+      const detail = (e as CustomEvent<{ message?: string; signal?: NoticeSignal }>).detail;
+      if (detail?.message) setNotice(detail.message, detail.signal ?? "warn");
+    };
+    window.addEventListener("droppen:session-notice", onNotice);
+    return () => window.removeEventListener("droppen:session-notice", onNotice);
+  }, [setNotice]);
   const pin = useSessionPin((err) => setNotice(t("pin failed: {{msg}}", { msg: errorText(err) })));
 
   const archive = useMutation({
@@ -908,9 +975,11 @@ function SessionsPanel({ detailOpen, unified, devices }: { detailOpen: boolean; 
         params: { path: { source: s.source, id: s.id } },
       });
       if (res.error) throw new ApiError(res.error);
-      return s;
+      return { session: s, result: res.data };
     },
-    onSuccess: (s) => {
+    onSuccess: ({ session: s, result }) => {
+      const cleanup = formatArchiveCleanup(result, t);
+      if (cleanup) setNotice(cleanup, "warn");
       // The global feed pushes the list change; just leave a dead detail view.
       if (location.pathname.includes(s.id)) void navigate({ to: "/sessions" });
     },
@@ -936,12 +1005,20 @@ function SessionsPanel({ detailOpen, unified, devices }: { detailOpen: boolean; 
           })
           .then((res) => {
             if (res.error) throw new Error(res.error.error);
+            return res.data;
           }),
       ),
     );
     const failed = results.filter((r) => r.status === "rejected").length;
+    const merged = mergeArchiveCleanups(
+      results.flatMap((r) => (r.status === "fulfilled" ? [r.value] : [])),
+    );
+    const cleanup = formatArchiveCleanup(merged, t);
     if (failed) {
-      setNotice(t("{{failed}}/{{total}} sessions failed to archive", { failed, total: list.length }));
+      const failText = t("{{failed}}/{{total}} sessions failed to archive", { failed, total: list.length });
+      setNotice(cleanup ? `${failText} · ${cleanup}` : failText, "failed");
+    } else if (cleanup) {
+      setNotice(cleanup, "warn");
     }
   }, [api, t]);
 
@@ -1105,16 +1182,11 @@ function SessionsPanel({ detailOpen, unified, devices }: { detailOpen: boolean; 
           }
         />
         {notice && (
-          <div data-signal="failed" className="flex shrink-0 items-start gap-1.5 border-b border-border px-2.5 py-1 font-mono text-2xs text-danger shadow-[inset_2px_0_0_var(--color-danger)]">
-            <span className="min-w-0 flex-1 break-words">{notice}</span>
-            <button
-              type="button"
-              aria-label={t("dismiss")}
-              onClick={() => setNotice(null)} data-signal="failed" className="flex size-4 shrink-0 items-center justify-center hover:bg-danger/15"
-            >
-              <XIcon className="size-3" />
-            </button>
-          </div>
+          <NoticeBar
+            signal={notice.signal}
+            message={notice.message}
+            onDismiss={() => setNotice(null)}
+          />
         )}
         {/* The Droppen app's first-run guide: unfinished, or never started with no AI tool ready. */}
         <SetupBars />

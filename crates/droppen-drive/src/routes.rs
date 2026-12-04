@@ -830,6 +830,25 @@ pub async fn rename_session(
     Ok(Json(SessionRename { title: trimmed }))
 }
 
+/// Result of archiving a session.
+#[derive(Debug, Clone, Serialize, Deserialize, Schematic)]
+#[serde(rename_all = "camelCase")]
+pub struct ArchiveResult {
+    /// Always `true` on HTTP 200.
+    pub accepted: bool,
+    /// Session-only scheduled tasks cancelled when the resident exited on archive.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cancelled_scheduled_tasks: Vec<String>,
+    /// Non-MCP child processes (`"pid N: <name>"`) confirmed stopped when the
+    /// resident exited on archive.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub terminated_children: Vec<String>,
+    /// Non-MCP child processes (`"pid N: <name>"`) still running after the
+    /// resident exited and `SIGTERM` grace elapsed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub surviving_children: Vec<String>,
+}
+
 /// Hide a session from the list.
 #[api(
     id = "archive_session",
@@ -838,18 +857,23 @@ pub async fn rename_session(
     responses(200 = "Session archived (codex via the official CLI, claude via remote-hand's hidden list)"),
     errors(404 = "Session not found", 409 = "Archive failed, or the session belongs to another server (`external_session`)")
 )]
-pub async fn archive_session(State(state): State<DriveState>, ApiPath((source, id)): ApiPath<(Source, String)>) -> Result<Json<SendResult>, ApiError> {
+pub async fn archive_session(State(state): State<DriveState>, ApiPath((source, id)): ApiPath<(Source, String)>) -> Result<Json<ArchiveResult>, ApiError> {
     let drive = &state.drive;
     // Both arms leave this server: claude's `archived.json` is shared config, and
     // codex's updates the user's own state through its App Server or CLI. Neither is this
     // server's to do for a session it did not make.
     writable_session(drive, source, &id).await?;
-    drive.providers.archive(source, &id).await.map_err(ApiError::conflict)?;
+    let cleanup = drive.providers.archive(source, &id).await.map_err(ApiError::conflict)?;
     // A chat's delivery rows have nothing left to annotate once it is hidden.
     droppen_sessions::chat_delivery::prune_session(&drive.paths, source, &id);
     // An archived session leaves the list, so nothing is named to wait for.
     state.global.request_refresh(None);
-    Ok(Json(SendResult { accepted: true }))
+    Ok(Json(ArchiveResult {
+        accepted: true,
+        cancelled_scheduled_tasks: cleanup.cancelled_scheduled_tasks,
+        terminated_children: cleanup.terminated_children,
+        surviving_children: cleanup.surviving_children,
+    }))
 }
 
 /// Query for `GET /api/sessions/recent-cwds`.

@@ -220,6 +220,137 @@ pub async fn command_line(pid: u32) -> Option<String> {
     (!text.is_empty()).then_some(text)
 }
 
+/// One live (non-zombie) process entry read from `ps(1)`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProcessInfo {
+    /// Process id.
+    pub pid: u32,
+    /// Parent process id.
+    pub ppid: u32,
+    /// Process group id.
+    pub pgid: u32,
+    /// Full argument vector as reported by `ps -o args=`.
+    pub command: String,
+}
+
+/// Snapshot every live (non-zombie) process visible to this user via `ps(1)`,
+/// falling back to `/proc` on Linux when `/bin/ps` is absent or fails.
+///
+/// Returns `None` if neither source can be read.
+pub async fn list_processes() -> Option<Vec<ProcessInfo>> {
+    let output = tokio::process::Command::new("/bin/ps")
+        .args(["-eo", "pid=,ppid=,pgid=,stat=,args="])
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .kill_on_drop(true)
+        .output();
+    if let Ok(Ok(output)) = tokio::time::timeout(PS_TIMEOUT, output).await {
+        if output.status.success() {
+            return Some(parse_ps_output(&String::from_utf8_lossy(&output.stdout)));
+        }
+    }
+    #[cfg(target_os = "linux")]
+    {
+        tokio::task::spawn_blocking(list_processes_procfs).await.ok().flatten()
+    }
+    #[cfg(not(target_os = "linux"))]
+    None
+}
+
+/// Pure-Rust Linux `/proc` fallback for [`list_processes`] on minimal hosts
+/// without `/bin/ps`.
+#[cfg(target_os = "linux")]
+fn list_processes_procfs() -> Option<Vec<ProcessInfo>> {
+    let entries = std::fs::read_dir("/proc").ok()?;
+    let mut out = Vec::new();
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(pid_str) = name.to_str() else { continue };
+        let Ok(pid) = pid_str.parse::<u32>() else { continue };
+        let dir = entry.path();
+        let Ok(stat) = std::fs::read_to_string(dir.join("stat")) else { continue };
+        let Some((comm_part, after_comm)) = stat.rsplit_once(')') else { continue };
+        let mut fields = after_comm.split_whitespace();
+        let Some(state) = fields.next() else { continue };
+        if state.starts_with('Z') || state.starts_with('z') {
+            continue;
+        }
+        let Some(ppid) = fields.next().and_then(|s| s.parse::<u32>().ok()) else { continue };
+        let Some(pgid) = fields.next().and_then(|s| s.parse::<u32>().ok()) else { continue };
+        let command = std::fs::read(dir.join("cmdline"))
+            .ok()
+            .map(|bytes| {
+                bytes
+                    .split(|&b| b == 0)
+                    .filter(|part| !part.is_empty())
+                    .map(|part| String::from_utf8_lossy(part).into_owned())
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            })
+            .filter(|cmd| !cmd.trim().is_empty())
+            .unwrap_or_else(|| {
+                comm_part
+                    .split_once('(')
+                    .map(|(_, comm)| comm.to_string())
+                    .unwrap_or_default()
+            });
+        if command.trim().is_empty() {
+            continue;
+        }
+        out.push(ProcessInfo {
+            pid,
+            ppid,
+            pgid,
+            command,
+        });
+    }
+    (!out.is_empty()).then_some(out)
+}
+
+/// Parse lines emitted by `ps -eo pid=,ppid=,pgid=,stat=,args=`, skipping
+/// zombies (`Z` / `z`) and malformed lines.
+fn parse_ps_output(raw: &str) -> Vec<ProcessInfo> {
+    let mut out = Vec::new();
+    for line in raw.lines() {
+        let trimmed = line.trim_start();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let Some((pid, rest)) = take_token(trimmed) else { continue };
+        let Some((ppid, rest)) = take_token(rest) else { continue };
+        let Some((pgid, rest)) = take_token(rest) else { continue };
+        let Some((stat, rest)) = take_token(rest) else { continue };
+        if stat.starts_with('Z') || stat.starts_with('z') {
+            continue;
+        }
+        let command = rest.trim();
+        if command.is_empty() {
+            continue;
+        }
+        let (Ok(pid), Ok(ppid), Ok(pgid)) = (pid.parse::<u32>(), ppid.parse::<u32>(), pgid.parse::<u32>()) else {
+            continue;
+        };
+        out.push(ProcessInfo {
+            pid,
+            ppid,
+            pgid,
+            command: command.to_string(),
+        });
+    }
+    out
+}
+
+fn take_token(s: &str) -> Option<(&str, &str)> {
+    let s = s.trim_start();
+    if s.is_empty() {
+        return None;
+    }
+    match s.find(char::is_whitespace) {
+        Some(idx) => Some((&s[..idx], &s[idx..])),
+        None => Some((s, "")),
+    }
+}
+
 /// Whether `pid` is still running something whose command line names `program`.
 ///
 /// Fails closed in both directions — see the module docs.
@@ -398,5 +529,58 @@ mod tests {
         for wildcard in [0, 1] {
             signal_group(wildcard, libc::SIGKILL);
         }
+    }
+
+    #[test]
+    fn parse_ps_output_parses_columns_and_skips_zombies() {
+        let sample = "\
+  100    1  100 Ss   claude --resume abc --model sonnet
+  101  100  100 S    droppen-server mcp-agents
+  102  100  100 Z+   (sh) <defunct>
+  103  100  100 S    /bin/sh -c sleep 60 && echo hi
+";
+        let parsed = parse_ps_output(sample);
+        assert_eq!(
+            parsed,
+            vec![
+                ProcessInfo {
+                    pid: 100,
+                    ppid: 1,
+                    pgid: 100,
+                    command: "claude --resume abc --model sonnet".into(),
+                },
+                ProcessInfo {
+                    pid: 101,
+                    ppid: 100,
+                    pgid: 100,
+                    command: "droppen-server mcp-agents".into(),
+                },
+                ProcessInfo {
+                    pid: 103,
+                    ppid: 100,
+                    pgid: 100,
+                    command: "/bin/sh -c sleep 60 && echo hi".into(),
+                },
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn list_processes_sees_a_live_child_of_this_process() {
+        let mut child = std::process::Command::new("sleep")
+            .arg("5")
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .expect("spawn sleep");
+        let child_pid = child.id();
+        let me = std::process::id();
+        let procs = list_processes().await.expect("ps output");
+        let found = procs.iter().find(|p| p.pid == child_pid).expect("child listed");
+        assert_eq!(found.ppid, me);
+        assert!(found.command.contains("sleep"), "{}", found.command);
+        let _ = child.kill();
+        let _ = child.wait();
     }
 }

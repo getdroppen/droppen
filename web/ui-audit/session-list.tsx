@@ -13,6 +13,7 @@ import { openMachine, setShell } from "@/lib/machines/registry";
 import { constantStore } from "@/lib/machines/store";
 import type { MachineInfo } from "@/lib/machines/runtime";
 import { applyLanguage } from "@/i18n";
+import { NoticeBar } from "@/components/notice";
 import { compareSessions, buildSessionList, type SessionListRow } from "@/features/sessions/session-list-model";
 import { GroupHeader, SessionRow } from "@/features/sessions/sessions-layout";
 
@@ -57,7 +58,7 @@ const SESSIONS: Session[] = [
 
 const noop = () => undefined;
 
-function SessionListFixture() {
+function SessionListFixture({ showArchiveNotice }: { showArchiveNotice: boolean }) {
   const rows = useMemo(
     () =>
       buildSessionList({
@@ -90,10 +91,17 @@ function SessionListFixture() {
       />
     ) : null;
   return (
-    <div data-fixture-root="" className="flex h-dvh w-[380px] flex-col border-r border-border bg-bg">
+    <div data-fixture-root="" className="flex h-dvh w-[380px] max-w-full flex-col border-r border-border bg-bg">
       <div className="flex h-8 shrink-0 items-center border-b border-border px-3">
         <span className="label-caps text-2xs text-muted">Sessions</span>
       </div>
+      {showArchiveNotice && (
+        <NoticeBar
+          signal="warn"
+          message="archived (cancelled scheduled tasks: c7a04183 (Every 3 minutes) · stopped child processes: pid 41208: sleep · child processes still running: pid 41219: node)"
+          onDismiss={noop}
+        />
+      )}
       <div data-audit-row="sidebar" className="min-h-0 flex-1 overflow-y-auto">
         {rows.map((row) => (
           <div key={row.type === "header" ? row.collapseKey : row.type === "session" ? row.session.id : ""}>{draw(row)}</div>
@@ -122,7 +130,12 @@ export async function mountSessionList(): Promise<void> {
   const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
   const router = await import("@tanstack/react-router");
   const rootRoute = router.createRootRoute({ component: () => <router.Outlet /> });
-  const listRoute = router.createRoute({ getParentRoute: () => rootRoute, path: "sessions", component: SessionListFixture });
+  const showArchiveNotice = new URLSearchParams(location.search).get("notice") === "archive";
+  const listRoute = router.createRoute({
+    getParentRoute: () => rootRoute,
+    path: "sessions",
+    component: () => <SessionListFixture showArchiveNotice={showArchiveNotice} />,
+  });
   const detailRoute = router.createRoute({ getParentRoute: () => rootRoute, path: "sessions/$source/$id", component: () => null });
   const routes = router.createRouter({
     routeTree: rootRoute.addChildren([listRoute, detailRoute]),

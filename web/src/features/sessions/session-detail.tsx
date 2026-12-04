@@ -67,6 +67,7 @@ import {
   useSessionSearch,
 } from "@/features/sessions/session-search-view";
 import { SessionPinButton } from "@/features/sessions/session-pin";
+import { emitSessionNotice, formatArchiveCleanup } from "@/features/sessions/sessions-layout";
 import { useReportSeen } from "@/features/sessions/use-seen";
 import { FirstUnreadButton, useFirstUnread } from "@/features/sessions/first-unread-view";
 import { PaneUnreadPill, usePaneSeat } from "@/app/pane-seat";
@@ -115,7 +116,10 @@ export function SessionDetail() {
       key={sessionKey({ machine, source, id })}
       source={source}
       id={id}
-      onArchived={() => void navigate({ to: "/sessions" })}
+      onArchived={(cleanup) => {
+        if (cleanup) emitSessionNotice(cleanup, "warn");
+        void navigate({ to: "/sessions" });
+      }}
       onOpenSession={(next, nextId) => void navigate({ to: "/sessions/$source/$id", params: { source: next, id: nextId } })}
     />
   );
@@ -323,7 +327,7 @@ export function SessionDetailInner({
   /** Instant-chat presentation: back goes to /chat, cwd and permission hidden. */
   chat?: boolean;
   /** Called after a successful archive; omitting it hides the archive action. */
-  onArchived?: () => void;
+  onArchived?: (cleanupNotice?: string | null) => void;
   /** Split-pane controls share the title row, including during loading/errors. */
   paneActions?: ReactNode;
   /**
@@ -473,6 +477,7 @@ export function SessionDetailInner({
         params: { path: { source: archiveSource, id } },
       });
       if (res.error) throw new ApiError(res.error);
+      return res.data;
     },
   });
   const [renameOpen, setRenameOpen] = useState(false);
@@ -986,7 +991,9 @@ export function SessionDetailInner({
               onRename={() => setRenameOpen(true)}
               archiving={archive.isPending}
               onArchive={onArchived ? () => archive.mutate(summary.source, {
-                onSuccess: () => onArchived(),
+                onSuccess: (result) => {
+                  onArchived(formatArchiveCleanup(result, t));
+                },
                 onError: (err) => setActionError(t("archive failed: {{msg}}", { msg: errorText(err) })),
               }) : undefined}
             />

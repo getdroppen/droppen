@@ -26,6 +26,7 @@ mod cold_resume;
 mod drive;
 mod enroll_lock;
 mod env_names;
+mod exit_after_turn;
 mod files;
 mod global_feed;
 mod inject;

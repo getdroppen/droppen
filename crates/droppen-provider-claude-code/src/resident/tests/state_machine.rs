@@ -534,18 +534,22 @@ async fn a_message_sent_to_the_head_runs_next_and_its_stop_ends_the_turn_it_land
 
     harness.send("hold this turn");
     until("the turn", || harness.state().phase == Phase::Working).await;
-    let first = harness.post_at(message("first queued"), Placement::default()).await.expect("recorded");
-    let second = harness.post_at(message("second queued"), Placement::default()).await.expect("recorded");
+    let LandOutcome::Landed(first) = harness.post_at(message("first queued"), Placement::default()).await.expect("recorded") else {
+        panic!("expected Landed");
+    };
+    let LandOutcome::Landed(second) = harness.post_at(message("second queued"), Placement::default()).await.expect("recorded") else {
+        panic!("expected Landed");
+    };
     assert_eq!((first.position, second.position), (1, 2), "the tail by default");
     let jumped = harness.post_at(message("jumped"), AT_HEAD).await.expect("recorded");
-    assert_eq!(jumped, Landed { position: 1, interrupted: false });
+    assert_eq!(jumped, LandOutcome::Landed(Landed { position: 1, interrupted: false }));
     let texts = |harness: &Harness| harness.queued().into_iter().map(|queued| queued.text).collect::<Vec<_>>();
     assert_eq!(texts(&harness), ["jumped", "first queued", "second queued"]);
     assert_eq!(harness.seen().len(), 1, "nothing was stopped");
 
     let stop = Placement { interrupt: true, ..AT_HEAD };
     let urgent = harness.post_at(message("urgent"), stop).await.expect("recorded");
-    assert_eq!(urgent, Landed { position: 1, interrupted: true });
+    assert_eq!(urgent, LandOutcome::Landed(Landed { position: 1, interrupted: true }));
     until("every message to run", || {
         let state = harness.state();
         harness.seen().len() == 6 && state.queued == 0 && state.phase == Phase::Idle
@@ -573,7 +577,7 @@ async fn a_message_sent_to_the_head_waits_behind_a_steered_one() {
     assert_eq!(harness.steer(&harness.qid("urgent")).await, QueueOutcome::Done);
     let next = Pending::new("next", harness.recipe(Fingerprint::default()));
     let landed = harness.post_at(next, AT_HEAD).await.expect("recorded");
-    assert_eq!(landed, Landed { position: 2, interrupted: false });
+    assert_eq!(landed, LandOutcome::Landed(Landed { position: 2, interrupted: false }));
     let queued = harness.queued();
     let texts: Vec<&str> = queued.iter().map(|queued| queued.text.as_str()).collect();
     assert_eq!(texts, ["urgent", "next", "two"], "{queued:?}");

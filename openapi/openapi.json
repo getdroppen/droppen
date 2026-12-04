@@ -1080,6 +1080,40 @@
         ],
         "type": "string"
       },
+      "ArchiveResult": {
+        "description": "Result of archiving a session.",
+        "properties": {
+          "accepted": {
+            "description": "Always `true` on HTTP 200.",
+            "type": "boolean"
+          },
+          "cancelledScheduledTasks": {
+            "description": "Session-only scheduled tasks cancelled when the resident exited on archive.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "survivingChildren": {
+            "description": "Non-MCP child processes (`\"pid N: <name>\"`) still running after the\nresident exited and `SIGTERM` grace elapsed.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "terminatedChildren": {
+            "description": "Non-MCP child processes (`\"pid N: <name>\"`) confirmed stopped when the\nresident exited on archive.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "accepted"
+        ],
+        "type": "object"
+      },
       "ArchivedRetention": {
         "description": "How long archived sessions are kept before their data is deleted.\n\nThe transcripts of an archived session stay on disk after it leaves the\nlist. This is the window after which the hourly retention pass\n(`droppen_server::archived_retention`) deletes them: the transcript or\nthread, and the metadata this server keeps about it. [`ArchivedRetention::Never`]\nis the default, so nothing is deleted until the user asks for it.",
         "enum": [
@@ -12708,7 +12742,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/SendResult"
+                  "$ref": "#/components/schemas/ArchiveResult"
                 }
               }
             },

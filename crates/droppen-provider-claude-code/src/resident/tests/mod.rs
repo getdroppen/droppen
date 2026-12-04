@@ -2,6 +2,7 @@
 
 mod background_and_recovery;
 mod question_tests;
+mod retire_tests;
 mod rotation_tests;
 mod state_machine;
 
@@ -53,14 +54,14 @@ async fn a_send_that_waits_long_for_the_journal_is_logged_and_a_quick_one_is_not
         interrupted: false,
     };
     let (tx, rx) = tokio::sync::oneshot::channel();
-    tx.send(landed).unwrap();
-    assert_eq!(wait_recorded("s-quick", false, rx).await, Ok(landed));
+    tx.send(LandOutcome::Landed(landed)).unwrap();
+    assert_eq!(wait_recorded("s-quick", false, rx).await, Ok(LandOutcome::Landed(landed)));
     assert_eq!(logs.text(), "", "a quick journal is not logged");
 
     let (tx, rx) = tokio::sync::oneshot::channel();
     tokio::spawn(async move {
         tokio::time::sleep(Duration::from_millis(3_500)).await;
-        let _ = tx.send(landed);
+        let _ = tx.send(LandOutcome::Landed(landed));
     });
     let started = tokio::time::Instant::now();
     assert!(wait_recorded("s-slow", true, rx).await.is_ok());
@@ -78,7 +79,7 @@ async fn a_send_that_waits_long_for_the_journal_is_logged_and_a_quick_one_is_not
     );
 
     // A driver that ends without recording it: the caller still hears so.
-    let (tx, rx) = tokio::sync::oneshot::channel::<Landed>();
+    let (tx, rx) = tokio::sync::oneshot::channel::<LandOutcome>();
     tokio::spawn(async move {
         tokio::time::sleep(Duration::from_secs(5)).await;
         drop(tx);
@@ -392,17 +393,17 @@ fn an_unrecognisable_line_is_never_an_error() {
     // Types this driver does not act on, including ones invented later.
     for line in [
         r#"{"type":"stream_event"}"#,
-        r#"{"type":"rate_limit_event"}"#,
         r#"{"type":"a_type_that_does_not_exist_yet"}"#,
     ] {
         assert_eq!(classify(line), Event::Other, "{line}");
     }
-    // A `system` line this driver does not act on is still known for what it
-    // is, subtypes invented later included, and a task event too malformed
-    // to read is one of those rather than an unknown line. The distinction
-    // is the replay's: an unknown line may be a turn's output and a `system`
-    // line never is.
+    // A `system` or `rate_limit_event` line this driver does not act on is
+    // still known for what it is, subtypes invented later included, and a task
+    // event too malformed to read is one of those rather than an unknown line.
+    // The distinction is the replay's: an unknown line may be a turn's output
+    // and a `system` or `rate_limit_event` line never is.
     for line in [
+        r#"{"type":"rate_limit_event"}"#,
         r#"{"type":"system","subtype":"task_started"}"#,
         r#"{"type":"system","subtype":"commands_changed","commands":[]}"#,
         r#"{"type":"system","subtype":"thinking_tokens","estimated_tokens":50}"#,
@@ -588,7 +589,7 @@ fn a_limit_result_and_a_refused_rate_limit_event_are_read_for_the_log() {
         let line = format!(
             r#"{{"type":"rate_limit_event","rate_limit_info":{{"status":"{status}","resetsAt":1790157600,"rateLimitType":"five_hour"}}}}"#
         );
-        assert_eq!(classify(&line), Event::Other, "a reading is not an event: {status}");
+        assert_eq!(classify(&line), Event::Housekeeping, "a reading with no windows is housekeeping: {status}");
     }
 }
 
@@ -625,10 +626,11 @@ fn a_rate_limit_event_with_windows_is_a_usage_reading_whatever_its_status() {
         }
         other => panic!("a refusal stays a refusal, got {other:?}"),
     }
-    // No windows, nothing to file.
+    // No windows, nothing to file — treated as non-work housekeeping so replay
+    // never opens a ghost turn on it.
     assert_eq!(
         classify(r#"{"type":"rate_limit_event","rate_limit_info":{"status":"allowed","unifiedWindows":null}}"#),
-        Event::Other
+        Event::Housekeeping
     );
 }
 

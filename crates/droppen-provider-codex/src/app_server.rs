@@ -645,8 +645,14 @@ impl Run for Codex {
 
     // Through the session's app server, or `codex archive` when it has none:
     // the archive is codex's own, so the Codex app sees it too.
-    fn archive<'a>(&'a self, gate: &'a SpawnGate, id: &'a str) -> BoxFuture<'a, Result<(), String>> {
-        Box::pin(async move { self.runs.archive_codex(gate, id).await.map_err(|error| error.to_string()) })
+    fn archive<'a>(&'a self, gate: &'a SpawnGate, id: &'a str) -> BoxFuture<'a, Result<droppen_provider::ArchiveCleanup, String>> {
+        Box::pin(async move {
+            self.runs
+                .archive_codex(gate, id)
+                .await
+                .map(|()| droppen_provider::ArchiveCleanup::default())
+                .map_err(|error| error.to_string())
+        })
     }
 
     // Restore an archived thread through `codex unarchive`.

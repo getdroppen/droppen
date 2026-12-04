@@ -36,7 +36,7 @@ pub mod testing;
 
 pub use common::{AnswerOutcome, PermissionOutcome, PermissionReply, Phase, QueueOutcome, Reply, ResidentState, StopTaskOutcome};
 pub use gate::{SessionLease, SpawnGate, SpawnPermit};
-pub use registry::{has_work_in_flight, Capabilities, ContinueError, Provider, ProviderRegistry, Run, SendTo, StartAt};
+pub use registry::{has_work_in_flight, ArchiveCleanup, Capabilities, ContinueError, Provider, ProviderRegistry, Run, SendTo, StartAt};
 
 /// How often an adopted run's pid is probed.
 ///
@@ -808,6 +808,18 @@ pub trait Alerts: Send + Sync {
         trigger: droppen_sessions::account::RotationTrigger,
         text: String,
     );
+    /// A resident process retired intentionally (idle grace elapsed, explicit
+    /// archive, or boot-time archived cleanup) rather than crashing mid-work.
+    ///
+    /// Status-receipt trackers use this to clear any stale `alive = true` entry
+    /// synchronously so a clean retirement never emits a spurious `exit`
+    /// receipt.
+    fn retired(&self, _source: Source, _id: &str) {}
+    /// A resident process did not exit even after `SIGTERM` grace elapsed
+    /// during graceful retirement. Distinct from [`Alerts::turn`] so the user
+    /// receives a process-retirement alert rather than a misleading "Run failed"
+    /// turn failure.
+    fn retire_timeout(&self, _paths: Arc<Paths>, _source: Source, _id: String, _message: String) {}
 }
 
 /// How a host's watchdog and interrupt ladder are timed.

@@ -828,6 +828,10 @@ impl droppen_provider::Alerts for PushAlerts {
     fn rotation(&self, paths: Arc<Paths>, source: Source, id: String, outcome: RotationOutcome, trigger: RotationTrigger, text: String) {
         droppen_notify::push::notify_rotation(paths, self.transcripts.clone(), source, id, outcome, trigger, text);
     }
+
+    fn retire_timeout(&self, paths: Arc<Paths>, source: Source, id: String, message: String) {
+        droppen_notify::push::notify_retire_timeout(paths, self.transcripts.clone(), source, id, message);
+    }
 }
 
 /// The link's push channels, as [`droppen_notify::push`] runs them: the VAPID renewal

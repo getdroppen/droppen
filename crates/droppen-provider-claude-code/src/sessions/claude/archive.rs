@@ -50,6 +50,11 @@ pub fn archived_ids(paths: &Paths) -> std::collections::HashSet<String> {
     store(paths).kv_scope(scope::ARCHIVED).into_keys().collect()
 }
 
+/// Whether `id` is currently on remote-hand's archived list.
+pub fn is_claude_archived(paths: &Paths, id: &str) -> bool {
+    store(paths).kv_get(scope::ARCHIVED, id).is_some()
+}
+
 /// Every archived id with the instant it was archived, if the row recorded one.
 ///
 /// `None` is a legacy `"1"` row: the archive happened, but before this module

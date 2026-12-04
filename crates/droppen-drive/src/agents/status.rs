@@ -2328,6 +2328,51 @@ impl Alerts for StatusAlerts {
         }
         self.inner.rotation(paths, source, id, outcome, trigger, text);
     }
+
+    fn retired(&self, source: Source, id: &str) {
+        if let Some(drive) = self.drive.upgrade() {
+            let subject = key_of(source, id);
+            let mut tracker = drive.agent_status.tracker();
+            tracker.note_turn_ended(subject, false, false, false);
+        }
+        self.inner.retired(source, id);
+    }
+
+    fn retire_timeout(&self, paths: Arc<Paths>, source: Source, id: String, message: String) {
+        self.inner.retire_timeout(paths, source, id.clone(), message.clone());
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else { return };
+        let drive = self.drive.clone();
+        runtime.spawn(async move {
+            if let Some(drive) = drive.upgrade() {
+                report_retire_timeout(&drive, source, &id, &message).await;
+            }
+        });
+    }
+}
+
+async fn report_retire_timeout(drive: &Arc<Drive>, source: Source, id: &str, message: &str) {
+    let subject = key_of(source, id);
+    let found = watchers_of(&drive.paths, &subject);
+    let receivers: Vec<String> = found
+        .iter()
+        .filter(|w| w.events.contains(&StatusEvent::Error))
+        .map(|w| w.receiver.clone())
+        .collect();
+    if receivers.is_empty() {
+        return;
+    }
+    let at_ms = now_ms();
+    let facts = Facts::read(drive, source, id).await;
+    let notice = turn_notice(
+        &subject,
+        StatusEvent::Error,
+        Some(ErrorKind::Failed),
+        at_ms,
+        Some(message),
+        facts,
+        0,
+    );
+    send_receipts(drive, Slot::Sent(at_ms), notice, receivers, &Drove::default()).await;
 }
 
 /// Look for exits, long waits and settled `turn_end`s every [`POLL_INTERVAL`]

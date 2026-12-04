@@ -25,7 +25,8 @@ impl Driver {
     /// server was down is something the replay is the *only* record of.
     pub(super) async fn replay(&mut self, line: &str) {
         self.cross_turn_mark();
-        match classify(line) {
+        let value = serde_json::from_str::<Value>(line).ok();
+        match value.as_ref().map_or(Event::Unparseable, classify_value) {
             Event::Init { session, model } => {
                 self.ready = true;
                 // An `init` closes the start-up *preamble* — the hook lines and
@@ -76,9 +77,13 @@ impl Driver {
             }
             // claude echoes the result it built from an answer — or a refusal —
             // as a `user` line, which is how the history says the request it
-            // answers is over.
+            // answers is over. Also reconstruct session-only scheduled tasks
+            // (`CronCreate`, `/loop`, `ScheduleWakeup`) from replayed tool calls.
             Event::Speech => {
                 self.replay_open = true;
+                if let Some(value) = &value {
+                    self.scheduled.observe(value);
+                }
                 if !self.replay_asked.is_empty() || !self.replay_permissions.is_empty() {
                     let answered = answered_in(line);
                     let settled = |tool_use: &Option<String>| tool_use.as_ref().is_some_and(|id| answered.contains(id));
@@ -108,32 +113,14 @@ impl Driver {
             // task — and one of those after the last `result` used to leave the
             // whole replay reading as mid-turn. The live path has always refused
             // to open a turn on one; this is the replay agreeing.
-            Event::Housekeeping => {}
-            // Anything else claude wrote — an assistant message, a tool result,
-            // a thinking-token count, a line that is not JSON — is work, and
-            // work after the last `result` is a turn that had not ended.
-            //
-            // The background events above are pointedly *not* work: on 2.1.231
-            // a task finishing while the session is idle writes
-            // `task_updated` and `task_notification` with no turn around them,
-            // and counting those would leave every session that ever ran a
-            // background task looking permanently busy.
-            //
-            // [`Event::Speech`] is read the same way, in an arm of its own only
-            // because it can also settle a question: a replay must reconstruct,
-            // never open. The turn it would have opened live is the same turn
-            // the `replay_open` below reconstructs at the boundary, and erring
-            // towards "in flight" is the whole policy of this function — see
-            // [`Driver::settle_replay`].
-            //
-            // A `rate_limit_event` is here because it was [`Event::Other`]
-            // until the limit log and the quota readings wanted it told apart,
-            // and the replay reads it exactly as it always did. It is neither
-            // recorded nor filed: a replay reconstructs, a limit hit before
-            // this server existed was recorded by the one that saw it or is
-            // history, and a reading replayed now would be stamped with the
-            // wrong time.
-            Event::ControlResponse | Event::Other | Event::RateLimit { .. } | Event::UsageReading { .. } | Event::Unparseable => {
+            // Not work: the CLI emits `system` housekeeping lines and
+            // `rate_limit_event` readings while a session sits idle (or right
+            // after a `result`). Treating `RateLimit`/`UsageReading` as
+            // `replay_open = true` caused ghost turns (`turn_at` re-persisted
+            // across restarts on idle/archived sessions whose transcript ended
+            // on an interrupted entry).
+            Event::Housekeeping | Event::RateLimit { .. } | Event::UsageReading { .. } => {}
+            Event::ControlResponse | Event::Other | Event::Unparseable => {
                 self.replay_open = true
             }
         }
@@ -260,7 +247,12 @@ impl Driver {
         self.note_progress(at);
         self.settle_questions().await;
         self.publish();
-        self.pump().await;
+        if self.archived_at_attach {
+            self.check_archived_on_settle().await;
+        }
+        if !self.retiring {
+            self.pump().await;
+        }
     }
 
     /// Take the record's word for the questions a gap in the history hid.
@@ -476,7 +468,7 @@ impl Driver {
     /// * **a scan that runs out of budget**, which `claude_activity_status`
     ///   already reports as `Running` for the same reason.
     pub(super) async fn transcript_is_between_turns(&self) -> bool {
-        let Some(path) = crate::sessions::claude::find_claude_session_file(&self.runs.host.paths, &self.id).await else {
+        let Some(path) = crate::sessions::claude::find_claude_session_file_including_archived(&self.runs.host.paths, &self.id).await else {
             return false;
         };
         let settled = tokio::fs::metadata(&path)
