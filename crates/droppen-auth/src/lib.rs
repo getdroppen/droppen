@@ -672,6 +672,28 @@ pub async fn guard(auth: Arc<Auth>, mut request: Request, next: Next) -> Respons
         None
     };
 
+    // Extra MCP server configuration (`/api/mcp-servers*`) may configure local
+    // stdio commands and holds upstream credentials: scoped session/agent
+    // capability tokens (`rhn1`, `rha1`, `rhm1`) are explicitly refused with
+    // `403` rather than accepted (even when `auth.enabled = false`) or treated
+    // as anonymous.
+    if is_mcp_servers_path(&path) && identity.is_none() && !is_bridged {
+        let scoped = auth.notify_caller(request.headers()).await.is_some()
+            || auth.agents.caller(&auth.paths, &auth.instance, request.headers()).await.is_some()
+            || (auth.is_off() && request.headers().bearer().is_some_and(|token| is_scoped_capability_token(&token)));
+        if scoped {
+            return ApiError::refusal(
+                StatusCode::FORBIDDEN,
+                droppen_http::error::Hinted {
+                    error: "primary_credential_required",
+                    hint: "MCP server configuration requires a primary user credential, not a session or agent token",
+                },
+            )
+            .into_response()
+            .with_guard_headers(&path);
+        }
+    }
+
     if let Some(found) = identity.clone() {
         request.extensions_mut().insert(found);
     }
@@ -750,6 +772,17 @@ fn exempt(method: &Method, path: &str) -> bool {
     // hashed bundles say nothing about the machine they are served from; the
     // three documentation paths do, so they are carved back out.
     (method == Method::GET || method == Method::HEAD) && !path.starts_with("/api/") && !DOC_PATHS.contains(&path)
+}
+
+/// Whether `path` targets the instance MCP server configuration surface.
+fn is_mcp_servers_path(path: &str) -> bool {
+    path == "/api/mcp-servers" || path.starts_with("/api/mcp-servers/")
+}
+
+/// Whether `token` carries one of Droppen's per-session / agent capability
+/// token prefixes (`rhn1.`, `rha1.`, `rhm1.`).
+pub fn is_scoped_capability_token(token: &str) -> bool {
+    token.starts_with("rhn1.") || token.starts_with("rha1.") || token.starts_with("rhm1.")
 }
 
 /// The `/embed/{id}` prefix, matched exactly as
@@ -1249,5 +1282,85 @@ mod tests {
         assert_eq!(send(Proves(planted), "/api/agents", None).await.0, StatusCode::UNAUTHORIZED, "an unknown peer is refused");
         assert_eq!(send(Proves(|| None), "/api/agents", loopback).await.0, StatusCode::UNAUTHORIZED, "no grant, no admission");
         assert_eq!(send(Proves(planted), "/api/settings", loopback).await.0, StatusCode::UNAUTHORIZED, "and no other route");
+    }
+
+    /// Scoped session (`rhn1`) and agent-bus (`rha1`) tokens are refused with
+    /// `403` on `/api/mcp-servers/*` both when auth is on and when auth is off,
+    /// while unauthenticated callers still receive `401` when auth is on.
+    #[tokio::test]
+    async fn scoped_session_and_agent_tokens_get_403_on_mcp_server_routes() {
+        use gotcha::axum::body::Body;
+        use tower_service::Service;
+
+        struct VerifiedNotify;
+        impl NotifyCredential for VerifiedNotify {
+            fn is_notify_request(&self, method: &Method, path: &str) -> bool {
+                method == Method::POST && path == "/api/notify"
+            }
+
+            fn caller<'a>(
+                &'a self,
+                _paths: &'a Paths,
+                _instance: &'a str,
+                headers: &'a HeaderMap,
+            ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<NotifyGrant>> + Send + 'a>> {
+                let matched = headers.bearer().as_deref() == Some("rhn1.valid");
+                Box::pin(async move { matched.then(|| NotifyGrant::new("sess")) })
+            }
+        }
+
+        struct VerifiedAgents;
+        impl AgentsCredential for VerifiedAgents {
+            fn is_agents_request(&self, method: &Method, path: &str) -> bool {
+                method == Method::GET && path == "/api/agents"
+            }
+
+            fn caller<'a>(
+                &'a self,
+                _paths: &'a Paths,
+                _instance: &'a str,
+                headers: &'a HeaderMap,
+            ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<AgentsGrant>> + Send + 'a>> {
+                let matched = headers.bearer().as_deref() == Some("rha1.valid");
+                Box::pin(async move { matched.then(|| AgentsGrant::new("agent")) })
+            }
+        }
+
+        async fn call(auth_off: bool, token: Option<&str>, path: &str) -> StatusCode {
+            let home = tempfile::tempdir().expect("tempdir");
+            let paths = Paths::for_instance(home.path().to_path_buf(), "unittest");
+            let instance = InstanceDirs::new(&paths.data_dir(), "unittest").expect("instance");
+            let auth = Auth::new(
+                &paths,
+                &instance,
+                &AuthSettings::default(),
+                auth_off,
+                Arc::new(VerifiedNotify),
+                Arc::new(VerifiedAgents),
+            );
+            let mut router = gotcha::axum::Router::new()
+                .route("/api/mcp-servers/{id}", gotcha::axum::routing::put(|| async { "ok" }))
+                .route("/api/settings", gotcha::axum::routing::get(|| async { "ok" }))
+                .layer(layer(auth));
+            let mut req = gotcha::axum::http::Request::builder()
+                .method(if path.starts_with("/api/mcp-servers") { "PUT" } else { "GET" })
+                .uri(path);
+            if let Some(tok) = token {
+                req = req.header(header::AUTHORIZATION, format!("Bearer {tok}"));
+            }
+            router.call(req.body(Body::empty()).expect("request")).await.expect("infallible").status()
+        }
+
+        assert_eq!(call(false, Some("rhn1.valid"), "/api/mcp-servers/local").await, StatusCode::FORBIDDEN);
+        assert_eq!(call(false, Some("rha1.valid"), "/api/mcp-servers/local").await, StatusCode::FORBIDDEN);
+        assert_eq!(call(false, Some("rha1.forged"), "/api/mcp-servers/local").await, StatusCode::UNAUTHORIZED);
+        assert_eq!(call(false, None, "/api/mcp-servers/local").await, StatusCode::UNAUTHORIZED);
+        assert_eq!(call(false, Some("rha1.valid"), "/api/settings").await, StatusCode::UNAUTHORIZED);
+
+        // Even with auth.enabled = false, scoped session/agent tokens are refused with 403.
+        assert_eq!(call(true, Some("rhn1.valid"), "/api/mcp-servers/local").await, StatusCode::FORBIDDEN);
+        assert_eq!(call(true, Some("rha1.valid"), "/api/mcp-servers/local").await, StatusCode::FORBIDDEN);
+        assert_eq!(call(true, Some("rhm1.any"), "/api/mcp-servers/local").await, StatusCode::FORBIDDEN);
+        assert_eq!(call(true, None, "/api/mcp-servers/local").await, StatusCode::OK);
     }
 }

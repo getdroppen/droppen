@@ -32,6 +32,10 @@ mod state;
 /// router as the server builds it.
 #[cfg(test)]
 mod acp_agents;
+/// The extra MCP server routes (`droppen_drive::mcp`), through the router as
+/// the server builds it.
+#[cfg(test)]
+mod mcp_servers;
 /// The login guard and the `/api/auth/*` routes (`droppen_auth`), through the
 /// router as the server builds it.
 #[cfg(test)]
@@ -441,6 +445,7 @@ pub fn routes(router: ApiRouter) -> ApiRouter {
     let router = droppen_provider_claude_code::setup_token::TokenWizardState::routes(router);
     let router = droppen_provider_claude_code::usage_login::UsageLoginState::routes(router);
     let router = droppen_provider_acp::agents::AcpAgentState::routes(router);
+    let router = droppen_drive::mcp::McpState::routes(router);
     let router = droppen_workbench::apps::AppsState::routes(router);
     let router = droppen_sessions::attention::routes::AttentionState::routes(router);
     let router = droppen_auth::AuthState::routes(router);

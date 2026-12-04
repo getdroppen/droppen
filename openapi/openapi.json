@@ -3120,6 +3120,252 @@
         ],
         "type": "string"
       },
+      "McpHeaderInput": {
+        "description": "One HTTP header in a `PUT /api/mcp-servers/{id}` request body.",
+        "properties": {
+          "name": {
+            "description": "HTTP header name (for example `Authorization` or `X-Api-Key`).",
+            "type": "string"
+          },
+          "value": {
+            "description": "HTTP header value. Stored privately and never echoed back.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "value"
+        ],
+        "type": "object"
+      },
+      "McpServerCheck": {
+        "description": "Outcome of `POST /api/mcp-servers/{id}/check`.",
+        "properties": {
+          "checkedAt": {
+            "description": "When the check finished, ISO-8601.",
+            "type": "string"
+          },
+          "error": {
+            "description": "Redacted diagnostic error when not ready. Omitted from `GET /api/mcp-servers`;\nreturned only by `POST` and `GET /api/mcp-servers/{id}/check`.",
+            "type": "string"
+          },
+          "protocolVersion": {
+            "description": "Negotiated MCP protocol version, when `initialize` succeeded.",
+            "type": "string"
+          },
+          "serverName": {
+            "description": "Server name reported by `initialize.result.serverInfo.name`.",
+            "type": "string"
+          },
+          "serverVersion": {
+            "description": "Server version reported by `initialize.result.serverInfo.version`.",
+            "type": "string"
+          },
+          "state": {
+            "$ref": "#/components/schemas/McpServerCheckState",
+            "description": "Outcome classification."
+          },
+          "toolCount": {
+            "description": "Number of tools returned by `tools/list`.",
+            "type": "integer"
+          },
+          "toolNames": {
+            "description": "First tool names returned by `tools/list` (bounded and redacted).",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "checkedAt",
+          "state"
+        ],
+        "type": "object"
+      },
+      "McpServerCheckState": {
+        "description": "How a connectivity check of an extra MCP server ended.",
+        "enum": [
+          "ready",
+          "auth_error",
+          "unreachable",
+          "protocol_error",
+          "failed"
+        ],
+        "type": "string"
+      },
+      "McpServerInfo": {
+        "description": "Client-visible representation of one extra MCP server: only header and\nenvironment variable names, never values.",
+        "properties": {
+          "agents": {
+            "description": "ACP agent ids this server applies to; empty means all ACP agents.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "args": {
+            "description": "Command-line arguments for `stdio` servers.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "command": {
+            "description": "Executable path or command name for `stdio` servers.",
+            "type": "string"
+          },
+          "createdAt": {
+            "description": "ISO-8601 creation timestamp.",
+            "type": "string"
+          },
+          "enabled": {
+            "description": "Whether this server is enabled for ACP sessions.",
+            "type": "boolean"
+          },
+          "envNames": {
+            "description": "Configured environment variable names, in order. Values are never returned.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "headerNames": {
+            "description": "Configured HTTP header names, in order. Values are never returned.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "id": {
+            "description": "Unique slug within this instance (also the MCP server name sent to ACP).",
+            "type": "string"
+          },
+          "lastCheck": {
+            "$ref": "#/components/schemas/McpServerCheck",
+            "description": "Outcome of the last connectivity check, without its `error` detail."
+          },
+          "name": {
+            "description": "Human-readable display name.",
+            "type": "string"
+          },
+          "timeoutSecs": {
+            "description": "Per-request timeout override in seconds (`1..=300`), if set.",
+            "type": "integer"
+          },
+          "transport": {
+            "$ref": "#/components/schemas/McpTransport",
+            "description": "Transport protocol (`http` or `stdio`)."
+          },
+          "updatedAt": {
+            "description": "ISO-8601 last-update timestamp.",
+            "type": "string"
+          },
+          "url": {
+            "description": "Endpoint URL for `http` servers.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "enabled",
+          "transport",
+          "agents",
+          "headerNames",
+          "envNames",
+          "createdAt",
+          "updatedAt"
+        ],
+        "type": "object"
+      },
+      "McpServerList": {
+        "description": "Response of `GET /api/mcp-servers`.",
+        "properties": {
+          "servers": {
+            "description": "Configured extra MCP servers for this instance, sorted by id.",
+            "items": {
+              "$ref": "#/components/schemas/McpServerInfo"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "servers"
+        ],
+        "type": "object"
+      },
+      "McpServerUpdate": {
+        "description": "Request body of `PUT /api/mcp-servers/{id}`; every field follows patch\nsemantics (absent leaves the stored value untouched).",
+        "properties": {
+          "agents": {
+            "description": "Restrict to specific ACP agent ids; `[]` applies to all ACP agents, absent leaves it alone.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "args": {
+            "description": "Command-line arguments for `stdio` servers; replaces all args, `[]` clears them, absent leaves them alone.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "command": {
+            "description": "Executable path or command name for `stdio` servers; required when creating a `stdio` server, absent leaves it alone.",
+            "type": "string"
+          },
+          "enabled": {
+            "description": "Whether the server is enabled; defaults to `true` on create, absent leaves it alone.",
+            "type": "boolean"
+          },
+          "env": {
+            "description": "`KEY=VALUE`-per-line environment block for `stdio` servers; `\"\"` clears them, absent leaves them alone.",
+            "type": "string"
+          },
+          "headers": {
+            "description": "HTTP headers for `http` servers; replaces all stored headers, `[]` clears them, absent leaves them alone.",
+            "items": {
+              "$ref": "#/components/schemas/McpHeaderInput"
+            },
+            "type": "array"
+          },
+          "name": {
+            "description": "Display name; `\"\"` resets to the id, absent leaves it alone.",
+            "type": "string"
+          },
+          "timeoutSecs": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Per-request timeout in seconds (`1..=300`); `null` resets to default (30s), absent leaves it alone."
+          },
+          "transport": {
+            "$ref": "#/components/schemas/McpTransport",
+            "description": "Transport (`http` or `stdio`); required when creating a new server, absent leaves it alone."
+          },
+          "url": {
+            "description": "Endpoint URL for `http` servers; required when creating an `http` server, absent leaves it alone.",
+            "type": "string"
+          }
+        },
+        "required": [],
+        "type": "object"
+      },
+      "McpTransport": {
+        "description": "Transport used to reach an extra MCP server.",
+        "enum": [
+          "http",
+          "stdio"
+        ],
+        "type": "string"
+      },
       "MessageReceipt": {
         "description": "One message's receipt.",
         "properties": {
@@ -10487,6 +10733,259 @@
         ]
       }
     },
+    "/api/mcp-servers": {
+      "get": {
+        "deprecated": false,
+        "description": "List extra MCP servers configured for this instance. Returns header and\nenvironment variable names only — never values — and omits `lastCheck.error`.",
+        "operationId": "mcp_servers",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/McpServerList"
+                }
+              }
+            },
+            "description": "Configured extra MCP servers for this instance (header and env names only, never values)"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Scoped session or agent token refused"
+          }
+        },
+        "summary": "List extra MCP servers",
+        "tags": [
+          "mcp"
+        ]
+      }
+    },
+    "/api/mcp-servers/{id}": {
+      "delete": {
+        "deprecated": false,
+        "description": "Remove an extra MCP server from this instance.",
+        "operationId": "delete_mcp_server",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SendResult"
+                }
+              }
+            },
+            "description": "The MCP server is removed"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Primary user credential required (session and agent tokens are refused)"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "No such MCP server"
+          }
+        },
+        "summary": "Remove an extra MCP server",
+        "tags": [
+          "mcp"
+        ]
+      },
+      "put": {
+        "deprecated": false,
+        "description": "Create or patch an extra MCP server for this instance.\n\nHeader and environment values are write-only and never echoed back.\nConfiguring `stdio` or `http` MCP servers requires a primary user\ncredential (session and agent tokens receive `403`), and every mutation is\nrecorded in the instance audit log without credentials.",
+        "operationId": "put_mcp_server",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/McpServerUpdate"
+              }
+            }
+          },
+          "description": "Request body of `PUT /api/mcp-servers/{id}`; every field follows patch\nsemantics (absent leaves the stored value untouched).",
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/McpServerInfo"
+                }
+              }
+            },
+            "description": "The MCP server as now configured (header and env names only, never values)"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Invalid id, transport, URL, headers, command, arguments, environment block, or timeout"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Primary user credential required (session and agent tokens are refused)"
+          }
+        },
+        "summary": "Add or update an extra MCP server",
+        "tags": [
+          "mcp"
+        ]
+      }
+    },
+    "/api/mcp-servers/{id}/check": {
+      "get": {
+        "deprecated": false,
+        "description": "Read the last connectivity check of a configured extra MCP server in full,\nincluding its redacted diagnostic error when not ready.",
+        "operationId": "last_mcp_server_check",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/McpServerCheck"
+                }
+              }
+            },
+            "description": "The server's last check, redacted error included"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Primary user credential required (session and agent tokens are refused)"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "No such MCP server, or it has not been checked"
+          }
+        },
+        "summary": "The last check of an extra MCP server",
+        "tags": [
+          "mcp"
+        ]
+      },
+      "post": {
+        "deprecated": false,
+        "description": "Run an active read-only connectivity check (`initialize` + `tools/list`)\nagainst a configured extra MCP server and record the redacted result.",
+        "operationId": "check_mcp_server",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/McpServerCheck"
+                }
+              }
+            },
+            "description": "Outcome of the check, with any diagnostic error redacted"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Primary user credential required (session and agent tokens are refused)"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "No such MCP server"
+          }
+        },
+        "summary": "Check an extra MCP server",
+        "tags": [
+          "mcp"
+        ]
+      }
+    },
     "/api/media/github": {
       "get": {
         "deprecated": false,
@@ -15254,6 +15753,9 @@
     },
     {
       "name": "files"
+    },
+    {
+      "name": "mcp"
     },
     {
       "name": "media"

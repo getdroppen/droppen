@@ -342,8 +342,9 @@ const MIN_REDACTABLE_SECRET: usize = 8;
 ///
 /// The exact-value layer of [`redact_secrets`]: a caller that holds the
 /// credential itself — the account store, the probe that is about to refuse
-/// one — does not have to guess at its shape. Longest first so a value that
-/// contains another is not left behind as a readable tail.
+/// one, or the MCP server store — does not have to guess at its shape.
+/// Longest first so a value that contains another is not left behind as a
+/// readable tail.
 pub fn redact_values<'a>(text: &str, values: impl IntoIterator<Item = &'a str>) -> String {
     let mut values: Vec<&str> = values.into_iter().filter(|value| value.len() >= MIN_REDACTABLE_SECRET).collect();
     values.sort_by_key(|value| std::cmp::Reverse(value.len()));
@@ -354,6 +355,46 @@ pub fn redact_values<'a>(text: &str, values: impl IntoIterator<Item = &'a str>) 
         }
     }
     redacted
+}
+
+/// Extract the exact credential strings that should be redacted from a stored
+/// secret value: the value itself, plus its bare token body when it carries a
+/// standard HTTP authentication scheme prefix (`Bearer `, `Basic `, `Token `,
+/// `ApiKey `, or `Digest `, matched case-insensitively).
+///
+/// Upstream HTTP servers routinely strip the scheme prefix before echoing a
+/// rejected token back in a 401/500 body; returning both variants lets
+/// [`redact_values`] scrub the full header value first (longest first) and
+/// still catch the bare token body if echoed alone.
+pub fn credential_variants(value: &str) -> Vec<&str> {
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        return Vec::new();
+    }
+    let mut out = vec![trimmed];
+    if let Some((scheme, rest)) = trimmed.split_once(char::is_whitespace) {
+        if matches!(
+            scheme.to_ascii_lowercase().as_str(),
+            "bearer" | "basic" | "token" | "apikey" | "digest"
+        ) {
+            let body = rest.trim();
+            if body.len() >= MIN_REDACTABLE_SECRET && body != trimmed {
+                out.push(body);
+            }
+        }
+    }
+    out
+}
+
+/// Redact exact stored credential values first (including bare token bodies
+/// from [`credential_variants`], longest first), then apply the [`redact_secrets`]
+/// pattern fallback for any `sk-…` credentials this server did not store.
+pub fn redact_values_and_secrets<'a>(text: &str, values: impl IntoIterator<Item = &'a str>) -> String {
+    if text.is_empty() {
+        return String::new();
+    }
+    let expanded: Vec<&str> = values.into_iter().flat_map(credential_variants).collect();
+    redact_secrets(&redact_values(text, expanded))
 }
 
 /// Whether the file at `path` is executable by this process.
@@ -594,5 +635,33 @@ mod tests {
             assert_eq!(resolve_on_path(&bin.to_string_lossy(), &env), Some(bin), "an explicit path skips PATH");
         }
         assert_eq!(resolve_on_path("definitely-not-here", &env), None);
+    }
+
+    #[test]
+    fn credential_variants_and_combined_redaction_scrub_full_and_bare_tokens() {
+        let header = "Bearer example-mcp-aaaaaaaa";
+        let env_secret = "example-env-bbbbbbbb";
+        assert_eq!(
+            credential_variants(header),
+            vec!["Bearer example-mcp-aaaaaaaa", "example-mcp-aaaaaaaa"]
+        );
+        assert_eq!(credential_variants("Bearer short"), vec!["Bearer short"]);
+        assert_eq!(credential_variants("   "), Vec::<&str>::new());
+
+        // Full header value is scrubbed as one unit (longest first), bare token
+        // echoed by an upstream 401 is also scrubbed, and unknown `sk-` keys
+        // still fall through to pattern redaction.
+        let raw = format!(
+            "upstream rejected {header} (token example-mcp-aaaaaaaa), env={env_secret}, extra=sk-ant-aaaaaaaaaaaa"
+        );
+        let cleaned = redact_values_and_secrets(&raw, [header, env_secret, "short"]);
+        assert!(!cleaned.contains("example-mcp-aaaaaaaa"), "{cleaned}");
+        assert!(!cleaned.contains("example-env-bbbbbbbb"), "{cleaned}");
+        assert!(!cleaned.contains("aaaaaaaaaaaa"), "{cleaned}");
+        assert_eq!(
+            cleaned,
+            "upstream rejected [redacted] (token [redacted]), env=[redacted], extra=sk-ant-\u{2026}[redacted]"
+        );
+        assert_eq!(redact_values_and_secrets("", [header]), "");
     }
 }
