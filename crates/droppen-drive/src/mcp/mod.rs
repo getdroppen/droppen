@@ -211,7 +211,8 @@ impl McpServers {
 
     /// Revoke every `rhm1` token of `(source, session_id)` issued until now,
     /// for good: the watermark is stored in `instance_db`, so a restart keeps
-    /// it. Called when a session is archived or deleted. Watermarks older than
+    /// it. For a session that is archived or deleted; nothing calls it until
+    /// the ACP wiring attaches extra MCP servers to sessions. Watermarks older than
     /// [`MAX_TOKEN_TTL`] are dropped on the way, since every token they could
     /// refuse has expired.
     pub fn revoke_session(&self, source: Source, session_id: &str) {
