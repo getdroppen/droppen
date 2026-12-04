@@ -34,7 +34,7 @@ import {
   windowHasMoreAfter as windowHasMoreAfterOf,
 } from "@/features/sessions/session-feed-state";
 import { formatSessionNotice } from "@/features/sessions/session-notices";
-import type { FeedState } from "@/features/sessions/session-feed-pool";
+import type { FeedState, SavedScroll } from "@/features/sessions/session-feed-pool";
 import {
   NO_UNREAD,
   anchorScrollDelta,
@@ -390,13 +390,29 @@ export function SessionDetailInner({
   }, []);
   const prependAnchor = useRef<ViewportAnchor | null>(null);
   const appendAnchor = useRef<ViewportAnchor | null>(null);
+  // Most recent visible row in an unpinned viewport, used both to restore
+  // scroll by anchor on session switch and to anchor-compensate head trims
+  // triggered by tail catchup resyncs or unpinned live streaming.
+  const lastVisibleAnchor = useRef<ViewportAnchor | null>(null);
+  const readingAnchorIndex = useRef<number | null>(null);
   // Stick to the newest messages until the user scrolls up to read history.
   const stickToBottom = useRef(true);
   // Set when clicking jump-to-bottom from a detached window (`hasMoreAfter`) so
   // the view re-pins as soon as the live tail arrives.
   const pendingJumpToTail = useRef(false);
-  // Restored scroll offset when switching back to a cached, unpinned session.
-  const restoreScrollTop = useRef<number | null>(null);
+  // Pending scroll state to restore once the target session's window mounts.
+  const pendingRestore = useRef<SavedScroll | null>(null);
+  // Committed session & window bounds (updated ONLY inside `useLayoutEffect`,
+  // never during render, so a session-switch cleanup always sees the departing
+  // session's committed bounds even when the component instance is reused).
+  const committedRef = useRef<{
+    source: string;
+    id: string;
+    hasFeed: boolean;
+    startIndex: number;
+    endIndex: number;
+  }>({ source, id, hasFeed: false, startIndex: 0, endIndex: 0 });
+  const windowBoundsRef = useRef({ startIndex: 0, endIndex: 0 });
   // Where the last scroll event left the view. `pinAfterScroll` compares
   // against it to tell a user scrolling up from the bottom growing downwards.
   const lastScrollTop = useRef(0);
@@ -438,20 +454,10 @@ export function SessionDetailInner({
     saveScroll,
     getSavedScroll,
     refreshState,
-  } = useSessionFeed(source, id, stickToBottom);
+  } = useSessionFeed(source, id, stickToBottom, readingAnchorIndex);
   const windowHasMoreAfter = data ? windowHasMoreAfterOf(data) : false;
   const windowHasMoreAfterRef = useRef(windowHasMoreAfter);
   windowHasMoreAfterRef.current = windowHasMoreAfter;
-  const hasFeedRef = useRef(!!data);
-  hasFeedRef.current = !!data;
-  const windowBoundsRef = useRef({ startIndex: data?.startIndex ?? 0, endIndex: data?.endIndex ?? 0 });
-  windowBoundsRef.current = { startIndex: data?.startIndex ?? 0, endIndex: data?.endIndex ?? 0 };
-  const saveScrollRef = useRef(saveScroll);
-  saveScrollRef.current = saveScroll;
-  const getSavedScrollRef = useRef(getSavedScroll);
-  getSavedScrollRef.current = getSavedScroll;
-  const initialDataRef = useRef(data);
-  initialDataRef.current = data;
   // Whether the machine's own state is in, the test the composer's row reads
   // too (`useMachineStateIn`): until it is, the account the session runs on,
   // its last rotation and the model it last ran are not known. The badges
@@ -876,54 +882,58 @@ export function SessionDetailInner({
   }, [search.jumping, settlePin]);
 
   useLayoutEffect(() => {
-    const saved = getSavedScrollRef.current();
-    const cached = initialDataRef.current;
-    const matchesSaved =
-      saved !== null &&
-      cached !== null &&
-      saved.startIndex === cached.startIndex &&
-      saved.endIndex === cached.endIndex;
-    const cachedMoreAfter = cached ? windowHasMoreAfterOf(cached) : false;
+    const sessionSaveScroll = saveScroll;
+    const sessionSource = source;
+    const sessionId = id;
+    const saved = getSavedScroll();
+    const cachedMoreAfter = windowHasMoreAfterRef.current;
     prependAnchor.current = null;
     appendAnchor.current = null;
+    lastVisibleAnchor.current = null;
+    readingAnchorIndex.current = null;
     pendingJumpToTail.current = false;
     autoLoadedFrom.current = -1;
     unreadCursor.current = NO_UNREAD;
     jumpShownRef.current = cachedMoreAfter;
     setJumpShown(cachedMoreAfter);
     setUnread(0);
-    if (matchesSaved && !saved.stickToBottom) {
+    if (saved && !saved.stickToBottom) {
       stickToBottom.current = false;
       atBottomRef.current = false;
       setAtBottom(false);
-      restoreScrollTop.current = saved.scrollTop;
+      pendingRestore.current = saved;
       lastScrollTop.current = saved.scrollTop;
       landingUntil.current = 0;
     } else if (cachedMoreAfter) {
       stickToBottom.current = false;
       atBottomRef.current = false;
       setAtBottom(false);
-      restoreScrollTop.current = null;
+      pendingRestore.current = null;
       lastScrollTop.current = 0;
       landingUntil.current = 0;
     } else {
       stickToBottom.current = true;
       atBottomRef.current = true;
       setAtBottom(true);
-      restoreScrollTop.current = null;
+      pendingRestore.current = null;
       lastScrollTop.current = 0;
       landingUntil.current = performance.now() + LANDING_MS;
     }
     return () => {
-      if (!hasFeedRef.current) return;
-      saveScrollRef.current({
+      const committed = committedRef.current;
+      if (!committed.hasFeed || committed.source !== sessionSource || committed.id !== sessionId) return;
+      const anchor = lastVisibleAnchor.current;
+      sessionSaveScroll({
         scrollTop: lastScrollTop.current,
         stickToBottom: stickToBottom.current,
-        startIndex: windowBoundsRef.current.startIndex,
-        endIndex: windowBoundsRef.current.endIndex,
+        startIndex: committed.startIndex,
+        endIndex: committed.endIndex,
+        anchor: anchor?.hasLayout
+          ? { kind: anchor.kind, index: anchor.index, offsetTop: anchor.offsetTop }
+          : null,
       });
     };
-  }, [source, id]);
+  }, [source, id, saveScroll, getSavedScroll]);
 
   /**
    * Chase the bottom while the height under it is still settling.
@@ -1046,14 +1056,40 @@ export function SessionDetailInner({
     if (cursor.count !== unreadCursor.current.count) setUnread(cursor.count);
     unreadCursor.current = cursor;
 
+    const prevCommitted = committedRef.current;
     const pAnchor = prependAnchor.current;
     const aAnchor = appendAnchor.current;
-    if (restoreScrollTop.current !== null) {
-      el.scrollTop = restoreScrollTop.current;
-      lastScrollTop.current = el.scrollTop;
-      restoreScrollTop.current = null;
+    const saved = pendingRestore.current;
+    if (saved) {
+      pendingRestore.current = null;
       prependAnchor.current = null;
       appendAnchor.current = null;
+      let restored = false;
+      if (saved.startIndex === windowStart) {
+        el.scrollTop = saved.scrollTop;
+        restored = true;
+      }
+      if (saved.anchor && saved.anchor.index >= windowStart && saved.anchor.index < windowEnd) {
+        const synthetic: ViewportAnchor = {
+          kind: saved.anchor.kind,
+          index: saved.anchor.index,
+          offsetTop: saved.anchor.offsetTop,
+          hasLayout: true,
+          startIndex: saved.startIndex,
+          endIndex: saved.endIndex,
+          scrollHeight: el.scrollHeight,
+        };
+        const delta = anchorScrollDelta(el, rowsRef.current, synthetic);
+        if (delta !== null) {
+          if (Math.abs(delta) > 0.5) el.scrollTop = Math.max(0, el.scrollTop + delta);
+          restored = true;
+        }
+      }
+      if (!restored && !windowHasMoreAfter) {
+        stickToBottom.current = true;
+        el.scrollTop = el.scrollHeight;
+      }
+      lastScrollTop.current = el.scrollTop;
     } else if (stickToBottom.current) {
       prependAnchor.current = null;
       appendAnchor.current = null;
@@ -1096,6 +1132,33 @@ export function SessionDetailInner({
         appendAnchor.current = null;
       }
       lastScrollTop.current = el.scrollTop;
+    } else if (
+      prevCommitted.hasFeed &&
+      prevCommitted.source === source &&
+      prevCommitted.id === id &&
+      windowStart > prevCommitted.startIndex &&
+      lastVisibleAnchor.current
+    ) {
+      // Compensate any unpinned head trim (e.g. tail-catchup `reset` splice or
+      // unpinned live-delta trim near the tail) so visible rows do not jump.
+      const delta = anchorScrollDelta(el, rowsRef.current, lastVisibleAnchor.current);
+      if (delta !== null && Math.abs(delta) > 0.5) {
+        el.scrollTop = Math.max(0, el.scrollTop + delta);
+      }
+      lastScrollTop.current = el.scrollTop;
+    }
+    committedRef.current = { source, id, hasFeed: true, startIndex: windowStart, endIndex: windowEnd };
+    windowBoundsRef.current = { startIndex: windowStart, endIndex: windowEnd };
+    if (!stickToBottom.current && paneVisibleRef.current && el.clientHeight > 0) {
+      const vis = captureViewportAnchor(el, rowsRef.current, "top", {
+        startIndex: windowStart,
+        endIndex: windowEnd,
+      });
+      lastVisibleAnchor.current = vis.hasLayout ? vis : null;
+      readingAnchorIndex.current = vis.hasLayout ? vis.index : null;
+    } else if (stickToBottom.current) {
+      lastVisibleAnchor.current = null;
+      readingAnchorIndex.current = null;
     }
     const box = boxOf(el);
     publishPin(stickToBottom.current, box);
@@ -1158,7 +1221,7 @@ export function SessionDetailInner({
   const findShortcut = IS_MAC ? "⌘F" : "Ctrl+F";
   const windowBoundaryNotice =
     data.hasMoreBefore || windowHasMoreAfter
-      ? t("Showing {{shown}} of {{total}} messages — press {{shortcut}} to search the full session", {
+      ? t("Showing {{shown}} of {{total}} items — press {{shortcut}} to search the full session", {
           shown: items.length,
           total: data.totalItems,
           shortcut: findShortcut,
@@ -1366,6 +1429,14 @@ export function SessionDetailInner({
               : pinAfterScroll(stickToBottom.current, box, lastScrollTop.current);
           lastScrollTop.current = box.scrollTop;
           publishPin(pinned, box);
+          if (!pinned) {
+            const vis = captureViewportAnchor(el, rowsRef.current, "top", windowBoundsRef.current);
+            lastVisibleAnchor.current = vis.hasLayout ? vis : null;
+            readingAnchorIndex.current = vis.hasLayout ? vis.index : null;
+          } else {
+            lastVisibleAnchor.current = null;
+            readingAnchorIndex.current = null;
+          }
           // Keep any in-flight bidirectional anchor locked onto the reader's
           // latest scroll position so fast scrolling during a fetch never snaps back.
           if (
@@ -1499,14 +1570,15 @@ export function SessionDetailInner({
             text; Droppen's built-in search expands and highlights collapsed
             matches). `content-visibility` was the cheap half of that trade and
             it is gone too: see `index.css`.
-            What keeps the bill for that finite is `trimLiveWindow`: every row
-            here stays laid out, so the number of them has to be bounded by
-            something, and it is the window rather than the renderer.
-            And the last thing in the scroller: nothing provisional goes below
-            it. What the agent is doing and has not written yet — a think in
-            flight — is said in the activity bar above the composer, so the
-            transcript only grows by written entries and nothing in it changes
-            height under the reader while a turn runs (`turn-status.tsx`). */}
+            What keeps the bill for that finite is the bidirectional sliding
+            window (`trimLiveWindow` / `trimWindowTail`, 600 cap / 800
+            hysteresis): every row here stays laid out, so the number of them is
+            bounded at the window rather than the renderer.
+            At the live tail (`!windowHasMoreAfter`), nothing provisional goes
+            below it: in-flight thinking and turn status live in the activity
+            bar above the composer (`turn-status.tsx`). When detached from the
+            tail (`windowHasMoreAfter`), only the symmetric history-pagination
+            boundary strip and "load newer history" control render below. */}
         <div ref={rowsRef} className="transcript-rows">{rows}</div>
         {windowHasMoreAfter && (
           <>

@@ -404,15 +404,14 @@ export function applyTranscriptDelta(
  * above trims, so the window walks from 200 towards the session's full length
  * and keeps going.
  *
- * 800 is picked to be far more than a viewport and far less than a session.
- * The tightest row this renders is about 20px, so 800 of them is ~16,000px of
- * content: seven screens on a 4K display, thirty on a phone. The reader
- * following the tail can therefore never scroll far enough to reach the cut
- * before the next trim, which is the requirement — a trim must be invisible.
- * It is also four times `SESSION_PAGE_SIZE`, the page the server considers a
- * reasonable amount of transcript to hand over at once, and ten times
- * `SUBTASK_LOOKBACK`, so the live-work scan behind the floating panel still
- * sees every item it has ever looked at.
+ * 600 is picked to be far more than a viewport and far less than a long session.
+ * The tightest row this renders is about 20px, so 600 of them is ~12,000px of
+ * content (5+ screens on a 4K display, 20+ on a phone) while keeping the steady-
+ * state DOM around ~4.5–5K nodes so session switches and mounts stay well within
+ * frame and TBT budgets. Combined with `LIVE_WINDOW_SLACK = 200`, the window
+ * peaks at 800 items and trims bidirectionally back to 600 (head trim on live
+ * streaming or downward paging, tail trim on upward history paging), and stays
+ * well above `SUBTASK_LOOKBACK` so the live-work scan sees every active item.
  */
 export const LIVE_WINDOW_CAP = 600;
 

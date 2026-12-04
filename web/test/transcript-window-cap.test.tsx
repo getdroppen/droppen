@@ -157,6 +157,7 @@ async function openPool(
   t: TestContext,
   deps: Partial<FeedPoolDeps> = {},
   pinnedRef: { current: boolean } = { current: false },
+  anchorRef?: { current: number | null },
 ) {
   const sockets: FakeSocket[] = [];
   const pool = createSessionFeedPool({
@@ -172,7 +173,7 @@ async function openPool(
     ...deps,
   });
   const feed = pool.feed("claude", "win-1");
-  const release = pool.acquire(feed, pinnedRef);
+  const release = pool.acquire(feed, pinnedRef, anchorRef);
   t.after(() => {
     release();
     pool.dispose();
@@ -605,7 +606,7 @@ test("boundary notice and newer-history translations exist in zh-CN, zh-TW, and 
     "load newer history",
     "loading newer history…",
     "retry loading newer history",
-    "Showing {{shown}} of {{total}} messages — press {{shortcut}} to search the full session",
+    "Showing {{shown}} of {{total}} items — press {{shortcut}} to search the full session",
   ] as const;
   for (const [locale, table] of [
     ["zh-CN", zhCN],
@@ -619,4 +620,256 @@ test("boundary notice and newer-history translations exist in zh-CN, zh-TW, and 
     const notice = (table as Record<string, string>)[keys[3]]!;
     assert.ok(notice.includes("{{shown}}") && notice.includes("{{total}}") && notice.includes("{{shortcut}}"), `${locale} notice must keep all interpolation placeholders`);
   }
+});
+
+test("out-of-order history responses are ignored when superseded by jumpToWindow", async (t) => {
+  const all = makeItems(2000);
+  let resolveSlowEarlier!: (res: { status: number; page?: unknown }) => void;
+  let call = 0;
+  const { sockets, feed } = await openPool(t, {
+    fetchHistory: async (_source, _id, query) => {
+      call++;
+      if (call === 1) {
+        return await new Promise((resolve) => {
+          resolveSlowEarlier = resolve as typeof resolveSlowEarlier;
+        });
+      }
+      const end = Math.min(all.length, query.before);
+      const start = query.from !== undefined ? Math.max(0, Math.min(query.from, end - 200)) : Math.max(0, end - 200);
+      return {
+        status: 200,
+        page: {
+          sig: `sig@${all.length}`,
+          items: all.slice(start, end),
+          startIndex: start,
+          endIndex: end,
+          totalItems: all.length,
+          hasMoreBefore: start > 0,
+          startFp: `start@${start}`,
+        },
+      };
+    },
+  });
+  sockets[0]!.open();
+  sockets[0]!.frame({
+    type: "snapshot",
+    summary: { source: "claude", id: "win-1", title: "OOO", cwd: "/tmp", status: "idle", scope: "owned", updatedAt: 1, sizeBytes: 1 },
+    sig: `sig@${all.length}`,
+    items: all.slice(1800),
+    startIndex: 1800,
+    endIndex: 2000,
+    totalItems: 2000,
+    omittedItems: 1800,
+    hasMoreBefore: true,
+    prefixFp: "pfx@2000",
+    startFp: "start@1800",
+  });
+
+  // Start slow loadEarlier, then supersede it with jumpToWindow(300).
+  const slowLoad = feed.loadEarlier();
+  await Promise.resolve();
+  await feed.jumpToWindow(300);
+  assert.deepEqual([feed.getView().data!.startIndex, feed.getView().data!.endIndex], [100, 700]);
+
+  // Late response from the superseded loadEarlier resolves afterwards and must be dropped.
+  resolveSlowEarlier({
+    status: 200,
+    page: {
+      sig: `sig@${all.length}`,
+      items: all.slice(1600, 1800),
+      startIndex: 1600,
+      endIndex: 1800,
+      totalItems: 2000,
+      hasMoreBefore: true,
+      startFp: "start@1600",
+    },
+  });
+  await slowLoad;
+  assert.deepEqual([feed.getView().data!.startIndex, feed.getView().data!.endIndex], [100, 700]);
+});
+
+test("legacy server returning overlapping pages on loadLater slices overlap cleanly with no duplicates", async (t) => {
+  const all = makeItems(2000);
+  const { sockets, feed } = await openPool(t, {
+    fetchHistory: async (_source, _id, query) => {
+      // Legacy server ignores `from` and returns 200 items ending at `before`
+      // (100 overlap with current window + 100 new items when `before = endIndex + 100`,
+      // or 200 new items when `before = endIndex + 200`; simulate partial 150-item overlap!).
+      const end = Math.min(all.length, query.before);
+      const start = Math.max(0, end - 300);
+      return {
+        status: 200,
+        page: {
+          sig: `sig@${all.length}`,
+          items: all.slice(start, end),
+          startIndex: start,
+          endIndex: end,
+          totalItems: all.length,
+          hasMoreBefore: start > 0,
+        },
+      };
+    },
+  });
+  sockets[0]!.open();
+  sockets[0]!.frame({
+    type: "snapshot",
+    summary: { source: "claude", id: "win-1", title: "LegacyLater", cwd: "/tmp", status: "idle", scope: "owned", updatedAt: 1, sizeBytes: 1 },
+    sig: `sig@${all.length}`,
+    items: all.slice(1800),
+    startIndex: 1800,
+    endIndex: 2000,
+    totalItems: 2000,
+    omittedItems: 1800,
+    hasMoreBefore: true,
+    prefixFp: "pfx@2000",
+    startFp: "start@1800",
+  });
+  await feed.jumpToWindow(500);
+  const before = feed.getView().data!;
+  assert.deepEqual([before.startIndex, before.endIndex], [300, 600]);
+
+  // loadLater asks before=800; legacy server returns [500..800) (100 overlap with [300..600) + 200 new).
+  await feed.loadLater();
+  const after1 = feed.getView().data!;
+  assert.deepEqual([after1.startIndex, after1.endIndex, after1.items.length], [300, 700, 400]);
+  assert.equal(after1.items[after1.items.length - 1]!.text, "msg-699");
+  assert.equal(after1.items[600 - after1.startIndex]!.text, "msg-600");
+});
+
+test("detached transcript rewrite (sig change) invalidates laterBuffer and forces fresh fetch", async (t) => {
+  const server = makeServer(2000);
+  const { sockets, feed } = await openPool(t, { fetchHistory: server.fetchHistory });
+  const ws = sockets[0]!;
+  ws.open();
+  ws.frame(server.snapshot(200));
+
+  await feed.jumpToWindow(500); // [300..900)
+  // First loadLater fetches 200 items [900..1100), commits [900..1000), buffers [1000..1100).
+  const reqsBefore = server.asked.length;
+  await feed.loadLater();
+  assert.equal(server.asked.length, reqsBefore + 1);
+  assert.equal(feed.getView().data!.endIndex, 1000);
+
+  // Rewrite happens on server while detached: sig changes and item 1005 text changes.
+  server.all[1005] = transcriptItem({ text: "rewritten-1005" });
+  ws.frame({
+    type: "delta",
+    sig: "sig@rewritten",
+    fromIndex: 1995,
+    totalItems: 2005,
+    items: makeItems(10),
+    prefixFp: "pfx@rewritten",
+  });
+
+  // Next loadLater must NOT serve the stale buffered items; it must fetch fresh from server!
+  await feed.loadLater();
+  assert.equal(server.asked.length, reqsBefore + 2, "rewrite invalidated laterBuffer and forced re-fetch");
+  const data = feed.getView().data!;
+  assert.equal(data.items[1005 - data.startIndex]!.text, "rewritten-1005");
+});
+
+test("unpinned reader attached to tail enforces 600/800 cap on live deltas (tail trim when parked up, head trim when near tail)", async (t) => {
+  // Case A: unpinned reader parked earlier in window (anchor < startIndex + 600) -> trims tail, detaches cleanly.
+  const pinnedA = { current: false };
+  const anchorA = { current: 250 as number | null };
+  const serverA = makeServer(800);
+  const { sockets: sA, feed: fA } = await openPool(t, { fetchHistory: serverA.fetchHistory }, pinnedA, anchorA);
+  sA[0]!.open();
+  sA[0]!.frame(serverA.snapshot(800)); // [0..800)
+  sA[0]!.frame({
+    type: "delta",
+    sig: "sig@801",
+    fromIndex: 800,
+    totalItems: 801,
+    items: [transcriptItem({ text: "live-800" })],
+    prefixFp: "pfx@801",
+  });
+  const dataA = fA.getView().data!;
+  assert.deepEqual([dataA.startIndex, dataA.endIndex, dataA.items.length, dataA.totalItems], [0, 600, 600, 801]);
+  assert.equal(windowHasMoreAfter(dataA), true, "parked earlier reader detaches from tail instead of exceeding 800");
+
+  // Case B: unpinned reader parked near tail (anchor >= startIndex + 600) -> trims head, stays on tail.
+  const pinnedB = { current: false };
+  const anchorB = { current: 750 as number | null };
+  const serverB = makeServer(800);
+  const { sockets: sB, feed: fB } = await openPool(t, { fetchHistory: serverB.fetchHistory }, pinnedB, anchorB);
+  sB[0]!.open();
+  sB[0]!.frame(serverB.snapshot(800)); // [0..800)
+  sB[0]!.frame({
+    type: "delta",
+    sig: "sig@801",
+    fromIndex: 800,
+    totalItems: 801,
+    items: [transcriptItem({ text: "live-800" })],
+    prefixFp: "pfx@801",
+  });
+  const dataB = fB.getView().data!;
+  assert.deepEqual([dataB.startIndex, dataB.endIndex, dataB.items.length, dataB.totalItems], [201, 801, 600, 801]);
+  assert.equal(windowHasMoreAfter(dataB), false, "reader near tail trims head to stay attached to live tail");
+});
+
+test("anchor compensation handles collapsed data-ti-group boundary merges and mobile 390x844 geometry", () => {
+  const scroller = domWindow.document.createElement("div");
+  const rows = domWindow.document.createElement("div");
+  scroller.appendChild(rows);
+  Object.defineProperty(scroller, "clientHeight", { value: 700, configurable: true });
+  scroller.getBoundingClientRect = () =>
+    ({ top: 60, bottom: 760, left: 0, right: 390, width: 390, height: 700, x: 0, y: 60 }) as DOMRect;
+
+  // Collapsed StepGroup at boundary index 500 (inner data-ti="500" has 0 height while <details> has 32px height).
+  const group = domWindow.document.createElement("details");
+  group.setAttribute("data-ti-group", "500");
+  group.getBoundingClientRect = () =>
+    ({ top: 90, bottom: 122, left: 0, right: 390, width: 390, height: 32, x: 0, y: 90 }) as DOMRect;
+  const inner = domWindow.document.createElement("div");
+  inner.setAttribute("data-ti", "500");
+  inner.getBoundingClientRect = () =>
+    ({ top: 0, bottom: 0, left: 0, right: 0, width: 0, height: 0, x: 0, y: 0 }) as DOMRect;
+  group.appendChild(inner);
+  rows.appendChild(group);
+
+  const anchor = captureViewportAnchor(scroller, rows, "top", { startIndex: 500, endIndex: 510 });
+  assert.equal(anchor.kind, "group");
+  assert.equal(anchor.index, 500);
+  assert.equal(anchor.offsetTop, 30);
+
+  // After prepend, item 499 merges into the same StepGroup so data-ti-group becomes 499, while data-ti="500" stays inside.
+  group.setAttribute("data-ti-group", "499");
+  group.getBoundingClientRect = () =>
+    ({ top: 3090, bottom: 3122, left: 0, right: 390, width: 390, height: 32, x: 0, y: 3090 }) as DOMRect;
+  assert.equal(anchorScrollDelta(scroller, rows, anchor), 3000, "falls back through data-ti inside merged StepGroup");
+});
+
+test("tail-catchup reset splice exceeding 800 items trims head back to 600 and preserves fresh prefixFp", async (t) => {
+  const server = makeServer(1990);
+  const { sockets, feed } = await openPool(t, { fetchHistory: server.fetchHistory });
+  const ws = sockets[0]!;
+  ws.open();
+  ws.frame(server.snapshot(200)); // [1790..1990)
+
+  // Jump to [1200..1800) = 600 items, then loadLater twice -> [1200..1990) = 790 items (caught up -> sends resync).
+  await feed.jumpToWindow(1400); // [1200..1800)
+  await feed.loadLater(); // [1200..1900) = 700
+  await feed.loadLater(); // [1200..1990) = 790 -> triggers tailCatchupResync!
+  assert.equal(feed.getView().data!.items.length, 790);
+  assert.equal(
+    ws.sent.some((raw) => JSON.parse(raw).type === "resync"),
+    true,
+  );
+
+  // While resync was in flight, 20 new items arrived (total 2010), so splice [1200..2010) = 810 > 800!
+  for (let i = 1990; i < 2010; i++) server.all.push(transcriptItem({ text: `msg-${i}` }));
+  ws.frame({
+    type: "reset",
+    sig: "sig@2010",
+    items: server.all.slice(1950),
+    startIndex: 1950,
+    endIndex: 2010,
+    totalItems: 2010,
+    hasMoreBefore: true,
+    prefixFp: "pfx@2010",
+  });
+  const data = feed.getView().data!;
+  assert.deepEqual([data.startIndex, data.endIndex, data.items.length, data.prefixFp], [1410, 2010, 600, "pfx@2010"]);
+  assert.equal(windowHasMoreAfter(data), false);
 });

@@ -236,7 +236,7 @@ export const zhTW: Record<string, string> = {
   "rename": "重新命名",
   "retry loading earlier history": "重試載入更早的歷史記錄",
   "retry loading newer history": "重試載入更新的歷史記錄",
-  "Showing {{shown}} of {{total}} messages — press {{shortcut}} to search the full session": "目前僅顯示視窗內 {{shown}}/{{total}} 則訊息 — 按 {{shortcut}} 搜尋完整工作階段",
+  "Showing {{shown}} of {{total}} items — press {{shortcut}} to search the full session": "目前僅顯示視窗內 {{shown}}/{{total}} 個項目 — 按 {{shortcut}} 搜尋完整工作階段",
   "runs on your {{backend}} subscription": "使用你的 {{backend}} 訂閱額度",
   "save": "儲存",
   "say something…": "說點什麼…",

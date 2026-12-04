@@ -6,6 +6,8 @@ import {
   historyQueryFor,
   JUMP_WINDOW_AFTER,
   JUMP_WINDOW_BEFORE,
+  LIVE_WINDOW_CAP,
+  LIVE_WINDOW_SLACK,
   prependHistoryPage,
   replaceWindowFromHistory,
   resumeMarksOf,
@@ -148,6 +150,12 @@ export interface SavedScroll {
   stickToBottom: boolean;
   startIndex: number;
   endIndex: number;
+  /** Visible row anchor captured before leaving so restore survives tail growth or head trims. */
+  anchor?: {
+    kind: "item" | "group";
+    index: number;
+    offsetTop: number;
+  } | null;
 }
 
 /** Whether two openings say the same: a `progress` frame repeats itself with the same numbers. */
@@ -428,6 +436,7 @@ export class SessionFeed {
   };
   private readonly listeners = new Set<() => void>();
   private readonly viewers = new Set<PinSource>();
+  private readonly anchorRefs = new Map<PinSource, { readonly current: number | null }>();
   private readonly historyTimeoutMs: number;
   private readonly resyncTimeoutMs: number;
   private run: Run | null = null;
@@ -581,11 +590,28 @@ export class SessionFeed {
     return true;
   }
 
+  /**
+   * Lowest visible row index among unpinned viewers (or `null` when unknown),
+   * used to choose head trim vs tail trim when live deltas push an unpinned
+   * tail-attached window past `LIVE_WINDOW_CAP + LIVE_WINDOW_SLACK`.
+   */
+  private readingAnchorIndex(): number | null {
+    let lowest: number | null = null;
+    for (const viewer of this.viewers) {
+      if (viewer.current !== false) continue;
+      const idx = this.anchorRefs.get(viewer)?.current ?? null;
+      if (idx === null) return null;
+      if (lowest === null || idx < lowest) lowest = idx;
+    }
+    return lowest;
+  }
+
   // ------------------------------------------------------------ lifecycle
 
   /** A view starts showing this feed; `pinned` is its follow-the-tail flag. */
-  attach(pinned: PinSource): void {
+  attach(pinned: PinSource, anchorRef?: { readonly current: number | null }): void {
     this.viewers.add(pinned);
+    if (anchorRef) this.anchorRefs.set(pinned, anchorRef);
     clearTimeout(this.idleTimer);
     this.idleTimer = undefined;
     this.start();
@@ -607,6 +633,7 @@ export class SessionFeed {
   /** That view stops; `idleMs` later the socket follows, if nobody came back. */
   detach(pinned: PinSource, idleMs: number): void {
     this.viewers.delete(pinned);
+    this.anchorRefs.delete(pinned);
     if (this.viewers.size > 0) return;
     // The window as the reader left it, rather than a save that would now be
     // skipped because nobody is reading.
@@ -963,6 +990,12 @@ export class SessionFeed {
       if (windowHasMoreAfter(prev) && delta.fromIndex > prev.endIndex) {
         const nextTotal = Math.max(prev.totalItems, delta.totalItems);
         const nextSig = delta.sig || prev.sig;
+        // If the underlying transcript was rewritten while detached from the
+        // tail, drop any buffered history pages so subsequent paging re-fetches.
+        if (delta.sig && delta.sig !== prev.sig) {
+          this.earlierBuffer = null;
+          this.laterBuffer = null;
+        }
         const nextData =
           nextTotal === prev.totalItems && nextSig === prev.sig
             ? prev
@@ -988,15 +1021,32 @@ export class SessionFeed {
         this.earlierBuffer = null;
         this.laterBuffer = null;
       }
-      // The one place the window is allowed to get shorter. Three things
-      // have to be true at once, and each of them is load-bearing: the
-      // delta was accepted (a rejected one returned above and costs no
-      // render), every reader is following the tail rather than parked in
-      // the history that would be cut away, and no earlier-history request
-      // is out — one of those was sent with a `before` that a trim would
-      // move out from under it, and `prependHistoryPage` would refuse the
-      // answer.
-      const window = this.mayTrim() ? trimLiveWindow(grown) : grown;
+      // Keep the mounted window bounded at 600/800 even when an unpinned reader
+      // stays parked while live deltas keep arriving:
+      // - Pinned (or no viewers): trim head (`trimLiveWindow`), staying on tail.
+      // - Unpinned & no history fetch in flight, grown past 800:
+      //   * If the reader is viewing inside the newest 200 items, trim head
+      //     (view anchor-compensates so visible rows stay put).
+      //   * Otherwise trim tail (`trimWindowTail`), detaching cleanly without
+      //     disturbing the reader; further deltas only advance `totalItems`.
+      let window = grown;
+      if (this.mayTrim()) {
+        window = trimLiveWindow(grown);
+        if (window.startIndex > grown.startIndex) this.earlierBuffer = null;
+      } else if (
+        !this.loadingEarlier &&
+        !this.loadingLater &&
+        grown.items.length > LIVE_WINDOW_CAP + LIVE_WINDOW_SLACK
+      ) {
+        const anchor = this.readingAnchorIndex();
+        if (anchor !== null && anchor >= grown.startIndex + LIVE_WINDOW_CAP) {
+          window = trimLiveWindow(grown);
+          if (window.startIndex > grown.startIndex) this.earlierBuffer = null;
+        } else {
+          window = trimWindowTail(grown);
+          if (window.endIndex < grown.endIndex) this.laterBuffer = null;
+        }
+      }
       this.patch({
         connection: "live",
         opening: null,
@@ -1583,7 +1633,7 @@ export interface SessionFeedPool {
   /** The feed for a session, created on first ask. Showing it is [`acquire`]'s job. */
   feed(source: string, id: string): SessionFeed;
   /** A view starts showing `feed`; the call returned is the view going away. */
-  acquire(feed: SessionFeed, pinned: PinSource): () => void;
+  acquire(feed: SessionFeed, pinned: PinSource, anchorRef?: { readonly current: number | null }): () => void;
   /** Warm a session feed ahead of a switch using one dedicated slot outside the viewed LRU; disabled when `idleSockets <= 0`. */
   prefetch(source: string, id: string, idleMs?: number): void;
   /** The feeds held, oldest first; for tests and diagnostics. */
@@ -1659,7 +1709,7 @@ export function createSessionFeedPool(
       }
       return feed;
     },
-    acquire(feed, pinned) {
+    acquire(feed, pinned, anchorRef) {
       // Most recently shown last. A feed evicted between the render that
       // looked it up and the view that shows it is simply taken back.
       if (prefetchedFeed === feed) prefetchedFeed = null;
@@ -1667,7 +1717,7 @@ export function createSessionFeedPool(
       if (other && other !== feed) other.stop();
       feeds.delete(feed.key);
       feeds.set(feed.key, feed);
-      feed.attach(pinned);
+      feed.attach(pinned, anchorRef);
       let done = false;
       return () => {
         if (done) return;

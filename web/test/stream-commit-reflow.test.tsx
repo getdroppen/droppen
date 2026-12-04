@@ -63,7 +63,7 @@ const { MachineProvider } = await import("../src/lib/machines/context.js");
 const { LOCAL } = await import("../src/lib/machines/key.js");
 const registry = await import("../src/lib/machines/registry.js");
 const { constantStore } = await import("../src/lib/machines/store.js");
-const { SessionDetail } = await import("../src/features/sessions/session-detail.js");
+const { SessionDetail, SessionDetailInner } = await import("../src/features/sessions/session-detail.js");
 const { OPEN_FOLD_EVENT } = await import("../src/features/sessions/session-search.js");
 const { PairingContext } = await import("../src/features/sessions/transcript-context.js");
 const { externalResultsForGroup, pairToolResults } = await import("../src/features/sessions/transcript-groups.js");
@@ -1357,3 +1357,150 @@ test(
     }
   },
 );
+
+test("switching between two instant-chat sessions without remounting preserves each session's own scroll & pin state", async (t) => {
+  const idA = "90000000-0000-0000-0000-0000000000a1";
+  const idB = "90000000-0000-0000-0000-0000000000b2";
+  const itemsA = [...makeTurn(0), ...makeTurn(1), ...makeTurn(2)];
+  const itemsB = [...makeTurn(10), ...makeTurn(11), ...makeTurn(12)];
+
+  transcriptStyle = "flat";
+  const host = document.createElement("div");
+  container.appendChild(host);
+  const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const page = createRoot(host);
+
+  let activeId = idA;
+  let setActiveId!: (next: string) => void;
+  function ChatHost() {
+    const [cur, setCur] = React.useState(activeId);
+    setActiveId = setCur;
+    // Deliberately omit `key` to verify SessionDetailInner itself never leaks
+    // departing session A's scroll state into session B on prop change.
+    return <SessionDetailInner source="claude" id={cur} chat />;
+  }
+  const rootRoute = router.createRootRoute({ component: ChatHost });
+  const rtr = router.createRouter({
+    routeTree: rootRoute,
+    history: router.createMemoryHistory({ initialEntries: ["/"] }),
+  });
+  await rtr.load();
+
+  t.after(async () => {
+    await React.act(async () => page.unmount());
+    qc.clear();
+    host.remove();
+  });
+
+  await React.act(async () => {
+    page.render(
+      <QueryClientProvider client={qc}>
+        <MachineProvider machine={LOCAL}>
+          <GlobalFeedProvider>
+            <router.RouterProvider router={rtr} />
+          </GlobalFeedProvider>
+        </MachineProvider>
+      </QueryClientProvider>,
+    );
+    await new Promise((r) => setTimeout(r, 40));
+  });
+
+  const mux = [...sockets].reverse().find((s) => s.url.includes("/api/events"))!;
+  if (mux.readyState === 0) {
+    await React.act(async () => {
+      mux.open();
+      mux.frame({ type: "hello" });
+      await new Promise((r) => setTimeout(r, 40));
+    });
+  }
+  const waitSub = async (targetId: string) => {
+    for (let w = 0; w < 25; w++) {
+      const msg = [...mux.sent].reverse().find(
+        (m) => m.type === "sub" && Array.isArray(m.feeds) && (m.feeds as { id: string }[]).some((f) => f.id === targetId),
+      );
+      if (msg) return (msg.feeds as { id: string; sub: number }[]).find((f) => f.id === targetId)!.sub;
+      await React.act(async () => void (await new Promise((r) => setTimeout(r, 20))));
+    }
+    throw new Error(`sub for ${targetId} not sent`);
+  };
+  const sendSnap = async (targetId: string, subId: number, items: ReturnType<typeof item>[]) => {
+    await React.act(async () => {
+      mux.frame({
+        sub: subId,
+        type: "snapshot",
+        sig: `live:${targetId}`,
+        summary: summaryOf(targetId, true, 10_000, "2026-12-01T00:10:00Z"),
+        startIndex: 0,
+        endIndex: items.length,
+        totalItems: items.length,
+        items,
+        prefixFp: "fp-0",
+        hasMoreBefore: false,
+        canSend: true,
+        sendBlockReason: null,
+        cliChoice: { model: "model-a", effort: "high", permission: "auto", at: "2026-12-01T00:10:00Z" },
+        injection: null,
+        contextTokens: 1000,
+        contextWindow: 200_000,
+        claudeRoot: "managed",
+        account: null,
+        rotation: null,
+        receipts: [],
+        questions: [],
+      });
+    });
+  };
+
+  // Warm session A, then warm session B so BOTH are cached in the feed pool.
+  const subA = await waitSub(idA);
+  await sendSnap(idA, subA, itemsA);
+  await React.act(async () => setActiveId(idB));
+  const subB = await waitSub(idB);
+  await sendSnap(idB, subB, itemsB);
+
+  // Now both A and B are cached: the `.transcript-scroll` node stays mounted across switches.
+  // Mock realistic scroll geometry BEFORE switching B -> A so A's layout effect lands at scrollHeight (5000).
+  const scroller = host.querySelector<HTMLElement>(".transcript-scroll")!;
+  let scrollHeight = 5000;
+  let scrollTop = 4200;
+  Object.defineProperty(scroller, "scrollHeight", { get: () => scrollHeight, configurable: true });
+  Object.defineProperty(scroller, "clientHeight", { get: () => 800, configurable: true });
+  Object.defineProperty(scroller, "scrollTop", {
+    get: () => scrollTop,
+    set: (v: number) => { scrollTop = v; },
+    configurable: true,
+  });
+
+  // Switch B -> A (lands pinned at 5000), then scroll A UP to scrollTop = 320 (unpinned).
+  await React.act(async () => setActiveId(idA));
+  assert.equal(scrollTop, 5000, "A starts pinned at bottom before scrolling up");
+  await React.act(async () => {
+    scrollTop = 320;
+    scroller.dispatchEvent(new window.Event("scroll"));
+  });
+  assert.equal(scrollTop, 320);
+
+  // Now switch the SAME SessionDetailInner instance from A -> cached B:
+  // B must land pinned at the bottom (scrollHeight = 5000), NOT inherit A's 320!
+  await React.act(async () => setActiveId(idB));
+  assert.equal(scrollTop, 5000, "cached session B opens pinned at bottom instead of inheriting A's scrollTop");
+
+  // While viewing B, deliver a new live message to A (growing A's endIndex) to verify
+  // restoring A does not break when new messages arrive at A's tail.
+  await React.act(async () => {
+    mux.frame({
+      sub: subA,
+      type: "delta",
+      sig: `live:${idA}`,
+      fromIndex: itemsA.length,
+      endIndex: itemsA.length + 1,
+      totalItems: itemsA.length + 1,
+      items: [item({ role: "assistant", kind: "text", text: "New reply on A while away", timestamp: "2026-12-01T00:15:00Z" })],
+      prefixFp: "fp-1",
+    });
+  });
+
+  // Switch back to A: A must restore its saved unpinned scrollTop (320) despite tail growth!
+  await React.act(async () => setActiveId(idA));
+  assert.equal(scrollTop, 320, "returning to A restores its own unpinned scrollTop even after tail deltas");
+});

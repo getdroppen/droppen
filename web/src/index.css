@@ -521,9 +521,10 @@ body {
    growing from the guess to its real height, and the content under the reader's
    eyes jumped by the difference; on a phone, where the rows are taller and the
    fling runs on the compositor, it jumped by more and more often. The window
-   the server sends is 200 items (`SESSION_PAGE_SIZE`) and a pane left open on a
-   live session trims itself back to 800 (`LIVE_WINDOW_CAP`, which exists
-   because none of this is virtualized), the rows are memoized, and off-screen
+   the server sends is 200 items (`SESSION_PAGE_SIZE`) and the transcript window
+   trims itself bidirectionally back to 600 (`LIVE_WINDOW_CAP`, with a 200-item
+   hysteresis up to 800, which exists because none of this is virtualized), the
+   rows are memoized, and off-screen
    content is not painted anyway — so what it bought was a fraction of one
    initial layout, and what it cost was the scroll. */
 .transcript-scroll,
