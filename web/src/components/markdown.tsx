@@ -1,9 +1,10 @@
-import { createContext, memo, useContext, useEffect, useRef, useState } from "react";
+import { createContext, memo, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import ReactMarkdown, { defaultUrlTransform } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { DownloadLink } from "@/components/host-file";
 import { LightboxImage } from "@/components/image-lightbox";
+import { splitMarkdownBlocks } from "@/components/markdown-blocks";
 import { MermaidBlock } from "@/components/mermaid-block";
 import { ImageFallback } from "@/components/source-image";
 import { cn } from "@/lib/cn";
@@ -326,30 +327,108 @@ function copyFormula(event: React.MouseEvent | React.KeyboardEvent, copied: stri
   );
 }
 
+type RemarkPlugins = NonNullable<React.ComponentProps<typeof ReactMarkdown>["remarkPlugins"]>;
+type RehypePlugins = React.ComponentProps<typeof ReactMarkdown>["rehypePlugins"];
+
+/**
+ * One memoized Markdown block rendered directly as a Fragment (no wrapper div)
+ * so sibling margins and `first:mt-0` / `last:mb-0` match a single-pass render.
+ */
+const MarkdownBlock = memo(function MarkdownBlock({
+  text,
+  remarkPlugins,
+  rehypePlugins,
+  prepareMath,
+}: {
+  text: string;
+  remarkPlugins: RemarkPlugins;
+  rehypePlugins: RehypePlugins;
+  prepareMath?: (s: string) => string;
+}) {
+  return (
+    <ReactMarkdown
+      remarkPlugins={remarkPlugins}
+      rehypePlugins={rehypePlugins}
+      components={components}
+      urlTransform={urlTransform}
+    >
+      {prepareMath ? prepareMath(text) : text}
+    </ReactMarkdown>
+  );
+});
+
 /**
  * `lineBreaks` keeps every newline the writer typed as a new line: a person's
  * message, where Enter means one. An agent's reply is markdown as written,
  * its single newlines soft.
+ *
+ * `streaming` splits the text at safe top-level blank-line boundaries and
+ * memoizes each block individually so completed leading blocks are never
+ * re-parsed while the tail streams in.
  */
-export const Markdown = memo(function Markdown({ text, className, lineBreaks = false }: { text: string; className?: string; lineBreaks?: boolean }) {
+export const Markdown = memo(function Markdown({
+  text,
+  className,
+  lineBreaks = false,
+  streaming = false,
+}: {
+  text: string;
+  className?: string;
+  lineBreaks?: boolean;
+  streaming?: boolean;
+}) {
   const { t } = useTranslation();
   const math = useMathKit(text);
   const copied = t("copied");
+  const copyTitle = t("click to copy the TeX");
   const plain = lineBreaks ? LINES : PLAIN;
+  const remarkPlugins = useMemo<RemarkPlugins>(
+    () => (math ? [...plain, ...math.remarkPlugins] : plain),
+    [math, plain],
+  );
+  const rehypePlugins = useMemo<RehypePlugins>(
+    () => (math ? [[math.rehypeTypeset, { copyTitle }]] : undefined),
+    [math, copyTitle],
+  );
+  const handleFormulaEvent = useCallback(
+    (event: React.MouseEvent | React.KeyboardEvent) => copyFormula(event, copied),
+    [copied],
+  );
+  // Keep the already-mounted memoized blocks intact when a streaming message
+  // settles into its persisted final state with the exact same text, avoiding
+  // an unnecessary full-document re-parse and DOM remount at stream end.
+  const streamedTextRef = useRef<string | null>(null);
+  if (streaming) {
+    streamedTextRef.current = text;
+  } else if (streamedTextRef.current !== text) {
+    streamedTextRef.current = null;
+  }
+  const useBlocks = streaming || streamedTextRef.current === text;
+  const blocks = useMemo(() => (useBlocks ? splitMarkdownBlocks(text) : null), [useBlocks, text]);
   return (
     <div
       className={cn("min-w-0 text-[13px] leading-[21px] break-words max-md:text-sm max-md:leading-[22px]", className)}
-      onClick={math ? (event) => copyFormula(event, copied) : undefined}
-      onKeyDown={math ? (event) => copyFormula(event, copied) : undefined}
+      onClick={math ? handleFormulaEvent : undefined}
+      onKeyDown={math ? handleFormulaEvent : undefined}
     >
-      <ReactMarkdown
-        remarkPlugins={math ? [...plain, ...math.remarkPlugins] : plain}
-        rehypePlugins={math ? [[math.rehypeTypeset, { copyTitle: t("click to copy the TeX") }]] : undefined}
-        components={components}
-        urlTransform={urlTransform}
-      >
-        {math ? math.prepareMath(text) : text}
-      </ReactMarkdown>
+      {blocks ? (
+        blocks.map((block, i) => (
+          <MarkdownBlock
+            key={i}
+            text={block}
+            remarkPlugins={remarkPlugins}
+            rehypePlugins={rehypePlugins}
+            prepareMath={math?.prepareMath}
+          />
+        ))
+      ) : (
+        <MarkdownBlock
+          text={text}
+          remarkPlugins={remarkPlugins}
+          rehypePlugins={rehypePlugins}
+          prepareMath={math?.prepareMath}
+        />
+      )}
     </div>
   );
 });

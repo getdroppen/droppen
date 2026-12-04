@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ListChecksIcon, WarningIcon } from "@phosphor-icons/react";
-import { memo, useEffect, useRef, useState, type ReactNode } from "react";
+import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import type { components } from "@/api/schema";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
@@ -198,8 +198,12 @@ export function useEnterSendsModifier(): boolean {
     queryFn: async () => (await api.GET("/api/prefs")).data,
     staleTime: 5 * 60_000,
   });
+  const localFallback = useMemo(
+    () => (data ? false : readMachineItem(localStorage, machine, "composer.enterToSend") === "modifier"),
+    [data, machine],
+  );
   if (data) return data.composerSend === "modifier";
-  return readMachineItem(localStorage, machine, "composer.enterToSend") === "modifier";
+  return localFallback;
 }
 
 /**
@@ -561,10 +565,19 @@ export function useComposerChoice(
   });
 
   // Kept by the machine they were chosen for (`rh.composer.…` on the local machine).
+  // Lazily read at most once per `(machine, source, scope)` so typing or live
+  // renders never trigger synchronous `localStorage.getItem` on every render.
+  const legacyCache = useMemo(() => new Map<string, string | undefined>(), [machine, source, scope]);
+  const readLegacyCached = (name: string): string | undefined => {
+    if (legacyCache.has(name)) return legacyCache.get(name);
+    const val = readMachineItem(localStorage, machine, name) ?? undefined;
+    legacyCache.set(name, val);
+    return val;
+  };
   const legacyScoped = (field: "model" | "effort" | "permission"): string | undefined =>
-    readMachineItem(localStorage, machine, `composer.${field}.${source}${scope ? `.${scope}` : ""}`) ?? undefined;
+    readLegacyCached(`composer.${field}.${source}${scope ? `.${scope}` : ""}`);
   const legacy = (field: "model" | "effort" | "permission"): string | undefined =>
-    legacyScoped(field) ?? readMachineItem(localStorage, machine, `composer.${field}.${source}`) ?? undefined;
+    legacyScoped(field) ?? readLegacyCached(`composer.${field}.${source}`);
   const bulkEntry = prefsKey ? prefs?.sessions[prefsKey] : undefined;
   const sourceDefault = prefs?.defaults[source];
   // The bulk `GET /api/composer-prefs` snapshot is capped at the newest 300
@@ -1354,11 +1367,50 @@ export function ChecklistChip({
   );
 }
 
-/** Grow a textarea with its content; the element's CSS max-height caps it. */
+const pendingAutoGrow = new WeakMap<HTMLTextAreaElement, number>();
+
+/** Whether the browser supports CSS `field-sizing: content` for zero-JS textarea auto-grow. */
+export function supportsFieldSizing(): boolean {
+  return (
+    typeof CSS !== "undefined" &&
+    typeof CSS.supports === "function" &&
+    CSS.supports("field-sizing", "content")
+  );
+}
+
+/**
+ * Grow a textarea with its content; the element's CSS max-height caps it.
+ *
+ * Textareas marked with `data-field-sizing="content"` let browsers supporting
+ * CSS `field-sizing: content` size them natively with zero JS reflows. Other
+ * browsers coalesce `scrollHeight` measurement to at most once per animation
+ * frame per element.
+ */
 export function autoGrowTextarea(el: HTMLTextAreaElement | null): void {
   if (!el) return;
-  el.style.height = "auto";
-  el.style.height = `${el.scrollHeight + 2}px`;
+  if (el.dataset.fieldSizing === "content" && supportsFieldSizing()) return;
+  if (pendingAutoGrow.has(el)) return;
+  const measure = () => {
+    pendingAutoGrow.delete(el);
+    if (!el.isConnected) return;
+    el.style.height = "auto";
+    el.style.height = `${el.scrollHeight + 2}px`;
+  };
+  if (typeof requestAnimationFrame === "function") {
+    const id = requestAnimationFrame(measure);
+    pendingAutoGrow.set(el, id);
+  } else {
+    measure();
+  }
+}
+
+/** Cancel any pending rAF auto-grow measurement for an unmounting textarea. */
+export function cancelAutoGrowTextarea(el: HTMLTextAreaElement | null): void {
+  if (!el) return;
+  const id = pendingAutoGrow.get(el);
+  if (id === undefined) return;
+  pendingAutoGrow.delete(el);
+  if (typeof cancelAnimationFrame === "function") cancelAnimationFrame(id);
 }
 
 /**

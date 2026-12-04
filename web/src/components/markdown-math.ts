@@ -134,10 +134,27 @@ function rewriteProse(s: string): string {
   return out;
 }
 
+/** Index of the next blank line (`\n[ \t>]*\n`) at or after `from`, or `s.length`. */
+function paragraphEndIndex(s: string, from: number): number {
+  for (let nl = s.indexOf("\n", from); nl >= 0; nl = s.indexOf("\n", nl + 1)) {
+    let j = nl + 1;
+    while (j < s.length) {
+      const ch = s.charCodeAt(j);
+      // space (32), tab (9), '>' (62) — exact match to the original `/\n[ \t>]*\n/` regex.
+      if (ch === 32 || ch === 9 || ch === 62) {
+        j++;
+      } else {
+        break;
+      }
+    }
+    if (j < s.length && s.charCodeAt(j) === 10) return nl;
+  }
+  return s.length;
+}
+
 /** The next lone `$` in the paragraph, the one the parser would close `$` with; -1 if none. */
 function nextSingleDollar(s: string, from: number): number {
-  const paragraphEnd = s.slice(from).search(/\n[ \t>]*\n/);
-  const end = paragraphEnd < 0 ? s.length : from + paragraphEnd;
+  const end = paragraphEndIndex(s, from);
   for (let i = s.indexOf("$", from); i >= 0 && i < end; i = s.indexOf("$", i)) {
     let n = 1;
     while (s[i + n] === "$") n++;
@@ -233,6 +250,9 @@ function loneDisplay(paragraph: Paragraph): Math | null {
   return { type: "math", value: only.value, position: paragraph.position, data: mathData(only.value, true, true) };
 }
 
+const TYPESET_CACHE_LIMIT = 256;
+const typesetCache = new Map<string, ElementContent[] | null>();
+
 /**
  * KaTeX's output for a formula, as hast, or null for TeX it cannot read.
  *
@@ -243,7 +263,16 @@ function loneDisplay(paragraph: Paragraph): Math | null {
  * markup goes through hast to React rather than into `innerHTML`.
  */
 function typeset(tex: string, displayMode: boolean): ElementContent[] | null {
+  const cacheKey = `${displayMode ? "D" : "I"}\0${tex}`;
+  const cached = typesetCache.get(cacheKey);
+  if (cached !== undefined) {
+    // Refresh LRU order and return deep-cloned HAST nodes so downstream transforms can never mutate the cache.
+    typesetCache.delete(cacheKey);
+    typesetCache.set(cacheKey, cached);
+    return cached ? structuredClone(cached) : null;
+  }
   let refused = false;
+  let result: ElementContent[] | null = null;
   try {
     const html = katex.renderToString(tex, {
       displayMode,
@@ -257,11 +286,18 @@ function typeset(tex: string, displayMode: boolean): ElementContent[] | null {
       strict: "ignore",
       maxSize: 20,
     });
-    if (refused) return null;
-    return fromHtmlIsomorphic(html, { fragment: true }).children as ElementContent[];
+    if (!refused) {
+      result = fromHtmlIsomorphic(html, { fragment: true }).children as ElementContent[];
+    }
   } catch {
-    return null;
+    result = null;
   }
+  if (typesetCache.size >= TYPESET_CACHE_LIMIT) {
+    const oldest = typesetCache.keys().next().value;
+    if (oldest !== undefined) typesetCache.delete(oldest);
+  }
+  typesetCache.set(cacheKey, result);
+  return result ? structuredClone(result) : null;
 }
 
 /**
