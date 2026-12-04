@@ -434,7 +434,11 @@ export function SessionDetailInner({
   // Until this moment, a landing is lined up on a row's start rather than left
   // wherever the height put it. A reader's own scroll ends it early.
   const landingUntil = useRef(0);
-  const isCoarsePointer = useMediaQuery("(pointer: coarse)", { defaultValue: false, initializeWithValue: false });
+  // Client-only SPA (no SSR hydration): initialize from the live media query on
+  // frame 1 so touch devices never flash a keyboard-shortcut hint before effect.
+  const isCoarsePointer = useMediaQuery("(pointer: coarse)", { defaultValue: false, initializeWithValue: true });
+  const latestSessionPropsRef = useRef({ source, id });
+  latestSessionPropsRef.current = { source, id };
 
   // Called by the feed pool ONLY right before an unpinned >800 trim (delta or
   // tail-catchup reset splice): captures the current visible anchor in O(log N)
@@ -937,12 +941,24 @@ export function SessionDetailInner({
       landingUntil.current = performance.now() + LANDING_MS;
     }
     return () => {
+      const hadPendingScrollAnchor = scrollAnchorTimer.current !== null;
       if (scrollAnchorTimer.current) {
         clearTimeout(scrollAnchorTimer.current);
         scrollAnchorTimer.current = null;
       }
       const committed = committedRef.current;
       if (!committed.hasFeed || committed.source !== sessionSource || committed.id !== sessionId) return;
+      const domStillMatches =
+        latestSessionPropsRef.current.source === sessionSource &&
+        latestSessionPropsRef.current.id === sessionId;
+      if (!stickToBottom.current && domStillMatches) {
+        // Refresh the visible anchor synchronously while the departing session's
+        // DOM is still mounted so switching within 150ms of scrolling (or during
+        // momentum scrolling) saves the latest row rather than an older pause.
+        readAnchorIndex();
+      } else if (hadPendingScrollAnchor && !domStillMatches) {
+        lastVisibleAnchor.current = null;
+      }
       const anchor = lastVisibleAnchor.current;
       sessionSaveScroll({
         scrollTop: lastScrollTop.current,
@@ -954,7 +970,7 @@ export function SessionDetailInner({
           : null,
       });
     };
-  }, [source, id, saveScroll, getSavedScroll]);
+  }, [source, id, saveScroll, getSavedScroll, readAnchorIndex]);
 
   /**
    * Chase the bottom while the height under it is still settling.
