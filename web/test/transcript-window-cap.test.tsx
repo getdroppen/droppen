@@ -607,6 +607,7 @@ test("boundary notice and newer-history translations exist in zh-CN, zh-TW, and 
     "loading newer history…",
     "retry loading newer history",
     "Showing {{shown}} of {{total}} items — press {{shortcut}} to search the full session",
+    "Showing {{shown}} of {{total}} items — use search for the full session",
   ] as const;
   for (const [locale, table] of [
     ["zh-CN", zhCN],
@@ -617,8 +618,16 @@ test("boundary notice and newer-history translations exist in zh-CN, zh-TW, and 
       const value = (table as Record<string, string>)[key];
       assert.ok(typeof value === "string" && value.length > 0, `${locale} missing translation for "${key}"`);
     }
-    const notice = (table as Record<string, string>)[keys[3]]!;
-    assert.ok(notice.includes("{{shown}}") && notice.includes("{{total}}") && notice.includes("{{shortcut}}"), `${locale} notice must keep all interpolation placeholders`);
+    const desktopNotice = (table as Record<string, string>)[keys[3]]!;
+    assert.ok(
+      desktopNotice.includes("{{shown}}") && desktopNotice.includes("{{total}}") && desktopNotice.includes("{{shortcut}}"),
+      `${locale} desktop notice must keep all interpolation placeholders`,
+    );
+    const touchNotice = (table as Record<string, string>)[keys[4]]!;
+    assert.ok(
+      touchNotice.includes("{{shown}}") && touchNotice.includes("{{total}}") && !touchNotice.includes("{{shortcut}}"),
+      `${locale} touch notice must interpolate shown/total without keyboard shortcut`,
+    );
   }
 });
 
@@ -769,9 +778,9 @@ test("detached transcript rewrite (sig change) invalidates laterBuffer and force
 });
 
 test("unpinned reader attached to tail enforces 600/800 cap on live deltas (tail trim when parked up, head trim when near tail)", async (t) => {
-  // Case A: unpinned reader parked earlier in window (anchor < startIndex + 600) -> trims tail, detaches cleanly.
+  // Case A: unpinned reader parked earlier in window (anchor 150 < end-600 = 201) -> trims tail, detaches cleanly.
   const pinnedA = { current: false };
-  const anchorA = { current: 250 as number | null };
+  const anchorA = { current: 150 as number | null };
   const serverA = makeServer(800);
   const { sockets: sA, feed: fA } = await openPool(t, { fetchHistory: serverA.fetchHistory }, pinnedA, anchorA);
   sA[0]!.open();
@@ -872,4 +881,76 @@ test("tail-catchup reset splice exceeding 800 items trims head back to 600 and p
   const data = feed.getView().data!;
   assert.deepEqual([data.startIndex, data.endIndex, data.items.length, data.prefixFp], [1410, 2010, 600, "pfx@2010"]);
   assert.equal(windowHasMoreAfter(data), false);
+});
+
+test("large batch delta uses endIndex - LIVE_WINDOW_CAP so an unpinned reader is never cut out of the surviving window", async (t) => {
+  // 700-item window [0..700) grows in one batch to [0..1250).
+  // `trimLiveWindow` would keep [650..1250). A reader parked at 620 is >= start+600 (600)
+  // but < end-600 (650), so head-trimming would delete row 620; it MUST trim tail instead!
+  const pinnedA = { current: false };
+  const serverA = makeServer(700);
+  const { sockets: sA, feed: fA } = await openPool(t, { fetchHistory: serverA.fetchHistory }, pinnedA, () => 620);
+  sA[0]!.open();
+  sA[0]!.frame(serverA.snapshot(700));
+  sA[0]!.frame({
+    type: "delta",
+    sig: "sig@1250",
+    fromIndex: 700,
+    totalItems: 1250,
+    items: makeItems(550),
+    prefixFp: "pfx@1250",
+  });
+  const dataA = fA.getView().data!;
+  assert.deepEqual([dataA.startIndex, dataA.endIndex, dataA.items.length], [0, 600, 600]);
+  assert.equal(windowHasMoreAfter(dataA), true, "reader at 620 (< end-600=650) detaches instead of losing visible rows");
+
+  // Reader at 680 (>= end-600=650) stays inside [650..1250), so head-trim preserves row 680.
+  const pinnedB = { current: false };
+  const serverB = makeServer(700);
+  const { sockets: sB, feed: fB } = await openPool(t, { fetchHistory: serverB.fetchHistory }, pinnedB, () => 680);
+  sB[0]!.open();
+  sB[0]!.frame(serverB.snapshot(700));
+  sB[0]!.frame({
+    type: "delta",
+    sig: "sig@1250",
+    fromIndex: 700,
+    totalItems: 1250,
+    items: makeItems(550),
+    prefixFp: "pfx@1250",
+  });
+  const dataB = fB.getView().data!;
+  assert.deepEqual([dataB.startIndex, dataB.endIndex, dataB.items.length], [650, 1250, 600]);
+  assert.equal(windowHasMoreAfter(dataB), false, "reader at 680 (>= end-600=650) head-trims cleanly");
+});
+
+test("captureViewportAnchor binary-searches an 800-row stack in O(log N) layout reads", () => {
+  const scroller = domWindow.document.createElement("div");
+  const rows = domWindow.document.createElement("div");
+  scroller.appendChild(rows);
+  Object.defineProperty(scroller, "clientHeight", { value: 800, configurable: true });
+  scroller.getBoundingClientRect = () =>
+    ({ top: 100, bottom: 900, left: 0, right: 600, width: 600, height: 800, x: 0, y: 100 }) as DOMRect;
+
+  // 800 rows of height 50px; viewport shows rows 760..776 (scrollTop = 760 * 50 = 38000).
+  const scrollTop = 760 * 50;
+  let rectReads = 0;
+  for (let i = 0; i < 800; i++) {
+    const el = domWindow.document.createElement("div");
+    el.setAttribute("data-ti", String(i));
+    const top = 100 + i * 50 - scrollTop;
+    el.getBoundingClientRect = () => {
+      rectReads++;
+      return { top, bottom: top + 50, left: 0, right: 600, width: 600, height: 50, x: 0, y: top } as DOMRect;
+    };
+    rows.appendChild(el);
+  }
+
+  const topAnchor = captureViewportAnchor(scroller, rows, "top", { startIndex: 0, endIndex: 800 });
+  assert.equal(topAnchor.index, 760);
+  assert.ok(rectReads <= 25, `top binary search should read O(log N) rects (read ${rectReads})`);
+
+  rectReads = 0;
+  const bottomAnchor = captureViewportAnchor(scroller, rows, "bottom", { startIndex: 0, endIndex: 800 });
+  assert.equal(bottomAnchor.index, 775);
+  assert.ok(rectReads <= 25, `bottom binary search should read O(log N) rects (read ${rectReads})`);
 });

@@ -5,7 +5,7 @@
 import { useCallback, useEffect, useMemo, useRef, useSyncExternalStore, type RefObject } from "react";
 import type { components } from "@/api/schema";
 import type { TranscriptHistoryPage } from "@/features/sessions/session-feed-state";
-import { createSessionFeedPool, type FeedConnection, type FeedOpening, type FeedState, type FeedView, type SavedScroll } from "@/features/sessions/session-feed-pool";
+import { createSessionFeedPool, type AnchorSource, type FeedConnection, type FeedOpening, type FeedState, type FeedView, type SavedScroll } from "@/features/sessions/session-feed-pool";
 import { isSessionSource } from "@/features/sessions/new-session-flow";
 import { registerSessionPrefetcher } from "@/features/sessions/session-prefetch";
 import type { DraftStore } from "@/features/sessions/stream-draft";
@@ -143,7 +143,7 @@ export function useSessionFeed(
   source: string,
   id: string,
   pinnedRef: RefObject<boolean>,
-  anchorIndexRef?: RefObject<number | null>,
+  anchorSource?: AnchorSource,
 ): SessionFeedResult {
   const sessionFeeds = sessionFeedsFor(useMachine());
   const visible = usePaneVisible();
@@ -151,8 +151,8 @@ export function useSessionFeed(
   // from its kept window on the very first frame, with no spinner between.
   const feed = useMemo(() => sessionFeeds.feed(source, id), [sessionFeeds, source, id]);
   useEffect(
-    () => sessionFeeds.acquire(feed, pinnedRef, anchorIndexRef),
-    [sessionFeeds, feed, pinnedRef, anchorIndexRef],
+    () => sessionFeeds.acquire(feed, pinnedRef, anchorSource),
+    [sessionFeeds, feed, pinnedRef, anchorSource],
   );
   // While hidden (keep-alive screen behind another route, or backgrounded tab),
   // the socket stays attached so the feed keeps accumulating deltas/state in

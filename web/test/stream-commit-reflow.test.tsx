@@ -1504,3 +1504,95 @@ test("switching between two instant-chat sessions without remounting preserves e
   await React.act(async () => setActiveId(idA));
   assert.equal(scrollTop, 320, "returning to A restores its own unpinned scrollTop even after tail deltas");
 });
+
+test("unpinned head-trim from live deltas compensates scrollTop so the anchored row stays at the same viewport offset", async (t) => {
+  // Mount 750 simple text items [0..750) in flat layout.
+  const initial = Array.from({ length: 750 }, (_, i) =>
+    item({
+      role: i % 2 === 0 ? "user" : "assistant",
+      kind: "text",
+      text: `Row ${i}`,
+      timestamp: new Date(Date.parse("2026-12-01T00:00:00Z") + i * 1000).toISOString(),
+    }),
+  );
+  const sessionId = "90000000-0000-0000-0000-0000000000c3";
+  const view = await mountSession(sessionId, "flat", initial, 0);
+  t.after(view.unmount);
+
+  const scroller = view.host.querySelector<HTMLElement>(".transcript-scroll")!;
+  const rowsBox = view.host.querySelector<HTMLElement>(".transcript-rows")!;
+  const ROW_H = 50;
+  let scrollTop = 750 * ROW_H - 800;
+
+  const firstIndexInDom = () => {
+    const attr = rowsBox.querySelector("[data-ti]")?.getAttribute("data-ti");
+    return attr ? Number(attr) : 0;
+  };
+  const countInDom = () => rowsBox.querySelectorAll("[data-ti]").length;
+
+  // Dynamic rect calculation matching real layout: row `ti` sits at `(ti - currentStart) * ROW_H - scrollTop`.
+  Object.defineProperty(scroller, "scrollHeight", { get: () => countInDom() * ROW_H, configurable: true });
+  Object.defineProperty(scroller, "clientHeight", { get: () => 800, configurable: true });
+  Object.defineProperty(scroller, "scrollTop", {
+    get: () => scrollTop,
+    set: (v: number) => { scrollTop = v; },
+    configurable: true,
+  });
+  const origRect = window.Element.prototype.getBoundingClientRect;
+  window.Element.prototype.getBoundingClientRect = function (this: Element) {
+    if (this === scroller) {
+      return { top: 0, bottom: 800, left: 0, right: 600, width: 600, height: 800, x: 0, y: 0, toJSON() {} } as DOMRect;
+    }
+    const tiAttr = this.getAttribute?.("data-ti");
+    if (tiAttr !== null) {
+      const ti = Number(tiAttr);
+      const top = (ti - firstIndexInDom()) * ROW_H - scrollTop;
+      return { top, bottom: top + ROW_H, left: 0, right: 600, width: 600, height: ROW_H, x: 0, y: top, toJSON() {} } as DOMRect;
+    }
+    return origRect.call(this);
+  };
+  t.after(() => {
+    window.Element.prototype.getBoundingClientRect = origRect;
+  });
+
+  // Establish baseline pinned bottom scroll position (`lastScrollTop = 36700`),
+  // then scroll UP to row 680 (`34000 < 36700`) so `pinAfterScroll` unpins.
+  await React.act(async () => {
+    scrollTop = 750 * ROW_H - 800;
+    scroller.dispatchEvent(new window.Event("scroll"));
+  });
+  await React.act(async () => {
+    scrollTop = 680 * ROW_H;
+    scroller.dispatchEvent(new window.Event("scroll"));
+  });
+  const row680Before = view.host.querySelector('[data-ti="680"]')!.getBoundingClientRect().top;
+  assert.equal(row680Before, 0, "row 680 sits at viewport top before live head-trim");
+
+  // Push 100 live items ([750..850)) -> total 850 > 800 -> head trims [0..250) leaving [250..850) (600 items).
+  const batch = Array.from({ length: 100 }, (_, i) =>
+    item({
+      role: "assistant",
+      kind: "text",
+      text: `Live ${750 + i}`,
+      timestamp: new Date(Date.parse("2026-12-01T01:00:00Z") + i * 1000).toISOString(),
+    }),
+  );
+  await React.act(async () => {
+    view.mux.frame({
+      sub: view.subId,
+      type: "delta",
+      sig: view.sig,
+      fromIndex: 750,
+      endIndex: 850,
+      totalItems: 850,
+      items: batch,
+      prefixFp: "fp-850",
+    });
+  });
+
+  assert.equal(countInDom(), 600, "window head-trimmed to 600 items");
+  assert.equal(firstIndexInDom(), 250, "new window starts at 250");
+  assert.equal(scrollTop, (680 - 250) * ROW_H, "scrollTop compensated for 250 trimmed rows");
+  const row680After = view.host.querySelector('[data-ti="680"]')!.getBoundingClientRect().top;
+  assert.equal(row680After, 0, "anchored row 680 remains at exact viewport offset (0px jump)");
+});

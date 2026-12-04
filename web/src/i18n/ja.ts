@@ -237,6 +237,7 @@ export const ja: Record<string, string> = {
   "retry loading earlier history": "以前の履歴の読み込みを再試行",
   "retry loading newer history": "より新しい履歴の読み込みを再試行",
   "Showing {{shown}} of {{total}} items — press {{shortcut}} to search the full session": "現在のウィンドウ内の {{shown}}/{{total}} 件のみ表示中 — {{shortcut}} でセッション全体を検索",
+  "Showing {{shown}} of {{total}} items — use search for the full session": "現在のウィンドウ内の {{shown}}/{{total}} 件のみ表示中 — 検索からセッション全体を検索",
   "runs on your {{backend}} subscription": "{{backend}} のサブスクリプションで動作します",
   "save": "保存",
   "say something…": "何か話しかけてみましょう…",

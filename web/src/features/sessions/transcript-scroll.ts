@@ -379,55 +379,132 @@ export function captureViewportAnchor(
   let chosen: { kind: "item" | "group"; index: number; offsetTop: number } | null = null;
   let fallback: { kind: "item" | "group"; index: number; offsetTop: number } | null = null;
   if (rows && hasLayout) {
-    const candidates = rows.querySelectorAll<HTMLElement>("[data-ti], [data-ti-group]");
+    // `[data-ti]` rows stack monotonically top-to-bottom; collapsed `<StepGroup>`
+    // children have 0-height rects and resolve to their enclosing `[data-ti-group]`
+    // `<details>` box, which is also monotonic. Binary-search in O(log N) layout
+    // reads instead of scanning from the top of an 800-item window.
+    const candidates = rows.querySelectorAll<HTMLElement>("[data-ti]");
     const topEdge = scrollerRect.top + 1;
     const bottomEdge = scrollerRect.bottom - 1;
-    const inspect = (el: HTMLElement): { kind: "item" | "group"; index: number; offsetTop: number; boundary: boolean } | null => {
+    type BoxHit = {
+      kind: "item" | "group";
+      index: number;
+      rect: { top: number; bottom: number; height: number };
+      offsetTop: number;
+      boundary: boolean;
+    };
+    const boxAt = (i: number): BoxHit | null => {
+      const el = candidates[i]!;
       const rect = el.getBoundingClientRect();
-      if (rect.height <= 0) return null;
-      if (rect.bottom <= topEdge || rect.top >= bottomEdge) return null;
-      const ti = el.getAttribute("data-ti");
-      if (ti !== null) {
-        const index = Number(ti);
+      if (rect.height > 0) {
+        const index = Number(el.getAttribute("data-ti"));
         if (!Number.isInteger(index)) return null;
         return {
           kind: "item",
           index,
+          rect,
           offsetTop: rect.top - scrollerRect.top,
           boundary: edge === "top" ? index <= bounds.startIndex : index >= bounds.endIndex - 1,
         };
       }
-      const group = el.getAttribute("data-ti-group");
-      if (group !== null) {
-        const index = Number(group);
-        if (!Number.isInteger(index)) return null;
-        return {
-          kind: "group",
-          index,
-          offsetTop: rect.top - scrollerRect.top,
-          boundary: edge === "top" ? index <= bounds.startIndex : index >= bounds.endIndex - 1,
-        };
+      const group = el.closest<HTMLElement>("[data-ti-group]");
+      if (group) {
+        const gRect = group.getBoundingClientRect();
+        if (gRect.height > 0) {
+          const gIdx = Number(group.getAttribute("data-ti-group"));
+          if (!Number.isInteger(gIdx)) return null;
+          return {
+            kind: "group",
+            index: gIdx,
+            rect: gRect,
+            offsetTop: gRect.top - scrollerRect.top,
+            boundary: edge === "top" ? gIdx <= bounds.startIndex : gIdx >= bounds.endIndex - 1,
+          };
+        }
       }
       return null;
     };
+
     if (edge === "top") {
-      for (let i = 0; i < candidates.length; i++) {
-        const hit = inspect(candidates[i]!);
-        if (!hit) continue;
-        if (!fallback) fallback = hit;
-        if (!hit.boundary) {
-          chosen = hit;
-          break;
+      let lo = 0;
+      let hi = candidates.length - 1;
+      let hitPos = -1;
+      let hitBox: BoxHit | null = null;
+      while (lo <= hi) {
+        const mid = (lo + hi) >>> 1;
+        let probe = mid;
+        let box: BoxHit | null = null;
+        while (probe <= hi) {
+          box = boxAt(probe);
+          if (box !== null) break;
+          probe++;
+        }
+        if (box === null) {
+          hi = mid - 1;
+        } else if (box.rect.bottom <= topEdge) {
+          lo = probe + 1;
+        } else {
+          hitPos = probe;
+          hitBox = box;
+          hi = mid - 1;
+        }
+      }
+      if (hitBox && hitBox.rect.top < bottomEdge) {
+        fallback = hitBox;
+        if (!hitBox.boundary) {
+          chosen = hitBox;
+        } else {
+          // Prefer the next visible non-boundary row (bounded peek) so a boundary
+          // step-group merge cannot shift the anchor key.
+          for (let j = hitPos + 1; j < candidates.length && j <= hitPos + 16; j++) {
+            const next = boxAt(j);
+            if (!next) continue;
+            if (next.rect.top >= bottomEdge) break;
+            if (!next.boundary) {
+              chosen = next;
+              break;
+            }
+          }
         }
       }
     } else {
-      for (let i = candidates.length - 1; i >= 0; i--) {
-        const hit = inspect(candidates[i]!);
-        if (!hit) continue;
-        if (!fallback) fallback = hit;
-        if (!hit.boundary) {
-          chosen = hit;
-          break;
+      let lo = 0;
+      let hi = candidates.length - 1;
+      let hitPos = -1;
+      let hitBox: BoxHit | null = null;
+      while (lo <= hi) {
+        const mid = (lo + hi) >>> 1;
+        let probe = mid;
+        let box: BoxHit | null = null;
+        while (probe >= lo) {
+          box = boxAt(probe);
+          if (box !== null) break;
+          probe--;
+        }
+        if (box === null) {
+          lo = mid + 1;
+        } else if (box.rect.top >= bottomEdge) {
+          hi = probe - 1;
+        } else {
+          hitPos = probe;
+          hitBox = box;
+          lo = mid + 1;
+        }
+      }
+      if (hitBox && hitBox.rect.bottom > topEdge) {
+        fallback = hitBox;
+        if (!hitBox.boundary) {
+          chosen = hitBox;
+        } else {
+          for (let j = hitPos - 1; j >= 0 && j >= hitPos - 16; j--) {
+            const prev = boxAt(j);
+            if (!prev) continue;
+            if (prev.rect.bottom <= topEdge) break;
+            if (!prev.boundary) {
+              chosen = prev;
+              break;
+            }
+          }
         }
       }
     }

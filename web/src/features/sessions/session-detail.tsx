@@ -20,6 +20,7 @@ import {
   type ReactNode,
 } from "react";
 import { useTranslation } from "react-i18next";
+import { useMediaQuery } from "usehooks-ts";
 import { ApiError, errorText } from "@/api/errors";
 import { LiveDot } from "@/components/live-dot";
 import { DiagramRendering, drawsDiagrams, MathRendering } from "@/components/markdown";
@@ -390,11 +391,11 @@ export function SessionDetailInner({
   }, []);
   const prependAnchor = useRef<ViewportAnchor | null>(null);
   const appendAnchor = useRef<ViewportAnchor | null>(null);
-  // Most recent visible row in an unpinned viewport, used both to restore
-  // scroll by anchor on session switch and to anchor-compensate head trims
-  // triggered by tail catchup resyncs or unpinned live streaming.
+  // Most recent visible row in an unpinned viewport, captured lazily (on demand
+  // right before a >800 trim or after scrolling settles) so active scroll frames
+  // perform zero DOM layout scans.
   const lastVisibleAnchor = useRef<ViewportAnchor | null>(null);
-  const readingAnchorIndex = useRef<number | null>(null);
+  const scrollAnchorTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   // Stick to the newest messages until the user scrolls up to read history.
   const stickToBottom = useRef(true);
   // Set when clicking jump-to-bottom from a detached window (`hasMoreAfter`) so
@@ -433,6 +434,19 @@ export function SessionDetailInner({
   // Until this moment, a landing is lined up on a row's start rather than left
   // wherever the height put it. A reader's own scroll ends it early.
   const landingUntil = useRef(0);
+  const isCoarsePointer = useMediaQuery("(pointer: coarse)", { defaultValue: false, initializeWithValue: false });
+
+  // Called by the feed pool ONLY right before an unpinned >800 trim (delta or
+  // tail-catchup reset splice): captures the current visible anchor in O(log N)
+  // so both the head-vs-tail decision and post-commit scroll compensation use
+  // the exact current viewport without scanning during normal scroll events.
+  const readAnchorIndex = useCallback((): number | null => {
+    const el = scrollRef.current;
+    if (!el || !paneVisibleRef.current || el.clientHeight === 0) return null;
+    const vis = captureViewportAnchor(el, rowsRef.current, "top", windowBoundsRef.current);
+    lastVisibleAnchor.current = vis.hasLayout ? vis : null;
+    return vis.hasLayout ? vis.index : null;
+  }, []);
 
   const {
     data,
@@ -454,7 +468,7 @@ export function SessionDetailInner({
     saveScroll,
     getSavedScroll,
     refreshState,
-  } = useSessionFeed(source, id, stickToBottom, readingAnchorIndex);
+  } = useSessionFeed(source, id, stickToBottom, readAnchorIndex);
   const windowHasMoreAfter = data ? windowHasMoreAfterOf(data) : false;
   const windowHasMoreAfterRef = useRef(windowHasMoreAfter);
   windowHasMoreAfterRef.current = windowHasMoreAfter;
@@ -890,7 +904,10 @@ export function SessionDetailInner({
     prependAnchor.current = null;
     appendAnchor.current = null;
     lastVisibleAnchor.current = null;
-    readingAnchorIndex.current = null;
+    if (scrollAnchorTimer.current) {
+      clearTimeout(scrollAnchorTimer.current);
+      scrollAnchorTimer.current = null;
+    }
     pendingJumpToTail.current = false;
     autoLoadedFrom.current = -1;
     unreadCursor.current = NO_UNREAD;
@@ -920,6 +937,10 @@ export function SessionDetailInner({
       landingUntil.current = performance.now() + LANDING_MS;
     }
     return () => {
+      if (scrollAnchorTimer.current) {
+        clearTimeout(scrollAnchorTimer.current);
+        scrollAnchorTimer.current = null;
+      }
       const committed = committedRef.current;
       if (!committed.hasFeed || committed.source !== sessionSource || committed.id !== sessionId) return;
       const anchor = lastVisibleAnchor.current;
@@ -1149,16 +1170,8 @@ export function SessionDetailInner({
     }
     committedRef.current = { source, id, hasFeed: true, startIndex: windowStart, endIndex: windowEnd };
     windowBoundsRef.current = { startIndex: windowStart, endIndex: windowEnd };
-    if (!stickToBottom.current && paneVisibleRef.current && el.clientHeight > 0) {
-      const vis = captureViewportAnchor(el, rowsRef.current, "top", {
-        startIndex: windowStart,
-        endIndex: windowEnd,
-      });
-      lastVisibleAnchor.current = vis.hasLayout ? vis : null;
-      readingAnchorIndex.current = vis.hasLayout ? vis.index : null;
-    } else if (stickToBottom.current) {
+    if (stickToBottom.current) {
       lastVisibleAnchor.current = null;
-      readingAnchorIndex.current = null;
     }
     const box = boxOf(el);
     publishPin(stickToBottom.current, box);
@@ -1221,11 +1234,16 @@ export function SessionDetailInner({
   const findShortcut = IS_MAC ? "⌘F" : "Ctrl+F";
   const windowBoundaryNotice =
     data.hasMoreBefore || windowHasMoreAfter
-      ? t("Showing {{shown}} of {{total}} items — press {{shortcut}} to search the full session", {
-          shown: items.length,
-          total: data.totalItems,
-          shortcut: findShortcut,
-        })
+      ? isCoarsePointer
+        ? t("Showing {{shown}} of {{total}} items — use search for the full session", {
+            shown: items.length,
+            total: data.totalItems,
+          })
+        : t("Showing {{shown}} of {{total}} items — press {{shortcut}} to search the full session", {
+            shown: items.length,
+            total: data.totalItems,
+            shortcut: findShortcut,
+          })
       : null;
   return (
     <div
@@ -1429,13 +1447,22 @@ export function SessionDetailInner({
               : pinAfterScroll(stickToBottom.current, box, lastScrollTop.current);
           lastScrollTop.current = box.scrollTop;
           publishPin(pinned, box);
+          // Never scan row rects on active scroll frames: snapshot the visible
+          // anchor only after scrolling settles (for session-switch restore).
+          if (scrollAnchorTimer.current) {
+            clearTimeout(scrollAnchorTimer.current);
+            scrollAnchorTimer.current = null;
+          }
           if (!pinned) {
-            const vis = captureViewportAnchor(el, rowsRef.current, "top", windowBoundsRef.current);
-            lastVisibleAnchor.current = vis.hasLayout ? vis : null;
-            readingAnchorIndex.current = vis.hasLayout ? vis.index : null;
+            scrollAnchorTimer.current = setTimeout(() => {
+              scrollAnchorTimer.current = null;
+              const cur = scrollRef.current;
+              if (!cur || stickToBottom.current || !paneVisibleRef.current || cur.clientHeight === 0) return;
+              const vis = captureViewportAnchor(cur, rowsRef.current, "top", windowBoundsRef.current);
+              lastVisibleAnchor.current = vis.hasLayout ? vis : null;
+            }, 150);
           } else {
             lastVisibleAnchor.current = null;
-            readingAnchorIndex.current = null;
           }
           // Keep any in-flight bidirectional anchor locked onto the reader's
           // latest scroll position so fast scrolling during a fetch never snaps back.

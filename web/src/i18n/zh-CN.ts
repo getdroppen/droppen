@@ -237,6 +237,7 @@ export const zhCN: Record<string, string> = {
   "retry loading earlier history": "重试加载更早的历史记录",
   "retry loading newer history": "重试加载更新的历史记录",
   "Showing {{shown}} of {{total}} items — press {{shortcut}} to search the full session": "当前仅显示窗口内 {{shown}}/{{total}} 个条目 — 按 {{shortcut}} 搜索全部会话",
+  "Showing {{shown}} of {{total}} items — use search for the full session": "当前仅显示窗口内 {{shown}}/{{total}} 个条目 — 使用搜索查看全部会话",
   "runs on your {{backend}} subscription": "使用你的 {{backend}} 订阅额度",
   "save": "保存",
   "say something…": "说点什么…",
