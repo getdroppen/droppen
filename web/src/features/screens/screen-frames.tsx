@@ -1,5 +1,7 @@
 import { ArrowsClockwiseIcon, XIcon } from "@phosphor-icons/react";
+import { memo, useCallback, useRef } from "react";
 import { useTranslation } from "react-i18next";
+import type { LeafNode, PaneTreeApi } from "@/app/pane-tree";
 import { PaneTreeView } from "@/app/pane-tree-view";
 import { useScreens } from "@/app/screens";
 import { PaneLeafContent } from "@/app/secondary-pane";
@@ -79,6 +81,35 @@ function ScreenSyncNotices({ id }: { id: string }) {
   );
 }
 
+const ScreenFrame = memo(function ScreenFrame({
+  id,
+  active,
+  treeApi,
+}: {
+  id: string;
+  active: boolean;
+  treeApi: PaneTreeApi;
+}) {
+  const treeApiRef = useRef(treeApi);
+  treeApiRef.current = treeApi;
+  const renderLeaf = useCallback(
+    (leaf: LeafNode) => (
+      <PaneLeafContent
+        content={leaf.content}
+        onChange={(content) => treeApiRef.current.setPaneContent(leaf.id, content)}
+        onClose={() => treeApiRef.current.closePane(leaf.id)}
+      />
+    ),
+    [],
+  );
+  return (
+    <div className={cn("absolute inset-0 z-10 flex bg-bg", !active && "hidden")}>
+      <PaneTreeView api={treeApi} active={active} renderLeaf={renderLeaf} />
+      <ScreenSyncNotices id={id} />
+    </div>
+  );
+});
+
 /**
  * Keep-alive layer for screens, rendered over the routed view like AppFrames.
  * A screen's pane tree mounts on first visit and stays mounted (just hidden)
@@ -97,22 +128,7 @@ export function ScreenFrames() {
       {next.map((id) => {
         const treeApi = treeApiFor(id);
         if (!treeApi) return null;
-        return (
-          <div key={id} className={cn("absolute inset-0 z-10 flex bg-bg", id !== activeScreenId && "hidden")}>
-            <PaneTreeView
-              api={treeApi}
-              active={id === activeScreenId}
-              renderLeaf={(leaf) => (
-                <PaneLeafContent
-                  content={leaf.content}
-                  onChange={(content) => treeApi.setPaneContent(leaf.id, content)}
-                  onClose={() => treeApi.closePane(leaf.id)}
-                />
-              )}
-            />
-            <ScreenSyncNotices id={id} />
-          </div>
-        );
+        return <ScreenFrame key={id} id={id} active={id === activeScreenId} treeApi={treeApi} />;
       })}
     </>
   );

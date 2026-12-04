@@ -1,4 +1,5 @@
 import { useCallback, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import { usePaneVisible } from "./pane-visibility";
 
 interface SharedClock {
   listeners: Set<() => void>;
@@ -105,11 +106,16 @@ function snapshotClock(intervalMs: number): number {
  * Returns the millisecond instant to measure against, which is also what makes
  * a component using it testable — pass the value down rather than calling
  * `Date.now()` inside the formatter.
+ *
+ * Hidden keep-alive screens and background browser tabs pause subscriptions
+ * automatically via {@link usePaneVisible} and snap to fresh time when visible
+ * again.
  */
 export function useTicker(intervalMs: number, active = true): number {
+  const visible = usePaneVisible();
   const [mountNow] = useState(() => Date.now());
   const lastNowRef = useRef(mountNow);
-  const valid = active && Number.isFinite(intervalMs) && intervalMs > 0;
+  const valid = active && visible && Number.isFinite(intervalMs) && intervalMs > 0;
   const subscribe = useCallback(
     (onChange: () => void) => (valid ? subscribeClock(intervalMs, onChange) : noopUnsub),
     [intervalMs, valid],

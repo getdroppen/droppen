@@ -2,7 +2,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate, useRouterState } from "@tanstack/react-router";
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import type { components } from "@/api/schema";
-import { useGlobalFeedStore } from "./global-feed";
+import { useFeedConnected, useGlobalFeedStore } from "./global-feed";
 import { namesMachines, paneTreeApi, reducePaneTree, type PaneTreeApi, type PaneTreeState } from "./pane-tree";
 import {
   applyLocalEdit,
@@ -61,12 +61,32 @@ interface ScreensApi {
   removeScreen: (id: string) => void;
 }
 
+interface ScreenActionsApi {
+  dismissConflictNotice: (id: string) => void;
+  dismissMachinesDropped: (id: string) => void;
+  createScreen: () => void;
+  creating: boolean;
+  renameScreen: (id: string, title: string) => Promise<void>;
+  setScreenEmoji: (id: string, emoji: string) => Promise<void>;
+  removeScreen: (id: string) => void;
+  /** Latest active screen's tree API (read on demand by hotkeys without subscribing to drag updates). */
+  getActiveTreeApi: () => PaneTreeApi | null;
+}
+
 const ScreensContext = createContext<ScreensApi | null>(null);
+const ScreensActionsContext = createContext<ScreenActionsApi | null>(null);
 
 export function useScreens(): ScreensApi {
   const apiValue = useContext(ScreensContext);
   if (!apiValue) throw new Error("useScreens outside ScreensProvider");
   return apiValue;
+}
+
+/** Stable screen actions that do not re-render consumers when split layouts change. */
+export function useScreenActions(): ScreenActionsApi {
+  const actions = useContext(ScreensActionsContext);
+  if (!actions) throw new Error("useScreenActions outside ScreensProvider");
+  return actions;
 }
 
 const PERSIST_DELAY_MS = 600;
@@ -92,9 +112,12 @@ export function ScreensProvider({ children }: { children: React.ReactNode }) {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const feed = useGlobalFeedStore();
+  const feedConnected = useFeedConnected();
   const activeScreenId = useRouterState({
     select: (s) => /^\/screens\/([\w-]+)/.exec(s.location.pathname)?.[1] ?? null,
   });
+  const activeScreenIdRef = useRef(activeScreenId);
+  activeScreenIdRef.current = activeScreenId;
 
   const { data: list } = useQuery({
     queryKey: screensKey(machine),
@@ -105,8 +128,8 @@ export function ScreensProvider({ children }: { children: React.ReactNode }) {
       if (!res.data) throw new Error("failed to list screens");
       return res.data;
     },
-    // The fallback: the feed says when something changed, but not while it is down.
-    refetchInterval: 15_000,
+    // The fallback: the feed pushes screen updates while live, so poll only when disconnected.
+    refetchInterval: feedConnected ? false : 15_000,
   });
 
   /**
@@ -372,14 +395,35 @@ export function ScreensProvider({ children }: { children: React.ReactNode }) {
     [commit, engine],
   );
 
-  const treeApiFor = useCallback(
-    (id: string): PaneTreeApi | null => {
-      const state = copy.trees[id];
+  // Cache one PaneTreeApi per (screen id, PaneTreeState, updateTree) so editing
+  // screen A keeps screen B's API identity intact and avoids re-rendering hidden screens.
+  const apiCacheRef = useRef(new Map<string, { state: PaneTreeState; updateTree: typeof updateTree; api: PaneTreeApi }>());
+  useEffect(() => {
+    for (const id of apiCacheRef.current.keys()) {
+      if (!(id in copy.trees)) apiCacheRef.current.delete(id);
+    }
+  }, [copy.trees]);
+  const cachedTreeApi = useCallback(
+    (id: string, state: PaneTreeState | undefined): PaneTreeApi | null => {
       if (!state) return null;
-      return paneTreeApi(state, (action) => updateTree(id, (s) => reducePaneTree(s, action)));
+      const hit = apiCacheRef.current.get(id);
+      if (hit && hit.state === state && hit.updateTree === updateTree) return hit.api;
+      const next = paneTreeApi(state, (action) => updateTree(id, (s) => reducePaneTree(s, action)));
+      apiCacheRef.current.set(id, { state, updateTree, api: next });
+      return next;
     },
-    [copy.trees, updateTree],
+    [updateTree],
   );
+
+  const treeApiFor = useCallback(
+    (id: string): PaneTreeApi | null => cachedTreeApi(id, copy.trees[id]),
+    [copy.trees, cachedTreeApi],
+  );
+
+  const getActiveTreeApi = useCallback((): PaneTreeApi | null => {
+    const id = activeScreenIdRef.current;
+    return id ? cachedTreeApi(id, copyRef.current.trees[id]) : null;
+  }, [cachedTreeApi]);
 
   const isScreenUnsaved = useCallback((id: string) => isUnsaved(copy.syncs[id]), [copy.syncs]);
   const screenSaveError = useCallback((id: string) => saveError(copy.syncs[id]), [copy.syncs]);
@@ -420,12 +464,16 @@ export function ScreensProvider({ children }: { children: React.ReactNode }) {
     },
   });
 
+  const createPendingRef = useRef(create.isPending);
+  createPendingRef.current = create.isPending;
+  const createMutate = create.mutate;
+  const removeMutate = remove.mutate;
   const createScreen = useCallback(() => {
-    if (!create.isPending) create.mutate();
-  }, [create]);
+    if (!createPendingRef.current) createMutate();
+  }, [createMutate]);
   const renameScreen = useCallback((id: string, title: string) => engine.writeMetadata(id, { title }), [engine]);
   const setScreenEmoji = useCallback((id: string, emoji: string) => engine.writeMetadata(id, { emoji }), [engine]);
-  const removeScreen = useCallback((id: string) => remove.mutate(id), [remove]);
+  const removeScreen = useCallback((id: string) => removeMutate(id), [removeMutate]);
 
   const screens = list?.screens;
   const value = useMemo<ScreensApi>(
@@ -463,5 +511,32 @@ export function ScreensProvider({ children }: { children: React.ReactNode }) {
     ],
   );
 
-  return <ScreensContext.Provider value={value}>{children}</ScreensContext.Provider>;
+  const actions = useMemo<ScreenActionsApi>(
+    () => ({
+      dismissConflictNotice,
+      dismissMachinesDropped,
+      createScreen,
+      creating: create.isPending,
+      renameScreen,
+      setScreenEmoji,
+      removeScreen,
+      getActiveTreeApi,
+    }),
+    [
+      dismissConflictNotice,
+      dismissMachinesDropped,
+      createScreen,
+      create.isPending,
+      renameScreen,
+      setScreenEmoji,
+      removeScreen,
+      getActiveTreeApi,
+    ],
+  );
+
+  return (
+    <ScreensActionsContext.Provider value={actions}>
+      <ScreensContext.Provider value={value}>{children}</ScreensContext.Provider>
+    </ScreensActionsContext.Provider>
+  );
 }

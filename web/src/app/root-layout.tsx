@@ -13,7 +13,7 @@ import {
   TreeViewIcon,
   XIcon,
 } from "@phosphor-icons/react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useMediaQuery } from "usehooks-ts";
 import type { components } from "@/api/schema";
 import {
@@ -46,9 +46,10 @@ import { isCloud } from "@/lib/hub/config";
 import { cloudParts } from "./cloud-parts";
 import { GlobalFeedProvider, useGlobalFeedSelector, useMachineFeedSelector, type GlobalFeedState } from "./global-feed";
 import { MachineLink, useRouteMachine, useRouterCaughtUp, useSectionPath } from "./machine-route";
-import { PanesProvider, usePanes } from "./panes";
+import { PanesProvider, usePanes, type LeafNode } from "./panes";
 import { PaneTreeView, RoutedViewBoundary } from "./pane-tree-view";
-import { ScreensProvider, useScreens } from "./screens";
+import { PaneVisibilityProvider } from "@/lib/pane-visibility";
+import { ScreensProvider, useScreenActions } from "./screens";
 import { PaneLeafContent } from "./secondary-pane";
 import { VersionBanner } from "./version-banner";
 import { DesktopUpdate } from "./desktop-update";
@@ -173,7 +174,7 @@ function RailNew({ routeMachine }: { routeMachine: MachineKey }) {
   const { t } = useTranslation();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
-  const { createScreen, creating } = useScreens();
+  const { createScreen, creating } = useScreenActions();
   const openNewSession = useOpenNewSession(routeMachine);
   const newSessionKeys = useNewSessionShortcut();
 
@@ -262,7 +263,7 @@ function RailNew({ routeMachine }: { routeMachine: MachineKey }) {
  * own under the bar — never over a pane — that the rail's 「+」 also opens.
  */
 function SideBySideTipBar() {
-  const { createScreen } = useScreens();
+  const { createScreen } = useScreenActions();
   const SideBySideTip = cloudParts()?.SideBySideTip;
   return SideBySideTip ? <SideBySideTip onScreen={createScreen} /> : null;
 }
@@ -275,7 +276,7 @@ function PrefsSync() {
   const { data: prefs } = useQuery({
     queryKey: mq(machine, "prefs"),
     queryFn: async () => (await api.GET("/api/prefs")).data,
-    staleTime: 30_000,
+    staleTime: 5 * 60_000,
   });
   useEffect(() => {
     if (!prefs) return;
@@ -334,13 +335,25 @@ function UnreadTitle() {
   return <UnreadSignals unread={unreadAcross(lists)} />;
 }
 
+/** Whether a keep-alive screen or app iframe overlays the routed main outlet. */
+export function isMainOutletCovered(pathname: string): boolean {
+  return /^\/(?:screens|apps)\/[\w-]+/.test(pathname);
+}
+
 /** The routed view plus the keep-alive app iframes and screens layered over it. */
 function MainOutlet() {
+  // When an app iframe or persistent screen overlays the routed view, mark the
+  // underlying route hidden so backgrounded transcripts pause timers and renders.
+  const overlayActive = useRouterState({
+    select: (s) => isMainOutletCovered(s.location.pathname),
+  });
   return (
     <div className="relative flex min-h-0 min-w-0 flex-1 overflow-hidden">
-      <RoutedViewBoundary>
-        <Outlet />
-      </RoutedViewBoundary>
+      <PaneVisibilityProvider visible={!overlayActive}>
+        <RoutedViewBoundary>
+          <Outlet />
+        </RoutedViewBoundary>
+      </PaneVisibilityProvider>
       <AppFrames />
       <ScreenFrames />
     </div>
@@ -354,26 +367,44 @@ function MainOutlet() {
  */
 function PaneHotkeys() {
   const panes = usePanes();
-  const { activeScreenId, treeApiFor } = useScreens();
+  const panesRef = useRef(panes);
+  panesRef.current = panes;
+  const { getActiveTreeApi } = useScreenActions();
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "d") {
         e.preventDefault();
-        const screenApi = activeScreenId ? treeApiFor(activeScreenId) : null;
-        (screenApi ?? panes).splitFocused(e.shiftKey ? "column" : "row");
+        const screenApi = getActiveTreeApi();
+        (screenApi ?? panesRef.current).splitFocused(e.shiftKey ? "column" : "row");
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [panes, activeScreenId, treeApiFor]);
+  }, [getActiveTreeApi]);
   return null;
 }
 
 function PaneArea() {
   const panes = usePanes();
+  const panesRef = useRef(panes);
+  panesRef.current = panes;
   const desktop = useMediaQuery("(min-width: 768px)");
   // The routed view's device: what a pane beside it picks from until told otherwise.
   const routeMachine = useRouteMachine();
+  const renderLeaf = useCallback(
+    (leaf: LeafNode) =>
+      leaf.content.kind === "main" ? (
+        <MainOutlet />
+      ) : (
+        <PaneLeafContent
+          content={leaf.content}
+          onChange={(content) => panesRef.current.setPaneContent(leaf.id, content)}
+          onClose={() => panesRef.current.closePane(leaf.id)}
+          defaultMachine={routeMachine}
+        />
+      ),
+    [routeMachine],
+  );
   // Splitting is a desktop feature: phones always render the routed view alone.
   if (!desktop) {
     return (
@@ -382,24 +413,7 @@ function PaneArea() {
       </div>
     );
   }
-  return (
-    <PaneTreeView
-      api={panes}
-      mainMachine={routeMachine}
-      renderLeaf={(leaf) =>
-        leaf.content.kind === "main" ? (
-          <MainOutlet />
-        ) : (
-          <PaneLeafContent
-            content={leaf.content}
-            onChange={(content) => panes.setPaneContent(leaf.id, content)}
-            onClose={() => panes.closePane(leaf.id)}
-            defaultMachine={routeMachine}
-          />
-        )
-      }
-    />
-  );
+  return <PaneTreeView api={panes} mainMachine={routeMachine} renderLeaf={renderLeaf} />;
 }
 
 export function RootLayout() {

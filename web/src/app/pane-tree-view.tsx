@@ -1,10 +1,11 @@
-import { Component, createContext, useCallback, useContext, useMemo, useState, type ErrorInfo, type ReactNode } from "react";
+import { Component, createContext, memo, useCallback, useContext, useMemo, useRef, useState, type ErrorInfo, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { useRouterState } from "@tanstack/react-router";
 import type { components } from "@/api/schema";
 import { paneAttention } from "@/features/sessions/session-attention";
 import { feedRow, useMachineFeedSelector, type GlobalFeedState } from "./global-feed";
 import { PaneBadgeContext, PaneFrame, PaneSeatContext, usePaneSeat, type PaneSeat } from "./pane-seat";
+import { PaneVisibilityProvider } from "@/lib/pane-visibility";
 import { RegMark } from "@/components/reg-mark";
 import { useHomeMachine, useOpenMachines } from "@/lib/machines/context";
 import { isOpen } from "@/lib/machines/registry";
@@ -24,7 +25,13 @@ export function usePaneTreeMixed(): boolean {
 
 type SessionSummary = components["schemas"]["SessionSummary"];
 
-function SplitDivider({ split, api }: { split: SplitNode; api: PaneTreeApi }) {
+function SplitDivider({
+  split,
+  onResize,
+}: {
+  split: SplitNode;
+  onResize: (splitId: string, ratio: number) => void;
+}) {
   const direction = split.direction;
   return (
     <div
@@ -43,7 +50,7 @@ function SplitDivider({ split, api }: { split: SplitNode; api: PaneTreeApi }) {
         }
         const onMove = (ev: PointerEvent) => {
           const pos = direction === "row" ? ev.clientX : ev.clientY;
-          if (total > 0) api.resizeSplit(split.id, (pos - origin) / total);
+          if (total > 0) onResize(split.id, (pos - origin) / total);
         };
         const onUp = () => {
           target.removeEventListener("pointermove", onMove);
@@ -106,22 +113,29 @@ function usePaneSessionRow(content: PaneContent): SessionSummary | undefined {
   return useMachineFeedSelector(machine, select);
 }
 
-function PaneLeaf({
+const PaneLeaf = memo(function PaneLeaf({
   leaf,
-  api,
+  focused,
+  hasSplit,
+  onFocus,
+  onResetLeaf,
+  onCloseLeaf,
   renderLeaf,
   active,
 }: {
   leaf: LeafNode;
-  api: PaneTreeApi;
+  focused: boolean;
+  hasSplit: boolean;
+  onFocus: (id: string) => void;
+  onResetLeaf: (id: string) => void;
+  onCloseLeaf: (id: string) => void;
   renderLeaf: (leaf: LeafNode) => React.ReactNode;
   active: boolean;
 }) {
-  const focused = api.hasSplit && api.focusedId === leaf.id;
   // Being read needs all three: this tree is showing, this pane has the focus
   // (an unsplit one always does), and so does every pane it is nested in.
   const parent = usePaneSeat();
-  const attentive = active && (!api.hasSplit || focused) && (parent?.attentive ?? true);
+  const attentive = active && (!hasSplit || focused) && (parent?.attentive ?? true);
   const [atBottom, setAtBottom] = useState(true);
   const seat = useMemo<PaneSeat>(() => ({ attentive, reportAtBottom: setAtBottom }), [attentive]);
   const row = usePaneSessionRow(leaf.content);
@@ -130,10 +144,13 @@ function PaneLeaf({
   // re-renders whenever its session's row moves, and the transcript inside it
   // must not re-render with it.
   const content = useMemo(() => renderLeaf(leaf), [renderLeaf, leaf]);
+  const handleFocus = useCallback(() => onFocus(leaf.id), [onFocus, leaf.id]);
+  const handleReset = useCallback(() => onResetLeaf(leaf.id), [onResetLeaf, leaf.id]);
+  const handleClose = useCallback(() => onCloseLeaf(leaf.id), [onCloseLeaf, leaf.id]);
   return (
     <div
-      onPointerDownCapture={() => api.setFocused(leaf.id)}
-      onFocusCapture={() => api.setFocused(leaf.id)}
+      onPointerDownCapture={handleFocus}
+      onFocusCapture={handleFocus}
       data-pane-id={leaf.id}
       className="relative flex min-h-0 min-w-0 flex-1 overflow-hidden"
     >
@@ -147,8 +164,8 @@ function PaneLeaf({
           ) : (
             <PaneErrorBoundary
               resetKey={leaf.content}
-              onReset={() => api.setPaneContent(leaf.id, { kind: "picker" })}
-              onClose={() => api.closePane(leaf.id)}
+              onReset={handleReset}
+              onClose={handleClose}
             >
               {content}
             </PaneErrorBoundary>
@@ -158,7 +175,7 @@ function PaneLeaf({
       <PaneFrame state={pane.state} focused={focused} />
     </div>
   );
-}
+});
 
 /** What a pane shows instead of content that failed to draw. */
 function PaneFailed({ error, onReset, onClose }: { error: unknown; onReset: (() => void) | null; onClose: (() => void) | null }) {
@@ -239,38 +256,82 @@ export function RoutedViewBoundary({ children }: { children: ReactNode }) {
   );
 }
 
-function PaneTreeNode({
+const PaneTreeNode = memo(function PaneTreeNode({
   node,
-  api,
+  focusedId,
+  hasSplit,
+  onFocus,
+  onResetLeaf,
+  onCloseLeaf,
+  onResize,
   renderLeaf,
   active,
 }: {
   node: PaneNode;
-  api: PaneTreeApi;
+  focusedId: string;
+  hasSplit: boolean;
+  onFocus: (id: string) => void;
+  onResetLeaf: (id: string) => void;
+  onCloseLeaf: (id: string) => void;
+  onResize: (splitId: string, ratio: number) => void;
   renderLeaf: (leaf: LeafNode) => React.ReactNode;
   active: boolean;
 }) {
-  if (node.type === "leaf") return <PaneLeaf leaf={node} api={api} renderLeaf={renderLeaf} active={active} />;
+  if (node.type === "leaf") {
+    return (
+      <PaneLeaf
+        leaf={node}
+        focused={hasSplit && focusedId === node.id}
+        hasSplit={hasSplit}
+        onFocus={onFocus}
+        onResetLeaf={onResetLeaf}
+        onCloseLeaf={onCloseLeaf}
+        renderLeaf={renderLeaf}
+        active={active}
+      />
+    );
+  }
   const pct = node.ratio * 100;
   return (
     <div className={`relative flex min-h-0 min-w-0 flex-1 ${node.direction === "column" ? "flex-col" : ""}`}>
       <SplitMarks node={node} />
       <div className="flex min-h-0 min-w-0 overflow-hidden" style={{ flex: `1 1 ${pct}%` }}>
-        <PaneTreeNode node={node.children[0]} api={api} renderLeaf={renderLeaf} active={active} />
+        <PaneTreeNode
+          node={node.children[0]}
+          focusedId={focusedId}
+          hasSplit={hasSplit}
+          onFocus={onFocus}
+          onResetLeaf={onResetLeaf}
+          onCloseLeaf={onCloseLeaf}
+          onResize={onResize}
+          renderLeaf={renderLeaf}
+          active={active}
+        />
       </div>
-      <SplitDivider split={node} api={api} />
+      <SplitDivider split={node} onResize={onResize} />
       <div className="flex min-h-0 min-w-0 overflow-hidden" style={{ flex: `1 1 ${100 - pct}%` }}>
-        <PaneTreeNode node={node.children[1]} api={api} renderLeaf={renderLeaf} active={active} />
+        <PaneTreeNode
+          node={node.children[1]}
+          focusedId={focusedId}
+          hasSplit={hasSplit}
+          onFocus={onFocus}
+          onResetLeaf={onResetLeaf}
+          onCloseLeaf={onCloseLeaf}
+          onResize={onResize}
+          renderLeaf={renderLeaf}
+          active={active}
+        />
       </div>
     </div>
   );
-}
+});
 
 /**
  * Renders a pane tree; the caller decides what a leaf's content looks like.
  *
  * `active` is false for a tree that is mounted but not on screen — a screen
- * kept alive behind another route — so nothing in it counts as being read.
+ * kept alive behind another route — so nothing in it counts as being read,
+ * and hidden panes pause timers and websocket-driven renders until shown again.
  */
 export function PaneTreeView({
   api,
@@ -293,9 +354,27 @@ export function PaneTreeView({
     // `open`: re-counted as devices come and go.
     [api.root, home, mainMachine, open],
   );
+  const apiRef = useRef(api);
+  apiRef.current = api;
+  const onFocus = useCallback((id: string) => apiRef.current.setFocused(id), []);
+  const onResetLeaf = useCallback((id: string) => apiRef.current.setPaneContent(id, { kind: "picker" }), []);
+  const onCloseLeaf = useCallback((id: string) => apiRef.current.closePane(id), []);
+  const onResize = useCallback((splitId: string, ratio: number) => apiRef.current.resizeSplit(splitId, ratio), []);
   return (
-    <PaneTreeMixedContext.Provider value={mixed}>
-      <PaneTreeNode node={api.root} api={api} renderLeaf={renderLeaf} active={active} />
-    </PaneTreeMixedContext.Provider>
+    <PaneVisibilityProvider visible={active}>
+      <PaneTreeMixedContext.Provider value={mixed}>
+        <PaneTreeNode
+          node={api.root}
+          focusedId={api.focusedId}
+          hasSplit={api.hasSplit}
+          onFocus={onFocus}
+          onResetLeaf={onResetLeaf}
+          onCloseLeaf={onCloseLeaf}
+          onResize={onResize}
+          renderLeaf={renderLeaf}
+          active={active}
+        />
+      </PaneTreeMixedContext.Provider>
+    </PaneVisibilityProvider>
   );
 }

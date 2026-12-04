@@ -2,6 +2,7 @@ import { XIcon } from "@phosphor-icons/react";
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useInterval } from "usehooks-ts";
+import { usePaneVisible } from "@/lib/pane-visibility";
 import {
   countdownTick,
   ROTATION_NOTICE_SECONDS,
@@ -81,10 +82,11 @@ export function RotationNotice({
     }
   };
 
+  const paneVisible = usePaneVisible();
   useInterval(() => {
     const visible = document.visibilityState === "visible";
     setCount((c) => (c.for === showing ? { ...c, left: countdownTick(c.left, { visible, held: false }) } : c));
-  }, showing !== null && !held ? 1000 : null);
+  }, showing !== null && !held && paneVisible ? 1000 : null);
 
   const expired = showing !== null && left === 0;
   useEffect(() => {

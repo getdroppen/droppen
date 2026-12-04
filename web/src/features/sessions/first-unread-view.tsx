@@ -20,9 +20,11 @@ import {
 } from "./first-unread";
 import type { TranscriptWindow } from "./session-feed-state";
 import type { JumpOutcome } from "./session-search-view";
+import { useGlobalFeedStore } from "@/app/global-feed";
 import { useApi, useMachine } from "@/lib/machines/context";
 import { sessionKey } from "@/lib/machines/key";
 import { isSessionSource } from "./new-session-flow";
+import { unreadCountOf } from "./session-attention";
 
 /** How long "could not get there" stays up. */
 const FAILED_MS = 3000;
@@ -64,6 +66,7 @@ export function useFirstUnread(input: {
 }): FirstUnreadJump {
   const api = useApi();
   const machine = useMachine();
+  const feedStore = useGlobalFeedStore();
   const { source, id, scrollRef, rowsRef, jumpToItem, cancelJump } = input;
   const [state, dispatch] = useReducer(firstUnreadReducer, FIRST_UNREAD_IDLE);
   const seq = useRef(0);
@@ -92,6 +95,27 @@ export function useFirstUnread(input: {
     (previousReadAt: string | null) => {
       if (!isSessionSource(source)) return;
       request.current?.abort();
+      // When the live feed is connected and both the server's raw row and the
+      // returned `previousReadAt` mark agree there is nothing newer to jump to,
+      // skip the extra `GET .../first-unread` round-trip.
+      if (previousReadAt !== null && feedStore.getSnapshot().connected) {
+        const rawRow = feedStore.rawSessionRow({ machine, source, id });
+        const prevMs = Date.parse(previousReadAt);
+        const updatedMs = rawRow?.updatedAt ? Date.parse(rawRow.updatedAt) : Number.NaN;
+        if (
+          rawRow &&
+          unreadCountOf(rawRow) === 0 &&
+          !Number.isNaN(prevMs) &&
+          !Number.isNaN(updatedMs) &&
+          updatedMs <= prevMs
+        ) {
+          const at = ++seq.current;
+          request.current = null;
+          dispatch({ type: "arrived", seq: at });
+          dispatch({ type: "located", seq: at, target: null });
+          return;
+        }
+      }
       const controller = new AbortController();
       request.current = controller;
       const at = ++seq.current;
@@ -108,7 +132,7 @@ export function useFirstUnread(input: {
         })
         .then((res) => settle(res.data), () => settle());
     },
-    [api, source, id],
+    [api, feedStore, machine, source, id],
   );
 
   const view = firstUnreadView(state);

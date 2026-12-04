@@ -7,7 +7,7 @@
  * droppen.app's shell (`hub-shell.ts`, `hubShell()`), `null` in local mode,
  * which is how the cloud components render nothing there.
  */
-import { useMemo, useSyncExternalStore } from "react";
+import { useCallback, useMemo, useSyncExternalStore } from "react";
 import { type AgentKeyState, agentKeyState, onAgentKeyState } from "@/lib/hub/deliver";
 import type { CloudAccount } from "@/lib/hub/account";
 import type { HubLink, LinkState, PresenceState } from "@/lib/hub/link";
@@ -30,11 +30,23 @@ export function useShellCopies(): (machine: MachineKey) => MachineMirror | null 
   return useMemo(() => (machine: MachineKey) => shell?.machine(machine)?.mirror ?? null, [shell]);
 }
 
+const noopUnsubscribe = () => undefined;
+const returnFalse = () => false;
+const returnZero = () => 0;
+const returnNull = () => null;
+const returnUndefined = () => undefined;
+const returnNoProgress = () => NO_PROGRESS;
+
 export function usePresence(link: HubLink | null | undefined, machine: string | null | undefined): PresenceState | null {
-  return useSyncExternalStore(
-    (notify) => (link ? link.onPresence(notify) : () => undefined),
-    () => (link && machine ? (link.presence.get(machine)?.state ?? null) : null),
+  const subscribe = useCallback(
+    (notify: () => void) => (link ? link.onPresence(notify) : noopUnsubscribe),
+    [link],
   );
+  const getSnapshot = useCallback(
+    () => (link && machine ? (link.presence.get(machine)?.state ?? null) : null),
+    [link, machine],
+  );
+  return useSyncExternalStore(subscribe, getSnapshot);
 }
 
 /**
@@ -44,60 +56,71 @@ export function usePresence(link: HubLink | null | undefined, machine: string | 
  */
 export function useMachinePresence(link: HubLink | null | undefined, relays: RelayPool | null | undefined, machine: string | null | undefined): PresenceState | null {
   const hub = usePresence(link, machine);
-  const onRelay = useSyncExternalStore(
-    (notify) => (relays ? relays.onChange(notify) : () => undefined),
-    () => (relays && machine ? relays.online(machine) : false),
-    () => false,
+  const subscribe = useCallback(
+    (notify: () => void) => (relays ? relays.onChange(notify) : noopUnsubscribe),
+    [relays],
   );
+  const getSnapshot = useCallback(
+    () => (relays && machine ? relays.online(machine) : false),
+    [relays, machine],
+  );
+  const onRelay = useSyncExternalStore(subscribe, getSnapshot, returnFalse);
   return onRelay ? "online" : hub;
 }
 
 /** Re-render when the relay pool changes (its list, round trips, connections, the manual choice). */
 export function useRelayPool(relays: RelayPool | null | undefined): number {
-  return useSyncExternalStore(
-    (notify) => (relays ? relays.onChange(notify) : () => undefined),
-    () => relays?.version ?? 0,
-    () => 0,
+  const subscribe = useCallback(
+    (notify: () => void) => (relays ? relays.onChange(notify) : noopUnsubscribe),
+    [relays],
   );
+  const getSnapshot = useCallback(() => relays?.version ?? 0, [relays]);
+  return useSyncExternalStore(subscribe, getSnapshot, returnZero);
 }
 
+let version = 0;
+const getPresenceVersion = () => version;
+
 export function usePresenceVersion(link: HubLink | null | undefined): number {
-  return useSyncExternalStore(
-    (notify) => {
-      if (!link) return () => undefined;
-      const a = link.onPresence(() => {
+  const subscribe = useCallback(
+    (notify: () => void) => {
+      if (!link) return noopUnsubscribe;
+      return link.onPresence(() => {
         version++;
         notify();
       });
-      return a;
     },
-    () => version,
-    () => version,
+    [link],
   );
+  return useSyncExternalStore(subscribe, getPresenceVersion, getPresenceVersion);
 }
-let version = 0;
 
 export function useLinkState(link: HubLink | null | undefined): LinkState {
-  return useSyncExternalStore(
-    (notify) => (link ? link.onState(notify) : () => undefined),
-    () => link?.state ?? "closed",
+  const subscribe = useCallback(
+    (notify: () => void) => (link ? link.onState(notify) : noopUnsubscribe),
+    [link],
   );
+  const getSnapshot = useCallback((): LinkState => link?.state ?? "closed", [link]);
+  return useSyncExternalStore(subscribe, getSnapshot);
 }
 
 export function useChannelStatus(channel: MachineChannel | null | undefined): MachineStatus {
-  return useSyncExternalStore(
-    (notify) => (channel ? channel.onStatus(notify) : () => undefined),
-    () => channel?.status ?? "idle",
+  const subscribe = useCallback(
+    (notify: () => void) => (channel ? channel.onStatus(notify) : noopUnsubscribe),
+    [channel],
   );
+  const getSnapshot = useCallback((): MachineStatus => channel?.status ?? "idle", [channel]);
+  return useSyncExternalStore(subscribe, getSnapshot);
 }
 
 /** What the channel being opened waits on now (`MachineChannel.step`). */
 export function useChannelStep(channel: MachineChannel | null | undefined): ConnectStep | null {
-  return useSyncExternalStore(
-    (notify) => (channel ? channel.onStep(notify) : () => undefined),
-    () => channel?.step ?? null,
-    () => null,
+  const subscribe = useCallback(
+    (notify: () => void) => (channel ? channel.onStep(notify) : noopUnsubscribe),
+    [channel],
   );
+  const getSnapshot = useCallback(() => channel?.step ?? null, [channel]);
+  return useSyncExternalStore(subscribe, getSnapshot, returnNull);
 }
 
 /**
@@ -106,16 +129,17 @@ export function useChannelStep(channel: MachineChannel | null | undefined): Conn
  * otherwise. It changes when a backoff starts or ends, not as it runs down.
  */
 export function useRetryAt(source: { readonly retryAt: number | null; onRetry(fn: () => void): () => void } | null | undefined): number | null {
-  return useSyncExternalStore(
-    (notify) => (source ? source.onRetry(notify) : () => undefined),
-    () => source?.retryAt ?? null,
-    () => null,
+  const subscribe = useCallback(
+    (notify: () => void) => (source ? source.onRetry(notify) : noopUnsubscribe),
+    [source],
   );
+  const getSnapshot = useCallback(() => source?.retryAt ?? null, [source]);
+  return useSyncExternalStore(subscribe, getSnapshot, returnNull);
 }
 
 /** This device's "hub only" setting (no direct paths). */
 export function useHubOnly(): boolean {
-  return useSyncExternalStore(onHubOnly, hubOnly, () => false);
+  return useSyncExternalStore(onHubOnly, hubOnly, returnFalse);
 }
 
 export interface CopyView {
@@ -127,30 +151,40 @@ export interface CopyView {
 }
 
 const NO_COPY: CopyView = { loaded: false, hasCopy: false, freshestMs: null };
-let copyView: { mirror: MachineMirror | null; view: CopyView } = { mirror: null, view: NO_COPY };
+const copyViews = new WeakMap<MachineMirror, CopyView>();
 
 function viewOf(mirror: MachineMirror | null | undefined): CopyView {
   if (!mirror) return NO_COPY;
   const next = { loaded: mirror.loaded, hasCopy: mirror.hasCopy, freshestMs: mirror.freshestMs };
-  const held = copyView.mirror === mirror ? copyView.view : null;
+  const held = copyViews.get(mirror);
   if (held && held.loaded === next.loaded && held.hasCopy === next.hasCopy && held.freshestMs === next.freshestMs) return held;
-  copyView = { mirror, view: next };
+  copyViews.set(mirror, next);
   return next;
 }
 
 /** The offline copy's state, for the notice that says how old it is. */
 export function useCopyView(mirror: MachineMirror | null | undefined): CopyView {
-  return useSyncExternalStore(
-    (notify) => {
-      if (!mirror) return () => undefined;
+  const subscribe = useCallback(
+    (notify: () => void) => {
+      if (!mirror) return noopUnsubscribe;
+      let active = true;
       const off = mirror.onChange((change) => {
         if (change.kind === "index") notify();
       });
-      void mirror.whenLoaded().then(notify);
-      return off;
+      if (!mirror.loaded) {
+        void mirror.whenLoaded().then(() => {
+          if (active) notify();
+        });
+      }
+      return () => {
+        active = false;
+        off();
+      };
     },
-    () => viewOf(mirror),
+    [mirror],
   );
+  const getSnapshot = useCallback(() => viewOf(mirror), [mirror]);
+  return useSyncExternalStore(subscribe, getSnapshot);
 }
 
 /** A machine's copy source, as the catch-up is read from it (`HubCopySource` is one: `HubMachine.source`). */
@@ -177,44 +211,50 @@ function progressOf(source: CatchUpSource | null | undefined): StreamProgress {
  * (`HubMachine.source`), so the counts are that machine's.
  */
 export function useCatchUp(source: CatchUpSource | null | undefined): StreamProgress {
-  return useSyncExternalStore(
-    (notify) => (source ? source.onProgress(notify) : () => undefined),
-    () => progressOf(source),
-    () => NO_PROGRESS,
+  const subscribe = useCallback(
+    (notify: () => void) => (source ? source.onProgress(notify) : noopUnsubscribe),
+    [source],
   );
+  const getSnapshot = useCallback(() => progressOf(source), [source]);
+  return useSyncExternalStore(subscribe, getSnapshot, returnNoProgress);
 }
 
 /** Whether anything of the machine's copy is being caught up on (`isCatchingUp`): re-renders only when that flips, not on every page. */
 export function useCatchingUp(source: CatchUpSource | null | undefined): boolean {
-  return useSyncExternalStore(
-    (notify) => (source ? source.onProgress(notify) : () => undefined),
-    () => (source ? isCatchingUp(source.progress) : false),
-    () => false,
+  const subscribe = useCallback(
+    (notify: () => void) => (source ? source.onProgress(notify) : noopUnsubscribe),
+    [source],
   );
+  const getSnapshot = useCallback(() => (source ? isCatchingUp(source.progress) : false), [source]);
+  return useSyncExternalStore(subscribe, getSnapshot, returnFalse);
 }
 
 /** What the last check on this page said about `machine`'s agent and its key (`undefined`: not checked). */
 export function useAgentKeyState(machine: string | null | undefined): AgentKeyState | undefined {
-  return useSyncExternalStore(
-    (notify) => onAgentKeyState(notify),
+  const getSnapshot = useCallback(
     () => (machine ? agentKeyState(machine) : undefined),
-    () => undefined,
+    [machine],
   );
+  return useSyncExternalStore(onAgentKeyState, getSnapshot, returnUndefined);
 }
 
 const versions = new WeakMap<CloudAccount, number>();
 
 /** Re-render when the account's chain or keys change. */
 export function useAccountVersion(account: CloudAccount | null | undefined): number {
-  return useSyncExternalStore(
-    (notify) =>
+  const subscribe = useCallback(
+    (notify: () => void) =>
       account
         ? account.onChange(() => {
             versions.set(account, (versions.get(account) ?? 0) + 1);
             notify();
           })
-        : () => undefined,
-    () => (account ? (versions.get(account) ?? 0) : 0),
-    () => 0,
+        : noopUnsubscribe,
+    [account],
   );
+  const getSnapshot = useCallback(
+    () => (account ? (versions.get(account) ?? 0) : 0),
+    [account],
+  );
+  return useSyncExternalStore(subscribe, getSnapshot, returnZero);
 }

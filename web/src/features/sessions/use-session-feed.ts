@@ -2,16 +2,19 @@
  * The detail view's session feed: the per-machine pool of feeds, and the hook
  * a view reads its window, drafts and connection from.
  */
-import { useCallback, useEffect, useMemo, useSyncExternalStore, type RefObject } from "react";
+import { useCallback, useEffect, useMemo, useRef, useSyncExternalStore, type RefObject } from "react";
 import type { components } from "@/api/schema";
 import type { TranscriptHistoryPage } from "@/features/sessions/session-feed-state";
-import { createSessionFeedPool, type FeedConnection, type FeedOpening, type FeedState } from "@/features/sessions/session-feed-pool";
+import { createSessionFeedPool, type FeedConnection, type FeedOpening, type FeedState, type FeedView } from "@/features/sessions/session-feed-pool";
+import { isSessionSource } from "@/features/sessions/new-session-flow";
+import { registerSessionPrefetcher } from "@/features/sessions/session-prefetch";
 import type { DraftStore } from "@/features/sessions/stream-draft";
 import { feedHubFor } from "@/app/global-feed";
+import { usePaneVisible } from "@/lib/pane-visibility";
 import { devicePersistFor } from "@/features/sessions/feed-persist";
 import { useMachine } from "@/lib/machines/context";
 import type { MachineKey } from "@/lib/machines/key";
-import { apiFor, perMachine, transportFor } from "@/lib/machines/registry";
+import { apiFor, isOpen, perMachine, transportFor } from "@/lib/machines/registry";
 import { noteWsFailure } from "@/lib/ws-url";
 
 export type Source = components["schemas"]["Source"];
@@ -106,6 +109,18 @@ const sessionFeedsFor = perMachine((machine: MachineKey) =>
 );
 
 /**
+ * Warm a session feed ahead of a switch (pointerdown / hover intent).
+ * Safe to call repeatedly: no-op if the machine is closed, the feed is already
+ * warm, or its socket is already open.
+ */
+export function prefetchSessionFeed(machine: MachineKey, source: string, id: string): void {
+  if (!isOpen(machine) || !isSessionSource(source)) return;
+  sessionFeedsFor(machine).prefetch(source, id);
+}
+
+registerSessionPrefetcher(prefetchSessionFeed);
+
+/**
  * @param pinnedRef Whether the view is following the live tail. Read, never
  *   written, and read only at the moment a delta lands — it is the permission
  *   to trim the window's oldest items ([`trimLiveWindow`]). A ref rather than a
@@ -119,13 +134,33 @@ export function useSessionFeed(
   pinnedRef: RefObject<boolean>,
 ): SessionFeedResult {
   const sessionFeeds = sessionFeedsFor(useMachine());
+  const visible = usePaneVisible();
   // Looked up during the render so that a session read a moment ago is drawn
   // from its kept window on the very first frame, with no spinner between.
   const feed = useMemo(() => sessionFeeds.feed(source, id), [sessionFeeds, source, id]);
   useEffect(() => sessionFeeds.acquire(feed, pinnedRef), [sessionFeeds, feed, pinnedRef]);
+  // While hidden (keep-alive screen behind another route, or backgrounded tab),
+  // the socket stays attached so the feed keeps accumulating deltas/state in
+  // memory, while React renders for this view are paused until `visible` flips
+  // back to `true`, catching up in a single commit.
+  const feedRef = useRef(feed);
+  const snapshotRef = useRef<FeedView>(feed.getView());
+  const subscribe = useCallback(
+    (onChange: () => void) => (visible ? feed.subscribe(onChange) : () => undefined),
+    [feed, visible],
+  );
+  const getSnapshot = useCallback(() => {
+    if (feedRef.current !== feed) {
+      feedRef.current = feed;
+      snapshotRef.current = feed.getView();
+    } else if (visible) {
+      snapshotRef.current = feed.getView();
+    }
+    return snapshotRef.current;
+  }, [feed, visible]);
   const { data, connection, isLoadingEarlier, isResyncing, historyError, opening } = useSyncExternalStore(
-    feed.subscribe,
-    feed.getView,
+    subscribe,
+    getSnapshot,
     feed.getView,
   );
   const loadEarlier = useCallback(
