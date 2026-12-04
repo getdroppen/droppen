@@ -193,6 +193,7 @@ impl Harness {
             interrupt: None,
             stop_next: None,
             starting: Default::default(),
+            retire_signal: Arc::new(RetireSignal::new()),
             archive_reply: None,
             archive_since: Instant::now(),
             retiring: false,
@@ -200,6 +201,14 @@ impl Harness {
             // every test here drives a mock socket whose "CLI" is this very
             // process, so the live branch would otherwise wait out the lot.
             retire_wait: Duration::from_millis(100),
+            idle_since: None,
+            was_blocked_by_async_guard: false,
+            last_child_block_pids: None,
+            child_block_since: None,
+            startup_children: None,
+            startup_children_captured: false,
+            idle_retire_backoff: None,
+            last_subagent_warn: None,
         };
         Self {
             driver,
@@ -219,6 +228,7 @@ impl Harness {
                 shared: self.driver.shared.clone(),
                 account: None,
                 starting: self.driver.starting.clone(),
+                retire_signal: self.driver.retire_signal.clone(),
             },
             rx,
         )
@@ -700,6 +710,7 @@ async fn archive_gate_prevents_a_concurrent_send_from_resurrecting_the_session()
         shared: h.driver.shared.clone(),
         account: None,
         starting: Default::default(),
+        retire_signal: h.driver.retire_signal.clone(),
     };
     registry.codex_servers.lock().unwrap().insert("test-thread".into(), handle.clone());
     let driver = tokio::spawn(h.driver.run());
@@ -1230,7 +1241,7 @@ async fn a_start_stopped(before_attach: bool) {
         assert!(handle.interrupt(), "a Stop through the reserved handle is taken");
     }
     let lease = providers.gate().lease(Source::Codex, "test-thread").unwrap();
-    let handle = runs.codex_attached(mock_record(), link, lease, Some(starting));
+    let handle = runs.codex_attached(mock_record(), link, lease, Some(starting), false);
     if !before_attach {
         // One task at a time here: the driver has not run yet, and the
         // message is still in its channel.
@@ -1272,7 +1283,7 @@ async fn a_stop_before_the_attached_driver_takes_the_message_names_it_not_the_re
     let lease = providers.gate().lease(Source::Codex, "test-thread").unwrap();
     let mut record = mock_record();
     record.payload.codex.as_mut().expect("its state").active = Some("turn-0".into());
-    let handle = runs.codex_attached(record, link, lease, Some(starting));
+    let handle = runs.codex_attached(record, link, lease, Some(starting), false);
     // One task at a time here: the driver has not taken the message yet.
     assert!(handle.interrupt(), "a Stop in the gap is taken");
     delivery.taken().await.expect("the message is taken");
@@ -1315,7 +1326,7 @@ async fn an_app_server_lost_before_the_start_is_taken_is_no_longer_starting() {
     // The app server goes before the driver can take it.
     drop(socket);
     let lease = providers.gate().lease(Source::Codex, "test-thread").unwrap();
-    runs.codex_attached(mock_record(), link, lease, Some(starting));
+    runs.codex_attached(mock_record(), link, lease, Some(starting), false);
 
     for _ in 0..500 {
         if handle.state().stalled {
@@ -1569,4 +1580,44 @@ async fn a_named_messages_receipt_follows_it_into_codex_and_out_of_the_queue() {
         .unwrap();
     assert_eq!(rx.await.unwrap(), QueueOutcome::Done);
     assert_eq!(status(&receipts, &second_id), Some(ReceiptStatus::Failed));
+}
+
+#[tokio::test]
+async fn codex_idle_policy_honors_override_prefs_and_pinned_exemption() {
+    let h = Harness::new().await;
+    let runs = &h.driver.runs;
+    let paths = &runs.host.paths;
+
+    runs.set_idle_override(None);
+    assert_eq!(
+        runs.effective_idle_grace("thread-a"),
+        Some(droppen_provider::idle_exit::DEFAULT_IDLE_EXIT)
+    );
+
+    // Override beats DB pref; 0 disables.
+    runs.set_idle_override(Some(Some(Duration::from_millis(250))));
+    assert_eq!(runs.effective_idle_grace("thread-a"), Some(Duration::from_millis(250)));
+
+    // Pinning only exempts when keepPinnedAlive == "on".
+    droppen_sessions::pins::set(paths, Source::Codex, "thread-a", true).expect("pin");
+    assert_eq!(runs.effective_idle_grace("thread-a"), Some(Duration::from_millis(250)));
+    droppen_instance::db::at(paths.config_db())
+        .write(|tx| {
+            tx.execute(
+                "INSERT OR REPLACE INTO kv (scope, key, value) VALUES (?1, ?2, ?3)",
+                (droppen_instance::db::scope::PREFS, "keepPinnedAlive", "on"),
+            )?;
+            Ok(())
+        })
+        .expect("set keepPinnedAlive");
+    droppen_provider::idle_exit::notify_changed();
+    assert_eq!(runs.effective_idle_grace("thread-a"), None);
+    assert_eq!(runs.effective_idle_grace("thread-b"), Some(Duration::from_millis(250)));
+
+    // Unpinning restores idle exit immediately.
+    droppen_sessions::pins::set(paths, Source::Codex, "thread-a", false).expect("unpin");
+    assert_eq!(runs.effective_idle_grace("thread-a"), Some(Duration::from_millis(250)));
+
+    // No active subagent threads in an empty home.
+    assert!(!crate::sessions::codex::has_active_subagent_threads(paths, "thread-a").await.expect("empty home ok"));
 }

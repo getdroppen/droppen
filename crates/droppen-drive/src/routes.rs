@@ -494,6 +494,11 @@ async fn deliver_message(
     } else {
         requested_model.as_deref()
     };
+    let pin_permission = if chat || !drive.providers.capabilities(source).transcript_permission_backfill {
+        None
+    } else {
+        requested_permission.as_deref()
+    };
     if let Err(error) = drive
         .composer
         .pin_sent_choice(
@@ -502,7 +507,7 @@ async fn deliver_message(
             &id,
             pin_model,
             requested_effort.as_deref(),
-            if chat { None } else { requested_permission.as_deref() },
+            pin_permission,
         )
         .await
     {
@@ -847,6 +852,11 @@ pub struct ArchiveResult {
     /// resident exited and `SIGTERM` grace elapsed.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub surviving_children: Vec<String>,
+    /// Main resident process (`"pid N: <name>"`, basename only) force-killed
+    /// with `SIGKILL` on explicit archive after ignoring `SIGTERM` during idle
+    /// retirement (`TimedOut` exception only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub force_killed: Option<String>,
 }
 
 /// Hide a session from the list.
@@ -873,6 +883,7 @@ pub async fn archive_session(State(state): State<DriveState>, ApiPath((source, i
         cancelled_scheduled_tasks: cleanup.cancelled_scheduled_tasks,
         terminated_children: cleanup.terminated_children,
         surviving_children: cleanup.surviving_children,
+        force_killed: cleanup.force_killed,
     }))
 }
 
@@ -997,19 +1008,83 @@ pub async fn put_composer_session(
     if id.chars().count() > 200 {
         return Err(ApiError::bad_request("session id is too long"));
     }
+    // Validate and persist BEFORE notifying the provider (L2): an invalid
+    // permission (400) must never mutate a live process or offline transcript.
+    let updated = state
+        .drive
+        .composer
+        .update(source, state.drive.providers.model_rule(source), Some(&id), &body)
+        .await
+        .map_err(|error| ApiError::bad_request(error.to_string()))?;
     // Told to the session's process as well as stored: an ACP session going
     // into Turbo or out of it restarts its process with or without the
     // agent's skip-all flag, between turns, without waiting for a message.
     if let Some(permission) = body.permission.as_deref() {
         state.drive.providers.permission_picked(source, &id, permission);
     }
-    state
-        .drive
-        .composer
-        .update(source, state.drive.providers.model_rule(source), Some(&id), &body)
-        .await
-        .map(Json)
-        .map_err(|error| ApiError::bad_request(error.to_string()))
+    // N6 + R3-G: a valid composer preference save clears ONLY the stale-setting
+    // notice banners matching the fields actually updated, preserving unrelated
+    // notices (such as startup-child idle retirement notices or other fields).
+    if body.model.0.is_some() || body.effort.0.is_some() || body.permission.0.is_some() {
+        state.drive.injections.host.clear_notices_matching(source, &id, |msg| {
+            notice_cleared_by_choice(msg, &body)
+        });
+    }
+    Ok(Json(updated))
+}
+
+/// Whether saving `choice` resolves notice `msg` (R3-G: never clears unrelated
+/// notices such as startup-child retirement notices or unaffected setting fields).
+fn notice_cleared_by_choice(msg: &str, choice: &ComposerChoice) -> bool {
+    let any_setting = choice.model.0.is_some() || choice.effort.0.is_some() || choice.permission.0.is_some();
+    (choice.model.0.is_some() && msg.starts_with("Skipped saved model "))
+        || (choice.effort.0.is_some() && msg.starts_with("Skipped saved effort "))
+        || (choice.permission.0.is_some()
+            && (msg.starts_with("Skipped saved permission mode ")
+                || msg.starts_with("Skipped saved Turbo mode ")))
+        || (any_setting && msg.starts_with("Could not verify saved settings "))
+}
+
+#[cfg(test)]
+mod r3g_notice_tests {
+    use super::*;
+
+    #[test]
+    fn saving_composer_choice_clears_only_matching_setting_notices() {
+        let model_notice = "Skipped saved model \"old\" on resume because Gemini no longer offers it.";
+        let effort_notice = "Skipped saved effort \"xhigh\" on resume because Codex does not support it for the active model.";
+        let perm_notice = "Skipped saved permission mode \"yolo\" on resume because Antigravity no longer offers it.";
+        let turbo_notice = "Skipped saved Turbo mode on resume because Plain does not support Turbo.";
+        let unverified_notice = "Could not verify saved settings for Fake on resume; starting with the agent's defaults.";
+        let ceiling_notice = "Stopped idle agent after waiting 30 minutes for startup child processes (pid 42: node).";
+
+        let only_model = ComposerChoice {
+            model: Some("gpt-5".to_string()).into(),
+            ..ComposerChoice::default()
+        };
+        assert!(notice_cleared_by_choice(model_notice, &only_model));
+        assert!(notice_cleared_by_choice(unverified_notice, &only_model));
+        assert!(!notice_cleared_by_choice(effort_notice, &only_model));
+        assert!(!notice_cleared_by_choice(perm_notice, &only_model));
+        assert!(!notice_cleared_by_choice(turbo_notice, &only_model));
+        assert!(!notice_cleared_by_choice(ceiling_notice, &only_model));
+
+        let only_perm = ComposerChoice {
+            permission: Some("plan".to_string()).into(),
+            ..ComposerChoice::default()
+        };
+        assert!(notice_cleared_by_choice(perm_notice, &only_perm));
+        assert!(notice_cleared_by_choice(turbo_notice, &only_perm));
+        assert!(notice_cleared_by_choice(unverified_notice, &only_perm));
+        assert!(!notice_cleared_by_choice(model_notice, &only_perm));
+        assert!(!notice_cleared_by_choice(effort_notice, &only_perm));
+        assert!(!notice_cleared_by_choice(ceiling_notice, &only_perm));
+
+        let empty = ComposerChoice::default();
+        assert!(!notice_cleared_by_choice(model_notice, &empty));
+        assert!(!notice_cleared_by_choice(unverified_notice, &empty));
+        assert!(!notice_cleared_by_choice(ceiling_notice, &empty));
+    }
 }
 
 impl DriveState {

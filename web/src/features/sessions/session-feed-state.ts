@@ -428,6 +428,7 @@ export type SessionStateFields = Pick<
   | "receipts"
   | "questions"
   | "permissions"
+  | "notices"
 >;
 
 /**
@@ -528,6 +529,7 @@ export function applyStateFrame<T extends SessionStateFields>(
   // to send it leaves what the snapshot said — an empty list, there.
   const questions = held(previous.questions, frame.questions ?? previous.questions);
   const permissions = held(previous.permissions, frame.permissions ?? previous.permissions);
+  const notices = held(previous.notices, frame.notices ?? previous.notices);
 
   if (
     summary === previous.summary &&
@@ -542,7 +544,8 @@ export function applyStateFrame<T extends SessionStateFields>(
     rotation === previous.rotation &&
     receipts === previous.receipts &&
     questions === previous.questions &&
-    permissions === previous.permissions
+    permissions === previous.permissions &&
+    notices === previous.notices
   ) {
     return previous;
   }
@@ -567,5 +570,6 @@ export function applyStateFrame<T extends SessionStateFields>(
     ...(receipts !== undefined ? { receipts } : {}),
     ...(questions !== undefined ? { questions } : {}),
     ...(permissions !== undefined ? { permissions } : {}),
+    ...(notices !== undefined ? { notices } : {}),
   } as T;
 }

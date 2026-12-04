@@ -1,4 +1,4 @@
-import { useMutation, useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { SourceIcon } from "@/components/source-icon";
 import { Outlet, useParams } from "@tanstack/react-router";
 import { useVirtualizer } from "@tanstack/react-virtual";
@@ -870,9 +870,10 @@ export type ArchiveCleanupFields = {
   cancelledScheduledTasks?: string[];
   terminatedChildren?: string[];
   survivingChildren?: string[];
+  forceKilled?: string | string[] | null;
 };
 
-/** Summarize any scheduled tasks or child processes cleaned up (or left running) on archive. */
+/** Summarize any scheduled tasks, force-stopped stuck processes, or child processes cleaned up on archive. */
 export function formatArchiveCleanup(
   result: ArchiveCleanupFields | undefined,
   t: (key: string, opts?: Record<string, unknown>) => string,
@@ -882,6 +883,18 @@ export function formatArchiveCleanup(
     parts.push(
       t("cancelled scheduled tasks: {{list}}", {
         list: result.cancelledScheduledTasks.join(", "),
+      }),
+    );
+  }
+  const forceKilledList = Array.isArray(result?.forceKilled)
+    ? result.forceKilled.filter(Boolean)
+    : result?.forceKilled
+      ? [result.forceKilled]
+      : [];
+  if (forceKilledList.length) {
+    parts.push(
+      t("force-stopped stuck process: {{list}}", {
+        list: forceKilledList.join("; "),
       }),
     );
   }
@@ -907,12 +920,23 @@ export function mergeArchiveCleanups(results: Array<ArchiveCleanupFields | undef
   const cancelledScheduledTasks: string[] = [];
   const terminatedChildren: string[] = [];
   const survivingChildren: string[] = [];
+  const forceKilled: string[] = [];
   for (const r of results) {
     if (r?.cancelledScheduledTasks?.length) cancelledScheduledTasks.push(...r.cancelledScheduledTasks);
     if (r?.terminatedChildren?.length) terminatedChildren.push(...r.terminatedChildren);
     if (r?.survivingChildren?.length) survivingChildren.push(...r.survivingChildren);
+    if (Array.isArray(r?.forceKilled)) {
+      forceKilled.push(...r.forceKilled.filter(Boolean));
+    } else if (r?.forceKilled) {
+      forceKilled.push(r.forceKilled);
+    }
   }
-  return { cancelledScheduledTasks, terminatedChildren, survivingChildren };
+  return {
+    cancelledScheduledTasks,
+    terminatedChildren,
+    survivingChildren,
+    ...(forceKilled.length ? { forceKilled } : {}),
+  };
 }
 
 /** Notify the mounted sessions sidebar strip of a session-level cleanup notice. */
@@ -969,6 +993,7 @@ function SessionsPanel({ detailOpen, unified, devices }: { detailOpen: boolean; 
   }, [setNotice]);
   const pin = useSessionPin((err) => setNotice(t("pin failed: {{msg}}", { msg: errorText(err) })));
 
+  const queryClient = useQueryClient();
   const archive = useMutation({
     mutationFn: async (s: SessionSummary) => {
       const res = await api.POST("/api/sessions/{source}/{id}/archive", {
@@ -978,6 +1003,8 @@ function SessionsPanel({ detailOpen, unified, devices }: { detailOpen: boolean; 
       return { session: s, result: res.data };
     },
     onSuccess: ({ session: s, result }) => {
+      void queryClient.invalidateQueries({ queryKey: mq(machine, "composer-prefs") });
+      void queryClient.invalidateQueries({ queryKey: mq(machine, "composer-prefs-session", s.source, s.id) });
       const cleanup = formatArchiveCleanup(result, t);
       if (cleanup) setNotice(cleanup, "warn");
       // The global feed pushes the list change; just leave a dead detail view.
@@ -1010,6 +1037,15 @@ function SessionsPanel({ detailOpen, unified, devices }: { detailOpen: boolean; 
       ),
     );
     const failed = results.filter((r) => r.status === "rejected").length;
+    if (results.some((r) => r.status === "fulfilled")) {
+      void queryClient.invalidateQueries({ queryKey: mq(machine, "composer-prefs") });
+      for (let i = 0; i < list.length; i++) {
+        if (results[i]?.status === "fulfilled") {
+          const s = list[i]!;
+          void queryClient.invalidateQueries({ queryKey: mq(machine, "composer-prefs-session", s.source, s.id) });
+        }
+      }
+    }
     const merged = mergeArchiveCleanups(
       results.flatMap((r) => (r.status === "fulfilled" ? [r.value] : [])),
     );

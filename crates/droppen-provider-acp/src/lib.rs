@@ -41,9 +41,10 @@
 //! the session shim and is not journalled: it is this server's child, and it
 //! ends with this server. A turn in flight when the server stops is cut short
 //! (what it said so far is in the transcript), and the next message reopens the
-//! session with `session/load`. A process left alone for [`driver::IDLE_EXIT`]
-//! is closed, for the same reason: the agent keeps the conversation, and an idle
-//! process per session is not worth keeping for it.
+//! session with `session/load`. A process left idle past the configured grace
+//! period ([`droppen_provider::idle_exit`]) is closed, for the same reason:
+//! the agent keeps the conversation, and an idle process per session is not
+//! worth keeping for it.
 
 pub mod agents;
 mod client;
@@ -347,25 +348,38 @@ fn check_pick_values(
         .and_then(|()| check_switched_effort(agent, offered, available_models, model, effort))
 }
 
-/// Whether `picks` carries any safe setting that a cold reopen would need the
+/// Whether `picks` carries any setting that a cold reopen would need the
 /// agent's offered options to validate before sending.
+///
+/// Turbo is validated against the static [`turbo::skip`] table rather than the
+/// agent's option probe, so a stored-only Turbo pick does not require probing.
 fn has_cold_picks(picks: &droppen_provider::Picks, chat: bool) -> bool {
     fn non_empty(value: &Option<String>) -> Option<&str> {
         value.as_deref().map(str::trim).filter(|v| !v.is_empty())
     }
     let has_model = non_empty(&picks.model).is_some();
     let has_effort = non_empty(&picks.effort).is_some();
-    let has_safe_permission = !chat
-        && non_empty(&picks.permission)
-            .is_some_and(|p| !turbo::is(p) && !droppen_provider::models::is_dangerous_permission(p));
-    has_model || has_effort || has_safe_permission
+    let has_mode = !chat && non_empty(&picks.permission).is_some_and(|p| !turbo::is(p));
+    has_model || has_effort || has_mode
 }
 
 /// Fill settings left open on a cold ACP reopen from the session's persisted
 /// picks, validating every candidate against the target model's own ladder
-/// ([`check_choice`] + [`check_switched_effort`], never clamping) and never
-/// restoring Turbo or another dangerous permission mode without an explicit
-/// permission on the send.
+/// ([`check_choice`] + [`check_switched_effort`], never clamping).
+///
+/// Restores explicitly persisted Turbo (when the agent supports [`turbo::skip`])
+/// and explicitly persisted dangerous modes (such as `yolo`, when advertised by
+/// the agent). Any stored pick that can no longer be applied is skipped and
+/// returned as a user-visible notice for the session transcript (#770 N7).
+/// Outcome of applying stored composer picks to a cold ACP reopen (N6).
+#[derive(Debug, Default)]
+struct ColdPickOutcome {
+    notices: Vec<String>,
+    skipped_model: bool,
+    skipped_effort: bool,
+    skipped_permission: bool,
+}
+
 #[allow(clippy::too_many_arguments)]
 fn apply_cold_picks(
     agent: &AcpAgent,
@@ -376,20 +390,37 @@ fn apply_cold_picks(
     picks: &droppen_provider::Picks,
     chat: bool,
     message: &mut Message,
-) {
+) -> ColdPickOutcome {
     fn pick(value: &Option<String>) -> Option<&str> {
         value.as_deref().map(str::trim).filter(|value| !value.is_empty())
     }
+    let safe_label = |value: &str| -> String {
+        let stripped = agent.without_values(value);
+        if stripped != value || value.chars().count() > crate::agents::MAX_AGENT_WORD {
+            "[redacted]".to_string()
+        } else {
+            value.to_string()
+        }
+    };
+    let mut outcome = ColdPickOutcome::default();
     if message.model.is_none() {
         if let Some(model) = pick(&picks.model) {
             match check_pick_values(agent, offered, available_models, modes, known, Some(model), None, None) {
                 Ok(()) => message.model = Some(model.to_owned()),
-                Err(reason) => tracing::warn!(
-                    agent = %agent.id,
-                    model,
-                    %reason,
-                    "skipping stored ACP model on cold resume because the agent no longer advertises it"
-                ),
+                Err(reason) => {
+                    let label = safe_label(model);
+                    tracing::warn!(
+                        agent = %agent.id,
+                        model = %label,
+                        %reason,
+                        "skipping stored ACP model on cold resume because the agent no longer advertises it"
+                    );
+                    outcome.skipped_model = true;
+                    outcome.notices.push(format!(
+                        "Skipped saved model \"{label}\" on resume because {} no longer offers it.",
+                        agent.name
+                    ));
+                }
             }
         }
     }
@@ -406,37 +437,63 @@ fn apply_cold_picks(
                 None,
             ) {
                 Ok(()) => message.effort = Some(effort.to_owned()),
-                Err(reason) => tracing::warn!(
-                    agent = %agent.id,
-                    effort,
-                    model = ?message.model,
-                    %reason,
-                    "skipping stored ACP effort on cold resume because it is invalid for the target model"
-                ),
+                Err(reason) => {
+                    let label = safe_label(effort);
+                    tracing::warn!(
+                        agent = %agent.id,
+                        effort = %label,
+                        model = ?message.model,
+                        %reason,
+                        "skipping stored ACP effort on cold resume because it is invalid for the target model"
+                    );
+                    outcome.skipped_effort = true;
+                    outcome.notices.push(format!(
+                        "Skipped saved effort \"{label}\" on resume because {} does not support it for the active model.",
+                        agent.name
+                    ));
+                }
             }
         }
     }
     if !chat && message.permission.is_none() {
         if let Some(permission) = pick(&picks.permission) {
-            if turbo::is(permission) || droppen_provider::models::is_dangerous_permission(permission) {
-                tracing::warn!(
-                    agent = %agent.id,
-                    permission,
-                    "skipping stored dangerous/Turbo ACP permission on cold resume; agent will start in its non-dangerous mode"
-                );
+            if turbo::is(permission) {
+                if turbo::skip(agent).is_some() {
+                    message.permission = Some(droppen_provider::models::TURBO_PERMISSION.to_owned());
+                } else {
+                    tracing::warn!(
+                        agent = %agent.id,
+                        permission,
+                        "skipping stored Turbo permission on cold resume because this agent does not support Turbo"
+                    );
+                    outcome.skipped_permission = true;
+                    outcome.notices.push(format!(
+                        "Skipped saved Turbo mode on resume because {} does not support Turbo.",
+                        agent.name
+                    ));
+                }
             } else {
                 match check_pick_values(agent, offered, available_models, modes, known, None, None, Some(permission)) {
                     Ok(()) => message.permission = Some(permission.to_owned()),
-                    Err(reason) => tracing::warn!(
-                        agent = %agent.id,
-                        permission,
-                        %reason,
-                        "skipping stored ACP permission on cold resume because the agent no longer advertises it"
-                    ),
+                    Err(reason) => {
+                        let label = safe_label(permission);
+                        tracing::warn!(
+                            agent = %agent.id,
+                            permission = %label,
+                            %reason,
+                            "skipping stored ACP permission on cold resume because the agent no longer advertises it"
+                        );
+                        outcome.skipped_permission = true;
+                        outcome.notices.push(format!(
+                            "Skipped saved permission mode \"{label}\" on resume because {} no longer offers it.",
+                            agent.name
+                        ));
+                    }
                 }
             }
         }
     }
+    outcome
 }
 /// Append the standard user and system tool directories (`~/.local/bin`,
 /// Homebrew, etc.) after `current`, preserving `current`'s order and
@@ -693,6 +750,15 @@ pub(crate) struct AcpRuns {
     /// Serializes each agent's probes, so a page asking twice starts one
     /// process, not two.
     acp_probes: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    /// Explicit override for post-turn idle grace (`None` reads live
+    /// `scope::PREFS`; `Some(None)` disables; `Some(Some(d))` overrides base grace).
+    idle_exit_override: Mutex<Option<Option<Duration>>>,
+    /// Shared process snapshot + MCP config cache for fail-closed non-MCP
+    /// descendant detection.
+    process_cache: droppen_provider::children::ProcessTableCache,
+    /// Test-only override for the startup child-block ceiling (N3).
+    #[cfg(test)]
+    child_block_cap_override: Mutex<Option<Option<Duration>>>,
 }
 
 impl AcpRuns {
@@ -704,8 +770,56 @@ impl AcpRuns {
             acp_servers: Mutex::new(HashMap::new()),
             acp_options: Mutex::new(HashMap::new()),
             acp_probes: Mutex::new(HashMap::new()),
+            idle_exit_override: Mutex::new(droppen_provider::idle_exit::parse_env_idle_ms(
+                droppen_base::env::var(droppen_provider::idle_exit::ENV_VAR).as_deref(),
+            )),
+            process_cache: droppen_provider::children::ProcessTableCache::default(),
+            #[cfg(test)]
+            child_block_cap_override: Mutex::new(None),
         });
         runs
+    }
+
+    /// Current effective post-turn idle grace for ACP session `id`.
+    pub(crate) fn effective_idle_grace(&self, id: &str) -> Option<Duration> {
+        let env_override = *self.idle_exit_override.lock().expect("idle_exit_override poisoned");
+        droppen_provider::idle_exit::effective_grace(&self.host.paths, env_override, Source::Acp, id)
+    }
+
+    /// Whether `DROPPEN_RESIDENT_IDLE_MS=0` explicitly disabled idle exit process-wide.
+    pub(crate) fn is_idle_disabled_by_env(&self) -> bool {
+        *self.idle_exit_override.lock().expect("idle_exit_override poisoned") == Some(None)
+    }
+
+    /// Whether an explicit `DROPPEN_RESIDENT_IDLE_MS` override is active.
+    pub(crate) fn has_idle_env_override(&self) -> bool {
+        self.idle_exit_override.lock().expect("idle_exit_override poisoned").is_some()
+    }
+
+    /// Effective startup child-block fallback ceiling (N3).
+    pub(crate) fn child_block_max_hold(&self) -> Option<Duration> {
+        #[cfg(test)]
+        {
+            let value = *self.child_block_cap_override.lock().expect("child_block_cap_override poisoned");
+            if let Some(cap) = value {
+                return cap;
+            }
+        }
+        droppen_provider::idle_exit::child_block_max_hold()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_idle_override(&self, value: Option<Option<Duration>>) {
+        *self.idle_exit_override.lock().expect("idle_exit_override poisoned") = value;
+        droppen_provider::idle_exit::notify_changed();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_child_block_cap_override(&self, value: Option<Option<Duration>>) {
+        *self
+            .child_block_cap_override
+            .lock()
+            .expect("child_block_cap_override poisoned") = value;
     }
 }
 
@@ -879,11 +993,21 @@ impl Run for Acp {
     /// A pick into or out of Turbo restarts the session's running process
     /// with or without the agent's skip-all flag, once no turn is in flight
     /// ([`Handle::pick`]); a pick of Turbo also tries the flag again after it
-    /// failed. With no process running, the next message starts one as it
-    /// picks.
+    /// failed. When no process is running and the user explicitly picks a
+    /// non-Turbo mode, records the change in the transcript so the UI reflects
+    /// the current mode immediately (including leaving Turbo or `yolo`).
     fn permission_picked(&self, id: &str, permission: &str) {
         if let Some(handle) = self.runs.acp_handle(id).filter(Handle::alive) {
             handle.pick(permission, true);
+            return;
+        }
+        if !turbo::is(permission) {
+            let runs = self.runs.clone();
+            let id = id.to_string();
+            let permission = permission.to_string();
+            tokio::spawn(async move {
+                runs.record_offline_permission_change(&id, Some(&permission)).await;
+            });
         }
     }
 
@@ -1360,7 +1484,7 @@ impl AcpRuns {
         #[cfg(test)]
         self.host.step("agent placeholder", Source::Acp, Some(&id));
         permit.ungate();
-        let open = self.acp_open(&permit, &agent, &id, None, Some(cwd), turbo).await?;
+        let open = self.acp_open(&permit, &agent, &id, None, Some(cwd), turbo, &[]).await?;
         self.acp_attach(starting, agent, &id, open);
         delivery.taken(&name).await?;
         Ok(id)
@@ -1373,94 +1497,152 @@ impl AcpRuns {
         let (agent_id, file) = AcpTranscripts::of(&self.host.paths).locate(id)
             .await
             .ok_or_else(|| InjectError::message("ACP session not found"))?;
-        let mut message = message(text, options);
+        let base_message = message(text, options);
         let apply_stored = self
-            .learn_offer(&agent_id, Some(id), &message, Some((&options.picks, options.chat)))
+            .learn_offer(&agent_id, Some(id), &base_message, Some((&options.picks, options.chat)))
             .await?;
-        let mut permit = gate.permit().await;
-        let agent = AcpAgentRegistry::of(&self.host.paths)
-            .get(&agent_id)
-            .ok_or_else(|| InjectError::message(crate::agents::removed(&agent_id)))?;
-        check_options(&agent, options)?;
-        let current = self.acp_handle(id).filter(Handle::alive);
-        // Its configuration changed while it had work: that work ends on the
-        // process it started on, and nothing more is given to it. One with
-        // nothing left is on its way out, and a new one is started.
-        if current.as_ref().is_some_and(|handle| handle.retiring() && handle.busy()) {
-            return Err(InjectError::message(format!(
-                "{} restarts with its new settings after this turn; send again then",
-                agent.name
-            )));
-        }
-        let running = current.filter(Handle::takes_messages);
-        // Checked before anything starts, against the session's own options
-        // when a process runs it that knows them, and what the agent last
-        // offered otherwise — a process still starting has none yet; a model's
-        // own ladder is the agent's either way.
-        let last = self.offered(&agent.id);
-        let (offered, available, modes, known) = match running.as_ref().filter(|handle| handle.knows_options()) {
-            Some(handle) => {
-                let own = handle.available_models();
-                let available = if own.is_empty() { last.map(|last| last.available_models).unwrap_or_default() } else { own };
-                (handle.options(), available, handle.modes(), true)
+        for attempt in 0..5 {
+            let mut message = base_message.clone();
+            let mut permit = gate.permit().await;
+            let agent = AcpAgentRegistry::of(&self.host.paths)
+                .get(&agent_id)
+                .ok_or_else(|| InjectError::message(crate::agents::removed(&agent_id)))?;
+            check_options(&agent, options)?;
+            let current = self.acp_handle(id).filter(Handle::alive);
+            // Its configuration changed while it had work: that work ends on the
+            // process it started on, and nothing more is given to it. One with
+            // nothing left is on its way out, and a new one is started.
+            if current.as_ref().is_some_and(|handle| handle.retiring() && handle.busy()) {
+                return Err(InjectError::message(format!(
+                    "{} restarts with its new settings after this turn; send again then",
+                    agent.name
+                )));
             }
-            None => {
-                let known = last.is_some();
-                let last = last.unwrap_or_default();
-                (last.options, last.available_models, last.modes, known)
+            let running = current.filter(Handle::takes_messages);
+            // Checked before anything starts, against the session's own options
+            // when a process runs it that knows them, and what the agent last
+            // offered otherwise — a process still starting has none yet; a model's
+            // own ladder is the agent's either way.
+            let last = self.offered(&agent.id);
+            let (offered, available, modes, known) = match running.as_ref().filter(|handle| handle.knows_options()) {
+                Some(handle) => {
+                    let own = handle.available_models();
+                    let available = if own.is_empty() { last.map(|last| last.available_models).unwrap_or_default() } else { own };
+                    (handle.options(), available, handle.modes(), true)
+                }
+                None => {
+                    let known = last.is_some();
+                    let last = last.unwrap_or_default();
+                    (last.options, last.available_models, last.modes, known)
+                }
+            };
+            let name = agent.name.clone();
+            if let Some(handle) = running {
+                self.check_picks(&agent, &offered, &available, modes.as_ref(), known, &message)?;
+                // Its pick of a mode is the session's latest word on Turbo, from
+                // now: a message queued behind a turn changes Turbo before any
+                // message queued ahead of it runs.
+                if let Some(permission) = message.permission.as_deref() {
+                    handle.pick(permission, false);
+                }
+                let delivery = handle.deliver(message, options.placement());
+                permit.ungate();
+                match delivery.taken_raw().await {
+                    Ok(sent) => return Ok(sent),
+                    Err(_)
+                        if attempt < 4
+                            && !self.acp_handle(id).is_some_and(|cur| {
+                                cur.shares(&handle.shared()) && !cur.leaving() && !cur.retiring()
+                            }) =>
+                    {
+                        // R3-B: Warm driver retired cleanly on idle before
+                        // receiving this message (including mid-`leave_if_idle`
+                        // before Step 3 removes the handle, or when a sibling
+                        // send already replaced it); yield briefly if still
+                        // removing its handle, then retry.
+                        if self.acp_handle(id).is_some_and(|cur| cur.shares(&handle.shared()) && cur.leaving()) {
+                            tokio::time::sleep(Duration::from_millis(10)).await;
+                        }
+                        continue;
+                    }
+                    Err(_) => {
+                        return Err(InjectError::message(format!("{name} exited before it took the message")));
+                    }
+                }
             }
-        };
-        let name = agent.name.clone();
-        if let Some(handle) = running {
+            // Cold reopen: restore persisted picks (including explicitly stored
+            // Turbo and advertised dangerous modes), validating each against
+            // the target model's own ladder and surfacing any skipped pick as a
+            // user-visible transcript notice (#770 N7).
+            let mut outcome = ColdPickOutcome::default();
+            if apply_stored {
+                outcome = apply_cold_picks(
+                    &agent,
+                    &offered,
+                    &available,
+                    modes.as_ref(),
+                    known,
+                    &options.picks,
+                    options.chat,
+                    &mut message,
+                );
+            } else {
+                // Probe failed on a stored-only send: still restore Turbo when
+                // the agent supports it (validated statically via `turbo::skip`)
+                // and surface a notice for the unverified non-Turbo stored picks.
+                if !options.chat && message.permission.is_none() {
+                    if let Some(permission) = options.picks.permission.as_deref().map(str::trim).filter(|p| !p.is_empty()) {
+                        if turbo::is(permission) {
+                            if turbo::skip(&agent).is_some() {
+                                message.permission = Some(droppen_provider::models::TURBO_PERMISSION.to_owned());
+                            } else {
+                                outcome.skipped_permission = true;
+                                outcome.notices.push(format!(
+                                    "Skipped saved Turbo mode on resume because {} does not support Turbo.",
+                                    agent.name
+                                ));
+                            }
+                        }
+                    }
+                }
+                if has_cold_picks(&options.picks, options.chat) {
+                    outcome.notices.push(format!(
+                        "Could not verify saved settings for {} on resume; starting with the agent's defaults.",
+                        agent.name
+                    ));
+                }
+            }
             self.check_picks(&agent, &offered, &available, modes.as_ref(), known, &message)?;
-            // Its pick of a mode is the session's latest word on Turbo, from
-            // now: a message queued behind a turn changes Turbo before any
-            // message queued ahead of it runs.
-            if let Some(permission) = message.permission.as_deref() {
-                handle.pick(permission, false);
-            }
-            let delivery = handle.deliver(message, options.placement());
+            let (starting, delivery) = self.acp_starting(&agent, id, message);
+            let turbo = starting.handle.wants_turbo();
+            #[cfg(test)]
+            self.host.step("agent placeholder", Source::Acp, Some(id));
             permit.ungate();
+            // Written by this server when the session was created; a header
+            // without the agent's id is from before this server minted its own,
+            // when the two were the same.
+            let header = read_header(&file).await.unwrap_or_default();
+            let recorded = Recorded {
+                file,
+                agent_session: header.agent_session_id.unwrap_or_else(|| id.to_string()),
+                cwd: header.cwd,
+            };
+            let open = self.acp_open(&permit, &agent, id, Some(recorded), None, turbo, &outcome.notices).await?;
+            if outcome.skipped_model || outcome.skipped_effort || outcome.skipped_permission {
+                if let Some(picks) = self.host.picks.get() {
+                    picks.clear_stale_picks(
+                        Source::Acp,
+                        id,
+                        outcome.skipped_model,
+                        outcome.skipped_effort,
+                        outcome.skipped_permission,
+                    );
+                }
+            }
+            self.acp_attach(starting, agent, id, open);
             return delivery.taken(&name).await;
         }
-        // Cold reopen: first fill safe settings this send left open from the
-        // session's persisted picks (unless the probe failed on a stored-only
-        // send, in which case we skip unchecked stored picks and proceed),
-        // checking each against the target model's own ladder via
-        // `check_choice` + `check_switched_effort`, never clamping, and never
-        // restoring Turbo/dangerous modes; then validate the merged message
-        // with `check_picks` so any explicit effort on this send is checked
-        // against the restored target model rather than the agent's default.
-        if apply_stored {
-            apply_cold_picks(
-                &agent,
-                &offered,
-                &available,
-                modes.as_ref(),
-                known,
-                &options.picks,
-                options.chat,
-                &mut message,
-            );
-        }
-        self.check_picks(&agent, &offered, &available, modes.as_ref(), known, &message)?;
-        let (starting, delivery) = self.acp_starting(&agent, id, message);
-        let turbo = starting.handle.wants_turbo();
-        #[cfg(test)]
-        self.host.step("agent placeholder", Source::Acp, Some(id));
-        permit.ungate();
-        // Written by this server when the session was created; a header
-        // without the agent's id is from before this server minted its own,
-        // when the two were the same.
-        let header = read_header(&file).await.unwrap_or_default();
-        let recorded = Recorded {
-            file,
-            agent_session: header.agent_session_id.unwrap_or_else(|| id.to_string()),
-            cwd: header.cwd,
-        };
-        let open = self.acp_open(&permit, &agent, id, Some(recorded), None, turbo).await?;
-        self.acp_attach(starting, agent, id, open);
-        delivery.taken(&name).await
+        Err(InjectError::message("ACP agent exited before it took the message"))
     }
 
     /// Put the handle of the session `id`, whose agent is about to start, in
@@ -1548,6 +1730,13 @@ impl AcpRuns {
             return Err(busy());
         }
         self.acp_servers.lock().unwrap().remove(&self.host.key_of(Source::Acp, id));
+        // M5: archiving clears dangerous permission modes (Turbo, `yolo`, etc.)
+        // from both the transcript and stored composer picks while preserving
+        // safe selections (`plan`, `accept-edits`, `default`, `model`, `effort`).
+        self.clear_offline_dangerous_permission_at(&agent_id, &from).await;
+        if let Some(picks) = self.host.picks.get() {
+            picks.clear_permission(Source::Acp, id);
+        }
         let archived = from.with_file_name("archived");
         tokio::fs::create_dir_all(&archived)
             .await
@@ -1583,6 +1772,76 @@ impl AcpRuns {
         Ok(())
     }
 
+    /// Clear a dangerous permission mode (`turbo`, `yolo`, etc.) from an
+    /// archived ACP transcript while preserving safe permission selections.
+    async fn clear_offline_dangerous_permission_at(&self, agent_id: &str, file: &Path) -> bool {
+        let Some(choice) = crate::sessions::read_cli_choice(file).await else {
+            return false;
+        };
+        if !choice
+            .permission
+            .0
+            .as_deref()
+            .is_some_and(droppen_provider::models::is_dangerous_permission)
+        {
+            return false;
+        }
+        self.record_offline_permission_change_at(agent_id, file, None).await
+    }
+
+    /// If session `id`'s transcript currently records a different permission
+    /// mode while no process is running, append an updated `config` record (and
+    /// a Turbo-off record when leaving Turbo) so the UI reflects the change
+    /// immediately.
+    async fn record_offline_permission_change(&self, id: &str, next_permission: Option<&str>) {
+        if self.acp_handle(id).is_some_and(|handle| handle.alive()) {
+            return;
+        }
+        let Some((agent_id, file)) = AcpTranscripts::of(&self.host.paths).locate(id).await else {
+            return;
+        };
+        if self.record_offline_permission_change_at(&agent_id, &file, next_permission).await {
+            self.host.poke_feed(Source::Acp, id);
+        }
+    }
+
+    async fn record_offline_permission_change_at(&self, agent_id: &str, file: &Path, next_permission: Option<&str>) -> bool {
+        let Some(choice) = crate::sessions::read_cli_choice(file).await else {
+            return false;
+        };
+        let prev = choice.permission.0.as_deref();
+        if prev == next_permission {
+            return false;
+        }
+        let leaving_turbo = prev == Some(turbo::ID) && next_permission != Some(turbo::ID);
+        let flag = if leaving_turbo {
+            AcpAgentRegistry::of(&self.host.paths)
+                .get(agent_id)
+                .and_then(|agent| turbo::skip(&agent))
+                .map(|skip| skip.args.join(" "))
+                .unwrap_or_default()
+        } else {
+            String::new()
+        };
+        let Ok(mut transcript) = driver::Transcript::open(file).await else {
+            return false;
+        };
+        let mut records = Vec::new();
+        if !flag.is_empty() {
+            records.push(Record::Turbo { on: false, flag: &flag, mode: None }.stamped());
+        }
+        records.push(
+            Record::Config {
+                model: choice.model.0.as_deref(),
+                effort: choice.effort.0.as_deref(),
+                permission: next_permission,
+            }
+            .stamped(),
+        );
+        transcript.append(&records).await;
+        true
+    }
+
     /// Start `agent` for the session `id` and open it: a new one in `cwd`, or
     /// the `recorded` one, reopened where it ran with `session/load`. Not under
     /// the spawn gate: this is what can take as long as [`START_TIMEOUT`].
@@ -1590,7 +1849,17 @@ impl AcpRuns {
     /// With `turbo`, and a skip-all flag known for the agent, its process runs
     /// with that flag; one that will not start with it is started without, and
     /// the transcript says so ([`crate::turbo`]).
-    async fn acp_open(&self, permit: &SpawnPermit<'_>, agent: &AcpAgent, id: &str, recorded: Option<Recorded>, cwd: Option<&str>, turbo: bool) -> Result<Open, InjectError> {
+    #[allow(clippy::too_many_arguments)]
+    async fn acp_open(
+        &self,
+        permit: &SpawnPermit<'_>,
+        agent: &AcpAgent,
+        id: &str,
+        recorded: Option<Recorded>,
+        cwd: Option<&str>,
+        turbo: bool,
+        notices: &[String],
+    ) -> Result<Open, InjectError> {
         // A session that exists ran somewhere; that is where it is reopened,
         // whatever directory the request names.
         let workdir = session_workdir(&self.host.paths, recorded.as_ref().and_then(|recorded| recorded.cwd.as_deref()).or(cwd));
@@ -1609,6 +1878,7 @@ impl AcpRuns {
                 (started, opened, None)
             }
         };
+        let is_reopen = recorded.is_some();
         let file = match recorded {
             Some(recorded) => recorded.file,
             None => {
@@ -1625,6 +1895,15 @@ impl AcpRuns {
         };
 
         let fresh = tokio::fs::metadata(&file).await.map(|metadata| metadata.len() == 0).unwrap_or(true);
+        let prev_choice = if is_reopen && !fresh {
+            crate::sessions::read_cli_choice(&file).await
+        } else {
+            None
+        };
+        let already_turbo = prev_choice
+            .as_ref()
+            .and_then(|choice| choice.permission.0.as_deref())
+            == Some(turbo::ID);
         let mut transcript = driver::Transcript::open(&file)
             .await
             .map_err(|error| InjectError::Internal(error.to_string()))?;
@@ -1650,13 +1929,39 @@ impl AcpRuns {
         }
         let on = skip.is_some() && turbo_failed.is_none();
         let mut said = Vec::new();
+        for notice in notices {
+            let clean = self.redact_acp(agent, notice);
+            said.push(Record::Notice { message: &clean }.stamped());
+        }
         if let Some(skip) = skip {
             let flag = skip.args.join(" ");
             if let Some(error) = &turbo_failed {
                 said.push(Record::Error { message: &driver::turbo_failed(&self.redact_acp(agent, error), &flag) }.stamped());
+                said.push(Record::Turbo { on: false, flag: &flag, mode: None }.stamped());
+            } else if !already_turbo {
+                // Turbo's mode is set once the first message is taken ([`Driver::configure`]).
+                // Suppress a duplicate banner when seamlessly resuming a session
+                // whose transcript already shows Turbo active.
+                said.push(Record::Turbo { on, flag: &flag, mode: on.then_some(skip.mode) }.stamped());
             }
-            // Turbo's mode is set once the first message is taken ([`Driver::configure`]).
-            said.push(Record::Turbo { on, flag: &flag, mode: on.then_some(skip.mode) }.stamped());
+        } else if already_turbo && !on {
+            // L1: the transcript still showed Turbo active, but this cold
+            // reopen started without Turbo (agent reconfigured, manual off
+            // during exit window, or explicit non-Turbo message). Record
+            // Turbo-off and clear `permission` in Config so `cliChoice` never
+            // stays stuck on `"turbo"`.
+            let flag = turbo::skip(agent)
+                .map(|s| s.args.join(" "))
+                .unwrap_or_else(|| "--dangerously-skip-permissions".to_string());
+            said.push(Record::Turbo { on: false, flag: &flag, mode: None }.stamped());
+            said.push(
+                Record::Config {
+                    model: prev_choice.as_ref().and_then(|c| c.model.0.as_deref()),
+                    effort: prev_choice.as_ref().and_then(|c| c.effort.0.as_deref()),
+                    permission: None,
+                }
+                .stamped(),
+            );
         }
         transcript.append(&said).await;
         Ok(Open {
@@ -1743,6 +2048,12 @@ impl AcpRuns {
             recorded_choice: None,
             workdir,
             word: starting.handle.turbo_word(),
+            was_blocked_by_async_guard: false,
+            last_child_block_pids: None,
+            child_block_since: None,
+            startup_children: None,
+            startup_children_captured: false,
+            idle_retire_backoff: None,
         };
         if turbo_failed {
             driver.turbo_unavailable();
@@ -3344,8 +3655,9 @@ mod tests {
         assert_eq!(empty_agent_msg.effort, None);
         assert_eq!(empty_agent_msg.permission, None);
 
-        // 4. Turbo (and other dangerous modes like `yolo`) are never silently
-        //    restored on cold reopen, even on an agent that supports Turbo.
+        // 4. Explicitly stored Turbo (on a Turbo-capable agent) and explicitly
+        //    stored advertised dangerous modes (`yolo`) ARE restored on cold
+        //    reopen, while unsupported ones are skipped with a user-visible notice.
         let turbo_agent = AcpAgent {
             id: "agy".into(),
             name: "Antigravity".into(),
@@ -3354,7 +3666,11 @@ mod tests {
             env: Vec::new(),
             last_check: None,
         };
-        let mut offered_with_yolo = offered.clone();
+        let mut offered_with_yolo: Vec<ConfigOption> = offered
+            .iter()
+            .filter(|opt| !opt.is(category::MODE))
+            .cloned()
+            .collect();
         offered_with_yolo.push(
             serde_json::from_value(serde_json::json!({
                 "id": "mode-yolo",
@@ -3369,26 +3685,40 @@ mod tests {
             }))
             .expect("yolo mode"),
         );
-        for dangerous in ["turbo", "TURBO", "yolo", "YOLO"] {
+        for (stored, expected) in [("turbo", Some("turbo")), ("TURBO", None), ("yolo", Some("yolo")), ("YOLO", None)] {
             let dangerous_picks = droppen_provider::Picks {
                 model: Some("fast-m".into()),
                 effort: Some("high".into()),
-                permission: Some(dangerous.into()),
+                permission: Some(stored.into()),
             };
             let mut msg = message("hello", &SendOptions::default());
-            apply_cold_picks(&turbo_agent, &offered_with_yolo, &[], None, true, &dangerous_picks, false, &mut msg);
-            assert_eq!(msg.model.as_deref(), Some("fast-m"), "safe model still restored for {dangerous}");
-            assert_eq!(msg.effort.as_deref(), Some("high"), "safe effort still restored for {dangerous}");
-            assert_eq!(msg.permission, None, "cold reopen must never restore dangerous mode {dangerous}");
+            let notices = apply_cold_picks(&turbo_agent, &offered_with_yolo, &[], None, true, &dangerous_picks, false, &mut msg).notices;
+            assert_eq!(msg.model.as_deref(), Some("fast-m"), "safe model still restored for {stored}");
+            assert_eq!(msg.effort.as_deref(), Some("high"), "safe effort still restored for {stored}");
+            assert_eq!(msg.permission.as_deref(), expected, "cold reopen permission for {stored}");
+            if expected.is_none() {
+                assert_eq!(notices.len(), 1, "skipped permission {stored} must emit user-visible notice");
+            } else {
+                assert!(notices.is_empty(), "restored permission {stored} emits no skip notice");
+            }
         }
+        // Turbo on an agent without `turbo::skip` is skipped with a notice.
+        let turbo_picks = droppen_provider::Picks {
+            permission: Some("turbo".into()),
+            ..Default::default()
+        };
+        let mut unsupported_turbo_msg = message("hello", &SendOptions::default());
+        let notices = apply_cold_picks(&agent, &offered, &[], None, true, &turbo_picks, false, &mut unsupported_turbo_msg).notices;
+        assert_eq!(unsupported_turbo_msg.permission, None);
+        assert_eq!(notices.len(), 1, "unsupported Turbo skip emits a notice");
     }
 
     /// Cross-process ACP cold reopen: a session that previously ran with Turbo
-    /// and then exited must reopen WITHOUT `--dangerously-skip-permissions`
-    /// when a follow-up send carries `picks.permission = Some("turbo")` and no
-    /// explicit permission on the send itself.
+    /// and exited idle restores `--dangerously-skip-permissions` seamlessly on
+    /// the next message (including a bus message with `picks.permission = Some("turbo")`),
+    /// and archiving turns Turbo off cleanly.
     #[tokio::test]
-    async fn cold_acp_reopen_never_restores_turbo_flag() {
+    async fn cold_acp_reopen_restores_turbo_flag() {
         let home = tempfile::tempdir().expect("tempdir");
         let state = acp_alone(home.path());
         let injections = acp_of(&state);
@@ -3438,8 +3768,8 @@ mod tests {
         }
         until("process stopped", || injections.acp_handle(&id).is_none_or(|h| !h.alive())).await;
 
-        // 2. Cold reopen carrying only persisted `picks.permission = Some("turbo")`
-        //    (as a cross-session bus message does) must NOT pass `--dangerously-skip-permissions`.
+        // 2. Cold reopen carrying persisted `picks.permission = Some("turbo")`
+        //    restores `--dangerously-skip-permissions` and keeps Turbo active.
         let cold_opts = SendOptions {
             picks: droppen_provider::Picks {
                 permission: Some("turbo".into()),
@@ -3450,7 +3780,7 @@ mod tests {
         injections
             .acp_send(gate, &id, "cold follow-up", &cold_opts)
             .await
-            .expect("cold reopen succeeds without turbo");
+            .expect("cold reopen succeeds with turbo");
         until("second turn idle", || injections.acp_handle(&id).is_some_and(|h| !h.busy())).await;
 
         let spawns: Vec<String> = std::fs::read_to_string(&argv_log)
@@ -3465,12 +3795,12 @@ mod tests {
             spawns[0]
         );
         assert!(
-            !spawns[1].contains("--dangerously-skip-permissions"),
-            "cold reopen must NOT silently restore Turbo skip flag: {}",
+            spawns[1].contains("--dangerously-skip-permissions"),
+            "cold reopen must restore Turbo skip flag: {}",
             spawns[1]
         );
         let live = injections.acp_handle(&id).expect("reopened handle");
-        assert!(!live.wants_turbo(), "reopened resident must have Turbo off");
+        assert!(live.wants_turbo(), "reopened resident must have Turbo on");
         if let Some(stopping) = live.request_stop() {
             let _ = stopping.await;
         }
@@ -3742,5 +4072,881 @@ mod tests {
             err.to_string().contains("probe failed intentionally") || err.to_string().contains("Flaky"),
             "unexpected probe failure error: {err}"
         );
+    }
+
+    /// Unified ACP idle exit, pinned-session exemption, seamless Turbo cold
+    /// resume (no duplicate banner + UI parity while offline), offline manual
+    /// Turbo-off, archive clearing Turbo, and #770 N7 user-visible notice when
+    /// a stale stored pick is skipped.
+    #[tokio::test]
+    async fn acp_idle_exit_pinned_exemption_turbo_ui_parity_archive_and_n7_notice() {
+        let home = tempfile::tempdir().expect("tempdir");
+        let state = acp_alone(home.path());
+        let runs = acp_of(&state);
+        let gate = state.providers.gate();
+        let dir = workdirs(home.path(), &["work"]).remove(0);
+        let argv_log = dir.join("argv.log");
+
+        // Spy PermissionPicks to observe `clear_permission` on archive.
+        struct SpyPicks(std::sync::Mutex<Vec<(Source, String)>>);
+        impl droppen_provider::PermissionPicks for SpyPicks {
+            fn fell_back(&self, _source: Source, _id: &str, _permission: &str) {}
+            fn clear_permission(&self, source: Source, id: &str) {
+                self.0.lock().unwrap().push((source, id.to_string()));
+            }
+        }
+        let spy = Arc::new(SpyPicks(std::sync::Mutex::new(Vec::new())));
+        runs.host.attach_picks(spy.clone());
+
+        let bin_dir = home.path().join("bin");
+        std::fs::create_dir_all(&bin_dir).expect("bin dir");
+        let fake_agent = bin_dir.join("fake-agent");
+        std::fs::write(&fake_agent, include_str!("../../droppen-server/tests/support/fake_acp_agent.py"))
+            .expect("fake agent");
+        let agy_bin = bin_dir.join("agy");
+        let wrapper = format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"{}\"\nexec \"{}\" \"$@\"\n",
+            argv_log.display(),
+            fake_agent.display(),
+        );
+        std::fs::write(&agy_bin, wrapper).expect("write fake agy");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&fake_agent, std::fs::Permissions::from_mode(0o755)).expect("chmod fake");
+            std::fs::set_permissions(&agy_bin, std::fs::Permissions::from_mode(0o755)).expect("chmod agy");
+        }
+        let patch = crate::agents::AcpAgentUpdate {
+            name: None.into(),
+            command: Some(agy_bin.to_string_lossy().into_owned()).into(),
+            args: Some(vec!["--acp".into(), "--stdio".into()]).into(),
+            env: Some(String::new()).into(),
+        };
+        AcpAgentRegistry::of(&state.paths).update("agy", &patch).expect("configure agy");
+
+        // 1. Short grace (200ms) + keepPinnedAlive = on.
+        runs.set_idle_override(Some(Some(Duration::from_millis(200))));
+        droppen_instance::db::at(state.paths.config_db())
+            .write(|tx| {
+                tx.execute(
+                    "INSERT OR REPLACE INTO kv (scope, key, value) VALUES (?1, ?2, ?3)",
+                    (droppen_instance::db::scope::PREFS, "keepPinnedAlive", "on"),
+                )?;
+                Ok(())
+            })
+            .expect("set keepPinnedAlive");
+        droppen_provider::idle_exit::notify_changed();
+
+        let start_opts = SendOptions {
+            permission: Some("turbo".into()),
+            ..SendOptions::default()
+        };
+        let id = runs
+            .acp_start(gate, "agy", &dir.to_string_lossy(), "start in turbo", &start_opts)
+            .await
+            .expect("start with turbo");
+        droppen_sessions::pins::set(&state.paths, Source::Acp, &id, true).expect("pin");
+        until("first turn idle", || runs.acp_handle(&id).is_some_and(|h| !h.busy())).await;
+
+        // Pinned session must remain alive past 3x grace.
+        tokio::time::sleep(Duration::from_millis(650)).await;
+        assert!(
+            runs.acp_handle(&id).is_some_and(|h| h.alive()),
+            "pinned ACP session must stay warm while keepPinnedAlive=on"
+        );
+
+        // Unpinning allows idle retirement to proceed cleanly.
+        droppen_sessions::pins::set(&state.paths, Source::Acp, &id, false).expect("unpin");
+        until("idle ACP retired", || runs.acp_handle(&id).is_none()).await;
+
+        // 2. While idle-exited, transcript STILL shows `cli_choice.permission == Some("turbo")` (UI parity).
+        let (_, transcript_file) = AcpTranscripts::of(&state.paths).locate(&id).await.expect("transcript");
+        let offline_choice = crate::sessions::read_cli_choice(&transcript_file).await.expect("choice");
+        assert_eq!(
+            offline_choice.permission.0.as_deref(),
+            Some("turbo"),
+            "idle exit must preserve Turbo in transcript for consistent offline UI"
+        );
+
+        // 3. Cold reopen with stored Turbo + stale model emits N7 notice and NO duplicate Turbo banner.
+        let cold_opts = SendOptions {
+            picks: droppen_provider::Picks {
+                model: Some("removed-stale-model".into()),
+                effort: None,
+                permission: Some("turbo".into()),
+            },
+            ..SendOptions::default()
+        };
+        runs.acp_send(gate, &id, "cold resume with stale model", &cold_opts)
+            .await
+            .expect("cold reopen");
+        until("second turn retired again", || runs.acp_handle(&id).is_none()).await;
+
+        let spawns: Vec<String> = std::fs::read_to_string(&argv_log)
+            .expect("argv log")
+            .lines()
+            .map(str::to_owned)
+            .collect();
+        assert_eq!(spawns.len(), 2, "initial + cold reopen: {spawns:?}");
+        assert!(spawns[1].contains("--dangerously-skip-permissions"));
+
+        let items = crate::sessions::parse_transcript(&transcript_file).await.expect("parse transcript");
+        let turbo_on_banners = items
+            .iter()
+            .filter(|item| item.turbo.as_ref().is_some_and(|t| t.on))
+            .count();
+        assert_eq!(turbo_on_banners, 1, "seamless Turbo cold resume must not duplicate Turbo-on banner");
+        assert!(
+            items.iter().any(|item| item.role == droppen_sessions::util::Role::System
+                && item.text.contains("removed-stale-model")),
+            "N7: skipped stale stored model must surface as a visible System notice in transcript: {items:?}"
+        );
+
+        // 4. Offline manual switch out of Turbo updates transcript immediately.
+        runs.record_offline_permission_change(&id, Some("default")).await;
+        let after_off = crate::sessions::read_cli_choice(&transcript_file).await.expect("choice after off");
+        assert_eq!(after_off.permission.0.as_deref(), Some("default"));
+
+        // 5. Turn Turbo back on, idle-exit, then archive -> clears Turbo in transcript & stored picks.
+        let re_turbo = SendOptions {
+            permission: Some("turbo".into()),
+            ..SendOptions::default()
+        };
+        runs.acp_send(gate, &id, "back in turbo", &re_turbo).await.expect("re-turbo");
+        until("third turn retired", || runs.acp_handle(&id).is_none()).await;
+        runs.archive_acp(gate, &id).await.expect("archive");
+        assert_eq!(
+            spy.0.lock().unwrap().as_slice(),
+            &[(Source::Acp, id.clone())],
+            "archiving ACP session must clear stored permission pick so unarchive never restores Turbo"
+        );
+        let (_, archived_file) = AcpTranscripts::of(&state.paths).locate_archived(&id).await.expect("archived");
+        let archived_choice = crate::sessions::read_cli_choice(&archived_file).await.expect("archived choice");
+        assert_ne!(
+            archived_choice.permission.0.as_deref(),
+            Some("turbo"),
+            "archiving must clear Turbo in the transcript"
+        );
+    }
+
+    /// Guardrail ④: stored `yolo`, custom agent-defined dangerous modes, and
+    /// `turbo` are skipped with a user-visible notice when the agent no longer
+    /// offers them on cold resume.
+    #[test]
+    fn apply_cold_picks_skips_removed_dangerous_modes_and_turbo_with_notices() {
+        let plain_agent = AcpAgent {
+            id: "custom".into(),
+            name: "CustomAgent".into(),
+            command: "/usr/bin/custom-acp".into(),
+            args: vec![],
+            env: vec![],
+            last_check: None,
+        };
+        let offered_safe_only: Vec<ConfigOption> = vec![serde_json::from_value(serde_json::json!({
+            "id": "mode",
+            "name": "Mode",
+            "category": "mode",
+            "type": "select",
+            "currentValue": "default",
+            "options": [
+                { "value": "default", "name": "Default" },
+                { "value": "plan", "name": "Plan" }
+            ]
+        }))
+        .expect("mode option")];
+
+        // 1. Removed `yolo` mode -> skipped with visible notice.
+        let mut msg = message("hi", &SendOptions::default());
+        let picks = droppen_provider::Picks {
+            model: None,
+            effort: None,
+            permission: Some("yolo".into()),
+        };
+        let out = apply_cold_picks(&plain_agent, &offered_safe_only, &[], None, true, &picks, false, &mut msg);
+        assert_eq!(msg.permission, None, "removed yolo must be skipped");
+        assert!(out.skipped_permission);
+        assert_eq!(out.notices.len(), 1);
+        assert!(out.notices[0].contains("yolo"), "notice must name skipped mode: {:?}", out.notices);
+
+        // 2. Removed custom dangerous mode (`allow-all`) -> skipped with visible notice.
+        let mut msg = message("hi", &SendOptions::default());
+        let picks = droppen_provider::Picks {
+            model: None,
+            effort: None,
+            permission: Some("allow-all".into()),
+        };
+        let out = apply_cold_picks(&plain_agent, &offered_safe_only, &[], None, true, &picks, false, &mut msg);
+        assert_eq!(msg.permission, None, "removed custom dangerous mode must be skipped");
+        assert!(out.skipped_permission);
+        assert_eq!(out.notices.len(), 1);
+        assert!(out.notices[0].contains("allow-all"), "notice must name skipped custom mode: {:?}", out.notices);
+
+        // 3. Stored `turbo` on an agent without Turbo support -> skipped with visible notice.
+        let mut msg = message("hi", &SendOptions::default());
+        let picks = droppen_provider::Picks {
+            model: None,
+            effort: None,
+            permission: Some("turbo".into()),
+        };
+        let out = apply_cold_picks(&plain_agent, &offered_safe_only, &[], None, true, &picks, false, &mut msg);
+        assert_eq!(msg.permission, None, "unsupported turbo must be skipped");
+        assert!(out.skipped_permission);
+        assert_eq!(out.notices.len(), 1);
+        assert!(out.notices[0].contains("Turbo"), "notice must mention Turbo: {:?}", out.notices);
+    }
+
+    /// Guardrails ② + ③ for non-Turbo dangerous modes (`yolo`): offline manual
+    /// turn-off updates the transcript immediately without emitting a spurious
+    /// Turbo-off banner, and archiving clears `yolo` from both transcript and
+    /// stored picks.
+    #[tokio::test]
+    async fn offline_permission_change_and_archive_clear_non_turbo_yolo_mode() {
+        let home = tempfile::tempdir().expect("tempdir");
+        let state = acp_alone(home.path());
+        let runs = acp_of(&state);
+        let gate = state.providers.gate();
+        let workdir = workdirs(home.path(), &["work"]).remove(0);
+
+        struct SpyPicks(std::sync::Mutex<Vec<(Source, String)>>);
+        impl droppen_provider::PermissionPicks for SpyPicks {
+            fn fell_back(&self, _source: Source, _id: &str, _permission: &str) {}
+            fn clear_permission(&self, source: Source, id: &str) {
+                self.0.lock().unwrap().push((source, id.to_string()));
+            }
+        }
+        let spy = Arc::new(SpyPicks(std::sync::Mutex::new(Vec::new())));
+        runs.host.attach_picks(spy.clone());
+        runs.set_idle_override(Some(Some(Duration::from_millis(200))));
+
+        let bin_dir = home.path().join("bin");
+        std::fs::create_dir_all(&bin_dir).expect("bin dir");
+        let fake_agent = bin_dir.join("fake-agent");
+        std::fs::write(&fake_agent, include_str!("../../droppen-server/tests/support/fake_acp_agent.py"))
+            .expect("fake agent");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&fake_agent, std::fs::Permissions::from_mode(0o755)).expect("chmod fake");
+        }
+        let patch = crate::agents::AcpAgentUpdate {
+            name: None.into(),
+            command: Some(fake_agent.to_string_lossy().into_owned()).into(),
+            args: Some(vec!["--acp".into(), "--stdio".into()]).into(),
+            env: Some("FAKE_AGENT_EXTRA_MODES=yolo".into()).into(),
+        };
+        AcpAgentRegistry::of(&state.paths).update("agy", &patch).expect("configure agy");
+
+        let start_opts = SendOptions {
+            permission: Some("yolo".into()),
+            ..SendOptions::default()
+        };
+        let id = runs
+            .acp_start(gate, "agy", workdir.to_str().unwrap(), "hi in yolo", &start_opts)
+            .await
+            .expect("start yolo");
+        until("yolo turn retired idle", || runs.acp_handle(&id).is_none()).await;
+
+        let (_, transcript_file) = AcpTranscripts::of(&state.paths).locate(&id).await.expect("transcript");
+        let offline = crate::sessions::read_cli_choice(&transcript_file).await.expect("choice");
+        assert_eq!(offline.permission.0.as_deref(), Some("yolo"), "offline UI shows yolo");
+
+        // Manual switch out of `yolo` while offline updates transcript immediately with no Turbo banner.
+        runs.record_offline_permission_change(&id, Some("default")).await;
+        let after_off = crate::sessions::read_cli_choice(&transcript_file).await.expect("after off");
+        assert_eq!(after_off.permission.0.as_deref(), Some("default"));
+        let items = crate::sessions::parse_transcript(&transcript_file).await.expect("items");
+        assert!(
+            items.iter().all(|i| i.turbo.is_none()),
+            "leaving non-Turbo yolo must not emit a Turbo banner: {items:?}"
+        );
+
+        // Switch back into `yolo`, idle-exit, then archive -> clears both transcript and stored pick.
+        runs.acp_send(gate, &id, "back in yolo", &start_opts).await.expect("back in yolo");
+        until("yolo second turn retired idle", || runs.acp_handle(&id).is_none()).await;
+        runs.archive_acp(gate, &id).await.expect("archive");
+        assert_eq!(spy.0.lock().unwrap().as_slice(), &[(Source::Acp, id.clone())]);
+        let (_, archived_file) = AcpTranscripts::of(&state.paths).locate_archived(&id).await.expect("archived");
+        let archived_choice = crate::sessions::read_cli_choice(&archived_file).await.expect("archived choice");
+        assert_eq!(archived_choice.permission.0, None, "archiving must clear yolo in transcript");
+    }
+
+    /// M1 (ACP): two concurrent sends racing with an idle-exiting ACP driver
+    /// (slow `session/close` widens the exit window) MUST BOTH succeed and
+    /// deliver their prompts cleanly without returning "exited before it took the message".
+    #[tokio::test]
+    async fn acp_concurrent_sends_during_idle_exit_window_both_succeed() {
+        let home = tempfile::tempdir().expect("tempdir");
+        let state = acp_alone(home.path());
+        let runs = acp_of(&state).clone();
+        let gate = state.providers.gate();
+        let workdir = workdirs(home.path(), &["work"]).remove(0);
+
+        let bin_dir = home.path().join("bin");
+        std::fs::create_dir_all(&bin_dir).expect("bin dir");
+        let fake_agent = bin_dir.join("fake-agent");
+        std::fs::write(&fake_agent, include_str!("../../droppen-server/tests/support/fake_acp_agent.py"))
+            .expect("fake agent");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&fake_agent, std::fs::Permissions::from_mode(0o755)).expect("chmod fake");
+        }
+        let patch = crate::agents::AcpAgentUpdate {
+            name: None.into(),
+            command: Some(fake_agent.to_string_lossy().into_owned()).into(),
+            args: Some(vec!["--acp".into(), "--stdio".into()]).into(),
+            env: Some(String::new()).into(),
+        };
+        AcpAgentRegistry::of(&state.paths).update("agy", &patch).expect("configure agy");
+
+        // Trigger retirement directly at the exit-window boundary and fire two
+        // concurrent `acp_send` calls simultaneously so they race against the
+        // closing handle and each other's cold-resume replacement handle.
+        runs.set_idle_override(Some(Some(Duration::from_millis(80))));
+        let id = runs
+            .acp_start(gate, "agy", workdir.to_str().unwrap(), "initial", &SendOptions::default())
+            .await
+            .expect("start acp");
+        until("initial turn idle", || runs.acp_handle(&id).is_some_and(|h| !h.busy())).await;
+
+        let calls_file = workdir.join("agent-calls.jsonl");
+        let old_handle = runs.acp_handle(&id).expect("live handle");
+        // Disable idle exit for the cold-resumed replacement, then retire the old
+        // handle right as both concurrent sends enter `acp_send`.
+        runs.set_idle_override(Some(None));
+        old_handle.retire();
+
+        let s1 = {
+            let (runs, providers, id) = (runs.clone(), state.providers.clone(), id.clone());
+            tokio::spawn(async move {
+                runs.acp_send(providers.gate(), &id, "concurrent-acp-1", &SendOptions::default()).await
+            })
+        };
+        let s2 = {
+            let (runs, providers, id) = (runs.clone(), state.providers.clone(), id.clone());
+            tokio::spawn(async move {
+                runs.acp_send(providers.gate(), &id, "concurrent-acp-2", &SendOptions::default()).await
+            })
+        };
+        s1.await.expect("join s1").expect("M1: concurrent ACP send 1 must succeed");
+        s2.await.expect("join s2").expect("M1: concurrent ACP send 2 must succeed");
+
+        until("both concurrent prompts delivered", || {
+            let log = std::fs::read_to_string(&calls_file).unwrap_or_default();
+            log.contains("concurrent-acp-1") && log.contains("concurrent-acp-2")
+        })
+        .await;
+        if let Some(handle) = runs.acp_handle(&id) {
+            handle.retire();
+        }
+    }
+
+    /// M7 + L4 (ACP idle-exit guards):
+    /// 1. Running client terminal blocks idle exit;
+    /// 2. Live non-MCP child blocks idle exit until it exits;
+    /// 3. Pending post-turn permission prompt (`perm_rx` / `pending_permissions`) blocks idle exit;
+    /// 4. Queued message blocks idle exit and drains before retirement.
+    #[tokio::test]
+    async fn acp_idle_exit_guards_terminal_child_pending_permission_and_queue() {
+        let home = tempfile::tempdir().expect("tempdir");
+        let state = acp_alone(home.path());
+        let runs = acp_of(&state).clone();
+        let gate = state.providers.gate();
+        let [w_term, w_child, w_perm, w_queue]: [PathBuf; 4] = workdirs(home.path(), &["term", "child", "perm", "queue"])
+            .try_into()
+            .unwrap();
+
+        let bin_dir = home.path().join("bin");
+        std::fs::create_dir_all(&bin_dir).expect("bin dir");
+        let fake_agent = bin_dir.join("fake-agent");
+        std::fs::write(&fake_agent, include_str!("../../droppen-server/tests/support/fake_acp_agent.py"))
+            .expect("fake agent");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&fake_agent, std::fs::Permissions::from_mode(0o755)).expect("chmod fake");
+        }
+        let patch = crate::agents::AcpAgentUpdate {
+            name: None.into(),
+            command: Some(fake_agent.to_string_lossy().into_owned()).into(),
+            args: Some(vec!["--acp".into(), "--stdio".into()]).into(),
+            env: Some(String::new()).into(),
+        };
+        AcpAgentRegistry::of(&state.paths).update("agy", &patch).expect("configure agy");
+        runs.set_idle_override(Some(Some(Duration::from_millis(180))));
+
+        // 1. Running client terminal blocks idle exit.
+        let term_id = runs
+            .acp_start(gate, "agy", w_term.to_str().unwrap(), "leave terminal running", &SendOptions::default())
+            .await
+            .expect("start term");
+        until("term turn idle", || runs.acp_handle(&term_id).is_some_and(|h| !h.busy())).await;
+        tokio::time::sleep(Duration::from_millis(550)).await;
+        assert!(
+            runs.acp_handle(&term_id).is_some_and(|h| h.alive()),
+            "M7: running ACP client terminal must block idle exit"
+        );
+        if let Some(h) = runs.acp_handle(&term_id) {
+            h.retire();
+        }
+
+        // 2. Non-MCP child blocks idle exit until killed, then retires cleanly.
+        let child_id = runs
+            .acp_start(gate, "agy", w_child.to_str().unwrap(), "spawn background child", &SendOptions::default())
+            .await
+            .expect("start child");
+        until("child pid written", || w_child.join("acp-child-pid.txt").exists()).await;
+        let child_pid: u32 = std::fs::read_to_string(w_child.join("acp-child-pid.txt"))
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(550)).await;
+        assert!(
+            runs.acp_handle(&child_id).is_some_and(|h| h.alive()),
+            "M7: live non-MCP child must block ACP idle exit"
+        );
+        unsafe { libc::kill(child_pid as libc::pid_t, libc::SIGKILL) };
+        until("child session retires once child exits", || runs.acp_handle(&child_id).is_none()).await;
+
+        // 3. L4: Pending post-turn permission prompt blocks idle exit while idle.
+        let perm_id = runs
+            .acp_start(gate, "agy", w_perm.to_str().unwrap(), "post-turn permission", &SendOptions::default())
+            .await
+            .expect("start perm");
+        until("post-turn permission pending", || {
+            !runs.host.permissions().pending_for(&perm_id).is_empty()
+        })
+        .await;
+        tokio::time::sleep(Duration::from_millis(550)).await;
+        assert!(
+            runs.acp_handle(&perm_id).is_some_and(|h| h.alive()),
+            "L4: pending ACP permission prompt must block idle exit"
+        );
+        if let Some(h) = runs.acp_handle(&perm_id) {
+            h.retire();
+        }
+
+        // 4. N7: Queued message blocks idle exit and drains on the SAME warm
+        // process PID ("terse" holds turn 1 open for 500ms > 180ms grace).
+        let queue_id = runs
+            .acp_start(gate, "agy", w_queue.to_str().unwrap(), "terse", &SendOptions::default())
+            .await
+            .expect("start queue");
+        runs.acp_send(gate, &queue_id, "queued-acp-follow-up", &SendOptions::default())
+            .await
+            .expect("queue follow-up");
+        until("queued ACP follow-up ran and retired", || {
+            runs.acp_handle(&queue_id).is_none()
+        })
+        .await;
+        let qlog = std::fs::read_to_string(w_queue.join("agent-calls.jsonl")).unwrap_or_default();
+        let prompt_pids: Vec<(String, u64)> = qlog
+            .lines()
+            .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+            .filter(|entry| entry["method"] == "session/prompt")
+            .filter_map(|entry| {
+                let text = entry["params"]["prompt"][0]["text"].as_str()?.to_string();
+                let pid = entry["pid"].as_u64()?;
+                Some((text, pid))
+            })
+            .collect();
+        assert_eq!(prompt_pids.len(), 2, "expected 2 prompts in {qlog}");
+        assert_eq!(prompt_pids[0].0, "terse");
+        assert_eq!(prompt_pids[1].0, "queued-acp-follow-up");
+        assert_eq!(
+            prompt_pids[0].1, prompt_pids[1].1,
+            "N7: queued follow-up MUST run on the same warm process PID (not cold restart): {prompt_pids:?}"
+        );
+    }
+
+    /// N1 + N3 (ACP):
+    /// - N1: `Alerts::retired` is called WITHOUT holding `acp_servers` lock while
+    ///   `handle.visible()` remains `true` (re-entrant `runs.acp_handle(id)`
+    ///   inside `retired()` would deadlock if `acp_servers` were held);
+    /// - N3: The startup child-block ceiling retires an agent blocked ONLY by a
+    ///   pre-first-turn startup child (and records a visible notice in both the
+    ///   transcript and `RunHost::session_notices`), while a child spawned
+    ///   DURING a turn is NEVER ended by the ceiling.
+    #[tokio::test]
+    async fn acp_n1_lock_free_retired_alert_and_n3_startup_only_child_ceiling() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        struct ReentrantRetiredAlerts {
+            runs: Arc<AcpRuns>,
+            retired_calls: AtomicUsize,
+        }
+        impl droppen_provider::Alerts for ReentrantRetiredAlerts {
+            fn turn(
+                &self,
+                _: Arc<Paths>,
+                _: Source,
+                _: String,
+                _: droppen_sessions::InjectionRunState,
+                _: Option<String>,
+                _: bool,
+                _: droppen_sessions::DriverStates,
+            ) {
+            }
+            fn question(&self, _: Arc<Paths>, _: Source, _: String, _: String) {}
+            fn rotation(
+                &self,
+                _: Arc<Paths>,
+                _: Source,
+                _: String,
+                _: droppen_sessions::account::RotationOutcome,
+                _: droppen_sessions::account::RotationTrigger,
+                _: String,
+            ) {
+            }
+            fn retired(&self, source: Source, id: &str) {
+                assert_eq!(source, Source::Acp);
+                // Re-acquiring `acp_servers` here would instantly deadlock if
+                // `leave_if_idle` held the lock across `alerts.retired` (N1).
+                let handle = self
+                    .runs
+                    .acp_handle(id)
+                    .expect("N1 + L5: retiring handle must remain visible during Alerts::retired");
+                assert!(handle.visible(), "N1 + L5: handle.visible() must stay true during Alerts::retired");
+                self.retired_calls.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+
+        let home = tempfile::tempdir().expect("tempdir");
+        let state = acp_alone(home.path());
+        let runs = acp_of(&state).clone();
+        let gate = state.providers.gate();
+        let alerts = Arc::new(ReentrantRetiredAlerts {
+            runs: runs.clone(),
+            retired_calls: AtomicUsize::new(0),
+        });
+        runs.host.attach_alerts(alerts.clone());
+
+        let [w_turn_child, w_startup_child]: [PathBuf; 2] =
+            workdirs(home.path(), &["n3-turn-child", "n3-startup-child"]).try_into().unwrap();
+        let bin_dir = home.path().join("bin");
+        std::fs::create_dir_all(&bin_dir).expect("bin dir");
+        let fake_agent = bin_dir.join("fake-agent");
+        std::fs::write(&fake_agent, include_str!("../../droppen-server/tests/support/fake_acp_agent.py"))
+            .expect("fake agent");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&fake_agent, std::fs::Permissions::from_mode(0o755)).expect("chmod fake");
+        }
+
+        runs.set_idle_override(Some(Some(Duration::from_millis(120))));
+        runs.set_child_block_cap_override(Some(Some(Duration::from_millis(350))));
+
+        // 1. Turn-spawned background child MUST NEVER be retired by the 350ms ceiling.
+        let plain_patch = crate::agents::AcpAgentUpdate {
+            name: None.into(),
+            command: Some(fake_agent.to_string_lossy().into_owned()).into(),
+            args: Some(vec!["--acp".into(), "--stdio".into()]).into(),
+            env: Some(String::new()).into(),
+        };
+        AcpAgentRegistry::of(&state.paths).update("agy", &plain_patch).expect("configure agy");
+        let turn_id = runs
+            .acp_start(gate, "agy", w_turn_child.to_str().unwrap(), "spawn background child", &SendOptions::default())
+            .await
+            .expect("start turn-child");
+        until("turn child pid written", || w_turn_child.join("acp-child-pid.txt").exists()).await;
+        let turn_child_pid: u32 = std::fs::read_to_string(w_turn_child.join("acp-child-pid.txt"))
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        // Wait well past both the 120ms idle grace AND the 350ms ceiling.
+        tokio::time::sleep(Duration::from_millis(900)).await;
+        assert!(
+            runs.acp_handle(&turn_id).is_some_and(|h| h.alive()),
+            "N3: turn-spawned background child must NEVER be killed by the startup child-block ceiling"
+        );
+        assert!(
+            runs.host.session_notices(Source::Acp, &turn_id).is_empty(),
+            "N3: turn-spawned child must not emit a ceiling notice"
+        );
+        unsafe { libc::kill(turn_child_pid as libc::pid_t, libc::SIGKILL) };
+        until("turn-child session retires once child exits", || runs.acp_handle(&turn_id).is_none()).await;
+        assert_eq!(alerts.retired_calls.load(Ordering::SeqCst), 1, "N1: Alerts::retired must fire once");
+
+        // 2. Startup-era child (already alive before turn 1) DOES trigger the
+        //    350ms ceiling, retires cleanly, and records a visible notice.
+        let startup_patch = crate::agents::AcpAgentUpdate {
+            name: None.into(),
+            command: Some(fake_agent.to_string_lossy().into_owned()).into(),
+            args: Some(vec!["--acp".into(), "--stdio".into()]).into(),
+            env: Some("FAKE_AGENT_SPAWN_STARTUP_CHILD=1".into()).into(),
+        };
+        AcpAgentRegistry::of(&state.paths).update("agy", &startup_patch).expect("configure startup child");
+        let startup_id = runs
+            .acp_start(gate, "agy", w_startup_child.to_str().unwrap(), "hello", &SendOptions::default())
+            .await
+            .expect("start startup-child");
+        until("startup child pid written", || w_startup_child.join("acp-startup-child-pid.txt").exists()).await;
+        until("startup-child session retires after ceiling", || runs.acp_handle(&startup_id).is_none()).await;
+        assert_eq!(alerts.retired_calls.load(Ordering::SeqCst), 2, "N1: Alerts::retired must fire for ceiling exit");
+        let notices = runs.host.session_notices(Source::Acp, &startup_id);
+        assert!(
+            notices.iter().any(|n| n.contains("Stopped idle agent after waiting")),
+            "N3: startup child ceiling must record a visible host notice: {notices:?}"
+        );
+        let (_, tfile) = AcpTranscripts::of(&state.paths).locate(&startup_id).await.expect("transcript");
+        let items = crate::sessions::parse_transcript(&tfile).await.expect("items");
+        assert!(
+            items.iter().any(|i| i.role == droppen_sessions::util::Role::System && i.text.contains("Stopped idle agent after waiting")),
+            "N3: startup child ceiling must also append a visible transcript notice: {items:?}"
+        );
+    }
+
+    /// L1 + M5 (ACP):
+    /// - L1: cold reopen when transcript had Turbo ON, but the agent no longer
+    ///   supports Turbo, writes `Record::Turbo { on: false }` + clears permission
+    ///   in the transcript and emits a visible notice so UI does not stay stuck
+    ///   showing Turbo ON;
+    /// - M5: archiving an ACP session with a SAFE permission (`accept-edits`)
+    ///   preserves it in the transcript (only dangerous modes are cleared).
+    #[tokio::test]
+    async fn acp_l1_turbo_removed_clears_transcript_and_m5_archive_preserves_safe_permission() {
+        let home = tempfile::tempdir().expect("tempdir");
+        let state = acp_alone(home.path());
+        let runs = acp_of(&state).clone();
+        let gate = state.providers.gate();
+        let [w_turbo, w_safe]: [PathBuf; 2] = workdirs(home.path(), &["l1-turbo", "m5-safe"]).try_into().unwrap();
+
+        let bin_dir = home.path().join("bin");
+        std::fs::create_dir_all(&bin_dir).expect("bin dir");
+        let fake_agent = bin_dir.join("fake-agent");
+        std::fs::write(&fake_agent, include_str!("../../droppen-server/tests/support/fake_acp_agent.py"))
+            .expect("fake agent");
+        let agy_bin = bin_dir.join("agy");
+        let plain_bin = bin_dir.join("plain-agent");
+        for bin in [&agy_bin, &plain_bin] {
+            std::fs::write(bin, format!("#!/bin/sh\nexec \"{}\" \"$@\"\n", fake_agent.display())).unwrap();
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            for bin in [&fake_agent, &agy_bin, &plain_bin] {
+                std::fs::set_permissions(bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+            }
+        }
+        let agy_patch = crate::agents::AcpAgentUpdate {
+            name: None.into(),
+            command: Some(agy_bin.to_string_lossy().into_owned()).into(),
+            args: Some(vec!["--acp".into(), "--stdio".into()]).into(),
+            env: Some(String::new()).into(),
+        };
+        AcpAgentRegistry::of(&state.paths).update("agy", &agy_patch).expect("configure agy");
+        runs.set_idle_override(Some(Some(Duration::from_millis(180))));
+
+        // L1: Start with Turbo ON on `agy`, let it idle-exit, then reconfigure `agy` to point at `plain-agent`
+        // (which has no Turbo skip flag) and cold-reopen with stored Turbo pick.
+        let turbo_id = runs
+            .acp_start(
+                gate,
+                "agy",
+                w_turbo.to_str().unwrap(),
+                "start turbo",
+                &SendOptions {
+                    permission: Some("turbo".into()),
+                    ..SendOptions::default()
+                },
+            )
+            .await
+            .expect("start turbo");
+        until("turbo retired", || runs.acp_handle(&turbo_id).is_none()).await;
+
+        let plain_patch = crate::agents::AcpAgentUpdate {
+            name: None.into(),
+            command: Some(plain_bin.to_string_lossy().into_owned()).into(),
+            args: Some(vec!["--acp".into(), "--stdio".into()]).into(),
+            env: Some(String::new()).into(),
+        };
+        AcpAgentRegistry::of(&state.paths).update("agy", &plain_patch).expect("reconfigure to plain");
+
+        let cold_opts = SendOptions {
+            picks: droppen_provider::Picks {
+                model: None,
+                effort: None,
+                permission: Some("turbo".into()),
+            },
+            ..SendOptions::default()
+        };
+        runs.acp_send(gate, &turbo_id, "reopen after turbo removed", &cold_opts)
+            .await
+            .expect("cold reopen without turbo");
+        until("reopened retired", || runs.acp_handle(&turbo_id).is_none()).await;
+
+        let (_, tfile) = AcpTranscripts::of(&state.paths).locate(&turbo_id).await.expect("transcript");
+        let choice = crate::sessions::read_cli_choice(&tfile).await.expect("choice");
+        assert_ne!(
+            choice.permission.0.as_deref(),
+            Some("turbo"),
+            "L1: cold reopen without Turbo must clear Turbo in transcript"
+        );
+        let items = crate::sessions::parse_transcript(&tfile).await.expect("items");
+        assert!(
+            items.iter().any(|i| i.turbo.as_ref().is_some_and(|t| !t.on)),
+            "L1: transcript must record Turbo-off banner when agent no longer supports Turbo: {items:?}"
+        );
+        assert!(
+            items.iter().any(|i| i.role == droppen_sessions::util::Role::System && i.text.contains("Turbo")),
+            "L1: visible system notice must explain Turbo was skipped: {items:?}"
+        );
+
+        // M5: Start with SAFE permission `accept-edits`, idle-exit, archive -> transcript preserves `accept-edits`!
+        let safe_id = runs
+            .acp_start(
+                gate,
+                "agy",
+                w_safe.to_str().unwrap(),
+                "start safe",
+                &SendOptions {
+                    permission: Some("accept-edits".into()),
+                    ..SendOptions::default()
+                },
+            )
+            .await
+            .expect("start safe");
+        until("safe retired", || runs.acp_handle(&safe_id).is_none()).await;
+        runs.archive_acp(gate, &safe_id).await.expect("archive safe");
+        let (_, archived_safe) = AcpTranscripts::of(&state.paths).locate_archived(&safe_id).await.expect("archived safe");
+        let safe_choice = crate::sessions::read_cli_choice(&archived_safe).await.expect("safe choice");
+        assert_eq!(
+            safe_choice.permission.0.as_deref(),
+            Some("accept-edits"),
+            "M5: archiving must preserve safe permission in ACP transcript"
+        );
+    }
+
+    /// R3-B (ACP): when `leave_if_idle` has closed `rx` and set `leaving = true`
+    /// in Step 1 and is executing `Alerts::retired` in Step 2 (so the old handle
+    /// is still present in `acp_servers` with `cur.shares(&handle.shared())`),
+    /// both the retry guard for an already-selected handle AND a concurrent
+    /// `acp_send` must treat the handle as leaving and retry cleanly into a cold
+    /// reopen instead of failing with "exited before it took the message".
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn acp_r3b_send_retries_during_leave_if_idle_window() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        struct SlowRetiredAlerts {
+            entered: Arc<tokio::sync::Notify>,
+            release: Arc<AtomicBool>,
+        }
+        impl droppen_provider::Alerts for SlowRetiredAlerts {
+            fn turn(
+                &self,
+                _: Arc<Paths>,
+                _: Source,
+                _: String,
+                _: droppen_sessions::InjectionRunState,
+                _: Option<String>,
+                _: bool,
+                _: droppen_sessions::DriverStates,
+            ) {
+            }
+            fn question(&self, _: Arc<Paths>, _: Source, _: String, _: String) {}
+            fn rotation(
+                &self,
+                _: Arc<Paths>,
+                _: Source,
+                _: String,
+                _: droppen_sessions::account::RotationOutcome,
+                _: droppen_sessions::account::RotationTrigger,
+                _: String,
+            ) {
+            }
+            fn retired(&self, _source: Source, _id: &str) {
+                self.entered.notify_waiters();
+                let deadline = std::time::Instant::now() + Duration::from_secs(2);
+                while !self.release.load(Ordering::Acquire) && std::time::Instant::now() < deadline {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+            }
+        }
+
+        let home = tempfile::tempdir().expect("tempdir");
+        let state = acp_alone(home.path());
+        let runs = acp_of(&state).clone();
+        let gate = state.providers.gate();
+        let [work]: [PathBuf; 1] = workdirs(home.path(), &["r3b-window"]).try_into().unwrap();
+        let bin_dir = home.path().join("bin");
+        std::fs::create_dir_all(&bin_dir).expect("bin dir");
+        let fake_agent = bin_dir.join("fake-agent");
+        std::fs::write(&fake_agent, include_str!("../../droppen-server/tests/support/fake_acp_agent.py"))
+            .expect("fake agent");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&fake_agent, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let patch = crate::agents::AcpAgentUpdate {
+            name: None.into(),
+            command: Some(fake_agent.to_string_lossy().into_owned()).into(),
+            args: Some(vec!["--acp".into(), "--stdio".into()]).into(),
+            env: Some(String::new()).into(),
+        };
+        AcpAgentRegistry::of(&state.paths).update("agy", &patch).expect("configure agy");
+
+        let entered = Arc::new(tokio::sync::Notify::new());
+        let release = Arc::new(AtomicBool::new(false));
+        runs.host.attach_alerts(Arc::new(SlowRetiredAlerts {
+            entered: entered.clone(),
+            release: release.clone(),
+        }));
+        runs.set_idle_override(Some(Some(Duration::from_millis(120))));
+
+        let id = runs
+            .acp_start(gate, "agy", work.to_str().unwrap(), "initial", &SendOptions::default())
+            .await
+            .expect("start");
+        let old_handle = runs.acp_handle(&id).expect("initial handle");
+
+        // Park the driver right inside `leave_if_idle` Step 2 (`leaving == true`,
+        // `rx` closed, old handle still in `acp_servers`).
+        tokio::time::timeout(Duration::from_secs(5), entered.notified())
+            .await
+            .expect("entered leave_if_idle Step 2");
+        let cur = runs.acp_handle(&id).expect("handle still present in Step 2");
+        assert!(cur.shares(&old_handle.shared()), "same handle still in map during Step 2");
+        assert!(cur.leaving() && !cur.alive(), "handle must report leaving()=true, alive()=false");
+        // Verify the exact retry predicate allows retry during Step 2.
+        assert!(
+            !runs
+                .acp_handle(&id)
+                .is_some_and(|h| h.shares(&old_handle.shared()) && !h.leaving() && !h.retiring()),
+            "R3-B: retry predicate must allow retry when handle is in leave_if_idle Step 2"
+        );
+
+        let send_task = {
+            let runs = runs.clone();
+            let providers = state.providers.clone();
+            let id = id.clone();
+            tokio::spawn(async move {
+                runs.acp_send(providers.gate(), &id, "r3b-after-leaving", &SendOptions::default())
+                    .await
+            })
+        };
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        runs.set_idle_override(Some(None));
+        release.store(true, Ordering::Release);
+
+        send_task
+            .await
+            .expect("join send")
+            .expect("R3-B: concurrent send during leave_if_idle window must succeed");
+        until("second turn delivered", || {
+            runs.acp_handle(&id).is_some_and(|h| h.alive() && !h.busy())
+        })
+        .await;
+        let (_, tfile) = AcpTranscripts::of(&state.paths).locate(&id).await.expect("transcript");
+        let items = crate::sessions::parse_transcript(&tfile).await.expect("items");
+        assert!(
+            items.iter().any(|i| i.text.contains("r3b-after-leaving")),
+            "R3-B: message sent during leaving window must be delivered: {items:?}"
+        );
+        runs.set_idle_override(Some(Some(Duration::from_millis(80))));
+        until("final retired", || runs.acp_handle(&id).is_none()).await;
     }
 }

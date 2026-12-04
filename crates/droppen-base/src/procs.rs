@@ -117,6 +117,25 @@ pub fn is_same_process(pid: u32, token: Option<&str>) -> bool {
     }
 }
 
+/// Strict fail-closed identity check for destructive signals such as `SIGKILL`.
+///
+/// Returns `true` ONLY when `pid > 1` is alive AND both the recorded start
+/// token and the live kernel start token are present, non-empty, and equal.
+/// Missing or unreadable tokens always return `false` so `SIGKILL` is never
+/// sent to an unverified or recycled PID.
+pub fn is_same_process_strict(pid: u32, token: Option<&str>) -> bool {
+    if !alive(pid) {
+        return false;
+    }
+    let Some(recorded) = token.filter(|s| !s.is_empty()) else {
+        return false;
+    };
+    let Some(current) = start_token(pid).filter(|s| !s.is_empty()) else {
+        return false;
+    };
+    recorded == current
+}
+
 /// An opaque token for when `pid` started, or `None` if it cannot be read.
 #[cfg(target_os = "macos")]
 pub fn start_token(pid: u32) -> Option<String> {
@@ -519,6 +538,25 @@ mod tests {
         // A pid that cannot exist: the reserved maximum on every platform this
         // runs on is well below it.
         assert!(!alive(u32::MAX - 1));
+    }
+
+    #[test]
+    fn is_same_process_strict_fails_closed_on_missing_or_mismatched_token() {
+        let me = std::process::id();
+        assert!(!is_same_process_strict(0, Some("any")), "pid 0 must fail closed");
+        assert!(!is_same_process_strict(1, Some("any")), "pid 1 must fail closed");
+        assert!(!is_same_process_strict(me, None), "missing recorded token must fail closed");
+        assert!(!is_same_process_strict(me, Some("")), "empty recorded token must fail closed");
+        assert!(
+            !is_same_process_strict(me, Some("definitely-wrong-token")),
+            "mismatched token must fail closed"
+        );
+        if let Some(tok) = start_token(me) {
+            assert!(
+                is_same_process_strict(me, Some(&tok)),
+                "matching live start token must succeed"
+            );
+        }
     }
 
     #[test]

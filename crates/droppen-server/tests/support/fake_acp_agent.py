@@ -74,6 +74,14 @@ def nap(seconds):
 spawned = cwd / "agent-spawn.json.tmp"
 spawned.write_text(json.dumps({"argv": sys.argv[1:], "env": dict(os.environ)}))
 spawned.replace(cwd / "agent-spawn.json")
+if os.environ.get("FAKE_AGENT_SPAWN_STARTUP_CHILD") == "1":
+    import subprocess
+    startup_child = subprocess.Popen(
+        ["sleep", "30"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
+    )
+    startup_tmp = cwd / "acp-startup-child-pid.tmp"
+    startup_tmp.write_text(str(startup_child.pid))
+    os.replace(startup_tmp, cwd / "acp-startup-child-pid.txt")
 calls = Path(os.environ["FAKE_AGENT_LOG"]) if os.environ.get("FAKE_AGENT_LOG") else cwd / "agent-calls.jsonl"
 stdin_log = calls.parent / "agent-stdin.jsonl"
 lock = threading.Lock()
@@ -103,6 +111,10 @@ OFFERS_NOTHING = os.environ.get("FAKE_AGENT_OFFERS_NOTHING") == "1"
 def ladder(model):
     return LADDERS.get(model, EFFORTS)
 MODES = [("default", "Default"), ("accept-edits", "Accept edits"), ("auto", "Auto"), ("plan", "Plan")]
+for extra in os.environ.get("FAKE_AGENT_EXTRA_MODES", "").split(","):
+    extra = extra.strip()
+    if extra and not any(v == extra for v, _ in MODES):
+        MODES.append((extra, extra.title()))
 NO_MODES = os.environ.get("FAKE_AGENT_NO_MODES") == "1"
 LEGACY_MODES = os.environ.get("FAKE_AGENT_LEGACY_MODES") == "1"
 # Each session's model, effort and mode, as set_config_option / set_mode leave them.
@@ -223,6 +235,24 @@ def run_turn(request):
     params = request["params"]
     session = params["sessionId"]
     text = params["prompt"][0]["text"]
+    if "leave terminal running" in text:
+        ask("terminal/create", {"sessionId": session, "command": "/bin/sh", "args": ["-c", "sleep 30"]})
+        answer(request, {"stopReason": "end_turn"})
+        return
+    if "spawn background child" in text:
+        import subprocess
+        child = subprocess.Popen(["sleep", "30"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        tmp = cwd / "acp-child-pid.tmp"
+        tmp.write_text(str(child.pid))
+        os.replace(tmp, cwd / "acp-child-pid.txt")
+        answer(request, {"stopReason": "end_turn"})
+        return
+    if "post-turn permission" in text:
+        answer(request, {"stopReason": "end_turn"})
+        tool = {"toolCallId": "call-post-perm", "title": "run check", "kind": "execute", "status": "pending"}
+        ask("session/request_permission", {"sessionId": session, "toolCall": tool,
+                                           "options": [{"optionId": "once", "name": "Allow once", "kind": "allow_once"}]})
+        return
     if "ask the client" in text:
         ask_the_client(session)
         answer(request, {"stopReason": "end_turn"})
@@ -250,6 +280,13 @@ def run_turn(request):
         update(session, chunk("agent_message_chunk", "Trying"))
         emit({"jsonrpc": "2.0", "id": request["id"], "error": {"code": -32603, "message": "the model is unavailable"}})
         return
+    for token in text.split():
+        if token.startswith("self-switch-mode:"):
+            target_mode = token.split(":", 1)[1].strip()
+            if target_mode:
+                session_state(session)["mode"] = target_mode
+                update(session, {"sessionUpdate": "current_mode_update", "currentModeId": target_mode})
+                update(session, {"sessionUpdate": "config_option_update", "configOptions": config_options(session)})
     update(session, chunk("agent_thought_chunk", "Thinking about "))
     update(session, chunk("agent_thought_chunk", text))
     update(session, {"sessionUpdate": "tool_call", "toolCallId": "call-1", "title": "echo hi",
@@ -275,7 +312,7 @@ for raw in sys.stdin:
             pending[0].set()
         continue
     params = request.get("params", {})
-    log({"method": method, "params": params, "mark": os.environ.get("FAKE_AGENT_MARK")})
+    log({"method": method, "params": params, "mark": os.environ.get("FAKE_AGENT_MARK"), "pid": os.getpid()})
     nap(slow.get(method, 0))
     if method == "session/cancel":
         done = waiting.pop(params.get("sessionId"), None)

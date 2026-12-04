@@ -166,6 +166,7 @@ impl Drive {
         let key = droppen_sessions::reference::local_key(source, id);
         let needs_permission_backfill = !chat
             && choice.permission.0.is_none()
+            && self.providers.capabilities(source).transcript_permission_backfill
             && !self.providers.has_resident(source, id)
             && !self.composer.was_permission_backfill_checked(&key);
         if needs_permission_backfill {

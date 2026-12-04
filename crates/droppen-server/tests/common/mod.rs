@@ -583,6 +583,11 @@ pub async fn spawn_server(home: &Path, instance: &str, extra_env: &[(&str, &str)
     command
         .arg("serve")
         .env("APP_HOME_DIR", home)
+        // Strip idle-exit env overrides from the host environment so tests
+        // exercising SQLite preferences are never shadowed by CI/shell vars;
+        // tests that explicitly want an override pass it via `extra_env`.
+        .env_remove("DROPPEN_RESIDENT_IDLE_MS")
+        .env_remove("DROPPEN_IDLE_CHILD_BLOCK_MAX_MS")
         // No login: not a test of authentication (`tests/auth.rs` is).
         .env("APP_AUTH__ENABLED", "false")
         .env("APP_SERVER__PORT", "0")

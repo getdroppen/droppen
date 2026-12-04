@@ -27,8 +27,6 @@ use droppen_sessions::delivery::{PermissionOption, PermissionOptionKind, Permiss
 use droppen_sessions::{Injection, InjectionRunState, Source};
 use droppen_base::time::iso8601;
 
-/// How long an agent process with nothing to do is kept.
-pub(super) const IDLE_EXIT: Duration = Duration::from_secs(30 * 60);
 /// How much of the agent's stderr is kept for the message a failure is
 /// reported with.
 const STDERR_TAIL: usize = 4 * 1024;
@@ -168,6 +166,9 @@ pub(crate) struct Handle {
     /// The agent's command line or environment changed: the process ends
     /// once it has nothing to do, and the next message starts a new one.
     retire: Arc<AtomicBool>,
+    /// True strictly during `leave_if_idle`'s brief lock-free `Alerts::retired`
+    /// window (between closing `rx` and removing from `acp_servers`, N1 + L5).
+    leaving: Arc<AtomicBool>,
     /// What the session's picks say of Turbo ([`TurboWord`]).
     word: Arc<Mutex<TurboWord>>,
 }
@@ -196,6 +197,12 @@ impl Delivery {
             .await
             .map_err(|_| InjectError::message(format!("{name} exited before it took the message")))
     }
+
+    /// Raw receiver await so [`super::AcpRuns::acp_send`] can retry transparently
+    /// if a warm driver retired cleanly on idle before receiving this message.
+    pub(super) async fn taken_raw(self) -> Result<Sent, oneshot::error::RecvError> {
+        self.reply.await
+    }
 }
 
 impl Handle {
@@ -212,6 +219,7 @@ impl Handle {
             agent: agent.into(),
             in_flight: Arc::default(),
             retire: Arc::default(),
+            leaving: Arc::default(),
             // A failed Turbo outlives its process: a stale pick of it on the
             // next message starts no retry. What is wanted is the next pick's.
             word: Arc::new(Mutex::new(TurboWord {
@@ -318,6 +326,12 @@ impl Handle {
         self.retire.load(Ordering::Acquire)
     }
 
+    /// Whether this handle is currently inside `leave_if_idle`'s brief lock-free
+    /// `Alerts::retired` window (rx closed, awaiting removal from `acp_servers`, R3-B).
+    pub(super) fn leaving(&self) -> bool {
+        self.leaving.load(Ordering::Acquire)
+    }
+
     /// What the driver reads of its handle.
     pub(super) fn counters(&self) -> (Arc<AtomicUsize>, Arc<AtomicBool>) {
         (self.in_flight.clone(), self.retire.clone())
@@ -357,8 +371,14 @@ impl Handle {
     }
 
     /// Whether the session row should report this driver at all.
+    ///
+    /// Keeps reporting present while `leaving` is true so `leave_if_idle` can
+    /// invoke `Alerts::retired` outside the `acp_servers` lock without exposing
+    /// a `has_resident == false` gap to status polling (N1 + L5), while still
+    /// reporting `false` for a dead config-retired handle kept only for its last
+    /// turn summary.
     pub(crate) fn visible(&self) -> bool {
-        self.alive()
+        self.alive() || self.leaving.load(Ordering::Acquire)
     }
 
     pub(crate) fn injection(&self) -> Option<Injection> {
@@ -513,6 +533,11 @@ pub(super) struct Process(Child);
 impl Process {
     pub(super) fn new(child: Child) -> Self {
         Self(child)
+    }
+
+    /// The OS process id of the agent process while it is alive.
+    pub(super) fn pid(&self) -> Option<u32> {
+        self.0.id()
     }
 
     /// Wait up to `grace` for it to exit on its own, then [`Process::kill`] it
@@ -846,6 +871,22 @@ pub(super) struct Driver {
     pub(super) workdir: PathBuf,
     /// What the session's picks say of Turbo; its handle's, shared.
     pub(super) word: Arc<Mutex<TurboWord>>,
+    /// Whether an async idle guard (running terminal or non-MCP child) recently
+    /// blocked retirement, so a full grace period runs once it clears.
+    pub(super) was_blocked_by_async_guard: bool,
+    /// Sorted PIDs of non-MCP children that last logged an idle-exit deferral.
+    pub(super) last_child_block_pids: Option<Vec<u32>>,
+    /// When this idle ACP agent was first continuously blocked solely by
+    /// startup-era non-MCP child processes (N3 hard fallback ceiling).
+    pub(super) child_block_since: Option<Instant>,
+    /// Descendants already alive before the first turn; only these are eligible
+    /// for the fallback ceiling (N3).
+    pub(super) startup_children: Option<droppen_provider::children::StartupChildren>,
+    /// Whether `startup_children` has been captured for the current process.
+    pub(super) startup_children_captured: bool,
+    /// Short retry deadline when all shared idle-retirement semaphore permits
+    /// are busy (L12).
+    pub(super) idle_retire_backoff: Option<tokio::time::Instant>,
 }
 
 impl Driver {
@@ -862,18 +903,236 @@ impl Driver {
             && self.pending_permissions.is_empty()
     }
 
-    /// Take this driver's handle out of the runs' map, if it is still
-    /// the one there.
-    fn leave(&self) {
+    /// Atomically notify status tracking (`Alerts::retired`), remove this
+    /// driver's handle from `acp_servers`, and close its inbox ONLY if nothing
+    /// is in flight, queued, or waiting on permission/agent events (L4 + L5).
+    /// Returns `false` if a concurrent send, permission prompt, or agent event
+    /// arrived first.
+    fn leave_if_idle(&mut self) -> bool {
         let key = self.runs.host.key_of(Source::Acp, &self.id);
+        // Step 1: Under `acp_servers` lock, verify idle/empty, mark handle
+        // retiring (so `visible()`/`has_resident()` stays true until step 3),
+        // and close `rx`. Never invoke `alerts.retired` while holding
+        // `acp_servers` to avoid lock-order inversion with `agent_status.tracker()` (N1).
+        let claimed = {
+            let servers = self.runs.acp_servers.lock().unwrap();
+            if !self.idle()
+                || !self.rx.is_empty()
+                || !self.perm_rx.is_empty()
+                || !self.conn.events.is_empty()
+            {
+                false
+            } else {
+                if let Some(handle) = servers.get(&key).filter(|h| h.shares(&self.shared)) {
+                    handle.leaving.store(true, Ordering::Release);
+                    handle.retire();
+                }
+                self.rx.close();
+                true
+            }
+        };
+        if !claimed {
+            return false;
+        }
+        // Step 2: Notify status tracking with ZERO provider locks held (N1 + L5).
+        if let Some(alerts) = self.runs.host.alerts.get() {
+            alerts.retired(Source::Acp, &self.id);
+        }
+        // Step 3: Clear `leaving` and remove our handle from `acp_servers` if
+        // no concurrent send has already replaced it with a fresh process.
         let mut servers = self.runs.acp_servers.lock().unwrap();
-        if servers.get(&key).is_some_and(|handle| handle.shares(&self.shared)) {
+        if let Some(handle) = servers.get(&key).filter(|handle| handle.shares(&self.shared)) {
+            handle.leaving.store(false, Ordering::Release);
             servers.remove(&key);
         }
+        true
+    }
+
+    /// Next wakeup time for the post-turn idle-exit timer.
+    ///
+    /// Wakes immediately on `policy_rx.changed()`, and caps idle sleeps at 30s
+    /// when no env override is active so cross-process `config.db` edits take
+    /// effect within ~30–60s without per-session SQLite polling (N5 + R3-E).
+    fn next_idle_deadline(&self, idle_since: Instant) -> Option<tokio::time::Instant> {
+        if !self.idle() || self.state.preparing || self.wants_turbo() != self.state.turbo {
+            return None;
+        }
+        if let Some(backoff) = self.idle_retire_backoff {
+            return Some(backoff);
+        }
+        match self.runs.effective_idle_grace(&self.id) {
+            Some(after) => {
+                let target = tokio::time::Instant::from_std(idle_since + after);
+                let capped = if !self.runs.has_idle_env_override() {
+                    target.min(tokio::time::Instant::now() + droppen_provider::idle_exit::CROSS_PROCESS_CACHE_TTL)
+                } else {
+                    target
+                };
+                Some(capped)
+            }
+            None if !self.runs.is_idle_disabled_by_env() => {
+                Some(tokio::time::Instant::now() + droppen_provider::idle_exit::CROSS_PROCESS_CACHE_TTL)
+            }
+            None => None,
+        }
+    }
+
+    /// Check whether this idle ACP agent may retire now; if so, remove its
+    /// handle atomically, notify status tracking (`Alerts::retired`), shut
+    /// down gracefully without clearing Turbo, and return `true`.
+    async fn try_idle_exit(&mut self, idle_since: &mut Instant) -> bool {
+        self.idle_retire_backoff = None;
+        if !self.idle() || self.state.preparing || self.wants_turbo() != self.state.turbo {
+            self.child_block_since = None;
+            return false;
+        }
+        let Some(after) = self.runs.effective_idle_grace(&self.id) else {
+            return false;
+        };
+        if idle_since.elapsed() < after {
+            return false;
+        }
+        if self.client.has_running_terminals() {
+            self.child_block_since = None;
+            self.was_blocked_by_async_guard = true;
+            *idle_since = Instant::now();
+            return false;
+        }
+        // L12 + R3-D: acquire the shared idle-retirement permit BEFORE running
+        // async MCP/TOML/ps probes so a large batch of idle sessions staggers
+        // cleanly without a probe storm; dropped immediately if a guard blocks.
+        let _retire_permit = match self.runs.host.retire_semaphore().clone().try_acquire_owned() {
+            Ok(permit) => permit,
+            Err(_) => {
+                self.idle_retire_backoff =
+                    Some(tokio::time::Instant::now() + droppen_provider::idle_exit::retire_backoff(&self.id));
+                return false;
+            }
+        };
+        let pid = self.process.pid().unwrap_or(0);
+        // M3 + L11: include workspace `.mcp.json`, known user-level MCP configs
+        // for preset agents (Gemini, Antigravity, Claude, Codex), and
+        // host-injected MCP servers (`McpSpec::from_stdio_server`).
+        let home = &self.runs.host.paths.home;
+        let json_files = vec![
+            self.workdir.join(".mcp.json"),
+            home.join(".gemini").join("settings.json"),
+            home.join(".gemini").join("antigravity").join("mcp_config.json"),
+            home.join(".claude.json"),
+            home.join(".config").join("claude").join("mcp.json"),
+        ];
+        let mut extra_specs: Vec<droppen_provider::children::McpSpec> = self
+            .runs
+            .decoration
+            .mcp_servers(Source::Acp, &self.id)
+            .await
+            .iter()
+            .map(droppen_provider::children::McpSpec::from_stdio_server)
+            .collect();
+        let codex_toml = home.join(".codex").join("config.toml");
+        if codex_toml.is_file() {
+            let codex_specs = tokio::task::spawn_blocking(move || {
+                droppen_provider::children::collect_mcp_specs_from_codex_toml(&codex_toml)
+            })
+            .await
+            .unwrap_or_default();
+            extra_specs.extend(codex_specs);
+        }
+        match droppen_provider::children::list_non_mcp_descendants_since(
+            &self.runs.process_cache,
+            pid,
+            json_files,
+            &extra_specs,
+            *idle_since,
+        )
+        .await
+        {
+            Ok(list) if list.is_empty() => {
+                self.last_child_block_pids = None;
+                self.child_block_since = None;
+            }
+            Ok(list) => {
+                // N3: only pre-first-turn startup children are eligible for the
+                // fallback ceiling; turn-spawned background commands are never
+                // terminated by idle exit.
+                let all_startup = self
+                    .startup_children
+                    .as_ref()
+                    .is_some_and(|startup| startup.all_are_startup(&list));
+                let ceiling_reached = if all_startup {
+                    let blocked_since = *self.child_block_since.get_or_insert_with(Instant::now);
+                    self.runs
+                        .child_block_max_hold()
+                        .and_then(|cap| (blocked_since.elapsed() >= cap).then_some((cap, blocked_since.elapsed())))
+                } else {
+                    self.child_block_since = None;
+                    None
+                };
+                let summary = list
+                    .iter()
+                    .map(|c| c.safe_label())
+                    .collect::<Vec<_>>()
+                    .join("; ");
+                if let Some((cap, blocked_for)) = ceiling_reached {
+                    tracing::warn!(
+                        session = %self.id,
+                        agent = %self.agent.id,
+                        ?blocked_for,
+                        children = %summary,
+                        "idle startup child-block ceiling reached; retiring idle ACP agent"
+                    );
+                    let notice = droppen_provider::children::format_child_ceiling_notice(cap, &summary);
+                    self.transcript.append(&[Record::Notice { message: &notice }.stamped()]).await;
+                    self.runs.host.record_notice(Source::Acp, &self.id, notice);
+                    self.was_blocked_by_async_guard = false;
+                    self.last_child_block_pids = None;
+                    self.child_block_since = None;
+                } else {
+                    let pids: Vec<u32> = list.iter().map(|c| c.pid).collect();
+                    if self.last_child_block_pids.as_deref() != Some(pids.as_slice()) {
+                        self.last_child_block_pids = Some(pids);
+                        tracing::info!(
+                            session = %self.id,
+                            agent = %self.agent.id,
+                            children = %summary,
+                            "keeping idle ACP agent alive because non-MCP child processes are running"
+                        );
+                    }
+                    self.was_blocked_by_async_guard = true;
+                    *idle_since = Instant::now();
+                    return false;
+                }
+            }
+            Err(()) => {
+                // Fail closed when the process table cannot be read (never overridden by ceiling).
+                self.child_block_since = None;
+                self.was_blocked_by_async_guard = true;
+                *idle_since = Instant::now();
+                return false;
+            }
+        }
+        if self.was_blocked_by_async_guard {
+            self.was_blocked_by_async_guard = false;
+            *idle_since = Instant::now();
+            return false;
+        }
+        if !self.leave_if_idle() {
+            return false;
+        }
+        tracing::info!(
+            session = %self.id,
+            agent = %self.agent.id,
+            idle_for = ?idle_since.elapsed(),
+            "retiring an idle ACP agent"
+        );
+        self.exit_idle().await;
+        self.runs.host.announce(Source::Acp, &self.id);
+        true
     }
 
     pub(super) async fn run(mut self) {
         let mut idle_since = Instant::now();
+        let mut policy_rx = droppen_provider::idle_exit::subscribe();
         loop {
             if self.idle() && self.retire.load(Ordering::Acquire) {
                 // The handle stays, closed, so the session row still says how
@@ -896,6 +1155,7 @@ impl Driver {
                     self.died(&error.to_string()).await;
                     return;
                 }
+                idle_since = Instant::now();
                 if self.retire.load(Ordering::Acquire) && !leaving {
                     break;
                 }
@@ -906,15 +1166,19 @@ impl Driver {
                     // so the session is not idle while the message's model or
                     // effort is set, and a Stop is for the turn it starts.
                     self.state.preparing = true;
+                    self.child_block_since = None;
+                    self.idle_retire_backoff = None;
                     self.publish();
                     if let Err(error) = self.submit(message).await {
                         self.died(&error.to_string()).await;
                         return;
                     }
+                    idle_since = Instant::now();
                 }
             }
-            let idle_deadline = idle_since + IDLE_EXIT;
+            let idle_deadline = self.next_idle_deadline(idle_since);
             let interrupt_deadline = self.interrupt_since.map(|at| at + self.runs.host.interrupt_step);
+            let mut reset_idle = true;
             tokio::select! {
                 event = self.conn.events.recv() => match event {
                     Some(Event::Update(notification)) => {
@@ -968,12 +1232,20 @@ impl Driver {
                         return;
                     }
                 },
-                _ = tokio::time::sleep_until(idle_deadline.into()), if self.idle() => {
-                    // Gone from the map first, so the next message starts a new
-                    // process instead of finding this one on its way out.
-                    self.leave();
-                    self.exit().await;
-                    return;
+                Ok(()) = policy_rx.changed() => {
+                    // Settings or pin state changed; recompute deadline on next
+                    // iteration without resetting `idle_since`.
+                    reset_idle = false;
+                }
+                _ = async {
+                    if let Some(deadline) = idle_deadline {
+                        tokio::time::sleep_until(deadline).await;
+                    }
+                }, if idle_deadline.is_some() => {
+                    if self.try_idle_exit(&mut idle_since).await {
+                        return;
+                    }
+                    reset_idle = false;
                 }
                 _ = async {
                     if let Some(deadline) = interrupt_deadline {
@@ -984,7 +1256,9 @@ impl Driver {
                     return;
                 }
             }
-            idle_since = Instant::now();
+            if reset_idle {
+                idle_since = Instant::now();
+            }
         }
     }
 
@@ -1067,6 +1341,16 @@ impl Driver {
     }
 
     async fn submit(&mut self, message: Message) -> Result<(), InjectError> {
+        if !self.startup_children_captured {
+            self.startup_children_captured = true;
+            if let Some(pid) = self.process.pid() {
+                self.startup_children = droppen_provider::children::capture_startup_children(
+                    &self.runs.process_cache,
+                    pid,
+                )
+                .await;
+            }
+        }
         self.transcript
             .append(&[Record::User {
                 text: &message.text,
@@ -1433,10 +1717,22 @@ impl Driver {
     }
 
     /// End the process politely: an ACP agent over stdio exits when its input
-    /// closes.
+    /// closes. Used for explicit stops (archive / agent reconfiguration), where
+    /// Turbo is recorded as turned off.
     async fn exit(&mut self) {
         self.cancel_permissions();
         self.turbo_gone().await;
+        self.rx.close();
+        self.client.kill_all();
+        self.conn.close().await;
+        self.process.end(Duration::from_secs(10)).await;
+    }
+
+    /// End the process politely on idle exit: preserves Turbo in the transcript
+    /// (`config.permission = "turbo"`) so the UI remains consistent while
+    /// offline and the next message seamlessly cold-resumes in Turbo.
+    async fn exit_idle(&mut self) {
+        self.cancel_permissions();
         self.rx.close();
         self.client.kill_all();
         self.conn.close().await;
@@ -1554,6 +1850,8 @@ impl Driver {
         let (perm_tx, perm_rx) = mpsc::unbounded_channel();
         client.attach_permissions(perm_tx);
         self.process = process;
+        self.startup_children = None;
+        self.startup_children_captured = false;
         self.stderr = stderr;
         self.client = client;
         self.conn = conn;

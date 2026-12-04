@@ -27,6 +27,7 @@ mod drive;
 mod enroll_lock;
 mod env_names;
 mod exit_after_turn;
+mod exit_after_turn_config;
 mod files;
 mod global_feed;
 mod inject;

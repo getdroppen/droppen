@@ -418,7 +418,32 @@ pub fn normalize(mut spec: OpenAPIV3) -> OpenAPIV3 {
     spec.fold_nullable_refs();
     spec.hoist_nullable_refs();
     restore_always_written_required(&mut spec);
+    annotate_prefs_schema(&mut spec);
     spec
+}
+
+/// Annotate `Prefs` idle-exit fields with contract-level JSON Schema metadata
+/// (`minimum`/`maximum`/`default` on `idleExitSeconds` and `readOnly` on
+/// `idleExitOverrideMs`, L6 + N10) that gotcha's `#[derive(Schematic)]` does
+/// not emit on its own.
+fn annotate_prefs_schema(spec: &mut OpenAPIV3) {
+    let Some(schemas) = spec.components.as_mut().and_then(|c| c.schemas.as_mut()) else {
+        return;
+    };
+    let Some(prefs) = schemas.get_mut("Prefs").and_then(gotcha::oas::SchemaValue::as_object_mut) else {
+        return;
+    };
+    let Some(serde_json::Value::Object(properties)) = prefs.extras.get_mut("properties") else {
+        return;
+    };
+    if let Some(serde_json::Value::Object(field)) = properties.get_mut("idleExitSeconds") {
+        field.insert("minimum".to_string(), serde_json::json!(0));
+        field.insert("maximum".to_string(), serde_json::json!(86400));
+        field.insert("default".to_string(), serde_json::json!(60));
+    }
+    if let Some(serde_json::Value::Object(field)) = properties.get_mut("idleExitOverrideMs") {
+        field.insert("readOnly".to_string(), serde_json::Value::Bool(true));
+    }
 }
 
 /// Fold one component property's `anyOf: [{ "$ref": X }, { "type": "null" }]`

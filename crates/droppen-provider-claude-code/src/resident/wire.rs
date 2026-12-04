@@ -162,6 +162,7 @@ pub(super) enum Wake {
     Output(Option<Output>),
     Command(Option<Cmd>),
     Tick,
+    PolicyChanged,
     Deadline(DeadlineKind),
 }
 

@@ -1094,6 +1094,10 @@
             },
             "type": "array"
           },
+          "forceKilled": {
+            "description": "Main resident process (`\"pid N: <name>\"`, basename only) force-killed\nwith `SIGKILL` on explicit archive after ignoring `SIGTERM` during idle\nretirement (`TimedOut` exception only).",
+            "type": "string"
+          },
           "survivingChildren": {
             "description": "Non-MCP child processes (`\"pid N: <name>\"`) still running after the\nresident exited and `SIGTERM` grace elapsed.",
             "items": {
@@ -2769,6 +2773,14 @@
         ],
         "type": "string"
       },
+      "KeepPinnedAlive": {
+        "description": "Whether pinned sessions are exempt from automatic idle exit.\n\nOpt-in: off by default so pinned sessions still release resident memory once\nidle unless the user explicitly asks to keep them warm.",
+        "enum": [
+          "off",
+          "on"
+        ],
+        "type": "string"
+      },
       "Language": {
         "description": "UI language.",
         "enum": [
@@ -4198,6 +4210,22 @@
             "$ref": "#/components/schemas/FontSize",
             "description": "UI scale."
           },
+          "idleExitOverrideMs": {
+            "description": "Read-only runtime override reported when `DROPPEN_RESIDENT_IDLE_MS` is\nset in the server environment (in milliseconds; `0` means disabled).\nNever stored in SQLite; ignored on `PUT /api/prefs`.",
+            "readOnly": true,
+            "type": "integer"
+          },
+          "idleExitSeconds": {
+            "default": 60,
+            "description": "Seconds an idle agent process stays warm after a turn before exiting\ngracefully; `0` disables automatic idle exit, positive values must be\nbetween `10` and `86400`. Defaults to `60`.",
+            "maximum": 86400,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "keepPinnedAlive": {
+            "$ref": "#/components/schemas/KeepPinnedAlive",
+            "description": "Whether pinned sessions are exempt from automatic idle exit; defaults\nto `off`."
+          },
           "language": {
             "$ref": "#/components/schemas/Language",
             "description": "UI language; `auto` follows the browser locale."
@@ -5545,6 +5573,13 @@
           "itemsChanged": {
             "description": "False when `sig` matched: `items` is empty and client state stays as-is.",
             "type": "boolean"
+          },
+          "notices": {
+            "description": "User-visible session notices recorded by the provider (for example when\na saved cold-resume setting was skipped because it is no longer offered).",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           },
           "omittedItems": {
             "description": "How many items were dropped off the front of this page.",

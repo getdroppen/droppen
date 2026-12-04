@@ -1119,6 +1119,7 @@ mod tests {
             chat_inline_attachments: true,
             schedules: true,
             rotations: true,
+            transcript_permission_backfill: true,
         };
         assert_eq!(providers.capabilities(Source::Claude), all);
         assert_eq!(

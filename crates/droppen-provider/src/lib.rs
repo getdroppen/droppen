@@ -21,9 +21,11 @@ use droppen_base::time::iso8601;
 use gotcha::Schematic;
 
 pub mod chat_attachments;
+pub mod children;
 pub mod common;
 pub mod drafts;
 pub mod gate;
+pub mod idle_exit;
 pub mod models;
 pub mod permissions;
 pub mod questions;
@@ -694,6 +696,14 @@ pub struct RunHost {
     /// What each resident claude is thinking right now, as a running count;
     /// written by the drivers, read by the session feeds. See [`drafts`].
     pub drafts: drafts::Drafts,
+    /// Per-session user-visible notices recorded by providers (e.g. when a
+    /// stored cold-resume setting was skipped on Codex because it is no longer
+    /// supported). Keyed by `"<source>/<id>"`.
+    notices: Mutex<HashMap<String, Vec<String>>>,
+    /// Shared concurrency limit for graceful idle retirements across all
+    /// providers (L12: prevents CPU/I/O spikes when switching from `0` to `N`
+    /// seconds wakes many idle drivers simultaneously).
+    retire_semaphore: Arc<tokio::sync::Semaphore>,
     /// What the spawn gate and the session's claim were at each traced point
     /// of a spawn; see [`testing::Step`].
     #[cfg(any(test, feature = "test-support"))]
@@ -763,6 +773,23 @@ pub trait PermissionPicks: Send + Sync {
         _model: Option<&str>,
         _effort: Option<&str>,
         _permission: Option<&str>,
+    ) {
+    }
+
+    /// Clear any persisted permission pick for session `id` of `source` (for
+    /// example when an ACP session is archived so Turbo is never restored
+    /// after unarchiving). Model and effort picks are preserved.
+    fn clear_permission(&self, _source: Source, _id: &str) {}
+
+    /// Clear specific stale persisted pick fields after cold resume skipped
+    /// them so subsequent cold resumes do not repeat the same skip and notice (N6).
+    fn clear_stale_picks(
+        &self,
+        _source: Source,
+        _id: &str,
+        _clear_model: bool,
+        _clear_effort: bool,
+        _clear_permission: bool,
     ) {
     }
 }
@@ -930,6 +957,8 @@ impl RunHost {
             alerts: std::sync::OnceLock::new(),
             picks: std::sync::OnceLock::new(),
             drafts: drafts::Drafts::default(),
+            notices: Mutex::new(HashMap::new()),
+            retire_semaphore: Arc::new(tokio::sync::Semaphore::new(idle_exit::IDLE_RETIRE_CONCURRENCY)),
             #[cfg(any(test, feature = "test-support"))]
             steps: Mutex::new(Vec::new()),
             gate: Mutex::new(Weak::new()),
@@ -955,6 +984,88 @@ impl RunHost {
     /// ignored.
     pub fn attach_picks(&self, picks: Arc<dyn PermissionPicks>) {
         let _ = self.picks.set(picks);
+    }
+
+    /// Shared semaphore capping simultaneous graceful idle retirements across
+    /// all providers (L12).
+    pub fn retire_semaphore(&self) -> &Arc<tokio::sync::Semaphore> {
+        &self.retire_semaphore
+    }
+
+    /// Record a user-visible notice for session `(source, id)` (bounded to 10
+    /// unique messages per session) and wake open session feeds so the UI shows
+    /// it immediately.
+    pub fn record_notice(&self, source: Source, id: &str, message: String) {
+        let message = message.trim().to_string();
+        if message.is_empty() {
+            return;
+        }
+        let key = droppen_sessions::reference::local_key(source, id);
+        {
+            let mut map = self.notices.lock().unwrap_or_else(|e| e.into_inner());
+            if map.len() >= 1024 && !map.contains_key(&key) {
+                map.clear();
+            }
+            let list = map.entry(key).or_default();
+            if !list.iter().any(|existing| existing == &message) {
+                if list.len() >= 10 {
+                    list.remove(0);
+                }
+                list.push(message);
+            }
+        }
+        self.poke_feed(source, id);
+    }
+
+    /// Return any user-visible notices recorded for session `(source, id)`.
+    pub fn session_notices(&self, source: Source, id: &str) -> Vec<String> {
+        let key = droppen_sessions::reference::local_key(source, id);
+        self.notices
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&key)
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    /// Clear all user-visible notices recorded for session `(source, id)` and
+    /// wake open session feeds so the UI banner clears immediately (N6).
+    pub fn clear_notices(&self, source: Source, id: &str) {
+        let key = droppen_sessions::reference::local_key(source, id);
+        let removed = {
+            let mut map = self.notices.lock().unwrap_or_else(|e| e.into_inner());
+            map.remove(&key).is_some_and(|list| !list.is_empty())
+        };
+        if removed {
+            self.poke_feed(source, id);
+        }
+    }
+
+    /// Clear user-visible notices for session `(source, id)` that match
+    /// `predicate`, preserving unrelated notices (for example startup-child
+    /// retirement notices when saving composer preferences, R3-G).
+    pub fn clear_notices_matching<F>(&self, source: Source, id: &str, mut predicate: F)
+    where
+        F: FnMut(&str) -> bool,
+    {
+        let key = droppen_sessions::reference::local_key(source, id);
+        let removed = {
+            let mut map = self.notices.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(list) = map.get_mut(&key) {
+                let before = list.len();
+                list.retain(|msg| !predicate(msg));
+                let changed = list.len() != before;
+                if list.is_empty() {
+                    map.remove(&key);
+                }
+                changed
+            } else {
+                false
+            }
+        };
+        if removed {
+            self.poke_feed(source, id);
+        }
     }
 
     /// The spawn gate of the provider registry over this host, while it lasts:

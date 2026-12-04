@@ -114,6 +114,13 @@ pub struct Capabilities {
     /// Its sessions support automatic account rotation and continuation from
     /// the local login root.
     pub rotations: bool,
+    /// Safe-only permission modes may be backfilled from a session's transcript
+    /// on cold resume when no explicit composer pick exists. True only for CLIs
+    /// with a fixed, known permission vocabulary (Claude Code, Codex); false
+    /// for ACP agents, whose custom modes (including agent-defined dangerous
+    /// modes) must never be inferred from transcripts without an explicit user
+    /// pick.
+    pub transcript_permission_backfill: bool,
 }
 
 /// A message for one of a provider's sessions.
@@ -266,6 +273,12 @@ pub struct ArchiveCleanup {
     /// detached pgid, missing start time, or unreadable process table).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub surviving_children: Vec<String>,
+    /// Main resident process (`"pid N: <name>"`, basename only) force-killed
+    /// with `SIGKILL` on explicit archive after it ignored `SIGTERM` during
+    /// idle retirement (`TimedOut` exception only, after strict start-token
+    /// verification).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub force_killed: Option<String>,
 }
 
 /// Every provider, keyed by the [`Source`] it runs.
@@ -592,9 +605,19 @@ impl ProviderRegistry {
 
     /// See [`Run::archive`]. A source no provider runs is refused: nothing
     /// could put its session away.
+    ///
+    /// Clears any stored per-session permission pick once the archive succeeds
+    /// so unarchiving never restores a previously chosen dangerous mode.
     pub async fn archive(&self, source: Source, id: &str) -> Result<ArchiveCleanup, String> {
         match self.run(source) {
-            Some(run) => run.archive(&self.gate, id).await,
+            Some(run) => {
+                let cleanup = run.archive(&self.gate, id).await?;
+                if let Some(picks) = self.injections.host.picks.get() {
+                    picks.clear_permission(source, id);
+                }
+                self.injections.host.clear_notices(source, id);
+                Ok(cleanup)
+            }
             None => Err(format!("no provider runs {source} sessions")),
         }
     }

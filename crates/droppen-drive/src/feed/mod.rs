@@ -435,6 +435,9 @@ pub struct SessionState {
     /// The tool permission prompts the agent asked, oldest first: the ones it
     /// is blocked on (`pending`), and the recent settled ones. Always present.
     pub permissions: Vec<droppen_sessions::delivery::SessionPermission>,
+    /// User-visible notices recorded by the provider (e.g. skipped cold-resume settings).
+    /// Always present, like `permissions`, so an empty list clears stale notices.
+    pub notices: Vec<String>,
 }
 
 /// The model a session's CLI is asked for, and the model and effort its
@@ -558,6 +561,7 @@ pub async fn load_session_state(drive: &Arc<Drive>, source: Source, id: &str) ->
     } else {
         Vec::new()
     };
+    let notices = drive.injections.host.session_notices(source, id);
     Some(SessionState {
         summary,
         injection,
@@ -572,6 +576,7 @@ pub async fn load_session_state(drive: &Arc<Drive>, source: Source, id: &str) ->
         receipts,
         questions,
         permissions,
+        notices,
     })
 }
 
@@ -662,6 +667,7 @@ pub async fn load_session_detail(drive: &Arc<Drive>, source: Source, id: &str) -
         receipts: state.receipts,
         questions: state.questions,
         permissions: state.permissions,
+        notices: state.notices,
         sig,
         items_changed: true,
         reset: true,

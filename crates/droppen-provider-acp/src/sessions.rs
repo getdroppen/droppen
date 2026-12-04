@@ -389,6 +389,9 @@ pub(crate) enum Record<'a> {
     },
     /// `error`.
     Error { message: &'a str },
+    /// `notice`: non-error informational note (for example a skipped stored
+    /// pick on cold resume).
+    Notice { message: &'a str },
     /// `turbo`: the process went into Turbo (`on`: it runs with `flag`, and
     /// the agent is set to `mode`) or out of it.
     Turbo {
@@ -415,6 +418,7 @@ impl Record<'_> {
             Record::Config { .. } => "config",
             Record::TurnEnd { .. } => "turn_end",
             Record::Error { .. } => "error",
+            Record::Notice { .. } => "notice",
             Record::Turbo { .. } => "turbo",
         }
     }
@@ -978,6 +982,12 @@ fn parse_lines<'a>(lines: impl Iterator<Item = &'a str>) -> Vec<TranscriptItem> 
                         let mut item = make_item(Role::System, ItemKind::Text, field("message"), at);
                         item.is_error = true;
                         items.push(item);
+                    }
+                    "notice" => {
+                        let text = field("message");
+                        if !text.is_empty() {
+                            items.push(make_item(Role::System, ItemKind::Text, text, at));
+                        }
                     }
                     "turbo" => {
                         let on = entry.get("on").and_then(Value::as_bool).unwrap_or(false);

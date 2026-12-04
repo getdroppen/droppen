@@ -983,6 +983,9 @@ async fn turn_ended_as(drive: &Arc<Drive>, source: Source, id: &str, mut ended: 
     }
     let subject = key_of(source, id);
     let queued = ended.resident.as_ref().map(queued_ids).unwrap_or_default();
+    // Query provider residency BEFORE acquiring `agent_status.tracker()` so
+    // tracker and provider server-map locks are never nested (N1).
+    let has_resident = drive.providers.has_resident(source, id);
     let found = {
         // Every session's turn is read for what drove it, watched or not: a
         // depth is carried by whoever the session messages next. The look and
@@ -997,7 +1000,7 @@ async fn turn_ended_as(drive: &Arc<Drive>, source: Source, id: &str, mut ended: 
         } else {
             // Update `alive`, clearing any stale `alive = true` entry if the
             // resident already exited cleanly before this async handler ran.
-            tracker.note_turn_ended(subject.clone(), drive.providers.has_resident(source, id), busy_after(&ended), false);
+            tracker.note_turn_ended(subject.clone(), has_resident, busy_after(&ended), false);
             Some((found, ended))
         }
     };
@@ -1020,6 +1023,7 @@ fn busy_after(ended: &TurnEnded) -> bool {
 /// after it ended, which is forgotten with it.
 pub(super) async fn adopt(drive: &Arc<Drive>, source: Source, id: &str) {
     let subject = key_of(source, id);
+    let has_resident = drive.providers.has_resident(source, id);
     let (found, ended) = {
         let mut tracker = drive.agent_status.tracker();
         let Some((_, mut ended)) = tracker.unclaimed.remove(&subject) else {
@@ -1034,7 +1038,7 @@ pub(super) async fn adopt(drive: &Arc<Drive>, source: Source, id: &str) {
         if found.is_empty() {
             return;
         }
-        tracker.note_turn_ended(subject.clone(), drive.providers.has_resident(source, id), busy_after(&ended), false);
+        tracker.note_turn_ended(subject.clone(), has_resident, busy_after(&ended), false);
         (found, ended)
     };
     report_turn(drive, source, id, &subject, &found, ended).await;
@@ -2302,10 +2306,13 @@ impl Alerts for StatusAlerts {
         // Update `tracker.alive` synchronously before spawning `turn_ended_as`
         // so an immediate post-turn resident exit racing with `tick` cannot
         // observe a stale `alive = true` and emit a spurious `exit` receipt.
+        // Read `has_resident` BEFORE taking `tracker()` to preserve strict
+        // lock ordering (never nest tracker -> provider server maps, N1).
         if let (Some(ended), Some(drive)) = (&ended, self.drive.upgrade()) {
             let subject = key_of(source, &session);
+            let has_resident = drive.providers.has_resident(source, &session);
             let mut tracker = drive.agent_status.tracker();
-            tracker.note_turn_ended(subject, drive.providers.has_resident(source, &session), busy_after(ended), true);
+            tracker.note_turn_ended(subject, has_resident, busy_after(ended), true);
         }
         self.inner.turn(paths, source, id, outcome, error, interrupted, driver);
         let Some(ended) = ended else { return };

@@ -4,6 +4,8 @@ use droppen_instance::paths::Paths;
 use crate::reference::local_key;
 use crate::{SessionScope, SessionSummary, Source};
 
+pub use droppen_workbench::prefs::{notify_idle_policy_changed, subscribe_idle_policy};
+
 /// The `kv` key a pin is a row under.
 ///
 /// [`local_key`] and not [`crate::SessionRef::scoped_key`]: these
@@ -26,7 +28,16 @@ pub fn set(paths: &Paths, source: Source, id: &str, pinned: bool) -> rusqlite::R
             tx.execute("DELETE FROM kv WHERE scope = ?1 AND key = ?2", (scope::SESSION_PINS, key))?;
         }
         Ok(())
-    })
+    })?;
+    notify_idle_policy_changed();
+    Ok(())
+}
+
+/// Whether session `id` of `source` is currently pinned on this instance.
+pub fn is_pinned(paths: &Paths, source: Source, id: &str) -> bool {
+    droppen_instance::db::at(paths.instance_db())
+        .kv_get(scope::SESSION_PINS, &key(source, id))
+        .is_some()
 }
 
 /// Overlay current instance pins, including clearing stale cached values.
@@ -55,6 +66,10 @@ mod tests {
         assert_eq!(reopened.kv_scope(scope::SESSION_PINS).len(), 2);
         assert!(reopened.kv_get(scope::SESSION_PINS, "claude/same").is_none());
         assert_eq!(reopened.kv_get(scope::SESSION_PINS, "codex/same").as_deref(), Some("1"));
+        assert!(!is_pinned(&a, Source::Claude, "same"));
+        assert!(is_pinned(&a, Source::Codex, "same"));
+        assert!(is_pinned(&a, Source::Claude, "other"));
+        assert!(!is_pinned(&b, Source::Codex, "same"));
         assert!(droppen_instance::db::at(b.instance_db()).kv_scope(scope::SESSION_PINS).is_empty());
     }
 }

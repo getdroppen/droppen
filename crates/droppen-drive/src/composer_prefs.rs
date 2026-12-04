@@ -449,6 +449,43 @@ impl ComposerPrefsStore {
         Ok(())
     }
 
+    /// Clear any **dangerous** stored permission pick (`bypassPermissions`,
+    /// `full-access`, `danger-full-access`, `bypass-all`, `yolo`, `turbo`) for
+    /// session `session_id` of `source`, while preserving `model`, `effort`,
+    /// `updatedAt`, and any **safe** permission pick (`plan`, `auto`,
+    /// `read-only`, `accept-edits`, `default`, etc.). Never touches source
+    /// defaults.
+    ///
+    /// Also marks transcript permission backfill as checked when a dangerous
+    /// permission is cleared so unarchiving and sending a follow-up message
+    /// never re-adopts a pre-archive dangerous permission from the transcript.
+    pub fn clear_permission_sync(&self, source: Source, session_id: &str) {
+        let _guard = self.write_lock.lock().unwrap_or_else(|e| e.into_inner());
+        let key = local_key(source, session_id);
+        let Some(mut existing) = self.session(source, session_id) else {
+            return;
+        };
+        let Some(perm) = existing.permission.0.as_deref() else {
+            return;
+        };
+        if !is_dangerous(perm) {
+            return;
+        }
+        self.mark_permission_backfill_checked(key.clone());
+        existing.permission = Optional(None);
+        if existing.model.0.is_none() && existing.effort.0.is_none() {
+            let _ = self.db().write(|tx| {
+                tx.execute(
+                    "DELETE FROM kv WHERE scope = ?1 AND key = ?2",
+                    (scope::COMPOSER, &key),
+                )?;
+                Ok(())
+            });
+        } else {
+            write_row(&self.db(), &key, &existing);
+        }
+    }
+
     /// Update a session's stored model after a CLI-confirmed in-session switch
     /// (such as Claude Code's `/model` command), preserving effort, permission
     /// and pick timestamp without touching source defaults.
@@ -545,6 +582,56 @@ impl ComposerPrefsStore {
             write_row(&self.db(), &local_key(source, session_id), &merged);
         }
         merged
+    }
+
+    /// Clear specific stale stored fields (`model`, `effort`, `permission`)
+    /// from session `(source, session_id)` once cold resume has skipped them
+    /// and surfaced a notice, so subsequent cold resumes do not repeat the
+    /// same skip/notice (N6). Never touches source defaults.
+    pub fn clear_stale_picks_sync(
+        &self,
+        source: Source,
+        session_id: &str,
+        clear_model: bool,
+        clear_effort: bool,
+        clear_permission: bool,
+    ) {
+        if !clear_model && !clear_effort && !clear_permission {
+            return;
+        }
+        let _guard = self.write_lock.lock().unwrap_or_else(|e| e.into_inner());
+        let key = local_key(source, session_id);
+        let Some(mut existing) = self.session(source, session_id) else {
+            return;
+        };
+        let mut changed = false;
+        if clear_model && existing.model.0.take().is_some() {
+            changed = true;
+        }
+        if clear_effort && existing.effort.0.take().is_some() {
+            changed = true;
+        }
+        if clear_permission && existing.permission.0.take().is_some() {
+            changed = true;
+        }
+        if !changed {
+            return;
+        }
+        let db = self.db();
+        if existing.model.0.is_none() && existing.effort.0.is_none() && existing.permission.0.is_none() {
+            let _ = db.write(|tx| {
+                tx.execute(
+                    "DELETE FROM kv WHERE scope = ?1 AND key = ?2",
+                    (scope::COMPOSER, &key),
+                )?;
+                Ok(())
+            });
+        } else {
+            write_row(&db, &key, &existing);
+        }
+        if clear_permission {
+            self.mark_permission_backfill_checked(key);
+        }
     }
 
     /// Whether session `key` (`<source>/<id>`) has already had its transcript
@@ -1179,6 +1266,82 @@ mod tests {
             "source defaults are never pruned"
         );
     }
+
+    #[tokio::test]
+    async fn clear_permission_clears_only_dangerous_permission_and_preserves_safe_picks() {
+        let (_dir, store) = store();
+        store
+            .record_start_choice(
+                Source::Claude,
+                ModelRule::NAMED,
+                "claude-danger",
+                Some("opus"),
+                Some("high"),
+                Some("bypassPermissions"),
+            )
+            .await
+            .expect("claude danger start");
+        store
+            .record_start_choice(
+                Source::Claude,
+                ModelRule::NAMED,
+                "claude-safe",
+                Some("sonnet"),
+                None,
+                Some("plan"),
+            )
+            .await
+            .expect("claude safe start");
+        store
+            .record_start_permission(Source::Codex, ModelRule::NAMED, "codex-danger", "full-access")
+            .await
+            .expect("codex danger start");
+        store
+            .record_start_permission(Source::Codex, ModelRule::NAMED, "codex-safe", "read-only")
+            .await
+            .expect("codex safe start");
+        store
+            .record_start_permission(Source::Acp, ModelRule::NAMED, "acp-safe", "accept-edits")
+            .await
+            .expect("acp safe start");
+        store
+            .record_start_permission(Source::Acp, ModelRule::NAMED, "acp-yolo", "yolo")
+            .await
+            .expect("acp yolo start");
+        store
+            .update(Source::Claude, ModelRule::NAMED, None, &permission("plan"))
+            .await
+            .expect("default");
+
+        store.clear_permission_sync(Source::Claude, "claude-danger");
+        store.clear_permission_sync(Source::Claude, "claude-safe");
+        store.clear_permission_sync(Source::Codex, "codex-danger");
+        store.clear_permission_sync(Source::Codex, "codex-safe");
+        store.clear_permission_sync(Source::Acp, "acp-safe");
+        store.clear_permission_sync(Source::Acp, "acp-yolo");
+
+        // Dangerous modes cleared across all 3 engines (model/effort kept):
+        let claude = store.session(Source::Claude, "claude-danger").expect("model/effort kept");
+        assert_eq!(claude.model.as_deref(), Some("opus"));
+        assert_eq!(claude.effort.as_deref(), Some("high"));
+        assert_eq!(claude.permission.0, None, "dangerous permission cleared");
+        assert!(store.was_permission_backfill_checked("claude/claude-danger"));
+        assert_eq!(store.session(Source::Codex, "codex-danger"), None);
+        assert!(store.was_permission_backfill_checked("codex/codex-danger"));
+        assert_eq!(store.session(Source::Acp, "acp-yolo"), None);
+        assert!(store.was_permission_backfill_checked("acp/acp-yolo"));
+
+        // Safe permissions preserved across all 3 engines (M5):
+        assert_eq!(store.session(Source::Claude, "claude-safe").unwrap().permission.as_deref(), Some("plan"));
+        assert_eq!(store.session(Source::Codex, "codex-safe").unwrap().permission.as_deref(), Some("read-only"));
+        assert_eq!(store.session(Source::Acp, "acp-safe").unwrap().permission.as_deref(), Some("accept-edits"));
+
+        assert_eq!(
+            store.read().await.defaults["claude"].permission.as_deref(),
+            Some("plan"),
+            "source defaults untouched"
+        );
+    }
 }
 
 /// A driver whose session could not run the mode it picked puts the pick back
@@ -1207,5 +1370,20 @@ impl droppen_provider::PermissionPicks for ComposerPrefsStore {
         permission: Option<&str>,
     ) {
         let _ = self.backfill_missing_sync(source, rule, id, model, effort, permission);
+    }
+
+    fn clear_permission(&self, source: Source, id: &str) {
+        self.clear_permission_sync(source, id);
+    }
+
+    fn clear_stale_picks(
+        &self,
+        source: Source,
+        id: &str,
+        clear_model: bool,
+        clear_effort: bool,
+        clear_permission: bool,
+    ) {
+        self.clear_stale_picks_sync(source, id, clear_model, clear_effort, clear_permission);
     }
 }

@@ -298,6 +298,7 @@ impl Driver {
                         cancelled_scheduled_tasks,
                         terminated_children: Vec::new(),
                         surviving_children: Vec::new(),
+                        force_killed: None,
                     };
                 }
                 if let Some(tx) = done {
@@ -1582,6 +1583,8 @@ impl Driver {
             self.cwd = recipe.workdir.clone();
         }
         self.started_at_wall = Some(SystemTime::now());
+        self.startup_children = None;
+        self.startup_children_captured = false;
         self.recipe = Some(recipe.clone());
         self.ready = false;
         // A replacement is a fresh process with nothing behind it: its shim has

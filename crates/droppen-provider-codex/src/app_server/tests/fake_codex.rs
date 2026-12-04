@@ -322,6 +322,7 @@ async fn a_send_into_a_running_app_server_waits_for_its_answer_outside_the_gate(
         shared: Arc::new(Mutex::new(State::default())),
         account: None,
         starting: Default::default(),
+        retire_signal: Arc::new(RetireSignal::new()),
     };
     runs.codex_servers.lock().unwrap().insert("stuck-thread".into(), handle);
     let send = {
@@ -1389,5 +1390,579 @@ async fn cold_codex_resume_applies_persisted_picks_and_ignores_stale_permission(
         second_params.get("sandboxPolicy").is_none_or(serde_json::Value::is_null),
         "stale permission must be dropped from turn/start params: {second_params}"
     );
+    // M4: dropped stale picks must surface as visible session notices!
+    let notices = registry.host.session_notices(Source::Codex, THREAD);
+    assert!(
+        notices.iter().any(|n| n.contains("unknown-stale-mode"))
+            && notices.iter().any(|n| n.contains("xhigh")),
+        "M4: skipped stale permission and effort must produce visible session notices: {notices:?}"
+    );
     retire(&handle2).await.expect("retired 2");
+}
+
+/// M1 (Codex): two concurrent sends arriving while the app-server is in its
+/// idle-exit window (`RetirePhase::Retiring`) MUST wait for retirement to finish
+/// and BOTH deliver cleanly without losing messages or failing with `Busy`.
+#[tokio::test]
+async fn codex_concurrent_sends_during_idle_exit_window_both_deliver() {
+    let (_home, _path, _registry, providers, work) = unheld("codex-m1");
+    let runs = codex(&providers).clone();
+    runs.set_idle_override(Some(Some(Duration::from_millis(120))));
+
+    // Arm `exit-hold` so the first process stays in `RetirePhase::Retiring` long enough
+    // for two concurrent sends to race directly against the closing handle.
+    std::fs::write(work.join("exit-hold"), "").expect("arm exit-hold");
+    let work_str = work.to_string_lossy().into_owned();
+    let (id, _) = runs
+        .codex_deliver(providers.gate(), None, Some(&work_str), "initial", &SendOptions::default(), None)
+        .await
+        .expect("initial turn");
+
+    // Wait until the fake codex has received stdin EOF and entered `exit-hold`.
+    for _ in 0..400 {
+        if work.join("exit-holding").exists() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(15)).await;
+    }
+    assert!(work.join("exit-holding").exists(), "codex must have entered idle exit window");
+    assert!(
+        runs.codex_handle(&id).is_some_and(|h| h.is_retiring()),
+        "handle must be in Retiring phase while closing"
+    );
+
+    // Fire TWO concurrent sends into the retiring handle.
+    let s1 = {
+        let (runs, providers, work_str, id) = (runs.clone(), providers.clone(), work_str.clone(), id.clone());
+        tokio::spawn(async move {
+            runs.codex_deliver(providers.gate(), Some(&id), Some(&work_str), "concurrent-1", &SendOptions::default(), None).await
+        })
+    };
+    let s2 = {
+        let (runs, providers, work_str, id) = (runs.clone(), providers.clone(), work_str.clone(), id.clone());
+        tokio::spawn(async move {
+            runs.codex_deliver(providers.gate(), Some(&id), Some(&work_str), "concurrent-2", &SendOptions::default(), None).await
+        })
+    };
+    tokio::time::sleep(Duration::from_millis(60)).await;
+
+    // Release the exiting process so it completes retirement cleanly.
+    runs.set_idle_override(Some(None));
+    std::fs::remove_file(work.join("exit-hold")).expect("release exit-hold");
+
+    s1.await.expect("join s1").expect("concurrent send 1 must succeed");
+    s2.await.expect("join s2").expect("concurrent send 2 must succeed");
+
+    for _ in 0..400 {
+        let texts = sent_texts(&work);
+        if texts.iter().any(|t| t == "concurrent-1") && texts.iter().any(|t| t == "concurrent-2") {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(15)).await;
+    }
+    let texts = sent_texts(&work);
+    assert!(
+        texts.iter().any(|t| t == "concurrent-1") && texts.iter().any(|t| t == "concurrent-2"),
+        "both concurrent sends must be delivered after cold resume: {texts:?}"
+    );
+    retire_all(&runs, &[&id]).await;
+}
+
+/// L10 + N1 + N2 (Codex):
+/// 1. `alerts.retired` is invoked WITHOUT holding `codex_servers` lock (calling
+///    `runs.codex_handle` inside `retired()` would deadlock otherwise);
+/// 2. When an idle app-server ignores SIGTERM, the driver transitions to
+///    `TimedOut`, emits `retire_timeout`, KEEPS the session claim held, and
+///    refuses sends cleanly instead of writing into closed stdin;
+/// 3. Once the wedged process exits externally, the driver tears down the handle
+///    and releases the claim so the next message cold-resumes cleanly;
+/// 4. Explicitly archiving a `TimedOut` session force-reclaims the wedged process
+///    and completes archiving without restarting the server.
+#[tokio::test]
+async fn codex_ignored_sigterm_transitions_to_timed_out_and_alerts() {
+    struct SpyAlerts {
+        timeouts: std::sync::Mutex<Vec<(Source, String, String)>>,
+        retired_saw_visible: std::sync::Mutex<Vec<bool>>,
+        runs: Arc<CodexRuns>,
+    }
+    impl droppen_provider::Alerts for SpyAlerts {
+        fn turn(
+            &self,
+            _: Arc<Paths>,
+            _: Source,
+            _: String,
+            _: droppen_sessions::InjectionRunState,
+            _: Option<String>,
+            _: bool,
+            _: droppen_sessions::DriverStates,
+        ) {
+        }
+        fn question(&self, _: Arc<Paths>, _: Source, _: String, _: String) {}
+        fn rotation(
+            &self,
+            _: Arc<Paths>,
+            _: Source,
+            _: String,
+            _: droppen_sessions::account::RotationOutcome,
+            _: droppen_sessions::account::RotationTrigger,
+            _: String,
+        ) {
+        }
+        fn retired(&self, _source: Source, id: &str) {
+            // N1 + L5: acquiring `codex_servers` lock here must NOT deadlock,
+            // and the retiring handle must still report `visible() == true`.
+            let visible = self.runs.codex_handle(id).is_some_and(|h| h.visible());
+            self.retired_saw_visible.lock().unwrap().push(visible);
+        }
+        fn retire_timeout(&self, _paths: Arc<Paths>, source: Source, id: String, message: String) {
+            self.timeouts.lock().unwrap().push((source, id, message));
+        }
+    }
+
+    let (_home, _path, registry, providers, work) = unheld("codex-l10");
+    let runs = codex(&providers).clone();
+    let spy = Arc::new(SpyAlerts {
+        timeouts: std::sync::Mutex::new(Vec::new()),
+        retired_saw_visible: std::sync::Mutex::new(Vec::new()),
+        runs: runs.clone(),
+    });
+    registry.host.attach_alerts(spy.clone());
+    runs.set_idle_override(Some(Some(Duration::from_millis(100))));
+    runs.set_retire_graces(Duration::from_millis(150), Duration::from_millis(150));
+
+    std::fs::write(work.join("ignore-sigterm"), "").expect("arm ignore-sigterm");
+    let work_str = work.to_string_lossy().into_owned();
+    let (id, _) = runs
+        .codex_deliver(providers.gate(), None, Some(&work_str), "wedged", &SendOptions::default(), None)
+        .await
+        .expect("start wedged codex");
+
+    // Wait for retire_timeout alert to fire.
+    for _ in 0..400 {
+        if !spy.timeouts.lock().unwrap().is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let alerts = spy.timeouts.lock().unwrap().clone();
+    assert_eq!(alerts.len(), 1, "expected 1 retire_timeout alert: {alerts:?}");
+    assert_eq!(alerts[0].0, Source::Codex);
+    assert_eq!(alerts[0].1, id);
+    assert_eq!(
+        spy.retired_saw_visible.lock().unwrap().as_slice(),
+        &[true],
+        "N1+L5: alerts.retired must run outside codex_servers lock while handle is still visible"
+    );
+
+    // N2: While wedged in `TimedOut`, the session claim MUST stay held so no
+    // second CLI can attach to the thread, and sending returns a clear SIGTERM error.
+    assert!(
+        providers.gate().lease(Source::Codex, &id).is_err(),
+        "N2: TimedOut driver must keep session claim held while wedged process is alive"
+    );
+    assert!(
+        runs.codex_handle(&id).is_some_and(|h| !h.alive() && h.is_retiring()),
+        "TimedOut handle must report alive()=false and is_retiring()=true"
+    );
+    let err = runs
+        .codex_deliver(providers.gate(), Some(&id), Some(&work_str), "after timeout", &SendOptions::default(), None)
+        .await
+        .expect_err("send into TimedOut handle must fail cleanly");
+    assert!(
+        err.to_string().contains("SIGTERM") || err.to_string().contains("still exiting"),
+        "unexpected error for TimedOut send: {err}"
+    );
+
+    // N2 recovery: kill the wedged process externally (as the alert instructs) ->
+    // the watch loop observes exit, removes the handle, releases the claim, and
+    // the next `codex_deliver` cold-resumes cleanly!
+    let _ = std::fs::remove_file(work.join("ignore-sigterm"));
+    let wedged_pid = std::fs::read_to_string(work.join("wedged-pid.txt"))
+        .expect("wedged pid")
+        .trim()
+        .parse::<u32>()
+        .expect("numeric wedged pid");
+    unsafe { libc::kill(wedged_pid as libc::pid_t, libc::SIGKILL) };
+
+    for _ in 0..200 {
+        if runs.codex_handle(&id).is_none() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert!(
+        runs.codex_handle(&id).is_none(),
+        "N2: handle must be removed once wedged process exits"
+    );
+    runs.codex_deliver(providers.gate(), Some(&id), Some(&work_str), "recovered-turn", &SendOptions::default(), None)
+        .await
+        .expect("N2: cold resume must succeed once wedged process exits");
+    for _ in 0..200 {
+        if sent_texts(&work).iter().any(|t| t == "recovered-turn") {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(15)).await;
+    }
+    assert!(
+        sent_texts(&work).iter().any(|t| t == "recovered-turn"),
+        "N2: recovered turn must be delivered after cold resume"
+    );
+
+    // N2 forced archive: wait for recovered-turn to retire cleanly, then arm
+    // `ignore-sigterm` BEFORE spawning a second wedged process and verify
+    // `archive_codex` force-reclaims it and archives cleanly!
+    for _ in 0..200 {
+        if runs.codex_handle(&id).is_none() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    std::fs::write(work.join("ignore-sigterm"), "").expect("re-arm ignore-sigterm");
+    let _ = std::fs::remove_file(work.join("wedged-pid.txt"));
+    runs.codex_deliver(providers.gate(), Some(&id), Some(&work_str), "wedged-for-archive", &SendOptions::default(), None)
+        .await
+        .expect("start second wedged codex");
+    for _ in 0..400 {
+        if spy.timeouts.lock().unwrap().len() >= 2 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(spy.timeouts.lock().unwrap().len() >= 2, "second TimedOut alert expected");
+    runs.archive_codex(providers.gate(), &id)
+        .await
+        .expect("N2: explicit archive must force-reclaim a TimedOut Codex process");
+    let _ = std::fs::remove_file(work.join("ignore-sigterm"));
+}
+
+/// M7 (Codex idle-exit guards):
+/// 1. Corrupt `state_5.sqlite` fails closed and blocks idle exit;
+/// 2. Active subagent thread in `state_5.sqlite` blocks idle exit until done;
+/// 3. Non-MCP child process blocks idle exit until it exits;
+/// 4. Queued message blocks idle exit and drains before retiring.
+#[tokio::test]
+async fn codex_idle_exit_guards_subagent_fail_closed_child_and_queue() {
+    let (home, _path, _registry, providers, work) = unheld("codex-m7-guards");
+    let runs = codex(&providers).clone();
+    runs.set_idle_override(Some(Some(Duration::from_millis(180))));
+
+    // 1. Corrupt state_5.sqlite -> fail-closed blocks idle exit!
+    let codex_dir = home.path().join(".codex");
+    std::fs::create_dir_all(&codex_dir).unwrap();
+    let db_path = codex_dir.join("state_5.sqlite");
+    std::fs::write(&db_path, b"corrupt-sqlite").unwrap();
+
+    let work_str = work.to_string_lossy().into_owned();
+    let (id, _) = runs
+        .codex_deliver(providers.gate(), None, Some(&work_str), "guard-1", &SendOptions::default(), None)
+        .await
+        .expect("start codex");
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(
+        runs.codex_handle(&id).is_some_and(|h| h.alive()),
+        "H1: corrupt state_5.sqlite must fail-closed and block Codex idle exit"
+    );
+
+    // 2. Replace with valid state_5.sqlite containing an ACTIVE subagent thread -> still blocked!
+    std::fs::remove_file(&db_path).unwrap();
+    let sub_rollout = home.path().join("sub-active.jsonl");
+    std::fs::write(
+        &sub_rollout,
+        "{\"timestamp\":\"2026-01-01T00:00:00Z\",\"type\":\"event_msg\",\"payload\":{\"type\":\"task_started\"}}\n",
+    )
+    .unwrap();
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as i64;
+    {
+        let conn = rusqlite::Connection::open(&db_path).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE threads (id TEXT PRIMARY KEY, rollout_path TEXT, archived INTEGER, updated_at INTEGER, updated_at_ms INTEGER, agent_nickname TEXT, agent_role TEXT, title TEXT);
+             CREATE TABLE thread_spawn_edges (parent_thread_id TEXT, child_thread_id TEXT);",
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO threads (id, rollout_path, archived, updated_at, updated_at_ms) VALUES ('sub-1', ?1, 0, ?2, NULL)",
+            rusqlite::params![sub_rollout.to_string_lossy().to_string(), now],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO thread_spawn_edges (parent_thread_id, child_thread_id) VALUES (?1, 'sub-1')",
+            rusqlite::params![&id],
+        )
+        .unwrap();
+    }
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(
+        runs.codex_handle(&id).is_some_and(|h| h.alive()),
+        "M7: active subagent thread must block Codex idle exit"
+    );
+
+    // 3. Complete the subagent AND spawn a non-MCP child (`sleep 60`) -> child blocks idle exit!
+    std::fs::write(
+        &sub_rollout,
+        "{\"timestamp\":\"2026-01-01T00:00:01Z\",\"type\":\"event_msg\",\"payload\":{\"type\":\"task_complete\"}}\n",
+    )
+    .unwrap();
+    std::fs::write(work.join("spawn-child"), "").unwrap();
+    runs.codex_deliver(providers.gate(), Some(&id), Some(&work_str), "spawn-child-turn", &SendOptions::default(), None)
+        .await
+        .expect("turn spawning child");
+    let mut child_pid = None;
+    for _ in 0..200 {
+        if let Ok(raw) = std::fs::read_to_string(work.join("child-pid.txt")) {
+            if let Ok(pid) = raw.trim().parse::<u32>() {
+                child_pid = Some(pid);
+                break;
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(15)).await;
+    }
+    let child_pid = child_pid.expect("numeric child pid");
+    tokio::time::sleep(Duration::from_millis(550)).await;
+    assert!(
+        runs.codex_handle(&id).is_some_and(|h| h.alive()),
+        "M7: live non-MCP child must block Codex idle exit"
+    );
+
+    // Kill the non-MCP child AND send a slow turn + queued follow-up -> must stay warm until queue drains!
+    unsafe { libc::kill(child_pid as libc::pid_t, libc::SIGKILL) };
+    std::fs::write(work.join("sleep.txt"), "0.35").unwrap();
+    runs.codex_deliver(providers.gate(), Some(&id), Some(&work_str), "slow-turn", &SendOptions::default(), None)
+        .await
+        .expect("slow turn");
+    runs.codex_deliver(providers.gate(), Some(&id), Some(&work_str), "queued-follow-up", &SendOptions::default(), None)
+        .await
+        .expect("queued follow-up");
+    // Once both slow-turn and queued-follow-up finish and no child remains, idle exit retires cleanly!
+    for _ in 0..400 {
+        if runs.codex_handle(&id).is_none() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert!(runs.codex_handle(&id).is_none(), "Codex must retire once child gone and queue drained");
+    let texts = sent_texts(&work);
+    assert!(
+        texts.iter().any(|t| t == "queued-follow-up"),
+        "queued message must have run before retirement: {texts:?}"
+    );
+}
+
+/// R3-A (Codex `TimedOut` explicit-archive SIGKILL exception):
+/// 1. When `pid_token` is missing, strict verification MUST refuse `SIGKILL`,
+///    return an explicit error, and leave the process untouched;
+/// 2. When `pid_token` matches, explicit archive MUST `SIGKILL` ONLY the main
+///    Codex PID (never its process group): a same-pgid child receives `SIGTERM`
+///    via #773's `terminate_verified_children` (proving it was not group-killed),
+///    and `ArchiveCleanup` records `force_killed` as `"pid <pid>: <basename>"`
+///    with zero command-line arguments alongside `terminated_children`.
+#[tokio::test]
+async fn codex_r3a_force_kill_strict_token_main_pid_only_and_reports_cleanup() {
+    struct TimeoutSpy {
+        count: std::sync::atomic::AtomicUsize,
+    }
+    impl droppen_provider::Alerts for TimeoutSpy {
+        fn turn(
+            &self,
+            _: Arc<Paths>,
+            _: Source,
+            _: String,
+            _: droppen_sessions::InjectionRunState,
+            _: Option<String>,
+            _: bool,
+            _: droppen_sessions::DriverStates,
+        ) {
+        }
+        fn question(&self, _: Arc<Paths>, _: Source, _: String, _: String) {}
+        fn rotation(
+            &self,
+            _: Arc<Paths>,
+            _: Source,
+            _: String,
+            _: droppen_sessions::account::RotationOutcome,
+            _: droppen_sessions::account::RotationTrigger,
+            _: String,
+        ) {
+        }
+        fn retire_timeout(&self, _: Arc<Paths>, _: Source, _: String, _: String) {
+            self.count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+
+    let (_home, _path, registry, providers, work) = unheld("codex-r3a");
+    let runs = codex(&providers).clone();
+    let spy = Arc::new(TimeoutSpy {
+        count: std::sync::atomic::AtomicUsize::new(0),
+    });
+    registry.host.attach_alerts(spy.clone());
+    runs.set_idle_override(Some(Some(Duration::from_millis(100))));
+    runs.set_retire_graces(Duration::from_millis(120), Duration::from_millis(120));
+
+    // Part 1: missing `pid_token` -> refuses SIGKILL and keeps process alive.
+    runs.set_drop_pid_token_for_test(true);
+    std::fs::write(work.join("ignore-sigterm"), "").expect("arm ignore-sigterm");
+    let work_str = work.to_string_lossy().into_owned();
+    let (id1, _) = runs
+        .codex_deliver(providers.gate(), None, Some(&work_str), "missing-token", &SendOptions::default(), None)
+        .await
+        .expect("start wedged codex 1");
+    for _ in 0..400 {
+        if spy.count.load(std::sync::atomic::Ordering::SeqCst) >= 1 && work.join("wedged-pid.txt").exists() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(spy.count.load(std::sync::atomic::Ordering::SeqCst) >= 1, "expected TimedOut 1");
+    let wedged_pid1 = std::fs::read_to_string(work.join("wedged-pid.txt"))
+        .expect("wedged pid 1")
+        .trim()
+        .parse::<u32>()
+        .expect("numeric pid 1");
+
+    let err = runs
+        .archive_codex(providers.gate(), &id1)
+        .await
+        .expect_err("R3-A: missing pid_token must refuse SIGKILL");
+    assert!(
+        err.to_string().contains("start token"),
+        "expected strict start-token refusal error: {err}"
+    );
+    assert!(
+        droppen_base::procs::alive(wedged_pid1),
+        "R3-A: wedged process must remain alive when strict start-token check refuses SIGKILL"
+    );
+
+    // Clean up part 1 externally so the driver releases its claim cleanly.
+    let _ = std::fs::remove_file(work.join("ignore-sigterm"));
+    unsafe { libc::kill(wedged_pid1 as libc::pid_t, libc::SIGKILL) };
+    for _ in 0..200 {
+        if runs.codex_handle(&id1).is_none() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(runs.codex_handle(&id1).is_none(), "part 1 handle cleaned up");
+
+    // Part 2: matching `pid_token` + same-pgid child -> SIGKILL ONLY main PID;
+    // child receives SIGTERM (writes marker) and cleanup reports basename only.
+    runs.set_drop_pid_token_for_test(false);
+    let _ = std::fs::remove_file(work.join("wedged-pid.txt"));
+    let _ = std::fs::remove_file(work.join("wedged-child-pid.txt"));
+    let _ = std::fs::remove_file(work.join("wedged-child-got-sigterm"));
+    std::fs::write(work.join("ignore-sigterm"), "").expect("arm ignore-sigterm 2");
+
+    let (id2, _) = runs
+        .codex_deliver(providers.gate(), None, Some(&work_str), "strict-kill", &SendOptions::default(), None)
+        .await
+        .expect("start wedged codex 2");
+    for _ in 0..400 {
+        if spy.count.load(std::sync::atomic::Ordering::SeqCst) >= 2 && work.join("wedged-pid.txt").exists() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(spy.count.load(std::sync::atomic::Ordering::SeqCst) >= 2, "expected TimedOut 2");
+    // Spawn the same-pgid child ONLY AFTER `TimedOut` so the earlier `Retiring`
+    // SIGTERM has already passed and only post-SIGKILL `terminate_verified_children`
+    // can signal it.
+    std::fs::write(work.join("spawn-wedged-child"), "").expect("arm spawn-wedged-child");
+    for _ in 0..200 {
+        if work.join("wedged-child-pid.txt").exists() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(work.join("wedged-child-pid.txt").exists(), "wedged child spawned");
+    let wedged_pid2 = std::fs::read_to_string(work.join("wedged-pid.txt"))
+        .expect("wedged pid 2")
+        .trim()
+        .parse::<u32>()
+        .expect("numeric pid 2");
+    let child_pid = std::fs::read_to_string(work.join("wedged-child-pid.txt"))
+        .expect("child pid")
+        .trim()
+        .parse::<u32>()
+        .expect("numeric child pid");
+
+    let cleanup = runs
+        .archive_codex(providers.gate(), &id2)
+        .await
+        .expect("R3-A: matching pid_token must force-reclaim main PID and archive cleanly");
+    let _ = std::fs::remove_file(work.join("ignore-sigterm"));
+    let _ = std::fs::remove_file(work.join("spawn-wedged-child"));
+
+    let fk = cleanup
+        .force_killed
+        .as_deref()
+        .expect("R3-A: force_killed must record the force-killed main PID");
+    assert!(
+        fk.starts_with(&format!("pid {wedged_pid2}: ")),
+        "force_killed must identify main pid with basename only: {fk}"
+    );
+    assert!(
+        !fk.contains("app-server") && !fk.contains("--"),
+        "R3-A: force_killed must never contain command-line arguments: {fk}"
+    );
+    assert!(
+        work.join("wedged-child-got-sigterm").exists(),
+        "R3-A: same-pgid child must receive SIGTERM via triple verification, NOT group SIGKILL!"
+    );
+    assert!(
+        cleanup
+            .terminated_children
+            .iter()
+            .any(|label| label.starts_with(&format!("pid {child_pid}: "))),
+        "R3-A: SIGTERM'd child must be reported in terminated_children: {cleanup:?}"
+    );
+    assert!(
+        cleanup.surviving_children.is_empty(),
+        "no surviving children expected after child accepted SIGTERM: {cleanup:?}"
+    );
+
+    // Part 3 (R4-2): When the process table cannot be read during `TimedOut`
+    // explicit-archive force-kill, report child status explicitly as unknown
+    // instead of claiming zero surviving children.
+    let _ = std::fs::remove_file(work.join("wedged-pid.txt"));
+    std::fs::write(work.join("ignore-sigterm"), "").expect("arm ignore-sigterm 3");
+    let (id3, _) = runs
+        .codex_deliver(providers.gate(), None, Some(&work_str), "ps-unavailable", &SendOptions::default(), None)
+        .await
+        .expect("start wedged codex 3");
+    for _ in 0..400 {
+        if spy.count.load(std::sync::atomic::Ordering::SeqCst) >= 3 && work.join("wedged-pid.txt").exists() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(spy.count.load(std::sync::atomic::Ordering::SeqCst) >= 3, "expected TimedOut 3");
+    let wedged_pid3 = std::fs::read_to_string(work.join("wedged-pid.txt"))
+        .expect("wedged pid 3")
+        .trim()
+        .parse::<u32>()
+        .expect("numeric pid 3");
+    // Swap in a failing process-table lister ONLY after entering TimedOut so
+    // the pre-TimedOut idle-exit probe can retire normally, then archive!
+    runs.set_process_cache_for_test(droppen_provider::children::ProcessTableCache::with_lister(Arc::new(
+        || Box::pin(std::future::ready(None)),
+    )));
+    let cleanup3 = runs
+        .archive_codex(providers.gate(), &id3)
+        .await
+        .expect("R4-2: archive succeeds even when ps is unavailable");
+    let _ = std::fs::remove_file(work.join("ignore-sigterm"));
+    assert_eq!(
+        cleanup3.force_killed.as_deref(),
+        Some(format!("pid {wedged_pid3}: codex").as_str()),
+        "R4-2: force_killed falls back to pid + codex basename when ps is unavailable: {cleanup3:?}"
+    );
+    assert!(
+        cleanup3.terminated_children.is_empty(),
+        "no children can be claimed terminated when ps failed: {cleanup3:?}"
+    );
+    assert!(
+        cleanup3
+            .surviving_children
+            .iter()
+            .any(|s| s.contains("unknown") && s.contains("process table")),
+        "R4-2: ps failure must explicitly report unknown child status in surviving_children: {cleanup3:?}"
+    );
 }

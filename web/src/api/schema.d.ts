@@ -3303,6 +3303,12 @@ export interface components {
             /** @description Session-only scheduled tasks cancelled when the resident exited on archive. */
             cancelledScheduledTasks?: string[];
             /**
+             * @description Main resident process (`"pid N: <name>"`, basename only) force-killed
+             *     with `SIGKILL` on explicit archive after ignoring `SIGTERM` during idle
+             *     retirement (`TimedOut` exception only).
+             */
+            forceKilled?: string;
+            /**
              * @description Non-MCP child processes (`"pid N: <name>"`) still running after the
              *     resident exited and `SIGTERM` grace elapsed.
              */
@@ -4186,6 +4192,14 @@ export interface components {
          */
         ItemKind: "text" | "thinking" | "tool_use" | "tool_result" | "compact" | "command";
         /**
+         * @description Whether pinned sessions are exempt from automatic idle exit.
+         *
+         *     Opt-in: off by default so pinned sessions still release resident memory once
+         *     idle unless the user explicitly asks to keep them warm.
+         * @enum {string}
+         */
+        KeepPinnedAlive: "off" | "on";
+        /**
          * @description UI language.
          * @enum {string}
          */
@@ -4887,6 +4901,24 @@ export interface components {
             diagrams?: components["schemas"]["DiagramStyle"];
             /** @description UI scale. */
             fontSize: components["schemas"]["FontSize"];
+            /**
+             * @description Read-only runtime override reported when `DROPPEN_RESIDENT_IDLE_MS` is
+             *     set in the server environment (in milliseconds; `0` means disabled).
+             *     Never stored in SQLite; ignored on `PUT /api/prefs`.
+             */
+            readonly idleExitOverrideMs?: number;
+            /**
+             * @description Seconds an idle agent process stays warm after a turn before exiting
+             *     gracefully; `0` disables automatic idle exit, positive values must be
+             *     between `10` and `86400`. Defaults to `60`.
+             * @default 60
+             */
+            idleExitSeconds: number;
+            /**
+             * @description Whether pinned sessions are exempt from automatic idle exit; defaults
+             *     to `off`.
+             */
+            keepPinnedAlive?: components["schemas"]["KeepPinnedAlive"];
             /** @description UI language; `auto` follows the browser locale. */
             language: components["schemas"]["Language"];
             /** @description How LaTeX math in a message renders; a body without it means `rendered`. */
@@ -5714,6 +5746,11 @@ export interface components {
             items: components["schemas"]["TranscriptItem"][];
             /** @description False when `sig` matched: `items` is empty and client state stays as-is. */
             itemsChanged: boolean;
+            /**
+             * @description User-visible session notices recorded by the provider (for example when
+             *     a saved cold-resume setting was skipped because it is no longer offered).
+             */
+            notices?: string[];
             /** @description How many items were dropped off the front of this page. */
             omittedItems: number;
             /**

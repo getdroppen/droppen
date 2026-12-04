@@ -140,6 +140,7 @@ const CLOSE_GRACE: Duration = Duration::from_secs(15);
 /// finishes with no active background, scheduled, or descendant work.
 ///
 /// Overridable via `DROPPEN_RESIDENT_IDLE_MS` (`0` disables idle exit).
+#[cfg(test)]
 const DEFAULT_RESIDENT_IDLE: Duration = Duration::from_secs(60);
 
 /// How long graceful retirement waits after sending `SIGTERM` before timing
@@ -160,15 +161,13 @@ const DEFAULT_STALE_ARCHIVED: Duration = Duration::from_secs(10 * 60);
 /// Overridable via `DROPPEN_BOOT_RETIRE_CONCURRENCY` (clamped `>= 1`).
 const BOOT_RETIRE_CONCURRENCY: usize = 8;
 
-/// Parse `DROPPEN_RESIDENT_IDLE_MS`.
-///
-/// Absent or unparseable values default to [`DEFAULT_RESIDENT_IDLE`] (60 s);
-/// `"0"` explicitly disables automatic idle retirement; any positive integer
-/// sets the grace period in milliseconds.
+/// Optional environment override (`DROPPEN_RESIDENT_IDLE_MS`) for the
+/// post-turn idle grace period (`None` defers to live `scope::PREFS`,
+/// `Some(None)` disables, `Some(Some(d))` overrides with `d`).
+#[cfg(test)]
 pub(crate) fn parse_resident_idle(raw: Option<&str>) -> Option<Duration> {
-    match raw.and_then(|s| s.trim().parse::<u64>().ok()) {
-        Some(0) => None,
-        Some(ms) => Some(Duration::from_millis(ms)),
+    match droppen_provider::idle_exit::parse_env_idle_ms(raw) {
+        Some(explicit) => explicit,
         None => Some(DEFAULT_RESIDENT_IDLE),
     }
 }
@@ -655,13 +654,11 @@ pub struct ClaudeCodeRuns {
     /// reproducing that encoding is a guess; looking for the session id one level
     /// down is not. Overridable so a test can point it at a directory it owns.
     task_root: PathBuf,
-    /// How long a resident may sit idle after a turn ends before it retires
-    /// gracefully, or `None` when disabled via `DROPPEN_RESIDENT_IDLE_MS=0`.
-    ///
-    /// Defaults to [`DEFAULT_RESIDENT_IDLE`] (60 s). A retired session keeps
-    /// its persisted settings and transparently cold-resumes via `--resume` on
-    /// the next message. See [`Driver::idle_shutdown`].
-    resident_idle: Option<Duration>,
+    /// Explicit override for the post-turn idle grace period (`None` reads live
+    /// `scope::PREFS` including `idleExitSeconds` and `keepPinnedAlive`;
+    /// `Some(None)` disables automatic idle exit; `Some(Some(d))` overrides the
+    /// grace duration while still respecting `keepPinnedAlive`).
+    resident_idle_override: Option<Option<Duration>>,
     /// How long graceful retirement waits after closing stdin before sending
     /// `SIGTERM`. Defaults to [`CLOSE_GRACE`] (`DROPPEN_CLOSE_GRACE_MS`).
     close_grace: Duration,
@@ -757,7 +754,9 @@ impl ClaudeCodeRuns {
                 // SAFETY: `getuid` reads the calling process' own uid and cannot fail.
                 PathBuf::from(format!("/tmp/claude-{}", unsafe { libc::getuid() }))
             }),
-            resident_idle: parse_resident_idle(droppen_base::env::var("DROPPEN_RESIDENT_IDLE_MS").as_deref()),
+            resident_idle_override: droppen_provider::idle_exit::parse_env_idle_ms(
+                droppen_base::env::var(droppen_provider::idle_exit::ENV_VAR).as_deref(),
+            ),
             close_grace: droppen_provider::env_ms("DROPPEN_CLOSE_GRACE_MS", CLOSE_GRACE),
             retire_term_grace: droppen_provider::env_ms("DROPPEN_RETIRE_TERM_GRACE_MS", RETIRE_TERM_GRACE),
             stale_archived_after: droppen_provider::env_ms("DROPPEN_STALE_ARCHIVED_MS", DEFAULT_STALE_ARCHIVED),
@@ -878,6 +877,7 @@ impl Provider for ClaudeCode {
             chat_inline_attachments: true,
             schedules: true,
             rotations: true,
+            transcript_permission_backfill: true,
         }
     }
 
@@ -1239,10 +1239,11 @@ impl ClaudeCodeRuns {
     ) -> Result<Delivery, InjectError> {
         let qid = qid.unwrap_or_else(new_uuid);
         let mut cold_recipe = Some(cold_recipe);
-        // Twice at most: the second pass is only for a driver that ended with
-        // this message still in its inbox, and by the time that is known its
-        // entry is gone, so the second pass starts a resident of its own.
-        for _ in 0..2 {
+        // Up to three passes: if an exiting driver ended before recording this
+        // message (even if a sibling concurrent send already spawned its
+        // replacement), the next pass delivers cleanly to the replacement or
+        // starts a fresh cold resident.
+        for _ in 0..3 {
             // Serialized across sessions rather than per session, because what
             // is being protected is the gap between "no resident in the map"
             // and "one in the map": a second send arriving inside it would start
@@ -1440,6 +1441,10 @@ impl ClaudeCodeRuns {
             boot_retire_waiter: None,
             was_blocked_by_async_guard: false,
             last_child_block_pids: None,
+            child_block_since: None,
+            startup_children: None,
+            startup_children_captured: false,
+            idle_retire_backoff: None,
             retire_cleanup: droppen_provider::ArchiveCleanup::default(),
             retire_child_targets: Vec::new(),
             retire_claude_pid: 0,
@@ -1915,6 +1920,12 @@ impl ClaudeCodeRuns {
             boot_retire_waiter: None,
             was_blocked_by_async_guard: false,
             last_child_block_pids: None,
+            child_block_since: None,
+            // Adopted processes may already own turn-spawned children from before
+            // the server restarted; never treat them as startup children (N3).
+            startup_children: None,
+            startup_children_captured: true,
+            idle_retire_backoff: None,
             retire_cleanup: droppen_provider::ArchiveCleanup::default(),
             retire_child_targets: Vec::new(),
             retire_claude_pid: 0,
@@ -2254,6 +2265,17 @@ struct Driver {
     /// Sorted PIDs of non-MCP children that last logged an idle-exit deferral
     /// (L-4: only log again when the blocking PID set changes).
     last_child_block_pids: Option<Vec<u32>>,
+    /// When this idle resident was first continuously blocked solely by
+    /// startup-era non-MCP child processes (N3 hard fallback ceiling).
+    child_block_since: Option<Instant>,
+    /// Descendants already alive before the first turn (captured at initial
+    /// `system:init`); only these are eligible for the fallback ceiling (N3).
+    startup_children: Option<children::StartupChildren>,
+    /// Whether `startup_children` has been captured (or bypassed on adoption).
+    startup_children_captured: bool,
+    /// Short retry deadline when all shared idle-retirement semaphore permits
+    /// are busy (L12), keeping the driver loop responsive to incoming commands.
+    idle_retire_backoff: Option<tokio::time::Instant>,
     /// Side effects (cancelled scheduled tasks, terminated/surviving non-MCP
     /// children) captured when archiving a live resident, returned to
     /// `retire_waiters`.
