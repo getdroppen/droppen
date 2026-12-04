@@ -1,12 +1,102 @@
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use droppen_aggregator::controller::device_may_be_named;
 use droppen_proto::chain::{Action, ChainState, Entry, Signer};
 use droppen_proto::wire::agent::AgentToHub;
 use tokio::sync::mpsc;
 
 use super::hub::WireText;
+use super::state::MAX_ALARM_TEXT;
 use super::Shared;
 use droppen_base::time::now_ms_u64;
+
+/// Maximum characters kept for a device display name in security notices
+/// (matches the rename endpoint limit in `local.rs`).
+const MAX_ALERT_NAME_CHARS: usize = 64;
+
+fn is_unsafe_notice_char(c: char) -> bool {
+    c.is_control()
+        || matches!(
+            c,
+            '\u{061C}'
+                | '\u{200E}'..='\u{200F}'
+                | '\u{2028}'..='\u{202E}'
+                | '\u{2066}'..='\u{2069}'
+                | '\u{FEFF}'
+        )
+}
+
+/// Strip control characters and Unicode bidi control characters, trim, and cap
+/// to [`MAX_ALERT_NAME_CHARS`] characters so untrusted display names cannot
+/// inject terminal escapes, newlines, or bidi reordering into pushes or CLI output.
+pub(crate) fn sanitize_device_name(raw: &str) -> Option<String> {
+    let cleaned: String = raw
+        .chars()
+        .filter(|c| !is_unsafe_notice_char(*c))
+        .collect::<String>()
+        .trim()
+        .chars()
+        .take(MAX_ALERT_NAME_CHARS)
+        .collect();
+    let trimmed = cleaned.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_string())
+}
+
+/// Format `id` for an account-change notice: `Name (id)` when a verified name
+/// is known, else the full device id without truncation or empty parentheses.
+pub(crate) fn format_device(id: &str, names: &BTreeMap<String, String>) -> String {
+    match names.get(id).and_then(|s| sanitize_device_name(s)).filter(|s| s != id) {
+        Some(name) => format!("{name} ({id})"),
+        None => id.to_string(),
+    }
+}
+
+/// Snapshot the device names this agent knows right now:
+/// - browser/phone `ua_label`s cached by the aggregator's `/v1/me` poll;
+/// - other hosts' `displayName`s from `LiveCopies` (cached so removed hosts keep
+///   their last known name);
+/// - this machine's own `display_name` (falling back to hostname).
+///
+/// Names are sanitized (control and bidi chars stripped, capped at 64 chars).
+/// Only chain-verified trusted devices pass [`device_may_be_named`]: off-chain,
+/// `Pending`, and unapproved recovery/passkey devices are excluded (anti-spoofing).
+pub(crate) fn collect_device_names(shared: &Shared) -> BTreeMap<String, String> {
+    let mut names = {
+        let mut cached = shared.device_names.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(live) = &shared.live {
+            let dir = live.dir();
+            for host in dir.borrow().iter() {
+                if let Some(name) = host.name.as_deref().and_then(sanitize_device_name).filter(|s| s != &host.id) {
+                    cached.insert(host.id.clone(), name);
+                }
+            }
+        }
+        cached.clone()
+    };
+    let st = shared.state.lock().expect("agent state");
+    let own_name = st
+        .display_name
+        .as_deref()
+        .and_then(sanitize_device_name)
+        .or_else(|| sanitize_device_name(&droppen_http::hostname()));
+    if let Some(own_name) = own_name.filter(|n| n != &st.machine) {
+        names.insert(st.machine.clone(), own_name);
+    }
+    if let Some(chain) = st.chain.as_ref() {
+        names.retain(|id, _| device_may_be_named(chain, id));
+    } else {
+        names.retain(|id, _| id == &st.machine);
+    }
+    names
+}
+
+/// Format this machine itself for removal/status notifications (`Name (m-…)` or `m-…`).
+pub(crate) fn format_own_device(shared: &Shared) -> String {
+    let names = collect_device_names(shared);
+    let me = shared.state.lock().expect("agent state").machine.clone();
+    format_device(&me, &names)
+}
 
 
 /// What an entry changes about who is in the account, in words, if anything:
@@ -33,9 +123,41 @@ pub(crate) fn account_change(entry: &Entry, prev: Option<&Entry>) -> Option<Stri
 /// Format an account-change alert for `entry`, with what an ending renewal
 /// pause marker names (`paused`, from this agent's chain: [`pause_notice_edges`]):
 /// its start's removals, and for a completion only the control that comes back.
+#[cfg(test)]
 pub(crate) fn account_change_in(entry: &Entry, prev: Option<&Entry>, paused: Option<&[(String, Vec<String>)]>) -> Option<String> {
+    account_change_with_names(entry, prev, paused, &BTreeMap::new())
+}
+
+/// Format an account-change alert for `entry`, with what an ending renewal
+/// pause marker names (`paused`, from this agent's chain: [`pause_notice_edges`]):
+/// its start's removals, and for a completion only the control that comes back.
+/// Known trusted devices are formatted as `Name (id)`, while join and
+/// self-activation subjects stay bare ids (anti-spoofing) and unknown devices
+/// fall back to the full id. If adding names pushes the text over
+/// [`MAX_ALARM_TEXT`], this notice falls back to bare ids so pushed and stored
+/// texts stay identical without mid-sentence truncation.
+pub(crate) fn account_change_with_names(
+    entry: &Entry,
+    prev: Option<&Entry>,
+    paused: Option<&[(String, Vec<String>)]>,
+    names: &BTreeMap<String, String>,
+) -> Option<String> {
+    let text = format_account_change(entry, prev, paused, names)?;
+    if !names.is_empty() && text.chars().count() > MAX_ALARM_TEXT {
+        return format_account_change(entry, prev, paused, &BTreeMap::new());
+    }
+    Some(text)
+}
+
+fn format_account_change(
+    entry: &Entry,
+    prev: Option<&Entry>,
+    paused: Option<&[(String, Vec<String>)]>,
+    names: &BTreeMap<String, String>,
+) -> Option<String> {
+    let dev = |id: &str| format_device(id, names);
     let signer = match &entry.draft.signer {
-        Signer::Device(id) => id.clone(),
+        Signer::Device(id) => dev(id),
         Signer::Recovery => "the recovery words".into(),
         Signer::Account => "the account key".into(),
         Signer::Passkey(slot) => format!("passkey slot {slot}"),
@@ -48,30 +170,35 @@ pub(crate) fn account_change_in(entry: &Entry, prev: Option<&Entry>, paused: Opt
     };
     let v3 = entry.is_v3();
     Some(match &entry.draft.action {
+        // Pending joins never show a self-reported UA label (anti-spoofing).
         Action::AddDevice3(d) if matches!(entry.draft.signer, Signer::Passkey(_)) => {
             format!("device {} is joining with {signer}: approve it on an admin device, or remove it", d.id)
         }
-        Action::AddDevice3(d) => format!("device {} ({}) was added by {signer}", d.id, flags(d.flags)),
+        Action::AddDevice3(d) => format!("device {} ({}) was added by {signer}", dev(&d.id), flags(d.flags)),
         Action::RecoveryJoin3(d) => format!("device {} ({}) is coming back with the recovery words", d.id, flags(d.flags)),
-        Action::RemoveDevice3(id) => format!("device {id} was removed by {signer}"),
-        Action::SetAdmin { id, admin: true } => format!("device {id} can now manage the account (granted by {signer})"),
-        Action::SetAdmin { id, admin: false } => format!("device {id} can no longer manage the account ({signer})"),
-        Action::SetHost { id, host: true } => format!("device {id} runs AI again (set by {signer})"),
-        Action::SetHost { id, host: false } => format!("device {id} no longer runs AI ({signer})"),
+        Action::RemoveDevice3(id) => format!("device {} was removed by {signer}", dev(id)),
+        Action::SetAdmin { id, admin: true } => format!("device {} can now manage the account (granted by {signer})", dev(id)),
+        Action::SetAdmin { id, admin: false } => format!("device {} can no longer manage the account ({signer})", dev(id)),
+        Action::SetHost { id, host: true } => format!("device {} runs AI again (set by {signer})", dev(id)),
+        Action::SetHost { id, host: false } => format!("device {} no longer runs AI ({signer})", dev(id)),
         Action::PasskeySlotSet(s) => format!("a passkey can now unlock new devices (slot {}, set by {signer})", s.slot),
         Action::PasskeySlotRemove(slot) => format!("passkey slot {slot} was removed by {signer}"),
+        // Self-activation via passkey never shows a self-reported UA label (anti-spoofing).
         Action::PasskeyActivate(id) => format!("device {id} activated itself with its passkey"),
         Action::SetAccept { host, from } => {
             let whom = match from {
                 droppen_proto::chain::Accept::Admins => "admin devices only".to_string(),
                 droppen_proto::chain::Accept::All => "every device of the account".to_string(),
-                droppen_proto::chain::Accept::Devices(ids) => format!("admin devices and {}", ids.join(", ")),
+                droppen_proto::chain::Accept::Devices(ids) => {
+                    let list = ids.iter().map(|id| dev(id)).collect::<Vec<_>>().join(", ");
+                    format!("admin devices and {list}")
+                }
             };
-            format!("{host} now accepts control from {whom} (set by {signer})")
+            format!("{} now accepts control from {whom} (set by {signer})", dev(host))
         }
         Action::RotateHostKey(r) => format!(
             "device {} renewed its identity key{} (new fingerprint {}, written by {signer})",
-            r.host,
+            dev(&r.host),
             if r.assurance == droppen_proto::chain::Assurance::OnDevice {
                 ", confirmed on the device"
             } else {
@@ -91,7 +218,10 @@ pub(crate) fn account_change_in(entry: &Entry, prev: Option<&Entry>, paused: Opt
                 } else {
                     removals
                         .iter()
-                        .map(|(host, ids)| format!("{} over {host}", ids.join(", ")))
+                        .map(|(host, ids)| {
+                            let list = ids.iter().map(|id| dev(id)).collect::<Vec<_>>().join(", ");
+                            format!("{list} over {}", dev(host))
+                        })
                         .collect::<Vec<_>>()
                         .join("; ")
                 }
@@ -109,14 +239,15 @@ pub(crate) fn account_change_in(entry: &Entry, prev: Option<&Entry>, paused: Opt
                 }
             }
         }
-        Action::ApproveDevice(id) if v3 => format!("device {id} was approved by {signer}"),
-        Action::AddDevice(d) => format!("device {} was added by {signer}", d.id),
-        Action::RemoveDevice(id) => format!("device {id} was removed by {signer}"),
-        Action::AddMachine(m) => format!("device {} (runs AI) was added by {signer}", m.id),
-        Action::RemoveMachine(id) => format!("device {id} (runs AI) was removed by {signer}"),
+        Action::ApproveDevice(id) if v3 => format!("device {} was approved by {signer}", dev(id)),
+        Action::AddDevice(d) => format!("device {} was added by {signer}", dev(&d.id)),
+        Action::RemoveDevice(id) => format!("device {} was removed by {signer}", dev(id)),
+        Action::AddMachine(m) => format!("device {} (runs AI) was added by {signer}", dev(&m.id)),
+        Action::RemoveMachine(id) => format!("device {} (runs AI) was removed by {signer}", dev(id)),
         Action::RecoveryJoin(d) => format!("device {} is coming back with the recovery words", d.id),
+        // Self-activation via recovery words never shows a self-reported UA label (anti-spoofing).
         Action::ActivateRecovered(id) => format!("device {id} activated itself with the recovery words"),
-        Action::ApproveDevice(id) => format!("device {id}, back with the recovery words, was approved by {signer}"),
+        Action::ApproveDevice(id) => format!("device {}, back with the recovery words, was approved by {signer}", dev(id)),
         Action::SetRecoveryKey(Some(_)) => format!("the recovery words were replaced by {signer}"),
         Action::SetRecoveryKey(None) => format!("the recovery words were turned off by {signer}"),
         Action::KeyEpochs(k) if !part_of_a_batch(entry, prev) => {
@@ -201,13 +332,14 @@ pub(crate) fn alert_account_changes(shared: &Arc<Shared>, entries: &[Entry]) {
         entries.iter().map(|e| pause_notice_edges(st.chain.as_ref()?, e)).collect()
     };
     let me = shared.state.lock().expect("agent state").machine.clone();
+    let names = collect_device_names(shared);
     let mut noted = false;
     for ((entry, prev), paused) in entries.iter().zip(&prevs).zip(&paused) {
         // This machine's own addition is its enrollment completing, not news to it.
         if matches!(&entry.draft.action, Action::AddMachine(m) if m.id == me) || matches!(&entry.draft.action, Action::AddDevice3(d) if d.id == me) {
             continue;
         }
-        let Some(what) = account_change_in(entry, prev.as_ref(), paused.as_deref()) else { continue };
+        let Some(what) = account_change_with_names(entry, prev.as_ref(), paused.as_deref(), &names) else { continue };
         tracing::warn!(seq = entry.seq(), "account change: {what}");
         // Kept, and published in the encrypted status stream: every device
         // reads what this machine saw change in the account.

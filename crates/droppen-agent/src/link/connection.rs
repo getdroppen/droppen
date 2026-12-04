@@ -203,6 +203,8 @@ pub fn start(
         health: Mutex::new(Health::default()),
         rotation: super::rotation::Rotation::new(),
         restart,
+        live: Some(live.clone()),
+        device_names: Arc::new(Mutex::new(std::collections::BTreeMap::new())),
     });
     if !shared.direct {
         tracing::info!("direct paths are off (DROPPEN_AGENT_DIRECT=0): devices reach this machine through relays only");
@@ -236,6 +238,7 @@ pub fn start(
             keys_out,
             nudge: nudge.clone(),
             may_sign_in: Some(sign_in_gate(&shared)),
+            device_names: Some(shared.device_names.clone()),
         }));
         let copies = tokio::spawn(droppen_aggregator::copies::run(droppen_aggregator::copies::Env {
             paths: paths.clone(),
@@ -358,6 +361,8 @@ pub(crate) fn test_shared(
         health: Mutex::new(Health::default()),
         rotation: super::rotation::Rotation::new(),
         restart,
+        live: None,
+        device_names: Arc::new(Mutex::new(std::collections::BTreeMap::new())),
     })
 }
 

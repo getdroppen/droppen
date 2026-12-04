@@ -7,6 +7,7 @@ import { cacheWipe } from "@/lib/local-cache";
 import { disablePushOnSignOut } from "@/lib/push";
 import { SIGN_IN_PATH } from "@/features/landing/route";
 import { hubShell } from "@/features/machines/shells";
+import { forgetRememberedHostNames } from "./device-names";
 import { endHubShell } from "./hub-shell";
 
 /** Where a sign-out that could not clear everything leaves the list of what, for the sign-in screen. */
@@ -179,6 +180,9 @@ export async function signOut(from?: CloudAccount, held?: HeldSession, opts: Sig
   await capped((opts.dropPush ?? (() => disablePushOnSignOut()))(), SIGN_OUT_PUSH_CAP_MS, "the push subscription").catch(() => undefined);
   // Every machine's copy stops following (nothing is saved after this), its channel goes, and renewals stop.
   endHubShell();
+  // Seal and drop remembered host names at once so mounted screens (e.g. DevicesPanel) cannot write them back before navigation.
+  const accountId = account?.account ?? held?.account;
+  if (accountId) forgetRememberedHostNames(accountId);
   let stillListed: StillListed | null = null;
   if (remove && account) {
     // Off the account's devices, while its session is still renewed: signed by itself, its last entry. The
@@ -292,6 +296,7 @@ export async function deleteAccount(
 export async function leaveDeletedAccount(account: CloudAccount, email: string | null): Promise<void> {
   const shell = hubShell();
   endHubShell();
+  forgetRememberedHostNames(account.account);
   account.stopSession();
   shell?.link.stop();
   forgetPasskeySignIn();

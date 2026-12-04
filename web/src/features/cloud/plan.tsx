@@ -1,4 +1,4 @@
-import { type ReactNode, useEffect, useState, useSyncExternalStore } from "react";
+import { type ReactNode, useState, useSyncExternalStore } from "react";
 import { useTranslation } from "react-i18next";
 import { CaretRightIcon } from "@phosphor-icons/react";
 import { cn } from "@/lib/cn";
@@ -6,8 +6,8 @@ import { formatExactTime, formatMoment, formatRelative, formatResetAt } from "@/
 import type { CloudAccount } from "@/lib/hub/account";
 import type { PlanView, SignInChange } from "@/lib/hub/api";
 import type { HubLink } from "@/lib/hub/link";
-import { type MeStore, meStore } from "@/lib/hub/me";
 import { deviceMirrorStore } from "@/lib/hub/mirror";
+import { formatAlertDevice, useAccountDeviceNames, useMe } from "./device-names";
 import { shortDeviceId } from "./device-row";
 import {
   type CopyWarning,
@@ -46,19 +46,7 @@ import { shownName, useMachineStatuses } from "./machine-name";
 
 type T = (key: string, opts?: Record<string, unknown>) => string;
 
-/** The live `/v1/me` for `account` (read when first shown, then kept current through `link`). */
-export function useMe(account: CloudAccount | null | undefined, link?: HubLink | null): MeStore | null {
-  const store = account ? meStore(account, link) : null;
-  useSyncExternalStore(
-    (notify) => (store ? store.onChange(notify) : () => undefined),
-    () => store?.version ?? 0,
-    () => 0,
-  );
-  useEffect(() => {
-    store?.refreshIfStale();
-  }, [store]);
-  return store;
-}
+export { useMe };
 
 /** A plan's name as people read it. */
 export function planLabel(id: string, t: T): string {
@@ -483,8 +471,19 @@ export function RegisteredDeviceAlerts({ account, link }: { account: CloudAccoun
   return <RegistrationList alerts={alerts} onDismiss={(device) => store.dismiss(device)} />;
 }
 
-/** The alerts themselves (exported for the render tests). */
-export function RegistrationList({ alerts, onDismiss }: { alerts: { device: string; createdMs: number }[]; onDismiss: (device: string) => void }) {
+/**
+ * The alerts themselves (exported for the render tests).
+ *
+ * Devices shown here are off-chain, unapproved password registrations: they
+ * always render their bare full device id (never a self-reported UA label).
+ */
+export function RegistrationList({
+  alerts,
+  onDismiss,
+}: {
+  alerts: { device: string; createdMs: number }[];
+  onDismiss: (device: string) => void;
+}) {
   const { t } = useTranslation();
   if (!alerts.length) return null;
   return (
@@ -523,9 +522,9 @@ export function RegistrationList({ alerts, onDismiss }: { alerts: { device: stri
  */
 export function SignInChangeAlerts({ account, link, onReview }: { account: CloudAccount; link: HubLink; onReview?: () => void }) {
   const store = useMe(account, link);
+  const names = useAccountDeviceNames(account, link);
   if (!store || account.standing !== "active" || !account.isAdmin) return null;
   const changes = store.signInChanges().filter((c) => c.device !== account.deviceId);
-  const names = new Map((store.view?.devices ?? []).flatMap((d) => (d.uaLabel ? [[d.id, d.uaLabel] as const] : [])));
   return <SignInChangeList changes={changes} names={names} onDismiss={(id) => store.dismissSignInChange(id)} onReview={onReview} />;
 }
 
@@ -556,7 +555,7 @@ export function SignInChangeList({
   onReview,
 }: {
   changes: SignInChange[];
-  /** Device id → its browser's short name, where known. */
+  /** Device id → its display name, where known. */
   names: ReadonlyMap<string, string>;
   onDismiss: (id: number) => void;
   onReview?: () => void;
@@ -567,8 +566,7 @@ export function SignInChangeList({
     <div data-testid="sign-in-changes" data-signal="warn" className="flex flex-col border-b border-border bg-warn/7 shadow-[inset_2px_0_0_var(--color-warn)]">
       {changes.map((c) => {
         const iso = new Date(c.atMs).toISOString();
-        const name = c.device ? names.get(c.device) : undefined;
-        const device = c.device ? (name ? `${name} (${c.device})` : c.device) : t("a device of the account");
+        const device = c.device ? formatAlertDevice(c.device, names, t) : t("a device of the account");
         return (
           <div key={c.id} data-testid={`sign-in-change-${c.id}`} data-kind={c.kind} className="flex flex-wrap items-center gap-x-3 gap-y-2 border-b border-border px-4 py-2.5 last:border-b-0">
             <span className="flex min-w-[min(100%,16rem)] flex-1 items-start gap-3">

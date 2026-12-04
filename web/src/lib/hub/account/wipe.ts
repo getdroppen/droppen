@@ -21,6 +21,7 @@ import {
   reEnrollDismissedKey,
 } from "../account-storage";
 import { forgetPendingReencrypts } from "../deliver";
+import { forgetRememberedHostNames } from "../host-names";
 import { forgetLocalWrapKey, type HostKeyVault, LEGACY_MACHINE_KEY_PREFIX, legacyMachineKeyName, type RenewalStash, type UserKeyVault } from "../keyring";
 
 /** What a wipe could not forget, each step on its own (`CloudAccount.wipe`, `CloudAccount.wipeLocal`). */
@@ -88,6 +89,7 @@ export async function forgetBrowser(input: {
   if (deviceId) notes.push(hostKeyRequestKey(account, deviceId), keyRequestKey(account, deviceId), joinedKey(account, deviceId), ackKey(account, deviceId));
   notes.push(reEnrollDismissedKey(account), reEnrollConnectedKey(account), keptDisputesKey(account), localAssuredKey(account));
   for (const key of notes) forgetIn(storage, key);
+  forgetRememberedHostNames(account, storage);
   await step("seen record", () => input.forgetSeen());
   if (failures.length) throw new WipeError(failures);
 }

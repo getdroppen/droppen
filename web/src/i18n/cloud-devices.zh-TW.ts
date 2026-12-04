@@ -475,6 +475,7 @@ export const cloudDevicesZhTW: Record<string, string> = {
   "no limit": "不限",
   "used": "已用",
   "{{name}} (offline copy)": "{{name}}（離線副本）",
+  "{{name}} ({{id}})": "{{name}}（{{id}}）",
   "device {{id}}": "裝置 {{id}}",
   "Account keys": "帳號金鑰",
   "Cloud storage {{used}} used: the oldest session copies are cleaned up first": "雲端儲存已用 {{used}}，最舊的會話副本會先被清理",

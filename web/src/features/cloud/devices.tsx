@@ -22,6 +22,7 @@ import { copyWarning, offlineSince, retentionOf } from "@/lib/hub/plan";
 import { AddComputer, NewDeviceReady } from "./add-computer";
 import { useAgentKeyState, usePresenceVersion, useShellCopies } from "./context";
 import { DeviceRow, type DeviceRowView, shortDeviceId } from "./device-row";
+import { mayNameDevice, rememberHostName, rememberHostNames, useRememberedHostNames } from "./device-names";
 import { askedPlace } from "./devices-route";
 import { FirstHostCard } from "./first-host";
 import { sessionPath, shellCourier } from "./hub-shell";
@@ -213,6 +214,18 @@ export function DevicesPanel({ account, link }: DevicesPanelProps) {
   const prints = useFingerprints(devices);
   const hostIds = devices.filter((d) => d.host && d.status.type === "active").map((d) => d.info.id);
   const statuses = useMachineStatuses(account, link, deviceMirrorStore(), hostIds, useShellCopies());
+  const rememberedHosts = useRememberedHostNames(account.account);
+  const hostEntriesKey = hostIds.map((id) => `${id}\t${shownName(id, statuses.get(id) ?? null) ?? ""}`).join("\n");
+  useEffect(() => {
+    if (!hostIds.length) return;
+    rememberHostNames(
+      account.account,
+      hostIds.map((id) => [id, shownName(id, statuses.get(id) ?? null)] as const),
+      { allowed: (id) => mayNameDevice(chain, id) },
+    );
+    // `hostEntriesKey` captures every `(id, name)` change so unrelated renders do not touch storage.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [account.account, chain, hostEntriesKey]);
   // What the page follows of each device that runs AI (its info, its session list off its copy): nothing here dials it.
   const machines = useShellMachines();
   const lists = useDeviceSessions();
@@ -307,9 +320,14 @@ export function DevicesPanel({ account, link }: DevicesPanelProps) {
     return {
       id,
       fingerprint: prints.get(id) ?? "",
-      // A device that runs AI goes by its own name; a browser or phone by what the hub made of its User-Agent (only its words: `uaLabelOf`).
+      // A device that runs AI goes by its own name (remembered when stopped or removed); a browser or phone by what the hub made of its User-Agent (only its words: `uaLabelOf`).
       // One waiting for approval gets none: a device coming back with the recovery words chose its own User-Agent (`deviceName`).
-      name: d.host ? shownName(id, statuses.get(id) ?? null) : d.status.type === "pending" ? null : (uaLabelOf(seenDevice?.uaLabel) ?? (self ? ownLabel() : null)),
+      name:
+        d.status.type === "pending"
+          ? null
+          : d.host || ranAi
+            ? (shownName(id, statuses.get(id) ?? null) ?? rememberedHosts.get(id) ?? null)
+            : (uaLabelOf(seenDevice?.uaLabel) ?? (self ? ownLabel() : null)),
       self,
       kind: d.host || ranAi ? "computer" : self ? (phone ? "phone" : "browser") : "browserOrPhone",
       status: d.status.type,
@@ -465,7 +483,11 @@ export function DevicesPanel({ account, link }: DevicesPanelProps) {
           <div className="border-b border-border px-6 py-3 max-md:px-3">
             <RenameMachineForm
               initial={v.name ?? ""}
-              onRename={async (next) => noteRenamed(id, await renameThroughNewChannel(link, account, id, next, shell?.relays), statuses.get(id) ?? null)}
+              onRename={async (next) => {
+                const updated = await renameThroughNewChannel(link, account, id, next, shell?.relays);
+                noteRenamed(id, updated, statuses.get(id) ?? null);
+                if (updated) rememberHostName(account.account, id, updated, { allowed: (deviceId) => mayNameDevice(chain, deviceId) });
+              }}
               onDone={() => setRenaming(null)}
             />
           </div>

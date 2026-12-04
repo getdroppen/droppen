@@ -55,6 +55,8 @@ const MOVED_PREFIXES = [
   "rh.hub.reenroll.",
   // Renewals this browser verified a dispute of, and its own "confirm on the device" setting.
   "rh.hub.renewal.",
+  // Remembered display names of devices that run AI (for removed-device alerts and history).
+  "rh.hub.host-names.",
   // Machine keys still to be re-encrypted.
   "rh.hub.reencrypt.v2.",
   // The seen record and the pinned genesis where IndexedDB was not to be had.

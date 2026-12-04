@@ -21,11 +21,19 @@ import {
   limitText,
   UsagePanel,
   PlanStrips,
+  RegisteredDeviceAlerts,
   RegistrationList,
+  SignInChangeList,
 } from "../src/features/cloud/plan.js";
+import { resolveAccountDeviceNames } from "../src/features/cloud/device-names.js";
+import type { CloudAccount } from "../src/lib/hub/account.js";
+import type { HubLink } from "../src/lib/hub/link.js";
+import { meStore } from "../src/lib/hub/me.js";
 import { errorText } from "../src/features/cloud/ui.js";
 import { cloudDevicesJa, cloudDevicesZhCN, cloudDevicesZhTW } from "../src/i18n/cloud-devices.js";
+import { ja } from "../src/i18n/ja.js";
 import { zhCN } from "../src/i18n/zh-CN.js";
+import { zhTW } from "../src/i18n/zh-TW.js";
 import { type AccountView, HubApi, HubApiError, type PlanView } from "../src/lib/hub/api.js";
 import { MeStore } from "../src/lib/hub/me.js";
 import {
@@ -45,7 +53,12 @@ import { makeI18n, pageDraw } from "./render.js";
 
 const i18n = makeI18n({
   lng: "en",
-  resources: { en: { translation: {} }, "zh-CN": { translation: { ...cloudDevicesZhCN, ...zhCN } } },
+  resources: {
+    en: { translation: {} },
+    "zh-CN": { translation: { ...cloudDevicesZhCN, ...zhCN } },
+    "zh-TW": { translation: { ...cloudDevicesZhTW, ...zhTW } },
+    ja: { translation: { ...cloudDevicesJa, ...ja } },
+  },
   keySeparator: false,
   nsSeparator: false
 });
@@ -327,7 +340,78 @@ test("a device registered with the password is an alert until “that was me”,
   assert.ok(html.includes("If it was not you, change your password."));
   assert.ok(html.includes(">that was me<"));
   assert.ok(draw(<RegistrationList alerts={alerts} onDismiss={() => undefined} />, "zh-CN").includes("有新设备用你的密码登录了（d-new，"));
+  assert.ok(draw(<RegistrationList alerts={alerts} onDismiss={() => undefined} />, "zh-TW").includes("有新裝置用你的密碼登入了（d-new，"));
+  assert.ok(draw(<RegistrationList alerts={alerts} onDismiss={() => undefined} />, "ja").includes("新しいデバイスがあなたのパスワードでサインインしました（d-new、"));
   assert.equal(draw(<RegistrationList alerts={[]} onDismiss={() => undefined} />), "");
+
+  // Anti-spoofing (H1): an off-chain device registered with the password NEVER displays its self-reported /v1/me uaLabel.
+  const fakeAccount = {
+    account: "a-reg-spoof",
+    deviceId: "d-me",
+    standing: "active",
+    session: { token: "t" },
+    api: { me: async () => view },
+    chain: { deviceRecord: (id: string) => (id === "d-me" ? { status: { type: "active" }, host: false, ranAi: false, viaRecovery: false, viaPasskey: null, addedSeq: 0, activatedSeq: 0 } : undefined) },
+  } as unknown as CloudAccount;
+  const view: AccountView = {
+    account: "a-reg-spoof",
+    email: { address: "", verified: true, verification: "off", dueMs: null, delivery: null, deliveryError: null },
+    plan: plan(),
+    chainSeq: 1,
+    machines: [],
+    devices: [
+      { id: "d-me", createdMs: Date.now() - 10 * DAY_MS, lastSeenMs: null, inChain: true, uaLabel: "Mac · Safari" },
+      { id: "d-new", createdMs: Date.now() - 60_000, lastSeenMs: null, inChain: false, uaLabel: "Windows · Firefox" },
+    ],
+  };
+  const fakeLink = { onControl: () => () => undefined, onPresence: () => () => undefined, onState: () => () => undefined } as unknown as HubLink;
+  const store = meStore(fakeAccount, fakeLink);
+  store.view = view;
+  store.control({ t: "device_registered", device: "d-new", created_ms: Date.now() - 60_000 });
+  for (const [lng, expected] of [
+    ["en", "A new device signed in with your password (d-new, "],
+    ["zh-CN", "有新设备用你的密码登录了（d-new，"],
+    ["zh-TW", "有新裝置用你的密碼登入了（d-new，"],
+    ["ja", "新しいデバイスがあなたのパスワードでサインインしました（d-new、"],
+  ] as const) {
+    const rendered = draw(<RegisteredDeviceAlerts account={fakeAccount} link={fakeLink} />, lng);
+    assert.ok(rendered.includes(expected), `${lng}: ${rendered}`);
+    assert.ok(!rendered.includes("Windows · Firefox"), `${lng}: off-chain registration must never show self-reported UA`);
+  }
+  const resolved = resolveAccountDeviceNames({ meDevices: view.devices, chain: fakeAccount.chain });
+  assert.equal(resolved.get("d-me"), "Mac · Safari");
+  assert.equal(resolved.has("d-new"), false, "off-chain device never receives a /v1/me UA label");
+  store.stop();
+});
+
+test("sign-in change alerts format known devices with locale parentheses, sanitize control/bidi chars, and fall back when unnamed", () => {
+  const atMs = Date.UTC(2026, 9, 17, 14, 2);
+  const namedChange = { id: 1, kind: "password_changed" as const, label: null, device: "d-2", atMs };
+  const hostChange = { id: 2, kind: "passkey_added" as const, label: "Work Key", device: "m-1", atMs };
+  const unnamedChange = { id: 3, kind: "password_removed" as const, label: null, device: "d-unnamed123456", atMs };
+  const nullDeviceChange = { id: 4, kind: "password_set" as const, label: null, device: null, atMs };
+  const dirtyChange = { id: 5, kind: "password_changed" as const, label: null, device: "m-dirty", atMs };
+  const names = new Map([
+    ["d-2", "Mac · Safari"],
+    ["m-1", "Studio Mac"],
+    ["m-dirty", "Lab\n\x1b[31m\u202EMac"],
+  ]);
+  const en = draw(<SignInChangeList changes={[namedChange, unnamedChange, nullDeviceChange, dirtyChange]} names={names} onDismiss={() => undefined} />);
+  assert.ok(en.includes("from Mac · Safari (d-2)"), en);
+  assert.ok(en.includes("from d-unnamed123456"), en);
+  assert.ok(!en.includes("d-unnamed123456 ()"), "no empty parentheses on unnamed fallback");
+  assert.ok(en.includes("from a device of the account"), en);
+  assert.ok(en.includes("from Lab[31mMac (m-dirty)"), en);
+  assert.ok(!en.includes("\u202E") && !en.includes("\x1b"), "bidi and control characters stripped");
+  const zhCNHtml = draw(<SignInChangeList changes={[namedChange, hostChange, unnamedChange, nullDeviceChange]} names={names} onDismiss={() => undefined} />, "zh-CN");
+  assert.ok(zhCNHtml.includes("Mac · Safari（d-2）"), zhCNHtml);
+  assert.ok(zhCNHtml.includes("Studio Mac（m-1）"), zhCNHtml);
+  assert.ok(zhCNHtml.includes("d-unnamed123456"), zhCNHtml);
+  assert.ok(zhCNHtml.includes("账号里的一台设备"), zhCNHtml);
+  const zhTWHtml = draw(<SignInChangeList changes={[namedChange]} names={names} onDismiss={() => undefined} />, "zh-TW");
+  assert.ok(zhTWHtml.includes("Mac · Safari（d-2）"), zhTWHtml);
+  const jaHtml = draw(<SignInChangeList changes={[namedChange]} names={names} onDismiss={() => undefined} />, "ja");
+  assert.ok(jaHtml.includes("Mac · Safari（d-2）"), jaHtml);
 });
 
 test("the /v1/me store: read, updated by the plan message, registrations heard and dismissed for good", async () => {
@@ -384,6 +468,7 @@ test("the /v1/me store: read, updated by the plan message, registrations heard a
 
 test("every new string has its zh-TW and ja", () => {
   for (const key of [
+    "{{name}} ({{id}})",
     "Device limit reached ({{n}} devices): first remove an old device in my devices, on a device already in the account",
     "Offline for {{days}} days: in {{left}} days the cloud offline copy will be deleted ({{plan}} keeps {{retention}} days)",
     "The cloud keeps the last {{days}} days; the {{count}} earlier entries are on the device, readable while it is online",

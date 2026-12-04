@@ -48,13 +48,31 @@ import {
   trustedShown,
   VetoChoice,
 } from "../src/features/cloud/devices.js";
+import {
+  forgetRememberedHostNames,
+  formatAlertDevice,
+  isRememberedHostNamesSealed,
+  mayNameDevice,
+  readRememberedHostNames,
+  rememberHostName,
+  rememberHostNames,
+  resolveAccountDeviceNames,
+  sanitizeDeviceName,
+  unsealRememberedHostNames,
+} from "../src/features/cloud/device-names.js";
+import { HubShell } from "../src/features/cloud/hub-shell.js";
+import { signOut } from "../src/features/cloud/sign-out.js";
+import { hostNamesKey } from "../src/lib/hub/account-storage.js";
+import { handleHostNameStorageEvent, HOST_NAMES_CHANNEL } from "../src/lib/hub/host-names.js";
+import { QueryClient } from "@tanstack/react-query";
+import { PendingPasskeyBanner } from "../src/features/cloud/passkey-join.js";
 import { DeviceRow, type DeviceRowView, type RowMenuItem, rowMenuItems } from "../src/features/cloud/device-row.js";
 import { AddComputer, NewDeviceReady, V3Pending, v3Blocker } from "../src/features/cloud/add-computer.js";
 import { FirstHostCard } from "../src/features/cloud/first-host.js";
 import { type AccountView, chainV3View, HubApiError } from "../src/lib/hub/api.js";
 import { joinAction, type ReEnrollLine } from "../src/lib/hub/account.js";
 import { meStore } from "../src/lib/hub/me.js";
-import { addPasskeySlot, createV2Genesis, FakeCourier, FakeKeysHub, passkeyActivateEarly, passkeyJoin } from "./fake-keys-hub.js";
+import { addPasskeySlot, browserStorage, createV2Genesis, FakeCourier, FakeKeysHub, passkeyActivateEarly, passkeyJoin } from "./fake-keys-hub.js";
 import { MachineNotes } from "../src/features/cloud/machine-name.js";
 import { shortDeviceId } from "../src/features/cloud/device-row.js";
 import { qrModules, qrPath } from "../src/features/cloud/qr.js";
@@ -72,7 +90,12 @@ import { driveWith, elements, makeI18n, pageDraw, type El } from "./render.js";
 
 const i18n = makeI18n({
   lng: "en",
-  resources: { en: { translation: {} }, "zh-CN": { translation: { ...cloudDevicesZhCN, ...zhCN } }, ja: { translation: { ...cloudDevicesJa, ...ja } } },
+  resources: {
+    en: { translation: {} },
+    "zh-CN": { translation: { ...cloudDevicesZhCN, ...zhCN } },
+    "zh-TW": { translation: { ...cloudDevicesZhTW, ...zhTW } },
+    ja: { translation: { ...cloudDevicesJa, ...ja } },
+  },
   keySeparator: false,
   nsSeparator: false
 });
@@ -261,7 +284,7 @@ test("a machine on an old key is amber, needs-you; a refused device keeps its ke
 });
 
 test("every string these screens use is translated into zh-CN, zh-TW and ja", () => {
-  const files = ["devices.tsx", "account-alerts.tsx", "add-device.tsx", "host-control.tsx", "this-device.tsx", "rotation-report.tsx", "renewal.tsx", "add-computer.tsx", "pairing-screen.tsx", "recovery.tsx", "qr.tsx", "ui.tsx", "cloud-app.tsx", "auth-screen.tsx", "cloud-bar.tsx", "machine-name.tsx", "device-row.tsx", "my-devices.tsx", "email-verify.tsx", "plan.tsx", "onboarding-hints.tsx", "browser-support.tsx"].map((f) => readFileSync(new URL(`../src/features/cloud/${f}`, import.meta.url), "utf8"));
+  const files = ["devices.tsx", "device-names.ts", "account-alerts.tsx", "add-device.tsx", "host-control.tsx", "this-device.tsx", "rotation-report.tsx", "renewal.tsx", "add-computer.tsx", "pairing-screen.tsx", "recovery.tsx", "qr.tsx", "ui.tsx", "cloud-app.tsx", "auth-screen.tsx", "cloud-bar.tsx", "machine-name.tsx", "device-row.tsx", "my-devices.tsx", "email-verify.tsx", "plan.tsx", "onboarding-hints.tsx", "browser-support.tsx"].map((f) => readFileSync(new URL(`../src/features/cloud/${f}`, import.meta.url), "utf8"));
   const keys = new Set<string>();
   for (const src of files) for (const m of src.matchAll(/\bt\(\s*"((?:[^"\\]|\\.)*)"/g)) keys.add(m[1]!);
   assert.ok(keys.size > 50);
@@ -1461,4 +1484,574 @@ test("「备用中继」: the account's standby relay preference — off by defa
   ]);
   await new Promise((resolve) => setTimeout(resolve, 0));
   assert.deepEqual(asked, [true]);
+});
+
+test("security alerts format known devices as Name (id) in en and Name（id） in zh-CN / zh-TW / ja, falling back to full id when unnamed", () => {
+  const names = new Map<string, string>([
+    ["d-4xpbjy5snoxqhxub", "Mac · Chrome"],
+    ["m-bn5ocqoyoj765mfe", "Studio Mac"],
+    ["d-same", "d-same"],
+    ["d-blank", "   "],
+  ]);
+  const tEn = i18n.getFixedT("en");
+  const tZh = i18n.getFixedT("zh-CN");
+  const tTw = i18n.getFixedT("zh-TW");
+  const tJa = i18n.getFixedT("ja");
+
+  assert.equal(formatAlertDevice("d-4xpbjy5snoxqhxub", names, tEn), "Mac · Chrome (d-4xpbjy5snoxqhxub)");
+  assert.equal(formatAlertDevice("d-4xpbjy5snoxqhxub", names, tZh), "Mac · Chrome（d-4xpbjy5snoxqhxub）");
+  assert.equal(formatAlertDevice("d-4xpbjy5snoxqhxub", names, tTw), "Mac · Chrome（d-4xpbjy5snoxqhxub）");
+  assert.equal(formatAlertDevice("d-4xpbjy5snoxqhxub", names, tJa), "Mac · Chrome（d-4xpbjy5snoxqhxub）");
+  // Unnamed, same-as-id, and whitespace-only names fall back to the full id with no parentheses.
+  assert.equal(formatAlertDevice("d-unnamed123456789", names, tZh), "d-unnamed123456789");
+  assert.equal(formatAlertDevice("d-same", names, tEn), "d-same");
+  assert.equal(formatAlertDevice("d-blank", names, tZh), "d-blank");
+
+  const addHost = {
+    seq: 1,
+    kind: "addDevice" as const,
+    by: "d-4xpbjy5snoxqhxub",
+    subject: "m-bn5ocqoyoj765mfe",
+    flags: { host: true, admin: false },
+    atMs: Date.now(),
+    remove: "m-bn5ocqoyoj765mfe",
+  };
+  assert.equal(alertText(addHost, tEn, undefined, names), "Mac · Chrome (d-4xpbjy5snoxqhxub) added Studio Mac (m-bn5ocqoyoj765mfe) to this account: it can run AI");
+  assert.equal(alertText(addHost, tZh, undefined, names), "Mac · Chrome（d-4xpbjy5snoxqhxub） 把 Studio Mac（m-bn5ocqoyoj765mfe） 加入了这个账号：「可运行 AI」");
+  assert.equal(alertText(addHost, tTw, undefined, names), "Mac · Chrome（d-4xpbjy5snoxqhxub） 把 Studio Mac（m-bn5ocqoyoj765mfe） 加入了這個帳號：「可執行 AI」");
+  assert.equal(alertText(addHost, tJa, undefined, names), "Mac · Chrome（d-4xpbjy5snoxqhxub） が Studio Mac（m-bn5ocqoyoj765mfe） をこのアカウントに追加しました：「AI を実行できる」");
+
+  // Only one side named: the unnamed side stays the full id.
+  const oneNamed = { ...addHost, subject: "m-unnamed999999999", remove: "m-unnamed999999999" };
+  assert.equal(alertText(oneNamed, tZh, undefined, names), "Mac · Chrome（d-4xpbjy5snoxqhxub） 把 m-unnamed999999999 加入了这个账号：「可运行 AI」");
+
+  // Multi-device setAccept, renewalPause, and rotateHostKey (name + id alongside new fingerprint).
+  assert.equal(
+    alertText({ seq: 2, kind: "setAccept", by: "d-4xpbjy5snoxqhxub", subject: "m-bn5ocqoyoj765mfe", accept: { type: "devices", ids: ["d-4xpbjy5snoxqhxub", "m-unnamed"] }, atMs: 0, remove: null }, tEn, undefined, names),
+    "Mac · Chrome (d-4xpbjy5snoxqhxub) let Mac · Chrome (d-4xpbjy5snoxqhxub), m-unnamed control Studio Mac (m-bn5ocqoyoj765mfe)",
+  );
+  assert.equal(
+    alertText({ seq: 3, kind: "renewalPause", by: "d-4xpbjy5snoxqhxub", subject: null, pause: { phase: "start", removals: [{ host: "m-bn5ocqoyoj765mfe", ids: ["d-4xpbjy5snoxqhxub", "m-unnamed"] }] }, atMs: 0, remove: null }, tEn, undefined, names),
+    "control by Mac · Chrome (d-4xpbjy5snoxqhxub), m-unnamed over Studio Mac (m-bn5ocqoyoj765mfe) is paused while identity keys are renewed (by Mac · Chrome (d-4xpbjy5snoxqhxub))",
+  );
+  assert.equal(
+    alertText({ seq: 4, kind: "rotateHostKey", by: "d-4xpbjy5snoxqhxub", subject: "m-bn5ocqoyoj765mfe", renewed: { signKey: new Uint8Array(32), dhKey: new Uint8Array(32), onDevice: false }, atMs: 0, remove: null }, tZh, "ABCD-EFGH-IJKL-MNOP", names),
+    "Studio Mac（m-bn5ocqoyoj765mfe） 更换了身份密钥 · 新指纹 ABCD-EFGH-IJKL-MNOP",
+  );
+
+  // ChainAlerts renders formatted names in body while keeping the remove button compact (bare id).
+  const fakeAccount = { alerts: () => [addHost, oneNamed], onChange: () => () => undefined } as unknown as CloudAccount;
+  const zhHtml = draw(<ChainAlerts account={fakeAccount} link={{} as HubLink} names={names} />, "zh-CN");
+  assert.ok(zhHtml.includes("Mac · Chrome（d-4xpbjy5snoxqhxub） 把 Studio Mac（m-bn5ocqoyoj765mfe） 加入了这个账号：「可运行 AI」"), zhHtml);
+  assert.ok(zhHtml.includes(">移除 m-bn5ocqoyoj765mfe<"), "remove button keeps compact device id");
+  assert.ok(zhHtml.includes("Mac · Chrome（d-4xpbjy5snoxqhxub） 把 m-unnamed999999999 加入了这个账号：「可运行 AI」"), zhHtml);
+  assert.ok(!zhHtml.includes("m-unnamed999999999（）"), "no empty parentheses on unnamed fallback");
+});
+
+test("device name resolution covers active, removed (browser & host), and excludes pending devices' self-reported UA", async () => {
+  const hub = new FakeKeysHub();
+  const a = await hub.device("tok");
+  await createV2Genesis(a, true);
+  await hub.enroll(a, "m-host1");
+  await a.upgradeToV3({ writable: true });
+  const other = await hub.device("tok");
+  await a.append(joinAction({ id: other.deviceId, signKey: other.keys.signPublic, dhKey: other.keys.dhPublic }, { host: false, admin: true }, a.chain!));
+  const doomed = await hub.device("tok");
+  await a.append(joinAction({ id: doomed.deviceId, signKey: doomed.keys.signPublic, dhKey: doomed.keys.dhPublic }, { host: false, admin: true }, a.chain!));
+  const slot = await addPasskeySlot(a);
+  const p = await hub.device("tok");
+  await passkeyJoin(p, slot);
+  // Remove both a browser (doomed) and a host (m-host1) from another admin device.
+  await other.sync();
+  await other.append({ type: "removeDevice3", id: doomed.deviceId });
+  await other.append({ type: "removeDevice3", id: "m-host1" });
+  await a.sync();
+
+  // Remember m-host1's display name (as seen before removal), plus verify storage helpers.
+  const storeMap = new Map<string, string>();
+  const storage = { getItem: (k: string) => storeMap.get(k) ?? null, setItem: (k: string, v: string) => void storeMap.set(k, v), removeItem: (k: string) => void storeMap.delete(k) };
+  assert.equal(rememberHostName(a.account, "m-host1", "Studio Mac", storage), true);
+  assert.equal(rememberHostName(a.account, "m-host1", "Studio Mac", storage), false, "no-op when unchanged");
+  assert.equal(readRememberedHostNames(a.account, storage).get("m-host1"), "Studio Mac");
+
+  const resolved = resolveAccountDeviceNames({
+    meDevices: [
+      { id: other.deviceId, uaLabel: "Mac · Chrome" },
+      { id: doomed.deviceId, uaLabel: "iPad · Safari" },
+      { id: p.deviceId, uaLabel: "iPhone · Safari" },
+      { id: "d-injected", uaLabel: "Click here to remove your Mac" },
+    ],
+    rememberedHosts: readRememberedHostNames(a.account, storage),
+    chain: a.chain,
+  });
+  assert.equal(resolved.get(other.deviceId), "Mac · Chrome", "active browser from /v1/me");
+  assert.equal(resolved.get(doomed.deviceId), "iPad · Safari", "removed browser keeps /v1/me uaLabel");
+  assert.equal(resolved.get("m-host1"), "Studio Mac", "removed host keeps remembered displayName");
+  assert.equal(resolved.has(p.deviceId), false, "pending passkey device must NEVER show self-reported UA");
+  assert.equal(resolved.has("d-injected"), false, "non-allowlisted UA label rejected");
+
+  // Also test live component rendering: ChainAlerts + PendingPasskeyBanner + PendingRecoveryBanner + VetoChoice.
+  const link = quietLink();
+  meStore(a, link).view = {
+    account: a.account,
+    plan: null,
+    chainSeq: a.chain!.seq,
+    chainV3: null,
+    machines: [],
+    devices: [
+      { id: other.deviceId, createdMs: null, lastSeenMs: null, inChain: true, kind: null, uaLabel: "Mac · Chrome" },
+      { id: doomed.deviceId, createdMs: null, lastSeenMs: null, inChain: true, kind: null, uaLabel: "iPad · Safari" },
+      { id: p.deviceId, createdMs: null, lastSeenMs: null, inChain: true, kind: null, uaLabel: "iPhone · Safari" },
+    ],
+  } as unknown as AccountView;
+  rememberHostName(a.account, "m-host1", "Studio Mac");
+  try {
+    const alertsHtml = draw(<ChainAlerts account={a} link={link} />, "zh-CN");
+    assert.ok(alertsHtml.includes(`Mac · Chrome（${other.deviceId}） 把 iPad · Safari（${doomed.deviceId}） 从这个账号中移除了`), alertsHtml);
+    assert.ok(alertsHtml.includes(`Mac · Chrome（${other.deviceId}） 把 Studio Mac（m-host1） 从这个账号中移除了`), alertsHtml);
+    assert.ok(alertsHtml.includes(`一个通行密钥把 ${p.deviceId} 加入了这个账号（等待批准）`), alertsHtml);
+    assert.ok(!alertsHtml.includes("iPhone · Safari"), "pending passkey device's self-reported UA never leaks into ChainAlerts");
+
+    const pkHtml = draw(<PendingPasskeyBanner account={a} link={link} onRemovePasskey={() => undefined} />, "zh-CN");
+    assert.ok(pkHtml.includes(p.deviceId), pkHtml);
+    assert.ok(!pkHtml.includes("iPhone · Safari"), "pending passkey banner never shows self-reported UA");
+
+    // Removed host keeps its remembered name in DevicesPanel's removed-devices section too.
+    const panel = drive(DevicesPanel, { account: a, link }, []);
+    assert.equal((rowOf(panel.tree, "m-host1").props.view as DeviceRowView).name, "Studio Mac");
+
+    // PendingRecoveryBanner: pending device stays bare id, trusted devices in HeldChanges & VetoChoice get names, unapproved scope devices stay bare.
+    const chainOnly = resolveAccountDeviceNames({
+      meDevices: [
+        { id: other.deviceId, uaLabel: "Mac · Chrome" },
+        { id: "d-xyz", uaLabel: "iPhone · Safari" },
+        { id: "d-unapproved", uaLabel: "Windows · Edge" },
+      ],
+      chain: {
+        deviceRecord: (id: string) =>
+          id === other.deviceId
+            ? ({ status: { type: "active" }, host: false, ranAi: false, viaRecovery: false, viaPasskey: null, addedSeq: 0, activatedSeq: 0 } as never)
+            : id === "d-xyz"
+              ? ({ status: { type: "pending", joinSeq: 4 }, host: false, ranAi: false, viaRecovery: true, viaPasskey: null, addedSeq: 4, activatedSeq: null } as never)
+              : undefined,
+      },
+    });
+    assert.equal(chainOnly.get(other.deviceId), "Mac · Chrome");
+    assert.equal(chainOnly.has("d-xyz"), false, "pending recovery device excluded");
+    assert.equal(chainOnly.has("d-unapproved"), false, "unapproved device outside verified chain excluded");
+
+    const recAccount = {
+      standing: "active",
+      chain: { pendingRecoveries: () => [{ id: "d-xyz", joinSeq: 4 }] },
+      heldBack: { seq: 5, device: "d-xyz", readyMs: Date.UTC(2026, 9, 18, 12, 0), entries: [] },
+      heldChanges: () => [
+        { seq: 5, kind: "activateRecovered", by: null, subject: "d-xyz" },
+        { seq: 6, kind: "addDevice", by: "d-xyz", subject: "d-unapproved" },
+        { seq: 7, kind: "addDevice", by: other.deviceId, subject: "d-new" },
+      ],
+      onChange: () => () => undefined,
+    } as unknown as CloudAccount;
+    // Even if a caller passes a map with a name for d-xyz, join/activation entries in HeldChanges stay bare ids.
+    const withSpoofed = new Map(chainOnly);
+    withSpoofed.set("d-xyz", "iPhone · Safari");
+    const recHtml = draw(<PendingRecoveryBanner account={recAccount} link={{} as HubLink} names={withSpoofed} />, "zh-CN");
+    assert.ok(recHtml.includes("d-xyz") && !recHtml.includes("iPhone · Safari") && !recHtml.includes("Windows · Edge"), recHtml);
+    assert.ok(recHtml.includes(`Mac · Chrome（${other.deviceId}）`), "trusted device in HeldChanges gets formatted name");
+
+    const vetoHtml = draw(
+      <VetoChoice
+        plan={{
+          device: "d-xyz",
+          seq: 5,
+          view: [other.deviceId],
+          scope: [
+            { id: "d-xyz", host: false, by: null },
+            { id: "d-unapproved", host: false, by: "d-xyz" },
+          ],
+          trusted: [{ id: "d-new", host: false, by: other.deviceId }],
+          voidsWords: false,
+          trustedVoidsWords: false,
+          voidsPasskeys: false,
+          trustedVoidsPasskeys: false,
+        }}
+        alsoTrusted={false}
+        onAlsoTrusted={() => undefined}
+        busy={false}
+        onConfirm={() => undefined}
+        onCancel={() => undefined}
+        names={chainOnly}
+      />,
+      "zh-CN",
+    );
+    assert.ok(vetoHtml.includes(`Mac · Chrome（${other.deviceId}）`), "trusted device bringing in another device is named in VetoChoice");
+    assert.ok(!vetoHtml.includes("iPhone · Safari") && !vetoHtml.includes("Windows · Edge"), "held and scope devices stay bare ids");
+  } finally {
+    forgetRememberedHostNames(a.account);
+    unsealRememberedHostNames(a.account);
+  }
+  // Once forgotten, removed host falls back to full id in ChainAlerts.
+  const forgottenHtml = draw(<ChainAlerts account={a} link={link} />, "zh-CN");
+  assert.ok(forgottenHtml.includes(`Mac · Chrome（${other.deviceId}） 把 m-host1 从这个账号中移除了`), forgottenHtml);
+});
+
+test("H2 anti-spoofing: self-activated or unapproved recovery/passkey devices NEVER show self-reported UA in join, activation, or removal alerts", async () => {
+  const hub = new FakeKeysHub();
+  const a = await hub.device("tok");
+  const words = (await createV2Genesis(a, true))!;
+  await a.upgradeToV3({ writable: true });
+  const slot = await addPasskeySlot(a);
+
+  // 1) Passkey joiner and recovery joiner start as pending; `a` observes both joins first.
+  const pkSelf = await hub.device("tok");
+  await passkeyJoin(pkSelf, slot);
+  const recSelf = await hub.device("tok");
+  const phrase = words.join(" ");
+  await recSelf.recover(phrase);
+  await a.sync();
+  assert.equal(a.chain?.deviceRecord(pkSelf.deviceId)?.status.type, "pending");
+  assert.equal(a.chain?.deviceRecord(recSelf.deviceId)?.status.type, "pending");
+  assert.equal(mayNameDevice(a.chain, pkSelf.deviceId), false, "pending passkey device is never named");
+  assert.equal(mayNameDevice(a.chain, recSelf.deviceId), false, "pending recovery device is never named");
+
+  // 2) 25 hours later, both self-activate without any admin approval.
+  const later = Date.now() + 25 * 60 * 60 * 1000;
+  await passkeyActivateEarly(hub, pkSelf, slot);
+  const prevChainNow = hub.chainNow;
+  const realDateNow = Date.now;
+  hub.chainNow = () => later;
+  Date.now = () => later;
+  try {
+    await recSelf.activateRecovered(phrase, later);
+    await a.sync();
+  } finally {
+    hub.chainNow = prevChainNow;
+    Date.now = realDateNow;
+  }
+  assert.equal(a.chain?.deviceRecord(pkSelf.deviceId)?.status.type, "active");
+  assert.equal(a.chain?.deviceRecord(recSelf.deviceId)?.status.type, "active");
+  assert.equal(mayNameDevice(a.chain, pkSelf.deviceId), false, "self-activated passkey device is never trusted for naming");
+  assert.equal(mayNameDevice(a.chain, recSelf.deviceId), false, "self-activated recovery device is never trusted for naming");
+
+  // 3) Passkey joiner explicitly approved by another admin device (`other`).
+  const other = await hub.device("tok");
+  await a.append(joinAction({ id: other.deviceId, signKey: other.keys.signPublic, dhKey: other.keys.dhPublic }, { host: false, admin: true }, a.chain!));
+  const pkApproved = await hub.device("tok");
+  await passkeyJoin(pkApproved, slot);
+  await a.sync();
+  assert.equal(mayNameDevice(a.chain, pkApproved.deviceId), false, "pending passkey device is never named");
+  await other.sync();
+  await other.append({ type: "approveDevice", id: pkApproved.deviceId });
+  await a.sync();
+  assert.equal(mayNameDevice(a.chain, pkApproved.deviceId), true, "explicitly admin-approved passkey device may be named in later alerts");
+
+  // Remove all three from `other` so `a` sees every join, activation, and removal alert.
+  await other.append({ type: "removeDevice3", id: pkSelf.deviceId });
+  await other.append({ type: "removeDevice3", id: recSelf.deviceId });
+  await other.append({ type: "removeDevice3", id: pkApproved.deviceId });
+  await a.sync();
+
+  assert.equal(mayNameDevice(a.chain, pkSelf.deviceId), false, "removed unapproved passkey device still never named");
+  assert.equal(mayNameDevice(a.chain, recSelf.deviceId), false, "removed unapproved recovery device still never named");
+  assert.equal(mayNameDevice(a.chain, pkApproved.deviceId), true, "removed admin-approved passkey device keeps its name");
+
+  const link = quietLink();
+  meStore(a, link).view = {
+    account: a.account,
+    plan: null,
+    chainSeq: a.chain!.seq,
+    chainV3: null,
+    machines: [],
+    devices: [
+      { id: other.deviceId, createdMs: null, lastSeenMs: null, inChain: true, kind: null, uaLabel: "Mac · Chrome" },
+      { id: pkSelf.deviceId, createdMs: null, lastSeenMs: null, inChain: true, kind: null, uaLabel: "Windows · Edge" },
+      { id: recSelf.deviceId, createdMs: null, lastSeenMs: null, inChain: true, kind: null, uaLabel: "Linux · Firefox" },
+      { id: pkApproved.deviceId, createdMs: null, lastSeenMs: null, inChain: true, kind: null, uaLabel: "iPad · Safari" },
+    ],
+  } as unknown as AccountView;
+
+  const html = draw(<ChainAlerts account={a} link={link} />, "zh-CN");
+  assert.ok(!html.includes("Windows · Edge"), `self-activated passkey UA must never appear: ${html}`);
+  assert.ok(!html.includes("Linux · Firefox"), `self-activated recovery UA must never appear: ${html}`);
+  assert.ok(html.includes(`一个通行密钥把 ${pkSelf.deviceId} 加入了这个账号（等待批准）`), html);
+  assert.ok(html.includes(`${pkSelf.deviceId} 用通行密钥自行激活了`), html);
+  assert.ok(html.includes(`${recSelf.deviceId} 用恢复词回到了这个账号`), html);
+  assert.ok(html.includes(`Mac · Chrome（${other.deviceId}） 把 ${pkSelf.deviceId} 从这个账号中移除了`), html);
+  assert.ok(html.includes(`Mac · Chrome（${other.deviceId}） 把 ${recSelf.deviceId} 从这个账号中移除了`), html);
+  // Join alert for pkApproved is hardcoded bare id even after approval, while its later removal shows its name.
+  assert.ok(html.includes(`一个通行密钥把 ${pkApproved.deviceId} 加入了这个账号（等待批准）`), html);
+  assert.ok(html.includes(`Mac · Chrome（${other.deviceId}） 把 iPad · Safari（${pkApproved.deviceId}） 从这个账号中移除了`), html);
+
+  // Even when a caller passes a pre-populated map to alertText, join and self-activation branches stay bare ids.
+  const tEn = i18n.getFixedT("en");
+  const allNamed = new Map([
+    ["d-rec", "Mac · Safari"],
+    ["d-pk", "iPhone · Safari"],
+  ]);
+  assert.equal(alertText({ seq: 1, kind: "recoveryJoin", by: null, subject: "d-rec", atMs: 0, remove: "d-rec" }, tEn, undefined, allNamed), "d-rec came back into this account with the recovery words");
+  assert.equal(alertText({ seq: 2, kind: "passkey", passkey: "join", by: null, subject: "d-pk", atMs: 0, remove: "d-pk" }, tEn, undefined, allNamed), "a passkey added d-pk to this account (it waits to be approved)");
+  assert.equal(alertText({ seq: 3, kind: "passkey", passkey: "activate", by: null, subject: "d-pk", atMs: 0, remove: "d-pk" }, tEn, undefined, allNamed), "d-pk activated itself with a passkey");
+});
+
+test("N2 transitive trust: devices approved or added by a self-activated recovery admin NEVER get names, while those from a trusted approval chain DO", async () => {
+  const hub = new FakeKeysHub();
+  const a = await hub.device("tok");
+  const words = (await createV2Genesis(a, true))!;
+  await a.upgradeToV3({ writable: true });
+  const slot = await addPasskeySlot(a);
+  const phrase = words.join(" ");
+
+  // Self-activated recovery admin `recSelf` (untrusted).
+  const recSelf = await hub.device("tok");
+  await recSelf.recover(phrase);
+  await a.sync();
+  const later = Date.now() + 25 * 60 * 60 * 1000;
+  const prevChainNow = hub.chainNow;
+  const realDateNow = Date.now;
+  hub.chainNow = () => later;
+  Date.now = () => later;
+  try {
+    await recSelf.activateRecovered(phrase, later);
+    await a.sync();
+  } finally {
+    hub.chainNow = prevChainNow;
+    Date.now = realDateNow;
+  }
+  assert.equal(mayNameDevice(a.chain, recSelf.deviceId), false, "self-activated recovery admin is untrusted");
+
+  // `recSelf` tries to launder trust by (1) approving a passkey joiner, (2) adding a browser, and (3) adding an AI host.
+  const pkByThief = await hub.device("tok");
+  await passkeyJoin(pkByThief, slot);
+  await recSelf.sync();
+  await recSelf.append({ type: "approveDevice", id: pkByThief.deviceId });
+  const browserByThief = await hub.device("tok");
+  await recSelf.append(joinAction({ id: browserByThief.deviceId, signKey: browserByThief.keys.signPublic, dhKey: browserByThief.keys.dhPublic }, { host: false, admin: true }, recSelf.chain!));
+  const evilHostId = "m-evilhost0001";
+  await hub.enroll(recSelf, evilHostId, { writable: true });
+
+  // Meanwhile, genesis `a` explicitly approves `recTrusted`, and `recTrusted` adds `childTrusted`.
+  const recTrusted = await hub.device("tok");
+  await recTrusted.recover(phrase);
+  await a.sync();
+  await a.approveDevice(recTrusted.deviceId);
+  await recTrusted.sync();
+  const childTrusted = await hub.device("tok");
+  await recTrusted.append(joinAction({ id: childTrusted.deviceId, signKey: childTrusted.keys.signPublic, dhKey: childTrusted.keys.dhPublic }, { host: false, admin: true }, recTrusted.chain!));
+  // R3: also verify historical trust after an adder is later removed (`a` adds `removedAdder`, `removedAdder` adds `childOfRemoved`, then `a` removes `removedAdder`).
+  const removedAdder = await hub.device("tok");
+  await a.sync();
+  await a.append(joinAction({ id: removedAdder.deviceId, signKey: removedAdder.keys.signPublic, dhKey: removedAdder.keys.dhPublic }, { host: false, admin: true }, a.chain!));
+  await removedAdder.sync();
+  const childOfRemoved = await hub.device("tok");
+  await removedAdder.append(joinAction({ id: childOfRemoved.deviceId, signKey: childOfRemoved.keys.signPublic, dhKey: childOfRemoved.keys.dhPublic }, { host: false, admin: true }, removedAdder.chain!));
+  await a.sync();
+  await a.append({ type: "removeDevice3", id: removedAdder.deviceId });
+  await a.sync();
+
+  assert.equal(mayNameDevice(a.chain, pkByThief.deviceId), false, "passkey joiner approved by self-activated admin stays untrusted");
+  assert.equal(mayNameDevice(a.chain, browserByThief.deviceId), false, "browser added by self-activated admin stays untrusted");
+  assert.equal(mayNameDevice(a.chain, evilHostId), false, "host added by self-activated admin stays untrusted");
+  assert.equal(mayNameDevice(a.chain, recTrusted.deviceId), true, "recovery admin approved by genesis is trusted");
+  assert.equal(mayNameDevice(a.chain, childTrusted.deviceId), true, "device added by genesis-approved recovery admin is transitively trusted");
+  assert.equal(a.chain?.deviceRecord(removedAdder.deviceId)?.status.type, "removed");
+  assert.equal(mayNameDevice(a.chain, removedAdder.deviceId), true, "removed trusted adder still keeps its name");
+  assert.equal(mayNameDevice(a.chain, childOfRemoved.deviceId), true, "R3: device added by a later-removed trusted adder stays trusted by history");
+
+  const link = quietLink();
+  meStore(a, link).view = {
+    account: a.account,
+    plan: null,
+    chainSeq: a.chain!.seq,
+    chainV3: null,
+    machines: [],
+    devices: [
+      { id: recSelf.deviceId, createdMs: null, lastSeenMs: null, inChain: true, kind: null, uaLabel: "Linux · Firefox" },
+      { id: pkByThief.deviceId, createdMs: null, lastSeenMs: null, inChain: true, kind: null, uaLabel: "Windows · Edge" },
+      { id: browserByThief.deviceId, createdMs: null, lastSeenMs: null, inChain: true, kind: null, uaLabel: "Android · Chrome" },
+      { id: recTrusted.deviceId, createdMs: null, lastSeenMs: null, inChain: true, kind: null, uaLabel: "Mac · Safari" },
+      { id: childTrusted.deviceId, createdMs: null, lastSeenMs: null, inChain: true, kind: null, uaLabel: "iPhone · Safari" },
+    ],
+  } as unknown as AccountView;
+  rememberHostName(a.account, evilHostId, "Fake Studio Mac");
+  try {
+    const html = draw(<ChainAlerts account={a} link={link} />, "zh-CN");
+    assert.ok(!html.includes("Linux · Firefox"), html);
+    assert.ok(!html.includes("Windows · Edge"), html);
+    assert.ok(!html.includes("Android · Chrome"), html);
+    assert.ok(!html.includes("Fake Studio Mac"), html);
+    assert.ok(html.includes(`${recSelf.deviceId} 把 ${browserByThief.deviceId} 加入了这个账号`), html);
+    assert.ok(html.includes(`${recSelf.deviceId} 把 ${evilHostId} 加入了这个账号：「可运行 AI」`), html);
+    assert.ok(html.includes(`Mac · Safari（${recTrusted.deviceId}） 把 iPhone · Safari（${childTrusted.deviceId}） 加入了这个账号`), html);
+  } finally {
+    forgetRememberedHostNames(a.account);
+    unsealRememberedHostNames(a.account);
+  }
+});
+
+test("M1, L1, N3 & N4: sign-out, wipe, and cross-tab BroadcastChannel seal host-name cache against mounted DevicesPanel write-back, and HubShell.start() unseals on re-login", async () => {
+  const hub = new FakeKeysHub();
+  const a = await hub.device("tok");
+  await createV2Genesis(a, true);
+  await hub.enroll(a, "m-host1");
+
+  // L1: sanitizeDeviceName strips control chars, bidi overrides, and caps at 64 code points.
+  assert.equal(sanitizeDeviceName("  Lab\n\r\t\x1b[31m\u202EMac\u2066  "), "Lab[31mMac");
+  assert.equal(sanitizeDeviceName("\u202E\x07\n   "), null);
+  assert.equal(sanitizeDeviceName("a".repeat(80))?.length, 64);
+  const tZh = i18n.getFixedT("zh-CN");
+  assert.equal(formatAlertDevice("m-1", new Map([["m-1", "Lab\n\u202EMac"]]), tZh), "LabMac（m-1）");
+
+  // M1 + N3 + N4: install a fake global localStorage so DevicesPanel, signOut, BroadcastChannel, and HubShell.start() exercise the browser path.
+  const prevStorage = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+  const backing = new Map<string, string>();
+  const fakeLs = {
+    getItem: (k: string) => backing.get(k) ?? null,
+    setItem: (k: string, v: string) => void backing.set(k, v),
+    removeItem: (k: string) => void backing.delete(k),
+    clear: () => backing.clear(),
+    key: (i: number) => [...backing.keys()][i] ?? null,
+    get length() {
+      return backing.size;
+    },
+  };
+  Object.defineProperty(globalThis, "localStorage", { value: fakeLs, configurable: true, writable: true });
+  const link = quietLink();
+  try {
+    unsealRememberedHostNames(a.account);
+    assert.equal(rememberHostName(a.account, "m-host1", "Studio Mac"), true);
+    assert.ok(backing.has(hostNamesKey(a.account)), "host name cached before sign-out");
+
+    // Mount DevicesPanel while signed in, then sign out and render DevicesPanel again: storage stays empty.
+    drive(DevicesPanel, { account: a, link }, []);
+    await signOut(a, undefined, { dropPush: async () => undefined, finish: () => undefined });
+    assert.equal(isRememberedHostNamesSealed(a.account), true, "sign-out seals the account");
+    assert.equal(backing.has(hostNamesKey(a.account)), false, "sign-out removes remembered host names");
+    drive(DevicesPanel, { account: a, link }, []);
+    assert.equal(rememberHostNames(a.account, [["m-host1", "Studio Mac"]]), false, "sealed account refuses write-back after sign-out");
+    assert.equal(backing.has(hostNamesKey(a.account)), false, "storage stays empty after mounted DevicesPanel re-render");
+
+    // N4: starting a fresh HubShell on re-login unseals the account so names are remembered again.
+    const shell = new HubShell({
+      api: a.api,
+      account: a,
+      link,
+      relays: { online: () => false, onChange: () => () => undefined, wake: () => undefined } as never,
+      store: a.store,
+      queryClient: new QueryClient(),
+    });
+    try {
+      shell.start();
+      assert.equal(isRememberedHostNamesSealed(a.account), false, "HubShell.start() unseals the account on sign-in");
+      assert.equal(rememberHostName(a.account, "m-host1", "Studio Mac"), true, "remembering works again after HubShell.start()");
+      assert.equal(readRememberedHostNames(a.account).get("m-host1"), "Studio Mac");
+    } finally {
+      shell.stop();
+    }
+
+    // N3 + R2: a seal broadcast from another tab via BroadcastChannel seals this tab AND deletes any stray key written before the seal arrived.
+    if (typeof BroadcastChannel === "function") {
+      const otherTab = new BroadcastChannel(HOST_NAMES_CHANNEL);
+      try {
+        backing.set(hostNamesKey(a.account), JSON.stringify({ "m-host1": "Raced Write" }));
+        otherTab.postMessage({ type: "seal", account: a.account });
+        await new Promise((resolve) => setTimeout(resolve, 25));
+        assert.equal(isRememberedHostNamesSealed(a.account), true, "cross-tab BroadcastChannel seal reaches this tab");
+        assert.equal(backing.has(hostNamesKey(a.account)), false, "R2: BroadcastChannel seal deletes stray key written during sign-out race");
+        assert.equal(rememberHostName(a.account, "m-host1", "New Name"), false, "writes blocked after cross-tab seal");
+      } finally {
+        otherTab.close();
+      }
+    }
+
+    // R2 + R3: `storage` event fallback seals on key removal (newValue === null) and deletes stray late writes while sealed (newValue !== null).
+    unsealRememberedHostNames(a.account);
+    assert.equal(rememberHostName(a.account, "m-host1", "Studio Mac"), true);
+    handleHostNameStorageEvent({ key: hostNamesKey(a.account), newValue: null });
+    assert.equal(isRememberedHostNamesSealed(a.account), true, "R3: storage removal event seals the account");
+    assert.equal(backing.has(hostNamesKey(a.account)), false, "R2: storage removal event deletes any raced key");
+    assert.equal(rememberHostName(a.account, "m-host1", "After Storage Seal"), false);
+
+    // Simulate another tab writing back into localStorage after this tab is already sealed: storage listener removes the stray key again.
+    const stray = JSON.stringify({ "m-host1": "Late Tab Write" });
+    backing.set(hostNamesKey(a.account), stray);
+    handleHostNameStorageEvent({ key: hostNamesKey(a.account), newValue: stray });
+    assert.equal(backing.has(hostNamesKey(a.account)), false, "R2: sealed tab removes stray key written by a racing tab on storage event");
+
+    // Browser wipe (`account.wipe()`) also seals & clears its storage.
+    unsealRememberedHostNames(a.account);
+    const deviceStorage = browserStorage(a.store);
+    assert.equal(rememberHostName(a.account, "m-host1", "Studio Mac", deviceStorage), true);
+    assert.ok(deviceStorage.values.has(hostNamesKey(a.account)));
+    await a.wipe();
+    assert.equal(deviceStorage.values.has(hostNamesKey(a.account)), false, "browser wipe removes remembered host names");
+    assert.equal(rememberHostName(a.account, "m-host1", "Studio Mac", deviceStorage), false, "browser wipe seals against write-back");
+    assert.equal(deviceStorage.values.has(hostNamesKey(a.account)), false, "storage stays empty after wipe + attempted write-back");
+  } finally {
+    unsealRememberedHostNames(a.account);
+    if (prevStorage) Object.defineProperty(globalThis, "localStorage", prevStorage);
+    else delete (globalThis as Record<string, unknown>).localStorage;
+  }
+});
+
+test("S1 two-tab seal grace window: raced write within grace is deleted, but a stale signed-out tab never deletes or re-seals a new session after re-login", async () => {
+  type HostNamesModule = typeof import("../src/lib/hub/host-names.js");
+  // Load three independent module instances to simulate Tab A (signs out), Tab B (stays open stale), and Tab A2 (re-logs in).
+  const [tabA, tabB, tabA2] = (await Promise.all([
+    import("../src/lib/hub/host-names.js?tab=s1-a"),
+    import("../src/lib/hub/host-names.js?tab=s1-b"),
+    import("../src/lib/hub/host-names.js?tab=s1-a2"),
+  ])) as [HostNamesModule, HostNamesModule, HostNamesModule];
+
+  const acct = "a-s1-twotabs";
+  const key = hostNamesKey(acct);
+  const backing = new Map<string, string>();
+  const sharedStorage = {
+    getItem: (k: string) => backing.get(k) ?? null,
+    setItem: (k: string, v: string) => void backing.set(k, v),
+    removeItem: (k: string) => void backing.delete(k),
+  };
+
+  // 1) Sign-out race within grace window: Tab A signs out at t0, Tab B races a write before seeing the seal.
+  const t0 = 1_700_000_000_000;
+  assert.equal(tabA.rememberHostName(acct, "m-1", "Studio Mac", sharedStorage), true);
+  tabA.forgetRememberedHostNames(acct, sharedStorage, t0);
+  assert.equal(backing.has(key), false);
+  // Tab B races a write at t0 + 100ms before processing Tab A's deletion event.
+  assert.equal(tabB.rememberHostName(acct, "m-1", "Raced Write", sharedStorage), true);
+  const racedVal = backing.get(key)!;
+  assert.ok(racedVal);
+  // Tab A handles Tab B's raced write within the 5s grace window -> deletes the stray key.
+  tabA.handleHostNameStorageEvent({ key, newValue: racedVal }, sharedStorage, t0 + 500);
+  assert.equal(backing.has(key), false, "raced write within grace window is deleted");
+  // Tab B handles Tab A's removal event -> Tab B seals itself at t0 + 500.
+  tabB.handleHostNameStorageEvent({ key, newValue: null }, sharedStorage, t0 + 500);
+  assert.equal(tabB.isRememberedHostNamesSealed(acct), true);
+  assert.equal(tabB.rememberHostName(acct, "m-1", "Blocked", sharedStorage), false);
+
+  // 2) After grace window expires, user re-logs in on fresh Tab A2 while stale Tab B is still open.
+  const tAfterGrace = t0 + 500 + tabB.SEAL_RACE_GRACE_MS + 1_000;
+  assert.equal(tabA2.rememberHostName(acct, "m-1", "Studio Mac", sharedStorage), true);
+  const newVal = backing.get(key)!;
+  assert.ok(newVal);
+
+  // Wire storage event forwarding from Tab B back to Tab A2 (would fire if Tab B deleted the key).
+  let tabBDeletedKey = false;
+  const watchedStorage = {
+    getItem: (k: string) => backing.get(k) ?? null,
+    setItem: (k: string, v: string) => void backing.set(k, v),
+    removeItem: (k: string) => {
+      const existed = backing.delete(k);
+      if (existed) {
+        tabBDeletedKey = true;
+        tabA2.handleHostNameStorageEvent({ key: k, newValue: null }, sharedStorage, tAfterGrace);
+      }
+    },
+  };
+  // Stale Tab B receives Tab A2's write after the grace window: MUST NOT delete key or cascade-seal Tab A2.
+  tabB.handleHostNameStorageEvent({ key, newValue: newVal }, watchedStorage, tAfterGrace);
+  assert.equal(tabBDeletedKey, false, "stale sealed tab must not delete key past grace window");
+  assert.equal(backing.get(key), newVal, "new session's host-name cache survives");
+  assert.equal(tabA2.isRememberedHostNamesSealed(acct), false, "new session Tab A2 is not cascade-sealed");
+  assert.equal(tabA2.rememberHostName(acct, "m-2", "Lab Mac", sharedStorage), true, "new session can keep remembering hosts");
+  assert.equal(tabB.isRememberedHostNamesSealed(acct), true, "stale Tab B itself stays sealed");
+  assert.equal(tabB.rememberHostName(acct, "m-3", "Stale Write", sharedStorage), false, "stale Tab B still cannot write");
 });

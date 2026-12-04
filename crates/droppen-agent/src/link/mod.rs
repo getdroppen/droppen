@@ -131,6 +131,10 @@ pub(super) struct Shared {
     pub(super) rotation: super::rotation::Rotation,
     /// Restarts the link in this process once a renewed key is in place.
     pub(super) restart: super::rotation::Restart,
+    /// Other hosts' live copies (when the aggregator runs), read for their display names.
+    pub(super) live: Option<Arc<droppen_aggregator::live::LiveCopies>>,
+    /// Known device names (`d-…` UA labels from `/v1/me` and `m-…` names from `live`), kept so removed devices stay named.
+    pub(super) device_names: Arc<Mutex<std::collections::BTreeMap<String, String>>>,
 }
 
 /// The hub connection as the local API reports it.
@@ -348,6 +352,8 @@ mod tests {
             health: Mutex::new(Health::default()),
             rotation: super::super::rotation::Rotation::new(),
             restart: super::super::rotation::no_restart(),
+            live: None,
+            device_names: Arc::new(Mutex::new(std::collections::BTreeMap::new())),
         });
         Account {
             d1,
@@ -2911,5 +2917,696 @@ mod tests {
         let on_disk = AgentState::load(&files).unwrap().unwrap();
         assert_eq!(on_disk.machine, "m-2", "newer enrollment on disk must stay intact");
         assert_eq!(on_disk.enroll_nonce(), Some(newer_nonce.as_str()));
+    }
+
+    #[test]
+    fn account_change_formats_known_device_names_with_id_and_falls_back_cleanly() {
+        use super::alerts::{account_change_with_names, format_device};
+        use droppen_proto::chain::{Accept, DeviceV3, Flags, PausePhase};
+        let ak = MachineIdentity::from_seed(&[1; 32]);
+        let dev = MachineIdentity::from_seed(&[2; 32]);
+        let host = MachineIdentity::from_seed(&[6; 32]);
+        let genesis = genesis_draft("a-1", ak.sign_public(), info("d-1", &dev), None, 1_000).sign(ak.signing_key());
+        let mut state = ChainState::verify(std::slice::from_ref(&genesis), None, &mut ChainClock::history()).unwrap();
+        let entry = |state: &ChainState, signer: Signer, action: Action| state.draft(signer, action, 2_000).sign(dev.signing_key());
+
+        let mut names = std::collections::BTreeMap::new();
+        names.insert("d-1".into(), "Mac · Chrome".into());
+        names.insert("m-2".into(), "Studio Mac".into());
+        names.insert("d-same".into(), "d-same".into());
+        names.insert("d-blank".into(), "   ".into());
+        names.insert("d-pending".into(), "iPhone · Safari".into());
+
+        // Formatter rules: named, unnamed, same-as-id, blank.
+        assert_eq!(format_device("d-1", &names), "Mac · Chrome (d-1)");
+        assert_eq!(format_device("d-unknown", &names), "d-unknown");
+        assert_eq!(format_device("d-same", &names), "d-same");
+        assert_eq!(format_device("d-blank", &names), "d-blank");
+
+        // Named add, remove, setHost, setAccept, renewalPause.
+        let add_host = entry(
+            &state,
+            Signer::Device("d-1".into()),
+            Action::AddDevice3(DeviceV3 {
+                id: "m-2".into(),
+                sign_key: host.sign_public(),
+                dh_key: host.dh_public(),
+                flags: Flags { host: true, admin: false },
+            }),
+        );
+        state.apply(&add_host, &mut ChainClock::history()).unwrap();
+        assert_eq!(
+            account_change_with_names(&add_host, None, None, &names).as_deref(),
+            Some("device Studio Mac (m-2) (runs AI) was added by Mac · Chrome (d-1)")
+        );
+        // Unnamed subject still names the signer and keeps the full subject id.
+        let add_unnamed = entry(
+            &state,
+            Signer::Device("d-1".into()),
+            Action::AddDevice3(DeviceV3 {
+                id: "m-unseen".into(),
+                sign_key: host.sign_public(),
+                dh_key: host.dh_public(),
+                flags: Flags { host: true, admin: false },
+            }),
+        );
+        assert_eq!(
+            account_change_with_names(&add_unnamed, None, None, &names).as_deref(),
+            Some("device m-unseen (runs AI) was added by Mac · Chrome (d-1)")
+        );
+        let rm = entry(&state, Signer::Device("d-1".into()), Action::RemoveDevice3("m-2".into()));
+        assert_eq!(
+            account_change_with_names(&rm, None, None, &names).as_deref(),
+            Some("device Studio Mac (m-2) was removed by Mac · Chrome (d-1)")
+        );
+        let accept = entry(
+            &state,
+            Signer::Device("d-1".into()),
+            Action::SetAccept {
+                host: "m-2".into(),
+                from: Accept::Devices(vec!["d-unknown".into(), "d-1".into()]),
+            },
+        );
+        assert_eq!(
+            account_change_with_names(&accept, None, None, &names).as_deref(),
+            Some("Studio Mac (m-2) now accepts control from admin devices and d-unknown, Mac · Chrome (d-1) (set by Mac · Chrome (d-1))")
+        );
+        let pause = entry(
+            &state,
+            Signer::Device("d-1".into()),
+            Action::RenewalPause {
+                op: [3; 16],
+                phase: PausePhase::Start,
+                removals: vec![("m-2".into(), vec!["d-1".into(), "d-unknown".into()])],
+            },
+        );
+        assert_eq!(
+            account_change_with_names(&pause, None, None, &names).as_deref(),
+            Some("control by Mac · Chrome (d-1), d-unknown over Studio Mac (m-2) is paused while identity keys are renewed (by Mac · Chrome (d-1))")
+        );
+
+        // Anti-spoofing: pending passkey/recovery joins NEVER show a name even if present in names.
+        let pk_join = entry(
+            &state,
+            Signer::Passkey("p-1".into()),
+            Action::AddDevice3(DeviceV3 {
+                id: "d-pending".into(),
+                sign_key: host.sign_public(),
+                dh_key: host.dh_public(),
+                flags: Flags::NONE,
+            }),
+        );
+        let pk_text = account_change_with_names(&pk_join, None, None, &names).unwrap();
+        assert!(pk_text.contains("device d-pending is joining with passkey slot p-1"), "{pk_text}");
+        assert!(!pk_text.contains("iPhone"), "{pk_text}");
+
+        let rec_join = entry(
+            &state,
+            Signer::Recovery,
+            Action::RecoveryJoin3(DeviceV3 {
+                id: "d-pending".into(),
+                sign_key: host.sign_public(),
+                dh_key: host.dh_public(),
+                flags: Flags { host: false, admin: true },
+            }),
+        );
+        let rec_text = account_change_with_names(&rec_join, None, None, &names).unwrap();
+        assert!(rec_text.contains("device d-pending (can manage the account) is coming back"), "{rec_text}");
+        assert!(!rec_text.contains("iPhone"), "{rec_text}");
+    }
+
+    #[test]
+    fn alert_account_changes_pushes_named_devices_and_excludes_pending_from_lookup() {
+        use super::alerts::{alert_account_changes, collect_device_names};
+        struct Capture(Arc<Mutex<Vec<(String, String)>>>);
+        impl LinkHost for Capture {
+            fn renew_push_keys<'a>(&'a self, _paths: &'a Paths) -> futures_util::future::BoxFuture<'a, std::io::Result<usize>> {
+                Box::pin(async { Ok(0) })
+            }
+            fn account_change(&self, _paths: Arc<Paths>, title: String, body: String) {
+                self.0.lock().unwrap().push((title, body));
+            }
+        }
+        let pushed = Arc::new(Mutex::new(Vec::new()));
+        let mut a = hosted_account(Arc::new(Capture(pushed.clone())));
+        a.shared.state.lock().unwrap().display_name = Some("Studio Mac".into());
+        {
+            let mut names = a.shared.device_names.lock().unwrap();
+            names.insert("d-1".into(), "Mac · Chrome".into());
+            names.insert("d-2".into(), "iPhone · Safari".into());
+            names.insert("d-thief".into(), "iPad · Safari".into());
+        }
+        let thief = MachineIdentity::from_seed(&[19; 32]);
+        let rm = a
+            .hub
+            .draft(Signer::Device("d-1".into()), Action::RemoveDevice("d-2".into()), 3_000)
+            .sign(a.d1.signing_key());
+        a.hub.apply(&rm, &mut ChainClock::history()).unwrap();
+        let join = a
+            .hub
+            .draft(Signer::Recovery, Action::RecoveryJoin(info("d-thief", &thief)), 3_001)
+            .sign(&a.rk.signing);
+        a.hub.apply(&join, &mut ChainClock::history()).unwrap();
+        let accept = a
+            .hub
+            .draft(
+                Signer::Device("d-1".into()),
+                Action::SetAccept {
+                    host: "m-1".into(),
+                    from: droppen_proto::chain::Accept::Admins,
+                },
+                3_002,
+            )
+            .sign(a.d1.signing_key());
+        let absorbed = a.shared.state.lock().unwrap().absorb(&[rm.clone(), join.clone()], 3_005);
+        assert!(absorbed.error.is_none());
+
+        // Pending device d-thief must be stripped from collect_device_names too.
+        let names = collect_device_names(&a.shared);
+        assert_eq!(names.get("m-1").map(String::as_str), Some("Studio Mac"));
+        assert_eq!(names.get("d-1").map(String::as_str), Some("Mac · Chrome"));
+        assert_eq!(names.get("d-2").map(String::as_str), Some("iPhone · Safari"), "removed device keeps its name");
+        assert!(!names.contains_key("d-thief"), "pending recovery device never keeps a name");
+
+        alert_account_changes(&a.shared, &[rm, join, accept]);
+        let bodies: Vec<String> = pushed.lock().unwrap().iter().map(|(_, b)| b.clone()).collect();
+        assert_eq!(
+            bodies,
+            vec![
+                "device iPhone · Safari (d-2) was removed by Mac · Chrome (d-1)",
+                "device d-thief is coming back with the recovery words",
+                "Studio Mac (m-1) now accepts control from admin devices only (set by Mac · Chrome (d-1))",
+            ]
+        );
+        let stored: Vec<String> = a.shared.state.lock().unwrap().changes.iter().map(|c| c.what.clone()).collect();
+        assert_eq!(stored, bodies, "CLI status / state.json records the exact same formatted wording");
+    }
+
+    #[test]
+    fn h2_self_activated_and_unapproved_recovery_or_passkey_devices_never_get_names() {
+        use std::collections::BTreeMap;
+
+        use super::alerts::{account_change_with_names, alert_account_changes, collect_device_names};
+        use droppen_aggregator::controller::device_may_be_named;
+        use droppen_proto::chain::{passkey_proof_body, DeviceV3, Flags, PasskeySlot, RECOVERY_DELAY_MS};
+        use droppen_proto::sig;
+
+        struct Capture(Arc<Mutex<Vec<(String, String)>>>);
+        impl LinkHost for Capture {
+            fn renew_push_keys<'a>(&'a self, _paths: &'a Paths) -> futures_util::future::BoxFuture<'a, std::io::Result<usize>> {
+                Box::pin(async { Ok(0) })
+            }
+            fn account_change(&self, _paths: Arc<Paths>, title: String, body: String) {
+                self.0.lock().unwrap().push((title, body));
+            }
+        }
+
+        let pushed = Arc::new(Mutex::new(Vec::new()));
+        let mut a = hosted_account(Arc::new(Capture(pushed.clone())));
+        let slot_key = MachineIdentity::from_seed(&[21; 32]);
+        let pk_self = MachineIdentity::from_seed(&[22; 32]);
+        let rec_self = MachineIdentity::from_seed(&[23; 32]);
+        let rec_ok = MachineIdentity::from_seed(&[24; 32]);
+
+        // Seed spoofed UA labels in device_names cache to prove chain trust filters them out at every stage.
+        {
+            let mut names = a.shared.device_names.lock().unwrap();
+            names.insert("d-1".into(), "Mac · Chrome".into());
+            names.insert("d-pk-self".into(), "Windows · Edge".into());
+            names.insert("d-rec-self".into(), "Linux · Firefox".into());
+            names.insert("d-rec-ok".into(), "iPad · Safari".into());
+            names.insert("d-offchain".into(), "iPhone · Safari".into());
+        }
+
+        // Add a v3 passkey slot, then run:
+        // 1) passkey join -> self-activate -> remove (unapproved)
+        // 2) recovery join -> self-activate -> remove (unapproved)
+        // 3) recovery join -> admin approve -> remove (approved)
+        let mut t = 10_000u64;
+        let mut entries = Vec::new();
+        let cred_hash = [7; 32];
+        let salt_nonce = [8; 32];
+        let proof_body = passkey_proof_body(a.hub.account(), &a.hub.account_key(), &slot_key.sign_public(), "p-1", &cred_hash, &salt_nonce);
+        let proof = sig::sign(slot_key.signing_key(), sig::PASSKEY_PROOF, &proof_body);
+        let slot = a
+            .hub
+            .draft(
+                Signer::Device("d-1".into()),
+                Action::PasskeySlotSet(PasskeySlot {
+                    slot: "p-1".into(),
+                    key: slot_key.sign_public(),
+                    proof,
+                    cred_hash,
+                    salt_nonce,
+                    grants: 0,
+                    self_activate: true,
+                }),
+                t,
+            )
+            .sign(a.d1.signing_key());
+        a.hub.apply(&slot, &mut ChainClock::history()).unwrap();
+        entries.push(slot);
+        t += 1;
+
+        let pk_join = a
+            .hub
+            .draft(
+                Signer::Passkey("p-1".into()),
+                Action::AddDevice3(DeviceV3 {
+                    id: "d-pk-self".into(),
+                    sign_key: pk_self.sign_public(),
+                    dh_key: pk_self.dh_public(),
+                    flags: Flags::NONE,
+                }),
+                t,
+            )
+            .sign(slot_key.signing_key());
+        a.hub.apply(&pk_join, &mut ChainClock::history()).unwrap();
+        entries.push(pk_join.clone());
+
+        let rec_join = a
+            .hub
+            .draft(
+                Signer::Recovery,
+                Action::RecoveryJoin3(DeviceV3 {
+                    id: "d-rec-self".into(),
+                    sign_key: rec_self.sign_public(),
+                    dh_key: rec_self.dh_public(),
+                    flags: Flags { host: false, admin: true },
+                }),
+                t + 1,
+            )
+            .sign(&a.rk.signing);
+        a.hub.apply(&rec_join, &mut ChainClock::history()).unwrap();
+        entries.push(rec_join.clone());
+
+        let rec_ok_join = a
+            .hub
+            .draft(
+                Signer::Recovery,
+                Action::RecoveryJoin3(DeviceV3 {
+                    id: "d-rec-ok".into(),
+                    sign_key: rec_ok.sign_public(),
+                    dh_key: rec_ok.dh_public(),
+                    flags: Flags { host: false, admin: true },
+                }),
+                t + 2,
+            )
+            .sign(&a.rk.signing);
+        a.hub.apply(&rec_ok_join, &mut ChainClock::history()).unwrap();
+        entries.push(rec_ok_join.clone());
+
+        t += RECOVERY_DELAY_MS + 10_000;
+        let pk_act = a
+            .hub
+            .draft(Signer::Passkey("p-1".into()), Action::PasskeyActivate("d-pk-self".into()), t)
+            .sign(slot_key.signing_key());
+        a.hub.apply(&pk_act, &mut ChainClock::history()).unwrap();
+        entries.push(pk_act.clone());
+
+        let rec_act = a
+            .hub
+            .draft(Signer::Recovery, Action::ActivateRecovered("d-rec-self".into()), t + 1)
+            .sign(&a.rk.signing);
+        a.hub.apply(&rec_act, &mut ChainClock::history()).unwrap();
+        entries.push(rec_act.clone());
+
+        let rec_approve = a
+            .hub
+            .draft(Signer::Device("d-1".into()), Action::ApproveDevice("d-rec-ok".into()), t + 2)
+            .sign(a.d1.signing_key());
+        a.hub.apply(&rec_approve, &mut ChainClock::history()).unwrap();
+        entries.push(rec_approve.clone());
+
+        let rm_pk = a
+            .hub
+            .draft(Signer::Device("d-1".into()), Action::RemoveDevice3("d-pk-self".into()), t + 3)
+            .sign(a.d1.signing_key());
+        a.hub.apply(&rm_pk, &mut ChainClock::history()).unwrap();
+        entries.push(rm_pk.clone());
+
+        let rm_rec = a
+            .hub
+            .draft(Signer::Device("d-1".into()), Action::RemoveDevice3("d-rec-self".into()), t + 4)
+            .sign(a.d1.signing_key());
+        a.hub.apply(&rm_rec, &mut ChainClock::history()).unwrap();
+        entries.push(rm_rec.clone());
+
+        let rm_ok = a
+            .hub
+            .draft(Signer::Device("d-1".into()), Action::RemoveDevice3("d-rec-ok".into()), t + 5)
+            .sign(a.d1.signing_key());
+        a.hub.apply(&rm_ok, &mut ChainClock::history()).unwrap();
+        entries.push(rm_ok.clone());
+
+        // Absorb the joins first at t_join so the agent's clock records their first sighting as pending.
+        let t_join = 10_010u64;
+        let joins = &entries[..4];
+        let absorbed_joins = a.shared.state.lock().unwrap().absorb(joins, t_join);
+        assert!(absorbed_joins.error.is_none(), "{:?}", absorbed_joins.error);
+        {
+            let st = a.shared.state.lock().unwrap();
+            let chain = st.chain.as_ref().unwrap();
+            assert!(!device_may_be_named(chain, "d-pk-self"), "pending passkey device never named");
+            assert!(!device_may_be_named(chain, "d-rec-self"), "pending recovery device never named");
+            assert!(!device_may_be_named(chain, "d-rec-ok"), "pending recovery device never named");
+        }
+        // Then absorb the post-delay self-activations, admin approval, and removals once the delay has elapsed.
+        let rest = &entries[4..];
+        let absorbed = a.shared.state.lock().unwrap().absorb(rest, t_join + RECOVERY_DELAY_MS + 60_000);
+        assert!(absorbed.error.is_none(), "{:?}", absorbed.error);
+
+        {
+            let st = a.shared.state.lock().unwrap();
+            let chain = st.chain.as_ref().unwrap();
+            assert!(!device_may_be_named(chain, "d-offchain"), "off-chain device never named");
+            assert!(!device_may_be_named(chain, "d-pk-self"), "self-activated passkey device never named");
+            assert!(!device_may_be_named(chain, "d-rec-self"), "self-activated recovery device never named");
+            assert!(device_may_be_named(chain, "d-rec-ok"), "admin-approved recovery device may be named");
+        }
+
+        let names = collect_device_names(&a.shared);
+        assert!(!names.contains_key("d-offchain"));
+        assert!(!names.contains_key("d-pk-self"));
+        assert!(!names.contains_key("d-rec-self"));
+        assert_eq!(names.get("d-rec-ok").map(String::as_str), Some("iPad · Safari"));
+
+        alert_account_changes(&a.shared, &[pk_act.clone(), rec_act.clone(), rm_pk, rm_rec, rm_ok]);
+        let bodies: Vec<String> = pushed.lock().unwrap().iter().map(|(_, b)| b.clone()).collect();
+        assert_eq!(
+            bodies,
+            vec![
+                "device d-pk-self activated itself with its passkey",
+                "device d-rec-self activated itself with the recovery words",
+                "device d-pk-self was removed by Mac · Chrome (d-1)",
+                "device d-rec-self was removed by Mac · Chrome (d-1)",
+                "device iPad · Safari (d-rec-ok) was removed by Mac · Chrome (d-1)",
+            ]
+        );
+        // Even with a pre-filled map, PasskeyActivate & ActivateRecovered hardcode bare ids.
+        let mut forced = BTreeMap::new();
+        forced.insert("d-pk-self".into(), "Windows · Edge".into());
+        forced.insert("d-rec-self".into(), "Linux · Firefox".into());
+        assert_eq!(
+            account_change_with_names(&pk_act, None, None, &forced).as_deref(),
+            Some("device d-pk-self activated itself with its passkey")
+        );
+        assert_eq!(
+            account_change_with_names(&rec_act, None, None, &forced).as_deref(),
+            Some("device d-rec-self activated itself with the recovery words")
+        );
+    }
+
+    #[test]
+    fn l1_l2_l6_sanitizes_control_bidi_chars_respects_300_char_budget_and_keeps_this_device_on_removal() {
+        use std::collections::BTreeMap;
+
+        use super::alerts::{account_change_with_names, format_device, sanitize_device_name};
+        use super::lapse::on_removed;
+        use droppen_proto::chain::Accept;
+
+        // L1: strip control chars (\n, ESC) and bidi overrides (U+202E, U+2066), cap at 64 chars.
+        assert_eq!(sanitize_device_name("  Lab\n\r\t\x1b[31m\u{202E}Mac\u{2066}  ").as_deref(), Some("Lab[31mMac"));
+        assert_eq!(sanitize_device_name("\x07\u{202E}   "), None);
+        assert_eq!(sanitize_device_name(&"a".repeat(80)).unwrap().chars().count(), 64);
+        let dirty = BTreeMap::from([("m-1".to_string(), "Lab\n\x1b[31m\u{202E}Mac".to_string())]);
+        assert_eq!(format_device("m-1", &dirty), "Lab[31mMac (m-1)");
+
+        // L2: if names push a multi-device notice over MAX_ALARM_TEXT (300), fall back to bare ids so
+        // pushed and stored texts stay identical without truncating `(set by …)`.
+        struct Capture(Arc<Mutex<Vec<(String, String)>>>);
+        impl LinkHost for Capture {
+            fn renew_push_keys<'a>(&'a self, _paths: &'a Paths) -> futures_util::future::BoxFuture<'a, std::io::Result<usize>> {
+                Box::pin(async { Ok(0) })
+            }
+            fn account_change(&self, _paths: Arc<Paths>, title: String, body: String) {
+                self.0.lock().unwrap().push((title, body));
+            }
+        }
+        let pushed = Arc::new(Mutex::new(Vec::new()));
+        let a = hosted_account(Arc::new(Capture(pushed.clone())));
+        let long_name = "W".repeat(60);
+        let mut names = BTreeMap::new();
+        names.insert("d-1".into(), long_name.clone());
+        names.insert("m-1".into(), long_name.clone());
+        let mut ids = Vec::new();
+        for i in 2..=6 {
+            let id = format!("d-{i}");
+            names.insert(id.clone(), long_name.clone());
+            ids.push(id);
+        }
+        let accept = a
+            .hub
+            .draft(
+                Signer::Device("d-1".into()),
+                Action::SetAccept {
+                    host: "m-1".into(),
+                    from: Accept::Devices(ids),
+                },
+                5_000,
+            )
+            .sign(a.d1.signing_key());
+        let text = account_change_with_names(&accept, None, None, &names).unwrap();
+        assert!(text.chars().count() <= super::state::MAX_ALARM_TEXT, "{text}");
+        assert_eq!(
+            text,
+            "m-1 now accepts control from admin devices and d-2, d-3, d-4, d-5, d-6 (set by d-1)"
+        );
+
+        // L6: self-removal notification keeps "this device" phrasing alongside `Name (id)`.
+        a.shared.state.lock().unwrap().display_name = Some("Studio Mac".into());
+        on_removed(&a.shared, "removed by admin");
+        let (_, body) = pushed.lock().unwrap().last().cloned().expect("removal push");
+        assert_eq!(
+            body,
+            "this device, Studio Mac (m-1), was removed from the account (removed by admin); it no longer connects to Droppen"
+        );
+    }
+
+    #[test]
+    fn n2_transitive_trust_blocks_devices_approved_or_added_by_self_activated_admin() {
+        use super::alerts::{alert_account_changes, collect_device_names};
+        use droppen_aggregator::controller::device_may_be_named;
+        use droppen_proto::chain::{passkey_proof_body, DeviceV3, Flags, PasskeySlot, RECOVERY_DELAY_MS};
+        use droppen_proto::sig;
+
+        struct Capture(Arc<Mutex<Vec<(String, String)>>>);
+        impl LinkHost for Capture {
+            fn renew_push_keys<'a>(&'a self, _paths: &'a Paths) -> futures_util::future::BoxFuture<'a, std::io::Result<usize>> {
+                Box::pin(async { Ok(0) })
+            }
+            fn account_change(&self, _paths: Arc<Paths>, title: String, body: String) {
+                self.0.lock().unwrap().push((title, body));
+            }
+        }
+
+        let pushed = Arc::new(Mutex::new(Vec::new()));
+        let mut a = hosted_account(Arc::new(Capture(pushed.clone())));
+        let slot_key = MachineIdentity::from_seed(&[41; 32]);
+        let rec_self = MachineIdentity::from_seed(&[42; 32]);
+        let pk_by_thief = MachineIdentity::from_seed(&[43; 32]);
+        let browser_by_thief = MachineIdentity::from_seed(&[44; 32]);
+        let host_by_thief = MachineIdentity::from_seed(&[45; 32]);
+        let rec_trusted = MachineIdentity::from_seed(&[46; 32]);
+        let child_trusted = MachineIdentity::from_seed(&[47; 32]);
+
+        {
+            let mut names = a.shared.device_names.lock().unwrap();
+            names.insert("d-rec-self".into(), "Linux · Firefox".into());
+            names.insert("d-pk-by-thief".into(), "Windows · Edge".into());
+            names.insert("d-browser-by-thief".into(), "Android · Chrome".into());
+            names.insert("m-evil-host".into(), "Fake Studio Mac".into());
+            names.insert("d-rec-trusted".into(), "Mac · Safari".into());
+            names.insert("d-child-trusted".into(), "iPhone · Safari".into());
+        }
+
+        let mut t = 10_000u64;
+        let cred_hash = [9; 32];
+        let salt_nonce = [10; 32];
+        let proof_body = passkey_proof_body(a.hub.account(), &a.hub.account_key(), &slot_key.sign_public(), "p-2", &cred_hash, &salt_nonce);
+        let proof = sig::sign(slot_key.signing_key(), sig::PASSKEY_PROOF, &proof_body);
+        let slot = a
+            .hub
+            .draft(
+                Signer::Device("d-1".into()),
+                Action::PasskeySlotSet(PasskeySlot {
+                    slot: "p-2".into(),
+                    key: slot_key.sign_public(),
+                    proof,
+                    cred_hash,
+                    salt_nonce,
+                    grants: 0,
+                    self_activate: true,
+                }),
+                t,
+            )
+            .sign(a.d1.signing_key());
+        a.hub.apply(&slot, &mut ChainClock::history()).unwrap();
+        let rec_join = a
+            .hub
+            .draft(
+                Signer::Recovery,
+                Action::RecoveryJoin3(DeviceV3 {
+                    id: "d-rec-self".into(),
+                    sign_key: rec_self.sign_public(),
+                    dh_key: rec_self.dh_public(),
+                    flags: Flags { host: false, admin: true },
+                }),
+                t + 1,
+            )
+            .sign(&a.rk.signing);
+        a.hub.apply(&rec_join, &mut ChainClock::history()).unwrap();
+        let rec_trusted_join = a
+            .hub
+            .draft(
+                Signer::Recovery,
+                Action::RecoveryJoin3(DeviceV3 {
+                    id: "d-rec-trusted".into(),
+                    sign_key: rec_trusted.sign_public(),
+                    dh_key: rec_trusted.dh_public(),
+                    flags: Flags { host: false, admin: true },
+                }),
+                t + 2,
+            )
+            .sign(&a.rk.signing);
+        a.hub.apply(&rec_trusted_join, &mut ChainClock::history()).unwrap();
+        let pk_join = a
+            .hub
+            .draft(
+                Signer::Passkey("p-2".into()),
+                Action::AddDevice3(DeviceV3 {
+                    id: "d-pk-by-thief".into(),
+                    sign_key: pk_by_thief.sign_public(),
+                    dh_key: pk_by_thief.dh_public(),
+                    flags: Flags::NONE,
+                }),
+                t + 3,
+            )
+            .sign(slot_key.signing_key());
+        a.hub.apply(&pk_join, &mut ChainClock::history()).unwrap();
+
+        let t_join = t + 10;
+        assert!(a.shared.state.lock().unwrap().absorb(&[slot, rec_join, rec_trusted_join, pk_join], t_join).error.is_none());
+
+        // After 24h: `d-rec-self` self-activates (untrusted), then approves `d-pk-by-thief` and adds a browser + host.
+        // Meanwhile genesis `d-1` approves `d-rec-trusted`, which adds `d-child-trusted`.
+        t = t_join + RECOVERY_DELAY_MS + 10_000;
+        let rec_act = a
+            .hub
+            .draft(Signer::Recovery, Action::ActivateRecovered("d-rec-self".into()), t)
+            .sign(&a.rk.signing);
+        a.hub.apply(&rec_act, &mut ChainClock::history()).unwrap();
+        let approve_by_thief = a
+            .hub
+            .draft(Signer::Device("d-rec-self".into()), Action::ApproveDevice("d-pk-by-thief".into()), t + 1)
+            .sign(rec_self.signing_key());
+        a.hub.apply(&approve_by_thief, &mut ChainClock::history()).unwrap();
+        let add_browser_by_thief = a
+            .hub
+            .draft(
+                Signer::Device("d-rec-self".into()),
+                Action::AddDevice3(DeviceV3 {
+                    id: "d-browser-by-thief".into(),
+                    sign_key: browser_by_thief.sign_public(),
+                    dh_key: browser_by_thief.dh_public(),
+                    flags: Flags { host: false, admin: true },
+                }),
+                t + 2,
+            )
+            .sign(rec_self.signing_key());
+        a.hub.apply(&add_browser_by_thief, &mut ChainClock::history()).unwrap();
+        let add_host_by_thief = a
+            .hub
+            .draft(
+                Signer::Device("d-rec-self".into()),
+                Action::AddDevice3(DeviceV3 {
+                    id: "m-evil-host".into(),
+                    sign_key: host_by_thief.sign_public(),
+                    dh_key: host_by_thief.dh_public(),
+                    flags: Flags { host: true, admin: false },
+                }),
+                t + 3,
+            )
+            .sign(rec_self.signing_key());
+        a.hub.apply(&add_host_by_thief, &mut ChainClock::history()).unwrap();
+        let host_key_commit = a
+            .hub
+            .draft(
+                Signer::Device("d-rec-self".into()),
+                Action::KeyEpochs(droppen_proto::chain::KeyCommits {
+                    user: None,
+                    machines: vec![(
+                        "m-evil-host".into(),
+                        droppen_proto::chain::KeyCommit {
+                            epoch: 0,
+                            hash: droppen_proto::chain::machine_key_commit(a.hub.account(), "m-evil-host", 0, &[0x45; 32]),
+                        },
+                    )],
+                }),
+                t + 4,
+            )
+            .sign(rec_self.signing_key());
+        a.hub.apply(&host_key_commit, &mut ChainClock::history()).unwrap();
+
+        let approve_trusted = a
+            .hub
+            .draft(Signer::Device("d-1".into()), Action::ApproveDevice("d-rec-trusted".into()), t + 5)
+            .sign(a.d1.signing_key());
+        a.hub.apply(&approve_trusted, &mut ChainClock::history()).unwrap();
+        let add_child_trusted = a
+            .hub
+            .draft(
+                Signer::Device("d-rec-trusted".into()),
+                Action::AddDevice3(DeviceV3 {
+                    id: "d-child-trusted".into(),
+                    sign_key: child_trusted.sign_public(),
+                    dh_key: child_trusted.dh_public(),
+                    flags: Flags { host: false, admin: true },
+                }),
+                t + 6,
+            )
+            .sign(rec_trusted.signing_key());
+        a.hub.apply(&add_child_trusted, &mut ChainClock::history()).unwrap();
+
+        let rest = [
+            rec_act,
+            approve_by_thief.clone(),
+            add_browser_by_thief.clone(),
+            add_host_by_thief.clone(),
+            host_key_commit,
+            approve_trusted,
+            add_child_trusted.clone(),
+        ];
+        assert!(a.shared.state.lock().unwrap().absorb(&rest, t + 60).error.is_none());
+
+        {
+            let st = a.shared.state.lock().unwrap();
+            let chain = st.chain.as_ref().unwrap();
+            assert!(!device_may_be_named(chain, "d-rec-self"));
+            assert!(!device_may_be_named(chain, "d-pk-by-thief"), "approved by self-activated admin stays untrusted");
+            assert!(!device_may_be_named(chain, "d-browser-by-thief"), "added by self-activated admin stays untrusted");
+            assert!(!device_may_be_named(chain, "m-evil-host"), "host added by self-activated admin stays untrusted");
+            assert!(device_may_be_named(chain, "d-rec-trusted"), "approved by genesis is trusted");
+            assert!(device_may_be_named(chain, "d-child-trusted"), "added by genesis-approved admin is transitively trusted");
+        }
+
+        let names = collect_device_names(&a.shared);
+        assert!(!names.contains_key("d-pk-by-thief"));
+        assert!(!names.contains_key("d-browser-by-thief"));
+        assert!(!names.contains_key("m-evil-host"));
+        assert_eq!(names.get("d-rec-trusted").map(String::as_str), Some("Mac · Safari"));
+        assert_eq!(names.get("d-child-trusted").map(String::as_str), Some("iPhone · Safari"));
+
+        alert_account_changes(&a.shared, &[approve_by_thief, add_browser_by_thief, add_host_by_thief, add_child_trusted]);
+        let bodies: Vec<String> = pushed.lock().unwrap().iter().map(|(_, b)| b.clone()).collect();
+        assert_eq!(
+            bodies,
+            vec![
+                "device d-pk-by-thief was approved by d-rec-self",
+                "device d-browser-by-thief (can manage the account) was added by d-rec-self",
+                "device m-evil-host (runs AI) was added by d-rec-self",
+                "device iPhone · Safari (d-child-trusted) (can manage the account) was added by Mac · Safari (d-rec-trusted)",
+            ]
+        );
     }
 }

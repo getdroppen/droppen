@@ -159,6 +159,7 @@ function PendingPasskeyJoin({ account, link, id, joinSeq, onRefused }: { account
       <p role="status" className="flex items-start gap-2 text-muted">
         <WarningIcon className="mt-0.5 size-3.5 shrink-0 text-danger" />
         <span className="min-w-0 flex-1">
+          {/* Pending passkey join: intentionally show the bare device id, never a self-reported User-Agent label (anti-spoofing). */}
           {t("A new device is asking to join with a passkey:")} <span className="font-mono whitespace-nowrap text-fg">{id}</span>
           {atMs !== null && <span className="font-mono whitespace-nowrap text-faint"> · {formatMoment(atMs, i18n.language, true)}</span>}
           <br />

@@ -74,6 +74,7 @@ import { feedHubFor } from "@/app/global-feed";
 import { copySessions, type SessionsStore } from "@/features/machines/copy-sessions";
 import { agentVersionOf, systemLabel } from "@/features/machines/device-facts";
 import { ModeController, SwitchingTransport } from "@/lib/transport/switching";
+import { isRememberedHostNamesSealed, mayNameDevice, rememberHostName, unsealRememberedHostNames } from "./device-names";
 import { DEVICES_PATH, isShellPagePath } from "./devices-route";
 import { shownName } from "./machine-name";
 import { offlineTransport, type OfflineOptions } from "@/lib/transport/offline";
@@ -231,6 +232,7 @@ export class HubMachine implements MachineDriver {
   private checkedEpoch: number | null | undefined;
   private flushing = false;
   private disposed = false;
+  private rememberedName: string | null = null;
   private idleTimer: ReturnType<typeof setTimeout> | undefined;
 
   constructor(
@@ -376,9 +378,14 @@ export class HubMachine implements MachineDriver {
             : this.wanted && state !== "offline" && (channel === "connecting" || channel === "open")
               ? "connecting"
               : "copy";
+    const displayName = shownName(this.key, status);
+    if (displayName && displayName !== this.rememberedName && !isRememberedHostNamesSealed(this.opts.account.account) && mayNameDevice(this.opts.account.chain, this.key)) {
+      rememberHostName(this.opts.account.account, this.key, displayName, { allowed: (id) => mayNameDevice(this.opts.account.chain, id) });
+      this.rememberedName = displayName;
+    }
     return {
       key: this.key,
-      name: shownName(this.key, status) ?? this.key,
+      name: displayName ?? this.key,
       state,
       since: this.presenceSince.since,
       ...(path ? { path } : {}),
@@ -731,6 +738,7 @@ export class HubShell implements AppShell {
    */
   start(): void {
     enterHubShell();
+    unsealRememberedHostNames(this.opts.account.account);
     // The page back (in view, online again): the hub link reconnects or is
     // checked now, and the relays' failures from before are forgiven, their
     // list fetched again if old — before the machines' own tries, which
