@@ -480,3 +480,135 @@ async fn a_stdio_server_is_left_out_and_said_once() {
     assert_eq!(files_containing(&work, SECRET), Vec::<PathBuf>::new(), "the stdio server's variables never reach the agent");
     server.stop().await;
 }
+
+/// Everything Droppen logs, at every level, as `target: field=value …` lines.
+#[derive(Clone, Default)]
+struct Logs(Arc<Mutex<String>>);
+
+impl Logs {
+    fn text(&self) -> String {
+        self.0.lock().unwrap().clone()
+    }
+}
+
+struct Fields<'a>(&'a mut String);
+
+impl tracing::field::Visit for Fields<'_> {
+    fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
+        self.0.push_str(&format!(" {}={value}", field.name()));
+    }
+
+    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+        self.0.push_str(&format!(" {}={value:?}", field.name()));
+    }
+}
+
+/// A subscriber that keeps every span's and event's fields in its [`Logs`].
+struct Capture {
+    logs: Logs,
+    next_span: std::sync::atomic::AtomicU64,
+}
+
+impl Capture {
+    fn keep(&self, target: &str, fields: impl FnOnce(&mut Fields<'_>)) {
+        let mut line = target.to_string();
+        fields(&mut Fields(&mut line));
+        let mut logs = self.logs.0.lock().unwrap();
+        logs.push_str(&line);
+        logs.push('\n');
+    }
+}
+
+impl tracing::Subscriber for Capture {
+    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
+        true
+    }
+
+    fn new_span(&self, span: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+        self.keep(span.metadata().target(), |fields| span.record(fields));
+        tracing::span::Id::from_u64(self.next_span.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
+    }
+
+    fn record(&self, _: &tracing::span::Id, values: &tracing::span::Record<'_>) {
+        self.keep("span", |fields| values.record(fields));
+    }
+
+    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+
+    fn event(&self, event: &tracing::Event<'_>) {
+        self.keep(event.metadata().target(), |fields| event.record(fields));
+    }
+
+    fn enter(&self, _: &tracing::span::Id) {}
+
+    fn exit(&self, _: &tracing::span::Id) {}
+}
+
+/// Droppen's own tracing output, at every level, holds no credential of an
+/// extra MCP server (a header value, a URL query value) and no proxy token,
+/// through a whole session: its bridge reaching the server through the proxy,
+/// a server whose upstream refuses, a token renewal, a check, and the archive.
+/// The bridge's stderr holds no token either.
+#[tokio::test]
+async fn droppen_logs_no_credential_and_no_proxy_token_at_any_level() {
+    const QUERY_SECRET: &str = "example-query-bbbbbbbb";
+    let logs = Logs::default();
+    let capture = Capture {
+        logs: logs.clone(),
+        next_span: std::sync::atomic::AtomicU64::new(1),
+    };
+    // Process-wide where it can be (each test is its own process under
+    // nextest), so a thread outside the runtime is heard too.
+    let _thread_only = tracing::subscriber::set_global_default(capture).err().map(|_| {
+        tracing::subscriber::set_default(Capture {
+            logs: logs.clone(),
+            next_span: std::sync::atomic::AtomicU64::new(1),
+        })
+    });
+
+    let seen: Arc<Mutex<Vec<String>>> = Arc::default();
+    let upstream = upstream(Arc::clone(&seen)).await;
+    let home = tempfile::tempdir().expect("tempdir");
+    let program = install_fake(home.path());
+    let work = workdir(home.path(), "work");
+    let server = TestServer::start_at(home.path(), None).await;
+    configure(&server, "fake", &program, "").await;
+    add_server(&server, "example-memory", upstream, &format!("/mcp?key={QUERY_SECRET}")).await;
+    add_server(&server, "example-broken", upstream, "/broken").await;
+
+    let id = start(&server, "fake", &work, "call mcp example-memory recall").await;
+    let detail = wait_for(&server, &id, "the turn", finished).await;
+    assert!(
+        texts(&detail).iter().any(|(_, text)| text == "mcp said: recalled with [redacted]"),
+        "the session reached the server: {detail:#}"
+    );
+    let token = bridge_env(&work, "example-memory")[1].1.clone();
+
+    // A renewal, as the bridge would make it.
+    let (status, body) = server
+        .request(
+            "POST",
+            "/api/mcp-proxy/example-memory/token",
+            &[("Authorization", &format!("Bearer {token}"))],
+            &[],
+        )
+        .await;
+    assert_eq!(status, 200, "{body}");
+    let renewed = serde_json::from_str::<Value>(&body).expect("json")["token"].as_str().expect("token").to_string();
+    let (status, body) = server.request("POST", "/api/mcp-servers/example-broken/check", &[], &[]).await;
+    assert_eq!(status, 200, "{body}");
+    let (status, body) = server.json("POST", &format!("/api/sessions/acp/{id}/archive"), &json!({})).await;
+    assert_eq!(status, 200, "{body}");
+    server.stop().await;
+
+    let logged = logs.text();
+    assert!(logged.contains("mcp proxy: renewed a session's token"), "the capture hears Droppen: {logged}");
+    assert!(logged.contains("example-memory"), "{logged}");
+    for needle in [SECRET, QUERY_SECRET, token.as_str(), renewed.as_str(), "rhm1."] {
+        let at = logged.find(needle);
+        let around = at.and_then(|at| logged.get(at.saturating_sub(200)..(at + 200).min(logged.len()))).unwrap_or_default();
+        assert!(at.is_none(), "a {} byte needle is in Droppen's logs: {around}", needle.len());
+    }
+    let stderr = std::fs::read_to_string(work.join("mcp-example-memory.stderr")).unwrap_or_default();
+    assert!(!stderr.contains("rhm1.") && !stderr.contains(SECRET), "the bridge's stderr: {stderr}");
+}

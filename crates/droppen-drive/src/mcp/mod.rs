@@ -75,7 +75,7 @@ pub use token::{
     mint_token_with_secret_at as mint_proxy_token_with_secret_at,
     verify_token_with_secret as verify_proxy_token_with_secret,
     verify_token_with_secret_at as verify_proxy_token_with_secret_at, McpProxyCaller, TokenScope, DEFAULT_TOKEN_TTL,
-    MAX_TOKEN_TTL, MCP_PROXY_PATH,
+    MAX_TOKEN_TTL, MCP_PROXY_PATH, MCP_PROXY_TOKEN_PATH,
 };
 
 /// How many proxied requests one extra MCP server serves at once; the next

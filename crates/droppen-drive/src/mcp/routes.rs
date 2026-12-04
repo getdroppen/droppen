@@ -519,6 +519,7 @@ impl McpState {
             )
             .delete("/api/mcp-proxy/{id}", super::proxy::proxy_delete)
             .get("/api/mcp-proxy/{id}", super::proxy::proxy_get)
+            .post("/api/mcp-proxy/{id}/token", super::proxy::renew_token)
     }
 }
 

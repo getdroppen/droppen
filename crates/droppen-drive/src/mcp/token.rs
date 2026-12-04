@@ -29,6 +29,17 @@
 //! while bounding leaked-token lifetime. Verification checks
 //! `now_ms < exp_ms`, `exp_ms > iat_ms`, and `exp_ms - iat_ms <= MAX_TOKEN_TTL`.
 //!
+//! # Renewal
+//!
+//! A session can outlive one token: a pinned one stays up for days. Its
+//! `droppen mcp-bridge` therefore trades its token, while it still verifies,
+//! for a new one on `POST /api/mcp-proxy/{id}/token` once three quarters of
+//! its lifetime are gone. The new token has exactly the old one's scope and a
+//! fresh lifetime. The trade is checked like a proxied request (signature,
+//! expiry, generation, agent filter, the server enabled), and is refused for
+//! a revoked session: archiving a session ends its renewals, which is what
+//! bounds them. An expired token cannot be renewed.
+//!
 //! # Refusals
 //!
 //! The guard answers a bad token with `401` and a stable `error` code
@@ -76,6 +87,10 @@ const TOKEN_DOMAIN: &str = "droppen-mcp-proxy:v1";
 pub const MCP_PROXY_PATH: &str = "/api/mcp-proxy/{id}";
 /// Loopback proxy path prefix matched by the auth guard.
 const MCP_PROXY_PREFIX: &str = "/api/mcp-proxy/";
+/// Token renewal route template.
+pub const MCP_PROXY_TOKEN_PATH: &str = "/api/mcp-proxy/{id}/token";
+/// What a server's proxy path gains for its token renewal route.
+pub const MCP_PROXY_TOKEN_SUFFIX: &str = "/token";
 
 /// Default lifetime for newly minted `rhm1` tokens (24 hours).
 pub const DEFAULT_TOKEN_TTL: Duration = Duration::from_secs(24 * 60 * 60);
@@ -192,18 +207,32 @@ impl<S: Send + Sync> FromRequestParts<S> for McpProxyCaller {
     }
 }
 
-/// Whether `(method, path)` targets `/api/mcp-proxy/{id}` with a valid
-/// single-segment server slug.
+/// Whether `(method, path)` targets `/api/mcp-proxy/{id}` (or `POST` on its
+/// renewal route, `/api/mcp-proxy/{id}/token`) with a valid single-segment
+/// server slug.
 ///
 /// Checked by `droppen_auth::guard` before touching disk for the signing secret.
 pub fn is_mcp_proxy_request(method: &Method, path: &str) -> bool {
     if !matches!(*method, Method::POST | Method::DELETE | Method::GET) {
         return false;
     }
-    let Some(id) = path.strip_prefix(MCP_PROXY_PREFIX) else {
+    let Some(rest) = path.strip_prefix(MCP_PROXY_PREFIX) else {
         return false;
     };
+    let id = match rest.strip_suffix(MCP_PROXY_TOKEN_SUFFIX) {
+        Some(id) if *method == Method::POST => id,
+        _ => rest,
+    };
     !id.contains('/') && validate_server_id(id).is_ok()
+}
+
+/// `(issued, expires)` in Unix milliseconds of an `rhm1` token, read without
+/// verifying it: for the bridge, which holds the token but not the secret, to
+/// know when to renew it.
+pub fn token_lifetime(token: &str) -> Option<(u64, u64)> {
+    let payload = droppen_notify::notify::token::unverified_key(TOKEN_PREFIX, token)?;
+    let claims: ProxyTokenClaims = serde_json::from_str(&payload).ok()?;
+    (claims.exp_ms > claims.iat_ms).then_some((claims.iat_ms, claims.exp_ms))
 }
 
 /// Mint a stateless `rhm1` capability token for `scope` using an explicit
@@ -475,6 +504,23 @@ mod tests {
         assert!(!is_mcp_proxy_request(&Method::POST, "/api/mcp-proxy/a/b"));
         assert!(!is_mcp_proxy_request(&Method::POST, "/api/mcp-proxy/Bad_Name"));
         assert!(!is_mcp_proxy_request(&Method::POST, "/api/mcp-servers/example-memory"));
+
+        // A server's renewal route takes a POST only.
+        assert!(is_mcp_proxy_request(&Method::POST, "/api/mcp-proxy/example-memory/token"));
+        assert!(!is_mcp_proxy_request(&Method::GET, "/api/mcp-proxy/example-memory/token"));
+        assert!(!is_mcp_proxy_request(&Method::DELETE, "/api/mcp-proxy/example-memory/token"));
+        assert!(!is_mcp_proxy_request(&Method::POST, "/api/mcp-proxy//token"));
+        assert!(!is_mcp_proxy_request(&Method::POST, "/api/mcp-proxy/a/b/token"));
+        assert!(is_mcp_proxy_request(&Method::POST, "/api/mcp-proxy/token"), "a server may be named token");
+    }
+
+    #[test]
+    fn a_holder_reads_its_token_lifetime_without_the_secret() {
+        let token = mint_token_with_secret_at(TEST_SECRET, "default", scope("example-memory"), NOW, Duration::from_secs(60))
+            .expect("mint");
+        assert_eq!(token_lifetime(&token), Some((NOW, NOW + 60_000)));
+        assert_eq!(token_lifetime("rhm1.e30.x"), None, "no claims");
+        assert_eq!(token_lifetime("rhn1.x.y"), None);
     }
 
     fn base64_url(bytes: &[u8]) -> String {
