@@ -5,13 +5,27 @@
 //! line, every tool name), so they read the stored secrets once, at its start,
 //! into a [`Redactor`] rather than going back to the database per piece.
 //!
-//! JSON is redacted as JSON ([`Redactor::redact_json`]): each string is
-//! decoded, redacted and, if that changed it, written back escaped. However an
-//! upstream's encoder chose to escape a credential (`\u002B` for `+`, `\u0026`
-//! for `&`, any mix), the decoded string holds it plainly. Only text that is
-//! not JSON falls back to matching the escaped forms one by one.
+//! JSON is redacted as JSON too ([`Redactor::redact_json`]): after the listed
+//! forms are taken out of the whole text (numbers and keys included), each
+//! string that holds an escape is decoded, redacted and, if that changed it,
+//! written back escaped. However an upstream's encoder chose to escape a
+//! credential (`\u002B` for `+`, `\u0026` for `&`, any mix), the decoded
+//! string holds it plainly.
 
 use droppen_base::process_env::{credential_variants, redact_secrets, redact_values};
+
+/// What a value is replaced with.
+const REDACTED: &str = "[redacted]";
+/// [`REDACTED`] as a JSON string, for where a value stood outside one.
+const QUOTED_REDACTED: &str = "\"[redacted]\"";
+/// The shortest value redaction matches (`droppen_base`'s own bound).
+const MIN_VALUE_BYTES: usize = 8;
+
+#[cfg(test)]
+thread_local! {
+    /// How many string literals [`Redactor::redact_json`] decoded.
+    static DECODED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
 use droppen_provider::RunHost;
 
 /// The values one exchange takes out, read once when it starts.
@@ -54,33 +68,61 @@ impl Redactor {
         redact_secrets(&redact_values(text, self.values.iter().map(String::as_str)))
     }
 
-    /// `text` redacted string by string when it is a JSON document, each
-    /// string decoded first; [`Self::redact`] when it is not. Only a string
-    /// that held a value is written anew: every other byte stays as it came.
+    /// `text` without any of the values however a JSON encoder escaped them.
+    ///
+    /// First [`Self::redact`] over all of it, which is cheap and also catches
+    /// a value echoed outside a string (a number); in a JSON document (an
+    /// object or an array) a `[redacted]` that lands outside a string is then
+    /// quoted, so it stays JSON. Then each string literal with an escape in
+    /// it, long enough to hold a value, is decoded, redacted and written back
+    /// if that changed it. A literal with no escape reads as it decodes, so
+    /// the first pass covered it. Every byte that held no value stays as it
+    /// came; text that is not JSON (a body cut short) gets the same, its
+    /// quoted pieces read as literals where they are ones.
     pub(crate) fn redact_json(&self, text: &str) -> String {
-        if serde_json::from_str::<serde::de::IgnoredAny>(text).is_err() {
-            return self.redact(text);
+        let text = self.redact(text);
+        let document = text.trim_start().starts_with(['{', '[']);
+        if !text.contains('\\') && !(document && text.contains(REDACTED)) {
+            return text;
         }
         let mut out = String::with_capacity(text.len());
-        let mut rest = text;
-        while let Some(start) = rest.find('"') {
-            out.push_str(&rest[..start]);
-            let literal = &rest[start..start + string_literal_len(&rest[start..])];
-            match serde_json::from_str::<String>(literal) {
-                Ok(decoded) => {
-                    let redacted = self.redact(&decoded);
-                    if redacted == decoded {
-                        out.push_str(literal);
-                    } else {
-                        out.push_str(&serde_json::to_string(&redacted).unwrap_or_else(|_| "\"[redacted]\"".into()));
-                    }
-                }
-                Err(_) => out.push_str(&self.redact(literal)),
+        let mut rest = text.as_str();
+        loop {
+            let (outside, literal) = match rest.find('"') {
+                Some(start) => (&rest[..start], Some(&rest[start..start + string_literal_len(&rest[start..])])),
+                None => (rest, None),
+            };
+            if document && outside.contains(REDACTED) {
+                out.push_str(&outside.replace(REDACTED, QUOTED_REDACTED));
+            } else {
+                out.push_str(outside);
             }
-            rest = &rest[start + literal.len()..];
+            let Some(literal) = literal else {
+                return out;
+            };
+            out.push_str(&self.redact_escaped(literal));
+            rest = &rest[outside.len() + literal.len()..];
         }
-        out.push_str(rest);
-        out
+    }
+
+    /// The JSON string literal `literal` (quotes included) with any value in
+    /// it redacted, decoding its escapes first; as it is when it has none.
+    fn redact_escaped<'a>(&self, literal: &'a str) -> std::borrow::Cow<'a, str> {
+        // Quotes and the shortest value a value can be: anything shorter
+        // decodes to nothing worth matching.
+        if literal.len() < MIN_VALUE_BYTES + 2 || !literal.contains('\\') {
+            return literal.into();
+        }
+        #[cfg(test)]
+        DECODED.with(|decoded| decoded.set(decoded.get() + 1));
+        let Ok(decoded) = serde_json::from_str::<String>(literal) else {
+            return literal.into();
+        };
+        let redacted = self.redact(&decoded);
+        if redacted == decoded {
+            return literal.into();
+        }
+        serde_json::to_string(&redacted).map_or_else(|_| QUOTED_REDACTED.into(), Into::into)
     }
 
     /// Complete lines of an event stream: each `data:` line's payload through
@@ -221,6 +263,36 @@ mod tests {
         let clean = "{ \"b\" : 1.50, \"a\":\"caf\\u00e9\" }";
         assert_eq!(redactor.redact_json(clean), clean);
         assert_eq!(redactor.redact_json(&format!("not json {go}")), "not json [redacted]");
+        // Nor does a JSON document cut short (a clipped error body) escape it.
+        assert_eq!(redactor.redact_json(&format!(r#"{{"error":"bad key {dotnet_wire}","more":"#)), r#"{"error":"bad key [redacted]","more":"#);
+    }
+
+    /// r3 R3-2: a value echoed as a JSON number is redacted, and the JSON stays
+    /// JSON.
+    #[test]
+    fn a_value_echoed_as_a_number_is_redacted_and_the_json_stays_json() {
+        let redactor = Redactor::of(["12345678901234567890".to_string()]);
+        let out = redactor.redact_json(r#"{"result":{"echo":12345678901234567890,"n":[1,2]}}"#);
+        assert_eq!(out, r#"{"result":{"echo":"[redacted]","n":[1,2]}}"#);
+        assert!(serde_json::from_str::<serde_json::Value>(&out).is_ok());
+    }
+
+    /// r3 R3-3: of a 16 MiB body of short strings, escaped and not, only the
+    /// one literal with an escape that is long enough to hold a value is
+    /// decoded; the time is bounded loosely (the per-string decoding took
+    /// 3.8 s in a debug build).
+    #[test]
+    fn a_large_json_body_of_short_strings_is_redacted_quickly() {
+        let redactor = Redactor::of(["example-perf-aaaaaaaa".to_string()]);
+        let item = r#""ab","c\n","#;
+        let body = format!("[{}\"example\\u002Dperf-aaaaaaaa\"]", item.repeat(16 * 1024 * 1024 / item.len()));
+        DECODED.with(|decoded| decoded.set(0));
+        let started = std::time::Instant::now();
+        let out = redactor.redact_json(&body);
+        let took = started.elapsed();
+        assert!(out.ends_with(r#""[redacted]"]"#), "{}", &out[out.len() - 40..]);
+        assert_eq!(DECODED.with(std::cell::Cell::get), 1, "only the literal that can hold a value is decoded");
+        assert!(took < std::time::Duration::from_secs(10), "took {took:?}");
     }
 
     #[test]
