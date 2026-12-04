@@ -140,44 +140,114 @@ async fn write_executable(path: &Path, body: &[u8]) -> std::io::Result<()> {
 /// is then renamed over it: a process that has the old file open keeps the old
 /// inode, the next one opens the whole new file, and there is no moment the
 /// file is there but cannot run. The temp name is unique, so two spawns writing
-/// at once never share one, and a failed write takes its temp away with it.
+/// at once never share one. A write that fails, or whose spawn is dropped at an
+/// await, takes its temp away with it; one left by a process that died, or by
+/// a spawn dropped while the temp was still being created, is swept by a later
+/// call (see [`sweep_temps`]).
 ///
 /// A file that already holds `body` at `mode` is left alone. The mode is set
 /// rather than left to the umask, and checked, because a file left behind by an
 /// earlier build keeps whatever it had.
 ///
+/// One window is left, on Linux, and it is far narrower than the one this
+/// closes. A process this server forks while a temp is open holds that temp
+/// open for writing until it execs, and running the program by name after the
+/// rename and before that exec fails with ETXTBSY. That gap is the
+/// microseconds from a fork to its exec, where writing in place exposed the
+/// whole write; closing it too would mean holding every spawn off while a file
+/// is written.
+///
 /// Off Unix the mode is ignored, and `rename` replaces the file unless something
 /// has it open without delete sharing; then the write fails and the old file
 /// stays whole.
 async fn replace_file(path: &Path, body: &[u8], mode: Option<u32>) -> std::io::Result<()> {
+    sweep_temps(path).await;
     if holds(path, body, mode).await {
         return Ok(());
     }
     let name = path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
     let tmp = path.with_file_name(format!(".{name}.{}.tmp", uuid::Uuid::new_v4()));
-    let mut written = write_new(&tmp, body, mode).await;
-    if written.is_ok() {
-        written = tokio::fs::rename(&tmp, path).await;
-    }
-    if written.is_err() {
-        let _ = tokio::fs::remove_file(&tmp).await;
-    }
-    written
-}
-
-/// Write `body` to a file that must not exist yet, with `mode`.
-async fn write_new(path: &Path, body: &[u8], mode: Option<u32>) -> std::io::Result<()> {
-    use tokio::io::AsyncWriteExt;
-
     let mut options = tokio::fs::OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
     if let Some(mode) = mode {
         options.mode(mode);
     }
-    let mut handle = options.open(path).await?;
+    let handle = options.open(&tmp).await?;
+    let mut temp = Temp { path: tmp, renamed: false };
     #[cfg(test)]
-    tests::stall(path).await;
+    tests::stall(&temp.path).await;
+    fill(handle, body, mode).await?;
+    tokio::fs::rename(&temp.path, path).await?;
+    temp.renamed = true;
+    Ok(())
+}
+
+/// A temp file [`replace_file`] created, removed when this is dropped unless it
+/// was renamed into place: on an error, and when the spawn is dropped at an
+/// await, which no code after that await would see.
+struct Temp {
+    path: PathBuf,
+    renamed: bool,
+}
+
+impl Drop for Temp {
+    fn drop(&mut self) {
+        if !self.renamed {
+            let _ = std::fs::remove_file(&self.path);
+        }
+    }
+}
+
+/// How old one of [`replace_file`]'s temps has to be before a later call takes
+/// it as left behind: far longer than any write still in progress takes.
+const STALE_TEMP: std::time::Duration = std::time::Duration::from_secs(10 * 60);
+
+/// Remove the temps [`replace_file`] left beside `path` and never renamed.
+///
+/// Only names it makes for this very file (`.<name>.<uuid>.tmp`), only regular
+/// files, and only once they are [`STALE_TEMP`] old, so a write in progress
+/// keeps its own and nothing else in the directory is touched. Best effort:
+/// what cannot be read or removed is left for the next call.
+async fn sweep_temps(path: &Path) {
+    let (Some(dir), Some(name)) = (path.parent(), path.file_name()) else {
+        return;
+    };
+    let prefix = format!(".{}.", name.to_string_lossy());
+    let Ok(mut entries) = tokio::fs::read_dir(dir).await else {
+        return;
+    };
+    while let Ok(Some(entry)) = entries.next_entry().await {
+        let file_name = entry.file_name();
+        let ours = file_name
+            .to_str()
+            .and_then(|file_name| file_name.strip_prefix(&prefix))
+            .and_then(|rest| rest.strip_suffix(".tmp"))
+            .is_some_and(|id| uuid::Uuid::try_parse(id).is_ok());
+        if !ours {
+            continue;
+        }
+        // Not followed through a link: a file of that name that is not a
+        // regular file is not one this wrote.
+        let stale = entry
+            .metadata()
+            .await
+            .is_ok_and(|meta| meta.is_file() && meta.modified().ok().and_then(|at| at.elapsed().ok()).is_some_and(|age| age > STALE_TEMP));
+        if stale {
+            let _ = tokio::fs::remove_file(entry.path()).await;
+        }
+    }
+}
+
+/// Write `body` into a temp just created, wait for it to land, and give it its
+/// mode.
+///
+/// Takes the handle by value so its descriptor is closed when this returns,
+/// before the rename: a file renamed into place while this process still had
+/// it open for writing could not be run (ETXTBSY).
+async fn fill(mut handle: tokio::fs::File, body: &[u8], mode: Option<u32>) -> std::io::Result<()> {
+    use tokio::io::AsyncWriteExt;
+
     handle.write_all(body).await?;
     // Waits for the write to land: a file renamed into place with it still in
     // flight would be the half-written file this exists to avoid.
@@ -318,16 +388,46 @@ fn notify_url(instance: &InstanceDirs) -> Option<String> {
 mod tests {
     use super::*;
 
-    /// A directory whose writes stall between opening the file they write and
-    /// putting its bytes in: the window a busy disk opens, held open long enough
-    /// for a test to stand in it.
-    static STALLED: std::sync::Mutex<Option<PathBuf>> = std::sync::Mutex::new(None);
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use tokio::sync::Notify;
+
+    /// Directories whose writes stall between creating the file they write and
+    /// putting its bytes in, for how long, and what is told when one does: the
+    /// window a busy disk opens, held open long enough for a test to stand in it.
+    /// Keyed by directory so tests running side by side stall only their own.
+    static STALLED: std::sync::Mutex<Vec<(PathBuf, Duration, Arc<Notify>)>> = std::sync::Mutex::new(Vec::new());
+
+    /// Stall every write into `dir` for `how_long`; the returned [`Notify`] is
+    /// told each time one starts to.
+    fn stall_writes_in(dir: &Path, how_long: Duration) -> Arc<Notify> {
+        let stalling = Arc::new(Notify::new());
+        STALLED.lock().expect("stalled").push((dir.to_path_buf(), how_long, stalling.clone()));
+        stalling
+    }
 
     pub(super) async fn stall(path: &Path) {
-        let stalled = STALLED.lock().expect("stalled").as_deref() == path.parent();
-        if stalled {
-            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        let stalled = STALLED
+            .lock()
+            .expect("stalled")
+            .iter()
+            .find(|(dir, ..)| Some(dir.as_path()) == path.parent())
+            .map(|(_, how_long, stalling)| (*how_long, stalling.clone()));
+        if let Some((how_long, stalling)) = stalled {
+            stalling.notify_one();
+            tokio::time::sleep(how_long).await;
         }
+    }
+
+    /// The names in `dir` that end in `.tmp`.
+    fn temps(dir: &Path) -> Vec<String> {
+        std::fs::read_dir(dir)
+            .expect("read_dir")
+            .filter_map(Result::ok)
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .filter(|name| name.ends_with(".tmp"))
+            .collect()
     }
 
     /// Every session of an instance runs the one script, and every spawn writes
@@ -338,7 +438,6 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_script_rewritten_while_it_runs_is_always_whole() {
         use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-        use std::sync::Arc;
 
         let dir = tempfile::tempdir().expect("tempdir");
         let mut versions = Vec::new();
@@ -350,7 +449,7 @@ mod tests {
         }
         let script = dir.path().join(cli::NAME);
         write_executable(&script, versions[0].as_bytes()).await.expect("first write");
-        *STALLED.lock().expect("stalled") = Some(dir.path().to_path_buf());
+        stall_writes_in(dir.path(), Duration::from_millis(5));
 
         let stop = Arc::new(AtomicBool::new(false));
         let runs = Arc::new(AtomicUsize::new(0));
@@ -358,9 +457,13 @@ mod tests {
             .map(|_| {
                 let (script, stop, runs) = (script.clone(), stop.clone(), runs.clone());
                 // `sh <script>` is what the kernel runs for a `#!/bin/sh`
-                // file. Running it by name could also catch the temp file's
-                // descriptor in a child this process has forked but not yet
-                // exec'd (ETXTBSY): a race of this test's making.
+                // file, and what is read is what this asserts on. Run by name,
+                // it would also meet the window `replace_file` leaves: a child
+                // forked while a temp was open still holds it for writing,
+                // after the rename, until the child execs (ETXTBSY). The
+                // server forks its spawns the same way, so the window is there
+                // too, only far narrower than the in-place write was; here two
+                // threads fork without pause, which would hit it on purpose.
                 std::thread::spawn(move || {
                     let mut wrong = Vec::new();
                     while !stop.load(Ordering::Relaxed) {
@@ -392,11 +495,61 @@ mod tests {
             wrong.len(),
             &wrong[..wrong.len().min(5)]
         );
-        let temp_left = std::fs::read_dir(dir.path())
-            .expect("read_dir")
-            .filter_map(Result::ok)
-            .any(|entry| entry.file_name().to_string_lossy().ends_with(".tmp"));
-        assert!(!temp_left, "every temp was renamed");
+        assert_eq!(temps(dir.path()), Vec::<String>::new(), "every temp was renamed");
+    }
+
+    /// A spawn dropped in the middle of writing the program (its request gone,
+    /// say) takes its temp with it and leaves the program as it was.
+    #[tokio::test]
+    async fn a_write_dropped_halfway_leaves_no_temp_behind() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let script = dir.path().join(cli::NAME);
+        write_executable(&script, b"#!/bin/sh\nexit 1\n").await.expect("first");
+        let stalling = stall_writes_in(dir.path(), Duration::from_secs(60));
+
+        let mut write = Box::pin(write_executable(&script, b"#!/bin/sh\nexit 2\n"));
+        tokio::select! {
+            _ = &mut write => panic!("the write was meant to stall"),
+            () = stalling.notified() => {}
+        }
+        assert_eq!(temps(dir.path()).len(), 1, "the temp is there while the write is in progress");
+        drop(write);
+        assert_eq!(temps(dir.path()), Vec::<String>::new(), "and gone with the write");
+        assert_eq!(std::fs::read(&script).expect("read"), b"#!/bin/sh\nexit 1\n");
+    }
+
+    /// A temp no guard could take away (a spawn dropped while the temp was
+    /// still being created, a server killed) is swept by a later call, even one
+    /// with nothing to write, once it is old enough that no write in progress
+    /// can own it. A young one, and anything not named as this file's temp, is
+    /// left alone.
+    #[tokio::test]
+    async fn stale_temps_of_the_file_are_swept_and_nothing_else_is() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let script = dir.path().join(cli::NAME);
+        write_executable(&script, b"#!/bin/sh\n").await.expect("first");
+
+        let old = STALE_TEMP + Duration::from_secs(60);
+        let made = |name: String, age: Duration| {
+            let file = std::fs::File::create(dir.path().join(&name)).expect("create");
+            file.set_modified(std::time::SystemTime::now() - age).expect("age");
+            name
+        };
+        let stale = made(format!(".{}.{}.tmp", cli::NAME, uuid::Uuid::new_v4()), old);
+        let young = made(format!(".{}.{}.tmp", cli::NAME, uuid::Uuid::new_v4()), Duration::ZERO);
+        let not_ours = [
+            made(format!(".SKILL.md.{}.tmp", uuid::Uuid::new_v4()), old),
+            made(format!(".{}.not-a-uuid.tmp", cli::NAME), old),
+            made(format!("{}.{}.tmp", cli::NAME, uuid::Uuid::new_v4()), old),
+        ];
+
+        write_executable(&script, b"#!/bin/sh\n").await.expect("unchanged");
+        let left = temps(dir.path());
+        assert!(!left.contains(&stale), "{left:?}");
+        assert!(left.contains(&young), "a write in progress keeps its temp: {left:?}");
+        for name in not_ours {
+            assert!(left.contains(&name), "{name} is not this file's temp: {left:?}");
+        }
     }
 
     /// A spawn that finds the program already as this build means it leaves it
@@ -440,12 +593,7 @@ mod tests {
         write_executable(&blocked, b"#!/bin/sh\n")
             .await
             .expect_err("nothing replaces a directory");
-        let names: Vec<String> = std::fs::read_dir(dir.path())
-            .expect("read_dir")
-            .filter_map(Result::ok)
-            .map(|entry| entry.file_name().to_string_lossy().into_owned())
-            .collect();
-        assert_eq!(names, [cli::NAME], "the temp was removed");
+        assert_eq!(temps(dir.path()), Vec::<String>::new(), "the temp was removed");
     }
 
     #[test]
