@@ -58,7 +58,7 @@ use futures_util::stream;
 use gotcha::axum::body::{Body, Bytes};
 use gotcha::axum::http::header::{self, HeaderName, HeaderValue};
 use gotcha::axum::http::{HeaderMap, Method, StatusCode};
-use gotcha::axum::response::Response;
+use gotcha::axum::response::{IntoResponse, Response};
 use gotcha::State;
 use tokio::sync::{mpsc, OwnedSemaphorePermit};
 
@@ -71,7 +71,7 @@ use crate::mcp_io::is_event_stream;
 use super::redact::{redact_bounded, Redactor};
 use super::routes::McpState;
 use super::store::{validate_server_id, McpServer, McpTransport, MAX_HEADER_VALUE};
-use super::token::McpProxyCaller;
+use super::token::{mint_token_with_secret_at, McpProxyCaller, TokenScope, DEFAULT_TOKEN_TTL};
 
 /// Maximum `POST /api/mcp-proxy/{id}` request body size (16 MiB).
 pub const MAX_PROXY_REQUEST_BYTES: usize = 16 * 1024 * 1024;
@@ -173,6 +173,41 @@ pub(crate) async fn proxy_get(
     let timeout = Duration::from_secs(u64::from(server.effective_timeout_secs()));
     let upstream = upstream(&state, &server, permit);
     forward_request(upstream, Method::GET, &headers, None, timeout, ProxyLimits::default()).await
+}
+
+/// `POST /api/mcp-proxy/{id}/token` — the caller's token again, the same
+/// scope with a fresh lifetime, for a bridge whose session outlives one.
+/// Checked as a proxied request is (the guard has verified the token and that
+/// it has not expired), so a revoked session, another generation, an agent the
+/// filter leaves out or a disabled server gets no new token. The token is in
+/// the answer only: it is never logged.
+pub(crate) async fn renew_token(
+    State(state): State<McpState>,
+    caller: McpProxyCaller,
+    ApiPath(id): ApiPath<String>,
+) -> Result<Response, ApiError> {
+    authorize_and_load(&state, &caller, &id)?;
+    let paths = &state.drive.paths;
+    let secret = droppen_notify::notify::store::read_secret(paths)
+        .await
+        .ok_or_else(|| ApiError::internal("no MCP proxy signing secret"))?;
+    let scope = TokenScope {
+        source: caller.source(),
+        session_id: caller.session_id(),
+        agent_id: caller.agent_id(),
+        server_id: caller.server_id(),
+        generation: caller.generation(),
+    };
+    let now = u64::try_from(droppen_base::time::now_ms()).unwrap_or(0);
+    let token = mint_token_with_secret_at(&secret, paths.instance(), scope, now, DEFAULT_TOKEN_TTL)
+        .ok_or_else(|| ApiError::internal("cannot mint an MCP proxy token"))?;
+    let expires_at_ms = now.saturating_add(u64::try_from(DEFAULT_TOKEN_TTL.as_millis()).unwrap_or(u64::MAX));
+    tracing::info!(server_id = %id, session = %caller.session_key(), "mcp proxy: renewed a session's token");
+    let mut response = gotcha::Json(serde_json::json!({ "token": token, "expiresAtMs": expires_at_ms })).into_response();
+    response
+        .headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    Ok(response)
 }
 
 /// How long a session teardown waits: the server's timeout, at most
@@ -1412,6 +1447,69 @@ mod tests {
         assert_eq!(delete_timeout(&server), Duration::from_secs(5));
         server.timeout_secs = Some(2);
         assert_eq!(delete_timeout(&server), Duration::from_secs(2));
+    }
+
+    /// Renewal: the same scope with a fresh lifetime, and no new token where a
+    /// proxied request would be refused (a revoked session, another
+    /// generation, an agent the filter leaves out).
+    #[tokio::test]
+    async fn a_token_is_renewed_with_its_scope_and_refused_where_a_request_would_be() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (_paths, drive) = crate::fake::drive(dir.path());
+        let state = McpState { drive: Arc::clone(&drive) };
+        let secret = droppen_notify::notify::store::secret(&drive.paths).await.expect("secret");
+        let instance = drive.paths.instance().to_string();
+        let create = McpServerUpdate {
+            transport: Some(McpTransport::Http).into(),
+            url: Some("http://127.0.0.1:9/mcp".to_string()).into(),
+            agents: Some(vec!["example-agent".to_string()]).into(),
+            ..Default::default()
+        };
+        let (server, _) = drive.mcp.store().upsert("example-memory", &create).expect("create");
+        let now = u64::try_from(now_ms()).expect("now");
+        let caller = |agent_id: &str, generation: &str| {
+            let scope = TokenScope {
+                source: Source::Acp,
+                session_id: "sess-1",
+                agent_id,
+                server_id: "example-memory",
+                generation,
+            };
+            let token = mint_token_with_secret_at(&secret, &instance, scope, now - 50_000, Duration::from_secs(60)).expect("mint");
+            verify_token_with_secret_at(&secret, &instance, &token, now).expect("verify")
+        };
+        let renew = |caller: McpProxyCaller| renew_token(State(state.clone()), caller, ApiPath("example-memory".to_string()));
+        let code = |result: Result<Response, ApiError>| {
+            let err = result.expect_err("refused");
+            (err.status(), err.body()["error"].as_str().unwrap_or_default().to_string())
+        };
+
+        let old = caller("example-agent", &server.generation);
+        let res = renew(old.clone()).await.expect("renewed");
+        assert_eq!(res.status(), StatusCode::OK);
+        assert_eq!(res.headers().get(header::CACHE_CONTROL).and_then(|v| v.to_str().ok()), Some("no-store"));
+        let body: serde_json::Value = serde_json::from_str(&body_text(res).await).expect("json");
+        let renewed = verify_token_with_secret_at(&secret, &instance, body["token"].as_str().expect("token"), now + 30_000)
+            .expect("the new token verifies after the old one expired");
+        assert_eq!(
+            (renewed.source(), renewed.session_id(), renewed.agent_id(), renewed.server_id(), renewed.generation()),
+            (old.source(), old.session_id(), old.agent_id(), old.server_id(), old.generation()),
+            "the same scope"
+        );
+        assert!(renewed.iat_ms() >= now, "a fresh lifetime");
+        assert_eq!(renewed.exp_ms() - renewed.iat_ms(), u64::try_from(DEFAULT_TOKEN_TTL.as_millis()).expect("ttl"));
+        assert_eq!(body["expiresAtMs"].as_u64(), Some(renewed.exp_ms()));
+
+        assert_eq!(
+            code(renew(caller("example-other-agent", &server.generation)).await),
+            (StatusCode::FORBIDDEN, "mcp_proxy_agent_not_allowed".into())
+        );
+        assert_eq!(
+            code(renew(caller("example-agent", "an-older-generation")).await),
+            (StatusCode::UNAUTHORIZED, "mcp_proxy_token_revoked".into())
+        );
+        drive.mcp.revoke_session(Source::Acp, "sess-1");
+        assert_eq!(code(renew(old).await), (StatusCode::UNAUTHORIZED, "mcp_proxy_token_revoked".into()));
     }
 
     /// The proxy's own refusals: each a stable code, and the generation, the

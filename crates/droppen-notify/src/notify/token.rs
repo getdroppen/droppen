@@ -97,6 +97,17 @@ pub fn verify_scoped(secret: &[u8], prefix: &str, domain: &str, instance: &str, 
     bool::from(offered.as_slice().ct_eq(expected.as_slice())).then_some(session_key)
 }
 
+/// The key inside a token minted by [`mint_scoped`] under `prefix`, read
+/// without checking its MAC: for a holder reading what its own token says
+/// (when it expires), never for deciding what a caller may do.
+pub fn unverified_key(prefix: &str, token: &str) -> Option<String> {
+    let mut parts = token.split('.');
+    if parts.next()? != prefix {
+        return None;
+    }
+    String::from_utf8(B64.decode(parts.next()?).ok()?).ok()
+}
+
 /// The token a session's `rh-notify` is given.
 ///
 /// Opaque on purpose: the session key is inside it rather than passed beside it,
@@ -120,6 +131,14 @@ mod tests {
     use super::*;
 
     const SECRET: &[u8] = b"0123456789abcdef0123456789abcdef";
+
+    #[test]
+    fn a_holder_can_read_its_own_token_key_without_the_secret() {
+        let token = mint_scoped(SECRET, "rhx1", "example:v1", "default", "example-key");
+        assert_eq!(unverified_key("rhx1", &token).as_deref(), Some("example-key"));
+        assert_eq!(unverified_key("rhn1", &token), None, "another prefix");
+        assert_eq!(unverified_key("rhx1", "rhx1.!!!.x"), None);
+    }
 
     #[test]
     fn a_token_round_trips_and_names_its_session() {

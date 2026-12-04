@@ -363,6 +363,7 @@ pub const ROUTES: &[(&str, &str, RouteClass)] = {
         ("POST", "/api/mcp-proxy/{id}", Never),
         ("DELETE", "/api/mcp-proxy/{id}", Never),
         ("GET", "/api/mcp-proxy/{id}", Never),
+        ("POST", "/api/mcp-proxy/{id}/token", Never),
         ("GET", "/api/prefs", Use),
         ("PUT", "/api/prefs", Use),
         ("GET", "/api/push/vapid", Posture),
@@ -1102,6 +1103,7 @@ mod tests {
             ("POST", "/api/mcp-proxy/example-memory"),
             ("DELETE", "/api/mcp-proxy/example-memory"),
             ("GET", "/api/mcp-proxy/example-memory"),
+            ("POST", "/api/mcp-proxy/example-memory/token"),
         ] {
             assert_eq!(refusal(method, path, ADMIN), Some(Refusal::NotFromCloud), "{method} {path}");
             assert_eq!(refusal(method, path, PLAIN), Some(Refusal::NotFromCloud), "{method} {path}");
