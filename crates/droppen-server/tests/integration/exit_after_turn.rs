@@ -44,6 +44,14 @@ if not os.path.exists(os.path.join(root, ".rh-test-root")):
 def p(name):
     return os.path.join(cwd, name)
 
+# The test polls for `child_pid.txt` and parses it the moment it appears, so it
+# is written whole under another name first: opened in place, it would exist
+# empty until the pid was written.
+def write_child_pid(pid):
+    with open(p("child_pid.tmp"), "w", encoding="utf-8") as fp:
+        fp.write(f"{pid}\n")
+    os.replace(p("child_pid.tmp"), p("child_pid.txt"))
+
 if os.path.exists(p("ignore_sigterm")):
     signal.signal(signal.SIGTERM, signal.SIG_IGN)
 
@@ -172,8 +180,7 @@ def process_line(line):
         os.remove(p("emit_child"))
         proc = subprocess.Popen(["sleep", "60"])
         spawned_children.append(proc)
-        with open(p("child_pid.txt"), "w", encoding="utf-8") as fp:
-            fp.write(f"{proc.pid}\n")
+        write_child_pid(proc.pid)
     if os.path.exists(p("emit_secret_child")):
         os.remove(p("emit_secret_child"))
         proc = subprocess.Popen([
@@ -185,8 +192,7 @@ def process_line(line):
             "postgres://alice:hunter2@db.local/app",
         ])
         spawned_children.append(proc)
-        with open(p("child_pid.txt"), "w", encoding="utf-8") as fp:
-            fp.write(f"{proc.pid}\n")
+        write_child_pid(proc.pid)
     # T2: emit an `assistant` speech line on every normal turn so restart replay
     # sees a real Speech event (proving H2 does not clear ScheduleWakeup on it).
     emit({"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": "ok"}]}})
