@@ -39,7 +39,7 @@ use droppen_base::time::now_ms;
 use droppen_http::bridge::PluginCaller;
 use droppen_http::error::{ApiError, Hinted};
 use droppen_http::extract::{ApiJson, ApiPath};
-use droppen_http::identity::{AgentsGrant, AuthIdentity, NotifyGrant};
+use droppen_http::identity::{AgentsGrant, AuthIdentity, McpProxyGrant, NotifyGrant};
 use droppen_http::SendResult;
 use droppen_instance::db::NewAgentAudit;
 
@@ -74,8 +74,9 @@ impl<S: Send + Sync> FromRequestParts<S> for McpCaller {
 
     async fn from_request_parts(parts: &mut Parts, _state: &S) -> Result<Self, Self::Rejection> {
         let identity = parts.extensions.get::<AuthIdentity>().cloned();
-        let has_scoped_grant =
-            parts.extensions.get::<AgentsGrant>().is_some() || parts.extensions.get::<NotifyGrant>().is_some();
+        let has_scoped_grant = parts.extensions.get::<AgentsGrant>().is_some()
+            || parts.extensions.get::<NotifyGrant>().is_some()
+            || parts.extensions.get::<McpProxyGrant>().is_some();
         let has_plugin_caller = parts.extensions.get::<PluginCaller>().is_some();
         let has_scoped_bearer = parts
             .headers
@@ -394,6 +395,7 @@ pub async fn delete_mcp_server(
         .map_err(ApiError::internal)?
         .ok_or_else(|| ApiError::not_found("no such MCP server"))?;
     let _ = state.drive.mcp.refresh_secrets();
+    state.drive.mcp.revoke_server(&id);
     record_mcp_audit(&state.drive, &caller, "mcp_server_delete", &removed);
     Ok(Json(SendResult { accepted: true }))
 }
@@ -480,7 +482,9 @@ pub async fn last_mcp_server_check(
 }
 
 impl McpState {
-    /// Register `/api/mcp-servers*` routes on `router`.
+    /// Register `/api/mcp-servers*` management routes (OpenAPI) and
+    /// `/api/mcp-proxy/{id}` internal loopback proxy routes (plain axum,
+    /// excluded from OpenAPI like `/api/agents/*`) on `router`.
     pub fn routes<S>(router: GotchaRouter<S>) -> GotchaRouter<S>
     where
         S: Clone + Send + Sync + 'static,
@@ -492,13 +496,20 @@ impl McpState {
             .delete("/api/mcp-servers/{id}", delete_mcp_server)
             .post("/api/mcp-servers/{id}/check", check_mcp_server)
             .get("/api/mcp-servers/{id}/check", last_mcp_server_check)
+            .route(
+                "/api/mcp-proxy/{id}",
+                gotcha::post(super::proxy::proxy_post)
+                    .layer(gotcha::axum::extract::DefaultBodyLimit::max(super::proxy::MAX_PROXY_REQUEST_BYTES)),
+            )
+            .delete("/api/mcp-proxy/{id}", super::proxy::proxy_delete)
+            .get("/api/mcp-proxy/{id}", super::proxy::proxy_get)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use droppen_auth::{AgentsCredential, Auth, NotifyCredential};
+    use droppen_auth::{AgentsCredential, Auth, McpProxyCredential, NotifyCredential};
     use droppen_http::config::AuthSettings;
     use droppen_instance::instance::InstanceDirs;
     use droppen_instance::paths::Paths;
@@ -534,6 +545,21 @@ mod tests {
         }
     }
 
+    struct NoMcpProxy;
+    impl McpProxyCredential for NoMcpProxy {
+        fn is_mcp_proxy_request(&self, _: &Method, _: &str) -> bool {
+            false
+        }
+        fn caller<'a>(
+            &'a self,
+            _: &'a Paths,
+            _: &'a str,
+            _: &'a HeaderMap,
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<McpProxyGrant>> + Send + 'a>> {
+            Box::pin(async { None })
+        }
+    }
+
     fn auth(disabled: bool) -> (tempfile::TempDir, Arc<Auth>) {
         let dir = tempfile::tempdir().expect("tempdir");
         let paths = Paths::for_instance(dir.path().to_path_buf(), "unittest");
@@ -545,6 +571,7 @@ mod tests {
             disabled,
             Arc::new(NoNotify),
             Arc::new(NoAgents),
+            Arc::new(NoMcpProxy),
         );
         (dir, auth)
     }

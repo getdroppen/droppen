@@ -160,7 +160,7 @@ use gotcha::axum::response::{IntoResponse, Response};
 
 use droppen_http::config::AuthSettings;
 use droppen_http::error::ApiError;
-use droppen_http::identity::{AgentsGrant, AuthIdentity, NotifyGrant};
+use droppen_http::identity::{AgentsGrant, AuthIdentity, McpProxyGrant, NotifyGrant};
 use droppen_instance::instance::InstanceDirs;
 use droppen_instance::paths::Paths;
 use lockout::{LockoutPolicy, Lockouts};
@@ -263,6 +263,24 @@ pub trait AgentsCredential: Send + Sync {
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<AgentsGrant>> + Send + 'a>>;
 }
 
+/// The capability `/api/mcp-proxy/{id}` (the local loopback proxy for extra
+/// HTTP MCP servers) is called with, checked by [`guard`] only on direct
+/// loopback requests that did not arrive through the cloud bridge.
+pub trait McpProxyCredential: Send + Sync {
+    /// Whether this request targets `/api/mcp-proxy/{id}`.
+    fn is_mcp_proxy_request(&self, method: &Method, path: &str) -> bool;
+
+    /// The `(session, server_id)` proved by `Authorization: Bearer rhm1.*`, as
+    /// an opaque [`McpProxyGrant`], or `None` for any invalid, forged, or
+    /// expired token.
+    fn caller<'a>(
+        &'a self,
+        paths: &'a Paths,
+        instance: &'a str,
+        headers: &'a HeaderMap,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<McpProxyGrant>> + Send + 'a>>;
+}
+
 /// Everything the guard and the `/api/auth/*` routes need.
 ///
 /// Hangs off `droppen_drive::Drive`, like every other registry in this server,
@@ -301,6 +319,8 @@ pub struct Auth {
     notify: Arc<dyn NotifyCredential>,
     /// How [`guard`] checks the loopback agent-bus capability on `/api/agents/*`.
     agents: Arc<dyn AgentsCredential>,
+    /// How [`guard`] checks the loopback MCP proxy capability on `/api/mcp-proxy/{id}`.
+    mcp_proxy: Arc<dyn McpProxyCredential>,
     /// The cloud agent's per-boot loopback credential (hex), see the module docs.
     internal: String,
 }
@@ -328,6 +348,7 @@ impl Auth {
         disabled: bool,
         notify: Arc<dyn NotifyCredential>,
         agents: Arc<dyn AgentsCredential>,
+        mcp_proxy: Arc<dyn McpProxyCredential>,
     ) -> Arc<Self> {
         let mode = match (disabled, settings.enabled()) {
             (true, _) | (_, Some(false)) => Mode::Off,
@@ -350,6 +371,7 @@ impl Auth {
             instance: instance.name().to_string(),
             notify,
             agents,
+            mcp_proxy,
             internal: {
                 use rand::RngCore;
                 let mut bytes = [0u8; 32];
@@ -452,6 +474,22 @@ impl Auth {
             return None;
         }
         self.agents.caller(&self.paths, &self.instance, headers).await
+    }
+
+    async fn mcp_proxy_caller(
+        &self,
+        method: &Method,
+        path: &str,
+        headers: &HeaderMap,
+        peer: Option<std::net::SocketAddr>,
+    ) -> Option<McpProxyGrant> {
+        if !peer.is_some_and(|p| p.ip().is_loopback()) {
+            return None;
+        }
+        if !self.mcp_proxy.is_mcp_proxy_request(method, path) {
+            return None;
+        }
+        self.mcp_proxy.caller(&self.paths, &self.instance, headers).await
     }
 }
 
@@ -672,6 +710,16 @@ pub async fn guard(auth: Arc<Auth>, mut request: Request, next: Next) -> Respons
         None
     };
 
+    // The loopback MCP proxy capability (`rhm1`): accepted only on
+    // `/api/mcp-proxy/{id}` from a direct loopback peer (never over the cloud
+    // bridge), and never interchangeable with `AuthIdentity`, `NotifyGrant`, or
+    // `AgentsGrant`.
+    let mcp_proxy_caller = if !is_bridged {
+        auth.mcp_proxy_caller(&method, &path, request.headers(), peer).await
+    } else {
+        None
+    };
+
     // Extra MCP server configuration (`/api/mcp-servers*`) may configure local
     // stdio commands and holds upstream credentials: scoped session/agent
     // capability tokens (`rhn1`, `rha1`, `rhm1`) are explicitly refused with
@@ -680,6 +728,7 @@ pub async fn guard(auth: Arc<Auth>, mut request: Request, next: Next) -> Respons
     if is_mcp_servers_path(&path) && identity.is_none() && !is_bridged {
         let scoped = auth.notify_caller(request.headers()).await.is_some()
             || auth.agents.caller(&auth.paths, &auth.instance, request.headers()).await.is_some()
+            || auth.mcp_proxy.caller(&auth.paths, &auth.instance, request.headers()).await.is_some()
             || (auth.is_off() && request.headers().bearer().is_some_and(|token| is_scoped_capability_token(&token)));
         if scoped {
             return ApiError::refusal(
@@ -706,13 +755,16 @@ pub async fn guard(auth: Arc<Auth>, mut request: Request, next: Next) -> Respons
     if let Some(found) = agents_caller.clone() {
         request.extensions_mut().insert(found);
     }
+    if let Some(found) = mcp_proxy_caller.clone() {
+        request.extensions_mut().insert(found);
+    }
 
     // Nobody is let through for where they connect from: an identity, the
-    // notify or agent-bus capability on its own routes, the exempt surface —
-    // or nothing at all asked, with authentication switched off. Everyone else
-    // is refused without a word about why; the status route is where a client
-    // learns it.
-    if identity.is_some() || caller.is_some() || agents_caller.is_some() || is_exempt || auth.is_off() {
+    // notify, agent-bus, or MCP-proxy capability on its own routes, the exempt
+    // surface — or nothing at all asked, with authentication switched off.
+    // Everyone else is refused without a word about why; the status route is
+    // where a client learns it.
+    if identity.is_some() || caller.is_some() || agents_caller.is_some() || mcp_proxy_caller.is_some() || is_exempt || auth.is_off() {
         return next.run(request).await.with_guard_headers(&path);
     }
     ApiError::new(StatusCode::UNAUTHORIZED, "unauthorized").into_response().with_guard_headers(&path)
@@ -927,12 +979,37 @@ mod tests {
         }
     }
 
+    struct NoMcpProxy;
+
+    impl McpProxyCredential for NoMcpProxy {
+        fn is_mcp_proxy_request(&self, _method: &Method, _path: &str) -> bool {
+            false
+        }
+
+        fn caller<'a>(
+            &'a self,
+            _paths: &'a Paths,
+            _instance: &'a str,
+            _headers: &'a HeaderMap,
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<McpProxyGrant>> + Send + 'a>> {
+            Box::pin(async { None })
+        }
+    }
+
     /// The subsystem a server with the default settings builds for its
     /// instance `unittest` under `home`, and that instance's paths.
     pub(crate) fn auth_at(home: &Path) -> (Paths, Arc<Auth>) {
         let paths = Paths::for_instance(home.to_path_buf(), "unittest");
         let instance = InstanceDirs::new(&paths.data_dir(), "unittest").expect("instance");
-        let auth = Auth::new(&paths, &instance, &AuthSettings::default(), false, Arc::new(NoNotify), Arc::new(NoAgents));
+        let auth = Auth::new(
+            &paths,
+            &instance,
+            &AuthSettings::default(),
+            false,
+            Arc::new(NoNotify),
+            Arc::new(NoAgents),
+            Arc::new(NoMcpProxy),
+        );
         (paths, auth)
     }
 
@@ -1181,7 +1258,15 @@ mod tests {
             let home = tempfile::tempdir().expect("tempdir");
             let paths = Paths::for_instance(home.path().to_path_buf(), "unittest");
             let instance = InstanceDirs::new(&paths.data_dir(), "unittest").expect("instance");
-            let auth = Auth::new(&paths, &instance, &AuthSettings::default(), false, Arc::new(proves), Arc::new(NoAgents));
+            let auth = Auth::new(
+                &paths,
+                &instance,
+                &AuthSettings::default(),
+                false,
+                Arc::new(proves),
+                Arc::new(NoAgents),
+                Arc::new(NoMcpProxy),
+            );
             let mut router = gotcha::axum::Router::new()
                 .route("/api/notify", gotcha::axum::routing::post(found))
                 .route("/api/settings", gotcha::axum::routing::get(found))
@@ -1249,7 +1334,15 @@ mod tests {
             let home = tempfile::tempdir().expect("tempdir");
             let paths = Paths::for_instance(home.path().to_path_buf(), "unittest");
             let instance = InstanceDirs::new(&paths.data_dir(), "unittest").expect("instance");
-            let auth = Auth::new(&paths, &instance, &AuthSettings::default(), false, Arc::new(NoNotify), Arc::new(proves));
+            let auth = Auth::new(
+                &paths,
+                &instance,
+                &AuthSettings::default(),
+                false,
+                Arc::new(NoNotify),
+                Arc::new(proves),
+                Arc::new(NoMcpProxy),
+            );
             let mut router = gotcha::axum::Router::new()
                 .route("/api/agents", gotcha::axum::routing::get(found))
                 .route("/api/settings", gotcha::axum::routing::get(found))
@@ -1326,6 +1419,23 @@ mod tests {
             }
         }
 
+        struct VerifiedMcpProxy;
+        impl McpProxyCredential for VerifiedMcpProxy {
+            fn is_mcp_proxy_request(&self, method: &Method, path: &str) -> bool {
+                method == Method::POST && path.starts_with("/api/mcp-proxy/")
+            }
+
+            fn caller<'a>(
+                &'a self,
+                _paths: &'a Paths,
+                _instance: &'a str,
+                headers: &'a HeaderMap,
+            ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<McpProxyGrant>> + Send + 'a>> {
+                let matched = headers.bearer().as_deref() == Some("rhm1.valid");
+                Box::pin(async move { matched.then(|| McpProxyGrant::new("proxy")) })
+            }
+        }
+
         async fn call(auth_off: bool, token: Option<&str>, path: &str) -> StatusCode {
             let home = tempfile::tempdir().expect("tempdir");
             let paths = Paths::for_instance(home.path().to_path_buf(), "unittest");
@@ -1337,6 +1447,7 @@ mod tests {
                 auth_off,
                 Arc::new(VerifiedNotify),
                 Arc::new(VerifiedAgents),
+                Arc::new(VerifiedMcpProxy),
             );
             let mut router = gotcha::axum::Router::new()
                 .route("/api/mcp-servers/{id}", gotcha::axum::routing::put(|| async { "ok" }))
@@ -1353,14 +1464,116 @@ mod tests {
 
         assert_eq!(call(false, Some("rhn1.valid"), "/api/mcp-servers/local").await, StatusCode::FORBIDDEN);
         assert_eq!(call(false, Some("rha1.valid"), "/api/mcp-servers/local").await, StatusCode::FORBIDDEN);
+        assert_eq!(call(false, Some("rhm1.valid"), "/api/mcp-servers/local").await, StatusCode::FORBIDDEN);
         assert_eq!(call(false, Some("rha1.forged"), "/api/mcp-servers/local").await, StatusCode::UNAUTHORIZED);
+        assert_eq!(call(false, Some("rhm1.forged"), "/api/mcp-servers/local").await, StatusCode::UNAUTHORIZED);
         assert_eq!(call(false, None, "/api/mcp-servers/local").await, StatusCode::UNAUTHORIZED);
         assert_eq!(call(false, Some("rha1.valid"), "/api/settings").await, StatusCode::UNAUTHORIZED);
+        assert_eq!(call(false, Some("rhm1.valid"), "/api/settings").await, StatusCode::UNAUTHORIZED);
 
-        // Even with auth.enabled = false, scoped session/agent tokens are refused with 403.
+        // Even with auth.enabled = false, scoped session/agent/proxy tokens are refused with 403.
         assert_eq!(call(true, Some("rhn1.valid"), "/api/mcp-servers/local").await, StatusCode::FORBIDDEN);
         assert_eq!(call(true, Some("rha1.valid"), "/api/mcp-servers/local").await, StatusCode::FORBIDDEN);
+        assert_eq!(call(true, Some("rhm1.valid"), "/api/mcp-servers/local").await, StatusCode::FORBIDDEN);
         assert_eq!(call(true, Some("rhm1.any"), "/api/mcp-servers/local").await, StatusCode::FORBIDDEN);
         assert_eq!(call(true, None, "/api/mcp-servers/local").await, StatusCode::OK);
+    }
+
+    /// An MCP proxy capability (`rhm1`) is accepted only on `/api/mcp-proxy/{id}`
+    /// from a direct loopback peer (never over the cloud bridge), stays inside
+    /// [`McpProxyGrant`], and never turns into an [`AuthIdentity`].
+    #[tokio::test]
+    async fn the_mcp_proxy_port_admits_only_direct_loopback_grants_and_never_hands_out_an_identity() {
+        use gotcha::axum::body::Body;
+        use gotcha::axum::extract::ConnectInfo;
+        use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+        use tower_service::Service;
+
+        struct Proves(fn() -> Option<McpProxyGrant>);
+        impl McpProxyCredential for Proves {
+            fn is_mcp_proxy_request(&self, method: &Method, path: &str) -> bool {
+                method == Method::POST && path == "/api/mcp-proxy/example"
+            }
+
+            fn caller<'a>(
+                &'a self,
+                _paths: &'a Paths,
+                _instance: &'a str,
+                _headers: &'a HeaderMap,
+            ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<McpProxyGrant>> + Send + 'a>> {
+                Box::pin(std::future::ready((self.0)()))
+            }
+        }
+
+        async fn found(request: Request) -> String {
+            let extensions = request.extensions();
+            let grant = extensions.get::<McpProxyGrant>();
+            format!(
+                "{} {} {}",
+                grant.is_some(),
+                grant.and_then(|grant| grant.get::<AuthIdentity>()).is_some(),
+                extensions.get::<AuthIdentity>().is_some()
+            )
+        }
+
+        async fn send(proves: Proves, path: &str, peer: Option<SocketAddr>, bridged: bool) -> (StatusCode, String) {
+            let home = tempfile::tempdir().expect("tempdir");
+            let paths = Paths::for_instance(home.path().to_path_buf(), "unittest");
+            let instance = InstanceDirs::new(&paths.data_dir(), "unittest").expect("instance");
+            let auth = Auth::new(
+                &paths,
+                &instance,
+                &AuthSettings::default(),
+                false,
+                Arc::new(NoNotify),
+                Arc::new(NoAgents),
+                Arc::new(proves),
+            );
+            let internal = auth.internal_credential().to_string();
+            let mut router = gotcha::axum::Router::new()
+                .route("/api/mcp-proxy/example", gotcha::axum::routing::post(found))
+                .route("/api/settings", gotcha::axum::routing::get(found))
+                .layer(layer(auth));
+            let mut builder = gotcha::axum::http::Request::builder()
+                .method(if path.starts_with("/api/mcp-proxy") { "POST" } else { "GET" })
+                .uri(path);
+            if bridged {
+                builder = builder
+                    .header(droppen_http::bridge::CREDENTIAL_HEADER, internal)
+                    .header(droppen_http::bridge::DEVICE_HEADER, "dev-1");
+            }
+            let mut request = builder.body(Body::empty()).expect("request");
+            if let Some(peer) = peer {
+                request.extensions_mut().insert(ConnectInfo(peer));
+            }
+            let response = router.call(request).await.expect("infallible");
+            let status = response.status();
+            let body = gotcha::axum::body::to_bytes(response.into_body(), 1 << 16).await.expect("body");
+            (status, String::from_utf8_lossy(&body).into_owned())
+        }
+
+        let planted = || {
+            Some(McpProxyGrant::new(AuthIdentity {
+                username: "proxy".into(),
+                token_sha256: None,
+            }))
+        };
+        let loopback = Some(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 41234));
+        let remote = Some(SocketAddr::new(IpAddr::V4(Ipv4Addr::new(192, 0, 2, 10)), 41234));
+
+        assert_eq!(
+            send(Proves(planted), "/api/mcp-proxy/example", loopback, false).await,
+            (StatusCode::OK, "true true false".to_string()),
+            "direct loopback rhm1 admits /api/mcp-proxy/{{id}} without conferring an AuthIdentity"
+        );
+        assert_eq!(
+            send(Proves(planted), "/api/mcp-proxy/example", loopback, true).await,
+            (StatusCode::OK, "false false true".to_string()),
+            "cloud-bridged requests never receive an McpProxyGrant"
+        );
+        assert_eq!(send(Proves(planted), "/api/mcp-proxy/example", remote, false).await.0, StatusCode::UNAUTHORIZED);
+        assert_eq!(send(Proves(planted), "/api/mcp-proxy/example", None, false).await.0, StatusCode::UNAUTHORIZED);
+        assert_eq!(send(Proves(|| None), "/api/mcp-proxy/example", loopback, false).await.0, StatusCode::UNAUTHORIZED);
+        assert_eq!(send(Proves(planted), "/api/settings", loopback, false).await.0, StatusCode::UNAUTHORIZED);
     }
 }

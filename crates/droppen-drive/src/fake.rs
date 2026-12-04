@@ -90,6 +90,7 @@ fn drive_reading(dir: &Path, reader: FakeReader) -> (Arc<Paths>, Arc<Drive>) {
         false,
         Arc::new(NoNotify),
         Arc::new(NoAgents),
+        Arc::new(NoMcpProxy),
     );
     let mut sources = TranscriptSources::default();
     sources.register(Arc::new(reader));
@@ -187,6 +188,23 @@ impl droppen_auth::AgentsCredential for NoAgents {
         _instance: &'a str,
         _headers: &'a gotcha::axum::http::HeaderMap,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<droppen_http::identity::AgentsGrant>> + Send + 'a>> {
+        Box::pin(std::future::ready(None))
+    }
+}
+
+struct NoMcpProxy;
+
+impl droppen_auth::McpProxyCredential for NoMcpProxy {
+    fn is_mcp_proxy_request(&self, _method: &gotcha::axum::http::Method, _path: &str) -> bool {
+        false
+    }
+
+    fn caller<'a>(
+        &'a self,
+        _paths: &'a Paths,
+        _instance: &'a str,
+        _headers: &'a gotcha::axum::http::HeaderMap,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<droppen_http::identity::McpProxyGrant>> + Send + 'a>> {
         Box::pin(std::future::ready(None))
     }
 }
