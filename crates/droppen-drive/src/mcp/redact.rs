@@ -72,8 +72,9 @@ impl Redactor {
     ///
     /// First [`Self::redact`] over all of it, which is cheap and also catches
     /// a value echoed outside a string (a number); in a JSON document (an
-    /// object or an array) a `[redacted]` that lands outside a string is then
-    /// quoted, so it stays JSON. Then each string literal with an escape in
+    /// object or an array) a `[redacted]` that lands outside a string then
+    /// takes the place of the whole number it was in, quoted, so it stays
+    /// JSON. Then each string literal with an escape in
     /// it, long enough to hold a value, is decoded, redacted and written back
     /// if that changed it. A literal with no escape reads as it decodes, so
     /// the first pass covered it. Every byte that held no value stays as it
@@ -93,7 +94,7 @@ impl Redactor {
                 None => (rest, None),
             };
             if document && outside.contains(REDACTED) {
-                out.push_str(&outside.replace(REDACTED, QUOTED_REDACTED));
+                out.push_str(&quote_redactions(outside));
             } else {
                 out.push_str(outside);
             }
@@ -147,6 +148,30 @@ impl Redactor {
         }
         out
     }
+}
+
+/// `outside`, a stretch of a JSON document between its strings, with each
+/// `[redacted]` in it, and the rest of the number it stood in (a value can be
+/// part of a longer one), replaced by a quoted `"[redacted]"`.
+fn quote_redactions(outside: &str) -> String {
+    let in_number = |c: char| c.is_ascii_digit() || matches!(c, '-' | '+' | '.' | 'e' | 'E');
+    let mut out = String::with_capacity(outside.len() + 2);
+    let mut rest = outside;
+    while let Some(at) = rest.find(REDACTED) {
+        out.push_str(rest[..at].trim_end_matches(in_number));
+        let mut after = &rest[at + REDACTED.len()..];
+        loop {
+            after = after.trim_start_matches(in_number);
+            match after.strip_prefix(REDACTED) {
+                Some(more) => after = more,
+                None => break,
+            }
+        }
+        out.push_str(QUOTED_REDACTED);
+        rest = after;
+    }
+    out.push_str(rest);
+    out
 }
 
 /// Length in bytes of the JSON string literal `text` starts with (its opening
@@ -267,14 +292,23 @@ mod tests {
         assert_eq!(redactor.redact_json(&format!(r#"{{"error":"bad key {dotnet_wire}","more":"#)), r#"{"error":"bad key [redacted]","more":"#);
     }
 
-    /// r3 R3-2: a value echoed as a JSON number is redacted, and the JSON stays
-    /// JSON.
+    /// r3 R3-2 and r4 R4-1: a value echoed as a JSON number is redacted, the
+    /// whole number when the value is only part of it, and the JSON stays JSON.
     #[test]
     fn a_value_echoed_as_a_number_is_redacted_and_the_json_stays_json() {
         let redactor = Redactor::of(["12345678901234567890".to_string()]);
-        let out = redactor.redact_json(r#"{"result":{"echo":12345678901234567890,"n":[1,2]}}"#);
-        assert_eq!(out, r#"{"result":{"echo":"[redacted]","n":[1,2]}}"#);
-        assert!(serde_json::from_str::<serde_json::Value>(&out).is_ok());
+        for (number, case) in [
+            ("12345678901234567890", "whole"),
+            ("123456789012345678901", "a prefix"),
+            ("-9912345678901234567890.5e3", "the middle"),
+            ("1234567890123456789012345678901234567890", "twice"),
+        ] {
+            let out = redactor.redact_json(&format!(r#"{{"result":{{"echo":{number},"n":[1,2]}}}}"#));
+            assert_eq!(out, r#"{"result":{"echo":"[redacted]","n":[1,2]}}"#, "{case}");
+            assert!(serde_json::from_str::<serde_json::Value>(&out).is_ok(), "{case}");
+        }
+        let out = redactor.redact_json("[12345678901234567890,7]");
+        assert_eq!(out, r#"["[redacted]",7]"#);
     }
 
     /// r3 R3-3: of a 16 MiB body of short strings, escaped and not, only the

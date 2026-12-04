@@ -1271,6 +1271,50 @@ mod tests {
         assert!(freed.is_ok(), "the slot comes back when the client goes away, not at the idle timeout");
     }
 
+    /// r4 R4-2: text at the threshold or past it is redacted on a blocking
+    /// thread, not on the runtime's; shorter text where it is.
+    #[tokio::test]
+    async fn long_text_is_redacted_off_the_runtime_thread() {
+        fn thread_of(_: &Redactor, _: &str) -> String {
+            format!("{:?}", std::thread::current().id())
+        }
+        let redactor = Arc::new(Redactor::of(["example-off-aaaaaaaa".to_string()]));
+        let here = format!("{:?}", std::thread::current().id());
+        assert_eq!(redact_off_thread(&redactor, "x".repeat(REDACT_OFF_THREAD_BYTES - 1), thread_of).await, here);
+        assert_ne!(redact_off_thread(&redactor, "x".repeat(REDACT_OFF_THREAD_BYTES), thread_of).await, here);
+    }
+
+    /// r4 R4-2: a JSON body past the threshold, its value escaped, comes back
+    /// redacted through that path.
+    #[tokio::test]
+    async fn a_large_json_body_is_redacted_too() {
+        let (_dir, host) = make_host(vec!["Bearer example-large-aaaaaaaa"]);
+        let stub = spawn_stub(Router::new().route(
+            "/big",
+            any(|| async {
+                let body = format!(r#"{{"pad":"{}","key":"example\u002Dlarge-aaaaaaaa"}}"#, "x".repeat(REDACT_OFF_THREAD_BYTES));
+                (StatusCode::OK, [("content-type", "application/json")], body)
+            }),
+        ))
+        .await;
+        let server = http_server("example-memory", format!("http://{stub}/big"), vec![]);
+        let client = make_http_client();
+        let res = forward_request(
+            up(&client, &server, &host),
+            Method::POST,
+            &HeaderMap::new(),
+            Some(Bytes::from_static(b"{}")),
+            Duration::from_secs(5),
+            ProxyLimits::default(),
+        )
+        .await
+        .expect("answered");
+        let text = body_text(res).await;
+        assert!(text.len() > REDACT_OFF_THREAD_BYTES && !text.contains("aaaaaaaa"), "{}", &text[text.len() - 60..]);
+        let parsed: serde_json::Value = serde_json::from_str(&text).expect("still JSON");
+        assert_eq!(parsed["key"], "[redacted]");
+    }
+
     /// N3: a client that stays connected but stops reading cannot hold its
     /// slot past the stream's max duration.
     #[tokio::test]
