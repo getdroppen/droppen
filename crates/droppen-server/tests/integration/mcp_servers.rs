@@ -123,6 +123,30 @@ async fn crud_patch_never_echoes_credentials_and_writes_secret_free_audit_log() 
         assert_eq!(status, 400, "explicit null {null_patch} must return 400: {err_body}");
     }
 
+    // N3: saving back the masked URL the API showed keeps the saved query
+    // credentials; a mask with no saved value behind it is a 400.
+    let shown = created_http["url"].as_str().expect("url").to_string();
+    let (status, body) =
+        req_with_token(&server, "PUT", "/api/mcp-servers/example-memory", &token, Some(&json!({ "url": shown }))).await;
+    assert_eq!(status, 200, "{body}");
+    let saved_url = || droppen_drive::mcp::store::McpServerStore::of(&server.paths).get("example-memory").expect("server").url;
+    assert_eq!(
+        saved_url(),
+        format!("https://mcp.example.test/v1/mcp?api_key={url_query_secret}&sig={encoded_query_secret}"),
+        "the masked values stand for the saved ones"
+    );
+    let (status, err_body) = req_with_token(
+        &server,
+        "PUT",
+        "/api/mcp-servers/example-memory",
+        &token,
+        Some(&json!({ "url": "https://mcp.example.test/v1/mcp?api_key=[redacted]&token=[redacted]" })),
+    )
+    .await;
+    assert_eq!(status, 400, "{err_body}");
+    assert!(!err_body.contains(url_query_secret), "{err_body}");
+    assert!(saved_url().contains(encoded_query_secret), "a refused PUT saves nothing");
+
     // Patch semantics: toggle enabled without resending headers -> headers survive.
     let (status, body) = req_with_token(
         &server,
@@ -208,14 +232,15 @@ async fn crud_patch_never_echoes_credentials_and_writes_secret_free_audit_log() 
     let (status, _) = req_with_token(&server, "DELETE", "/api/mcp-servers/example-local", &token, None).await;
     assert_eq!(status, 200);
 
-    // Audit log recorded create, update, create, delete, delete — with zero secrets.
+    // Audit log recorded create, update (the masked URL saved back), update,
+    // create, delete, delete — with zero secrets.
     let db = droppen_instance::db::at(server.paths.instance_db());
     let audits = db.list_agent_audit(None, 50);
     let mcp_audits: Vec<_> = audits
         .iter()
         .filter(|entry| entry.action.starts_with("mcp_server_"))
         .collect();
-    assert_eq!(mcp_audits.len(), 5, "expected 5 MCP audit entries: {mcp_audits:?}");
+    assert_eq!(mcp_audits.len(), 6, "expected 6 MCP audit entries: {mcp_audits:?}");
     let actions: Vec<&str> = mcp_audits.iter().map(|e| e.action.as_str()).collect();
     assert!(actions.contains(&"mcp_server_create"), "{actions:?}");
     assert!(actions.contains(&"mcp_server_update"), "{actions:?}");
@@ -442,11 +467,10 @@ async fn check_routes_classify_outcomes_and_redact_reflected_credentials() {
     // Stdio check redacts env secret echoed on stderr.
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
+        // Read by the shell rather than executed, so no ETXTBSY race.
         let script = server.home.join("fail-mcp.sh");
         std::fs::write(&script, "#!/bin/sh\necho \"fatal: bad token $EXAMPLE_STDIO_KEY\" >&2\nexit 1\n")
             .expect("write script");
-        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).expect("chmod");
         let stdio_secret = "example-env-gggggggg";
         let (status, body) = server
             .json(
@@ -454,7 +478,8 @@ async fn check_routes_classify_outcomes_and_redact_reflected_credentials() {
                 "/api/mcp-servers/example-stdio",
                 &json!({
                     "transport": "stdio",
-                    "command": script.to_string_lossy(),
+                    "command": "/bin/sh",
+                    "args": [script.to_string_lossy()],
                     "env": format!("EXAMPLE_STDIO_KEY={stdio_secret}")
                 }),
             )

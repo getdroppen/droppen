@@ -1207,7 +1207,8 @@ export interface paths {
          *     choosing as this server's user. A plain `http://` URL to a host other than
          *     loopback sends the configured headers in cleartext. Every mutation is
          *     recorded in `agent_audit_log` without credentials (retention shared with
-         *     the agent bus audit: 10,000 rows or 30 days).
+         *     the agent bus audit: 10,000 rows or 30 days). A device reaching this over
+         *     the cloud bridge receives `argsCount` without the raw `args`, as from the list.
          */
         put: operations["put_mcp_server"];
         post?: never;
@@ -4577,7 +4578,10 @@ export interface components {
             timeoutSecs?: number | null;
             /** @description Transport (`http` or `stdio`); required when creating a new server, absent leaves it alone. */
             transport?: components["schemas"]["McpTransport"];
-            /** @description Endpoint URL for `http` servers; required when creating an `http` server, absent leaves it alone (`null` returns 400). */
+            /**
+             * @description Endpoint URL for `http` servers; required when creating an `http` server, absent leaves it alone (`null` returns 400).
+             *     A query value sent as the mask `[redacted]` keeps the value saved for that parameter; one with no saved value returns 400.
+             */
             url?: string;
         };
         /**

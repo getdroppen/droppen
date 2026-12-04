@@ -338,7 +338,8 @@ pub async fn list_mcp_servers(
 /// choosing as this server's user. A plain `http://` URL to a host other than
 /// loopback sends the configured headers in cleartext. Every mutation is
 /// recorded in `agent_audit_log` without credentials (retention shared with
-/// the agent bus audit: 10,000 rows or 30 days).
+/// the agent bus audit: 10,000 rows or 30 days). A device reaching this over
+/// the cloud bridge receives `argsCount` without the raw `args`, as from the list.
 #[api(
     id = "put_mcp_server",
     group = "mcp",
@@ -365,7 +366,7 @@ pub async fn put_mcp_server(
     let _ = state.drive.mcp.refresh_secrets();
     let action = if created { "mcp_server_create" } else { "mcp_server_update" };
     record_mcp_audit(&state.drive, &caller, action, &saved);
-    Ok(Json(saved.info()))
+    Ok(Json(if caller.is_cloud() { saved.info_for_use() } else { saved.info() }))
 }
 
 /// Remove an extra MCP server from this instance.
@@ -732,8 +733,16 @@ mod tests {
         assert_eq!(primary_list.servers[0].args.0.as_ref().map(Vec::len), Some(2));
         assert_eq!(primary_list.servers[0].args_count.0, Some(2));
 
-        let cloud_list = list_mcp_servers(State(state), cloud_use).await.expect("cloud list").0;
+        let cloud_list = list_mcp_servers(State(state.clone()), cloud_use.clone()).await.expect("cloud list").0;
         assert_eq!(cloud_list.servers[0].args.0, None, "cloud Use device must not receive raw args");
         assert_eq!(cloud_list.servers[0].args_count.0, Some(2));
+
+        // L-c: nor does a cloud device's own PUT echo them.
+        let cloud_put = put_mcp_server(State(state), cloud_use, ApiPath("example-stdio".into()), ApiJson(body))
+            .await
+            .expect("cloud put ok")
+            .0;
+        assert_eq!(cloud_put.args.0, None, "a PUT over the cloud bridge must not echo raw args");
+        assert_eq!(cloud_put.args_count.0, Some(2));
     }
 }

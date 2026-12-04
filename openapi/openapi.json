@@ -3355,7 +3355,7 @@
             "description": "Transport (`http` or `stdio`); required when creating a new server, absent leaves it alone."
           },
           "url": {
-            "description": "Endpoint URL for `http` servers; required when creating an `http` server, absent leaves it alone (`null` returns 400).",
+            "description": "Endpoint URL for `http` servers; required when creating an `http` server, absent leaves it alone (`null` returns 400).\nA query value sent as the mask `[redacted]` keeps the value saved for that parameter; one with no saved value returns 400.",
             "type": "string"
           }
         },
@@ -10825,7 +10825,7 @@
       },
       "put": {
         "deprecated": false,
-        "description": "Create or patch an extra MCP server for this instance.\n\nHeader values, environment values, and URL query values are write-only and\nnever echoed back (URL query values are masked in responses). Explicit\n`null` on `url`, `headers`, or `env` returns `400`. Configuring `stdio` or\n`http` MCP servers requires a primary user credential (session and agent\ntokens receive `403`). In open mode (`auth.enabled = false`) any\nunauthenticated loopback caller passes, as on `/api/acp/agents`: a local\nprocess can then set up a `stdio` server, which runs a command of its\nchoosing as this server's user. A plain `http://` URL to a host other than\nloopback sends the configured headers in cleartext. Every mutation is\nrecorded in `agent_audit_log` without credentials (retention shared with\nthe agent bus audit: 10,000 rows or 30 days).",
+        "description": "Create or patch an extra MCP server for this instance.\n\nHeader values, environment values, and URL query values are write-only and\nnever echoed back (URL query values are masked in responses). Explicit\n`null` on `url`, `headers`, or `env` returns `400`. Configuring `stdio` or\n`http` MCP servers requires a primary user credential (session and agent\ntokens receive `403`). In open mode (`auth.enabled = false`) any\nunauthenticated loopback caller passes, as on `/api/acp/agents`: a local\nprocess can then set up a `stdio` server, which runs a command of its\nchoosing as this server's user. A plain `http://` URL to a host other than\nloopback sends the configured headers in cleartext. Every mutation is\nrecorded in `agent_audit_log` without credentials (retention shared with\nthe agent bus audit: 10,000 rows or 30 days). A device reaching this over\nthe cloud bridge receives `argsCount` without the raw `args`, as from the list.",
         "operationId": "put_mcp_server",
         "parameters": [
           {

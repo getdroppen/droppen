@@ -90,7 +90,8 @@ impl McpServers {
     /// redaction. On DB read failure, retains the last successfully read set;
     /// on partial parse failure (e.g. a row written by a newer binary), merges
     /// freshly parsed secrets with the cached set so known secrets are never
-    /// silently dropped.
+    /// silently dropped. While such a row remains, the set only grows: a
+    /// deleted server's values stay redacted, which errs toward redacting more.
     pub fn refresh_secrets(&self) -> Vec<String> {
         let mut cache = self
             .last_known_secrets
@@ -156,8 +157,13 @@ mod tests {
         let seeded = svc.secrets();
         assert!(seeded.iter().any(|s| s.contains(secret)), "initial secrets loaded: {seeded:?}");
 
-        // Overwrite the DB file with garbage so reads fail: cache must retain the secret!
-        std::fs::write(paths.instance_db(), b"not-a-sqlite-db").expect("corrupt db");
+        // Make the read itself fail, on the very connection the store reads
+        // through (garbage written under an open connection still reads, and a
+        // file that will not open is set aside for an empty one).
+        let db = droppen_instance::db::at(paths.instance_db());
+        db.write(|tx| tx.execute_batch("ALTER TABLE mcp_servers RENAME TO mcp_servers_aside"))
+            .expect("move the table away");
+        assert!(svc.store().try_all_secrets().is_err(), "the read must really fail");
         let fallback = svc.secrets();
         assert!(
             fallback.iter().any(|s| s.contains(secret)),

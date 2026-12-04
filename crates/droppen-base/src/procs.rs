@@ -410,6 +410,12 @@ pub fn signal_group(pid: u32, signal: libc::c_int) {
     }
 }
 
+/// Kill process group `pid` at once (`SIGKILL`), for a caller that cannot wait:
+/// a guard dropped with what it guards.
+pub fn kill_group(pid: u32) {
+    signal_group(pid, libc::SIGKILL);
+}
+
 /// Whether any process in process group `pid` is still alive (`kill(-pid, 0)`).
 pub fn group_alive(pid: u32) -> bool {
     let group = pid as libc::pid_t;

@@ -4,7 +4,7 @@
 //! serialized through a process-wide mutex around the read-modify-write cycle
 //! and committed atomically through `droppen_instance::db`.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::path::PathBuf;
 
@@ -514,6 +514,7 @@ pub struct McpServerUpdate {
     #[serde(default, skip_serializing_if = "Optional::is_none")]
     pub agents: Optional<Vec<String>>,
     /// Endpoint URL for `http` servers; required when creating an `http` server, absent leaves it alone (`null` returns 400).
+    /// A query value sent as the mask `[redacted]` keeps the value saved for that parameter; one with no saved value returns 400.
     #[serde(
         default,
         deserialize_with = "deserialize_non_null_optional",
@@ -694,7 +695,7 @@ pub fn validate_server_id(id: &str) -> Result<(), String> {
 /// Note: private/loopback hosts are permitted so self-hosted and local MCP
 /// servers work (only primary credentials / `Posture` may configure or check
 /// them). Plain `http://` to a non-loopback host transmits `Authorization`
-/// headers in cleartext; the Web UI warns users accordingly.
+/// headers in cleartext; a warning about that is planned for the settings UI.
 pub fn validate_url(raw: &str) -> Result<String, String> {
     let url = raw.trim();
     if url.is_empty() {
@@ -756,8 +757,8 @@ pub fn mask_url_query(raw: &str) -> String {
         .split('&')
         .filter(|seg| !seg.is_empty())
         .map(|seg| match seg.split_once('=') {
-            Some((key, _)) if !key.is_empty() => format!("{key}=[redacted]"),
-            _ => "[redacted]".to_string(),
+            Some((key, _)) if !key.is_empty() => format!("{key}={MASKED_QUERY_VALUE}"),
+            _ => MASKED_QUERY_VALUE.to_string(),
         })
         .collect();
     if masked.is_empty() {
@@ -765,6 +766,74 @@ pub fn mask_url_query(raw: &str) -> String {
     } else {
         format!("{base}?{}", masked.join("&"))
     }
+}
+
+/// What [`mask_url_query`] shows in place of a query value.
+const MASKED_QUERY_VALUE: &str = "[redacted]";
+
+fn is_masked_query_value(value: &str) -> bool {
+    value == MASKED_QUERY_VALUE || value.eq_ignore_ascii_case("%5Bredacted%5D")
+}
+
+/// `raw` with each query value [`mask_url_query`] masked put back from
+/// `stored`, so a client that saves the URL it was shown keeps the
+/// credential rather than replacing it with the mask. A masked `name=` takes
+/// the saved value of the same occurrence of `name`; a masked bare token, the
+/// saved bare token in the same position. A mask with no saved value to stand
+/// for is refused: the client cannot have seen one.
+fn unmask_url_query(raw: &str, stored: &str) -> Result<String, String> {
+    let raw = raw.trim();
+    let (main, fragment) = match raw.split_once('#') {
+        Some((main, fragment)) => (main, Some(fragment)),
+        None => (raw, None),
+    };
+    let Some((before, query)) = main.split_once('?') else {
+        return Ok(raw.to_string());
+    };
+    let masked_name = |segment: &str| match segment.split_once('=') {
+        Some((name, value)) if !name.is_empty() && is_masked_query_value(value) => Some(name.to_string()),
+        _ => None,
+    };
+    let masked_bare = |segment: &str| is_masked_query_value(segment);
+    if !query.split('&').any(|segment| masked_name(segment).is_some() || masked_bare(segment)) {
+        return Ok(raw.to_string());
+    }
+
+    // The saved values, split the way `mask_url_query` split them.
+    let mut saved_named: HashMap<&str, Vec<&str>> = HashMap::new();
+    let mut saved_bare: Vec<&str> = Vec::new();
+    let parsed = reqwest::Url::parse(stored.trim()).ok();
+    let saved_query = parsed.as_ref().and_then(reqwest::Url::query).unwrap_or_default();
+    for segment in saved_query.split('&').filter(|segment| !segment.is_empty()) {
+        match segment.split_once('=') {
+            Some((name, value)) if !name.is_empty() => saved_named.entry(name).or_default().push(value),
+            _ => saved_bare.push(segment),
+        }
+    }
+    let missing = || "the URL has a masked query value ([redacted]) with no saved value to keep; enter the value itself".to_string();
+    let mut named_seen: HashMap<String, usize> = HashMap::new();
+    let mut bare_seen = 0;
+    let mut segments = Vec::new();
+    for segment in query.split('&') {
+        if let Some(name) = masked_name(segment) {
+            let seen = named_seen.entry(name.clone()).or_default();
+            let value = saved_named.get(name.as_str()).and_then(|values| values.get(*seen)).ok_or_else(missing)?;
+            *seen += 1;
+            segments.push(format!("{name}={value}"));
+        } else if masked_bare(segment) {
+            let saved = saved_bare.get(bare_seen).ok_or_else(missing)?;
+            bare_seen += 1;
+            segments.push((*saved).to_string());
+        } else {
+            segments.push(segment.to_string());
+        }
+    }
+    let mut url = format!("{before}?{}", segments.join("&"));
+    if let Some(fragment) = fragment {
+        url.push('#');
+        url.push_str(fragment);
+    }
+    Ok(url)
 }
 
 /// Extract URL query parameter values of at least [`MIN_QUERY_SECRET_LEN`]
@@ -1051,7 +1120,8 @@ impl McpServerStore {
         match next.transport {
             McpTransport::Http => {
                 if let Some(url) = patch.url.as_deref() {
-                    next.url = validate_url(url).map_err(StoreError::Invalid)?;
+                    let url = unmask_url_query(url, &next.url).map_err(StoreError::Invalid)?;
+                    next.url = validate_url(&url).map_err(StoreError::Invalid)?;
                 }
                 if let Some(headers) = patch.headers.0.as_deref() {
                     next.headers = validate_headers(headers).map_err(StoreError::Invalid)?;
@@ -1468,6 +1538,59 @@ mod tests {
         );
 
         assert!(store.list().is_empty(), "rejected writes persist nothing");
+    }
+
+    /// N3: the URL a client was shown, saved back as is, keeps the saved query
+    /// credentials; a mask with nothing saved behind it is refused.
+    #[test]
+    fn a_masked_query_value_saved_back_keeps_the_saved_value() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = store_at(dir.path(), "default");
+        let original = "https://mcp.example.test/mcp?api_key=example-q-11111111&v=2&api_key=example-q-22222222&example-bare-33333333";
+        store.upsert("example-http", &http_create(original, vec![])).expect("create");
+        let shown = store.get("example-http").expect("server").info().url.0.expect("url");
+        assert_eq!(
+            shown,
+            "https://mcp.example.test/mcp?api_key=[redacted]&v=[redacted]&api_key=[redacted]&[redacted]"
+        );
+
+        let update = |url: &str| McpServerUpdate {
+            url: Some(url.to_string()).into(),
+            ..Default::default()
+        };
+        store.upsert("example-http", &update(&shown)).expect("save the shown URL");
+        assert_eq!(store.get("example-http").expect("server").url, original, "every saved value kept, in order");
+
+        // Encoded masks count too, and a value typed in replaces its mask.
+        store
+            .upsert(
+                "example-http",
+                &update("https://mcp.example.test/mcp?api_key=%5Bredacted%5D&v=3&api_key=example-q-44444444&%5bredacted%5d#top"),
+            )
+            .expect("partial edit");
+        assert_eq!(
+            store.get("example-http").expect("server").url,
+            "https://mcp.example.test/mcp?api_key=example-q-11111111&v=3&api_key=example-q-44444444&example-bare-33333333#top"
+        );
+
+        // A mask for a parameter, occurrence or bare token that has no saved
+        // value is a 400 and saves nothing.
+        for url in [
+            "https://mcp.example.test/mcp?token=[redacted]",
+            "https://mcp.example.test/mcp?api_key=[redacted]&api_key=[redacted]&api_key=[redacted]",
+            "https://mcp.example.test/mcp?[redacted]&[redacted]",
+        ] {
+            let error = store.upsert("example-http", &update(url)).expect_err(url);
+            assert!(matches!(&error, StoreError::Invalid(message) if message.contains("[redacted]")), "{url}: {error:?}");
+        }
+        assert_eq!(store.get("example-http").expect("server").url.matches("example-q-").count(), 2, "unchanged");
+
+        // A new server has nothing saved for a mask to stand for.
+        let error = store
+            .upsert("example-new", &http_create("https://mcp.example.test/mcp?api_key=[redacted]", vec![]))
+            .expect_err("no saved value");
+        assert!(matches!(error, StoreError::Invalid(_)), "{error:?}");
+        assert!(store.get("example-new").is_none());
     }
 
     #[test]

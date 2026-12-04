@@ -661,6 +661,9 @@ async fn check_stdio(
         }
     };
     let child_pid = child.id();
+    // Declared after `child`, so dropped before it: a check its caller gave up
+    // on ends mid-await, and `kill_on_drop` reaches only the group's leader.
+    let mut group = GroupGuard(child_pid);
 
     let mut stdin = child.stdin.take().expect("piped stdin");
     let stdout = child.stdout.take().expect("piped stdout");
@@ -715,6 +718,7 @@ async fn check_stdio(
     if let Some(pid) = child_pid {
         droppen_base::procs::stop_group(pid, STDIO_STOP_GRACE).await;
     }
+    group.0 = None;
     let _ = child.kill().await;
     let _ = tokio::time::timeout(Duration::from_secs(2), child.wait()).await;
 
@@ -743,6 +747,18 @@ async fn check_stdio(
     }
 }
 
+/// Kills a check's process group if the check ends before stopping it itself.
+struct GroupGuard(Option<u32>);
+
+impl Drop for GroupGuard {
+    fn drop(&mut self) {
+        #[cfg(unix)]
+        if let Some(pid) = self.0.take() {
+            droppen_base::procs::kill_group(pid);
+        }
+    }
+}
+
 /// The redacted tail of a stdio server's stderr, bounded while it streams.
 ///
 /// Nothing is dropped before it is redacted, so a cut never leaves a readable
@@ -751,7 +767,10 @@ async fn check_stdio(
 /// stays raw until its newline. No stored secret spans a newline (header
 /// values, env values and URLs are single-line), and neither does a `sk-…`
 /// key the pattern layer catches, so each is redacted whole. A single line
-/// longer than [`STDERR_REDACT_WINDOW`] is settled at its last whitespace.
+/// longer than [`STDERR_REDACT_WINDOW`] is settled at its last whitespace; a
+/// run that long with no whitespace in it is left out whole, the rest of it up
+/// to its next whitespace or newline included, and [`LONG_RUN_OMITTED`] said
+/// in its place, so no piece of a value in it is kept.
 struct StderrTail {
     redact: Arc<dyn Fn(&str) -> String + Send + Sync>,
     /// Redacted text, trimmed to [`MAX_STDERR_BYTES`] after each settle.
@@ -760,7 +779,12 @@ struct StderrTail {
     pending: Vec<u8>,
     /// Index of the last newline in `pending`, if any.
     last_newline: Option<usize>,
+    /// Dropping the rest of a run too long to keep, up to its next whitespace.
+    skipping: bool,
 }
+
+/// What a stderr tail says in place of a run with no whitespace too long to keep.
+const LONG_RUN_OMITTED: &str = "[long line omitted]";
 
 impl StderrTail {
     fn new(redact: Arc<dyn Fn(&str) -> String + Send + Sync>) -> Self {
@@ -769,10 +793,22 @@ impl StderrTail {
             settled: String::new(),
             pending: Vec::new(),
             last_newline: None,
+            skipping: false,
         }
     }
 
     fn push(&mut self, bytes: &[u8]) {
+        let bytes = if self.skipping {
+            match bytes.iter().position(u8::is_ascii_whitespace) {
+                Some(at) => {
+                    self.skipping = false;
+                    &bytes[at..]
+                }
+                None => return,
+            }
+        } else {
+            bytes
+        };
         if let Some(newline) = bytes.iter().rposition(|&b| b == b'\n') {
             self.last_newline = Some(self.pending.len() + newline);
         }
@@ -782,11 +818,17 @@ impl StderrTail {
         }
         let split = match self.last_newline {
             Some(newline) => newline + 1,
-            None if self.pending.len() > STDERR_REDACT_WINDOW => self
-                .pending
-                .iter()
-                .rposition(u8::is_ascii_whitespace)
-                .map_or_else(|| complete_utf8_len(&self.pending), |space| space + 1),
+            None if self.pending.len() > STDERR_REDACT_WINDOW => match self.pending.iter().rposition(u8::is_ascii_whitespace) {
+                Some(space) => space + 1,
+                None => {
+                    // Cut anywhere, a value in it would leave a piece behind.
+                    self.pending.clear();
+                    self.settled.push_str(LONG_RUN_OMITTED);
+                    self.settled = trim_tail_utf8(&self.settled, MAX_STDERR_BYTES);
+                    self.skipping = true;
+                    return;
+                }
+            },
             None => return,
         };
         self.last_newline = None;
@@ -800,15 +842,6 @@ impl StderrTail {
         let last = std::mem::take(&mut self.pending);
         self.settled.push_str(&(self.redact)(&String::from_utf8_lossy(&last)));
         trim_tail_utf8(&self.settled, MAX_STDERR_BYTES).trim().to_string()
-    }
-}
-
-/// Length of the longest prefix of `bytes` that does not end inside a
-/// multi-byte UTF-8 character.
-fn complete_utf8_len(bytes: &[u8]) -> usize {
-    match std::str::from_utf8(bytes) {
-        Err(error) if error.error_len().is_none() => error.valid_up_to(),
-        _ => bytes.len(),
     }
 }
 
@@ -1061,8 +1094,6 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn stdio_check_runs_handshake_and_redacts_stderr_secrets_on_failure() {
-        use std::os::unix::fs::PermissionsExt;
-
         let dir = tempfile::tempdir().expect("tempdir");
         let ok_script = dir.path().join("fake-mcp-ok.sh");
         std::fs::write(
@@ -1082,7 +1113,6 @@ done
 "#,
         )
         .expect("write ok script");
-        std::fs::set_permissions(&ok_script, std::fs::Permissions::from_mode(0o755)).expect("chmod");
 
         let client = reqwest::Client::new();
         let ok_server = McpServer {
@@ -1093,8 +1123,8 @@ done
             agents: vec![],
             url: String::new(),
             headers: vec![],
-            command: ok_script.to_string_lossy().into_owned(),
-            args: vec![],
+            command: "/bin/sh".into(),
+            args: vec![ok_script.to_string_lossy().into_owned()],
             env: vec![EnvVar {
                 key: "EXAMPLE_TOKEN".into(),
                 value: "example-std-cccccccc".into(),
@@ -1121,9 +1151,8 @@ done
             "#!/bin/sh\necho \"auth failed for $EXAMPLE_TOKEN\" >&2\nexit 1\n",
         )
         .expect("write fail script");
-        std::fs::set_permissions(&fail_script, std::fs::Permissions::from_mode(0o755)).expect("chmod");
         let fail_server = McpServer {
-            command: fail_script.to_string_lossy().into_owned(),
+            args: vec![fail_script.to_string_lossy().into_owned()],
             ..ok_server
         };
         let secrets = fail_server.secret_values();
@@ -1342,25 +1371,45 @@ done
             assert!(!shows_piece_of(&out, &unknown[7..], 10), "chunk={chunk}: {out}");
         }
 
-        // Multi-byte characters split across reads survive intact, even in a
-        // line with no whitespace that overflows the window.
+        // A run with no whitespace at all that outgrows the window, a key
+        // across the point where it does or after it: the run is left out
+        // whole, the rest of it too, and what follows its newline is kept.
+        for chunk in [1usize, 7, 1024] {
+            for lead in [STDERR_REDACT_WINDOW - 10, STDERR_REDACT_WINDOW - 30, STDERR_REDACT_WINDOW + 50] {
+                let mut tail = StderrTail::new(redactor(&[secret]));
+                let line = format!("{}{secret}{unknown}{}\n{}", "b".repeat(lead), "c".repeat(9000), "y".repeat(300));
+                for piece in line.as_bytes().chunks(chunk) {
+                    tail.push(piece);
+                }
+                let out = tail.finish();
+                let case = format!("chunk={chunk} lead={lead}");
+                assert!(!shows_piece_of(&out, secret, 10), "{case}: {out}");
+                assert!(!shows_piece_of(&out, &unknown[7..], 10), "{case}: {out}");
+                assert!(out.contains(LONG_RUN_OMITTED), "{case}: says what it left out");
+                assert!(out.ends_with(&"y".repeat(300)), "{case}: the next line is kept");
+            }
+        }
+
+        // Multi-byte characters split across reads survive intact in a long
+        // line that is settled at its whitespace.
         let mut tail = StderrTail::new(redactor(&[]));
-        let text = "é".repeat(20_000);
+        let text = format!("{} ", "é".repeat(99)).repeat(200);
         for piece in text.as_bytes().chunks(1023) {
             tail.push(piece);
         }
         let out = tail.finish();
         assert!(!out.contains('\u{fffd}'), "no replacement characters from split reads");
-        assert!(out.chars().all(|c| c == 'é'));
+        assert!(out.chars().all(|c| c == 'é' || c == ' '));
     }
 
-    /// A stdio server at `script` (made executable) with one env secret.
+    /// A stdio server running `script` with `/bin/sh`, with one env secret.
+    /// The script is read by the shell, not executed: executing a file just
+    /// written can fail with ETXTBSY while another test's fork still holds a
+    /// copy of its write descriptor.
     #[cfg(unix)]
     fn stdio_server(dir: &std::path::Path, name: &str, script: &str, secret: &str, timeout_secs: u32) -> McpServer {
-        use std::os::unix::fs::PermissionsExt;
         let path = dir.join(name);
         std::fs::write(&path, script).expect("write script");
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).expect("chmod");
         McpServer {
             id: "example-stdio".into(),
             name: "example-stdio".into(),
@@ -1369,8 +1418,8 @@ done
             agents: vec![],
             url: String::new(),
             headers: vec![],
-            command: path.to_string_lossy().into_owned(),
-            args: vec![],
+            command: "/bin/sh".into(),
+            args: vec![path.to_string_lossy().into_owned()],
             env: vec![EnvVar {
                 key: "EXAMPLE_TOKEN".into(),
                 value: secret.into(),
@@ -1465,5 +1514,49 @@ done
             unsafe { libc::kill(grandchild_pid as libc::pid_t, libc::SIGKILL) };
         }
         assert!(!alive, "grandchild pid {grandchild_pid} must be terminated with its process group");
+    }
+
+    /// N2: the caller drops a running check (its request went away): the
+    /// whole process group goes with it, grandchild included.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_cancelled_stdio_check_kills_the_whole_process_group() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let pid_file = dir.path().join("grandchild.pid");
+        let server = stdio_server(
+            dir.path(),
+            "hang-grandchild.sh",
+            &format!("#!/bin/sh\nsleep 60 &\necho $! > \"{}\"\nsleep 60\n", pid_file.display()),
+            "example-cancel-aaaaaaaa",
+            30,
+        );
+        let client = reqwest::Client::new();
+        // Boxed so that dropping it drops the check itself, not a pin to it.
+        let mut check = Box::pin(check_server(&client, &server, |t| t.to_string()));
+        let grandchild_pid: i32 = loop {
+            tokio::select! {
+                res = &mut check => panic!("the check must still be running: {res:?}"),
+                () = tokio::time::sleep(Duration::from_millis(25)) => {}
+            }
+            if let Some(pid) = std::fs::read_to_string(&pid_file).ok().and_then(|pid| pid.trim().parse().ok()) {
+                break pid;
+            }
+        };
+        drop(check);
+
+        let mut alive = true;
+        for _ in 0..40 {
+            // SAFETY: signal 0 probes whether the grandchild pid still exists.
+            if unsafe { libc::kill(grandchild_pid as libc::pid_t, 0) } != 0 {
+                alive = false;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        if alive {
+            // SAFETY: the pid this test's own script wrote.
+            unsafe { libc::kill(grandchild_pid as libc::pid_t, libc::SIGKILL) };
+        }
+        assert!(!alive, "grandchild pid {grandchild_pid} must die when the check is dropped");
     }
 }
