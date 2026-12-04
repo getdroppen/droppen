@@ -23,6 +23,9 @@
  * Qualified or not: in a file that names the crate, `Client::new()` and the
  * like count unqualified, and so do the names its `use` declarations give
  * (`use reqwest::Client as Http`, nested braces, `*`) and its `type` aliases.
+ * A path may also start at a module the file imports from the crate
+ * (`use reqwest::blocking;` then `blocking::get`) or at the crate under
+ * another name (`use reqwest as r;`).
  *
  * {@link OUTBOUND} gives each listed file its exact number of clients that
  * take a proxy: one more is a problem (list it, with why, or keep it off the
@@ -35,10 +38,14 @@
  *   client counts once, where it is built, so such a function (OUTBOUND's
  *   `no_redirect_client`) is for what its listing says, never for a loopback
  *   address;
- * - a crate reached under another name (a re-export, a macro).
- * And what it reports that is fine: a builder whose chain goes on in a later
- * statement (`let b = …builder(); b.no_proxy()…`; chain it in one
- * expression), and such a call spelled out inside a string.
+ * - a crate reached through a re-export or a macro.
+ * And what it reports that is fine:
+ * - a builder whose chain goes on in a later statement (`let b =
+ *   …builder(); b.no_proxy()…`; chain it in one expression), or holds a
+ *   character literal such as `')'`, which can end the chain early;
+ * - such a call spelled out inside a string;
+ * - in a file that names ureq, the file's own `Agent` or `Config`
+ *   (`Config::default()`), counted as ureq's.
  *
  *   node scripts/check-http-clients.mjs        (pnpm check:http-clients)
  */
@@ -116,18 +123,32 @@ function withoutUses(code) {
 }
 
 /**
- * The names a file has for `lib`'s types and functions: `{types, functions}`,
- * each a map from the name in the file to the crate's own. In a file that
- * names the crate, its types count under their own names; the `use`
- * declarations of the crate (`uses`, any nesting) add their aliases and
- * functions, and `type X = crate::…::Client;` its aliases.
+ * The names a file has for `lib`'s crate, modules, types and functions:
+ * - `crates`: the crate's own name and those `use crate as X` gives;
+ * - `modules`: the crate's modules its `use` declarations bring in
+ *   (`use reqwest::blocking;`, `{self as b}`), for a path that starts there;
+ * - `types` and `functions`: maps from the name in the file to the crate's
+ *   own. In a file that names the crate, its types count under their own
+ *   names; the `use` declarations of the crate (`uses`, any nesting) add
+ *   their aliases and functions, and `type X = crate::…::Client;` its aliases.
  */
 function namesFor(lib, code, uses) {
+  const crates = new Set([lib.crate]);
+  const modules = new Set();
   const types = new Map();
   const functions = new Map();
   const typeNames = [...new Set([...Object.keys(lib.builders), ...Object.keys(lib.asItComes)])];
   if (new RegExp(`\\b${lib.crate}\\b`).test(code)) for (const name of typeNames) types.set(name, name);
-  for (const path of uses.filter((p) => new RegExp(`^(?:::)?${lib.crate}::`).test(p))) {
+  for (const path of uses) {
+    const alias = path.match(new RegExp(`^(?:::)?${lib.crate}\\s+as\\s+(\\w+)$`));
+    if (alias) crates.add(alias[1]);
+  }
+  for (const m of code.matchAll(new RegExp(`\\bextern\\s+crate\\s+${lib.crate}\\s+as\\s+(\\w+)\\s*;`, "g"))) crates.add(m[1]);
+  for (const path of uses.filter((p) => new RegExp(`^(?:::)?(?:${either([...crates])})::`).test(p))) {
+    for (const m of path.matchAll(/(?<=::|\{|,)\s*([a-z_][a-z0-9_]*)(?:\s+as\s+(\w+))?\s*(?=[,}]|$)/g)) {
+      if (!lib.functions.includes(m[1]) && m[1] !== "self") modules.add(m[2] ?? m[1]);
+    }
+    for (const m of path.matchAll(/\b([a-z_][a-z0-9_]*)::\{[^{}]*?\bself\b(?:\s+as\s+(\w+))?/g)) modules.add(m[2] ?? m[1]);
     for (const m of path.matchAll(new RegExp(`\\b(${either(typeNames)})\\s+as\\s+(\\w+)`, "g"))) types.set(m[2], m[1]);
     for (const m of path.matchAll(new RegExp(`\\b(${either(lib.functions)})\\b(?:\\s+as\\s+(\\w+))?\\s*(?=[,}]|$)`, "g"))) {
       functions.set(m[2] ?? m[1], m[1]);
@@ -136,7 +157,7 @@ function namesFor(lib, code, uses) {
   }
   const typeAlias = new RegExp(`\\btype\\s+(\\w+)\\s*=\\s*(?:::)?${lib.crate}::(?:[a-z_]+::)?(${either(typeNames)})\\s*;`, "g");
   for (const m of code.matchAll(typeAlias)) types.set(m[1], m[2]);
-  return { types, functions };
+  return { crates, modules, types, functions };
 }
 
 /**
@@ -177,7 +198,10 @@ export function clientsIn(src) {
     found.push({ at, line: code.slice(0, at).split("\n").length, made, noProxy, off: lib.off.text });
   };
   for (const lib of LIBRARIES) {
-    const { types, functions } = namesFor(lib, code, uses);
+    const { crates, modules, types, functions } = namesFor(lib, code, uses);
+    // A path from the crate (any name it goes by, one module deep) or from a module imported from it.
+    const fromModule = modules.size ? `|(?<![\\w:])(?:${either([...modules])})::` : "";
+    const path = `(?:(?<!\\w)(?:${either([...crates])})::(?:[a-z_]+::)?${fromModule})`;
     const kind = (type, method) =>
       lib.builders[type]?.includes(method) ? "builder" : lib.asItComes[type]?.includes(method) ? "asItComes" : null;
     const typeMatch = (m, type, method) => {
@@ -185,13 +209,13 @@ export function clientsIn(src) {
       if (how) add(m.index, lib, `${lib.crate}::${type}::${method}`, how === "builder" ? m.index + m[0].length : null);
     };
     const typeNames = [...new Set([...Object.keys(lib.builders), ...Object.keys(lib.asItComes)])];
-    const qualified = new RegExp(`\\b${lib.crate}::(?:[a-z_]+::)?(${either(typeNames)})::(\\w+)\\b${NO_ARGUMENTS}`, "g");
+    const qualified = new RegExp(`${path}(${either(typeNames)})::(\\w+)\\b${NO_ARGUMENTS}`, "g");
     for (const m of rest.matchAll(qualified)) typeMatch(m, m[1], m[2]);
     if (types.size) {
       const bare = new RegExp(`(?<![\\w:])(${either([...types.keys()])})::(\\w+)\\b${NO_ARGUMENTS}`, "g");
       for (const m of rest.matchAll(bare)) typeMatch(m, types.get(m[1]), m[2]);
     }
-    for (const m of rest.matchAll(new RegExp(`\\b${lib.crate}::(?:[a-z_]+::)?(${either(lib.functions)})\\b(?!\\s*::)`, "g"))) {
+    for (const m of rest.matchAll(new RegExp(`${path}(${either(lib.functions)})\\b(?!\\s*::)`, "g"))) {
       add(m.index, lib, `${lib.crate}::${m[1]}`, null);
     }
     if (functions.size) {

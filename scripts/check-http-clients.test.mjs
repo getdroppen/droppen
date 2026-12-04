@@ -111,6 +111,23 @@ describe("reqwest clients in a file", () => {
     ]);
     assert.deepEqual(made("use reqwest::get;\nlet a = get(url).await?;"), [["reqwest::get", false]]);
   });
+
+  test("paths from a module imported from the crate, or from the crate renamed", () => {
+    assert.deepEqual(made("use reqwest::blocking;\nlet a = blocking::Client::new();\nlet b = blocking::get(url)?;"), [
+      ["reqwest::Client::new", false],
+      ["reqwest::get", false],
+    ]);
+    assert.deepEqual(made("use reqwest::blocking::{self as b, Client};\nlet a = b::Client::builder().no_proxy().build();"), [
+      ["reqwest::Client::builder", true],
+    ]);
+    assert.deepEqual(made("use reqwest as r;\nlet a = r::Client::new();\nlet b = r::blocking::get(url)?;"), [
+      ["reqwest::Client::new", false],
+      ["reqwest::get", false],
+    ]);
+    assert.deepEqual(made("extern crate reqwest as r;\nlet a = r::Client::builder().no_proxy().build();"), [["reqwest::Client::builder", true]]);
+    // a module of another crate is not the crate's, in a file that names it all the same
+    assert.deepEqual(made("use droppen_client::session;\nfn f(h: &reqwest::Client) {}\nlet a = session::Client::new();"), []);
+  });
 });
 
 describe("ureq agents in a file", () => {
@@ -148,6 +165,13 @@ describe("ureq agents in a file", () => {
     // `Agent::config_builder()` unqualified counts in a file that names ureq, not in one that does not
     assert.deepEqual(made("use ureq::Agent;\nlet a = Agent::config_builder().proxy(None).build();"), [["ureq::Agent::config_builder", true]]);
     assert.deepEqual(made("let a = Agent::config_builder().build(); let r = x.with_default_agent();"), []);
+  });
+
+  test("a path from `use ureq::config;`", () => {
+    assert.deepEqual(made("use ureq::config;\nlet a = config::Config::builder().build();\nlet b = config::Config::builder().proxy(None).build();"), [
+      ["ureq::Config::builder", false],
+      ["ureq::Config::builder", true],
+    ]);
   });
 });
 
