@@ -256,9 +256,9 @@ impl Conn {
     /// servers and `extra`, the instance's own. An agent that will not open the
     /// session with `extra` is asked again, at most twice, so a failing extra
     /// server never costs the session; [`Opened::dropped`] says which it runs
-    /// without. A refusal that names some of them (quoted, or as "MCP server
-    /// <id>") leaves those out, then all; any other is tried again as it was
-    /// once, then without any. A try with `extra` has `try_timeout`; one that
+    /// without. A refusal that names some of them (quoted, or as
+    /// `MCP server <id>`) leaves those out, then all; any other is tried again
+    /// as it was once, then without any. A try with `extra` has `try_timeout`; one that
     /// runs out of it is [`OPEN_TIMED_OUT`], and no other is made on this
     /// connection: the agent may still be on it, and its process is the
     /// caller's to replace.
