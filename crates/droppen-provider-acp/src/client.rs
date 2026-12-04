@@ -195,16 +195,16 @@ pub(super) struct FsGuard {
 /// Paths no file request reaches, whatever they lead to.
 const NEVER: [&str; 2] = ["/dev", "/proc"];
 
-/// How long a look at the files in the state directories holds for a file
-/// with more than one name that was not among them: one that came after the
-/// look, linked to from elsewhere, is seen by the next.
-const STATE_FILES_FRESH: Duration = Duration::from_secs(10);
+/// How much older than a look at the state directories a file must have
+/// changed for the look to be sure to have seen it: the slack for a
+/// filesystem that keeps times to the second.
+const STATE_FILES_SLACK: Duration = Duration::from_secs(2);
 
 /// The device and inode of every regular file in some state directories,
-/// the uploads aside, as of `at`.
+/// the uploads aside, as of the look that began `at`, by the wall clock.
 #[derive(Debug, Default)]
 struct StateFiles {
-    at: Option<std::time::Instant>,
+    at: Option<std::time::SystemTime>,
     files: HashSet<(u64, u64)>,
 }
 
@@ -223,23 +223,31 @@ impl FsGuard {
         }
     }
 
-    /// Whether the file with device and inode `id` is one in the state
-    /// directories, the uploads aside: they are looked through once, and
-    /// again, at most every [`STATE_FILES_FRESH`], for one not found.
-    fn in_state(&self, id: (u64, u64)) -> bool {
+    /// Whether the file `meta` describes is one in the state directories,
+    /// the uploads aside. They are looked through once, and again for a file
+    /// not found that changed since the last look began (its `ctime`): a new
+    /// state file, or a new link to one, which gives its inode a new `ctime`.
+    /// One unchanged since is not among them (a package manager's links made
+    /// long ago, which costs no look).
+    fn in_state(&self, meta: &std::fs::Metadata) -> bool {
         if self.denied.is_empty() {
             return false;
         }
+        let id = (meta.dev(), meta.ino());
         let mut seen = state_files().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         let seen = seen.entry(self.denied.clone()).or_default();
         if seen.files.contains(&id) {
             return true;
         }
-        if seen.at.is_some_and(|at| at.elapsed() < STATE_FILES_FRESH) {
+        let changed = u64::try_from(meta.ctime())
+            .ok()
+            .and_then(|secs| std::time::UNIX_EPOCH.checked_add(Duration::new(secs, u32::try_from(meta.ctime_nsec()).unwrap_or(0))));
+        let seen_since = |at: std::time::SystemTime| changed.is_none_or(|changed| changed + STATE_FILES_SLACK < at);
+        if seen.at.is_some_and(seen_since) {
             return false;
         }
         *seen = StateFiles {
-            at: Some(std::time::Instant::now()),
+            at: Some(std::time::SystemTime::now()),
             files: self.state_files(),
         };
         seen.files.contains(&id)
@@ -278,7 +286,7 @@ impl FsGuard {
         if !meta.is_file() {
             return Err(Error::new(INVALID_PARAMS, format!("refusing {}: not a regular file", asked.display())));
         }
-        if meta.nlink() > 1 && self.in_state((meta.dev(), meta.ino())) {
+        if meta.nlink() > 1 && self.in_state(meta) {
             return Err(Error::new(
                 INVALID_PARAMS,
                 format!("refusing {}: it is a file of Droppen's own state directory", asked.display()),
@@ -1010,6 +1018,42 @@ mod tests {
         std::fs::write(work.join("mine.txt"), "mine").unwrap();
         std::fs::hard_link(work.join("mine.txt"), work.join("also-mine.txt")).unwrap();
         assert_eq!(read(&client, &work.join("also-mine.txt")).await.expect("its own")["content"], "mine");
+    }
+
+    /// r4 R4-1, R4-2: a state file made after the state directories were
+    /// looked through, reached by a hard link made then too, is refused at
+    /// once, read or written: the link changed the file since the look.
+    #[tokio::test]
+    async fn a_state_file_made_after_the_look_is_refused_through_a_new_link_at_once() {
+        let home = tempfile::tempdir().unwrap();
+        let paths = droppen_instance::paths::Paths::for_instance(home.path().to_path_buf(), "default");
+        let work = home.path().join("work");
+        for dir in [paths.instance_dir().join("agent"), paths.config_dir(), work.clone()] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        let client = Client::new(work.clone(), droppen_base::process_env::clean_env_bare(), FsGuard::of(&paths));
+        let read = |path: PathBuf| {
+            let client = client.clone();
+            async move { client.handle("fs/read_text_file", json!({"sessionId": "s", "path": path})).await }
+        };
+        // A file of the session's own with two names: the directories are
+        // looked through for it, and it is none of theirs.
+        std::fs::write(work.join("mine.txt"), "mine").unwrap();
+        std::fs::hard_link(work.join("mine.txt"), work.join("also-mine.txt")).unwrap();
+        assert_eq!(read(work.join("also-mine.txt")).await.expect("its own")["content"], "mine");
+
+        let key = paths.instance_dir().join("agent").join("new-key.json");
+        std::fs::write(&key, "example-key-ffffffff").unwrap();
+        std::fs::hard_link(&key, work.join("new-key.json")).unwrap();
+        let refused = read(work.join("new-key.json")).await.expect_err("refused");
+        assert_eq!(refused.code, INVALID_PARAMS);
+        assert!(!refused.message.contains("ffffffff"));
+        let refused = client
+            .handle("fs/write_text_file", json!({"sessionId": "s", "path": work.join("new-key.json"), "content": "x"}))
+            .await
+            .expect_err("refused");
+        assert_eq!(refused.code, INVALID_PARAMS);
+        assert_eq!(std::fs::read_to_string(&key).unwrap(), "example-key-ffffffff");
     }
 
     /// r1 H1: a file is judged where its descriptor says it is, which is
