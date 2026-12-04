@@ -39,6 +39,8 @@ export interface TranscriptWindow {
   /** Newest total reported by any accepted feed message. */
   totalItems: number;
   hasMoreBefore: boolean;
+  /** Whether newer items exist after `endIndex` (set when the tail is trimmed or jumped away from). */
+  hasMoreAfter?: boolean;
   /**
    * The resume marker: the server's fingerprint of `[0, endIndex - K)`. `null`
    * when the server sent none, which only costs the next reconnect a snapshot.
@@ -49,6 +51,14 @@ export interface TranscriptWindow {
    * window was trimmed, or replaced from before its start by a delta.
    */
   startFp: string | null;
+}
+
+/** Whether newer items exist past the loaded window's `endIndex`. */
+export function windowHasMoreAfter(
+  window: Pick<TranscriptWindow, "endIndex" | "totalItems" | "hasMoreAfter"> | null | undefined,
+): boolean {
+  if (!window) return false;
+  return window.hasMoreAfter ?? window.endIndex < window.totalItems;
 }
 
 /**
@@ -105,14 +115,16 @@ export function transcriptWindowOf(frame: Record<string, unknown>): TranscriptWi
     number(frame.omittedItems) ??
     Math.max(0, (totalItems ?? items.length) - items.length);
   const endIndex = number(frame.endIndex) ?? startIndex + items.length;
+  const resolvedTotal = totalItems ?? endIndex;
   return {
     sig: frame.sig,
     items,
     startIndex,
     endIndex,
-    totalItems: totalItems ?? endIndex,
+    totalItems: resolvedTotal,
     hasMoreBefore:
       typeof frame.hasMoreBefore === "boolean" ? frame.hasMoreBefore : startIndex > 0,
+    hasMoreAfter: endIndex < resolvedTotal,
     ...resumeMarksOf(frame),
   };
 }
@@ -236,14 +248,74 @@ export function prependHistoryPage(
     return current;
   }
 
+  const totalItems = Math.max(current.totalItems, page.totalItems);
   return {
     sig: current.sig,
     items: [...page.items, ...current.items],
     startIndex: page.startIndex,
     endIndex: current.endIndex,
-    totalItems: Math.max(current.totalItems, page.totalItems),
+    totalItems,
     hasMoreBefore: page.hasMoreBefore,
+    hasMoreAfter: current.endIndex < totalItems,
     prefixFp: current.prefixFp,
+    startFp: stringOrNull(page.startFp),
+  };
+}
+
+/**
+ * Append a newer page to the end of a detached window (`endIndex < totalItems`).
+ *
+ * Accepts a page that starts at or before `current.endIndex` and extends past
+ * it, slicing off any overlapping prefix. Works identically against current
+ * servers (supporting `from`) and older servers that return a fixed page
+ * ending at `before`.
+ */
+export function appendHistoryPage(
+  current: TranscriptWindow,
+  page: TranscriptHistoryPage,
+): TranscriptWindow {
+  if (
+    !isValidRange(page) ||
+    page.startIndex > current.endIndex ||
+    page.endIndex <= current.endIndex
+  ) {
+    return current;
+  }
+  const offset = current.endIndex - page.startIndex;
+  const extra = offset === 0 ? page.items : page.items.slice(offset);
+  const totalItems = Math.max(current.totalItems, page.totalItems);
+  return {
+    sig: page.sig || current.sig,
+    items: [...current.items, ...extra],
+    startIndex: current.startIndex,
+    endIndex: page.endIndex,
+    totalItems,
+    hasMoreBefore: current.hasMoreBefore,
+    hasMoreAfter: page.endIndex < totalItems,
+    prefixFp: null,
+    startFp: current.startFp,
+  };
+}
+
+/**
+ * Replace the loaded window with a bounded history slice fetched for an
+ * out-of-window jump (e.g. search hit or first-unread target).
+ */
+export function replaceWindowFromHistory(
+  current: TranscriptWindow,
+  page: TranscriptHistoryPage,
+): TranscriptWindow {
+  if (!isValidRange(page)) return current;
+  const totalItems = Math.max(current.totalItems, page.totalItems);
+  return {
+    sig: page.sig || current.sig,
+    items: page.items,
+    startIndex: page.startIndex,
+    endIndex: page.endIndex,
+    totalItems,
+    hasMoreBefore: page.hasMoreBefore,
+    hasMoreAfter: page.endIndex < totalItems,
+    prefixFp: null,
     startFp: stringOrNull(page.startFp),
   };
 }
@@ -297,6 +369,7 @@ export function applyTranscriptDelta(
       endIndex: delta.endIndex,
       totalItems: delta.totalItems,
       hasMoreBefore: delta.fromIndex > 0,
+      hasMoreAfter: delta.endIndex < delta.totalItems,
       prefixFp: delta.prefixFp,
       startFp: null,
     };
@@ -314,6 +387,7 @@ export function applyTranscriptDelta(
     items,
     endIndex: delta.endIndex,
     totalItems: delta.totalItems,
+    hasMoreAfter: delta.endIndex < delta.totalItems,
     prefixFp: delta.prefixFp,
   };
 }
@@ -330,28 +404,32 @@ export function applyTranscriptDelta(
  * above trims, so the window walks from 200 towards the session's full length
  * and keeps going.
  *
- * 800 is picked to be far more than a viewport and far less than a session.
- * The tightest row this renders is about 20px, so 800 of them is ~16,000px of
- * content: seven screens on a 4K display, thirty on a phone. The reader
- * following the tail can therefore never scroll far enough to reach the cut
- * before the next trim, which is the requirement — a trim must be invisible.
- * It is also four times `SESSION_PAGE_SIZE`, the page the server considers a
- * reasonable amount of transcript to hand over at once, and ten times
- * `SUBTASK_LOOKBACK`, so the live-work scan behind the floating panel still
- * sees every item it has ever looked at.
+ * 600 is picked to be far more than a viewport and far less than a long session.
+ * The tightest row this renders is about 20px, so 600 of them is ~12,000px of
+ * content (5+ screens on a 4K display, 20+ on a phone) while keeping the steady-
+ * state DOM around ~4.5–5K nodes so session switches and mounts stay well within
+ * frame and TBT budgets. Combined with `LIVE_WINDOW_SLACK = 200`, the window
+ * peaks at 800 items and trims bidirectionally back to 600 (head trim on live
+ * streaming or downward paging, tail trim on upward history paging), and stays
+ * well above `SUBTASK_LOOKBACK` so the live-work scan sees every active item.
  */
-export const LIVE_WINDOW_CAP = 800;
+export const LIVE_WINDOW_CAP = 600;
 
 /**
  * How far past the cap a window may grow before it is trimmed back to it.
  *
- * Hysteresis, so that trimming is a thing that happens once per page of
- * arrivals rather than once per delta: a delta can be a single streamed line,
- * and re-slicing an 800-element array on each one would be its own steady
- * burn. One `SESSION_PAGE_SIZE` of slack means at most 1000 items are ever in
- * the DOM and at most one array copy per 200 that arrive.
+ * Hysteresis, so that trimming happens once every 200 items rather than on
+ * every delta or scroll step: at most 800 items are ever mounted in the DOM,
+ * trimming back to 600 once exceeded.
  */
 export const LIVE_WINDOW_SLACK = 200;
+
+/** Client-side commit granularity per scroll-up / scroll-down pagination step. */
+export const WINDOW_PAGE_SIZE = 100;
+
+/** Context items loaded before and after an out-of-window jump target (`[target-200, target+400]`). */
+export const JUMP_WINDOW_BEFORE = 200;
+export const JUMP_WINDOW_AFTER = 400;
 
 /**
  * Drop the oldest items from a window that has outgrown {@link LIVE_WINDOW_CAP}.
@@ -396,9 +474,30 @@ export function trimLiveWindow(current: TranscriptWindow): TranscriptWindow {
     // Always true, since something was dropped — written as the derivation
     // rather than as `true` so it cannot drift from what the field means.
     hasMoreBefore: startIndex > 0,
+    hasMoreAfter: current.endIndex < current.totalItems,
     // Nobody told the client the fingerprint at the cut; "load earlier" proves
     // its page with the resume marker instead (`historyQueryFor`).
     startFp: null,
+  };
+}
+
+/**
+ * Drop the newest items from a window that has outgrown the bidirectional cap
+ * while paging upward through older history.
+ *
+ * Keeps the oldest {@link LIVE_WINDOW_CAP} items so the reader's position near
+ * the top stays undisturbed, marks `hasMoreAfter = true`, and clears `prefixFp`
+ * because the window no longer reaches the live tail.
+ */
+export function trimWindowTail(current: TranscriptWindow): TranscriptWindow {
+  if (current.items.length <= LIVE_WINDOW_CAP + LIVE_WINDOW_SLACK) return current;
+  const endIndex = current.startIndex + LIVE_WINDOW_CAP;
+  return {
+    ...current,
+    items: current.items.slice(0, LIVE_WINDOW_CAP),
+    endIndex,
+    hasMoreAfter: endIndex < current.totalItems,
+    prefixFp: null,
   };
 }
 

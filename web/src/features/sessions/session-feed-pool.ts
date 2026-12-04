@@ -1,15 +1,24 @@
 import type { components } from "../../api/schema.js";
 import {
+  appendHistoryPage,
   applyStateFrame,
   applyTranscriptDelta,
   historyQueryFor,
+  JUMP_WINDOW_AFTER,
+  JUMP_WINDOW_BEFORE,
+  LIVE_WINDOW_CAP,
+  LIVE_WINDOW_SLACK,
   prependHistoryPage,
+  replaceWindowFromHistory,
   resumeMarksOf,
   resumeQuery,
   resyncMessage,
   transcriptDeltaOf,
   transcriptWindowOf,
   trimLiveWindow,
+  trimWindowTail,
+  WINDOW_PAGE_SIZE,
+  windowHasMoreAfter,
   type SessionStateFields,
   type TranscriptHistoryPage,
   type TranscriptWindow,
@@ -54,7 +63,7 @@ type Detail = components["schemas"]["SessionDetail"];
 
 /** Client-side session state fed over the websocket. */
 export type FeedState = Omit<Detail, "itemsChanged" | "reset"> &
-  Pick<TranscriptWindow, "prefixFp" | "startFp"> & {
+  Pick<TranscriptWindow, "prefixFp" | "startFp" | "hasMoreAfter"> & {
     /**
      * The state half is the machine's offline copy's, not the machine's own:
      * drawn from the copy before the machine has said anything
@@ -125,11 +134,31 @@ export interface FeedView {
   data: FeedState | null;
   connection: FeedConnection;
   isLoadingEarlier: boolean;
+  /** Whether a newer history page is currently being fetched while scrolled above the tail. */
+  isLoadingLater: boolean;
   /** Whether a socket resync has been requested and not yet answered. */
   isResyncing: boolean;
   historyError: string | null;
+  laterHistoryError: string | null;
   /** What the feed is waiting for while `data` is `null`; always `null` once there is a window. */
   opening: FeedOpening | null;
+}
+
+/** Live ref or on-demand reader for an unpinned viewer's visible row index. */
+export type AnchorSource = { readonly current: number | null } | (() => number | null);
+
+/** Last scroll position saved by a view before unmounting, restored when switching back. */
+export interface SavedScroll {
+  scrollTop: number;
+  stickToBottom: boolean;
+  startIndex: number;
+  endIndex: number;
+  /** Visible row anchor captured before leaving so restore survives tail growth or head trims. */
+  anchor?: {
+    kind: "item" | "group";
+    index: number;
+    offsetTop: number;
+  } | null;
 }
 
 /** Whether two openings say the same: a `progress` frame repeats itself with the same numbers. */
@@ -330,6 +359,7 @@ export function snapshotOf(m: Record<string, unknown> & Partial<FeedState>): Fee
   const startIndex =
     m.startIndex ?? m.omittedItems ?? Math.max(0, (m.totalItems ?? items.length) - items.length);
   const endIndex = m.endIndex ?? startIndex + items.length;
+  const resolvedTotal = m.totalItems ?? endIndex;
   return {
     sig: m.sig,
     summary: m.summary!,
@@ -353,8 +383,9 @@ export function snapshotOf(m: Record<string, unknown> & Partial<FeedState>): Fee
     items,
     startIndex,
     endIndex,
-    totalItems: m.totalItems ?? endIndex,
+    totalItems: resolvedTotal,
     hasMoreBefore: m.hasMoreBefore ?? startIndex > 0,
+    hasMoreAfter: endIndex < resolvedTotal,
     omittedItems: startIndex,
     ...resumeMarksOf(m),
     // One the offline copy served (`lib/transport/offline.ts`) says so.
@@ -400,12 +431,15 @@ export class SessionFeed {
     data: null,
     connection: "live",
     isLoadingEarlier: false,
+    isLoadingLater: false,
     isResyncing: false,
     historyError: null,
+    laterHistoryError: null,
     opening: null,
   };
   private readonly listeners = new Set<() => void>();
   private readonly viewers = new Set<PinSource>();
+  private readonly anchorSources = new Map<PinSource, AnchorSource>();
   private readonly historyTimeoutMs: number;
   private readonly resyncTimeoutMs: number;
   private run: Run | null = null;
@@ -413,6 +447,14 @@ export class SessionFeed {
   private epoch = 0;
   private idleTimer: ReturnType<typeof setTimeout> | undefined;
   private resyncTimer: ReturnType<typeof setTimeout> | undefined;
+  /** Leftover older items from a 200-item server history page, committed in 100-item client steps. */
+  private earlierBuffer: TranscriptHistoryPage | null = null;
+  /** Leftover newer items from a 200-item server forward history page, committed in 100-item client steps. */
+  private laterBuffer: TranscriptHistoryPage | null = null;
+  /** True when a resync was requested after catching up to the live tail so `reset` splices cleanly. */
+  private tailCatchupResync = false;
+  /** Last scroll position saved when a view unmounted, so switching sessions restores it. */
+  private savedScroll: SavedScroll | null = null;
 
   /** The shared socket refused this feed for want of room: use a socket of its own. */
   private ownSocket = false;
@@ -480,8 +522,10 @@ export class SessionFeed {
       merged.data === this.view.data &&
       merged.connection === this.view.connection &&
       merged.isLoadingEarlier === this.view.isLoadingEarlier &&
+      merged.isLoadingLater === this.view.isLoadingLater &&
       merged.isResyncing === this.view.isResyncing &&
       merged.historyError === this.view.historyError &&
+      merged.laterHistoryError === this.view.laterHistoryError &&
       merged.opening === this.view.opening
     ) {
       return;
@@ -505,8 +549,22 @@ export class SessionFeed {
     clearTimeout(this.saveTimer);
     this.saveTimer = undefined;
     const data = this.view.data;
-    // The copy itself, read back, is not news; nor is a window torn down.
-    if (data && this.view.connection !== "cached") this.deps.persist?.save(this.key, persistable(data));
+    // The copy itself, read back, is not news; nor is a window torn down or
+    // detached from the live tail (reading older history must not overwrite
+    // the device's cold-start tail copy).
+    if (data && this.view.connection !== "cached" && !windowHasMoreAfter(data)) {
+      this.deps.persist?.save(this.key, persistable(data));
+    }
+  }
+
+  /** Record the scroll position of a view before switching away. */
+  saveScroll(scroll: SavedScroll | null): void {
+    this.savedScroll = scroll;
+  }
+
+  /** Read the saved scroll position when returning to a cached feed. */
+  getSavedScroll(): SavedScroll | null {
+    return this.savedScroll;
   }
 
   /** `setState`'s updater form, over the window. The updater runs exactly once. */
@@ -530,16 +588,34 @@ export class SessionFeed {
    * showing it, yes — the next view starts at the bottom.
    */
   private mayTrim(): boolean {
-    if (this.view.isLoadingEarlier) return false;
+    if (this.view.isLoadingEarlier || this.view.isLoadingLater) return false;
     for (const viewer of this.viewers) if (viewer.current === false) return false;
     return true;
+  }
+
+  /**
+   * Lowest visible row index among unpinned viewers (or `null` when unknown),
+   * queried on demand ONLY right before a >800 trim so normal scrolling pays
+   * zero layout reads.
+   */
+  private readingAnchorIndex(): number | null {
+    let lowest: number | null = null;
+    for (const viewer of this.viewers) {
+      if (viewer.current !== false) continue;
+      const src = this.anchorSources.get(viewer);
+      const idx = typeof src === "function" ? src() : (src?.current ?? null);
+      if (idx === null) return null;
+      if (lowest === null || idx < lowest) lowest = idx;
+    }
+    return lowest;
   }
 
   // ------------------------------------------------------------ lifecycle
 
   /** A view starts showing this feed; `pinned` is its follow-the-tail flag. */
-  attach(pinned: PinSource): void {
+  attach(pinned: PinSource, anchorSource?: AnchorSource): void {
     this.viewers.add(pinned);
+    if (anchorSource) this.anchorSources.set(pinned, anchorSource);
     clearTimeout(this.idleTimer);
     this.idleTimer = undefined;
     this.start();
@@ -561,6 +637,7 @@ export class SessionFeed {
   /** That view stops; `idleMs` later the socket follows, if nobody came back. */
   detach(pinned: PinSource, idleMs: number): void {
     this.viewers.delete(pinned);
+    this.anchorSources.delete(pinned);
     if (this.viewers.size > 0) return;
     // The window as the reader left it, rather than a save that would now be
     // skipped because nobody is reading.
@@ -578,12 +655,16 @@ export class SessionFeed {
     clearTimeout(this.resyncTimer);
     this.resyncTimer = undefined;
     this.abortHistory(HISTORY_CANCELLED);
+    this.earlierBuffer = null;
+    this.laterBuffer = null;
+    this.tailCatchupResync = false;
     const run = this.run;
     if (!run) {
-      if (this.loadingEarlier || this.view.isResyncing) {
+      if (this.loadingEarlier || this.loadingLater || this.view.isResyncing) {
         this.historyGeneration++;
         this.loadingEarlier = false;
-        this.patch({ isLoadingEarlier: false, isResyncing: false });
+        this.loadingLater = false;
+        this.patch({ isLoadingEarlier: false, isLoadingLater: false, isResyncing: false });
       }
       return;
     }
@@ -601,8 +682,9 @@ export class SessionFeed {
     this.epoch++;
     this.historyGeneration++;
     this.loadingEarlier = false;
+    this.loadingLater = false;
     // Nothing is being waited for with no socket; the next attach says what it waits on.
-    this.patch({ isLoadingEarlier: false, isResyncing: false, opening: null });
+    this.patch({ isLoadingEarlier: false, isLoadingLater: false, isResyncing: false, opening: null });
   }
 
   /**
@@ -615,8 +697,17 @@ export class SessionFeed {
     this.stop();
     this.epoch++;
     this.historyGeneration++;
+    this.savedScroll = null;
     this.drafts.clear();
-    this.patch({ data: null, connection: "live", historyError: null, isLoadingEarlier: false, isResyncing: false });
+    this.patch({
+      data: null,
+      connection: "live",
+      historyError: null,
+      laterHistoryError: null,
+      isLoadingEarlier: false,
+      isLoadingLater: false,
+      isResyncing: false,
+    });
     if (this.viewers.size > 0) this.start();
   }
 
@@ -828,8 +919,9 @@ export class SessionFeed {
   /** One frame off the socket. */
   private frame(run: Run, m: Record<string, unknown> & Partial<FeedState>): void {
     if (m.type === "snapshot") {
-      const snapshot = snapshotOf(m);
-      if (!snapshot) return;
+      const rawSnapshot = snapshotOf(m);
+      if (!rawSnapshot) return;
+      const snapshot = updateFeedWindow(rawSnapshot, trimLiveWindow(rawSnapshot));
       // A reconnect snapshot has no verifiable lineage for pages loaded
       // before its tail, so replace the window instead of mixing versions.
       // (A reconnect the server could resume is answered with a delta.)
@@ -837,11 +929,14 @@ export class SessionFeed {
       this.resyncTimer = undefined;
       run.resyncPending = false;
       run.resyncNeedsReset = false;
+      this.earlierBuffer = null;
+      this.laterBuffer = null;
+      this.tailCatchupResync = false;
       // The session answered, so whatever the last few frames said is spent.
       run.closedFrames = 0;
       run.retrying = false;
       // A window, so nothing is waited for any more (`patch` clears `opening`).
-      this.patch({ data: snapshot, historyError: null, connection: "live", isResyncing: false });
+      this.patch({ data: snapshot, historyError: null, laterHistoryError: null, connection: "live", isResyncing: false });
     } else if (m.type === "reset") {
       clearTimeout(this.resyncTimer);
       this.resyncTimer = undefined;
@@ -849,8 +944,43 @@ export class SessionFeed {
       run.resyncNeedsReset = false;
       const window = transcriptWindowOf(m);
       const prev = this.view.data;
-      const nextData = prev && window ? updateFeedWindow(prev, window) : prev;
-      this.patch({ data: nextData, historyError: null, isResyncing: false });
+      const catchup = this.tailCatchupResync;
+      this.tailCatchupResync = false;
+      this.earlierBuffer = null;
+      this.laterBuffer = null;
+      let nextData = prev;
+      if (prev && window) {
+        if (
+          catchup &&
+          window.startIndex >= prev.startIndex &&
+          window.startIndex <= prev.endIndex
+        ) {
+          // Splice the fresh tail (and its `prefixFp`) onto the caught-up window
+          // so scroll position above the tail stays undisturbed.
+          const keep = window.startIndex - prev.startIndex;
+          const totalItems = Math.max(prev.totalItems, window.totalItems);
+          const spliced: TranscriptWindow = {
+            sig: window.sig || prev.sig,
+            items: [...prev.items.slice(0, keep), ...window.items],
+            startIndex: prev.startIndex,
+            endIndex: window.endIndex,
+            totalItems,
+            hasMoreBefore: prev.hasMoreBefore,
+            hasMoreAfter: window.endIndex < totalItems,
+            prefixFp: window.prefixFp,
+            startFp: prev.startFp,
+          };
+          if (!this.mayTrim() && spliced.items.length > LIVE_WINDOW_CAP + LIVE_WINDOW_SLACK) {
+            // Capture the current visible anchor synchronously before head-trim commits.
+            this.readingAnchorIndex();
+          }
+          nextData = updateFeedWindow(prev, trimLiveWindow(spliced));
+        } else {
+          this.savedScroll = null;
+          nextData = updateFeedWindow(prev, trimLiveWindow(window));
+        }
+      }
+      this.patch({ data: nextData, historyError: null, laterHistoryError: null, isResyncing: false });
     } else if (m.type === "delta") {
       const delta = transcriptDeltaOf(m);
       // A resumed attach opens with a delta rather than a snapshot, and is
@@ -860,6 +990,25 @@ export class SessionFeed {
       const prev = this.view.data;
       if (!prev) {
         this.patch({ connection: "live", opening: null });
+        return;
+      }
+      // When reading older history with the tail trimmed away (`hasMoreAfter`),
+      // live deltas past `endIndex` only advance `totalItems` so unread counts
+      // and the jump-to-newest button stay current without yanking the view.
+      if (windowHasMoreAfter(prev) && delta.fromIndex > prev.endIndex) {
+        const nextTotal = Math.max(prev.totalItems, delta.totalItems);
+        const nextSig = delta.sig || prev.sig;
+        // If the underlying transcript was rewritten while detached from the
+        // tail, drop any buffered history pages so subsequent paging re-fetches.
+        if (delta.sig && delta.sig !== prev.sig) {
+          this.earlierBuffer = null;
+          this.laterBuffer = null;
+        }
+        const nextData =
+          nextTotal === prev.totalItems && nextSig === prev.sig
+            ? prev
+            : updateFeedWindow(prev, { ...prev, sig: nextSig, totalItems: nextTotal, hasMoreAfter: true });
+        this.patch({ connection: "live", opening: null, data: nextData });
         return;
       }
       const grown = applyTranscriptDelta(prev, delta);
@@ -876,15 +1025,39 @@ export class SessionFeed {
         this.resyncTimer = undefined;
         run.resyncPending = false;
       }
-      // The one place the window is allowed to get shorter. Three things
-      // have to be true at once, and each of them is load-bearing: the
-      // delta was accepted (a rejected one returned above and costs no
-      // render), every reader is following the tail rather than parked in
-      // the history that would be cut away, and no earlier-history request
-      // is out — one of those was sent with a `before` that a trim would
-      // move out from under it, and `prependHistoryPage` would refuse the
-      // answer.
-      const window = this.mayTrim() ? trimLiveWindow(grown) : grown;
+      if (delta.fromIndex < prev.startIndex) {
+        this.earlierBuffer = null;
+        this.laterBuffer = null;
+      }
+      // Keep the mounted window bounded at 600/800 even when an unpinned reader
+      // stays parked while live deltas keep arriving:
+      // - Pinned (or no viewers): trim head (`trimLiveWindow`), staying on tail.
+      // - Unpinned & no history fetch in flight, grown past 800:
+      //   * If the reader is viewing inside the newest 200 items, trim head
+      //     (view anchor-compensates so visible rows stay put).
+      //   * Otherwise trim tail (`trimWindowTail`), detaching cleanly without
+      //     disturbing the reader; further deltas only advance `totalItems`.
+      let window = grown;
+      if (this.mayTrim()) {
+        window = trimLiveWindow(grown);
+        if (window.startIndex > grown.startIndex) this.earlierBuffer = null;
+      } else if (
+        !this.loadingEarlier &&
+        !this.loadingLater &&
+        grown.items.length > LIVE_WINDOW_CAP + LIVE_WINDOW_SLACK
+      ) {
+        const anchor = this.readingAnchorIndex();
+        // `trimLiveWindow(grown)` keeps `[grown.endIndex - LIVE_WINDOW_CAP, grown.endIndex)`.
+        // Only trim head when every unpinned reader's visible row falls inside that
+        // surviving suffix; otherwise detach from the tail so the reader's row stays mounted.
+        if (anchor !== null && anchor >= grown.endIndex - LIVE_WINDOW_CAP) {
+          window = trimLiveWindow(grown);
+          if (window.startIndex > grown.startIndex) this.earlierBuffer = null;
+        } else {
+          window = trimWindowTail(grown);
+          if (window.endIndex < grown.endIndex) this.laterBuffer = null;
+        }
+      }
       this.patch({
         connection: "live",
         opening: null,
@@ -946,6 +1119,7 @@ export class SessionFeed {
   // ------------------------------------------------------------ the REST half
 
   private loadingEarlier = false;
+  private loadingLater = false;
   private historyAbort: AbortController | null = null;
   private historyGeneration = 0;
 
@@ -956,19 +1130,21 @@ export class SessionFeed {
     controller.abort(reason);
   }
 
-  /** Abort any in-flight `loadEarlier` without recording a history error. */
+  /** Abort any in-flight history request without recording an error. */
   cancelLoadEarlier(): void {
-    if (!this.loadingEarlier && !this.historyAbort) return;
+    if (!this.loadingEarlier && !this.loadingLater && !this.historyAbort) return;
     this.historyGeneration++;
     this.abortHistory(HISTORY_CANCELLED);
     this.loadingEarlier = false;
-    this.patch({ isLoadingEarlier: false });
+    this.loadingLater = false;
+    this.patch({ isLoadingEarlier: false, isLoadingLater: false });
   }
 
   /**
-   * Page in the items before the window: one page, or — with `from`, the item
-   * a jump is after — everything back to it in one request, as far as the
-   * server's cap allows (`historyQueryFor`).
+   * Page in the items before the window: 100 items at a time on normal upward
+   * scrolling (buffering the remainder of a 200-item server page in memory and
+   * trimming the tail past 800 back to 600), or — with `from` — reaching back
+   * to `from` in one request (`historyQueryFor`).
    */
   async loadEarlier(from?: number): Promise<void> {
     const data = this.view.data;
@@ -977,6 +1153,7 @@ export class SessionFeed {
       !data?.hasMoreBefore ||
       before <= 0 ||
       this.loadingEarlier ||
+      this.loadingLater ||
       this.view.isResyncing ||
       !isSessionSource(this.source)
     ) {
@@ -986,6 +1163,59 @@ export class SessionFeed {
     const requestedStartFp = data.startFp ?? null;
     const epoch = this.epoch;
     const gen = ++this.historyGeneration;
+
+    // Serve the buffered half of a prior 200-item server page in 100-item
+    // commits with zero extra network requests.
+    if (
+      from === undefined &&
+      this.earlierBuffer &&
+      this.earlierBuffer.endIndex === before &&
+      this.earlierBuffer.items.length > 0
+    ) {
+      this.loadingEarlier = true;
+      this.patch({ isLoadingEarlier: true, historyError: null });
+      await Promise.resolve();
+      if (this.epoch !== epoch || this.historyGeneration !== gen) return;
+      const buf = this.earlierBuffer;
+      if (buf && buf.endIndex === before && buf.items.length > 0) {
+        const take = Math.min(WINDOW_PAGE_SIZE, buf.items.length);
+        const cut = buf.items.length - take;
+        const slice: TranscriptHistoryPage = {
+          sig: buf.sig,
+          items: cut === 0 ? buf.items : buf.items.slice(cut),
+          startIndex: buf.startIndex + cut,
+          endIndex: buf.endIndex,
+          totalItems: buf.totalItems,
+          hasMoreBefore: cut > 0 ? true : buf.hasMoreBefore,
+          startFp: cut === 0 ? buf.startFp : null,
+        };
+        this.earlierBuffer =
+          cut > 0
+            ? {
+                sig: buf.sig,
+                items: buf.items.slice(0, cut),
+                startIndex: buf.startIndex,
+                endIndex: buf.startIndex + cut,
+                totalItems: buf.totalItems,
+                hasMoreBefore: buf.hasMoreBefore,
+                startFp: buf.startFp,
+              }
+            : null;
+        this.setData((prev) => {
+          if (!prev || prev.startIndex !== before) return prev;
+          const merged = prependHistoryPage(prev, { ...slice, sig: prev.sig });
+          const next = trimWindowTail(merged);
+          if (next.endIndex < merged.endIndex) this.laterBuffer = null;
+          return updateFeedWindow(prev, next);
+        });
+      }
+      if (this.epoch === epoch && this.historyGeneration === gen) {
+        this.loadingEarlier = false;
+        this.patch({ isLoadingEarlier: false });
+      }
+      return;
+    }
+
     const controller = new AbortController();
     this.historyAbort = controller;
     this.loadingEarlier = true;
@@ -1050,7 +1280,36 @@ export class SessionFeed {
         ) {
           return prev;
         }
-        return updateFeedWindow(prev, prependHistoryPage(prev, page));
+        let commitPage = page;
+        if (from === undefined && page.items.length > WINDOW_PAGE_SIZE && page.endIndex === before) {
+          const cut = page.items.length - WINDOW_PAGE_SIZE;
+          this.earlierBuffer = {
+            sig: page.sig,
+            items: page.items.slice(0, cut),
+            startIndex: page.startIndex,
+            endIndex: page.startIndex + cut,
+            totalItems: page.totalItems,
+            hasMoreBefore: page.hasMoreBefore,
+            startFp: page.startFp,
+          };
+          commitPage = {
+            sig: prev.sig,
+            items: page.items.slice(cut),
+            startIndex: page.startIndex + cut,
+            endIndex: page.endIndex,
+            totalItems: page.totalItems,
+            hasMoreBefore: true,
+            startFp: null,
+          };
+        } else {
+          this.earlierBuffer = null;
+        }
+        const merged = prependHistoryPage(prev, commitPage);
+        // Only trim the tail during normal upward scrolling (`from === undefined`),
+        // preserving full contiguous reach for legacy `loadEarlier(from)` callers.
+        const next = from === undefined ? trimWindowTail(merged) : merged;
+        if (next.endIndex < merged.endIndex) this.laterBuffer = null;
+        return updateFeedWindow(prev, next);
       });
     } catch (err) {
       if (this.epoch !== epoch || this.historyGeneration !== gen) return;
@@ -1068,6 +1327,288 @@ export class SessionFeed {
         this.loadingEarlier = false;
         this.patch({ isLoadingEarlier: false });
       }
+    }
+  }
+
+  /**
+   * Page in newer items below a tail-trimmed window (`hasMoreAfter`), 100 items
+   * at a time, trimming the head past 800 back to 600. Once the window reaches
+   * `totalItems`, triggers a tail resync so live streaming resumes seamlessly.
+   */
+  async loadLater(): Promise<void> {
+    const data = this.view.data;
+    if (
+      !data ||
+      !windowHasMoreAfter(data) ||
+      this.loadingLater ||
+      this.loadingEarlier ||
+      this.view.isResyncing ||
+      !isSessionSource(this.source)
+    ) {
+      return;
+    }
+    const after = data.endIndex;
+    const epoch = this.epoch;
+    const gen = ++this.historyGeneration;
+
+    const finishCatchup = (next: FeedState | null) => {
+      if (next && !windowHasMoreAfter(next) && this.run) {
+        this.laterBuffer = null;
+        this.tailCatchupResync = true;
+        this.requestResync(this.run, null);
+      }
+    };
+
+    if (
+      this.laterBuffer &&
+      this.laterBuffer.startIndex <= after &&
+      this.laterBuffer.endIndex > after
+    ) {
+      this.loadingLater = true;
+      this.patch({ isLoadingLater: true, laterHistoryError: null });
+      await Promise.resolve();
+      if (this.epoch !== epoch || this.historyGeneration !== gen) return;
+      const buf = this.laterBuffer;
+      let updated: FeedState | null = null;
+      if (buf && buf.startIndex <= after && buf.endIndex > after) {
+        const offset = after - buf.startIndex;
+        const available = buf.items.length - offset;
+        const take = Math.min(WINDOW_PAGE_SIZE, available);
+        const slice: TranscriptHistoryPage = {
+          sig: buf.sig,
+          items: buf.items.slice(offset, offset + take),
+          startIndex: after,
+          endIndex: after + take,
+          totalItems: buf.totalItems,
+          hasMoreBefore: after > 0,
+        };
+        this.laterBuffer =
+          offset + take < buf.items.length
+            ? {
+                sig: buf.sig,
+                items: buf.items.slice(offset + take),
+                startIndex: after + take,
+                endIndex: buf.endIndex,
+                totalItems: buf.totalItems,
+                hasMoreBefore: true,
+              }
+            : null;
+        this.setData((prev) => {
+          if (!prev || prev.endIndex !== after) return prev;
+          const merged = appendHistoryPage(prev, slice);
+          const trimmed = trimLiveWindow(merged);
+          if (trimmed.startIndex > merged.startIndex) this.earlierBuffer = null;
+          updated = updateFeedWindow(prev, trimmed);
+          return updated;
+        });
+      }
+      if (this.epoch === epoch && this.historyGeneration === gen) {
+        this.loadingLater = false;
+        this.patch({ isLoadingLater: false });
+        finishCatchup(updated);
+      }
+      return;
+    }
+
+    const controller = new AbortController();
+    this.historyAbort = controller;
+    this.loadingLater = true;
+    this.patch({ isLoadingLater: true, laterHistoryError: null });
+    const timer = setTimeout(() => {
+      if (this.historyAbort === controller) {
+        this.historyAbort = null;
+        controller.abort(HISTORY_TIMEOUT);
+      }
+    }, this.historyTimeoutMs);
+    const aborted = new Promise<never>((_, reject) => {
+      const onAbort = () => reject(controller.signal.reason);
+      if (controller.signal.aborted) onAbort();
+      else controller.signal.addEventListener("abort", onAbort, { once: true });
+    });
+    aborted.catch(() => undefined);
+    let updated: FeedState | null = null;
+    try {
+      const wantBefore = Math.min(data.totalItems, after + WINDOW_PAGE_SIZE * 2);
+      const res = await Promise.race([
+        this.deps.fetchHistory(this.source, this.id, { before: wantBefore, from: after }, controller.signal),
+        aborted,
+      ]);
+      if (this.epoch !== epoch || this.historyGeneration !== gen) return;
+      if (controller.signal.aborted) {
+        if (controller.signal.reason === HISTORY_TIMEOUT) {
+          this.patch({ laterHistoryError: "loading history timed out" });
+        }
+        return;
+      }
+      if (!res.page) {
+        throw new Error(res.error ?? "empty history response");
+      }
+      const page = res.page;
+      this.setData((prev) => {
+        if (!prev || prev.endIndex !== after) return prev;
+        if (page.startIndex > after || page.endIndex <= after) return prev;
+        const offset = after - page.startIndex;
+        const available = page.items.length - offset;
+        const take = Math.min(WINDOW_PAGE_SIZE, available);
+        const commitSlice: TranscriptHistoryPage = {
+          sig: page.sig,
+          items: page.items.slice(offset, offset + take),
+          startIndex: after,
+          endIndex: after + take,
+          totalItems: page.totalItems,
+          hasMoreBefore: after > 0,
+        };
+        this.laterBuffer =
+          offset + take < page.items.length
+            ? {
+                sig: page.sig,
+                items: page.items.slice(offset + take),
+                startIndex: after + take,
+                endIndex: page.endIndex,
+                totalItems: page.totalItems,
+                hasMoreBefore: true,
+              }
+            : null;
+        const merged = appendHistoryPage(prev, commitSlice);
+        const trimmed = trimLiveWindow(merged);
+        if (trimmed.startIndex > merged.startIndex) this.earlierBuffer = null;
+        updated = updateFeedWindow(prev, trimmed);
+        return updated;
+      });
+    } catch (err) {
+      if (this.epoch !== epoch || this.historyGeneration !== gen) return;
+      if (controller.signal.aborted) {
+        if (controller.signal.reason === HISTORY_TIMEOUT) {
+          this.patch({ laterHistoryError: "loading history timed out" });
+        }
+        return;
+      }
+      this.patch({ laterHistoryError: err instanceof Error ? err.message : String(err) });
+    } finally {
+      clearTimeout(timer);
+      if (this.historyAbort === controller) this.historyAbort = null;
+      if (this.epoch === epoch && this.historyGeneration === gen) {
+        this.loadingLater = false;
+        this.patch({ isLoadingLater: false });
+        finishCatchup(updated);
+      }
+    }
+  }
+
+  /**
+   * Jump directly to an out-of-window target by replacing the window with a
+   * centered slice `[max(0, target - 200), min(totalItems, target + 400)]`
+   * (at most 600 items). Falls back to a single 200-item page around `target`
+   * against older servers that ignore `from`.
+   */
+  async jumpToWindow(target: number): Promise<void> {
+    const data = this.view.data;
+    if (!data || this.view.isResyncing || !isSessionSource(this.source)) return;
+    if (target >= data.startIndex && target < data.endIndex) return;
+    this.abortHistory(HISTORY_CANCELLED);
+    this.earlierBuffer = null;
+    this.laterBuffer = null;
+    this.savedScroll = null;
+    const epoch = this.epoch;
+    const gen = ++this.historyGeneration;
+    const controller = new AbortController();
+    this.historyAbort = controller;
+    this.loadingEarlier = true;
+    this.loadingLater = false;
+    this.patch({ isLoadingEarlier: true, isLoadingLater: false, historyError: null, laterHistoryError: null });
+    const timer = setTimeout(() => {
+      if (this.historyAbort === controller) {
+        this.historyAbort = null;
+        controller.abort(HISTORY_TIMEOUT);
+      }
+    }, this.historyTimeoutMs);
+    const aborted = new Promise<never>((_, reject) => {
+      const onAbort = () => reject(controller.signal.reason);
+      if (controller.signal.aborted) onAbort();
+      else controller.signal.addEventListener("abort", onAbort, { once: true });
+    });
+    aborted.catch(() => undefined);
+    let updated: FeedState | null = null;
+    try {
+      const total = Math.max(data.totalItems, target + 1);
+      const wantFrom = Math.max(0, target - JUMP_WINDOW_BEFORE);
+      const wantBefore = Math.min(total, target + JUMP_WINDOW_AFTER);
+      let res = await Promise.race([
+        this.deps.fetchHistory(this.source, this.id, { before: wantBefore, from: wantFrom }, controller.signal),
+        aborted,
+      ]);
+      if (this.epoch !== epoch || this.historyGeneration !== gen) return;
+      if (controller.signal.aborted) {
+        if (controller.signal.reason === HISTORY_TIMEOUT) this.patch({ historyError: "loading history timed out" });
+        return;
+      }
+      // Compatibility fallback for older servers that ignore `from` and return
+      // a fixed 200-item page ending at `before`: request centered on `target`.
+      if (res.page && (target < res.page.startIndex || target >= res.page.endIndex)) {
+        const fallbackBefore = Math.min(total, target + WINDOW_PAGE_SIZE);
+        res = await Promise.race([
+          this.deps.fetchHistory(this.source, this.id, { before: fallbackBefore }, controller.signal),
+          aborted,
+        ]);
+        if (this.epoch !== epoch || this.historyGeneration !== gen) return;
+      }
+      if (!res.page) {
+        throw new Error(res.error ?? "empty history response");
+      }
+      const page = res.page;
+      this.setData((prev) => {
+        if (!prev) return prev;
+        updated = updateFeedWindow(prev, trimLiveWindow(replaceWindowFromHistory(prev, page)));
+        return updated;
+      });
+    } catch (err) {
+      if (this.epoch !== epoch || this.historyGeneration !== gen) return;
+      if (controller.signal.aborted) {
+        if (controller.signal.reason === HISTORY_TIMEOUT) this.patch({ historyError: "loading history timed out" });
+        return;
+      }
+      this.patch({ historyError: err instanceof Error ? err.message : String(err) });
+    } finally {
+      clearTimeout(timer);
+      if (this.historyAbort === controller) this.historyAbort = null;
+      if (this.epoch === epoch && this.historyGeneration === gen) {
+        this.loadingEarlier = false;
+        this.patch({ isLoadingEarlier: false });
+        if (updated && !windowHasMoreAfter(updated) && this.run) {
+          this.tailCatchupResync = true;
+          this.requestResync(this.run, null);
+        }
+      }
+    }
+  }
+
+  /**
+   * Jump straight back to the newest live tail when the window is detached
+   * (`hasMoreAfter === true`). Uses socket resync when live, or REST fallback
+   * when disconnected.
+   */
+  async jumpToTail(): Promise<void> {
+    const data = this.view.data;
+    if (!data || !windowHasMoreAfter(data) || !isSessionSource(this.source)) return;
+    this.abortHistory(HISTORY_CANCELLED);
+    this.earlierBuffer = null;
+    this.laterBuffer = null;
+    this.tailCatchupResync = false;
+    this.savedScroll = null;
+    this.historyGeneration++;
+    this.loadingEarlier = false;
+    this.loadingLater = false;
+    this.patch({ isLoadingEarlier: false, isLoadingLater: false, historyError: null, laterHistoryError: null });
+    if (this.run && this.requestResync(this.run, null)) return;
+    const epoch = this.epoch;
+    const gen = this.historyGeneration;
+    try {
+      const from = Math.max(0, data.totalItems - OPENING_ITEMS);
+      const res = await this.deps.fetchHistory(this.source, this.id, { before: data.totalItems, from });
+      if (this.epoch !== epoch || this.historyGeneration !== gen || !res.page) return;
+      this.setData((prev) => (prev ? updateFeedWindow(prev, trimLiveWindow(replaceWindowFromHistory(prev, res.page!))) : prev));
+    } catch {
+      // Offline / error: leave the current window intact.
     }
   }
 
@@ -1103,7 +1644,7 @@ export interface SessionFeedPool {
   /** The feed for a session, created on first ask. Showing it is [`acquire`]'s job. */
   feed(source: string, id: string): SessionFeed;
   /** A view starts showing `feed`; the call returned is the view going away. */
-  acquire(feed: SessionFeed, pinned: PinSource): () => void;
+  acquire(feed: SessionFeed, pinned: PinSource, anchorSource?: AnchorSource): () => void;
   /** Warm a session feed ahead of a switch using one dedicated slot outside the viewed LRU; disabled when `idleSockets <= 0`. */
   prefetch(source: string, id: string, idleMs?: number): void;
   /** The feeds held, oldest first; for tests and diagnostics. */
@@ -1179,7 +1720,7 @@ export function createSessionFeedPool(
       }
       return feed;
     },
-    acquire(feed, pinned) {
+    acquire(feed, pinned, anchorSource) {
       // Most recently shown last. A feed evicted between the render that
       // looked it up and the view that shows it is simply taken back.
       if (prefetchedFeed === feed) prefetchedFeed = null;
@@ -1187,7 +1728,7 @@ export function createSessionFeedPool(
       if (other && other !== feed) other.stop();
       feeds.delete(feed.key);
       feeds.set(feed.key, feed);
-      feed.attach(pinned);
+      feed.attach(pinned, anchorSource);
       let done = false;
       return () => {
         if (done) return;

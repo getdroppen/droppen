@@ -63,7 +63,7 @@ const { MachineProvider } = await import("../src/lib/machines/context.js");
 const { LOCAL } = await import("../src/lib/machines/key.js");
 const registry = await import("../src/lib/machines/registry.js");
 const { constantStore } = await import("../src/lib/machines/store.js");
-const { SessionDetail } = await import("../src/features/sessions/session-detail.js");
+const { SessionDetail, SessionDetailInner } = await import("../src/features/sessions/session-detail.js");
 const { OPEN_FOLD_EVENT } = await import("../src/features/sessions/session-search.js");
 const { PairingContext } = await import("../src/features/sessions/transcript-context.js");
 const { externalResultsForGroup, pairToolResults } = await import("../src/features/sessions/transcript-groups.js");
@@ -1357,3 +1357,547 @@ test(
     }
   },
 );
+
+test("switching between two instant-chat sessions without remounting preserves each session's own scroll & pin state", async (t) => {
+  const idA = "90000000-0000-0000-0000-0000000000a1";
+  const idB = "90000000-0000-0000-0000-0000000000b2";
+  const itemsA = [...makeTurn(0), ...makeTurn(1), ...makeTurn(2)];
+  const itemsB = [...makeTurn(10), ...makeTurn(11), ...makeTurn(12)];
+
+  transcriptStyle = "flat";
+  const host = document.createElement("div");
+  container.appendChild(host);
+  const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const page = createRoot(host);
+
+  let activeId = idA;
+  let setActiveId!: (next: string) => void;
+  function ChatHost() {
+    const [cur, setCur] = React.useState(activeId);
+    setActiveId = setCur;
+    // Deliberately omit `key` to verify SessionDetailInner itself never leaks
+    // departing session A's scroll state into session B on prop change.
+    return <SessionDetailInner source="claude" id={cur} chat />;
+  }
+  const rootRoute = router.createRootRoute({ component: ChatHost });
+  const rtr = router.createRouter({
+    routeTree: rootRoute,
+    history: router.createMemoryHistory({ initialEntries: ["/"] }),
+  });
+  await rtr.load();
+
+  t.after(async () => {
+    await React.act(async () => page.unmount());
+    qc.clear();
+    host.remove();
+  });
+
+  await React.act(async () => {
+    page.render(
+      <QueryClientProvider client={qc}>
+        <MachineProvider machine={LOCAL}>
+          <GlobalFeedProvider>
+            <router.RouterProvider router={rtr} />
+          </GlobalFeedProvider>
+        </MachineProvider>
+      </QueryClientProvider>,
+    );
+    await new Promise((r) => setTimeout(r, 40));
+  });
+
+  const mux = [...sockets].reverse().find((s) => s.url.includes("/api/events"))!;
+  if (mux.readyState === 0) {
+    await React.act(async () => {
+      mux.open();
+      mux.frame({ type: "hello" });
+      await new Promise((r) => setTimeout(r, 40));
+    });
+  }
+  const waitSub = async (targetId: string) => {
+    for (let w = 0; w < 25; w++) {
+      const msg = [...mux.sent].reverse().find(
+        (m) => m.type === "sub" && Array.isArray(m.feeds) && (m.feeds as { id: string }[]).some((f) => f.id === targetId),
+      );
+      if (msg) return (msg.feeds as { id: string; sub: number }[]).find((f) => f.id === targetId)!.sub;
+      await React.act(async () => void (await new Promise((r) => setTimeout(r, 20))));
+    }
+    throw new Error(`sub for ${targetId} not sent`);
+  };
+  const sendSnap = async (targetId: string, subId: number, items: ReturnType<typeof item>[]) => {
+    await React.act(async () => {
+      mux.frame({
+        sub: subId,
+        type: "snapshot",
+        sig: `live:${targetId}`,
+        summary: summaryOf(targetId, true, 10_000, "2026-12-01T00:10:00Z"),
+        startIndex: 0,
+        endIndex: items.length,
+        totalItems: items.length,
+        items,
+        prefixFp: "fp-0",
+        hasMoreBefore: false,
+        canSend: true,
+        sendBlockReason: null,
+        cliChoice: { model: "model-a", effort: "high", permission: "auto", at: "2026-12-01T00:10:00Z" },
+        injection: null,
+        contextTokens: 1000,
+        contextWindow: 200_000,
+        claudeRoot: "managed",
+        account: null,
+        rotation: null,
+        receipts: [],
+        questions: [],
+      });
+    });
+  };
+
+  // Warm session A, then warm session B so BOTH are cached in the feed pool.
+  const subA = await waitSub(idA);
+  await sendSnap(idA, subA, itemsA);
+  await React.act(async () => setActiveId(idB));
+  const subB = await waitSub(idB);
+  await sendSnap(idB, subB, itemsB);
+
+  // Now both A and B are cached: the `.transcript-scroll` node stays mounted across switches.
+  // Mock realistic scroll geometry BEFORE switching B -> A so A's layout effect lands at scrollHeight (5000).
+  const scroller = host.querySelector<HTMLElement>(".transcript-scroll")!;
+  let scrollHeight = 5000;
+  let scrollTop = 4200;
+  Object.defineProperty(scroller, "scrollHeight", { get: () => scrollHeight, configurable: true });
+  Object.defineProperty(scroller, "clientHeight", { get: () => 800, configurable: true });
+  Object.defineProperty(scroller, "scrollTop", {
+    get: () => scrollTop,
+    set: (v: number) => { scrollTop = v; },
+    configurable: true,
+  });
+
+  // Switch B -> A (lands pinned at 5000), then scroll A UP to scrollTop = 320 (unpinned).
+  await React.act(async () => setActiveId(idA));
+  assert.equal(scrollTop, 5000, "A starts pinned at bottom before scrolling up");
+  await React.act(async () => {
+    scrollTop = 320;
+    scroller.dispatchEvent(new window.Event("scroll"));
+  });
+  assert.equal(scrollTop, 320);
+
+  // Now switch the SAME SessionDetailInner instance from A -> cached B:
+  // B must land pinned at the bottom (scrollHeight = 5000), NOT inherit A's 320!
+  await React.act(async () => setActiveId(idB));
+  assert.equal(scrollTop, 5000, "cached session B opens pinned at bottom instead of inheriting A's scrollTop");
+
+  // While viewing B, deliver a new live message to A (growing A's endIndex) to verify
+  // restoring A does not break when new messages arrive at A's tail.
+  await React.act(async () => {
+    mux.frame({
+      sub: subA,
+      type: "delta",
+      sig: `live:${idA}`,
+      fromIndex: itemsA.length,
+      endIndex: itemsA.length + 1,
+      totalItems: itemsA.length + 1,
+      items: [item({ role: "assistant", kind: "text", text: "New reply on A while away", timestamp: "2026-12-01T00:15:00Z" })],
+      prefixFp: "fp-1",
+    });
+  });
+
+  // Switch back to A: A must restore its saved unpinned scrollTop (320) despite tail growth!
+  await React.act(async () => setActiveId(idA));
+  assert.equal(scrollTop, 320, "returning to A restores its own unpinned scrollTop even after tail deltas");
+});
+
+test("unpinned head-trim from live deltas compensates scrollTop so the anchored row stays at the same viewport offset", async (t) => {
+  // Mount 750 simple text items [0..750) in flat layout.
+  const initial = Array.from({ length: 750 }, (_, i) =>
+    item({
+      role: i % 2 === 0 ? "user" : "assistant",
+      kind: "text",
+      text: `Row ${i}`,
+      timestamp: new Date(Date.parse("2026-12-01T00:00:00Z") + i * 1000).toISOString(),
+    }),
+  );
+  const sessionId = "90000000-0000-0000-0000-0000000000c3";
+  const view = await mountSession(sessionId, "flat", initial, 0);
+  t.after(view.unmount);
+
+  const scroller = view.host.querySelector<HTMLElement>(".transcript-scroll")!;
+  const rowsBox = view.host.querySelector<HTMLElement>(".transcript-rows")!;
+  const ROW_H = 50;
+  let scrollTop = 750 * ROW_H - 800;
+
+  const firstIndexInDom = () => {
+    const attr = rowsBox.querySelector("[data-ti]")?.getAttribute("data-ti");
+    return attr ? Number(attr) : 0;
+  };
+  const countInDom = () => rowsBox.querySelectorAll("[data-ti]").length;
+
+  // Dynamic rect calculation matching real layout: row `ti` sits at `(ti - currentStart) * ROW_H - scrollTop`.
+  Object.defineProperty(scroller, "scrollHeight", { get: () => countInDom() * ROW_H, configurable: true });
+  Object.defineProperty(scroller, "clientHeight", { get: () => 800, configurable: true });
+  Object.defineProperty(scroller, "scrollTop", {
+    get: () => scrollTop,
+    set: (v: number) => { scrollTop = v; },
+    configurable: true,
+  });
+  const origRect = window.Element.prototype.getBoundingClientRect;
+  window.Element.prototype.getBoundingClientRect = function (this: Element) {
+    if (this === scroller) {
+      return { top: 0, bottom: 800, left: 0, right: 600, width: 600, height: 800, x: 0, y: 0, toJSON() {} } as DOMRect;
+    }
+    const tiAttr = this.getAttribute?.("data-ti");
+    if (tiAttr !== null) {
+      const ti = Number(tiAttr);
+      const top = (ti - firstIndexInDom()) * ROW_H - scrollTop;
+      return { top, bottom: top + ROW_H, left: 0, right: 600, width: 600, height: ROW_H, x: 0, y: top, toJSON() {} } as DOMRect;
+    }
+    return origRect.call(this);
+  };
+  t.after(() => {
+    window.Element.prototype.getBoundingClientRect = origRect;
+  });
+
+  // Establish baseline pinned bottom scroll position (`lastScrollTop = 36700`),
+  // then scroll UP to row 680 (`34000 < 36700`) so `pinAfterScroll` unpins.
+  await React.act(async () => {
+    scrollTop = 750 * ROW_H - 800;
+    scroller.dispatchEvent(new window.Event("scroll"));
+  });
+  await React.act(async () => {
+    scrollTop = 680 * ROW_H;
+    scroller.dispatchEvent(new window.Event("scroll"));
+  });
+  const row680Before = view.host.querySelector('[data-ti="680"]')!.getBoundingClientRect().top;
+  assert.equal(row680Before, 0, "row 680 sits at viewport top before live head-trim");
+
+  // Push 100 live items ([750..850)) -> total 850 > 800 -> head trims [0..250) leaving [250..850) (600 items).
+  const batch = Array.from({ length: 100 }, (_, i) =>
+    item({
+      role: "assistant",
+      kind: "text",
+      text: `Live ${750 + i}`,
+      timestamp: new Date(Date.parse("2026-12-01T01:00:00Z") + i * 1000).toISOString(),
+    }),
+  );
+  await React.act(async () => {
+    view.mux.frame({
+      sub: view.subId,
+      type: "delta",
+      sig: view.sig,
+      fromIndex: 750,
+      endIndex: 850,
+      totalItems: 850,
+      items: batch,
+      prefixFp: "fp-850",
+    });
+  });
+
+  assert.equal(countInDom(), 600, "window head-trimmed to 600 items");
+  assert.equal(firstIndexInDom(), 250, "new window starts at 250");
+  assert.equal(scrollTop, (680 - 250) * ROW_H, "scrollTop compensated for 250 trimmed rows");
+  const row680After = view.host.querySelector('[data-ti="680"]')!.getBoundingClientRect().top;
+  assert.equal(row680After, 0, "anchored row 680 remains at exact viewport offset (0px jump)");
+});
+
+test("switching sessions within 150ms of scrolling saves the latest anchor instead of snapping back to an earlier pause", async (t) => {
+  const idA = "90000000-0000-0000-0000-0000000000d1";
+  const idB = "90000000-0000-0000-0000-0000000000d2";
+  const makeRows = (count: number, prefix: string) =>
+    Array.from({ length: count }, (_, i) =>
+      item({
+        role: i % 2 === 0 ? "user" : "assistant",
+        kind: "text",
+        text: `${prefix} row ${i}`,
+        timestamp: new Date(Date.parse("2026-12-01T00:00:00Z") + i * 1000).toISOString(),
+      }),
+    );
+  const itemsA = makeRows(80, "A");
+  const itemsB = makeRows(40, "B");
+
+  transcriptStyle = "flat";
+  const host = document.createElement("div");
+  container.appendChild(host);
+  const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const page = createRoot(host);
+
+  let setActiveId!: (next: string) => void;
+  function KeyedHost() {
+    const [cur, setCur] = React.useState(idA);
+    setActiveId = setCur;
+    return <SessionDetailInner key={cur} source="claude" id={cur} />;
+  }
+  const rootRoute = router.createRootRoute({ component: KeyedHost });
+  const rtr = router.createRouter({
+    routeTree: rootRoute,
+    history: router.createMemoryHistory({ initialEntries: ["/"] }),
+  });
+  await rtr.load();
+
+  const ROW_H = 50;
+  let scrollTop = 0;
+  const origRect = window.Element.prototype.getBoundingClientRect;
+  const attachGeometry = (scroller: HTMLElement) => {
+    Object.defineProperty(scroller, "scrollHeight", {
+      get: () => host.querySelectorAll(".transcript-rows [data-ti]").length * ROW_H,
+      configurable: true,
+    });
+    Object.defineProperty(scroller, "clientHeight", { get: () => 500, configurable: true });
+    Object.defineProperty(scroller, "scrollTop", {
+      get: () => scrollTop,
+      set: (v: number) => { scrollTop = v; },
+      configurable: true,
+    });
+  };
+  window.Element.prototype.getBoundingClientRect = function (this: Element) {
+    if (this.classList?.contains("transcript-scroll")) {
+      return { top: 0, bottom: 500, left: 0, right: 600, width: 600, height: 500, x: 0, y: 0, toJSON() {} } as DOMRect;
+    }
+    const tiAttr = this.getAttribute?.("data-ti");
+    if (tiAttr !== null) {
+      const ti = Number(tiAttr);
+      const top = ti * ROW_H - scrollTop;
+      return { top, bottom: top + ROW_H, left: 0, right: 600, width: 600, height: ROW_H, x: 0, y: top, toJSON() {} } as DOMRect;
+    }
+    return origRect.call(this);
+  };
+  t.after(async () => {
+    window.Element.prototype.getBoundingClientRect = origRect;
+    await React.act(async () => page.unmount());
+    qc.clear();
+    host.remove();
+  });
+
+  await React.act(async () => {
+    page.render(
+      <QueryClientProvider client={qc}>
+        <MachineProvider machine={LOCAL}>
+          <GlobalFeedProvider>
+            <router.RouterProvider router={rtr} />
+          </GlobalFeedProvider>
+        </MachineProvider>
+      </QueryClientProvider>,
+    );
+    await new Promise((r) => setTimeout(r, 40));
+  });
+
+  const mux = [...sockets].reverse().find((s) => s.url.includes("/api/events"))!;
+  if (mux.readyState === 0) {
+    await React.act(async () => {
+      mux.open();
+      mux.frame({ type: "hello" });
+      await new Promise((r) => setTimeout(r, 40));
+    });
+  }
+  const waitSub = async (targetId: string) => {
+    for (let w = 0; w < 25; w++) {
+      const msg = [...mux.sent].reverse().find(
+        (m) => m.type === "sub" && Array.isArray(m.feeds) && (m.feeds as { id: string }[]).some((f) => f.id === targetId),
+      );
+      if (msg) return (msg.feeds as { id: string; sub: number }[]).find((f) => f.id === targetId)!.sub;
+      await React.act(async () => void (await new Promise((r) => setTimeout(r, 20))));
+    }
+    throw new Error(`sub for ${targetId} not sent`);
+  };
+  const sendSnap = async (targetId: string, subId: number, items: ReturnType<typeof item>[]) => {
+    await React.act(async () => {
+      mux.frame({
+        sub: subId,
+        type: "snapshot",
+        sig: `live:${targetId}`,
+        summary: summaryOf(targetId, false, 10_000, "2026-12-01T00:10:00Z"),
+        startIndex: 0,
+        endIndex: items.length,
+        totalItems: items.length,
+        items,
+        prefixFp: "fp-0",
+        hasMoreBefore: false,
+        canSend: true,
+        sendBlockReason: null,
+        cliChoice: { model: "model-a", effort: "high", permission: "auto", at: "2026-12-01T00:10:00Z" },
+        injection: null,
+        contextTokens: 1000,
+        contextWindow: 200_000,
+        claudeRoot: "managed",
+        account: null,
+        rotation: null,
+        receipts: [],
+        questions: [],
+      });
+    });
+  };
+
+  // Mount session A, establish bottom baseline, scroll to row 10 (500px), wait >160ms so anchor=10 settles.
+  const subA = await waitSub(idA);
+  await sendSnap(idA, subA, itemsA);
+  const scrollerA1 = host.querySelector<HTMLElement>(".transcript-scroll")!;
+  attachGeometry(scrollerA1);
+  await React.act(async () => {
+    scrollTop = 80 * ROW_H - 500;
+    scrollerA1.dispatchEvent(new window.Event("scroll"));
+  });
+  await React.act(async () => {
+    scrollTop = 10 * ROW_H; // row 10
+    scrollerA1.dispatchEvent(new window.Event("scroll"));
+    await new Promise((r) => setTimeout(r, 180));
+  });
+
+  // Now scroll to row 30 (1500px) and switch immediately (<20ms, before the 150ms debounce fires!).
+  await React.act(async () => {
+    scrollTop = 30 * ROW_H;
+    scrollerA1.dispatchEvent(new window.Event("scroll"));
+  });
+  await React.act(async () => setActiveId(idB));
+  const subB = await waitSub(idB);
+  await sendSnap(idB, subB, itemsB);
+
+  // Switch back to A: must restore row 30 (1500px), NOT the stale settled pause at row 10 (500px)!
+  // Pre-seed the freshly mounted scroller via prototype trap? Even simpler: attachGeometry on the
+  // newly mounted scroller via MutationObserver/wait? Better: intercept `scrollTop` setter on HTMLElement.prototype
+  // during the remount commit so the restored value is captured directly!
+  let restoredScrollTop = -1;
+  const origScrollTopDesc = Object.getOwnPropertyDescriptor(window.Element.prototype, "scrollTop")!;
+  const origClientHeightDesc = Object.getOwnPropertyDescriptor(window.Element.prototype, "clientHeight")!;
+  const origScrollHeightDesc = Object.getOwnPropertyDescriptor(window.Element.prototype, "scrollHeight")!;
+  Object.defineProperty(window.Element.prototype, "clientHeight", {
+    get() { return this.classList?.contains("transcript-scroll") ? 500 : 0; },
+    configurable: true,
+  });
+  Object.defineProperty(window.Element.prototype, "scrollHeight", {
+    get() { return this.classList?.contains("transcript-scroll") ? this.querySelectorAll(".transcript-rows [data-ti]").length * ROW_H : 0; },
+    configurable: true,
+  });
+  Object.defineProperty(window.Element.prototype, "scrollTop", {
+    get() { return this.classList?.contains("transcript-scroll") ? scrollTop : 0; },
+    set(v: number) {
+      if (this.classList?.contains("transcript-scroll")) {
+        scrollTop = v;
+        restoredScrollTop = v;
+      }
+    },
+    configurable: true,
+  });
+  t.after(() => {
+    Object.defineProperty(window.Element.prototype, "scrollTop", origScrollTopDesc);
+    Object.defineProperty(window.Element.prototype, "clientHeight", origClientHeightDesc);
+    Object.defineProperty(window.Element.prototype, "scrollHeight", origScrollHeightDesc);
+  });
+
+  scrollTop = 0;
+  await React.act(async () => setActiveId(idA));
+  assert.equal(restoredScrollTop, 30 * ROW_H, "returning to A restores row 30 (1500px), not stale anchor row 10 (500px)");
+});
+
+test("touch devices render the non-shortcut boundary hint on the very first render frame without flashing Ctrl+F/Cmd+F", async (t) => {
+  const origMatchMedia = window.matchMedia;
+  window.matchMedia = ((query: string) => ({
+    matches: query === "(pointer: coarse)",
+    media: query,
+    onchange: null,
+    addListener: () => {},
+    removeListener: () => {},
+    addEventListener: () => {},
+    removeEventListener: () => {},
+    dispatchEvent: () => false,
+  })) as unknown as Window["matchMedia"];
+  t.after(() => {
+    window.matchMedia = origMatchMedia;
+  });
+
+  const sessionId = "90000000-0000-0000-0000-0000000000e1";
+  const initial = [...makeTurn(0), ...makeTurn(1)];
+  const observedBoundaryTexts: string[] = [];
+  const host = document.createElement("div");
+  container.appendChild(host);
+
+  // Record every `[data-window-boundary]` text on every React commit (including the very first frame!).
+  const Observer = () => (
+    <React.Profiler
+      id="touch-boundary"
+      onRender={() => {
+        const el = host.querySelector('[data-window-boundary="top"]');
+        if (el?.textContent) observedBoundaryTexts.push(el.textContent);
+      }}
+    >
+      <SessionDetailInner source="claude" id={sessionId} />
+    </React.Profiler>
+  );
+  const rootRoute = router.createRootRoute({ component: Observer });
+  const rtr = router.createRouter({
+    routeTree: rootRoute,
+    history: router.createMemoryHistory({ initialEntries: ["/"] }),
+  });
+  await rtr.load();
+  const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const page = createRoot(host);
+  t.after(async () => {
+    await React.act(async () => page.unmount());
+    qc.clear();
+    host.remove();
+  });
+
+  await React.act(async () => {
+    page.render(
+      <QueryClientProvider client={qc}>
+        <MachineProvider machine={LOCAL}>
+          <GlobalFeedProvider>
+            <router.RouterProvider router={rtr} />
+          </GlobalFeedProvider>
+        </MachineProvider>
+      </QueryClientProvider>,
+    );
+    await new Promise((r) => setTimeout(r, 40));
+  });
+
+  const mux = [...sockets].reverse().find((s) => s.url.includes("/api/events"))!;
+  if (mux.readyState === 0) {
+    await React.act(async () => {
+      mux.open();
+      mux.frame({ type: "hello" });
+      await new Promise((r) => setTimeout(r, 40));
+    });
+  }
+  let subId = 0;
+  for (let w = 0; w < 25; w++) {
+    const msg = [...mux.sent].reverse().find(
+      (m) => m.type === "sub" && Array.isArray(m.feeds) && (m.feeds as { id: string }[]).some((f) => f.id === sessionId),
+    );
+    if (msg) {
+      subId = (msg.feeds as { id: string; sub: number }[]).find((f) => f.id === sessionId)!.sub;
+      break;
+    }
+    await React.act(async () => void (await new Promise((r) => setTimeout(r, 20))));
+  }
+  await React.act(async () => {
+    mux.frame({
+      sub: subId,
+      type: "snapshot",
+      sig: `live:${sessionId}`,
+      summary: summaryOf(sessionId, false, 10_000, "2026-12-01T00:10:00Z"),
+      startIndex: 100,
+      endIndex: 100 + initial.length,
+      totalItems: 100 + initial.length,
+      items: initial,
+      prefixFp: "fp-0",
+      hasMoreBefore: true,
+      canSend: true,
+      sendBlockReason: null,
+      cliChoice: { model: "model-a", effort: "high", permission: "auto", at: "2026-12-01T00:10:00Z" },
+      injection: null,
+      contextTokens: 1000,
+      contextWindow: 200_000,
+      claudeRoot: "managed",
+      account: null,
+      rotation: null,
+      receipts: [],
+      questions: [],
+    });
+  });
+
+  assert.ok(observedBoundaryTexts.length >= 1, "boundary notice rendered");
+  assert.ok(
+    observedBoundaryTexts[0]!.includes("use search for the full session"),
+    `first frame on touch device must render touch hint (got "${observedBoundaryTexts[0]}")`,
+  );
+  assert.ok(
+    observedBoundaryTexts.every((text) => !/Ctrl\+F|⌘F/.test(text)),
+    "touch device must never flash keyboard shortcut text on any frame",
+  );
+});
