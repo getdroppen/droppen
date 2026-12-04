@@ -132,6 +132,9 @@ pub struct Opened {
     pub available_models: Vec<String>,
     /// Legacy top-level `modes` block, when the agent reports one.
     pub modes: Option<SessionModes>,
+    /// The extra MCP servers it was opened without, because the agent would
+    /// not open it with them.
+    pub dropped: Vec<String>,
 }
 
 /// One agent's connection.
@@ -243,14 +246,66 @@ impl Conn {
         self.prompt_capabilities.clone()
     }
 
-    /// Initialize, then create or reopen the session, attaching any host MCP servers.
+    /// Initialize, then create or reopen the session, attaching the host's MCP
+    /// servers and `extra`, the instance's own. An agent that will not open the
+    /// session with `extra` is asked again without the servers its refusal
+    /// names, or without any of them when it names none, so a failing extra
+    /// server never costs the session; [`Opened::dropped`] says which.
     pub async fn open(
         &mut self,
         id: Option<&str>,
         workdir: &Path,
         mcp_servers: Vec<droppen_provider::StdioMcpServer>,
+        extra: Vec<droppen_provider::StdioMcpServer>,
     ) -> Result<Opened, InjectError> {
         let init = self.initialize().await?;
+        let mut attempt = extra;
+        let mut dropped: Vec<String> = Vec::new();
+        loop {
+            let mut all = mcp_servers.clone();
+            all.extend(attempt.iter().cloned());
+            let error = match self.open_with(&init, id, workdir, all).await {
+                Ok(mut opened) => {
+                    opened.dropped = dropped;
+                    return Ok(opened);
+                }
+                Err(error) if attempt.is_empty() => return Err(error),
+                Err(error) => error,
+            };
+            // What a failed reload replayed is not this session's history
+            // twice. Nothing but updates comes before a session is open, and
+            // the end of the agent, which ends this too.
+            while let Ok(event) = self.events.try_recv() {
+                if matches!(event, Event::Closed) {
+                    return Err(error);
+                }
+            }
+            let said = error.to_string();
+            let named = |server: &droppen_provider::StdioMcpServer| names(&said, &server.name);
+            let keep: Vec<droppen_provider::StdioMcpServer> = if attempt.iter().any(named) {
+                attempt.iter().filter(|server| !named(server)).cloned().collect()
+            } else {
+                Vec::new()
+            };
+            let left_out: Vec<String> = attempt
+                .iter()
+                .filter(|server| !keep.iter().any(|kept| kept.name == server.name))
+                .map(|server| server.name.clone())
+                .collect();
+            tracing::warn!(servers = %left_out.join(","), "acp: the agent would not open the session with these extra MCP servers; trying without them");
+            dropped.extend(left_out);
+            attempt = keep;
+        }
+    }
+
+    /// Create or reopen the session with exactly `mcp_servers`.
+    async fn open_with(
+        &mut self,
+        init: &Value,
+        id: Option<&str>,
+        workdir: &Path,
+        mcp_servers: Vec<droppen_provider::StdioMcpServer>,
+    ) -> Result<Opened, InjectError> {
         let cwd = absolute(workdir);
         let wire_mcp: Vec<McpServer> = mcp_servers
             .into_iter()
@@ -278,6 +333,7 @@ impl Conn {
                     options: config_options(&created),
                     available_models: available_model_ids(&created),
                     modes: session_modes(&created),
+                    dropped: Vec::new(),
                 })
             }
             Some(id) => {
@@ -306,6 +362,7 @@ impl Conn {
                     options: config_options(&loaded),
                     available_models: available_model_ids(&loaded),
                     modes: session_modes(&loaded),
+                    dropped: Vec::new(),
                 })
             }
         }
@@ -528,6 +585,16 @@ async fn read(stdout: ChildStdout, writer: Writer, pending: Arc<Mutex<Pending>>,
     let _ = events.send(Event::Closed).await;
 }
 
+
+/// Whether `text` names the server `name`: as a word of its own, not as part
+/// of a longer id.
+fn names(text: &str, name: &str) -> bool {
+    let part_of_id = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_';
+    text.match_indices(name).any(|(at, _)| {
+        !text[..at].chars().next_back().is_some_and(part_of_id) && !text[at + name.len()..].chars().next().is_some_and(part_of_id)
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -628,5 +695,15 @@ mod tests {
             }
         }
         None
+    }
+
+    #[test]
+    fn a_refusal_names_a_server_only_as_a_word_of_its_own() {
+        let said = "session/new failed: MCP server example-broken failed to start (example-memory-two is fine)";
+        assert!(names(said, "example-broken"));
+        assert!(!names(said, "example-memory"), "part of a longer id");
+        assert!(names(said, "example-memory-two"));
+        assert!(!names(said, "broken"));
+        assert!(names("\"example-broken\": initialize failed", "example-broken"));
     }
 }

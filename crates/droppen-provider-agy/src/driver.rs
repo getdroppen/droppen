@@ -1071,14 +1071,14 @@ impl Driver {
         self.process.kill().await;
 
         let launch_spec = AgyLaunchSpec::resolve(&self.host, next_account.as_deref(), next_turbo).await?;
-        let mut started = launch_agy(&launch_spec, &self.workdir, &self.host.paths.home).await?;
+        let mut started = launch_agy(&launch_spec, &self.workdir, &self.host.paths).await?;
         let (perms_tx, perms_rx) = mpsc::unbounded_channel();
         started.client.attach_permissions(perms_tx);
 
         let reopen_id = (!new_native_session).then_some(self.agent_session_id.as_str());
         let opened = tokio::time::timeout(
             Duration::from_secs(120),
-            started.conn.open(reopen_id, &self.workdir, Vec::new()),
+            started.conn.open(reopen_id, &self.workdir, Vec::new(), Vec::new()),
         )
         .await
         .map_err(|_| InjectError::message("timed out reopening Antigravity session"))??;

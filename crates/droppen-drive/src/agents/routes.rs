@@ -3547,6 +3547,7 @@ pub async fn archive_agent_session(
             }
             Err(err) => return Err(ApiError::conflict(err.into_message())),
         };
+        drive.mcp.revoke_session(target_source, &target_id);
         droppen_sessions::chat_delivery::prune_session(&drive.paths, target_source, &target_id);
         super::status::archived(drive, &target_ref).await;
 

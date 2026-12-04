@@ -73,7 +73,9 @@ use crate::sessions::{read_header, store as acp_store, Record};
 use droppen_sessions::{Injection, SessionSummary, Source};
 use droppen_http::error::ApiError;
 use droppen_base::process_env::clean_env_bare;
+use droppen_acp::client::FsGuard;
 use droppen_acp::runtime::Transcript;
+use droppen_instance::paths::Paths;
 pub(crate) use driver::Handle;
 use driver::{Cmd, Delivery, Driver, Message, State};
 use crate::sessions::Translator;
@@ -449,29 +451,30 @@ fn apply_cold_picks(
 }
 /// Start `agent` in `workdir` for a session, and connect to it: only under a
 /// permit, which a start takes under the spawn gate.
-async fn start(agent: &AcpAgent, workdir: &Path, home: &Path, _permit: &SpawnPermit<'_>) -> Result<StartedAcp, InjectError> {
-    launch(agent, workdir, home).await
+async fn start(agent: &AcpAgent, workdir: &Path, paths: &Paths, _permit: &SpawnPermit<'_>) -> Result<StartedAcp, InjectError> {
+    launch(agent, workdir, paths).await
 }
 
 /// Start `agent` in a scratch directory, to ask it something: no session, so
 /// no permit and no gate.
-async fn start_scratch(agent: &AcpAgent, scratch: &ScratchDir, home: &Path) -> Result<StartedAcp, InjectError> {
-    launch(agent, scratch.path(), home).await
+async fn start_scratch(agent: &AcpAgent, scratch: &ScratchDir, paths: &Paths) -> Result<StartedAcp, InjectError> {
+    launch(agent, scratch.path(), paths).await
 }
 
 /// Start `agent` in `workdir` and connect to it: its command line, over stdio,
 /// with its variables laid over the server's clean environment, in a process
 /// group of its own ([`droppen_acp::runtime::Process`]).
-async fn launch(agent: &AcpAgent, workdir: &Path, home: &Path) -> Result<StartedAcp, InjectError> {
+async fn launch(agent: &AcpAgent, workdir: &Path, paths: &Paths) -> Result<StartedAcp, InjectError> {
     launch_acp(LaunchSpec {
         label: &agent.name,
         program: &agent.command,
         args: &agent.args,
         workdir,
         base_env: agent.environment(clean_env_bare()),
-        fallback_env: Some(agent.environment(acp_base_env(home))),
+        fallback_env: Some(agent.environment(acp_base_env(&paths.home))),
         not_found_error: None,
         install_hint: Some(INSTALL_HINT),
+        guard: FsGuard::of(paths, workdir),
     })
     .await
 }
@@ -816,6 +819,16 @@ impl Run for Acp {
     fn unarchive<'a>(&'a self, gate: &'a SpawnGate, id: &'a str) -> BoxFuture<'a, Result<(), String>> {
         Box::pin(async move { self.runs.unarchive_acp(gate, id).await.map_err(|error| error.to_string()) })
     }
+
+    // The sessions of the agents whose extra MCP servers changed start anew
+    // with their next message, as when the agent itself is reconfigured.
+    fn renew_extra_mcp<'a>(&'a self, gate: &'a SpawnGate, agents: &'a [String]) -> BoxFuture<'a, ()> {
+        Box::pin(async move {
+            let _permit = gate.permit().await;
+            self.runs
+                .renew_processes_of(|handle| agents.is_empty() || agents.iter().any(|agent| handle.runs_on(agent)));
+        })
+    }
 }
 
 impl AcpRuns {
@@ -857,7 +870,7 @@ impl AcpRuns {
     }
 
     async fn probe(&self, agent: &AcpAgent, scratch: &ScratchDir) -> Result<Offered, InjectError> {
-        let started = start_scratch(agent, scratch, &self.host.paths.home).await?;
+        let started = start_scratch(agent, scratch, &self.host.paths).await?;
         #[cfg(test)]
         self.host.step("agent probed", Source::Acp, None);
         started
@@ -1121,14 +1134,31 @@ impl AcpRuns {
         Ok(after)
     }
 
+    /// The instance's extra MCP servers session `id` of `agent` is given, as
+    /// bridges ([`droppen_provider::SpawnDecoration::extra_mcp_servers`]). How
+    /// many and which goes to the log; nothing of what they reach does.
+    pub(crate) async fn extra_mcp_servers(&self, id: &str, agent: &AcpAgent) -> Vec<droppen_provider::StdioMcpServer> {
+        let extra = self.decoration.extra_mcp_servers(Source::Acp, id, &agent.id).await;
+        if !extra.is_empty() {
+            let names: Vec<&str> = extra.iter().map(|server| server.name.as_str()).collect();
+            tracing::info!(session = %id, agent = %agent.id, count = extra.len(), servers = %names.join(","), "acp: attaching extra MCP servers");
+        }
+        extra
+    }
+
     /// End the processes `agent`'s sessions run in, so each one's next message
     /// starts the agent as it is configured now. One with nothing to do is
     /// stopped now; one with a turn running, or messages waiting, ends when
     /// they are done. Under the spawn gate, so no message is handed to a
     /// process in between ([`Handle::takes_messages`]).
     fn renew_acp_processes(&self, agent: &str) {
+        self.renew_processes_of(|handle| handle.runs_on(agent));
+    }
+
+    /// [`AcpRuns::renew_acp_processes`], for the sessions `which` picks.
+    fn renew_processes_of(&self, which: impl Fn(&Handle) -> bool) {
         for handle in self.acp_servers.lock().unwrap_or_else(|e| e.into_inner()).values() {
-            if handle.runs_on(agent) && handle.alive() {
+            if which(handle) && handle.alive() {
                 handle.retire();
                 if !handle.busy() {
                     // Answered once it is gone; nothing waits for that.
@@ -1164,7 +1194,7 @@ impl AcpRuns {
                 return AcpCheck::ended(AcpCheckState::Failed, Some(redact(&format!("cannot make a scratch directory: {error}"))));
             }
         };
-        let mut started = match start_scratch(agent, &scratch, &self.host.paths.home).await {
+        let mut started = match start_scratch(agent, &scratch, &self.host.paths).await {
             Ok(started) => started,
             Err(error) => return AcpCheck::ended(AcpCheckState::Failed, Some(redact(&format!("{error}\n{searched}")))),
         };
@@ -1545,7 +1575,7 @@ impl AcpRuns {
         // whatever directory the request names.
         let workdir = session_workdir(&self.host.paths, recorded.as_ref().and_then(|recorded| recorded.cwd.as_deref()).or(cwd));
         let reopen = recorded.as_ref().map(|recorded| recorded.agent_session.as_str());
-        let (started, opened) = self.start_and_open(permit, agent, id, &workdir, reopen).await?;
+        let (started, mut opened) = self.start_and_open(permit, agent, id, &workdir, reopen).await?;
         let file = match recorded {
             Some(recorded) => recorded.file,
             None => {
@@ -1585,6 +1615,10 @@ impl AcpRuns {
             let clean = self.redact_acp(agent, notice);
             said.push(Record::Notice { message: &clean }.stamped());
         }
+        let dropped = std::mem::take(&mut opened.dropped);
+        if !dropped.is_empty() {
+            said.push(Record::Notice { message: &driver::extra_mcp_dropped(&dropped) }.stamped());
+        }
         transcript.append(&said).await;
         Ok(Open {
             agent_session: opened.id,
@@ -1607,11 +1641,12 @@ impl AcpRuns {
         workdir: &Path,
         reopen: Option<&str>,
     ) -> Result<(StartedAcp, conn::Opened), InjectError> {
-        let mut started = start(agent, workdir, &self.host.paths.home, permit).await?;
+        let mut started = start(agent, workdir, &self.host.paths, permit).await?;
         #[cfg(test)]
         self.host.step("agent started", Source::Acp, Some(id));
         let mcp_servers = self.decoration.mcp_servers(Source::Acp, id).await;
-        match tokio::time::timeout(START_TIMEOUT, started.conn.open(reopen, workdir, mcp_servers)).await {
+        let extra = self.extra_mcp_servers(id, agent).await;
+        match tokio::time::timeout(START_TIMEOUT, started.conn.open(reopen, workdir, mcp_servers, extra)).await {
             Ok(Ok(opened)) => Ok((started, opened)),
             failed => {
                 let reason = match failed {

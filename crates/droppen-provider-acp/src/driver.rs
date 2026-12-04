@@ -578,6 +578,7 @@ impl Driver {
             .mcp_servers(Source::Acp, &self.id)
             .await
             .iter()
+            .chain(&self.runs.decoration.extra_mcp_servers(Source::Acp, &self.id, &self.agent.id).await)
             .map(droppen_provider::children::McpSpec::from_stdio_server)
             .collect();
         let codex_toml = home.join(".codex").join("config.toml");
@@ -1222,6 +1223,16 @@ impl Driver {
 }
 
 pub(super) use droppen_acp::options::current_mode;
+
+/// What a session says when the agent would not open it with some of its
+/// extra MCP servers, which it then runs without.
+pub(super) fn extra_mcp_dropped(names: &[String]) -> String {
+    let (noun, pronoun) = if names.len() == 1 { ("server", "it") } else { ("servers", "them") };
+    format!(
+        "The agent could not start with the extra MCP {noun} {}, so this session runs without {pronoun}. Check {pronoun} in Settings.",
+        names.join(", ")
+    )
+}
 
 #[cfg(test)]
 mod tests {
