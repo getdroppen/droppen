@@ -782,6 +782,18 @@ test("streaming Markdown matches single-pass Markdown innerHTML across tricky Co
       md: "<style>\n.a { color: red; }\n\n.b { color: blue; }\n</style>\n\nParagraph after style.",
     },
     {
+      name: "type-3 HTML block (processing instruction <?...?>) containing blank lines",
+      md: "<?php\n$a = 1;\n\n$b = 2;\n?>\n\nParagraph after PI.",
+    },
+    {
+      name: "type-4 HTML block (declaration <!X...>) containing blank lines",
+      md: "<!DOCTYPE html\n\nPUBLIC \"-//W3C//DTD HTML 4.01//EN\">\n\nParagraph after declaration.",
+    },
+    {
+      name: "type-5 HTML block (CDATA <![CDATA[...]]>) containing blank lines",
+      md: "<![CDATA[\nfirst\n\nsecond\n]]>\n\nParagraph after CDATA.",
+    },
+    {
       name: "same-line $$ display math spanning a blank line (unclosed flow math)",
       md: "$$x = 1\n\n+ 2$$\n\nAfter display math.",
     },

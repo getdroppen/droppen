@@ -9,8 +9,14 @@
 const FENCE_RE = /^((?:[ \t]*> ?)*)([ \t]*)(`{3,}|~{3,})/;
 /** Standalone `$$` display math delimiter line (only this closes a remark-math flow math block). */
 const DOLLAR_MATH_LINE_RE = /^(?:[ \t]*> ?)*[ \t]*\$\$[ \t]*\r?$/;
-/** CommonMark §4.6 Type-1 HTML block opener (`<pre>`, `<script>`, `<style>`, `<textarea>`), which may span blank lines. */
-const HTML_TYPE1_OPEN_RE = /^(?:[ \t]*> ?)*[ \t]*<(pre|script|style|textarea)(?:[\s>]|$)/i;
+/**
+ * CommonMark §4.6 HTML blocks that may span blank lines:
+ * - Type 1: `<pre>`, `<script>`, `<style>`, `<textarea>`
+ * - Type 3: processing instructions (`<?` … `?>`)
+ * - Type 4: declarations (`<![A-Za-z]` … `>`, e.g. `<!DOCTYPE`)
+ * - Type 5: CDATA (`<![CDATA[` … `]]>`)
+ */
+const HTML_MULTILINE_OPEN_RE = /^(?:[ \t]*> ?)*[ \t]*(?:<(?:pre|script|style|textarea)(?:[\s>]|$)|<\?|<!(?:[A-Za-z]|\[CDATA\[))/i;
 /** Top-level list item start (unordered or ordered). */
 const LIST_ITEM_RE = /^ {0,3}(?:[-+*]|\d{1,9}[.)])(?:[ \t]|$)/;
 /** Top-level blockquote start. */
@@ -207,10 +213,10 @@ export function splitMarkdownBlocks(text: string): string[] {
       inHtmlComment = true;
       continue;
     }
-    // CommonMark §4.6 Type-1 HTML blocks (`<pre>`, `<script>`, `<style>`, `<textarea>`)
-    // outside code fences may span blank lines and emit raw text nodes adjacent to
-    // following blocks; fall back to single-pass rendering for exact DOM parity.
-    if (HTML_TYPE1_OPEN_RE.test(line)) {
+    // CommonMark §4.6 multi-line HTML blocks (Types 1, 3, 4, 5) outside code
+    // fences may span blank lines and emit raw text nodes adjacent to following
+    // blocks; fall back to single-pass rendering for exact DOM parity.
+    if (HTML_MULTILINE_OPEN_RE.test(line)) {
       return [text];
     }
   }
