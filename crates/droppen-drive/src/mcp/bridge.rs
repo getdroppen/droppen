@@ -8,16 +8,37 @@
 //! # Security Properties
 //!
 //! * Real upstream credentials never enter this process: only `DROPPEN_MCP_URL`
-//!   (verified to point at loopback `/api/mcp-proxy/...`) and
+//!   (verified to point at an IP-literal loopback `/api/mcp-proxy/...`) and
 //!   `DROPPEN_MCP_TOKEN` (`rhm1.*`) are read from the environment, never from
 //!   command-line arguments.
+//! * The token only ever goes to that loopback address: the HTTP client
+//!   ignores `HTTP_PROXY` and friends, which an agent's environment often
+//!   carries and which would otherwise receive it in cleartext.
 //! * Redirects are disabled (`Policy::none()`), response sizes are capped at
 //!   [`MAX_BRIDGE_RESPONSE_BYTES`] (16 MiB), and `stdin` lines are capped at
 //!   [`MAX_LINE_BYTES`] (16 MiB).
 //! * Any error message emitted on `stdout` scrubs `DROPPEN_MCP_TOKEN` before
 //!   serialization so even the loopback token never leaks into model output.
+//!
+//! # Upstream sessions
+//!
+//! `initialize` never carries an `Mcp-Session-Id`. When a request carrying one
+//! is answered `404`, the upstream session has expired (a restart, an idle
+//! timeout): the bridge forgets it, sends the client's last `initialize` again
+//! on its behalf, then `notifications/initialized`, and retries the request
+//! once in the new session. The agent behind `stdin` never sees the HTTP
+//! session layer.
+//!
+//! # Errors on `stdout`
+//!
+//! JSON-RPC error codes the bridge answers with: `-32001` the upstream refused
+//! Droppen's stored credentials; `-32002` not found or session expired;
+//! `-32003` an upstream or protocol error; `-32004` unreachable or timed out;
+//! `-32005` Droppen itself refused the request, its `error` code named (the
+//! session's token invalid, expired or revoked; the server disabled, or not
+//! for this agent); `-32700` a line that is not JSON, not UTF-8, or too long.
 
-use std::io::{BufRead, Write};
+use std::io::Write;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -29,12 +50,20 @@ use tokio::task::JoinSet;
 use droppen_base::process_env::{MCP_TOKEN_ENV, MCP_URL_ENV};
 use droppen_base::text::clip;
 
+use crate::mcp_io::{is_event_stream, read_bounded_line, StdinLine};
+
+use super::proxy::UPSTREAM_STATUS_HEADER;
+
 /// Maximum JSON-RPC line length accepted on `stdin` (16 MiB).
 pub const MAX_LINE_BYTES: usize = 16 * 1024 * 1024;
 /// Maximum HTTP response or cumulative SSE payload accepted per request (16 MiB).
 pub const MAX_BRIDGE_RESPONSE_BYTES: usize = 16 * 1024 * 1024;
 /// Maximum concurrent in-flight JSON-RPC requests forwarded by one bridge.
+/// Responses and notifications from the client never wait for a slot.
 const MAX_CONCURRENT_REQUESTS: usize = 32;
+/// JSON-RPC id of an `initialize` the bridge sends itself to recover an
+/// expired upstream session; its answer is never written to `stdout`.
+const REINITIALIZE_ID: &str = "droppen-mcp-bridge-reinitialize";
 /// Connect timeout to the local loopback Droppen server.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// Per-request response-headers / chunk idle timeout (slightly above the
@@ -123,9 +152,10 @@ fn validate_loopback_proxy_url(raw: &str) -> Result<String, String> {
     if parsed.query().is_some() || parsed.fragment().is_some() {
         return Err(format!("{MCP_URL_ENV} must not include query or fragment"));
     }
-    let is_loopback = matches!(parsed.host_str(), Some("127.0.0.1" | "localhost" | "[::1]" | "::1"));
+    // An IP literal: `localhost` would go through the resolver and hosts file.
+    let is_loopback = matches!(parsed.host_str(), Some("127.0.0.1" | "[::1]"));
     if !is_loopback {
-        return Err(format!("{MCP_URL_ENV} must target loopback (127.0.0.1 / ::1 / localhost)"));
+        return Err(format!("{MCP_URL_ENV} must target loopback as an IP literal (127.0.0.1 or [::1])"));
     }
     let Some(id) = parsed.path().strip_prefix("/api/mcp-proxy/") else {
         return Err(format!("{MCP_URL_ENV} path must target /api/mcp-proxy/{{id}}"));
@@ -136,66 +166,17 @@ fn validate_loopback_proxy_url(raw: &str) -> Result<String, String> {
     Ok(id.to_string())
 }
 
-/// One framed line read from `stdin`.
-enum StdinLine {
-    Line(String),
-    TooLong,
-    InvalidUtf8,
-}
-
-/// Read one `\n`-delimited line from `reader` capped at `max_bytes`, draining
-/// any overflow bytes up to the next newline so subsequent lines stay aligned.
-fn read_bounded_line<R: BufRead>(reader: &mut R, max_bytes: usize) -> std::io::Result<Option<StdinLine>> {
-    let mut buf = Vec::new();
-    let mut overflow = false;
-    loop {
-        let available = reader.fill_buf()?;
-        if available.is_empty() {
-            if buf.is_empty() && !overflow {
-                return Ok(None);
-            }
-            break;
-        }
-        let nl_pos = available.iter().position(|&b| b == b'\n');
-        let slice = match nl_pos {
-            Some(pos) => &available[..pos],
-            None => available,
-        };
-        if !overflow {
-            if buf.len().saturating_add(slice.len()) > max_bytes {
-                overflow = true;
-                buf.clear();
-            } else {
-                buf.extend_from_slice(slice);
-            }
-        }
-        let consume = match nl_pos {
-            Some(pos) => pos + 1,
-            None => available.len(),
-        };
-        reader.consume(consume);
-        if nl_pos.is_some() {
-            break;
-        }
-    }
-    if overflow {
-        return Ok(Some(StdinLine::TooLong));
-    }
-    if buf.last() == Some(&b'\r') {
-        buf.pop();
-    }
-    match String::from_utf8(buf) {
-        Ok(line) => Ok(Some(StdinLine::Line(line))),
-        Err(_) => Ok(Some(StdinLine::InvalidUtf8)),
-    }
-}
-
 /// Shared runtime state across concurrent requests in one bridge process.
 struct BridgeSession<W: Write + Send + 'static> {
     config: BridgeConfig,
     client: reqwest::Client,
     session_id: RwLock<Option<String>>,
     protocol_version: RwLock<Option<String>>,
+    /// The client's last `initialize`, sent again to recover an expired session.
+    last_initialize: RwLock<Option<Value>>,
+    /// Held while one request recovers the session, so others hitting the same
+    /// `404` wait for it and use the new session instead of starting their own.
+    recovering: tokio::sync::Mutex<()>,
     writer: Mutex<W>,
 }
 
@@ -226,6 +207,7 @@ impl<W: Write + Send + 'static> BridgeSession<W> {
             {
                 *self.protocol_version.write().await = Some(ver.to_string());
             }
+            *self.last_initialize.write().await = Some(message.clone());
         }
 
         let body = match serde_json::to_vec(&message) {
@@ -236,43 +218,33 @@ impl<W: Write + Send + 'static> BridgeSession<W> {
             }
         };
 
-        let mut req = self
-            .client
-            .post(&self.config.url)
-            .header(AUTHORIZATION, format!("Bearer {}", self.config.token))
-            .header(CONTENT_TYPE, "application/json")
-            .header(ACCEPT, "application/json, text/event-stream")
-            .body(body);
-
-        let sid = self.session_id.read().await.clone();
-        if let Some(sid) = sid {
-            req = req.header(HEADER_MCP_SESSION_ID, sid);
-        }
-        let ver = self.protocol_version.read().await.clone();
-        if let Some(ver) = ver {
-            req = req.header(HEADER_MCP_PROTOCOL_VERSION, ver);
-        }
-
-        let response = match tokio::time::timeout(self.config.idle_timeout, req.send()).await {
-            Ok(Ok(res)) => res,
-            Ok(Err(error)) => {
-                let safe = self.config.scrub(&error.without_url().to_string());
-                self.emit_errors(
-                    &request_ids,
-                    -32004,
-                    &format!("MCP server \"{}\" unreachable: {}", self.config.server_name, clip(&safe, MAX_ERROR_DETAIL_BYTES)),
-                );
-                return;
-            }
-            Err(_) => {
-                self.emit_errors(
-                    &request_ids,
-                    -32004,
-                    &format!("MCP server \"{}\" request timed out", self.config.server_name),
-                );
+        // `initialize` opens a session: it never carries the one before.
+        let sent_sid = if is_initialize {
+            None
+        } else {
+            self.session_id.read().await.clone()
+        };
+        let mut response = match self.post(&body, sent_sid.as_deref()).await {
+            Ok(response) => response,
+            Err(message) => {
+                self.emit_errors(&request_ids, -32004, &message);
                 return;
             }
         };
+        if response.status() == reqwest::StatusCode::NOT_FOUND {
+            if let Some(stale) = sent_sid.as_deref() {
+                if self.recover_session(stale).await {
+                    let sid = self.session_id.read().await.clone();
+                    response = match self.post(&body, sid.as_deref()).await {
+                        Ok(response) => response,
+                        Err(message) => {
+                            self.emit_errors(&request_ids, -32004, &message);
+                            return;
+                        }
+                    };
+                }
+            }
+        }
 
         // Capture Mcp-Session-Id before writing any stdout response so the
         // client's next request sees it immediately.
@@ -299,8 +271,13 @@ impl<W: Write + Send + 'static> BridgeSession<W> {
             .to_string();
 
         if !status.is_success() {
+            let upstream_status = response
+                .headers()
+                .get(UPSTREAM_STATUS_HEADER)
+                .and_then(|v| v.to_str().ok())
+                .and_then(|v| v.parse::<u16>().ok());
             let detail = self.read_error_body(response).await;
-            self.handle_http_error(status, &detail, &request_ids);
+            self.handle_http_error(status, upstream_status, &detail, &request_ids);
             return;
         }
 
@@ -345,6 +322,130 @@ impl<W: Write + Send + 'static> BridgeSession<W> {
                 );
             }
         }
+    }
+
+    /// POST `body` to the proxy, in session `sid` when there is one.
+    async fn post(&self, body: &[u8], sid: Option<&str>) -> Result<reqwest::Response, String> {
+        let mut req = self
+            .client
+            .post(&self.config.url)
+            .header(AUTHORIZATION, format!("Bearer {}", self.config.token))
+            .header(CONTENT_TYPE, "application/json")
+            .header(ACCEPT, "application/json, text/event-stream")
+            .body(body.to_vec());
+        if let Some(sid) = sid {
+            req = req.header(HEADER_MCP_SESSION_ID, sid);
+        }
+        let ver = self.protocol_version.read().await.clone();
+        if let Some(ver) = ver {
+            req = req.header(HEADER_MCP_PROTOCOL_VERSION, ver);
+        }
+        match tokio::time::timeout(self.config.idle_timeout, req.send()).await {
+            Ok(Ok(response)) => Ok(response),
+            Ok(Err(error)) => {
+                let safe = self.config.scrub(&error.without_url().to_string());
+                Err(format!(
+                    "MCP server \"{}\" unreachable: {}",
+                    self.config.server_name,
+                    clip(&safe, MAX_ERROR_DETAIL_BYTES)
+                ))
+            }
+            Err(_) => Err(format!("MCP server \"{}\" request timed out", self.config.server_name)),
+        }
+    }
+
+    /// The upstream session `stale` answered `404`: forget it and initialize
+    /// again with the client's last `initialize`. Whether the request is worth
+    /// retrying, in the session now current.
+    async fn recover_session(&self, stale: &str) -> bool {
+        let _one_at_a_time = self.recovering.lock().await;
+        {
+            let mut current = self.session_id.write().await;
+            if current.as_deref().is_some_and(|sid| sid != stale) {
+                // Another request recovered while this one waited.
+                return true;
+            }
+            *current = None;
+        }
+        let Some(mut initialize) = self.last_initialize.read().await.clone() else {
+            return false;
+        };
+        initialize["id"] = json!(REINITIALIZE_ID);
+        let Ok(body) = serde_json::to_vec(&initialize) else {
+            return false;
+        };
+        let Ok(response) = self.post(&body, None).await else {
+            return false;
+        };
+        if !response.status().is_success() {
+            return false;
+        }
+        let sid = response
+            .headers()
+            .get(HEADER_MCP_SESSION_ID)
+            .and_then(|v| v.to_str().ok())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        if !self.initialize_answered(response).await {
+            return false;
+        }
+        *self.session_id.write().await = sid.clone();
+        let initialized = json!({ "jsonrpc": "2.0", "method": "notifications/initialized" });
+        if let Ok(body) = serde_json::to_vec(&initialized) {
+            let _ = self.post(&body, sid.as_deref()).await;
+        }
+        true
+    }
+
+    /// Whether the answer to the bridge's own `initialize` is a result, read
+    /// as JSON or as an event stream, and never written to `stdout`.
+    async fn initialize_answered(&self, mut response: reqwest::Response) -> bool {
+        let is_answer = |value: &Value| {
+            let answers = |item: &Value| item.get("id") == Some(&json!(REINITIALIZE_ID)) && item.get("result").is_some();
+            match value {
+                Value::Array(items) => items.iter().any(answers),
+                item => answers(item),
+            }
+        };
+        let content_type = response
+            .headers()
+            .get(CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("")
+            .to_string();
+        if !is_event_stream(&content_type) {
+            return read_bounded_response(response, self.config.idle_timeout, MAX_BRIDGE_RESPONSE_BYTES)
+                .await
+                .ok()
+                .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+                .is_some_and(|value| is_answer(&value));
+        }
+        let mut pending: Vec<u8> = Vec::new();
+        let mut data: Vec<String> = Vec::new();
+        let mut total = 0usize;
+        while let Ok(Ok(Some(chunk))) = tokio::time::timeout(self.config.idle_timeout, response.chunk()).await {
+            total = total.saturating_add(chunk.len());
+            if total > MAX_BRIDGE_RESPONSE_BYTES {
+                return false;
+            }
+            pending.extend_from_slice(&chunk);
+            while let Some(pos) = pending.iter().position(|&b| b == b'\n') {
+                let raw: Vec<u8> = pending.drain(..=pos).collect();
+                let line = String::from_utf8_lossy(&raw);
+                let line = line.trim_end_matches(['\r', '\n']);
+                if let Some(rest) = line.strip_prefix("data:") {
+                    data.push(rest.strip_prefix(' ').unwrap_or(rest).to_string());
+                } else if line.is_empty() && !data.is_empty() {
+                    let event = data.join("\n");
+                    data.clear();
+                    if serde_json::from_str::<Value>(&event).is_ok_and(|value| is_answer(&value)) {
+                        return true;
+                    }
+                }
+            }
+        }
+        false
     }
 
     async fn handle_sse_response(
@@ -492,9 +593,35 @@ impl<W: Write + Send + 'static> BridgeSession<W> {
         }
     }
 
-    fn handle_http_error(&self, status: reqwest::StatusCode, detail: &str, request_ids: &[Value]) {
+    fn handle_http_error(&self, status: reqwest::StatusCode, upstream_status: Option<u16>, detail: &str, request_ids: &[Value]) {
         if request_ids.is_empty() {
             return;
+        }
+        // The proxy's own answers carry a stable `error` code.
+        let proxy_answer = serde_json::from_str::<Value>(detail).ok();
+        let proxy_code = proxy_answer
+            .as_ref()
+            .and_then(|answer| answer.get("error"))
+            .and_then(Value::as_str);
+        let name = &self.config.server_name;
+        if status == reqwest::StatusCode::BAD_GATEWAY && proxy_code == Some("upstream_auth_failed") {
+            let shown = upstream_status.map_or_else(|| "HTTP error".to_string(), |code| format!("HTTP {code}"));
+            let said = proxy_answer
+                .as_ref()
+                .and_then(|answer| answer.get("detail"))
+                .and_then(Value::as_str)
+                .map(|detail| clip(&self.config.scrub(detail.trim()), MAX_ERROR_DETAIL_BYTES))
+                .filter(|detail| !detail.is_empty());
+            let summary = format!("MCP server \"{name}\" refused the credentials Droppen holds for it ({shown})");
+            let message = said.map_or_else(|| summary.clone(), |said| format!("{summary}: {said}"));
+            self.emit_errors(request_ids, -32001, &message);
+            return;
+        }
+        if matches!(status, reqwest::StatusCode::UNAUTHORIZED | reqwest::StatusCode::FORBIDDEN) {
+            if let Some(code) = proxy_code {
+                self.emit_errors(request_ids, -32005, &format!("Droppen refused this request for MCP server \"{name}\" ({code})"));
+                return;
+            }
         }
         // If the upstream already returned a structured JSON-RPC error object,
         // preserve its code and message (with scrubbed detail) for the caller.
@@ -535,7 +662,7 @@ impl<W: Write + Send + 'static> BridgeSession<W> {
 
     async fn read_error_body(&self, response: reqwest::Response) -> String {
         let timeout = self.config.idle_timeout.min(Duration::from_secs(5));
-        match read_bounded_response(response, timeout, 8 * 1024).await {
+        match read_bounded_response(response, timeout, 32 * 1024).await {
             Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
             Err(_) => String::new(),
         }
@@ -617,13 +744,6 @@ fn collect_answered_ids(value: &Value, out: &mut Vec<Value>) {
     }
 }
 
-fn is_event_stream(content_type: &str) -> bool {
-    content_type
-        .split(';')
-        .next()
-        .is_some_and(|media| media.trim().eq_ignore_ascii_case("text/event-stream"))
-}
-
 async fn read_bounded_response(
     mut response: reqwest::Response,
     timeout: Duration,
@@ -674,38 +794,65 @@ pub async fn run() -> Result<(), String> {
         }
     });
 
-    serve_lines(rx, std::io::stdout(), config).await
+    serve_lines(rx, std::io::stdout(), config, MAX_CONCURRENT_REQUESTS).await
+}
+
+/// The bridge's HTTP client: no redirects, and never a proxy from the
+/// environment, since the only address it talks to is the loopback one.
+fn bridge_client() -> Result<reqwest::Client, String> {
+    reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .no_proxy()
+        .connect_timeout(CONNECT_TIMEOUT)
+        .build()
+        .map_err(|error| format!("cannot initialize HTTP client: {error}"))
+}
+
+/// Whether `message` (or any message of a batch) is a request: it has a
+/// `method` and an `id`, so the server answers it. Responses and
+/// notifications from the client are not.
+fn is_request(message: &Value) -> bool {
+    let request = |item: &Value| item.get("method").is_some() && item.get("id").is_some();
+    match message {
+        Value::Array(items) => items.iter().any(request),
+        item => request(item),
+    }
 }
 
 async fn serve_lines<W: Write + Send + 'static>(
     mut rx: mpsc::Receiver<std::io::Result<StdinLine>>,
     writer: W,
     config: BridgeConfig,
+    max_concurrent: usize,
 ) -> Result<(), String> {
-    let client = reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .connect_timeout(CONNECT_TIMEOUT)
-        .build()
-        .map_err(|error| format!("cannot initialize HTTP client: {error}"))?;
+    let client = bridge_client()?;
 
     let session = Arc::new(BridgeSession {
         config,
         client,
         session_id: RwLock::new(None),
         protocol_version: RwLock::new(None),
+        last_initialize: RwLock::new(None),
+        recovering: tokio::sync::Mutex::new(()),
         writer: Mutex::new(writer),
     });
 
-    let semaphore = Arc::new(Semaphore::new(MAX_CONCURRENT_REQUESTS));
+    let semaphore = Arc::new(Semaphore::new(max_concurrent));
     let mut in_flight: JoinSet<()> = JoinSet::new();
+    let mut outcome = Ok(());
 
     while let Some(item) = rx.recv().await {
         // Reap completed tasks opportunistically so the JoinSet never grows unbounded.
         while in_flight.try_join_next().is_some() {}
 
-        let line = match item.map_err(|error| format!("stdin read failed: {error}"))? {
-            StdinLine::Line(line) => line,
-            StdinLine::TooLong => {
+        let line = match item {
+            Ok(StdinLine::Line(line)) => line,
+            Err(error) => {
+                // Finish what is in flight and close the session first.
+                outcome = Err(format!("stdin read failed: {error}"));
+                break;
+            }
+            Ok(StdinLine::TooLong) => {
                 let _ = session.write_json_line(&json!({
                     "jsonrpc": "2.0",
                     "id": null,
@@ -713,7 +860,7 @@ async fn serve_lines<W: Write + Send + 'static>(
                 }));
                 continue;
             }
-            StdinLine::InvalidUtf8 => {
+            Ok(StdinLine::InvalidUtf8) => {
                 let _ = session.write_json_line(&json!({
                     "jsonrpc": "2.0",
                     "id": null,
@@ -746,7 +893,7 @@ async fn serve_lines<W: Write + Send + 'static>(
         let is_initialize = message.get("method").and_then(Value::as_str) == Some("initialize");
         if is_initialize {
             session.handle_message(message).await;
-        } else {
+        } else if is_request(&message) {
             let Ok(permit) = Arc::clone(&semaphore).acquire_owned().await else {
                 break;
             };
@@ -755,13 +902,18 @@ async fn serve_lines<W: Write + Send + 'static>(
                 let _permit = permit;
                 session_clone.handle_message(message).await;
             });
+        } else {
+            // A response to a server request, or a notification: the requests
+            // holding every slot may be waiting on exactly this.
+            let session_clone = Arc::clone(&session);
+            in_flight.spawn(async move { session_clone.handle_message(message).await });
         }
     }
 
     // Drain all in-flight tasks before tearing down the HTTP session.
     while in_flight.join_next().await.is_some() {}
     session.close_session().await;
-    Ok(())
+    outcome
 }
 
 #[cfg(test)]
@@ -837,6 +989,20 @@ mod tests {
         assert!(BridgeConfig::new(
             "http://127.0.0.1:4800/api/mcp-proxy/example-memory".into(),
             "rha1.abc.def".into(),
+            Duration::from_secs(5),
+        )
+        .is_err());
+
+        // Loopback only as an IP literal: `localhost` goes through the resolver.
+        assert!(BridgeConfig::new(
+            "http://[::1]:4800/api/mcp-proxy/example-memory".into(),
+            "rhm1.abc.def".into(),
+            Duration::from_secs(5),
+        )
+        .is_ok());
+        assert!(BridgeConfig::new(
+            "http://localhost:4800/api/mcp-proxy/example-memory".into(),
+            "rhm1.abc.def".into(),
             Duration::from_secs(5),
         )
         .is_err());
@@ -935,7 +1101,7 @@ mod tests {
             Duration::from_secs(5),
         )
         .expect("config");
-        serve_lines(rx, out.clone(), config).await.expect("bridge ok");
+        serve_lines(rx, out.clone(), config, MAX_CONCURRENT_REQUESTS).await.expect("bridge ok");
 
         assert!(deleted.load(Ordering::SeqCst), "DELETE teardown must be sent on stdin EOF");
         let lines = out.lines();
@@ -949,44 +1115,280 @@ mod tests {
         assert!(lines.iter().any(|v| v["method"] == "notifications/progress"));
     }
 
-    #[tokio::test]
-    async fn bridge_maps_401_to_jsonrpc_error_and_scrubs_bridge_token() {
-        let stub = Router::new().route(
-            "/api/mcp-proxy/example-memory",
-            any(|| async {
-                (
-                    StatusCode::UNAUTHORIZED,
-                    "rejected token rhm1.secret-bridge-token",
-                )
-            }),
-        );
+    async fn spawn(router: Router) -> std::net::SocketAddr {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
         let addr = listener.local_addr().expect("addr");
         tokio::spawn(async move {
-            let _ = gotcha::axum::serve(listener, stub).await;
+            let _ = gotcha::axum::serve(listener, router).await;
         });
+        addr
+    }
 
-        let (tx, rx) = mpsc::channel(4);
-        tx.send(Ok(StdinLine::Line(r#"{"jsonrpc":"2.0","id":7,"method":"tools/list"}"#.into())))
-            .await
-            .unwrap();
+    fn config_for(addr: std::net::SocketAddr, token: &str) -> BridgeConfig {
+        BridgeConfig::new(format!("http://{addr}/api/mcp-proxy/example-memory"), token.into(), Duration::from_secs(5))
+            .expect("config")
+    }
+
+    async fn run_lines(lines: Vec<StdinLine>, config: BridgeConfig, max_concurrent: usize) -> (Result<(), String>, Vec<Value>) {
+        let (tx, rx) = mpsc::channel(16);
+        for line in lines {
+            tx.send(Ok(line)).await.expect("send");
+        }
         drop(tx);
-
         let out = SharedBuf::default();
-        let config = BridgeConfig::new(
-            format!("http://{addr}/api/mcp-proxy/example-memory"),
-            "rhm1.secret-bridge-token".into(),
-            Duration::from_secs(5),
-        )
-        .expect("config");
-        serve_lines(rx, out.clone(), config).await.expect("bridge ok");
+        let result = tokio::time::timeout(Duration::from_secs(20), serve_lines(rx, out.clone(), config, max_concurrent))
+            .await
+            .expect("the bridge finishes");
+        (result, out.lines())
+    }
 
-        let lines = out.lines();
-        assert_eq!(lines.len(), 1);
-        assert_eq!(lines[0]["id"], 7);
-        assert_eq!(lines[0]["error"]["code"], -32001);
-        let msg = lines[0]["error"]["message"].as_str().unwrap_or("");
-        assert!(!msg.contains("rhm1.secret-bridge-token"), "bridge token must be scrubbed: {msg}");
-        assert!(msg.contains("HTTP 401"), "status code must be surfaced: {msg}");
+    fn line(text: &str) -> StdinLine {
+        StdinLine::Line(text.to_string())
+    }
+
+    /// The proxy's own refusals and an upstream refusing Droppen's stored
+    /// credentials come out as different JSON-RPC errors; the bridge token is
+    /// scrubbed from both.
+    #[tokio::test]
+    async fn proxy_refusals_and_upstream_auth_failures_map_to_their_own_errors() {
+        let stub = Router::new()
+            .route(
+                "/api/mcp-proxy/example-memory",
+                any(|body: Bytes| async move {
+                    let req: Value = serde_json::from_slice(&body).expect("json");
+                    match req["id"].as_i64() {
+                        Some(7) => Response::builder()
+                            .status(StatusCode::UNAUTHORIZED)
+                            .header("content-type", "application/json")
+                            .body(Body::from(r#"{"error":"mcp_proxy_token_expired","hint":"rhm1.secret-bridge-token"}"#))
+                            .unwrap(),
+                        _ => Response::builder()
+                            .status(StatusCode::BAD_GATEWAY)
+                            .header("content-type", "application/json")
+                            .header(UPSTREAM_STATUS_HEADER, "403")
+                            .body(Body::from(
+                                r#"{"error":"upstream_auth_failed","hint":"refused","detail":"no access for [redacted] via rhm1.secret-bridge-token"}"#,
+                            ))
+                            .unwrap(),
+                    }
+                }),
+            );
+        let addr = spawn(stub).await;
+        let (result, lines) = run_lines(
+            vec![
+                line(r#"{"jsonrpc":"2.0","id":7,"method":"tools/list"}"#),
+                line(r#"{"jsonrpc":"2.0","id":8,"method":"tools/list"}"#),
+            ],
+            config_for(addr, "rhm1.secret-bridge-token"),
+            MAX_CONCURRENT_REQUESTS,
+        )
+        .await;
+        result.expect("bridge ok");
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        let by_id = |id: i64| lines.iter().find(|v| v["id"] == id).expect("answered");
+        assert_eq!(by_id(7)["error"]["code"], -32005);
+        assert!(by_id(7)["error"]["message"].as_str().unwrap_or("").contains("mcp_proxy_token_expired"));
+        assert_eq!(by_id(8)["error"]["code"], -32001);
+        let upstream = by_id(8)["error"]["message"].as_str().unwrap_or("").to_string();
+        assert!(upstream.contains("HTTP 403") && upstream.contains("[redacted]"), "{upstream}");
+        for value in &lines {
+            assert!(!value.to_string().contains("rhm1.secret-bridge-token"), "bridge token must be scrubbed: {value}");
+        }
+    }
+
+    /// M2: `initialize` never carries a session id; a `404` on a request that
+    /// did makes the bridge initialize again, quietly, and retry once.
+    #[tokio::test]
+    async fn an_expired_upstream_session_is_initialized_again_and_the_request_retried() {
+        let seen: Arc<Mutex<Vec<(String, Option<String>)>>> = Arc::default();
+        let initializes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let stub = Router::new().route(
+            "/api/mcp-proxy/example-memory",
+            any({
+                let seen = Arc::clone(&seen);
+                let initializes = Arc::clone(&initializes);
+                move |method: gotcha::axum::http::Method, headers: HeaderMap, body: Bytes| {
+                    let seen = Arc::clone(&seen);
+                    let initializes = Arc::clone(&initializes);
+                    async move {
+                        let sid = headers.get("mcp-session-id").and_then(|v| v.to_str().ok()).map(str::to_string);
+                        if method == gotcha::axum::http::Method::DELETE {
+                            seen.lock().unwrap().push(("DELETE".into(), sid));
+                            return Response::builder().status(StatusCode::NO_CONTENT).body(Body::empty()).unwrap();
+                        }
+                        let req: Value = serde_json::from_slice(&body).expect("json");
+                        let name = req["method"].as_str().unwrap_or("").to_string();
+                        seen.lock().unwrap().push((name.clone(), sid.clone()));
+                        match name.as_str() {
+                            "initialize" => {
+                                let n = initializes.fetch_add(1, Ordering::SeqCst) + 1;
+                                let reply = format!(
+                                    "data: {{\"jsonrpc\":\"2.0\",\"id\":{},\"result\":{{\"protocolVersion\":\"2025-03-26\"}}}}\n\n",
+                                    req["id"]
+                                );
+                                Response::builder()
+                                    .status(StatusCode::OK)
+                                    .header("content-type", "text/event-stream")
+                                    .header("mcp-session-id", format!("sid-{n}"))
+                                    .body(Body::from(reply))
+                                    .unwrap()
+                            }
+                            "notifications/initialized" => Response::builder().status(StatusCode::ACCEPTED).body(Body::empty()).unwrap(),
+                            _ if sid.as_deref() == Some("sid-1") => {
+                                // The upstream restarted: the first session is gone.
+                                Response::builder().status(StatusCode::NOT_FOUND).body(Body::empty()).unwrap()
+                            }
+                            _ => Response::builder()
+                                .status(StatusCode::OK)
+                                .header("content-type", "application/json")
+                                .body(Body::from(format!(r#"{{"jsonrpc":"2.0","id":{},"result":{{"ok":true}}}}"#, req["id"])))
+                                .unwrap(),
+                        }
+                    }
+                }
+            }),
+        );
+        let addr = spawn(stub).await;
+        let (result, lines) = run_lines(
+            vec![
+                line(r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26"}}"#),
+                line(r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#),
+            ],
+            config_for(addr, "rhm1.stub-token"),
+            MAX_CONCURRENT_REQUESTS,
+        )
+        .await;
+        result.expect("bridge ok");
+
+        assert_eq!(lines.len(), 2, "only the client's own answers reach stdout: {lines:?}");
+        assert_eq!(lines[0]["id"], 1);
+        assert_eq!(lines[1]["id"], 2);
+        assert_eq!(lines[1]["result"]["ok"], true);
+
+        let seen = seen.lock().unwrap().clone();
+        let expected: Vec<(String, Option<String>)> = [
+            ("initialize", None),
+            ("tools/list", Some("sid-1")),
+            ("initialize", None),
+            ("notifications/initialized", Some("sid-2")),
+            ("tools/list", Some("sid-2")),
+            ("DELETE", Some("sid-2")),
+        ]
+        .into_iter()
+        .map(|(name, sid)| (name.to_string(), sid.map(str::to_string)))
+        .collect();
+        assert_eq!(seen, expected);
+    }
+
+    /// L5: with every slot held by requests waiting on the client, the
+    /// client's response to a server request still goes through.
+    #[tokio::test]
+    async fn a_client_response_never_waits_for_a_request_slot() {
+        let answered = Arc::new(tokio::sync::Notify::new());
+        let stub = Router::new().route(
+            "/api/mcp-proxy/example-memory",
+            any({
+                let answered = Arc::clone(&answered);
+                move |body: Bytes| {
+                    let answered = Arc::clone(&answered);
+                    async move {
+                        let msg: Value = serde_json::from_slice(&body).expect("json");
+                        if msg.get("method").is_none() {
+                            // The client's answer to the server's own request.
+                            answered.notify_one();
+                            return Response::builder().status(StatusCode::ACCEPTED).body(Body::empty()).unwrap();
+                        }
+                        // The tool call waits for that answer before it returns.
+                        answered.notified().await;
+                        Response::builder()
+                            .status(StatusCode::OK)
+                            .header("content-type", "application/json")
+                            .body(Body::from(format!(r#"{{"jsonrpc":"2.0","id":{},"result":{{}}}}"#, msg["id"])))
+                            .unwrap()
+                    }
+                }
+            }),
+        );
+        let addr = spawn(stub).await;
+        let (result, lines) = run_lines(
+            vec![
+                line(r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"needs_an_answer"}}"#),
+                line(r#"{"jsonrpc":"2.0","id":"server-1","result":{"answer":"yes"}}"#),
+            ],
+            config_for(addr, "rhm1.stub-token"),
+            1,
+        )
+        .await;
+        result.expect("bridge ok");
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert_eq!(lines[0]["id"], 1);
+        assert!(lines[0].get("result").is_some(), "answered, not timed out: {lines:?}");
+    }
+
+    /// L11: a line too long, or not UTF-8, is answered with a parse error and
+    /// the bridge goes on.
+    #[tokio::test]
+    async fn oversized_and_non_utf8_lines_are_parse_errors() {
+        let addr = spawn(Router::new()).await;
+        let (result, lines) = run_lines(
+            vec![StdinLine::TooLong, StdinLine::InvalidUtf8],
+            config_for(addr, "rhm1.stub-token"),
+            MAX_CONCURRENT_REQUESTS,
+        )
+        .await;
+        result.expect("bridge ok");
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        for value in &lines {
+            assert_eq!(value["error"]["code"], -32700);
+            assert_eq!(value["id"], Value::Null);
+        }
+        assert!(lines[0]["error"]["message"].as_str().unwrap_or("").contains("byte limit"));
+        assert!(lines[1]["error"]["message"].as_str().unwrap_or("").contains("UTF-8"));
+    }
+
+    /// INFO: a stdin read error still lets the requests in flight finish and
+    /// closes the upstream session before the bridge reports it.
+    #[tokio::test]
+    async fn a_stdin_error_drains_in_flight_requests_and_closes_the_session() {
+        let deleted = Arc::new(AtomicBool::new(false));
+        let stub = Router::new().route(
+            "/api/mcp-proxy/example-memory",
+            any({
+                let deleted = Arc::clone(&deleted);
+                move |method: gotcha::axum::http::Method, body: Bytes| {
+                    let deleted = Arc::clone(&deleted);
+                    async move {
+                        if method == gotcha::axum::http::Method::DELETE {
+                            deleted.store(true, Ordering::SeqCst);
+                            return Response::builder().status(StatusCode::NO_CONTENT).body(Body::empty()).unwrap();
+                        }
+                        let msg: Value = serde_json::from_slice(&body).expect("json");
+                        tokio::time::sleep(Duration::from_millis(50)).await;
+                        Response::builder()
+                            .status(StatusCode::OK)
+                            .header("content-type", "application/json")
+                            .header("mcp-session-id", "sid-1")
+                            .body(Body::from(format!(r#"{{"jsonrpc":"2.0","id":{},"result":{{}}}}"#, msg["id"])))
+                            .unwrap()
+                    }
+                }
+            }),
+        );
+        let addr = spawn(stub).await;
+        let (tx, rx) = mpsc::channel(4);
+        tx.send(Ok(line(r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#))).await.expect("send");
+        tx.send(Ok(line(r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#))).await.expect("send");
+        tx.send(Err(std::io::Error::other("stdin went away"))).await.expect("send");
+        drop(tx);
+        let out = SharedBuf::default();
+        let result = tokio::time::timeout(
+            Duration::from_secs(20),
+            serve_lines(rx, out.clone(), config_for(addr, "rhm1.stub-token"), MAX_CONCURRENT_REQUESTS),
+        )
+        .await
+        .expect("the bridge finishes");
+        assert!(result.is_err_and(|error| error.contains("stdin read failed")));
+        assert!(out.lines().iter().any(|v| v["id"] == 2), "the request in flight was answered");
+        assert!(deleted.load(Ordering::SeqCst), "the session was closed");
     }
 }

@@ -928,7 +928,7 @@ impl droppen_auth::McpProxyCredential for McpProxyTokens {
         paths: &'a Paths,
         instance: &'a str,
         headers: &'a gotcha::axum::http::HeaderMap,
-    ) -> futures_util::future::BoxFuture<'a, Option<droppen_http::identity::McpProxyGrant>> {
+    ) -> futures_util::future::BoxFuture<'a, Result<droppen_http::identity::McpProxyGrant, droppen_http::identity::McpProxyRefusal>> {
         Box::pin(async move {
             droppen_drive::mcp::proxy_caller(paths, instance, headers)
                 .await

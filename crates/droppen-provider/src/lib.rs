@@ -461,11 +461,19 @@ impl RunHost {
         if text.is_empty() {
             return String::new();
         }
+        let secrets = self.known_secrets();
+        redact_values_and_secrets(text, secrets.iter().map(String::as_str))
+    }
+
+    /// Every stored credential value [`Self::redact`] takes out, as of now:
+    /// the accounts' and the [`ExtraSecrets`] source's. For a caller that
+    /// redacts many pieces of one exchange against a single snapshot.
+    pub fn known_secrets(&self) -> Vec<String> {
         let mut secrets = self.accounts.known_secrets();
         if let Some(extra) = self.extra_secrets.get() {
             secrets.extend(extra.secrets());
         }
-        redact_values_and_secrets(text, secrets.iter().map(String::as_str))
+        secrets
     }
 
     /// Write a limit a driver saw into this instance's limit log.

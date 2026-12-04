@@ -19,7 +19,7 @@ use serde_json::{json, Value};
 use droppen_auth::users::UsersStore;
 use droppen_base::process_env::{MCP_TOKEN_ENV, MCP_URL_ENV};
 use droppen_base::time::now_ms;
-use droppen_drive::mcp::{mint_proxy_token, mint_proxy_token_with_secret_at};
+use droppen_drive::mcp::{mint_proxy_token, mint_proxy_token_with_secret_at, McpServerStore, TokenScope};
 use droppen_instance::instance::DEFAULT_INSTANCE;
 use droppen_instance::paths::Paths;
 use droppen_sessions::Source;
@@ -77,6 +77,37 @@ async fn put_http_server(server: &common::TestServer, user_token: Option<&str>, 
     assert_eq!(status, 200, "put_http_server failed: {status} {body}");
 }
 
+/// The generation of server `id` as stored, which a token must carry.
+fn generation(server: &common::TestServer, id: &str) -> String {
+    McpServerStore::of(&server.paths).get(id).expect("server configured").generation
+}
+
+fn scope<'a>(session_id: &'a str, server_id: &'a str, generation: &'a str) -> TokenScope<'a> {
+    TokenScope {
+        source: Source::Acp,
+        session_id,
+        agent_id: "example-agent",
+        server_id,
+        generation,
+    }
+}
+
+/// An `rhm1` token for `session_id` to reach server `id` as it is now.
+async fn mint(server: &common::TestServer, session_id: &str, id: &str) -> String {
+    let generation = generation(server, id);
+    mint_proxy_token(&server.paths, DEFAULT_INSTANCE, scope(session_id, id, &generation))
+        .await
+        .expect("mint rhm1")
+}
+
+/// The stable `error` code of a JSON refusal body.
+fn code(body: &str) -> String {
+    serde_json::from_str::<Value>(body)
+        .ok()
+        .and_then(|v| v["error"].as_str().map(str::to_string))
+        .unwrap_or_default()
+}
+
 async fn spawn_stub(router: Router) -> std::net::SocketAddr {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let addr = listener.local_addr().expect("addr");
@@ -114,15 +145,12 @@ async fn rhm1_proxy_rejects_forged_expired_wrong_scope_and_other_capabilities() 
     put_http_server(&server, Some(&user_token), "example-other", &upstream_url, json!([]), true).await;
 
     let secret = droppen_notify::notify::store::secret(&server.paths).await.expect("secret");
-    let valid_rhm1 = mint_proxy_token(&server.paths, DEFAULT_INSTANCE, Source::Acp, "sess-1", "example-memory")
-        .await
-        .expect("mint rhm1");
+    let valid_rhm1 = mint(&server, "sess-1", "example-memory").await;
+    let memory_generation = generation(&server, "example-memory");
     let expired_rhm1 = mint_proxy_token_with_secret_at(
         &secret,
         DEFAULT_INSTANCE,
-        Source::Acp,
-        "sess-1",
-        "example-memory",
+        scope("sess-1", "example-memory", &memory_generation),
         u64::try_from(now_ms()).unwrap_or(0).saturating_sub(120_000),
         Duration::from_secs(60),
     )
@@ -130,9 +158,7 @@ async fn rhm1_proxy_rejects_forged_expired_wrong_scope_and_other_capabilities() 
     let wrong_instance_rhm1 = mint_proxy_token_with_secret_at(
         &secret,
         "other-instance",
-        Source::Acp,
-        "sess-1",
-        "example-memory",
+        scope("sess-1", "example-memory", &memory_generation),
         u64::try_from(now_ms()).unwrap_or(0),
         Duration::from_secs(60),
     )
@@ -170,15 +196,16 @@ async fn rhm1_proxy_rejects_forged_expired_wrong_scope_and_other_capabilities() 
         .await;
     assert_eq!(status, 403, "wrong server_id must get 403: {status} {body}");
 
-    // Forged, expired, wrong-instance, wrong-capability, user login, and anonymous -> 401.
-    for (label, token) in [
-        ("forged", Some("rhm1.Zm9yZ2Vk.Zm9yZ2Vk")),
-        ("expired", Some(expired_rhm1.as_str())),
-        ("wrong_instance", Some(wrong_instance_rhm1.as_str())),
-        ("rha1", Some(rha1.as_str())),
-        ("rhn1", Some(rhn1.as_str())),
-        ("user_session", Some(user_token.as_str())),
-        ("anonymous", None),
+    // Forged, expired, wrong-instance, wrong-capability, user login, and
+    // anonymous -> 401, each with a stable code; only an expired token says so.
+    for (label, token, expected) in [
+        ("forged", Some("rhm1.Zm9yZ2Vk.Zm9yZ2Vk"), "mcp_proxy_token_invalid"),
+        ("expired", Some(expired_rhm1.as_str()), "mcp_proxy_token_expired"),
+        ("wrong_instance", Some(wrong_instance_rhm1.as_str()), "mcp_proxy_token_invalid"),
+        ("rha1", Some(rha1.as_str()), "mcp_proxy_token_invalid"),
+        ("rhn1", Some(rhn1.as_str()), "mcp_proxy_token_invalid"),
+        ("user_session", Some(user_token.as_str()), "mcp_proxy_token_invalid"),
+        ("anonymous", None, "mcp_proxy_token_invalid"),
     ] {
         let mut hdrs: Vec<(&str, String)> = vec![("Content-Type", "application/json".to_string())];
         if let Some(tok) = token {
@@ -187,6 +214,7 @@ async fn rhm1_proxy_rejects_forged_expired_wrong_scope_and_other_capabilities() 
         let refs: Vec<(&str, &str)> = hdrs.iter().map(|(k, v)| (*k, v.as_str())).collect();
         let (status, body) = server.request("POST", "/api/mcp-proxy/example-memory", &refs, rpc).await;
         assert_eq!(status, 401, "{label} must get 401 on /api/mcp-proxy: {status} {body}");
+        assert_eq!(code(&body), expected, "{label}: {body}");
     }
 
     // Valid rhm1 cannot reach management or normal APIs.
@@ -207,6 +235,7 @@ async fn rhm1_proxy_rejects_forged_expired_wrong_scope_and_other_capabilities() 
         .request("POST", "/api/mcp-proxy/example-memory", &[("Content-Type", "application/json")], rpc)
         .await;
     assert_eq!(status, 401, "open server must still refuse anonymous /api/mcp-proxy: {status} {body}");
+    assert_eq!(code(&body), "mcp_proxy_token_invalid");
 }
 
 /// Disabling or deleting a server revokes proxy access immediately, recreating
@@ -264,9 +293,7 @@ async fn rhm1_proxy_enforces_disable_delete_recreate_revocation_and_blocks_redir
     )
     .await;
 
-    let old_token = mint_proxy_token(&server.paths, DEFAULT_INSTANCE, Source::Acp, "sess-1", "example-memory")
-        .await
-        .expect("mint");
+    let old_token = mint(&server, "sess-1", "example-memory").await;
     let rpc = br#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#;
 
     // 1. Works while enabled.
@@ -298,7 +325,8 @@ async fn rhm1_proxy_enforces_disable_delete_recreate_revocation_and_blocks_redir
         .await;
     assert_eq!(status, 403, "disabled server must return 403: {status} {body}");
 
-    // 3. Delete -> 404 immediately, and recreating the same slug keeps old_token revoked (401).
+    // 3. Delete -> 404 immediately, and recreating the same slug keeps old_token
+    //    refused (401): the new row has a new generation.
     let (status, body) = server.request("DELETE", "/api/mcp-servers/example-memory", &[], &[]).await;
     assert_eq!(status, 200, "delete failed: {status} {body}");
     let (status, body) = server
@@ -312,7 +340,8 @@ async fn rhm1_proxy_enforces_disable_delete_recreate_revocation_and_blocks_redir
             rpc,
         )
         .await;
-    assert_eq!(status, 401, "deleted server's pre-deletion token must be revoked (401): {status} {body}");
+    assert_eq!(status, 404, "a deleted server is not found: {status} {body}");
+    assert_eq!(code(&body), "mcp_server_not_found");
 
     put_http_server(&server, None, "example-memory", &ok_url, json!([]), true).await;
     let (status, body) = server
@@ -327,12 +356,9 @@ async fn rhm1_proxy_enforces_disable_delete_recreate_revocation_and_blocks_redir
         )
         .await;
     assert_eq!(status, 401, "pre-deletion token must stay revoked after recreate: {status} {body}");
+    assert_eq!(code(&body), "mcp_proxy_token_revoked");
 
-    // Wait 2ms so the newly minted token's iat_ms strictly exceeds the deletion watermark.
-    tokio::time::sleep(Duration::from_millis(2)).await;
-    let fresh_token = mint_proxy_token(&server.paths, DEFAULT_INSTANCE, Source::Acp, "sess-1", "example-memory")
-        .await
-        .expect("fresh mint");
+    let fresh_token = mint(&server, "sess-1", "example-memory").await;
     let (status, body) = server
         .request(
             "POST",
@@ -356,9 +382,7 @@ async fn rhm1_proxy_enforces_disable_delete_recreate_revocation_and_blocks_redir
         true,
     )
     .await;
-    let redir_token = mint_proxy_token(&server.paths, DEFAULT_INSTANCE, Source::Acp, "sess-1", "example-redir")
-        .await
-        .expect("mint redir");
+    let redir_token = mint(&server, "sess-1", "example-redir").await;
     let (status, body) = server
         .request(
             "POST",
@@ -474,13 +498,25 @@ async fn mcp_bridge_binary_end_to_end_via_loopback_proxy_keeps_upstream_secrets_
     )
     .await;
 
-    let rhm1 = mint_proxy_token(&server.paths, DEFAULT_INSTANCE, Source::Acp, "sess-bridge", "example-memory")
-        .await
-        .expect("mint rhm1");
+    let rhm1 = mint(&server, "sess-bridge", "example-memory").await;
     let proxy_url = format!("http://{}/api/mcp-proxy/example-memory", server.addr);
 
+    // M3: an HTTP proxy in the bridge's environment must never see a request,
+    // let alone the rhm1 token. It counts what reaches it.
+    let proxy_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind proxy");
+    let proxy_addr = proxy_listener.local_addr().expect("proxy addr");
+    let proxied = Arc::new(AtomicUsize::new(0));
+    let proxied_count = Arc::clone(&proxied);
+    let proxy_task = tokio::spawn(async move {
+        while let Ok((socket, _)) = proxy_listener.accept().await {
+            proxied_count.fetch_add(1, Ordering::SeqCst);
+            drop(socket);
+        }
+    });
+    let http_proxy = format!("http://{proxy_addr}");
+
     // Spawn the real `droppen-server mcp-bridge` binary in a blocking task with
-    // NO upstream secrets in argv or env.
+    // NO upstream secrets in argv or env, and a bound on how long it may run.
     let output = tokio::task::spawn_blocking(move || {
         let mut child = Command::new(env!("CARGO_BIN_EXE_droppen-server"))
             .arg("mcp-bridge")
@@ -488,6 +524,9 @@ async fn mcp_bridge_binary_end_to_end_via_loopback_proxy_keeps_upstream_secrets_
             .env("PATH", "/usr/bin:/bin")
             .env(MCP_URL_ENV, &proxy_url)
             .env(MCP_TOKEN_ENV, &rhm1)
+            .env("HTTP_PROXY", &http_proxy)
+            .env("http_proxy", &http_proxy)
+            .env("ALL_PROXY", &http_proxy)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -506,10 +545,21 @@ async fn mcp_bridge_binary_end_to_end_via_loopback_proxy_keeps_upstream_secrets_
             }
         } // drop stdin -> EOF
 
+        // A hung bridge is killed rather than left to the runner's timeout.
+        let deadline = std::time::Instant::now() + Duration::from_secs(60);
+        while child.try_wait().expect("poll mcp-bridge").is_none() {
+            if std::time::Instant::now() >= deadline {
+                let _ = child.kill();
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
         child.wait_with_output().expect("wait mcp-bridge")
     })
     .await
     .expect("join blocking");
+    proxy_task.abort();
+    assert_eq!(proxied.load(Ordering::SeqCst), 0, "the bridge must ignore HTTP_PROXY and talk to loopback directly");
 
     let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
     let stderr = String::from_utf8_lossy(&output.stderr).into_owned();

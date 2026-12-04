@@ -160,7 +160,7 @@ use gotcha::axum::response::{IntoResponse, Response};
 
 use droppen_http::config::AuthSettings;
 use droppen_http::error::ApiError;
-use droppen_http::identity::{AgentsGrant, AuthIdentity, McpProxyGrant, NotifyGrant};
+use droppen_http::identity::{AgentsGrant, AuthIdentity, McpProxyGrant, McpProxyRefusal, NotifyGrant};
 use droppen_instance::instance::InstanceDirs;
 use droppen_instance::paths::Paths;
 use lockout::{LockoutPolicy, Lockouts};
@@ -271,14 +271,14 @@ pub trait McpProxyCredential: Send + Sync {
     fn is_mcp_proxy_request(&self, method: &Method, path: &str) -> bool;
 
     /// The `(session, server_id)` proved by `Authorization: Bearer rhm1.*`, as
-    /// an opaque [`McpProxyGrant`], or `None` for any invalid, forged, or
-    /// expired token.
+    /// an opaque [`McpProxyGrant`], or why it proves nothing: a missing,
+    /// invalid or forged token, or an expired one.
     fn caller<'a>(
         &'a self,
         paths: &'a Paths,
         instance: &'a str,
         headers: &'a HeaderMap,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<McpProxyGrant>> + Send + 'a>>;
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<McpProxyGrant, McpProxyRefusal>> + Send + 'a>>;
 }
 
 /// Everything the guard and the `/api/auth/*` routes need.
@@ -476,20 +476,22 @@ impl Auth {
         self.agents.caller(&self.paths, &self.instance, headers).await
     }
 
+    /// The MCP proxy capability of a direct loopback request to the proxy, or
+    /// why it has none; `None` for any other request.
     async fn mcp_proxy_caller(
         &self,
         method: &Method,
         path: &str,
         headers: &HeaderMap,
         peer: Option<std::net::SocketAddr>,
-    ) -> Option<McpProxyGrant> {
+    ) -> Option<Result<McpProxyGrant, McpProxyRefusal>> {
         if !peer.is_some_and(|p| p.ip().is_loopback()) {
             return None;
         }
         if !self.mcp_proxy.is_mcp_proxy_request(method, path) {
             return None;
         }
-        self.mcp_proxy.caller(&self.paths, &self.instance, headers).await
+        Some(self.mcp_proxy.caller(&self.paths, &self.instance, headers).await)
     }
 }
 
@@ -713,11 +715,27 @@ pub async fn guard(auth: Arc<Auth>, mut request: Request, next: Next) -> Respons
     // The loopback MCP proxy capability (`rhm1`): accepted only on
     // `/api/mcp-proxy/{id}` from a direct loopback peer (never over the cloud
     // bridge), and never interchangeable with `AuthIdentity`, `NotifyGrant`, or
-    // `AgentsGrant`.
-    let mcp_proxy_caller = if !is_bridged {
-        auth.mcp_proxy_caller(&method, &path, request.headers(), peer).await
-    } else {
+    // `AgentsGrant`. Nothing else opens the proxy, so a direct request to it
+    // without a valid token is refused here, whatever the auth mode, with a
+    // code saying whether the token is invalid or expired.
+    let mcp_proxy_caller = if is_bridged {
         None
+    } else {
+        match auth.mcp_proxy_caller(&method, &path, request.headers(), peer).await {
+            Some(Ok(grant)) => Some(grant),
+            Some(Err(refusal)) => {
+                return ApiError::refusal(
+                    StatusCode::UNAUTHORIZED,
+                    droppen_http::error::Hinted {
+                        error: refusal.code(),
+                        hint: "the MCP proxy needs a valid, unexpired rhm1 token for this session",
+                    },
+                )
+                .into_response()
+                .with_guard_headers(&path);
+            }
+            None => None,
+        }
     };
 
     // Extra MCP server configuration (`/api/mcp-servers*`) may configure local
@@ -728,7 +746,7 @@ pub async fn guard(auth: Arc<Auth>, mut request: Request, next: Next) -> Respons
     if is_mcp_servers_path(&path) && identity.is_none() && !is_bridged {
         let scoped = auth.notify_caller(request.headers()).await.is_some()
             || auth.agents.caller(&auth.paths, &auth.instance, request.headers()).await.is_some()
-            || auth.mcp_proxy.caller(&auth.paths, &auth.instance, request.headers()).await.is_some()
+            || auth.mcp_proxy.caller(&auth.paths, &auth.instance, request.headers()).await.is_ok()
             || (auth.is_off() && request.headers().bearer().is_some_and(|token| is_scoped_capability_token(&token)));
         if scoped {
             return ApiError::refusal(
@@ -991,8 +1009,8 @@ mod tests {
             _paths: &'a Paths,
             _instance: &'a str,
             _headers: &'a HeaderMap,
-        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<McpProxyGrant>> + Send + 'a>> {
-            Box::pin(async { None })
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<McpProxyGrant, McpProxyRefusal>> + Send + 'a>> {
+            Box::pin(async { Err(McpProxyRefusal::Invalid) })
         }
     }
 
@@ -1430,9 +1448,9 @@ mod tests {
                 _paths: &'a Paths,
                 _instance: &'a str,
                 headers: &'a HeaderMap,
-            ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<McpProxyGrant>> + Send + 'a>> {
+            ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<McpProxyGrant, McpProxyRefusal>> + Send + 'a>> {
                 let matched = headers.bearer().as_deref() == Some("rhm1.valid");
-                Box::pin(async move { matched.then(|| McpProxyGrant::new("proxy")) })
+                Box::pin(async move { matched.then(|| McpProxyGrant::new("proxy")).ok_or(McpProxyRefusal::Invalid) })
             }
         }
 
@@ -1489,7 +1507,7 @@ mod tests {
         use std::net::{IpAddr, Ipv4Addr, SocketAddr};
         use tower_service::Service;
 
-        struct Proves(fn() -> Option<McpProxyGrant>);
+        struct Proves(fn() -> Result<McpProxyGrant, McpProxyRefusal>);
         impl McpProxyCredential for Proves {
             fn is_mcp_proxy_request(&self, method: &Method, path: &str) -> bool {
                 method == Method::POST && path == "/api/mcp-proxy/example"
@@ -1500,7 +1518,7 @@ mod tests {
                 _paths: &'a Paths,
                 _instance: &'a str,
                 _headers: &'a HeaderMap,
-            ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<McpProxyGrant>> + Send + 'a>> {
+            ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<McpProxyGrant, McpProxyRefusal>> + Send + 'a>> {
                 Box::pin(std::future::ready((self.0)()))
             }
         }
@@ -1553,7 +1571,7 @@ mod tests {
         }
 
         let planted = || {
-            Some(McpProxyGrant::new(AuthIdentity {
+            Ok(McpProxyGrant::new(AuthIdentity {
                 username: "proxy".into(),
                 token_sha256: None,
             }))
@@ -1573,7 +1591,12 @@ mod tests {
         );
         assert_eq!(send(Proves(planted), "/api/mcp-proxy/example", remote, false).await.0, StatusCode::UNAUTHORIZED);
         assert_eq!(send(Proves(planted), "/api/mcp-proxy/example", None, false).await.0, StatusCode::UNAUTHORIZED);
-        assert_eq!(send(Proves(|| None), "/api/mcp-proxy/example", loopback, false).await.0, StatusCode::UNAUTHORIZED);
+        let (status, body) = send(Proves(|| Err(McpProxyRefusal::Invalid)), "/api/mcp-proxy/example", loopback, false).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        assert!(body.contains("\"mcp_proxy_token_invalid\""), "{body}");
+        let (status, body) = send(Proves(|| Err(McpProxyRefusal::Expired)), "/api/mcp-proxy/example", loopback, false).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        assert!(body.contains("\"mcp_proxy_token_expired\""), "{body}");
         assert_eq!(send(Proves(planted), "/api/settings", loopback, false).await.0, StatusCode::UNAUTHORIZED);
     }
 }

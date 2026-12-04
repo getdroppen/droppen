@@ -9,6 +9,15 @@
 //!   The client's `Authorization` header is stripped and never forwarded; only
 //!   an allowlist of MCP protocol headers plus the stored server headers from
 //!   `instance_db` are sent upstream.
+//! * **Who refused**: the proxy's own refusals keep their status and carry a
+//!   stable `error` code: `401` for the token (`mcp_proxy_token_invalid`,
+//!   `mcp_proxy_token_expired`, `mcp_proxy_token_revoked`), `403` for scope
+//!   (`mcp_proxy_server_mismatch`, `mcp_proxy_agent_not_allowed`,
+//!   `mcp_server_disabled`), `404` (`mcp_server_not_found`), `429`
+//!   (`mcp_proxy_busy`). An upstream that refuses the stored credentials
+//!   (`401`/`403`) is answered with `502` and `error: "upstream_auth_failed"`,
+//!   its status in `X-Droppen-Upstream-Status`, so a client never mistakes it
+//!   for a token of its own to replace.
 //! * **Upstream redirect policy**: Redirects are disabled
 //!   (`reqwest::redirect::Policy::none()`). A `3xx` response from upstream is
 //!   never followed and is mapped to `502 Bad Gateway` without leaking the
@@ -22,14 +31,22 @@
 //!   * SSE (`text/event-stream`) per-chunk idle timeout:
 //!     `max(server_timeout, PROXY_SSE_MIN_IDLE_TIMEOUT)` (at least 60 s).
 //!   * SSE total stream duration cap: [`PROXY_SSE_MAX_DURATION`] (600 s).
-//! * **Size limits**:
+//! * **Size and concurrency limits**:
 //!   * Request body cap (`POST`): [`MAX_PROXY_REQUEST_BYTES`] (16 MiB).
 //!   * Response body cap (JSON or cumulative SSE bytes): [`MAX_PROXY_RESPONSE_BYTES`] (16 MiB).
 //!   * Non-JSON error snippet cap: [`MAX_PROXY_ERROR_BYTES`] (4 KiB).
+//!   * At most [`super::MAX_PROXY_CONCURRENCY`] requests per server at once,
+//!     an SSE stream holding its slot until it ends; the next gets `429`.
 //! * **Redaction**: All UTF-8 JSON bodies, line-by-line SSE chunks, and error
-//!   snippets pass through [`droppen_provider::RunHost::redact`] before leaving
-//!   the proxy, scrubbing configured upstream secrets even if an upstream server
-//!   reflects them in a response.
+//!   snippets pass through one [`Redactor`] snapshot of the stored secrets,
+//!   taken when the request arrives, before leaving the proxy, scrubbing
+//!   configured upstream secrets even if an upstream server reflects them in a
+//!   response. An error snippet is redacted before it is clipped.
+//! * **Upstream sessions**: `Mcp-Session-Id` is passed through as is and is
+//!   not bound to the token's session: a session holding a token for this
+//!   server and knowing another session's id could drive that upstream
+//!   session. Every session reaches the upstream with the same stored
+//!   credentials, so this grants nothing those credentials do not.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -40,15 +57,17 @@ use gotcha::axum::http::header::{self, HeaderName, HeaderValue};
 use gotcha::axum::http::{HeaderMap, Method, StatusCode};
 use gotcha::axum::response::Response;
 use gotcha::State;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, OwnedSemaphorePermit};
 
 use droppen_base::text::clip;
 use droppen_http::error::{ApiError, Hinted};
 use droppen_http::extract::ApiPath;
-use droppen_provider::RunHost;
 
+use crate::mcp_io::is_event_stream;
+
+use super::redact::{redact_bounded, Redactor};
 use super::routes::McpState;
-use super::store::{validate_server_id, McpServer, McpTransport};
+use super::store::{validate_server_id, McpServer, McpTransport, MAX_HEADER_VALUE};
 use super::token::McpProxyCaller;
 
 /// Maximum `POST /api/mcp-proxy/{id}` request body size (16 MiB).
@@ -58,6 +77,9 @@ pub const MAX_PROXY_REQUEST_BYTES: usize = 16 * 1024 * 1024;
 pub const MAX_PROXY_RESPONSE_BYTES: usize = 16 * 1024 * 1024;
 /// Maximum non-JSON upstream error snippet retained and redacted (4 KiB).
 pub const MAX_PROXY_ERROR_BYTES: usize = 4 * 1024;
+/// How far an error snippet is read past [`MAX_PROXY_ERROR_BYTES`], so a
+/// stored value that starts inside the shown part is redacted whole.
+const ERROR_SNIPPET_READ_BYTES: usize = MAX_PROXY_ERROR_BYTES + MAX_HEADER_VALUE;
 
 /// TCP/TLS connect timeout when dialing an upstream HTTP MCP server.
 pub const PROXY_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -67,6 +89,10 @@ pub const PROXY_DELETE_TIMEOUT_SECS: u32 = 5;
 pub const PROXY_SSE_MIN_IDLE_TIMEOUT: Duration = Duration::from_secs(60);
 /// Maximum wall-clock duration of a single proxied SSE response stream.
 pub const PROXY_SSE_MAX_DURATION: Duration = Duration::from_secs(600);
+
+/// Response header carrying the status of an upstream that refused the stored
+/// credentials (the proxy answers `502 upstream_auth_failed`).
+pub const UPSTREAM_STATUS_HEADER: &str = "x-droppen-upstream-status";
 
 /// Header name used by stateful Streamable HTTP MCP servers.
 const HEADER_MCP_SESSION_ID: &str = "mcp-session-id";
@@ -93,6 +119,16 @@ impl Default for ProxyLimits {
     }
 }
 
+/// What one proxied request goes upstream with: the server, the snapshot of
+/// secrets its responses are redacted against, and its concurrency slot.
+struct Upstream<'a> {
+    http: &'a reqwest::Client,
+    server: &'a McpServer,
+    redactor: Arc<Redactor>,
+    /// Held until the response is done, the SSE stream included.
+    permit: Option<OwnedSemaphorePermit>,
+}
+
 /// `POST /api/mcp-proxy/{id}` — forward a Streamable HTTP JSON-RPC request,
 /// notification, or batch to the configured upstream MCP server.
 pub(crate) async fn proxy_post(
@@ -102,19 +138,10 @@ pub(crate) async fn proxy_post(
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Response, ApiError> {
-    let server = authorize_and_load(&state, &caller, &id)?;
+    let (server, permit) = admit(&state, &caller, &id)?;
     let timeout = Duration::from_secs(u64::from(server.effective_timeout_secs()));
-    forward_request(
-        state.drive.mcp.proxy_http(),
-        &state.drive.injections.host,
-        &server,
-        Method::POST,
-        &headers,
-        Some(body),
-        timeout,
-        ProxyLimits::default(),
-    )
-    .await
+    let upstream = upstream(&state, &server, permit);
+    forward_request(upstream, Method::POST, &headers, Some(body), timeout, ProxyLimits::default()).await
 }
 
 /// `DELETE /api/mcp-proxy/{id}` — forward a Streamable HTTP session teardown
@@ -125,19 +152,10 @@ pub(crate) async fn proxy_delete(
     ApiPath(id): ApiPath<String>,
     headers: HeaderMap,
 ) -> Result<Response, ApiError> {
-    let server = authorize_and_load(&state, &caller, &id)?;
-    let timeout = Duration::from_secs(u64::from(server.effective_timeout_secs().min(PROXY_DELETE_TIMEOUT_SECS)));
-    forward_request(
-        state.drive.mcp.proxy_http(),
-        &state.drive.injections.host,
-        &server,
-        Method::DELETE,
-        &headers,
-        None,
-        timeout,
-        ProxyLimits::default(),
-    )
-    .await
+    let (server, permit) = admit(&state, &caller, &id)?;
+    let timeout = delete_timeout(&server);
+    let upstream = upstream(&state, &server, permit);
+    forward_request(upstream, Method::DELETE, &headers, None, timeout, ProxyLimits::default()).await
 }
 
 /// `GET /api/mcp-proxy/{id}` — forward a Streamable HTTP server-initiated SSE
@@ -148,19 +166,40 @@ pub(crate) async fn proxy_get(
     ApiPath(id): ApiPath<String>,
     headers: HeaderMap,
 ) -> Result<Response, ApiError> {
-    let server = authorize_and_load(&state, &caller, &id)?;
+    let (server, permit) = admit(&state, &caller, &id)?;
     let timeout = Duration::from_secs(u64::from(server.effective_timeout_secs()));
-    forward_request(
-        state.drive.mcp.proxy_http(),
-        &state.drive.injections.host,
-        &server,
-        Method::GET,
-        &headers,
-        None,
-        timeout,
-        ProxyLimits::default(),
-    )
-    .await
+    let upstream = upstream(&state, &server, permit);
+    forward_request(upstream, Method::GET, &headers, None, timeout, ProxyLimits::default()).await
+}
+
+/// How long a session teardown waits: the server's timeout, at most
+/// [`PROXY_DELETE_TIMEOUT_SECS`].
+fn delete_timeout(server: &McpServer) -> Duration {
+    Duration::from_secs(u64::from(server.effective_timeout_secs().min(PROXY_DELETE_TIMEOUT_SECS)))
+}
+
+fn upstream<'a>(state: &'a McpState, server: &'a McpServer, permit: OwnedSemaphorePermit) -> Upstream<'a> {
+    Upstream {
+        http: state.drive.mcp.proxy_http(),
+        server,
+        redactor: Arc::new(Redactor::snapshot(&state.drive.injections.host)),
+        permit: Some(permit),
+    }
+}
+
+/// The server a request may reach, and a concurrency slot for it.
+fn admit(state: &McpState, caller: &McpProxyCaller, id: &str) -> Result<(McpServer, OwnedSemaphorePermit), ApiError> {
+    let server = authorize_and_load(state, caller, id)?;
+    let permit = state.drive.mcp.proxy_permit(&server.id).ok_or_else(|| {
+        ApiError::refusal(
+            StatusCode::TOO_MANY_REQUESTS,
+            Hinted {
+                error: "mcp_proxy_busy",
+                hint: "this MCP server already has the most requests in flight it takes; retry shortly",
+            },
+        )
+    })?;
+    Ok((server, permit))
 }
 
 /// Validate `id`, check token scope and revocation, and load the enabled HTTP
@@ -182,8 +221,8 @@ fn authorize_and_load(state: &McpState, caller: &McpProxyCaller, id: &str) -> Re
         return Err(ApiError::refusal(
             StatusCode::UNAUTHORIZED,
             Hinted {
-                error: "token_revoked",
-                hint: "MCP proxy token has been revoked",
+                error: "mcp_proxy_token_revoked",
+                hint: "this session's MCP proxy tokens have been revoked",
             },
         ));
     }
@@ -196,6 +235,15 @@ fn authorize_and_load(state: &McpState, caller: &McpProxyCaller, id: &str) -> Re
             },
         ));
     };
+    if server.generation != caller.generation() {
+        return Err(ApiError::refusal(
+            StatusCode::UNAUTHORIZED,
+            Hinted {
+                error: "mcp_proxy_token_revoked",
+                hint: "the MCP server was removed and added again since this token was issued",
+            },
+        ));
+    }
     if !server.enabled {
         return Err(ApiError::refusal(
             StatusCode::FORBIDDEN,
@@ -214,22 +262,34 @@ fn authorize_and_load(state: &McpState, caller: &McpProxyCaller, id: &str) -> Re
             },
         ));
     }
+    if !server.agents.is_empty() && !server.agents.iter().any(|agent| agent == caller.agent_id()) {
+        return Err(ApiError::refusal(
+            StatusCode::FORBIDDEN,
+            Hinted {
+                error: "mcp_proxy_agent_not_allowed",
+                hint: "this MCP server is not enabled for the session's agent",
+            },
+        ));
+    }
     Ok(server)
 }
 
-/// Forward one HTTP request to `server`, injecting stored headers and redacting
+/// Forward one HTTP request upstream, injecting stored headers and redacting
 /// all returned UTF-8 content and error diagnostics.
-#[allow(clippy::too_many_arguments)]
 async fn forward_request(
-    http: &reqwest::Client,
-    host: &Arc<RunHost>,
-    server: &McpServer,
+    upstream: Upstream<'_>,
     method: Method,
     client_headers: &HeaderMap,
     body: Option<Bytes>,
     header_timeout: Duration,
     limits: ProxyLimits,
 ) -> Result<Response, ApiError> {
+    let Upstream {
+        http,
+        server,
+        redactor,
+        permit,
+    } = upstream;
     let started = Instant::now();
     let req_method = match method {
         Method::POST => reqwest::Method::POST,
@@ -247,7 +307,7 @@ async fn forward_request(
     let upstream = match tokio::time::timeout(header_timeout, req.send()).await {
         Ok(Ok(response)) => response,
         Ok(Err(error)) => {
-            let safe = host.redact(&error.without_url().to_string());
+            let safe = redactor.redact(&error.without_url().to_string());
             tracing::warn!(
                 server_id = %server.id,
                 method = %method,
@@ -294,6 +354,21 @@ async fn forward_request(
         ));
     }
 
+    // The upstream refused the stored credentials: a 401 here would read as
+    // the client's own token being refused.
+    if status == StatusCode::UNAUTHORIZED || status == StatusCode::FORBIDDEN {
+        let detail = read_error_snippet(upstream, header_timeout.min(Duration::from_secs(5)), &redactor).await;
+        let answer = serde_json::json!({
+            "error": "upstream_auth_failed",
+            "hint": format!("upstream MCP server \"{}\" refused the stored credentials (HTTP {})", server.id, status.as_u16()),
+            "detail": detail,
+        });
+        let mut headers = HeaderMap::new();
+        headers.insert(header::CONTENT_TYPE, HeaderValue::from_static("application/json"));
+        headers.insert(UPSTREAM_STATUS_HEADER, HeaderValue::from(status.as_u16()));
+        return build_response(StatusCode::BAD_GATEWAY, headers, Body::from(answer.to_string()));
+    }
+
     let content_type = upstream
         .headers()
         .get(reqwest::header::CONTENT_TYPE)
@@ -310,7 +385,8 @@ async fn forward_request(
         let idle_timeout = header_timeout.max(limits.sse_min_idle);
         let stream_body = stream_redacted_sse(
             upstream,
-            Arc::clone(host),
+            redactor,
+            permit,
             server.id.clone(),
             idle_timeout,
             limits.sse_max_duration,
@@ -322,24 +398,27 @@ async fn forward_request(
     if status.is_success() || is_json(&content_type) {
         let raw = read_bounded_body(upstream, header_timeout, limits.max_response_bytes, &server.id).await?;
         let text = String::from_utf8_lossy(&raw);
-        let redacted = host.redact(&text);
+        let redacted = redactor.redact(&text);
         return build_response(status, forwarded_headers, Body::from(redacted));
     }
 
-    // Non-JSON 4xx / 5xx diagnostic: read bounded snippet and redact.
-    let snippet = read_error_snippet(upstream, header_timeout.min(Duration::from_secs(5)), MAX_PROXY_ERROR_BYTES).await;
-    let redacted = clip(&host.redact(&snippet), MAX_PROXY_ERROR_BYTES);
+    // Non-JSON 4xx / 5xx diagnostic: a bounded snippet, redacted, then clipped.
+    let snippet = read_error_snippet(upstream, header_timeout.min(Duration::from_secs(5)), &redactor).await;
     let mut err_headers = forwarded_headers;
     err_headers.insert(
         header::CONTENT_TYPE,
         HeaderValue::from_static("text/plain; charset=utf-8"),
     );
-    build_response(status, err_headers, Body::from(redacted))
+    build_response(status, err_headers, Body::from(snippet))
 }
 
-/// Apply allowlisted MCP client headers, then inject configured upstream
-/// headers from `instance_db` (stored headers always take precedence).
+/// Apply allowlisted MCP client headers, then the configured upstream headers
+/// from `instance_db`. The two never name the same header: a stored header may
+/// not be one of the protocol headers taken from the client (PR1's
+/// `DENIED_HEADERS`), and the client's `Authorization` and cookies are never
+/// taken at all.
 fn apply_request_headers(
+
     mut req: reqwest::RequestBuilder,
     method: &Method,
     client_headers: &HeaderMap,
@@ -412,13 +491,6 @@ fn filter_response_headers(upstream: &reqwest::header::HeaderMap) -> HeaderMap {
     out
 }
 
-fn is_event_stream(content_type: &str) -> bool {
-    content_type
-        .split(';')
-        .next()
-        .is_some_and(|media| media.trim().eq_ignore_ascii_case("text/event-stream"))
-}
-
 fn is_json(content_type: &str) -> bool {
     content_type.split(';').next().is_some_and(|media| {
         let m = media.trim();
@@ -479,31 +551,36 @@ async fn read_bounded_body(
     }
 }
 
-/// Best-effort bounded read of an upstream error body snippet.
-async fn read_error_snippet(mut response: reqwest::Response, timeout: Duration, max_bytes: usize) -> String {
+/// Best-effort bounded read of an upstream error body: read past the shown
+/// bound, redacted against `redactor`, then clipped to [`MAX_PROXY_ERROR_BYTES`].
+async fn read_error_snippet(mut response: reqwest::Response, timeout: Duration, redactor: &Redactor) -> String {
     let deadline = tokio::time::Instant::now() + timeout;
     let mut buf = Vec::new();
-    while buf.len() < max_bytes {
+    let mut truncated = false;
+    while !truncated {
         let Some(remaining) = deadline.checked_duration_since(tokio::time::Instant::now()) else {
             break;
         };
         match tokio::time::timeout(remaining, response.chunk()).await {
             Ok(Ok(Some(chunk))) => {
-                let take = chunk.len().min(max_bytes - buf.len());
-                buf.extend_from_slice(&chunk[..take]);
+                let space = ERROR_SNIPPET_READ_BYTES - buf.len();
+                truncated = chunk.len() > space;
+                buf.extend_from_slice(&chunk[..chunk.len().min(space)]);
             }
             _ => break,
         }
     }
-    String::from_utf8_lossy(&buf).into_owned()
+    clip(&redact_bounded(&buf, truncated, |text| redactor.redact(text)), MAX_PROXY_ERROR_BYTES)
 }
 
 /// Stream an upstream `text/event-stream` response line-by-line with zero
-/// full-response buffering, redacting every line through `host.redact` so
-/// secrets split across TCP chunk boundaries cannot leak.
+/// full-response buffering, redacting every line against `redactor` so
+/// secrets split across TCP chunk boundaries cannot leak. `permit` is held
+/// until the stream ends.
 fn stream_redacted_sse(
     mut response: reqwest::Response,
-    host: Arc<RunHost>,
+    redactor: Arc<Redactor>,
+    permit: Option<OwnedSemaphorePermit>,
     server_id: String,
     idle_timeout: Duration,
     max_duration: Duration,
@@ -511,6 +588,7 @@ fn stream_redacted_sse(
 ) -> Body {
     let (tx, rx) = mpsc::channel::<Result<Bytes, std::io::Error>>(16);
     tokio::spawn(async move {
+        let _permit = permit;
         let stream_deadline = tokio::time::Instant::now() + max_duration;
         let mut total_bytes: usize = 0;
         let mut line_buf: Vec<u8> = Vec::new();
@@ -522,13 +600,18 @@ fn stream_redacted_sse(
                 return;
             };
             let wait = idle_timeout.min(until_max);
-            let chunk = match tokio::time::timeout(wait, response.chunk()).await {
+            // A client that went away ends the stream at once, upstream
+            // connection and concurrency slot with it.
+            let next = tokio::select! {
+                () = tx.closed() => return,
+                next = tokio::time::timeout(wait, response.chunk()) => next,
+            };
+            let chunk = match next {
                 Ok(Ok(Some(chunk))) => chunk,
                 Ok(Ok(None)) => {
                     if !line_buf.is_empty() {
                         let text = String::from_utf8_lossy(&line_buf);
-                        let redacted = host.redact(&text);
-                        let _ = tx.send(Ok(Bytes::from(redacted))).await;
+                        let _ = tx.send(Ok(Bytes::from(redactor.redact(&text)))).await;
                     }
                     return;
                 }
@@ -568,8 +651,7 @@ fn stream_redacted_sse(
             if let Some(last_nl) = line_buf.iter().rposition(|&b| b == b'\n') {
                 let complete = line_buf.drain(..=last_nl).collect::<Vec<u8>>();
                 let text = String::from_utf8_lossy(&complete);
-                let redacted = host.redact(&text);
-                if tx.send(Ok(Bytes::from(redacted))).await.is_err() {
+                if tx.send(Ok(Bytes::from(redactor.redact(&text)))).await.is_err() {
                     return;
                 }
             }
@@ -588,9 +670,22 @@ mod tests {
     use gotcha::axum::routing::any;
     use gotcha::axum::Router;
 
-    use crate::mcp::store::{HttpHeader, McpHeaderInput, McpServer, McpServerUpdate, McpTransport};
+    use futures_util::StreamExt;
 
-    fn make_host(secrets: Vec<&str>) -> (tempfile::TempDir, Arc<RunHost>) {
+    use crate::mcp::store::{HttpHeader, McpHeaderInput, McpServer, McpServerUpdate, McpTransport};
+    use crate::mcp::token::{mint_token_with_secret_at, verify_token_with_secret_at, TokenScope};
+    use droppen_base::time::now_ms;
+    use droppen_sessions::Source;
+
+    /// A drive whose store holds `secrets` as the header values of a server,
+    /// and the redactor a request would snapshot from it.
+    fn make_host(secrets: Vec<&str>) -> (tempfile::TempDir, Arc<Redactor>) {
+        let (dir, drive) = seeded_drive(secrets);
+        let redactor = Arc::new(Redactor::snapshot(&drive.injections.host));
+        (dir, redactor)
+    }
+
+    fn seeded_drive(secrets: Vec<&str>) -> (tempfile::TempDir, Arc<crate::Drive>) {
         let dir = tempfile::tempdir().expect("tempdir");
         let (_paths, drive) = crate::fake::drive(dir.path());
         // `Drive::new` already attached `drive.mcp` to `RunHost::extra_secrets`;
@@ -619,7 +714,16 @@ mod tests {
                 },
             )
             .expect("seed secrets");
-        (dir, drive.injections.host.clone())
+        (dir, drive)
+    }
+
+    fn up<'a>(client: &'a reqwest::Client, server: &'a McpServer, redactor: &Arc<Redactor>) -> Upstream<'a> {
+        Upstream {
+            http: client,
+            server,
+            redactor: Arc::clone(redactor),
+            permit: None,
+        }
     }
 
     fn make_http_client() -> reqwest::Client {
@@ -650,6 +754,7 @@ mod tests {
             env: Vec::new(),
             timeout_secs: Some(5),
             last_check: None,
+            generation: "gen-test".into(),
             created_at: "2026-01-01T00:00:00Z".to_string(),
             updated_at: "2026-01-01T00:00:00Z".to_string(),
         }
@@ -701,9 +806,7 @@ mod tests {
         client_headers.insert(HeaderName::from_static("x-client-smuggled"), HeaderValue::from_static("evil"));
 
         let res = forward_request(
-            &client,
-            &host,
-            &server,
+            up(&client, &server, &host),
             Method::POST,
             &client_headers,
             Some(Bytes::from_static(br#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#)),
@@ -757,9 +860,7 @@ mod tests {
         );
 
         let err = forward_request(
-            &client,
-            &host,
-            &server,
+            up(&client, &server, &host),
             Method::POST,
             &HeaderMap::new(),
             Some(Bytes::from_static(b"{}")),
@@ -789,9 +890,7 @@ mod tests {
         .await;
         let big_server = http_server("big", format!("http://{big_stub}/big"), vec![]);
         let err = forward_request(
-            &client,
-            &host,
-            &big_server,
+            up(&client, &big_server, &host),
             Method::POST,
             &HeaderMap::new(),
             Some(Bytes::from_static(b"{}")),
@@ -829,9 +928,7 @@ mod tests {
         .await;
         let sse_server = http_server("sse", format!("http://{sse_stub}/sse"), vec![]);
         let res = forward_request(
-            &client,
-            &host,
-            &sse_server,
+            up(&client, &sse_server, &host),
             Method::POST,
             &HeaderMap::new(),
             Some(Bytes::from_static(b"{}")),
@@ -862,9 +959,7 @@ mod tests {
         .await;
         let slow_server = http_server("slow", format!("http://{slow_stub}/slow"), vec![]);
         let err = forward_request(
-            &client,
-            &host,
-            &slow_server,
+            up(&client, &slow_server, &host),
             Method::POST,
             &HeaderMap::new(),
             Some(Bytes::from_static(b"{}")),
@@ -892,9 +987,7 @@ mod tests {
         .await;
         let sse_server = http_server("big-sse", format!("http://{big_sse}/big-sse"), vec![]);
         let res = forward_request(
-            &client,
-            &host,
-            &sse_server,
+            up(&client, &sse_server, &host),
             Method::POST,
             &HeaderMap::new(),
             Some(Bytes::from_static(b"{}")),
@@ -910,5 +1003,361 @@ mod tests {
             gotcha::axum::body::to_bytes(res.into_body(), 1 << 16).await.is_err(),
             "oversized SSE body must terminate with an error"
         );
+    }
+
+    async fn body_text(res: Response) -> String {
+        let bytes = gotcha::axum::body::to_bytes(res.into_body(), 1 << 20).await.expect("body");
+        String::from_utf8_lossy(&bytes).into_owned()
+    }
+
+    fn tail(text: &str) -> String {
+        let mut last: Vec<char> = text.chars().rev().take(40).collect();
+        last.reverse();
+        last.into_iter().collect()
+    }
+
+    /// M1: a non-JSON error body that echoes a stored credential across the
+    /// 4 KiB bound shows no piece of it.
+    #[tokio::test]
+    async fn an_error_snippet_is_redacted_before_it_is_clipped() {
+        const SECRET: &str = "example-upstream-aaaaaaaa";
+        let (_dir, host) = make_host(vec![&format!("Bearer {SECRET}")]);
+        let stub = spawn_stub(Router::new().route(
+            "/mcp",
+            any(|| async {
+                let body = format!("{}{SECRET} trailing", "x".repeat(MAX_PROXY_ERROR_BYTES - 10));
+                (StatusCode::INTERNAL_SERVER_ERROR, [("content-type", "text/plain")], body)
+            }),
+        ))
+        .await;
+        let server = http_server("example-memory", format!("http://{stub}/mcp"), vec![]);
+        let client = make_http_client();
+        let res = forward_request(
+            up(&client, &server, &host),
+            Method::POST,
+            &HeaderMap::new(),
+            Some(Bytes::from_static(b"{}")),
+            Duration::from_secs(5),
+            ProxyLimits::default(),
+        )
+        .await
+        .expect("answered");
+        assert_eq!(res.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        let text = body_text(res).await;
+        for n in 4..=SECRET.len() {
+            assert!(!text.contains(&SECRET[..n]), "a {n}-byte prefix leaked: …{}", tail(&text));
+        }
+        assert!(text.chars().count() <= MAX_PROXY_ERROR_BYTES, "still clipped");
+    }
+
+    /// L1: an upstream refusing the stored credentials is told apart from the
+    /// proxy refusing the client's token.
+    #[tokio::test]
+    async fn an_upstream_that_refuses_the_stored_credentials_is_a_502_not_a_401() {
+        const SECRET: &str = "example-refused-aaaaaaaa";
+        let (_dir, host) = make_host(vec![&format!("Bearer {SECRET}")]);
+        let stub = spawn_stub(
+            Router::new()
+                .route(
+                    "/401",
+                    any(|| async { (StatusCode::UNAUTHORIZED, [("www-authenticate", "Bearer")], format!("bad token {SECRET}")) }),
+                )
+                .route("/403", any(|| async { (StatusCode::FORBIDDEN, format!("no access for {SECRET}")) })),
+        )
+        .await;
+        let client = make_http_client();
+        for status in [401u16, 403] {
+            let server = http_server("example-memory", format!("http://{stub}/{status}"), vec![]);
+            let res = forward_request(
+                up(&client, &server, &host),
+                Method::POST,
+                &HeaderMap::new(),
+                Some(Bytes::from_static(b"{}")),
+                Duration::from_secs(5),
+                ProxyLimits::default(),
+            )
+            .await
+            .expect("answered");
+            assert_eq!(res.status(), StatusCode::BAD_GATEWAY, "{status}");
+            let upstream_status = res.headers().get(UPSTREAM_STATUS_HEADER).and_then(|v| v.to_str().ok()).map(str::to_string);
+            assert_eq!(upstream_status.as_deref(), Some(status.to_string().as_str()));
+            assert!(res.headers().get("www-authenticate").is_none());
+            let body: serde_json::Value = serde_json::from_str(&body_text(res).await).expect("json");
+            assert_eq!(body["error"], "upstream_auth_failed");
+            let detail = body["detail"].as_str().expect("detail");
+            assert!(detail.contains("[redacted]") && !detail.contains(SECRET), "{detail}");
+        }
+    }
+
+    /// L2: a stored credential echoed JSON-escaped (`\/`, `\u002f`) is redacted.
+    #[tokio::test]
+    async fn a_json_escaped_reflection_of_a_stored_credential_is_redacted() {
+        let (_dir, host) = make_host(vec!["Bearer example/escaped/aaaaaaaa"]);
+        let stub = spawn_stub(Router::new().route(
+            "/mcp",
+            any(|| async {
+                (
+                    StatusCode::OK,
+                    [("content-type", "application/json")],
+                    r#"{"jsonrpc":"2.0","id":1,"result":{"a":"example\/escaped\/aaaaaaaa","b":"example\u002fescaped\u002faaaaaaaa"}}"#,
+                )
+            }),
+        ))
+        .await;
+        let server = http_server("example-memory", format!("http://{stub}/mcp"), vec![]);
+        let client = make_http_client();
+        let res = forward_request(
+            up(&client, &server, &host),
+            Method::POST,
+            &HeaderMap::new(),
+            Some(Bytes::from_static(b"{}")),
+            Duration::from_secs(5),
+            ProxyLimits::default(),
+        )
+        .await
+        .expect("answered");
+        let text = body_text(res).await;
+        assert!(!text.contains("aaaaaaaa"), "{text}");
+        let parsed: serde_json::Value = serde_json::from_str(&text).expect("still JSON");
+        assert_eq!(parsed["result"]["a"], "[redacted]");
+    }
+
+    /// L3: an exchange redacts against the secrets read when it started, not
+    /// a fresh read per SSE line.
+    #[tokio::test]
+    async fn an_sse_stream_redacts_against_the_snapshot_taken_when_it_started() {
+        let (_dir, drive) = seeded_drive(vec!["example-snapshot-aaaaaaaa"]);
+        let redactor = Arc::new(Redactor::snapshot(&drive.injections.host));
+        // From here on a fresh read would no longer know the value.
+        drive.mcp.store().remove("test-secrets").expect("remove");
+        let stub = spawn_stub(Router::new().route(
+            "/sse",
+            any(|| async {
+                (
+                    StatusCode::OK,
+                    [("content-type", "text/event-stream")],
+                    "data: {\"echo\":\"example-snapshot-aaaaaaaa\"}\n\n",
+                )
+            }),
+        ))
+        .await;
+        let server = http_server("example-memory", format!("http://{stub}/sse"), vec![]);
+        let client = make_http_client();
+        let res = forward_request(
+            up(&client, &server, &redactor),
+            Method::POST,
+            &HeaderMap::new(),
+            Some(Bytes::from_static(b"{}")),
+            Duration::from_secs(5),
+            ProxyLimits::default(),
+        )
+        .await
+        .expect("answered");
+        let text = body_text(res).await;
+        assert!(!text.contains("example-snapshot-aaaaaaaa") && text.contains("[redacted]"), "{text}");
+    }
+
+    /// L7 and L11: an SSE stream holds its concurrency slot while it runs and
+    /// gives it back as soon as the client goes away.
+    #[tokio::test]
+    async fn an_sse_stream_holds_its_slot_until_the_client_goes_away() {
+        let (_dir, host) = make_host(vec![]);
+        let stub = spawn_stub(Router::new().route(
+            "/sse",
+            any(|| async {
+                let first = stream::iter([Ok::<Bytes, std::io::Error>(Bytes::from_static(b"data: {}\n\n"))]);
+                Response::builder()
+                    .status(StatusCode::OK)
+                    .header("content-type", "text/event-stream")
+                    .body(Body::from_stream(first.chain(stream::pending())))
+                    .expect("sse")
+            }),
+        ))
+        .await;
+        let server = http_server("example-memory", format!("http://{stub}/sse"), vec![]);
+        let client = make_http_client();
+        let slots = Arc::new(tokio::sync::Semaphore::new(1));
+        let permit = Arc::clone(&slots).try_acquire_owned().expect("slot");
+        let res = forward_request(
+            Upstream {
+                http: &client,
+                server: &server,
+                redactor: Arc::clone(&host),
+                permit: Some(permit),
+            },
+            Method::POST,
+            &HeaderMap::new(),
+            Some(Bytes::from_static(b"{}")),
+            Duration::from_secs(5),
+            ProxyLimits::default(),
+        )
+        .await
+        .expect("answered");
+        let mut body = res.into_body().into_data_stream();
+        let first = tokio::time::timeout(Duration::from_secs(5), body.next()).await.expect("first event");
+        assert!(first.is_some());
+        assert_eq!(slots.available_permits(), 0, "the open stream holds its slot");
+        drop(body);
+        let freed = tokio::time::timeout(Duration::from_secs(5), async {
+            while slots.available_permits() == 0 {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await;
+        assert!(freed.is_ok(), "the slot comes back when the client goes away, not at the idle timeout");
+    }
+
+    /// L11: an SSE stream ends when upstream goes quiet, and when it runs too long.
+    #[tokio::test]
+    async fn an_sse_stream_ends_on_its_idle_timeout_and_its_total_duration() {
+        let (_dir, host) = make_host(vec![]);
+        let stub = spawn_stub(
+            Router::new()
+                .route(
+                    "/quiet",
+                    any(|| async {
+                        let first = stream::iter([Ok::<Bytes, std::io::Error>(Bytes::from_static(b"data: {}\n\n"))]);
+                        Response::builder()
+                            .status(StatusCode::OK)
+                            .header("content-type", "text/event-stream")
+                            .body(Body::from_stream(first.chain(stream::pending())))
+                            .expect("sse")
+                    }),
+                )
+                .route(
+                    "/chatty",
+                    any(|| async {
+                        let ticks = stream::unfold((), |()| async {
+                            tokio::time::sleep(Duration::from_millis(20)).await;
+                            Some((Ok::<Bytes, std::io::Error>(Bytes::from_static(b"data: {}\n\n")), ()))
+                        });
+                        Response::builder()
+                            .status(StatusCode::OK)
+                            .header("content-type", "text/event-stream")
+                            .body(Body::from_stream(ticks))
+                            .expect("sse")
+                    }),
+                ),
+        )
+        .await;
+        let client = make_http_client();
+        for (path, limits) in [
+            (
+                "quiet",
+                ProxyLimits {
+                    sse_min_idle: Duration::from_millis(200),
+                    ..ProxyLimits::default()
+                },
+            ),
+            (
+                "chatty",
+                ProxyLimits {
+                    sse_max_duration: Duration::from_millis(300),
+                    ..ProxyLimits::default()
+                },
+            ),
+        ] {
+            let server = http_server("example-memory", format!("http://{stub}/{path}"), vec![]);
+            let res = forward_request(
+                up(&client, &server, &host),
+                Method::POST,
+                &HeaderMap::new(),
+                Some(Bytes::from_static(b"{}")),
+                Duration::from_millis(100),
+                limits,
+            )
+            .await
+            .expect("answered");
+            let read = tokio::time::timeout(Duration::from_secs(10), gotcha::axum::body::to_bytes(res.into_body(), 1 << 20)).await;
+            assert!(matches!(read, Ok(Err(_))), "{path}: the stream ends with an error well before the test's bound");
+        }
+    }
+
+    /// L11: a session teardown waits at most five seconds.
+    #[test]
+    fn a_session_teardown_waits_at_most_five_seconds() {
+        let mut server = http_server("example-memory", "http://127.0.0.1:9/mcp".into(), vec![]);
+        server.timeout_secs = Some(300);
+        assert_eq!(delete_timeout(&server), Duration::from_secs(5));
+        server.timeout_secs = None;
+        assert_eq!(delete_timeout(&server), Duration::from_secs(5));
+        server.timeout_secs = Some(2);
+        assert_eq!(delete_timeout(&server), Duration::from_secs(2));
+    }
+
+    /// The proxy's own refusals: each a stable code, and the generation, the
+    /// agent filter, the session revocation and the concurrency cap enforced.
+    #[tokio::test]
+    async fn the_proxy_refuses_with_stable_codes() {
+        const SECRET: &[u8] = b"test-secret-aaaaaaaaaaaaaaaaaaaa";
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (_paths, drive) = crate::fake::drive(dir.path());
+        let state = McpState { drive: Arc::clone(&drive) };
+        let create = McpServerUpdate {
+            transport: Some(McpTransport::Http).into(),
+            url: Some("http://127.0.0.1:9/mcp".to_string()).into(),
+            agents: Some(vec!["example-agent".to_string()]).into(),
+            ..Default::default()
+        };
+        let (server, _) = drive.mcp.store().upsert("example-memory", &create).expect("create");
+        let now = u64::try_from(now_ms()).expect("now");
+        let caller = |session_id: &str, agent_id: &str, server_id: &str, generation: &str, iat_ms: u64| {
+            let scope = TokenScope {
+                source: Source::Acp,
+                session_id,
+                agent_id,
+                server_id,
+                generation,
+            };
+            let token = mint_token_with_secret_at(SECRET, "default", scope, iat_ms, Duration::from_secs(60)).expect("mint");
+            verify_token_with_secret_at(SECRET, "default", &token, iat_ms + 1).expect("verify")
+        };
+        let code = |result: Result<McpServer, ApiError>| {
+            let err = result.expect_err("refused");
+            (err.status(), err.body()["error"].as_str().unwrap_or_default().to_string())
+        };
+        let id = "example-memory";
+
+        let ok = caller("sess-1", "example-agent", id, &server.generation, now);
+        assert_eq!(authorize_and_load(&state, &ok, id).expect("admitted").id, id);
+        assert_eq!(
+            code(authorize_and_load(&state, &ok, "example-other")),
+            (StatusCode::FORBIDDEN, "mcp_proxy_server_mismatch".into())
+        );
+        let other_agent = caller("sess-1", "example-other-agent", id, &server.generation, now);
+        assert_eq!(
+            code(authorize_and_load(&state, &other_agent, id)),
+            (StatusCode::FORBIDDEN, "mcp_proxy_agent_not_allowed".into())
+        );
+        let old_generation = caller("sess-1", "example-agent", id, "an-older-generation", now);
+        assert_eq!(
+            code(authorize_and_load(&state, &old_generation, id)),
+            (StatusCode::UNAUTHORIZED, "mcp_proxy_token_revoked".into())
+        );
+
+        // Every slot taken: the next request is a 429.
+        let held: Vec<_> = (0..crate::mcp::MAX_PROXY_CONCURRENCY)
+            .map(|_| drive.mcp.proxy_permit(id).expect("slot"))
+            .collect();
+        let busy = admit(&state, &ok, id).expect_err("busy");
+        assert_eq!((busy.status(), busy.body()["error"].as_str()), (StatusCode::TOO_MANY_REQUESTS, Some("mcp_proxy_busy")));
+        drop(held);
+        assert!(admit(&state, &ok, id).is_ok());
+
+        drive.mcp.revoke_session(Source::Acp, "sess-1");
+        assert_eq!(
+            code(authorize_and_load(&state, &ok, id)),
+            (StatusCode::UNAUTHORIZED, "mcp_proxy_token_revoked".into())
+        );
+
+        let fresh = caller("sess-2", "example-agent", id, &server.generation, now);
+        drive
+            .mcp
+            .store()
+            .upsert(id, &McpServerUpdate { enabled: Some(false).into(), ..Default::default() })
+            .expect("disable");
+        assert_eq!(code(authorize_and_load(&state, &fresh, id)), (StatusCode::FORBIDDEN, "mcp_server_disabled".into()));
+        drive.mcp.store().remove(id).expect("remove");
+        assert_eq!(code(authorize_and_load(&state, &fresh, id)), (StatusCode::NOT_FOUND, "mcp_server_not_found".into()));
     }
 }

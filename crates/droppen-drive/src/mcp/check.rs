@@ -21,6 +21,7 @@ use droppen_base::process_env::{apply_env, clean_env, resolve_on_path};
 use droppen_base::text::clip;
 use droppen_base::time::iso8601;
 
+use super::redact::redact_bounded;
 use super::store::{
     sanitize_url_for_log, McpServer, McpServerCheck, McpServerCheckState, McpTransport, MAX_CHECK_TOOLS,
     MAX_CHECK_WORD, MAX_HEADER_VALUE,
@@ -455,19 +456,8 @@ async fn read_error_snippet(
     let Ok((bytes, truncated)) = read_bounded_bytes(response, MAX_ERROR_SNIPPET_READ_BYTES, deadline).await else {
         return String::new();
     };
-    let mut text = String::from_utf8_lossy(&bytes).into_owned();
-    // If we stopped before EOF at the read ceiling, drop any trailing partial
-    // non-whitespace fragment so a secret cut across the read ceiling cannot
-    // survive as an unredacted prefix after whitespace collapse.
-    if truncated {
-        if let Some(last_ws) = text.rfind(char::is_whitespace) {
-            text.truncate(last_ws);
-        } else {
-            text.clear();
-        }
-    }
-    // Always redact BEFORE collapsing whitespace and BEFORE clipping to 512 B.
-    let redacted = redact(&text);
+    // Redacted before whitespace is collapsed and the snippet clipped.
+    let redacted = redact_bounded(&bytes, truncated, redact);
     let collapsed: String = redacted.split_whitespace().collect::<Vec<_>>().join(" ");
     clip(&collapsed, MAX_ERROR_SNIPPET_BYTES)
 }
@@ -969,6 +959,7 @@ mod tests {
             env: vec![],
             timeout_secs: Some(5),
             last_check: None,
+            generation: "gen-test".into(),
             created_at: String::new(),
             updated_at: String::new(),
         }
@@ -1141,6 +1132,7 @@ done
             }],
             timeout_secs: Some(5),
             last_check: None,
+            generation: "gen-test".into(),
             created_at: String::new(),
             updated_at: String::new(),
         };
@@ -1459,6 +1451,7 @@ done
             }],
             timeout_secs: Some(timeout_secs),
             last_check: None,
+            generation: "gen-test".into(),
             created_at: String::new(),
             updated_at: String::new(),
         }
