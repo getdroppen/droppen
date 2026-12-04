@@ -1,5 +1,5 @@
 import { CaretRightIcon, CircleNotchIcon, SquareIcon } from "@phosphor-icons/react";
-import { useEffect, useRef, useState, type Ref } from "react";
+import { useState, type Ref } from "react";
 import { useTranslation } from "react-i18next";
 import { useInterval } from "usehooks-ts";
 import { usePaneVisible } from "@/lib/pane-visibility";
@@ -136,12 +136,6 @@ export function BackgroundTaskPanel({
   // screen or tab is hidden and refreshed once visible again.
   const visible = usePaneVisible();
   const ticking = visible && panel !== null && panel.subtasks.length > 0 && now === undefined;
-  const wasPausedRef = useRef(!ticking);
-  useEffect(() => {
-    const resumed = ticking && wasPausedRef.current;
-    wasPausedRef.current = !ticking;
-    if (resumed) setTick((n) => n + 1);
-  }, [ticking]);
   useInterval(() => setTick((n) => n + 1), ticking ? TICK : null);
 
   if (!panel) return null;

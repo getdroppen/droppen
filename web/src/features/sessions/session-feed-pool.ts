@@ -1102,7 +1102,7 @@ export interface SessionFeedPool {
   feed(source: string, id: string): SessionFeed;
   /** A view starts showing `feed`; the call returned is the view going away. */
   acquire(feed: SessionFeed, pinned: PinSource): () => void;
-  /** Warm a session feed ahead of a switch, bounded by `idleSockets`. */
+  /** Warm a session feed ahead of a switch using one dedicated slot outside the viewed LRU; disabled when `idleSockets <= 0`. */
   prefetch(source: string, id: string, idleMs?: number): void;
   /** The feeds held, oldest first; for tests and diagnostics. */
   held(): SessionFeed[];

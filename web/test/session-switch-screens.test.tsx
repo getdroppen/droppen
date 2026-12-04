@@ -6,8 +6,33 @@
 // `include`, so tsx compiles JSX here with the classic runtime.
 import * as React from "react";
 import assert from "node:assert/strict";
+import { register } from "node:module";
 import test, { type TestContext } from "node:test";
 import { installLiveDom, until } from "./live-dom.js";
+
+// Stand-in for `xterm-pane.tsx` (which imports xterm CSS/canvas) that mirrors
+// its `visible` prop onto a real DOM element so component-level wiring tests
+// can verify `PaneLeafContent` keeps terminals visible on background tabs,
+// plus browser `isServer = false` for TanStack Router's `<Link>` handlers in jsdom.
+(globalThis as Record<string, unknown>).__testReact = React;
+register(
+  `data:text/javascript,${encodeURIComponent(
+    `export async function resolve(specifier, context, next) {
+      if (specifier === "@tanstack/router-core/isServer") {
+        return { url: "data:text/javascript,export const isServer = false;", shortCircuit: true };
+      }
+      if (["xterm-pane", "xterm-pane.tsx", "xterm-pane.js"].includes(specifier.split("/").pop())) {
+        return {
+          url: "data:text/javascript," + encodeURIComponent(
+            'export function XtermPane({ id, visible }) { return globalThis.__testReact.createElement("div", { "data-xterm-pane": id, "data-xterm-visible": String(visible), className: visible ? "relative h-full w-full" : "hidden" }); }'
+          ),
+          shortCircuit: true,
+        };
+      }
+      return next(specifier, context);
+    }`,
+  )}`,
+);
 
 const container = installLiveDom({ act: true });
 (globalThis as Record<symbol, unknown>)[Symbol.for("undici.globalOrigin.1")] = new URL("http://device.test");
@@ -45,6 +70,7 @@ const { MachineLink } = await import("../src/app/machine-route.js");
 const { devicePersistFor, resetKnownFeedIndexes, warmFeedIndex } = await import("../src/features/sessions/feed-persist.js");
 const { BackgroundTaskPanel } = await import("../src/features/sessions/background-panel.js");
 const { PaneTreeView } = await import("../src/app/pane-tree-view.js");
+const { PaneLeafContent } = await import("../src/app/secondary-pane.js");
 const { paneTreeApi } = await import("../src/app/pane-tree.js");
 type LeafNode = import("../src/app/pane-tree.js").LeafNode;
 type PaneTreeState = import("../src/app/pane-tree.js").PaneTreeState;
@@ -958,7 +984,7 @@ test("useCloudMode and useCopyView keep stable subscriptions and cache per-mirro
 
 /* ── 6. Terminal visibility stays true in background tab ───────────────────── */
 
-test("usePaneTreeVisible stays true when browser tab is hidden while usePaneVisible pauses", async (t) => {
+test("PaneLeafContent keeps XtermPane visible on background tabs via usePaneTreeVisible and hides it only when its screen hides", async (t) => {
   const origDescriptor = Object.getOwnPropertyDescriptor(document, "visibilityState");
   const setDocVisibility = (state: "visible" | "hidden") => {
     Object.defineProperty(document, "visibilityState", { configurable: true, get: () => state });
@@ -967,6 +993,28 @@ test("usePaneTreeVisible stays true when browser tab is hidden while usePaneVisi
   t.after(() => {
     if (origDescriptor) Object.defineProperty(document, "visibilityState", origDescriptor);
   });
+
+  const machine = "m-term-vis";
+  registry.openMachine(
+    machine,
+    {
+      fetch: async (req: Request) => {
+        const pathname = new URL(req.url).pathname;
+        if (pathname === "/api/terminals") {
+          return Response.json({ terminals: [{ id: "term-1", title: "zsh" }] });
+        }
+        return Response.json({});
+      },
+      socketUrl: async (p) => p,
+      openSocket: (url) => new FakeSocket(url),
+    },
+    {
+      info: constantStore({ key: machine, name: machine, state: "online", since: 0, canManage: true, live: "live" }),
+      ensureLive: () => undefined,
+      hold: () => () => undefined,
+      dispose: () => undefined,
+    },
+  );
 
   let observed = { tree: true, full: true };
   let setTreeVis!: (v: boolean) => void;
@@ -980,33 +1028,57 @@ test("usePaneTreeVisible stays true when browser tab is hidden while usePaneVisi
     return (
       <PaneVisibilityProvider visible={treeVis}>
         <Probe />
+        <PaneLeafContent
+          content={{ kind: "terminal", id: "term-1" }}
+          onChange={() => undefined}
+          onClose={() => undefined}
+        />
       </PaneVisibilityProvider>
     );
   }
 
+  const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const root = createRoot(container as never);
-  t.after(() => React.act(() => root.unmount()));
+  t.after(() => {
+    React.act(() => root.unmount());
+    registry.closeMachine(machine);
+  });
   await React.act(async () => {
     setDocVisibility("visible");
-    root.render(<Host />);
+    root.render(
+      <QueryClientProvider client={qc}>
+        <MachineProvider machine={machine}>
+          <Host />
+        </MachineProvider>
+      </QueryClientProvider>,
+    );
+    await flush();
   });
+  await until("terminal pane mounted", () => container.querySelector('[data-xterm-pane="term-1"]') !== null);
+  const termEl = () => container.querySelector<HTMLElement>('[data-xterm-pane="term-1"]')!;
   assert.deepEqual(observed, { tree: true, full: true });
+  assert.equal(termEl().dataset.xtermVisible, "true");
+  assert.notEqual(termEl().className, "hidden");
 
-  // Backgrounding the browser tab pauses `usePaneVisible` but keeps `usePaneTreeVisible` true
-  // so terminal panes never toggle `display: none` or lose keyboard focus.
+  // Backgrounding the browser tab pauses `usePaneVisible`, while `PaneLeafContent`
+  // passes `usePaneTreeVisible()` to `XtermPane` so the terminal is NOT hidden.
   await React.act(async () => {
     setDocVisibility("hidden");
     await flush();
   });
   assert.deepEqual(observed, { tree: true, full: false });
+  assert.equal(termEl().dataset.xtermVisible, "true", "background browser tab keeps XtermPane visible");
+  assert.notEqual(termEl().className, "hidden", "background browser tab does not apply display:none to terminal");
 
-  // Hiding the screen tree itself hides both.
+  // Hiding the screen tree itself hides both the hook and XtermPane.
   await React.act(async () => {
     setDocVisibility("visible");
     setTreeVis(false);
     await flush();
   });
   assert.deepEqual(observed, { tree: false, full: false });
+  assert.equal(termEl().dataset.xtermVisible, "false", "hidden screen sets XtermPane visible=false");
+  assert.equal(termEl().className, "hidden");
 });
 
 /* ── 7. MainOutlet occlusion matcher ───────────────────────────────────────── */
@@ -1104,6 +1176,9 @@ test("MachineLink debounces hover prefetch (250ms), cancels on leave/unmount, an
         <MachineLink to="/sessions/$source/$id" params={{ source: "claude", id: "s-down" }}>
           Down Link
         </MachineLink>
+        <MachineLink to="/sessions/$source/$id" params={{ source: "claude", id: "s-unmount" }}>
+          Unmount Link
+        </MachineLink>
       </MachineProvider>
     ),
   });
@@ -1133,7 +1208,8 @@ test("MachineLink debounces hover prefetch (250ms), cancels on leave/unmount, an
   const links = [...container.querySelectorAll("a")];
   const hoverLink = links.find((a) => a.textContent === "Hover Link")!;
   const downLink = links.find((a) => a.textContent === "Down Link")!;
-  assert.ok(hoverLink && downLink);
+  const unmountLink = links.find((a) => a.textContent === "Unmount Link")!;
+  assert.ok(hoverLink && downLink && unmountLink);
 
   // Quick hover (< 250ms) then mouseleave cancels timer -> 0 sockets opened.
   await React.act(async () => {
@@ -1145,28 +1221,70 @@ test("MachineLink debounces hover prefetch (250ms), cancels on leave/unmount, an
   });
   assert.equal(sockets.length, 0, "brief hover (<250ms) cancelled by mouseleave opens 0 sockets");
 
+  // Sustained hover (>= 250ms) triggers session prefetch right at the debounce threshold.
+  await React.act(async () => {
+    hoverLink.dispatchEvent(new window.MouseEvent("mouseover", { bubbles: true }));
+    t.mock.timers.tick(249);
+    await flush();
+  });
+  assert.equal(sockets.length, 0, "hover does not prefetch before 250ms");
+  await React.act(async () => {
+    t.mock.timers.tick(1);
+    await flush();
+  });
+  assert.equal(sockets.length, 1, "sustained 250ms hover opens shared hub socket for prefetch");
+  const hubSock = sockets[0]!;
+  await React.act(async () => {
+    hubSock.open();
+    hubSock.frame({ type: "hello" });
+    await flush();
+  });
+  const sentSubIds = () =>
+    hubSock.sent
+      .map((raw) => JSON.parse(raw) as { type?: string; feeds?: { id?: string }[] })
+      .filter((m) => m.type === "sub")
+      .flatMap((m) => (m.feeds ?? []).map((f) => f.id));
+  assert.ok(sentSubIds().includes("s-hover"), "sustained 250ms hover subscribes to hovered session");
+
   // pointerdown prefetches immediately without waiting 250ms.
   await React.act(async () => {
     downLink.dispatchEvent(new window.Event("pointerdown", { bubbles: true }));
     await flush();
   });
-  assert.ok(sockets.length >= 1, "pointerdown triggers immediate session prefetch");
-  const socketsAfterDown = sockets.length;
+  assert.ok(sentSubIds().includes("s-down"), "pointerdown triggers immediate session prefetch");
 
-  // Hover then unmount before 250ms cleans up timer cleanly -> 0 extra sockets.
+  // Hover then unmount before 250ms cleans up timer cleanly -> no prefetch for unmounted link.
   await React.act(async () => {
-    hoverLink.dispatchEvent(new window.MouseEvent("mouseover", { bubbles: true }));
+    unmountLink.dispatchEvent(new window.MouseEvent("mouseover", { bubbles: true }));
     t.mock.timers.tick(100);
     root.unmount();
     t.mock.timers.tick(300);
     await flush();
   });
-  assert.equal(sockets.length, socketsAfterDown, "unmount clears pending hover timer cleanly");
+  assert.ok(!sentSubIds().includes("s-unmount"), "unmount clears pending hover timer cleanly");
 });
 
 /* ── 10. ScreensProvider stability, screen isolation, WS polling & resync ──── */
 
 test("ScreensProvider keeps ScreensActionsContext stable across edits, isolates screen B treeApi, pauses polling on live WS, and resyncs on reconnect", async (t) => {
+  const scheduled = new Map<number, { fn: () => void; ms: number }>();
+  let nextIntervalId = 1;
+  const origSetInterval = globalThis.setInterval;
+  const origClearInterval = globalThis.clearInterval;
+  globalThis.setInterval = ((fn: () => void, ms?: number) => {
+    const id = nextIntervalId++;
+    scheduled.set(id, { fn, ms: ms ?? 0 });
+    return id as unknown as ReturnType<typeof setInterval>;
+  }) as typeof setInterval;
+  globalThis.clearInterval = ((id: ReturnType<typeof setInterval>) => {
+    scheduled.delete(id as unknown as number);
+  }) as typeof clearInterval;
+  t.after(() => {
+    globalThis.setInterval = origSetInterval;
+    globalThis.clearInterval = origClearInterval;
+  });
+  const pollTimers = () => [...scheduled.values()].filter((s) => s.ms === 15_000);
+
   const machine = "m-screens-prov";
   const sockets: FakeSocket[] = [];
   let screenGetCount = 0;
@@ -1272,7 +1390,16 @@ test("ScreensProvider keeps ScreensActionsContext stable across edits, isolates 
   await until("hub socket opened", () => sockets.some((s) => s.url.startsWith("/api/events")));
   const hub = sockets.find((s) => s.url.startsWith("/api/events"))!;
 
-  // Mark WS live -> screens:resync triggers refetch once, and live WS disables 15s polling.
+  // While WS is not yet live, the 15s fallback polling interval is active and fetches screens.
+  await until("15s fallback poll registered while WS disconnected", () => pollTimers().length === 1);
+  const getsBeforePoll = screenGetCount;
+  await React.act(async () => {
+    pollTimers()[0]!.fn();
+    await flush();
+  });
+  await until("15s fallback poll triggered GET /api/screens", () => screenGetCount > getsBeforePoll);
+
+  // Mark WS live -> screens:resync triggers refetch once, and live WS clears the 15s polling interval.
   const getsBeforeLive = screenGetCount;
   await React.act(async () => {
     hub.open();
@@ -1281,6 +1408,7 @@ test("ScreensProvider keeps ScreensActionsContext stable across edits, isolates 
     await flush();
   });
   await until("screens resynced on WS snapshot", () => screenGetCount > getsBeforeLive);
+  assert.equal(pollTimers().length, 0, "live WS pauses 15s fallback polling interval");
   const getsAfterLive = screenGetCount;
 
   // Edit screen A -> screen B keeps the exact same cached treeApi identity, and
@@ -1301,14 +1429,44 @@ test("ScreensProvider keeps ScreensActionsContext stable across edits, isolates 
     await flush();
   });
   await until("screens refreshed on WS resync", () => screenGetCount > getsAfterLive);
+  assert.equal(pollTimers().length, 0, "polling remains paused while WS stays connected");
+
+  // Disconnecting WS re-enables the 15s fallback polling interval.
+  await React.act(async () => {
+    hub.close();
+    await flush();
+  });
+  await until("15s fallback poll re-enabled after WS disconnect", () => pollTimers().length === 1);
 });
 
-/* ── 11. BackgroundTaskPanel avoids extra render on initial visible mount ──── */
+/* ── 11. BackgroundTaskPanel pauses 30s timer while hidden and refreshes once on resume ── */
 
-test("BackgroundTaskPanel renders once on initial visible mount and refreshes once when resuming from hidden", async (t) => {
+test("BackgroundTaskPanel renders once on mount, clears interval while hidden, and refreshes elapsed in one render on resume", async (t) => {
+  const scheduled = new Map<number, { fn: () => void; ms: number }>();
+  let nextId = 1;
+  const origSet = globalThis.setInterval;
+  const origClear = globalThis.clearInterval;
+  const origNow = Date.now;
+  let fakeNow = 1_750_000_000_000;
+  Date.now = () => fakeNow;
+  globalThis.setInterval = ((fn: () => void, ms?: number) => {
+    const id = nextId++;
+    scheduled.set(id, { fn, ms: ms ?? 0 });
+    return id as unknown as ReturnType<typeof setInterval>;
+  }) as typeof setInterval;
+  globalThis.clearInterval = ((id: ReturnType<typeof setInterval>) => {
+    scheduled.delete(id as unknown as number);
+  }) as typeof clearInterval;
+  t.after(() => {
+    Date.now = origNow;
+    globalThis.setInterval = origSet;
+    globalThis.clearInterval = origClear;
+  });
+
   let renders = 0;
   let setVis!: (v: boolean) => void;
   const panel = {
+    count: 1,
     subtasks: [
       {
         id: "bg-1",
@@ -1316,7 +1474,7 @@ test("BackgroundTaskPanel renders once on initial visible mount and refreshes on
         description: "Build project",
         prompt: "Run build",
         status: "running" as const,
-        startedAt: new Date(Date.now() - 5_000).toISOString(),
+        startedAt: new Date(fakeNow - 60_000).toISOString(),
         durationMs: null,
         agentId: null,
         sessionId: null,
@@ -1324,7 +1482,6 @@ test("BackgroundTaskPanel renders once on initial visible mount and refreshes on
         summary: null,
       },
     ],
-    shells: [],
   };
 
   function Host() {
@@ -1350,18 +1507,32 @@ test("BackgroundTaskPanel renders once on initial visible mount and refreshes on
     root.render(<Host />);
     await flush();
   });
-  assert.equal(renders, 1, "initial visible mount renders once without an unnecessary extra catch-up tick");
+  assert.equal(renders, 1, "initial visible mount renders once without an extra catch-up commit");
+  assert.equal(scheduled.size, 1, "visible BackgroundTaskPanel registers 1 30s interval");
+  assert.match(container.textContent ?? "", /\b1m\b/, "initial render shows 1m elapsed");
 
+  // Hide screen: interval is cleared and elapsed text stays frozen while time advances.
   await React.act(async () => {
     setVis(false);
     await flush();
   });
+  assert.equal(scheduled.size, 0, "hiding screen clears BackgroundTaskPanel 30s interval");
   const rendersWhileHidden = renders;
+  fakeNow += 120_000;
+  await React.act(async () => {
+    await flush();
+  });
+  assert.equal(renders, rendersWhileHidden, "0 renders while hidden");
+  assert.match(container.textContent ?? "", /\b1m\b/, "elapsed stays frozen while hidden");
+
+  // Resume screen: updates elapsed from 1m -> 3m in a single render and restarts 30s interval.
   await React.act(async () => {
     setVis(true);
     await flush();
   });
-  assert.ok(renders > rendersWhileHidden, "resuming from hidden refreshes elapsed timer");
+  assert.equal(renders, rendersWhileHidden + 1, "resuming from hidden refreshes in a single commit without double-render");
+  assert.equal(scheduled.size, 1, "resuming restores the 30s interval");
+  assert.match(container.textContent ?? "", /\b3m\b/, "resuming immediately shows updated 3m elapsed time");
 });
 
 /* ── 12. Shared useTicker clock + hidden-pane / background-tab pause ───────── */
