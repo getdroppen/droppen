@@ -529,6 +529,84 @@ pub fn die_with_parent() -> impl FnMut() -> std::io::Result<()> + Send + Sync + 
     }
 }
 
+/// Whether a member of process group `pgid` has `marker` (a `NAME=value`)
+/// in its environment, as it was started with it: what tells a group a
+/// server started from a stranger's that took its number, whose members a
+/// marker it never set does not reach. Only processes of the same user are
+/// read; `false` where it cannot be told.
+#[cfg(target_os = "linux")]
+pub fn group_marked(pgid: u32, marker: &str) -> bool {
+    let Ok(entries) = std::fs::read_dir("/proc") else { return false };
+    let group = pgid.to_string();
+    entries
+        .flatten()
+        .filter_map(|entry| entry.file_name().to_str()?.parse::<u32>().ok())
+        .filter(|pid| {
+            // Field 5, after the name in parentheses (which may hold anything).
+            std::fs::read_to_string(format!("/proc/{pid}/stat"))
+                .ok()
+                .and_then(|stat| stat.rsplit_once(')').and_then(|(_, rest)| rest.split_whitespace().nth(2).map(|pgrp| pgrp == group)))
+                .unwrap_or(false)
+        })
+        .any(|pid| std::fs::read(format!("/proc/{pid}/environ")).is_ok_and(|environ| environ.split(|&byte| byte == 0).any(|var| var == marker.as_bytes())))
+}
+
+/// Whether a member of process group `pgid` has `marker` (a `NAME=value`)
+/// in its environment, as it was started with it (`KERN_PROCARGS2`); see the
+/// Linux one.
+#[cfg(target_os = "macos")]
+pub fn group_marked(pgid: u32, marker: &str) -> bool {
+    let Ok(group) = libc::pid_t::try_from(pgid) else { return false };
+    let mut pids: Vec<libc::pid_t> = vec![0; 4096];
+    let room = libc::c_int::try_from(pids.len() * std::mem::size_of::<libc::pid_t>()).unwrap_or(libc::c_int::MAX);
+    // SAFETY: `proc_listpgrppids` writes at most `room` bytes into `pids`,
+    // which has that many, and answers how many it wrote.
+    let written = unsafe { libc::proc_listpgrppids(group, pids.as_mut_ptr().cast(), room) };
+    let Ok(written) = usize::try_from(written) else { return false };
+    pids.truncate(written / std::mem::size_of::<libc::pid_t>());
+    pids.iter()
+        .filter(|&&pid| pid > 0)
+        .any(|&pid| environment(pid).is_some_and(|environ| environ.iter().any(|var| var == marker.as_bytes())))
+}
+
+/// The environment process `pid` was started with, as `NAME=value`s: what
+/// `KERN_PROCARGS2` gives after its argument count, its executable's path
+/// and its arguments.
+#[cfg(target_os = "macos")]
+fn environment(pid: libc::pid_t) -> Option<Vec<Vec<u8>>> {
+    let mut most: libc::c_int = 0;
+    let mut size = std::mem::size_of::<libc::c_int>();
+    let mut name = [libc::CTL_KERN, libc::KERN_ARGMAX];
+    // SAFETY: `sysctl` writes at most `size` bytes, an int's, into `most`.
+    let rc = unsafe { libc::sysctl(name.as_mut_ptr(), 2, (&mut most as *mut libc::c_int).cast(), &mut size, std::ptr::null_mut(), 0) };
+    if rc != 0 {
+        return None;
+    }
+    let mut buffer = vec![0u8; usize::try_from(most).ok()?];
+    let mut size = buffer.len();
+    let mut name = [libc::CTL_KERN, libc::KERN_PROCARGS2, pid];
+    // SAFETY: `sysctl` writes at most `size` bytes, `buffer`'s length, into it.
+    let rc = unsafe { libc::sysctl(name.as_mut_ptr(), 3, buffer.as_mut_ptr().cast(), &mut size, std::ptr::null_mut(), 0) };
+    if rc != 0 {
+        return None;
+    }
+    buffer.truncate(size);
+    let argc = usize::try_from(i32::from_ne_bytes(buffer.get(..4)?.try_into().ok()?)).ok()?;
+    let rest = &buffer[4..];
+    // The executable's path, then NULs up to the first argument.
+    let rest = &rest[rest.iter().position(|&byte| byte == 0)?..];
+    let rest = &rest[rest.iter().position(|&byte| byte != 0)?..];
+    let environ = rest.split(|&byte| byte == 0).skip(argc).take_while(|var| !var.is_empty()).map(<[u8]>::to_vec).collect();
+    Some(environ)
+}
+
+/// Whether a member of process group `pgid` has `marker` in its
+/// environment: never known here.
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+pub fn group_marked(_pgid: u32, _marker: &str) -> bool {
+    false
+}
+
 /// An opaque token for this boot of the machine, or `None` if it cannot be
 /// read: a record that names a process group of an earlier boot names
 /// nothing of this one.
