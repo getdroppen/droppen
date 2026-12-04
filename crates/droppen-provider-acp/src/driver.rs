@@ -1027,6 +1027,7 @@ impl Driver {
             .mcp_servers(Source::Acp, &self.id)
             .await
             .iter()
+            .chain(&self.runs.decoration.extra_mcp_servers(Source::Acp, &self.id, &self.agent.id).await)
             .map(droppen_provider::children::McpSpec::from_stdio_server)
             .collect();
         let codex_toml = home.join(".codex").join("config.toml");
@@ -1862,6 +1863,10 @@ impl Driver {
         self.state.turbo = skip.is_some() && failed.is_none();
         let shown = self.skip().map(|skip| skip.args.join(" ")).unwrap_or_default();
         let mut records = self.translator.flush();
+        let dropped = (!opened.dropped.is_empty()).then(|| extra_mcp_dropped(&opened.dropped));
+        if let Some(notice) = &dropped {
+            records.push(Record::Notice { message: notice }.stamped());
+        }
         if let Some(error) = &failed {
             records.push(Record::Error { message: &turbo_failed(&self.redact(error), &shown) }.stamped());
         }
@@ -1934,13 +1939,14 @@ impl Driver {
     /// The session's agent, started anew with `extra` arguments, and the
     /// session reopened in it.
     async fn reopen(&self, permit: Option<&droppen_provider::SpawnPermit<'_>>, extra: &[&str]) -> Result<(super::Started, super::conn::Opened), InjectError> {
-        let home = &self.runs.host.paths.home;
+        let paths = &self.runs.host.paths;
         let mut started = match permit {
-            Some(permit) => super::start(&self.agent, &self.workdir, home, permit, extra).await?,
-            None => super::launch(&self.agent, &self.workdir, home, extra).await?,
+            Some(permit) => super::start(&self.agent, &self.workdir, paths, permit, extra).await?,
+            None => super::launch(&self.agent, &self.workdir, paths, extra).await?,
         };
         let mcp_servers = self.runs.decoration.mcp_servers(Source::Acp, &self.id).await;
-        let opened = tokio::time::timeout(super::START_TIMEOUT, started.conn.open(Some(&self.agent_session), &self.workdir, mcp_servers)).await;
+        let extra = self.runs.extra_mcp_servers(&self.id, &self.agent).await;
+        let opened = tokio::time::timeout(super::START_TIMEOUT, started.conn.open(Some(&self.agent_session), &self.workdir, mcp_servers, extra)).await;
         match opened {
             Ok(Ok(opened)) => Ok((started, opened)),
             failed => {
@@ -2117,6 +2123,16 @@ pub(super) fn current_mode(options: &[ConfigOption], modes: Option<&SessionModes
         .and_then(|option| option.current_value.clone())
         .or_else(|| modes.map(|modes| modes.current_mode_id.clone()))
         .filter(|mode| !mode.is_empty())
+}
+
+/// What a session says when the agent would not open it with some of its
+/// extra MCP servers, which it then runs without.
+pub(super) fn extra_mcp_dropped(names: &[String]) -> String {
+    let (noun, pronoun) = if names.len() == 1 { ("server", "it") } else { ("servers", "them") };
+    format!(
+        "The agent could not start with the extra MCP {noun} {}, so this session runs without {pronoun}. Check {pronoun} in Settings.",
+        names.join(", ")
+    )
 }
 
 /// What the session is told when its process would not start with Turbo's

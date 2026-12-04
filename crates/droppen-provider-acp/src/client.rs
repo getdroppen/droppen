@@ -166,10 +166,88 @@ pub(super) struct IncomingPermission {
     pub(super) reply: oneshot::Sender<RequestPermissionOutcome>,
 }
 
+/// Where an agent's file requests may not reach: Droppen's own state, its
+/// config directory and its data directory, but for the uploads a session is
+/// pointed at. It keeps the stored credentials (accounts, extra MCP servers)
+/// from an agent that has only the file tools; one with a terminal runs as the
+/// same user as this server, and this does not stop it.
+#[derive(Debug, Clone, Default)]
+pub(super) struct FsGuard {
+    denied: Vec<PathBuf>,
+    allowed: Vec<PathBuf>,
+}
+
+impl FsGuard {
+    /// The guard for a session working in `workdir` of the server at `paths`.
+    /// A state directory the session works inside is left out: a session must
+    /// reach its own directory.
+    pub(super) fn of(paths: &droppen_instance::paths::Paths, workdir: &Path) -> Self {
+        let workdir = resolve(workdir);
+        let denied = [paths.config_dir(), paths.data_dir()]
+            .iter()
+            .map(|dir| resolve(dir))
+            .filter(|dir| !workdir.starts_with(dir))
+            .collect();
+        Self {
+            denied,
+            allowed: vec![resolve(&paths.uploads_dir())],
+        }
+    }
+
+    /// Where `path` really is, or why the agent may not reach it.
+    fn admit(&self, path: &Path) -> Result<PathBuf, Error> {
+        let real = resolve(path);
+        if self.denied.iter().any(|dir| real.starts_with(dir)) && !self.allowed.iter().any(|dir| real.starts_with(dir)) {
+            return Err(Error::new(
+                INVALID_PARAMS,
+                format!("refusing {}: it is in Droppen's own state directory", path.display()),
+            ));
+        }
+        Ok(real)
+    }
+}
+
+/// `path` as the filesystem resolves it, one component at a time: an existing
+/// one with its symlinks followed, `..` taken from where that leads, a symlink
+/// to nothing yet to where a write through it would land, and what does not
+/// exist yet as written. An operation on the answer reaches the file an
+/// operation on `path` would, as the tree stands now.
+fn resolve(path: &Path) -> PathBuf {
+    resolve_within(path, 0)
+}
+
+/// [`resolve`], `depth` dangling symlinks deep.
+fn resolve_within(path: &Path, depth: u8) -> PathBuf {
+    let mut real = PathBuf::new();
+    for component in path.components() {
+        match component {
+            std::path::Component::Prefix(_) | std::path::Component::RootDir => real.push(component.as_os_str()),
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                real.pop();
+            }
+            std::path::Component::Normal(part) => {
+                real.push(part);
+                if let Ok(canonical) = std::fs::canonicalize(&real) {
+                    real = canonical;
+                } else if depth < 40 {
+                    if let Ok(target) = std::fs::read_link(&real) {
+                        let base = real.parent().map(Path::to_path_buf).unwrap_or_default();
+                        real = resolve_within(&base.join(target), depth + 1);
+                    }
+                }
+            }
+        }
+    }
+    real
+}
+
 /// What one agent process may ask of this server.
 pub(super) struct Client {
     /// Where a terminal runs when the agent names no directory.
     workdir: PathBuf,
+    /// Where its file requests may not reach.
+    guard: FsGuard,
     /// The environment the agent itself was started with, which its commands
     /// inherit.
     env: Env,
@@ -182,9 +260,10 @@ pub(super) struct Client {
 }
 
 impl Client {
-    pub(super) fn new(workdir: PathBuf, env: Env) -> Arc<Self> {
+    pub(super) fn new(workdir: PathBuf, env: Env, guard: FsGuard) -> Arc<Self> {
         Arc::new(Self {
             workdir,
+            guard,
             env,
             terminals: Mutex::new(HashMap::new()),
             next: AtomicU64::new(0),
@@ -265,7 +344,7 @@ impl Client {
         /// Maximum bytes `fs/read_text_file` will read into memory from a single file.
         const MAX_READ_TEXT_BYTES: u64 = 16 * 1024 * 1024;
 
-        let path = absolute(&request.path)?;
+        let path = &self.guard.admit(absolute(&request.path)?)?;
         let meta = tokio::fs::metadata(path)
             .await
             .map_err(|error| Error::new(RESOURCE_NOT_FOUND, format!("cannot read {}: {error}", path.display())))?;
@@ -311,7 +390,7 @@ impl Client {
     }
 
     async fn write_text_file(&self, request: WriteTextFileParams) -> Result<Value, Error> {
-        let path = absolute(&request.path)?;
+        let path = &self.guard.admit(absolute(&request.path)?)?;
         if let Some(parent) = path.parent() {
             tokio::fs::create_dir_all(parent)
                 .await
@@ -442,7 +521,71 @@ mod tests {
     use serde_json::json;
 
     fn client(dir: &Path) -> Arc<Client> {
-        Client::new(dir.to_path_buf(), droppen_base::process_env::clean_env_bare())
+        Client::new(dir.to_path_buf(), droppen_base::process_env::clean_env_bare(), FsGuard::default())
+    }
+
+    #[tokio::test]
+    async fn the_file_tools_never_reach_droppens_own_state() {
+        let home = tempfile::tempdir().unwrap();
+        let paths = droppen_instance::paths::Paths::for_instance(home.path().to_path_buf(), "default");
+        let work = home.path().join("work");
+        let state = paths.instance_dir();
+        let uploads = paths.uploads_dir().join("one");
+        for dir in [&work, &state, &uploads, &paths.config_dir()] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        std::fs::write(state.join("state.db"), "example-state-aaaaaaaa").unwrap();
+        std::fs::write(paths.config_dir().join("state.db"), "example-config-bbbbbbbb").unwrap();
+        std::fs::write(uploads.join("notes.txt"), "an upload").unwrap();
+        std::os::unix::fs::symlink(&state, work.join("link")).unwrap();
+        let client = Client::new(work.clone(), droppen_base::process_env::clean_env_bare(), FsGuard::of(&paths, &work));
+        let read = |path: PathBuf| {
+            let client = client.clone();
+            async move { client.handle("fs/read_text_file", json!({"sessionId": "s", "path": path})).await }
+        };
+
+        for path in [
+            state.join("state.db"),
+            paths.config_dir().join("state.db"),
+            work.join("link").join("state.db"),
+            work.join("nope").join("..").join("link").join("state.db"),
+            work.join("..").join(state.strip_prefix(home.path()).unwrap()).join("state.db"),
+        ] {
+            let refused = read(path.clone()).await.expect_err("refused");
+            assert_eq!(refused.code, INVALID_PARAMS, "{}", path.display());
+            assert!(!refused.message.contains("aaaaaaaa"));
+        }
+        // A link to something not there yet in the state directory: where a
+        // write through it would land.
+        std::os::unix::fs::symlink(paths.config_dir().join("planted.txt"), work.join("dangling")).unwrap();
+        for path in [
+            state.join("planted.txt"),
+            work.join("link").join("planted.txt"),
+            work.join("new").join("..").join("link").join("x"),
+            work.join("dangling"),
+        ] {
+            let refused = client
+                .handle("fs/write_text_file", json!({"sessionId": "s", "path": path, "content": "x"}))
+                .await
+                .expect_err("refused");
+            assert_eq!(refused.code, INVALID_PARAMS, "{}", path.display());
+        }
+        assert!(!state.join("planted.txt").exists());
+        assert!(!paths.config_dir().join("planted.txt").exists());
+        assert!(!work.join("new").exists(), "nothing was created on the way to a refusal");
+
+        // The session's own directory and the uploads stay reachable.
+        assert_eq!(read(uploads.join("notes.txt")).await.expect("upload")["content"], "an upload");
+        client
+            .handle("fs/write_text_file", json!({"sessionId": "s", "path": work.join("out.txt"), "content": "fine"}))
+            .await
+            .expect("own directory");
+        assert_eq!(std::fs::read_to_string(work.join("out.txt")).unwrap(), "fine");
+
+        // A session working inside a state directory keeps that directory.
+        let inside = FsGuard::of(&paths, &state);
+        assert!(inside.admit(&state.join("state.db")).is_ok());
+        assert!(inside.admit(&paths.config_dir().join("state.db")).is_err());
     }
 
     #[tokio::test]

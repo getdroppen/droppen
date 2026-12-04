@@ -74,6 +74,10 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// Per-request response-headers / chunk idle timeout (slightly above the
 /// server's 300 s maximum `timeoutSecs` so the proxy's structured timeout wins).
 const REQUEST_IDLE_TIMEOUT: Duration = Duration::from_secs(315);
+/// How long an `initialize` waits for its answer: an agent starts its MCP
+/// servers while it opens a session, and one hanging upstream must not keep
+/// the session from opening.
+const INITIALIZE_TIMEOUT: Duration = Duration::from_secs(30);
 /// Best-effort timeout for `DELETE` session teardown on `stdin` EOF.
 const DELETE_SESSION_TIMEOUT: Duration = Duration::from_secs(2);
 /// Maximum error detail bytes included in synthesized JSON-RPC errors.
@@ -244,7 +248,12 @@ impl<W: Write + Send + 'static> BridgeSession<W> {
         } else {
             self.session_id.read().await.clone()
         };
-        let mut response = match self.post(&body, sent_sid.as_deref()).await {
+        let patience = if is_initialize {
+            INITIALIZE_TIMEOUT.min(self.config.idle_timeout)
+        } else {
+            self.config.idle_timeout
+        };
+        let mut response = match self.post(&body, sent_sid.as_deref(), patience).await {
             Ok(response) => response,
             Err(message) => {
                 self.emit_errors(&request_ids, -32004, &message);
@@ -258,7 +267,7 @@ impl<W: Write + Send + 'static> BridgeSession<W> {
                     return;
                 }
                 let sid = self.session_id.read().await.clone();
-                response = match self.post(&body, sid.as_deref()).await {
+                response = match self.post(&body, sid.as_deref(), patience).await {
                     Ok(response) => response,
                     Err(message) => {
                         self.emit_errors(&request_ids, -32004, &message);
@@ -346,8 +355,9 @@ impl<W: Write + Send + 'static> BridgeSession<W> {
         }
     }
 
-    /// POST `body` to the proxy, in session `sid` when there is one.
-    async fn post(&self, body: &[u8], sid: Option<&str>) -> Result<reqwest::Response, String> {
+    /// POST `body` to the proxy, in session `sid` when there is one, waiting
+    /// `patience` for the answer to begin.
+    async fn post(&self, body: &[u8], sid: Option<&str>, patience: Duration) -> Result<reqwest::Response, String> {
         let mut req = self
             .client
             .post(&self.config.url)
@@ -362,7 +372,7 @@ impl<W: Write + Send + 'static> BridgeSession<W> {
         if let Some(ver) = ver {
             req = req.header(HEADER_MCP_PROTOCOL_VERSION, ver);
         }
-        match tokio::time::timeout(self.config.idle_timeout, req.send()).await {
+        match tokio::time::timeout(patience, req.send()).await {
             Ok(Ok(response)) => Ok(response),
             Ok(Err(error)) => {
                 let safe = self.config.scrub(&error.without_url().to_string());
@@ -400,7 +410,7 @@ impl<W: Write + Send + 'static> BridgeSession<W> {
                 *self.session_id.write().await = sid.clone();
                 let initialized = json!({ "jsonrpc": "2.0", "method": "notifications/initialized" });
                 if let Ok(body) = serde_json::to_vec(&initialized) {
-                    let _ = self.post(&body, sid.as_deref()).await;
+                    let _ = self.post(&body, sid.as_deref(), self.config.idle_timeout).await;
                 }
                 Ok(())
             }
@@ -425,7 +435,8 @@ impl<W: Write + Send + 'static> BridgeSession<W> {
         };
         initialize["id"] = json!(REINITIALIZE_ID);
         let body = serde_json::to_vec(&initialize).map_err(|error| format!("cannot encode initialize: {error}"))?;
-        let response = self.post(&body, None).await?;
+        let patience = INITIALIZE_TIMEOUT.min(self.config.idle_timeout);
+        let response = self.post(&body, None, patience).await?;
         if !response.status().is_success() {
             return Err(format!("HTTP {}", response.status().as_u16()));
         }

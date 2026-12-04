@@ -39,6 +39,7 @@
 //!   it read; a row this binary cannot parse still contributes its header,
 //!   env and URL query values, and is refused (`409`) rather than overwritten.
 
+pub mod attach;
 pub mod bridge;
 pub mod check;
 pub mod proxy;
@@ -228,8 +229,8 @@ impl McpServers {
 
     /// Revoke every `rhm1` token of `(source, session_id)` issued until now,
     /// for good: the watermark is stored in `instance_db`, so a restart keeps
-    /// it. For a session that is archived or deleted; nothing calls it until
-    /// the ACP wiring attaches extra MCP servers to sessions. Watermarks older than
+    /// it. Called when a session is archived, over HTTP or the agents' MCP
+    /// (a session is never deleted outright). Watermarks older than
     /// [`MAX_TOKEN_TTL`] are dropped on the way, since every token they could
     /// refuse has expired.
     pub fn revoke_session(&self, source: Source, session_id: &str) {

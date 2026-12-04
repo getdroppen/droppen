@@ -3551,6 +3551,7 @@ pub async fn archive_agent_session(
         .archive(target_source, &target_id)
         .await
         .map_err(ApiError::conflict)?;
+    drive.mcp.revoke_session(target_source, &target_id);
     droppen_sessions::chat_delivery::prune_session(&drive.paths, target_source, &target_id);
     super::status::archived(drive, &target_ref).await;
 

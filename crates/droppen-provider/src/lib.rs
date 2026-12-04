@@ -340,6 +340,14 @@ pub trait SpawnDecoration: Send + Sync {
         Box::pin(async { Vec::new() })
     }
 
+    /// The instance's extra MCP servers that session `id` of `source`, running
+    /// the ACP agent `agent`, is given besides the host's own: each a stdio
+    /// bridge to Droppen's loopback proxy, carrying a token for this session
+    /// and never the upstream's credentials. Only the ACP provider asks.
+    fn extra_mcp_servers<'a>(&'a self, _source: Source, _id: &'a str, _agent: &'a str) -> BoxFuture<'a, Vec<StdioMcpServer>> {
+        Box::pin(async { Vec::new() })
+    }
+
     /// Host-managed stdio MCP server descriptors (command and arguments)
     /// without minting a session capability token yet, for providers such as
     /// Codex `thread/start` that must pass `-c mcp_servers.*` before the

@@ -968,6 +968,10 @@ impl droppen_provider::SpawnDecoration for NotifyDecoration {
         })
     }
 
+    fn extra_mcp_servers<'a>(&'a self, source: Source, id: &'a str, agent: &'a str) -> futures_util::future::BoxFuture<'a, Vec<droppen_provider::StdioMcpServer>> {
+        Box::pin(droppen_drive::mcp::attach::bridges_for(&self.paths, &self.instance, source, id, agent))
+    }
+
     fn pending_mcp_servers<'a>(&'a self, _source: Source) -> futures_util::future::BoxFuture<'a, Vec<droppen_provider::StdioMcpServer>> {
         Box::pin(async move {
             droppen_drive::agents::pending_mcp_server_for(&self.paths, &self.instance)
