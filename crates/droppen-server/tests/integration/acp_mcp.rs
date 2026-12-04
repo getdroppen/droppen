@@ -435,3 +435,48 @@ async fn a_server_the_agent_will_not_start_with_is_left_out_with_a_notice() {
     assert!(texts(&detail).iter().any(|(_, text)| text == "Hello from the agent"));
     server.stop().await;
 }
+
+/// A server that runs a local command is not given to sessions yet: it is
+/// left out of `session/new`, and the session says so once, not again when
+/// it is reopened with the same servers.
+#[tokio::test]
+async fn a_stdio_server_is_left_out_and_said_once() {
+    let seen: Arc<Mutex<Vec<String>>> = Arc::default();
+    let upstream = upstream(seen).await;
+    let home = tempfile::tempdir().expect("tempdir");
+    let program = install_fake(home.path());
+    let work = workdir(home.path(), "work");
+    let server = TestServer::start_at(home.path(), None).await;
+    configure(&server, "fake", &program, "").await;
+    add_server(&server, "example-memory", upstream, "/mcp").await;
+    let (status, body) = server
+        .json(
+            "PUT",
+            "/api/mcp-servers/example-local",
+            &json!({"transport": "stdio", "command": "/usr/local/bin/example-mcp", "env": format!("EXAMPLE_TOKEN={SECRET}")}),
+        )
+        .await;
+    assert_eq!(status, 200, "{body}");
+
+    let id = start(&server, "fake", &work, "hello").await;
+    let detail = wait_for(&server, &id, "the turn", finished).await;
+    assert_eq!(opened_with(&work), [("session/new".to_string(), vec!["droppen-agents".to_string(), "example-memory".to_string()])]);
+    let notices: Vec<Value> = detail["items"].as_array().expect("items").iter().filter(|item| !item["mcpNotice"].is_null()).cloned().collect();
+    assert_eq!(notices.len(), 1, "{notices:#?}");
+    assert_eq!(notices[0]["mcpNotice"], json!({"reason": "stdio_unsupported", "servers": ["example-local"]}));
+    assert_eq!(notices[0]["role"], "system");
+
+    // Renewed by a change to another server, reopened with the same stdio
+    // server left out: not said again.
+    add_server(&server, "example-second", upstream, "/mcp").await;
+    send(&server, &id, "hello again").await;
+    let detail = wait_for(&server, &id, "the second turn", |detail| {
+        finished(detail) && texts(detail).iter().filter(|(_, text)| text == "Hello from the agent").count() == 2
+    })
+    .await;
+    assert_eq!(opened_with(&work).len(), 2, "reopened");
+    let count = detail["items"].as_array().expect("items").iter().filter(|item| !item["mcpNotice"].is_null()).count();
+    assert_eq!(count, 1, "said once");
+    assert_eq!(files_containing(&work, SECRET), Vec::<PathBuf>::new(), "the stdio server's variables never reach the agent");
+    server.stop().await;
+}

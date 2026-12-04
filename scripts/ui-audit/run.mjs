@@ -18,7 +18,7 @@
  *   --theme <t>          light | dark | both (default both)
  *   --viewport <v>       desktop | mobile | both (default both)
  *   --channel <name>     Playwright browser channel, e.g. chrome (default: bundled Chromium)
- *   --fixture <f>        settings | devices | agents | new-chat | cloud-bar | connection-log | session-opening | no-copy | session-from-copy | welcome | desktop-app | updates | session-list | search-lazy-fold | acp-permission | tool-use | cross-session | quota | both (default both: every fixture)
+ *   --fixture <f>        settings | devices | agents | new-chat | cloud-bar | connection-log | session-opening | no-copy | session-from-copy | welcome | desktop-app | updates | session-list | search-lazy-fold | acp-permission | tool-use | cross-session | mcp-notice | quota | both (default both: every fixture)
  *   --url <url>          skip the fixture and audit a running page
  *   --check              exit 1 if any target invariant fails
  *   --no-screenshots     skip writing PNG screenshots (all measurements and checks still run)
@@ -89,6 +89,7 @@ const runUpdates = which === "both" || which === "updates";
 const runAcpPermission = which === "both" || which === "acp-permission";
 const runToolUse = which === "both" || which === "tool-use";
 const runCrossSession = which === "both" || which === "cross-session";
+const runMcpNotice = which === "both" || which === "mcp-notice";
 const runQuota = which === "both" || which === "quota";
 
 await fs.mkdir(out, { recursive: true });
@@ -2786,6 +2787,53 @@ async function auditCrossSession(theme, view, context) {
   await page.close();
 }
 
+/**
+ * A session's lines about the extra MCP servers it runs without
+ * (`?fixture=mcp-notice`): each is a warning line in the page's language,
+ * square, 1px, coloured only as a signal, and nothing overflows. Outputs
+ * `mcp-notice-<theme>-<viewport>.png`, and on a light desktop the same in
+ * each language the app ships (`mcp-notice-<lang>-light-desktop.png`).
+ */
+async function auditMcpNotice(theme, view, context) {
+  const page = await context.newPage();
+  const fail = (id, actual, expected) => failures.push({ theme, viewport: view.name, fixture: "mcp-notice", id, actual, expected });
+  const langs = theme === "light" && view.name === "desktop" ? ["en", "zh-CN", "zh-TW", "ja"] : ["en"];
+  for (const lang of langs) {
+    await page.setViewportSize({ width: view.width, height: view.height });
+    await page.goto(`${base}ui-audit/index.html?fixture=mcp-notice&theme=${theme}&lang=${lang}`);
+    await page.evaluate(() => document.fonts.ready);
+    await page.waitForSelector("[data-fixture-root] [data-audit-row='mcp-bubble']");
+    const tall = await page.evaluate(() => Math.ceil(document.querySelector("[data-fixture-root]")?.getBoundingClientRect().height ?? 0));
+    await page.setViewportSize({ width: view.width, height: Math.max(view.height, tall + 16) });
+    await page.waitForTimeout(150);
+    const x = await page.evaluate(() => {
+      const root = document.querySelector("[data-fixture-root]") ?? document.body;
+      const all = [root, ...root.querySelectorAll("*")].filter((e) => {
+        const r = e.getBoundingClientRect();
+        return r.width > 0 && r.height > 0;
+      });
+      const notices = [...root.querySelectorAll("[data-mcp-notice]")];
+      return {
+        overflow: { doc: document.documentElement.scrollWidth, win: window.innerWidth },
+        notices: notices.map((n) => ({ reason: n.getAttribute("data-mcp-notice"), signal: n.getAttribute("data-signal"), text: (n.textContent ?? "").trim() })),
+        radiusShadow: all
+          .filter((e) => !e.closest("[data-shape]"))
+          .map((e) => ({ tag: e.tagName, radius: getComputedStyle(e).borderRadius, shadow: getComputedStyle(e).boxShadow }))
+          .filter((s) => parseFloat(s.radius) > 0 || (s.shadow !== "none" && !/inset/.test(s.shadow) && !/0px 0px 0px 0px/.test(s.shadow))),
+      };
+    });
+    results.push({ mode: "mcp-notice", theme, viewport: view.name, lang, notices: x.notices.length });
+    if (x.overflow.doc > x.overflow.win + 1) fail("mcp-notice.overflow", { lang, ...x.overflow }, "no horizontal overflow");
+    if (x.radiusShadow.length) fail("mcp-notice.radius-shadow", { lang, items: x.radiusShadow.slice(0, 5) }, "V1/V2: square corners, no drop shadows");
+    if (x.notices.length !== 4) fail("mcp-notice.count", { lang, count: x.notices.length }, "two notices in each transcript style");
+    if (x.notices.some((n) => n.signal !== "warn")) fail("mcp-notice.signal", { lang, notices: x.notices }, "a notice is a warn signal");
+    if (lang === "en" && x.notices.some((n) => !/example-/.test(n.text))) fail("mcp-notice.servers", x.notices, "each notice names its servers");
+    const name = lang === "en" ? `mcp-notice-${theme}-${view.name}` : `mcp-notice-${lang}-${theme}-${view.name}`;
+    await snap(page.locator("[data-fixture-root]"), { path: `${out}/${name}.png`, animations: "disabled" });
+  }
+  await page.close();
+}
+
 async function auditQuota(theme, view, context) {
   const page = await context.newPage();
   const fail = (id, actual, expected) => failures.push({ id, theme, viewport: view.name, actual, expected });
@@ -2962,6 +3010,7 @@ try {
             if (runToolUse) await auditToolUse(theme, view, context);
             if (runSearchLazyFold && theme === "light" && view.name === "mobile") await auditSearchLazyFold(theme, view, context);
             if (runCrossSession) await auditCrossSession(theme, view, context);
+            if (runMcpNotice) await auditMcpNotice(theme, view, context);
             if (runQuota) await auditQuota(theme, view, context);
           } finally {
             await context.close();

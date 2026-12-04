@@ -7,7 +7,7 @@
 use droppen_base::process_env::{MCP_TOKEN_ENV, MCP_URL_ENV};
 use droppen_instance::instance::InstanceDirs;
 use droppen_instance::paths::Paths;
-use droppen_provider::StdioMcpServer;
+use droppen_provider::{ExtraMcp, StdioMcpServer};
 use droppen_sessions::Source;
 
 use super::store::{McpServer, McpServerStore, McpTransport};
@@ -26,6 +26,30 @@ pub fn attached(server: &McpServer) -> bool {
 /// is [`attached`], and its `agents` filter is empty or names `agent`.
 pub fn attaches(server: &McpServer, agent: &str) -> bool {
     attached(server) && (server.agents.is_empty() || server.agents.iter().any(|allowed| allowed == agent))
+}
+
+/// Whether `server` would be the session's if it did not run a local command:
+/// an enabled `stdio` server its `agents` filter admits `agent` to.
+fn waits_for_stdio_support(server: &McpServer, agent: &str) -> bool {
+    server.enabled
+        && server.transport == McpTransport::Stdio
+        && (server.agents.is_empty() || server.agents.iter().any(|allowed| allowed == agent))
+}
+
+/// The extra MCP servers session `id` of `source`, running the ACP agent
+/// `agent`, is given ([`bridges_for`]), and the `stdio` ones it is not given
+/// yet.
+pub async fn extra_for(paths: &Paths, instance: &InstanceDirs, source: Source, id: &str, agent: &str) -> ExtraMcp {
+    let unsupported = McpServerStore::of(paths)
+        .list()
+        .into_iter()
+        .filter(|server| waits_for_stdio_support(server, agent))
+        .map(|server| server.id)
+        .collect();
+    ExtraMcp {
+        servers: bridges_for(paths, instance, source, id, agent).await,
+        unsupported,
+    }
 }
 
 /// The bridges session `id` of `source`, running the ACP agent `agent`, is
@@ -157,6 +181,12 @@ mod tests {
                 assert!(!described.contains(credential), "{described}");
             }
         }
+
+        // The stdio one is named as one the session is not given yet.
+        let extra = extra_for(&paths, &instance, Source::Acp, "sess-1", "example-agent").await;
+        assert_eq!(extra.servers.len(), 2);
+        assert_eq!(extra.unsupported, ["example-local"]);
+        assert!(extra_for(&paths, &instance, Source::Acp, "sess-1", "other-agent").await.unsupported == ["example-local"]);
 
         // No port yet: nothing, rather than a bridge that cannot connect.
         std::fs::remove_file(instance.port_file()).expect("rm port");

@@ -73,6 +73,7 @@ use droppen_sessions::{Injection, SessionSummary, Source};
 use droppen_http::error::ApiError;
 use droppen_base::process_env::{clean_env_bare, resolve_on_path, Env};
 use droppen_instance::paths::Paths;
+use droppen_sessions::util::{McpNotice, McpNoticeReason};
 use client::Client;
 use conn::Conn;
 pub(crate) use driver::Handle;
@@ -746,6 +747,10 @@ pub(crate) struct AcpRuns {
     /// The agent process behind each ACP session, keyed
     /// [`droppen_provider::RunHost::key_of`].
     acp_servers: Mutex<HashMap<String, Handle>>,
+    /// The extra MCP servers each session was last told it runs without, by
+    /// session id and [`McpNoticeReason`], so a session reopened as it was is
+    /// not told again ([`AcpRuns::mcp_notices`]).
+    mcp_noticed: Mutex<HashMap<(String, McpNoticeReason), Vec<String>>>,
     /// What each ACP agent last said it offers, by agent id: its model list
     /// and effort ladder, for the composer; see [`AcpRuns::acp_options`].
     acp_options: Mutex<HashMap<String, AcpOffered>>,
@@ -770,6 +775,7 @@ impl AcpRuns {
             host,
             decoration,
             acp_servers: Mutex::new(HashMap::new()),
+            mcp_noticed: Mutex::new(HashMap::new()),
             acp_options: Mutex::new(HashMap::new()),
             acp_probes: Mutex::new(HashMap::new()),
             idle_exit_override: Mutex::new(droppen_provider::idle_exit::parse_env_idle_ms(
@@ -1394,13 +1400,38 @@ impl AcpRuns {
     /// The instance's extra MCP servers session `id` of `agent` is given, as
     /// bridges ([`droppen_provider::SpawnDecoration::extra_mcp_servers`]). How
     /// many and which goes to the log; nothing of what they reach does.
-    pub(crate) async fn extra_mcp_servers(&self, id: &str, agent: &AcpAgent) -> Vec<droppen_provider::StdioMcpServer> {
+    pub(crate) async fn extra_mcp_servers(&self, id: &str, agent: &AcpAgent) -> droppen_provider::ExtraMcp {
         let extra = self.decoration.extra_mcp_servers(Source::Acp, id, &agent.id).await;
-        if !extra.is_empty() {
-            let names: Vec<&str> = extra.iter().map(|server| server.name.as_str()).collect();
-            tracing::info!(session = %id, agent = %agent.id, count = extra.len(), servers = %names.join(","), "acp: attaching extra MCP servers");
+        if !extra.servers.is_empty() {
+            let names: Vec<&str> = extra.servers.iter().map(|server| server.name.as_str()).collect();
+            tracing::info!(session = %id, agent = %agent.id, count = names.len(), servers = %names.join(","), "acp: attaching extra MCP servers");
         }
         extra
+    }
+
+    /// What session `id` is to be told about the extra MCP servers it runs
+    /// without: the agent refused `dropped`, and `unsupported` run a local
+    /// command, which sessions are not given yet. Each reason is said once
+    /// for as long as its servers stay the same, so a session reopened as it
+    /// was is not told again; the `stdio` ones also go to the log, by name.
+    pub(crate) fn mcp_notices(&self, id: &str, dropped: &[String], unsupported: &[String]) -> Vec<McpNotice> {
+        let mut noticed = self.mcp_noticed.lock().unwrap();
+        let mut notices = Vec::new();
+        for (reason, servers) in [(McpNoticeReason::AgentRefused, dropped), (McpNoticeReason::StdioUnsupported, unsupported)] {
+            let said = noticed.entry((id.to_string(), reason)).or_default();
+            if said.as_slice() == servers {
+                continue;
+            }
+            *said = servers.to_vec();
+            if servers.is_empty() {
+                continue;
+            }
+            if reason == McpNoticeReason::StdioUnsupported {
+                tracing::info!(session = %id, servers = %servers.join(","), reason = "stdio extra MCP servers are not given to sessions yet", "acp: extra MCP servers left out");
+            }
+            notices.push(McpNotice { reason, servers: servers.to_vec() });
+        }
+        notices
     }
 
     /// End the processes `agent`'s sessions run in, so each one's next message
@@ -1894,7 +1925,7 @@ impl AcpRuns {
         let workdir = session_workdir(&self.host.paths, recorded.as_ref().and_then(|recorded| recorded.cwd.as_deref()).or(cwd));
         let reopen = recorded.as_ref().map(|recorded| recorded.agent_session.as_str());
         let skip = turbo.then(|| turbo::skip(agent)).flatten();
-        let (started, mut opened, turbo_failed) = match skip {
+        let (started, opened, turbo_failed) = match skip {
             Some(skip) => match self.start_and_open(permit, agent, id, &workdir, reopen, skip.args).await {
                 Ok((started, opened)) => (started, opened, None),
                 Err(error) => {
@@ -1962,9 +1993,8 @@ impl AcpRuns {
             let clean = self.redact_acp(agent, notice);
             said.push(Record::Notice { message: &clean }.stamped());
         }
-        let dropped = std::mem::take(&mut opened.dropped);
-        if !dropped.is_empty() {
-            said.push(Record::Notice { message: &driver::extra_mcp_dropped(&dropped) }.stamped());
+        for notice in self.mcp_notices(id, &opened.dropped, &opened.unsupported) {
+            said.push(Record::McpNotice { reason: notice.reason, servers: &notice.servers }.stamped());
         }
         if let Some(skip) = skip {
             let flag = skip.args.join(" ");
@@ -2026,8 +2056,11 @@ impl AcpRuns {
         self.host.step("agent started", Source::Acp, Some(id));
         let mcp_servers = self.decoration.mcp_servers(Source::Acp, id).await;
         let extra = self.extra_mcp_servers(id, agent).await;
-        match tokio::time::timeout(START_TIMEOUT, started.conn.open(reopen, workdir, mcp_servers, extra)).await {
-            Ok(Ok(opened)) => Ok((started, opened)),
+        match tokio::time::timeout(START_TIMEOUT, started.conn.open(reopen, workdir, mcp_servers, extra.servers)).await {
+            Ok(Ok(mut opened)) => {
+                opened.unsupported = extra.unsupported;
+                Ok((started, opened))
+            }
             failed => {
                 let reason = match failed {
                     Ok(Err(error)) => error.to_string(),

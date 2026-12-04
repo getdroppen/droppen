@@ -325,6 +325,17 @@ pub struct StdioMcpServer {
     pub env: Vec<(String, String)>,
 }
 
+/// The instance's extra MCP servers, as one session is given them.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ExtraMcp {
+    /// Each a stdio bridge to Droppen's loopback proxy, carrying a token for
+    /// this session and never the upstream's credentials.
+    pub servers: Vec<StdioMcpServer>,
+    /// The ids of those the session would get but is not given yet: ones that
+    /// run a local command (`stdio`).
+    pub unsupported: Vec<String>,
+}
+
 /// What a spawn gains just before the CLI starts, beyond its root and its
 /// account: the notify channel and any host-managed stdio MCP servers.
 ///
@@ -341,11 +352,10 @@ pub trait SpawnDecoration: Send + Sync {
     }
 
     /// The instance's extra MCP servers that session `id` of `source`, running
-    /// the ACP agent `agent`, is given besides the host's own: each a stdio
-    /// bridge to Droppen's loopback proxy, carrying a token for this session
-    /// and never the upstream's credentials. Only the ACP provider asks.
-    fn extra_mcp_servers<'a>(&'a self, _source: Source, _id: &'a str, _agent: &'a str) -> BoxFuture<'a, Vec<StdioMcpServer>> {
-        Box::pin(async { Vec::new() })
+    /// the ACP agent `agent`, is given besides the host's own ([`ExtraMcp`]).
+    /// Only the ACP provider asks.
+    fn extra_mcp_servers<'a>(&'a self, _source: Source, _id: &'a str, _agent: &'a str) -> BoxFuture<'a, ExtraMcp> {
+        Box::pin(async { ExtraMcp::default() })
     }
 
     /// Host-managed stdio MCP server descriptors (command and arguments)

@@ -197,6 +197,34 @@ export function TurboNotice({ change, rowClass }: { change: NonNullable<Transcri
   );
 }
 
+/** What each reason for leaving extra MCP servers out says, with the servers' ids. */
+const MCP_NOTICE_TEXT = {
+  agent_refused: "This session runs without the extra MCP servers {{servers}}: the agent could not start with them. Check them in Settings.",
+  stdio_unsupported:
+    "This session runs without the extra MCP servers {{servers}}: servers that run a local command are not supported in sessions yet, and a later version adds them.",
+} as const;
+
+/**
+ * The session runs without some of the instance's extra MCP servers
+ * (`mcpNotice`): the agent would not start with them, or they run a local
+ * command, which sessions are not given yet. A warning line, because a tool
+ * the user set up is missing and nothing else says so; in the page's
+ * language, the servers' ids as they are written.
+ */
+export function McpNotice({ notice, rowClass }: { notice: NonNullable<TranscriptItem["mcpNotice"]>; rowClass: string }) {
+  const { t } = useTranslation();
+  return (
+    <div
+      data-mcp-notice={notice.reason}
+      data-signal="warn"
+      className={cn(rowClass, "flex min-w-0 items-start gap-1.5 font-mono text-2xs text-warn-fg")}
+    >
+      <WarningIcon className="mt-0.5 size-3 shrink-0" />
+      <span className="min-w-0 break-words">{t(MCP_NOTICE_TEXT[notice.reason], { servers: notice.servers.join(", ") })}</span>
+    </div>
+  );
+}
+
 /**
  * A message the CLI wrote in the model's voice.
  *

@@ -3138,6 +3138,35 @@
         ],
         "type": "object"
       },
+      "McpNotice": {
+        "description": "Extra MCP servers a session runs without, and why.",
+        "properties": {
+          "reason": {
+            "$ref": "#/components/schemas/McpNoticeReason",
+            "description": "Why the session runs without them."
+          },
+          "servers": {
+            "description": "The servers' ids.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "reason",
+          "servers"
+        ],
+        "type": "object"
+      },
+      "McpNoticeReason": {
+        "description": "Why a session runs without some of its extra MCP servers.",
+        "enum": [
+          "agent_refused",
+          "stdio_unsupported"
+        ],
+        "type": "string"
+      },
       "McpServerCheck": {
         "description": "Outcome of `POST /api/mcp-servers/{id}/check`.",
         "properties": {
@@ -7476,6 +7505,10 @@
           "kind": {
             "$ref": "#/components/schemas/ItemKind",
             "description": "What kind of content it carries."
+          },
+          "mcpNotice": {
+            "$ref": "#/components/schemas/McpNotice",
+            "description": "The session runs without some of the instance's extra MCP servers, and\nwhy: set only on the system line that says so. `text` says the same in\nEnglish, for a client that does not read this."
           },
           "meta": {
             "description": "Small caption: wall time, exit code, description, workdir…",
