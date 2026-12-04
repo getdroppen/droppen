@@ -29,6 +29,7 @@ jobs:
       ui_audit: ${{ steps.detect.outputs.ui_audit || 'true' }}
       web_reproducible: ${{ steps.detect.outputs.web_reproducible || 'true' }}
       server: ${{ steps.detect.outputs.server || 'true' }}
+      fs_guard_macos: ${{ steps.detect.outputs.fs_guard_macos || 'true' }}
       release_tooling: ${{ steps.detect.outputs.release_tooling || 'true' }}
       desktop_core: ${{ steps.detect.outputs.desktop_core || 'true' }}
       desktop_package: ${{ steps.detect.outputs.desktop_package || 'true' }}
@@ -346,6 +347,43 @@ jobs:
   # (verify-web, install, publish-release, release-notes) already run in
   # `web-reproducible`, so they are not repeated here. No network, no
   # credentials, no build.
+  # The ACP file guard on macOS itself. A state directory has a second name
+  # there (its firmlink under /System/Volumes/Data) and /dev/fd/N is a regular
+  # file dup'ing this process's descriptor; the server job, on Linux, can show
+  # neither. Only the guard's tests run, the macOS-only one among them, and
+  # the step fails unless that one ran and passed.
+  fs-guard-macos:
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.fs_guard_macos == 'true') }}
+    runs-on: macos-latest
+    timeout-minutes: 30
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "line-tables-only"
+      CARGO_PROFILE_TEST_DEBUG: "line-tables-only"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master, 2026-10-16
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: "fs-guard-macos-v1"
+          workspaces: . -> target
+          cache-on-failure: true
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: The ACP file guard's tests
+        run: |
+          set -o pipefail
+          cargo test --locked -p droppen-provider-acp --lib -- \
+            client::tests::the_file_tools_never_reach_droppens_own_state \
+            client::tests::another_name_for_a_state_directory_or_a_descriptor_is_refused \
+            client::tests::a_firmlink_or_a_descriptor_of_a_state_file_is_refused_on_macos \
+            client::tests::an_open_file_says_where_it_really_is \
+            2>&1 | tee "$RUNNER_TEMP/fs-guard.log"
+          grep -q "a_firmlink_or_a_descriptor_of_a_state_file_is_refused_on_macos ... ok" "$RUNNER_TEMP/fs-guard.log"
+
   release-tooling:
     needs: changes
     if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.release_tooling == 'true') }}
