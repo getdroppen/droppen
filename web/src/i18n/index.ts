@@ -100,6 +100,9 @@ export const loadLanguageBundle = loader.loadBundle;
 /** Settles once the language asked for last shows, or could not be loaded. */
 export const languageShown = loader.shown;
 
+/** The page's current target language (requested or active). */
+export const targetLanguage = loader.target;
+
 /**
  * The server pref is the source of truth; localStorage caches it for boot.
  * The page changes language once that language's translations are in (and
@@ -156,10 +159,14 @@ void loader.show(initial);
 setDocumentLanguage(i18n.language);
 i18n.on("languageChanged", setDocumentLanguage);
 
-// `auto` follows the browser when its languages change while the page is open.
+// `auto` follows the browser when its languages change while the page is open,
+// and failed language/bundle loads recover automatically when connectivity returns.
 if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
   window.addEventListener("languagechange", () => {
     if (storedLanguagePref() === "auto") void applyLanguage("auto");
+  });
+  window.addEventListener("online", () => {
+    void loader.retryPending();
   });
 }
 

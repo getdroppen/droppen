@@ -13,22 +13,40 @@ function iconIdFromPath(path: string): string | null {
 }
 
 /**
- * Every agent mark, by file name, as lazy chunks. Vite replaces the call at
- * build time so large traced SVGs (`bub.svg`) stay out of the boot bundle and
- * load only when an ACP agent using that mark is shown. Outside Vite (unit
- * tests running sources directly) there is no glob helper, so none are wired.
+ * Small vector marks (`agy`, `opencode` — <500 B each) are inlined eagerly so
+ * they never flash the generic icon or trigger tiny extra chunk requests.
+ * Larger traced SVGs (e.g. `bub.svg`, ~13 KB) load on demand when an agent
+ * using that mark is shown. Outside Vite (unit tests running sources directly)
+ * there is no glob helper, so none are wired.
  */
-function bundledIconLoaders(): Map<string, IconLoader> {
+function eagerBundledGlyphs(): Map<string, Glyph> {
+  let raw: Record<string, string>;
+  try {
+    raw = import.meta.glob<string>(["./presets/icons/agy.svg", "./presets/icons/opencode.svg"], {
+      query: "?raw",
+      import: "default",
+      eager: true,
+    });
+  } catch {
+    return new Map();
+  }
+  return glyphsById(raw);
+}
+
+function bundledIconLoaders(eagerIds: ReadonlySet<string>): Map<string, IconLoader> {
   const loaders = new Map<string, IconLoader>();
   let raw: Record<string, IconLoader>;
   try {
-    raw = import.meta.glob<string>("./presets/icons/*.svg", { query: "?raw", import: "default" });
+    raw = import.meta.glob<string>(
+      ["./presets/icons/*.svg", "!./presets/icons/agy.svg", "!./presets/icons/opencode.svg"],
+      { query: "?raw", import: "default" },
+    );
   } catch {
     return loaders;
   }
   for (const [path, load] of Object.entries(raw)) {
     const id = iconIdFromPath(path);
-    if (id) loaders.set(id, load);
+    if (id && !eagerIds.has(id)) loaders.set(id, load);
   }
   return loaders;
 }
@@ -44,8 +62,8 @@ export function glyphsById(files: Record<string, string>): Map<string, Glyph> {
   return glyphs;
 }
 
-const ICON_LOADERS = bundledIconLoaders();
-let loadedGlyphs: ReadonlyMap<string, Glyph> = new Map();
+let loadedGlyphs: ReadonlyMap<string, Glyph> = eagerBundledGlyphs();
+const ICON_LOADERS = bundledIconLoaders(new Set(loadedGlyphs.keys()));
 const inflight = new Set<string>();
 const listeners = new Set<() => void>();
 

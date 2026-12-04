@@ -30,6 +30,13 @@ export interface LanguageLoader<B extends string = never> {
   show(lang: Language): Promise<void>;
   /** Settles once the language asked for last shows, or could not be loaded. */
   shown(): Promise<void>;
+  /**
+   * Retry any pending language switch or active feature bundle that previously
+   * failed to load (e.g. when connectivity returns on `window`'s `online` event).
+   */
+  retryPending(): Promise<void>;
+  /** The language currently requested (`show`), or the active i18next language. */
+  target(): Language;
 }
 
 export function languageLoader<B extends string = never>(
@@ -40,6 +47,7 @@ export function languageLoader<B extends string = never>(
   const loading = new Map<Language, Promise<boolean>>();
   const bundleLoading = new Map<string, Promise<boolean>>();
   const activeBundles = new Set<B>();
+  const failedBundles = new Set<B>();
   let wanted: Language | null = null;
   let last: Promise<void> = Promise.resolve();
 
@@ -68,18 +76,23 @@ export function languageLoader<B extends string = never>(
 
   const loadBundleFor = (bundle: B, lang: Language, notifyIfActive: boolean): Promise<boolean> => {
     const chunk = bundles?.[bundle]?.[lang];
-    if (!chunk) return Promise.resolve(true);
+    if (!chunk) {
+      failedBundles.delete(bundle);
+      return Promise.resolve(true);
+    }
     const key = `${bundle}:${lang}`;
     let pending = bundleLoading.get(key);
     if (pending === undefined) {
       pending = chunk()
         .then((tables) => {
+          failedBundles.delete(bundle);
           i18n.addResourceBundle(lang, "translation", tables.default, true, true);
           if (notifyIfActive && i18n.language === lang) i18n.emit("languageChanged", lang);
           return true;
         })
         .catch((err: unknown) => {
           bundleLoading.delete(key);
+          if (activeBundles.has(bundle)) failedBundles.add(bundle);
           console.error(`the ${lang} ${bundle} translations did not load`, err);
           return false;
         });
@@ -88,23 +101,36 @@ export function languageLoader<B extends string = never>(
     return pending;
   };
 
+  const target = (): Language => wanted ?? (i18n.language as Language);
+
   const loadBundle = (bundle: B, lang?: Language): Promise<boolean> => {
     if (lang === undefined) activeBundles.add(bundle);
-    const target = lang ?? wanted ?? (i18n.language as Language);
-    return loadBundleFor(bundle, target, lang === undefined);
+    const chosen = lang ?? target();
+    return loadBundleFor(bundle, chosen, lang === undefined);
   };
 
   const show = (lang: Language): Promise<void> => {
     wanted = lang;
     const basePromise = load(lang);
     const bundlePromises = [...activeBundles].map((bundle) => loadBundleFor(bundle, lang, false));
-    last = Promise.all([basePromise, ...bundlePromises]).then(async ([loaded]) => {
-      if (wanted === lang && loaded && i18n.language !== lang) await i18n.changeLanguage(lang);
+    last = Promise.all([basePromise, ...bundlePromises]).then(async (results) => {
+      const allLoaded = results.every(Boolean);
+      if (wanted === lang && allLoaded && i18n.language !== lang) await i18n.changeLanguage(lang);
     });
     return last;
   };
 
-  return { load, loadBundle, show, shown: () => last };
+  const retryPending = async (): Promise<void> => {
+    if (wanted !== null && i18n.language !== wanted) {
+      await show(wanted);
+      return;
+    }
+    if (failedBundles.size === 0) return;
+    const lang = target();
+    await Promise.all([...failedBundles].map((bundle) => loadBundleFor(bundle, lang, true)));
+  };
+
+  return { load, loadBundle, show, shown: () => last, retryPending, target };
 }
 
 /**

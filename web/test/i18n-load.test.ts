@@ -299,3 +299,65 @@ test("on-demand feature bundles load only when requested and follow runtime lang
   assert.equal(await retry, true);
   assert.equal(i18n.t("Get started with Droppen"), "开始使用 Droppen");
 });
+
+test("show() never switches to a half-translated language when an active bundle fails, and retryPending() recovers once online", async (t) => {
+  t.mock.method(console, "error", () => undefined);
+  const i18n = await fresh("en");
+  const baseZh = chunk({ settings: "设置" });
+  const baseJa = chunk({ settings: "設定" });
+  const cloudZh = chunk({ "my devices": "我的设备" });
+  const cloudJa = chunk({ "my devices": "マイデバイス" });
+  const welcomeZh = chunk({ "Get started with Droppen": "开始使用 Droppen" });
+  const welcomeJa = chunk({ "Get started with Droppen": "Droppen を始める" });
+  const loader = languageLoader<"cloud" | "welcome">(
+    i18n,
+    { "zh-CN": baseZh.load, ja: baseJa.load },
+    {
+      cloud: { "zh-CN": cloudZh.load, ja: cloudJa.load },
+      welcome: { "zh-CN": welcomeZh.load, ja: welcomeJa.load },
+    },
+  );
+
+  // Explicit lang preload (like hovering /welcome) does NOT register welcome as active.
+  const pre = loader.loadBundle("welcome", "zh-CN");
+  welcomeZh.release();
+  assert.equal(await pre, true);
+
+  // Boot in zh-CN + activate cloud bundle.
+  const boot = loader.show("zh-CN");
+  baseZh.release();
+  await boot;
+  const cloudInit = loader.loadBundle("cloud");
+  cloudZh.release();
+  await cloudInit;
+  assert.equal(i18n.language, "zh-CN");
+
+  // Switch to ja: baseJa succeeds, active cloudJa fails -> must stay in zh-CN (never half-translated),
+  // and welcomeJa was NOT requested because welcome was only preloaded with explicit lang.
+  const switching = loader.show("ja");
+  baseJa.release();
+  cloudJa.fail(new Error("offline"));
+  await switching;
+  assert.equal(welcomeJa.asked.count, 0, "hover-preloaded welcome bundle was not registered active");
+  assert.equal(i18n.language, "zh-CN", "stays in zh-CN when active cloud bundle failed");
+
+  // Connectivity returns -> retryPending() retries the failed language switch and completes into ja.
+  const recovering = loader.retryPending();
+  cloudJa.release();
+  await recovering;
+  assert.equal(i18n.language, "ja");
+  assert.equal(i18n.t("settings"), "設定");
+  assert.equal(i18n.t("my devices"), "マイデバイス");
+
+  // Also: an active bundle that failed while already on ja recovers via retryPending() and emits languageChanged.
+  const changes: string[] = [];
+  i18n.on("languageChanged", (lng) => void changes.push(lng));
+  const failWelcome = loader.loadBundle("welcome");
+  welcomeJa.fail(new Error("offline"));
+  assert.equal(await failWelcome, false);
+  const recoverBundle = loader.retryPending();
+  welcomeJa.release();
+  await recoverBundle;
+  assert.equal(i18n.t("Get started with Droppen"), "Droppen を始める");
+  assert.deepEqual(changes, ["ja"], "emitted languageChanged after failed active bundle recovered");
+});

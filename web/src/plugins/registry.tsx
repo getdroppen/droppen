@@ -200,6 +200,24 @@ const selectFeedSettings = (state: GlobalFeedState) => state.settings;
  * sandboxed iframe. In local mode returns an empty snapshot (use
  * {@link usePluginRegistry} there).
  */
+/**
+ * Load `cloud-frame` on demand and activate one running plugin on `machine`.
+ * Chunk load failures are caught and converted to `{ ok: false }` so the plugin
+ * surfaces in `errors` instead of staying stuck in `loading`.
+ */
+export function activateCloudPluginSafe(
+  machine: MachineKey,
+  status: PluginStatus,
+  load: () => Promise<Pick<typeof import("./cloud-frame"), "activateCloudPlugin">> = () => import("./cloud-frame"),
+): Promise<CloudActivation> {
+  return load()
+    .then(({ activateCloudPlugin }) => activateCloudPlugin(machine, status))
+    .catch((err: unknown): CloudActivation => ({
+      ok: false,
+      error: err instanceof Error ? err.message : String(err),
+    }));
+}
+
 export function useMachinePlugins(machine: MachineKey): CloudPluginRegistry {
   const cloud = isCloud();
   const info = useInfoOf(machine);
@@ -259,13 +277,11 @@ export function useMachinePlugins(machine: MachineKey): CloudPluginRegistry {
     if (!live) return;
     let mounted = true;
     for (const status of running) {
-      void import("./cloud-frame")
-        .then(({ activateCloudPlugin }) => activateCloudPlugin(machine, status))
-        .then((result) => {
-          if (!mounted) return;
-          const key = activationKey(status);
-          setResults((old) => (old[key] === result ? old : { ...old, [key]: result }));
-        });
+      void activateCloudPluginSafe(machine, status).then((result) => {
+        if (!mounted) return;
+        const key = activationKey(status);
+        setResults((old) => (old[key] === result ? old : { ...old, [key]: result }));
+      });
     }
     return () => {
       mounted = false;

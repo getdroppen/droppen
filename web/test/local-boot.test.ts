@@ -204,7 +204,8 @@ test("local settings and the public site stay decoupled from cloud device and E2
   assert.doesNotMatch(apiViews, /from\s+["']@\/lib\/e2e["']/, "api-views should import bytes directly, not the full E2E barrel");
 
   const acpIcons = readFileSync(join(webRoot, "src/features/sessions/acp-agent-icons.ts"), "utf8");
-  assert.doesNotMatch(acpIcons, /eager\s*:\s*true/, "ACP preset SVG icons must stay lazy so bub.svg is never inlined into boot");
+  assert.doesNotMatch(acpIcons, /\*\.svg["'][^)]*eager\s*:\s*true/s, "wildcard ACP preset SVG glob must stay lazy so bub.svg is never inlined into boot");
+  assert.doesNotMatch(acpIcons, /bub\.svg["'][^)]*eager\s*:\s*true/s, "bub.svg must stay lazy");
 
   const viteConfig = readFileSync(join(webRoot, "vite.config.ts"), "utf8");
   assert.doesNotMatch(viteConfig, /last\s*:\s*\[[^\]]*xterm-pane/, "xterm-pane must not be in automatic view-prefetch");

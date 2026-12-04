@@ -66,7 +66,7 @@ export async function fetchViews(
     const workers = Math.min(PREFETCH_CONCURRENCY, pending.length);
     await Promise.all(
       Array.from({ length: workers }, async () => {
-        while (cursor < pending.length) {
+        while (!failed && cursor < pending.length) {
           const path = pending[cursor++]!;
           const ok = await io.fetchFile(path);
           if (!ok) failed = true;

@@ -177,3 +177,17 @@ test("a view with many files bounds concurrent fetches to PREFETCH_CONCURRENCY",
   await run;
   assert.equal(maxSeen, PREFETCH_CONCURRENCY);
 });
+
+test("a failed file stops sibling workers from fetching remaining files in the same view", async () => {
+  const files = Array.from({ length: 10 }, (_, i) => `/assets/chunk-${i}.js`);
+  const { io, events, pending, flush, finish } = harness([], ["/assets/chunk-0.js"]);
+  const run = fetchViews([files, ["/assets/next-view.js"]], io);
+  await flush();
+  // First PREFETCH_CONCURRENCY requests started; chunk-0 fails immediately on finish.
+  assert.equal(pending.size, PREFETCH_CONCURRENCY);
+  while (pending.size > 0) await finish();
+  await run;
+  const fetchedPaths = events.filter((e) => e.startsWith("fetch "));
+  assert.equal(fetchedPaths.length, PREFETCH_CONCURRENCY, `no extra files scheduled after failure (${fetchedPaths.length})`);
+  assert.ok(!fetchedPaths.includes("fetch /assets/next-view.js"), "subsequent view skipped too");
+});

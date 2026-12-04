@@ -1,15 +1,17 @@
 /**
  * `phosphorTrim()` — strip unused icon weights from `@phosphor-icons/react`
- * at build time, and guard every call site in `src/` against using a weight
- * that was stripped.
+ * at build time, fall back to `regular` at runtime if an unbundled weight is
+ * ever requested, and audit `src/` at build start for disallowed weights.
  *
  * Every Phosphor icon ships all six weights (`thin`, `light`, `regular`,
  * `bold`, `fill`, `duotone`) inside `dist/defs/<Name>.es.js`, so roughly 84%
  * of the icon bytes in the bundle are outlines the UI never renders
  * (`src/lib/icon.ts` sets `regular` app-wide). Removing the unused entries
- * from each icon's `Map` keeps only the allowlisted weights, and auditing
- * `src/` at build start guarantees no future change can silently render a
- * blank icon by requesting a stripped weight.
+ * from each icon's `Map` keeps only the allowlisted weights; wrapping the
+ * trimmed `Map` so `.get()` falls back to `regular` ensures an unexpected
+ * weight degrades cleanly instead of rendering an empty `<svg>`, while the
+ * build-time AST audit flags stripped or dynamic weights across JSX,
+ * `IconContext`, and `createElement`/`jsx` call sites.
  */
 import { readdirSync, readFileSync } from "node:fs";
 import { join, relative } from "node:path";
@@ -63,6 +65,7 @@ export function trimPhosphorDef(
   allowed: ReadonlySet<string> = allowedWeightsFor(iconName),
 ): TrimResult {
   const sf = ts.createSourceFile(`${iconName}.es.js`, code, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
+  let targetNewMap: ts.NewExpression | null = null;
   let targetArray: ts.ArrayLiteralExpression | null = null;
 
   const findMap = (node: ts.Node): void => {
@@ -74,6 +77,7 @@ export function trimPhosphorDef(
       node.arguments?.length === 1 &&
       ts.isArrayLiteralExpression(node.arguments[0]!)
     ) {
+      targetNewMap = node;
       targetArray = node.arguments[0]!;
       return;
     }
@@ -81,10 +85,11 @@ export function trimPhosphorDef(
   };
   findMap(sf);
 
-  if (!targetArray) {
+  if (!targetArray || !targetNewMap) {
     throw new Error(`[phosphor-trim] ${iconName}: expected new Map([...]) in Phosphor def module`);
   }
 
+  const newMapExpr = targetNewMap as ts.NewExpression;
   const arr = targetArray as ts.ArrayLiteralExpression;
   const keptSlices: string[] = [];
   const kept: string[] = [];
@@ -108,7 +113,9 @@ export function trimPhosphorDef(
     throw new Error(`[phosphor-trim] ${iconName}: allowlisted weight(s) not found in def: ${missing.join(", ")}`);
   }
 
-  const trimmed = `${code.slice(0, arr.getStart(sf))}[${keptSlices.join(",")}]${code.slice(arr.getEnd())}`;
+  const fallbackWeight = DEFAULT_PHOSPHOR_WEIGHTS[0] ?? "regular";
+  const wrappedMap = `((m)=>(m.get=(k)=>Map.prototype.get.call(m,k)??Map.prototype.get.call(m,${JSON.stringify(fallbackWeight)}),m))(new Map([${keptSlices.join(",")}]))`;
+  const trimmed = `${code.slice(0, newMapExpr.getStart(sf))}${wrappedMap}${code.slice(newMapExpr.getEnd())}`;
   return { code: trimmed, kept, removed };
 }
 
@@ -145,13 +152,11 @@ export function auditPhosphorSource(fileLabel: string, source: string): string[]
   const phosphorIcons = new Map<string, string>();
   const phosphorNamespaces = new Set<string>();
   const iconContextNames = new Set<string>();
-  let importsPhosphor = false;
 
   for (const stmt of sf.statements) {
     if (!ts.isImportDeclaration(stmt) || !ts.isStringLiteral(stmt.moduleSpecifier)) continue;
     const mod = stmt.moduleSpecifier.text;
     if (mod !== PHOSPHOR_PKG) continue;
-    importsPhosphor = true;
     const clause = stmt.importClause;
     if (!clause?.namedBindings) continue;
     if (ts.isNamespaceImport(clause.namedBindings)) {
@@ -177,63 +182,214 @@ export function auditPhosphorSource(fileLabel: string, source: string): string[]
   // Guard `src/lib/icon.ts` `ICON_WEIGHT` so the global default cannot drift off the allowlist.
   const isIconConvention = /(?:^|\/)lib\/icon\.ts$/.test(fileLabel);
 
-  const checkElement = (tagName: ts.JsxTagNameExpression, attributes: ts.JsxAttributes, node: ts.Node) => {
-    // Check `<IconContext.Provider value={{ weight: ... }}>`
-    if (ts.isPropertyAccessExpression(tagName) && ts.isIdentifier(tagName.expression) && iconContextNames.has(tagName.expression.text) && tagName.name.text === "Provider") {
-      for (const prop of attributes.properties) {
-        if (!ts.isJsxAttribute(prop) || prop.name.getText(sf) !== "value") continue;
-        if (!prop.initializer || !ts.isJsxExpression(prop.initializer) || !prop.initializer.expression) continue;
-        const val = unwrapExpression(prop.initializer.expression);
-        // `ICON_CONTEXT` is validated in `lib/icon.ts`; inline objects must only use DEFAULT_PHOSPHOR_WEIGHTS.
-        if (ts.isIdentifier(val) && val.text === "ICON_CONTEXT") continue;
-        if (ts.isObjectLiteralExpression(val)) {
-          const weightProp = val.properties.find(
-            (p): p is ts.PropertyAssignment => ts.isPropertyAssignment(p) && ((ts.isIdentifier(p.name) && p.name.text === "weight") || (ts.isStringLiteral(p.name) && p.name.text === "weight")),
-          );
-          if (!weightProp) continue;
-          const expr = unwrapExpression(weightProp.initializer);
-          if ((ts.isStringLiteral(expr) || ts.isNoSubstitutionTemplateLiteral(expr)) && defaultAllowed.has(expr.text)) continue;
-          violations.push(`${loc(weightProp)}: IconContext.Provider sets a non-default Phosphor weight (allowed globally: ${DEFAULT_PHOSPHOR_WEIGHTS.join(", ")})`);
-        } else {
-          violations.push(`${loc(prop)}: IconContext.Provider uses a dynamic value that cannot be checked against trimmed Phosphor weights`);
+  const staticStringValue = (expr: ts.Expression): string | null => {
+    const unwrapped = unwrapExpression(expr);
+    if (ts.isStringLiteral(unwrapped) || ts.isNoSubstitutionTemplateLiteral(unwrapped)) return unwrapped.text;
+    return null;
+  };
+
+  const resolvePhosphorTarget = (expr: ts.Expression): { canonical: string | null; isKnownPhosphor: boolean } => {
+    const unwrapped = unwrapExpression(expr);
+    if (ts.isIdentifier(unwrapped) && phosphorIcons.has(unwrapped.text)) {
+      return { canonical: phosphorIcons.get(unwrapped.text)!, isKnownPhosphor: true };
+    }
+    if (
+      ts.isPropertyAccessExpression(unwrapped) &&
+      ts.isIdentifier(unwrapped.expression) &&
+      phosphorNamespaces.has(unwrapped.expression.text)
+    ) {
+      return { canonical: canonicalIconName(unwrapped.name.text), isKnownPhosphor: true };
+    }
+    return { canonical: null, isKnownPhosphor: false };
+  };
+
+  const isIconContextProvider = (expr: ts.Expression): boolean => {
+    const unwrapped = unwrapExpression(expr);
+    // React 19 `<IconContext value={...}>`
+    if (ts.isIdentifier(unwrapped) && iconContextNames.has(unwrapped.text)) return true;
+    // Classic `<IconContext.Provider value={...}>`
+    if (
+      ts.isPropertyAccessExpression(unwrapped) &&
+      ts.isIdentifier(unwrapped.expression) &&
+      iconContextNames.has(unwrapped.expression.text) &&
+      unwrapped.name.text === "Provider"
+    ) {
+      return true;
+    }
+    return false;
+  };
+
+  const checkContextValueExpr = (valExpr: ts.Expression, ownerNode: ts.Node, label: string) => {
+    const val = unwrapExpression(valExpr);
+    // `ICON_CONTEXT` is validated in `lib/icon.ts`; inline objects must only use DEFAULT_PHOSPHOR_WEIGHTS.
+    if (ts.isIdentifier(val) && val.text === "ICON_CONTEXT") return;
+    if (ts.isObjectLiteralExpression(val)) {
+      for (const p of val.properties) {
+        if (ts.isSpreadAssignment(p)) {
+          violations.push(`${loc(p)}: ${label} spreads dynamic properties into context value that cannot be checked against trimmed Phosphor weights`);
+          continue;
+        }
+        if (
+          ts.isPropertyAssignment(p) &&
+          ((ts.isIdentifier(p.name) && p.name.text === "weight") || (ts.isStringLiteral(p.name) && p.name.text === "weight"))
+        ) {
+          const text = staticStringValue(p.initializer);
+          if (text !== null && defaultAllowed.has(text)) continue;
+          violations.push(`${loc(p)}: ${label} sets a non-default Phosphor weight (allowed globally: ${DEFAULT_PHOSPHOR_WEIGHTS.join(", ")})`);
+        } else if (ts.isShorthandPropertyAssignment(p) && p.name.text === "weight") {
+          violations.push(`${loc(p)}: ${label} sets a dynamic Phosphor weight (allowed globally: ${DEFAULT_PHOSPHOR_WEIGHTS.join(", ")})`);
         }
       }
       return;
     }
+    violations.push(`${loc(ownerNode)}: ${label} uses a dynamic value that cannot be checked against trimmed Phosphor weights`);
+  };
 
-    // Resolve whether this JSX tag is a Phosphor icon (direct import, namespace import, or dynamic component with a weight prop).
-    let canonical: string | null = null;
-    let isKnownPhosphor = false;
-    if (ts.isIdentifier(tagName) && phosphorIcons.has(tagName.text)) {
-      canonical = phosphorIcons.get(tagName.text)!;
-      isKnownPhosphor = true;
-    } else if (ts.isPropertyAccessExpression(tagName) && ts.isIdentifier(tagName.expression) && phosphorNamespaces.has(tagName.expression.text)) {
-      canonical = canonicalIconName(tagName.name.text);
-      isKnownPhosphor = true;
+  const checkWeightValue = (
+    value: string | null,
+    canonical: string | null,
+    tagLabel: string,
+    propNode: ts.Node,
+  ) => {
+    if (value === null) {
+      violations.push(
+        `${loc(propNode)}: <${tagLabel} weight={...}> uses a dynamic Phosphor weight; use a static allowlisted weight or add it to EXTRA_PHOSPHOR_WEIGHTS in build/phosphor-trim.ts`,
+      );
+      return;
     }
+    const allowed = canonical ? allowedWeightsFor(canonical) : defaultAllowed;
+    if (!allowed.has(value as PhosphorWeight)) {
+      violations.push(
+        `${loc(propNode)}: <${tagLabel} weight="${value}"> is stripped at build time (allowed: ${[...allowed].join(", ")}); add it to EXTRA_PHOSPHOR_WEIGHTS in build/phosphor-trim.ts`,
+      );
+    }
+  };
 
-    // Also guard `<Icon weight=... />` when a component variable/prop is given a `weight` prop in a file that references Phosphor or IconComponent.
-    const isCapitalizedComponent = ts.isIdentifier(tagName) && /^[A-Z]/.test(tagName.text);
-    const shouldCheckWeight = isKnownPhosphor || (isCapitalizedComponent && (importsPhosphor || source.includes("IconComponent")));
-    if (!shouldCheckWeight) return;
-
-    for (const prop of attributes.properties) {
-      if (!ts.isJsxAttribute(prop) || prop.name.getText(sf) !== "weight") continue;
-      const value = staticJsxString(prop.initializer);
-      if (value === null) {
+  const checkPropsObject = (
+    propsExpr: ts.Expression,
+    canonical: string | null,
+    isKnownPhosphor: boolean,
+    tagLabel: string,
+  ) => {
+    const props = unwrapExpression(propsExpr);
+    if (props.kind === ts.SyntaxKind.NullKeyword || (ts.isIdentifier(props) && props.text === "undefined")) return;
+    if (!ts.isObjectLiteralExpression(props)) {
+      if (isKnownPhosphor) {
         violations.push(
-          `${loc(prop)}: <${tagName.getText(sf)} weight={...}> uses a dynamic Phosphor weight; use a static allowlisted weight or add it to EXTRA_PHOSPHOR_WEIGHTS in build/phosphor-trim.ts`,
+          `${loc(props)}: ${tagLabel} receives a dynamic props object that may override weight; pass explicit props or a trailing allowlisted weight`,
         );
+      }
+      return;
+    }
+    // Track whether a spread is safely overridden by a later explicit `weight` property.
+    let spreadAfterExplicit: ts.Node | null = null;
+    for (const p of props.properties) {
+      if (ts.isSpreadAssignment(p)) {
+        if (isKnownPhosphor) spreadAfterExplicit = p;
         continue;
       }
-      const allowed = canonical ? allowedWeightsFor(canonical) : defaultAllowed;
-      if (!allowed.has(value as PhosphorWeight)) {
-        violations.push(
-          `${loc(prop)}: <${tagName.getText(sf)} weight="${value}"> is stripped at build time (allowed: ${[...allowed].join(", ")}); add it to EXTRA_PHOSPHOR_WEIGHTS in build/phosphor-trim.ts`,
-        );
+      if (
+        ts.isPropertyAssignment(p) &&
+        ((ts.isIdentifier(p.name) && p.name.text === "weight") || (ts.isStringLiteral(p.name) && p.name.text === "weight"))
+      ) {
+        spreadAfterExplicit = null;
+        checkWeightValue(staticStringValue(p.initializer), canonical, tagLabel, p);
+      } else if (ts.isShorthandPropertyAssignment(p) && p.name.text === "weight") {
+        spreadAfterExplicit = null;
+        checkWeightValue(null, canonical, tagLabel, p);
       }
     }
+    if (spreadAfterExplicit) {
+      violations.push(
+        `${loc(spreadAfterExplicit)}: ${tagLabel} spreads props that could override weight; place an explicit allowlisted weight after the spread`,
+      );
+    }
+  };
+
+  const checkElement = (tagName: ts.JsxTagNameExpression, attributes: ts.JsxAttributes, node: ts.Node) => {
+    if (ts.isJsxNamespacedName(tagName)) return;
+    const tagText = tagName.getText(sf);
+    // Check `<IconContext.Provider value={...}>` and React 19 `<IconContext value={...}>`
+    if (isIconContextProvider(tagName)) {
+      for (const prop of attributes.properties) {
+        if (ts.isJsxSpreadAttribute(prop)) {
+          violations.push(`${loc(prop)}: ${tagText} spreads dynamic attributes that cannot be checked against trimmed Phosphor weights`);
+          continue;
+        }
+        if (prop.name.getText(sf) !== "value") continue;
+        if (!prop.initializer || !ts.isJsxExpression(prop.initializer) || !prop.initializer.expression) continue;
+        checkContextValueExpr(prop.initializer.expression, prop, tagText);
+      }
+      return;
+    }
+
+    const { canonical, isKnownPhosphor } = resolvePhosphorTarget(tagName);
+    // Guard every non-intrinsic JSX tag (capitalized component OR property-access tag like `<item.Icon />`)
+    // against passing disallowed `weight` props, even in files without a direct Phosphor import.
+    const isComponentTag =
+      isKnownPhosphor ||
+      (ts.isIdentifier(tagName) && /^[A-Z]/.test(tagName.text)) ||
+      ts.isPropertyAccessExpression(tagName);
+    if (!isComponentTag) return;
+
+    // Track whether a spread on a known Phosphor icon is followed by an explicit weight override.
+    let unguardedSpread: ts.JsxSpreadAttribute | null = null;
+    for (const prop of attributes.properties) {
+      if (ts.isJsxSpreadAttribute(prop)) {
+        if (isKnownPhosphor) {
+          const spreadExpr = unwrapExpression(prop.expression);
+          if (ts.isObjectLiteralExpression(spreadExpr)) {
+            checkPropsObject(spreadExpr, canonical, true, tagText);
+          } else {
+            unguardedSpread = prop;
+          }
+        }
+        continue;
+      }
+      if (prop.name.getText(sf) !== "weight") continue;
+      unguardedSpread = null;
+      checkWeightValue(staticJsxString(prop.initializer), canonical, tagText, prop);
+    }
+    if (unguardedSpread) {
+      violations.push(
+        `${loc(unguardedSpread)}: <${tagText} {...}> spreads props onto a Phosphor icon without a trailing allowlisted weight`,
+      );
+    }
     void node;
+  };
+
+  const checkCreateElementCall = (call: ts.CallExpression) => {
+    const callee = unwrapExpression(call.expression);
+    const isFactory =
+      (ts.isIdentifier(callee) && (callee.text === "createElement" || callee.text === "jsx" || callee.text === "jsxs" || callee.text === "jsxDEV")) ||
+      (ts.isPropertyAccessExpression(callee) && callee.name.text === "createElement");
+    if (!isFactory || call.arguments.length < 2) return;
+    const target = call.arguments[0]!;
+    const propsArg = call.arguments[1]!;
+    if (ts.isSpreadElement(target) || ts.isSpreadElement(propsArg)) return;
+    const tagText = target.getText(sf);
+
+    if (isIconContextProvider(target)) {
+      const props = unwrapExpression(propsArg);
+      if (ts.isObjectLiteralExpression(props)) {
+        for (const p of props.properties) {
+          if (ts.isPropertyAssignment(p) && ((ts.isIdentifier(p.name) && p.name.text === "value") || (ts.isStringLiteral(p.name) && p.name.text === "value"))) {
+            checkContextValueExpr(p.initializer, p, tagText);
+          }
+        }
+      } else {
+        violations.push(`${loc(propsArg)}: ${tagText} uses dynamic props in createElement`);
+      }
+      return;
+    }
+
+    const { canonical, isKnownPhosphor } = resolvePhosphorTarget(target);
+    const isComponentTarget =
+      isKnownPhosphor ||
+      (ts.isIdentifier(target) && /^[A-Z]/.test(target.text)) ||
+      ts.isPropertyAccessExpression(target);
+    if (!isComponentTarget) return;
+    checkPropsObject(propsArg, canonical, isKnownPhosphor, tagText);
   };
 
   const visit = (node: ts.Node): void => {
@@ -247,6 +403,8 @@ export function auditPhosphorSource(fileLabel: string, source: string): string[]
       checkElement(node.tagName, node.attributes, node);
     } else if (ts.isJsxOpeningElement(node)) {
       checkElement(node.tagName, node.attributes, node);
+    } else if (ts.isCallExpression(node)) {
+      checkCreateElementCall(node);
     }
     ts.forEachChild(node, visit);
   };

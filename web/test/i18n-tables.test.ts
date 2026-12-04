@@ -10,7 +10,13 @@
 // added at runtime with overwrite=false and are shared with the landing work,
 // not merged by `lang-*.ts`.
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { relative } from "node:path";
+import { fileURLToPath } from "node:url";
 import { test } from "node:test";
+import ts from "typescript";
+import { cloudCode } from "../build/local-boot.js";
+import { sourceFiles } from "./screen-text.js";
 import { cloudDevicesJa, cloudDevicesZhCN, cloudDevicesZhTW } from "../src/i18n/cloud-devices.js";
 import { crossDeviceJa, crossDeviceZhCN, crossDeviceZhTW } from "../src/i18n/cross-device.js";
 import { hostsJa, hostsZhCN, hostsZhTW } from "../src/i18n/hosts.js";
@@ -124,4 +130,46 @@ test("every table translates the same keys in all three languages", () => {
       assert.deepEqual(Object.keys(TABLES[lang][name]).sort(), keys, `${name}: ${lang}`);
     }
   }
+});
+
+test("on-demand cloud and welcome translation keys are not referenced via t() by local boot/app modules", () => {
+  const srcRoot = fileURLToPath(new URL("../src", import.meta.url));
+  const cloudOnlyKeys = new Set(Object.keys(langCloudZhCN));
+  const welcomeOnlyKeys = new Set(Object.keys(langWelcomeZhCN));
+
+  const isCloudFile = (rel: string) => cloudCode(`/src/${rel}`) !== null;
+  const isWelcomeFile = (rel: string) => rel.startsWith("features/setup/");
+  const isI18nFile = (rel: string) => rel.startsWith("i18n/");
+
+  const violations: string[] = [];
+  for (const fullPath of sourceFiles(srcRoot)) {
+    const rel = relative(srcRoot, fullPath).replace(/\\/g, "/");
+    if (isI18nFile(rel)) continue;
+    const source = readFileSync(fullPath, "utf8");
+    const kind = rel.endsWith(".tsx") ? ts.ScriptKind.TSX : ts.ScriptKind.TS;
+    const sf = ts.createSourceFile(rel, source, ts.ScriptTarget.Latest, true, kind);
+    const visit = (node: ts.Node) => {
+      if (ts.isCallExpression(node) && node.arguments.length >= 1) {
+        const callee = node.expression;
+        const isT =
+          (ts.isIdentifier(callee) && (callee.text === "t" || callee.text === "tr")) ||
+          (ts.isPropertyAccessExpression(callee) && callee.name.text === "t");
+        if (isT) {
+          const arg0 = node.arguments[0]!;
+          if (ts.isStringLiteral(arg0) || ts.isNoSubstitutionTemplateLiteral(arg0)) {
+            const key = arg0.text;
+            if (cloudOnlyKeys.has(key) && !isCloudFile(rel)) {
+              violations.push(`${rel}: t(${JSON.stringify(key)}) is only in lang-cloud-*`);
+            }
+            if (welcomeOnlyKeys.has(key) && !isWelcomeFile(rel)) {
+              violations.push(`${rel}: t(${JSON.stringify(key)}) is only in lang-welcome-*`);
+            }
+          }
+        }
+      }
+      ts.forEachChild(node, visit);
+    };
+    visit(sf);
+  }
+  assert.deepEqual(violations, []);
 });

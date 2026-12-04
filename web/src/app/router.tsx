@@ -29,7 +29,7 @@ import { SessionsIndex, SessionsLayout } from "@/features/sessions/sessions-layo
 import type { TerminalsSearch } from "@/features/terminals/terminals-view";
 import { firstRunRedirect } from "@/features/setup/auto-open";
 import { validateWelcomeSearch } from "@/features/setup/model";
-import { loadLanguageBundle } from "@/i18n";
+import { loadLanguageBundle, targetLanguage } from "@/i18n";
 import { authRedirect, authStatus, clearToken, isDesktopApp, LOGIN_PATH, primeDownloadTicket } from "@/lib/auth";
 
 const ChatLayout = lazyRouteComponent(() => import("@/features/chat/chat-layout"), "ChatLayout");
@@ -113,7 +113,13 @@ const welcomeRoute = createRoute({
     if (!isDesktopApp()) throw redirect({ to: "/sessions", replace: true });
   },
   component: lazyRouteComponent(async () => {
-    const [mod] = await Promise.all([import("@/features/setup/welcome-view"), loadLanguageBundle("welcome")]);
+    // Pass an explicit language during route preload so hovering a link to
+    // `/welcome` warms the chunk without registering `welcome` as an active
+    // bundle on the current page; `WelcomeView` activates it on mount.
+    const [mod] = await Promise.all([
+      import("@/features/setup/welcome-view"),
+      loadLanguageBundle("welcome", targetLanguage()),
+    ]);
     return mod;
   }, "WelcomeView"),
 });

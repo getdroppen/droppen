@@ -9,7 +9,7 @@
  * Screen (Issue #299).
  */
 import { localize, type LocalizedText, type PaneState, type PluginHost } from "@droppen/plugin-sdk";
-import { lazy, Suspense, useMemo, type ComponentType } from "react";
+import { useMemo, type ComponentType } from "react";
 import { useTranslation } from "react-i18next";
 import { useMachineNavigate } from "@/app/machine-route";
 import { Spinner } from "@/components/ui/spinner";
@@ -22,7 +22,7 @@ import { PLUGIN_PAGE_PANE_ID, validPaneState, type PluginPaneContent } from "./p
 import { useMachinePlugins, usePluginRegistry } from "./registry";
 import { matchRoute } from "./routing";
 
-const CloudPluginFrame = lazy(() => import("./cloud-frame").then((m) => ({ default: m.CloudPluginFrame })));
+import { LazyCloudPluginFrame } from "./lazy-cloud-frame";
 
 export interface PluginPaneOption {
   key: string;
@@ -332,20 +332,18 @@ function CloudPluginPane({
           <span className="min-w-0 flex-1 truncate">{t("{{count}} notices — open {{name}} to read them", { count: notices.length, name })}</span>
         </button>
       )}
-      <Suspense fallback={<Spinner className="flex-1" />}>
-        <CloudPluginFrame
-          machine={machine}
-          status={status}
-          mode="pane"
-          compactBanner
-          pane={{
-            id: content.pane,
-            state: content.state ?? {},
-            onState,
-            onOpenPage: openPage,
-          }}
-        />
-      </Suspense>
+      <LazyCloudPluginFrame
+        machine={machine}
+        status={status}
+        mode="pane"
+        compactBanner
+        pane={{
+          id: content.pane,
+          state: content.state ?? {},
+          onState,
+          onOpenPage: openPage,
+        }}
+      />
     </div>
   );
 }

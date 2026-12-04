@@ -73,6 +73,10 @@ if (!isCloud() && !returning) {
   // A page opened signed in from the device itself trades its token before
   // the router asks who it is (`lib/auth.ts`).
   startLocalOpen();
+} else if (isCloud() && !frontPage(location.pathname)) {
+  // Start fetching the cloud translation bundle in parallel with `resolveHostMode`
+  // so cloud app pages do not wait an extra round-trip after hosts resolve.
+  void loadLanguageBundle("cloud");
 }
 // Whichever page this is, its first frame waits for the reader's language
 // (a chunk of its own, unless English): never English first (`i18n/index.ts`).
