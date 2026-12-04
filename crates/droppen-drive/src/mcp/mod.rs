@@ -42,14 +42,18 @@
 pub mod bridge;
 pub mod check;
 pub mod proxy;
+pub(crate) mod redact;
 pub mod routes;
 pub mod store;
 pub mod token;
 
 use std::collections::{HashMap, HashSet};
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, Mutex};
+
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 use droppen_base::time::now_ms;
+use droppen_instance::db::scope;
 use droppen_instance::paths::Paths;
 use droppen_provider::ExtraSecrets;
 use droppen_sessions::attention::seen::key_of;
@@ -69,26 +73,13 @@ pub use token::{
     mint_token_with_secret as mint_proxy_token_with_secret,
     mint_token_with_secret_at as mint_proxy_token_with_secret_at,
     verify_token_with_secret as verify_proxy_token_with_secret,
-    verify_token_with_secret_at as verify_proxy_token_with_secret_at, McpProxyCaller, DEFAULT_TOKEN_TTL,
+    verify_token_with_secret_at as verify_proxy_token_with_secret_at, McpProxyCaller, TokenScope, DEFAULT_TOKEN_TTL,
     MAX_TOKEN_TTL, MCP_PROXY_PATH,
 };
 
-/// In-memory revocation watermarks (Unix milliseconds) for `rhm1` proxy tokens.
-#[derive(Default)]
-struct Revocations {
-    last_mark: u64,
-    by_server: HashMap<String, u64>,
-    by_session: HashMap<String, u64>,
-}
-
-impl Revocations {
-    fn next_mark(&mut self) -> u64 {
-        let now = u64::try_from(now_ms()).unwrap_or(0);
-        let mark = now.max(self.last_mark.saturating_add(1));
-        self.last_mark = mark;
-        mark
-    }
-}
+/// How many proxied requests one extra MCP server serves at once; the next
+/// is refused with `429` ([`McpServers::proxy_permit`]).
+pub const MAX_PROXY_CONCURRENCY: usize = 32;
 
 /// Service handle for this instance's extra MCP server configuration,
 /// connectivity checks, and loopback HTTP proxy.
@@ -104,7 +95,8 @@ pub struct McpServers {
     /// never silently disable exact-value redaction.
     last_known_secrets: Mutex<Vec<String>>,
     proxy_http: reqwest::Client,
-    revocations: RwLock<Revocations>,
+    /// One semaphore of [`MAX_PROXY_CONCURRENCY`] permits per server id.
+    proxy_slots: Mutex<HashMap<String, Arc<Semaphore>>>,
 }
 
 /// Whether `url` names this computer by its host as written: an IPv4 address
@@ -158,7 +150,7 @@ impl McpServers {
             http_local,
             last_known_secrets: Mutex::new(initial),
             proxy_http,
-            revocations: RwLock::new(Revocations::default()),
+            proxy_slots: Mutex::new(HashMap::new()),
         }
     }
 
@@ -217,42 +209,47 @@ impl McpServers {
         &self.proxy_http
     }
 
-    /// Revoke all `rhm1` tokens issued on or before now for `server_id`.
-    ///
-    /// Called automatically when a server is deleted so re-creating the same
-    /// slug never resurrects pre-deletion tokens.
-    pub fn revoke_server(&self, server_id: &str) {
-        if let Ok(mut guard) = self.revocations.write() {
-            let mark = guard.next_mark();
-            guard.by_server.insert(server_id.to_string(), mark);
-        }
-    }
-
-    /// Revoke all `rhm1` tokens issued on or before now for `(source, session_id)`.
+    /// Revoke every `rhm1` token of `(source, session_id)` issued until now,
+    /// for good: the watermark is stored in `instance_db`, so a restart keeps
+    /// it. Called when a session is archived or deleted. Watermarks older than
+    /// [`MAX_TOKEN_TTL`] are dropped on the way, since every token they could
+    /// refuse has expired.
     pub fn revoke_session(&self, source: Source, session_id: &str) {
-        if let Ok(mut guard) = self.revocations.write() {
-            let mark = guard.next_mark();
-            guard.by_session.insert(key_of(source, session_id), mark);
+        let db = droppen_instance::db::at(self.paths.instance_db());
+        let now = u64::try_from(now_ms()).unwrap_or(0);
+        let ttl = u64::try_from(MAX_TOKEN_TTL.as_millis()).unwrap_or(u64::MAX);
+        for (key, mark) in db.kv_scope(scope::MCP_PROXY_REVOKED) {
+            if mark.parse::<u64>().map_or(true, |mark| mark.saturating_add(ttl) < now) {
+                db.kv_remove(scope::MCP_PROXY_REVOKED, &key);
+            }
         }
+        db.kv_set(scope::MCP_PROXY_REVOKED, &key_of(source, session_id), &now.to_string());
     }
 
-    /// Whether `caller`'s token was issued at or before an active server or
-    /// session revocation watermark.
+    /// Whether `caller`'s session was revoked after its token was issued.
+    ///
+    /// A database that cannot be read answers "not revoked" here, but the
+    /// proxy loads the server from the same database next and refuses when
+    /// that fails, so the request does not go through.
     pub fn is_revoked(&self, caller: &McpProxyCaller) -> bool {
-        let Ok(guard) = self.revocations.read() else {
-            return false;
-        };
-        if let Some(&mark) = guard.by_server.get(caller.server_id()) {
-            if caller.iat_ms() <= mark {
-                return true;
-            }
-        }
-        if let Some(&mark) = guard.by_session.get(&caller.session_key()) {
-            if caller.iat_ms() <= mark {
-                return true;
-            }
-        }
-        false
+        droppen_instance::db::at(self.paths.instance_db())
+            .kv_get(scope::MCP_PROXY_REVOKED, &caller.session_key())
+            .and_then(|mark| mark.parse::<u64>().ok())
+            .is_some_and(|mark| caller.iat_ms() <= mark)
+    }
+
+    /// A slot for one proxied request to `server_id`, held until its response
+    /// is done (an SSE stream included), or `None` when
+    /// [`MAX_PROXY_CONCURRENCY`] are already in flight.
+    pub(crate) fn proxy_permit(&self, server_id: &str) -> Option<OwnedSemaphorePermit> {
+        let semaphore = self
+            .proxy_slots
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .entry(server_id.to_string())
+            .or_insert_with(|| Arc::new(Semaphore::new(MAX_PROXY_CONCURRENCY)))
+            .clone();
+        semaphore.try_acquire_owned().ok()
     }
 }
 
@@ -391,5 +388,68 @@ mod tests {
             fallback.iter().any(|s| s.contains(secret)),
             "DB read failure must keep last known secrets instead of failing open: {fallback:?}"
         );
+    }
+
+    const SECRET: &[u8] = b"test-secret-aaaaaaaaaaaaaaaaaaaa";
+
+    fn caller_issued_at(session_id: &str, iat_ms: u64) -> McpProxyCaller {
+        let scope = TokenScope {
+            source: Source::Acp,
+            session_id,
+            agent_id: "example-agent",
+            server_id: "example-memory",
+            generation: "gen-1",
+        };
+        let token = mint_proxy_token_with_secret_at(SECRET, "default", scope, iat_ms, std::time::Duration::from_secs(60))
+            .expect("mint");
+        verify_proxy_token_with_secret_at(SECRET, "default", &token, iat_ms + 1).expect("verify")
+    }
+
+    #[test]
+    fn a_session_revocation_outlives_a_restart_and_spares_later_tokens() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let paths = Arc::new(Paths::for_instance(dir.path().to_path_buf(), "default"));
+        let now = u64::try_from(now_ms()).expect("now");
+        let before = caller_issued_at("sess-1", now - 1_000);
+        let other = caller_issued_at("sess-2", now - 1_000);
+
+        McpServers::new(paths.clone()).revoke_session(Source::Acp, "sess-1");
+
+        // A new service over the same instance: what a restart sees.
+        let restarted = McpServers::new(paths.clone());
+        assert!(restarted.is_revoked(&before), "a token issued before the revocation stays refused");
+        assert!(!restarted.is_revoked(&other), "another session is untouched");
+        let after = caller_issued_at("sess-1", u64::try_from(now_ms()).expect("now") + 5);
+        assert!(!restarted.is_revoked(&after), "a token issued after it is not");
+    }
+
+    #[test]
+    fn revocations_older_than_the_token_ttl_are_pruned() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let paths = Arc::new(Paths::for_instance(dir.path().to_path_buf(), "default"));
+        let db = droppen_instance::db::at(paths.instance_db());
+        let ttl = u64::try_from(MAX_TOKEN_TTL.as_millis()).expect("ttl");
+        let now = u64::try_from(now_ms()).expect("now");
+        db.kv_set(scope::MCP_PROXY_REVOKED, "acp/stale", &(now - ttl - 60_000).to_string());
+        db.kv_set(scope::MCP_PROXY_REVOKED, "acp/recent", &(now - 60_000).to_string());
+        db.kv_set(scope::MCP_PROXY_REVOKED, "acp/garbled", "not-a-number");
+
+        McpServers::new(paths.clone()).revoke_session(Source::Acp, "sess-new");
+
+        let left: Vec<String> = db.kv_scope(scope::MCP_PROXY_REVOKED).into_keys().collect();
+        assert_eq!(left, vec!["acp/recent".to_string(), "acp/sess-new".to_string()]);
+    }
+
+    #[tokio::test]
+    async fn each_server_serves_at_most_its_concurrency_cap() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let svc = McpServers::new(Arc::new(Paths::for_instance(dir.path().to_path_buf(), "default")));
+        let held: Vec<_> = (0..MAX_PROXY_CONCURRENCY)
+            .map(|_| svc.proxy_permit("example-memory").expect("a free slot"))
+            .collect();
+        assert!(svc.proxy_permit("example-memory").is_none(), "the cap is reached");
+        assert!(svc.proxy_permit("example-other").is_some(), "another server has its own slots");
+        drop(held);
+        assert!(svc.proxy_permit("example-memory").is_some(), "slots come back when requests end");
     }
 }

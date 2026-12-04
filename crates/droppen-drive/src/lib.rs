@@ -16,6 +16,7 @@ pub mod agents;
 mod attachments;
 pub mod composer_prefs;
 pub mod mcp;
+pub(crate) mod mcp_io;
 /// A provider and a transcript reader of the tests' own, for the tests of the
 /// drive's own rules.
 #[cfg(test)]

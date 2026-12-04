@@ -204,8 +204,8 @@ impl droppen_auth::McpProxyCredential for NoMcpProxy {
         _paths: &'a Paths,
         _instance: &'a str,
         _headers: &'a gotcha::axum::http::HeaderMap,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<droppen_http::identity::McpProxyGrant>> + Send + 'a>> {
-        Box::pin(std::future::ready(None))
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<droppen_http::identity::McpProxyGrant, droppen_http::identity::McpProxyRefusal>> + Send + 'a>> {
+        Box::pin(std::future::ready(Err(droppen_http::identity::McpProxyRefusal::Invalid)))
     }
 }
 

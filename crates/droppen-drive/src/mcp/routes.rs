@@ -46,6 +46,7 @@ use droppen_instance::db::NewAgentAudit;
 use crate::Drive;
 
 use super::check::check_server;
+use super::redact::Redactor;
 use super::store::{
     sanitize_url_for_log, McpServer, McpServerCheck, McpServerCheckState, McpServerInfo, McpServerList,
     McpServerUpdate, McpTransport, StoreError,
@@ -395,7 +396,6 @@ pub async fn delete_mcp_server(
         .map_err(ApiError::internal)?
         .ok_or_else(|| ApiError::not_found("no such MCP server"))?;
     let _ = state.drive.mcp.refresh_secrets();
-    state.drive.mcp.revoke_server(&id);
     record_mcp_audit(&state.drive, &caller, "mcp_server_delete", &removed);
     Ok(Json(SendResult { accepted: true }))
 }
@@ -431,21 +431,10 @@ pub async fn check_mcp_server(
     let server = store
         .get(&id)
         .ok_or_else(|| ApiError::not_found("no such MCP server"))?;
-    let host = state.drive.injections.host.clone();
-    let extra_secrets = server.secret_values();
-    let redact = move |text: &str| {
-        // Scrub the snapshot of secrets sent during this check first (longest
-        // first, including bare bearer tokens and raw/decoded query values),
-        // then pass through `host.redact` for all other instance MCP/account
-        // credentials and `sk-…` patterns.
-        let variants: Vec<&str> = extra_secrets
-            .iter()
-            .flat_map(|value| droppen_base::process_env::credential_variants(value))
-            .collect();
-        let after_snapshot = droppen_base::process_env::redact_values(text, variants);
-        host.redact(&after_snapshot)
-    };
-    let result = check_server(state.drive.mcp.http_for(&server.url), &server, &state.drive.paths.home, redact).await;
+    // Every stored credential once, at the start, this server's own as loaded
+    // included: the check redacts many pieces against the one snapshot.
+    let redactor = Redactor::of(state.drive.injections.host.known_secrets().into_iter().chain(server.secret_values()));
+    let result = check_server(state.drive.mcp.http_for(&server.url), &server, &state.drive.paths.home, move |text| redactor.redact(text)).await;
     store.record_check(&server, &result);
     record_mcp_check_audit(&state.drive, &caller, &server, &result);
     Ok(Json(result))
@@ -482,9 +471,10 @@ pub async fn last_mcp_server_check(
 }
 
 impl McpState {
-    /// Register `/api/mcp-servers*` management routes (OpenAPI) and
-    /// `/api/mcp-proxy/{id}` internal loopback proxy routes (plain axum,
-    /// excluded from OpenAPI like `/api/agents/*`) on `router`.
+    /// Register `/api/mcp-servers*` management routes and the
+    /// `/api/mcp-proxy/{id}` loopback proxy routes on `router`. The proxy's
+    /// handlers carry no `#[api]`, so like `/api/agents/*` they stay out of
+    /// the OpenAPI document.
     pub fn routes<S>(router: GotchaRouter<S>) -> GotchaRouter<S>
     where
         S: Clone + Send + Sync + 'static,
@@ -510,6 +500,7 @@ impl McpState {
 mod tests {
     use super::*;
     use droppen_auth::{AgentsCredential, Auth, McpProxyCredential, NotifyCredential};
+    use droppen_http::identity::McpProxyRefusal;
     use droppen_http::config::AuthSettings;
     use droppen_instance::instance::InstanceDirs;
     use droppen_instance::paths::Paths;
@@ -555,8 +546,8 @@ mod tests {
             _: &'a Paths,
             _: &'a str,
             _: &'a HeaderMap,
-        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<McpProxyGrant>> + Send + 'a>> {
-            Box::pin(async { None })
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<McpProxyGrant, McpProxyRefusal>> + Send + 'a>> {
+            Box::pin(async { Err(McpProxyRefusal::Invalid) })
         }
     }
 

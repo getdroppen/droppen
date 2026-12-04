@@ -1,0 +1,142 @@
+//! Framing both stdio MCP bridges share: the agent bus's (`mcp-agents`) and
+//! the extra MCP servers' (`mcp-bridge`).
+
+use std::io::BufRead;
+
+/// One `\n`-framed line read from a bridge's `stdin`.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum StdinLine {
+    /// A complete line, its `\n` included when it had one.
+    Line(String),
+    /// Longer than the limit; drained through its `\n`.
+    TooLong,
+    /// Not UTF-8.
+    InvalidUtf8,
+}
+
+/// Read one `\n`-terminated line up to `limit` bytes. Oversized lines are
+/// drained cleanly through `\n` (or EOF) without further allocation so the next
+/// frame starts at a clean boundary.
+pub(crate) fn read_bounded_line<R: BufRead>(reader: &mut R, limit: usize) -> std::io::Result<Option<StdinLine>> {
+    let mut buf = Vec::new();
+    let mut too_long = false;
+    loop {
+        let available = match reader.fill_buf() {
+            Ok(available) => available,
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(error),
+        };
+        if available.is_empty() {
+            if too_long {
+                return Ok(Some(StdinLine::TooLong));
+            }
+            if buf.is_empty() {
+                return Ok(None);
+            }
+            return Ok(Some(match String::from_utf8(buf) {
+                Ok(line) => StdinLine::Line(line),
+                Err(_) => StdinLine::InvalidUtf8,
+            }));
+        }
+        if let Some(newline_pos) = available.iter().position(|&b| b == b'\n') {
+            let take = newline_pos + 1;
+            if !too_long {
+                if buf.len() + take > limit {
+                    too_long = true;
+                    buf.clear();
+                } else {
+                    buf.extend_from_slice(&available[..take]);
+                }
+            }
+            reader.consume(take);
+            if too_long {
+                return Ok(Some(StdinLine::TooLong));
+            }
+            return Ok(Some(match String::from_utf8(buf) {
+                Ok(line) => StdinLine::Line(line),
+                Err(_) => StdinLine::InvalidUtf8,
+            }));
+        }
+        let len = available.len();
+        if !too_long {
+            if buf.len() + len > limit {
+                too_long = true;
+                buf.clear();
+            } else {
+                buf.extend_from_slice(available);
+            }
+        }
+        reader.consume(len);
+    }
+}
+
+/// Whether a `Content-Type` names a Streamable HTTP event stream.
+pub(crate) fn is_event_stream(content_type: &str) -> bool {
+    content_type
+        .split(';')
+        .next()
+        .is_some_and(|media| media.trim().eq_ignore_ascii_case("text/event-stream"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn read_bounded_line_retries_eintr() {
+        struct InterruptOnceReader<'a> {
+            interrupted: bool,
+            data: &'a [u8],
+            pos: usize,
+        }
+        impl std::io::Read for InterruptOnceReader<'_> {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                let rem = &self.data[self.pos..];
+                let n = rem.len().min(buf.len());
+                buf[..n].copy_from_slice(&rem[..n]);
+                self.pos += n;
+                Ok(n)
+            }
+        }
+        impl BufRead for InterruptOnceReader<'_> {
+            fn fill_buf(&mut self) -> std::io::Result<&[u8]> {
+                if !self.interrupted {
+                    self.interrupted = true;
+                    return Err(std::io::Error::new(std::io::ErrorKind::Interrupted, "EINTR"));
+                }
+                Ok(&self.data[self.pos..])
+            }
+            fn consume(&mut self, amt: usize) {
+                self.pos = (self.pos + amt).min(self.data.len());
+            }
+        }
+
+        let mut reader = InterruptOnceReader {
+            interrupted: false,
+            data: b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}\n",
+            pos: 0,
+        };
+        let line = read_bounded_line(&mut reader, 1024).expect("should retry EINTR");
+        assert_eq!(
+            line,
+            Some(StdinLine::Line("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}\n".to_string()))
+        );
+    }
+
+    #[test]
+    fn an_oversized_line_is_drained_and_invalid_utf8_is_named() {
+        let mut reader = std::io::Cursor::new(b"0123456789abcdef\n\xff\xfe\nok\n".to_vec());
+        assert_eq!(read_bounded_line(&mut reader, 8).expect("read"), Some(StdinLine::TooLong));
+        assert_eq!(read_bounded_line(&mut reader, 8).expect("read"), Some(StdinLine::InvalidUtf8));
+        assert_eq!(read_bounded_line(&mut reader, 8).expect("read"), Some(StdinLine::Line("ok\n".into())));
+        assert_eq!(read_bounded_line(&mut reader, 8).expect("read"), None);
+    }
+
+    #[test]
+    fn event_streams_are_recognized_with_parameters_and_any_case() {
+        assert!(is_event_stream("text/event-stream"));
+        assert!(is_event_stream("Text/Event-Stream; charset=utf-8"));
+        assert!(!is_event_stream("application/json"));
+        assert!(!is_event_stream(""));
+    }
+}

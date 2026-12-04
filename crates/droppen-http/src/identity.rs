@@ -89,3 +89,24 @@ impl McpProxyGrant {
         self.0.downcast_ref()
     }
 }
+
+/// Why `droppen_auth::guard` refused a loopback MCP proxy capability (`rhm1`):
+/// the stable `error` code of the `401` it answers with, so a client can tell
+/// a token to replace from an upstream that refused its own credentials.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum McpProxyRefusal {
+    /// Missing, malformed, forged, or minted for another instance or capability.
+    Invalid,
+    /// Past its expiry.
+    Expired,
+}
+
+impl McpProxyRefusal {
+    /// The `error` code of the refusal.
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::Invalid => "mcp_proxy_token_invalid",
+            Self::Expired => "mcp_proxy_token_expired",
+        }
+    }
+}
