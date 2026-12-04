@@ -121,15 +121,7 @@ struct CloudState {
 /// `enrolling`, `linked`, …), asked with the window's login. Loopback, no
 /// proxy, no redirects, like every call the app makes ([`crate::server`]).
 pub fn cloud_state(port: u16, token: &str, timeout: Duration) -> Option<String> {
-    let agent: ureq::Agent = ureq::Agent::config_builder()
-        .timeout_global(Some(timeout))
-        .http_status_as_error(false)
-        .max_redirects(0)
-        .proxy(None)
-        .user_agent(crate::server::USER_AGENT)
-        .build()
-        .into();
-    let mut response = agent
+    let mut response = crate::server::agent(timeout)
         .get(format!("{}/api/cloud", crate::server::base_url(port)))
         .header("Authorization", &format!("Bearer {token}"))
         .call()

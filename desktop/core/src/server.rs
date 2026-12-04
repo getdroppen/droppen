@@ -28,7 +28,10 @@ pub fn base_url(port: u16) -> String {
     format!("http://127.0.0.1:{port}")
 }
 
-fn agent(timeout: Duration) -> ureq::Agent {
+/// The agent every call to the server goes out on: no redirects, and no
+/// proxy, as ureq would otherwise read `HTTP_PROXY` and the like and hand a
+/// proxy the window's login, for this computer's loopback address.
+pub(crate) fn agent(timeout: Duration) -> ureq::Agent {
     ureq::Agent::config_builder()
         .timeout_global(Some(timeout))
         .http_status_as_error(false)

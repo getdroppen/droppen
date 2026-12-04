@@ -1154,7 +1154,8 @@ mod tests {
                 .write_all(b"HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:1/\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
                 .expect("the redirect");
         });
-        let client = client(reqwest::Client::builder().redirect(reqwest::redirect::Policy::custom(|attempt| attempt.error("refused"))));
+        let refused = reqwest::redirect::Policy::custom(|attempt| attempt.error("refused"));
+        let client = client(reqwest::Client::builder().redirect(refused).no_proxy());
         let error = tauri::async_runtime::block_on(async { client.get(&url).send().await }).expect_err("the redirect is refused");
         server.join().expect("the server");
         assert!(error.is_redirect(), "{error}");
