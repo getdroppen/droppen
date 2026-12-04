@@ -280,18 +280,21 @@ const readCopies = new WeakMap<SessionSummary, SessionSummary>();
  */
 export function readLocally(rows: SessionSummary[], reading: ReadonlySet<string>, machine: MachineKey): SessionSummary[] {
   if (reading.size === 0) return rows;
-  let changed = false;
-  const out = rows.map((row) => {
-    if (!reading.has(sessionKey({ machine, source: row.source, id: row.id })) || (unreadCountOf(row) === 0 && !row.unread)) return row;
-    changed = true;
+  let out: SessionSummary[] | null = null;
+  for (let i = 0; i < rows.length; i++) {
+    const row = rows[i]!;
+    if (!reading.has(sessionKey({ machine, source: row.source, id: row.id })) || (unreadCountOf(row) === 0 && !row.unread)) {
+      continue;
+    }
+    if (!out) out = rows.slice();
     let copy = readCopies.get(row);
     if (!copy) {
       copy = { ...row, unread: false, unreadCount: 0 };
       readCopies.set(row, copy);
     }
-    return copy;
-  });
-  return changed ? out : rows;
+    out[i] = copy;
+  }
+  return out ?? rows;
 }
 
 /** The browser tab's title: `(3) Droppen`, and just the name when all is read. */
