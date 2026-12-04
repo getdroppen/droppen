@@ -588,7 +588,7 @@ export const zhTW: Record<string, string> = {
   "Turbo off": "Turbo 已關閉",
   /* extra MCP servers a session runs without, and why */
   "This session runs without the extra MCP servers {{servers}}: the agent could not start with them. Check them in Settings.": "這個工作階段沒有載入額外的 MCP 伺服器 {{servers}}：代理無法帶著它們啟動。請在設定裡檢查。",
-  "This session runs without the extra MCP servers {{servers}}: servers that run a local command are not supported in sessions yet, and a later version adds them.": "這個工作階段沒有載入額外的 MCP 伺服器 {{servers}}：工作階段暫不支援執行本機指令的伺服器，後續版本會提供。",
+  "This session runs without the extra MCP servers {{servers}}: servers that run a local command are not supported in sessions yet, and a later version adds them.": "這個工作階段沒有載入額外的 MCP 伺服器 {{servers}}：工作階段暫不支援執行本地指令的伺服器，後續版本會提供。",
   /* the model picker's list is a guess, and the session is running the wrong model */
   "model list is a static fallback — the CLI's own list could not be read":
     "模型清單來自靜態備援，CLI 資料無法讀取",
