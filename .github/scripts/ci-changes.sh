@@ -31,6 +31,9 @@
 #  - the server's tests read openapi/openapi.json, droppen-plugin-sdk does
 #    include_str! of packages/plugin-sdk/test/engine-vectors.json, two tests
 #    read scripts/install.sh, and two steps run repository scripts;
+#  - the server's and the desktop core's jobs both run
+#    scripts/check-http-clients.mjs (and its tests, in the server's), which
+#    reads crates/ and desktop/;
 #  - the release checks build the web and test scripts/ whose tests read
 #    desktop/src-tauri/tauri.conf.json, install.sh, release-public.sh,
 #    install-key.sh, LICENSE, scripts/notices/attributions.txt and
@@ -165,7 +168,7 @@ while IFS= read -r path; do
   esac
 
   case "$path" in
-    crates/*|Cargo.toml|Cargo.lock|rustfmt.toml|layers.json|.config/*|.cargo/*|openapi/openapi.json|packages/plugin-sdk/test/engine-vectors.json|scripts/check-open-boundary.mjs|scripts/check-layers.mjs|scripts/check-layers.test.mjs|scripts/check-sdk-crate-deps.sh|scripts/check-serde-json-order.sh|scripts/install.sh)
+    crates/*|Cargo.toml|Cargo.lock|rustfmt.toml|layers.json|.config/*|.cargo/*|openapi/openapi.json|packages/plugin-sdk/test/engine-vectors.json|scripts/check-open-boundary.mjs|scripts/check-layers.mjs|scripts/check-layers.test.mjs|scripts/check-http-clients.mjs|scripts/check-http-clients.test.mjs|scripts/check-sdk-crate-deps.sh|scripts/check-serde-json-order.sh|scripts/install.sh)
       server=1; matched=1 ;;
   esac
 
@@ -175,7 +178,7 @@ while IFS= read -r path; do
   esac
 
   case "$path" in
-    desktop/*|crates/droppen-search-path/*|scripts/install.sh|Cargo.toml)
+    desktop/*|crates/droppen-search-path/*|scripts/install.sh|Cargo.toml|scripts/check-http-clients.mjs)
       desktop_core=1; matched=1 ;;
   esac
 

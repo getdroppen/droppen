@@ -282,6 +282,14 @@ jobs:
       # shrink, are counted by the server's source scans, in its tests.)
       - run: node --test scripts/check-layers.test.mjs
       - run: node scripts/check-layers.mjs
+      # Every reqwest client takes no proxy from the environment
+      # (`pnpm check:http-clients`): a client for this computer's server, an
+      # agent's bridge or a hub would hand a proxy named by HTTP_PROXY or
+      # ALL_PROXY its token. The few that go out to an address the user
+      # chose are listed in the script, each with why. Over crates/ and
+      # desktop/, here and in desktop-core.
+      - run: node --test scripts/check-http-clients.test.mjs
+      - run: node scripts/check-http-clients.mjs
       # No `cargo fmt --check`, and of clippy only the two deadlock lints
       # the root `Cargo.toml`'s `[workspace.lints.clippy]` denies gate CI:
       # a guard made in a match/if-let scrutinee lives through the whole
@@ -383,6 +391,8 @@ jobs:
       # The deadlock-lint gate (`desktop/Cargo.toml`'s
       # `[workspace.lints.clippy]`), core only: the app crate has a job of its
       # own, below. `-A warnings` keeps the log to the denied lints.
+      # Every reqwest client takes no proxy unless listed (see the server job).
+      - run: node scripts/check-http-clients.mjs
       - run: cargo clippy --locked --manifest-path desktop/Cargo.toml -p droppen-desktop-core --all-targets -- -A warnings
       - run: cargo test --locked --manifest-path desktop/Cargo.toml -p droppen-desktop-core -- --test-threads=1
 
