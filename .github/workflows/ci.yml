@@ -341,12 +341,6 @@ jobs:
           if [ -d target ]; then du -sh target; fi
 
 
-  # The release tooling's own checks that no other job runs: the personal-name
-  # rule of scripts/release-public.sh's text checks (scripts/release-text-
-  # check.sh), and the release workflow's tool helpers. The node release tests
-  # (verify-web, install, publish-release, release-notes) already run in
-  # `web-reproducible`, so they are not repeated here. No network, no
-  # credentials, no build.
   # The ACP file guard on macOS itself. A state directory has a second name
   # there (its firmlink under /System/Volumes/Data) and /dev/fd/N is a regular
   # file dup'ing this process's descriptor; the server job, on Linux, can show
@@ -384,6 +378,12 @@ jobs:
             2>&1 | tee "$RUNNER_TEMP/fs-guard.log"
           grep -q "a_firmlink_or_a_descriptor_of_a_state_file_is_refused_on_macos ... ok" "$RUNNER_TEMP/fs-guard.log"
 
+  # The release tooling's own checks that no other job runs: the personal-name
+  # rule of scripts/release-public.sh's text checks (scripts/release-text-
+  # check.sh), and the release workflow's tool helpers. The node release tests
+  # (verify-web, install, publish-release, release-notes) already run in
+  # `web-reproducible`, so they are not repeated here. No network, no
+  # credentials, no build.
   release-tooling:
     needs: changes
     if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.release_tooling == 'true') }}

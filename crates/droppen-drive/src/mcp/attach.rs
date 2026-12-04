@@ -59,6 +59,9 @@ pub async fn extra_for(paths: &Paths, instance: &InstanceDirs, source: Source, i
     }
     let lease = Lease::new(paths, source, id);
     let servers = bridges(paths, instance, source, id, agent, given, lease.nonce()).await;
+    for server in &servers {
+        lease.issued_to(&server.name);
+    }
     ExtraMcp {
         lease: (!servers.is_empty()).then(|| Arc::new(lease) as Arc<dyn McpLease>),
         servers,

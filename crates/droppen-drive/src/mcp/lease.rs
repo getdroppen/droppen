@@ -8,9 +8,10 @@
 //! from then on, renewed or not. A restart of this server ends every one, and
 //! the sessions get new ones as their processes start again.
 //!
-//! A lease also says when its tokens last were issued, so a process whose
-//! bridges slept past their renewal (a laptop shut for the night) is started
-//! anew before its session's next turn ([`droppen_provider::McpLease`]). The
+//! A lease also says when each server's token last was issued, so a process
+//! one of whose bridges slept past its renewal, or was refused it (a laptop
+//! shut for the night), is started anew before its session's next turn
+//! ([`droppen_provider::McpLease`]): the oldest of them counts. The
 //! grace a lapsed token could be renewed within, were there one, would be
 //! decided here ([`renewable`]).
 
@@ -28,9 +29,25 @@ use super::token::{McpProxyCaller, DEFAULT_TOKEN_TTL};
 /// One process's place: the instance (its database), the session, the nonce.
 type Key = (PathBuf, String, String);
 
-/// When a token for each live process was last issued, in Unix milliseconds.
-fn live() -> &'static Mutex<HashMap<Key, u64>> {
-    static LIVE: OnceLock<Mutex<HashMap<Key, u64>>> = OnceLock::new();
+/// When each live process's tokens were issued, in Unix milliseconds.
+#[derive(Debug, Default)]
+struct Issued {
+    /// When the process was given them.
+    given: u64,
+    /// When each server's last was issued, by server id, a renewal's included.
+    servers: HashMap<String, u64>,
+}
+
+impl Issued {
+    /// The oldest token the process holds: its servers' oldest, or when it
+    /// was given them, if none was noted.
+    fn oldest(&self) -> u64 {
+        self.servers.values().copied().min().unwrap_or(self.given)
+    }
+}
+
+fn live() -> &'static Mutex<HashMap<Key, Issued>> {
+    static LIVE: OnceLock<Mutex<HashMap<Key, Issued>>> = OnceLock::new();
     LIVE.get_or_init(Mutex::default)
 }
 
@@ -53,8 +70,19 @@ impl Lease {
     /// from now, its tokens issued now.
     pub fn new(paths: &Paths, source: Source, session_id: &str) -> Self {
         let key = (paths.instance_db(), key_of(source, session_id), droppen_provider::common::new_uuid());
-        live().lock().unwrap_or_else(|poisoned| poisoned.into_inner()).insert(key.clone(), now());
+        let issued = Issued {
+            given: now(),
+            servers: HashMap::new(),
+        };
+        live().lock().unwrap_or_else(|poisoned| poisoned.into_inner()).insert(key.clone(), issued);
         Self { key }
+    }
+
+    /// Note that a token for `server_id` was issued to the process now.
+    pub fn issued_to(&self, server_id: &str) {
+        if let Some(issued) = live().lock().unwrap_or_else(|poisoned| poisoned.into_inner()).get_mut(&self.key) {
+            issued.servers.insert(server_id.to_string(), now());
+        }
     }
 
     /// The nonce its tokens carry.
@@ -71,8 +99,8 @@ impl Drop for Lease {
 
 impl droppen_provider::McpLease for Lease {
     fn expired(&self) -> bool {
-        let issued = live().lock().unwrap_or_else(|poisoned| poisoned.into_inner()).get(&self.key).copied();
-        issued.is_none_or(|issued| issued.saturating_add(ttl_ms()) <= now())
+        let oldest = live().lock().unwrap_or_else(|poisoned| poisoned.into_inner()).get(&self.key).map(Issued::oldest);
+        oldest.is_none_or(|oldest| oldest.saturating_add(ttl_ms()) <= now())
     }
 }
 
@@ -85,10 +113,11 @@ pub fn is_live(paths: &Paths, caller: &McpProxyCaller) -> bool {
     live().lock().unwrap_or_else(|poisoned| poisoned.into_inner()).contains_key(&key(paths, caller))
 }
 
-/// Note that a token for `caller`'s process was issued now (a renewal).
+/// Note that a token for `caller`'s process and server was issued now (a
+/// renewal).
 pub fn issued(paths: &Paths, caller: &McpProxyCaller) {
-    if let Some(at) = live().lock().unwrap_or_else(|poisoned| poisoned.into_inner()).get_mut(&key(paths, caller)) {
-        *at = now();
+    if let Some(issued) = live().lock().unwrap_or_else(|poisoned| poisoned.into_inner()).get_mut(&key(paths, caller)) {
+        issued.servers.insert(caller.server_id().to_string(), now());
     }
 }
 
@@ -106,9 +135,12 @@ pub fn renewable(_caller: &McpProxyCaller) -> bool {
 pub fn age(paths: &Paths, by: std::time::Duration) {
     let by = u64::try_from(by.as_millis()).unwrap_or(u64::MAX);
     let db = paths.instance_db();
-    for (key, at) in live().lock().unwrap_or_else(|poisoned| poisoned.into_inner()).iter_mut() {
+    for (key, issued) in live().lock().unwrap_or_else(|poisoned| poisoned.into_inner()).iter_mut() {
         if key.0 == db {
-            *at = at.saturating_sub(by);
+            issued.given = issued.given.saturating_sub(by);
+            for at in issued.servers.values_mut() {
+                *at = at.saturating_sub(by);
+            }
         }
     }
 }
@@ -132,5 +164,35 @@ mod tests {
         assert!(lease.expired());
         drop(lease);
         assert!(live().lock().unwrap().keys().all(|key| key.0 != paths.instance_db()), "dropped with the process");
+    }
+
+    /// r2 N4: the oldest of a process's servers' tokens counts: one server's
+    /// renewal does not hide another's lapse.
+    #[test]
+    fn the_oldest_servers_token_decides_when_a_process_expires() {
+        const SECRET: &[u8] = b"test-secret-aaaaaaaaaaaaaaaaaaaa";
+        let dir = tempfile::tempdir().expect("tempdir");
+        let paths = Paths::for_instance(dir.path().to_path_buf(), "default");
+        let lease = Lease::new(&paths, Source::Acp, "sess-1");
+        lease.issued_to("example-a");
+        lease.issued_to("example-b");
+        let renewal_of = |server_id: &str| {
+            let scope = super::super::TokenScope {
+                source: Source::Acp,
+                session_id: "sess-1",
+                agent_id: "example-agent",
+                server_id,
+                generation: "gen-1",
+                nonce: lease.nonce(),
+            };
+            let token = super::super::mint_proxy_token_with_secret(SECRET, "default", scope).expect("mint");
+            super::super::verify_proxy_token_with_secret(SECRET, "default", &token).expect("verify")
+        };
+        age(&paths, DEFAULT_TOKEN_TTL);
+        assert!(lease.expired());
+        issued(&paths, &renewal_of("example-a"));
+        assert!(lease.expired(), "example-b's token lapsed all the same");
+        issued(&paths, &renewal_of("example-b"));
+        assert!(!lease.expired());
     }
 }

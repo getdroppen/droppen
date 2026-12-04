@@ -185,7 +185,19 @@ pub(super) struct IncomingPermission {
 pub(super) struct FsGuard {
     denied: Vec<PathBuf>,
     allowed: Vec<PathBuf>,
+    /// Files never reached, wherever the session works: the databases with
+    /// the stored credentials and the token signing secret, and what they
+    /// absorbed. Told apart by device and inode, so a hard link to one is it.
+    secrets: Vec<PathBuf>,
+    /// Where each instance's directory, with its database, is.
+    instances: PathBuf,
 }
+
+/// What a database file is accompanied by while it is open.
+const DB_SIDECARS: [&str; 4] = ["", "-wal", "-shm", "-journal"];
+
+/// What the config directory's database absorbed, if it is still there.
+const ABSORBED: [&str; 4] = ["accounts.json", "users.json", "push.json", "notify.json"];
 
 /// Paths no file request reaches, whatever they lead to.
 const NEVER: [&str; 2] = ["/dev", "/proc"];
@@ -194,10 +206,41 @@ impl FsGuard {
     /// The guard for a session working in `workdir` of the server at `paths`:
     /// a session reaches its own directory, inside a state directory or not.
     pub(super) fn of(paths: &droppen_instance::paths::Paths, workdir: &Path) -> Self {
+        let mut secrets = vec![paths.config_db(), paths.instance_db()];
+        secrets.extend(ABSORBED.iter().map(|name| paths.config_dir().join(name)));
         Self {
             denied: vec![paths.config_dir(), paths.data_dir()],
             allowed: vec![paths.uploads_dir(), workdir.to_path_buf()],
+            secrets,
+            instances: paths.instance_dir().parent().map(Path::to_path_buf).unwrap_or_default(),
         }
+    }
+
+    /// The device and inode of every file of [`FsGuard::secrets`], every
+    /// instance's database and their sidecars included.
+    fn secret_files(&self) -> Vec<(u64, u64)> {
+        let mut bases = self.secrets.clone();
+        if let Ok(instances) = std::fs::read_dir(&self.instances) {
+            bases.extend(instances.flatten().map(|instance| instance.path().join("state.db")));
+        }
+        bases
+            .iter()
+            .flat_map(|base| DB_SIDECARS.map(|sidecar| PathBuf::from(format!("{}{sidecar}", base.display()))))
+            .filter_map(|file| std::fs::metadata(file).ok())
+            .map(|meta| (meta.dev(), meta.ino()))
+            .collect()
+    }
+
+    /// Why the agent may not reach the file `meta` describes: it is one of
+    /// the [`FsGuard::secrets`], under any name, or not a regular file.
+    fn judge_file(&self, asked: &Path, meta: &std::fs::Metadata) -> Result<(), Error> {
+        if !meta.is_file() {
+            return Err(Error::new(INVALID_PARAMS, format!("refusing {}: not a regular file", asked.display())));
+        }
+        if self.secret_files().contains(&(meta.dev(), meta.ino())) {
+            return Err(Error::new(INVALID_PARAMS, format!("refusing {}: it holds Droppen's credentials", asked.display())));
+        }
+        Ok(())
     }
 
     /// Why the agent may not reach the file at `real`, a path the filesystem
@@ -223,43 +266,102 @@ impl FsGuard {
         Ok(())
     }
 
-    /// `path`, opened for reading, once it is judged by where it really is.
-    fn open_to_read(&self, path: &Path) -> Result<(std::fs::File, PathBuf), Error> {
+    /// `path`, opened for reading, once it is judged by where it really is
+    /// and found a regular file. Blocking: for `spawn_blocking`. Opened
+    /// without waiting (`O_NONBLOCK`), so a FIFO or a device found only once
+    /// it is open costs no thread.
+    pub(super) fn open_to_read(&self, path: &Path) -> Result<(std::fs::File, PathBuf), Error> {
+        self.open_to_read_with(path, || {})
+    }
+
+    /// [`FsGuard::open_to_read`], `between` run after the name is judged and
+    /// before it is opened: where a swapped link lands, for the tests.
+    fn open_to_read_with(&self, path: &Path, between: impl FnOnce()) -> Result<(std::fs::File, PathBuf), Error> {
+        use std::os::unix::fs::OpenOptionsExt;
         let resolved = resolve(path);
         self.judge(path, &resolved)?;
-        let file = std::fs::File::open(&resolved)
+        if let Ok(meta) = std::fs::metadata(&resolved) {
+            self.judge_file(path, &meta)?;
+        }
+        between();
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(&resolved)
+            .map_err(|error| Error::new(RESOURCE_NOT_FOUND, format!("cannot read {}: {error}", path.display())))?;
+        let meta = file
+            .metadata()
             .map_err(|error| Error::new(RESOURCE_NOT_FOUND, format!("cannot read {}: {error}", path.display())))?;
         let real = opened_at(&file).unwrap_or(resolved);
         self.judge(path, &real)?;
+        self.judge_file(path, &meta)?;
+        blocking(&file);
         Ok((file, real))
     }
 
     /// `path`, opened for writing (made if missing, not yet truncated), once
-    /// it is judged by where it really is; one made here and then refused is
-    /// taken back.
-    fn open_to_write(&self, path: &Path) -> Result<(std::fs::File, PathBuf), Error> {
+    /// it is judged by where it really is and found a regular file; one made
+    /// here and then refused is taken back. Blocking, and opened without
+    /// waiting, as [`FsGuard::open_to_read`] is.
+    pub(super) fn open_to_write(&self, path: &Path) -> Result<(std::fs::File, PathBuf), Error> {
+        self.open_to_write_with(path, || {})
+    }
+
+    /// [`FsGuard::open_to_write`], `between` run after the name is judged and
+    /// before it is opened.
+    fn open_to_write_with(&self, path: &Path, between: impl FnOnce()) -> Result<(std::fs::File, PathBuf), Error> {
+        use std::os::unix::fs::OpenOptionsExt;
         let resolved = resolve(path);
         self.judge(path, &resolved)?;
+        if let Ok(meta) = std::fs::metadata(&resolved) {
+            self.judge_file(path, &meta)?;
+        }
         let cannot = |error: std::io::Error| Error::new(INTERNAL_ERROR, format!("cannot write {}: {error}", path.display()));
         if let Some(parent) = resolved.parent() {
             std::fs::create_dir_all(parent).map_err(|error| Error::new(INTERNAL_ERROR, format!("cannot create {}: {error}", parent.display())))?;
         }
-        let (file, made) = match std::fs::OpenOptions::new().write(true).create_new(true).open(&resolved) {
+        between();
+        let open = |create: bool| {
+            std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(create)
+                .custom_flags(libc::O_NONBLOCK)
+                .open(&resolved)
+        };
+        let (file, made) = match open(true) {
             Ok(file) => (file, true),
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-                (std::fs::OpenOptions::new().write(true).open(&resolved).map_err(cannot)?, false)
-            }
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => (open(false).map_err(cannot)?, false),
             Err(error) => return Err(cannot(error)),
         };
         let real = opened_at(&file).unwrap_or_else(|| resolved.clone());
-        if let Err(refused) = self.judge(path, &real) {
+        let verdict = file
+            .metadata()
+            .map_err(cannot)
+            .and_then(|meta| self.judge(path, &real).and_then(|()| self.judge_file(path, &meta)));
+        if let Err(refused) = verdict {
             drop(file);
             if made {
                 let _ = std::fs::remove_file(&real);
             }
             return Err(refused);
         }
+        blocking(&file);
         Ok((file, real))
+    }
+}
+
+/// `file` waiting again on what it reads or writes, as a regular file's
+/// reads and writes do anyway.
+fn blocking(file: &std::fs::File) {
+    use std::os::fd::AsRawFd;
+    let fd = file.as_raw_fd();
+    // SAFETY: `fcntl` on a descriptor `file` owns, reading then clearing one
+    // of its status flags; a failure leaves it as it was.
+    unsafe {
+        let flags = libc::fcntl(fd, libc::F_GETFL);
+        if flags != -1 {
+            libc::fcntl(fd, libc::F_SETFL, flags & !libc::O_NONBLOCK);
+        }
     }
 }
 
@@ -427,7 +529,11 @@ impl Client {
         /// Maximum bytes `fs/read_text_file` will read into memory from a single file.
         const MAX_READ_TEXT_BYTES: u64 = 16 * 1024 * 1024;
 
-        let (file, real) = self.guard.open_to_read(absolute(&request.path)?)?;
+        let guard = self.guard.clone();
+        let asked = absolute(&request.path)?.to_path_buf();
+        let (file, real) = tokio::task::spawn_blocking(move || guard.open_to_read(&asked))
+            .await
+            .map_err(|_| Error::new(INTERNAL_ERROR, "the read did not finish"))??;
         let path = &real;
         let meta = file
             .metadata()
@@ -473,7 +579,11 @@ impl Client {
 
     async fn write_text_file(&self, request: WriteTextFileParams) -> Result<Value, Error> {
         use tokio::io::AsyncWriteExt;
-        let (file, path) = self.guard.open_to_write(absolute(&request.path)?)?;
+        let guard = self.guard.clone();
+        let asked = absolute(&request.path)?.to_path_buf();
+        let (file, path) = tokio::task::spawn_blocking(move || guard.open_to_write(&asked))
+            .await
+            .map_err(|_| Error::new(INTERNAL_ERROR, "the write did not finish"))??;
         let cannot = |error: std::io::Error| Error::new(INTERNAL_ERROR, format!("cannot write {}: {error}", path.display()));
         let mut file = tokio::fs::File::from_std(file);
         file.set_len(0).await.map_err(cannot)?;
@@ -713,6 +823,117 @@ mod tests {
             assert_eq!(refused.code, INVALID_PARAMS, "{path}");
         }
         assert_eq!(std::fs::read_to_string(state.join("state.db")).unwrap(), "example-state-aaaaaaaa", "never written");
+    }
+
+    fn mkfifo(path: &Path) {
+        use std::os::unix::ffi::OsStrExt;
+        let name = std::ffi::CString::new(path.as_os_str().as_bytes()).unwrap();
+        // SAFETY: makes a FIFO at a path in the calling test's own directory.
+        assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0, "mkfifo {}", path.display());
+    }
+
+    /// r2 N1: a FIFO is refused at once, read or written, and holds no
+    /// thread waiting for the other end; one that only turns out to be a FIFO
+    /// once it is opened too.
+    #[tokio::test]
+    async fn a_fifo_is_refused_without_waiting_for_its_other_end() {
+        let dir = tempfile::tempdir().unwrap();
+        let fifo = dir.path().join("pipe");
+        mkfifo(&fifo);
+        let client = client(dir.path());
+        for (method, params) in [
+            ("fs/read_text_file", json!({"path": fifo})),
+            ("fs/write_text_file", json!({"path": fifo, "content": "x"})),
+        ] {
+            let answer = tokio::time::timeout(Duration::from_secs(5), client.handle(method, params)).await.expect("answered at once");
+            assert_eq!(answer.expect_err("refused").code, INVALID_PARAMS, "{method}");
+        }
+        let plain = dir.path().join("plain");
+        std::fs::write(&plain, "x").unwrap();
+        let swapped = plain.clone();
+        let read = tokio::time::timeout(
+            Duration::from_secs(5),
+            tokio::task::spawn_blocking(move || {
+                FsGuard::default()
+                    .open_to_read_with(&swapped, || {
+                        std::fs::remove_file(&swapped).unwrap();
+                        mkfifo(&swapped);
+                    })
+                    .map(|_| ())
+            }),
+        )
+        .await
+        .expect("not waiting for a writer")
+        .expect("joined");
+        assert_eq!(read.expect_err("refused").code, INVALID_PARAMS);
+    }
+
+    /// r2 R9/R10: a directory swapped for a link into a state directory
+    /// between judging a name and opening it is caught once it is open: a
+    /// read gets nothing; a write leaves no new file there and truncates no
+    /// file that was.
+    #[test]
+    fn a_swap_between_judging_and_opening_is_caught_once_open() {
+        let home = tempfile::tempdir().unwrap();
+        let paths = droppen_instance::paths::Paths::for_instance(home.path().to_path_buf(), "default");
+        let work = home.path().join("work");
+        let state = paths.instance_dir();
+        for dir in [work.join("flip"), state.clone()] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        std::fs::write(state.join("secret.txt"), "example-state-aaaaaaaa").unwrap();
+        std::fs::write(state.join("keep.txt"), "kept").unwrap();
+        for name in ["secret.txt", "keep.txt"] {
+            std::fs::write(work.join("flip").join(name), "harmless").unwrap();
+        }
+        let guard = FsGuard::of(&paths, &work);
+        let swap = || {
+            std::fs::rename(work.join("flip"), work.join("flip.real")).unwrap();
+            std::os::unix::fs::symlink(&state, work.join("flip")).unwrap();
+        };
+        let unswap = || {
+            std::fs::remove_file(work.join("flip")).unwrap();
+            std::fs::rename(work.join("flip.real"), work.join("flip")).unwrap();
+        };
+
+        assert!(guard.open_to_read_with(&work.join("flip").join("secret.txt"), swap).is_err(), "read");
+        unswap();
+        assert!(guard.open_to_write_with(&work.join("flip").join("new.txt"), swap).is_err(), "write anew");
+        assert!(!state.join("new.txt").exists(), "the file made is taken back");
+        unswap();
+        assert!(guard.open_to_write_with(&work.join("flip").join("keep.txt"), swap).is_err(), "write over");
+        assert_eq!(std::fs::read_to_string(state.join("keep.txt")).unwrap(), "kept", "nothing truncated");
+    }
+
+    /// r2 N2: a session working in a state directory itself reaches what is
+    /// there, but never the databases, another instance's or their sidecars;
+    /// nor one by a hard link from its own directory.
+    #[test]
+    fn the_databases_stay_out_of_reach_even_from_a_state_directory_itself() {
+        let home = tempfile::tempdir().unwrap();
+        let paths = droppen_instance::paths::Paths::for_instance(home.path().to_path_buf(), "default");
+        let other = paths.instance_dir().with_file_name("other");
+        for dir in [paths.instance_dir(), other.clone(), paths.config_dir(), home.path().join("work")] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        std::fs::write(paths.instance_db(), "example-state-aaaaaaaa").unwrap();
+        std::fs::write(format!("{}-wal", paths.instance_db().display()), "example-wal-cccccccc").unwrap();
+        std::fs::write(other.join("state.db"), "example-other-dddddddd").unwrap();
+        std::fs::write(paths.config_db(), "example-config-bbbbbbbb").unwrap();
+        std::fs::write(paths.data_dir().join("notes.txt"), "mine").unwrap();
+
+        let in_data = FsGuard::of(&paths, &paths.data_dir());
+        assert!(in_data.open_to_read(&paths.data_dir().join("notes.txt")).is_ok(), "its own directory");
+        for file in [paths.instance_db(), PathBuf::from(format!("{}-wal", paths.instance_db().display())), other.join("state.db")] {
+            assert!(in_data.open_to_read(&file).is_err(), "{}", file.display());
+            assert!(in_data.open_to_write(&file).is_err(), "{}", file.display());
+        }
+        assert!(FsGuard::of(&paths, &paths.config_dir()).open_to_read(&paths.config_db()).is_err());
+
+        let work = home.path().join("work");
+        std::fs::hard_link(paths.instance_db(), work.join("copy.db")).unwrap();
+        assert!(FsGuard::of(&paths, &work).open_to_read(&work.join("copy.db")).is_err(), "a hard link is the same file");
+        assert_eq!(std::fs::read_to_string(paths.instance_db()).unwrap(), "example-state-aaaaaaaa");
     }
 
     /// r1 H1: a file is judged where its descriptor says it is, which is

@@ -40,7 +40,9 @@ says what came back. A prompt `read file <path>` asks the client for the file
 one of its servers fails to start, naming it, as some agents do;
 `FAKE_AGENT_MCP_STRICT=quiet` refuses without saying which;
 `FAKE_AGENT_MCP_STRICT=flaky` refuses the first session it is asked to open
-with MCP servers for a reason of its own that mentions them in passing.
+with MCP servers for a reason of its own that mentions them in passing;
+`FAKE_AGENT_MCP_HANG=1` never answers a `session/new` or `session/load` that
+gives it any MCP server.
 """
 import json
 import os
@@ -226,6 +228,14 @@ def start_mcp(servers):
 
 
 flaky_left = [1 if os.environ.get("FAKE_AGENT_MCP_STRICT") == "flaky" else 0]
+
+
+def hangs(servers):
+    """Never answer, given any MCP server, with FAKE_AGENT_MCP_HANG."""
+    if servers and os.environ.get("FAKE_AGENT_MCP_HANG"):
+        nap(600)
+        return True
+    return False
 
 
 def flaky(request, servers):
@@ -466,7 +476,7 @@ for raw in sys.stdin:
             "promptCapabilities": {"image": True, "embeddedContext": True}},
             "agentInfo": {"name": "fake-agent", "title": os.environ.get("FAKE_AGENT_TITLE", "Fake agent"), "version": "0.1.0"}})
     elif method == "session/new":
-        if flaky(request, params.get("mcpServers", [])) or refuse_for_mcp(request, start_mcp(params.get("mcpServers", []))):
+        if hangs(params.get("mcpServers", [])) or flaky(request, params.get("mcpServers", [])) or refuse_for_mcp(request, start_mcp(params.get("mcpServers", []))):
             continue
         session = "f00dfeed0123456789abcdef01234567"
         runtime.pop(session, None)
@@ -503,7 +513,7 @@ for raw in sys.stdin:
         runtime.pop(params["sessionId"], None)
         answer(request, {})
     elif method == "session/load":
-        if flaky(request, params.get("mcpServers", [])) or refuse_for_mcp(request, start_mcp(params.get("mcpServers", []))):
+        if hangs(params.get("mcpServers", [])) or flaky(request, params.get("mcpServers", [])) or refuse_for_mcp(request, start_mcp(params.get("mcpServers", []))):
             continue
         session = params["sessionId"]
         update(session, chunk("user_message_chunk", "an old question"))
