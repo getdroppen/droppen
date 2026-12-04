@@ -1068,7 +1068,10 @@ test("search highlights skip idle scans while closed, paint matches when open, a
   assert.equal(highlightSets, 0, "deltas after closing search skip CSS.highlights updates");
 });
 
-test("bubble mode skips re-rendering all existing TranscriptBubbles when prepending a 100-item history page", async (t) => {
+test(
+  "bubble mode skips re-rendering all existing TranscriptBubbles when prepending a 100-item history page",
+  { timeout: 20_000 },
+  async (t) => {
   // Build 200 items = 20 turns of 10 items each (user + thinking + Read/result + Bash/result + answer + follow-up),
   // using distinct timestamps per bubble so `formatTime` (`Date.prototype.toLocaleString`) identifies exact bubble renders.
   const baseEpoch = Date.parse("2026-12-01T01:00:00.000Z");
@@ -1243,3 +1246,114 @@ test("bubble mode skips re-rendering all existing TranscriptBubbles when prepend
   });
   assert.equal(tailGroup.open, false, "tail StepGroup folds when live flips false after prepend");
 });
+
+test(
+  "bubble mode skips re-rendering existing TranscriptBubbles on 100-item prepend without system rows",
+  { timeout: 20_000 },
+  async (t) => {
+    // Variant without system rows so any regression in absolute-index memoization
+    // fails immediately on the render-count assertion rather than blocking on nested-array reconciliation.
+    const baseEpoch = Date.parse("2026-12-01T02:00:00.000Z");
+    const isoAt = (idx: number) => new Date(baseEpoch + idx * 1000).toISOString();
+    const makePlainPage = (startTurn: number, turnCount: number) => {
+      const out: ReturnType<typeof item>[] = [];
+      for (let tIdx = startTurn; tIdx < startTurn + turnCount; tIdx++) {
+        const base = tIdx * 10;
+        out.push(
+          item({ role: "user", kind: "text", text: `Prompt ${tIdx}`, timestamp: isoAt(base) }),
+          item({ role: "assistant", kind: "thinking", text: `Thought ${tIdx}`, timestamp: isoAt(base + 1) }),
+          item({ role: "assistant", kind: "tool_use", toolName: "Read", toolUseId: `ns-${tIdx}-r`, text: `f${tIdx}.ts`, timestamp: isoAt(base + 2) }),
+          item({ role: "user", kind: "tool_result", resultOf: `ns-${tIdx}-r`, text: "ok", timestamp: isoAt(base + 3) }),
+          item({ role: "assistant", kind: "tool_use", toolName: "Bash", toolUseId: `ns-${tIdx}-b`, text: `$ test ${tIdx}`, timestamp: isoAt(base + 4) }),
+          item({ role: "user", kind: "tool_result", resultOf: `ns-${tIdx}-b`, text: "pass", timestamp: isoAt(base + 5) }),
+          item({ role: "assistant", kind: "text", text: `Answer ${tIdx}`, timestamp: isoAt(base + 6) }),
+          item({ role: "assistant", kind: "text", text: `Detail ${tIdx}`, timestamp: isoAt(base + 7) }),
+          item({ role: "user", kind: "text", text: `Follow-up ${tIdx}`, timestamp: isoAt(base + 8) }),
+          item({ role: "assistant", kind: "text", text: `Ack ${tIdx}`, timestamp: isoAt(base + 9) }),
+        );
+      }
+      return out;
+    };
+
+    const earlierPage = makePlainPage(0, 10);
+    const initialPage = makePlainPage(10, 10);
+    const sessionId = "90000000-0000-0000-0000-00000000009a";
+    historyResponse = {
+      sig: `live:${sessionId}`,
+      items: earlierPage,
+      startIndex: 0,
+      endIndex: 100,
+      totalItems: 200,
+      hasMoreBefore: false,
+    };
+    t.after(() => {
+      historyResponse = null;
+    });
+
+    const view = await mountSession(sessionId, "bubble", initialPage, 100);
+    t.after(view.unmount);
+
+    const scroller = view.host.querySelector<HTMLElement>(".transcript-scroll")!;
+    let scrollHeight = 6000;
+    let scrollTop = 5200;
+    Object.defineProperty(scroller, "scrollHeight", { get: () => scrollHeight, configurable: true });
+    Object.defineProperty(scroller, "clientHeight", { get: () => 800, configurable: true });
+    Object.defineProperty(scroller, "scrollTop", {
+      get: () => scrollTop,
+      set: (v: number) => { scrollTop = v; },
+      configurable: true,
+    });
+
+    const existingBubbleTimes = new Set<string>();
+    const prependedBubbleTimes = new Set<string>();
+    for (let tIdx = 10; tIdx < 20; tIdx++) {
+      const base = tIdx * 10;
+      existingBubbleTimes.add(isoAt(base));
+      existingBubbleTimes.add(isoAt(base + 1));
+      existingBubbleTimes.add(isoAt(base + 8));
+      existingBubbleTimes.add(isoAt(base + 9));
+    }
+    for (let tIdx = 0; tIdx < 10; tIdx++) {
+      const base = tIdx * 10;
+      prependedBubbleTimes.add(isoAt(base));
+      prependedBubbleTimes.add(isoAt(base + 1));
+      prependedBubbleTimes.add(isoAt(base + 8));
+      prependedBubbleTimes.add(isoAt(base + 9));
+    }
+
+    const earlierBtn = [...view.host.querySelectorAll("button")].find((b) =>
+      /earlier|load/i.test(b.textContent ?? ""),
+    );
+    assert.ok(earlierBtn, "load earlier button is mounted when hasMoreBefore is true");
+    const origToLocaleString = Date.prototype.toLocaleString;
+    const formattedIso: string[] = [];
+    Date.prototype.toLocaleString = function (...args: Parameters<typeof origToLocaleString>) {
+      formattedIso.push(this.toISOString());
+      return origToLocaleString.apply(this, args);
+    };
+    try {
+      scrollTop = 200;
+      await React.act(async () => {
+        earlierBtn.click();
+        await new Promise((r) => setTimeout(r, 80));
+      });
+    } finally {
+      Date.prototype.toLocaleString = origToLocaleString;
+    }
+
+    assert.ok(view.host.querySelector('[data-ti="0"]'), "prepended item 0 mounted");
+    const rerenderedExisting = formattedIso.filter((ts) => existingBubbleTimes.has(ts));
+    assert.equal(
+      rerenderedExisting.length,
+      0,
+      `existing TranscriptBubbles must render 0 times on 100-item prepend without system rows (got ${rerenderedExisting.length})`,
+    );
+    for (const ts of prependedBubbleTimes) {
+      assert.equal(
+        formattedIso.filter((x) => x === ts).length,
+        1,
+        `newly prepended TranscriptBubble (${ts}) should render once`,
+      );
+    }
+  },
+);
