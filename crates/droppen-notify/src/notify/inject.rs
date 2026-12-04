@@ -19,11 +19,13 @@
 //!
 //! Both are refreshed on every spawn rather than installed once. The program
 //! names the server binary by absolute path, and a self-upgrade moves that
-//! binary; the skill's text changes when this file does. Rewriting two small
+//! binary; the skill's text changes when this file does. Checking two small
 //! files immediately before starting a process that is about to cost seconds is
 //! not a cost worth optimising, and "the file on disk is what this build meant"
 //! is worth a great deal when the alternative is an install that is one upgrade
-//! stale for the rest of its life.
+//! stale for the rest of its life. A file that differs is replaced, never
+//! rewritten in place, because other sessions are using it: see
+//! [`replace_file`].
 //!
 //! Nothing in here can fail a spawn. A session that cannot notify is a session;
 //! a session that would not start because a notification could not be set up is
@@ -118,33 +120,163 @@ async fn ensure_program(instance: &InstanceDirs) -> std::io::Result<PathBuf> {
     Ok(dir)
 }
 
-/// Create-or-truncate at `0755`.
+/// [`replace_file`] at `0755`.
 ///
 /// Nothing secret is in it — the token is in the environment, not the file — so
-/// this is the ordinary mode an executable has. It is set on every write rather
-/// than only on creation, for the reason [`crate::push::store`] gives about the
-/// other direction: `open`'s mode applies to a fresh inode only, and a file left
-/// behind by an earlier build keeps whatever it had.
-#[cfg(unix)]
+/// this is the ordinary mode an executable has.
 async fn write_executable(path: &Path, body: &[u8]) -> std::io::Result<()> {
-    use std::os::unix::fs::PermissionsExt;
-    use tokio::io::AsyncWriteExt;
-
-    let mut handle = tokio::fs::OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .mode(0o755)
-        .open(path)
-        .await?;
-    handle.write_all(body).await?;
-    handle.flush().await?;
-    tokio::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).await
+    replace_file(path, body, Some(0o755)).await
 }
 
-#[cfg(not(unix))]
-async fn write_executable(path: &Path, body: &[u8]) -> std::io::Result<()> {
-    tokio::fs::write(path, body).await
+/// Put `body` at `path`, with `mode` when one is given, by replacing the file
+/// rather than rewriting it.
+///
+/// Every session of this instance shares these files, and a spawn writes them
+/// while other sessions' agents may be running the program or their CLI reading
+/// the skill. Truncating the file in place opens a window in which it is empty
+/// or half written, and whoever opens it then runs nothing (`sh` takes an empty
+/// script as success, so a notification is lost without a word) or half a
+/// script. So the bytes go into a temp file beside it, which gets its mode and
+/// is then renamed over it: a process that has the old file open keeps the old
+/// inode, the next one opens the whole new file, and there is no moment the
+/// file is there but cannot run. The temp name is unique, so two spawns writing
+/// at once never share one. A write that fails, or whose spawn is dropped at an
+/// await, takes its temp away with it; one left by a process that died, or by
+/// a spawn dropped while the temp was still being created, is swept by a later
+/// call (see [`sweep_temps`]).
+///
+/// A file that already holds `body` at `mode` is left alone. The mode is set
+/// rather than left to the umask, and checked, because a file left behind by an
+/// earlier build keeps whatever it had.
+///
+/// One window is left, on Linux, and it is far narrower than the one this
+/// closes. A process this server forks while a temp is open holds that temp
+/// open for writing until it execs, and running the program by name after the
+/// rename and before that exec fails with ETXTBSY. That gap is the
+/// microseconds from a fork to its exec, where writing in place exposed the
+/// whole write; closing it too would mean holding every spawn off while a file
+/// is written.
+///
+/// Off Unix the mode is ignored, and `rename` replaces the file unless something
+/// has it open without delete sharing; then the write fails and the old file
+/// stays whole.
+async fn replace_file(path: &Path, body: &[u8], mode: Option<u32>) -> std::io::Result<()> {
+    sweep_temps(path).await;
+    if holds(path, body, mode).await {
+        return Ok(());
+    }
+    let name = path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+    let tmp = path.with_file_name(format!(".{name}.{}.tmp", uuid::Uuid::new_v4()));
+    let mut options = tokio::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    if let Some(mode) = mode {
+        options.mode(mode);
+    }
+    let handle = options.open(&tmp).await?;
+    let mut temp = Temp { path: tmp, renamed: false };
+    #[cfg(test)]
+    tests::stall(&temp.path).await;
+    fill(handle, body, mode).await?;
+    tokio::fs::rename(&temp.path, path).await?;
+    temp.renamed = true;
+    Ok(())
+}
+
+/// A temp file [`replace_file`] created, removed when this is dropped unless it
+/// was renamed into place: on an error, and when the spawn is dropped at an
+/// await, which no code after that await would see.
+struct Temp {
+    path: PathBuf,
+    renamed: bool,
+}
+
+impl Drop for Temp {
+    fn drop(&mut self) {
+        if !self.renamed {
+            let _ = std::fs::remove_file(&self.path);
+        }
+    }
+}
+
+/// How old one of [`replace_file`]'s temps has to be before a later call takes
+/// it as left behind: far longer than any write still in progress takes.
+const STALE_TEMP: std::time::Duration = std::time::Duration::from_secs(10 * 60);
+
+/// Remove the temps [`replace_file`] left beside `path` and never renamed.
+///
+/// Only names it makes for this very file (`.<name>.<uuid>.tmp`), only regular
+/// files, and only once they are [`STALE_TEMP`] old, so a write in progress
+/// keeps its own and nothing else in the directory is touched. Best effort:
+/// what cannot be read or removed is left for the next call.
+async fn sweep_temps(path: &Path) {
+    let (Some(dir), Some(name)) = (path.parent(), path.file_name()) else {
+        return;
+    };
+    let prefix = format!(".{}.", name.to_string_lossy());
+    let Ok(mut entries) = tokio::fs::read_dir(dir).await else {
+        return;
+    };
+    while let Ok(Some(entry)) = entries.next_entry().await {
+        let file_name = entry.file_name();
+        let ours = file_name
+            .to_str()
+            .and_then(|file_name| file_name.strip_prefix(&prefix))
+            .and_then(|rest| rest.strip_suffix(".tmp"))
+            .is_some_and(|id| uuid::Uuid::try_parse(id).is_ok());
+        if !ours {
+            continue;
+        }
+        // Not followed through a link: a file of that name that is not a
+        // regular file is not one this wrote.
+        let stale = entry
+            .metadata()
+            .await
+            .is_ok_and(|meta| meta.is_file() && meta.modified().ok().and_then(|at| at.elapsed().ok()).is_some_and(|age| age > STALE_TEMP));
+        if stale {
+            let _ = tokio::fs::remove_file(entry.path()).await;
+        }
+    }
+}
+
+/// Write `body` into a temp just created, wait for it to land, and give it its
+/// mode.
+///
+/// Takes the handle by value so its descriptor is closed when this returns,
+/// before the rename: a file renamed into place while this process still had
+/// it open for writing could not be run (ETXTBSY).
+async fn fill(mut handle: tokio::fs::File, body: &[u8], mode: Option<u32>) -> std::io::Result<()> {
+    use tokio::io::AsyncWriteExt;
+
+    handle.write_all(body).await?;
+    // Waits for the write to land: a file renamed into place with it still in
+    // flight would be the half-written file this exists to avoid.
+    handle.flush().await?;
+    #[cfg(unix)]
+    if let Some(mode) = mode {
+        use std::os::unix::fs::PermissionsExt;
+        handle.set_permissions(std::fs::Permissions::from_mode(mode)).await?;
+    }
+    #[cfg(not(unix))]
+    let _ = mode;
+    Ok(())
+}
+
+/// Whether `path` already holds `body`, at `mode` when one is given.
+async fn holds(path: &Path, body: &[u8], mode: Option<u32>) -> bool {
+    if !tokio::fs::read(path).await.is_ok_and(|current| current == body) {
+        return false;
+    }
+    #[cfg(unix)]
+    if let Some(mode) = mode {
+        use std::os::unix::fs::PermissionsExt;
+        return tokio::fs::metadata(path)
+            .await
+            .is_ok_and(|meta| meta.permissions().mode() & 0o7777 == mode);
+    }
+    #[cfg(not(unix))]
+    let _ = mode;
+    true
 }
 
 /// The skill, verbatim.
@@ -165,7 +297,7 @@ async fn set_skill(root: &Path, wanted: bool) -> std::io::Result<()> {
         return remove_dir(root).await;
     }
     tokio::fs::create_dir_all(root).await?;
-    tokio::fs::write(root.join("SKILL.md"), SKILL).await
+    replace_file(&root.join("SKILL.md"), SKILL.as_bytes(), None).await
 }
 
 /// Remove a directory and what is in it; one that is not there is fine.
@@ -255,6 +387,214 @@ fn notify_url(instance: &InstanceDirs) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use tokio::sync::Notify;
+
+    /// Directories whose writes stall between creating the file they write and
+    /// putting its bytes in, for how long, and what is told when one does: the
+    /// window a busy disk opens, held open long enough for a test to stand in it.
+    /// Keyed by directory so tests running side by side stall only their own.
+    static STALLED: std::sync::Mutex<Vec<(PathBuf, Duration, Arc<Notify>)>> = std::sync::Mutex::new(Vec::new());
+
+    /// Stall every write into `dir` for `how_long`; the returned [`Notify`] is
+    /// told each time one starts to.
+    fn stall_writes_in(dir: &Path, how_long: Duration) -> Arc<Notify> {
+        let stalling = Arc::new(Notify::new());
+        STALLED.lock().expect("stalled").push((dir.to_path_buf(), how_long, stalling.clone()));
+        stalling
+    }
+
+    pub(super) async fn stall(path: &Path) {
+        let stalled = STALLED
+            .lock()
+            .expect("stalled")
+            .iter()
+            .find(|(dir, ..)| Some(dir.as_path()) == path.parent())
+            .map(|(_, how_long, stalling)| (*how_long, stalling.clone()));
+        if let Some((how_long, stalling)) = stalled {
+            stalling.notify_one();
+            tokio::time::sleep(how_long).await;
+        }
+    }
+
+    /// The names in `dir` that end in `.tmp`.
+    fn temps(dir: &Path) -> Vec<String> {
+        std::fs::read_dir(dir)
+            .expect("read_dir")
+            .filter_map(Result::ok)
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .filter(|name| name.ends_with(".tmp"))
+            .collect()
+    }
+
+    /// Every session of an instance runs the one script, and every spawn writes
+    /// it again: an agent that runs it while another session is being started
+    /// must get a whole script, the old one or the new one, never an empty file
+    /// (which `sh` runs as nothing, and the notification is lost) or half of one.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_script_rewritten_while_it_runs_is_always_whole() {
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut versions = Vec::new();
+        for name in ["one", "two"] {
+            let binary = dir.path().join(format!("fake-{name}"));
+            std::fs::write(&binary, format!("#!/bin/sh\nprintf '{name} %s\\n' \"$1\"\n")).expect("fake");
+            std::fs::set_permissions(&binary, std::os::unix::fs::PermissionsExt::from_mode(0o755)).expect("chmod");
+            versions.push(program_text(&binary));
+        }
+        let script = dir.path().join(cli::NAME);
+        write_executable(&script, versions[0].as_bytes()).await.expect("first write");
+        stall_writes_in(dir.path(), Duration::from_millis(5));
+
+        let stop = Arc::new(AtomicBool::new(false));
+        let runs = Arc::new(AtomicUsize::new(0));
+        let agents: Vec<_> = (0..2)
+            .map(|_| {
+                let (script, stop, runs) = (script.clone(), stop.clone(), runs.clone());
+                // `sh <script>` is what the kernel runs for a `#!/bin/sh`
+                // file, and what is read is what this asserts on. Run by name,
+                // it would also meet the window `replace_file` leaves: a child
+                // forked while a temp was open still holds it for writing,
+                // after the rename, until the child execs (ETXTBSY). The
+                // server forks its spawns the same way, so the window is there
+                // too, only far narrower than the in-place write was; here two
+                // threads fork without pause, which would hit it on purpose.
+                std::thread::spawn(move || {
+                    let mut wrong = Vec::new();
+                    while !stop.load(Ordering::Relaxed) {
+                        let out = std::process::Command::new("/bin/sh").arg(&script).arg("x").output().expect("run");
+                        let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
+                        if !out.status.success() || !(stdout == "one notify\n" || stdout == "two notify\n") {
+                            wrong.push(format!("{:?} {stdout:?} {:?}", out.status, String::from_utf8_lossy(&out.stderr)));
+                        }
+                        runs.fetch_add(1, Ordering::Relaxed);
+                    }
+                    wrong
+                })
+            })
+            .collect();
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        let mut writes = 0;
+        while (writes < 50 || runs.load(Ordering::Relaxed) < 200) && std::time::Instant::now() < deadline {
+            writes += 1;
+            write_executable(&script, versions[writes % 2].as_bytes()).await.expect("rewrite");
+        }
+        stop.store(true, Ordering::Relaxed);
+        let wrong: Vec<String> = agents.into_iter().flat_map(|agent| agent.join().expect("agent")).collect();
+        let runs = runs.load(Ordering::Relaxed);
+        assert!(writes >= 50 && runs >= 200, "only {runs} runs in {writes} writes");
+        assert!(
+            wrong.is_empty(),
+            "{} of {runs} runs during {writes} writes saw a broken script: {:?}",
+            wrong.len(),
+            &wrong[..wrong.len().min(5)]
+        );
+        assert_eq!(temps(dir.path()), Vec::<String>::new(), "every temp was renamed");
+    }
+
+    /// A spawn dropped in the middle of writing the program (its request gone,
+    /// say) takes its temp with it and leaves the program as it was.
+    #[tokio::test]
+    async fn a_write_dropped_halfway_leaves_no_temp_behind() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let script = dir.path().join(cli::NAME);
+        write_executable(&script, b"#!/bin/sh\nexit 1\n").await.expect("first");
+        let stalling = stall_writes_in(dir.path(), Duration::from_secs(60));
+
+        let mut write = Box::pin(write_executable(&script, b"#!/bin/sh\nexit 2\n"));
+        tokio::select! {
+            _ = &mut write => panic!("the write was meant to stall"),
+            () = stalling.notified() => {}
+        }
+        assert_eq!(temps(dir.path()).len(), 1, "the temp is there while the write is in progress");
+        drop(write);
+        assert_eq!(temps(dir.path()), Vec::<String>::new(), "and gone with the write");
+        assert_eq!(std::fs::read(&script).expect("read"), b"#!/bin/sh\nexit 1\n");
+    }
+
+    /// A temp no guard could take away (a spawn dropped while the temp was
+    /// still being created, a server killed) is swept by a later call, even one
+    /// with nothing to write, once it is old enough that no write in progress
+    /// can own it. A young one, and anything not named as this file's temp, is
+    /// left alone.
+    #[tokio::test]
+    async fn stale_temps_of_the_file_are_swept_and_nothing_else_is() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let script = dir.path().join(cli::NAME);
+        write_executable(&script, b"#!/bin/sh\n").await.expect("first");
+
+        let old = STALE_TEMP + Duration::from_secs(60);
+        let made = |name: String, age: Duration| {
+            let file = std::fs::File::create(dir.path().join(&name)).expect("create");
+            file.set_modified(std::time::SystemTime::now() - age).expect("age");
+            name
+        };
+        let stale = made(format!(".{}.{}.tmp", cli::NAME, uuid::Uuid::new_v4()), old);
+        let young = made(format!(".{}.{}.tmp", cli::NAME, uuid::Uuid::new_v4()), Duration::ZERO);
+        let not_ours = [
+            made(format!(".SKILL.md.{}.tmp", uuid::Uuid::new_v4()), old),
+            made(format!(".{}.not-a-uuid.tmp", cli::NAME), old),
+            made(format!("{}.{}.tmp", cli::NAME, uuid::Uuid::new_v4()), old),
+        ];
+
+        write_executable(&script, b"#!/bin/sh\n").await.expect("unchanged");
+        let left = temps(dir.path());
+        assert!(!left.contains(&stale), "{left:?}");
+        assert!(left.contains(&young), "a write in progress keeps its temp: {left:?}");
+        for name in not_ours {
+            assert!(left.contains(&name), "{name} is not this file's temp: {left:?}");
+        }
+    }
+
+    /// A spawn that finds the program already as this build means it leaves it
+    /// alone; one that finds other bytes, or the right bytes at the wrong mode,
+    /// replaces it.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_program_is_replaced_only_when_it_differs() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let script = dir.path().join(cli::NAME);
+        let inode = || std::fs::metadata(&script).expect("stat").ino();
+        let mode = || std::fs::metadata(&script).expect("stat").permissions().mode() & 0o7777;
+
+        write_executable(&script, b"#!/bin/sh\nexit 1\n").await.expect("first");
+        let first = inode();
+        write_executable(&script, b"#!/bin/sh\nexit 1\n").await.expect("same");
+        assert_eq!(inode(), first, "the same bytes are not written again");
+
+        write_executable(&script, b"#!/bin/sh\nexit 2\n").await.expect("other");
+        assert_ne!(inode(), first, "other bytes are a new file, renamed over the old one");
+        assert_eq!(std::fs::read(&script).expect("read"), b"#!/bin/sh\nexit 2\n");
+        assert_eq!(mode(), 0o755);
+
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o644)).expect("chmod");
+        let unrunnable = inode();
+        write_executable(&script, b"#!/bin/sh\nexit 2\n").await.expect("mode");
+        assert_ne!(inode(), unrunnable, "a file an agent cannot run is not left as it is");
+        assert_eq!(mode(), 0o755);
+    }
+
+    /// A write that cannot land takes its temp file with it.
+    #[tokio::test]
+    async fn a_failed_replace_leaves_no_temp_behind() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        // A directory with something in it cannot be renamed over.
+        let blocked = dir.path().join(cli::NAME);
+        std::fs::create_dir_all(blocked.join("inside")).expect("mkdir");
+
+        write_executable(&blocked, b"#!/bin/sh\n")
+            .await
+            .expect_err("nothing replaces a directory");
+        assert_eq!(temps(dir.path()), Vec::<String>::new(), "the temp was removed");
+    }
 
     #[test]
     fn the_program_quotes_its_binary_and_passes_the_arguments_through() {
