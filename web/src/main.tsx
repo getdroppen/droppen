@@ -34,7 +34,7 @@ import "./index.css";
 
 const queryClient = new QueryClient({
   defaultOptions: {
-    queries: { staleTime: 5_000, retry: 1, refetchOnWindowFocus: false },
+    queries: { staleTime: 5_000, retry: 1 },
   },
 });
 

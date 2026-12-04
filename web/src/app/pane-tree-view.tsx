@@ -5,7 +5,7 @@ import type { components } from "@/api/schema";
 import { paneAttention } from "@/features/sessions/session-attention";
 import { feedRow, useMachineFeedSelector, type GlobalFeedState } from "./global-feed";
 import { PaneBadgeContext, PaneFrame, PaneSeatContext, usePaneSeat, type PaneSeat } from "./pane-seat";
-import { PaneVisibilityProvider } from "./pane-visibility";
+import { PaneVisibilityProvider } from "@/lib/pane-visibility";
 import { RegMark } from "@/components/reg-mark";
 import { useHomeMachine, useOpenMachines } from "@/lib/machines/context";
 import { isOpen } from "@/lib/machines/registry";

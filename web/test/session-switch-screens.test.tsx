@@ -1,6 +1,6 @@
 // Session switch waterfall elimination, intent prefetch, hidden keep-alive
-// screen pause/catch-up (Option A), background-tab pause, and split-pane
-// render isolation.
+// screen pause/catch-up (keep DOM, pause timers/renders), background-tab
+// pause, and split-pane render isolation.
 //
 // `import * as React` because the test directory is outside the tsconfig's
 // `include`, so tsx compiles JSX here with the classic runtime.
@@ -38,7 +38,12 @@ type FeedPoolDeps = import("../src/features/sessions/session-feed-pool.js").Feed
 type FeedSocket = import("../src/features/sessions/session-feed-pool.js").FeedSocket;
 type FeedState = import("../src/features/sessions/session-feed-pool.js").FeedState;
 const { createGlobalFeedStore, GlobalFeedContext, GlobalFeedProvider, feedHubFor, machineFeedFor } = await import("../src/app/global-feed.js");
-const { PaneVisibilityProvider } = await import("../src/app/pane-visibility.js");
+const { PaneVisibilityProvider, usePaneTreeVisible, usePaneVisible } = await import("../src/lib/pane-visibility.js");
+const { isMainOutletCovered } = await import("../src/app/root-layout.js");
+const { ScreensProvider, useScreenActions, useScreens } = await import("../src/app/screens.js");
+const { MachineLink } = await import("../src/app/machine-route.js");
+const { devicePersistFor, resetKnownFeedIndexes, warmFeedIndex } = await import("../src/features/sessions/feed-persist.js");
+const { BackgroundTaskPanel } = await import("../src/features/sessions/background-panel.js");
 const { PaneTreeView } = await import("../src/app/pane-tree-view.js");
 const { paneTreeApi } = await import("../src/app/pane-tree.js");
 type LeafNode = import("../src/app/pane-tree.js").LeafNode;
@@ -184,10 +189,75 @@ test("cold switch with persist.has(key) === false opens socket immediately with 
   assert.equal(loadCalls, 0, "known-miss skips IndexedDB load entirely");
   assert.equal(sockets.length, 1, "socket opens on first tick without waiting for HYDRATE_WAIT_MS");
   assert.equal(sockets[0]!.url, "/api/sessions/claude/cold-1/ws");
-  assert.ok(HYDRATE_WAIT_MS <= 50, `bounded fallback wait is tight (${HYDRATE_WAIT_MS}ms)`);
+  assert.equal(HYDRATE_WAIT_MS, 300, "full 300ms hydrate budget preserved for cloud/device copy reads");
 });
 
-test("pool.prefetch warms socket ahead of acquire, respects idleSockets cap, and draws instantly on switch", async (t) => {
+test("cloud-mode cold switch (persist.has() === null) waits up to HYDRATE_WAIT_MS and resumes from copy without flashing blank", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const sockets: FakeSocket[] = [];
+  const saved: FeedState = {
+    summary: makeSummary("cloud-1"),
+    items: [makeItem(0), makeItem(1)],
+    startIndex: 0,
+    endIndex: 2,
+    totalItems: 2,
+    hasMoreBefore: false,
+    canSend: true,
+    sendBlockReason: null,
+    cliChoice: { model: "claude-sonnet-5", effort: "low", permission: "auto", at: "2026-11-08T09:00:00.000Z" },
+    injection: null,
+    contextTokens: 1200,
+    contextWindow: 200_000,
+    claudeRoot: null,
+    account: null,
+    rotation: null,
+    receipts: [],
+    questions: [],
+    permissions: [],
+    sig: "cloud-1:sig0",
+    prefixFp: "cloud-1:fp0",
+    startFp: "cloud-1:sfp0",
+    fromCopy: true,
+  } as unknown as FeedState;
+
+  let resolveCopy!: (v: FeedState | null) => void;
+  const deps: FeedPoolDeps = {
+    persist: {
+      has: () => null,
+      load: () => new Promise<FeedState | null>((resolve) => { resolveCopy = resolve; }),
+      save: () => undefined,
+    },
+    socketUrl: async (path) => path,
+    openSocket: (url) => {
+      const s = new FakeSocket(url);
+      sockets.push(s);
+      return s;
+    },
+    noteFailure: () => undefined,
+    fetchHistory: async () => ({ status: 500, error: "unused" }),
+    fetchState: async () => null,
+  };
+  const pool = createSessionFeedPool(deps, { cached: 8, idleSockets: 3, idleMs: 60_000 });
+  t.after(() => pool.dispose());
+
+  const feed = pool.feed("claude", "cloud-1");
+  pool.acquire(feed, { current: true });
+  await flush();
+
+  // Simulate cloud IDB + E2EE decryption taking 80ms (> old 35ms, < 300ms HYDRATE_WAIT_MS).
+  t.mock.timers.tick(80);
+  await flush();
+  assert.equal(sockets.length, 0, "still waiting for cloud copy at 80ms instead of dropping it early");
+
+  resolveCopy(saved);
+  await flush();
+  await flush();
+  assert.equal(feed.getView().data?.items.length, 2, "cloud copy hydrated before socket response");
+  assert.equal(sockets.length, 1, "socket opens immediately once cloud copy resolves");
+  assert.match(sockets[0]!.url, /since=2&fp=/, "socket connects with resume cursor from hydrated copy");
+});
+
+test("pool.prefetch uses a single dedicated slot, never evicts viewed LRU windows/sockets, and promotes on open", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const sockets: FakeSocket[] = [];
   const deps: FeedPoolDeps = {
@@ -201,37 +271,63 @@ test("pool.prefetch warms socket ahead of acquire, respects idleSockets cap, and
     fetchHistory: async () => ({ status: 500, error: "unused" }),
     fetchState: async () => null,
   };
-  const pool = createSessionFeedPool(deps, { cached: 8, idleSockets: 2, idleMs: 60_000 });
+  const pool = createSessionFeedPool(deps, { cached: 2, idleSockets: 2, idleMs: 60_000 });
   t.after(() => pool.dispose());
 
-  // Hover/pointerdown on s1, s2, s3: idleSockets=2 evicts oldest prefetched socket (s1).
-  pool.prefetch("claude", "s1", 5_000);
+  // User views A and B (fills cached=2 and idleSockets=2), then leaves both idle.
+  const feedA = pool.feed("claude", "viewed-a");
+  const relA = pool.acquire(feedA, { current: true });
   await flush();
-  pool.prefetch("claude", "s2", 5_000);
-  await flush();
-  pool.prefetch("claude", "s3", 5_000);
-  await flush();
+  sockets[0]!.open();
+  sockets[0]!.frame(makeSnapshot("viewed-a", 2));
+  relA();
 
-  assert.equal(sockets.length, 3);
-  assert.equal(sockets[0]!.closed, true, "oldest prefetched socket evicted to respect idleSockets cap");
-  assert.equal(sockets[1]!.closed, false);
-  assert.equal(sockets[2]!.closed, false);
-
-  // s3 finishes snapshot before user releases click -> acquire draws immediately with 0 extra sockets.
-  sockets[2]!.open();
-  sockets[2]!.frame(makeSnapshot("s3", 4));
-  const feed3 = pool.feed("claude", "s3");
-  const release3 = pool.acquire(feed3, { current: true });
+  const feedB = pool.feed("claude", "viewed-b");
+  const relB = pool.acquire(feedB, { current: true });
   await flush();
-  assert.equal(sockets.length, 3, "acquire reuses prefetched socket");
-  assert.equal(feed3.getView().data?.items.length, 4, "prefetched window is available on first frame");
+  sockets[1]!.open();
+  sockets[1]!.frame(makeSnapshot("viewed-b", 3));
+  relB();
 
-  // Unopened prefetched s2 closes after its short idle timeout.
+  // User hovers 10 other sidebar rows -> each replaces the single dedicated prefetch slot.
+  for (let i = 1; i <= 10; i++) {
+    pool.prefetch("claude", `hover-${i}`, 5_000);
+    await flush();
+  }
+
+  // Viewed A and B are STILL in memory AND still hold their idle sockets!
+  assert.deepEqual(
+    pool.held().map((f) => f.key),
+    ["claude/viewed-a", "claude/viewed-b"],
+    "hovering 10 rows never evicts previously viewed windows from the LRU",
+  );
+  assert.equal(sockets[0]!.closed, false, "viewed-a idle socket stays open");
+  assert.equal(sockets[1]!.closed, false, "viewed-b idle socket stays open");
+  // Previous speculative prefetches (hover-1..hover-9) were stopped immediately as new hovers replaced them.
+  for (let i = 2; i < 11; i++) {
+    assert.equal(sockets[i]!.closed, true, `superseded prefetch socket #${i - 1} closed`);
+  }
+  const latestPrefetchSocket = sockets[11]!;
+  assert.equal(latestPrefetchSocket.closed, false, "latest hovered prefetch socket stays warm");
+
+  // hover-10 finishes snapshot before user clicks -> feed()+acquire() promotes it with 0 extra sockets.
+  latestPrefetchSocket.open();
+  latestPrefetchSocket.frame(makeSnapshot("hover-10", 4));
+  const feed10 = pool.feed("claude", "hover-10");
+  const release10 = pool.acquire(feed10, { current: true });
+  await flush();
+  assert.equal(sockets.length, 12, "acquire reuses promoted prefetched socket");
+  assert.equal(feed10.getView().data?.items.length, 4, "prefetched window is available on first frame");
+  release10();
+
+  // An unopened prefetched slot closes cleanly after its idle timeout.
+  pool.prefetch("claude", "hover-ephemeral", 5_000);
+  await flush();
+  const ephemeralSocket = sockets[12]!;
+  assert.equal(ephemeralSocket.closed, false);
   t.mock.timers.tick(5_100);
   await flush();
-  assert.equal(sockets[1]!.closed, true, "unopened prefetched socket closes after prefetch idleMs");
-  assert.equal(sockets[2]!.closed, false, "acquired socket stays open");
-  release3();
+  assert.equal(ephemeralSocket.closed, true, "unopened prefetched socket closes after prefetch idleMs");
 });
 
 /* ── 2. GlobalFeedStore coalesced release + first-unread skip ──────────────── */
@@ -364,11 +460,11 @@ test("useFirstUnread skips GET /first-unread for already-read live sessions, but
   stopReading();
 });
 
-/* ── 3. Option A hidden screen & background tab pause + single catch-up ────── */
+/* ── 3. Keep-alive hidden screen & background tab pause + single catch-up ──── */
 
 test("hidden keep-alive screen pauses WS renders and 1s timers, catches up messages/permissions/questions in 1 commit, and preserves scroll", async (t) => {
-  const machine = "m-option-a";
-  const sessionId = "sess-opt-a";
+  const machine = "m-keepalive";
+  const sessionId = "sess-keepalive";
   const sockets: FakeSocket[] = [];
   const transport: Transport = {
     fetch: async (request: Request) => {
@@ -475,9 +571,6 @@ test("hidden keep-alive screen pauses WS renders and 1s timers, catches up messa
     await flush();
   });
 
-  // Cold-loading header shows session title immediately without blank chrome flash.
-  assert.ok((container.textContent ?? "").includes(`Session ${sessionId}`), "header title shown during cold load");
-
   await until("session feed subscribed", () => hub.sent.some((raw) => JSON.parse(raw).type === "sub"));
   const subMsg = JSON.parse(hub.sent.find((raw) => JSON.parse(raw).type === "sub")!) as {
     feeds: { sub: number; source: string; id: string }[];
@@ -511,7 +604,7 @@ test("hidden keep-alive screen pauses WS renders and 1s timers, catches up messa
     scroller.dispatchEvent(new window.Event("scroll"));
   });
 
-  // Hide the keep-alive screen (Option A: DOM kept, visibility -> false).
+  // Hide the keep-alive screen (keep DOM mounted, pause visibility -> false).
   await React.act(async () => {
     setVisibleFn(false);
     await flush();
@@ -682,6 +775,39 @@ test("hidden keep-alive screen pauses WS renders and 1s timers, catches up messa
   });
   assert.ok((container.textContent ?? "").includes("message-9"), "background tab delta caught up immediately on return");
 
+  // Also test pinned (stickToBottom) return: scroll back to bottom, hide, receive
+  // new message while hidden, switch back -> scrollTop snaps to new scrollHeight!
+  scroller.scrollTop = 1500;
+  await React.act(async () => {
+    scroller.dispatchEvent(new window.Event("scroll"));
+  });
+  await React.act(async () => {
+    setVisibleFn(false);
+    await flush();
+  });
+  Object.defineProperty(scroller, "clientHeight", { configurable: true, value: 0 });
+  scroller.scrollTop = 0;
+  await React.act(async () => {
+    sendFeedFrame({
+      type: "delta",
+      sig: `${sessionId}:sig10`,
+      fromIndex: 10,
+      items: [makeItem(10)],
+      endIndex: 11,
+      totalItems: 11,
+      prefixFp: `${sessionId}:fp10`,
+    });
+    await flush();
+  });
+  Object.defineProperty(scroller, "clientHeight", { configurable: true, value: 500 });
+  Object.defineProperty(scroller, "scrollHeight", { configurable: true, value: 2400 });
+  await React.act(async () => {
+    setVisibleFn(true);
+    await flush();
+  });
+  assert.ok((container.textContent ?? "").includes("message-10"), "new message rendered on pinned return");
+  assert.equal(scroller.scrollTop, 2400, "stickToBottom snaps scrollTop to updated scrollHeight on return");
+
   // Draft persistence across session keys stays intact.
   const draftKey = sessionDraftKey({ machine, source: "claude", id: sessionId });
   await React.act(async () => {
@@ -828,4 +954,412 @@ test("useCloudMode and useCopyView keep stable subscriptions and cache per-mirro
   assert.equal(mirrorBSubscribes, 1, "useCopyView(mirrorB) subscribes once across re-renders");
   assert.equal(snapshotsA[0], snapshotsA.at(-1), "mirrorA keeps stable CopyView identity even with mirrorB mounted");
   assert.equal(snapshotsB[0], snapshotsB.at(-1), "mirrorB keeps stable CopyView identity even with mirrorA mounted");
+});
+
+/* ── 6. Terminal visibility stays true in background tab (MEDIUM-1) ────────── */
+
+test("usePaneTreeVisible stays true when browser tab is hidden while usePaneVisible pauses", async (t) => {
+  const origDescriptor = Object.getOwnPropertyDescriptor(document, "visibilityState");
+  const setDocVisibility = (state: "visible" | "hidden") => {
+    Object.defineProperty(document, "visibilityState", { configurable: true, get: () => state });
+    document.dispatchEvent(new window.Event("visibilitychange"));
+  };
+  t.after(() => {
+    if (origDescriptor) Object.defineProperty(document, "visibilityState", origDescriptor);
+  });
+
+  let observed = { tree: true, full: true };
+  let setTreeVis!: (v: boolean) => void;
+  function Probe() {
+    observed = { tree: usePaneTreeVisible(), full: usePaneVisible() };
+    return null;
+  }
+  function Host() {
+    const [treeVis, setTree] = React.useState(true);
+    setTreeVis = setTree;
+    return (
+      <PaneVisibilityProvider visible={treeVis}>
+        <Probe />
+      </PaneVisibilityProvider>
+    );
+  }
+
+  const root = createRoot(container as never);
+  t.after(() => React.act(() => root.unmount()));
+  await React.act(async () => {
+    setDocVisibility("visible");
+    root.render(<Host />);
+  });
+  assert.deepEqual(observed, { tree: true, full: true });
+
+  // Backgrounding the browser tab pauses `usePaneVisible` but keeps `usePaneTreeVisible` true
+  // so terminal panes never toggle `display: none` or lose keyboard focus.
+  await React.act(async () => {
+    setDocVisibility("hidden");
+    await flush();
+  });
+  assert.deepEqual(observed, { tree: true, full: false });
+
+  // Hiding the screen tree itself hides both.
+  await React.act(async () => {
+    setDocVisibility("visible");
+    setTreeVis(false);
+    await flush();
+  });
+  assert.deepEqual(observed, { tree: false, full: false });
+});
+
+/* ── 7. MainOutlet occlusion matcher (LOW-7) ───────────────────────────────── */
+
+test("isMainOutletCovered matches screen/app overlays and leaves routed session/machine paths visible", () => {
+  assert.equal(isMainOutletCovered("/screens/scr-1"), true);
+  assert.equal(isMainOutletCovered("/apps/vscode-1"), true);
+  assert.equal(isMainOutletCovered("/sessions"), false);
+  assert.equal(isMainOutletCovered("/sessions/claude/s1"), false);
+  assert.equal(isMainOutletCovered("/m/dev-1/sessions/claude/s1"), false);
+  assert.equal(isMainOutletCovered("/m/dev-1/screens/scr-1"), false);
+});
+
+/* ── 8. feed-persist warmFeedIndex error/timeout vs missing key (MEDIUM-3) ─── */
+
+test("warmFeedIndex leaves failed/timed-out IDB reads unknown (null), while missing key (null) records empty miss", async (t) => {
+  resetKnownFeedIndexes();
+  t.after(() => resetKnownFeedIndexes());
+
+  // Failed/timed-out cacheTransact resolves to `undefined` -> must NOT mark index empty!
+  await warmFeedIndex("feeds", (async () => undefined) as never);
+  assert.equal(
+    devicePersistFor(LOCAL).has?.("claude/any"),
+    null,
+    "failed/timed-out warm leaves has() unknown (null) so open() still tries load()",
+  );
+
+  // Genuine missing key (`request.result === undefined` -> callback passes `null`) records empty index.
+  await warmFeedIndex("feeds", (async (_mode, act) =>
+    new Promise((resolve) => {
+      const store = {
+        get: () => {
+          const req = { result: undefined as unknown, onsuccess: null as (() => void) | null };
+          queueMicrotask(() => req.onsuccess?.());
+          return req;
+        },
+      };
+      act(store as never, resolve);
+    })) as never);
+  assert.equal(
+    devicePersistFor(LOCAL).has?.("claude/any"),
+    false,
+    "confirmed missing index key marks uncached sessions as definite miss (false)",
+  );
+
+  // Existing index array reports true for present keys and false for absent keys.
+  resetKnownFeedIndexes();
+  await warmFeedIndex("feeds", (async (_mode, act) =>
+    new Promise((resolve) => {
+      const store = {
+        get: () => {
+          const req = { result: ["claude/present"] as unknown, onsuccess: null as (() => void) | null };
+          queueMicrotask(() => req.onsuccess?.());
+          return req;
+        },
+      };
+      act(store as never, resolve);
+    })) as never);
+  assert.equal(devicePersistFor(LOCAL).has?.("claude/present"), true);
+  assert.equal(devicePersistFor(LOCAL).has?.("claude/absent"), false);
+});
+
+/* ── 9. MachineLink hover debounce, mouseleave/unmount cancel, pointerdown ─── */
+
+test("MachineLink debounces hover prefetch (250ms), cancels on leave/unmount, and prefetches immediately on pointerdown", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const machine = "m-link-prefetch";
+  const sockets: FakeSocket[] = [];
+  registry.openMachine(
+    machine,
+    {
+      fetch: async () => Response.json({}),
+      socketUrl: async (p) => p,
+      openSocket: (url) => {
+        const s = new FakeSocket(url);
+        sockets.push(s);
+        return s;
+      },
+    },
+    {
+      info: constantStore({ key: machine, name: machine, state: "online", since: 0, canManage: true, live: "live" }),
+      ensureLive: () => undefined,
+      hold: () => () => undefined,
+      dispose: () => undefined,
+    },
+  );
+  // Pre-seed feed hub with an open shared socket so pool.prefetch sends a `sub` frame.
+  const hub = feedHubFor(machine);
+  const rootRoute = router.createRootRoute({
+    component: () => (
+      <MachineProvider machine={machine}>
+        <MachineLink to="/sessions/$source/$id" params={{ source: "claude", id: "s-hover" }}>
+          Hover Link
+        </MachineLink>
+        <MachineLink to="/sessions/$source/$id" params={{ source: "claude", id: "s-down" }}>
+          Down Link
+        </MachineLink>
+      </MachineProvider>
+    ),
+  });
+  const sessionRoute = router.createRoute({
+    getParentRoute: () => rootRoute,
+    path: "/sessions/$source/$id",
+    component: () => null,
+  });
+  const r = router.createRouter({
+    routeTree: rootRoute.addChildren([sessionRoute]),
+    history: router.createMemoryHistory({ initialEntries: ["/"] }),
+  });
+  await r.load();
+
+  const root = createRoot(container as never);
+  t.after(() => {
+    React.act(() => root.unmount());
+    hub.shutdown();
+    registry.closeMachine(machine);
+  });
+
+  await React.act(async () => {
+    root.render(<router.RouterProvider router={r} />);
+    await flush();
+  });
+
+  const links = [...container.querySelectorAll("a")];
+  const hoverLink = links.find((a) => a.textContent === "Hover Link")!;
+  const downLink = links.find((a) => a.textContent === "Down Link")!;
+  assert.ok(hoverLink && downLink);
+
+  // Quick hover (< 250ms) then mouseleave cancels timer -> 0 sockets opened.
+  await React.act(async () => {
+    hoverLink.dispatchEvent(new window.MouseEvent("mouseover", { bubbles: true }));
+    t.mock.timers.tick(150);
+    hoverLink.dispatchEvent(new window.MouseEvent("mouseout", { bubbles: true }));
+    t.mock.timers.tick(200);
+    await flush();
+  });
+  assert.equal(sockets.length, 0, "brief hover (<250ms) cancelled by mouseleave opens 0 sockets");
+
+  // pointerdown prefetches immediately without waiting 250ms.
+  await React.act(async () => {
+    downLink.dispatchEvent(new window.Event("pointerdown", { bubbles: true }));
+    await flush();
+  });
+  assert.ok(sockets.length >= 1, "pointerdown triggers immediate session prefetch");
+  const socketsAfterDown = sockets.length;
+
+  // Hover then unmount before 250ms cleans up timer cleanly -> 0 extra sockets.
+  await React.act(async () => {
+    hoverLink.dispatchEvent(new window.MouseEvent("mouseover", { bubbles: true }));
+    t.mock.timers.tick(100);
+    root.unmount();
+    t.mock.timers.tick(300);
+    await flush();
+  });
+  assert.equal(sockets.length, socketsAfterDown, "unmount clears pending hover timer cleanly");
+});
+
+/* ── 10. ScreensProvider stability, screen isolation, WS polling & resync ──── */
+
+test("ScreensProvider keeps ScreensActionsContext stable across edits, isolates screen B treeApi, pauses polling on live WS, and resyncs on reconnect", async (t) => {
+  const machine = "m-screens-prov";
+  const sockets: FakeSocket[] = [];
+  let screenGetCount = 0;
+  const makeScreen = (id: string, sessionId: string) => ({
+    id,
+    title: `Screen ${id}`,
+    emoji: "",
+    order: id === "scr-a" ? 0 : 1,
+    revision: 1,
+    updatedAt: "2026-11-08T09:00:00.000Z",
+    tree: {
+      focusedId: `leaf-${id}`,
+      root: { type: "leaf", id: `leaf-${id}`, content: { kind: "session", source: "claude", id: sessionId } },
+    },
+  });
+  let serverScreens = [makeScreen("scr-a", "sa-1"), makeScreen("scr-b", "sb-1")];
+
+  registry.openMachine(
+    machine,
+    {
+      fetch: async (req: Request) => {
+        const pathname = new URL(req.url).pathname;
+        if (pathname === "/api/screens" && req.method === "GET") {
+          screenGetCount += 1;
+          return Response.json({ listRevision: screenGetCount, screens: serverScreens });
+        }
+        if (pathname.startsWith("/api/screens/") && req.method === "PUT") {
+          return Response.json({ revision: 2 });
+        }
+        return Response.json({});
+      },
+      socketUrl: async (p) => p,
+      openSocket: (url) => {
+        const s = new FakeSocket(url);
+        sockets.push(s);
+        return s;
+      },
+    },
+    {
+      info: constantStore({ key: machine, name: machine, state: "online", since: 0, canManage: true, live: "live" }),
+      ensureLive: () => undefined,
+      hold: () => () => undefined,
+      dispose: () => undefined,
+    },
+  );
+
+  const actionRefs: unknown[] = [];
+  const screenBApiRefs: unknown[] = [];
+  let editScreenA!: () => void;
+
+  function ActionsConsumer() {
+    const actions = useScreenActions();
+    actionRefs.push(actions);
+    return null;
+  }
+
+  function ScreensProbe() {
+    const { treeApiFor } = useScreens();
+    const apiA = treeApiFor("scr-a");
+    const apiB = treeApiFor("scr-b");
+    if (apiB) screenBApiRefs.push(apiB);
+    editScreenA = () => {
+      apiA?.setPaneContent("leaf-scr-a", { kind: "session", source: "claude", id: "sa-2" });
+    };
+    return <ActionsConsumer />;
+  }
+
+  const rootRoute = router.createRootRoute({
+    component: () => (
+      <ScreensProvider>
+        <ScreensProbe />
+      </ScreensProvider>
+    ),
+  });
+  const r = router.createRouter({
+    routeTree: rootRoute,
+    history: router.createMemoryHistory({ initialEntries: ["/"] }),
+  });
+  await r.load();
+
+  const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const root = createRoot(container as never);
+  t.after(() => {
+    React.act(() => root.unmount());
+    feedHubFor(machine).shutdown();
+    registry.closeMachine(machine);
+  });
+
+  await React.act(async () => {
+    root.render(
+      <QueryClientProvider client={qc}>
+        <MachineProvider machine={machine}>
+          <GlobalFeedProvider>
+            <router.RouterProvider router={r} />
+          </GlobalFeedProvider>
+        </MachineProvider>
+      </QueryClientProvider>,
+    );
+    await flush();
+  });
+
+  await until("screens fetched", () => screenBApiRefs.length >= 1);
+  await until("hub socket opened", () => sockets.some((s) => s.url.startsWith("/api/events")));
+  const hub = sockets.find((s) => s.url.startsWith("/api/events"))!;
+
+  // Mark WS live -> screens:resync triggers refetch once, and live WS disables 15s polling.
+  const getsBeforeLive = screenGetCount;
+  await React.act(async () => {
+    hub.open();
+    hub.frame({ type: "hello" });
+    hub.frame({ type: "sessions:snapshot", sessions: [] });
+    await flush();
+  });
+  await until("screens resynced on WS snapshot", () => screenGetCount > getsBeforeLive);
+  const getsAfterLive = screenGetCount;
+
+  // Edit screen A -> screen B keeps the exact same cached treeApi identity, and
+  // ScreensActionsContext keeps the exact same object identity (LOW-1).
+  const actionsBeforeEdit = actionRefs.at(-1);
+  const screenBApiBeforeEdit = screenBApiRefs.at(-1);
+  await React.act(async () => {
+    editScreenA();
+    await flush();
+  });
+  assert.equal(screenBApiRefs.at(-1), screenBApiBeforeEdit, "editing screen A preserves screen B treeApi identity");
+  assert.equal(actionRefs.at(-1), actionsBeforeEdit, "ScreensActionsContext stays referentially stable across edits");
+
+  // Reconnect WS -> sessions:snapshot emits screens:resync and refreshes screens list.
+  serverScreens = [makeScreen("scr-a", "sa-2")];
+  await React.act(async () => {
+    hub.frame({ type: "sessions:snapshot", sessions: [] });
+    await flush();
+  });
+  await until("screens refreshed on WS resync", () => screenGetCount > getsAfterLive);
+});
+
+/* ── 11. BackgroundTaskPanel avoids extra render on initial visible mount ──── */
+
+test("BackgroundTaskPanel renders once on initial visible mount and refreshes once when resuming from hidden (LOW-4)", async (t) => {
+  let renders = 0;
+  let setVis!: (v: boolean) => void;
+  const panel = {
+    subtasks: [
+      {
+        id: "bg-1",
+        toolUseId: "tu-1",
+        description: "Build project",
+        prompt: "Run build",
+        status: "running" as const,
+        startedAt: new Date(Date.now() - 5_000).toISOString(),
+        durationMs: null,
+        agentId: null,
+        sessionId: null,
+        outputFile: null,
+        summary: null,
+      },
+    ],
+    shells: [],
+  };
+
+  function Host() {
+    const [visible, setVisible] = React.useState(true);
+    setVis = setVisible;
+    return (
+      <PaneVisibilityProvider visible={visible}>
+        <React.Profiler
+          id="bg-panel"
+          onRender={() => {
+            renders += 1;
+          }}
+        >
+          <BackgroundTaskPanel panel={panel as never} />
+        </React.Profiler>
+      </PaneVisibilityProvider>
+    );
+  }
+
+  const root = createRoot(container as never);
+  t.after(() => React.act(() => root.unmount()));
+  await React.act(async () => {
+    root.render(<Host />);
+    await flush();
+  });
+  assert.equal(renders, 1, "initial visible mount renders once without an unnecessary extra catch-up tick");
+
+  await React.act(async () => {
+    setVis(false);
+    await flush();
+  });
+  const rendersWhileHidden = renders;
+  await React.act(async () => {
+    setVis(true);
+    await flush();
+  });
+  assert.ok(renders > rendersWhileHidden, "resuming from hidden refreshes elapsed timer");
 });

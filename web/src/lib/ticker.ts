@@ -1,5 +1,5 @@
 import { useCallback, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
-import { usePaneVisible } from "@/app/pane-visibility";
+import { usePaneVisible } from "./pane-visibility";
 
 interface SharedClock {
   listeners: Set<() => void>;

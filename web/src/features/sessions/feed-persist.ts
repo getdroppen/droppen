@@ -55,6 +55,33 @@ async function owner(): Promise<string | null | undefined> {
 
 const knownIndexes = new Map<string, Set<string>>();
 
+/**
+ * Warm the cached key index for `index` once in the background so cold switches
+ * to uncached sessions can skip the IndexedDB lookup. `request.result ?? null`
+ * distinguishes a genuine missing key (`null`) from a failed or timed-out
+ * transaction (`undefined`), leaving failures unset so `has()` stays `null`
+ * (unknown) and falls back to `load()`.
+ */
+export function warmFeedIndex(
+  index: string,
+  transact: typeof cacheTransact = cacheTransact,
+): Promise<void> {
+  if (knownIndexes.has(index)) return Promise.resolve();
+  return transact<unknown>("readonly", (store, done) => {
+    const request = store.get(index);
+    request.onsuccess = () => done(request.result ?? null);
+  }).then((raw) => {
+    if (raw === undefined || knownIndexes.has(index)) return;
+    const keys = Array.isArray(raw) ? raw.filter((k): k is string => typeof k === "string") : [];
+    knownIndexes.set(index, new Set(keys));
+  });
+}
+
+/** @internal Reset in-memory warmed feed indexes (tests). */
+export function resetKnownFeedIndexes(): void {
+  knownIndexes.clear();
+}
+
 async function load<T>(key: string): Promise<T | null> {
   const [record, who] = await Promise.all([
     cacheTransact<unknown>("readonly", (store, done) => {
@@ -81,16 +108,7 @@ async function load<T>(key: string): Promise<T | null> {
 export function devicePersistFor(machine: MachineKey): FeedPersist {
   const index = machineCacheKey(machine, FEEDS_INDEX);
   if (keptHere(machine) && !knownIndexes.has(index)) {
-    // Warm the key index once in the background so subsequent cold switches to
-    // uncached sessions skip the IndexedDB lookup and open the socket at once.
-    void cacheTransact<unknown>("readonly", (store, done) => {
-      const request = store.get(index);
-      request.onsuccess = () => done(request.result);
-    }).then((raw) => {
-      if (knownIndexes.has(index)) return;
-      const keys = Array.isArray(raw) ? raw.filter((k): k is string => typeof k === "string") : [];
-      knownIndexes.set(index, new Set(keys));
-    });
+    void warmFeedIndex(index);
   }
   return {
     peek: (key) => (keptHere(machine) ? null : copyFeedNow(machine, key)),

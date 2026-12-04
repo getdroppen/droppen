@@ -2,7 +2,7 @@ import { XIcon } from "@phosphor-icons/react";
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useInterval } from "usehooks-ts";
-import { usePaneVisible } from "@/app/pane-visibility";
+import { usePaneVisible } from "@/lib/pane-visibility";
 import {
   countdownTick,
   ROTATION_NOTICE_SECONDS,

@@ -6,6 +6,9 @@
  * underneath stays mounted behind active screens/apps. Subtrees read
  * {@link usePaneVisible} to pause periodic UI timers and websocket-driven
  * React renders while hidden, then catch up in a single commit when shown again.
+ * Components that control `display: none` themselves (such as terminals) read
+ * {@link usePaneTreeVisible} so backgrounding the browser tab never toggles
+ * their DOM display or drops keyboard focus.
  */
 import { createContext, useContext, useSyncExternalStore, type ReactNode } from "react";
 
@@ -60,6 +63,15 @@ export function PaneVisibilityProvider({
       {children}
     </PaneVisibilityContext.Provider>
   );
+}
+
+/**
+ * Whether this pane's screen/route subtree is shown (ignoring browser tab
+ * visibility). Use for DOM visibility props like `<XtermPane visible>` so
+ * switching browser tabs does not hide the element or steal focus.
+ */
+export function usePaneTreeVisible(): boolean {
+  return useContext(PaneVisibilityContext);
 }
 
 /** Whether this pane's screen/route is shown AND the browser tab is visible. */

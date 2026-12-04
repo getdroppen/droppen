@@ -10,7 +10,7 @@ import { isSessionSource } from "@/features/sessions/new-session-flow";
 import { registerSessionPrefetcher } from "@/features/sessions/session-prefetch";
 import type { DraftStore } from "@/features/sessions/stream-draft";
 import { feedHubFor } from "@/app/global-feed";
-import { usePaneVisible } from "@/app/pane-visibility";
+import { usePaneVisible } from "@/lib/pane-visibility";
 import { devicePersistFor } from "@/features/sessions/feed-persist";
 import { useMachine } from "@/lib/machines/context";
 import type { MachineKey } from "@/lib/machines/key";

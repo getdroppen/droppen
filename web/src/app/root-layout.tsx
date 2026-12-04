@@ -48,7 +48,7 @@ import { GlobalFeedProvider, useGlobalFeedSelector, useMachineFeedSelector, type
 import { MachineLink, useRouteMachine, useRouterCaughtUp, useSectionPath } from "./machine-route";
 import { PanesProvider, usePanes, type LeafNode } from "./panes";
 import { PaneTreeView, RoutedViewBoundary } from "./pane-tree-view";
-import { PaneVisibilityProvider } from "./pane-visibility";
+import { PaneVisibilityProvider } from "@/lib/pane-visibility";
 import { ScreensProvider, useScreenActions } from "./screens";
 import { PaneLeafContent } from "./secondary-pane";
 import { VersionBanner } from "./version-banner";
@@ -335,12 +335,17 @@ function UnreadTitle() {
   return <UnreadSignals unread={unreadAcross(lists)} />;
 }
 
+/** Whether a keep-alive screen or app iframe overlays the routed main outlet. */
+export function isMainOutletCovered(pathname: string): boolean {
+  return /^\/(?:screens|apps)\/[\w-]+/.test(pathname);
+}
+
 /** The routed view plus the keep-alive app iframes and screens layered over it. */
 function MainOutlet() {
   // When an app iframe or persistent screen overlays the routed view, mark the
   // underlying route hidden so backgrounded transcripts pause timers and renders.
   const overlayActive = useRouterState({
-    select: (s) => /^\/(?:screens|apps)\/[\w-]+/.test(s.location.pathname),
+    select: (s) => isMainOutletCovered(s.location.pathname),
   });
   return (
     <div className="relative flex min-h-0 min-w-0 flex-1 overflow-hidden">

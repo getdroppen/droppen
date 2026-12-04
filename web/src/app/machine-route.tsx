@@ -116,7 +116,7 @@ function NotOnThisPage({ machine }: { machine: MachineKey }) {
 type LinkProps = ComponentProps<typeof Link>;
 
 /** Hover dwell before warming a session feed so sweeping across rows opens no sockets. */
-const PREFETCH_HOVER_MS = 100;
+const PREFETCH_HOVER_MS = 250;
 
 /**
  * A `<Link>` to `to` — written as the home's route (`/sessions/$source/$id`)

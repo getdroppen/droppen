@@ -70,7 +70,7 @@ import { SessionPinButton } from "@/features/sessions/session-pin";
 import { useReportSeen } from "@/features/sessions/use-seen";
 import { FirstUnreadButton, useFirstUnread } from "@/features/sessions/first-unread-view";
 import { PaneUnreadPill, usePaneSeat } from "@/app/pane-seat";
-import { usePaneVisible } from "@/app/pane-visibility";
+import { usePaneVisible } from "@/lib/pane-visibility";
 import {
   bubbleRuns,
   chunkItems,
@@ -958,25 +958,12 @@ export function SessionDetailInner({
   if (isPending || isError || !data) {
     return (
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-        <SessionHeader
-          titleRow={
-            <>
-              {!paneActions && (
-                <MachineLink
-                  to={chat ? "/chat" : "/sessions"}
-                  title={t("back")}
-                  className="flex size-9 shrink-0 items-center justify-center text-muted hover:bg-hover md:hidden"
-                >
-                  <CaretLeftIcon className="size-4" />
-                </MachineLink>
-              )}
-              <span className="min-w-0 flex-1 truncate text-[13px] font-semibold max-md:text-[15px]">
-                {feedTitle ?? id.slice(0, 8)}
-              </span>
-            </>
-          }
-          paneActions={paneActions}
-        />
+        {paneActions && (
+          <SessionHeader
+            titleRow={<span className="min-w-0 flex-1 truncate text-xs font-medium">{feedTitle ?? id.slice(0, 8)}</span>}
+            paneActions={paneActions}
+          />
+        )}
         {isPending ? <SessionOpening opening={opening} live={info.live} /> : (
           <div data-signal="failed" className="flex flex-1 items-center justify-center font-mono text-xs text-danger">
             {t("session not found")}

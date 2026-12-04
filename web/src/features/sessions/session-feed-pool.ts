@@ -195,7 +195,7 @@ export interface FeedOpen {
 export { OPENING_ITEMS };
 
 /** How long a feed waits for its device copy before connecting without it. */
-export const HYDRATE_WAIT_MS = 35;
+export const HYDRATE_WAIT_MS = 300;
 
 /** How long a prefetched (unviewed) feed socket stays open if never opened. */
 export const PREFETCH_IDLE_MS = 15_000;
@@ -1128,6 +1128,12 @@ export function createSessionFeedPool(
     resyncTimeoutMs: options.resyncTimeoutMs,
   };
   const feeds = new Map<string, SessionFeed>();
+  /**
+   * Dedicated single speculative-prefetch slot kept outside the viewed-session
+   * LRU (`feeds`) so sweeping/hovering across sidebar rows never evicts
+   * recently viewed session windows or their idle subscriptions.
+   */
+  let prefetchedFeed: SessionFeed | null = null;
 
   /** Hold the newest few windows, and the newest few idle sockets among them. */
   const enforce = () => {
@@ -1149,6 +1155,7 @@ export function createSessionFeedPool(
   const offSwitch = deps.onSwitch?.(() => {
     setTimeout(() => {
       for (const feed of feeds.values()) feed.retryNow();
+      prefetchedFeed?.retryNow();
     }, 0);
   });
 
@@ -1156,6 +1163,12 @@ export function createSessionFeedPool(
     feed(source, id) {
       const key = `${source}/${id}`;
       let feed = feeds.get(key);
+      if (!feed && prefetchedFeed?.key === key) {
+        // Promote the warmed speculative feed into the viewed LRU on open.
+        feed = prefetchedFeed;
+        prefetchedFeed = null;
+        feeds.set(key, feed);
+      }
       if (!feed) {
         // Not trimmed here: this runs during a render, and stopping another
         // feed would wake its subscribers mid-render. The next release does it.
@@ -1167,6 +1180,7 @@ export function createSessionFeedPool(
     acquire(feed, pinned) {
       // Most recently shown last. A feed evicted between the render that
       // looked it up and the view that shows it is simply taken back.
+      if (prefetchedFeed === feed) prefetchedFeed = null;
       const other = feeds.get(feed.key);
       if (other && other !== feed) other.stop();
       feeds.delete(feed.key);
@@ -1182,18 +1196,30 @@ export function createSessionFeedPool(
     },
     prefetch(source, id, idleMs = PREFETCH_IDLE_MS) {
       if (limits.idleSockets <= 0) return;
-      const feed = this.feed(source, id);
-      if (feed.watched || feed.running) return;
-      const view = feed.getView();
-      if (view.data !== null && view.connection !== "cached") return;
-      feeds.delete(feed.key);
-      feeds.set(feed.key, feed);
-      feed.prefetch(Math.min(idleMs, limits.idleMs));
-      enforce();
+      const key = `${source}/${id}`;
+      // Already in the viewed LRU: leave its position and idle sockets untouched.
+      if (feeds.has(key)) return;
+      if (prefetchedFeed?.key === key) {
+        if (!prefetchedFeed.watched && !prefetchedFeed.running) {
+          const view = prefetchedFeed.getView();
+          if (view.data === null || view.connection === "cached") {
+            prefetchedFeed.prefetch(Math.min(idleMs, limits.idleMs));
+          }
+        }
+        return;
+      }
+      if (prefetchedFeed) {
+        prefetchedFeed.stop();
+        prefetchedFeed = null;
+      }
+      prefetchedFeed = new SessionFeed(source, id, deps, feedOptions);
+      prefetchedFeed.prefetch(Math.min(idleMs, limits.idleMs));
     },
     held: () => [...feeds.values()],
     dispose() {
       offSwitch?.();
+      prefetchedFeed?.stop();
+      prefetchedFeed = null;
       for (const feed of feeds.values()) feed.stop();
       feeds.clear();
     },

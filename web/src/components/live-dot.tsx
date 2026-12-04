@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from "react";
-import { usePaneVisible } from "@/app/pane-visibility";
+import { usePaneVisible } from "@/lib/pane-visibility";
 import { cn } from "@/lib/cn";
 import { usePrefersReducedMotion } from "@/lib/reduced-motion";
 

@@ -1,6 +1,6 @@
 import { Fragment, useCallback, useRef, useSyncExternalStore, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
-import { usePaneVisible } from "@/app/pane-visibility";
+import { usePaneVisible } from "@/lib/pane-visibility";
 import { formatDuration } from "@/lib/format";
 import { approxTokens, type DraftStore, type Thinking } from "./stream-draft";
 import type { TurnProgress } from "./session-activity";

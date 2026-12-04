@@ -398,6 +398,11 @@ export function ScreensProvider({ children }: { children: React.ReactNode }) {
   // Cache one PaneTreeApi per (screen id, PaneTreeState, updateTree) so editing
   // screen A keeps screen B's API identity intact and avoids re-rendering hidden screens.
   const apiCacheRef = useRef(new Map<string, { state: PaneTreeState; updateTree: typeof updateTree; api: PaneTreeApi }>());
+  useEffect(() => {
+    for (const id of apiCacheRef.current.keys()) {
+      if (!(id in copy.trees)) apiCacheRef.current.delete(id);
+    }
+  }, [copy.trees]);
   const cachedTreeApi = useCallback(
     (id: string, state: PaneTreeState | undefined): PaneTreeApi | null => {
       if (!state) return null;
@@ -459,12 +464,16 @@ export function ScreensProvider({ children }: { children: React.ReactNode }) {
     },
   });
 
+  const createPendingRef = useRef(create.isPending);
+  createPendingRef.current = create.isPending;
+  const createMutate = create.mutate;
+  const removeMutate = remove.mutate;
   const createScreen = useCallback(() => {
-    if (!create.isPending) create.mutate();
-  }, [create]);
+    if (!createPendingRef.current) createMutate();
+  }, [createMutate]);
   const renameScreen = useCallback((id: string, title: string) => engine.writeMetadata(id, { title }), [engine]);
   const setScreenEmoji = useCallback((id: string, emoji: string) => engine.writeMetadata(id, { emoji }), [engine]);
-  const removeScreen = useCallback((id: string) => remove.mutate(id), [remove]);
+  const removeScreen = useCallback((id: string) => removeMutate(id), [removeMutate]);
 
   const screens = list?.screens;
   const value = useMemo<ScreensApi>(
