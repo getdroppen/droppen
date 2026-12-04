@@ -956,7 +956,7 @@ test("useCloudMode and useCopyView keep stable subscriptions and cache per-mirro
   assert.equal(snapshotsB[0], snapshotsB.at(-1), "mirrorB keeps stable CopyView identity even with mirrorA mounted");
 });
 
-/* ── 6. Terminal visibility stays true in background tab (MEDIUM-1) ────────── */
+/* ── 6. Terminal visibility stays true in background tab ───────────────────── */
 
 test("usePaneTreeVisible stays true when browser tab is hidden while usePaneVisible pauses", async (t) => {
   const origDescriptor = Object.getOwnPropertyDescriptor(document, "visibilityState");
@@ -1009,7 +1009,7 @@ test("usePaneTreeVisible stays true when browser tab is hidden while usePaneVisi
   assert.deepEqual(observed, { tree: false, full: false });
 });
 
-/* ── 7. MainOutlet occlusion matcher (LOW-7) ───────────────────────────────── */
+/* ── 7. MainOutlet occlusion matcher ───────────────────────────────────────── */
 
 test("isMainOutletCovered matches screen/app overlays and leaves routed session/machine paths visible", () => {
   assert.equal(isMainOutletCovered("/screens/scr-1"), true);
@@ -1020,7 +1020,7 @@ test("isMainOutletCovered matches screen/app overlays and leaves routed session/
   assert.equal(isMainOutletCovered("/m/dev-1/screens/scr-1"), false);
 });
 
-/* ── 8. feed-persist warmFeedIndex error/timeout vs missing key (MEDIUM-3) ─── */
+/* ── 8. feed-persist warmFeedIndex error/timeout vs missing key ────────────── */
 
 test("warmFeedIndex leaves failed/timed-out IDB reads unknown (null), while missing key (null) records empty miss", async (t) => {
   resetKnownFeedIndexes();
@@ -1284,7 +1284,7 @@ test("ScreensProvider keeps ScreensActionsContext stable across edits, isolates 
   const getsAfterLive = screenGetCount;
 
   // Edit screen A -> screen B keeps the exact same cached treeApi identity, and
-  // ScreensActionsContext keeps the exact same object identity (LOW-1).
+  // ScreensActionsContext keeps the exact same object identity.
   const actionsBeforeEdit = actionRefs.at(-1);
   const screenBApiBeforeEdit = screenBApiRefs.at(-1);
   await React.act(async () => {
@@ -1305,7 +1305,7 @@ test("ScreensProvider keeps ScreensActionsContext stable across edits, isolates 
 
 /* ── 11. BackgroundTaskPanel avoids extra render on initial visible mount ──── */
 
-test("BackgroundTaskPanel renders once on initial visible mount and refreshes once when resuming from hidden (LOW-4)", async (t) => {
+test("BackgroundTaskPanel renders once on initial visible mount and refreshes once when resuming from hidden", async (t) => {
   let renders = 0;
   let setVis!: (v: boolean) => void;
   const panel = {
@@ -1362,4 +1362,139 @@ test("BackgroundTaskPanel renders once on initial visible mount and refreshes on
     await flush();
   });
   assert.ok(renders > rendersWhileHidden, "resuming from hidden refreshes elapsed timer");
+});
+
+/* ── 12. Shared useTicker clock + hidden-pane / background-tab pause ───────── */
+
+test("useTicker preserves shared-clock semantics alongside hidden-screen and background-tab timer pausing", async (t) => {
+  const scheduled = new Map<number, { fn: () => void; ms: number }>();
+  let nextId = 1;
+  const origSet = globalThis.setInterval;
+  const origClear = globalThis.clearInterval;
+  const origNow = Date.now;
+  let fakeNow = 1_750_000_000_000;
+  Date.now = () => fakeNow;
+  globalThis.setInterval = ((fn: () => void, ms?: number) => {
+    const id = nextId++;
+    scheduled.set(id, { fn, ms: ms ?? 0 });
+    return id as unknown as ReturnType<typeof setInterval>;
+  }) as typeof setInterval;
+  globalThis.clearInterval = ((id: ReturnType<typeof setInterval>) => {
+    scheduled.delete(id as unknown as number);
+  }) as typeof clearInterval;
+
+  const origVis = Object.getOwnPropertyDescriptor(document, "visibilityState");
+  let visState: DocumentVisibilityState = "visible";
+  Object.defineProperty(document, "visibilityState", { configurable: true, get: () => visState });
+
+  t.after(() => {
+    Date.now = origNow;
+    globalThis.setInterval = origSet;
+    globalThis.clearInterval = origClear;
+    if (origVis) Object.defineProperty(document, "visibilityState", origVis);
+  });
+
+  const renders = { a: 0, b: 0 };
+  function ClockProbe({ id, ms, active }: { id: "a" | "b"; ms: number; active: boolean }) {
+    const now = useTicker(ms, active);
+    renders[id] += 1;
+    return <span data-probe={id}>{now}</span>;
+  }
+
+  let setState!: (next: { visA: boolean; visB: boolean; actA: boolean; actB: boolean; msA: number }) => void;
+  function Harness() {
+    const [s, _set] = React.useState({ visA: true, visB: true, actA: true, actB: true, msA: 1_000 });
+    setState = _set;
+    return (
+      <>
+        <PaneVisibilityProvider visible={s.visA}>
+          <ClockProbe id="a" ms={s.msA} active={s.actA} />
+        </PaneVisibilityProvider>
+        <PaneVisibilityProvider visible={s.visB}>
+          <ClockProbe id="b" ms={1_000} active={s.actB} />
+        </PaneVisibilityProvider>
+      </>
+    );
+  }
+
+  const host = container.appendChild(document.createElement("div"));
+  const root = createRoot(host);
+  t.after(async () => {
+    await React.act(async () => root.unmount());
+    host.remove();
+  });
+
+  const read = (id: "a" | "b") => Number(host.querySelector(`[data-probe="${id}"]`)?.textContent);
+
+  // 1. Two visible consumers share 1 setInterval in lockstep.
+  await React.act(async () => root.render(<Harness />));
+  assert.equal(scheduled.size, 1, "two visible consumers share one interval");
+  assert.equal(read("a"), 1_750_000_000_000);
+  assert.equal(read("b"), 1_750_000_000_000);
+
+  fakeNow += 3_000;
+  await React.act(async () => {
+    [...scheduled.values()][0]!.fn();
+  });
+  assert.equal(read("a"), 1_750_000_003_000);
+  assert.equal(read("b"), 1_750_000_003_000);
+
+  // 2. Hide screen B: shared timer stays alive for A, B freezes at last tick and skips ticks.
+  await React.act(async () => setState({ visA: true, visB: false, actA: true, actB: true, msA: 1_000 }));
+  assert.equal(scheduled.size, 1, "shared interval stays active while screen A is still visible");
+  const bRendersWhileHidden = renders.b;
+  fakeNow += 4_000;
+  await React.act(async () => {
+    [...scheduled.values()][0]!.fn();
+  });
+  assert.equal(read("a"), 1_750_000_007_000, "visible screen A keeps advancing");
+  assert.equal(read("b"), 1_750_000_003_000, "hidden screen B freezes at its last observed tick");
+  assert.equal(renders.b, bRendersWhileHidden, "hidden screen B skips renders on ticks");
+
+  // 3. Hide screen A as well -> 0 timers while all keep-alive screens are hidden.
+  await React.act(async () => setState({ visA: false, visB: false, actA: true, actB: true, msA: 1_000 }));
+  assert.equal(scheduled.size, 0, "hiding the last visible screen clears the shared interval");
+  assert.equal(read("a"), 1_750_000_007_000, "screen A freezes at its last observed tick (not mount time)");
+
+  // 4. Advance clock while hidden, resume screen B -> snaps to fresh Date.now(); resume A -> shares 1 timer.
+  fakeNow += 10_000;
+  await React.act(async () => setState({ visA: false, visB: true, actA: true, actB: true, msA: 1_000 }));
+  assert.equal(scheduled.size, 1, "resuming screen B recreates a single shared interval");
+  assert.equal(read("b"), 1_750_000_017_000, "resumed screen B snaps immediately to fresh Date.now()");
+
+  await React.act(async () => setState({ visA: true, visB: true, actA: true, actB: true, msA: 1_000 }));
+  assert.equal(scheduled.size, 1, "resuming screen A joins the existing shared interval");
+  assert.equal(read("a"), 1_750_000_017_000, "resumed screen A reads lockstep timestamp");
+
+  // 5. Backgrounding the browser tab pauses the shared interval (0 timers) and freezes values;
+  // returning to foreground refreshes immediately to fresh Date.now().
+  visState = "hidden";
+  await React.act(async () => {
+    document.dispatchEvent(new window.Event("visibilitychange"));
+  });
+  assert.equal(scheduled.size, 0, "background browser tab clears shared intervals");
+  assert.equal(read("a"), 1_750_000_017_000, "background tab preserves last tick");
+
+  fakeNow += 15_000;
+  visState = "visible";
+  await React.act(async () => {
+    document.dispatchEvent(new window.Event("visibilitychange"));
+  });
+  assert.equal(scheduled.size, 1, "foreground return restores one shared interval");
+  assert.equal(read("a"), 1_750_000_032_000, "foreground return refreshes immediately");
+  assert.equal(read("b"), 1_750_000_032_000, "both consumers catch up in lockstep on foreground return");
+
+  // 6. Deactivating (active=false) freezes on last tick and clears interval when all inactive.
+  await React.act(async () => setState({ visA: true, visB: true, actA: false, actB: false, msA: 1_000 }));
+  assert.equal(scheduled.size, 0, "deactivating all consumers clears the shared interval");
+  assert.equal(read("a"), 1_750_000_032_000, "inactive consumer stays frozen at last tick");
+
+  // 7. Invalid intervals (0, negative, NaN) cache safely even when Date.now() advances per call and create 0 timers.
+  Date.now = () => ++fakeNow;
+  for (const bad of [0, -100, Number.NaN]) {
+    const before = renders.a;
+    await React.act(async () => setState({ visA: true, visB: false, actA: true, actB: false, msA: bad }));
+    assert.equal(renders.a - before, 1, `invalid interval ${String(bad)} renders once stably without loop`);
+    assert.equal(scheduled.size, 0, `invalid interval ${String(bad)} creates 0 timers`);
+  }
 });
