@@ -14,8 +14,8 @@ use serde::{Deserialize, Serialize};
 
 use droppen_base::env_block::{parse_env_block, EnvVar};
 use droppen_base::process_env::{
-    AGENTS_CONFIG_ENV, AGENTS_TOKEN_ENV, AGENTS_URL_ENV, DESKTOP_APP_ENV, NOTIFY_TOKEN_ENV, NOTIFY_URL_ENV,
-    SHELL_READ_ENV,
+    AGENTS_CONFIG_ENV, AGENTS_TOKEN_ENV, AGENTS_URL_ENV, DESKTOP_APP_ENV, MCP_TOKEN_ENV, MCP_URL_ENV,
+    NOTIFY_TOKEN_ENV, NOTIFY_URL_ENV, SHELL_READ_ENV,
 };
 use droppen_base::time::iso8601;
 use droppen_http::openapi_ext::{double_option, Optional};
@@ -91,6 +91,8 @@ const DENIED_MCP_ENV_KEYS: &[&str] = &[
     AGENTS_URL_ENV,
     AGENTS_TOKEN_ENV,
     AGENTS_CONFIG_ENV,
+    MCP_URL_ENV,
+    MCP_TOKEN_ENV,
     droppen_base::program::RUN_AS_ENV,
 ];
 

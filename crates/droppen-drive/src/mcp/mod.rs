@@ -10,6 +10,11 @@
 //! [`droppen_provider::ExtraSecrets`] port so values are scrubbed before
 //! reaching errors, stderr tails, transcripts, or check diagnostics.
 //!
+//! Runtime HTTP access uses the loopback proxy (`/api/mcp-proxy/{id}`) backed
+//! by stateless `rhm1` capability tokens ([`token`]) and the hidden
+//! `droppen mcp-bridge` stdio bridge ([`bridge`]), keeping real upstream
+//! credentials strictly inside the server process.
+//!
 //! # Redaction Boundaries
 //!
 //! Exact-value redaction scrubs configured header values, stdio env values, and
@@ -34,24 +39,59 @@
 //!   it read; a row this binary cannot parse still contributes its header,
 //!   env and URL query values, and is refused (`409`) rather than overwritten.
 
+pub mod bridge;
 pub mod check;
+pub mod proxy;
 pub mod routes;
 pub mod store;
+pub mod token;
 
-use std::collections::HashSet;
-use std::sync::{Arc, Mutex};
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, Mutex, RwLock};
 
+use droppen_base::time::now_ms;
 use droppen_instance::paths::Paths;
 use droppen_provider::ExtraSecrets;
+use droppen_sessions::attention::seen::key_of;
+use droppen_sessions::Source;
 
+pub use proxy::{
+    MAX_PROXY_ERROR_BYTES, MAX_PROXY_REQUEST_BYTES, MAX_PROXY_RESPONSE_BYTES, PROXY_CONNECT_TIMEOUT,
+    PROXY_DELETE_TIMEOUT_SECS, PROXY_SSE_MAX_DURATION, PROXY_SSE_MIN_IDLE_TIMEOUT,
+};
 pub use routes::McpState;
 pub use store::{
     HttpHeader, McpHeaderInput, McpServer, McpServerCheck, McpServerCheckState, McpServerInfo, McpServerList,
     McpServerStore, McpServerUpdate, McpTransport, StoreError,
 };
+pub use token::{
+    caller as proxy_caller, is_mcp_proxy_request, mint_token as mint_proxy_token,
+    mint_token_with_secret as mint_proxy_token_with_secret,
+    mint_token_with_secret_at as mint_proxy_token_with_secret_at,
+    verify_token_with_secret as verify_proxy_token_with_secret,
+    verify_token_with_secret_at as verify_proxy_token_with_secret_at, McpProxyCaller, DEFAULT_TOKEN_TTL,
+    MAX_TOKEN_TTL, MCP_PROXY_PATH,
+};
 
-/// Service handle for this instance's extra MCP server configuration and
-/// connectivity checks.
+/// In-memory revocation watermarks (Unix milliseconds) for `rhm1` proxy tokens.
+#[derive(Default)]
+struct Revocations {
+    last_mark: u64,
+    by_server: HashMap<String, u64>,
+    by_session: HashMap<String, u64>,
+}
+
+impl Revocations {
+    fn next_mark(&mut self) -> u64 {
+        let now = u64::try_from(now_ms()).unwrap_or(0);
+        let mark = now.max(self.last_mark.saturating_add(1));
+        self.last_mark = mark;
+        mark
+    }
+}
+
+/// Service handle for this instance's extra MCP server configuration,
+/// connectivity checks, and loopback HTTP proxy.
 pub struct McpServers {
     paths: Arc<Paths>,
     /// For the connectivity checks of servers away from this computer: the
@@ -63,6 +103,8 @@ pub struct McpServers {
     /// Last successfully loaded secret set so transient DB read/parse errors
     /// never silently disable exact-value redaction.
     last_known_secrets: Mutex<Vec<String>>,
+    proxy_http: reqwest::Client,
+    revocations: RwLock<Revocations>,
 }
 
 /// Whether `url` names this computer by its host as written: an IPv4 address
@@ -105,11 +147,18 @@ impl McpServers {
             .ok()
             .map(|(secrets, _)| secrets)
             .unwrap_or_default();
+        let proxy_http = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .connect_timeout(PROXY_CONNECT_TIMEOUT)
+            .build()
+            .expect("HTTP client for MCP proxy");
         Self {
             paths,
             http,
             http_local,
             last_known_secrets: Mutex::new(initial),
+            proxy_http,
+            revocations: RwLock::new(Revocations::default()),
         }
     }
 
@@ -160,6 +209,50 @@ impl McpServers {
                 cache.clone()
             }
         }
+    }
+
+    /// Outbound HTTP client used by `/api/mcp-proxy/{id}` (redirects disabled,
+    /// bounded connect timeout, no global total timeout so SSE streams work).
+    pub(crate) fn proxy_http(&self) -> &reqwest::Client {
+        &self.proxy_http
+    }
+
+    /// Revoke all `rhm1` tokens issued on or before now for `server_id`.
+    ///
+    /// Called automatically when a server is deleted so re-creating the same
+    /// slug never resurrects pre-deletion tokens.
+    pub fn revoke_server(&self, server_id: &str) {
+        if let Ok(mut guard) = self.revocations.write() {
+            let mark = guard.next_mark();
+            guard.by_server.insert(server_id.to_string(), mark);
+        }
+    }
+
+    /// Revoke all `rhm1` tokens issued on or before now for `(source, session_id)`.
+    pub fn revoke_session(&self, source: Source, session_id: &str) {
+        if let Ok(mut guard) = self.revocations.write() {
+            let mark = guard.next_mark();
+            guard.by_session.insert(key_of(source, session_id), mark);
+        }
+    }
+
+    /// Whether `caller`'s token was issued at or before an active server or
+    /// session revocation watermark.
+    pub fn is_revoked(&self, caller: &McpProxyCaller) -> bool {
+        let Ok(guard) = self.revocations.read() else {
+            return false;
+        };
+        if let Some(&mark) = guard.by_server.get(caller.server_id()) {
+            if caller.iat_ms() <= mark {
+                return true;
+            }
+        }
+        if let Some(&mark) = guard.by_session.get(&caller.session_key()) {
+            if caller.iat_ms() <= mark {
+                return true;
+            }
+        }
+        false
     }
 }
 

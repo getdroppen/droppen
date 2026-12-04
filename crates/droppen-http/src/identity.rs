@@ -67,3 +67,25 @@ impl AgentsGrant {
         self.0.downcast_ref()
     }
 }
+
+/// What the loopback MCP proxy capability (`rhm1`) proved about a request,
+/// carried from `droppen_auth::guard` to `/api/mcp-proxy/{id}` handlers in the
+/// request extensions.
+///
+/// Distinct from [`AuthIdentity`], [`NotifyGrant`], and [`AgentsGrant`] so an
+/// MCP proxy token can never satisfy a user login check, a notification check,
+/// or an agent-bus check.
+#[derive(Clone)]
+pub struct McpProxyGrant(Arc<dyn Any + Send + Sync>);
+
+impl McpProxyGrant {
+    /// A grant holding what the MCP proxy capability proved.
+    pub fn new<T: Any + Send + Sync>(proof: T) -> Self {
+        Self(Arc::new(proof))
+    }
+
+    /// What the grant holds, if it is a `T`.
+    pub fn get<T: Any>(&self) -> Option<&T> {
+        self.0.downcast_ref()
+    }
+}
