@@ -576,17 +576,12 @@ for raw in sys.stdin:
 /// gets the same bridge as for any other, the command runs here with its
 /// stored variable, and the variable never reaches the agent. Archiving the
 /// session ends the process.
-#[tokio::test]
-async fn a_stdio_server_runs_here_and_its_credential_never_reaches_the_agent() {
-    let home = tempfile::tempdir().expect("tempdir");
-    let program = install_fake(home.path());
-    let work = workdir(home.path(), "work");
-    let scripts = workdir(home.path(), "scripts");
+/// [`STDIO_SERVER`], installed in `scripts` and configured as
+/// `example-local` with the credential.
+async fn add_stdio_server(server: &TestServer, scripts: &Path) {
     let script = scripts.join("example-stdio.py");
     std::fs::write(&script, STDIO_SERVER).expect("script");
     std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).expect("chmod");
-    let server = TestServer::start_at(home.path(), None).await;
-    configure(&server, "fake", &program, "").await;
     let (status, body) = server
         .json(
             "PUT",
@@ -595,6 +590,31 @@ async fn a_stdio_server_runs_here_and_its_credential_never_reaches_the_agent() {
         )
         .await;
     assert_eq!(status, 200, "{body}");
+}
+
+/// The pids [`STDIO_SERVER`]s in `scripts` wrote down.
+fn stdio_pids(scripts: &Path) -> Vec<i32> {
+    std::fs::read_to_string(scripts.join("stdio-server.pid"))
+        .expect("it ran")
+        .lines()
+        .map(|pid| pid.parse().expect("pid"))
+        .collect()
+}
+
+fn pid_alive(pid: i32) -> bool {
+    // SAFETY: signal 0 only asks whether a pid this test's server wrote down exists.
+    unsafe { libc::kill(pid, 0) == 0 }
+}
+
+#[tokio::test]
+async fn a_stdio_server_runs_here_and_its_credential_never_reaches_the_agent() {
+    let home = tempfile::tempdir().expect("tempdir");
+    let program = install_fake(home.path());
+    let work = workdir(home.path(), "work");
+    let scripts = workdir(home.path(), "scripts");
+    let server = TestServer::start_at(home.path(), None).await;
+    configure(&server, "fake", &program, "").await;
+    add_stdio_server(&server, &scripts).await;
 
     let id = start(&server, "fake", &work, "call mcp example-local recall").await;
     let detail = wait_for(&server, &id, "the turn", finished).await;
@@ -614,23 +634,37 @@ async fn a_stdio_server_runs_here_and_its_credential_never_reaches_the_agent() {
     assert_eq!(files_containing(&work, SECRET), Vec::<PathBuf>::new(), "nothing the agent sees holds it");
 
     // It ran as a process of this server's, and archiving the session ends it.
-    let pids: Vec<i32> = std::fs::read_to_string(scripts.join("stdio-server.pid"))
-        .expect("it ran")
-        .lines()
-        .map(|pid| pid.parse().expect("pid"))
-        .collect();
+    let pids = stdio_pids(&scripts);
     let (status, body) = server.json("POST", &format!("/api/sessions/acp/{id}/archive"), &json!({})).await;
     assert_eq!(status, 200, "{body}");
     let deadline = std::time::Instant::now() + Duration::from_secs(20);
-    let alive = |pid: i32| {
-        // SAFETY: signal 0 only asks whether the pid this test's server wrote down exists.
-        unsafe { libc::kill(pid, 0) == 0 }
-    };
-    while pids.iter().any(|&pid| alive(pid)) && std::time::Instant::now() < deadline {
+    while pids.iter().any(|&pid| pid_alive(pid)) && std::time::Instant::now() < deadline {
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
-    assert!(pids.iter().all(|&pid| !alive(pid)), "its processes end with the session");
+    assert!(pids.iter().all(|&pid| !pid_alive(pid)), "its processes end with the session");
     server.stop().await;
+}
+
+/// r1 M3: Droppen stopping, as on `SIGTERM`, stops the processes it runs
+/// for its stdio servers. Unlike a terminal's shim or an app, which the next
+/// start adopts, nothing would: their clients were this server's.
+#[tokio::test]
+async fn droppen_stopping_stops_the_processes_of_its_stdio_servers() {
+    let home = tempfile::tempdir().expect("tempdir");
+    let program = install_fake(home.path());
+    let work = workdir(home.path(), "work");
+    let scripts = workdir(home.path(), "scripts");
+    let mut server = TestServer::start_at(home.path(), None).await;
+    configure(&server, "fake", &program, "").await;
+    add_stdio_server(&server, &scripts).await;
+    let id = start(&server, "fake", &work, "call mcp example-local recall").await;
+    wait_for(&server, &id, "the turn", finished).await;
+    let pids = stdio_pids(&scripts);
+    assert!(pids.iter().all(|&pid| pid_alive(pid)), "running while its session is");
+
+    let task = server.shutdown_like_sigterm().expect("the server task");
+    assert!(pids.iter().all(|&pid| !pid_alive(pid)), "stopped with Droppen");
+    let _ = tokio::time::timeout(Duration::from_secs(5), task).await;
 }
 
 /// Everything Droppen logs, at every level, as `target: field=value …` lines.

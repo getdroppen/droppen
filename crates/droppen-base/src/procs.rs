@@ -453,6 +453,118 @@ pub async fn stop_group(pid: u32, grace: Duration) {
     }
 }
 
+/// [`stop_group`] for a group whose leader is the caller's own child: `reap`
+/// is called between looks, so the leader, once it exited and the caller
+/// reaped it, stops counting as a member still there.
+pub async fn stop_group_reaping(pid: u32, grace: Duration, mut reap: impl FnMut()) {
+    reap();
+    if !group_alive(pid) {
+        return;
+    }
+    signal_group(pid, libc::SIGTERM);
+    let deadline = tokio::time::Instant::now() + grace;
+    loop {
+        reap();
+        if !group_alive(pid) || tokio::time::Instant::now() >= deadline {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    if group_alive(pid) {
+        signal_group(pid, libc::SIGKILL);
+    }
+}
+
+/// Stop several process groups at once, the caller's thread blocked
+/// meanwhile: `SIGTERM` to every one, up to `grace` for all their members to
+/// go, then `SIGKILL` to what is left, and up to [`KILLED_WAIT`] more for it
+/// to be gone. For a server on its way out, which must leave nothing of them
+/// behind and has no runtime left to wait on; `reap` is called between
+/// looks, as for [`stop_group_reaping`].
+pub fn stop_groups_now(pids: &[u32], grace: Duration, mut reap: impl FnMut()) {
+    let mut left: Vec<u32> = pids.iter().copied().filter(|&pid| group_alive(pid)).collect();
+    let mut wait = |left: &mut Vec<u32>, deadline: std::time::Instant| {
+        while !left.is_empty() && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+            reap();
+            left.retain(|&pid| group_alive(pid));
+        }
+    };
+    for &pid in &left {
+        signal_group(pid, libc::SIGTERM);
+    }
+    wait(&mut left, std::time::Instant::now() + grace);
+    for &pid in &left {
+        signal_group(pid, libc::SIGKILL);
+    }
+    wait(&mut left, std::time::Instant::now() + KILLED_WAIT);
+}
+
+/// How long a group sent `SIGKILL` is waited for, its members to be reaped.
+const KILLED_WAIT: Duration = Duration::from_secs(1);
+
+/// What a child is to run between fork and exec (`pre_exec`) to be killed
+/// (`SIGKILL`) when this process dies: `PR_SET_PDEATHSIG`, and an end of its
+/// own if this process died before the child could ask. The signal follows
+/// the *thread* that started the child, so a child is to be started from one
+/// that lives as long as the process (a runtime's worker, not a blocking
+/// thread that exits once idle). It reaches the child only, not what the
+/// child starts.
+#[cfg(target_os = "linux")]
+pub fn die_with_parent() -> impl FnMut() -> std::io::Result<()> + Send + Sync + 'static {
+    // SAFETY: `getpid` has no preconditions.
+    let parent = unsafe { libc::getpid() };
+    move || {
+        // SAFETY: `prctl` and `getppid` are async-signal-safe, as a
+        // `pre_exec` closure must be.
+        unsafe {
+            if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) == -1 {
+                return Err(std::io::Error::last_os_error());
+            }
+            if libc::getppid() != parent {
+                return Err(std::io::Error::from_raw_os_error(libc::ESRCH));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// An opaque token for this boot of the machine, or `None` if it cannot be
+/// read: a record that names a process group of an earlier boot names
+/// nothing of this one.
+#[cfg(target_os = "linux")]
+pub fn boot_token() -> Option<String> {
+    let id = std::fs::read_to_string("/proc/sys/kernel/random/boot_id").ok()?;
+    Some(id.trim().to_string()).filter(|id| !id.is_empty())
+}
+
+/// An opaque token for this boot of the machine: when it booted
+/// (`kern.boottime`), or `None` if that cannot be read.
+#[cfg(target_os = "macos")]
+pub fn boot_token() -> Option<String> {
+    // SAFETY: a zeroed `timeval` is a valid value of it.
+    let mut booted: libc::timeval = unsafe { std::mem::zeroed() };
+    let mut size = std::mem::size_of::<libc::timeval>();
+    // SAFETY: `sysctlbyname` writes at most `size` bytes into `booted`, which
+    // is that big, and reads the NUL-terminated name.
+    let rc = unsafe {
+        libc::sysctlbyname(
+            b"kern.boottime\0".as_ptr().cast(),
+            (&mut booted as *mut libc::timeval).cast(),
+            &mut size,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    (rc == 0 && booted.tv_sec > 0).then(|| format!("{}.{:06}", booted.tv_sec, booted.tv_usec))
+}
+
+/// An opaque token for this boot of the machine: never known here.
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+pub fn boot_token() -> Option<String> {
+    None
+}
+
 /// Ask a process group to stop, and insist if it does not.
 ///
 /// `code-server` handles `SIGTERM` and takes a moment over it — it has a

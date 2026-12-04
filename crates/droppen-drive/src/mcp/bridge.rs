@@ -86,10 +86,15 @@ const REQUEST_IDLE_TIMEOUT: Duration = Duration::from_secs(315);
 /// How long an `initialize` waits for its answer: an agent starts its MCP
 /// servers while it opens a session, and one hanging upstream must not keep
 /// the session from opening. Long enough for a hosted command fetched on its
-/// first run (`npx`, `uvx`), well inside an agent's two minutes to start.
+/// first run (`npx`, `uvx`), well inside an agent's two minutes to start, and
+/// past the proxy's own wait for one ([`super::host::STDIO_START_TIMEOUT`]),
+/// so its answer is what the bridge hears.
 const INITIALIZE_TIMEOUT: Duration = Duration::from_secs(90);
-/// Best-effort timeout for `DELETE` session teardown on `stdin` EOF.
-const DELETE_SESSION_TIMEOUT: Duration = Duration::from_secs(2);
+/// Best-effort timeout for `DELETE` session teardown on `stdin` EOF: past a
+/// hosted process's grace between `SIGTERM` and `SIGKILL`
+/// ([`super::host::STOP_GRACE`]), so its stop is usually seen done. It is
+/// done either way: the proxy stops it on a task of its own.
+const DELETE_SESSION_TIMEOUT: Duration = Duration::from_secs(5);
 /// Maximum error detail bytes included in synthesized JSON-RPC errors.
 const MAX_ERROR_DETAIL_BYTES: usize = 512;
 /// The wait after a first failed session recovery; it doubles per failure.
@@ -894,6 +899,16 @@ mod tests {
     use gotcha::axum::response::Response;
     use gotcha::axum::routing::any;
     use gotcha::axum::Router;
+
+    /// r1 M2, L4 of the hosted servers: the bridge waits past a hosted
+    /// process's grace when it closes its session, and past the proxy's own
+    /// wait for a hosted process to start, so the proxy's answer is the one
+    /// it hears.
+    #[test]
+    fn the_bridge_waits_past_what_the_proxy_waits_for_a_hosted_process() {
+        assert!(DELETE_SESSION_TIMEOUT >= super::super::host::STOP_GRACE + Duration::from_secs(2));
+        assert!(INITIALIZE_TIMEOUT >= super::super::host::STDIO_START_TIMEOUT + Duration::from_secs(5));
+    }
 
     #[derive(Clone, Default)]
     struct SharedBuf(Arc<Mutex<Vec<u8>>>);
