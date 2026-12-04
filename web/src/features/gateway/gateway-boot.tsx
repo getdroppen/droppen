@@ -18,11 +18,10 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { cloudKey, cloudStatusQuery } from "@/features/link/link-flow";
+import { stopGatewayShell } from "@/features/machines/shells";
 import { currentUser } from "@/lib/auth";
-import { GatewayLink } from "@/lib/gateway/link";
 import { LOCAL } from "@/lib/machines/key";
 import { apiFor, transportFor } from "@/lib/machines/registry";
-import { stopGatewayShell } from "@/features/machines/shells";
 
 /** How often the page looks again at whether it should show other devices. */
 export const RECHECK_MS = 60_000;
@@ -33,8 +32,9 @@ export function showsOtherDevices(status: { seesOtherDevices?: boolean; aggregat
 }
 
 /**
- * The shell and the copies it reads: a chunk of their own, fetched only by a
- * page that shows other devices.
+ * The gateway link, shell and the copies it reads: a chunk of their own,
+ * fetched only by a page that shows other devices so `GatewayLink` and
+ * `connection-log.ts` stay out of the local app's boot.
  */
 const loadGatewayShell = () => import("./gateway-shell");
 
@@ -43,7 +43,13 @@ const loadGatewayShell = () => import("./gateway-shell");
  * before it is fetched again when it did not come (tests); the page uses its
  * own and {@link RECHECK_MS}.
  */
-export function GatewayBoot({ loadShell = loadGatewayShell, retryMs = RECHECK_MS }: { loadShell?: () => Promise<Pick<typeof import("./gateway-shell"), "startGatewayShell">>; retryMs?: number } = {}) {
+export function GatewayBoot({
+  loadShell = loadGatewayShell,
+  retryMs = RECHECK_MS,
+}: {
+  loadShell?: () => Promise<Pick<typeof import("./gateway-shell"), "bootGatewayShell">>;
+  retryMs?: number;
+} = {}) {
   const queryClient = useQueryClient();
   const { data } = useQuery({
     ...cloudStatusQuery(LOCAL, apiFor(LOCAL)),
@@ -61,22 +67,24 @@ export function GatewayBoot({ loadShell = loadGatewayShell, retryMs = RECHECK_MS
     }
     const lookAgain = () => void queryClient.invalidateQueries({ queryKey: cloudKey(LOCAL) });
     const local = transportFor(LOCAL);
-    const link = new GatewayLink({
-      socketUrl: () => local.socketUrl("/api/agg/ws"),
-      openSocket: (url) => local.openSocket(url),
-      onTrouble: lookAgain,
-    });
     let gone = false;
     let again: ReturnType<typeof setTimeout> | undefined;
-    const offBye = link.onBye(() => {
-      stopGatewayShell();
-      void queryClient.refetchQueries({ queryKey: cloudKey(LOCAL) }).finally(() => {
-        if (!gone) setRound((n) => n + 1);
-      });
-    });
+    let stopBoot: (() => void) | undefined;
     void loadShell().then(
-      ({ startGatewayShell }) => {
-        if (!gone) startGatewayShell(link, { user: currentUser() ?? null });
+      ({ bootGatewayShell }) => {
+        if (gone) return;
+        stopBoot = bootGatewayShell({
+          socketUrl: () => local.socketUrl("/api/agg/ws"),
+          openSocket: (url) => local.openSocket(url),
+          onTrouble: lookAgain,
+          onBye: () => {
+            stopGatewayShell();
+            void queryClient.refetchQueries({ queryKey: cloudKey(LOCAL) }).finally(() => {
+              if (!gone) setRound((n) => n + 1);
+            });
+          },
+          user: currentUser() ?? null,
+        });
       },
       () => {
         // The chunk did not come (the link dropped, or the server moved to
@@ -87,7 +95,7 @@ export function GatewayBoot({ loadShell = loadGatewayShell, retryMs = RECHECK_MS
     return () => {
       gone = true;
       clearTimeout(again);
-      offBye();
+      stopBoot?.();
       stopGatewayShell();
     };
   }, [show, round, queryClient, loadShell, retryMs]);

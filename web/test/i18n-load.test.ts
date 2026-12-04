@@ -239,3 +239,125 @@ test("no module the page boots with imports a translation table: each language c
   assert.equal(resolve("features/x/y.tsx", "../../i18n/ja"), "i18n/ja.ts");
   assert.equal(resolve("main.tsx", "./i18n"), "i18n/index.ts");
 });
+
+test("on-demand feature bundles load only when requested and follow runtime language switches", async (t) => {
+  const i18n = await fresh("en");
+  const baseZh = chunk({ settings: "设置" });
+  const baseJa = chunk({ settings: "設定" });
+  const cloudZh = chunk({ "my devices": "我的设备" });
+  const cloudJa = chunk({ "my devices": "マイデバイス" });
+  const welcomeZh = chunk({ "Get started with Droppen": "开始使用 Droppen" });
+  const loader = languageLoader<"cloud" | "welcome">(
+    i18n,
+    { "zh-CN": baseZh.load, ja: baseJa.load },
+    {
+      cloud: { "zh-CN": cloudZh.load, ja: cloudJa.load },
+      welcome: { "zh-CN": welcomeZh.load },
+    },
+  );
+
+  // Local boot in zh-CN fetches only base lang-zh-CN, never cloud or welcome.
+  const boot = loader.show("zh-CN");
+  baseZh.release();
+  await boot;
+  assert.equal(i18n.language, "zh-CN");
+  assert.equal(i18n.t("settings"), "设置");
+  assert.equal(cloudZh.asked.count + welcomeZh.asked.count, 0);
+
+  // Loading an on-demand bundle while already in zh-CN emits languageChanged so mounted components repaint.
+  const changes: string[] = [];
+  i18n.on("languageChanged", (lng) => void changes.push(lng));
+  const loadingCloud = loader.loadBundle("cloud");
+  assert.equal(cloudZh.asked.count, 1);
+  cloudZh.release();
+  assert.equal(await loadingCloud, true);
+  assert.equal(i18n.t("my devices"), "我的设备");
+  assert.deepEqual(changes, ["zh-CN"]);
+
+  // Runtime switch to ja automatically loads active bundle ("cloud") for ja before switching.
+  const switching = loader.show("ja");
+  assert.equal(baseJa.asked.count, 1);
+  assert.equal(cloudJa.asked.count, 1);
+  baseJa.release();
+  await tick();
+  assert.equal(i18n.language, "zh-CN", "waits for active cloud bundle too");
+  cloudJa.release();
+  await switching;
+  assert.equal(i18n.language, "ja");
+  assert.equal(i18n.t("settings"), "設定");
+  assert.equal(i18n.t("my devices"), "マイデバイス");
+
+  // Failed feature bundle load logs and retries cleanly on the next call.
+  t.mock.method(console, "error", () => undefined);
+  await loader.show("zh-CN");
+  const firstFail = loader.loadBundle("welcome");
+  welcomeZh.fail(new Error("offline"));
+  assert.equal(await firstFail, false);
+  const retry = loader.loadBundle("welcome");
+  assert.equal(welcomeZh.asked.count, 2);
+  welcomeZh.release();
+  assert.equal(await retry, true);
+  assert.equal(i18n.t("Get started with Droppen"), "开始使用 Droppen");
+});
+
+test("show() never switches to a half-translated language when an active bundle fails, and retryPending() recovers once online", async (t) => {
+  t.mock.method(console, "error", () => undefined);
+  const i18n = await fresh("en");
+  const baseZh = chunk({ settings: "设置" });
+  const baseJa = chunk({ settings: "設定" });
+  const cloudZh = chunk({ "my devices": "我的设备" });
+  const cloudJa = chunk({ "my devices": "マイデバイス" });
+  const welcomeZh = chunk({ "Get started with Droppen": "开始使用 Droppen" });
+  const welcomeJa = chunk({ "Get started with Droppen": "Droppen を始める" });
+  const loader = languageLoader<"cloud" | "welcome">(
+    i18n,
+    { "zh-CN": baseZh.load, ja: baseJa.load },
+    {
+      cloud: { "zh-CN": cloudZh.load, ja: cloudJa.load },
+      welcome: { "zh-CN": welcomeZh.load, ja: welcomeJa.load },
+    },
+  );
+
+  // Explicit lang preload (like hovering /welcome) does NOT register welcome as active.
+  const pre = loader.loadBundle("welcome", "zh-CN");
+  welcomeZh.release();
+  assert.equal(await pre, true);
+
+  // Boot in zh-CN + activate cloud bundle.
+  const boot = loader.show("zh-CN");
+  baseZh.release();
+  await boot;
+  const cloudInit = loader.loadBundle("cloud");
+  cloudZh.release();
+  await cloudInit;
+  assert.equal(i18n.language, "zh-CN");
+
+  // Switch to ja: baseJa succeeds, active cloudJa fails -> must stay in zh-CN (never half-translated),
+  // and welcomeJa was NOT requested because welcome was only preloaded with explicit lang.
+  const switching = loader.show("ja");
+  baseJa.release();
+  cloudJa.fail(new Error("offline"));
+  await switching;
+  assert.equal(welcomeJa.asked.count, 0, "hover-preloaded welcome bundle was not registered active");
+  assert.equal(i18n.language, "zh-CN", "stays in zh-CN when active cloud bundle failed");
+
+  // Connectivity returns -> retryPending() retries the failed language switch and completes into ja.
+  const recovering = loader.retryPending();
+  cloudJa.release();
+  await recovering;
+  assert.equal(i18n.language, "ja");
+  assert.equal(i18n.t("settings"), "設定");
+  assert.equal(i18n.t("my devices"), "マイデバイス");
+
+  // Also: an active bundle that failed while already on ja recovers via retryPending() and emits languageChanged.
+  const changes: string[] = [];
+  i18n.on("languageChanged", (lng) => void changes.push(lng));
+  const failWelcome = loader.loadBundle("welcome");
+  welcomeJa.fail(new Error("offline"));
+  assert.equal(await failWelcome, false);
+  const recoverBundle = loader.retryPending();
+  welcomeJa.release();
+  await recoverBundle;
+  assert.equal(i18n.t("Get started with Droppen"), "Droppen を始める");
+  assert.deepEqual(changes, ["ja"], "emitted languageChanged after failed active bundle recovered");
+});

@@ -26,7 +26,7 @@ import { mq } from "@/lib/machines/query";
 import { apiFor, isOpen } from "@/lib/machines/registry";
 import { activatePlugin, activationKey, type Activation, type PluginSource } from "./activation";
 import { pluginAlias } from "./aliases";
-import { activateCloudPlugin, type CloudActivation } from "./cloud-frame";
+import type { CloudActivation } from "./cloud-frame";
 import { ConfirmHost } from "./confirm";
 import { pluginEventsFor } from "./events";
 import type { SerializedContributions } from "./frame/protocol";
@@ -192,6 +192,24 @@ function InstalledPluginRegistry({ children }: { children: ReactNode }) {
 const selectFeedSettings = (state: GlobalFeedState) => state.settings;
 
 /**
+ * Load `cloud-frame` on demand and activate one running plugin on `machine`.
+ * Chunk load failures are caught and converted to `{ ok: false }` so the plugin
+ * surfaces in `errors` instead of staying stuck in `loading`.
+ */
+export function activateCloudPluginSafe(
+  machine: MachineKey,
+  status: PluginStatus,
+  load: () => Promise<Pick<typeof import("./cloud-frame"), "activateCloudPlugin">> = () => import("./cloud-frame"),
+): Promise<CloudActivation> {
+  return load()
+    .then(({ activateCloudPlugin }) => activateCloudPlugin(machine, status))
+    .catch((err: unknown): CloudActivation => ({
+      ok: false,
+      error: err instanceof Error ? err.message : String(err),
+    }));
+}
+
+/**
  * Cloud-enabled plugins on `machine`, for `droppen.app` (`docs/plugins/cloud.md` §6).
  *
  * Subscribes to `machine`'s feed (`settings.plugins` + `plugins` frames), falls
@@ -259,7 +277,7 @@ export function useMachinePlugins(machine: MachineKey): CloudPluginRegistry {
     if (!live) return;
     let mounted = true;
     for (const status of running) {
-      void activateCloudPlugin(machine, status).then((result) => {
+      void activateCloudPluginSafe(machine, status).then((result) => {
         if (!mounted) return;
         const key = activationKey(status);
         setResults((old) => (old[key] === result ? old : { ...old, [key]: result }));

@@ -12,6 +12,7 @@ import test from "node:test";
 import { renderToStaticMarkup } from "react-dom/server";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { I18nextProvider } from "react-i18next";
+import { setupJa, setupZhCN, setupZhTW } from "../src/i18n/setup.js";
 import { welcomeJa, welcomeZhCN, welcomeZhTW } from "../src/i18n/welcome.js";
 import { zhCN } from "../src/i18n/zh-CN.js";
 import { SetupBarView } from "../src/features/setup/bars.js";
@@ -29,7 +30,11 @@ import { makeI18n } from "./render.js";
 
 const i18n = makeI18n({
   lng: "en",
-  resources: { "zh-CN": { translation: { ...welcomeZhCN, ...zhCN } }, "zh-TW": { translation: welcomeZhTW }, ja: { translation: welcomeJa } },
+  resources: {
+    "zh-CN": { translation: { ...setupZhCN, ...welcomeZhCN, ...zhCN } },
+    "zh-TW": { translation: { ...setupZhTW, ...welcomeZhTW } },
+    ja: { translation: { ...setupJa, ...welcomeJa } },
+  },
   fallbackLng: false,
   keySeparator: false,
   nsSeparator: false

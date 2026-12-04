@@ -524,6 +524,8 @@ export const zhTW: Record<string, string> = {
   "connection lost — reconnecting…": "連線已中斷，重新連線中…",
   "showing the copy saved on this device — updating…": "正在顯示這台裝置上保存的副本 — 更新中…",
   "the terminal could not be loaded": "終端載入失敗",
+  "failed to load plugin": "外掛載入失敗",
+  "close": "關閉",
   "the page could not be loaded": "頁面載入失敗",
   "this session is no longer available on the server — what is below is the last copy loaded": "伺服器上已找不到這個工作階段 — 下面顯示的是最後一次載入到的內容",
   "nothing in this transcript yet": "這個工作階段還沒有任何內容",
@@ -1105,4 +1107,18 @@ export const zhTW: Record<string, string> = {
   "contains a rejected tool call": "包含被拒絕的工具呼叫",
   "{{n}} failed": "{{n}} 失敗",
   "{{n}} rejected": "{{n}} 拒絕",
+  // Shared UI keys moved from on-demand welcome and cloud bundles.
+  "Close": "關閉",
+  "Cancel": "取消", // tools.cancel
+  "Try again": "重試", // tools.retry
+  "{{n}} sessions": "{{n}} 個工作階段", // first.sessions
+  "Sign in": "登入", // tools.signIn
+  "Update": "更新", // tools.update
+  "Droppen for Mac": "Droppen · Mac 版", // welcome.kicker
+  "Recommended": "推薦", // where.recommended
+  "removed": "已移除",
+  "more actions": "更多操作",
+  "automatic": "自動",
+  "name": "名稱",
+  "hostname": "主機名稱",
 };

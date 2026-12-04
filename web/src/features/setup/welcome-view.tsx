@@ -8,6 +8,7 @@
 import { useNavigate, useSearch } from "@tanstack/react-router";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { loadLanguageBundle } from "@/i18n";
 import { useSaveProgress, useSetupProgress, useSetupTools } from "./api";
 import { ActionBar, GuideSheet, GuideTopBar, pressesPrimary, type StepAction, StepHeader, StepPage, StepRail, useOnline } from "./frame";
 import {
@@ -75,6 +76,11 @@ function ownsEnter(target: EventTarget | null): boolean {
 
 export function WelcomeView() {
   const { t } = useTranslation();
+  // Register the `welcome` translation bundle as active while `/welcome` is
+  // mounted (route hover preloads it without activating it for other views).
+  useEffect(() => {
+    void loadLanguageBundle("welcome");
+  }, []);
   const navigate = useNavigate();
   const search = useSearch({ strict: false }) as WelcomeSearch;
   const online = useOnline();

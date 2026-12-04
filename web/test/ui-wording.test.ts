@@ -8,7 +8,13 @@ import { test } from "node:test";
 import { cloudDevicesJa, cloudDevicesZhCN, cloudDevicesZhTW } from "../src/i18n/cloud-devices.js";
 import { crossDeviceJa, crossDeviceZhCN, crossDeviceZhTW } from "../src/i18n/cross-device.js";
 import { ja } from "../src/i18n/ja.js";
+import langCloudJa from "../src/i18n/lang-cloud-ja.js";
+import langCloudZhCN from "../src/i18n/lang-cloud-zh-CN.js";
+import langCloudZhTW from "../src/i18n/lang-cloud-zh-TW.js";
 import langJa from "../src/i18n/lang-ja.js";
+import langWelcomeJa from "../src/i18n/lang-welcome-ja.js";
+import langWelcomeZhCN from "../src/i18n/lang-welcome-zh-CN.js";
+import langWelcomeZhTW from "../src/i18n/lang-welcome-zh-TW.js";
 import langZhCN from "../src/i18n/lang-zh-CN.js";
 import langZhTW from "../src/i18n/lang-zh-TW.js";
 import { linkJa, linkZhCN, linkZhTW } from "../src/i18n/link.js";
@@ -222,7 +228,11 @@ const MODE_IDENTIFIERS = ["low", "medium", "high", "xhigh", "max", "ultra", "acc
 const MODE_WORDS = ["Low effort", "Medium effort", "High effort", "Extra high", "Max effort", "Accept edits", "Auto", "Plan only", "Don't ask", "Bypass all", "Read only", "Full access"];
 
 test("no language translates an effort rung or a permission mode", () => {
-  for (const [lang, table] of Object.entries({ "zh-CN": langZhCN, "zh-TW": langZhTW, ja: langJa })) {
+  for (const [lang, table] of Object.entries({
+    "zh-CN": { ...langZhCN, ...langCloudZhCN, ...langWelcomeZhCN },
+    "zh-TW": { ...langZhTW, ...langCloudZhTW, ...langWelcomeZhTW },
+    ja: { ...langJa, ...langCloudJa, ...langWelcomeJa },
+  })) {
     const named = [...MODE_IDENTIFIERS, ...MODE_WORDS].filter((key) => Object.hasOwn(table, key));
     assert.deepEqual(named, [], `${lang} names them`);
   }

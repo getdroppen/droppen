@@ -12,7 +12,7 @@
  * not a component of its own is copied from the page that draws it.
  */
 import "@/index.css";
-import { applyLanguage } from "@/i18n";
+import { applyLanguage, loadLanguageBundle } from "@/i18n";
 import { createRoot } from "react-dom/client";
 import { useTranslation } from "react-i18next";
 import { ArrowLeftIcon, CircleNotchIcon, PlusIcon, UserCircleIcon } from "@phosphor-icons/react";
@@ -281,7 +281,8 @@ function PairShot() {
   );
 }
 
-// The app fetches a language's tables when it first shows it: `applyLanguage` waits for them.
+// The app fetches a language's tables (and cloud bundle) when it first shows it: `applyLanguage` waits for them.
+void loadLanguageBundle("cloud");
 void applyLanguage(lang).then(() => {
   document.documentElement.lang = lang;
   createRoot(document.getElementById("root")!).render(shot === "pair" ? <PairShot /> : <DevicesShot />);

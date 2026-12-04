@@ -52,4 +52,19 @@ export const setupZhTW: Record<string, string> = {
   "The setup code is needed now. `{{command}} setup-code` on this device shows it, or run `{{command}} open` there again.":
     "現在需要設定碼。在這台裝置上執行 `{{command}} setup-code` 可以查看，或在那裡重新執行 `{{command}} open`。",
   "That name belongs to the Droppen app's own account on this device. Pick another.": "這個名稱已被這台裝置上 Droppen App 自己的帳號占用，請換一個。",
+  // Setup bars, settings, desktop-app and sign-in handoff keys shared outside /welcome.
+  "No AI tool is ready on this device yet.": "這台裝置上還沒有可用的 AI 工具。", // after.noTool
+  "Setup: 1 step left": "設定還差 1 步", // after.resume, one step (new)
+  "Setup: {{n}} steps left": "設定還差 {{n}} 步", // after.resume
+  "Continue": "繼續", // shell.continue
+  "Get one ready": "去準備", // after.noTool.go
+  "Don't remind me": "不再提醒", // after.resume.off
+  "Setup": "設定引導", // after.settings.title
+  "Check Claude Code and Codex, change where you use Droppen, pick a first folder again.": "檢查 Claude Code 和 Codex，修改在哪裡用，重新選第一個資料夾。", // after.settings.body
+  "Run setup again": "重新執行", // after.settings.rerun
+  "Start Droppen at login": "登入時啟動 Droppen", // wrap.login
+  "Move Droppen to Applications first.": "先把 Droppen 移到「應用程式」。", // wrap.login.move
+  "Continue in your browser": "在瀏覽器裡繼續", // where.wait.title
+  "Sign in to droppen.app, or create an account.": "登入 droppen.app，或註冊一個帳號。", // where.wait.1
+  "Sign in to Droppen": "登入 Droppen", // where.droppen.action
 };

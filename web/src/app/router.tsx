@@ -23,15 +23,17 @@ import {
 import { MachineRoute } from "./machine-route";
 import { RootLayout } from "./root-layout";
 import { prefetchViews } from "./view-prefetch";
-import { ChatLayout } from "@/features/chat/chat-layout";
 import type { FilesSearch } from "@/features/files/files-view";
 import { validateNewSessionSearch } from "@/features/sessions/new-session-open";
 import { SessionsIndex, SessionsLayout } from "@/features/sessions/sessions-layout";
 import type { TerminalsSearch } from "@/features/terminals/terminals-view";
 import { firstRunRedirect } from "@/features/setup/auto-open";
 import { validateWelcomeSearch } from "@/features/setup/model";
+import { loadLanguageBundle, targetLanguage } from "@/i18n";
 import { authRedirect, authStatus, clearToken, isDesktopApp, LOGIN_PATH, primeDownloadTicket } from "@/lib/auth";
-import { PluginRoute } from "@/plugins/plugin-route";
+
+const ChatLayout = lazyRouteComponent(() => import("@/features/chat/chat-layout"), "ChatLayout");
+const PluginRoute = lazyRouteComponent(() => import("@/plugins/plugin-route"), "PluginRoute");
 
 /**
  * The one thing every route waits on: whether this server wants a login, or
@@ -110,7 +112,16 @@ const welcomeRoute = createRoute({
   beforeLoad: () => {
     if (!isDesktopApp()) throw redirect({ to: "/sessions", replace: true });
   },
-  component: lazyRouteComponent(() => import("@/features/setup/welcome-view"), "WelcomeView"),
+  component: lazyRouteComponent(async () => {
+    // Pass an explicit language during route preload so hovering a link to
+    // `/welcome` warms the chunk without registering `welcome` as an active
+    // bundle on the current page; `WelcomeView` activates it on mount.
+    const [mod] = await Promise.all([
+      import("@/features/setup/welcome-view"),
+      loadLanguageBundle("welcome", targetLanguage()),
+    ]);
+    return mod;
+  }, "WelcomeView"),
 });
 
 const indexRoute = createRoute({

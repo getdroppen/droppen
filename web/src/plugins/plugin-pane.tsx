@@ -17,11 +17,11 @@ import { isCloud } from "@/lib/hub/config";
 import { useHoldMachine, useInfoOf, useMachine } from "@/lib/machines/context";
 import type { MachineKey } from "@/lib/machines/key";
 import { PluginBoundary } from "./boundary";
-import { CloudPluginFrame } from "./cloud-frame";
 import { hostLocale } from "./host";
 import { PLUGIN_PAGE_PANE_ID, validPaneState, type PluginPaneContent } from "./pane-content";
 import { useMachinePlugins, usePluginRegistry } from "./registry";
 import { matchRoute } from "./routing";
+import { LazyCloudPluginFrame } from "./lazy-cloud-frame";
 
 export interface PluginPaneOption {
   key: string;
@@ -331,7 +331,7 @@ function CloudPluginPane({
           <span className="min-w-0 flex-1 truncate">{t("{{count}} notices — open {{name}} to read them", { count: notices.length, name })}</span>
         </button>
       )}
-      <CloudPluginFrame
+      <LazyCloudPluginFrame
         machine={machine}
         status={status}
         mode="pane"

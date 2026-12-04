@@ -4,7 +4,7 @@ import { RobotIcon, CaretLeftIcon, FolderIcon, SquaresFourIcon, ChatsCircleIcon,
 import { Suspense, useCallback, useMemo, useState, type ReactNode } from "react";
 import { localize } from "@droppen/plugin-sdk";
 import { useTranslation } from "react-i18next";
-import { useChatList } from "@/features/chat/chat-layout";
+import { useChatList } from "@/features/chat/use-chat-list";
 import { Input } from "@/components/ui/input";
 import { Spinner } from "@/components/ui/spinner";
 import { StatusBadge } from "@/features/sessions/sessions-layout";

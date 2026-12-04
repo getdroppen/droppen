@@ -260,6 +260,75 @@ test("install precaches the translations of the languages this browser shows, wi
   assert.equal(await (await tampered.cache()).match("/assets/lang-zh-CN-2.js"), undefined);
 });
 
+test("install precaches cloud translation chunks on hub-served pages only so offline cloud opens stay translated", async () => {
+  const ZH_BOOT = "export default { settings: '设置' }";
+  const ZH_CLOUD = "export default { 'my devices': '我的设备' }";
+  const JA_BOOT = "export default { settings: '設定' }";
+  const JA_CLOUD = "export default { 'my devices': 'マイデバイス' }";
+  const HUB_SHELL = `<!doctype html><html><head><meta name="droppen-hub" content="wss://api.droppen.app"></head><body></body></html>`;
+  const languages = {
+    "zh-CN": {
+      prefix: "/assets/lang-zh-CN-",
+      files: ["/assets/lang-zh-CN-2.js"],
+      cloud: { prefix: "/assets/lang-cloud-zh-CN-", files: ["/assets/lang-cloud-zh-CN-2.js"] },
+    },
+    ja: {
+      prefix: "/assets/lang-ja-",
+      files: ["/assets/lang-ja-2.js"],
+      cloud: { prefix: "/assets/lang-cloud-ja-", files: ["/assets/lang-cloud-ja-2.js"] },
+    },
+  };
+  const table = {
+    "/assets/app-1.js": sha(APP),
+    "/assets/cloud-1.js": sha(VENDOR),
+    "/assets/lang-zh-CN-2.js": sha(ZH_BOOT),
+    "/assets/lang-cloud-zh-CN-2.js": sha(ZH_CLOUD),
+    "/assets/lang-ja-2.js": sha(JA_BOOT),
+    "/assets/lang-cloud-ja-2.js": sha(JA_CLOUD),
+  };
+  const network: Record<string, [string, Record<string, string>]> = {
+    "/assets/app-1.js": [APP, JS],
+    "/assets/cloud-1.js": [VENDOR, JS],
+    "/assets/lang-zh-CN-2.js": [ZH_BOOT, JS],
+    "/assets/lang-cloud-zh-CN-2.js": [ZH_CLOUD, JS],
+    "/assets/lang-ja-2.js": [JA_BOOT, JS],
+    "/assets/lang-cloud-ja-2.js": [JA_CLOUD, JS],
+  };
+
+  // Hub-served page after an upgrade: install precaches BOTH boot and cloud chunks for zh-CN, not ja.
+  const hubSw = worker({
+    precache: ["/assets/app-1.js"],
+    precacheCloud: ["/assets/cloud-1.js"],
+    languages,
+    table,
+    navigator: { languages: ["zh-CN"], language: "zh-CN" },
+    network: { ...network },
+  });
+  await (await hubSw.cache()).put("/", new Response(HUB_SHELL, { headers: HTML }));
+  await hubSw.install();
+  await hubSw.activate();
+  assert.equal(await (await hubSw.cache()).text("/assets/lang-zh-CN-2.js"), ZH_BOOT);
+  assert.equal(await (await hubSw.cache()).text("/assets/lang-cloud-zh-CN-2.js"), ZH_CLOUD, "cloud chunk precached on hub");
+  assert.equal(await (await hubSw.cache()).match("/assets/lang-cloud-ja-2.js"), undefined, "unshown language cloud chunk skipped");
+  // Going offline afterwards still serves the cloud translation chunk cleanly.
+  for (const p of Object.keys(hubSw.network)) delete hubSw.network[p];
+  assert.equal(await (await hubSw.get("/assets/lang-cloud-zh-CN-2.js"))!.text(), ZH_CLOUD);
+
+  // Local page (not served by hub): only boot lang-zh-CN is precached, never lang-cloud-zh-CN.
+  const localSw = worker({
+    precache: ["/assets/app-1.js"],
+    precacheCloud: ["/assets/cloud-1.js"],
+    languages,
+    table,
+    navigator: { languages: ["zh-CN"], language: "zh-CN" },
+    network: { ...network },
+  });
+  await (await localSw.cache()).put("/", new Response(SHELL, { headers: HTML }));
+  await localSw.install();
+  assert.equal(await (await localSw.cache()).text("/assets/lang-zh-CN-2.js"), ZH_BOOT);
+  assert.equal(await (await localSw.cache()).match("/assets/lang-cloud-zh-CN-2.js"), undefined, "local page skips cloud chunk");
+});
+
 test("the first release with per-language chunks, or after the kill switch: the language the browser's own languages pick is precached", async () => {
   const ZH = "export default { settings: '設定' }";
   const languages = {

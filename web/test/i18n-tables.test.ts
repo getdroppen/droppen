@@ -10,12 +10,24 @@
 // added at runtime with overwrite=false and are shared with the landing work,
 // not merged by `lang-*.ts`.
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { relative } from "node:path";
+import { fileURLToPath } from "node:url";
 import { test } from "node:test";
+import ts from "typescript";
+import { cloudCode } from "../build/local-boot.js";
+import { sourceFiles } from "./screen-text.js";
 import { cloudDevicesJa, cloudDevicesZhCN, cloudDevicesZhTW } from "../src/i18n/cloud-devices.js";
 import { crossDeviceJa, crossDeviceZhCN, crossDeviceZhTW } from "../src/i18n/cross-device.js";
 import { hostsJa, hostsZhCN, hostsZhTW } from "../src/i18n/hosts.js";
 import { ja } from "../src/i18n/ja.js";
+import langCloudJa from "../src/i18n/lang-cloud-ja.js";
+import langCloudZhCN from "../src/i18n/lang-cloud-zh-CN.js";
+import langCloudZhTW from "../src/i18n/lang-cloud-zh-TW.js";
 import langJa from "../src/i18n/lang-ja.js";
+import langWelcomeJa from "../src/i18n/lang-welcome-ja.js";
+import langWelcomeZhCN from "../src/i18n/lang-welcome-zh-CN.js";
+import langWelcomeZhTW from "../src/i18n/lang-welcome-zh-TW.js";
 import langZhCN from "../src/i18n/lang-zh-CN.js";
 import langZhTW from "../src/i18n/lang-zh-TW.js";
 import { linkJa, linkZhCN, linkZhTW } from "../src/i18n/link.js";
@@ -73,7 +85,11 @@ const TABLES: Record<"zh-CN" | "zh-TW" | "ja", Record<string, Table>> = {
   },
 };
 
-const CHUNKS = { "zh-CN": langZhCN, "zh-TW": langZhTW, ja: langJa } as const;
+const CHUNKS = {
+  "zh-CN": [langZhCN, langCloudZhCN, langWelcomeZhCN],
+  "zh-TW": [langZhTW, langCloudZhTW, langWelcomeZhTW],
+  ja: [langJa, langCloudJa, langWelcomeJa],
+} as const;
 
 test("no key is defined by two translation tables", () => {
   const said: string[] = [];
@@ -90,10 +106,20 @@ test("no key is defined by two translation tables", () => {
   assert.deepEqual(said, []);
 });
 
-test("the tables listed are exactly the ones each language chunk merges", () => {
+test("the tables listed are exactly the ones each language's boot and on-demand chunks merge, with no overlap", () => {
   for (const [lang, tables] of Object.entries(TABLES)) {
     const union = new Set(Object.values(tables).flatMap((table) => Object.keys(table)));
-    assert.deepEqual([...union].sort(), Object.keys(CHUNKS[lang as keyof typeof CHUNKS]).sort(), lang);
+    const chunks = CHUNKS[lang as keyof typeof CHUNKS];
+    const seen = new Set<string>();
+    const dupes: string[] = [];
+    for (const chunk of chunks) {
+      for (const key of Object.keys(chunk)) {
+        if (seen.has(key)) dupes.push(key);
+        seen.add(key);
+      }
+    }
+    assert.deepEqual(dupes, [], `${lang} has no duplicate keys across split chunks`);
+    assert.deepEqual([...union].sort(), [...seen].sort(), lang);
   }
 });
 
@@ -104,4 +130,65 @@ test("every table translates the same keys in all three languages", () => {
       assert.deepEqual(Object.keys(TABLES[lang][name]).sort(), keys, `${name}: ${lang}`);
     }
   }
+});
+
+test("on-demand cloud and welcome translation keys are not referenced via t() by local boot/app modules", () => {
+  // Static guard covering direct `t("literal")` calls (indirect lookups via
+  // constant tables such as `STEP_LABEL` are verified by table-partition tests).
+  const srcRoot = fileURLToPath(new URL("../src", import.meta.url));
+  const cloudOnlyKeys = new Set(Object.keys(langCloudZhCN));
+  const welcomeOnlyKeys = new Set(Object.keys(langWelcomeZhCN));
+
+  // Public landing/site pages do not load `lang-cloud-*`, so exclude `features/landing/`.
+  const isCloudFile = (rel: string) => cloudCode(`/src/${rel}`) !== null && !rel.startsWith("features/landing/");
+  // Only modules mounted exclusively inside `/welcome` may rely on `lang-welcome-*`
+  // (`bars.tsx`, `settings-section.tsx`, `toast.tsx`, etc. render outside `/welcome` and are checked).
+  const WELCOME_ONLY_FILES = new Set([
+    "features/setup/welcome-view.tsx",
+    "features/setup/screens.tsx",
+    "features/setup/frame.tsx",
+    "features/setup/tool-card.tsx",
+    "features/setup/tools-advanced.tsx",
+    "features/setup/tools-model.ts",
+    "features/setup/tools-parts.tsx",
+    "features/setup/tools-step.tsx",
+    "features/setup/where-sign-in.tsx",
+    "features/setup/first-model.ts",
+    "features/setup/first-session.ts",
+    "features/setup/first-step.tsx",
+  ]);
+  const isWelcomeFile = (rel: string) => WELCOME_ONLY_FILES.has(rel);
+  const isI18nFile = (rel: string) => rel.startsWith("i18n/");
+
+  const violations: string[] = [];
+  for (const fullPath of sourceFiles(srcRoot)) {
+    const rel = relative(srcRoot, fullPath).replace(/\\/g, "/");
+    if (isI18nFile(rel)) continue;
+    const source = readFileSync(fullPath, "utf8");
+    const kind = rel.endsWith(".tsx") ? ts.ScriptKind.TSX : ts.ScriptKind.TS;
+    const sf = ts.createSourceFile(rel, source, ts.ScriptTarget.Latest, true, kind);
+    const visit = (node: ts.Node) => {
+      if (ts.isCallExpression(node) && node.arguments.length >= 1) {
+        const callee = node.expression;
+        const isT =
+          (ts.isIdentifier(callee) && (callee.text === "t" || callee.text === "tr")) ||
+          (ts.isPropertyAccessExpression(callee) && callee.name.text === "t");
+        if (isT) {
+          const arg0 = node.arguments[0]!;
+          if (ts.isStringLiteral(arg0) || ts.isNoSubstitutionTemplateLiteral(arg0)) {
+            const key = arg0.text;
+            if (cloudOnlyKeys.has(key) && !isCloudFile(rel)) {
+              violations.push(`${rel}: t(${JSON.stringify(key)}) is only in lang-cloud-*`);
+            }
+            if (welcomeOnlyKeys.has(key) && !isWelcomeFile(rel)) {
+              violations.push(`${rel}: t(${JSON.stringify(key)}) is only in lang-welcome-*`);
+            }
+          }
+        }
+      }
+      ts.forEachChild(node, visit);
+    };
+    visit(sf);
+  }
+  assert.deepEqual(violations, []);
 });

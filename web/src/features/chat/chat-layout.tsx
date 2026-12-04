@@ -1,4 +1,4 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Outlet } from "@tanstack/react-router";
 import { RobotIcon, PlusIcon, SparkleIcon, TerminalIcon, XIcon } from "@phosphor-icons/react";
 import { useTranslation } from "react-i18next";
@@ -8,16 +8,9 @@ import { formatRelative } from "@/lib/format";
 import { useApi, useMachine } from "@/lib/machines/context";
 import { mq } from "@/lib/machines/query";
 import { MachineLink, useMachineNavigate, useSectionPath } from "@/app/machine-route";
+import { useChatList } from "./use-chat-list";
 
-export function useChatList() {
-  const api = useApi();
-  const machine = useMachine();
-  return useQuery({
-    queryKey: mq(machine, "chats"),
-    queryFn: async () => (await api.GET("/api/chats")).data?.chats ?? [],
-    refetchInterval: 15_000,
-  });
-}
+export { useChatList };
 
 export function ChatLayout() {
   const api = useApi();

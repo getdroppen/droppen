@@ -231,15 +231,24 @@ async function fetchListed(req, path) {
  * told otherwise), one whose chunk is in the cache from an earlier build (a
  * page showed it), and one whose chunk of this build the browser's HTTP
  * cache has (a page fetched it before any worker saw its requests: the first
- * install), which `only-if-cached` asks without going to the network. A
- * language this browser has not shown is fetched when a page first shows
- * it, and kept then, as a lazy chunk is. */
-async function shownLanguages(cache) {
+ * install), which `only-if-cached` asks without going to the network. On a
+ * hub-served page (`hub`), each shown language's `cloud` translation chunk is
+ * precached alongside its boot chunk so offline cloud upgrades never fall back
+ * to mixed English. A language this browser has not shown is fetched when a
+ * page first shows it, and kept then, as a lazy chunk is. */
+async function shownLanguages(cache, hub) {
   const kept = (await cache.keys()).map((req) => new URL(req.url).pathname);
   const own = browserLanguage();
   const out = [];
-  for (const [lang, { prefix, files }] of Object.entries(LANGUAGES)) {
-    if (lang === own || kept.some((path) => path.startsWith(prefix)) || (await httpCached(files[0]))) out.push(...files);
+  for (const [lang, { prefix, files, cloud }] of Object.entries(LANGUAGES)) {
+    const shown =
+      lang === own ||
+      kept.some((path) => path.startsWith(prefix) || (hub && cloud && path.startsWith(cloud.prefix))) ||
+      (await httpCached(files[0])) ||
+      (hub && cloud && (await httpCached(cloud.files[0])));
+    if (!shown) continue;
+    out.push(...files);
+    if (hub && cloud) out.push(...cloud.files);
   }
   return out;
 }
@@ -319,7 +328,7 @@ self.addEventListener("install", (e) => {
       try {
         const cache = await caches.open(CACHE);
         const hub = await servedByHub(cache);
-        for (const url of [...PRECACHE, ...(hub ? PRECACHE_CLOUD : []), ...(await shownLanguages(cache))]) {
+        for (const url of [...PRECACHE, ...(hub ? PRECACHE_CLOUD : []), ...(await shownLanguages(cache, hub))]) {
           const hit = await cache.match(url);
           if (hit !== undefined && (await assetMatches(url, hit))) continue;
           const res = await fetchListed(url, url);

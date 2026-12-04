@@ -36,7 +36,15 @@ import { join } from "node:path";
  * disagrees with its files, and `scripts/verify-web.mjs` checks it against
  * the attested manifest (docs/web-integrity.md).
  */
-export type LanguageFiles = Record<string, { prefix: string; files: string[] }>;
+export type LanguageFiles = Record<
+  string,
+  {
+    prefix: string;
+    files: string[];
+    /** Cloud-only translation chunk (`lang-cloud-*.ts`), precached only when served by a hub. */
+    cloud?: { prefix: string; files: string[] };
+  }
+>;
 
 /**
  * droppen.app's canonical machine (API) origin: the marker its cloud builds

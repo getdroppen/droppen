@@ -15,12 +15,12 @@ import { cn } from "@/lib/cn";
 import { isCloud } from "@/lib/hub/config";
 import { useHoldMachine, useInfoOf, useMachine } from "@/lib/machines/context";
 import { PluginBoundary } from "./boundary";
-import { CloudPluginFrame } from "./cloud-frame";
 import { hostLocale } from "./host";
 import { ReloadNotice } from "./reload-notice";
 import { useMachinePlugins, usePluginRegistry } from "./registry";
 import type { PluginStatus } from "./types";
 import { matchRoute } from "./routing";
+import { LazyCloudPluginFrame } from "./lazy-cloud-frame";
 
 /**
  * A plugin page that cannot be shown, and why. `hint` says what to do about
@@ -191,7 +191,7 @@ function CloudPluginRoute() {
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col" data-plugin={id}>
       <PluginNotices status={status} />
-      <CloudPluginFrame
+      <LazyCloudPluginFrame
         machine={machine}
         status={status}
         mode="route"

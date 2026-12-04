@@ -34,7 +34,7 @@ const { cloudKey } = await import("../src/features/link/link-flow.js");
 const { LOCAL } = await import("../src/lib/machines/key.js");
 
 /** The gateway shown (`GET /api/cloud` already answered so), with `loadShell` for its chunk. */
-async function mount(loadShell: () => Promise<{ startGatewayShell: (...args: unknown[]) => never }>) {
+async function mount(loadShell: () => Promise<{ bootGatewayShell: (...args: unknown[]) => () => void }>) {
   const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity, retry: false } } });
   client.setQueryData(cloudKey(LOCAL), { seesOtherDevices: true, aggregator: { enabled: true, state: "on" } });
   const root = createRoot(container as never);
@@ -73,7 +73,7 @@ test("a gateway shell's chunk that did not come is fetched again at the next loo
   let tries = 0;
   const page = await mount(() => {
     tries++;
-    return tries === 1 ? notFetched() : Promise.resolve({ startGatewayShell: ((link: unknown) => void started.push(link)) as never });
+    return tries === 1 ? notFetched() : Promise.resolve({ bootGatewayShell: ((opts: unknown) => { started.push(opts); return () => undefined; }) as never });
   });
   await settle();
   assert.equal(tries, 1);

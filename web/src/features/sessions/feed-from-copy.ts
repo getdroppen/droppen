@@ -1,6 +1,7 @@
 import type { components } from "@/api/schema";
 import { hubShell } from "@/features/machines/shells";
-import { OPENING_ITEMS, type FeedState } from "@/features/sessions/session-feed-pool";
+import { OPENING_ITEMS } from "@/features/sessions/feed-constants";
+import type { FeedState } from "@/features/sessions/session-feed-pool";
 import type { MachineMirror, SessionCopy } from "@/lib/hub/mirror";
 import type { MachineKey } from "@/lib/machines/key";
 

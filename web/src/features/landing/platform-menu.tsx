@@ -35,7 +35,7 @@ const MENU_ITEM = "gap-2.5 py-2 text-left text-sm";
 export function PlatformMark({ os, className, ...props }: { os: Platform } & SVGProps<SVGSVGElement>) {
   if (os === "macos") return <AppleMark className={className} {...props} />;
   if (os === "linux") return <LinuxMark className={className} {...props} />;
-  return <WindowsLogoIcon weight="fill" aria-hidden="true" className={className} {...props} />;
+  return <WindowsLogoIcon aria-hidden="true" className={className} {...props} weight="fill" />;
 }
 
 function jumpToSection(id: string) {

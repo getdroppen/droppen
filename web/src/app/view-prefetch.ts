@@ -49,15 +49,31 @@ export function prefetchViews(): void {
   nextFrame(() => setTimeout(() => void fetchViews(views, { fetchFile, idle, fetched })));
 }
 
-/** Each view's files together, one view after another, each after `idle`; none after a view one of whose files failed. */
+/** Maximum concurrent background fetches per prefetched view batch. */
+export const PREFETCH_CONCURRENCY = 4;
+
+/** Each view's files together (bounded concurrency), one view after another, each after `idle`; none after a view one of whose files failed. */
 export async function fetchViews(
   views: readonly (readonly string[])[],
   io: { fetchFile: (path: string) => Promise<boolean>; idle: () => Promise<void>; fetched: (path: string) => boolean },
 ): Promise<void> {
   for (const files of views) {
     await io.idle();
-    const results = await Promise.all(files.filter((path) => !io.fetched(path)).map(io.fetchFile));
-    if (results.includes(false)) return;
+    const pending = files.filter((path) => !io.fetched(path));
+    if (pending.length === 0) continue;
+    let cursor = 0;
+    let failed = false;
+    const workers = Math.min(PREFETCH_CONCURRENCY, pending.length);
+    await Promise.all(
+      Array.from({ length: workers }, async () => {
+        while (!failed && cursor < pending.length) {
+          const path = pending[cursor++]!;
+          const ok = await io.fetchFile(path);
+          if (!ok) failed = true;
+        }
+      }),
+    );
+    if (failed) return;
   }
 }
 

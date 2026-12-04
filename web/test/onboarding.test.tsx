@@ -32,6 +32,7 @@ import { constantStore } from "../src/lib/machines/store.js";
 import { cloudDevicesZhCN } from "../src/i18n/cloud-devices.js";
 import { linkZhCN } from "../src/i18n/link.js";
 import { onboardingJa, onboardingZhCN, onboardingZhTW } from "../src/i18n/onboarding.js";
+import { setupZhCN } from "../src/i18n/setup.js";
 import { welcomeZhCN } from "../src/i18n/welcome.js";
 import { zhCN } from "../src/i18n/zh-CN.js";
 import { MemoryStorage } from "./storage.js";
@@ -42,7 +43,7 @@ Object.assign(globalThis, { localStorage: storage });
 
 const i18n = makeI18n({
   lng: "en",
-  resources: { en: { translation: {} }, "zh-CN": { translation: { ...onboardingZhCN, ...linkZhCN, ...cloudDevicesZhCN, ...welcomeZhCN, ...zhCN } } },
+  resources: { en: { translation: {} }, "zh-CN": { translation: { ...onboardingZhCN, ...linkZhCN, ...cloudDevicesZhCN, ...setupZhCN, ...welcomeZhCN, ...zhCN } } },
   keySeparator: false,
   nsSeparator: false
 });

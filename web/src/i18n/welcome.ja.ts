@@ -8,7 +8,6 @@ export const welcomeJa: Record<string, string> = {
   "What you've done is kept. Continue from the bar above the session list, or from Settings → General → Setup.": "ここまでの内容は保存されます。セッション一覧の上のバー、または 設定 → 一般 → セットアップ から続けられます。", // shell.laterHint
   "Skip this step": "このステップをスキップ", // shell.skipStep
   "Back": "戻る", // shell.back
-  "Continue": "続ける", // shell.continue
   "Step {{n}} of 4": "ステップ {{n}}/4", // shell.stepOf
   "AI tools": "AI ツール", // shell.step.tools
   "Where to use it": "使う場所", // shell.step.where
@@ -19,7 +18,6 @@ export const welcomeJa: Record<string, string> = {
   "Offline. Installing, signing in and Droppen need the internet; everything else works.": "オフラインです。インストール・ログイン・Droppen にはインターネットが必要ですが、それ以外は使えます。", // shell.offline
   "Language": "言語", // shell.language
   // Welcome (A.2)
-  "Droppen for Mac": "Droppen for Mac", // welcome.kicker
   "Droppen for Linux": "Droppen for Linux",
   "Droppen is running on this device.": "Droppen はこのデバイスで動いています。", // welcome.title
   "About three minutes to put it to work: get Claude Code or Codex ready, decide where you'll use it, then start your first session. Skip anything you like; all of it can be changed later in Settings.": "3 分ほどで使い始められます。Claude Code か Codex を準備し、どこで使うかを決めて、最初のセッションを始めましょう。どのステップもスキップでき、あとから「設定」で変更できます。", // welcome.body
@@ -72,7 +70,6 @@ export const welcomeJa: Record<string, string> = {
   "Run it here": "ここで実行", // tools.runHere
   "Copy command": "コマンドをコピー", // tools.copyCommand
   "Copied": "コピーしました", // tools.copied
-  "Cancel": "キャンセル", // tools.cancel
   "Official guide": "公式ガイド", // tools.guide
   "Installing Claude Code. It keeps going if you leave this step.": "Claude Code をインストールしています。このステップを離れても続きます。", // tools.installing.claude
   "Installing Codex. It keeps going if you leave this step.": "Codex をインストールしています。このステップを離れても続きます。", // tools.installing.codex
@@ -80,10 +77,8 @@ export const welcomeJa: Record<string, string> = {
   "Terminal · on this device": "ターミナル · このデバイス", // tools.terminal
   "F6 moves between the terminal and the buttons": "F6 でターミナルとボタンを切り替え", // tools.f6
   "The install didn't finish (exit code 1): couldn't reach claude.ai. Check the connection and try again, or run the command in your own Terminal.": "インストールが完了しませんでした（終了コード 1）：claude.ai に接続できません。接続を確認して再試行するか、ご自分のターミナルでコマンドを実行してください。", // tools.failed.claude
-  "Try again": "再試行", // tools.retry
   "Installed. Sign in once and Droppen can start Claude Code sessions. Your browser opens; sign in with your Claude account.": "インストール済みです。一度ログインすれば Droppen から Claude Code のセッションを始められます。ブラウザが開くので、Claude アカウントでログインしてください。", // tools.signedOut.claude
   "Installed. Sign in once and Droppen can start Codex sessions. Your browser opens; sign in with ChatGPT.": "インストール済みです。一度ログインすれば Droppen から Codex のセッションを始められます。ブラウザが開くので、ChatGPT でログインしてください。", // tools.signedOut.codex
-  "Sign in": "ログイン", // tools.signIn
   "Use an Anthropic Console account instead": "Anthropic Console アカウントを使う", // tools.signIn.console
   "Use an OpenAI API key instead": "OpenAI API キーを使う", // tools.signIn.apiKey
   "Finish signing in in your browser, then come back. Droppen notices by itself.": "ブラウザでログインを済ませて戻ってきてください。Droppen が自動で検知します。", // tools.signingIn
@@ -99,7 +94,6 @@ export const welcomeJa: Record<string, string> = {
   "Quota shows up after the first session.": "最初のセッションのあとに使用量が表示されます。", // tools.q.later
   "Use a different account": "別のアカウントにする", // tools.switch
   "Claude Code {{v}} is too old for Droppen; it needs {{min}} or later.": "Claude Code {{v}} は古すぎます。Droppen には {{min}} 以降が必要です。", // tools.tooOld
-  "Update": "アップデート", // tools.update
   "Droppen couldn't read your Terminal's settings in time (over 5 s), so a copy installed with nvm, volta or similar may be hiding. Look again, or show Droppen where it is.": "ターミナルの設定を時間内（5 秒）に読み取れなかったため、nvm や volta などで入れたものが見つかっていない可能性があります。もう一度探すか、場所を指定してください。", // tools.notFound
   "Look again (wait longer)": "もう一度探す（長めに待つ）", // tools.lookAgain
   "Show where it is…": "場所を指定…", // tools.choosePath
@@ -131,9 +125,7 @@ export const welcomeJa: Record<string, string> = {
   "Where will you use Droppen?": "どこで Droppen を使いますか？", // where.title
   "Droppen runs on this device either way. This only decides what else can reach it, and you can change it any time in Settings.": "どれを選んでも Droppen はこのデバイスで動きます。ここで決めるのは、ほかに何から接続できるかだけで、いつでも「設定」で変更できます。", // where.body
   "On my phone and other devices too": "スマートフォンやほかのデバイスでも使う", // where.droppen.title
-  "Sign in to Droppen": "Droppen にサインイン", // where.droppen.action
   "Open droppen.app on your phone or any other device and carry on with this device's sessions. Content is end-to-end encrypted; droppen.app can't read it. Your browser opens to sign in or create an account.": "スマートフォンやほかのデバイスで droppen.app を開き、このデバイスのセッションの続きができます。内容はエンドツーエンドで暗号化され、droppen.app からは読めません。ブラウザが開くので、ログインまたは登録してください。", // where.droppen.body
-  "Recommended": "おすすめ", // where.recommended
   "Only on this device": "このデバイスだけで使う", // where.local.title
   "Skip": "スキップ", // where.local.action
   "Everything works without an account. Nothing leaves this device except what Claude Code and Codex send to their own services.": "アカウントなしですべて使えます。Claude Code と Codex がそれぞれのサービスに送る内容以外、このデバイスから何も出ていきません。", // where.local.body
@@ -147,8 +139,6 @@ export const welcomeJa: Record<string, string> = {
   "Set the password": "パスワードを設定", // where.go.lan
   "Change it later in Settings → Access.": "あとから 設定 → アクセス で変更できます。", // where.changeLater
   "droppen.app needs the internet. Choose “Only on this device” for now; sign in later from Settings → Access → Droppen.": "droppen.app にはインターネットが必要です。いまは「このデバイスだけで使う」を選び、あとで 設定 → アクセス → Droppen からログインしてください。", // where.offline
-  "Continue in your browser": "ブラウザで続けてください", // where.wait.title
-  "Sign in to droppen.app, or create an account.": "droppen.app にサインインするか、アカウントを作成します。", // where.wait.1: the app's own wording
   "Check that the fingerprint there matches this one, then choose Allow.": "表示されたフィンガープリントがこれと一致することを確認して「許可」を選びます。", // where.wait.2
   "Come back here. This Mac joins your account by itself.": "ここに戻ると、この Mac が自動でアカウントに加わります。", // where.wait.3
   "Fingerprint": "フィンガープリント", // where.fingerprint
@@ -187,7 +177,6 @@ export const welcomeJa: Record<string, string> = {
   "~/Droppen/first-session: empty, safe to experiment in.": "~/Droppen/first-session：空のフォルダで、自由に試せます。", // first.practice.body
   "Choose another folder…": "ほかのフォルダを選ぶ…", // first.other
   "Folders in Documents, Desktop or Downloads: macOS asks once whether Droppen may open them. Choose Allow.": "「書類」「デスクトップ」「ダウンロード」内のフォルダを選ぶと、macOS が一度だけアクセスの許可を求めます。「許可」を選んでください。", // first.tcc
-  "{{n}} sessions": "{{n}} 件のセッション", // first.sessions
   "Run with": "使うツール", // first.agent
   "First message": "最初のメッセージ", // first.prompt
   "Explain this project: what it does and how to run it. Don't change any files yet.": "このプロジェクトを説明してください。何をするもので、どう動かすのか。まだファイルは変更しないでください。", // first.p.repo1
@@ -199,11 +188,9 @@ export const welcomeJa: Record<string, string> = {
   // Step 04 · Finishing up (A.6)
   "04 · Finishing up": "04 · 仕上げ", // wrap.kicker
   "A few last things": "最後にいくつか", // wrap.title
-  "Start Droppen at login": "ログイン時に Droppen を起動", // wrap.login
   "So sessions, your phone and scheduled tasks can reach this device after a restart. Droppen lives in the menu bar; closing the window doesn't stop it.": "再起動後も、セッション・スマートフォン・定期タスクがこのデバイスに接続できます。Droppen はメニューバーに常駐し、ウインドウを閉じても止まりません。", // wrap.login.body
   "So sessions, your phone and scheduled tasks can reach this device after a restart. Droppen lives in the system tray; closing the window doesn't stop it.": "再起動後も、セッション・スマートフォン・定期タスクがこのデバイスに接続できます。Droppen はシステムトレイに常駐し、ウインドウを閉じても止まりません。",
   "So sessions, your phone and scheduled tasks can reach this device after a restart. Closing the window quits Droppen; start it again from the app launcher.": "再起動後も、セッション・スマートフォン・定期タスクがこのデバイスに接続できます。ウインドウを閉じると Droppen が終了します。アプリケーションランチャーからもう一度起動してください。", // wrap.login.body, no tray host
-  "Move Droppen to Applications first.": "先に Droppen を「アプリケーション」に移動してください。", // wrap.login.move
   "Notifications": "通知", // wrap.notif
   "A macOS notification when a session finishes or asks you something.": "セッションが終わったときや質問があるときに macOS の通知でお知らせします。", // wrap.notif.body
   "Allow notifications": "通知を許可", // wrap.notif.allow
@@ -220,14 +207,6 @@ export const welcomeJa: Record<string, string> = {
   "Run this again from Settings → General → Setup.": "設定 → 一般 → セットアップ からもう一度実行できます。", // wrap.rerun
   // After the guide: landing, resume bar, Settings (A.7)
   "Press Send when you're ready. Model, effort and permission are in the row below.": "準備ができたら送信してください。モデル・思考の深さ・権限は下の行で変えられます。", // after.landed
-  "Setup: {{n}} steps left": "セットアップ：残り {{n}} ステップ", // after.resume
-  "Setup: 1 step left": "セットアップ：残り 1 ステップ", // after.resume, one step (new)
-  "Don't remind me": "今後表示しない", // after.resume.off
-  "No AI tool is ready on this device yet.": "このデバイスにはまだ使える AI ツールがありません。", // after.noTool
-  "Get one ready": "準備する", // after.noTool.go
-  "Setup": "セットアップ", // after.settings.title
-  "Check Claude Code and Codex, change where you use Droppen, pick a first folder again.": "Claude Code と Codex の確認、使う場所の変更、最初のフォルダの選び直し。", // after.settings.body
-  "Run setup again": "もう一度実行", // after.settings.rerun
   "Claude Code is signed in. You can go back to Droppen.": "Claude Code にログインしました。Droppen に戻れます。", // after.signedInToast
   // Step 02 · Where to use it (A.4)
   "This device stays in your Droppen account. To take it out, use Settings → Access → Droppen.": "このデバイスは Droppen アカウントに残ります。外すには 設定 → アクセス → Droppen から。", // where.local.stays (as built)
@@ -237,7 +216,6 @@ export const welcomeJa: Record<string, string> = {
   "Turn it on or off any time from the Droppen icon in the system tray or in Settings → Desktop app.": "システムトレイの Droppen アイコンまたは 設定 → デスクトップアプリ で、いつでもオン・オフを切り替えられます。",
   "Turn it on or off any time in Settings → Desktop app.": "設定 → デスクトップアプリ で、いつでもオン・オフを切り替えられます。", // wrap.login, no tray host
   // Step 01 · AI tools, as built: the states, forms and failures the copy table leaves to the implementation
-  "Close": "閉じる",
   "macOS opened Apple's installer. Finish it there, then check again.": "macOS で Apple のインストーラーが開きました。そちらで完了してから、もう一度確認してください。",
   "Check again": "もう一度確認",
   "Added to Droppen as “{{label}}”.": "「{{label}}」として Droppen に追加しました。",

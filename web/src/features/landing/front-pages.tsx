@@ -3,7 +3,9 @@ import { SIGNUP_CONFIG } from "@/lib/hub/api-views";
 import type { WaitlistApi } from "@/lib/hub/waitlist";
 import type { FrontPage } from "./route";
 
-const LandingPage = lazy(() => import("@/features/landing/landing"));
+const LandingPage = lazy(() =>
+  Promise.all([import("@/features/landing/landing"), import("react-isokit/styles.css")]).then(([mod]) => mod),
+);
 const DownloadPage = lazy(() => import("@/features/landing/download"));
 const PricingPage = lazy(() => import("@/features/landing/pricing"));
 const PrivacyPage = lazy(() => import("@/features/landing/privacy"));

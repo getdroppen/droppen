@@ -88,7 +88,7 @@ import {
 import { agentKey, parseAgentKey, type CreationAttempt, type NewConversation, type SessionSource } from "./new-session-flow";
 import { useCreateConversation, type AcceptedConversation } from "./use-create-conversation";
 import { useAcpAgents } from "./acp-agent";
-import { acpAgentGlyph } from "./acp-agent-icons";
+import { acpAgentGlyph, useAcpAgentGlyphs } from "./acp-agent-icons";
 import { AgentSelect, type AgentChoice } from "./agent-select";
 import { cliGlyph } from "@/components/source-icon";
 import { agentsSearch, agoKey, checkFailed, TAB_NAME } from "@/features/settings/agents/agents-tabs";
@@ -222,18 +222,19 @@ export function NewSessionView({
   // picked; picked, the composer says why, with the way to its details.
   const failingWord = (agent: (typeof acpAgents)[number]) =>
     checkFailed(agent.lastCheck) ? t(agent.lastCheck?.state === "not_found" ? "command not found" : "does not start") : null;
+  const acpGlyphs = useAcpAgentGlyphs([...acpAgents.map((agent) => agent.id), acpAgent]);
   const choices: AgentChoice[] = [
     ...CLI_CHOICES,
     ...acpAgents.map((agent): AgentChoice => ({
       key: agentKey({ source: "acp", acpAgent: agent.id }),
       label: agent.name,
-      glyph: acpAgentGlyph(agent.id),
+      glyph: acpAgentGlyph(agent.id, acpGlyphs),
       group: "acp",
       failing: failingWord(agent),
     })),
     // The pick while the list is on its way, so the picker never shows a blank.
     ...(acp && acpAgent && !acpAgents.some((agent) => agent.id === acpAgent)
-      ? [{ key: agentKey({ source, acpAgent }), label: acpAgent, glyph: acpAgentGlyph(acpAgent), group: "acp" as const }]
+      ? [{ key: agentKey({ source, acpAgent }), label: acpAgent, glyph: acpAgentGlyph(acpAgent, acpGlyphs), group: "acp" as const }]
       : []),
   ];
   const failing = acp ? acpAgents.find((agent) => agent.id === acpAgent && checkFailed(agent.lastCheck)) : undefined;

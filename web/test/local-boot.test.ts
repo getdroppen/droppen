@@ -31,6 +31,10 @@ test("what of cloud mode the local app's boot may not hold, and the few modules 
     "/w/web/src/lib/transport/p2p.ts",
     "/w/web/src/lib/transport/switching.ts",
     "/w/web/src/api/hub.ts",
+    "/w/web/src/plugins/cloud-frame.tsx",
+    "/w/web/src/plugins/cloud-bridge.ts",
+    "/w/web/src/i18n/lang-cloud-zh-CN.ts",
+    "/w/web/src/i18n/cloud-devices.zh-CN.ts",
   ]) {
     assert.ok(cloudCode(id), id);
   }
@@ -198,5 +202,12 @@ test("local settings and the public site stay decoupled from cloud device and E2
 
   const apiViews = readFileSync(join(webRoot, "src/lib/hub/api-views.ts"), "utf8");
   assert.doesNotMatch(apiViews, /from\s+["']@\/lib\/e2e["']/, "api-views should import bytes directly, not the full E2E barrel");
+
+  const acpIcons = readFileSync(join(webRoot, "src/features/sessions/acp-agent-icons.ts"), "utf8");
+  assert.doesNotMatch(acpIcons, /\*\.svg["'][^)]*eager\s*:\s*true/s, "wildcard ACP preset SVG glob must stay lazy so bub.svg is never inlined into boot");
+  assert.doesNotMatch(acpIcons, /bub\.svg["'][^)]*eager\s*:\s*true/s, "bub.svg must stay lazy");
+
+  const viteConfig = readFileSync(join(webRoot, "vite.config.ts"), "utf8");
+  assert.doesNotMatch(viteConfig, /last\s*:\s*\[[^\]]*xterm-pane/, "xterm-pane must not be in automatic view-prefetch");
 });
 
