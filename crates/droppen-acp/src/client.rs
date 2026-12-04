@@ -19,6 +19,7 @@
 
 use std::collections::HashMap;
 use std::future::Future;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -172,42 +173,124 @@ pub struct IncomingPermission {
 
 /// Where an agent's file requests may not reach: Droppen's own state, its
 /// config directory and its data directory, but for the uploads a session is
-/// pointed at. It keeps the stored credentials (accounts, extra MCP servers)
-/// from an agent that has only the file tools; one with a terminal runs as the
-/// same user as this server, and this does not stop it.
+/// pointed at and the session's own working directory. It keeps the stored
+/// credentials (accounts, extra MCP servers, the token signing secret) from an
+/// agent that has only the file tools; one with a terminal runs as the same
+/// user as this server, and this does not stop it (nor a hard link to one of
+/// those files, which takes the same).
+///
+/// Directories are told apart by device and inode, not by their path, so a
+/// second name for one (a macOS firmlink under `/System/Volumes/Data`, a bind
+/// mount, another case) is the same directory. A file is judged where its
+/// open descriptor says it is, after it is opened, so a link swapped in
+/// between is judged as what was opened; `/dev` and `/proc` (a descriptor of
+/// this server's own among them) are refused outright.
 #[derive(Debug, Clone, Default)]
 pub struct FsGuard {
     denied: Vec<PathBuf>,
     allowed: Vec<PathBuf>,
 }
 
+/// Paths no file request reaches, whatever they lead to.
+const NEVER: [&str; 2] = ["/dev", "/proc"];
+
 impl FsGuard {
-    /// The guard for a session working in `workdir` of the server at `paths`.
-    /// A state directory the session works inside is left out: a session must
-    /// reach its own directory.
+    /// The guard for a session working in `workdir` of the server at `paths`:
+    /// a session reaches its own directory, inside a state directory or not.
     pub fn of(paths: &droppen_instance::paths::Paths, workdir: &Path) -> Self {
-        let workdir = resolve(workdir);
-        let denied = [paths.config_dir(), paths.data_dir()]
-            .iter()
-            .map(|dir| resolve(dir))
-            .filter(|dir| !workdir.starts_with(dir))
-            .collect();
         Self {
-            denied,
-            allowed: vec![resolve(&paths.uploads_dir())],
+            denied: vec![paths.config_dir(), paths.data_dir()],
+            allowed: vec![paths.uploads_dir(), workdir.to_path_buf()],
         }
     }
 
-    /// Where `path` really is, or why the agent may not reach it.
-    fn admit(&self, path: &Path) -> Result<PathBuf, Error> {
-        let real = resolve(path);
-        if self.denied.iter().any(|dir| real.starts_with(dir)) && !self.allowed.iter().any(|dir| real.starts_with(dir)) {
-            return Err(Error::new(
-                INVALID_PARAMS,
-                format!("refusing {}: it is in Droppen's own state directory", path.display()),
-            ));
+    /// Why the agent may not reach the file at `real`, a path the filesystem
+    /// resolved (an open descriptor's, or [`resolve`]'s): the nearest of its
+    /// directories that is one of the guard's decides.
+    fn judge(&self, asked: &Path, real: &Path) -> Result<(), Error> {
+        let refuse = |why: &str| Err(Error::new(INVALID_PARAMS, format!("refusing {}: {why}", asked.display())));
+        if [asked, real].iter().any(|path| NEVER.iter().any(|never| path.starts_with(never))) {
+            return refuse("a device or process file");
         }
-        Ok(real)
+        let id = |dir: &Path| std::fs::metadata(dir).ok().map(|meta| (meta.dev(), meta.ino()));
+        let allowed: Vec<(u64, u64)> = self.allowed.iter().filter_map(|dir| id(dir)).collect();
+        let denied: Vec<(u64, u64)> = self.denied.iter().filter_map(|dir| id(dir)).collect();
+        for dir in real.ancestors() {
+            let Some(dir) = id(dir) else { continue };
+            if allowed.contains(&dir) {
+                return Ok(());
+            }
+            if denied.contains(&dir) {
+                return refuse("it is in Droppen's own state directory");
+            }
+        }
+        Ok(())
+    }
+
+    /// `path`, opened for reading, once it is judged by where it really is.
+    fn open_to_read(&self, path: &Path) -> Result<(std::fs::File, PathBuf), Error> {
+        let resolved = resolve(path);
+        self.judge(path, &resolved)?;
+        let file = std::fs::File::open(&resolved)
+            .map_err(|error| Error::new(RESOURCE_NOT_FOUND, format!("cannot read {}: {error}", path.display())))?;
+        let real = opened_at(&file).unwrap_or(resolved);
+        self.judge(path, &real)?;
+        Ok((file, real))
+    }
+
+    /// `path`, opened for writing (made if missing, not yet truncated), once
+    /// it is judged by where it really is; one made here and then refused is
+    /// taken back.
+    fn open_to_write(&self, path: &Path) -> Result<(std::fs::File, PathBuf), Error> {
+        let resolved = resolve(path);
+        self.judge(path, &resolved)?;
+        let cannot = |error: std::io::Error| Error::new(INTERNAL_ERROR, format!("cannot write {}: {error}", path.display()));
+        if let Some(parent) = resolved.parent() {
+            std::fs::create_dir_all(parent).map_err(|error| Error::new(INTERNAL_ERROR, format!("cannot create {}: {error}", parent.display())))?;
+        }
+        let (file, made) = match std::fs::OpenOptions::new().write(true).create_new(true).open(&resolved) {
+            Ok(file) => (file, true),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                (std::fs::OpenOptions::new().write(true).open(&resolved).map_err(cannot)?, false)
+            }
+            Err(error) => return Err(cannot(error)),
+        };
+        let real = opened_at(&file).unwrap_or_else(|| resolved.clone());
+        if let Err(refused) = self.judge(path, &real) {
+            drop(file);
+            if made {
+                let _ = std::fs::remove_file(&real);
+            }
+            return Err(refused);
+        }
+        Ok((file, real))
+    }
+}
+
+/// Where the file open as `file` is, by its descriptor: `F_GETPATH` on macOS,
+/// `/proc/self/fd` on Linux; `None` elsewhere, or when the system will not say.
+fn opened_at(file: &std::fs::File) -> Option<PathBuf> {
+    use std::os::fd::AsRawFd;
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        let mut buf = vec![0u8; libc::PATH_MAX as usize];
+        // SAFETY: `F_GETPATH` writes a NUL-terminated path of at most
+        // `PATH_MAX` bytes into `buf`, which has room for that many.
+        if unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETPATH, buf.as_mut_ptr()) } == -1 {
+            return None;
+        }
+        let len = buf.iter().position(|&byte| byte == 0)?;
+        Some(PathBuf::from(std::ffi::OsStr::from_bytes(&buf[..len])))
+    }
+    #[cfg(target_os = "linux")]
+    {
+        std::fs::read_link(format!("/proc/self/fd/{}", file.as_raw_fd())).ok()
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    {
+        let _ = file.as_raw_fd();
+        None
     }
 }
 
@@ -356,9 +439,10 @@ impl Client {
         /// Maximum bytes `fs/read_text_file` will read into memory from a single file.
         const MAX_READ_TEXT_BYTES: u64 = 16 * 1024 * 1024;
 
-        let path = &self.guard.admit(absolute(&request.path)?)?;
-        let meta = tokio::fs::metadata(path)
-            .await
+        let (file, real) = self.guard.open_to_read(absolute(&request.path)?)?;
+        let path = &real;
+        let meta = file
+            .metadata()
             .map_err(|error| Error::new(RESOURCE_NOT_FOUND, format!("cannot read {}: {error}", path.display())))?;
         if !meta.is_file() {
             return Err(Error::new(
@@ -372,9 +456,7 @@ impl Client {
                 format!("{} exceeds the {} byte read limit", path.display(), MAX_READ_TEXT_BYTES),
             ));
         }
-        let file = tokio::fs::File::open(path)
-            .await
-            .map_err(|error| Error::new(RESOURCE_NOT_FOUND, format!("cannot read {}: {error}", path.display())))?;
+        let file = tokio::fs::File::from_std(file);
         let mut bytes = Vec::with_capacity(meta.len().min(MAX_READ_TEXT_BYTES) as usize);
         file.take(MAX_READ_TEXT_BYTES + 1)
             .read_to_end(&mut bytes)
@@ -402,15 +484,13 @@ impl Client {
     }
 
     async fn write_text_file(&self, request: WriteTextFileParams) -> Result<Value, Error> {
-        let path = &self.guard.admit(absolute(&request.path)?)?;
-        if let Some(parent) = path.parent() {
-            tokio::fs::create_dir_all(parent)
-                .await
-                .map_err(|error| Error::new(INTERNAL_ERROR, format!("cannot create {}: {error}", parent.display())))?;
-        }
-        tokio::fs::write(path, &request.content)
-            .await
-            .map_err(|error| Error::new(INTERNAL_ERROR, format!("cannot write {}: {error}", path.display())))?;
+        use tokio::io::AsyncWriteExt;
+        let (file, path) = self.guard.open_to_write(absolute(&request.path)?)?;
+        let cannot = |error: std::io::Error| Error::new(INTERNAL_ERROR, format!("cannot write {}: {error}", path.display()));
+        let mut file = tokio::fs::File::from_std(file);
+        file.set_len(0).await.map_err(cannot)?;
+        file.write_all(request.content.as_bytes()).await.map_err(cannot)?;
+        file.flush().await.map_err(cannot)?;
         answer(WriteTextFileResponse::new())
     }
 
@@ -594,10 +674,105 @@ mod tests {
             .expect("own directory");
         assert_eq!(std::fs::read_to_string(work.join("out.txt")).unwrap(), "fine");
 
-        // A session working inside a state directory keeps that directory.
-        let inside = FsGuard::of(&paths, &state);
-        assert!(inside.admit(&state.join("state.db")).is_ok());
-        assert!(inside.admit(&paths.config_dir().join("state.db")).is_err());
+        // r1 L1: a session working inside a state directory reaches its own
+        // directory there, and nothing else of it.
+        let project = paths.data_dir().join("some-project");
+        std::fs::create_dir_all(&project).unwrap();
+        std::fs::write(project.join("mine.txt"), "mine").unwrap();
+        let inside = FsGuard::of(&paths, &project);
+        assert!(inside.open_to_read(&project.join("mine.txt")).is_ok());
+        assert!(inside.open_to_read(&state.join("state.db")).is_err(), "the rest of the data directory");
+        assert!(inside.open_to_read(&paths.config_dir().join("state.db")).is_err());
+    }
+
+    /// r1 H1: another name for a state directory, one the resolver leaves as
+    /// it is (as macOS's `realpath` leaves a firmlink under
+    /// `/System/Volumes/Data`), is the same directory; and a device or process
+    /// file, a name for one of this server's own descriptors among them, is
+    /// refused.
+    #[tokio::test]
+    async fn another_name_for_a_state_directory_or_a_descriptor_is_refused() {
+        use std::os::fd::AsRawFd;
+        let home = tempfile::tempdir().unwrap();
+        let paths = droppen_instance::paths::Paths::for_instance(home.path().to_path_buf(), "default");
+        let work = home.path().join("work");
+        let state = paths.instance_dir();
+        for dir in [&work, &state] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        std::fs::write(state.join("state.db"), "example-state-aaaaaaaa").unwrap();
+        let guard = FsGuard::of(&paths, &work);
+        let alias = home.path().join("alias");
+        std::os::unix::fs::symlink(paths.data_dir(), &alias).unwrap();
+        let named = alias.join(state.strip_prefix(paths.data_dir()).unwrap()).join("state.db");
+        assert!(guard.judge(&named, &named).is_err(), "judged by device and inode, not by name");
+        assert!(guard.judge(&work.join("x"), &work.join("x")).is_ok());
+
+        let client = Client::new(work.clone(), droppen_base::process_env::clean_env_bare(), guard);
+        let held = std::fs::File::open(state.join("state.db")).unwrap();
+        let fd = held.as_raw_fd();
+        for path in [format!("/dev/fd/{fd}"), format!("/proc/self/fd/{fd}"), "/dev/null".to_string()] {
+            let refused = client
+                .handle("fs/read_text_file", json!({"sessionId": "s", "path": path}))
+                .await
+                .expect_err("refused");
+            assert_eq!(refused.code, INVALID_PARAMS, "{path}");
+            assert!(!refused.message.contains("aaaaaaaa"));
+            let refused = client
+                .handle("fs/write_text_file", json!({"sessionId": "s", "path": path, "content": "x"}))
+                .await
+                .expect_err("refused");
+            assert_eq!(refused.code, INVALID_PARAMS, "{path}");
+        }
+        assert_eq!(std::fs::read_to_string(state.join("state.db")).unwrap(), "example-state-aaaaaaaa", "never written");
+    }
+
+    /// r1 H1: a file is judged where its descriptor says it is, which is
+    /// where it really is, whatever name opened it.
+    #[test]
+    fn an_open_file_says_where_it_really_is() {
+        let dir = tempfile::tempdir().unwrap();
+        let real = dir.path().join("real.txt");
+        std::fs::write(&real, "x").unwrap();
+        std::os::unix::fs::symlink(&real, dir.path().join("link")).unwrap();
+        let file = std::fs::File::open(dir.path().join("link")).unwrap();
+        assert_eq!(opened_at(&file), Some(real.canonicalize().unwrap()));
+    }
+
+    /// r1 H1 on macOS itself: the firmlink name of a state file, and
+    /// `/dev/fd/N` for this server's own descriptor of one, are refused.
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn a_firmlink_or_a_descriptor_of_a_state_file_is_refused_on_macos() {
+        use std::os::fd::AsRawFd;
+        let home = tempfile::tempdir().unwrap();
+        // `/var/folders/…` is `/private/var/folders/…`, on the data volume.
+        let home_path = home.path().canonicalize().unwrap();
+        let paths = droppen_instance::paths::Paths::for_instance(home_path.clone(), "default");
+        let work = home_path.join("work");
+        let state = paths.instance_dir();
+        for dir in [&work, &state] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        std::fs::write(state.join("state.db"), "example-state-aaaaaaaa").unwrap();
+        let client = Client::new(work.clone(), droppen_base::process_env::clean_env_bare(), FsGuard::of(&paths, &work));
+        let firmlink = Path::new("/System/Volumes/Data").join(state.join("state.db").strip_prefix("/").unwrap());
+        assert!(firmlink.exists(), "{} is the same file", firmlink.display());
+        let held = std::fs::File::open(state.join("state.db")).unwrap();
+        for path in [firmlink.clone(), PathBuf::from(format!("/dev/fd/{}", held.as_raw_fd()))] {
+            let refused = client
+                .handle("fs/read_text_file", json!({"sessionId": "s", "path": path}))
+                .await
+                .expect_err("refused");
+            assert_eq!(refused.code, INVALID_PARAMS, "{}", path.display());
+            assert!(!refused.message.contains("aaaaaaaa"));
+        }
+        let refused = client
+            .handle("fs/write_text_file", json!({"sessionId": "s", "path": firmlink, "content": "x"}))
+            .await
+            .expect_err("refused");
+        assert_eq!(refused.code, INVALID_PARAMS);
+        assert_eq!(std::fs::read_to_string(state.join("state.db")).unwrap(), "example-state-aaaaaaaa");
     }
 
     #[tokio::test]

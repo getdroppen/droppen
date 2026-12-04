@@ -42,6 +42,7 @@
 pub mod attach;
 pub mod bridge;
 pub mod check;
+pub mod lease;
 pub mod proxy;
 pub(crate) mod redact;
 pub mod routes;
@@ -243,7 +244,10 @@ impl McpServers {
                 db.kv_remove(scope::MCP_PROXY_REVOKED, &key);
             }
         }
-        db.kv_set(scope::MCP_PROXY_REVOKED, &key_of(source, session_id), &now.to_string());
+        // Taken again as it is written: a token issued while the old ones
+        // were pruned is at or before the mark, and refused with them.
+        let mark = u64::try_from(now_ms()).unwrap_or(now);
+        db.kv_set(scope::MCP_PROXY_REVOKED, &key_of(source, session_id), &mark.to_string());
     }
 
     /// Whether `caller`'s session was revoked after its token was issued.
@@ -419,6 +423,7 @@ mod tests {
             agent_id: "example-agent",
             server_id: "example-memory",
             generation: "gen-1",
+            nonce: "nonce-1",
         };
         let token = mint_proxy_token_with_secret_at(SECRET, "default", scope, iat_ms, std::time::Duration::from_secs(60))
             .expect("mint");

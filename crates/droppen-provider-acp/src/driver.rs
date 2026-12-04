@@ -11,6 +11,7 @@ use tokio::sync::{mpsc, oneshot};
 
 use droppen_acp::client::{Client, IncomingPermission};
 use droppen_acp::conn::{Conn, Event};
+use droppen_acp::launch::StartedAcp;
 use droppen_acp::permissions::PermissionQueue;
 use droppen_acp::runtime::{build_prompt_blocks, Process, StderrTail, Transcript};
 use crate::protocol::{category, option_for, ConfigOption, SessionModes};
@@ -113,6 +114,9 @@ pub(crate) struct Handle {
     /// True strictly during `leave_if_idle`'s brief lock-free `Alerts::retired`
     /// window (between closing `rx` and removing from `acp_servers`, N1 + L5).
     leaving: Arc<AtomicBool>,
+    /// The extra MCP servers its process was given changed: it is started
+    /// anew, its session reloaded, before the next turn ([`Handle::refresh_mcp`]).
+    mcp_refresh: Arc<AtomicBool>,
 }
 
 /// A message on its way to the driver: what its sender waits on.
@@ -162,6 +166,7 @@ impl Handle {
             in_flight: Arc::default(),
             retire: Arc::default(),
             leaving: Arc::default(),
+            mcp_refresh: Arc::default(),
         }
     }
 
@@ -219,6 +224,19 @@ impl Handle {
         let (reply, answer) = oneshot::channel();
         self.tx.send(Cmd::Stop(reply)).ok()?;
         Some(answer)
+    }
+
+    /// Start the process anew between turns, its session reloaded in it
+    /// (`session/load`): the turn running and the messages queued go on, and
+    /// new ones are taken meanwhile. For a change of the extra MCP servers it
+    /// is given, which nothing else of it needs.
+    pub(super) fn refresh_mcp(&self) {
+        self.mcp_refresh.store(true, Ordering::Release);
+    }
+
+    /// The flag [`Handle::refresh_mcp`] sets, for the driver.
+    pub(super) fn mcp_refresh(&self) -> Arc<AtomicBool> {
+        self.mcp_refresh.clone()
     }
 
     /// End the process once it has nothing to do ([`Handle::retire`]).
@@ -457,6 +475,11 @@ pub(super) struct Driver {
     /// Shared idle-retirement child-guard state (async guard re-arm, startup
     /// children, ceiling timer, and semaphore retry backoff).
     pub(super) idle_guard: droppen_provider::idle_exit::IdleChildGuard,
+    /// What keeps the tokens this process's extra MCP servers were given
+    /// good; dropped with the process, which ends them.
+    pub(super) mcp_lease: Option<Arc<dyn droppen_provider::McpLease>>,
+    /// Its handle's [`Handle::refresh_mcp`].
+    pub(super) mcp_refresh: Arc<AtomicBool>,
 }
 
 impl Driver {
@@ -578,7 +601,7 @@ impl Driver {
             .mcp_servers(Source::Acp, &self.id)
             .await
             .iter()
-            .chain(&self.runs.decoration.extra_mcp_servers(Source::Acp, &self.id, &self.agent.id).await.servers)
+            .chain(&self.runs.decoration.extra_mcp_specs(&self.agent.id).await)
             .map(droppen_provider::children::McpSpec::from_stdio_server)
             .collect();
         let codex_toml = home.join(".codex").join("config.toml");
@@ -629,6 +652,20 @@ impl Driver {
                 // the last turn ended; the next message starts a new process.
                 self.exit().await;
                 return;
+            }
+            // Between turns, before the next one: new tokens for the extra
+            // MCP servers (their set changed, or the bridges' tokens expired).
+            // Never a turn cut short for it. A process that is retiring is not
+            // restarted: its replacement is given them.
+            while !self.state.active && self.mcp_due() {
+                if self.retire.load(Ordering::Acquire) {
+                    break;
+                }
+                if let Err(error) = self.respawn().await {
+                    self.died(&error.to_string()).await;
+                    return;
+                }
+                idle_since = Instant::now();
             }
             if !self.state.active {
                 if let Some(message) = self.state.queue.pop_front() {
@@ -1167,6 +1204,126 @@ impl Driver {
         self.client.kill_all();
         self.conn.close().await;
         self.process.end(Duration::from_secs(10)).await;
+    }
+
+    /// Restart the session's process for its extra MCP servers, reopen the
+    /// session in it (`session/load`), and set the agent's mode back to the
+    /// one the session ran in. Only between turns; a restart stops whatever
+    /// the agent ran in the background, and closes its open prompts.
+    ///
+    /// Under the spawn gate, against the agent as configured now: one that
+    /// changed meanwhile retires this process instead, and the next message
+    /// starts a new one as configured. One that will not start at all is the
+    /// `Err`, and the session's process is gone.
+    async fn respawn(&mut self) -> Result<(), InjectError> {
+        // Taken now: a change that comes while this runs asks for another.
+        self.mcp_refresh.store(false, Ordering::Release);
+        let gate = self.runs.host.spawn_gate();
+        let mut permit = match &gate {
+            Some(gate) => Some(gate.permit().await),
+            None => None,
+        };
+        let current = super::AcpAgentRegistry::of(&self.runs.host.paths).get(&self.agent.id);
+        if self.retire.load(Ordering::Acquire) || !current.is_some_and(|current| current.launches_like(&self.agent)) {
+            self.retire.store(true, Ordering::Release);
+            return Ok(());
+        }
+        let mode = current_mode(&self.state.options, self.state.modes.as_ref());
+        // Said before the gate is let go: a removal or a reconfiguration that
+        // looks now sees the session busy, not idle.
+        self.state.preparing = true;
+        self.publish();
+        // Nothing else may start this session's process meanwhile: its
+        // handle is alive, so a send queues here; the gate is for removals.
+        if let Some(permit) = permit.as_mut() {
+            permit.ungate();
+        }
+        self.cancel_permissions();
+        self.client.kill_all();
+        self.conn.close().await;
+        self.process.end(Duration::from_secs(10)).await;
+        // Its bridges are gone with it, and so are their tokens.
+        self.mcp_lease = None;
+        let reopened = self.reopen(permit.as_ref()).await;
+        drop(permit);
+        let (started, opened) = match reopened {
+            Ok(reopened) => reopened,
+            Err(error) => {
+                self.state.preparing = false;
+                return Err(error);
+            }
+        };
+        let StartedAcp { process, stderr, client, conn } = started;
+        let (perm_tx, perm_rx) = mpsc::unbounded_channel();
+        client.attach_permissions(perm_tx);
+        self.process = process;
+        self.idle_guard.reset_for_respawn();
+        self.stderr = stderr;
+        self.client = client;
+        self.conn = conn;
+        self.perm_rx = perm_rx;
+        self.state.options = opened.options;
+        self.state.modes = opened.modes;
+        self.state.available_models = opened.available_models;
+        self.mcp_lease = opened.lease;
+        let mut records = self.translator.flush();
+        for notice in self.runs.mcp_notices(&self.id, &opened.dropped, &opened.unsupported) {
+            records.push(Record::McpNotice { reason: notice.reason, servers: &notice.servers }.stamped());
+        }
+        self.transcript.append(&records).await;
+        // The agent's own mode, which a reloaded session may have lost.
+        if let Some(mode) = mode {
+            let name = self.agent.name.clone();
+            match self.set_permission_mode(&name, &mode).await {
+                Ok(()) => {}
+                Err(Unset::Refused(reason)) => {
+                    let said = self.redact(&reason);
+                    self.transcript.append(&[Record::Error { message: &said }.stamped()]).await;
+                }
+                Err(Unset::Silent(reason)) => {
+                    self.state.preparing = false;
+                    return Err(InjectError::message(reason));
+                }
+            }
+        }
+        self.record_choice().await;
+        self.state.preparing = false;
+        self.publish();
+        self.runs.host.announce(Source::Acp, &self.id);
+        Ok(())
+    }
+
+    /// Whether the process is to be started anew for its extra MCP servers
+    /// before the next turn: their set changed ([`Handle::refresh_mcp`]), or
+    /// the tokens its bridges hold expired (a sleep past their renewal).
+    fn mcp_due(&self) -> bool {
+        self.mcp_refresh.load(Ordering::Acquire) || self.mcp_lease.as_ref().is_some_and(|lease| lease.expired())
+    }
+
+    /// The session's agent, started anew, and the session reopened in it.
+    async fn reopen(&self, permit: Option<&droppen_provider::SpawnPermit<'_>>) -> Result<(StartedAcp, droppen_acp::conn::Opened), InjectError> {
+        let paths = &self.runs.host.paths;
+        let mut started = match permit {
+            Some(permit) => super::start(&self.agent, &self.workdir, paths, permit).await?,
+            None => super::launch(&self.agent, &self.workdir, paths).await?,
+        };
+        let mcp_servers = self.runs.decoration.mcp_servers(Source::Acp, &self.id).await;
+        let extra = self.runs.extra_mcp_servers(&self.id, &self.agent).await;
+        let opened = tokio::time::timeout(super::open_timeout(&extra.servers), started.conn.open(Some(&self.agent_session), &self.workdir, mcp_servers, extra.servers)).await;
+        match opened {
+            Ok(Ok(mut opened)) => {
+                opened.unsupported = extra.unsupported;
+                opened.lease = extra.lease;
+                Ok((started, opened))
+            }
+            failed => {
+                let reason = match failed {
+                    Ok(Err(error)) => error.to_string(),
+                    _ => format!("{} did not reopen the session in time", self.agent.name),
+                };
+                Err(started.fail(&self.agent.name, reason, |s| self.redact(s)).await)
+            }
+        }
     }
 
     fn open_permission(&mut self, incoming: IncomingPermission) {

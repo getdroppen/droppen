@@ -89,6 +89,19 @@ use tokio::sync::mpsc;
 /// whole history.
 const START_TIMEOUT: Duration = Duration::from_secs(120);
 
+/// How long opening a session with extra MCP servers may take in all: each of
+/// its at most three tries has [`START_TIMEOUT`] ([`conn::Conn::open`]).
+const OPEN_TIMEOUT: Duration = Duration::from_secs(4 * 120);
+
+/// How long opening a session given `extra` MCP servers may take.
+fn open_timeout(extra: &[droppen_provider::StdioMcpServer]) -> Duration {
+    if extra.is_empty() {
+        START_TIMEOUT
+    } else {
+        OPEN_TIMEOUT
+    }
+}
+
 /// What to do when an agent cannot be started, said after the reason.
 const INSTALL_HINT: &str = "Check its executable and arguments in Settings";
 
@@ -529,6 +542,8 @@ struct Open {
     modes: Option<SessionModes>,
     /// Where it runs, checked for workspace `.mcp.json` on idle exit.
     workdir: PathBuf,
+    /// What keeps its extra MCP servers' tokens good, held by its driver.
+    lease: Option<Arc<dyn droppen_provider::McpLease>>,
 }
 
 /// A scratch directory for an agent that is only asked something: removed
@@ -826,13 +841,15 @@ impl Run for Acp {
         Box::pin(async move { self.runs.unarchive_acp(gate, id).await.map_err(|error| error.to_string()) })
     }
 
-    // The sessions of the agents whose extra MCP servers changed start anew
-    // with their next message, as when the agent itself is reconfigured.
+    // The sessions of the agents whose extra MCP servers changed get them
+    // anew: an idle one's process ends now, and its next message starts one;
+    // a busy one's is started anew between turns, its session reloaded. No
+    // message is refused for it.
     fn renew_extra_mcp<'a>(&'a self, gate: &'a SpawnGate, agents: &'a [String]) -> BoxFuture<'a, ()> {
         Box::pin(async move {
             let _permit = gate.permit().await;
             self.runs
-                .renew_processes_of(|handle| agents.is_empty() || agents.iter().any(|agent| handle.runs_on(agent)));
+                .refresh_mcp_of(|handle| agents.is_empty() || agents.iter().any(|agent| handle.runs_on(agent)));
         })
     }
 }
@@ -1186,6 +1203,22 @@ impl AcpRuns {
         self.renew_processes_of(|handle| handle.runs_on(agent));
     }
 
+    /// Give the sessions `which` picks their extra MCP servers anew
+    /// ([`Handle::refresh_mcp`]): one with nothing to do is stopped now; one
+    /// busy, or that becomes so, is started anew before its next turn. Under
+    /// the spawn gate, so a process starting meanwhile is among them.
+    fn refresh_mcp_of(&self, which: impl Fn(&Handle) -> bool) {
+        for handle in self.acp_servers.lock().unwrap().values() {
+            if which(handle) && handle.alive() {
+                handle.refresh_mcp();
+                if !handle.busy() {
+                    // Answered once it is gone; nothing waits for that.
+                    let _ = handle.request_stop();
+                }
+            }
+        }
+    }
+
     /// [`AcpRuns::renew_acp_processes`], for the sessions `which` picks.
     fn renew_processes_of(&self, which: impl Fn(&Handle) -> bool) {
         for handle in self.acp_servers.lock().unwrap_or_else(|e| e.into_inner()).values() {
@@ -1503,6 +1536,7 @@ impl AcpRuns {
             return Err(busy());
         }
         self.acp_servers.lock().unwrap_or_else(|e| e.into_inner()).remove(&self.host.key_of(Source::Acp, id));
+        self.mcp_noticed.lock().unwrap_or_else(|e| e.into_inner()).retain(|(session, _), _| session != id);
         // M5: archiving clears dangerous permission modes (Turbo, `yolo`, etc.)
         // from both the transcript and stored composer picks while preserving
         // safe selections (`plan`, `accept-edits`, `default`, `model`, `effort`).
@@ -1658,6 +1692,7 @@ impl AcpRuns {
             available_models: opened.available_models,
             modes: opened.modes,
             workdir,
+            lease: opened.lease,
         })
     }
 
@@ -1676,9 +1711,10 @@ impl AcpRuns {
         self.host.step("agent started", Source::Acp, Some(id));
         let mcp_servers = self.decoration.mcp_servers(Source::Acp, id).await;
         let extra = self.extra_mcp_servers(id, agent).await;
-        match tokio::time::timeout(START_TIMEOUT, started.conn.open(reopen, workdir, mcp_servers, extra.servers)).await {
+        match tokio::time::timeout(open_timeout(&extra.servers), started.conn.open(reopen, workdir, mcp_servers, extra.servers)).await {
             Ok(Ok(mut opened)) => {
                 opened.unsupported = extra.unsupported;
+                opened.lease = extra.lease;
                 Ok((started, opened))
             }
             failed => {
@@ -1706,6 +1742,7 @@ impl AcpRuns {
             available_models,
             modes,
             workdir,
+            lease,
         } = open;
         let (perm_tx, perm_rx) = mpsc::unbounded_channel();
         client.attach_permissions(perm_tx);
@@ -1732,6 +1769,8 @@ impl AcpRuns {
             recorded_choice: None,
             workdir,
             idle_guard: droppen_provider::idle_exit::IdleChildGuard::new(false),
+            mcp_lease: lease,
+            mcp_refresh: starting.handle.mcp_refresh(),
         };
         tokio::spawn(driver.run());
     }
@@ -3741,6 +3780,12 @@ mod tests {
         runs.record_offline_permission_change(&id, Some("default")).await;
         let after_off = crate::sessions::read_cli_choice(&transcript_file).await.expect("choice after off");
         assert_eq!(after_off.permission.0.as_deref(), Some("default"));
+
+        // 5. What the session was told of its extra MCP servers goes with it
+        //    on archive (r1 L6).
+        assert_eq!(runs.mcp_notices(&id, &["example-memory".to_string()], &[]).len(), 1);
+        runs.archive_acp(gate, &id).await.expect("archive");
+        assert!(runs.mcp_noticed.lock().unwrap().keys().all(|(session, _)| session != &id), "forgotten on archive");
     }
 
     /// Guardrail ④: stored `yolo`, custom agent-defined dangerous modes, and

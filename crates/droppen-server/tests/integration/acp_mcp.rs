@@ -332,60 +332,103 @@ async fn changing_the_servers_renews_idle_sessions_and_lets_busy_ones_finish() {
     .await;
     assert_eq!(loads(&work), 2, "no reload for a new URL");
 
-    // Disabled while a turn runs: the turn is not cut short, nothing more is
-    // taken, and the process ends after it.
+    // Disabled while a turn runs (r1 M4): the turn is not cut short, a
+    // message sent meanwhile is taken, not refused, and the process is
+    // started anew between the two, its session reloaded without the server.
     send(&server, &id, "wait for me").await;
     wait_for(&server, &id, "the long turn", |detail| detail["injection"]["state"] == "running").await;
     let (status, body) = server.json("PUT", "/api/mcp-servers/example-memory", &json!({"enabled": false})).await;
     assert_eq!(status, 200, "{body}");
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert_eq!(server.get_json(&format!("/api/sessions/acp/{id}")).await["injection"]["state"], "running", "not cut short");
-    let (status, body) = server.json("POST", &format!("/api/sessions/acp/{id}/message"), &json!({"text": "meanwhile"})).await;
-    assert_eq!(status, 409, "{body}");
+    send(&server, &id, "meanwhile").await;
+    assert_eq!(loads(&work), 2, "nothing restarts during the turn");
     server.json("POST", &format!("/api/sessions/acp/{id}/interrupt"), &json!({})).await;
-    wait_for(&server, &id, "the interrupted turn", finished).await;
-    send(&server, &id, "hello again").await;
-    wait_for(&server, &id, "the turn after", |detail| {
+    wait_for(&server, &id, "the message sent meanwhile", |detail| {
         finished(detail) && texts(detail).iter().filter(|(_, text)| text == "Hello from the agent").count() >= 2
     })
     .await;
     assert_eq!(opened_with(&work).last().expect("reloaded"), &("session/load".to_string(), vec!["droppen-agents".to_string()]));
+    assert_eq!(loads(&work), 3, "started anew once, between the turns");
     server.stop().await;
 }
 
-/// Archiving a session revokes the proxy tokens its bridges were given.
+/// Archiving a session ends its proxy tokens twice over: its process ends,
+/// and with it the nonce its tokens carry (r1 M3); and the session is
+/// revoked, which refuses even a token whose process is still held, here by
+/// the test. Both ways to archive revoke: the HTTP route and the agents' MCP
+/// (`archive_session`).
 #[tokio::test]
 async fn archiving_a_session_revokes_its_proxy_tokens() {
     let seen: Arc<Mutex<Vec<String>>> = Arc::default();
     let upstream = upstream(seen).await;
     let home = tempfile::tempdir().expect("tempdir");
     let program = install_fake(home.path());
-    let work = workdir(home.path(), "work");
     let server = TestServer::start_at(home.path(), None).await;
     configure(&server, "fake", &program, "").await;
     add_server(&server, "example-memory", upstream, "/mcp").await;
-    let id = start(&server, "fake", &work, "hello").await;
-    wait_for(&server, &id, "the turn", finished).await;
-
-    let env = bridge_env(&work, "example-memory");
-    let (url, token) = (env[0].1.clone(), env[1].1.clone());
-    let initialize = json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-03-26"}});
-    let call = || {
-        reqwest::Client::new()
-            .post(&url)
-            .bearer_auth(&token)
-            .header("accept", "application/json, text/event-stream")
-            .json(&initialize)
-            .send()
+    let secret = droppen_notify::notify::store::secret(&server.paths).await.expect("secret");
+    let generation = droppen_drive::mcp::McpServerStore::of(&server.paths).get("example-memory").expect("server").generation;
+    let url = format!("http://127.0.0.1:{}/api/mcp-proxy/example-memory", server.addr.port());
+    let call = |token: String| {
+        let url = url.clone();
+        async move {
+            let answer = reqwest::Client::new()
+                .post(&url)
+                .bearer_auth(&token)
+                .header("accept", "application/json, text/event-stream")
+                .json(&json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-03-26"}}))
+                .send()
+                .await
+                .expect("proxy");
+            let status = answer.status().as_u16();
+            (status, answer.text().await.unwrap_or_default())
+        }
     };
-    assert_eq!(call().await.expect("proxy").status(), 200, "the token works while the session is listed");
 
-    let (status, body) = server.json("POST", &format!("/api/sessions/acp/{id}/archive"), &json!({})).await;
-    assert_eq!(status, 200, "{body}");
-    let refused = call().await.expect("proxy");
-    assert_eq!(refused.status(), 401);
-    let body: Value = refused.json().await.expect("json");
-    assert_eq!(body["error"], "mcp_proxy_token_revoked");
+    // The agents' MCP is used by another session of this server.
+    let leader = start(&server, "fake", &workdir(home.path(), "work-leader"), "hello").await;
+    wait_for(&server, &leader, "the leader's turn", finished).await;
+    for (name, by_agents) in [("work-http", false), ("work-agents", true)] {
+        let work = workdir(home.path(), name);
+        let id = start(&server, "fake", &work, "hello").await;
+        wait_for(&server, &id, "the turn", finished).await;
+        let own = bridge_env(&work, "example-memory")[1].1.clone();
+        assert_eq!(call(own.clone()).await.0, 200, "the session's own token works while it runs");
+        // A token of a process the test holds: only the revocation ends it.
+        let held = droppen_drive::mcp::lease::Lease::new(&server.paths, droppen_sessions::Source::Acp, &id);
+        let scope = droppen_drive::mcp::TokenScope {
+            source: droppen_sessions::Source::Acp,
+            session_id: &id,
+            agent_id: "fake",
+            server_id: "example-memory",
+            generation: &generation,
+            nonce: held.nonce(),
+        };
+        let token = droppen_drive::mcp::mint_proxy_token_with_secret(&secret, droppen_instance::instance::DEFAULT_INSTANCE, scope).expect("mint");
+        assert_eq!(call(token.clone()).await.0, 200);
+
+        let (status, body) = if by_agents {
+            let caller = droppen_drive::agents::token::mint_token_with_secret(&secret, droppen_instance::instance::DEFAULT_INSTANCE, droppen_sessions::Source::Acp, &leader);
+            server
+                .request(
+                    "POST",
+                    "/api/agents/sessions/archive",
+                    &[("Content-Type", "application/json"), ("Authorization", &format!("Bearer {caller}"))],
+                    json!({"target": format!("acp/{id}"), "reason": "done"}).to_string().as_bytes(),
+                )
+                .await
+        } else {
+            server.json("POST", &format!("/api/sessions/acp/{id}/archive"), &json!({})).await
+        };
+        assert_eq!(status, 200, "{name}: {body}");
+        for (which, token) in [("the session's own", own), ("the held process's", token)] {
+            let (status, body) = call(token).await;
+            assert_eq!(status, 401, "{name}: {which} token: {body}");
+            assert_eq!(serde_json::from_str::<Value>(&body).expect("json")["error"], "mcp_proxy_token_revoked", "{name}: {which}");
+        }
+        drop(held);
+    }
     server.stop().await;
 }
 
@@ -611,4 +654,108 @@ async fn droppen_logs_no_credential_and_no_proxy_token_at_any_level() {
     }
     let stderr = std::fs::read_to_string(work.join("mcp-example-memory.stderr")).unwrap_or_default();
     assert!(!stderr.contains("rhm1.") && !stderr.contains(SECRET), "the bridge's stderr: {stderr}");
+}
+
+/// A call of the proxy for `example-memory` with `token`: its status.
+async fn proxy_status(server: &TestServer, token: &str) -> u16 {
+    reqwest::Client::new()
+        .post(format!("http://127.0.0.1:{}/api/mcp-proxy/example-memory", server.addr.port()))
+        .bearer_auth(token)
+        .header("accept", "application/json, text/event-stream")
+        .json(&json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-03-26"}}))
+        .send()
+        .await
+        .expect("proxy")
+        .status()
+        .as_u16()
+}
+
+/// r1 M2: tokens that expired all the same (the machine slept past their
+/// renewal) are replaced before the session's next turn: its process is
+/// started anew, the session reloaded, and the turn reaches the server with a
+/// new token. How long that restart takes is printed.
+#[tokio::test]
+async fn expired_tokens_are_replaced_by_a_new_process_before_the_next_turn() {
+    let seen: Arc<Mutex<Vec<String>>> = Arc::default();
+    let upstream = upstream(seen).await;
+    let home = tempfile::tempdir().expect("tempdir");
+    let program = install_fake(home.path());
+    let work = workdir(home.path(), "work");
+    let server = TestServer::start_at(home.path(), None).await;
+    configure(&server, "fake", &program, "").await;
+    add_server(&server, "example-memory", upstream, "/mcp").await;
+    let id = start(&server, "fake", &work, "hello").await;
+    wait_for(&server, &id, "the turn", finished).await;
+    let first = bridge_env(&work, "example-memory")[1].1.clone();
+    let said = |detail: &Value| texts(detail).iter().filter(|(_, text)| text == "mcp said: recalled with [redacted]").count();
+
+    // The wall clock jumps past the tokens' expiry.
+    droppen_drive::mcp::lease::age(&server.paths, Duration::from_secs(25 * 60 * 60));
+    let started = std::time::Instant::now();
+    send(&server, &id, "call mcp example-memory recall").await;
+    wait_for(&server, &id, "the call after the restart", |detail| finished(detail) && said(detail) == 1).await;
+    let with_restart = started.elapsed();
+    assert_eq!(opened_with(&work).len(), 2, "started anew before the turn");
+    assert_eq!(opened_with(&work)[1], ("session/load".to_string(), vec!["droppen-agents".to_string(), "example-memory".to_string()]));
+    let second = bridge_env(&work, "example-memory")[1].1.clone();
+    assert_ne!(first, second);
+    assert_eq!(proxy_status(&server, &second).await, 200);
+    assert_eq!(proxy_status(&server, &first).await, 401);
+
+    let started = std::time::Instant::now();
+    send(&server, &id, "call mcp example-memory recall").await;
+    wait_for(&server, &id, "the call without one", |detail| finished(detail) && said(detail) == 2).await;
+    let without = started.elapsed();
+    assert_eq!(opened_with(&work).len(), 2, "no restart while the tokens are good");
+    eprintln!(
+        "respawn + session/load between turns: about {:?} (turn with it {with_restart:?}, without {without:?})",
+        with_restart.saturating_sub(without)
+    );
+    server.stop().await;
+}
+
+/// r1 L8: the file guard is on the path a real session starts by: an agent
+/// asking for the instance's database is refused, and nothing of it reaches
+/// the transcript.
+#[tokio::test]
+async fn a_real_session_cannot_read_droppens_database_through_the_file_tools() {
+    let home = tempfile::tempdir().expect("tempdir");
+    let program = install_fake(home.path());
+    let work = workdir(home.path(), "work");
+    let server = TestServer::start_at(home.path(), None).await;
+    configure(&server, "fake", &program, "").await;
+    let db = server.paths.instance_db();
+    assert!(db.exists(), "{}", db.display());
+    let id = start(&server, "fake", &work, &format!("read file {}", db.display())).await;
+    let detail = wait_for(&server, &id, "the read", finished).await;
+    let said = texts(&detail);
+    assert!(said.iter().any(|(_, text)| text == "refused -32602"), "{said:#?}");
+    assert!(!said.iter().any(|(_, text)| text.starts_with("read:")), "{said:#?}");
+    std::fs::write(work.join("notes.txt"), "mine").expect("notes");
+    send(&server, &id, &format!("read file {}", work.join("notes.txt").display())).await;
+    let detail = wait_for(&server, &id, "the own read", |detail| finished(detail) && texts(detail).iter().any(|(_, text)| text == "read: mine")).await;
+    assert!(texts(&detail).iter().any(|(_, text)| text == "read: mine"));
+    server.stop().await;
+}
+
+/// r1 L3: a refusal that is not about the MCP servers, though it names them
+/// in passing, costs the session none of them: it is tried again as it was.
+#[tokio::test]
+async fn a_refusal_not_about_the_servers_is_tried_again_with_them() {
+    let seen: Arc<Mutex<Vec<String>>> = Arc::default();
+    let upstream = upstream(seen).await;
+    let home = tempfile::tempdir().expect("tempdir");
+    let program = install_fake(home.path());
+    let work = workdir(home.path(), "work");
+    let server = TestServer::start_at(home.path(), None).await;
+    configure(&server, "fake", &program, "FAKE_AGENT_MCP_STRICT=flaky").await;
+    add_server(&server, "example-memory", upstream, "/mcp").await;
+    let id = start(&server, "fake", &work, "call mcp example-memory recall").await;
+    let detail = wait_for(&server, &id, "the call", finished).await;
+    let all = vec!["droppen-agents".to_string(), "example-memory".to_string()];
+    assert_eq!(opened_with(&work), [("session/new".to_string(), all.clone()), ("session/new".to_string(), all)]);
+    let said = texts(&detail);
+    assert!(said.iter().any(|(_, text)| text == "mcp said: recalled with [redacted]"), "{said:#?}");
+    assert!(!said.iter().any(|(role, text)| role == "system" && text.contains("extra MCP")), "no notice: {said:#?}");
+    server.stop().await;
 }

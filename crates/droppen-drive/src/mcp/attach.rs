@@ -7,9 +7,12 @@
 use droppen_base::process_env::{MCP_TOKEN_ENV, MCP_URL_ENV};
 use droppen_instance::instance::InstanceDirs;
 use droppen_instance::paths::Paths;
-use droppen_provider::{ExtraMcp, StdioMcpServer};
+use std::sync::Arc;
+
+use droppen_provider::{ExtraMcp, McpLease, StdioMcpServer};
 use droppen_sessions::Source;
 
+use super::lease::Lease;
 use super::store::{McpServer, McpServerStore, McpTransport};
 use super::token::{mint_token_with_secret, TokenScope};
 
@@ -37,30 +40,58 @@ fn waits_for_stdio_support(server: &McpServer, agent: &str) -> bool {
 }
 
 /// The extra MCP servers session `id` of `source`, running the ACP agent
-/// `agent`, is given ([`bridges_for`]), and the `stdio` ones it is not given
-/// yet.
+/// `agent`, is given ([`bridges_for`]), the `stdio` ones it is not given yet,
+/// and the [`Lease`] their tokens are good for, which the process given them
+/// is to hold.
 pub async fn extra_for(paths: &Paths, instance: &InstanceDirs, source: Source, id: &str, agent: &str) -> ExtraMcp {
-    let unsupported = McpServerStore::of(paths)
-        .list()
-        .into_iter()
+    let servers = McpServerStore::of(paths).list();
+    let unsupported = servers
+        .iter()
         .filter(|server| waits_for_stdio_support(server, agent))
-        .map(|server| server.id)
+        .map(|server| server.id.clone())
         .collect();
+    let given: Vec<McpServer> = servers.into_iter().filter(|server| attaches(server, agent)).collect();
+    if given.is_empty() {
+        return ExtraMcp {
+            unsupported,
+            ..ExtraMcp::default()
+        };
+    }
+    let lease = Lease::new(paths, source, id);
+    let servers = bridges(paths, instance, source, id, agent, given, lease.nonce()).await;
     ExtraMcp {
-        servers: bridges_for(paths, instance, source, id, agent).await,
+        lease: (!servers.is_empty()).then(|| Arc::new(lease) as Arc<dyn McpLease>),
+        servers,
         unsupported,
     }
 }
 
+/// What [`extra_for`] would start for the ACP agent `agent`'s sessions, as a
+/// command and its arguments, no token issued: the one bridge command, when
+/// any server is the agent's.
+pub fn specs_for(paths: &Paths, agent: &str) -> Vec<StdioMcpServer> {
+    let any = McpServerStore::of(paths).list().iter().any(|server| attaches(server, agent));
+    match std::env::current_exe() {
+        Ok(command) if any => vec![StdioMcpServer {
+            name: BRIDGE_SUBCOMMAND.to_string(),
+            command,
+            args: vec![BRIDGE_SUBCOMMAND.to_string()],
+            env: Vec::new(),
+        }],
+        _ => Vec::new(),
+    }
+}
+
 /// The bridges session `id` of `source`, running the ACP agent `agent`, is
-/// given, in server id order; none when this server has not written its port
-/// yet or has no signing secret, which a session survives.
-pub async fn bridges_for(paths: &Paths, instance: &InstanceDirs, source: Source, id: &str, agent: &str) -> Vec<StdioMcpServer> {
-    let servers: Vec<McpServer> = McpServerStore::of(paths)
-        .list()
-        .into_iter()
-        .filter(|server| attaches(server, agent))
-        .collect();
+/// given, in server id order, for the process holding the lease `nonce`;
+/// none when this server has not written its port yet or has no signing
+/// secret, which a session survives.
+pub async fn bridges_for(paths: &Paths, instance: &InstanceDirs, source: Source, id: &str, agent: &str, nonce: &str) -> Vec<StdioMcpServer> {
+    let given = McpServerStore::of(paths).list().into_iter().filter(|server| attaches(server, agent)).collect();
+    bridges(paths, instance, source, id, agent, given, nonce).await
+}
+
+async fn bridges(paths: &Paths, instance: &InstanceDirs, source: Source, id: &str, agent: &str, servers: Vec<McpServer>, nonce: &str) -> Vec<StdioMcpServer> {
     if servers.is_empty() {
         return Vec::new();
     }
@@ -92,6 +123,7 @@ pub async fn bridges_for(paths: &Paths, instance: &InstanceDirs, source: Source,
                 agent_id: agent,
                 server_id: &server.id,
                 generation: &server.generation,
+                nonce,
             };
             let Some(token) = mint_token_with_secret(&secret, instance.name(), scope) else {
                 tracing::warn!(server_id = %server.id, "mcp: cannot mint a proxy token; server not attached");
@@ -161,7 +193,7 @@ mod tests {
             )
             .expect("stdio");
 
-        let bridges = bridges_for(&paths, &instance, Source::Acp, "sess-1", "example-agent").await;
+        let bridges = bridges_for(&paths, &instance, Source::Acp, "sess-1", "example-agent", "nonce-1").await;
         let names: Vec<&str> = bridges.iter().map(|bridge| bridge.name.as_str()).collect();
         assert_eq!(names, ["example-all", "example-only-this"]);
 
@@ -176,20 +208,35 @@ mod tests {
             assert_eq!(caller.agent_id(), "example-agent");
             assert_eq!(caller.session_key(), "acp/sess-1");
             assert_eq!(caller.generation(), store.get(&bridge.name).expect("server").generation);
+            assert_eq!(caller.nonce(), "nonce-1");
             let described = format!("{bridge:?}");
-            for credential in ["example-attach-aaaaaaaa", "example-query-bbbbbbbb", "mcp.example.test"] {
+            let token = bridge.env[1].1.as_str();
+            for credential in ["example-attach-aaaaaaaa", "example-query-bbbbbbbb", "mcp.example.test", token] {
                 assert!(!described.contains(credential), "{described}");
             }
         }
 
-        // The stdio one is named as one the session is not given yet.
+        // The stdio one is named as one the session is not given yet; the
+        // tokens are good for as long as the process holds its lease.
         let extra = extra_for(&paths, &instance, Source::Acp, "sess-1", "example-agent").await;
         assert_eq!(extra.servers.len(), 2);
         assert_eq!(extra.unsupported, ["example-local"]);
+        let caller = verify_token_with_secret(&secret, "default", &extra.servers[0].env[1].1).expect("a valid token");
+        assert!(crate::mcp::lease::is_live(&paths, &caller));
+        assert!(!format!("{extra:?}").contains(&extra.servers[0].env[1].1), "the token is not shown");
+        drop(extra);
+        assert!(!crate::mcp::lease::is_live(&paths, &caller), "dropped with the process");
         assert!(extra_for(&paths, &instance, Source::Acp, "sess-1", "other-agent").await.unsupported == ["example-local"]);
+
+        // What the idle check tells the bridges by: their command, no token.
+        let specs = specs_for(&paths, "example-agent");
+        assert_eq!(specs.len(), 1);
+        assert_eq!(specs[0].args, [BRIDGE_SUBCOMMAND]);
+        assert!(specs[0].env.is_empty());
+        assert!(specs_for(&paths, "nobody").len() == 1, "example-all is every agent's");
 
         // No port yet: nothing, rather than a bridge that cannot connect.
         std::fs::remove_file(instance.port_file()).expect("rm port");
-        assert!(bridges_for(&paths, &instance, Source::Acp, "sess-1", "example-agent").await.is_empty());
+        assert!(bridges_for(&paths, &instance, Source::Acp, "sess-1", "example-agent", "nonce-1").await.is_empty());
     }
 }
