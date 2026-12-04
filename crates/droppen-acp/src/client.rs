@@ -215,9 +215,10 @@ const NEVER: [&str; 2] = ["/dev", "/proc"];
 /// filesystem that keeps times to the second.
 const STATE_FILES_SLACK: Duration = Duration::from_secs(2);
 
-/// How long a look that could not list a directory of theirs holds: every
-/// file with more than one name it did not find is refused meanwhile, with no
-/// look again; then the next such question looks again.
+/// How long a look that could not list a directory of theirs holds, from
+/// when it ended: every file with more than one name it did not find is
+/// refused meanwhile, with no look again; then the next such question looks
+/// again.
 const UNLISTED_FOR: Duration = Duration::from_secs(30);
 
 /// Why a file is taken for one of Droppen's own state files.
@@ -263,6 +264,9 @@ struct Look {
     /// Which state directory had one it could not list, if one had: such a
     /// look refuses every file with more than one name it did not find.
     unlisted: Option<&'static str>,
+    /// When it ended, by the monotonic clock: what such a look holds for
+    /// ([`UNLISTED_FOR`]) is counted from then, however long it took.
+    ended: std::time::Instant,
 }
 
 /// What was last seen in each set of state directories, by them, and the
@@ -378,7 +382,7 @@ impl FsGuard {
                 return Some(Theirs::Found);
             }
             if let Some(look) = state.last {
-                let held = look.unlisted.is_some() && look.steady.elapsed() < self.unlisted_for();
+                let held = look.unlisted.is_some() && look.ended.elapsed() < self.unlisted_for();
                 if held || look.number > asked || (look.unlisted.is_none() && self.saw_change(look, changed)) {
                     return look.unlisted.map(Theirs::Unlisted);
                 }
@@ -399,7 +403,13 @@ impl FsGuard {
             match found {
                 Ok((files, unlisted)) => {
                     state.files = files;
-                    state.last = Some(Look { number, wall, steady, unlisted });
+                    state.last = Some(Look {
+                        number,
+                        wall,
+                        steady,
+                        unlisted,
+                        ended: std::time::Instant::now(),
+                    });
                     #[cfg(test)]
                     {
                         state.looks += 1;
@@ -1443,8 +1453,11 @@ mod tests {
         std::fs::create_dir_all(&locked).unwrap();
         std::fs::write(locked.join("secret.json"), "example-secret-jjjjjjjj").unwrap();
         std::fs::hard_link(locked.join("secret.json"), work.join("secret.json")).unwrap();
+        // Unchanged since well before the first look: only the look's not
+        // listing a directory keeps it from being taken for the session's own.
         let own = linked(&paths, &work, "own");
         std::fs::write(work.join("single.txt"), "single").unwrap();
+        std::thread::sleep(STATE_FILES_SLACK + Duration::from_millis(100));
         let held = Duration::from_millis(400);
         let guard = FsGuard {
             unlisted_for: held,
@@ -1478,6 +1491,34 @@ mod tests {
         assert!(own_still_held.is_err() && looks_still == 2, "listed now, but held for its while");
         assert!(own_listed.is_ok(), "listed: its own link is its own again");
         assert!(secret_listed.expect_err("found").message.contains("own state directory"));
+    }
+
+    /// r8 R8-2: a look that could not list a directory holds from when it
+    /// ended, so one that took longer than its while still holds after.
+    #[test]
+    fn a_look_longer_than_its_while_still_holds_after_it() {
+        use std::os::unix::fs::PermissionsExt;
+        // SAFETY: `geteuid` has no preconditions.
+        if unsafe { libc::geteuid() } == 0 {
+            // Root lists every directory whatever its mode.
+            return;
+        }
+        let (_home, paths, work) = guard_home();
+        let locked = paths.instance_dir().join("locked");
+        std::fs::create_dir_all(&locked).unwrap();
+        let own = linked(&paths, &work, "own");
+        let slow = FsGuard {
+            pause: Duration::from_millis(600),
+            unlisted_for: Duration::from_millis(300),
+            ..FsGuard::of(&paths)
+        };
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o111)).unwrap();
+        let first = slow.open_to_read(&own);
+        let second = slow.open_to_read(&own);
+        let looks = slow.looks();
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(first.is_err() && second.is_err());
+        assert_eq!(looks, 1, "the second held by the first");
     }
 
     /// r1 H1: a file is judged where its descriptor says it is, which is
