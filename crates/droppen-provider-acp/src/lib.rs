@@ -2508,13 +2508,18 @@ mod tests {
 
     /// A stand-in that never answers and is deaf to its input: it writes down
     /// where it runs and the pid of a helper it forks into `record`, then
-    /// sleeps.
+    /// sleeps. Each record is written aside and moved into place, so a check
+    /// that ends the stand-in mid-way leaves it whole or absent, never empty.
     fn deaf_agent(record: &Path) -> AcpAgent {
         use std::os::unix::fs::PermissionsExt;
         let program = record.join("deaf-agent");
         std::fs::write(
             &program,
-            "#!/bin/sh\npwd > \"$RECORD/cwd\"\nsleep 300 &\necho $! > \"$RECORD/helper\"\nexec sleep 300\n",
+            "#!/bin/sh\n\
+             pwd > \"$RECORD/cwd.tmp\" && mv \"$RECORD/cwd.tmp\" \"$RECORD/cwd\"\n\
+             sleep 300 &\n\
+             echo $! > \"$RECORD/helper.tmp\" && mv \"$RECORD/helper.tmp\" \"$RECORD/helper\"\n\
+             exec sleep 300\n",
         )
         .expect("agent");
         std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).expect("chmod");

@@ -44,6 +44,14 @@ if not os.path.exists(os.path.join(root, ".rh-test-root")):
 def p(name):
     return os.path.join(cwd, name)
 
+# The test polls for `child_pid.txt` and parses it the moment it appears, so it
+# is written whole under another name first: opened in place, it would exist
+# empty until the pid was written.
+def write_child_pid(pid):
+    with open(p("child_pid.tmp"), "w", encoding="utf-8") as fp:
+        fp.write(f"{pid}\n")
+    os.replace(p("child_pid.tmp"), p("child_pid.txt"))
+
 if os.path.exists(p("ignore_sigterm")):
     signal.signal(signal.SIGTERM, signal.SIG_IGN)
 
@@ -172,8 +180,7 @@ def process_line(line):
         os.remove(p("emit_child"))
         proc = subprocess.Popen(["sleep", "60"])
         spawned_children.append(proc)
-        with open(p("child_pid.txt"), "w", encoding="utf-8") as fp:
-            fp.write(f"{proc.pid}\n")
+        write_child_pid(proc.pid)
     if os.path.exists(p("emit_secret_child")):
         os.remove(p("emit_secret_child"))
         proc = subprocess.Popen([
@@ -185,8 +192,7 @@ def process_line(line):
             "postgres://alice:hunter2@db.local/app",
         ])
         spawned_children.append(proc)
-        with open(p("child_pid.txt"), "w", encoding="utf-8") as fp:
-            fp.write(f"{proc.pid}\n")
+        write_child_pid(proc.pid)
     # T2: emit an `assistant` speech line on every normal turn so restart replay
     # sees a real Speech event (proving H2 does not clear ScheduleWakeup on it).
     emit({"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": "ok"}]}})
@@ -229,8 +235,12 @@ if os.path.exists(p("ignore_sigterm")):
     sys.exit(0)
 
 if os.path.exists(p("eof_delay.txt")):
+    # Read before `eof_seen` appears: the test may remove the file as soon as
+    # it sees that. `eof_slept` then marks the delay as served in full.
+    delay = float(open(p("eof_delay.txt")).read().strip() or "0")
     open(p("eof_seen"), "w").close()
-    time.sleep(float(open(p("eof_delay.txt")).read().strip() or "0"))
+    time.sleep(delay)
+    open(p("eof_slept"), "w").close()
 sys.exit(0)
 "#;
 
@@ -1196,6 +1206,10 @@ async fn real_server_send_racing_idle_retire_cold_resumes_cleanly() {
 
     // Fire a message directly into the retiring window!
     let _ = std::fs::remove_file(ws.join("eof_delay.txt"));
+    assert!(
+        !ws.join("eof_slept").exists(),
+        "the racing send must go out while pid1 is still in its exit delay"
+    );
     let (send_status, send_body) = http_post_json(
         server.addr,
         &format!("/api/sessions/claude/{id}/message"),
@@ -1213,6 +1227,9 @@ async fn real_server_send_racing_idle_retire_cold_resumes_cleanly() {
                 .contains("racing message during retire")
     })
     .await;
+    // pid1 exited by serving its whole delay rather than early, so the window
+    // the send was aimed at really stayed open.
+    assert!(ws.join("eof_slept").exists(), "pid1 must sit out its exit delay before the cold resume");
     let resumed = support::Spawn::read(&ws).expect("resumed spawn");
     assert_eq!(resumed.flag("--resume"), Some(id.as_str()));
     assert_eq!(resumed.flag("--model"), Some("claude-sonnet-4-6"));

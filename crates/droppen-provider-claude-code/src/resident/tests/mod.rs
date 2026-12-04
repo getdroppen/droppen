@@ -947,7 +947,13 @@ async fn a_session_records_everything_the_replay_will_need() {
 
     harness.send("first");
     until("the turn", || harness.state().phase == Phase::Working).await;
-    std::fs::write(&transcript, "{\"type\":\"user\",\"n\":1}\n{\"type\":\"assistant\",\"n\":2}\n").expect("transcript");
+    // Appended, as the CLI does: rewritten in place, the file would be empty
+    // for a moment, and a tailer that saw that would read it from the start.
+    std::fs::OpenOptions::new()
+        .append(true)
+        .open(&transcript)
+        .and_then(|mut file| std::io::Write::write_all(&mut file, b"{\"type\":\"assistant\",\"n\":2}\n"))
+        .expect("transcript");
     // …and a subagent that only exists because this turn started one.
     let agent = crate::sessions::transcript::subagent_path(&transcript, "a1");
     std::fs::create_dir_all(agent.parent().expect("subagents")).expect("mkdir");
