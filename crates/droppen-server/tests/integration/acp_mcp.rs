@@ -386,6 +386,51 @@ async fn a_change_leaves_a_running_terminal_alone_until_the_next_turn() {
     server.stop().await;
 }
 
+/// r3 L-c, L-d (S9): a change of the servers ends an idle session's process
+/// at once, as an idle exit does, and keeps its Turbo: the composer still
+/// shows it while no process runs, the next message starts the agent in
+/// Turbo again with the servers, and nothing says Turbo went off or on.
+#[tokio::test]
+async fn a_change_ends_an_idle_process_at_once_and_keeps_its_turbo() {
+    let seen: Arc<Mutex<Vec<String>>> = Arc::default();
+    let upstream = upstream(seen).await;
+    let home = tempfile::tempdir().expect("tempdir");
+    let program = install_fake_agy(home.path());
+    let work = workdir(home.path(), "work");
+    let server = TestServer::start_at(home.path(), None).await;
+    configure(&server, "agy", &program, "").await;
+    let id = start(&server, "agy", &work, "hello").await;
+    wait_for(&server, &id, "the turn", finished).await;
+    let (status, body) = server.json("PUT", &format!("/api/composer-prefs/acp/{id}"), &json!({"permission": "turbo"})).await;
+    assert_eq!(status, 200, "{body}");
+    let turbo_lines = |detail: &Value| texts(detail).iter().filter(|(_, text)| text.starts_with("Turbo")).count();
+    let before = turbo_lines(&wait_for(&server, &id, "Turbo", |detail| detail["summary"]["resident"]["turbo"]["on"] == true).await);
+    assert_eq!(opened_with(&work).len(), 2);
+
+    add_server(&server, "example-memory", upstream, "/mcp").await;
+    let gone = tokio::time::timeout(
+        Duration::from_secs(5),
+        wait_for(&server, &id, "the process to end", |detail| detail["summary"]["resident"].is_null()),
+    )
+    .await
+    .expect("ended at once, not when idle long enough");
+    assert_eq!(gone["cliChoice"]["permission"], "turbo", "still Turbo while no process runs: {gone:#}");
+    assert_eq!(opened_with(&work).len(), 2, "not started anew by itself");
+
+    send(&server, &id, "hello again").await;
+    let detail = wait_for(&server, &id, "the next turn", |detail| {
+        finished(detail) && texts(detail).iter().filter(|(_, text)| text == "Hello from the agent").count() == 2
+    })
+    .await;
+    assert_eq!(
+        opened_with(&work).last().expect("reloaded"),
+        &("session/load".to_string(), vec!["droppen-agents".to_string(), "example-memory".to_string()])
+    );
+    assert_eq!(detail["summary"]["resident"]["turbo"]["on"], true, "{detail:#}");
+    assert_eq!(turbo_lines(&detail), before, "{:#?}", texts(&detail));
+    server.stop().await;
+}
+
 /// Archiving a session ends its proxy tokens twice over: its process ends,
 /// and with it the nonce its tokens carry (r1 M3); and the session is
 /// revoked, which refuses even a token whose process is still held, here by

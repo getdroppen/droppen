@@ -17,7 +17,7 @@
 //! because `terminal/wait_for_exit` is answered when the command ends —
 //! minutes later, perhaps.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
@@ -168,77 +168,121 @@ pub(super) struct IncomingPermission {
 }
 
 /// Where an agent's file requests may not reach: Droppen's own state, its
-/// config directory and its data directory, but for the uploads a session is
-/// pointed at and the session's own working directory. It keeps the stored
-/// credentials (accounts, extra MCP servers, the token signing secret) from an
-/// agent that has only the file tools; one with a terminal runs as the same
-/// user as this server, and this does not stop it (nor a hard link to one of
-/// those files, which takes the same).
+/// config directory and its data directory, all of them but the uploads a
+/// session is pointed at, wherever the session works (one working in a state
+/// directory reaches the uploads there and nothing else). It keeps the stored
+/// credentials (the databases, accounts, the machine key, the cloud link,
+/// extra MCP servers, the token signing secret) from an agent that has only
+/// the file tools; one with a terminal runs as the same user as this server,
+/// and this does not stop it.
 ///
 /// Directories are told apart by device and inode, not by their path, so a
 /// second name for one (a macOS firmlink under `/System/Volumes/Data`, a bind
 /// mount, another case) is the same directory. A file is judged where its
 /// open descriptor says it is, after it is opened, so a link swapped in
 /// between is judged as what was opened; `/dev` and `/proc` (a descriptor of
-/// this server's own among them) are refused outright.
+/// this server's own among them) are refused outright. A file with more than
+/// one name is refused when one of them is in those directories
+/// ([`StateFiles`]): a hard link made elsewhere to a file of theirs is it.
 #[derive(Debug, Clone, Default)]
 pub(super) struct FsGuard {
+    /// Droppen's own state directories.
     denied: Vec<PathBuf>,
+    /// What of them a session reaches: the uploads.
     allowed: Vec<PathBuf>,
-    /// Files never reached, wherever the session works: the databases with
-    /// the stored credentials and the token signing secret, and what they
-    /// absorbed. Told apart by device and inode, so a hard link to one is it.
-    secrets: Vec<PathBuf>,
-    /// Where each instance's directory, with its database, is.
-    instances: PathBuf,
 }
-
-/// What a database file is accompanied by while it is open.
-const DB_SIDECARS: [&str; 4] = ["", "-wal", "-shm", "-journal"];
-
-/// What the config directory's database absorbed, if it is still there.
-const ABSORBED: [&str; 4] = ["accounts.json", "users.json", "push.json", "notify.json"];
 
 /// Paths no file request reaches, whatever they lead to.
 const NEVER: [&str; 2] = ["/dev", "/proc"];
 
+/// How long a look at the files in the state directories holds for a file
+/// with more than one name that was not among them: one that came after the
+/// look, linked to from elsewhere, is seen by the next.
+const STATE_FILES_FRESH: Duration = Duration::from_secs(10);
+
+/// The device and inode of every regular file in some state directories,
+/// the uploads aside, as of `at`.
+#[derive(Debug, Default)]
+struct StateFiles {
+    at: Option<std::time::Instant>,
+    files: HashSet<(u64, u64)>,
+}
+
+/// What was last seen in each set of state directories, by them.
+fn state_files() -> &'static Mutex<HashMap<Vec<PathBuf>, StateFiles>> {
+    static SEEN: std::sync::OnceLock<Mutex<HashMap<Vec<PathBuf>, StateFiles>>> = std::sync::OnceLock::new();
+    SEEN.get_or_init(Mutex::default)
+}
+
 impl FsGuard {
-    /// The guard for a session working in `workdir` of the server at `paths`:
-    /// a session reaches its own directory, inside a state directory or not.
-    pub(super) fn of(paths: &droppen_instance::paths::Paths, workdir: &Path) -> Self {
-        let mut secrets = vec![paths.config_db(), paths.instance_db()];
-        secrets.extend(ABSORBED.iter().map(|name| paths.config_dir().join(name)));
+    /// The guard for the sessions of the server at `paths`.
+    pub(super) fn of(paths: &droppen_instance::paths::Paths) -> Self {
         Self {
             denied: vec![paths.config_dir(), paths.data_dir()],
-            allowed: vec![paths.uploads_dir(), workdir.to_path_buf()],
-            secrets,
-            instances: paths.instance_dir().parent().map(Path::to_path_buf).unwrap_or_default(),
+            allowed: vec![paths.uploads_dir()],
         }
     }
 
-    /// The device and inode of every file of [`FsGuard::secrets`], every
-    /// instance's database and their sidecars included.
-    fn secret_files(&self) -> Vec<(u64, u64)> {
-        let mut bases = self.secrets.clone();
-        if let Ok(instances) = std::fs::read_dir(&self.instances) {
-            bases.extend(instances.flatten().map(|instance| instance.path().join("state.db")));
+    /// Whether the file with device and inode `id` is one in the state
+    /// directories, the uploads aside: they are looked through once, and
+    /// again, at most every [`STATE_FILES_FRESH`], for one not found.
+    fn in_state(&self, id: (u64, u64)) -> bool {
+        if self.denied.is_empty() {
+            return false;
         }
-        bases
+        let mut seen = state_files().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let seen = seen.entry(self.denied.clone()).or_default();
+        if seen.files.contains(&id) {
+            return true;
+        }
+        if seen.at.is_some_and(|at| at.elapsed() < STATE_FILES_FRESH) {
+            return false;
+        }
+        *seen = StateFiles {
+            at: Some(std::time::Instant::now()),
+            files: self.state_files(),
+        };
+        seen.files.contains(&id)
+    }
+
+    /// The device and inode of every regular file in the state directories,
+    /// the uploads aside; no symlink followed, each directory looked in once.
+    fn state_files(&self) -> HashSet<(u64, u64)> {
+        let id = |meta: &std::fs::Metadata| (meta.dev(), meta.ino());
+        // The uploads are not looked in, nor any directory twice.
+        let mut looked: HashSet<(u64, u64)> = self
+            .allowed
             .iter()
-            .flat_map(|base| DB_SIDECARS.map(|sidecar| PathBuf::from(format!("{}{sidecar}", base.display()))))
-            .filter_map(|file| std::fs::metadata(file).ok())
-            .map(|meta| (meta.dev(), meta.ino()))
-            .collect()
+            .filter_map(|dir| std::fs::metadata(dir).ok())
+            .map(|meta| id(&meta))
+            .collect();
+        let mut files = HashSet::new();
+        let mut dirs = self.denied.clone();
+        while let Some(dir) = dirs.pop() {
+            let Ok(entries) = std::fs::read_dir(&dir) else { continue };
+            for entry in entries.flatten() {
+                let Ok(meta) = entry.metadata() else { continue };
+                if meta.is_file() {
+                    files.insert(id(&meta));
+                } else if meta.is_dir() && looked.insert(id(&meta)) {
+                    dirs.push(entry.path());
+                }
+            }
+        }
+        files
     }
 
-    /// Why the agent may not reach the file `meta` describes: it is one of
-    /// the [`FsGuard::secrets`], under any name, or not a regular file.
+    /// Why the agent may not reach the file `meta` describes: it is not a
+    /// regular file, or it has another name in the state directories.
     fn judge_file(&self, asked: &Path, meta: &std::fs::Metadata) -> Result<(), Error> {
         if !meta.is_file() {
             return Err(Error::new(INVALID_PARAMS, format!("refusing {}: not a regular file", asked.display())));
         }
-        if self.secret_files().contains(&(meta.dev(), meta.ino())) {
-            return Err(Error::new(INVALID_PARAMS, format!("refusing {}: it holds Droppen's credentials", asked.display())));
+        if meta.nlink() > 1 && self.in_state((meta.dev(), meta.ino())) {
+            return Err(Error::new(
+                INVALID_PARAMS,
+                format!("refusing {}: it is a file of Droppen's own state directory", asked.display()),
+            ));
         }
         Ok(())
     }
@@ -728,7 +772,7 @@ mod tests {
         std::fs::write(paths.config_dir().join("state.db"), "example-config-bbbbbbbb").unwrap();
         std::fs::write(uploads.join("notes.txt"), "an upload").unwrap();
         std::os::unix::fs::symlink(&state, work.join("link")).unwrap();
-        let client = Client::new(work.clone(), droppen_base::process_env::clean_env_bare(), FsGuard::of(&paths, &work));
+        let client = Client::new(work.clone(), droppen_base::process_env::clean_env_bare(), FsGuard::of(&paths));
         let read = |path: PathBuf| {
             let client = client.clone();
             async move { client.handle("fs/read_text_file", json!({"sessionId": "s", "path": path})).await }
@@ -771,16 +815,6 @@ mod tests {
             .await
             .expect("own directory");
         assert_eq!(std::fs::read_to_string(work.join("out.txt")).unwrap(), "fine");
-
-        // r1 L1: a session working inside a state directory reaches its own
-        // directory there, and nothing else of it.
-        let project = paths.data_dir().join("some-project");
-        std::fs::create_dir_all(&project).unwrap();
-        std::fs::write(project.join("mine.txt"), "mine").unwrap();
-        let inside = FsGuard::of(&paths, &project);
-        assert!(inside.open_to_read(&project.join("mine.txt")).is_ok());
-        assert!(inside.open_to_read(&state.join("state.db")).is_err(), "the rest of the data directory");
-        assert!(inside.open_to_read(&paths.config_dir().join("state.db")).is_err());
     }
 
     /// r1 H1: another name for a state directory, one the resolver leaves as
@@ -799,7 +833,7 @@ mod tests {
             std::fs::create_dir_all(dir).unwrap();
         }
         std::fs::write(state.join("state.db"), "example-state-aaaaaaaa").unwrap();
-        let guard = FsGuard::of(&paths, &work);
+        let guard = FsGuard::of(&paths);
         let alias = home.path().join("alias");
         std::os::unix::fs::symlink(paths.data_dir(), &alias).unwrap();
         let named = alias.join(state.strip_prefix(paths.data_dir()).unwrap()).join("state.db");
@@ -886,7 +920,7 @@ mod tests {
         for name in ["secret.txt", "keep.txt"] {
             std::fs::write(work.join("flip").join(name), "harmless").unwrap();
         }
-        let guard = FsGuard::of(&paths, &work);
+        let guard = FsGuard::of(&paths);
         let swap = || {
             std::fs::rename(work.join("flip"), work.join("flip.real")).unwrap();
             std::os::unix::fs::symlink(&state, work.join("flip")).unwrap();
@@ -905,35 +939,77 @@ mod tests {
         assert_eq!(std::fs::read_to_string(state.join("keep.txt")).unwrap(), "kept", "nothing truncated");
     }
 
-    /// r2 N2: a session working in a state directory itself reaches what is
-    /// there, but never the databases, another instance's or their sidecars;
-    /// nor one by a hard link from its own directory.
-    #[test]
-    fn the_databases_stay_out_of_reach_even_from_a_state_directory_itself() {
+    /// r2 N2, r3 L-a: a session working in a state directory itself, the data
+    /// directory or this instance's, reaches the uploads there and nothing
+    /// else: not the databases or their sidecars, the machine key, an
+    /// account's credentials, a setup token, the cloud link, nor a file of its
+    /// own made there. A hard link to one of them, made where a session works
+    /// or among the uploads, is refused, read or written.
+    #[tokio::test]
+    async fn only_the_uploads_are_reached_even_from_a_state_directory_itself() {
         let home = tempfile::tempdir().unwrap();
         let paths = droppen_instance::paths::Paths::for_instance(home.path().to_path_buf(), "default");
-        let other = paths.instance_dir().with_file_name("other");
-        for dir in [paths.instance_dir(), other.clone(), paths.config_dir(), home.path().join("work")] {
+        let state = paths.instance_dir();
+        let other = state.with_file_name("other");
+        let account = paths.data_dir().join("accounts").join("example-account");
+        let capture = paths.data_dir().join("setup-token").join("example-capture");
+        let upload = paths.uploads_dir().join("one");
+        let work = home.path().join("work");
+        for dir in [state.join("agent"), other.clone(), account.clone(), capture.clone(), upload.clone(), paths.config_dir(), work.clone()] {
             std::fs::create_dir_all(dir).unwrap();
         }
-        std::fs::write(paths.instance_db(), "example-state-aaaaaaaa").unwrap();
-        std::fs::write(format!("{}-wal", paths.instance_db().display()), "example-wal-cccccccc").unwrap();
-        std::fs::write(other.join("state.db"), "example-other-dddddddd").unwrap();
-        std::fs::write(paths.config_db(), "example-config-bbbbbbbb").unwrap();
-        std::fs::write(paths.data_dir().join("notes.txt"), "mine").unwrap();
-
-        let in_data = FsGuard::of(&paths, &paths.data_dir());
-        assert!(in_data.open_to_read(&paths.data_dir().join("notes.txt")).is_ok(), "its own directory");
-        for file in [paths.instance_db(), PathBuf::from(format!("{}-wal", paths.instance_db().display())), other.join("state.db")] {
-            assert!(in_data.open_to_read(&file).is_err(), "{}", file.display());
-            assert!(in_data.open_to_write(&file).is_err(), "{}", file.display());
+        let key = state.join("agent").join("machine-key.json");
+        let secrets = [
+            (paths.instance_db(), "example-state-aaaaaaaa"),
+            (PathBuf::from(format!("{}-wal", paths.instance_db().display())), "example-wal-bbbbbbbb"),
+            (other.join("state.db"), "example-other-cccccccc"),
+            (paths.config_db(), "example-config-dddddddd"),
+            (key.clone(), "example-key-eeeeeeee"),
+            (account.join(".credentials.json"), "example-oauth-ffffffff"),
+            (capture.join("token"), "example-setup-gggggggg"),
+            (state.join("cloud.json"), "example-cloud-hhhhhhhh"),
+        ];
+        for (file, content) in &secrets {
+            std::fs::write(file, content).unwrap();
         }
-        assert!(FsGuard::of(&paths, &paths.config_dir()).open_to_read(&paths.config_db()).is_err());
+        std::fs::write(upload.join("notes.txt"), "an upload").unwrap();
+        let read = |client: &Arc<Client>, path: &Path| {
+            let (client, path) = (client.clone(), path.to_path_buf());
+            async move { client.handle("fs/read_text_file", json!({"sessionId": "s", "path": path})).await }
+        };
+        let write = |client: &Arc<Client>, path: &Path| {
+            let (client, path) = (client.clone(), path.to_path_buf());
+            async move { client.handle("fs/write_text_file", json!({"sessionId": "s", "path": path, "content": "x"})).await }
+        };
 
-        let work = home.path().join("work");
-        std::fs::hard_link(paths.instance_db(), work.join("copy.db")).unwrap();
-        assert!(FsGuard::of(&paths, &work).open_to_read(&work.join("copy.db")).is_err(), "a hard link is the same file");
-        assert_eq!(std::fs::read_to_string(paths.instance_db()).unwrap(), "example-state-aaaaaaaa");
+        for workdir in [paths.data_dir(), state.clone()] {
+            let client = Client::new(workdir.clone(), droppen_base::process_env::clean_env_bare(), FsGuard::of(&paths));
+            for (file, content) in &secrets {
+                let refused = read(&client, file).await.expect_err("refused");
+                assert_eq!(refused.code, INVALID_PARAMS, "{} from {}", file.display(), workdir.display());
+                assert!(!refused.message.contains(&content[content.len() - 8..]));
+                assert_eq!(write(&client, file).await.expect_err("refused").code, INVALID_PARAMS, "{}", file.display());
+            }
+            assert_eq!(write(&client, &workdir.join("mine.txt")).await.expect_err("refused").code, INVALID_PARAMS);
+            assert!(!workdir.join("mine.txt").exists());
+            assert_eq!(read(&client, &upload.join("notes.txt")).await.expect("an upload")["content"], "an upload");
+        }
+
+        let client = Client::new(work.clone(), droppen_base::process_env::clean_env_bare(), FsGuard::of(&paths));
+        for link in [work.join("key.json"), upload.join("key.json")] {
+            std::fs::hard_link(&key, &link).unwrap();
+            let refused = read(&client, &link).await.expect_err("refused");
+            assert_eq!(refused.code, INVALID_PARAMS, "{}", link.display());
+            assert!(!refused.message.contains("eeeeeeee"));
+            assert_eq!(write(&client, &link).await.expect_err("refused").code, INVALID_PARAMS, "{}", link.display());
+        }
+        for (file, content) in &secrets {
+            assert_eq!(std::fs::read_to_string(file).unwrap(), *content, "never written: {}", file.display());
+        }
+        // A file of the session's own with a second name of its own is not one.
+        std::fs::write(work.join("mine.txt"), "mine").unwrap();
+        std::fs::hard_link(work.join("mine.txt"), work.join("also-mine.txt")).unwrap();
+        assert_eq!(read(&client, &work.join("also-mine.txt")).await.expect("its own")["content"], "mine");
     }
 
     /// r1 H1: a file is judged where its descriptor says it is, which is
@@ -964,7 +1040,7 @@ mod tests {
             std::fs::create_dir_all(dir).unwrap();
         }
         std::fs::write(state.join("state.db"), "example-state-aaaaaaaa").unwrap();
-        let client = Client::new(work.clone(), droppen_base::process_env::clean_env_bare(), FsGuard::of(&paths, &work));
+        let client = Client::new(work.clone(), droppen_base::process_env::clean_env_bare(), FsGuard::of(&paths));
         let firmlink = Path::new("/System/Volumes/Data").join(state.join("state.db").strip_prefix("/").unwrap());
         assert!(firmlink.exists(), "{} is the same file", firmlink.display());
         let held = std::fs::File::open(state.join("state.db")).unwrap();

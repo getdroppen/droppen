@@ -1170,11 +1170,15 @@ impl Driver {
                 return;
             }
             // Its extra MCP servers are to be given anew and it has nothing to
-            // do: it ends, and the next message starts one with them. Not while
-            // a terminal it started runs (a dev server, a watcher): then the
-            // next turn starts it anew first ([`Driver::respawn`]).
-            if self.idle() && self.mcp_due() && !self.client.has_running_terminals() {
-                self.exit().await;
+            // do: it ends as an idle process does, its Turbo kept for the next
+            // message, which starts one with them; a message that comes as it
+            // goes is taken by the next process, or keeps this one
+            // ([`Driver::leave_if_idle`]). Not while a terminal it started runs
+            // (a dev server, a watcher): then the next turn starts it anew
+            // first ([`Driver::respawn`]).
+            if self.idle() && self.mcp_due() && !self.client.has_running_terminals() && self.leave_if_idle() {
+                self.exit_idle().await;
+                self.runs.host.announce(Source::Acp, &self.id);
                 return;
             }
             // Between turns, before the next one: a Turbo switch the latest

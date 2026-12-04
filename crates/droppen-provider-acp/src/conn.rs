@@ -231,10 +231,10 @@ impl Conn {
     /// server never costs the session; [`Opened::dropped`] says which it runs
     /// without. A refusal that names some of them (quoted, or as
     /// `MCP server <id>`) leaves those out, then all; any other is tried again
-    /// as it was once, then without any. A try with `extra` has `try_timeout`; one that
-    /// runs out of it is [`OPEN_TIMED_OUT`], and no other is made on this
-    /// connection: the agent may still be on it, and its process is the
-    /// caller's to replace.
+    /// as it was once, then without any. A try with `extra` has
+    /// `try_timeout`; one that runs out of it is [`OPEN_TIMED_OUT`], and no
+    /// other is made on this connection: the agent may still be on it, and
+    /// its process is the caller's to replace.
     pub(super) async fn open(
         &mut self,
         id: Option<&str>,
@@ -585,14 +585,16 @@ fn agent_said(error: &str) -> String {
 
 /// Whether what the agent said names the server `name` as one: in quotes
 /// (`"name"`, `'name'`, `` `name` ``), or as "server name" ("MCP server
-/// name"), a word of its own either way. A word that only happens to be the
-/// same, or a mention of MCP in passing, does not.
+/// name"), "server" and the name words of their own. A word that only
+/// happens to be the same, or a mention of MCP in passing, does not.
 fn names_server(said: &str, name: &str) -> bool {
     let quoted = ['"', '\'', '`'].iter().any(|quote| said.contains(&format!("{quote}{name}{quote}")));
     let lower = said.to_ascii_lowercase();
     let marked = lower.match_indices("server ").any(|(at, mark)| {
         let rest = &said[at + mark.len()..];
-        rest.starts_with(name) && !rest[name.len()..].chars().next().is_some_and(part_of_id)
+        !said[..at].chars().next_back().is_some_and(char::is_alphanumeric)
+            && rest.starts_with(name)
+            && !rest[name.len()..].chars().next().is_some_and(part_of_id)
     });
     quoted || marked
 }
@@ -720,5 +722,15 @@ mod tests {
         let said = agent_said("session/load failed: session/load failed: mcp init");
         assert_eq!(said, "session/load failed: mcp init", "only the prefix this client added");
         assert!(!names_server(&said, "session") && !names_server(&said, "load"));
+        // r3 L-d (S12): what does not start with that prefix is all the
+        // agent's, a server it names before a "failed: " of its own included.
+        let said = agent_said("server example-a failed: to start");
+        assert_eq!(said, "server example-a failed: to start");
+        assert!(names_server(&said, "example-a"));
+        // r3 L-b: "server" as a word of its own, not the end of another.
+        assert!(!names_server("the observer memory is full", "memory"));
+        assert!(!names_server("webserver example-a is down", "example-a"));
+        assert!(names_server("mcp-server example-a is down", "example-a"));
+        assert!(names_server("Server example-a is down", "example-a"), "at the start");
     }
 }

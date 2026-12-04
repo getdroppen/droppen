@@ -42,7 +42,8 @@ one of its servers fails to start, naming it, as some agents do;
 `FAKE_AGENT_MCP_STRICT=flaky` refuses the first session it is asked to open
 with MCP servers for a reason of its own that mentions them in passing;
 `FAKE_AGENT_MCP_HANG=1` never answers a `session/new` or `session/load` that
-gives it any MCP server.
+gives it any MCP server. A `session/new` or `session/load` it logs names the
+processes logged before it that still run (`othersAlive`).
 """
 import json
 import os
@@ -306,6 +307,29 @@ def log(entry):
         out.write(json.dumps(entry) + "\n")
 
 
+def others_alive():
+    """The pids of the other processes that logged here and still run."""
+    pids = set()
+    try:
+        for line in calls.read_text().splitlines():
+            try:
+                pids.add(json.loads(line).get("pid"))
+            except ValueError:
+                pass
+    except OSError:
+        return []
+    alive = []
+    for pid in sorted(pid for pid in pids - {None, os.getpid()}):
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            continue
+        except PermissionError:
+            pass
+        alive.append(pid)
+    return alive
+
+
 def emit(value):
     with lock:
         sys.stdout.write(json.dumps(value) + "\n")
@@ -464,7 +488,10 @@ for raw in sys.stdin:
             pending[0].set()
         continue
     params = request.get("params", {})
-    log({"method": method, "params": params, "mark": os.environ.get("FAKE_AGENT_MARK"), "pid": os.getpid()})
+    entry = {"method": method, "params": params, "mark": os.environ.get("FAKE_AGENT_MARK"), "pid": os.getpid()}
+    if method in ("session/new", "session/load"):
+        entry["othersAlive"] = others_alive()
+    log(entry)
     nap(slow.get(method, 0))
     if method == "session/cancel":
         done = waiting.pop(params.get("sessionId"), None)

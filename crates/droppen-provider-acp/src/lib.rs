@@ -606,7 +606,7 @@ async fn launch(agent: &AcpAgent, workdir: &Path, paths: &Paths, extra: &[&str])
             ))
         })?;
     let stderr = StderrTail::follow(child.stderr.take().expect("piped stderr"));
-    let client = Client::new(workdir.to_path_buf(), env, client::FsGuard::of(paths, workdir));
+    let client = Client::new(workdir.to_path_buf(), env, client::FsGuard::of(paths));
     let conn = Conn::start(
         child.stdin.take().expect("piped stdin"),
         child.stdout.take().expect("piped stdout"),
@@ -2834,6 +2834,9 @@ mod tests {
         let opened: Vec<&serde_json::Value> = calls.iter().filter(|call| call["method"] == "session/new").collect();
         assert_eq!(opened.len(), 2, "{calls:#?}");
         assert_ne!(opened[0]["pid"], opened[1]["pid"], "the second in a new process");
+        // r3 L-d (S14): the first process was ended before the second was
+        // asked to open the session, not merely given up on.
+        assert_eq!(opened[1]["othersAlive"], serde_json::json!([]), "{calls:#?}");
         assert_eq!(opened[0]["params"]["mcpServers"].as_array().map(Vec::len), Some(1));
         assert_eq!(opened[1]["params"]["mcpServers"].as_array().map(Vec::len), Some(0));
         let (_, file) = AcpTranscripts::of(&paths).locate(&id).await.expect("transcript");
