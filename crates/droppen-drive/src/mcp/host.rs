@@ -1588,7 +1588,9 @@ mod tests {
         std::fs::write(&hosts.shared.record, serde_json::to_string(&crashed).expect("json")).expect("record");
 
         let next = StdioHosts::new(dir.path().to_path_buf(), hosts.shared.instance_db.clone());
-        assert_eq!(next.reclaim(), 2);
+        let reclaimed = next.reclaim();
+        let left = [("the crashed run's", stubborn), ("the marked leaderless", orphan)].map(|(which, pid)| (which, alive(pid)));
+        assert_eq!(reclaimed, 2, "groups still there after: {left:?}");
         assert!(gone(stubborn).await, "the crashed run's group");
         assert!(gone(orphan).await, "a group whose leader is gone, its member marked");
         assert!(alive(unmarked), "a leaderless group none of whose members is marked");

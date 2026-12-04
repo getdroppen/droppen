@@ -560,10 +560,13 @@ pub fn group_marked(pgid: u32, marker: &str) -> bool {
     let mut pids: Vec<libc::pid_t> = vec![0; 4096];
     let room = libc::c_int::try_from(pids.len() * std::mem::size_of::<libc::pid_t>()).unwrap_or(libc::c_int::MAX);
     // SAFETY: `proc_listpgrppids` writes at most `room` bytes into `pids`,
-    // which has that many, and answers how many it wrote.
+    // which has that many. What it answers is not read for a length (a
+    // count of pids or of bytes, by version): the buffer starts zeroed, and
+    // every pid it wrote is not.
     let written = unsafe { libc::proc_listpgrppids(group, pids.as_mut_ptr().cast(), room) };
-    let Ok(written) = usize::try_from(written) else { return false };
-    pids.truncate(written / std::mem::size_of::<libc::pid_t>());
+    if written <= 0 {
+        return false;
+    }
     pids.iter()
         .filter(|&&pid| pid > 0)
         .any(|&pid| environment(pid).is_some_and(|environ| environ.iter().any(|var| var == marker.as_bytes())))
@@ -663,6 +666,38 @@ pub fn terminate_group(pid: u32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A group is told by a marker its members were started with: not by
+    /// another value of it, and not one none of whose members has it.
+    #[test]
+    fn a_group_is_told_by_a_marker_its_members_were_started_with() {
+        use std::os::unix::process::CommandExt;
+        const MARK: &str = "DROPPEN_TEST_GROUP_MARK=example-mark-1";
+        let sleeper = |marked: bool| {
+            let mut sleep = std::process::Command::new("sleep");
+            sleep.arg("30").process_group(0);
+            if marked {
+                sleep.env("DROPPEN_TEST_GROUP_MARK", "example-mark-1");
+            }
+            sleep.spawn().expect("sleep")
+        };
+        let (mut marked, mut unmarked) = (sleeper(true), sleeper(false));
+        // Read once the new program runs, with its own environment.
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while !group_marked(marked.id(), MARK) && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let told = (
+            group_marked(marked.id(), MARK),
+            group_marked(marked.id(), "DROPPEN_TEST_GROUP_MARK=example-mark-2"),
+            group_marked(unmarked.id(), MARK),
+        );
+        for sleeper in [&mut marked, &mut unmarked] {
+            let _ = sleeper.kill();
+            let _ = sleeper.wait();
+        }
+        assert_eq!(told, (true, false, false));
+    }
 
     #[test]
     fn a_process_is_identified_by_its_pid_and_when_it_started() {
