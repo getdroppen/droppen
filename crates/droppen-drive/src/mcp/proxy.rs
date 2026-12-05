@@ -183,7 +183,7 @@ fn delete_timeout(server: &McpServer) -> Duration {
 
 fn upstream<'a>(state: &'a McpState, server: &'a McpServer, permit: OwnedSemaphorePermit) -> Upstream<'a> {
     Upstream {
-        http: state.drive.mcp.proxy_http(),
+        http: state.drive.mcp.proxy_http_for(&server.url),
         server,
         redactor: Arc::new(Redactor::snapshot(&state.drive.injections.host)),
         permit: Some(permit),
@@ -1521,5 +1521,57 @@ mod tests {
         assert_eq!(code(authorize_and_load(&state, &fresh, id)), (StatusCode::FORBIDDEN, "mcp_server_disabled".into()));
         drive.mcp.store().remove(id).expect("remove");
         assert_eq!(code(authorize_and_load(&state, &fresh, id)), (StatusCode::NOT_FOUND, "mcp_server_not_found".into()));
+    }
+
+    /// A request to a server on this computer goes to it straight, though the
+    /// environment names a proxy: the proxy could not reach it, and would be
+    /// handed its stored credentials. One to a server away from it takes the
+    /// user's.
+    #[tokio::test]
+    async fn a_request_to_a_server_on_this_computer_takes_no_proxy() {
+        use crate::mcp::behind_a_proxy;
+        if let Some(seen) = behind_a_proxy::rerun("mcp::proxy::tests::a_request_to_a_server_on_this_computer_takes_no_proxy") {
+            assert!(
+                seen.iter().all(|request| !request.contains("127.0.0.1") && !request.contains("localhost") && !request.contains("cccccccc")),
+                "nothing for this computer reached the proxy: {seen:?}"
+            );
+            assert!(seen.iter().any(|request| request.contains("example.test")), "a server away from it went through it: {seen:?}");
+            return;
+        }
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (_paths, drive) = crate::fake::drive(dir.path());
+        let state = McpState { drive: Arc::clone(&drive) };
+        let seen = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let record = seen.clone();
+        let stub = Router::new().route(
+            "/mcp",
+            any(move |headers: HeaderMap| {
+                let record = record.clone();
+                async move {
+                    let auth = headers.get("authorization").and_then(|v| v.to_str().ok()).unwrap_or("");
+                    record.lock().unwrap().push(auth.to_string());
+                    (StatusCode::OK, [("content-type", "application/json")], r#"{"jsonrpc":"2.0","id":1,"result":{}}"#)
+                }
+            }),
+        );
+        let addr = spawn_stub(stub).await;
+        let ping = || Some(Bytes::from_static(br#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#));
+        for here in [format!("http://{addr}/mcp"), format!("http://localhost:{}/mcp", addr.port())] {
+            let server = http_server("example-memory", here.clone(), vec![("Authorization", "Bearer example-proxy-cccccccc")]);
+            let permit = drive.mcp.proxy_permit(&server.id).expect("a free slot");
+            let res = forward_request(upstream(&state, &server, permit), Method::POST, &HeaderMap::new(), ping(), Duration::from_secs(5), ProxyLimits::default())
+                .await
+                .expect("proxied");
+            assert_eq!(res.status(), StatusCode::OK, "{here}");
+        }
+        assert_eq!(
+            *seen.lock().unwrap(),
+            vec!["Bearer example-proxy-cccccccc".to_string(); 2],
+            "the server on this computer got its credentials itself"
+        );
+        let away = http_server("example-memory", "http://example.test/mcp".into(), vec![("Authorization", "Bearer example-away-dddddddd")]);
+        let permit = drive.mcp.proxy_permit(&away.id).expect("a free slot");
+        let _ = forward_request(upstream(&state, &away, permit), Method::POST, &HeaderMap::new(), ping(), Duration::from_secs(5), ProxyLimits::default()).await;
+        behind_a_proxy::done();
     }
 }
