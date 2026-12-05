@@ -24,7 +24,9 @@
 //! tail grows past its state is compacted the same way ([`writer::Plan`]), and
 //! so is one whose tail has been idle for [`COMPACT_IDLE`], whose oldest
 //! uncovered record is [`COMPACT_OLDEST`] old (the hub keeps tails in Redis,
-//! short), or that the hub refused an append for with `compact`; one
+//! short), or that the hub refused an append for with `compact` — or with
+//! `quota`, while that append, still written ahead, waits to go again
+//! ([`QUOTA_WAIT`]) for the room the checkpoint lets the hub make; one
 //! the hub disagrees with (a `CONFLICT`), whose transcript is rewritten under
 //! it, or that is in an older `MK` epoch, is rebuilt from the transcript with a
 //! rebase. [`writer`] has the write-ahead and `ACK` rules, [`store`] the
@@ -45,6 +47,8 @@ pub(crate) mod retention;
 pub mod source;
 pub(crate) mod store;
 pub(crate) mod writer;
+#[cfg(test)]
+mod quota_tests;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_transcripts;
 
@@ -99,6 +103,18 @@ pub const COMPACT_EVERY: Duration = Duration::from_secs(60);
 pub const COMPACT_IDLE: Duration = Duration::from_secs(5 * 60);
 /// …as is one whose oldest uncovered record is this old (`DROPPEN_AGENT_COMPACT_OLDEST_SECS`).
 pub const COMPACT_OLDEST: Duration = Duration::from_secs(30 * 60);
+/// An append the hub refused with `quota` waits this long before it goes
+/// again, written ahead as it was — counted from the refusal, and again from
+/// the checkpoint taken meanwhile ([`Sync::quota_refused`]): what makes the
+/// room it waits for is the hub trimming what that checkpoint covers, which
+/// it does a grace after (ten minutes on a hub with default settings) at
+/// its next sweep (every thirty seconds). Ten minutes on the dot would come
+/// back just before that trim, be refused again, and wait twice as long.
+pub const QUOTA_WAIT: Duration = Duration::from_secs(11 * 60);
+/// …twice as long each time it is refused again, up to this. Each wait is
+/// up to a tenth longer at random — the longest from a little under this —
+/// so streams refused together do not all go again together.
+pub const QUOTA_WAIT_MAX: Duration = Duration::from_secs(30 * 60);
 
 /// When to compact, overridable for tests and the acceptance run.
 #[derive(Debug, Clone, Copy)]
@@ -124,7 +140,7 @@ fn compaction() -> Compaction {
 
 impl Compaction {
     /// Whether `row`'s tail is due a checkpoint at `now` (ms); `asked`: the
-    /// hub refused an append with `compact`.
+    /// hub refused an append with `compact` (or with `quota`: [`Sync::quota_refused`]).
     fn due(&self, row: &Row, now: u64, asked: bool) -> bool {
         if asked {
             return true;
@@ -139,6 +155,26 @@ impl Compaction {
         (big || idle || old) && row.checkpoint_ms.is_none_or(|t| now.saturating_sub(t) >= ms(self.every))
     }
 }
+
+/// How long an append refused with `quota` for the `refusals`th time in a
+/// row waits: [`QUOTA_WAIT`], doubling up to a tenth under
+/// [`QUOTA_WAIT_MAX`], and `spread` (in `[0, 1]`) of a tenth more.
+fn quota_wait(refusals: u32, spread: f64) -> Duration {
+    let base = QUOTA_WAIT
+        .saturating_mul(1 << refusals.saturating_sub(1).min(8))
+        .min(QUOTA_WAIT_MAX.mul_f64(10.0 / 11.0));
+    base + base.mul_f64(spread.clamp(0.0, 1.0) / 10.0)
+}
+
+/// A stream whose written-ahead append the hub refused with `quota`.
+#[derive(Debug, Clone, Copy)]
+struct Held {
+    /// The append goes again then (not before, not even after a reconnect).
+    until: Instant,
+    /// Refused this many times in a row.
+    refusals: u32,
+}
+
 /// A marked session the list does not name is tried again after this.
 const GONE_RETRY: Duration = Duration::from_secs(60);
 /// A stream whose re-encryption failed otherwise (a transcript that cannot be
@@ -258,52 +294,7 @@ pub fn spawn(
     cancel: CancellationToken,
 ) -> (Handle, tokio::task::JoinHandle<()>) {
     let (tx, rx) = mpsc::unbounded_channel();
-    let store = Store::open(files);
-    // The plan the hub last told: the window holds across a restart.
-    let plan: Option<HubPlan> = store.get_kv(PLAN_KEY).and_then(|p| serde_json::from_str(&p).ok());
-    let streams2 = store.get_kv(naming::STREAMS2_KEY).is_some();
-    let resign = manifests_to_resign(&store, &signing.verifying_key().to_bytes());
-    let env = Scope::from_env();
-    let mut sync = Sync {
-        files: files.clone(),
-        source,
-        loopback,
-        writer: Writer::new(store, signing),
-        out: None,
-        scope: Scope {
-            days: retention::window_days(env.days, plan.as_ref()),
-            ..env
-        },
-        env_days: env.days,
-        plan,
-        plan_fresh: false,
-        freed: 0,
-        retention_since: 0,
-        streams2,
-        migrate_within: droppen_base::env::var("DROPPEN_AGENT_MIGRATE_WITHIN_SECS")
-            .and_then(|v| v.parse().ok())
-            .map_or(naming::MIGRATE_WITHIN, Duration::from_secs),
-        retry_at: HashMap::new(),
-        watched: HashSet::new(),
-        drafts: HashMap::new(),
-        seen_sig: HashMap::new(),
-        last_list: None,
-        last_status: None,
-        beats: HashMap::new(),
-        budget: Budget::new(BACKFILL_BYTES_PER_SEC),
-        cli: None,
-        names: HashMap::new(),
-        display_name: options.display_name,
-        alarms: options.alarms,
-        changes: options.changes,
-        committed: options.committed,
-        controllers: options.controllers,
-        reencrypt: HashMap::new(),
-        text: None,
-        compact_now: HashSet::new(),
-        resign,
-    };
-    sync.reencrypt = sync.writer.store.reencrypt_list().into_iter().collect();
+    let mut sync = Sync::new(files, source, signing, loopback, options);
     let task = tokio::spawn(async move { sync.run(rx, cancel).await });
     (Handle { tx }, task)
 }
@@ -375,7 +366,14 @@ struct Sync {
     /// Control messages to the hub.
     text: Option<mpsc::UnboundedSender<String>>,
     /// Streams the hub refused an append for with `compact`: checkpoint first.
+    /// Also those it refused one for with `quota` that hold records no
+    /// manifest covers: checkpointed while the append waits ([`Sync::quota_refused`]).
     compact_now: HashSet<StreamId>,
+    /// Streams whose written-ahead append the hub refused with `quota` (the
+    /// account's storage, or the room its tails may take on the hub): the
+    /// append waits, while the records the hub has are checkpointed, so it
+    /// can trim them and make the room.
+    held: HashMap<StreamId, Held>,
     /// `DROPPEN_AGENT_SYNC_DAYS`: the window when the plan keeps longer, or says nothing.
     env_days: u64,
     /// The account's plan as the hub last told it (kept in `streams.db`).
@@ -442,6 +440,58 @@ fn save_resign(store: &Store, resign: &HashSet<StreamId>) {
 }
 
 impl Sync {
+    /// The sync task's state, from `streams.db` as the last run left it.
+    fn new(files: &AgentFiles, source: Arc<dyn StreamSource>, signing: SigningKey, loopback: Arc<Loopback>, options: Options) -> Sync {
+        let store = Store::open(files);
+        // The plan the hub last told: the window holds across a restart.
+        let plan: Option<HubPlan> = store.get_kv(PLAN_KEY).and_then(|p| serde_json::from_str(&p).ok());
+        let streams2 = store.get_kv(naming::STREAMS2_KEY).is_some();
+        let resign = manifests_to_resign(&store, &signing.verifying_key().to_bytes());
+        let env = Scope::from_env();
+        let mut sync = Sync {
+            files: files.clone(),
+            source,
+            loopback,
+            writer: Writer::new(store, signing),
+            out: None,
+            scope: Scope {
+                days: retention::window_days(env.days, plan.as_ref()),
+                ..env
+            },
+            env_days: env.days,
+            plan,
+            plan_fresh: false,
+            freed: 0,
+            retention_since: 0,
+            streams2,
+            migrate_within: droppen_base::env::var("DROPPEN_AGENT_MIGRATE_WITHIN_SECS")
+                .and_then(|v| v.parse().ok())
+                .map_or(naming::MIGRATE_WITHIN, Duration::from_secs),
+            retry_at: HashMap::new(),
+            watched: HashSet::new(),
+            drafts: HashMap::new(),
+            seen_sig: HashMap::new(),
+            last_list: None,
+            last_status: None,
+            beats: HashMap::new(),
+            budget: Budget::new(BACKFILL_BYTES_PER_SEC),
+            cli: None,
+            names: HashMap::new(),
+            display_name: options.display_name,
+            alarms: options.alarms,
+            changes: options.changes,
+            committed: options.committed,
+            controllers: options.controllers,
+            reencrypt: HashMap::new(),
+            text: None,
+            compact_now: HashSet::new(),
+            held: HashMap::new(),
+            resign,
+        };
+        sync.reencrypt = sync.writer.store.reencrypt_list().into_iter().collect();
+        sync
+    }
+
     async fn run(&mut self, mut rx: mpsc::UnboundedReceiver<Event>, cancel: CancellationToken) {
         let mut tick = tokio::time::interval(Duration::from_millis(500));
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -467,6 +517,68 @@ impl Sync {
         self.retry_at.get(stream).is_some_and(|t| Instant::now() < *t)
     }
 
+    /// Whether `stream`'s append refused with `quota` is still waiting.
+    fn quota_waiting(&self, stream: &StreamId) -> bool {
+        self.held.get(stream).is_some_and(|h| Instant::now() < h.until)
+    }
+
+    /// The hub refused `stream`'s written-ahead append with `quota`: it stays
+    /// written ahead and goes again after [`quota_wait`]. Meanwhile what
+    /// the hub already holds of the stream past its manifest is checkpointed
+    /// — the hub takes a checkpoint whatever the account holds, and trims
+    /// the records it covers after a grace — so the room the append waits
+    /// for can come. Waiting alone, every stream that writes would keep its
+    /// records uncovered, and an account at its limit would stay there.
+    fn quota_refused(&mut self, stream: StreamId) {
+        let Some(row) = self.writer.store.get(&stream).filter(|r| r.pending.is_some()) else {
+            return;
+        };
+        let refusals = self.held.get(&stream).map_or(0, |h| h.refusals).saturating_add(1);
+        let wait = quota_wait(refusals, rand::random());
+        tracing::warn!(
+            stream = %short(&stream),
+            code = "quota",
+            refusals,
+            retry_in_secs = wait.as_secs(),
+            "the hub refused a stream write"
+        );
+        self.held.insert(
+            stream,
+            Held {
+                until: Instant::now() + wait,
+                refusals,
+            },
+        );
+        if row.tail_records > 0 {
+            self.compact_now.insert(stream);
+        }
+    }
+
+    /// Whether `row` is held for `quota` ([`Sync::quota_refused`]) and may be
+    /// checkpointed anyway: its written-ahead append extends the position a
+    /// compaction leaves unchanged, so it goes after one as it is. Not while
+    /// the plan says the account's storage is full: the hub would refuse the
+    /// checkpoint's new pages, and this refusal was that quota's. Nor while
+    /// the stream backs off from another refusal (of a checkpoint the link
+    /// took with it, tried again after the reconnect).
+    fn may_compact_held(&self, row: &Row) -> bool {
+        row.pending.is_some()
+            && self.held.contains_key(&row.stream)
+            && !self.writer.busy(&row.stream)
+            && !self.backing_off(&row.stream)
+            && !self.storage_full()
+    }
+
+    /// The account's storage is full, as the hub said on this connection
+    /// (it says so after every write it refuses for that quota).
+    fn storage_full(&self) -> bool {
+        self.plan_fresh
+            && self
+                .plan
+                .as_ref()
+                .is_some_and(|p| p.storage_bytes.is_some_and(|limit| retention::usage_estimate(p, self.freed) >= limit))
+    }
+
     async fn on_event(&mut self, event: Event) {
         match event {
             Event::Connected(out, text) => {
@@ -479,20 +591,25 @@ impl Sync {
                 self.writer.disconnected();
                 self.beats.clear();
                 self.load_keys();
-                // Whatever was written ahead goes again, byte for byte.
-                for row in self.writer.store.all() {
-                    if row.pending.is_some() {
-                        if let Some(frame) = self.writer.resend(&row) {
-                            self.send(frame);
-                        }
-                    }
-                }
+                // Whatever was written ahead goes again, byte for byte (what
+                // the requests in flight leave out, at the next rounds) — but
+                // for an append the hub refused with `quota`, which waits its
+                // time: the hub has not got it, and a link that comes and goes
+                // would send it each time.
+                self.resend_refused();
             }
             Event::Disconnected => {
                 self.out = None;
                 self.text = None;
                 self.plan_fresh = false;
                 self.writer.disconnected();
+                // A checkpoint of a held stream the link took with it goes
+                // again rather than at the next refusal.
+                for stream in self.held.keys().copied().collect::<Vec<_>>() {
+                    if self.writer.store.get(&stream).is_some_and(|r| r.pending.is_some() && r.tail_records > 0) {
+                        self.compact_now.insert(stream);
+                    }
+                }
                 for (_, task) in self.drafts.drain() {
                     task.abort();
                 }
@@ -578,14 +695,21 @@ impl Sync {
                 Some("stream_refused") => {
                     let ch = v["ch"].as_u64().and_then(|c| u32::try_from(c).ok()).unwrap_or(0);
                     let code = v["code"].as_str().unwrap_or("");
-                    if let Some(stream) = self.writer.on_refused(ch) {
+                    if let Some((stream, append)) = self.writer.on_refused(ch) {
                         if code == "compact" {
                             // The hub's tail is full: the refused append was not
                             // stored, so it goes, and the stream is checkpointed
                             // now; the next round sends the delta again after it.
                             tracing::info!(stream = %short(&stream), "the hub asks for a checkpoint first");
                             self.writer.store.drop_pending(&stream);
+                            self.seen_sig.remove(&stream);
                             self.compact_now.insert(stream);
+                            return;
+                        }
+                        if code == "quota" && append {
+                            // The append waits; what the hub has is checkpointed.
+                            self.resigned(&stream);
+                            self.quota_refused(stream);
                             return;
                         }
                         let wait = match code {
@@ -662,6 +786,14 @@ impl Sync {
         match answer {
             Answer::Committed { stream, checkpoint } => {
                 self.retry_at.remove(&stream);
+                // Its append went in (or a rebase went past it): nothing waits
+                // for `quota` any more. A compaction leaves a held one waiting —
+                // at least [`QUOTA_WAIT`] from now, after the trim it makes way for.
+                if self.writer.store.get(&stream).is_none_or(|r| r.pending.is_none()) {
+                    self.held.remove(&stream);
+                } else if let (true, Some(held)) = (checkpoint, self.held.get_mut(&stream)) {
+                    held.until = held.until.max(Instant::now() + quota_wait(1, rand::random()));
+                }
                 // A rebuilt copy under the target epoch is acknowledged: that
                 // stream is re-encrypted (and the hub dropped what was before).
                 // Named per epoch, re-encryption is a move to a new name
@@ -895,6 +1027,8 @@ impl Sync {
                 return;
             }
         }
+        // Appends written ahead first: new writes do not keep them waiting.
+        self.resend_refused();
         let now = Instant::now();
         if self.last_list.is_none_or(|t| now.duration_since(t) >= LIST_EVERY) {
             self.last_list = Some(now);
@@ -908,7 +1042,6 @@ impl Sync {
             self.last_status = Some(now);
             self.status_round().await;
         }
-        self.resend_refused();
         self.heartbeats();
         self.compactions().await;
         self.resign_round();
@@ -968,11 +1101,19 @@ impl Sync {
     }
 
     /// Written-ahead appends the hub refused for now (`rate`, `unavailable`:
-    /// Redis restarting) go again, byte for byte, once their back-off is over.
+    /// Redis restarting; `quota`), or did not answer before the link went, go
+    /// again, byte for byte, once their back-off is over — within the
+    /// requests in flight and the byte budget, like any write.
     fn resend_refused(&mut self) {
         for row in self.writer.store.all() {
-            if row.pending.is_some() && !self.writer.busy(&row.stream) && !self.backing_off(&row.stream) {
+            if self.writer.in_flight() >= MAX_IN_FLIGHT || !self.budget.available() {
+                break;
+            }
+            if row.pending.is_some() && !self.writer.busy(&row.stream) && !self.backing_off(&row.stream) && !self.quota_waiting(&row.stream) {
                 if let Some(frame) = self.writer.resend(&row) {
+                    if let Frame::Append { records, .. } = &frame {
+                        self.budget.spend(records.iter().map(|r| r.ct.len()).sum());
+                    }
                     self.send(frame);
                 }
             }
@@ -1074,7 +1215,8 @@ impl Sync {
             };
             let stream = row.stream;
             self.names.insert(stream, (summary.source().to_string(), summary.id().to_string()));
-            if !self.ready(&row) {
+            // One to checkpoint first (the hub asked) appends after it.
+            if !self.ready(&row) || self.compact_now.contains(&stream) {
                 continue;
             }
             let Some(sig) = summary.signature().await else {
@@ -1342,7 +1484,9 @@ impl Sync {
                 self.checkpoint(row, plan)?;
             } else {
                 let steps = session_steps(&*transcript, start, start, len, chain, sig);
-                self.append(row, &steps);
+                if !self.append(row, &steps) {
+                    return Ok(());
+                }
             }
             self.seen_sig.insert(row.stream, sig.to_string());
             return Ok(());
@@ -1356,7 +1500,12 @@ impl Sync {
                     return self.rebuild_session(row, &*transcript, sig, row.next_seq, true);
                 }
                 let steps = session_steps(&*transcript, cursor.start, from, len, chain, sig);
-                self.append(row, &steps);
+                if !self.append(row, &steps) {
+                    // More than one `APPEND` holds: the rest goes at the next
+                    // round after this one's `ACK`, though the transcript has
+                    // not changed since — not only once it does.
+                    return Ok(());
+                }
             }
             Delta::From(_) | Delta::Rebuild => {
                 tracing::info!(stream = %short(&row.stream), "a transcript changed under its copy; rebuilding it");
@@ -1367,16 +1516,25 @@ impl Sync {
         Ok(())
     }
 
-    fn append(&mut self, row: &Row, steps: &[Step]) {
+    /// Send what of `steps` fits one `APPEND` ([`Writer::append`]):
+    /// `false` when some are left for a later round. Nothing sent (a
+    /// request in flight, an error) is `true`: that waits for a change.
+    fn append(&mut self, row: &Row, steps: &[Step]) -> bool {
         match self.writer.append(row, steps) {
             Ok(Some(frame)) => {
+                let mut all = true;
                 if let Frame::Append { records, .. } = &frame {
                     self.budget.spend(records.iter().map(|r| r.ct.len()).sum());
+                    all = records.len() >= steps.len();
                 }
                 self.send(frame);
+                all
             }
-            Ok(None) => {}
-            Err(error) => tracing::warn!(stream = %short(&row.stream), %error, "cannot seal an append"),
+            Ok(None) => true,
+            Err(error) => {
+                tracing::warn!(stream = %short(&row.stream), %error, "cannot seal an append");
+                true
+            }
         }
     }
 
@@ -1505,6 +1663,7 @@ impl Sync {
         self.seen_sig.remove(stream);
         self.retry_at.remove(stream);
         self.compact_now.remove(stream);
+        self.held.remove(stream);
         self.beats.remove(stream);
         if let Some(task) = self.drafts.remove(stream) {
             task.abort();
@@ -1625,9 +1784,12 @@ impl Sync {
             // checkpointing it would rewrite the acknowledged rows, which are
             // the new one's now.
             let retiring = self.streams2 && row.kind == Kind::Index && self.reencrypt.contains_key(&row.stream);
-            self.ready(row)
-                && !retiring
-                && (when.due(row, now, self.compact_now.contains(&row.stream)) || retention::trim_due(row, cutoff, self.retention_since, now))
+            let asked = self.compact_now.contains(&row.stream);
+            // One whose append waits for `quota`: once per refusal, so a
+            // checkpoint that fails too (its pages over the storage quota)
+            // is not tried again before the append is.
+            let open = self.ready(row) || (asked && self.may_compact_held(row));
+            open && !retiring && (when.due(row, now, asked) || retention::trim_due(row, cutoff, self.retention_since, now))
         });
         let Some(row) = due else { return };
         self.compact_now.remove(&row.stream);
