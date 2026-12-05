@@ -22,51 +22,76 @@ use zeroize::Zeroizing;
 use super::source::{DraftFeed, ListedSession, SessionRow, StreamSource, Transcript};
 use super::store::Row;
 use super::test_transcripts::{TestItems, TestRow, TestTranscript};
-use super::{ms_iso, quota_wait, Event, Options, Sync, QUOTA_WAIT, QUOTA_WAIT_MAX};
+use super::{ms_iso, quota_wait, Budget, Event, Options, Sync, BACKFILL_BYTES_PER_SEC, MAX_IN_FLIGHT, QUOTA_WAIT, QUOTA_WAIT_MAX};
 use crate::bridge::Loopback;
 use droppen_base::time::now_ms_u64;
 
 const MK: [u8; 32] = [0x42; 32];
 const MIN: Duration = Duration::from_secs(60);
+/// A hub with default settings trims what a checkpoint covers this long after it…
+const HUB_GRACE: Duration = Duration::from_secs(10 * 60);
+/// …at its next sweep, one this often.
+const HUB_SWEEP: Duration = Duration::from_secs(30);
 
-/// One session, whose transcript a test grows.
+/// The sessions `s1`, `s2`, …: their rows, and the transcripts a test grows.
 struct Source {
-    row: Value,
-    items: Mutex<Vec<Value>>,
+    sessions: Mutex<Vec<(Value, Vec<Value>)>>,
 }
 
 impl Source {
+    /// One session of `items` items.
     fn new(items: usize) -> Self {
+        Self::many(1, items)
+    }
+
+    /// `sessions` sessions of `items` items each.
+    fn many(sessions: usize, items: usize) -> Self {
         let now = ms_iso(now_ms_u64());
-        let source = Self {
-            row: json!({
-                "pinned": false, "id": "s1", "source": "claude", "scope": "owned", "server": "s", "title": "t",
-                "cwd": null, "repoKey": null, "gitBranch": null, "updatedAt": now, "createdAt": now,
-                "sizeBytes": 1, "filePath": "/x", "status": "idle", "activity": "idle", "resident": null,
-                "claudeRoot": null, "accountId": null, "attentionAt": null, "unread": false, "unreadCount": 0,
-            }),
-            items: Mutex::new(Vec::new()),
-        };
+        let rows = (1..=sessions)
+            .map(|k| {
+                let row = json!({
+                    "pinned": false, "id": format!("s{k}"), "source": "claude", "scope": "owned", "server": "s", "title": "t",
+                    "cwd": null, "repoKey": null, "gitBranch": null, "updatedAt": now, "createdAt": now,
+                    "sizeBytes": 1, "filePath": "/x", "status": "idle", "activity": "idle", "resident": null,
+                    "claudeRoot": null, "accountId": null, "attentionAt": null, "unread": false, "unreadCount": 0,
+                });
+                (row, Vec::new())
+            })
+            .collect();
+        let source = Self { sessions: Mutex::new(rows) };
         source.grow(items);
         source
     }
 
-    /// `n` more items at the transcript's end.
+    /// `n` more items at the end of every transcript.
     fn grow(&self, n: usize) {
         self.grow_by(n, 0);
     }
 
-    /// `n` more items of `pad` bytes or so.
+    /// `n` more items of `pad` bytes or so, in every transcript.
     fn grow_by(&self, n: usize, pad: usize) {
-        let mut items = self.items.lock().unwrap();
         let at = ms_iso(now_ms_u64());
-        for _ in 0..n {
-            let i = items.len();
-            items.push(json!({
-                "role": "assistant", "kind": "text", "text": format!("item {i} {}", "x".repeat(pad)), "detail": null,
-                "toolName": null, "meta": null, "isError": false, "question": null, "timestamp": at, "truncated": false,
-            }));
+        for (_, items) in self.sessions.lock().unwrap().iter_mut() {
+            for _ in 0..n {
+                let i = items.len();
+                items.push(json!({
+                    "role": "assistant", "kind": "text", "text": format!("item {i} {}", "x".repeat(pad)), "detail": null,
+                    "toolName": null, "meta": null, "isError": false, "question": null, "timestamp": at, "truncated": false,
+                }));
+            }
         }
+    }
+
+    /// Every session's title, as the session list shows it (the index's rows).
+    fn retitle(&self, title: &str) {
+        for (row, _) in self.sessions.lock().unwrap().iter_mut() {
+            row["title"] = json!(title);
+        }
+    }
+
+    /// How many items `s1` holds.
+    fn len(&self) -> usize {
+        self.sessions.lock().unwrap()[0].1.len()
     }
 }
 
@@ -113,11 +138,19 @@ impl ListedSession for Listed {
 
 impl StreamSource for Source {
     fn sessions(&self, _external: bool) -> BoxFuture<'_, Vec<Box<dyn ListedSession>>> {
-        let listed = Listed {
-            row: TestRow::of(self.row.clone()),
-            items: self.items.lock().unwrap().clone(),
-        };
-        Box::pin(async move { vec![Box::new(listed) as Box<dyn ListedSession>] })
+        let listed: Vec<Box<dyn ListedSession>> = self
+            .sessions
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(row, items)| {
+                Box::new(Listed {
+                    row: TestRow::of(row.clone()),
+                    items: items.clone(),
+                }) as Box<dyn ListedSession>
+            })
+            .collect();
+        Box::pin(async move { listed })
     }
     fn knows(&self, source: &str) -> bool {
         source == "claude"
@@ -249,35 +282,48 @@ struct Rig {
     sync: Sync,
     hub: Hub,
     source: Arc<Source>,
+    files: crate::AgentFiles,
     out: mpsc::UnboundedReceiver<Frame>,
     _text: mpsc::UnboundedReceiver<String>,
     _dir: tempfile::TempDir,
 }
 
+/// A sync task over `files`, connected: what a start of the agent makes.
+async fn start(files: &crate::AgentFiles, source: Arc<Source>) -> (Sync, mpsc::UnboundedReceiver<Frame>, mpsc::UnboundedReceiver<String>) {
+    let options = Options {
+        display_name: Some("m".into()),
+        alarms: Vec::new(),
+        changes: Vec::new(),
+        committed: Arc::new(|_, _| true),
+        controllers: Arc::new(|| None),
+    };
+    let loopback = Arc::new(Loopback::new(([127, 0, 0, 1], 9).into(), String::new()));
+    let mut sync = Sync::new(files, source, SigningKey::from_bytes(&[7; 32]), loopback, options);
+    sync.writer.add_key(0, Zeroizing::new(MK));
+    // No status stream here: its body asks this server and the CLIs.
+    sync.last_status = Some(Instant::now());
+    let (out_tx, out) = mpsc::unbounded_channel();
+    let (text_tx, text) = mpsc::unbounded_channel();
+    sync.on_event(Event::Connected(out_tx, text_tx)).await;
+    (sync, out, text)
+}
+
 impl Rig {
     /// A sync task copying one session of `items` items, connected.
     async fn new(items: usize) -> Rig {
+        Rig::with(Source::new(items)).await
+    }
+
+    /// A sync task copying `source`'s sessions, connected.
+    async fn with(source: Source) -> Rig {
         let dir = tempfile::tempdir().unwrap();
         let files = crate::AgentFiles(dir.path().join("agent"));
         std::fs::create_dir_all(&files.0).unwrap();
-        let source = Arc::new(Source::new(items));
-        let options = Options {
-            display_name: Some("m".into()),
-            alarms: Vec::new(),
-            changes: Vec::new(),
-            committed: Arc::new(|_, _| true),
-            controllers: Arc::new(|| None),
-        };
-        let loopback = Arc::new(Loopback::new(([127, 0, 0, 1], 9).into(), String::new()));
-        let mut sync = Sync::new(&files, source.clone(), SigningKey::from_bytes(&[7; 32]), loopback, options);
-        sync.writer.add_key(0, Zeroizing::new(MK));
-        // No status stream here: its body asks this server and the CLIs.
-        sync.last_status = Some(Instant::now());
-        let (out_tx, out) = mpsc::unbounded_channel();
-        let (text_tx, text) = mpsc::unbounded_channel();
-        sync.on_event(Event::Connected(out_tx, text_tx)).await;
+        let source = Arc::new(source);
+        let (sync, out, text) = start(&files, source.clone()).await;
         Rig {
             sync,
+            files,
             hub: Hub {
                 cap: usize::MAX,
                 tails: HashMap::new(),
@@ -294,7 +340,27 @@ impl Rig {
     }
 
     fn stream(&self) -> StreamId {
-        record::stream_id(&MK, "claude", "s1").unwrap()
+        self.stream_of(1)
+    }
+
+    fn stream_of(&self, session: usize) -> StreamId {
+        record::stream_id(&MK, "claude", &format!("s{session}")).unwrap()
+    }
+
+    /// The agent stops and starts again over the same files (what it kept in
+    /// memory is gone), connected; what it sent on connecting, answered.
+    async fn restart(&mut self) -> Vec<Frame> {
+        let (sync, out, text) = start(&self.files, self.source.clone()).await;
+        self.sync = sync;
+        self.out = out;
+        self._text = text;
+        self.settle().await
+    }
+
+    /// The hub's `plan` message: `usage` of `storage` bytes used.
+    async fn plan(&mut self, usage: u64, storage: u64) {
+        let plan = json!({"t": "plan", "plan": "free", "retention_days": 30, "storage_bytes": storage, "usage_bytes": usage});
+        self.sync.on_event(Event::Control(plan)).await;
     }
 
     fn session(&self) -> Row {
@@ -304,7 +370,7 @@ impl Rig {
     /// How many of the transcript's items the copy holds, of how many.
     fn copied(&self) -> (usize, usize) {
         let end = super::content::SessionCursor::parse(&self.session().cursor).map_or(0, |c| c.end);
-        (end, self.source.items.lock().unwrap().len())
+        (end, self.source.len())
     }
 
     /// Rounds until the copy holds the whole transcript (at most `max`),
@@ -362,13 +428,25 @@ impl Rig {
 
     /// The session's append waited its time.
     fn wait_over(&mut self) {
-        let stream = self.stream();
+        self.wait_over_of(self.stream());
+    }
+
+    fn wait_over_of(&mut self, stream: StreamId) {
         self.sync.held.get_mut(&stream).expect("held").until = Instant::now();
     }
 
     /// How long the session's append waits from now.
     fn waits(&self) -> Duration {
         self.sync.held[&self.stream()].until.saturating_duration_since(Instant::now())
+    }
+
+    /// The frames sent so far, not answered: the link takes them with it.
+    fn drain(&mut self) -> Vec<Frame> {
+        let mut frames = Vec::new();
+        while let Ok(frame) = self.out.try_recv() {
+            frames.push(frame);
+        }
+        frames
     }
 
     /// A session with records the hub holds past its manifest, and the
@@ -423,14 +501,24 @@ fn writes(sent: &[Frame], stream: StreamId) -> usize {
         .count()
 }
 
+/// The first wait outlasts the hub's trim of what the checkpoint taken
+/// meanwhile covers — a wait that came back just before it would be
+/// refused again and wait twice as long — and each later one is twice as
+/// long, up to half an hour; each a tenth longer at most, at random.
 #[test]
-fn an_append_refused_for_quota_waits_ten_minutes_then_twice_as_long_up_to_half_an_hour() {
-    assert_eq!(QUOTA_WAIT, 10 * MIN);
+fn an_append_refused_for_quota_waits_past_the_hubs_trim_then_twice_as_long_up_to_half_an_hour() {
+    assert!(quota_wait(1, 0.0) > HUB_GRACE + HUB_SWEEP, "the first resend comes after the trim");
     assert_eq!(QUOTA_WAIT_MAX, 30 * MIN);
-    let waits: Vec<Duration> = (1..=6).map(quota_wait).collect();
-    assert_eq!(waits, [10 * MIN, 20 * MIN, 30 * MIN, 30 * MIN, 30 * MIN, 30 * MIN]);
-    assert_eq!(quota_wait(0), QUOTA_WAIT);
-    assert_eq!(quota_wait(u32::MAX), QUOTA_WAIT_MAX);
+    let base: Vec<Duration> = (1..=6).map(|n| quota_wait(n, 0.0)).collect();
+    assert_eq!(base, [11 * MIN, 22 * MIN, 30 * MIN, 30 * MIN, 30 * MIN, 30 * MIN]);
+    for (n, base) in (1..=6).zip(base) {
+        let most = quota_wait(n, 0.999_999);
+        assert!(most >= base && most <= base.mul_f64(1.1) && most <= QUOTA_WAIT_MAX, "{n}: {most:?}");
+    }
+    assert_eq!(quota_wait(1, 0.5), QUOTA_WAIT + QUOTA_WAIT / 20);
+    assert_eq!(quota_wait(2, 0.999_999).as_secs(), 22 * 66 - 1, "a tenth more at most");
+    assert_eq!(quota_wait(0, 0.0), QUOTA_WAIT);
+    assert_eq!(quota_wait(u32::MAX, 1.0), QUOTA_WAIT_MAX);
 }
 
 /// The account is full: the session's next append is refused with `quota`.
@@ -444,7 +532,7 @@ async fn a_stream_refused_for_quota_is_checkpointed_and_its_append_goes_once_the
     let (mut r, refused) = Rig::refused(3).await;
     let s = r.stream();
     assert!(r.sync.quota_waiting(&s));
-    assert!(r.waits() > QUOTA_WAIT - MIN && r.waits() <= QUOTA_WAIT);
+    assert!(r.waits() > QUOTA_WAIT - MIN && r.waits() <= QUOTA_WAIT.mul_f64(1.1));
 
     let sent = r.round().await;
     assert!(appends(&sent, s).is_empty(), "the append waits");
@@ -465,7 +553,7 @@ async fn a_stream_refused_for_quota_is_checkpointed_and_its_append_goes_once_the
     assert!(r.hub.held() < full, "the hub trimmed what the checkpoint covers");
     r.wait_over();
     let sent = r.round().await;
-    assert_eq!(appends(&sent, s), [refused.clone()], "the same bytes, once");
+    assert_eq!(appends(&sent, s), std::slice::from_ref(&refused), "the same bytes, once");
     assert!(checkpoints(&sent, s).is_empty());
     let row = r.session();
     assert_eq!((row.next_seq, row.tail_records, row.pending.is_none()), (3, 1, true));
@@ -497,17 +585,17 @@ async fn an_append_refused_again_and_again_waits_longer_up_to_a_bound_and_is_not
     for refusals in 2..=5 {
         r.wait_over();
         let sent = r.round().await;
-        assert_eq!(appends(&sent, s), [refused.clone()], "sent again, as it was");
+        assert_eq!(appends(&sent, s), std::slice::from_ref(&refused), "sent again, as it was");
         assert!(checkpoints(&sent, s).is_empty());
         assert_eq!(r.sync.held[&s].refusals, refusals);
-        let wait = quota_wait(refusals);
-        assert!(r.waits() > wait - MIN && r.waits() <= wait);
+        let wait = quota_wait(refusals, 0.0);
+        assert!(r.waits() > wait - MIN && r.waits() <= quota_wait(refusals, 0.999_999), "{:?}", r.waits());
         waited.push(wait);
         for _ in 0..2 {
             assert_eq!(writes(&r.round().await, s), 0, "no checkpoint: nothing it holds is uncovered");
         }
     }
-    assert_eq!(waited, [10 * MIN, 20 * MIN, 30 * MIN, 30 * MIN, 30 * MIN]);
+    assert_eq!(waited, [11 * MIN, 22 * MIN, 30 * MIN, 30 * MIN, 30 * MIN]);
     assert_eq!(r.session().pending.map(|p| p.records), Some(refused));
 }
 
@@ -569,7 +657,7 @@ async fn a_checkpoint_refused_for_quota_backs_off_as_before() {
     assert!(appends(&sent, s).is_empty());
     assert!(!r.sync.held.contains_key(&s), "nothing written ahead waits");
     let wait = r.sync.retry_at[&s].saturating_duration_since(Instant::now());
-    assert!(wait > QUOTA_WAIT - MIN && wait <= QUOTA_WAIT);
+    assert!(wait > 9 * MIN && wait <= 10 * MIN, "ten minutes, as before: {wait:?}");
     for _ in 0..3 {
         assert_eq!(writes(&r.round().await, s), 0);
     }
@@ -619,4 +707,148 @@ async fn an_append_refused_for_compact_goes_again_after_the_checkpoint() {
     let at = r.session().next_seq;
     assert_eq!(checkpoints(&r.round().await, s), [at]);
     assert_eq!(r.catch_up(2).await, 1, "the delta again, once");
+}
+
+/// The wait counts again from the checkpoint's `ACK`: a checkpoint that took
+/// long to go still has the append go after the trim it makes way for.
+#[tokio::test]
+async fn the_wait_counts_again_from_the_checkpoint() {
+    let (mut r, _) = Rig::refused(3).await;
+    let s = r.stream();
+    // Most of the wait went by before the checkpoint was answered.
+    r.sync.held.get_mut(&s).unwrap().until = Instant::now() + MIN;
+    assert_eq!(checkpoints(&r.round().await, s), [2]);
+    assert!(r.waits() > QUOTA_WAIT - MIN, "a whole wait from the checkpoint: {:?}", r.waits());
+}
+
+/// Streams refused together do not go again together: each waits up to a
+/// tenth longer at random, and their appends go again within the requests
+/// in flight and the byte budget, like any write.
+#[tokio::test]
+async fn appends_refused_together_go_again_spread_out_and_within_the_limits() {
+    let sessions = 8;
+    // Histories that go up as pages: nothing uncovered, so no checkpoint
+    // (and its wait from the `ACK`) comes into it.
+    let source = Source::many(sessions, 0);
+    source.grow_by(3, super::PAGES_OVER);
+    let mut r = Rig::with(source).await;
+    let streams: Vec<StreamId> = (1..=sessions).map(|k| r.stream_of(k)).collect();
+    let copied = |r: &Rig| streams.iter().filter(|s| r.sync.writer.store.get(s).is_some_and(|row| row.manifest_upto.is_some() || row.next_seq > 0)).count();
+    for _ in 0..10 {
+        if copied(&r) == sessions {
+            break;
+        }
+        r.round().await;
+    }
+    assert_eq!(copied(&r), sessions);
+    r.hub.cap = r.hub.held();
+    r.source.grow(1);
+    for _ in 0..10 {
+        r.round().await;
+    }
+    assert!(streams.iter().all(|s| r.sync.writer.store.get(s).is_some_and(|row| row.tail_records == 0)));
+    let untils: Vec<Instant> = streams.iter().map(|s| r.sync.held[s].until).collect();
+    let spread = *untils.iter().max().unwrap() - *untils.iter().min().unwrap();
+    assert!(spread > Duration::from_secs(2), "refused together, going again apart: {spread:?}");
+
+    r.hub.cap = usize::MAX;
+    for s in &streams {
+        r.wait_over_of(*s);
+    }
+    // No byte budget left: nothing goes.
+    r.sync.budget.tokens = -1e12;
+    let sent = r.round().await;
+    assert_eq!(streams.iter().map(|s| appends(&sent, *s).len()).sum::<usize>(), 0, "within the byte budget");
+    r.sync.budget = Budget::new(BACKFILL_BYTES_PER_SEC);
+    let mut rounds = Vec::new();
+    while streams.iter().any(|s| r.sync.writer.store.get(s).is_some_and(|row| row.pending.is_some())) {
+        let sent = r.round().await;
+        rounds.push(streams.iter().map(|s| appends(&sent, *s).len()).sum::<usize>());
+        assert!(rounds.len() <= 4, "{rounds:?}");
+    }
+    assert_eq!(rounds, [MAX_IN_FLIGHT, sessions - MAX_IN_FLIGHT], "within the requests in flight");
+}
+
+/// A first copy bigger than one `APPEND` (not big enough for pages) goes
+/// round after round too, though the transcript does not change.
+#[tokio::test]
+async fn a_first_copy_bigger_than_one_append_goes_round_after_round() {
+    let mut r = Rig::new(0).await;
+    let s = r.stream();
+    r.source.grow_by(3, 20_000);
+    let sent = r.round().await;
+    assert_eq!((appends(&sent, s).len(), checkpoints(&sent, s).len()), (1, 0), "records, not pages");
+    assert!(r.copied().0 < r.source.len(), "one append did not hold it: {:?}", r.copied());
+    assert!(r.catch_up(5).await >= 1);
+}
+
+/// The index held: its append (new rows) is refused, it is checkpointed over
+/// the rows the hub acknowledged, and the append goes after, adding its rows.
+#[tokio::test]
+async fn an_index_append_refused_for_quota_is_checkpointed_and_goes_after() {
+    let mut r = Rig::new(3).await;
+    let index = record::stream_id(&MK, droppen_proto::stream::INDEX_SOURCE, "").unwrap();
+    r.round().await;
+    assert!(r.sync.writer.store.get(&index).is_some_and(|row| row.tail_records > 0));
+    r.hub.cap = r.hub.held();
+    r.source.retitle("renamed");
+    let sent = r.round().await;
+    assert_eq!(appends(&sent, index).len(), 1);
+    assert!(r.sync.quota_waiting(&index));
+    let at = r.sync.writer.store.get(&index).unwrap().next_seq;
+    assert_eq!(checkpoints(&r.round().await, index), [at]);
+    let row = r.sync.writer.store.get(&index).unwrap();
+    assert_eq!((row.manifest_upto, row.tail_records, row.pending.is_some()), (Some(at), 0, true));
+    let rows = r.sync.writer.store.index_rows();
+    assert!(!rows.is_empty() && rows.values().all(|json| !json.contains("renamed")), "the acknowledged rows only");
+    r.hub.trim();
+    r.hub.cap = usize::MAX;
+    r.wait_over_of(index);
+    assert_eq!(appends(&r.round().await, index).len(), 1);
+    assert!(r.sync.writer.store.get(&index).unwrap().pending.is_none());
+    let rows = r.sync.writer.store.index_rows();
+    assert!(!rows.is_empty() && rows.values().all(|json| json.contains("renamed")), "then its rows");
+}
+
+/// A restart forgets the wait: the append goes again on connecting, is
+/// refused, waits the first wait again, and — its records still uncovered —
+/// the stream is checkpointed once more.
+#[tokio::test]
+async fn a_restart_forgets_the_wait_and_sends_the_append_once_more() {
+    let (mut r, refused) = Rig::refused(3).await;
+    let s = r.stream();
+    let sent = r.restart().await;
+    assert_eq!(appends(&sent, s), std::slice::from_ref(&refused), "sent on connecting");
+    assert_eq!(r.sync.held[&s].refusals, 1, "counted from one again");
+    assert!(r.waits() > QUOTA_WAIT - MIN);
+    assert_eq!(checkpoints(&r.round().await, s), [2]);
+}
+
+/// A held stream's checkpoint the link took with it (never answered) goes
+/// again after the reconnect, not only at the next refusal.
+#[tokio::test]
+async fn a_held_checkpoint_lost_with_the_link_goes_again_after_a_reconnect() {
+    let (mut r, _) = Rig::refused(3).await;
+    let s = r.stream();
+    r.sync.round().await;
+    assert_eq!(checkpoints(&r.drain(), s), [2], "sent, and lost");
+    assert_eq!(writes(&r.reconnect().await, s), 0, "the append still waits");
+    assert_eq!(checkpoints(&r.round().await, s), [2], "the checkpoint again");
+    assert_eq!(r.session().manifest_upto, Some(2));
+    assert!(r.sync.quota_waiting(&s));
+}
+
+/// The hub says the account's storage is full (it does after every write it
+/// refuses for that quota): a held stream is not checkpointed — the hub would
+/// refuse its new pages too — until the hub says there is room.
+#[tokio::test]
+async fn a_held_stream_is_not_checkpointed_while_the_storage_is_full() {
+    let (mut r, _) = Rig::refused(3).await;
+    let s = r.stream();
+    r.plan(2_000_000, 1_000_000).await;
+    for _ in 0..3 {
+        assert_eq!(writes(&r.round().await, s), 0);
+    }
+    r.plan(500_000, 1_000_000).await;
+    assert_eq!(checkpoints(&r.round().await, s), [2]);
 }

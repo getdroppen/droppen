@@ -104,9 +104,16 @@ pub const COMPACT_IDLE: Duration = Duration::from_secs(5 * 60);
 /// …as is one whose oldest uncovered record is this old (`DROPPEN_AGENT_COMPACT_OLDEST_SECS`).
 pub const COMPACT_OLDEST: Duration = Duration::from_secs(30 * 60);
 /// An append the hub refused with `quota` waits this long before it goes
-/// again, written ahead as it was…
-pub const QUOTA_WAIT: Duration = Duration::from_secs(10 * 60);
-/// …twice as long each time it is refused again, up to this.
+/// again, written ahead as it was — counted from the refusal, and again from
+/// the checkpoint taken meanwhile ([`Sync::quota_refused`]): what makes the
+/// room it waits for is the hub trimming what that checkpoint covers, which
+/// it does a grace after (ten minutes on a hub with default settings) at
+/// its next sweep (every thirty seconds). Ten minutes on the dot would come
+/// back just before that trim, be refused again, and wait twice as long.
+pub const QUOTA_WAIT: Duration = Duration::from_secs(11 * 60);
+/// …twice as long each time it is refused again, up to this. Each wait is
+/// up to a tenth longer at random, so streams refused together do not all
+/// go again together.
 pub const QUOTA_WAIT_MAX: Duration = Duration::from_secs(30 * 60);
 
 /// When to compact, overridable for tests and the acceptance run.
@@ -150,9 +157,11 @@ impl Compaction {
 }
 
 /// How long an append refused with `quota` for the `refusals`th time in a
-/// row waits: [`QUOTA_WAIT`], doubling, at most [`QUOTA_WAIT_MAX`].
-fn quota_wait(refusals: u32) -> Duration {
-    QUOTA_WAIT.saturating_mul(1 << refusals.saturating_sub(1).min(8)).min(QUOTA_WAIT_MAX)
+/// row waits: [`QUOTA_WAIT`], doubling, and `spread` (in `[0, 1)`) of a
+/// tenth more — at most [`QUOTA_WAIT_MAX`].
+fn quota_wait(refusals: u32, spread: f64) -> Duration {
+    let base = QUOTA_WAIT.saturating_mul(1 << refusals.saturating_sub(1).min(8)).min(QUOTA_WAIT_MAX);
+    (base + base.mul_f64(spread.clamp(0.0, 1.0) / 10.0)).min(QUOTA_WAIT_MAX)
 }
 
 /// A stream whose written-ahead append the hub refused with `quota`.
@@ -523,7 +532,7 @@ impl Sync {
             return;
         };
         let refusals = self.held.get(&stream).map_or(0, |h| h.refusals).saturating_add(1);
-        let wait = quota_wait(refusals);
+        let wait = quota_wait(refusals, rand::random());
         tracing::warn!(
             stream = %short(&stream),
             code = "quota",
@@ -545,9 +554,21 @@ impl Sync {
 
     /// Whether `row` is held for `quota` ([`Sync::quota_refused`]) and may be
     /// checkpointed anyway: its written-ahead append extends the position a
-    /// compaction leaves unchanged, so it goes after one as it is.
+    /// compaction leaves unchanged, so it goes after one as it is. Not while
+    /// the plan says the account's storage is full: the hub would refuse the
+    /// checkpoint's new pages, and this refusal was that quota's.
     fn may_compact_held(&self, row: &Row) -> bool {
-        row.pending.is_some() && self.held.contains_key(&row.stream) && !self.writer.busy(&row.stream) && !self.backing_off(&row.stream)
+        row.pending.is_some() && self.held.contains_key(&row.stream) && !self.writer.busy(&row.stream) && !self.storage_full()
+    }
+
+    /// The account's storage is full, as the hub said on this connection
+    /// (it says so after every write it refuses for that quota).
+    fn storage_full(&self) -> bool {
+        self.plan_fresh
+            && self
+                .plan
+                .as_ref()
+                .is_some_and(|p| p.storage_bytes.is_some_and(|limit| retention::usage_estimate(p, self.freed) >= limit))
     }
 
     async fn on_event(&mut self, event: Event) {
@@ -562,23 +583,25 @@ impl Sync {
                 self.writer.disconnected();
                 self.beats.clear();
                 self.load_keys();
-                // Whatever was written ahead goes again, byte for byte —
-                // but for an append the hub refused with `quota`, which waits
-                // its time: the hub has not got it, and a link that comes and
-                // goes would send it each time.
-                for row in self.writer.store.all() {
-                    if row.pending.is_some() && !self.quota_waiting(&row.stream) {
-                        if let Some(frame) = self.writer.resend(&row) {
-                            self.send(frame);
-                        }
-                    }
-                }
+                // Whatever was written ahead goes again, byte for byte (what
+                // the requests in flight leave out, at the next rounds) — but
+                // for an append the hub refused with `quota`, which waits its
+                // time: the hub has not got it, and a link that comes and goes
+                // would send it each time.
+                self.resend_refused();
             }
             Event::Disconnected => {
                 self.out = None;
                 self.text = None;
                 self.plan_fresh = false;
                 self.writer.disconnected();
+                // A checkpoint of a held stream the link took with it goes
+                // again rather than at the next refusal.
+                for stream in self.held.keys().copied().collect::<Vec<_>>() {
+                    if self.writer.store.get(&stream).is_some_and(|r| r.pending.is_some() && r.tail_records > 0) {
+                        self.compact_now.insert(stream);
+                    }
+                }
                 for (_, task) in self.drafts.drain() {
                     task.abort();
                 }
@@ -756,9 +779,12 @@ impl Sync {
             Answer::Committed { stream, checkpoint } => {
                 self.retry_at.remove(&stream);
                 // Its append went in (or a rebase went past it): nothing waits
-                // for `quota` any more. A compaction leaves a held one waiting.
+                // for `quota` any more. A compaction leaves a held one waiting —
+                // at least [`QUOTA_WAIT`] from now, after the trim it makes way for.
                 if self.writer.store.get(&stream).is_none_or(|r| r.pending.is_none()) {
                     self.held.remove(&stream);
+                } else if let (true, Some(held)) = (checkpoint, self.held.get_mut(&stream)) {
+                    held.until = held.until.max(Instant::now() + quota_wait(1, rand::random()));
                 }
                 // A rebuilt copy under the target epoch is acknowledged: that
                 // stream is re-encrypted (and the hub dropped what was before).
@@ -993,6 +1019,8 @@ impl Sync {
                 return;
             }
         }
+        // Appends written ahead first: new writes do not keep them waiting.
+        self.resend_refused();
         let now = Instant::now();
         if self.last_list.is_none_or(|t| now.duration_since(t) >= LIST_EVERY) {
             self.last_list = Some(now);
@@ -1006,7 +1034,6 @@ impl Sync {
             self.last_status = Some(now);
             self.status_round().await;
         }
-        self.resend_refused();
         self.heartbeats();
         self.compactions().await;
         self.resign_round();
@@ -1066,12 +1093,19 @@ impl Sync {
     }
 
     /// Written-ahead appends the hub refused for now (`rate`, `unavailable`:
-    /// Redis restarting; `quota`) go again, byte for byte, once their
-    /// back-off is over.
+    /// Redis restarting; `quota`), or did not answer before the link went, go
+    /// again, byte for byte, once their back-off is over — within the
+    /// requests in flight and the byte budget, like any write.
     fn resend_refused(&mut self) {
         for row in self.writer.store.all() {
+            if self.writer.in_flight() >= MAX_IN_FLIGHT || !self.budget.available() {
+                break;
+            }
             if row.pending.is_some() && !self.writer.busy(&row.stream) && !self.backing_off(&row.stream) && !self.quota_waiting(&row.stream) {
                 if let Some(frame) = self.writer.resend(&row) {
+                    if let Frame::Append { records, .. } = &frame {
+                        self.budget.spend(records.iter().map(|r| r.ct.len()).sum());
+                    }
                     self.send(frame);
                 }
             }
