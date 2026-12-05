@@ -909,6 +909,23 @@ impl droppen_auth::CapabilityCredential<Result<droppen_http::identity::McpProxyG
                 .map(droppen_http::identity::McpProxyGrant::new)
         })
     }
+
+    fn is_renewal(&self, method: &gotcha::axum::http::Method, path: &str) -> bool {
+        droppen_drive::mcp::is_mcp_proxy_renewal(method, path)
+    }
+
+    fn verify_renewal<'a>(
+        &'a self,
+        paths: &'a Paths,
+        instance: &'a str,
+        headers: &'a gotcha::axum::http::HeaderMap,
+    ) -> futures_util::future::BoxFuture<'a, Result<droppen_http::identity::McpProxyGrant, droppen_http::identity::McpProxyRefusal>> {
+        Box::pin(async move {
+            droppen_drive::mcp::proxy_renewal_caller(paths, instance, headers)
+                .await
+                .map(droppen_http::identity::McpProxyGrant::new)
+        })
+    }
 }
 
 /// The notify channel, as a claude spawn's environment gains it: the

@@ -242,6 +242,24 @@ pub trait CapabilityCredential<Out>: Send + Sync {
         instance: &'a str,
         headers: &'a HeaderMap,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Out> + Send + 'a>>;
+
+    /// Whether this request renews the capability itself (the MCP proxy's
+    /// `POST /api/mcp-proxy/{id}/token`): the one request
+    /// [`CapabilityCredential::verify_renewal`] answers for.
+    fn is_renewal(&self, _method: &Method, _path: &str) -> bool {
+        false
+    }
+
+    /// [`CapabilityCredential::verify`] for a renewal, which may take a token
+    /// some time past its expiry; for no other request.
+    fn verify_renewal<'a>(
+        &'a self,
+        paths: &'a Paths,
+        instance: &'a str,
+        headers: &'a HeaderMap,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Out> + Send + 'a>> {
+        self.verify(paths, instance, headers)
+    }
 }
 
 /// A [`CapabilityCredential`] that matches no route and proves nothing.
@@ -495,6 +513,10 @@ impl Auth {
         }
         if !self.capabilities.mcp_proxy.matches(method, path) {
             return None;
+        }
+        // A token past its expiry renews, and does nothing else.
+        if self.capabilities.mcp_proxy.is_renewal(method, path) {
+            return Some(self.capabilities.mcp_proxy.verify_renewal(&self.paths, &self.instance, headers).await);
         }
         Some(self.capabilities.mcp_proxy.verify(&self.paths, &self.instance, headers).await)
     }
