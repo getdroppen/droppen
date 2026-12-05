@@ -160,7 +160,7 @@ impl Compaction {
 /// row waits: [`QUOTA_WAIT`], doubling, and `spread` (in `[0, 1)`) of a
 /// tenth more — at most [`QUOTA_WAIT_MAX`].
 fn quota_wait(refusals: u32, spread: f64) -> Duration {
-    let base = QUOTA_WAIT.saturating_mul(1 << refusals.saturating_sub(1).min(8)).min(QUOTA_WAIT_MAX);
+    let base = QUOTA_WAIT.saturating_mul(1 << refusals.saturating_sub(1).min(8));
     (base + base.mul_f64(spread.clamp(0.0, 1.0) / 10.0)).min(QUOTA_WAIT_MAX)
 }
 
