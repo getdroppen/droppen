@@ -509,8 +509,9 @@ fn writes(sent: &[Frame], stream: StreamId) -> usize {
 fn an_append_refused_for_quota_waits_past_the_hubs_trim_then_twice_as_long_up_to_half_an_hour() {
     assert!(quota_wait(1, 0.0) > HUB_GRACE + HUB_SWEEP, "the first resend comes after the trim");
     assert_eq!(QUOTA_WAIT_MAX, 30 * MIN);
+    let top = QUOTA_WAIT_MAX.mul_f64(10.0 / 11.0);
     let base: Vec<Duration> = (1..=6).map(|n| quota_wait(n, 0.0)).collect();
-    assert_eq!(base, [11 * MIN, 22 * MIN, 30 * MIN, 30 * MIN, 30 * MIN, 30 * MIN]);
+    assert_eq!(base, [11 * MIN, 22 * MIN, top, top, top, top]);
     for (n, base) in (1..=6).zip(base) {
         let most = quota_wait(n, 0.999_999);
         assert!(most >= base && most <= base.mul_f64(1.1) && most <= QUOTA_WAIT_MAX, "{n}: {most:?}");
@@ -518,7 +519,11 @@ fn an_append_refused_for_quota_waits_past_the_hubs_trim_then_twice_as_long_up_to
     assert_eq!(quota_wait(1, 0.5), QUOTA_WAIT + QUOTA_WAIT / 20);
     assert_eq!(quota_wait(2, 0.999_999).as_secs(), 22 * 66 - 1, "a tenth more at most");
     assert_eq!(quota_wait(0, 0.0), QUOTA_WAIT);
-    assert_eq!(quota_wait(u32::MAX, 1.0), QUOTA_WAIT_MAX);
+    // Still spread at the bound: from a tenth under it, up to it.
+    for n in [5, 40, u32::MAX] {
+        let (least, most) = (quota_wait(n, 0.0), quota_wait(n, 1.0));
+        assert!(least < 28 * MIN && most > QUOTA_WAIT_MAX - Duration::from_secs(1) && most <= QUOTA_WAIT_MAX, "{n}: {least:?}..{most:?}");
+    }
 }
 
 /// The account is full: the session's next append is refused with `quota`.
@@ -595,7 +600,8 @@ async fn an_append_refused_again_and_again_waits_longer_up_to_a_bound_and_is_not
             assert_eq!(writes(&r.round().await, s), 0, "no checkpoint: nothing it holds is uncovered");
         }
     }
-    assert_eq!(waited, [11 * MIN, 22 * MIN, 30 * MIN, 30 * MIN, 30 * MIN]);
+    let top = QUOTA_WAIT_MAX.mul_f64(10.0 / 11.0);
+    assert_eq!(waited, [11 * MIN, 22 * MIN, top, top, top]);
     assert_eq!(r.session().pending.map(|p| p.records), Some(refused));
 }
 
@@ -755,18 +761,79 @@ async fn appends_refused_together_go_again_spread_out_and_within_the_limits() {
     for s in &streams {
         r.wait_over_of(*s);
     }
+    let resent = |sent: &[Frame]| streams.iter().map(|s| appends(sent, *s).len()).sum::<usize>();
     // No byte budget left: nothing goes.
     r.sync.budget.tokens = -1e12;
-    let sent = r.round().await;
-    assert_eq!(streams.iter().map(|s| appends(&sent, *s).len()).sum::<usize>(), 0, "within the byte budget");
+    assert_eq!(resent(&r.round().await), 0, "within the byte budget");
+    // Budget for a byte, refilled at a byte a second: the first resend
+    // spends it, and the rest wait.
+    r.sync.budget = Budget {
+        rate: 1.0,
+        tokens: 1.0,
+        at: Instant::now(),
+    };
+    assert_eq!(resent(&r.round().await), 1, "a resend spends the budget");
     r.sync.budget = Budget::new(BACKFILL_BYTES_PER_SEC);
-    let mut rounds = Vec::new();
-    while streams.iter().any(|s| r.sync.writer.store.get(s).is_some_and(|row| row.pending.is_some())) {
-        let sent = r.round().await;
-        rounds.push(streams.iter().map(|s| appends(&sent, *s).len()).sum::<usize>());
-        assert!(rounds.len() <= 4, "{rounds:?}");
+    // On reconnecting as on a round: as many as the requests in flight allow.
+    assert_eq!(resent(&r.reconnect().await), MAX_IN_FLIGHT, "within the requests in flight on reconnecting");
+    assert_eq!(resent(&r.round().await), sessions - 1 - MAX_IN_FLIGHT, "the rest at the next round");
+    assert!(streams.iter().all(|s| r.sync.writer.store.get(s).is_some_and(|row| row.pending.is_none())));
+}
+
+/// A resend due goes first in a round: the new writes of other sessions do
+/// not take the requests in flight before it.
+#[tokio::test]
+async fn a_resend_goes_before_new_writes() {
+    let sessions = 6;
+    let mut r = Rig::with(Source::many(sessions, 3)).await;
+    for _ in 0..4 {
+        r.round().await;
     }
-    assert_eq!(rounds, [MAX_IN_FLIGHT, sessions - MAX_IN_FLIGHT], "within the requests in flight");
+    let s = r.stream();
+    // `s1` comes first in the list: the next append refused is its.
+    r.source.grow(1);
+    r.hub.append_refusal = Some("quota");
+    r.round().await;
+    assert!(r.sync.quota_waiting(&s));
+    r.round().await;
+    r.wait_over();
+    // Every other session has something new to write as well.
+    r.source.grow(1);
+    let sent = r.round().await;
+    assert_eq!(appends(&sent, s).len(), 1, "the resend went");
+    let others: usize = (2..=sessions).map(|k| appends(&sent, r.stream_of(k)).len()).sum();
+    assert_eq!(others, MAX_IN_FLIGHT - 1, "and the new writes after it");
+}
+
+/// The plan an earlier connection (or run) heard says nothing of now: the
+/// storage counts as full only as the hub said it on this connection.
+#[tokio::test]
+async fn only_a_plan_heard_on_this_connection_says_the_storage_is_full() {
+    let (mut r, _) = Rig::refused(3).await;
+    let s = r.stream();
+    r.plan(2_000_000, 1_000_000).await;
+    assert_eq!(writes(&r.round().await, s), 0, "full: no checkpoint");
+    r.reconnect().await;
+    assert_eq!(checkpoints(&r.round().await, s), [2], "no plan heard since: checkpointed");
+}
+
+/// A held stream's checkpoint refused for something else backs off as that
+/// refusal says: taken again after a reconnect, it waits until then.
+#[tokio::test]
+async fn a_held_checkpoint_taken_again_after_a_reconnect_waits_out_its_back_off() {
+    let (mut r, _) = Rig::refused(3).await;
+    let s = r.stream();
+    r.hub.checkpoint_refusal = Some("invalid");
+    assert_eq!(checkpoints(&r.round().await, s), [2]);
+    assert!(r.sync.backing_off(&s), "an hour, for `invalid`");
+    r.hub.checkpoint_refusal = None;
+    r.reconnect().await;
+    for _ in 0..3 {
+        assert_eq!(writes(&r.round().await, s), 0, "not while it backs off");
+    }
+    r.sync.retry_at.clear();
+    assert_eq!(checkpoints(&r.round().await, s), [2], "then");
+    assert_eq!(r.session().manifest_upto, Some(2));
 }
 
 /// A first copy bigger than one `APPEND` (not big enough for pages) goes

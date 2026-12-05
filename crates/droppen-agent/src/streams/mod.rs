@@ -112,8 +112,8 @@ pub const COMPACT_OLDEST: Duration = Duration::from_secs(30 * 60);
 /// back just before that trim, be refused again, and wait twice as long.
 pub const QUOTA_WAIT: Duration = Duration::from_secs(11 * 60);
 /// …twice as long each time it is refused again, up to this. Each wait is
-/// up to a tenth longer at random, so streams refused together do not all
-/// go again together.
+/// up to a tenth longer at random — the longest from a little under this —
+/// so streams refused together do not all go again together.
 pub const QUOTA_WAIT_MAX: Duration = Duration::from_secs(30 * 60);
 
 /// When to compact, overridable for tests and the acceptance run.
@@ -157,11 +157,13 @@ impl Compaction {
 }
 
 /// How long an append refused with `quota` for the `refusals`th time in a
-/// row waits: [`QUOTA_WAIT`], doubling, and `spread` (in `[0, 1)`) of a
-/// tenth more — at most [`QUOTA_WAIT_MAX`].
+/// row waits: [`QUOTA_WAIT`], doubling up to a tenth under
+/// [`QUOTA_WAIT_MAX`], and `spread` (in `[0, 1]`) of a tenth more.
 fn quota_wait(refusals: u32, spread: f64) -> Duration {
-    let base = QUOTA_WAIT.saturating_mul(1 << refusals.saturating_sub(1).min(8));
-    (base + base.mul_f64(spread.clamp(0.0, 1.0) / 10.0)).min(QUOTA_WAIT_MAX)
+    let base = QUOTA_WAIT
+        .saturating_mul(1 << refusals.saturating_sub(1).min(8))
+        .min(QUOTA_WAIT_MAX.mul_f64(10.0 / 11.0));
+    base + base.mul_f64(spread.clamp(0.0, 1.0) / 10.0)
 }
 
 /// A stream whose written-ahead append the hub refused with `quota`.
@@ -556,9 +558,15 @@ impl Sync {
     /// checkpointed anyway: its written-ahead append extends the position a
     /// compaction leaves unchanged, so it goes after one as it is. Not while
     /// the plan says the account's storage is full: the hub would refuse the
-    /// checkpoint's new pages, and this refusal was that quota's.
+    /// checkpoint's new pages, and this refusal was that quota's. Nor while
+    /// the stream backs off from another refusal (of a checkpoint the link
+    /// took with it, tried again after the reconnect).
     fn may_compact_held(&self, row: &Row) -> bool {
-        row.pending.is_some() && self.held.contains_key(&row.stream) && !self.writer.busy(&row.stream) && !self.storage_full()
+        row.pending.is_some()
+            && self.held.contains_key(&row.stream)
+            && !self.writer.busy(&row.stream)
+            && !self.backing_off(&row.stream)
+            && !self.storage_full()
     }
 
     /// The account's storage is full, as the hub said on this connection
