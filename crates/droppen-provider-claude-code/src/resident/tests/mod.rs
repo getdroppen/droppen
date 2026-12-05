@@ -123,6 +123,56 @@ fn the_same_account_with_a_different_credential_is_a_different_process() {
     assert!(!local.satisfied_by(&live), "still not the account's process");
 }
 
+/// A window changed in the account's settings has to reach the process
+/// already running under it: the CLI reads it only when it starts. Compared
+/// exactly, like the credential — and a record from before the field, which
+/// reads as no window, still fits every message for an account without one,
+/// so the upgrade restarts nothing.
+#[test]
+fn the_same_account_with_another_auto_compact_window_is_a_different_process() {
+    let under = |window: Option<u64>| Fingerprint {
+        account: Some("acc-1".into()),
+        credential: Some("hash".into()),
+        compact_window: window,
+        ..Default::default()
+    };
+    let live = under(Some(500_000));
+    assert!(under(Some(500_000)).satisfied_by(&live), "the same window is the same process");
+    for other in [Some(600_000), None] {
+        assert!(!under(other).satisfied_by(&live), "{other:?}: set or cleared, it needs its own process");
+        assert!(
+            under(other).differences(&live).contains("auto-compact window"),
+            "and the report says so: {}",
+            under(other).differences(&live)
+        );
+    }
+    assert!(!under(Some(500_000)).satisfied_by(&under(None)), "a window set after the process started");
+    assert!(
+        under(Some(600_000)).fits_but_for_login(&live),
+        "the window is the login's, set aside with it when a message is rebuilt for its binding"
+    );
+
+    // A record written before the field existed: no key, read as no window.
+    let old: Fingerprint = serde_json::from_str(
+        r#"{"model":"opus","resolved":null,"effort":null,"permission":null,"account":"acc-1","credential":"hash","chat":false,"uploads":true,"questions":true}"#,
+    )
+    .expect("an old row");
+    assert_eq!(old.compact_window, None);
+    let message = Fingerprint {
+        model: Some("opus".into()),
+        uploads: true,
+        ..under(None)
+    };
+    assert!(message.satisfied_by(&old), "an account with no window takes the process that outlived the upgrade");
+    assert!(
+        serde_json::to_value(&message).expect("encode").get("compact_window").is_none(),
+        "no window is not written, so such a row stays the bytes it was"
+    );
+    let written = serde_json::to_value(&live).expect("encode");
+    assert_eq!(written["compact_window"], 500_000);
+    assert_eq!(serde_json::from_value::<Fingerprint>(written).expect("decode"), live, "and a window survives the journal");
+}
+
 /// The question capability is recorded and never compared, in either
 /// direction: a resident from before `--permission-prompt-tool` is not
 /// restarted for it, and gets it at its next replacement of its own.
@@ -297,6 +347,7 @@ fn a_message_that_cannot_be_delivered_names_what_differs() {
             permission: None,
             account: None,
             credential: None,
+            compact_window: None,
             chat: true,
             chat_reads: false,
             uploads: true,

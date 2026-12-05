@@ -346,6 +346,75 @@ async fn a_claude_start_on_an_env_account_gets_the_managed_root_and_the_block_as
     );
 }
 
+/// Wait until the fake `claude` in `dir` has read a line of stdin with `text`
+/// in it: the message reached a process, whichever one it was.
+async fn claude_read(dir: &Path, text: &str) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(40);
+    while !std::fs::read_to_string(dir.join("stdin.jsonl")).unwrap_or_default().contains(text) {
+        assert!(std::time::Instant::now() < deadline, "no claude in {} ever read {text:?}", dir.display());
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+/// The auto-compact window in an account's settings reaches the CLI as the
+/// CLI's own variable, after the token. A message with nothing changed is
+/// taken by the process that is running; a window changed or cleared in the
+/// settings reaches that session with its next message, which resumes it in a
+/// new process — and saving the setting alone restarts nothing.
+#[tokio::test]
+async fn an_accounts_auto_compact_window_reaches_the_cli_and_a_change_reaches_the_next_message() {
+    let server = Server::start().await;
+    let account = server.create(json!({"label": "Work", "kind": "oauth_token", "secret": OAUTH_SECRET})).await;
+    let window = |value: Value| {
+        let (server, path) = (&server, format!("/api/accounts/{account}"));
+        async move { server.send_ok("PATCH", &path, json!({"autoCompactWindow": value}), 200).await }
+    };
+    assert_eq!(window(json!(500_000)).await["autoCompactWindow"], 500_000);
+
+    let spawn = start_claude(&server, json!({"accountId": account})).await;
+    let root = server.managed_root();
+    let under = |window: Option<&str>| {
+        let mut vars = vec![("CLAUDE_CONFIG_DIR", root.as_str()), ("CLAUDE_CODE_OAUTH_TOKEN", OAUTH_SECRET)];
+        vars.extend(window.map(|window| ("CLAUDE_CODE_AUTO_COMPACT_WINDOW", window)));
+        server.claude_env(&vars)
+    };
+    assert_env(&spawn, under(Some("500000")), "a new session under the account");
+    let id = spawn.flag("--session-id").expect("a new session's id").to_string();
+    let workspace = server.workspace();
+    // The transcript the real CLI writes on its first turn, which the fake does
+    // not: a send is to a session that exists.
+    support::common::seed_transcript(
+        &support::owned_claude_root(server.home()),
+        "-workspace",
+        &id,
+        &[json!({
+            "type": "user",
+            "cwd": workspace.to_string_lossy(),
+            "timestamp": "2024-05-01T10:00:00.000Z",
+            "message": {"content": [{"type": "text", "text": "start"}]},
+        })],
+    );
+    let send = |text: &str| {
+        let (server, path, body) = (&server, format!("/api/sessions/claude/{id}/message"), json!({"text": text}));
+        async move { server.send_ok("POST", &path, body, 200).await }
+    };
+
+    send("nothing-changed").await;
+    claude_read(&workspace, "nothing-changed").await;
+    assert_eq!(support::call_count(&workspace), 1, "the same window: the running process takes the message");
+
+    for (nth, value, expected) in [(2, json!(600_000), Some("600000")), (3, Value::Null, None)] {
+        window(value).await;
+        assert_eq!(support::call_count(&workspace), nth - 1, "saving the setting restarts nothing by itself");
+        let text = format!("after-change-{nth}");
+        send(&text).await;
+        let spawn = claude_spawn(&workspace, nth).await;
+        assert_eq!(spawn.flag("--resume"), Some(id.as_str()), "the same conversation, resumed");
+        assert_env(&spawn, under(expected), &format!("the message after the change to {expected:?}"));
+        claude_read(&workspace, &text).await;
+    }
+}
+
 /// Seed a session in the server's own root and bind it to `account`.
 async fn bound_session(server: &Server, account: &str) -> PathBuf {
     let workspace = server.workspace();

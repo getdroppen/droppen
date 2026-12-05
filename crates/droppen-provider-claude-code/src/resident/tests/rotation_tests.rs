@@ -187,6 +187,68 @@ async fn a_session_limit_moves_the_session_to_the_next_pool_account_and_carries_
     );
 }
 
+/// A session started under `a` with a 500k auto-compact window, and a
+/// message queued behind its turn, moved by a limit onto `b` with `b_window`
+/// set — after `a`'s window was cleared, so `a`'s launch no longer names the
+/// variable at all. What the replacement processes were handed, one entry
+/// each; and what the journal says the last one runs with.
+async fn rotated_from_a_cleared_window(b_window: Option<u64>) -> (Vec<String>, Option<u64>) {
+    use droppen_accounts::store::{AccountPatch, CLAUDE_AUTO_COMPACT_WINDOW_ENV};
+    let home = tempfile::tempdir().expect("tempdir");
+    let (accounts, bare) = accounts_in(home.path(), &[("a@work", true), ("b@team", true)], None).await;
+    let live = Fingerprint {
+        compact_window: Some(500_000),
+        ..bare
+    };
+    let resets = rest::now_ms() / 1000 + 7200;
+    let harness = Harness::rotating(home, &refused_once("five_hour", resets, SESSION_LIMIT, ""), live.clone()).await;
+    let patch = AccountPatch {
+        auto_compact_window: Some(b_window),
+        ..Default::default()
+    };
+    harness.registry.host.accounts.update(&accounts[1].id, patch).await.expect("update").expect("found");
+    let windows = harness.spawns.with_extension("window");
+    harness.plan_claude(&rotated_claude(TURN_OK).replacen(
+        "printf '%s\\n' \"$*\" >> \"$SPAWNS\"\n",
+        &format!(
+            "printf '%s\\n' \"$*\" >> \"$SPAWNS\"\nprintf '%s\\n' \"${{{CLAUDE_AUTO_COMPACT_WINDOW_ENV}:-none}}\" >> '{}'\n",
+            windows.display()
+        ),
+        1,
+    ));
+    until("the init", || harness.state().phase == Phase::Idle).await;
+
+    // The process `a`'s window is in, as the send path built it then: the
+    // driver's own recipe, and every message's.
+    let recipe = harness.recipe(live);
+    assert_eq!(recipe.env.get(CLAUDE_AUTO_COMPACT_WINDOW_ENV).map(String::as_str), Some("500000"));
+    harness.send_with("first", recipe.clone());
+    until("the first turn", || harness.state().phase == Phase::Working).await;
+    harness.send_with("second", recipe);
+    until("the second message to queue", || harness.state().queued == 1).await;
+    harness.release();
+    until("the continuation and the queued message to reach the new account", || {
+        harness.after().len() == 2 && harness.state().phase == Phase::Idle
+    })
+    .await;
+    assert_eq!(harness.respawns().len(), 1, "one respawn, the queued message included: {:?}", harness.spawns());
+    assert_eq!(harness.tokens(), vec![fake_token("b@team")]);
+    let handed = std::fs::read_to_string(&windows).unwrap_or_default().lines().map(str::to_owned).collect();
+    (handed, harness.recorded_fingerprint().and_then(|live| live.compact_window))
+}
+
+/// The auto-compact window belongs to the account it was set on, and a
+/// rotation moves the session off it like the token: the new process runs
+/// with the new account's window, or with none when that account has none —
+/// never with the old one's, even after the old account's setting was
+/// cleared and its launch stopped naming the variable. The message queued
+/// behind the turn follows without a second restart.
+#[tokio::test]
+async fn a_rotation_runs_the_new_account_under_its_own_window_or_none() {
+    assert_eq!(rotated_from_a_cleared_window(None).await, (vec!["none".to_string()], None));
+    assert_eq!(rotated_from_a_cleared_window(Some(300_000)).await, (vec!["300000".to_string()], Some(300_000)));
+}
+
 /// The rotation half of the failure `a_recovery_keeps_the_settings_a_message_left_open`
 /// describes, and the half that happened: a session running `auto` is moved
 /// to the next account by a limit, and the driver's recipe came from a

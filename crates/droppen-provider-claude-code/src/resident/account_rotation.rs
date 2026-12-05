@@ -1022,10 +1022,12 @@ impl Driver {
             }
             pending.fingerprint.account = template.fingerprint.account.clone();
             pending.fingerprint.credential = template.fingerprint.credential.clone();
+            pending.fingerprint.compact_window = template.fingerprint.compact_window;
             if let Some(recipe) = pending.recipe.as_mut() {
                 recipe.env = template.env.clone();
                 recipe.fingerprint.account = template.fingerprint.account.clone();
                 recipe.fingerprint.credential = template.fingerprint.credential.clone();
+                recipe.fingerprint.compact_window = template.fingerprint.compact_window;
             }
             moved += 1;
         }
