@@ -322,6 +322,32 @@ pub fn verify_token_with_secret_at(
     token: &str,
     current_ms: u64,
 ) -> Result<McpProxyCaller, McpProxyRefusal> {
+    let caller = verified(secret, instance, token)?;
+    if current_ms >= caller.exp_ms {
+        return Err(McpProxyRefusal::Expired);
+    }
+    Ok(caller)
+}
+
+/// [`verify_token_with_secret_at`] for a renewal (`POST
+/// /api/mcp-proxy/{id}/token`) and nothing else: a token past its expiry
+/// still verifies while it may be renewed ([`super::lease::renewable_at`]).
+pub fn verify_renewal_with_secret_at(
+    secret: &[u8],
+    instance: &str,
+    token: &str,
+    current_ms: u64,
+) -> Result<McpProxyCaller, McpProxyRefusal> {
+    let caller = verified(secret, instance, token)?;
+    if !super::lease::renewable_at(&caller, current_ms) {
+        return Err(McpProxyRefusal::Expired);
+    }
+    Ok(caller)
+}
+
+/// `token`'s claims, if it is a genuine `rhm1` token of `instance` signed with
+/// `secret`, whenever it expires.
+fn verified(secret: &[u8], instance: &str, token: &str) -> Result<McpProxyCaller, McpProxyRefusal> {
     let invalid = McpProxyRefusal::Invalid;
     let payload =
         droppen_notify::notify::token::verify_scoped(secret, TOKEN_PREFIX, TOKEN_DOMAIN, instance, token).ok_or(invalid)?;
@@ -339,9 +365,6 @@ pub fn verify_token_with_secret_at(
     let lifetime = claims.exp_ms.checked_sub(claims.iat_ms).ok_or(invalid)?;
     if lifetime == 0 || lifetime > max_ttl_ms {
         return Err(invalid);
-    }
-    if current_ms >= claims.exp_ms {
-        return Err(McpProxyRefusal::Expired);
     }
     Ok(McpProxyCaller {
         source,
@@ -379,6 +402,26 @@ pub async fn caller(paths: &Paths, instance: &str, headers: &HeaderMap) -> Resul
         .await
         .ok_or(McpProxyRefusal::Invalid)?;
     verify_token_with_secret(&secret, instance, offered)
+}
+
+/// Whether a request is a token's renewal (`POST /api/mcp-proxy/{id}/token`),
+/// the one route a token past its expiry is taken on ([`renewal_caller`]).
+pub fn is_renewal(method: &Method, path: &str) -> bool {
+    *method == Method::POST
+        && path
+            .strip_prefix(MCP_PROXY_PREFIX)
+            .and_then(|rest| rest.strip_suffix(MCP_PROXY_TOKEN_SUFFIX))
+            .is_some_and(|id| !id.contains('/') && validate_server_id(id).is_ok())
+}
+
+/// [`caller`] for a renewal ([`is_renewal`]): a token past its expiry still
+/// proves its scope while it may be renewed ([`verify_renewal_with_secret_at`]).
+pub async fn renewal_caller(paths: &Paths, instance: &str, headers: &HeaderMap) -> Result<McpProxyCaller, McpProxyRefusal> {
+    let offered = bearer(headers).ok_or(McpProxyRefusal::Invalid)?;
+    let secret = droppen_notify::notify::store::read_secret(paths)
+        .await
+        .ok_or(McpProxyRefusal::Invalid)?;
+    verify_renewal_with_secret_at(&secret, instance, offered, u64::try_from(now_ms()).unwrap_or(0))
 }
 
 #[cfg(test)]

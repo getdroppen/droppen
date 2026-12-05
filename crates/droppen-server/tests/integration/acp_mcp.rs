@@ -791,10 +791,11 @@ async fn a_turbo_switch_gives_the_new_process_its_extra_mcp_servers() {
     server.stop().await;
 }
 
-/// r1 M2: tokens that expired all the same (the machine slept past their
-/// renewal) are replaced before the session's next turn: its process is
-/// started anew, the session reloaded, and the turn reaches the server with a
-/// new token. How long that restart takes is printed.
+/// r1 M2, DD-751 grace: tokens past their expiry, but within the grace a
+/// bridge renews them in, start nothing anew; past the grace too (the machine
+/// slept that long), they are replaced before the session's next turn: its
+/// process is started anew, the session reloaded, and the turn reaches the
+/// server with a new token. How long that restart takes is printed.
 #[tokio::test]
 async fn expired_tokens_are_replaced_by_a_new_process_before_the_next_turn() {
     let seen: Arc<Mutex<Vec<String>>> = Arc::default();
@@ -810,11 +811,17 @@ async fn expired_tokens_are_replaced_by_a_new_process_before_the_next_turn() {
     let first = bridge_env(&work, "example-memory")[1].1.clone();
     let said = |detail: &Value| texts(detail).iter().filter(|(_, text)| text == "mcp said: recalled with [redacted]").count();
 
-    // The wall clock jumps past the tokens' expiry.
+    // The wall clock jumps past the tokens' expiry, within the grace.
     droppen_drive::mcp::lease::age(&server.paths, Duration::from_secs(25 * 60 * 60));
+    send(&server, &id, "call mcp example-memory recall").await;
+    wait_for(&server, &id, "the call within the grace", |detail| finished(detail) && said(detail) == 1).await;
+    assert_eq!(opened_with(&work).len(), 1, "no restart within the grace");
+
+    // And past the grace.
+    droppen_drive::mcp::lease::age(&server.paths, droppen_drive::mcp::lease::RENEWAL_GRACE);
     let started = std::time::Instant::now();
     send(&server, &id, "call mcp example-memory recall").await;
-    wait_for(&server, &id, "the call after the restart", |detail| finished(detail) && said(detail) == 1).await;
+    wait_for(&server, &id, "the call after the restart", |detail| finished(detail) && said(detail) == 2).await;
     let with_restart = started.elapsed();
     assert_eq!(opened_with(&work).len(), 2, "started anew before the turn");
     assert_eq!(opened_with(&work)[1], ("session/load".to_string(), vec!["droppen-agents".to_string(), "example-memory".to_string()]));
@@ -825,7 +832,7 @@ async fn expired_tokens_are_replaced_by_a_new_process_before_the_next_turn() {
 
     let started = std::time::Instant::now();
     send(&server, &id, "call mcp example-memory recall").await;
-    wait_for(&server, &id, "the call without one", |detail| finished(detail) && said(detail) == 2).await;
+    wait_for(&server, &id, "the call without one", |detail| finished(detail) && said(detail) == 3).await;
     let without = started.elapsed();
     assert_eq!(opened_with(&work).len(), 2, "no restart while the tokens are good");
     eprintln!(

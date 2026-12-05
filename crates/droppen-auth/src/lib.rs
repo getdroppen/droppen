@@ -279,6 +279,23 @@ pub trait McpProxyCredential: Send + Sync {
         instance: &'a str,
         headers: &'a HeaderMap,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<McpProxyGrant, McpProxyRefusal>> + Send + 'a>>;
+
+    /// Whether this request renews a token (`POST /api/mcp-proxy/{id}/token`):
+    /// the one request [`McpProxyCredential::renewal_caller`] answers for.
+    fn is_mcp_proxy_renewal(&self, _method: &Method, _path: &str) -> bool {
+        false
+    }
+
+    /// [`McpProxyCredential::caller`] for a renewal, which may take a token
+    /// some time past its expiry; for no other request.
+    fn renewal_caller<'a>(
+        &'a self,
+        paths: &'a Paths,
+        instance: &'a str,
+        headers: &'a HeaderMap,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<McpProxyGrant, McpProxyRefusal>> + Send + 'a>> {
+        self.caller(paths, instance, headers)
+    }
 }
 
 /// Everything the guard and the `/api/auth/*` routes need.
@@ -490,6 +507,10 @@ impl Auth {
         }
         if !self.mcp_proxy.is_mcp_proxy_request(method, path) {
             return None;
+        }
+        // A token past its expiry renews, and does nothing else.
+        if self.mcp_proxy.is_mcp_proxy_renewal(method, path) {
+            return Some(self.mcp_proxy.renewal_caller(&self.paths, &self.instance, headers).await);
         }
         Some(self.mcp_proxy.caller(&self.paths, &self.instance, headers).await)
     }

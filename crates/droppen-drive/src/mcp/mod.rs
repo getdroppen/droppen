@@ -71,10 +71,11 @@ pub use store::{
     McpServerStore, McpServerUpdate, McpTransport, StoreError,
 };
 pub use token::{
-    caller as proxy_caller, is_mcp_proxy_request, mint_token as mint_proxy_token,
+    caller as proxy_caller, is_mcp_proxy_request, is_renewal as is_mcp_proxy_renewal, mint_token as mint_proxy_token,
     mint_token_with_secret as mint_proxy_token_with_secret,
     mint_token_with_secret_at as mint_proxy_token_with_secret_at,
     verify_token_with_secret as verify_proxy_token_with_secret,
+    renewal_caller as proxy_renewal_caller, verify_renewal_with_secret_at as verify_proxy_renewal_with_secret_at,
     verify_token_with_secret_at as verify_proxy_token_with_secret_at, McpProxyCaller, TokenScope, DEFAULT_TOKEN_TTL,
     MAX_TOKEN_TTL, MCP_PROXY_PATH, MCP_PROXY_TOKEN_PATH,
 };

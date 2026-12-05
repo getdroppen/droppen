@@ -8,16 +8,18 @@
 //! from then on, renewed or not. A restart of this server ends every one, and
 //! the sessions get new ones as their processes start again.
 //!
-//! A lease also says when each server's token last was issued, so a process
-//! one of whose bridges slept past its renewal, or was refused it (a laptop
-//! shut for the night), is started anew before its session's next turn
-//! ([`droppen_provider::McpLease`]): the oldest of them counts. The
-//! grace a lapsed token could be renewed within, were there one, would be
-//! decided here ([`renewable`]).
+//! A lease also says when each server's token last was issued. A token past
+//! its expiry is still renewed for [`RENEWAL_GRACE`] after it ([`renewable`]),
+//! and for nothing else, so a bridge that slept past its renewal (a laptop
+//! shut for the night) renews its own on waking. A process one of whose
+//! tokens is past that too, or whose bridge was refused, is started anew
+//! before its session's next turn ([`droppen_provider::McpLease`]): the
+//! oldest of them counts.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock};
+use std::time::Duration;
 
 use droppen_base::time::now_ms;
 use droppen_instance::paths::Paths;
@@ -28,6 +30,17 @@ use super::token::{McpProxyCaller, DEFAULT_TOKEN_TTL};
 
 /// One process's place: the instance (its database), the session, the nonce.
 type Key = (PathBuf, String, String);
+
+/// How long past its expiry a token may still be renewed: renewed, and used
+/// for nothing else meanwhile (the guard lets a token this far past its
+/// expiry through to the renewal route only), while the process it was issued
+/// to still runs, its server's generation is the same and its session is not
+/// revoked. A deliberate trade-off, the project's call: a laptop shut or
+/// asleep over a weekend wakes with its sessions' extra MCP servers working,
+/// each bridge renewing its own token, at the cost of a token taken from such
+/// a process being good, for a renewal, that much longer. Past it, the
+/// process is started anew before its session's next turn.
+pub const RENEWAL_GRACE: Duration = Duration::from_secs(72 * 60 * 60);
 
 /// When each live process's tokens were issued, in Unix milliseconds.
 #[derive(Debug, Default)]
@@ -57,6 +70,10 @@ fn now() -> u64 {
 
 fn ttl_ms() -> u64 {
     u64::try_from(DEFAULT_TOKEN_TTL.as_millis()).unwrap_or(u64::MAX)
+}
+
+fn grace_ms() -> u64 {
+    u64::try_from(RENEWAL_GRACE.as_millis()).unwrap_or(u64::MAX)
 }
 
 /// One process's hold on its tokens; dropped with the process.
@@ -98,9 +115,11 @@ impl Drop for Lease {
 }
 
 impl droppen_provider::McpLease for Lease {
+    /// Past renewing: the oldest of its tokens expired more than
+    /// [`RENEWAL_GRACE`] ago.
     fn expired(&self) -> bool {
         let oldest = live().lock().unwrap_or_else(|poisoned| poisoned.into_inner()).get(&self.key).map(Issued::oldest);
-        oldest.is_none_or(|oldest| oldest.saturating_add(ttl_ms()) <= now())
+        oldest.is_none_or(|oldest| oldest.saturating_add(ttl_ms()).saturating_add(grace_ms()) <= now())
     }
 }
 
@@ -121,12 +140,16 @@ pub fn issued(paths: &Paths, caller: &McpProxyCaller) {
     }
 }
 
-/// Whether `caller`'s token, past its expiry, may still be renewed. Never:
-/// an expired token is refused before it gets here, and the process it was
-/// issued to is started anew before its next turn instead. A grace for a
-/// laptop shut over a weekend would be granted here, and the guard told.
-pub fn renewable(_caller: &McpProxyCaller) -> bool {
-    false
+/// Whether `caller`'s token may still be renewed: up to [`RENEWAL_GRACE`]
+/// past its expiry, by the wall clock. What else a renewal asks (the process,
+/// the generation, the session) the renewal route checks as for any request.
+pub fn renewable(caller: &McpProxyCaller) -> bool {
+    renewable_at(caller, now())
+}
+
+/// [`renewable`] at `now_ms`.
+pub fn renewable_at(caller: &McpProxyCaller, now_ms: u64) -> bool {
+    now_ms < caller.exp_ms().saturating_add(grace_ms())
 }
 
 /// Make every live process of the instance at `paths` look as if its tokens
@@ -159,7 +182,9 @@ mod tests {
         assert_ne!(lease.nonce(), other.nonce(), "each process its own");
         assert!(!lease.expired());
         age(&paths, DEFAULT_TOKEN_TTL);
-        assert!(lease.expired(), "a TTL after its last issue");
+        assert!(!lease.expired(), "a TTL after its last issue: its tokens still renew");
+        age(&paths, RENEWAL_GRACE);
+        assert!(lease.expired(), "the grace after that too");
         drop(other);
         assert!(lease.expired());
         drop(lease);
@@ -188,11 +213,36 @@ mod tests {
             let token = super::super::mint_proxy_token_with_secret(SECRET, "default", scope).expect("mint");
             super::super::verify_proxy_token_with_secret(SECRET, "default", &token).expect("verify")
         };
-        age(&paths, DEFAULT_TOKEN_TTL);
+        age(&paths, DEFAULT_TOKEN_TTL + RENEWAL_GRACE);
         assert!(lease.expired());
         issued(&paths, &renewal_of("example-a"));
         assert!(lease.expired(), "example-b's token lapsed all the same");
         issued(&paths, &renewal_of("example-b"));
         assert!(!lease.expired());
+    }
+
+    /// DD-751 grace: a token renews up to the grace past its expiry, by the
+    /// wall clock, and not from then on.
+    #[test]
+    fn a_token_renews_up_to_the_grace_past_its_expiry() {
+        const SECRET: &[u8] = b"test-secret-aaaaaaaaaaaaaaaaaaaa";
+        let issued_at = 1_700_000_000_000;
+        let scope = super::super::TokenScope {
+            source: Source::Acp,
+            session_id: "sess-1",
+            agent_id: "example-agent",
+            server_id: "example-a",
+            generation: "gen-1",
+            nonce: "nonce-1",
+        };
+        let token = super::super::mint_proxy_token_with_secret_at(SECRET, "default", scope, issued_at, DEFAULT_TOKEN_TTL).expect("mint");
+        let caller = super::super::verify_proxy_token_with_secret_at(SECRET, "default", &token, issued_at + 1).expect("verify");
+        let expires = caller.exp_ms();
+        let hour = 60 * 60 * 1000;
+        assert!(renewable_at(&caller, expires - 1));
+        assert!(renewable_at(&caller, expires + hour), "an hour past its expiry");
+        assert!(renewable_at(&caller, expires + grace_ms() - 1));
+        assert!(!renewable_at(&caller, expires + grace_ms()), "the grace over");
+        assert!(!renewable_at(&caller, expires + grace_ms() + hour));
     }
 }
