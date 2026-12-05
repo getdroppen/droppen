@@ -43,11 +43,17 @@
 //! again, so a machine that slept through the time is noticed as it wakes.
 //! A failed trade is tried again after a backoff (30 s, doubling, at most
 //! 10 min); a refused one (the process ended, the server gone, the token
-//! expired) is not. A token that expired all the same (the machine slept
-//! past it) is replaced by Droppen, which starts the session's agent anew
-//! before its next turn; until then a call says so, and why the renewal
-//! failed. The bridge says so on stderr too, without the token. Every token
-//! it has held is scrubbed from what it writes.
+//! expired) is not. A call refused because its token expired all the same
+//! (the machine slept past the renewal, and the bridge has not looked at the
+//! clock since it woke) renews the token at once, one renewal for all the
+//! calls refused meanwhile, and is made once more with the new one, only
+//! once. Droppen renews a token up to [`RENEWAL_GRACE`] past its expiry; one
+//! older than that is replaced by Droppen, which starts the session's agent
+//! anew before its next turn. A call whose renewal did not help says why: too
+//! old (the next turn starts it anew), revoked, refused otherwise, or failed
+//! (the next call tries again). The background renewal says so on stderr
+//! too, without the token. Every token it has held is scrubbed from what it
+//! writes.
 //!
 //! # Errors on `stdout`
 //!
@@ -72,6 +78,7 @@ use droppen_base::text::clip;
 
 use crate::mcp_io::{is_event_stream, read_bounded_line, StdinLine};
 
+use super::lease::RENEWAL_GRACE;
 use super::proxy::UPSTREAM_STATUS_HEADER;
 use super::token::{token_lifetime, MCP_PROXY_TOKEN_SUFFIX};
 
@@ -219,6 +226,34 @@ struct Recovery {
     next_attempt: Option<tokio::time::Instant>,
 }
 
+/// Why a token renewal gave no new token.
+#[derive(Debug)]
+struct RenewalFailure {
+    /// Refused, rather than failed: asking again gets the same answer.
+    refused: bool,
+    /// Droppen's `error` code, when it gave one.
+    code: Option<String>,
+    /// The status and code, or what went wrong.
+    reason: String,
+}
+
+impl RenewalFailure {
+    /// What a call refused for its expired token says after this.
+    fn hint(&self) -> String {
+        match self.code.as_deref() {
+            Some("mcp_proxy_token_expired") if self.refused => format!(
+                "its token expired more than {} hours ago, too long ago to be renewed; the session's next turn starts it anew with a new one",
+                RENEWAL_GRACE.as_secs() / 3600
+            ),
+            Some("mcp_proxy_token_revoked") if self.refused => "its token has expired and cannot be renewed: Droppen revoked it, as it does once \
+                 the session ends or the server is removed or added again"
+                .to_string(),
+            _ if self.refused => format!("its token has expired, and renewing it was refused ({})", self.reason),
+            _ => format!("its token has expired, and renewing it failed ({}); the next call tries again", self.reason),
+        }
+    }
+}
+
 /// Shared runtime state across concurrent requests in one bridge process.
 struct BridgeSession<W: Write + Send + 'static> {
     config: BridgeConfig,
@@ -232,8 +267,9 @@ struct BridgeSession<W: Write + Send + 'static> {
     recovering: tokio::sync::Mutex<Recovery>,
     /// Every token this bridge has held, the one requests carry now last.
     tokens: Mutex<Vec<String>>,
-    /// Why the last token renewal failed, until one succeeds.
-    renewal_error: Mutex<Option<String>>,
+    /// Held while the token is renewed, so the calls its expiry refused meanwhile
+    /// wait for that one renewal instead of each asking for its own.
+    renewing: tokio::sync::Mutex<()>,
     writer: Mutex<W>,
 }
 
@@ -302,13 +338,39 @@ impl<W: Write + Send + 'static> BridgeSession<W> {
         } else {
             self.config.idle_timeout
         };
-        let mut response = match self.post(&body, sent_sid.as_deref(), patience).await {
+        let token = self.token();
+        let mut response = match self.post_with(&token, &body, sent_sid.as_deref(), patience).await {
             Ok(response) => response,
             Err(message) => {
                 self.emit_errors(&request_ids, -32004, &message);
                 return;
             }
         };
+        // A token the machine slept past, which the bridge did not renew in
+        // time: renewed now, and the call made once more with the new one.
+        if response.status() == reqwest::StatusCode::UNAUTHORIZED {
+            let detail = self.read_error_body(response).await;
+            if !refuses_as_expired(&detail) {
+                self.handle_http_error(reqwest::StatusCode::UNAUTHORIZED, None, &detail, &request_ids);
+                return;
+            }
+            if let Err(failure) = self.renew(&token).await {
+                let message = format!(
+                    "Droppen refused this request for MCP server \"{}\" (mcp_proxy_token_expired): {}",
+                    self.config.server_name,
+                    failure.hint()
+                );
+                self.emit_errors(&request_ids, -32005, &message);
+                return;
+            }
+            response = match self.post(&body, sent_sid.as_deref(), patience).await {
+                Ok(response) => response,
+                Err(message) => {
+                    self.emit_errors(&request_ids, -32004, &message);
+                    return;
+                }
+            };
+        }
         if response.status() == reqwest::StatusCode::NOT_FOUND {
             if let Some(stale) = sent_sid.as_deref() {
                 if let Err(message) = self.recover_session(stale).await {
@@ -407,10 +469,15 @@ impl<W: Write + Send + 'static> BridgeSession<W> {
     /// POST `body` to the proxy, in session `sid` when there is one, waiting
     /// `patience` for the answer to begin.
     async fn post(&self, body: &[u8], sid: Option<&str>, patience: Duration) -> Result<reqwest::Response, String> {
+        self.post_with(&self.token(), body, sid, patience).await
+    }
+
+    /// [`Self::post`] with `token`.
+    async fn post_with(&self, token: &str, body: &[u8], sid: Option<&str>, patience: Duration) -> Result<reqwest::Response, String> {
         let mut req = self
             .client
             .post(&self.config.url)
-            .header(AUTHORIZATION, format!("Bearer {}", self.token()))
+            .header(AUTHORIZATION, format!("Bearer {token}"))
             .header(CONTENT_TYPE, "application/json")
             .header(ACCEPT, "application/json, text/event-stream")
             .body(body.to_vec());
@@ -502,18 +569,32 @@ impl<W: Write + Send + 'static> BridgeSession<W> {
         Ok(sid)
     }
 
-    /// Trade the current token for a new one at `<url>/token`. `Err` with
-    /// whether that is final (refused, rather than failed) and why.
-    async fn renew_token(&self) -> Result<(), (bool, String)> {
+    /// Renew the token `held`, unless a renewal replaced it already: one
+    /// renewal at a time, and the calls that wait for it take its token.
+    async fn renew(&self, held: &str) -> Result<(), RenewalFailure> {
+        let _renewing = self.renewing.lock().await;
+        if self.token() != held {
+            return Ok(());
+        }
+        self.renew_token().await
+    }
+
+    /// Trade the current token for a new one at `<url>/token`.
+    async fn renew_token(&self) -> Result<(), RenewalFailure> {
+        let failed = |reason: String| RenewalFailure {
+            refused: false,
+            code: None,
+            reason,
+        };
         let url = format!("{}{MCP_PROXY_TOKEN_SUFFIX}", self.config.url);
         let request = self.client.post(&url).header(AUTHORIZATION, format!("Bearer {}", self.token())).send();
         let response = match tokio::time::timeout(RENEW_TIMEOUT, request).await {
             Ok(Ok(response)) => response,
             Ok(Err(error)) => {
                 let safe = self.scrub(&error.without_url().to_string());
-                return Err((false, format!("unreachable: {}", clip(&safe, MAX_ERROR_DETAIL_BYTES))));
+                return Err(failed(format!("unreachable: {}", clip(&safe, MAX_ERROR_DETAIL_BYTES))));
             }
-            Err(_) => return Err((false, "timed out".to_string())),
+            Err(_) => return Err(failed("timed out".to_string())),
         };
         let status = response.status();
         let body = read_bounded_response(response, RENEW_TIMEOUT, MAX_RENEW_RESPONSE_BYTES)
@@ -523,18 +604,22 @@ impl<W: Write + Send + 'static> BridgeSession<W> {
         let field = |name: &str| body.as_ref().and_then(|body| body.get(name)).and_then(Value::as_str).map(str::to_string);
         if status.is_success() {
             let Some(token) = field("token").filter(|token| token.starts_with("rhm1.") && !token.bytes().any(|b| b.is_ascii_control())) else {
-                return Err((false, "the answer holds no token".to_string()));
+                return Err(failed("the answer holds no token".to_string()));
             };
             if let Ok(mut tokens) = self.tokens.lock() {
                 tokens.push(token);
             }
-            if let Ok(mut error) = self.renewal_error.lock() {
-                *error = None;
-            }
             return Ok(());
         }
-        let reason = field("error").map_or_else(|| format!("HTTP {}", status.as_u16()), |code| format!("HTTP {} {code}", status.as_u16()));
-        Err((status.is_client_error() && status != reqwest::StatusCode::TOO_MANY_REQUESTS, reason))
+        let code = field("error");
+        let reason = code
+            .as_deref()
+            .map_or_else(|| format!("HTTP {}", status.as_u16()), |code| format!("HTTP {} {code}", status.as_u16()));
+        Err(RenewalFailure {
+            refused: status.is_client_error() && status != reqwest::StatusCode::TOO_MANY_REQUESTS,
+            code,
+            reason,
+        })
     }
 
     /// Whether the answer to the bridge's own `initialize` is a result, read
@@ -760,10 +845,9 @@ impl<W: Write + Send + 'static> BridgeSession<W> {
             if let Some(code) = proxy_code {
                 let mut message = format!("Droppen refused this request for MCP server \"{name}\" ({code})");
                 if code == "mcp_proxy_token_expired" {
-                    message.push_str(": its token has expired; the session's next turn starts it anew with a new one");
-                    if let Some(reason) = self.renewal_error.lock().ok().and_then(|error| error.clone()) {
-                        message.push_str(&format!(" (renewing the token failed: {reason})"));
-                    }
+                    // Past the renewal a refused call gets: the renewed token
+                    // refused too, or one that expired since.
+                    message.push_str(": its token has expired");
                 }
                 self.emit_errors(request_ids, -32005, &message);
                 return;
@@ -860,6 +944,11 @@ impl<W: Write + Send + 'static> BridgeSession<W> {
 
 /// Extract JSON-RPC request `"id"` values (single object or batch array).
 /// Notifications (messages without `"id"`) return an empty list.
+/// Whether `detail`, what a `401` said, is the proxy refusing an expired token.
+fn refuses_as_expired(detail: &str) -> bool {
+    serde_json::from_str::<Value>(detail).is_ok_and(|answer| answer.get("error").and_then(Value::as_str) == Some("mcp_proxy_token_expired"))
+}
+
 fn extract_request_ids(message: &Value) -> Vec<Value> {
     match message {
         Value::Object(map) => map.get("id").cloned().into_iter().collect(),
@@ -943,8 +1032,6 @@ pub async fn run() -> Result<(), String> {
     serve_lines(rx, std::io::stdout(), config, MAX_CONCURRENT_REQUESTS).await
 }
 
-/// The bridge's HTTP client: no redirects, and never a proxy from the
-/// environment, since the only address it talks to is the loopback one.
 /// The wall clock, Unix milliseconds.
 fn wall_clock() -> u64 {
     u64::try_from(droppen_base::time::now_ms()).unwrap_or(0)
@@ -956,7 +1043,8 @@ fn wall_clock() -> u64 {
 async fn keep_token_fresh<W: Write + Send + 'static>(session: Arc<BridgeSession<W>>) {
     let mut failures: u32 = 0;
     loop {
-        let Some((issued, expires)) = token_lifetime(&session.token()) else {
+        let held = session.token();
+        let Some((issued, expires)) = token_lifetime(&held) else {
             return;
         };
         let renew_at = issued.saturating_add((expires - issued) / 2);
@@ -968,16 +1056,16 @@ async fn keep_token_fresh<W: Write + Send + 'static>(session: Arc<BridgeSession<
             }
             tokio::time::sleep(Duration::from_millis(renew_at - now).min(session.config.clock_step)).await;
         }
-        match session.renew_token().await {
+        match session.renew(&held).await {
             Ok(()) => failures = 0,
-            Err((refused, reason)) => {
+            Err(failure) => {
                 let name = &session.config.server_name;
-                let next = if refused { "not trying again" } else { "trying again" };
-                eprintln!("droppen mcp-bridge: MCP server \"{name}\": renewing the proxy token failed ({reason}); {next}");
-                if let Ok(mut error) = session.renewal_error.lock() {
-                    *error = Some(reason);
-                }
-                if refused {
+                let next = if failure.refused { "not trying again" } else { "trying again" };
+                eprintln!(
+                    "droppen mcp-bridge: MCP server \"{name}\": renewing the proxy token failed ({}); {next}",
+                    failure.reason
+                );
+                if failure.refused {
                     return;
                 }
                 failures = failures.saturating_add(1);
@@ -988,6 +1076,8 @@ async fn keep_token_fresh<W: Write + Send + 'static>(session: Arc<BridgeSession<
     }
 }
 
+/// The bridge's HTTP client: no redirects, and never a proxy from the
+/// environment, since the only address it talks to is the loopback one.
 fn bridge_client() -> Result<reqwest::Client, String> {
     reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
@@ -1024,7 +1114,7 @@ async fn serve_lines<W: Write + Send + 'static>(
         last_initialize: RwLock::new(None),
         recovering: tokio::sync::Mutex::new(Recovery::default()),
         tokens: Mutex::new(Vec::new()),
-        renewal_error: Mutex::new(None),
+        renewing: tokio::sync::Mutex::new(()),
         writer: Mutex::new(writer),
     });
     let renewer = tokio::spawn(keep_token_fresh(Arc::clone(&session)));
@@ -1704,7 +1794,8 @@ mod tests {
     }
 
     /// Renewal: a failed one is tried again after the backoff; a refused one
-    /// is not, and the refusal of the expired token then says why.
+    /// is not, and a call refused for the expired token then renews it once
+    /// itself and says why that was refused too.
     #[tokio::test]
     async fn a_failed_renewal_is_retried_and_a_refused_one_is_named_when_the_token_expires() {
         let first = proxy_token(3_000, 4_000);
@@ -1748,8 +1839,160 @@ mod tests {
         let refused = answer_to(&out, 1).await;
         assert_eq!(refused["error"]["code"], -32005, "{refused}");
         let message = refused["error"]["message"].as_str().unwrap_or("");
-        assert!(message.contains("mcp_proxy_token_expired") && message.contains("next turn"), "{message}");
-        assert!(message.contains("renewing the token failed: HTTP 401 mcp_proxy_token_revoked"), "{message}");
+        assert!(message.contains("mcp_proxy_token_expired") && message.contains("Droppen revoked it"), "{message}");
+        assert!(!message.contains("next turn"), "a revoked token starts nothing anew: {message}");
+        assert_eq!(renewals.load(Ordering::SeqCst), 3, "the call renewed once itself");
+        drop(tx);
+        tokio::time::timeout(Duration::from_secs(10), bridge).await.expect("ends").expect("joins").expect("bridge ok");
+    }
+
+    /// A wall clock by which no token is due for renewal: the background
+    /// renewal sleeps, as in a machine that woke and has not looked yet.
+    fn not_yet() -> u64 {
+        0
+    }
+
+    /// An answer of `status` with `body`.
+    fn answer(status: StatusCode, body: String) -> Response<Body> {
+        Response::builder().status(status).header("content-type", "application/json").body(Body::from(body)).unwrap()
+    }
+
+    /// R10-1: a machine that slept past the renewal wakes with its token
+    /// expired. A call refused for it renews the token at once, one renewal
+    /// for the calls refused together, and is made once more with the new
+    /// token, which goes through.
+    #[tokio::test]
+    async fn a_call_refused_for_an_expired_token_renews_it_and_goes_through() {
+        let first = proxy_token(2 * 3_600_000, 3_600_000);
+        let second = proxy_token(0, 3_600_000);
+        let seen: Arc<Mutex<Vec<(String, String)>>> = Arc::default();
+        let bearer = |headers: &HeaderMap| {
+            headers.get("authorization").and_then(|v| v.to_str().ok()).unwrap_or("").trim_start_matches("Bearer ").to_string()
+        };
+        let stub = Router::new()
+            .route(
+                "/api/mcp-proxy/example-memory/token",
+                any({
+                    let (seen, second) = (Arc::clone(&seen), second.clone());
+                    move |headers: HeaderMap| {
+                        seen.lock().unwrap().push(("renew".into(), bearer(&headers)));
+                        let token = second.clone();
+                        async move { answer(StatusCode::OK, json!({ "token": token }).to_string()) }
+                    }
+                }),
+            )
+            .route(
+                "/api/mcp-proxy/example-memory",
+                any({
+                    let (seen, first) = (Arc::clone(&seen), first.clone());
+                    move |headers: HeaderMap, body: Bytes| {
+                        let token = bearer(&headers);
+                        seen.lock().unwrap().push(("call".into(), token.clone()));
+                        let expired = token == first;
+                        async move {
+                            if expired {
+                                // Both calls are in before either is refused.
+                                tokio::time::sleep(Duration::from_millis(200)).await;
+                                return answer(StatusCode::UNAUTHORIZED, json!({ "error": "mcp_proxy_token_expired" }).to_string());
+                            }
+                            let id = serde_json::from_slice::<Value>(&body).map(|req| req["id"].clone()).unwrap_or(Value::Null);
+                            answer(StatusCode::OK, json!({ "jsonrpc": "2.0", "id": id, "result": { "ok": true } }).to_string())
+                        }
+                    }
+                }),
+            );
+        let addr = spawn(stub).await;
+        let mut config = config_for(addr, &first);
+        config.clock = not_yet;
+        let (tx, out, bridge) = start_bridge(config);
+        for id in [1, 2] {
+            tx.send(Ok(line(&format!(r#"{{"jsonrpc":"2.0","id":{id},"method":"tools/list"}}"#)))).await.expect("send");
+        }
+        for id in [1, 2] {
+            let answered = answer_to(&out, id).await;
+            assert_eq!(answered["result"]["ok"], true, "{answered}");
+        }
+        drop(tx);
+        tokio::time::timeout(Duration::from_secs(10), bridge).await.expect("ends").expect("joins").expect("bridge ok");
+
+        let seen = seen.lock().unwrap().clone();
+        let count = |kind: &str, token: &str| seen.iter().filter(|(k, t)| k == kind && t == token).count();
+        assert_eq!(count("renew", &first), 1, "one renewal for both calls: {seen:?}");
+        assert_eq!(seen.iter().filter(|(kind, _)| kind == "renew").count(), 1, "{seen:?}");
+        assert_eq!((count("call", &first), count("call", &second)), (2, 2), "each made once more, with the new token: {seen:?}");
+    }
+
+    /// R10-1: a call whose renewal does not help is not made again, and says
+    /// why as it is: too old (the next turn starts it anew), revoked, refused
+    /// otherwise, or failed (the next call tries again). One refused again
+    /// with the token renewed for it is not made a third time.
+    #[tokio::test]
+    async fn a_call_whose_renewal_does_not_help_is_not_made_again_and_says_why() {
+        let first = proxy_token(2 * 3_600_000, 3_600_000);
+        let next: Arc<Mutex<(StatusCode, String)>> = Arc::new(Mutex::new((StatusCode::OK, String::new())));
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let renewals = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let stub = Router::new()
+            .route(
+                "/api/mcp-proxy/example-memory/token",
+                any({
+                    let (next, renewals) = (Arc::clone(&next), Arc::clone(&renewals));
+                    move || {
+                        renewals.fetch_add(1, Ordering::SeqCst);
+                        let (status, body) = next.lock().unwrap().clone();
+                        async move { answer(status, body) }
+                    }
+                }),
+            )
+            .route(
+                "/api/mcp-proxy/example-memory",
+                any({
+                    let calls = Arc::clone(&calls);
+                    move || {
+                        calls.fetch_add(1, Ordering::SeqCst);
+                        async { answer(StatusCode::UNAUTHORIZED, json!({ "error": "mcp_proxy_token_expired" }).to_string()) }
+                    }
+                }),
+            );
+        let addr = spawn(stub).await;
+        let mut config = config_for(addr, &first);
+        config.clock = not_yet;
+        let (tx, out, bridge) = start_bridge(config);
+        let refusal = |code: &str| json!({ "error": code }).to_string();
+        let renewed = json!({ "token": proxy_token(0, 3_600_000) }).to_string();
+        let cases: [((StatusCode, String), &[&str], &[&str], usize); 5] = [
+            ((StatusCode::UNAUTHORIZED, refusal("mcp_proxy_token_expired")), &["more than 72 hours ago", "next turn starts it anew"], &[], 1),
+            ((StatusCode::UNAUTHORIZED, refusal("mcp_proxy_token_revoked")), &["Droppen revoked it"], &["next turn"], 1),
+            (
+                (StatusCode::FORBIDDEN, refusal("mcp_server_disabled")),
+                &["renewing it was refused (HTTP 403 mcp_server_disabled)"],
+                &["next turn", "tries again"],
+                1,
+            ),
+            ((StatusCode::SERVICE_UNAVAILABLE, String::new()), &["renewing it failed (HTTP 503)", "the next call tries again"], &["next turn"], 1),
+            // Renewed, and the call refused again all the same.
+            ((StatusCode::OK, renewed), &["its token has expired"], &["next turn", "renewing"], 2),
+        ];
+        let (mut made, mut asked) = (0, 0);
+        for (n, (renewal, says, never, tries)) in cases.into_iter().enumerate() {
+            *next.lock().unwrap() = renewal;
+            let id = i64::try_from(n).expect("id") + 1;
+            tx.send(Ok(line(&format!(r#"{{"jsonrpc":"2.0","id":{id},"method":"tools/list"}}"#)))).await.expect("send");
+            let refused = answer_to(&out, id).await;
+            assert_eq!(refused["error"]["code"], -32005, "{refused}");
+            let message = refused["error"]["message"].as_str().unwrap_or("").to_string();
+            assert!(message.contains("(mcp_proxy_token_expired)"), "{message}");
+            for said in says {
+                assert!(message.contains(said), "{said:?} in {message}");
+            }
+            for unsaid in never {
+                assert!(!message.contains(unsaid), "{unsaid:?} not in {message}");
+            }
+            made += tries;
+            asked += 1;
+            assert_eq!(calls.load(Ordering::SeqCst), made, "call {id} made {tries} time(s) and no more");
+            assert_eq!(renewals.load(Ordering::SeqCst), asked, "call {id} renewed once");
+        }
         drop(tx);
         tokio::time::timeout(Duration::from_secs(10), bridge).await.expect("ends").expect("joins").expect("bridge ok");
     }
