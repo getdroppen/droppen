@@ -62,7 +62,7 @@ use serde_json::{Map, Value};
 use droppen_sessions::context::ContextUsage;
 use droppen_sessions::tool_display::diff_of;
 use droppen_sessions::util::{
-    first_line_of, TurboChange, make_item, make_tool_item, read_head_lines, read_tail_lines, title_line, try_parse, FileRef, ItemKind, Role, ToolDisplay,
+    first_line_of, McpNotice, McpNoticeReason, TurboChange, make_item, make_tool_item, read_head_lines, read_tail_lines, title_line, try_parse, FileRef, ItemKind, Role, ToolDisplay,
     TranscriptItem,
 };
 use droppen_sessions::{Purged, SessionActivity, SessionScope, SessionStatus, SessionSummary, Source};
@@ -400,6 +400,12 @@ pub(crate) enum Record<'a> {
         #[serde(skip_serializing_if = "Option::is_none")]
         mode: Option<&'a str>,
     },
+    /// `mcp_notice`: the session runs without the extra MCP `servers`, for
+    /// `reason`.
+    McpNotice {
+        reason: McpNoticeReason,
+        servers: &'a [String],
+    },
 }
 
 impl Record<'_> {
@@ -420,6 +426,7 @@ impl Record<'_> {
             Record::Error { .. } => "error",
             Record::Notice { .. } => "notice",
             Record::Turbo { .. } => "turbo",
+            Record::McpNotice { .. } => "mcp_notice",
         }
     }
 
@@ -1001,6 +1008,14 @@ fn parse_lines<'a>(lines: impl Iterator<Item = &'a str>) -> Vec<TranscriptItem> 
                         let mut item = make_item(Role::System, ItemKind::Text, &text, at);
                         item.turbo = Some(TurboChange { on, flag: flag.to_string(), mode: mode.map(str::to_owned) });
                         items.push(item);
+                    }
+                    "mcp_notice" => {
+                        let notice = serde_json::from_value::<McpNotice>(Value::Object(entry.clone())).ok().filter(|notice| !notice.servers.is_empty());
+                        if let Some(notice) = notice {
+                            let mut item = make_item(Role::System, ItemKind::Text, &notice.english(), at);
+                            item.mcp_notice = Some(notice);
+                            items.push(item);
+                        }
                     }
                     // A record a newer build wrote: shown as nothing, and it
                     // still ends the answer before it, which is the safe side.
@@ -1718,6 +1733,35 @@ pub(crate) mod tests {
         );
         assert_eq!(items[1].text, "Interrupted");
         assert!(items[2].is_error);
+    }
+
+    /// The extra MCP servers a session runs without are a line of the
+    /// session's own, with the reason and the servers a client says it in its
+    /// own language from, and the English for one that does not.
+    #[test]
+    fn extra_mcp_servers_left_out_are_said() {
+        let servers = ["example-broken".to_string()];
+        let refused = Record::McpNotice { reason: McpNoticeReason::AgentRefused, servers: &servers }.stamped();
+        assert_eq!(
+            unstamped(&refused.to_string()),
+            r#"{"reason":"agent_refused","servers":["example-broken"],"type":"mcp_notice","timestamp":"<timestamp>"}"#
+        );
+        let locals = ["example-local".to_string(), "example-other".to_string()];
+        let local = Record::McpNotice { reason: McpNoticeReason::StdioUnsupported, servers: &locals }.stamped();
+        let empty = Record::McpNotice { reason: McpNoticeReason::StdioUnsupported, servers: &[] }.stamped();
+        let items = parse(&[refused, local, empty]);
+        assert_eq!(items.len(), 2, "one that names no server says nothing");
+        assert!(items.iter().all(|item| item.role == Role::System && item.kind == ItemKind::Text));
+        assert_eq!(
+            items[0].mcp_notice,
+            Some(McpNotice { reason: McpNoticeReason::AgentRefused, servers: servers.to_vec() })
+        );
+        assert_eq!(
+            items[0].text,
+            "The agent could not start with the extra MCP server example-broken, so this session runs without it. Check it in Settings."
+        );
+        assert_eq!(items[1].mcp_notice.as_ref().map(|notice| notice.servers.clone()), Some(locals.to_vec()));
+        assert!(items[1].text.contains("example-local, example-other") && items[1].text.contains("local command"), "{}", items[1].text);
     }
 
     /// The process going into Turbo and out of it is a line of the session's

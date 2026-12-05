@@ -15,7 +15,7 @@ import { Spinner } from "@/components/ui/spinner";
 import { asyncLaunchAckOf, latchOutcome, subagentOutcome, type AgentOutcome } from "@/features/sessions/session-activity";
 import { QuestionCard } from "@/features/sessions/question-card";
 import type { SessionQuestion } from "@/features/sessions/session-questions";
-import { CommandChip, CompactDivider, ModelFallbackNotice, modelFallbackOf, SyntheticNotice, TurboNotice } from "@/features/sessions/transcript-notices";
+import { CommandChip, CompactDivider, McpNotice, ModelFallbackNotice, modelFallbackOf, SyntheticNotice, TurboNotice } from "@/features/sessions/transcript-notices";
 import { crossSessionOf, droppenNoticeOf, receiptEventOf } from "@/features/sessions/cross-session";
 import { PeerMessageRow, PeerReceiptLine } from "@/features/sessions/peer-message";
 import { FOLD_MOUNTED_EVENT, OPEN_FOLD_EVENT } from "@/features/sessions/session-search";
@@ -663,6 +663,8 @@ const ItemRow = memo(function ItemRow({
     if (fallback) return <ModelFallbackNotice fallback={fallback} rowClass={rowClass} />;
     // The session's process going into Turbo, or out: not a quiet line.
     if (item.turbo) return <TurboNotice change={item.turbo} rowClass={rowClass} />;
+    // Extra MCP servers the session runs without: a tool the user set up is missing.
+    if (item.mcpNotice) return <McpNotice notice={item.mcpNotice} rowClass={rowClass} />;
     // Everything else — notifications, interrupts — stays one quiet line.
     return <SystemLine item={item} rowClass={rowClass} joined={noticeJoined} />;
   }

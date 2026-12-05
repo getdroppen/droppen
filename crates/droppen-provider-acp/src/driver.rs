@@ -171,6 +171,9 @@ pub(crate) struct Handle {
     leaving: Arc<AtomicBool>,
     /// What the session's picks say of Turbo ([`TurboWord`]).
     word: Arc<Mutex<TurboWord>>,
+    /// The extra MCP servers its process was given changed: it is started
+    /// anew, its session reloaded, before the next turn ([`Handle::refresh_mcp`]).
+    mcp_refresh: Arc<AtomicBool>,
 }
 
 /// A message on its way to the driver: what its sender waits on.
@@ -220,6 +223,7 @@ impl Handle {
             in_flight: Arc::default(),
             retire: Arc::default(),
             leaving: Arc::default(),
+            mcp_refresh: Arc::default(),
             // A failed Turbo outlives its process: a stale pick of it on the
             // next message starts no retry. What is wanted is the next pick's.
             word: Arc::new(Mutex::new(TurboWord {
@@ -315,6 +319,24 @@ impl Handle {
         let (reply, answer) = oneshot::channel();
         self.tx.send(Cmd::Stop(reply)).ok()?;
         Some(answer)
+    }
+
+    /// Give the process its extra MCP servers anew, a change of them being
+    /// all it needs: with nothing to do and no terminal of its running, it
+    /// ends now, and the next message starts one; otherwise it is started anew
+    /// before its next turn, its session reloaded (`session/load`), as a
+    /// switch of Turbo does. The turn running and the messages queued go on,
+    /// and new ones are taken meanwhile. Like that switch, it needs the agent
+    /// to reload a session: one that cannot, or fails to, ends the process
+    /// with an error, as a changed agent does.
+    pub(super) fn refresh_mcp(&self) {
+        self.mcp_refresh.store(true, Ordering::Release);
+        let _ = self.tx.send(Cmd::Woken);
+    }
+
+    /// The flag [`Handle::refresh_mcp`] sets, for the driver.
+    pub(super) fn mcp_refresh(&self) -> Arc<AtomicBool> {
+        self.mcp_refresh.clone()
     }
 
     /// End the process once it has nothing to do ([`Handle::retire`]).
@@ -515,7 +537,8 @@ pub(crate) enum Cmd {
     /// End the process if nothing is in flight — no turn, no queue, no message
     /// on its way; `false` when something is.
     Stop(oneshot::Sender<bool>),
-    /// The session's word on Turbo changed ([`Handle::pick`]): look at it.
+    /// The session's word on Turbo, or its extra MCP servers, changed
+    /// ([`Handle::pick`], [`Handle::refresh_mcp`]): look at them.
     Woken,
 }
 
@@ -887,6 +910,11 @@ pub(super) struct Driver {
     /// Short retry deadline when all shared idle-retirement semaphore permits
     /// are busy (L12).
     pub(super) idle_retire_backoff: Option<tokio::time::Instant>,
+    /// What keeps the tokens this process's extra MCP servers were given
+    /// good; dropped with the process, which ends them.
+    pub(super) mcp_lease: Option<Arc<dyn droppen_provider::McpLease>>,
+    /// Its handle's [`Handle::refresh_mcp`].
+    pub(super) mcp_refresh: Arc<AtomicBool>,
 }
 
 impl Driver {
@@ -1027,6 +1055,7 @@ impl Driver {
             .mcp_servers(Source::Acp, &self.id)
             .await
             .iter()
+            .chain(&self.runs.decoration.extra_mcp_specs(&self.agent.id).await)
             .map(droppen_provider::children::McpSpec::from_stdio_server)
             .collect();
         let codex_toml = home.join(".codex").join("config.toml");
@@ -1140,14 +1169,28 @@ impl Driver {
                 self.exit().await;
                 return;
             }
+            // Its extra MCP servers are to be given anew and it has nothing to
+            // do: it ends as an idle process does, its Turbo kept for the next
+            // message, which starts one with them; a message that comes as it
+            // goes is taken by the next process, or keeps this one
+            // ([`Driver::leave_if_idle`]). Not while a terminal it started runs
+            // (a dev server, a watcher): then the next turn starts it anew
+            // first ([`Driver::respawn`]).
+            if self.idle() && self.mcp_due() && !self.client.has_running_terminals() && self.leave_if_idle() {
+                self.exit_idle().await;
+                self.runs.host.announce(Source::Acp, &self.id);
+                return;
+            }
             // Between turns, before the next one: a Turbo switch the latest
             // word asks for, picks that came during a start or a restart
-            // included. Never a turn cut short for it. A process that is
-            // retiring goes into Turbo only by its replacement; but it never
-            // keeps the flag for a queued turn once Turbo is left
-            // ([`Driver::respawn`] restarts it as configured now).
-            while !self.state.active && self.wants_turbo() != self.state.turbo {
-                let leaving = self.state.turbo;
+            // included, or new tokens for the extra MCP servers (their set
+            // changed, or the bridges' tokens expired). Never a turn cut
+            // short for it. A process that is retiring goes into Turbo only
+            // by its replacement; but it never keeps the flag for a queued
+            // turn once Turbo is left ([`Driver::respawn`] restarts it as
+            // configured now).
+            while !self.state.active && (self.wants_turbo() != self.state.turbo || (self.mcp_due() && !self.state.queue.is_empty())) {
+                let leaving = self.state.turbo && !self.wants_turbo();
                 if !leaving && self.retire.load(Ordering::Acquire) {
                     break;
                 }
@@ -1781,6 +1824,9 @@ impl Driver {
     /// Turbo is picked again. One that will not start at all is the `Err`, and
     /// the session's process is gone.
     async fn respawn(&mut self) -> Result<(), InjectError> {
+        // Taken now: a change that comes while this runs asks for another.
+        self.mcp_refresh.store(false, Ordering::Release);
+        let switching = self.wants_turbo() != self.state.turbo;
         let gate = self.runs.host.spawn_gate();
         let mut permit = match &gate {
             Some(gate) => Some(gate.permit().await),
@@ -1830,6 +1876,8 @@ impl Driver {
         self.client.kill_all();
         self.conn.close().await;
         self.process.end(Duration::from_secs(10)).await;
+        // Its bridges are gone with it, and so are their tokens.
+        self.mcp_lease = None;
         let skip = self.skip().filter(|_| want);
         let reopened = match skip {
             Some(skip) => match self.reopen(permit.as_ref(), skip.args).await {
@@ -1859,20 +1907,27 @@ impl Driver {
         self.state.options = opened.options;
         self.state.modes = opened.modes;
         self.state.available_models = opened.available_models;
+        self.mcp_lease = opened.lease;
         self.state.turbo = skip.is_some() && failed.is_none();
         let shown = self.skip().map(|skip| skip.args.join(" ")).unwrap_or_default();
         let mut records = self.translator.flush();
+        for notice in self.runs.mcp_notices(&self.id, &opened.dropped, &opened.unsupported) {
+            records.push(Record::McpNotice { reason: notice.reason, servers: &notice.servers }.stamped());
+        }
         if let Some(error) = &failed {
             records.push(Record::Error { message: &turbo_failed(&self.redact(error), &shown) }.stamped());
         }
-        records.push(
-            Record::Turbo {
-                on: self.state.turbo,
-                flag: &shown,
-                mode: skip.filter(|_| self.state.turbo).map(|skip| skip.mode),
-            }
-            .stamped(),
-        );
+        // A restart for the extra MCP servers alone says nothing of Turbo.
+        if switching || failed.is_some() {
+            records.push(
+                Record::Turbo {
+                    on: self.state.turbo,
+                    flag: &shown,
+                    mode: skip.filter(|_| self.state.turbo).map(|skip| skip.mode),
+                }
+                .stamped(),
+            );
+        }
         self.transcript.append(&records).await;
         if failed.is_some() {
             self.turbo_unavailable();
@@ -1905,6 +1960,13 @@ impl Driver {
         Ok(())
     }
 
+    /// Whether the process is to be started anew for its extra MCP servers
+    /// before the next turn: their set changed ([`Handle::refresh_mcp`]), or
+    /// the tokens its bridges hold expired (a sleep past their renewal).
+    fn mcp_due(&self) -> bool {
+        self.mcp_refresh.load(Ordering::Acquire) || self.mcp_lease.as_ref().is_some_and(|lease| lease.expired())
+    }
+
     /// The flag would not run: back to the safe side until Turbo is picked
     /// again, and the session's stored pick put back to the mode it runs in.
     pub(super) fn turbo_unavailable(&mut self) {
@@ -1934,23 +1996,19 @@ impl Driver {
     /// The session's agent, started anew with `extra` arguments, and the
     /// session reopened in it.
     async fn reopen(&self, permit: Option<&droppen_provider::SpawnPermit<'_>>, extra: &[&str]) -> Result<(super::Started, super::conn::Opened), InjectError> {
-        let home = &self.runs.host.paths.home;
-        let mut started = match permit {
-            Some(permit) => super::start(&self.agent, &self.workdir, home, permit, extra).await?,
-            None => super::launch(&self.agent, &self.workdir, home, extra).await?,
-        };
-        let mcp_servers = self.runs.decoration.mcp_servers(Source::Acp, &self.id).await;
-        let opened = tokio::time::timeout(super::START_TIMEOUT, started.conn.open(Some(&self.agent_session), &self.workdir, mcp_servers)).await;
-        match opened {
-            Ok(Ok(opened)) => Ok((started, opened)),
-            failed => {
-                let reason = match failed {
-                    Ok(Err(error)) => error.to_string(),
-                    _ => format!("{} did not reopen the session in time", self.agent.name),
-                };
-                Err(started.fail(&self.runs, &self.agent, reason).await)
+        let paths = &self.runs.host.paths;
+        let launch = || async move {
+            match permit {
+                Some(permit) => super::start(&self.agent, &self.workdir, paths, permit, extra).await,
+                None => super::launch(&self.agent, &self.workdir, paths, extra).await,
             }
-        }
+        };
+        let started = launch().await?;
+        let mcp_servers = self.runs.decoration.mcp_servers(Source::Acp, &self.id).await;
+        let extra_mcp = self.runs.extra_mcp_servers(&self.id, &self.agent).await;
+        self.runs
+            .open_in(started, &self.agent, &self.workdir, Some(&self.agent_session), mcp_servers, extra_mcp, launch)
+            .await
     }
 
     fn open_permission(&mut self, incoming: IncomingPermission) {

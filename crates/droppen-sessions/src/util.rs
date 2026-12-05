@@ -217,12 +217,53 @@ pub struct TranscriptItem {
     /// does not read this.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub turbo: Option<TurboChange>,
+    /// The session runs without some of the instance's extra MCP servers, and
+    /// why: set only on the system line that says so. `text` says the same in
+    /// English, for a client that does not read this.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mcp_notice: Option<McpNotice>,
     /// The item as its transcript wrote it, kept when the mentioned-file
     /// chips changed it: what its fingerprint hashes
     /// ([`TranscriptItem::as_transcribed`]). Never on the wire: a client reads
     /// the chips themselves.
     #[serde(skip)]
     pub(crate) transcribed: Option<Box<TranscriptItem>>,
+}
+
+/// Extra MCP servers a session runs without, and why.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schematic)]
+#[serde(rename_all = "camelCase")]
+pub struct McpNotice {
+    /// Why the session runs without them.
+    pub reason: McpNoticeReason,
+    /// The servers' ids.
+    pub servers: Vec<String>,
+}
+
+/// Why a session runs without some of its extra MCP servers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Schematic)]
+#[serde(rename_all = "snake_case")]
+pub enum McpNoticeReason {
+    /// The agent would not open the session with them.
+    AgentRefused,
+    /// They run a local command (`stdio`), which sessions are not given yet.
+    StdioUnsupported,
+}
+
+impl McpNotice {
+    /// The notice in English, as a transcript's `text`.
+    pub fn english(&self) -> String {
+        let names = self.servers.join(", ");
+        let (noun, them) = if self.servers.len() == 1 { ("server", "it") } else { ("servers", "them") };
+        match self.reason {
+            McpNoticeReason::AgentRefused => format!(
+                "The agent could not start with the extra MCP {noun} {names}, so this session runs without {them}. Check {them} in Settings."
+            ),
+            McpNoticeReason::StdioUnsupported => format!(
+                "Extra MCP servers that run a local command are not supported in sessions yet, so this session runs without {names}. A later version adds them."
+            ),
+        }
+    }
 }
 
 /// A session's agent process going into Turbo or out of it.
@@ -309,6 +350,7 @@ pub fn make_item(role: Role, kind: ItemKind, raw_text: &str, timestamp: Option<&
         synthetic: None,
         model: None,
         turbo: None,
+        mcp_notice: None,
         transcribed: None,
     }
 }
@@ -341,6 +383,7 @@ pub fn make_tool_item(role: Role, kind: ItemKind, display: ToolDisplay, timestam
         synthetic: None,
         model: None,
         turbo: None,
+        mcp_notice: None,
         transcribed: None,
     }
 }

@@ -23,7 +23,7 @@ pnpm ui-audit --fixture devices   # only the devices page
 Options:
 
 - `--out <dir>` (default `/tmp/droppen-ui-audit-<date>`)
-- `--fixture settings|devices|agents|new-chat|cloud-bar|connection-log|session-opening|no-copy|session-from-copy|welcome|desktop-app|updates|session-list|acp-permission|tool-use|cross-session|both` (default `both`)
+- `--fixture settings|devices|agents|new-chat|cloud-bar|connection-log|session-opening|no-copy|session-from-copy|welcome|desktop-app|updates|session-list|acp-permission|tool-use|cross-session|mcp-notice|both` (default `both`)
 - `--theme light|dark|both`, `--viewport desktop|mobile|both`
 - `--channel chrome` — use a system Chrome instead of the bundled Chromium
 - `--url <url>` — measure a running page instead of the fixture (no target
@@ -174,6 +174,13 @@ desktop the sender's name is a link that opens its card on hover and on
 keyboard focus, on a phone a tap on the name opens it with the way into the
 session, Escape closes it, and it stays inside the viewport. Outputs
 `cross-session-<theme>-<viewport>.png` and `cross-session-card-<theme>-<viewport>.png`.
+
+The `mcp-notice` fixture (`web/ui-audit/mcp-notice.tsx`) draws a session's
+lines about the extra MCP servers it runs without, between ordinary turns, in
+both transcript styles. It checks that each is a warn signal naming its
+servers, square, with nothing overflowing, and writes
+`mcp-notice-<theme>-<viewport>.png`, plus `mcp-notice-<lang>-light-desktop.png`
+for each language the app ships.
 
 The fixture deliberately exercises the target state, so on a revision that
 still has the old controls these checks fail. That is the point: run it before

@@ -58,7 +58,7 @@ use futures_util::stream;
 use gotcha::axum::body::{Body, Bytes};
 use gotcha::axum::http::header::{self, HeaderName, HeaderValue};
 use gotcha::axum::http::{HeaderMap, Method, StatusCode};
-use gotcha::axum::response::Response;
+use gotcha::axum::response::{IntoResponse, Response};
 use gotcha::State;
 use tokio::sync::{mpsc, OwnedSemaphorePermit};
 
@@ -71,7 +71,7 @@ use crate::mcp_io::is_event_stream;
 use super::redact::{redact_bounded, Redactor};
 use super::routes::McpState;
 use super::store::{validate_server_id, McpServer, McpTransport, MAX_HEADER_VALUE};
-use super::token::McpProxyCaller;
+use super::token::{mint_token_with_secret_at, McpProxyCaller, TokenScope, DEFAULT_TOKEN_TTL};
 
 /// Maximum `POST /api/mcp-proxy/{id}` request body size (16 MiB).
 pub const MAX_PROXY_REQUEST_BYTES: usize = 16 * 1024 * 1024;
@@ -175,6 +175,90 @@ pub(crate) async fn proxy_get(
     forward_request(upstream, Method::GET, &headers, None, timeout, ProxyLimits::default()).await
 }
 
+/// That `caller`'s token is still good for its session and its process: the
+/// session is not revoked, and the process it was issued to still runs.
+fn ensure_current(state: &McpState, caller: &McpProxyCaller) -> Result<(), ApiError> {
+    if state.drive.mcp.is_revoked(caller) {
+        return Err(ApiError::refusal(
+            StatusCode::UNAUTHORIZED,
+            Hinted {
+                error: "mcp_proxy_token_revoked",
+                hint: "this session's MCP proxy tokens have been revoked",
+            },
+        ));
+    }
+    if !super::lease::is_live(&state.drive.paths, caller) {
+        return Err(ApiError::refusal(
+            StatusCode::UNAUTHORIZED,
+            Hinted {
+                error: "mcp_proxy_token_revoked",
+                hint: "the process this MCP proxy token was issued to has ended",
+            },
+        ));
+    }
+    Ok(())
+}
+
+/// `POST /api/mcp-proxy/{id}/token` — the caller's token again, the same
+/// scope with a fresh lifetime, for a bridge whose session outlives one.
+/// Checked as a proxied request is (the guard has verified the token), so a
+/// revoked session, an ended process, another generation, an agent the filter
+/// leaves out or a disabled server gets no new token. A token past its expiry
+/// is renewed here, and only here, up to [`super::lease::RENEWAL_GRACE`] past
+/// it ([`super::lease::renewable`]): a bridge that slept through its renewal
+/// renews on waking. The token is in the answer only: it is never logged.
+pub(crate) async fn renew_token(
+    State(state): State<McpState>,
+    caller: McpProxyCaller,
+    ApiPath(id): ApiPath<String>,
+) -> Result<Response, ApiError> {
+    renew(&state, &caller, &id, async {}).await
+}
+
+/// [`renew_token`], with `between` run after the checks and before the new
+/// token is minted: where a revocation can land, for the tests.
+async fn renew(state: &McpState, caller: &McpProxyCaller, id: &str, between: impl std::future::Future<Output = ()>) -> Result<Response, ApiError> {
+    if !super::lease::renewable(caller) {
+        return Err(ApiError::refusal(
+            StatusCode::UNAUTHORIZED,
+            Hinted {
+                error: "mcp_proxy_token_expired",
+                hint: "this MCP proxy token expired too long ago to be renewed",
+            },
+        ));
+    }
+    authorize_and_load(state, caller, id)?;
+    let paths = &state.drive.paths;
+    let secret = droppen_notify::notify::store::read_secret(paths)
+        .await
+        .ok_or_else(|| ApiError::internal("no MCP proxy signing secret"))?;
+    between.await;
+    let scope = TokenScope {
+        source: caller.source(),
+        session_id: caller.session_id(),
+        agent_id: caller.agent_id(),
+        server_id: caller.server_id(),
+        generation: caller.generation(),
+        nonce: caller.nonce(),
+    };
+    let now = u64::try_from(droppen_base::time::now_ms()).unwrap_or(0);
+    let token = mint_token_with_secret_at(&secret, paths.instance(), scope, now, DEFAULT_TOKEN_TTL)
+        .ok_or_else(|| ApiError::internal("cannot mint an MCP proxy token"))?;
+    // Checked again now the new token exists: a revocation or the end of
+    // the process that landed since the first check would otherwise miss it
+    // (its watermark falls before the new token's issue). One that lands
+    // after this one is at or after the new token's issue, and refuses it.
+    ensure_current(state, caller)?;
+    super::lease::issued(paths, caller);
+    let expires_at_ms = now.saturating_add(u64::try_from(DEFAULT_TOKEN_TTL.as_millis()).unwrap_or(u64::MAX));
+    tracing::info!(server_id = %id, session = %caller.session_key(), "mcp proxy: renewed a session's token");
+    let mut response = gotcha::Json(serde_json::json!({ "token": token, "expiresAtMs": expires_at_ms })).into_response();
+    response
+        .headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    Ok(response)
+}
+
 /// How long a session teardown waits: the server's timeout, at most
 /// [`PROXY_DELETE_TIMEOUT_SECS`].
 fn delete_timeout(server: &McpServer) -> Duration {
@@ -220,15 +304,7 @@ fn authorize_and_load(state: &McpState, caller: &McpProxyCaller, id: &str) -> Re
             },
         ));
     }
-    if state.drive.mcp.is_revoked(caller) {
-        return Err(ApiError::refusal(
-            StatusCode::UNAUTHORIZED,
-            Hinted {
-                error: "mcp_proxy_token_revoked",
-                hint: "this session's MCP proxy tokens have been revoked",
-            },
-        ));
-    }
+    ensure_current(state, caller)?;
     let Some(server) = state.drive.mcp.store().get(id) else {
         return Err(ApiError::refusal(
             StatusCode::NOT_FOUND,
@@ -1447,6 +1523,210 @@ mod tests {
         assert_eq!(delete_timeout(&server), Duration::from_secs(2));
     }
 
+    /// Renewal: the same scope with a fresh lifetime, and no new token where a
+    /// proxied request would be refused (a revoked session, another
+    /// generation, an agent the filter leaves out).
+    #[tokio::test]
+    async fn a_token_is_renewed_with_its_scope_and_refused_where_a_request_would_be() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (_paths, drive) = crate::fake::drive(dir.path());
+        let state = McpState { drive: Arc::clone(&drive) };
+        let secret = droppen_notify::notify::store::secret(&drive.paths).await.expect("secret");
+        let instance = drive.paths.instance().to_string();
+        let create = McpServerUpdate {
+            transport: Some(McpTransport::Http).into(),
+            url: Some("http://127.0.0.1:9/mcp".to_string()).into(),
+            agents: Some(vec!["example-agent".to_string()]).into(),
+            ..Default::default()
+        };
+        let (server, _) = drive.mcp.store().upsert("example-memory", &create).expect("create");
+        let now = u64::try_from(now_ms()).expect("now");
+        let lease = crate::mcp::lease::Lease::new(&drive.paths, Source::Acp, "sess-1");
+        let nonce = lease.nonce().to_string();
+        let caller = |agent_id: &str, generation: &str| {
+            let scope = TokenScope {
+                source: Source::Acp,
+                session_id: "sess-1",
+                agent_id,
+                server_id: "example-memory",
+                generation,
+                nonce: &nonce,
+            };
+            let token = mint_token_with_secret_at(&secret, &instance, scope, now - 50_000, Duration::from_secs(60)).expect("mint");
+            verify_token_with_secret_at(&secret, &instance, &token, now).expect("verify")
+        };
+        let renew = |caller: McpProxyCaller| renew_token(State(state.clone()), caller, ApiPath("example-memory".to_string()));
+        let code = |result: Result<Response, ApiError>| {
+            let err = result.expect_err("refused");
+            (err.status(), err.body()["error"].as_str().unwrap_or_default().to_string())
+        };
+
+        let old = caller("example-agent", &server.generation);
+        let res = renew(old.clone()).await.expect("renewed");
+        assert_eq!(res.status(), StatusCode::OK);
+        assert_eq!(res.headers().get(header::CACHE_CONTROL).and_then(|v| v.to_str().ok()), Some("no-store"));
+        let body: serde_json::Value = serde_json::from_str(&body_text(res).await).expect("json");
+        let renewed = verify_token_with_secret_at(&secret, &instance, body["token"].as_str().expect("token"), now + 30_000)
+            .expect("the new token verifies after the old one expired");
+        assert_eq!(
+            (renewed.source(), renewed.session_id(), renewed.agent_id(), renewed.server_id(), renewed.generation(), renewed.nonce()),
+            (old.source(), old.session_id(), old.agent_id(), old.server_id(), old.generation(), old.nonce()),
+            "the same scope"
+        );
+        assert!(renewed.iat_ms() >= now, "a fresh lifetime");
+        assert_eq!(renewed.exp_ms() - renewed.iat_ms(), u64::try_from(DEFAULT_TOKEN_TTL.as_millis()).expect("ttl"));
+        assert_eq!(body["expiresAtMs"].as_u64(), Some(renewed.exp_ms()));
+
+        assert_eq!(
+            code(renew(caller("example-other-agent", &server.generation)).await),
+            (StatusCode::FORBIDDEN, "mcp_proxy_agent_not_allowed".into())
+        );
+        assert_eq!(
+            code(renew(caller("example-agent", "an-older-generation")).await),
+            (StatusCode::UNAUTHORIZED, "mcp_proxy_token_revoked".into())
+        );
+        // r1 M3: once the process it was issued to ends, neither the token
+        // nor its renewal is good any more.
+        drop(lease);
+        assert_eq!(code(renew(old.clone()).await), (StatusCode::UNAUTHORIZED, "mcp_proxy_token_revoked".into()));
+        let ended = authorize_and_load(&state, &old, "example-memory").expect_err("refused");
+        assert_eq!((ended.status(), ended.body()["error"].as_str()), (StatusCode::UNAUTHORIZED, Some("mcp_proxy_token_revoked")));
+        let _lease = crate::mcp::lease::Lease::new(&drive.paths, Source::Acp, "sess-1");
+        drive.mcp.revoke_session(Source::Acp, "sess-1");
+        assert_eq!(code(renew(old).await), (StatusCode::UNAUTHORIZED, "mcp_proxy_token_revoked".into()));
+    }
+
+    /// DD-751 grace: a token an hour past its expiry renews, to a fresh token
+    /// of its scope, while it proxies nothing; one past the grace renews
+    /// nothing. Within the grace, another generation, an ended process or a
+    /// revoked session refuse it as they would a live one.
+    #[tokio::test]
+    async fn a_token_expired_within_the_grace_renews_and_one_past_it_does_not() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (_paths, drive) = crate::fake::drive(dir.path());
+        let state = McpState { drive: Arc::clone(&drive) };
+        let secret = droppen_notify::notify::store::secret(&drive.paths).await.expect("secret");
+        let instance = drive.paths.instance().to_string();
+        let create = McpServerUpdate {
+            transport: Some(McpTransport::Http).into(),
+            url: Some("http://127.0.0.1:9/mcp".to_string()).into(),
+            ..Default::default()
+        };
+        let (server, _) = drive.mcp.store().upsert("example-memory", &create).expect("create");
+        let now = u64::try_from(now_ms()).expect("now");
+        let lease = crate::mcp::lease::Lease::new(&drive.paths, Source::Acp, "sess-1");
+        let other = crate::mcp::lease::Lease::new(&drive.paths, Source::Acp, "sess-2");
+        let ttl_ms = u64::try_from(DEFAULT_TOKEN_TTL.as_millis()).expect("ttl");
+        let grace_ms = u64::try_from(crate::mcp::lease::RENEWAL_GRACE.as_millis()).expect("grace");
+        let hour = 3_600_000;
+        // A token of `lease`'s process and `generation` that expired `ago`
+        // milliseconds ago, and its caller as the guard proved it when it was
+        // issued.
+        let expired_of = |lease: &crate::mcp::lease::Lease, session_id: &str, ago: u64, generation: &str| {
+            let scope = TokenScope {
+                source: Source::Acp,
+                session_id,
+                agent_id: "example-agent",
+                server_id: "example-memory",
+                generation,
+                nonce: lease.nonce(),
+            };
+            let issued = now - ttl_ms - ago;
+            let token = mint_token_with_secret_at(&secret, &instance, scope, issued, DEFAULT_TOKEN_TTL).expect("mint");
+            let caller = verify_token_with_secret_at(&secret, &instance, &token, issued + 1).expect("verify");
+            (token, caller)
+        };
+        let expired = |ago: u64, generation: &str| expired_of(&lease, "sess-1", ago, generation);
+        let renew = |caller: McpProxyCaller| renew_token(State(state.clone()), caller, ApiPath("example-memory".to_string()));
+        let code = |result: Result<Response, ApiError>| {
+            let err = result.expect_err("refused");
+            (err.status(), err.body()["error"].as_str().unwrap_or_default().to_string())
+        };
+        let expired_code = (StatusCode::UNAUTHORIZED, "mcp_proxy_token_expired".to_string());
+        let revoked = (StatusCode::UNAUTHORIZED, "mcp_proxy_token_revoked".to_string());
+
+        let (token, caller) = expired(hour, &server.generation);
+        let gone = Some(droppen_http::identity::McpProxyRefusal::Expired);
+        assert_eq!(verify_token_with_secret_at(&secret, &instance, &token, now).err(), gone, "it proxies nothing");
+        assert!(crate::mcp::verify_proxy_renewal_with_secret_at(&secret, &instance, &token, now).is_ok(), "the guard lets it renew");
+        let res = renew(caller.clone()).await.expect("renewed an hour past its expiry");
+        let body: serde_json::Value = serde_json::from_str(&body_text(res).await).expect("json");
+        let renewed = verify_token_with_secret_at(&secret, &instance, body["token"].as_str().expect("token"), now + 1).expect("a live token");
+        assert_eq!((renewed.session_id(), renewed.server_id(), renewed.nonce()), (caller.session_id(), caller.server_id(), caller.nonce()));
+
+        let (token, caller) = expired(grace_ms + hour, &server.generation);
+        assert_eq!(crate::mcp::verify_proxy_renewal_with_secret_at(&secret, &instance, &token, now).err(), gone, "the guard");
+        assert_eq!(code(renew(caller).await), expired_code, "the route");
+
+        assert_eq!(code(renew(expired(hour, "an-older-generation").1).await), revoked, "another generation");
+        let (_, of_other) = expired_of(&other, "sess-2", hour, &server.generation);
+        drive.mcp.revoke_session(Source::Acp, "sess-2");
+        assert_eq!(code(renew(of_other).await), revoked, "the session revoked, its process running");
+        let (_, caller) = expired(hour, &server.generation);
+        drop(lease);
+        assert_eq!(code(renew(caller).await), revoked, "the process ended");
+    }
+
+    /// r1 M1: a revocation that lands between a renewal's checks and its new
+    /// token is not outrun: the renewal is refused. So is one whose process
+    /// ends in between.
+    #[tokio::test]
+    async fn a_revocation_landing_mid_renewal_refuses_it() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (_paths, drive) = crate::fake::drive(dir.path());
+        let state = McpState { drive: Arc::clone(&drive) };
+        let secret = droppen_notify::notify::store::secret(&drive.paths).await.expect("secret");
+        let instance = drive.paths.instance().to_string();
+        let create = McpServerUpdate {
+            transport: Some(McpTransport::Http).into(),
+            url: Some("http://127.0.0.1:9/mcp".to_string()).into(),
+            ..Default::default()
+        };
+        let (server, _) = drive.mcp.store().upsert("example-memory", &create).expect("create");
+        let now = u64::try_from(now_ms()).expect("now");
+        let caller_of = |lease: &crate::mcp::lease::Lease| {
+            let scope = TokenScope {
+                source: Source::Acp,
+                session_id: "sess-1",
+                agent_id: "example-agent",
+                server_id: "example-memory",
+                generation: &server.generation,
+                nonce: lease.nonce(),
+            };
+            let token = mint_token_with_secret_at(&secret, &instance, scope, now - 5_000, Duration::from_secs(60)).expect("mint");
+            verify_token_with_secret_at(&secret, &instance, &token, now).expect("verify")
+        };
+        let lease = crate::mcp::lease::Lease::new(&drive.paths, Source::Acp, "sess-1");
+        let caller = caller_of(&lease);
+        let revoked = renew(&state, &caller, "example-memory", async {
+            drive.mcp.revoke_session(Source::Acp, "sess-1");
+            // The new token is issued a few milliseconds after the mark.
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        })
+        .await
+        .expect_err("refused");
+        assert_eq!((revoked.status(), revoked.body()["error"].as_str()), (StatusCode::UNAUTHORIZED, Some("mcp_proxy_token_revoked")));
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (_paths, drive) = crate::fake::drive(dir.path());
+        let state = McpState { drive: Arc::clone(&drive) };
+        let secret = droppen_notify::notify::store::secret(&drive.paths).await.expect("secret");
+        let (server, _) = drive.mcp.store().upsert("example-memory", &create).expect("create");
+        let lease = crate::mcp::lease::Lease::new(&drive.paths, Source::Acp, "sess-1");
+        let scope = TokenScope {
+            source: Source::Acp,
+            session_id: "sess-1",
+            agent_id: "example-agent",
+            server_id: "example-memory",
+            generation: &server.generation,
+            nonce: lease.nonce(),
+        };
+        let token = mint_token_with_secret_at(&secret, &instance, scope, now - 5_000, Duration::from_secs(60)).expect("mint");
+        let caller = verify_token_with_secret_at(&secret, &instance, &token, now).expect("verify");
+        let ended = renew(&state, &caller, "example-memory", async move { drop(lease) }).await.expect_err("refused");
+        assert_eq!(ended.status(), StatusCode::UNAUTHORIZED);
+    }
+
     /// The proxy's own refusals: each a stable code, and the generation, the
     /// agent filter, the session revocation and the concurrency cap enforced.
     #[tokio::test]
@@ -1463,13 +1743,19 @@ mod tests {
         };
         let (server, _) = drive.mcp.store().upsert("example-memory", &create).expect("create");
         let now = u64::try_from(now_ms()).expect("now");
+        let leases = [
+            crate::mcp::lease::Lease::new(&drive.paths, Source::Acp, "sess-1"),
+            crate::mcp::lease::Lease::new(&drive.paths, Source::Acp, "sess-2"),
+        ];
         let caller = |session_id: &str, agent_id: &str, server_id: &str, generation: &str, iat_ms: u64| {
+            let lease = if session_id == "sess-1" { &leases[0] } else { &leases[1] };
             let scope = TokenScope {
                 source: Source::Acp,
                 session_id,
                 agent_id,
                 server_id,
                 generation,
+                nonce: lease.nonce(),
             };
             let token = mint_token_with_secret_at(SECRET, "default", scope, iat_ms, Duration::from_secs(60)).expect("mint");
             verify_token_with_secret_at(SECRET, "default", &token, iat_ms + 1).expect("verify")
