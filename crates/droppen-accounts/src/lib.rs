@@ -38,6 +38,10 @@ use rest::AccountLimitEventList;
 use store::{Account, AccountError, AccountKind, AccountList, AccountPatch, AccountProvider, Credential};
 
 /// `POST /api/accounts` body.
+///
+/// An auto-compact window is not set here: `PATCH /api/accounts/{id}` sets
+/// it once the account exists, and an `autoCompactWindow` in this body is
+/// ignored.
 #[derive(Debug, Clone, Serialize, Deserialize, Schematic)]
 #[serde(rename_all = "camelCase")]
 pub struct AccountCreate {
@@ -85,10 +89,16 @@ pub struct AccountUpdate {
     /// The auto-compact window this claude account's sessions start with, in
     /// tokens (Claude Code's `CLAUDE_CODE_AUTO_COMPACT_WINDOW`), from 100000 to
     /// 1000000; `null` clears it, leaving the CLI to its own default. Refused
-    /// for a codex account.
+    /// for a codex account. Only this route sets it: `POST /api/accounts`
+    /// ignores one.
+    ///
+    /// Stored even when the account's environment block sets the variable
+    /// itself, which then wins; the stored window applies once the block no
+    /// longer does.
     ///
     /// New sessions start with it at once. A running session takes it with its
-    /// next message, which restarts its process once.
+    /// next message, which restarts its process once; one minding background
+    /// work keeps the old window until that work is done.
     #[serde(default, deserialize_with = "double_option", skip_serializing_if = "Option::is_none")]
     pub auto_compact_window: Option<Option<u64>>,
 }

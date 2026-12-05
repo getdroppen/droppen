@@ -279,7 +279,8 @@ pub struct Account {
     ///
     /// An env account whose block sets that variable itself runs with the
     /// block's value instead, and one whose block declares
-    /// `CLAUDE_CODE_MAX_CONTEXT_TOKENS` with the smaller of the two.
+    /// `CLAUDE_CODE_MAX_CONTEXT_TOKENS` with the smaller of the two, but never
+    /// less than 100000.
     #[serde(default, skip_serializing_if = "Optional::is_none")]
     pub auto_compact_window: Optional<u64>,
 }
@@ -465,7 +466,9 @@ impl StoredAccount {
     /// over as typed, so its own value is the one the CLI would read anyway. And
     /// never more than the context window the block declares, because a
     /// gateway's model is usually one the CLI does not know, and it would measure
-    /// the window against a size the gateway refuses long before.
+    /// the window against a size the gateway refuses long before — nor less than
+    /// [`AUTO_COMPACT_WINDOW_RANGE`] takes, which the CLI would raise anyway,
+    /// with a warning.
     fn compact_window(&self) -> Option<u64> {
         let window = self.auto_compact_window.filter(|_| self.provider == AccountProvider::Claude)?;
         let set = |key: &str| self.env.iter().find(|var| var.key == key).map(|var| var.value.as_str());
@@ -475,7 +478,8 @@ impl StoredAccount {
         let declared = set(CLAUDE_MAX_CONTEXT_TOKENS_ENV)
             .and_then(|declared| declared.trim().parse::<u64>().ok())
             .filter(|declared| *declared > 0);
-        Some(declared.map_or(window, |declared| window.min(declared)))
+        let window = declared.map_or(window, |declared| window.min(declared));
+        Some(window.clamp(*AUTO_COMPACT_WINDOW_RANGE.start(), *AUTO_COMPACT_WINDOW_RANGE.end()))
     }
 
     /// Every value this account could see echoed back at it by a CLI.
@@ -2522,7 +2526,9 @@ mod tests {
         assert_eq!(store.auto_compact_window(&own.id).await, None, "the setting adds nothing to this launch");
         assert_eq!(store.get(&own.id).await.expect("found").auto_compact_window.0, Some(500_000), "but it is still the setting");
 
-        for (declared, expected) in [("200000", 200_000), ("800000", 500_000), ("lots", 500_000), ("0", 500_000)] {
+        // A declared window below the CLI's floor is raised to it, as the CLI
+        // would: the variable is never set to a value it does not take.
+        for (declared, expected) in [("200000", 200_000), ("800000", 500_000), ("lots", 500_000), ("0", 500_000), ("64000", 100_000)] {
             let capped = store
                 .create(declared, AccountProvider::Claude, env(&gateway(&format!("CLAUDE_CODE_MAX_CONTEXT_TOKENS={declared}"))))
                 .await
