@@ -1340,9 +1340,8 @@ mod tests {
         assert_eq!(guard.looks(), 2, "one look for the four");
     }
 
-    /// A guard of `paths`, its looks taking `pause` more, and a link of the
-    /// session's own (`name` and `name-link`) in `work`.
-    fn linked(paths: &droppen_instance::paths::Paths, work: &Path, name: &str) -> PathBuf {
+    /// A link of the session's own (`name` and `name-link`) in `work`.
+    fn linked(work: &Path, name: &str) -> PathBuf {
         std::fs::write(work.join(name), name).unwrap();
         std::fs::hard_link(work.join(name), work.join(format!("{name}-link"))).unwrap();
         work.join(format!("{name}-link"))
@@ -1372,7 +1371,7 @@ mod tests {
             pause: Duration::from_millis(600),
             ..guard.clone()
         };
-        let link = linked(&paths, &work, "fresh");
+        let link = linked(&work, "fresh");
         // A look under way, begun before the question.
         let first = {
             let (slow, link) = (slow.clone(), link.clone());
@@ -1399,7 +1398,7 @@ mod tests {
     fn a_clock_set_back_does_not_pass_a_new_link_for_one_seen() {
         let (_home, paths, work) = guard_home();
         let guard = FsGuard::of(&paths);
-        let own = linked(&paths, &work, "own");
+        let own = linked(&work, "own");
         set_clock(&guard, 10_000_000_000);
         assert!(guard.open_to_read(&own).is_ok());
         set_clock(&guard, 0);
@@ -1420,7 +1419,7 @@ mod tests {
             ..FsGuard::of(&paths)
         };
         // Unchanged since well before the look: it asks for none after it.
-        let own = linked(&paths, &work, "own");
+        let own = linked(&work, "own");
         std::thread::sleep(STATE_FILES_SLACK + Duration::from_millis(100));
         let looking = {
             let (slow, own) = (slow.clone(), own.clone());
@@ -1455,7 +1454,7 @@ mod tests {
         std::fs::hard_link(locked.join("secret.json"), work.join("secret.json")).unwrap();
         // Unchanged since well before the first look: only the look's not
         // listing a directory keeps it from being taken for the session's own.
-        let own = linked(&paths, &work, "own");
+        let own = linked(&work, "own");
         std::fs::write(work.join("single.txt"), "single").unwrap();
         std::thread::sleep(STATE_FILES_SLACK + Duration::from_millis(100));
         let held = Duration::from_millis(400);
@@ -1506,7 +1505,7 @@ mod tests {
         let (_home, paths, work) = guard_home();
         let locked = paths.instance_dir().join("locked");
         std::fs::create_dir_all(&locked).unwrap();
-        let own = linked(&paths, &work, "own");
+        let own = linked(&work, "own");
         let slow = FsGuard {
             pause: Duration::from_millis(600),
             unlisted_for: Duration::from_millis(300),
