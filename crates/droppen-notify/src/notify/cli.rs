@@ -140,8 +140,11 @@ impl NotifyArgs {
                  Turn one on in Droppen's settings, under Notifications."
                 .to_string());
         };
+        // No proxy: the address is this server's loopback one, and a proxy
+        // named by the agent's environment would be handed the token.
         let client = reqwest::Client::builder()
             .timeout(TIMEOUT)
+            .no_proxy()
             .build()
             .map_err(|error| format!("cannot build an HTTP client: {error}"))?;
         let response = client

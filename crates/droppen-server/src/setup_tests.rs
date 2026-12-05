@@ -277,7 +277,7 @@ mod guide {
     /// Nothing here reaches a command: every request is refused before one.
     #[tokio::test]
     async fn the_install_routes_refuse_everything_but_the_app_and_the_whitelist() {
-        let client = reqwest::Client::new();
+        let client = reqwest::Client::builder().no_proxy().build().expect("a client");
         // `token`: the bearer the app's window holds; the window's page sends
         // its own address as `Origin`, and reqwest sends `Host` from the URL.
         let send = |addr: SocketAddr, path: &'static str, body: serde_json::Value, token: Option<String>, origin: bool| {

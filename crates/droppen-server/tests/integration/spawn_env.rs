@@ -949,7 +949,7 @@ async fn claude_and_codex_sessions_receive_private_mcp_configs_while_chats_do_no
     assert!(codex_token.starts_with("rha1."), "{codex_token}");
 
     // Both credentials authenticate to the local agent bus under their own ref.
-    let http = reqwest::Client::new();
+    let http = reqwest::Client::builder().no_proxy().build().expect("a client");
     let claude_list: Value = http
         .get(format!("{claude_url}/api/agents"))
         .bearer_auth(claude_token)

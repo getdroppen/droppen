@@ -465,7 +465,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_page_larger_than_any_page_is_refused_as_it_streams_in() {
-        let http = reqwest::Client::new();
+        let http = reqwest::Client::builder().no_proxy().build().expect("a client");
         let get = |url: String| {
             let http = http.clone();
             async move {

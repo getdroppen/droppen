@@ -1883,7 +1883,7 @@ mod tests {
                 .collect(),
             link: Arc::new(link),
             pages: PageSource {
-                http: reqwest::Client::new(),
+                http: reqwest::Client::builder().no_proxy().build().expect("a client"),
                 hub: HubUrl::parse("ws://127.0.0.1:1").unwrap(),
                 token: Arc::default(),
             },

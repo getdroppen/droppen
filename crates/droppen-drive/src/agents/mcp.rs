@@ -465,15 +465,24 @@ impl Credentials {
     }
 }
 
+/// The client for the server's loopback API. No proxy: every request carries
+/// the session's token, and a proxy named by the agent's environment
+/// (`HTTP_PROXY`, `ALL_PROXY`, …) would be handed it, and could not reach this
+/// computer's loopback address anyway.
+fn http_client() -> Result<reqwest::Client, String> {
+    reqwest::Client::builder()
+        .timeout(HTTP_TIMEOUT)
+        .no_proxy()
+        .build()
+        .map_err(|error| format!("cannot initialize HTTP client: {error}"))
+}
+
 /// Run the stdio MCP server using `DROPPEN_AGENTS_URL`/`DROPPEN_AGENTS_TOKEN`
 /// or a private JSON file named by `DROPPEN_AGENTS_CONFIG`.
 pub async fn run() -> Result<(), String> {
     let creds = Credentials::from_env()?;
 
-    let client = reqwest::Client::builder()
-        .timeout(HTTP_TIMEOUT)
-        .build()
-        .map_err(|error| format!("cannot initialize HTTP client: {error}"))?;
+    let client = http_client()?;
 
     // Read stdin on a dedicated OS thread so blocking reads never stall the
     // tokio runtime while an HTTP call or timeout is in flight.
@@ -1030,7 +1039,7 @@ mod tests {
         drop(tx);
 
         let mut output = Vec::new();
-        let client = reqwest::Client::new();
+        let client = http_client().expect("the client");
         let creds = Credentials::Inline {
             base_url: base_url.to_string(),
             token: "rha1.test-token".to_string(),
@@ -1412,7 +1421,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let cfg = dir.path().join("codex-lazy.json");
         let creds = Credentials::ConfigFile(cfg.clone());
-        let client = reqwest::Client::new();
+        let client = http_client().expect("the client");
 
         let init = serde_json::to_value(
             dispatch(&client, &creds, json!(1), "initialize", json!({ "protocolVersion": "2025-06-18" })).await,
