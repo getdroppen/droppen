@@ -30,7 +30,9 @@
  * session's effort and permission pickers instead: `acp-permission.tsx`),
  * `?fixture=cross-session` (messages from other sessions and Droppen's
  * receipts, flat and in bubbles, each sender with its card:
- * `cross-session.tsx`), plus `?theme=dark`. `?fixture=session-audit` is a synthetic transcript for
+ * `cross-session.tsx`), `?fixture=accounts` (Settings › Agents & accounts,
+ * the Claude Code tab, each account's auto-compact window: `accounts.tsx`),
+ * plus `?theme=dark`. `?fixture=session-audit` is a synthetic transcript for
  * display audits (wide table and code, a failed step, statuses, a question,
  * compaction, an interruption, a cross-session title) with `&phase=after` and
  * `&state=working` for a folded run that grows.
@@ -96,6 +98,7 @@ import { applyLanguage, loadLanguageBundle, type LanguagePref } from "@/i18n";
 import { mountAcpPermission } from "./acp-permission";
 import { mountDesktopApp } from "./desktop-app";
 import { mountQuota } from "./quota";
+import { mountAccounts } from "./accounts";
 import { mountSessionList } from "./session-list";
 import { mountSearchLazyFold } from "./search-lazy-fold";
 import { mountCrossSession } from "./cross-session";
@@ -1562,6 +1565,8 @@ if (fixture === "new-chat") {
   await mountCrossSession(query);
 } else if (fixture === "quota") {
   await mountQuota(query);
+} else if (fixture === "accounts") {
+  await mountAccounts(query);
 } else if (fixture === "cloud-bar") {
   await mountCloudBar();
 } else if (fixture === "connection-log") {

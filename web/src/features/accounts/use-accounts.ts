@@ -406,6 +406,68 @@ export function accountRotationToggleShown(account: Pick<Account, "provider" | "
   return accountProvider(account) !== "codex" && typeof account.rotation === "boolean";
 }
 
+/** The auto-compact windows the server takes, in tokens: the range Claude Code itself accepts. */
+export const AUTO_COMPACT_WINDOW_MIN = 100_000;
+export const AUTO_COMPACT_WINDOW_MAX = 1_000_000;
+/** The variable Claude Code reads the window from, which an env block may set itself. */
+export const AUTO_COMPACT_WINDOW_ENV = "CLAUDE_CODE_AUTO_COMPACT_WINDOW";
+/** The variable an env block declares its model's real context window in, which caps the window. */
+export const MAX_CONTEXT_TOKENS_ENV = "CLAUDE_CODE_MAX_CONTEXT_TOKENS";
+
+/**
+ * What a typed auto-compact window is: `null` for an empty box (no window of
+ * the account's own: the CLI's default), a number of tokens, or why it is
+ * neither. `500k`, `500000`, `500,000` and `0.5M` are all 500000 tokens; a
+ * bare number is always tokens, never thousands.
+ */
+export type CompactWindowInput = { tokens: number | null } | { issue: "format" | "range" };
+
+export function parseCompactWindow(text: string): CompactWindowInput {
+  const typed = text.trim().replace(/[,_\s]/g, "");
+  if (typed === "") return { tokens: null };
+  const match = /^(\d+(?:\.\d+)?)([km])?$/i.exec(typed);
+  if (!match) return { issue: "format" };
+  const scale = match[2] === undefined ? 1 : match[2].toLowerCase() === "k" ? 1_000 : 1_000_000;
+  const exact = Number(match[1]) * scale;
+  const tokens = Math.round(exact);
+  // A fraction of a token is a typo, not a window.
+  if (Math.abs(exact - tokens) > 1e-6) return { issue: "format" };
+  if (tokens < AUTO_COMPACT_WINDOW_MIN || tokens > AUTO_COMPACT_WINDOW_MAX) return { issue: "range" };
+  return { tokens };
+}
+
+/** A window as the box shows it: `500k`, `1M`, or the plain number when it is neither. */
+export function formatCompactWindow(tokens: number): string {
+  if (tokens % 1_000_000 === 0) return `${tokens / 1_000_000}M`;
+  if (tokens % 1_000 === 0) return `${tokens / 1_000}k`;
+  return String(tokens);
+}
+
+/**
+ * About where the CLI compacts with this window: the window, less the output
+ * it keeps room for (the model's maximum output, never more than 20k; 20k
+ * when it is not known here), less a 13k summary buffer. An estimate of the
+ * CLI's own rule, which the CLI may change; what is sent is the window.
+ */
+export function compactTriggerAt(window: number, maxOutputTokens = 20_000): number {
+  return window - Math.min(maxOutputTokens, 20_000) - 13_000;
+}
+
+/** Whether an account's sessions can be given an auto-compact window at all: a Claude account's. */
+export function compactWindowShown(account: Pick<Account, "provider">): boolean {
+  return accountProvider(account) === "claude";
+}
+
+/** Whether an env account's block sets the window itself, which then wins over the setting. */
+export function compactWindowSetByBlock(account: Pick<Account, "envKeys">): boolean {
+  return accountEnvKeys(account).includes(AUTO_COMPACT_WINDOW_ENV);
+}
+
+/** Whether an env account's block declares a context window, which caps the setting when smaller. */
+export function compactWindowCappedByBlock(account: Pick<Account, "envKeys">): boolean {
+  return accountEnvKeys(account).includes(MAX_CONTEXT_TOKENS_ENV);
+}
+
 /**
  * The list with one account replaced by the server's fresh copy of it, for a
  * mutation that answers with the account rather than the whole list. An id the
