@@ -28,6 +28,7 @@ import {
   formatCompactWindow,
   MAX_CONTEXT_TOKENS_ENV,
   parseCompactWindow,
+  SMALL_CONTEXT_WINDOW,
   localLoginLabel,
   localLoginOf,
   localLoginSignedOut,
@@ -108,8 +109,13 @@ function AccountLabel({ account }: { account: Account }) {
  * the CLI then compacts: an estimate of the CLI's own rule, never sent.
  *
  * Greyed out when the env block sets the variable itself, because that is the
- * value the CLI reads; a block that declares the model's context window caps
- * the setting, which is said rather than worked out here.
+ * value the CLI reads; a window saved before that is still shown, as not in
+ * use, and can be cleared. A block that declares the model's context window
+ * caps the setting, which is said rather than worked out here.
+ *
+ * The box stays focusable while a save is in flight (read-only, not
+ * disabled), says when what is typed is not a window, and the line beside it
+ * and the saved note are live regions, so a screen reader hears both.
  */
 function CompactWindowField({ account }: { account: Account }) {
   const machine = useMachine();
@@ -121,8 +127,9 @@ function CompactWindowField({ account }: { account: Account }) {
   const [draft, setDraft] = useState<string | null>(null);
   const [savedNow, setSavedNow] = useState(false);
   const locked = compactWindowSetByBlock(account);
-  const text = draft ?? (saved === null ? "" : formatCompactWindow(saved));
+  const text = locked ? (saved === null ? "" : formatCompactWindow(saved)) : (draft ?? (saved === null ? "" : formatCompactWindow(saved)));
   const typed = parseCompactWindow(text);
+  const invalid = !locked && "issue" in typed;
   const id = `compact-window-${account.id}`;
 
   const save = useMutation({
@@ -150,10 +157,10 @@ function CompactWindowField({ account }: { account: Account }) {
     },
   });
 
-  // Nothing is sent for a box that says nothing new, or nothing usable: the
-  // line beside it says why.
+  // Nothing is sent for a box that says nothing new, or nothing usable (the
+  // line beside it says why), or while the last save is still on its way.
   const commit = () => {
-    if (draft === null || "issue" in typed) return;
+    if (draft === null || "issue" in typed || save.isPending) return;
     if (typed.tokens === saved) {
       setDraft(null);
       return;
@@ -163,7 +170,17 @@ function CompactWindowField({ account }: { account: Account }) {
 
   let hint: ReactNode;
   if (locked) {
-    hint = <SettingsNote>{t("set by {{name}} in this account's environment block; change it there", { name: AUTO_COMPACT_WINDOW_ENV })}</SettingsNote>;
+    hint =
+      saved === null ? (
+        <SettingsNote>{t("set by {{name}} in this account's environment block; change it there", { name: AUTO_COMPACT_WINDOW_ENV })}</SettingsNote>
+      ) : (
+        <SettingsNote>
+          {t("{{window}} is saved but not used: {{name}} in this account's environment block overrides it", {
+            window: formatCompactWindow(saved),
+            name: AUTO_COMPACT_WINDOW_ENV,
+          })}
+        </SettingsNote>
+      );
   } else if ("issue" in typed) {
     hint = (
       <SettingsNote tone="warn">
@@ -173,11 +190,15 @@ function CompactWindowField({ account }: { account: Account }) {
   } else if (typed.tokens === null) {
     hint = <SettingsNote>{t("empty: the CLI's own default")}</SettingsNote>;
   } else {
+    const onLarge = compactTriggerAt(typed.tokens).toLocaleString("en-US");
     hint = (
       <SettingsNote>
-        {t("compacts at about {{tokens}} tokens (an estimate: the CLI decides)", {
-          tokens: compactTriggerAt(typed.tokens).toLocaleString("en-US"),
-        })}
+        {typed.tokens > SMALL_CONTEXT_WINDOW
+          ? t("compacts at about {{tokens}} tokens on a 1M-context model, about {{small}} on a 200k one (an estimate: the CLI decides)", {
+              tokens: onLarge,
+              small: compactTriggerAt(SMALL_CONTEXT_WINDOW).toLocaleString("en-US"),
+            })
+          : t("compacts at about {{tokens}} tokens (an estimate: the CLI decides)", { tokens: onLarge })}
         {compactWindowCappedByBlock(account) && (
           <>
             {" · "}
@@ -187,6 +208,7 @@ function CompactWindowField({ account }: { account: Account }) {
       </SettingsNote>
     );
   }
+  const savedNote = savedNow && draft === null && !save.isError;
 
   return (
     <div data-compact-window={locked ? "block" : saved === null ? "default" : "set"} className="flex w-full flex-wrap items-center gap-x-2 gap-y-1">
@@ -199,8 +221,11 @@ function CompactWindowField({ account }: { account: Account }) {
       </label>
       <Input
         id={id}
-        value={locked ? "" : text}
-        disabled={locked || save.isPending}
+        value={text}
+        disabled={locked}
+        readOnly={save.isPending}
+        aria-busy={save.isPending || undefined}
+        aria-invalid={invalid || undefined}
         inputMode="text"
         autoComplete="off"
         spellCheck={false}
@@ -224,14 +249,27 @@ function CompactWindowField({ account }: { account: Account }) {
         }}
         className="w-28 font-mono disabled:cursor-not-allowed disabled:bg-raised disabled:text-faint"
       />
-      <span id={`${id}-hint`} className="min-w-0">
+      {locked && saved !== null && (
+        <Button
+          variant="ghost"
+          disabled={save.isPending}
+          onClick={() => save.mutate(null)}
+          title={t("clear the saved window")}
+          className="h-auto px-1.5 py-0.5 font-mono text-2xs"
+        >
+          {t("clear")}
+        </Button>
+      )}
+      <span id={`${id}-hint`} role="status" className="min-w-0">
         {save.isError ? <SettingsNote tone="danger">{save.error.message}</SettingsNote> : hint}
       </span>
-      {savedNow && draft === null && !save.isError && (
-        <SettingsNote tone="ok" className="w-full">
-          {t("saved: new sessions start with it; a running session restarts once, with its next message")}
-        </SettingsNote>
-      )}
+      <span role="status" className={savedNote ? "w-full" : "sr-only"}>
+        {savedNote && (
+          <SettingsNote tone="ok">
+            {t("saved: new sessions use it at once; a running session restarts with its next message to use it, one with background tasks once they finish")}
+          </SettingsNote>
+        )}
+      </span>
     </div>
   );
 }

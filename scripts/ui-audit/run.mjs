@@ -3019,13 +3019,51 @@ async function auditAccounts(theme, view, context) {
   }
   results.push({ mode: "accounts", theme, viewport: view.name, ...measured });
 
+  // The states typing brings, on the first account's row: a box that holds no
+  // window, a saved one, and a device too old for the setting.
+  const typedStates = {};
+  const box = page.locator("[data-fixture-root] [data-compact-window] input").first();
+  if (await box.count()) {
+    const row = page.locator("[data-fixture-root] [data-compact-window]").first().locator("xpath=..");
+    await box.fill("50k");
+    await page.waitForSelector('[data-fixture-root] [data-compact-window] [role=status] [data-signal="warn"]');
+    typedStates.warn = await box.evaluate((el) => ({
+      invalid: el.getAttribute("aria-invalid"),
+      hint: document.getElementById(el.getAttribute("aria-describedby") ?? "")?.textContent ?? "",
+    }));
+    await snap(row, { path: `${out}/accounts-warn-${theme}-${view.name}.png`, animations: "disabled" });
+    await box.press("Escape");
+    await box.fill("600k");
+    await box.press("Enter");
+    await page.waitForSelector('[data-fixture-root] [data-compact-window] [role=status] [data-signal="ok"]');
+    typedStates.saved = await row.locator('[role=status] [data-signal="ok"]').first().innerText();
+    await snap(row, { path: `${out}/accounts-saved-${theme}-${view.name}.png`, animations: "disabled" });
+    await page.goto(`${base}ui-audit/index.html?fixture=accounts&theme=${theme}&server=old`);
+    await page.evaluate(() => document.fonts.ready);
+    const oldBox = page.locator("[data-fixture-root] [data-compact-window] input").first();
+    await oldBox.waitFor();
+    await oldBox.fill("500k");
+    await oldBox.press("Enter");
+    await page.waitForSelector('[data-fixture-root] [data-compact-window] [role=status] [data-signal="failed"]');
+    typedStates.error = await page.locator('[data-fixture-root] [data-compact-window] [role=status] [data-signal="failed"]').first().innerText();
+    await snap(page.locator("[data-fixture-root] [data-compact-window]").first().locator("xpath=.."), {
+      path: `${out}/accounts-error-${theme}-${view.name}.png`,
+      animations: "disabled",
+    });
+  }
+  results.push({ mode: "accounts-typed", theme, viewport: view.name, ...typedStates });
+
   if (measured.overflow.doc > measured.overflow.win + 1) fail("accounts.overflow", measured.overflow, "no horizontal overflow");
   if (measured.invalidRadiusShadow.length) fail("accounts.radius-shadow", measured.invalidRadiusShadow.slice(0, 5), "V1/V2: square corners, no drop shadows");
   if (measured.invalidBorderW.length) fail("accounts.border-width", measured.invalidBorderW.slice(0, 5), "V3: 1px borders (2px only for signals)");
   if (measured.invalidColor.length) fail("accounts.color", measured.invalidColor.slice(0, 5), "V4/V5: non-gray colour only inside signal markers");
   const states = measured.fields.map((f) => f.state);
-  if (states.join(",") !== "default,set,block,set") fail("accounts.fields", states, "one auto-compact window field per Claude account: default, set, block, set");
-  const [plain, team, relay, gateway] = measured.fields;
+  if (states.join(",") !== "default,set,block,set,block") fail("accounts.fields", states, "one auto-compact window field per Claude account: default, set, block, set, block");
+  const [plain, team, relay, gateway, spare] = measured.fields;
+  if (spare && !(spare.disabled && spare.value === "500k" && /saved but not used/.test(spare.text))) fail("accounts.overridden", spare, "a window the block overrides is shown, as not in use");
+  if (typedStates.warn?.invalid !== "true" || !/from 100k to 1M tokens/.test(typedStates.warn?.hint ?? "")) fail("accounts.warn", typedStates.warn, "50k: aria-invalid and the range, in the line the box points at");
+  if (!/^saved: new sessions use it at once/.test(typedStates.saved ?? "")) fail("accounts.saved", typedStates.saved, "a live note says when the window takes effect");
+  if (!/too old for this setting/.test(typedStates.error ?? "")) fail("accounts.old-device", typedStates.error, "a device too old for the setting is said, not claimed saved");
   if (team && !/compacts at about 467,000 tokens/.test(team.text)) fail("accounts.estimate", team.text, "a 500k window says it compacts at about 467,000 tokens");
   if (relay && !(relay.disabled && /CLAUDE_CODE_AUTO_COMPACT_WINDOW/.test(relay.text))) fail("accounts.block-owned", relay, "greyed out, naming the block's variable");
   if (gateway && !/CLAUDE_CODE_MAX_CONTEXT_TOKENS/.test(gateway.text)) fail("accounts.capped", gateway.text, "says the declared context window caps it");

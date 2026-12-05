@@ -453,6 +453,9 @@ export function compactTriggerAt(window: number, maxOutputTokens = 20_000): numb
   return window - Math.min(maxOutputTokens, 20_000) - 13_000;
 }
 
+/** The context window of a model without the long-context option, which the estimate also names. */
+export const SMALL_CONTEXT_WINDOW = 200_000;
+
 /** Whether an account's sessions can be given an auto-compact window at all: a Claude account's. */
 export function compactWindowShown(account: Pick<Account, "provider">): boolean {
   return accountProvider(account) === "claude";

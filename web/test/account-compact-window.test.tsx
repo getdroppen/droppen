@@ -99,6 +99,7 @@ const SET = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
 const OWN = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
 const CAPPED = "dddddddd-dddd-4ddd-8ddd-dddddddddddd";
 const CODEX = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee";
+const OVERRIDDEN = "ffffffff-ffff-4fff-8fff-ffffffffffff";
 
 function account(id: string, label: string, extra: Record<string, unknown> = {}) {
   return {
@@ -116,6 +117,7 @@ const LIST = {
     account(SET, "team", { autoCompactWindow: 500_000 }),
     account(OWN, "relay", gateway(["CLAUDE_CODE_AUTO_COMPACT_WINDOW"])),
     account(CAPPED, "gateway", { ...gateway(["CLAUDE_CODE_MAX_CONTEXT_TOKENS"]), autoCompactWindow: 800_000 }),
+    account(OVERRIDDEN, "relay-saved", { ...gateway(["CLAUDE_CODE_AUTO_COMPACT_WINDOW"]), autoCompactWindow: 500_000 }),
     account(CODEX, "codex", { provider: "codex", kind: "env", rotation: false, envKeys: ["OPENAI_API_KEY"] }),
   ],
 };
@@ -123,9 +125,10 @@ const LIST = {
 /**
  * The device: the list above, and a PATCH answered with the account as the
  * server would store it — or, with `ignores`, as a server too old for the
- * setting answers: the account as it was.
+ * setting answers: the account as it was. `gate` holds a PATCH's answer back
+ * until it settles.
  */
-function device(sent: Sent[], ignores = false): Transport {
+function device(sent: Sent[], ignores = false, gate?: Promise<void>): Transport {
   return {
     fetch: async (request: Request) => {
       const url = new URL(request.url);
@@ -135,6 +138,7 @@ function device(sent: Sent[], ignores = false): Transport {
         const id = url.pathname.slice("/api/accounts/".length);
         const { autoCompactWindow: _old, ...was } = LIST.accounts.find((a) => a.id === id) as Record<string, unknown>;
         const window = (body as { autoCompactWindow?: number | null }).autoCompactWindow;
+        await gate;
         return Response.json(ignores || window === null ? was : { ...was, autoCompactWindow: window });
       }
       const answers: Record<string, unknown> = {
@@ -153,9 +157,9 @@ function device(sent: Sent[], ignores = false): Transport {
   };
 }
 
-async function mount(provider: "claude" | "codex", sent: Sent[], ignores = false) {
+async function mount(provider: "claude" | "codex", sent: Sent[], ignores = false, gate?: Promise<void>) {
   registry.setShell("local", LOCAL);
-  registry.openMachine(LOCAL, device(sent, ignores), {
+  registry.openMachine(LOCAL, device(sent, ignores, gate), {
     info: constantStore({ key: LOCAL, name: "studio", state: "online" as const, since: 0, canManage: true, live: "live" as const }),
     ensureLive: () => undefined,
     hold: () => () => undefined,
@@ -199,7 +203,7 @@ test("every Claude account row has the field: empty is the CLI's default, a wind
   const sent: Sent[] = [];
   const { root, errors } = await mount("claude", sent);
   t.after(() => root.unmount());
-  await until("the rows", () => all().filter((n) => n.hasAttribute("data-compact-window")).length === 4);
+  await until("the rows", () => all().filter((n) => n.hasAttribute("data-compact-window")).length === 5);
 
   assert.equal(field(PLAIN)?.getAttribute("data-compact-window"), "default");
   assert.equal(input(PLAIN)?.value, "");
@@ -208,7 +212,11 @@ test("every Claude account row has the field: empty is the CLI's default, a wind
 
   assert.equal(field(SET)?.getAttribute("data-compact-window"), "set");
   assert.equal(input(SET)?.value, "500k");
-  assert.match(hint(SET), /compacts at about 467,000 tokens \(an estimate: the CLI decides\)/);
+  assert.match(
+    hint(SET),
+    /compacts at about 467,000 tokens on a 1M-context model, about 167,000 on a 200k one \(an estimate: the CLI decides\)/,
+    "the estimate names the model window it assumes, and a smaller model's own",
+  );
 
   // The block sets the variable itself, so that is what the CLI reads.
   assert.equal(field(OWN)?.getAttribute("data-compact-window"), "block");
@@ -216,10 +224,22 @@ test("every Claude account row has the field: empty is the CLI's default, a wind
   assert.equal(input(OWN)?.value, "");
   assert.equal(input(OWN)?.placeholder, "env block");
   assert.match(hint(OWN), /set by CLAUDE_CODE_AUTO_COMPACT_WINDOW in this account's environment block; change it there/);
+  assert.equal(first((n) => n.nodeName === "BUTTON" && !!n.closest(`[data-compact-window]`)?.querySelector(`#compact-window-${OWN}`)), undefined, "nothing saved, nothing to clear");
+
+  // A window saved before the block took the variable over: shown, as not in use.
+  assert.equal(field(OVERRIDDEN)?.getAttribute("data-compact-window"), "block");
+  assert.equal(input(OVERRIDDEN)?.disabled, true);
+  assert.equal(input(OVERRIDDEN)?.value, "500k");
+  assert.match(hint(OVERRIDDEN), /500k is saved but not used: CLAUDE_CODE_AUTO_COMPACT_WINDOW in this account's environment block overrides it/);
 
   // A declared context window caps it: said, not worked out.
   assert.equal(input(CAPPED)?.value, "800k");
   assert.match(hint(CAPPED), /compacts at about 767,000 tokens .* · CLAUDE_CODE_MAX_CONTEXT_TOKENS in the environment block caps it when smaller/);
+  // The line beside the box, and the saved note, are live regions.
+  assert.equal(first((n) => n.id === `compact-window-${SET}-hint`)?.getAttribute("role"), "status");
+  assert.equal(field(SET)?.querySelectorAll("[role=status]").length, 2);
+  assert.equal(input(SET)?.getAttribute("aria-describedby"), `compact-window-${SET}-hint`);
+  assert.equal(input(SET)?.getAttribute("aria-invalid"), null);
   assert.deepEqual(patches(sent), [], "drawing the rows sends nothing");
   assert.deepEqual(errors, []);
 });
@@ -244,7 +264,11 @@ test("Enter saves the window in tokens, an empty box clears it, and the row says
   assert.deepEqual(patches(sent)[0], [`/api/accounts/${PLAIN}`, { autoCompactWindow: 500_000 }]);
   await until("the saved row", () => field(PLAIN)?.getAttribute("data-compact-window") === "set");
   assert.equal(input(PLAIN)?.value, "500k");
-  assert.match(field(PLAIN)?.textContent ?? "", /saved: new sessions start with it; a running session restarts once, with its next message/);
+  assert.match(
+    field(PLAIN)?.textContent ?? "",
+    /saved: new sessions use it at once; a running session restarts with its next message to use it, one with background tasks once they finish/,
+  );
+  assert.equal(first((n) => n.getAttribute("role") === "status" && /saved:/.test(n.textContent ?? "") && !!n.closest("[data-compact-window]")) !== undefined, true, "said in a live region");
 
   await type(SET, "");
   await until("the clear", () => patches(sent).length === 2);
@@ -267,6 +291,7 @@ test("a box that says nothing usable sends nothing and says why; Escape puts the
   await type(SET, "50k");
   assert.match(hint(SET), /from 100k to 1M tokens/);
   assert.equal(first((n) => n.id === `compact-window-${SET}-hint`)?.querySelector("[data-signal=warn]") !== null, true);
+  assert.equal(input(SET)?.getAttribute("aria-invalid"), "true", "the box says it holds no window");
   propsOf(input(SET)).onBlur!({});
   await type(SET, "lots");
   assert.match(hint(SET), /a number of tokens, such as 500k or 500000/);
@@ -276,6 +301,48 @@ test("a box that says nothing usable sends nothing and says why; Escape puts the
   await type(SET, "lots", "Escape");
   assert.equal(input(SET)?.value, "500k");
   assert.match(hint(SET), /compacts at about 467,000 tokens/);
+  assert.equal(input(SET)?.getAttribute("aria-invalid"), null);
+
+  // A window no larger than a 200k model's: the model does not matter.
+  propsOf(input(SET)).onChange!({ target: { value: "150k" } });
+  await flush();
+  assert.match(hint(SET), /^compacts at about 117,000 tokens \(an estimate: the CLI decides\)$/);
+});
+
+test("the box stays focusable while a save is on its way, and a second Enter sends nothing more", async (t) => {
+  const sent: Sent[] = [];
+  let open!: () => void;
+  const gate = new Promise<void>((resolve) => (open = resolve));
+  const { root } = await mount("claude", sent, false, gate);
+  t.after(() => root.unmount());
+  await until("the rows", () => !!input(PLAIN));
+  await type(PLAIN, "500k");
+  await until("the save to go out", () => patches(sent).length === 1);
+  assert.equal(input(PLAIN)?.disabled, false, "not disabled: focus would drop to the page");
+  assert.equal(input(PLAIN)?.readOnly, true);
+  assert.equal(input(PLAIN)?.getAttribute("aria-busy"), "true");
+  propsOf(input(PLAIN)).onKeyDown!({ key: "Enter", nativeEvent: { isComposing: false }, keyCode: 13, preventDefault() {} });
+  propsOf(input(PLAIN)).onBlur!({});
+  await flush(60);
+  assert.equal(patches(sent).length, 1, "one save in flight at a time");
+  open();
+  await until("the saved row", () => field(PLAIN)?.getAttribute("data-compact-window") === "set");
+  assert.equal(input(PLAIN)?.readOnly, false);
+});
+
+test("a window the env block overrides can be cleared from its row", async (t) => {
+  const sent: Sent[] = [];
+  const { root, errors } = await mount("claude", sent);
+  t.after(() => root.unmount());
+  await until("the rows", () => !!input(OVERRIDDEN));
+  const clear = first((n) => n.nodeName === "BUTTON" && n.textContent === "clear" && !!n.parentElement?.querySelector(`#compact-window-${OVERRIDDEN}`));
+  assert.ok(clear, "a clear button beside the greyed box");
+  propsOf(clear).onClick!({});
+  await until("the clear", () => patches(sent).length === 1);
+  assert.deepEqual(patches(sent)[0], [`/api/accounts/${OVERRIDDEN}`, { autoCompactWindow: null }]);
+  await until("the cleared row", () => input(OVERRIDDEN)?.value === "");
+  assert.match(hint(OVERRIDDEN), /set by CLAUDE_CODE_AUTO_COMPACT_WINDOW/);
+  assert.deepEqual(errors, []);
 });
 
 test("a device too old for the setting answers without it, and the row says so instead of claiming it saved", async (t) => {
@@ -300,8 +367,12 @@ test("every string the field shows is translated in all three languages", () => 
     "a number of tokens, such as 500k or 500000",
     "empty: the CLI's own default",
     "compacts at about {{tokens}} tokens (an estimate: the CLI decides)",
+    "compacts at about {{tokens}} tokens on a 1M-context model, about {{small}} on a 200k one (an estimate: the CLI decides)",
+    "{{window}} is saved but not used: {{name}} in this account's environment block overrides it",
+    "clear",
+    "clear the saved window",
     "{{name}} in the environment block caps it when smaller",
-    "saved: new sessions start with it; a running session restarts once, with its next message",
+    "saved: new sessions use it at once; a running session restarts with its next message to use it, one with background tasks once they finish",
     "Droppen on this device is too old for this setting; update it first",
   ];
   for (const [lang, table] of Object.entries({ "zh-CN": zhCN, "zh-TW": zhTW, ja }) as [string, Record<string, string>][]) {
