@@ -755,6 +755,7 @@ export const zhTW: Record<string, string> = {
   "{{window}} is saved but not used: {{name}} in this account's environment block overrides it": "已儲存 {{window}}，但不生效：這個帳號環境變數裡的 {{name}} 優先",
   "compacts at about {{tokens}} tokens on a 1M-context model, about {{small}} on a 200k one (an estimate: the CLI decides)": "1M 上下文的模型約在 {{tokens}} token 時自動壓縮，200k 的模型約在 {{small}}（估算，以 CLI 實際行為為準）",
   "clear the saved window": "清除已儲存的視窗",
+  "cleared: this account has no window of its own; {{name}} in its environment block still applies": "已清除：這個帳號不再有自己的視窗，環境變數裡的 {{name}} 照舊生效",
   "saved: new sessions use it at once; a running session restarts with its next message to use it, one with background tasks once they finish": "已儲存：新工作階段立即生效；已在執行的工作階段會在下一則訊息時重新啟動生效，有背景工作的工作階段等工作結束後生效",
   "Droppen on this device is too old for this setting; update it first": "這台裝置上的 Droppen 版本太舊，不支援這項設定；請先更新",
   "switched automatically from {{from}} to {{to}} · {{from}}: {{limit}}, {{until}}": "已自動從 {{from}} 切換到 {{to}} · {{from}} 的{{limit}}，{{until}}",

@@ -755,6 +755,7 @@ export const zhCN: Record<string, string> = {
   "{{window}} is saved but not used: {{name}} in this account's environment block overrides it": "已保存 {{window}}，但不生效：这个账号环境变量里的 {{name}} 优先",
   "compacts at about {{tokens}} tokens on a 1M-context model, about {{small}} on a 200k one (an estimate: the CLI decides)": "1M 上下文的模型约在 {{tokens}} token 时自动压缩，200k 的模型约在 {{small}}（估算，以 CLI 实际行为为准）",
   "clear the saved window": "清除已保存的窗口",
+  "cleared: this account has no window of its own; {{name}} in its environment block still applies": "已清除：这个账号不再有自己的窗口，环境变量里的 {{name}} 照旧生效",
   "saved: new sessions use it at once; a running session restarts with its next message to use it, one with background tasks once they finish": "已保存：新会话立即生效；已在运行的会话会在下一条消息时重启生效，有后台任务的会话等任务结束后生效",
   "Droppen on this device is too old for this setting; update it first": "这台设备上的 Droppen 版本太旧，不支持这项设置；请先更新",
   "switched automatically from {{from}} to {{to}} · {{from}}: {{limit}}, {{until}}": "已自动从 {{from}} 切换到 {{to}} · {{from}} 的{{limit}}，{{until}}",

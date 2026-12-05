@@ -3029,7 +3029,10 @@ async function auditAccounts(theme, view, context) {
     await page.waitForSelector('[data-fixture-root] [data-compact-window] [role=status] [data-signal="warn"]');
     typedStates.warn = await box.evaluate((el) => ({
       invalid: el.getAttribute("aria-invalid"),
-      hint: document.getElementById(el.getAttribute("aria-describedby") ?? "")?.textContent ?? "",
+      hint: (el.getAttribute("aria-describedby") ?? "")
+        .split(" ")
+        .map((id) => document.getElementById(id)?.textContent ?? "")
+        .join(" "),
     }));
     await snap(row, { path: `${out}/accounts-warn-${theme}-${view.name}.png`, animations: "disabled" });
     await box.press("Escape");
@@ -3038,6 +3041,18 @@ async function auditAccounts(theme, view, context) {
     await page.waitForSelector('[data-fixture-root] [data-compact-window] [role=status] [data-signal="ok"]');
     typedStates.saved = await row.locator('[role=status] [data-signal="ok"]').first().innerText();
     await snap(row, { path: `${out}/accounts-saved-${theme}-${view.name}.png`, animations: "disabled" });
+    // Clearing a window the block overrides: nothing a session does changes,
+    // and the note says so; focus stays on the row.
+    // The last block-owned row is the one with a saved window (Spare); its
+    // button goes once the clear lands, so the row is not found by it.
+    const overridden = page.locator('[data-fixture-root] [data-compact-window="block"]').last();
+    if (await overridden.locator("button").count()) {
+      await overridden.locator("button").click();
+      await overridden.locator('[role=status] [data-signal="ok"]').waitFor();
+      typedStates.cleared = await overridden.locator('[role=status] [data-signal="ok"]').innerText();
+      typedStates.clearedFocus = await page.evaluate(() => document.activeElement?.id ?? "");
+      await snap(overridden.locator("xpath=.."), { path: `${out}/accounts-cleared-${theme}-${view.name}.png`, animations: "disabled" });
+    }
     await page.goto(`${base}ui-audit/index.html?fixture=accounts&theme=${theme}&server=old`);
     await page.evaluate(() => document.fonts.ready);
     const oldBox = page.locator("[data-fixture-root] [data-compact-window] input").first();
@@ -3064,6 +3079,8 @@ async function auditAccounts(theme, view, context) {
   if (typedStates.warn?.invalid !== "true" || !/from 100k to 1M tokens/.test(typedStates.warn?.hint ?? "")) fail("accounts.warn", typedStates.warn, "50k: aria-invalid and the range, in the line the box points at");
   if (!/^saved: new sessions use it at once/.test(typedStates.saved ?? "")) fail("accounts.saved", typedStates.saved, "a live note says when the window takes effect");
   if (!/too old for this setting/.test(typedStates.error ?? "")) fail("accounts.old-device", typedStates.error, "a device too old for the setting is said, not claimed saved");
+  if (!/^cleared: .* still applies$/.test(typedStates.cleared ?? "")) fail("accounts.cleared", typedStates.cleared, "clearing an overridden window says the block still applies");
+  if (!/-hint$/.test(typedStates.clearedFocus ?? "")) fail("accounts.cleared-focus", typedStates.clearedFocus, "focus on the line beside the box after the clear button goes");
   if (team && !/compacts at about 467,000 tokens/.test(team.text)) fail("accounts.estimate", team.text, "a 500k window says it compacts at about 467,000 tokens");
   if (relay && !(relay.disabled && /CLAUDE_CODE_AUTO_COMPACT_WINDOW/.test(relay.text))) fail("accounts.block-owned", relay, "greyed out, naming the block's variable");
   if (gateway && !/CLAUDE_CODE_MAX_CONTEXT_TOKENS/.test(gateway.text)) fail("accounts.capped", gateway.text, "says the declared context window caps it");

@@ -189,7 +189,10 @@ async function mount(provider: "claude" | "codex", sent: Sent[], ignores = false
 
 const field = (id: string) => first((n) => n.hasAttribute("data-compact-window") && !!n.querySelector(`#compact-window-${id}`));
 const input = (id: string) => first((n) => n.id === `compact-window-${id}`) as HTMLInputElement | undefined;
-const hint = (id: string) => first((n) => n.id === `compact-window-${id}-hint`)?.textContent ?? "";
+/** The line beside the box, and the live region a warning or a failed save is said in. */
+const hint = (id: string) =>
+  (first((n) => n.id === `compact-window-${id}-hint`)?.textContent ?? "") + (first((n) => n.id === `compact-window-${id}-problem`)?.textContent ?? "");
+const live = (id: string) => [...(field(id)?.querySelectorAll("[role=status]") ?? [])].map((n) => n.textContent ?? "").join("|");
 const patches = (sent: Sent[]) => sent.filter((s) => s.method === "PATCH").map((s) => [s.path, s.body]);
 
 async function type(id: string, value: string, key: "Enter" | "Escape" = "Enter") {
@@ -235,10 +238,11 @@ test("every Claude account row has the field: empty is the CLI's default, a wind
   // A declared context window caps it: said, not worked out.
   assert.equal(input(CAPPED)?.value, "800k");
   assert.match(hint(CAPPED), /compacts at about 767,000 tokens .* · CLAUDE_CODE_MAX_CONTEXT_TOKENS in the environment block caps it when smaller/);
-  // The line beside the box, and the saved note, are live regions.
-  assert.equal(first((n) => n.id === `compact-window-${SET}-hint`)?.getAttribute("role"), "status");
-  assert.equal(field(SET)?.querySelectorAll("[role=status]").length, 2);
-  assert.equal(input(SET)?.getAttribute("aria-describedby"), `compact-window-${SET}-hint`);
+  // The estimate is read with the box, not announced: it changes with every key.
+  assert.equal(first((n) => n.id === `compact-window-${SET}-hint`)?.getAttribute("role"), null);
+  assert.equal(field(SET)?.querySelectorAll("[role=status]").length, 2, "a warning or failure, and the saved note");
+  assert.equal(live(SET), "|", "both empty while nothing is wrong or saved");
+  assert.equal(input(SET)?.getAttribute("aria-describedby"), `compact-window-${SET}-hint compact-window-${SET}-problem`);
   assert.equal(input(SET)?.getAttribute("aria-invalid"), null);
   assert.deepEqual(patches(sent), [], "drawing the rows sends nothing");
   assert.deepEqual(errors, []);
@@ -268,7 +272,7 @@ test("Enter saves the window in tokens, an empty box clears it, and the row says
     field(PLAIN)?.textContent ?? "",
     /saved: new sessions use it at once; a running session restarts with its next message to use it, one with background tasks once they finish/,
   );
-  assert.equal(first((n) => n.getAttribute("role") === "status" && /saved:/.test(n.textContent ?? "") && !!n.closest("[data-compact-window]")) !== undefined, true, "said in a live region");
+  assert.match(live(PLAIN), /saved: new sessions use it at once/, "said in a live region");
 
   await type(SET, "");
   await until("the clear", () => patches(sent).length === 2);
@@ -288,9 +292,16 @@ test("a box that says nothing usable sends nothing and says why; Escape puts the
   t.after(() => root.unmount());
   await until("the rows", () => !!input(SET));
 
+  // Typing toward a window says nothing until what is typed changes from a
+  // window to not one: the warning is in the live region, the estimate never.
+  propsOf(input(SET)).onChange!({ target: { value: "600k" } });
+  await flush();
+  assert.match(hint(SET), /compacts at about 567,000 tokens/);
+  assert.equal(live(SET), "|", "a changing estimate is not announced");
   await type(SET, "50k");
   assert.match(hint(SET), /from 100k to 1M tokens/);
-  assert.equal(first((n) => n.id === `compact-window-${SET}-hint`)?.querySelector("[data-signal=warn]") !== null, true);
+  assert.match(live(SET), /^from 100k to 1M tokens\|$/, "the warning is announced");
+  assert.equal(first((n) => n.id === `compact-window-${SET}-problem`)?.querySelector("[data-signal=warn]") !== null, true);
   assert.equal(input(SET)?.getAttribute("aria-invalid"), "true", "the box says it holds no window");
   propsOf(input(SET)).onBlur!({});
   await type(SET, "lots");
@@ -342,7 +353,31 @@ test("a window the env block overrides can be cleared from its row", async (t) =
   assert.deepEqual(patches(sent)[0], [`/api/accounts/${OVERRIDDEN}`, { autoCompactWindow: null }]);
   await until("the cleared row", () => input(OVERRIDDEN)?.value === "");
   assert.match(hint(OVERRIDDEN), /set by CLAUDE_CODE_AUTO_COMPACT_WINDOW/);
+  // Nothing a session does changes: the block's value applied before and still does.
+  assert.match(live(OVERRIDDEN), /cleared: this account has no window of its own; CLAUDE_CODE_AUTO_COMPACT_WINDOW in its environment block still applies/);
+  assert.doesNotMatch(live(OVERRIDDEN), /saved:/);
+  // The button went with the window; focus is on what applies now, not the page.
+  await until("focus on the line beside the box", () => container.ownerDocument.activeElement?.id === `compact-window-${OVERRIDDEN}-hint`);
   assert.deepEqual(errors, []);
+});
+
+test("the clear button stays focusable while its save is on its way, and a second press sends nothing", async (t) => {
+  const sent: Sent[] = [];
+  let open!: () => void;
+  const gate = new Promise<void>((resolve) => (open = resolve));
+  const { root } = await mount("claude", sent, false, gate);
+  t.after(() => root.unmount());
+  await until("the rows", () => !!input(OVERRIDDEN));
+  const clear = () => first((n) => n.nodeName === "BUTTON" && n.textContent === "clear" && !!n.parentElement?.querySelector(`#compact-window-${OVERRIDDEN}`)) as HTMLButtonElement | undefined;
+  propsOf(clear()).onClick!({});
+  await until("the clear to go out", () => patches(sent).length === 1);
+  assert.equal(clear()?.disabled, false, "not disabled: focus would drop to the page");
+  assert.equal(clear()?.getAttribute("aria-disabled"), "true");
+  propsOf(clear()).onClick!({});
+  await flush(60);
+  assert.equal(patches(sent).length, 1, "one clear in flight at a time");
+  open();
+  await until("the cleared row", () => input(OVERRIDDEN)?.value === "");
 });
 
 test("a device too old for the setting answers without it, and the row says so instead of claiming it saved", async (t) => {
@@ -371,6 +406,7 @@ test("every string the field shows is translated in all three languages", () => 
     "{{window}} is saved but not used: {{name}} in this account's environment block overrides it",
     "clear",
     "clear the saved window",
+    "cleared: this account has no window of its own; {{name}} in its environment block still applies",
     "{{name}} in the environment block caps it when smaller",
     "saved: new sessions use it at once; a running session restarts with its next message to use it, one with background tasks once they finish",
     "Droppen on this device is too old for this setting; update it first",

@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { CheckIcon, CircleNotchIcon, PencilSimpleIcon, PlusIcon, ArrowsClockwiseIcon, TrashIcon } from "@phosphor-icons/react";
-import { useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import type { components } from "@/api/schema";
 import { Badge } from "@/components/ui/badge";
@@ -114,8 +114,11 @@ function AccountLabel({ account }: { account: Account }) {
  * caps the setting, which is said rather than worked out here.
  *
  * The box stays focusable while a save is in flight (read-only, not
- * disabled), says when what is typed is not a window, and the line beside it
- * and the saved note are live regions, so a screen reader hears both.
+ * disabled) and says when what is typed is not a window. Only what a screen
+ * reader should hear is in a live region: a warning, a failed save, the
+ * saved note. The estimate changes with every key and is read with the box
+ * instead (`aria-describedby`). Clearing an overridden window leaves focus
+ * on the line that says what still applies.
  */
 function CompactWindowField({ account }: { account: Account }) {
   const machine = useMachine();
@@ -125,7 +128,11 @@ function CompactWindowField({ account }: { account: Account }) {
   const saved = account.autoCompactWindow ?? null;
   // What is being typed; `null` is the box showing what is saved.
   const [draft, setDraft] = useState<string | null>(null);
-  const [savedNow, setSavedNow] = useState(false);
+  // What the last save did, for the note after it: a window saved (or a
+  // cleared one, which the CLI's default then replaces), or a window cleared
+  // that the block was overriding anyway, which changes nothing a session does.
+  const [savedNow, setSavedNow] = useState<"saved" | "cleared-overridden" | null>(null);
+  const hintRef = useRef<HTMLSpanElement>(null);
   const locked = compactWindowSetByBlock(account);
   const text = locked ? (saved === null ? "" : formatCompactWindow(saved)) : (draft ?? (saved === null ? "" : formatCompactWindow(saved)));
   const typed = parseCompactWindow(text);
@@ -146,9 +153,9 @@ function CompactWindowField({ account }: { account: Account }) {
       }
       return res.data;
     },
-    onSuccess: (updated) => {
+    onSuccess: (updated, autoCompactWindow) => {
       setDraft(null);
-      setSavedNow(true);
+      setSavedNow(locked && autoCompactWindow === null ? "cleared-overridden" : "saved");
       if (updated) {
         queryClient.setQueryData<AccountList>(accountsKey(machine), (list) => (list ? withAccount(list, updated) : list));
       } else {
@@ -156,6 +163,12 @@ function CompactWindowField({ account }: { account: Account }) {
       }
     },
   });
+
+  // The clear button goes once its window does: focus goes to the line that
+  // says what applies now, rather than to the page.
+  useEffect(() => {
+    if (savedNow === "cleared-overridden") hintRef.current?.focus();
+  }, [savedNow]);
 
   // Nothing is sent for a box that says nothing new, or nothing usable (the
   // line beside it says why), or while the last save is still on its way.
@@ -168,7 +181,7 @@ function CompactWindowField({ account }: { account: Account }) {
     save.mutate(typed.tokens);
   };
 
-  let hint: ReactNode;
+  let hint: ReactNode = null;
   if (locked) {
     hint =
       saved === null ? (
@@ -182,11 +195,7 @@ function CompactWindowField({ account }: { account: Account }) {
         </SettingsNote>
       );
   } else if ("issue" in typed) {
-    hint = (
-      <SettingsNote tone="warn">
-        {typed.issue === "range" ? t("from 100k to 1M tokens") : t("a number of tokens, such as 500k or 500000")}
-      </SettingsNote>
-    );
+    // Said in the live region below instead.
   } else if (typed.tokens === null) {
     hint = <SettingsNote>{t("empty: the CLI's own default")}</SettingsNote>;
   } else {
@@ -208,7 +217,14 @@ function CompactWindowField({ account }: { account: Account }) {
       </SettingsNote>
     );
   }
-  const savedNote = savedNow && draft === null && !save.isError;
+  const problem = save.isError ? (
+    <SettingsNote tone="danger">{save.error.message}</SettingsNote>
+  ) : invalid && "issue" in typed ? (
+    <SettingsNote tone="warn">
+      {typed.issue === "range" ? t("from 100k to 1M tokens") : t("a number of tokens, such as 500k or 500000")}
+    </SettingsNote>
+  ) : null;
+  const savedNote = savedNow !== null && draft === null && !save.isError;
 
   return (
     <div data-compact-window={locked ? "block" : saved === null ? "default" : "set"} className="flex w-full flex-wrap items-center gap-x-2 gap-y-1">
@@ -230,10 +246,10 @@ function CompactWindowField({ account }: { account: Account }) {
         autoComplete="off"
         spellCheck={false}
         placeholder={locked ? t("env block") : t("CLI default")}
-        aria-describedby={`${id}-hint`}
+        aria-describedby={`${id}-hint ${id}-problem`}
         onChange={(e) => {
           setDraft(e.target.value);
-          setSavedNow(false);
+          setSavedNow(null);
           save.reset();
         }}
         onBlur={commit}
@@ -252,21 +268,28 @@ function CompactWindowField({ account }: { account: Account }) {
       {locked && saved !== null && (
         <Button
           variant="ghost"
-          disabled={save.isPending}
-          onClick={() => save.mutate(null)}
+          aria-disabled={save.isPending || undefined}
+          onClick={() => {
+            if (!save.isPending) save.mutate(null);
+          }}
           title={t("clear the saved window")}
           className="h-auto px-1.5 py-0.5 font-mono text-2xs"
         >
           {t("clear")}
         </Button>
       )}
-      <span id={`${id}-hint`} role="status" className="min-w-0">
-        {save.isError ? <SettingsNote tone="danger">{save.error.message}</SettingsNote> : hint}
+      <span id={`${id}-hint`} ref={hintRef} tabIndex={-1} className="min-w-0">
+        {!problem && hint}
+      </span>
+      <span id={`${id}-problem`} role="status" className={problem ? "min-w-0" : "sr-only"}>
+        {problem}
       </span>
       <span role="status" className={savedNote ? "w-full" : "sr-only"}>
         {savedNote && (
           <SettingsNote tone="ok">
-            {t("saved: new sessions use it at once; a running session restarts with its next message to use it, one with background tasks once they finish")}
+            {savedNow === "cleared-overridden"
+              ? t("cleared: this account has no window of its own; {{name}} in its environment block still applies", { name: AUTO_COMPACT_WINDOW_ENV })
+              : t("saved: new sessions use it at once; a running session restarts with its next message to use it, one with background tasks once they finish")}
           </SettingsNote>
         )}
       </span>
