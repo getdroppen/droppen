@@ -14,7 +14,7 @@ use droppen_accounts::store::{AccountError, AccountLaunch, AccountProvider};
 use droppen_instance::identity::ServerId;
 use droppen_instance::instance::InstanceDirs;
 use droppen_instance::paths::Paths;
-use droppen_base::process_env::{redact_secrets, Env};
+use droppen_base::process_env::{redact_values_and_secrets, Env};
 use droppen_base::procs;
 use droppen_sessions::{Injection, InjectionRunState, SessionRef, Source};
 use droppen_base::time::iso8601;
@@ -458,7 +458,14 @@ impl RunHost {
     /// which catches a credential this server never stored — the user's own
     /// login out of `~/.claude`, a key somebody pasted into a prompt.
     pub fn redact(&self, text: &str) -> String {
-        redact_secrets(&self.accounts.redact_known_secrets(text))
+        if text.is_empty() {
+            return String::new();
+        }
+        let mut secrets = self.accounts.known_secrets();
+        if let Some(extra) = self.extra_secrets.get() {
+            secrets.extend(extra.secrets());
+        }
+        redact_values_and_secrets(text, secrets.iter().map(String::as_str))
     }
 
     /// Write a limit a driver saw into this instance's limit log.
@@ -682,6 +689,11 @@ pub struct RunHost {
     /// picked could not be run. Set once, at startup; empty in tests that build
     /// no app.
     pub picks: std::sync::OnceLock<Arc<dyn PermissionPicks>>,
+    /// Additional stored credential values (such as instance-scoped extra MCP
+    /// server headers and env vars) to strip via exact-value redaction in
+    /// [`RunHost::redact`]. Set once, at startup; empty in tests that build no
+    /// drive.
+    extra_secrets: std::sync::OnceLock<Arc<dyn ExtraSecrets>>,
     /// The idempotency claims and receipts of messages a client named, in
     /// this instance's database. The drivers report into it by queue id; see
     /// [`receipts`].
@@ -734,6 +746,15 @@ pub struct InjectionRegistry {
     /// path, and for the process an automatic rotation moves a session to,
     /// which a driver builds by itself.
     pub decoration: Arc<dyn SpawnDecoration>,
+}
+
+/// Additional stored secret values (outside [`droppen_accounts::store::AccountsStore`])
+/// to strip from child output, errors, and stderr via exact-value redaction
+/// ([`RunHost::redact`]). The store sits above the provider base, so the drive
+/// implements this port and hands it in ([`RunHost::attach_extra_secrets`]).
+pub trait ExtraSecrets: Send + Sync {
+    /// Exact secret values currently stored for this instance.
+    fn secrets(&self) -> Vec<String>;
 }
 
 /// The per-session feeds as the drivers see them: the open views of a session
@@ -956,6 +977,7 @@ impl RunHost {
             listeners: std::sync::OnceLock::new(),
             alerts: std::sync::OnceLock::new(),
             picks: std::sync::OnceLock::new(),
+            extra_secrets: std::sync::OnceLock::new(),
             drafts: drafts::Drafts::default(),
             notices: Mutex::new(HashMap::new()),
             retire_semaphore: Arc::new(tokio::sync::Semaphore::new(idle_exit::IDLE_RETIRE_CONCURRENCY)),
@@ -984,6 +1006,13 @@ impl RunHost {
     /// ignored.
     pub fn attach_picks(&self, picks: Arc<dyn PermissionPicks>) {
         let _ = self.picks.set(picks);
+    }
+
+    /// Give [`RunHost::redact`] an additional exact-value secret source
+    /// ([`ExtraSecrets`]). Called once when the drive is assembled; a second
+    /// call is ignored.
+    pub fn attach_extra_secrets(&self, source: Arc<dyn ExtraSecrets>) {
+        let _ = self.extra_secrets.set(source);
     }
 
     /// Shared semaphore capping simultaneous graceful idle retirements across
@@ -2062,5 +2091,32 @@ mod tests {
         assert!(unmanaged.exists(), "unmanaged files must survive");
         assert!(respawned_json.exists(), "file created after snapshot must survive");
         assert!(respawned_tmp.exists(), "in-flight tmp created after snapshot must survive");
+    }
+
+    #[test]
+    fn extra_secrets_are_redacted_alongside_accounts_and_patterns() {
+        struct StaticSecrets(Vec<String>);
+        impl ExtraSecrets for StaticSecrets {
+            fn secrets(&self) -> Vec<String> {
+                self.0.clone()
+            }
+        }
+
+        let home = tempfile::tempdir().expect("tempdir");
+        let registry = testing::injection_registry(home.path());
+        registry.host.attach_extra_secrets(Arc::new(StaticSecrets(vec![
+            "Bearer example-mcp-aaaaaaaa".to_string(),
+            "example-env-bbbbbbbb".to_string(),
+        ])));
+
+        let raw = "401 for Bearer example-mcp-aaaaaaaa (bare: example-mcp-aaaaaaaa) and env example-env-bbbbbbbb plus sk-ant-cccccccccccc";
+        let redacted = registry.host.redact(raw);
+        assert!(!redacted.contains("example-mcp-aaaaaaaa"), "{redacted}");
+        assert!(!redacted.contains("example-env-bbbbbbbb"), "{redacted}");
+        assert!(!redacted.contains("cccccccccccc"), "{redacted}");
+        assert_eq!(
+            redacted,
+            "401 for [redacted] (bare: [redacted]) and env [redacted] plus sk-ant-\u{2026}[redacted]"
+        );
     }
 }

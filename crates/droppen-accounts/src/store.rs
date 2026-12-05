@@ -1188,8 +1188,14 @@ impl AccountsStore {
         // alone — a variable *name* is not a secret, and blanking it would make
         // the complaint unreadable. The longest-first rule lives with the
         // helper, so this layer and the probe's cannot drift.
-        let secrets: Vec<String> = self.snapshot().accounts.iter().flat_map(StoredAccount::secrets).cloned().collect();
+        let secrets = self.known_secrets();
         droppen_base::process_env::redact_values(text, secrets.iter().map(String::as_str))
+    }
+
+    /// Every secret value currently stored across all accounts, for exact-value
+    /// redaction alongside other secret stores.
+    pub fn known_secrets(&self) -> Vec<String> {
+        self.snapshot().accounts.iter().flat_map(StoredAccount::secrets).cloned().collect()
     }
 
     /// The one place a stored secret is read for a spawn.

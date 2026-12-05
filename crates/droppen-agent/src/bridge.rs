@@ -317,6 +317,14 @@ pub const ROUTES: &[(&str, &str, RouteClass)] = {
         // what the program wrote to stderr.
         ("POST", "/api/acp/agents/{id}/check", Posture),
         ("GET", "/api/acp/agents/{id}/check", Posture),
+        // Instance-scoped extra MCP servers for ACP sessions: reading names and
+        // non-error status is `Use`; adding, changing, removing, and checking
+        // (including reading redacted check errors) is `Posture`.
+        ("GET", "/api/mcp-servers", Use),
+        ("PUT", "/api/mcp-servers/{id}", Posture),
+        ("DELETE", "/api/mcp-servers/{id}", Posture),
+        ("POST", "/api/mcp-servers/{id}/check", Posture),
+        ("GET", "/api/mcp-servers/{id}/check", Posture),
         ("GET", "/api/fs/list", Use),
         ("GET", "/api/fs/read", Use),
         ("GET", "/api/fs/download", Use),

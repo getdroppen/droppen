@@ -66,6 +66,7 @@ use rusqlite::Connection;
 
 mod audit;
 mod kv;
+mod mcp;
 mod migrations;
 
 pub use audit::{AgentAuditEntry, NewAgentAudit, AGENT_AUDIT_KEEP_FOR_MS, AGENT_AUDIT_MAX_ROWS, AGENT_META};

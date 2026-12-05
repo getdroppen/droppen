@@ -410,6 +410,47 @@ pub fn signal_group(pid: u32, signal: libc::c_int) {
     }
 }
 
+/// Kill process group `pid` at once (`SIGKILL`), for a caller that cannot wait:
+/// a guard dropped with what it guards.
+pub fn kill_group(pid: u32) {
+    signal_group(pid, libc::SIGKILL);
+}
+
+/// Whether any process in process group `pid` is still alive (`kill(-pid, 0)`).
+pub fn group_alive(pid: u32) -> bool {
+    let group = pid as libc::pid_t;
+    if group <= 1 {
+        return false;
+    }
+    // SAFETY: signal 0 checks whether any member of process group `pid` exists.
+    let rc = unsafe { libc::kill(-group, 0) };
+    if rc == 0 {
+        return true;
+    }
+    std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+}
+
+/// Stop a whole process group and wait for it: `SIGTERM`, up to `grace` for
+/// every member to go, then `SIGKILL`.
+///
+/// For a short-lived helper spawned into a group of its own, whose wrapper
+/// (`sh -c`, `npx`, `uvx`) may have started children that outlive it. Unlike
+/// [`terminate_group`] the caller waits, so nothing of the group is left
+/// running once this returns.
+pub async fn stop_group(pid: u32, grace: Duration) {
+    if !group_alive(pid) {
+        return;
+    }
+    signal_group(pid, libc::SIGTERM);
+    let deadline = tokio::time::Instant::now() + grace;
+    while group_alive(pid) && tokio::time::Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    if group_alive(pid) {
+        signal_group(pid, libc::SIGKILL);
+    }
+}
+
 /// Ask a process group to stop, and insist if it does not.
 ///
 /// `code-server` handles `SIGTERM` and takes a moment over it — it has a
