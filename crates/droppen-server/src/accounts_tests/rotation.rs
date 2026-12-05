@@ -37,6 +37,7 @@ fn public(provider: AccountProvider, kind: AccountKind, rotation: bool) -> Accou
         env_keys: Optional(None),
         rest: Vec::new(),
         rotation,
+        auto_compact_window: Optional(None),
     }
 }
 

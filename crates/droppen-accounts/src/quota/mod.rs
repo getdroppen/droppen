@@ -895,6 +895,7 @@ mod tests {
             env_keys: Optional(None),
             rest: Vec::new(),
             rotation: kind == AccountKind::OauthToken,
+            auto_compact_window: Optional(None),
         }
     }
 
