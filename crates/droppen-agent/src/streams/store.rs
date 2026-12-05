@@ -444,7 +444,9 @@ impl Store {
     /// A checkpoint the hub acknowledged: the stream stands at `next_seq`/`link`
     /// (unchanged for a compaction, new for a rebase), its cursor is
     /// `cursor`, and its manifest names `pages`. For the index, `rows` replace
-    /// the acknowledged rows.
+    /// the acknowledged rows. An append written ahead stays when the stream
+    /// stands where it did (a compaction: the append carries on from there,
+    /// as sealed), and goes when it moved (a rebase).
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn commit_checkpoint(
         &self,
@@ -467,9 +469,13 @@ impl Store {
                 }
             }
             tx.execute(
+                "UPDATE streams SET pending = NULL, pending_next = NULL, pending_link = NULL, pending_cursor = NULL, pending_diff = NULL
+                 WHERE stream = ?1 AND (next_seq != ?2 OR link != ?3)",
+                params![&stream.0[..], next_seq as i64, &link[..]],
+            )?;
+            tx.execute(
                 "UPDATE streams SET epoch = ?2, next_seq = ?3, link = ?4, cursor = ?5, pages = ?6, manifest_upto = ?3, tail_records = 0, tail_bytes = 0,
-                     tail_since_ms = NULL, state_bytes = ?7, checkpoint_ms = ?8, pending = NULL, pending_next = NULL, pending_link = NULL, pending_cursor = NULL,
-                     pending_diff = NULL, updated_ms = ?8
+                     tail_since_ms = NULL, state_bytes = ?7, checkpoint_ms = ?8, updated_ms = ?8
                  WHERE stream = ?1",
                 params![&stream.0[..], epoch, next_seq as i64, &link[..], cursor, pages, state_bytes, now as i64],
             )?;

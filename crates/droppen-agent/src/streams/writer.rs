@@ -460,14 +460,16 @@ impl Writer {
     }
 
     /// A `stream_refused` for request `ch`: the stream it was for (its
-    /// written-ahead append stays, to be re-sent after the back-off).
-    pub(crate) fn on_refused(&mut self, ch: u32) -> Option<StreamId> {
+    /// written-ahead append stays, to be re-sent after the back-off), and
+    /// whether the request was that append.
+    pub(crate) fn on_refused(&mut self, ch: u32) -> Option<(StreamId, bool)> {
         let what = self.inflight.remove(&ch)?;
-        let stream = match what {
-            InFlight::Append { stream } | InFlight::Checkpoint { stream, .. } | InFlight::Resign { stream } => stream,
+        let (stream, append) = match what {
+            InFlight::Append { stream } => (stream, true),
+            InFlight::Checkpoint { stream, .. } | InFlight::Resign { stream } => (stream, false),
         };
         self.busy.remove(&stream);
-        Some(stream)
+        Some((stream, append))
     }
 }
 
@@ -838,6 +840,84 @@ mod tests {
         );
         exchange(&mut w, &mut hub, frames);
         assert_eq!(hub.read(stream), vec![b"a b".to_vec(), b"c".to_vec()]);
+    }
+
+    /// An append the hub refused (`quota`) stays written ahead through a
+    /// compaction — which leaves the stream's position and link as they
+    /// were, so the append still follows on — and goes after it as it was:
+    /// the records the manifest covers are not sent again. A rebase moves
+    /// the stream, and the append goes.
+    #[test]
+    fn an_append_held_back_outlives_a_compaction_and_goes_after_it_unchanged() {
+        let dir = tempfile::tempdir().unwrap();
+        let stream = record::stream_id(&MK, "claude", "held").unwrap();
+        let mut hub = FakeHub::default();
+        let mut w = writer(dir.path());
+        let row = w.store.create(&stream, Kind::Session, "claude", "held", 0, None, 1);
+        let f = w.append(&row, &[step("one", "c1"), step("two", "c2")]).unwrap().unwrap();
+        exchange(&mut w, &mut hub, vec![f]);
+        let row = w.store.get(&stream).unwrap();
+        let Some(Frame::Append { ch, records: refused, .. }) = w.append(&row, &[step("three", "c3")]).unwrap() else {
+            panic!("an append")
+        };
+        assert_eq!(w.on_refused(ch), Some((stream, true)));
+        assert!(!w.busy(&stream));
+
+        let row = w.store.get(&stream).unwrap();
+        let plan = Plan {
+            fmt: record::FMT_FEED_V1,
+            pages: vec![PageSpec::body(b"one two".to_vec())],
+            upto: row.next_seq,
+            fresh_link: false,
+            cursor: row.cursor.clone(),
+            state_bytes: 7,
+            rows: None,
+        };
+        let frames = w.checkpoint(&row, plan, 5).unwrap();
+        assert_eq!(exchange(&mut w, &mut hub, frames), vec![Answer::Committed { stream, checkpoint: true }]);
+        let row = w.store.get(&stream).unwrap();
+        assert_eq!(
+            (row.next_seq, row.manifest_upto, row.tail_records, row.cursor.as_str()),
+            (2, Some(2), 0, "c2"),
+            "the records the hub held are covered"
+        );
+        let pending = row.pending.as_ref().expect("still written ahead");
+        assert_eq!((pending.expect_seq, &pending.records), (2, &refused), "the very bytes refused");
+
+        let again = w.resend(&row).unwrap();
+        assert!(matches!(&again, Frame::Append { expect_seq: 2, records, .. } if *records == refused));
+        assert_eq!(
+            exchange(&mut w, &mut hub, vec![again]),
+            vec![Answer::Committed { stream, checkpoint: false }]
+        );
+        let row = w.store.get(&stream).unwrap();
+        assert_eq!(
+            (row.next_seq, row.cursor.as_str(), row.tail_records, row.pending.is_none()),
+            (3, "c3", 1, true)
+        );
+        assert_eq!(hub.records[&stream].iter().map(|r| r.seq).collect::<Vec<_>>(), [0, 1, 2], "each record sent once");
+        assert_eq!(hub.read(stream), vec![b"one two".to_vec(), b"three".to_vec()]);
+
+        // Held back again, then a rebase: the stream moved, the append goes.
+        let Some(Frame::Append { ch, .. }) = w.append(&row, &[step("four", "c4")]).unwrap() else {
+            panic!("an append")
+        };
+        w.on_refused(ch);
+        let row = w.store.get(&stream).unwrap();
+        let plan = Plan {
+            fmt: record::FMT_FEED_V1,
+            pages: vec![PageSpec::body(b"one two three four".to_vec())],
+            upto: row.next_seq + 1,
+            fresh_link: true,
+            cursor: "c4".into(),
+            state_bytes: 18,
+            rows: None,
+        };
+        let frames = w.checkpoint(&row, plan, 6).unwrap();
+        exchange(&mut w, &mut hub, frames);
+        let row = w.store.get(&stream).unwrap();
+        assert_eq!((row.next_seq, row.pending.is_none()), (4, true), "a rebase drops it");
+        assert_eq!(hub.read(stream), vec![b"one two three four".to_vec()]);
     }
 
     #[test]
