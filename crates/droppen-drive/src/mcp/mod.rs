@@ -94,7 +94,11 @@ pub struct McpServers {
     /// Last successfully loaded secret set so transient DB read/parse errors
     /// never silently disable exact-value redaction.
     last_known_secrets: Mutex<Vec<String>>,
+    /// For the loopback proxy's requests to servers away from this computer:
+    /// the user's proxy, like [`McpServers::http_for`]'s.
     proxy_http: reqwest::Client,
+    /// For its requests to a server on this computer: no proxy.
+    proxy_http_local: reqwest::Client,
     /// One semaphore of [`MAX_PROXY_CONCURRENCY`] permits per server id.
     proxy_slots: Mutex<HashMap<String, Arc<Semaphore>>>,
 }
@@ -144,12 +148,19 @@ impl McpServers {
             .connect_timeout(PROXY_CONNECT_TIMEOUT)
             .build()
             .expect("HTTP client for MCP proxy");
+        let proxy_http_local = reqwest::Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .connect_timeout(PROXY_CONNECT_TIMEOUT)
+            .build()
+            .expect("HTTP client for MCP proxy on this computer");
         Self {
             paths,
             http,
             http_local,
             last_known_secrets: Mutex::new(initial),
             proxy_http,
+            proxy_http_local,
             proxy_slots: Mutex::new(HashMap::new()),
         }
     }
@@ -203,10 +214,16 @@ impl McpServers {
         }
     }
 
-    /// Outbound HTTP client used by `/api/mcp-proxy/{id}` (redirects disabled,
-    /// bounded connect timeout, no global total timeout so SSE streams work).
-    pub(crate) fn proxy_http(&self) -> &reqwest::Client {
-        &self.proxy_http
+    /// The HTTP client `/api/mcp-proxy/{id}` reaches the server at `url` by
+    /// (redirects disabled, bounded connect timeout, no global total timeout
+    /// so SSE streams work): one with no proxy for a server on this computer
+    /// ([`is_loopback_url`]), else the user's.
+    pub(crate) fn proxy_http_for(&self, url: &str) -> &reqwest::Client {
+        if is_loopback_url(url) {
+            &self.proxy_http_local
+        } else {
+            &self.proxy_http
+        }
     }
 
     /// Revoke every `rhm1` token of `(source, session_id)` issued until now,
