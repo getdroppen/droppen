@@ -1997,6 +1997,61 @@ mod tests {
         tokio::time::timeout(Duration::from_secs(10), bridge).await.expect("ends").expect("joins").expect("bridge ok");
     }
 
+    /// r11: a `401` for anything but an expired token (an invalid or a
+    /// revoked one, or one Droppen gave no code for) renews nothing and is
+    /// not made again: it says what it says, with its own code.
+    #[tokio::test]
+    async fn a_refusal_that_is_not_an_expired_token_renews_nothing() {
+        let renewals = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let refusal: Arc<Mutex<String>> = Arc::default();
+        let stub = Router::new()
+            .route(
+                "/api/mcp-proxy/example-memory/token",
+                any({
+                    let renewals = Arc::clone(&renewals);
+                    move || {
+                        renewals.fetch_add(1, Ordering::SeqCst);
+                        let token = proxy_token(0, 3_600_000);
+                        async move { answer(StatusCode::OK, json!({ "token": token }).to_string()) }
+                    }
+                }),
+            )
+            .route(
+                "/api/mcp-proxy/example-memory",
+                any({
+                    let (calls, refusal) = (Arc::clone(&calls), Arc::clone(&refusal));
+                    move || {
+                        calls.fetch_add(1, Ordering::SeqCst);
+                        let body = refusal.lock().unwrap().clone();
+                        async move { answer(StatusCode::UNAUTHORIZED, body) }
+                    }
+                }),
+            );
+        let addr = spawn(stub).await;
+        let mut config = config_for(addr, &proxy_token(0, 3_600_000));
+        config.clock = not_yet;
+        let (tx, out, bridge) = start_bridge(config);
+        let cases = [
+            (json!({ "error": "mcp_proxy_token_invalid" }).to_string(), -32005, "(mcp_proxy_token_invalid)"),
+            (json!({ "error": "mcp_proxy_token_revoked" }).to_string(), -32005, "(mcp_proxy_token_revoked)"),
+            (String::new(), -32001, "authentication or access failed (HTTP 401)"),
+        ];
+        for (n, (body, code, says)) in cases.into_iter().enumerate() {
+            *refusal.lock().unwrap() = body;
+            let id = i64::try_from(n).expect("id") + 1;
+            tx.send(Ok(line(&format!(r#"{{"jsonrpc":"2.0","id":{id},"method":"tools/list"}}"#)))).await.expect("send");
+            let refused = answer_to(&out, id).await;
+            assert_eq!(refused["error"]["code"], code, "{refused}");
+            let message = refused["error"]["message"].as_str().unwrap_or("");
+            assert!(message.contains(says) && !message.contains("expired"), "{message}");
+            assert_eq!(calls.load(Ordering::SeqCst), n + 1, "call {id} made once");
+        }
+        assert_eq!(renewals.load(Ordering::SeqCst), 0, "nothing renewed");
+        drop(tx);
+        tokio::time::timeout(Duration::from_secs(10), bridge).await.expect("ends").expect("joins").expect("bridge ok");
+    }
+
     static FAKE_NOW: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
     fn fake_clock() -> u64 {
