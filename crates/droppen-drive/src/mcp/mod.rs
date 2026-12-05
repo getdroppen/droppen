@@ -66,17 +66,20 @@ pub struct McpServers {
 }
 
 /// Whether `url` names this computer by its host as written: an IPv4 address
-/// in `127.0.0.0/8`, `::1` (or a loopback IPv4 address mapped into IPv6),
-/// `localhost`, or a name under it. A name is not looked up: what it would
-/// resolve to when used could differ from what it resolved to here.
+/// in `127.0.0.0/8`, `::1`, the unspecified `0.0.0.0` or `::` (a connection
+/// to which lands on this computer, and which a server such as uvicorn says
+/// it listens on, so a user may well copy it), either IPv4 one mapped into
+/// IPv6, `localhost`, or a name under it. A name is not looked up: what it
+/// would resolve to when used could differ from what it resolved to here.
 pub(crate) fn is_loopback_url(url: &str) -> bool {
     let Ok(url) = reqwest::Url::parse(url) else { return false };
     let Some(host) = url.host_str() else { return false };
     let host = host.trim_start_matches('[').trim_end_matches(']');
     if let Ok(ip) = host.parse::<std::net::IpAddr>() {
+        let here = |ip: std::net::Ipv4Addr| ip.is_loopback() || ip.is_unspecified();
         return match ip {
-            std::net::IpAddr::V4(ip) => ip.is_loopback(),
-            std::net::IpAddr::V6(ip) => ip.is_loopback() || ip.to_ipv4_mapped().is_some_and(|ip| ip.is_loopback()),
+            std::net::IpAddr::V4(ip) => here(ip),
+            std::net::IpAddr::V6(ip) => ip.is_loopback() || ip.is_unspecified() || ip.to_ipv4_mapped().is_some_and(here),
         };
     }
     let name = host.trim_end_matches('.').to_ascii_lowercase();
@@ -217,6 +220,39 @@ pub(crate) mod behind_a_proxy {
     /// The test's part in the process of its own is over.
     pub(crate) fn done() {
         std::fs::write(std::env::var_os(DONE).expect("behind the proxy"), "").expect("done");
+    }
+
+    /// An HTTP MCP server on this computer, at `127.0.0.1`, that a check
+    /// finds ready: its URL.
+    pub(crate) async fn example_server() -> String {
+        use gotcha::axum::http::StatusCode;
+        use gotcha::axum::response::IntoResponse;
+        use gotcha::axum::routing::post;
+        use gotcha::axum::{Json, Router};
+        use serde_json::{json, Value};
+
+        let app = Router::new().route(
+            "/mcp",
+            post(|Json(body): Json<Value>| async move {
+                match body["method"].as_str().unwrap_or("") {
+                    "initialize" => Json(json!({
+                        "jsonrpc": "2.0",
+                        "id": body["id"],
+                        "result": {"protocolVersion": "2025-03-26", "serverInfo": {"name": "example-memory"}, "capabilities": {"tools": {}}}
+                    }))
+                    .into_response(),
+                    "notifications/initialized" => StatusCode::ACCEPTED.into_response(),
+                    "tools/list" => Json(json!({"jsonrpc": "2.0", "id": body["id"], "result": {"tools": []}})).into_response(),
+                    _ => StatusCode::BAD_REQUEST.into_response(),
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let url = format!("http://{}/mcp", listener.local_addr().expect("addr"));
+        tokio::spawn(async move {
+            let _ = gotcha::axum::serve(listener, app).await;
+        });
+        url
     }
 }
 

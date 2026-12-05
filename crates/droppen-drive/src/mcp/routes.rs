@@ -745,4 +745,48 @@ mod tests {
         assert_eq!(cloud_put.args.0, None, "a PUT over the cloud bridge must not echo raw args");
         assert_eq!(cloud_put.args_count.0, Some(2));
     }
+
+    /// #785 r6: the check route checks a server on this computer by the
+    /// client with no proxy, though the environment names one, as its client
+    /// would not reach it and would hand the proxy its credentials.
+    #[tokio::test]
+    async fn the_check_route_reaches_a_server_on_this_computer_without_the_proxy() {
+        use crate::mcp::behind_a_proxy;
+        use crate::mcp::store::McpHeaderInput;
+        if let Some(seen) = behind_a_proxy::rerun("mcp::routes::tests::the_check_route_reaches_a_server_on_this_computer_without_the_proxy") {
+            assert!(
+                seen.iter().all(|request| !request.contains("127.0.0.1") && !request.contains("eeeeeeee")),
+                "nothing for this computer reached the proxy: {seen:?}"
+            );
+            return;
+        }
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (_paths, drive) = crate::fake::drive(dir.path());
+        let state = McpState { drive: drive.clone() };
+        let primary = McpCaller {
+            identity: Some(AuthIdentity {
+                username: "ada".into(),
+                token_sha256: Some("tok".into()),
+            }),
+            has_scoped_grant: false,
+            has_plugin_caller: false,
+            has_scoped_bearer: false,
+        };
+        let body = McpServerUpdate {
+            transport: Some(McpTransport::Http).into(),
+            url: Some(behind_a_proxy::example_server().await).into(),
+            headers: Some(vec![McpHeaderInput {
+                name: "Authorization".into(),
+                value: "Bearer example-route-eeeeeeee".into(),
+            }])
+            .into(),
+            ..Default::default()
+        };
+        put_mcp_server(State(state.clone()), primary.clone(), ApiPath("example-memory".into()), ApiJson(body))
+            .await
+            .expect("stored");
+        let checked = check_mcp_server(State(state), primary, ApiPath("example-memory".into())).await.expect("checked").0;
+        assert_eq!(checked.state, McpServerCheckState::Ready, "{checked:?}");
+        behind_a_proxy::done();
+    }
 }

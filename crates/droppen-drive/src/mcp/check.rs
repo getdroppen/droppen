@@ -1608,6 +1608,9 @@ done
             "http://api.localhost/mcp",
             "http://localhost./mcp",
             "http://user:pass@127.0.0.1/mcp",
+            "http://0.0.0.0:8000/mcp",
+            "http://[::]:8000/mcp",
+            "http://[::ffff:0.0.0.0]/mcp",
         ] {
             assert!(here(url), "{url}");
         }
@@ -1616,6 +1619,8 @@ done
             "http://128.0.0.1/mcp",
             "http://[::2]/mcp",
             "http://localhost.example.test/mcp",
+            "http://evillocalhost/mcp",
+            "http://0.0.0.1/mcp",
             "http://10.0.0.1/mcp",
             "not a url",
             "",
@@ -1633,33 +1638,17 @@ done
         use crate::mcp::behind_a_proxy;
         if let Some(seen) = behind_a_proxy::rerun("mcp::check::tests::a_check_of_a_server_on_this_computer_takes_no_proxy") {
             assert!(
-                seen.iter().all(|request| !request.contains("127.0.0.1") && !request.contains("localhost") && !request.contains("cccccccc")),
+                seen.iter().all(|request| ["127.0.0.1", "localhost", "0.0.0.0", "cccccccc"].iter().all(|here| !request.contains(here))),
                 "nothing for this computer reached the proxy: {seen:?}"
             );
             assert!(seen.iter().any(|request| request.contains("example.test")), "a server away from it went through it: {seen:?}");
             return;
         }
-        let app = Router::new().route(
-            "/mcp",
-            post(|Json(body): Json<Value>| async move {
-                match body["method"].as_str().unwrap_or("") {
-                    "initialize" => Json(json!({
-                        "jsonrpc": "2.0",
-                        "id": body["id"],
-                        "result": {"protocolVersion": "2025-03-26", "serverInfo": {"name": "example-memory"}, "capabilities": {"tools": {}}}
-                    }))
-                    .into_response(),
-                    "notifications/initialized" => StatusCode::ACCEPTED.into_response(),
-                    "tools/list" => Json(json!({"jsonrpc": "2.0", "id": body["id"], "result": {"tools": []}})).into_response(),
-                    _ => StatusCode::BAD_REQUEST.into_response(),
-                }
-            }),
-        );
-        let (url, _upstream) = spawn_router(app).await;
+        let url = behind_a_proxy::example_server().await;
         let home = tempfile::tempdir().expect("tempdir");
         let paths = droppen_instance::paths::Paths::for_instance(home.path().to_path_buf(), "default");
         let mcp = crate::mcp::McpServers::new(Arc::new(paths));
-        for here in [url.clone(), url.replace("127.0.0.1", "localhost")] {
+        for here in [url.clone(), url.replace("127.0.0.1", "localhost"), url.replace("127.0.0.1", "0.0.0.0")] {
             let server = http_server(here.clone(), vec![("Authorization", "Bearer example-check-cccccccc")]);
             let res = check_server(mcp.http_for(&server.url), &server, |t| t.to_string()).await;
             assert_eq!(res.state, McpServerCheckState::Ready, "{here}: {res:?}");
