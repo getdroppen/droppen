@@ -671,6 +671,7 @@ impl Sync {
                             // now; the next round sends the delta again after it.
                             tracing::info!(stream = %short(&stream), "the hub asks for a checkpoint first");
                             self.writer.store.drop_pending(&stream);
+                            self.seen_sig.remove(&stream);
                             self.compact_now.insert(stream);
                             return;
                         }
@@ -1172,7 +1173,8 @@ impl Sync {
             };
             let stream = row.stream;
             self.names.insert(stream, (summary.source().to_string(), summary.id().to_string()));
-            if !self.ready(&row) {
+            // One to checkpoint first (the hub asked) appends after it.
+            if !self.ready(&row) || self.compact_now.contains(&stream) {
                 continue;
             }
             let Some(sig) = summary.signature().await else {
@@ -1440,7 +1442,9 @@ impl Sync {
                 self.checkpoint(row, plan)?;
             } else {
                 let steps = session_steps(&*transcript, start, start, len, chain, sig);
-                self.append(row, &steps);
+                if !self.append(row, &steps) {
+                    return Ok(());
+                }
             }
             self.seen_sig.insert(row.stream, sig.to_string());
             return Ok(());
@@ -1454,7 +1458,12 @@ impl Sync {
                     return self.rebuild_session(row, &*transcript, sig, row.next_seq, true);
                 }
                 let steps = session_steps(&*transcript, cursor.start, from, len, chain, sig);
-                self.append(row, &steps);
+                if !self.append(row, &steps) {
+                    // More than one `APPEND` holds: the rest goes at the next
+                    // round after this one's `ACK`, though the transcript has
+                    // not changed since — not only once it does.
+                    return Ok(());
+                }
             }
             Delta::From(_) | Delta::Rebuild => {
                 tracing::info!(stream = %short(&row.stream), "a transcript changed under its copy; rebuilding it");
@@ -1465,16 +1474,25 @@ impl Sync {
         Ok(())
     }
 
-    fn append(&mut self, row: &Row, steps: &[Step]) {
+    /// Send what of `steps` fits one `APPEND` ([`Writer::append`]):
+    /// `false` when some are left for a later round. Nothing sent (a
+    /// request in flight, an error) is `true`: that waits for a change.
+    fn append(&mut self, row: &Row, steps: &[Step]) -> bool {
         match self.writer.append(row, steps) {
             Ok(Some(frame)) => {
+                let mut all = true;
                 if let Frame::Append { records, .. } = &frame {
                     self.budget.spend(records.iter().map(|r| r.ct.len()).sum());
+                    all = records.len() >= steps.len();
                 }
                 self.send(frame);
+                all
             }
-            Ok(None) => {}
-            Err(error) => tracing::warn!(stream = %short(&row.stream), %error, "cannot seal an append"),
+            Ok(None) => true,
+            Err(error) => {
+                tracing::warn!(stream = %short(&row.stream), %error, "cannot seal an append");
+                true
+            }
         }
     }
 

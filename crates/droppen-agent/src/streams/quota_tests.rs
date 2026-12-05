@@ -147,6 +147,8 @@ struct Hub {
     refuse_pages: bool,
     /// Every checkpoint refused with this code.
     checkpoint_refusal: Option<&'static str>,
+    /// The next append refused with this code (once).
+    append_refusal: Option<&'static str>,
 }
 
 fn ack(ch: u32, stream: StreamId, head: u64) -> Event {
@@ -186,6 +188,9 @@ impl Hub {
                     } else {
                         Event::Frame(Frame::Conflict { ch, stream, head: tail.next })
                     });
+                }
+                if let Some(code) = self.append_refusal.take() {
+                    return Some(refused(ch, &stream, code));
                 }
                 if held + encoded.iter().map(Vec::len).sum::<usize>() > self.cap {
                     return Some(refused(ch, &stream, "quota"));
@@ -279,6 +284,7 @@ impl Rig {
                 pages: HashSet::new(),
                 refuse_pages: false,
                 checkpoint_refusal: None,
+                append_refusal: None,
             },
             source,
             out,
@@ -293,6 +299,27 @@ impl Rig {
 
     fn session(&self) -> Row {
         self.sync.writer.store.get(&self.stream()).unwrap()
+    }
+
+    /// How many of the transcript's items the copy holds, of how many.
+    fn copied(&self) -> (usize, usize) {
+        let end = super::content::SessionCursor::parse(&self.session().cursor).map_or(0, |c| c.end);
+        (end, self.source.items.lock().unwrap().len())
+    }
+
+    /// Rounds until the copy holds the whole transcript (at most `max`),
+    /// an append at most each round; how many it took.
+    async fn catch_up(&mut self, max: usize) -> usize {
+        let s = self.stream();
+        for rounds in 0..=max {
+            let (end, len) = self.copied();
+            if end == len {
+                return rounds;
+            }
+            let sent = self.round().await;
+            assert!(appends(&sent, s).len() <= 1, "an append at a time");
+        }
+        panic!("not caught up after {max} rounds: {:?}", self.copied());
     }
 
     /// The frames sent, each answered by the hub and the answer fed back,
@@ -546,4 +573,50 @@ async fn a_checkpoint_refused_for_quota_backs_off_as_before() {
     for _ in 0..3 {
         assert_eq!(writes(&r.round().await, s), 0);
     }
+}
+
+/// What piled up behind a held append is more than one `APPEND` holds: once
+/// there is room it goes an `APPEND` a round, after each one's `ACK`, though
+/// the transcript does not change again — and then nothing more is sent.
+#[tokio::test]
+async fn a_backlog_bigger_than_one_append_goes_round_after_round_without_a_change() {
+    let (mut r, refused) = Rig::refused(3).await;
+    let s = r.stream();
+    r.source.grow_by(24, 8_000);
+    assert_eq!(checkpoints(&r.round().await, s), [2]);
+    r.hub.trim();
+    r.hub.cap = usize::MAX;
+    r.wait_over();
+    assert_eq!(appends(&r.round().await, s), [refused]);
+    let rounds = r.catch_up(20).await;
+    assert!(rounds >= 3, "more than one append's worth: {rounds} rounds");
+    for _ in 0..3 {
+        assert_eq!(writes(&r.round().await, s), 0, "and then nothing more");
+    }
+}
+
+/// An append refused with `compact` goes, and the stream is checkpointed
+/// first — the session appends nothing before the checkpoint — and then
+/// the delta goes again, though the transcript did not change since.
+#[tokio::test]
+async fn an_append_refused_for_compact_goes_again_after_the_checkpoint() {
+    let mut r = Rig::new(3).await;
+    let s = r.stream();
+    r.round().await;
+    r.source.grow_by(24, 8_000);
+    r.hub.append_refusal = Some("compact");
+    let sent = r.round().await;
+    assert_eq!(appends(&sent, s).len(), 1);
+    assert!(r.session().pending.is_none(), "the refused append went");
+    let sent = r.round().await;
+    assert_eq!((appends(&sent, s).len(), checkpoints(&sent, s)), (0, vec![1]), "the checkpoint first");
+    r.catch_up(20).await;
+    // And when the refused append held the whole delta.
+    r.source.grow(2);
+    r.hub.append_refusal = Some("compact");
+    let sent = r.round().await;
+    assert_eq!(appends(&sent, s).len(), 1);
+    let at = r.session().next_seq;
+    assert_eq!(checkpoints(&r.round().await, s), [at]);
+    assert_eq!(r.catch_up(2).await, 1, "the delta again, once");
 }
