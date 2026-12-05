@@ -760,7 +760,9 @@ mod tests {
     }
 
     fn make_http_client() -> reqwest::Client {
+        // The tests' upstreams are on this computer: no proxy.
         reqwest::Client::builder()
+            .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
             .connect_timeout(PROXY_CONNECT_TIMEOUT)
             .build()
