@@ -64,6 +64,21 @@ impl AgentsCredential for NoAgents {
     }
 }
 
+struct NoMcpProxy;
+impl droppen_auth::McpProxyCredential for NoMcpProxy {
+    fn is_mcp_proxy_request(&self, _: &gotcha::axum::http::Method, _: &str) -> bool {
+        false
+    }
+    fn caller<'a>(
+        &'a self,
+        _: &'a Paths,
+        _: &'a str,
+        _: &'a gotcha::axum::http::HeaderMap,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<droppen_http::identity::McpProxyGrant, droppen_http::identity::McpProxyRefusal>> + Send + 'a>> {
+        Box::pin(std::future::ready(Err(droppen_http::identity::McpProxyRefusal::Invalid)))
+    }
+}
+
 #[derive(Clone)]
 struct MockSession {
     source: Source,
@@ -681,7 +696,7 @@ fn build_harness() -> (tempfile::TempDir, DriveState, Arc<Mutex<HarnessConfig>>)
     let dir = tempfile::tempdir().expect("tempdir");
     let paths = Arc::new(Paths::new(dir.path().to_path_buf()));
     let instance = InstanceDirs::new(&paths.data_dir(), DEFAULT_INSTANCE).expect("instance");
-    let auth = Auth::new(&paths, &instance, &AuthSettings::default(), false, Arc::new(NoNotify), Arc::new(NoAgents));
+    let auth = Auth::new(&paths, &instance, &AuthSettings::default(), false, Arc::new(NoNotify), Arc::new(NoAgents), Arc::new(NoMcpProxy));
     let cfg = Arc::new(Mutex::new(HarnessConfig::default()));
     let mut sources = TranscriptSources::default();
     for source in [Source::Claude, Source::Codex, Source::Acp] {

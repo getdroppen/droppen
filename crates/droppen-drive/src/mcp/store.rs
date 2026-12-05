@@ -14,8 +14,8 @@ use serde::{Deserialize, Serialize};
 
 use droppen_base::env_block::{parse_env_block, EnvVar};
 use droppen_base::process_env::{
-    AGENTS_CONFIG_ENV, AGENTS_TOKEN_ENV, AGENTS_URL_ENV, DESKTOP_APP_ENV, NOTIFY_TOKEN_ENV, NOTIFY_URL_ENV,
-    SHELL_READ_ENV,
+    AGENTS_CONFIG_ENV, AGENTS_TOKEN_ENV, AGENTS_URL_ENV, DESKTOP_APP_ENV, MCP_TOKEN_ENV, MCP_URL_ENV,
+    NOTIFY_TOKEN_ENV, NOTIFY_URL_ENV, SHELL_READ_ENV,
 };
 use droppen_base::time::iso8601;
 use droppen_http::openapi_ext::{double_option, Optional};
@@ -91,6 +91,8 @@ const DENIED_MCP_ENV_KEYS: &[&str] = &[
     AGENTS_URL_ENV,
     AGENTS_TOKEN_ENV,
     AGENTS_CONFIG_ENV,
+    MCP_URL_ENV,
+    MCP_TOKEN_ENV,
     droppen_base::program::RUN_AS_ENV,
 ];
 
@@ -290,6 +292,10 @@ pub struct McpServer {
     pub timeout_secs: Option<u32>,
     /// Last connectivity check result for the current configuration.
     pub last_check: Option<McpServerCheck>,
+    /// Random value fixed when the row is created; an `rhm1` token carries
+    /// the one it was minted against, so a server deleted and created again
+    /// under the same id refuses the tokens of the old one.
+    pub generation: String,
     /// ISO-8601 creation timestamp.
     pub created_at: String,
     /// ISO-8601 last-update timestamp.
@@ -598,6 +604,8 @@ struct Stored {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     last_check: Option<McpServerCheck>,
     #[serde(default)]
+    generation: String,
+    #[serde(default)]
     created_at: String,
     #[serde(default)]
     updated_at: String,
@@ -650,6 +658,7 @@ impl Stored {
             env: self.env,
             timeout_secs: self.timeout_secs,
             last_check: self.last_check,
+            generation: self.generation,
             created_at: self.created_at,
             updated_at: self.updated_at,
         })
@@ -666,6 +675,11 @@ impl Stored {
             timeout_secs: self.timeout_secs,
         }
     }
+}
+
+/// A fresh row generation ([`McpServer::generation`]).
+fn new_generation() -> String {
+    uuid::Uuid::new_v4().simple().to_string()
 }
 
 /// Whether `id` is a valid slug (`[a-z0-9][a-z0-9-]{0,63}`).
@@ -1064,6 +1078,7 @@ impl McpServerStore {
                     env: Vec::new(),
                     timeout_secs: None,
                     last_check: None,
+                    generation: new_generation(),
                     created_at: now.clone(),
                     updated_at: now.clone(),
                 }
@@ -1171,6 +1186,9 @@ impl McpServerStore {
         }
         if next.created_at.is_empty() {
             next.created_at = now.clone();
+        }
+        if next.generation.is_empty() {
+            next.generation = new_generation();
         }
         next.updated_at = now;
 
@@ -1456,6 +1474,23 @@ mod tests {
     }
 
     #[test]
+    fn a_server_created_again_under_its_id_gets_a_new_generation() {
+        let home = tempfile::tempdir().expect("tempdir");
+        let store = store_at(home.path(), "default");
+        let (first, _) = store.upsert("example-memory", &http_create("https://mcp.example.test/mcp", vec![])).expect("create");
+        assert!(!first.generation.is_empty());
+        let (patched, _) = store
+            .upsert("example-memory", &McpServerUpdate { enabled: Some(false).into(), ..Default::default() })
+            .expect("patch");
+        assert_eq!(patched.generation, first.generation, "an update keeps the generation");
+        store.remove("example-memory").expect("remove");
+        let (again, created) = store.upsert("example-memory", &http_create("https://mcp.example.test/mcp", vec![])).expect("recreate");
+        assert!(created);
+        assert_ne!(again.generation, first.generation, "a new row, a new generation");
+        assert!(!serde_json::to_string(&again.info()).expect("encode").contains(&again.generation), "not part of the API");
+    }
+
+    #[test]
     fn instances_stay_completely_isolated() {
         let home = tempfile::tempdir().expect("tempdir");
         let default_store = store_at(home.path(), "default");
@@ -1685,6 +1720,7 @@ mod tests {
             }],
             timeout_secs: None,
             last_check: None,
+            generation: String::new(),
             created_at: String::new(),
             updated_at: String::new(),
         };

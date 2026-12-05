@@ -9,7 +9,7 @@
 //! diagnostics are ever written there.
 
 use std::collections::HashMap;
-use std::io::{BufRead, Read, Write};
+use std::io::{Read, Write};
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -19,6 +19,8 @@ use tokio::sync::mpsc;
 
 use droppen_base::process_env::{AGENTS_CONFIG_ENV, AGENTS_TOKEN_ENV, AGENTS_URL_ENV};
 use droppen_http::openapi_ext::double_option;
+
+use crate::mcp_io::{read_bounded_line, StdinLine};
 
 use super::routes::{
     AGENTS_ACCOUNTS_PATH, AGENTS_LIST_PATH, AGENTS_PENDING_PATH, AGENTS_PERMISSIONS_ANSWER_PATH,
@@ -34,13 +36,6 @@ const DEFAULT_PROTOCOL_VERSION: &str = "2025-03-26";
 const MAX_LINE_BYTES: usize = 1024 * 1024;
 /// Maximum bytes accepted for a `DROPPEN_AGENTS_CONFIG` JSON file (64 KiB).
 const MAX_CONFIG_BYTES: u64 = 64 * 1024;
-
-#[derive(Debug, PartialEq, Eq)]
-enum StdinLine {
-    Line(String),
-    TooLong,
-    InvalidUtf8,
-}
 
 fn deserialize_present_id<'de, D>(deserializer: D) -> Result<Option<Value>, D::Error>
 where
@@ -323,61 +318,6 @@ struct StatusReceiptsArgs {
     enabled: bool,
 }
 
-/// Read one `\n`-terminated line up to `limit` bytes. Oversized lines are
-/// drained cleanly through `\n` (or EOF) without further allocation so the next
-/// frame starts at a clean boundary.
-fn read_bounded_line<R: BufRead>(reader: &mut R, limit: usize) -> std::io::Result<Option<StdinLine>> {
-    let mut buf = Vec::new();
-    let mut too_long = false;
-    loop {
-        let available = match reader.fill_buf() {
-            Ok(available) => available,
-            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
-            Err(error) => return Err(error),
-        };
-        if available.is_empty() {
-            if too_long {
-                return Ok(Some(StdinLine::TooLong));
-            }
-            if buf.is_empty() {
-                return Ok(None);
-            }
-            return Ok(Some(match String::from_utf8(buf) {
-                Ok(line) => StdinLine::Line(line),
-                Err(_) => StdinLine::InvalidUtf8,
-            }));
-        }
-        if let Some(newline_pos) = available.iter().position(|&b| b == b'\n') {
-            let take = newline_pos + 1;
-            if !too_long {
-                if buf.len() + take > limit {
-                    too_long = true;
-                    buf.clear();
-                } else {
-                    buf.extend_from_slice(&available[..take]);
-                }
-            }
-            reader.consume(take);
-            if too_long {
-                return Ok(Some(StdinLine::TooLong));
-            }
-            return Ok(Some(match String::from_utf8(buf) {
-                Ok(line) => StdinLine::Line(line),
-                Err(_) => StdinLine::InvalidUtf8,
-            }));
-        }
-        let len = available.len();
-        if !too_long {
-            if buf.len() + len > limit {
-                too_long = true;
-                buf.clear();
-            } else {
-                buf.extend_from_slice(available);
-            }
-        }
-        reader.consume(len);
-    }
-}
 
 fn write_response<W: Write>(writer: &mut W, response: &RpcResponse) -> Result<(), String> {
     let encoded = serde_json::to_string(response).map_err(|error| format!("encode failed: {error}"))?;
@@ -1373,47 +1313,6 @@ mod tests {
         assert_eq!(lines[0]["error"]["code"], -32700);
         assert_eq!(lines[1]["id"], 2);
         assert!(lines[1]["result"].is_object());
-    }
-
-    #[test]
-    fn read_bounded_line_retries_eintr() {
-        struct InterruptOnceReader<'a> {
-            interrupted: bool,
-            data: &'a [u8],
-            pos: usize,
-        }
-        impl std::io::Read for InterruptOnceReader<'_> {
-            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-                let rem = &self.data[self.pos..];
-                let n = rem.len().min(buf.len());
-                buf[..n].copy_from_slice(&rem[..n]);
-                self.pos += n;
-                Ok(n)
-            }
-        }
-        impl BufRead for InterruptOnceReader<'_> {
-            fn fill_buf(&mut self) -> std::io::Result<&[u8]> {
-                if !self.interrupted {
-                    self.interrupted = true;
-                    return Err(std::io::Error::new(std::io::ErrorKind::Interrupted, "EINTR"));
-                }
-                Ok(&self.data[self.pos..])
-            }
-            fn consume(&mut self, amt: usize) {
-                self.pos = (self.pos + amt).min(self.data.len());
-            }
-        }
-
-        let mut reader = InterruptOnceReader {
-            interrupted: false,
-            data: b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}\n",
-            pos: 0,
-        };
-        let line = read_bounded_line(&mut reader, 1024).expect("should retry EINTR");
-        assert_eq!(
-            line,
-            Some(StdinLine::Line("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}\n".to_string()))
-        );
     }
 
     #[tokio::test]

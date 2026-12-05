@@ -99,8 +99,8 @@ export const OUTBOUND = [
   { file: "crates/droppen-drive/src/chats/mod.rs", clients: 1, why: "the chat provider the user configured" },
   {
     file: "crates/droppen-drive/src/mcp/mod.rs",
-    clients: 1,
-    why: "the connectivity checks of the extra MCP servers away from this computer, to the URLs the user configured (one on this computer takes no proxy)",
+    clients: 2,
+    why: "the extra MCP servers the user configured away from this computer, at their URLs: the connectivity checks, and the loopback proxy's requests to them (one on this computer takes no proxy)",
   },
   { file: "crates/droppen-plugins/src/routes.rs", clients: 1, why: "a plugin's fetch, to the address it names" },
   { file: "crates/droppen-devkit/examples/rottest.rs", clients: 1, why: "an opt-in, by-hand run against a real hub, never run by CI" },

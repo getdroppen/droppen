@@ -39,13 +39,14 @@ use droppen_base::time::now_ms;
 use droppen_http::bridge::PluginCaller;
 use droppen_http::error::{ApiError, Hinted};
 use droppen_http::extract::{ApiJson, ApiPath};
-use droppen_http::identity::{AgentsGrant, AuthIdentity, NotifyGrant};
+use droppen_http::identity::{AgentsGrant, AuthIdentity, McpProxyGrant, NotifyGrant};
 use droppen_http::SendResult;
 use droppen_instance::db::NewAgentAudit;
 
 use crate::Drive;
 
 use super::check::check_server;
+use super::redact::Redactor;
 use super::store::{
     sanitize_url_for_log, McpServer, McpServerCheck, McpServerCheckState, McpServerInfo, McpServerList,
     McpServerUpdate, McpTransport, StoreError,
@@ -74,8 +75,9 @@ impl<S: Send + Sync> FromRequestParts<S> for McpCaller {
 
     async fn from_request_parts(parts: &mut Parts, _state: &S) -> Result<Self, Self::Rejection> {
         let identity = parts.extensions.get::<AuthIdentity>().cloned();
-        let has_scoped_grant =
-            parts.extensions.get::<AgentsGrant>().is_some() || parts.extensions.get::<NotifyGrant>().is_some();
+        let has_scoped_grant = parts.extensions.get::<AgentsGrant>().is_some()
+            || parts.extensions.get::<NotifyGrant>().is_some()
+            || parts.extensions.get::<McpProxyGrant>().is_some();
         let has_plugin_caller = parts.extensions.get::<PluginCaller>().is_some();
         let has_scoped_bearer = parts
             .headers
@@ -429,21 +431,10 @@ pub async fn check_mcp_server(
     let server = store
         .get(&id)
         .ok_or_else(|| ApiError::not_found("no such MCP server"))?;
-    let host = state.drive.injections.host.clone();
-    let extra_secrets = server.secret_values();
-    let redact = move |text: &str| {
-        // Scrub the snapshot of secrets sent during this check first (longest
-        // first, including bare bearer tokens and raw/decoded query values),
-        // then pass through `host.redact` for all other instance MCP/account
-        // credentials and `sk-…` patterns.
-        let variants: Vec<&str> = extra_secrets
-            .iter()
-            .flat_map(|value| droppen_base::process_env::credential_variants(value))
-            .collect();
-        let after_snapshot = droppen_base::process_env::redact_values(text, variants);
-        host.redact(&after_snapshot)
-    };
-    let result = check_server(state.drive.mcp.http_for(&server.url), &server, redact).await;
+    // Every stored credential once, at the start, this server's own as loaded
+    // included: the check redacts many pieces against the one snapshot.
+    let redactor = Redactor::of(state.drive.injections.host.known_secrets().into_iter().chain(server.secret_values()));
+    let result = check_server(state.drive.mcp.http_for(&server.url), &server, move |text| redactor.redact(text)).await;
     store.record_check(&server, &result);
     record_mcp_check_audit(&state.drive, &caller, &server, &result);
     Ok(Json(result))
@@ -480,7 +471,10 @@ pub async fn last_mcp_server_check(
 }
 
 impl McpState {
-    /// Register `/api/mcp-servers*` routes on `router`.
+    /// Register `/api/mcp-servers*` management routes and the
+    /// `/api/mcp-proxy/{id}` loopback proxy routes on `router`. The proxy's
+    /// handlers carry no `#[api]`, so like `/api/agents/*` they stay out of
+    /// the OpenAPI document.
     pub fn routes<S>(router: GotchaRouter<S>) -> GotchaRouter<S>
     where
         S: Clone + Send + Sync + 'static,
@@ -492,13 +486,21 @@ impl McpState {
             .delete("/api/mcp-servers/{id}", delete_mcp_server)
             .post("/api/mcp-servers/{id}/check", check_mcp_server)
             .get("/api/mcp-servers/{id}/check", last_mcp_server_check)
+            .route(
+                "/api/mcp-proxy/{id}",
+                gotcha::post(super::proxy::proxy_post)
+                    .layer(gotcha::axum::extract::DefaultBodyLimit::max(super::proxy::MAX_PROXY_REQUEST_BYTES)),
+            )
+            .delete("/api/mcp-proxy/{id}", super::proxy::proxy_delete)
+            .get("/api/mcp-proxy/{id}", super::proxy::proxy_get)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use droppen_auth::{AgentsCredential, Auth, NotifyCredential};
+    use droppen_auth::{AgentsCredential, Auth, McpProxyCredential, NotifyCredential};
+    use droppen_http::identity::McpProxyRefusal;
     use droppen_http::config::AuthSettings;
     use droppen_instance::instance::InstanceDirs;
     use droppen_instance::paths::Paths;
@@ -534,6 +536,21 @@ mod tests {
         }
     }
 
+    struct NoMcpProxy;
+    impl McpProxyCredential for NoMcpProxy {
+        fn is_mcp_proxy_request(&self, _: &Method, _: &str) -> bool {
+            false
+        }
+        fn caller<'a>(
+            &'a self,
+            _: &'a Paths,
+            _: &'a str,
+            _: &'a HeaderMap,
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<McpProxyGrant, McpProxyRefusal>> + Send + 'a>> {
+            Box::pin(async { Err(McpProxyRefusal::Invalid) })
+        }
+    }
+
     fn auth(disabled: bool) -> (tempfile::TempDir, Arc<Auth>) {
         let dir = tempfile::tempdir().expect("tempdir");
         let paths = Paths::for_instance(dir.path().to_path_buf(), "unittest");
@@ -545,6 +562,7 @@ mod tests {
             disabled,
             Arc::new(NoNotify),
             Arc::new(NoAgents),
+            Arc::new(NoMcpProxy),
         );
         (dir, auth)
     }
