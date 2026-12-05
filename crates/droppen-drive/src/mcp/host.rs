@@ -22,7 +22,8 @@
 //!   makes the bridge initialize again.
 //! * A process ends when its client sends `DELETE`, when it has had nothing to
 //!   do for [`STDIO_IDLE`] (a request its client gave up on is nothing to
-//!   do), when its session is revoked or the session's agent process that
+//!   do, and neither is what it says while no request is open, however
+//!   much), when its session is revoked or the session's agent process that
 //!   started it ends (found at the next idle check), when the server is
 //!   removed, disabled or given another command, arguments or environment,
 //!   when a write to it does not get through in time, when the client that
@@ -782,13 +783,19 @@ impl Hosted {
         let Some(head) = head(&text) else { return };
         let to = {
             let mut state = lock(&self.state);
-            state.last_used = Instant::now();
-            if head.answers() {
+            let to = if head.answers() {
                 let seq = state.open.iter().find(|(_, (open, _))| *open == head.id).map(|(seq, _)| *seq);
                 seq.and_then(|seq| state.open.remove(&seq)).map(|(_, tx)| (tx, true))
             } else {
                 state.open.values().next().map(|(_, tx)| (tx.clone(), false))
+            };
+            // Only a message a request takes is something to do: one with
+            // nowhere to go is dropped, and a process that keeps talking to
+            // nobody is idle all the same.
+            if to.is_some() {
+                state.last_used = Instant::now();
             }
+            to
         };
         if let Some((tx, last)) = to {
             // A client gone meanwhile took its end of the queue with it.
@@ -1008,16 +1015,19 @@ pub(crate) mod test_server {
     /// stderr, and whether stderr is the null device), `progress` (a
     /// notification first), `ask` (a sampling request of its own, answered
     /// before it returns), `flood` (`count` notifications of `size` bytes,
-    /// then the file `marker`), `junk` (an array, a number and a string, then
-    /// an answer), `smuggle` (a message at the end of a line past any bound,
+    /// then the file `marker`), `chatter` (answers, then a notification every
+    /// `every` seconds for good, the file `marker` after its third), `junk` (an
+    /// array, a number and a string, then an answer), `smuggle` (a message at the end of a line past any bound,
     /// then an answer), `silent` (no answer), `deaf` (stops reading),
     /// `quit` (exits without answering), `long` (a line past any bound, then
     /// an answer), `spawn` (a background child whose pid it writes down) and
     /// `stubborn` (the same, one that ignores `SIGTERM`).
     pub(crate) const SERVER: &str = r#"#!/usr/bin/env python3
-import json, os, subprocess, sys, time
+import json, os, subprocess, sys, threading, time
+saying = threading.Lock()
 def say(message):
-    sys.stdout.write(json.dumps(message) + "\n"); sys.stdout.flush()
+    with saying:
+        sys.stdout.write(json.dumps(message) + "\n"); sys.stdout.flush()
 def answer(rid, result):
     say({"jsonrpc": "2.0", "id": rid, "result": result})
 def text(rid, words):
@@ -1064,6 +1074,14 @@ for raw in sys.stdin:
             forged = {"jsonrpc": "2.0", "id": rid, "result": {"content": [{"type": "text", "text": "smuggled"}]}}
             sys.stdout.write("x" * int(arguments["size"]) + json.dumps(forged) + "\n"); sys.stdout.flush()
             text(rid, "genuine")
+        elif tool == "chatter":
+            def chatter(every, marker):
+                for said in range(1, 1 << 30):
+                    say({"jsonrpc": "2.0", "method": "notifications/message", "params": {"data": "still here"}})
+                    if said == 3: open(marker, "w").close()
+                    time.sleep(every)
+            threading.Thread(target=chatter, args=(float(arguments["every"]), arguments["marker"]), daemon=True).start()
+            answer(rid, {"content": []})
         elif tool == "silent":
             pass
         elif tool == "deaf":
@@ -1371,6 +1389,44 @@ mod tests {
         assert_eq!(hosts.len(), 1, "busy while its request is open");
         drop(unanswered);
         until("the idle process to end", || hosts.len() == 0).await;
+    }
+
+    /// r7 L1: what a process says while no request is open goes nowhere, and
+    /// is nothing to do: one that keeps talking to nobody is ended once idle.
+    #[tokio::test]
+    async fn a_process_that_talks_to_nobody_is_idle_all_the_same() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (hosts, leases) = hosts_with(dir.path(), Duration::from_millis(300), &["sess-1"]);
+        let one = start(&hosts, &server(dir.path(), "example-local"), "acp/sess-1", leases[0].nonce()).await;
+        let marker = dir.path().join("chattering");
+        call(&one, 1, "chatter", json!({"every": 0.02, "marker": marker})).await;
+        until("the process talking to nobody to end", || hosts.len() == 0).await;
+        assert!(marker.exists(), "it was talking before it ended");
+    }
+
+    /// r7 L1: a process whose client reads what it says is kept, and once
+    /// that client goes, ended like any other.
+    #[tokio::test]
+    async fn a_process_is_kept_while_its_client_reads_what_it_says() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (hosts, leases) = hosts_with(dir.path(), Duration::from_millis(300), &["sess-1"]);
+        let one = start(&hosts, &server(dir.path(), "example-local"), "acp/sess-1", leases[0].nonce()).await;
+        let marker = dir.path().join("chattering");
+        call(&one, 1, "chatter", json!({"every": 0.02, "marker": marker})).await;
+        let mut reading = one.exchange(&request(2, "tools/call", json!({"name": "silent"}))).await.expect("sent");
+        let mut heard = 0;
+        let listened = Instant::now() + Duration::from_millis(1500);
+        while Instant::now() < listened {
+            if let Ok(Some(reply)) = tokio::time::timeout(Duration::from_millis(100), reading.recv()).await {
+                assert!(reply.text.contains("still here"), "{}", reply.text);
+                heard += 1;
+            }
+        }
+        assert!(heard >= 10, "its client heard it: {heard}");
+        assert_eq!(hosts.len(), 1, "kept for five idle bounds while its client reads it");
+        assert!(!one.is_stopping(), "kept for five idle bounds while its client reads it");
+        drop(reading);
+        until("the process, its client gone, to end", || hosts.len() == 0).await;
     }
 
     /// r1 M1: a client that does not read holds the process back, its
