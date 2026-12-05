@@ -451,7 +451,7 @@ async fn archiving_a_session_revokes_its_proxy_tokens() {
     let call = |token: String| {
         let url = url.clone();
         async move {
-            let answer = reqwest::Client::new()
+            let answer = reqwest::Client::builder().no_proxy().build().expect("client")
                 .post(&url)
                 .bearer_auth(&token)
                 .header("accept", "application/json, text/event-stream")
@@ -740,7 +740,7 @@ async fn droppen_logs_no_credential_and_no_proxy_token_at_any_level() {
 
 /// A call of the proxy for `example-memory` with `token`: its status.
 async fn proxy_status(server: &TestServer, token: &str) -> u16 {
-    reqwest::Client::new()
+    reqwest::Client::builder().no_proxy().build().expect("client")
         .post(format!("http://127.0.0.1:{}/api/mcp-proxy/example-memory", server.addr.port()))
         .bearer_auth(token)
         .header("accept", "application/json, text/event-stream")
