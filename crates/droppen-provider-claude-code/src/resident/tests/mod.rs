@@ -151,6 +151,26 @@ fn the_same_account_with_another_auto_compact_window_is_a_different_process() {
         under(Some(600_000)).fits_but_for_login(&live),
         "the window is the login's, set aside with it when a message is rebuilt for its binding"
     );
+    // What may wait for background work is a difference in the window alone.
+    assert!(under(Some(600_000)).fits_but_for_compact_window(&live));
+    assert!(under(None).fits_but_for_compact_window(&live), "a cleared window is a window too");
+    assert!(!under(Some(500_000)).fits_but_for_compact_window(&live), "no difference, nothing to wait for");
+    for other in [
+        Fingerprint {
+            model: Some("opus".into()),
+            ..under(Some(600_000))
+        },
+        Fingerprint {
+            credential: Some("another hash".into()),
+            ..under(Some(600_000))
+        },
+        Fingerprint {
+            account: Some("acc-2".into()),
+            ..under(Some(600_000))
+        },
+    ] {
+        assert!(!other.fits_but_for_compact_window(&live), "anything else still needs its own process: {other:?}");
+    }
 
     // A record written before the field existed: no key, read as no window.
     let old: Fingerprint = serde_json::from_str(

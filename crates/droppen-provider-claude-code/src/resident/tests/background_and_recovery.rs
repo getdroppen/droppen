@@ -403,6 +403,91 @@ async fn a_steer_from_idle_restarts_for_the_settings_it_asks_for() {
     );
 }
 
+/// A window changed in the account's settings is a preference, and not worth
+/// the background work a restart would end, nor a message parked behind it.
+///
+/// While the process minds a task, a message whose only difference is the
+/// window goes to that process: queued behind a turn, or steered into it.
+/// Nothing is parked and nothing is restarted. Once the task is done, the
+/// next message restarts the session under `--resume` with the new window.
+#[tokio::test]
+async fn a_changed_window_neither_restarts_nor_parks_a_session_minding_background_work() {
+    use droppen_accounts::store::CLAUDE_AUTO_COMPACT_WINDOW_ENV;
+    let body = r#"
+IFS= read -r line
+printf '%s\n' "$line" >> "$LOG"
+printf '%s\n' '{"type":"system","subtype":"task_started","task_id":"bg-w","task_type":"local_bash","description":"a long build"}'
+printf '%s\n' '{"type":"result","subtype":"success","is_error":false}'
+( await_file bg_done; printf '%s\n' '{"type":"system","subtype":"task_notification","task_id":"bg-w","status":"completed"}' ) &
+while IFS= read -r line; do
+  printf '%s\n' "$line" >> "$LOG"
+  case "$line" in
+*control_request*) : ;;
+*) await_go
+   rm -f "$GO"
+   printf '%s\n' '{"type":"result","subtype":"success","is_error":false}' ;;
+  esac
+done
+"#;
+    let harness = Harness::build(
+        &preamble(),
+        body,
+        Duration::from_secs(3600),
+        Duration::from_secs(3600),
+        Duration::from_millis(120),
+        NEVER_SETTLES,
+        Adoption::default(),
+    )
+    .await;
+    let windowed = || {
+        harness.recipe(Fingerprint {
+            compact_window: Some(600_000),
+            ..Fingerprint::default()
+        })
+    };
+    harness.send("start the build");
+    until("the build to run in the background", || {
+        harness.state().phase == Phase::Idle && harness.state().background == 1
+    })
+    .await;
+
+    harness.send("a turn to queue behind");
+    until("that turn", || harness.state().phase == Phase::Working).await;
+    harness.send_with("queued under the new window", windowed());
+    harness.send_with("steered under the new window", windowed());
+    until("both to queue", || harness.state().queued == 2).await;
+    let qid = harness.qid("steered under");
+    assert_eq!(harness.steer(&qid).await, QueueOutcome::Done, "steered into the running process, not refused or restarted");
+    for _ in 0..3 {
+        harness.release();
+        until("the turn to end", || !harness.go.exists()).await;
+    }
+    until("all three to reach the running process", || {
+        let seen = harness.seen().join("\n");
+        seen.contains("steered under") && seen.contains("queued under") && harness.state().phase == Phase::Idle
+    })
+    .await;
+    assert!(harness.spawns().is_empty(), "no restart under the background work: {:?}", harness.spawns());
+    assert!(!harness.state().awaiting_background, "and no message parked behind it");
+    assert_eq!(harness.state().background, 1, "the build is still running");
+
+    // The work is done: the next message brings the new window.
+    harness.plan_claude(&format!(
+        "#!/bin/sh\nprintf '%s window=%s\\n' \"$*\" \"${{{CLAUDE_AUTO_COMPACT_WINDOW_ENV}:-none}}\" >> \"$SPAWNS\"\n\
+         printf '%s\\n' '{{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"{SESSION}\"}}'\n\
+         while IFS= read -r line; do printf '%s\\n' \"$line\" >> \"$AFTER\"; printf '%s\\n' '{{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false}}'; done\n"
+    ));
+    harness.nudge("bg_done");
+    until("the build to finish", || harness.state().background == 0).await;
+    harness.send_with("after the build", windowed());
+    until("the replacement to take it", || harness.after().iter().any(|line| line.contains("after the build"))).await;
+    let spawns = harness.spawns();
+    assert_eq!(spawns.len(), 1, "{spawns:?}");
+    assert!(spawns[0].contains(&format!("--resume {SESSION}")), "the same conversation: {}", spawns[0]);
+    assert!(spawns[0].ends_with("window=600000"), "under the new window: {}", spawns[0]);
+    assert_eq!(harness.recorded_fingerprint().and_then(|live| live.compact_window), Some(600_000));
+}
+
 /// The live bug: a directory's mtime says nothing about the files in it.
 ///
 /// Claude creates a background agent's transcript when the agent starts and

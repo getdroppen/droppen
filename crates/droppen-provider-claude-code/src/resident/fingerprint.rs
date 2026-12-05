@@ -84,6 +84,13 @@ pub(crate) struct Fingerprint {
     /// a change restarts the resident once, under `--resume`; an idle one is
     /// left alone until then.
     ///
+    /// With one exception, and it is the driver's to make: a process minding
+    /// background work is not restarted for a window, and a message is not
+    /// parked behind that work for one either. It goes to the running process,
+    /// which keeps the old window until its background work is done — the
+    /// next message then restarts it — or until it is replaced for a reason of
+    /// its own. See [`Fingerprint::fits_but_for_compact_window`].
+    ///
     /// `None` is no window of the account's own: the local login, an account
     /// with none set, and one whose block sets the variable itself (an edited
     /// block is a new [`Fingerprint::credential`] already). A record written
@@ -210,6 +217,22 @@ impl Fingerprint {
             ..fingerprint.clone()
         };
         self.account.is_some() && unlogged(self).satisfied_by(&unlogged(live))
+    }
+
+    /// Whether a message wanting `self` would fit a process running `live` but
+    /// for the auto-compact window alone: the account's setting changed after
+    /// the process started.
+    ///
+    /// The one difference a process may be left running with while it minds
+    /// background work (see [`Fingerprint::compact_window`]): a window is a
+    /// preference, and a preference is not worth the work a restart would end.
+    pub(super) fn fits_but_for_compact_window(&self, live: &Fingerprint) -> bool {
+        self.compact_window != live.compact_window
+            && Fingerprint {
+                compact_window: live.compact_window,
+                ..self.clone()
+            }
+            .satisfied_by(live)
     }
 
     /// Why a message wanting `self` cannot go to a process running `live`, in
