@@ -345,7 +345,10 @@ jobs:
   # there (its firmlink under /System/Volumes/Data) and /dev/fd/N is a regular
   # file dup'ing this process's descriptor; the server job, on Linux, can show
   # neither. Only the guard's tests run, the macOS-only one among them, and
-  # the step fails unless that one ran and passed.
+  # the step fails unless that one ran and passed. The hosted MCP servers'
+  # process handling has calls of macOS's own too (a process group's members,
+  # their environment through KERN_PROCARGS2, the boot time): its tests run
+  # here as well, the one that reclaims what a crash left among them.
   fs-guard-macos:
     needs: changes
     if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.fs_guard_macos == 'true') }}
@@ -381,6 +384,12 @@ jobs:
             client::tests::a_state_file_made_after_the_look_is_refused_through_a_new_link_at_once \
             2>&1 | tee "$RUNNER_TEMP/fs-guard.log"
           grep -q "a_firmlink_or_a_descriptor_of_a_state_file_is_refused_on_macos ... ok" "$RUNNER_TEMP/fs-guard.log"
+      - name: The hosted MCP servers' process tests
+        run: |
+          set -o pipefail
+          cargo test --locked -p droppen-base --lib -- procs:: 2>&1 | tee "$RUNNER_TEMP/procs.log"
+          cargo test --locked -p droppen-drive --lib -- mcp::host::tests:: 2>&1 | tee "$RUNNER_TEMP/hosted.log"
+          grep -q "the_next_start_stops_what_a_crash_left_and_nothing_else ... ok" "$RUNNER_TEMP/hosted.log"
 
   # The release tooling's own checks that no other job runs: the personal-name
   # rule of scripts/release-public.sh's text checks (scripts/release-text-

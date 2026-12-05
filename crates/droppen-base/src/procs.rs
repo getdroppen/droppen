@@ -451,6 +451,199 @@ pub async fn stop_group(pid: u32, grace: Duration) {
     }
 }
 
+/// [`stop_group`] for a group whose leader is the caller's own child: `reap`
+/// is called between looks, so the leader, once it exited and the caller
+/// reaped it, stops counting as a member still there.
+pub async fn stop_group_reaping(pid: u32, grace: Duration, mut reap: impl FnMut()) {
+    reap();
+    if !group_alive(pid) {
+        return;
+    }
+    signal_group(pid, libc::SIGTERM);
+    let deadline = tokio::time::Instant::now() + grace;
+    loop {
+        reap();
+        if !group_alive(pid) || tokio::time::Instant::now() >= deadline {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    if group_alive(pid) {
+        signal_group(pid, libc::SIGKILL);
+    }
+}
+
+/// Stop several process groups at once, the caller's thread blocked
+/// meanwhile: `SIGTERM` to every one, up to `grace` for all their members to
+/// go, then `SIGKILL` to what is left, and up to [`KILLED_WAIT`] more for it
+/// to be gone. For a server on its way out, which must leave nothing of them
+/// behind and has no runtime left to wait on; `reap` is called between
+/// looks, as for [`stop_group_reaping`].
+pub fn stop_groups_now(pids: &[u32], grace: Duration, mut reap: impl FnMut()) {
+    let mut left: Vec<u32> = pids.iter().copied().filter(|&pid| group_alive(pid)).collect();
+    let mut wait = |left: &mut Vec<u32>, deadline: std::time::Instant| {
+        while !left.is_empty() && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+            reap();
+            left.retain(|&pid| group_alive(pid));
+        }
+    };
+    for &pid in &left {
+        signal_group(pid, libc::SIGTERM);
+    }
+    wait(&mut left, std::time::Instant::now() + grace);
+    for &pid in &left {
+        signal_group(pid, libc::SIGKILL);
+    }
+    wait(&mut left, std::time::Instant::now() + KILLED_WAIT);
+}
+
+/// How long a group sent `SIGKILL` is waited for, its members to be reaped.
+const KILLED_WAIT: Duration = Duration::from_secs(1);
+
+/// What a child is to run between fork and exec (`pre_exec`) to be killed
+/// (`SIGKILL`) when this process dies: `PR_SET_PDEATHSIG`, and an end of its
+/// own if this process died before the child could ask. The signal follows
+/// the *thread* that started the child, so a child is to be started from one
+/// that lives as long as the process (a runtime's worker, not a blocking
+/// thread that exits once idle). It reaches the child only, not what the
+/// child starts.
+#[cfg(target_os = "linux")]
+pub fn die_with_parent() -> impl FnMut() -> std::io::Result<()> + Send + Sync + 'static {
+    // SAFETY: `getpid` has no preconditions.
+    let parent = unsafe { libc::getpid() };
+    move || {
+        // SAFETY: `prctl` and `getppid` are async-signal-safe, as a
+        // `pre_exec` closure must be.
+        unsafe {
+            if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) == -1 {
+                return Err(std::io::Error::last_os_error());
+            }
+            if libc::getppid() != parent {
+                return Err(std::io::Error::from_raw_os_error(libc::ESRCH));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Whether a member of process group `pgid` has `marker` (a `NAME=value`)
+/// in its environment, as it was started with it: what tells a group a
+/// server started from a stranger's that took its number, whose members a
+/// marker it never set does not reach. Only processes of the same user are
+/// read; `false` where it cannot be told.
+#[cfg(target_os = "linux")]
+pub fn group_marked(pgid: u32, marker: &str) -> bool {
+    let Ok(entries) = std::fs::read_dir("/proc") else { return false };
+    let group = pgid.to_string();
+    entries
+        .flatten()
+        .filter_map(|entry| entry.file_name().to_str()?.parse::<u32>().ok())
+        .filter(|pid| {
+            // Field 5, after the name in parentheses (which may hold anything).
+            std::fs::read_to_string(format!("/proc/{pid}/stat"))
+                .ok()
+                .and_then(|stat| stat.rsplit_once(')').and_then(|(_, rest)| rest.split_whitespace().nth(2).map(|pgrp| pgrp == group)))
+                .unwrap_or(false)
+        })
+        .any(|pid| std::fs::read(format!("/proc/{pid}/environ")).is_ok_and(|environ| environ.split(|&byte| byte == 0).any(|var| var == marker.as_bytes())))
+}
+
+/// Whether a member of process group `pgid` has `marker` (a `NAME=value`)
+/// in its environment, as it was started with it (`KERN_PROCARGS2`); see the
+/// Linux one.
+#[cfg(target_os = "macos")]
+pub fn group_marked(pgid: u32, marker: &str) -> bool {
+    let Ok(group) = libc::pid_t::try_from(pgid) else { return false };
+    let mut pids: Vec<libc::pid_t> = vec![0; 4096];
+    let room = libc::c_int::try_from(pids.len() * std::mem::size_of::<libc::pid_t>()).unwrap_or(libc::c_int::MAX);
+    // SAFETY: `proc_listpgrppids` writes at most `room` bytes into `pids`,
+    // which has that many. What it answers is not read for a length (a
+    // count of pids or of bytes, by version): the buffer starts zeroed, and
+    // every pid it wrote is not.
+    let written = unsafe { libc::proc_listpgrppids(group, pids.as_mut_ptr().cast(), room) };
+    if written <= 0 {
+        return false;
+    }
+    pids.iter()
+        .filter(|&&pid| pid > 0)
+        .any(|&pid| environment(pid).is_some_and(|environ| environ.iter().any(|var| var == marker.as_bytes())))
+}
+
+/// The environment process `pid` was started with, as `NAME=value`s: what
+/// `KERN_PROCARGS2` gives after its argument count, its executable's path
+/// and its arguments.
+#[cfg(target_os = "macos")]
+fn environment(pid: libc::pid_t) -> Option<Vec<Vec<u8>>> {
+    let mut most: libc::c_int = 0;
+    let mut size = std::mem::size_of::<libc::c_int>();
+    let mut name = [libc::CTL_KERN, libc::KERN_ARGMAX];
+    // SAFETY: `sysctl` writes at most `size` bytes, an int's, into `most`.
+    let rc = unsafe { libc::sysctl(name.as_mut_ptr(), 2, (&mut most as *mut libc::c_int).cast(), &mut size, std::ptr::null_mut(), 0) };
+    if rc != 0 {
+        return None;
+    }
+    let mut buffer = vec![0u8; usize::try_from(most).ok()?];
+    let mut size = buffer.len();
+    let mut name = [libc::CTL_KERN, libc::KERN_PROCARGS2, pid];
+    // SAFETY: `sysctl` writes at most `size` bytes, `buffer`'s length, into it.
+    let rc = unsafe { libc::sysctl(name.as_mut_ptr(), 3, buffer.as_mut_ptr().cast(), &mut size, std::ptr::null_mut(), 0) };
+    if rc != 0 {
+        return None;
+    }
+    buffer.truncate(size);
+    let argc = usize::try_from(i32::from_ne_bytes(buffer.get(..4)?.try_into().ok()?)).ok()?;
+    let rest = &buffer[4..];
+    // The executable's path, then NULs up to the first argument.
+    let rest = &rest[rest.iter().position(|&byte| byte == 0)?..];
+    let rest = &rest[rest.iter().position(|&byte| byte != 0)?..];
+    let environ = rest.split(|&byte| byte == 0).skip(argc).take_while(|var| !var.is_empty()).map(<[u8]>::to_vec).collect();
+    Some(environ)
+}
+
+/// Whether a member of process group `pgid` has `marker` in its
+/// environment: never known here.
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+pub fn group_marked(_pgid: u32, _marker: &str) -> bool {
+    false
+}
+
+/// An opaque token for this boot of the machine, or `None` if it cannot be
+/// read: a record that names a process group of an earlier boot names
+/// nothing of this one.
+#[cfg(target_os = "linux")]
+pub fn boot_token() -> Option<String> {
+    let id = std::fs::read_to_string("/proc/sys/kernel/random/boot_id").ok()?;
+    Some(id.trim().to_string()).filter(|id| !id.is_empty())
+}
+
+/// An opaque token for this boot of the machine: when it booted
+/// (`kern.boottime`), or `None` if that cannot be read.
+#[cfg(target_os = "macos")]
+pub fn boot_token() -> Option<String> {
+    // SAFETY: a zeroed `timeval` is a valid value of it.
+    let mut booted: libc::timeval = unsafe { std::mem::zeroed() };
+    let mut size = std::mem::size_of::<libc::timeval>();
+    // SAFETY: `sysctlbyname` writes at most `size` bytes into `booted`, which
+    // is that big, and reads the NUL-terminated name.
+    let rc = unsafe {
+        libc::sysctlbyname(
+            b"kern.boottime\0".as_ptr().cast(),
+            (&mut booted as *mut libc::timeval).cast(),
+            &mut size,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    (rc == 0 && booted.tv_sec > 0).then(|| format!("{}.{:06}", booted.tv_sec, booted.tv_usec))
+}
+
+/// An opaque token for this boot of the machine: never known here.
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+pub fn boot_token() -> Option<String> {
+    None
+}
+
 /// Ask a process group to stop, and insist if it does not.
 ///
 /// `code-server` handles `SIGTERM` and takes a moment over it — it has a
@@ -471,6 +664,38 @@ pub fn terminate_group(pid: u32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A group is told by a marker its members were started with: not by
+    /// another value of it, and not one none of whose members has it.
+    #[test]
+    fn a_group_is_told_by_a_marker_its_members_were_started_with() {
+        use std::os::unix::process::CommandExt;
+        const MARK: &str = "DROPPEN_TEST_GROUP_MARK=example-mark-1";
+        let sleeper = |marked: bool| {
+            let mut sleep = std::process::Command::new("sleep");
+            sleep.arg("30").process_group(0);
+            if marked {
+                sleep.env("DROPPEN_TEST_GROUP_MARK", "example-mark-1");
+            }
+            sleep.spawn().expect("sleep")
+        };
+        let (mut marked, mut unmarked) = (sleeper(true), sleeper(false));
+        // Read once the new program runs, with its own environment.
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while !group_marked(marked.id(), MARK) && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let told = (
+            group_marked(marked.id(), MARK),
+            group_marked(marked.id(), "DROPPEN_TEST_GROUP_MARK=example-mark-2"),
+            group_marked(unmarked.id(), MARK),
+        );
+        for sleeper in [&mut marked, &mut unmarked] {
+            let _ = sleeper.kill();
+            let _ = sleeper.wait();
+        }
+        assert_eq!(told, (true, false, false));
+    }
 
     #[test]
     fn a_process_is_identified_by_its_pid_and_when_it_started() {

@@ -246,8 +246,6 @@ pub struct McpNotice {
 pub enum McpNoticeReason {
     /// The agent would not open the session with them.
     AgentRefused,
-    /// They run a local command (`stdio`), which sessions are not given yet.
-    StdioUnsupported,
 }
 
 impl McpNotice {
@@ -258,9 +256,6 @@ impl McpNotice {
         match self.reason {
             McpNoticeReason::AgentRefused => format!(
                 "The agent could not start with the extra MCP {noun} {names}, so this session runs without {them}. Check {them} in Settings."
-            ),
-            McpNoticeReason::StdioUnsupported => format!(
-                "Extra MCP servers that run a local command are not supported in sessions yet, so this session runs without {names}. A later version adds them."
             ),
         }
     }

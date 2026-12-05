@@ -42,6 +42,7 @@
 pub mod attach;
 pub mod bridge;
 pub mod check;
+pub(crate) mod host;
 pub mod lease;
 pub mod proxy;
 pub(crate) mod redact;
@@ -104,6 +105,8 @@ pub struct McpServers {
     proxy_http_local: reqwest::Client,
     /// One semaphore of [`MAX_PROXY_CONCURRENCY`] permits per server id.
     proxy_slots: Mutex<HashMap<String, Arc<Semaphore>>>,
+    /// The processes of the `stdio` servers the proxy serves.
+    stdio: host::StdioHosts,
 }
 
 /// Whether `url` names this computer by its host as written: an IPv4 address
@@ -157,6 +160,7 @@ impl McpServers {
             .connect_timeout(PROXY_CONNECT_TIMEOUT)
             .build()
             .expect("HTTP client for MCP proxy on this computer");
+        let stdio = host::StdioHosts::new(paths.home.clone(), paths.instance_db());
         Self {
             paths,
             http,
@@ -165,6 +169,7 @@ impl McpServers {
             proxy_http,
             proxy_http_local,
             proxy_slots: Mutex::new(HashMap::new()),
+            stdio,
         }
     }
 
@@ -248,6 +253,26 @@ impl McpServers {
         // were pruned is at or before the mark, and refused with them.
         let mark = u64::try_from(now_ms()).unwrap_or(now);
         db.kv_set(scope::MCP_PROXY_REVOKED, &key_of(source, session_id), &mark.to_string());
+        self.stdio.stop_session(&key_of(source, session_id));
+    }
+
+    /// The processes of the `stdio` servers the proxy serves.
+    pub(crate) fn stdio(&self) -> &host::StdioHosts {
+        &self.stdio
+    }
+
+    /// Stop every process of the `stdio` servers now, the caller blocked a
+    /// few seconds at most: this server is on its way out, and nothing it
+    /// started for them is to outlive it. How many there were.
+    pub fn stop_hosted(&self) -> usize {
+        self.stdio.stop_all()
+    }
+
+    /// Stop what an earlier run of this server left of the processes of the
+    /// `stdio` servers, dying without stopping them: for the owner of the
+    /// instance, at its start, before it serves. How many process groups.
+    pub fn reclaim_hosted(&self) -> usize {
+        self.stdio.reclaim()
     }
 
     /// Whether `caller`'s session was revoked after its token was issued.

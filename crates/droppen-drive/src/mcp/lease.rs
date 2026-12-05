@@ -132,6 +132,15 @@ pub fn is_live(paths: &Paths, caller: &McpProxyCaller) -> bool {
     live().lock().unwrap_or_else(|poisoned| poisoned.into_inner()).contains_key(&key(paths, caller))
 }
 
+/// Whether the process holding nonce `nonce` of the session `session_key`, on
+/// the instance whose database is `instance_db`, still holds its lease.
+pub(crate) fn is_live_at(instance_db: &std::path::Path, session_key: &str, nonce: &str) -> bool {
+    live()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .contains_key(&(instance_db.to_path_buf(), session_key.to_string(), nonce.to_string()))
+}
+
 /// Note that a token for `caller`'s process and server was issued now (a
 /// renewal).
 pub fn issued(paths: &Paths, caller: &McpProxyCaller) {

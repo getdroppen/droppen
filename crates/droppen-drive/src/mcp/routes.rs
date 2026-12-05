@@ -70,6 +70,22 @@ pub struct McpCaller {
     has_scoped_bearer: bool,
 }
 
+impl McpCaller {
+    /// The primary user, for the tests.
+    #[cfg(test)]
+    pub(crate) fn primary() -> Self {
+        Self {
+            identity: Some(AuthIdentity {
+                username: "ada".into(),
+                token_sha256: Some("tok".into()),
+            }),
+            has_scoped_grant: false,
+            has_plugin_caller: false,
+            has_scoped_bearer: false,
+        }
+    }
+}
+
 impl<S: Send + Sync> FromRequestParts<S> for McpCaller {
     type Rejection = std::convert::Infallible;
 
@@ -360,6 +376,8 @@ pub async fn put_mcp_server(
     ApiJson(body): ApiJson<McpServerUpdate>,
 ) -> Result<Json<McpServerInfo>, ApiError> {
     caller.require_primary(&state.drive.auth)?;
+    // No process of the server starts while it changes ([`super::host`]).
+    let _changing = state.drive.mcp.stdio().changing(&id).await;
     let before = state.drive.mcp.store().get(&id);
     let (saved, created) = state.drive.mcp.store().upsert(&id, &body).map_err(|err| match err {
         StoreError::Invalid(msg) => ApiError::bad_request(msg),
@@ -371,6 +389,13 @@ pub async fn put_mcp_server(
     record_mcp_audit(&state.drive, &caller, action, &saved);
     if let Some(agents) = attachment_change(before.as_ref(), Some(&saved)) {
         renew_in_background(&state, agents);
+    }
+    // A process started for the server as it was runs it as it was: it is
+    // stopped, and its client starts one, as the server is now, when it finds
+    // it gone. One that runs the server as it is goes on (a new name).
+    if before.as_ref().is_some_and(|before| before.transport == McpTransport::Stdio) {
+        let now = (saved.enabled && saved.transport == McpTransport::Stdio).then_some(&saved);
+        state.drive.mcp.stdio().stop_server(&id, now);
     }
     Ok(Json(if caller.is_cloud() { saved.info_for_use() } else { saved.info() }))
 }
@@ -419,6 +444,7 @@ pub async fn delete_mcp_server(
     ApiPath(id): ApiPath<String>,
 ) -> Result<Json<SendResult>, ApiError> {
     caller.require_primary(&state.drive.auth)?;
+    let _changing = state.drive.mcp.stdio().changing(&id).await;
     let removed = state
         .drive
         .mcp
@@ -431,6 +457,7 @@ pub async fn delete_mcp_server(
     if let Some(agents) = attachment_change(Some(&removed), None) {
         renew_in_background(&state, agents);
     }
+    state.drive.mcp.stdio().stop_server(&id, None);
     Ok(Json(SendResult { accepted: true }))
 }
 
@@ -882,7 +909,104 @@ mod tests {
         let mut moved = on.clone();
         moved.url = "https://other.example.test/mcp".into();
         assert_eq!(attachment_change(Some(&on), Some(&moved)), None, "a new URL is picked up by the proxy");
-        assert_eq!(attachment_change(None, Some(&local)), None, "a stdio server is not attached");
-        assert_eq!(attachment_change(Some(&local), Some(&on)), Some(vec![]));
+        assert_eq!(attachment_change(None, Some(&local)), Some(vec![]), "a stdio server is attached too");
+        assert_eq!(
+            attachment_change(Some(&local), Some(&on)),
+            None,
+            "the same bridge reaches it over either transport: the proxy follows"
+        );
+    }
+
+    /// r1 M4: a change or a removal of a server waits while a process of it
+    /// starts (which holds the server, as here), so the start reads the
+    /// server either before the change or after it, never in between.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_change_waits_for_a_start_in_progress() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (_paths, drive) = crate::fake::drive(dir.path());
+        let state = McpState { drive: drive.clone() };
+        let script = crate::mcp::host::test_server::write(dir.path());
+        let create = McpServerUpdate {
+            transport: Some(McpTransport::Stdio).into(),
+            command: Some(script.to_string_lossy().into_owned()).into(),
+            ..Default::default()
+        };
+        put_mcp_server(State(state.clone()), McpCaller::primary(), ApiPath("example-local".into()), ApiJson(create)).await.expect("created");
+        let name = drive.mcp.store().get("example-local").expect("server").name;
+
+        let starting = drive.mcp.stdio().changing("example-local").await;
+        let rename = McpServerUpdate { name: Some("Renamed".into()).into(), ..Default::default() };
+        let change = tokio::spawn(put_mcp_server(State(state.clone()), McpCaller::primary(), ApiPath("example-local".into()), ApiJson(rename)));
+        let removal = tokio::spawn(delete_mcp_server(State(state.clone()), McpCaller::primary(), ApiPath("example-local".into())));
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        assert!(!change.is_finished() && !removal.is_finished(), "both wait");
+        assert_eq!(drive.mcp.store().get("example-local").expect("server").name, name, "nothing changed yet");
+        drop(starting);
+        change.await.expect("joined").expect("changed");
+        removal.await.expect("joined").expect("removed");
+        assert!(drive.mcp.store().get("example-local").is_none());
+    }
+
+    /// A hosted process runs the server as it was started: a change of what
+    /// it runs (command, arguments, environment), disabling it or removing it
+    /// ends its processes; a new name does not.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn changing_what_a_stdio_server_runs_ends_its_processes() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (_paths, drive) = crate::fake::drive(dir.path());
+        let state = McpState { drive: drive.clone() };
+        let primary = McpCaller {
+            identity: Some(AuthIdentity {
+                username: "ada".into(),
+                token_sha256: Some("tok".into()),
+            }),
+            has_scoped_grant: false,
+            has_plugin_caller: false,
+            has_scoped_bearer: false,
+        };
+        let script = crate::mcp::host::test_server::write(dir.path());
+        let put = |body: McpServerUpdate| put_mcp_server(State(state.clone()), primary.clone(), ApiPath("example-local".into()), ApiJson(body));
+        put(McpServerUpdate {
+            transport: Some(McpTransport::Stdio).into(),
+            command: Some(script.to_string_lossy().into_owned()).into(),
+            env: Some("EXAMPLE_TOKEN=example-route-aaaaaaaa".into()).into(),
+            ..Default::default()
+        })
+        .await
+        .expect("created");
+        let lease = crate::mcp::lease::Lease::new(&drive.paths, droppen_sessions::Source::Acp, "sess-1");
+        let hosts = drive.mcp.stdio();
+        let start = || async {
+            let server = drive.mcp.store().get("example-local").expect("server");
+            hosts.start(&server, || drive.mcp.store().get("example-local"), "acp/sess-1", lease.nonce()).await.expect("started")
+        };
+        // Stopped at once for its clients; gone once its group is.
+        let ended = |one: std::sync::Arc<crate::mcp::host::Hosted>| async move {
+            assert!(hosts.get(one.sid()).is_none(), "stopped");
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            while hosts.len() > 0 {
+                assert!(std::time::Instant::now() < deadline, "its group to go");
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        };
+
+        let one = start().await;
+        put(McpServerUpdate { name: Some("Renamed".into()).into(), ..Default::default() }).await.expect("renamed");
+        assert!(hosts.get(one.sid()).is_some(), "a new name runs the same");
+        put(McpServerUpdate { env: Some("EXAMPLE_TOKEN=example-route-bbbbbbbb".into()).into(), ..Default::default() })
+            .await
+            .expect("new environment");
+        ended(one).await;
+
+        let one = start().await;
+        put(McpServerUpdate { enabled: Some(false).into(), ..Default::default() }).await.expect("disabled");
+        ended(one).await;
+
+        put(McpServerUpdate { enabled: Some(true).into(), ..Default::default() }).await.expect("enabled");
+        let one = start().await;
+        delete_mcp_server(State(state.clone()), primary.clone(), ApiPath("example-local".into())).await.expect("removed");
+        ended(one).await;
     }
 }

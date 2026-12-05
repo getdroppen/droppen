@@ -98,6 +98,10 @@ pub struct Cleanups {
     pub apps: Arc<droppen_workbench::apps::Registry>,
     /// The shared session-list watcher.
     pub global: Arc<GlobalFeed>,
+    /// The extra MCP servers, whose `stdio` ones run processes of this server's
+    /// own. Those are stopped, not detached: each serves one client of this
+    /// server, which is going.
+    pub mcp: Arc<droppen_drive::mcp::McpServers>,
 }
 
 impl Cleanups {
@@ -118,5 +122,7 @@ impl Cleanups {
         // it back — see [`droppen_workbench::apps::Registry::shutdown_all`].
         let apps = self.apps.shutdown_all();
         tracing::info!(apps, "detached embedded apps; they keep running");
+        let hosted = self.mcp.stop_hosted();
+        tracing::info!(hosted, "stopped the extra MCP servers' processes");
     }
 }

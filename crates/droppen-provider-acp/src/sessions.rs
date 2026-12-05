@@ -1746,10 +1746,10 @@ pub(crate) mod tests {
             unstamped(&refused.to_string()),
             r#"{"reason":"agent_refused","servers":["example-broken"],"type":"mcp_notice","timestamp":"<timestamp>"}"#
         );
-        let locals = ["example-local".to_string(), "example-other".to_string()];
-        let local = Record::McpNotice { reason: McpNoticeReason::StdioUnsupported, servers: &locals }.stamped();
-        let empty = Record::McpNotice { reason: McpNoticeReason::StdioUnsupported, servers: &[] }.stamped();
-        let items = parse(&[refused, local, empty]);
+        let several = ["example-broken".to_string(), "example-other".to_string()];
+        let both = Record::McpNotice { reason: McpNoticeReason::AgentRefused, servers: &several }.stamped();
+        let empty = Record::McpNotice { reason: McpNoticeReason::AgentRefused, servers: &[] }.stamped();
+        let items = parse(&[refused, both, empty]);
         assert_eq!(items.len(), 2, "one that names no server says nothing");
         assert!(items.iter().all(|item| item.role == Role::System && item.kind == ItemKind::Text));
         assert_eq!(
@@ -1760,8 +1760,8 @@ pub(crate) mod tests {
             items[0].text,
             "The agent could not start with the extra MCP server example-broken, so this session runs without it. Check it in Settings."
         );
-        assert_eq!(items[1].mcp_notice.as_ref().map(|notice| notice.servers.clone()), Some(locals.to_vec()));
-        assert!(items[1].text.contains("example-local, example-other") && items[1].text.contains("local command"), "{}", items[1].text);
+        assert_eq!(items[1].mcp_notice.as_ref().map(|notice| notice.servers.clone()), Some(several.to_vec()));
+        assert!(items[1].text.contains("servers example-broken, example-other, so this session runs without them"), "{}", items[1].text);
     }
 
     /// The process going into Turbo and out of it is a line of the session's

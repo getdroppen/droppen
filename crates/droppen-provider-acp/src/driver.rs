@@ -1911,7 +1911,7 @@ impl Driver {
         self.state.turbo = skip.is_some() && failed.is_none();
         let shown = self.skip().map(|skip| skip.args.join(" ")).unwrap_or_default();
         let mut records = self.translator.flush();
-        for notice in self.runs.mcp_notices(&self.id, &opened.dropped, &opened.unsupported) {
+        if let Some(notice) = self.runs.mcp_notices(&self.id, &opened.dropped) {
             records.push(Record::McpNotice { reason: notice.reason, servers: &notice.servers }.stamped());
         }
         if let Some(error) = &failed {

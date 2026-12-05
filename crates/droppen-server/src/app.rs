@@ -432,6 +432,11 @@ impl RemoteHandApp {
                 if adopted > 0 {
                     tracing::info!(adopted, "re-adopted surviving terminals");
                 }
+                // What an earlier run that died left of the extra MCP servers'
+                // processes: nothing adopts them (their clients went with it),
+                // so they are stopped. An owner's move, like the adoptions: a
+                // throwaway server must not stop the real one's.
+                state.drive.mcp.reclaim_hosted();
                 let runs = state.drive.providers.adopt_all().await;
                 if !runs.is_empty() {
                     tracing::info!(
@@ -527,6 +532,7 @@ impl RemoteHandApp {
             global: state.global.clone(),
             terminals: state.terminals.clone(),
             apps: state.apps.clone(),
+            mcp: state.drive.mcp.clone(),
         };
 
         // The router, assembled the way gotcha assembles it: the documented
