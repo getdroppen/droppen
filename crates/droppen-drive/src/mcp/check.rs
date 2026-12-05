@@ -940,6 +940,11 @@ mod tests {
     use gotcha::axum::{Json, Router};
 
     use super::*;
+
+    /// A client for the tests' own servers on this computer: no proxy.
+    fn local_client() -> reqwest::Client {
+        reqwest::Client::builder().no_proxy().build().expect("client")
+    }
     use crate::mcp::store::HttpHeader;
     use droppen_base::env_block::EnvVar;
     use droppen_base::process_env::redact_values_and_secrets;
@@ -1036,6 +1041,7 @@ mod tests {
         let (url, task) = spawn_router(app).await;
         let server = http_server(url, vec![("Authorization", "Bearer example-chk-aaaaaaaa")]);
         let client = reqwest::Client::builder()
+            .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
             .build()
             .unwrap();
@@ -1077,6 +1083,7 @@ mod tests {
         let secret = "example-ref-bbbbbbbb";
         let server = http_server(url, vec![("Authorization", &format!("Bearer {secret}"))]);
         let client = reqwest::Client::builder()
+            .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
             .build()
             .unwrap();
@@ -1117,7 +1124,7 @@ done
         )
         .expect("write ok script");
 
-        let client = reqwest::Client::new();
+        let client = local_client();
         let ok_server = McpServer {
             id: "example-stdio".into(),
             name: "Example Stdio".into(),
@@ -1226,6 +1233,7 @@ done
         });
 
         let client = reqwest::Client::builder()
+            .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
             .build()
             .expect("client");
@@ -1305,6 +1313,7 @@ done
         });
 
         let client = reqwest::Client::builder()
+            .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
             .build()
             .expect("client");
@@ -1470,7 +1479,7 @@ done
             5,
         );
         let secrets = server.secret_values();
-        let res = check_server(&reqwest::Client::new(), &server, move |t| {
+        let res = check_server(&local_client(), &server, move |t| {
             redact_values_and_secrets(t, secrets.iter().map(String::as_str))
         })
         .await;
@@ -1494,7 +1503,7 @@ done
             20,
         );
         let started = std::time::Instant::now();
-        let res = check_server(&reqwest::Client::new(), &server, |t| t.to_string()).await;
+        let res = check_server(&local_client(), &server, |t| t.to_string()).await;
         assert_eq!(res.state, McpServerCheckState::ProtocolError, "{res:?}");
         assert!(started.elapsed() < Duration::from_secs(10), "cut by size, not by the timeout: {:?}", started.elapsed());
     }
@@ -1513,7 +1522,7 @@ done
             "example-hang-aaaaaaaa",
             1,
         );
-        let res = check_server(&reqwest::Client::new(), &server, |t| t.to_string()).await;
+        let res = check_server(&local_client(), &server, |t| t.to_string()).await;
         assert_eq!(res.state, McpServerCheckState::Unreachable, "{res:?}");
 
         let grandchild_pid: i32 = std::fs::read_to_string(&pid_file)
@@ -1554,7 +1563,7 @@ done
             "example-cancel-aaaaaaaa",
             30,
         );
-        let client = reqwest::Client::new();
+        let client = local_client();
         // Boxed so that dropping it drops the check itself, not a pin to it.
         let mut check = Box::pin(check_server(&client, &server, |t| t.to_string()));
         let grandchild_pid: i32 = loop {
