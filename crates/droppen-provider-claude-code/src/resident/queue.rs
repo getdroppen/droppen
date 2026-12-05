@@ -402,8 +402,10 @@ impl Driver {
         }
         // In claude's stdin is handed over, whatever turn it ends up running in.
         self.receipt(&pending, ReceiptStatus::Sent);
-        // The same reason [`Driver::pump`] takes one: a message that fits the
-        // running process describes a process equivalent to it, which is what a
+        // The same reason [`Driver::pump`] takes one: a message steered here
+        // fits the running process, or differs from it only in an auto-compact
+        // window it keeps while it minds background work, so it describes the
+        // process — or the one the account now asks for — and that is what a
         // re-attached driver needs before it can respawn anything.
         //
         // The *fingerprint* is pointedly not taken here, and the asymmetry is
@@ -808,7 +810,11 @@ impl Driver {
     ///
     /// Two things a driver can be missing, both taken **once** and only from a
     /// message that fits the running process — which is to say from a message
-    /// describing a process equivalent to it:
+    /// describing a process equivalent to it — or from one that differs only in
+    /// an auto-compact window the process keeps while it minds background work
+    /// ([`Driver::window_waits_for_background`]). Such a recipe carries the
+    /// account's new window, so a respawn started from it is the process the
+    /// account now asks for, and the fingerprint it records says so:
     ///
     /// * the **recipe**, which is what a re-attached driver has no other way to
     ///   get: the journal remembers the settings but cannot hold an environment
