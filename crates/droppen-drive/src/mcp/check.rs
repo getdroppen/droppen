@@ -940,14 +940,14 @@ mod tests {
     use gotcha::axum::{Json, Router};
 
     use super::*;
+    use crate::mcp::store::HttpHeader;
+    use droppen_base::env_block::EnvVar;
+    use droppen_base::process_env::redact_values_and_secrets;
 
     /// A client for the tests' own servers on this computer: no proxy.
     fn local_client() -> reqwest::Client {
         reqwest::Client::builder().no_proxy().build().expect("client")
     }
-    use crate::mcp::store::HttpHeader;
-    use droppen_base::env_block::EnvVar;
-    use droppen_base::process_env::redact_values_and_secrets;
 
     fn http_server(url: String, headers: Vec<(&str, &str)>) -> McpServer {
         McpServer {
@@ -1591,5 +1591,81 @@ done
             unsafe { libc::kill(grandchild_pid as libc::pid_t, libc::SIGKILL) };
         }
         assert!(!alive, "grandchild pid {grandchild_pid} must die when the check is dropped");
+    }
+
+    /// A URL names this computer by its host as written; a name is not
+    /// looked up.
+    #[test]
+    fn a_url_names_this_computer_by_its_host_as_written() {
+        use crate::mcp::is_loopback_url as here;
+        for url in [
+            "http://127.0.0.1/mcp",
+            "http://127.5.6.7:8080/mcp",
+            "https://[::1]:9/mcp",
+            "http://[::ffff:127.0.0.1]/mcp",
+            "http://localhost/mcp",
+            "http://LOCALHOST:3000/mcp",
+            "http://api.localhost/mcp",
+            "http://localhost./mcp",
+            "http://user:pass@127.0.0.1/mcp",
+        ] {
+            assert!(here(url), "{url}");
+        }
+        for url in [
+            "http://example.test/mcp",
+            "http://128.0.0.1/mcp",
+            "http://[::2]/mcp",
+            "http://localhost.example.test/mcp",
+            "http://10.0.0.1/mcp",
+            "not a url",
+            "",
+        ] {
+            assert!(!here(url), "{url}");
+        }
+    }
+
+    /// A check of a server on this computer takes no proxy, though the
+    /// environment names one: the proxy could not reach it, and would be
+    /// handed its credentials. One of a server away from it takes the
+    /// user's.
+    #[tokio::test]
+    async fn a_check_of_a_server_on_this_computer_takes_no_proxy() {
+        use crate::mcp::behind_a_proxy;
+        if let Some(seen) = behind_a_proxy::rerun("mcp::check::tests::a_check_of_a_server_on_this_computer_takes_no_proxy") {
+            assert!(
+                seen.iter().all(|request| !request.contains("127.0.0.1") && !request.contains("localhost") && !request.contains("cccccccc")),
+                "nothing for this computer reached the proxy: {seen:?}"
+            );
+            assert!(seen.iter().any(|request| request.contains("example.test")), "a server away from it went through it: {seen:?}");
+            return;
+        }
+        let app = Router::new().route(
+            "/mcp",
+            post(|Json(body): Json<Value>| async move {
+                match body["method"].as_str().unwrap_or("") {
+                    "initialize" => Json(json!({
+                        "jsonrpc": "2.0",
+                        "id": body["id"],
+                        "result": {"protocolVersion": "2025-03-26", "serverInfo": {"name": "example-memory"}, "capabilities": {"tools": {}}}
+                    }))
+                    .into_response(),
+                    "notifications/initialized" => StatusCode::ACCEPTED.into_response(),
+                    "tools/list" => Json(json!({"jsonrpc": "2.0", "id": body["id"], "result": {"tools": []}})).into_response(),
+                    _ => StatusCode::BAD_REQUEST.into_response(),
+                }
+            }),
+        );
+        let (url, _upstream) = spawn_router(app).await;
+        let home = tempfile::tempdir().expect("tempdir");
+        let paths = droppen_instance::paths::Paths::for_instance(home.path().to_path_buf(), "default");
+        let mcp = crate::mcp::McpServers::new(Arc::new(paths));
+        for here in [url.clone(), url.replace("127.0.0.1", "localhost")] {
+            let server = http_server(here.clone(), vec![("Authorization", "Bearer example-check-cccccccc")]);
+            let res = check_server(mcp.http_for(&server.url), &server, |t| t.to_string()).await;
+            assert_eq!(res.state, McpServerCheckState::Ready, "{here}: {res:?}");
+        }
+        let away = http_server("http://example.test/mcp".into(), vec![("Authorization", "Bearer example-away-dddddddd")]);
+        let _ = check_server(mcp.http_for(&away.url), &away, |t| t.to_string()).await;
+        behind_a_proxy::done();
     }
 }

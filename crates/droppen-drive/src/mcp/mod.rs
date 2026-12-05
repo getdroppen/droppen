@@ -54,10 +54,33 @@ pub use store::{
 /// connectivity checks.
 pub struct McpServers {
     paths: Arc<Paths>,
+    /// For the connectivity checks of servers away from this computer: the
+    /// user's proxy, as any request to an address the user chose takes.
     http: reqwest::Client,
+    /// For those of a server on this computer ([`is_loopback_url`]): no
+    /// proxy, which could not reach it and would be handed its credentials.
+    http_local: reqwest::Client,
     /// Last successfully loaded secret set so transient DB read/parse errors
     /// never silently disable exact-value redaction.
     last_known_secrets: Mutex<Vec<String>>,
+}
+
+/// Whether `url` names this computer by its host as written: an IPv4 address
+/// in `127.0.0.0/8`, `::1` (or a loopback IPv4 address mapped into IPv6),
+/// `localhost`, or a name under it. A name is not looked up: what it would
+/// resolve to when used could differ from what it resolved to here.
+pub(crate) fn is_loopback_url(url: &str) -> bool {
+    let Ok(url) = reqwest::Url::parse(url) else { return false };
+    let Some(host) = url.host_str() else { return false };
+    let host = host.trim_start_matches('[').trim_end_matches(']');
+    if let Ok(ip) = host.parse::<std::net::IpAddr>() {
+        return match ip {
+            std::net::IpAddr::V4(ip) => ip.is_loopback(),
+            std::net::IpAddr::V6(ip) => ip.is_loopback() || ip.to_ipv4_mapped().is_some_and(|ip| ip.is_loopback()),
+        };
+    }
+    let name = host.trim_end_matches('.').to_ascii_lowercase();
+    name == "localhost" || name.ends_with(".localhost")
 }
 
 impl McpServers {
@@ -69,6 +92,11 @@ impl McpServers {
             .redirect(reqwest::redirect::Policy::none())
             .build()
             .expect("HTTP client for MCP checks");
+        let http_local = reqwest::Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .expect("HTTP client for MCP checks on this computer");
         let initial = McpServerStore::of(&paths)
             .try_all_secrets()
             .ok()
@@ -77,6 +105,7 @@ impl McpServers {
         Self {
             paths,
             http,
+            http_local,
             last_known_secrets: Mutex::new(initial),
         }
     }
@@ -86,9 +115,14 @@ impl McpServers {
         McpServerStore::of(&self.paths)
     }
 
-    /// Outbound HTTP client used by connectivity checks.
-    pub(crate) fn http(&self) -> &reqwest::Client {
-        &self.http
+    /// The HTTP client a connectivity check of the server at `url` goes by:
+    /// one with no proxy for a server on this computer, else the user's.
+    pub(crate) fn http_for(&self, url: &str) -> &reqwest::Client {
+        if is_loopback_url(url) {
+            &self.http_local
+        } else {
+            &self.http
+        }
     }
 
     /// Refresh and return all known MCP credential values for exact-value
@@ -129,6 +163,60 @@ impl McpServers {
 impl ExtraSecrets for McpServers {
     fn secrets(&self) -> Vec<String> {
         self.refresh_secrets()
+    }
+}
+
+/// Test support: one test run again in a process of its own whose
+/// environment names a proxy from its start, as a server's would, and what
+/// reached that proxy.
+#[cfg(test)]
+pub(crate) mod behind_a_proxy {
+    use std::io::{Read, Write};
+    use std::sync::{Arc, Mutex};
+
+    const DONE: &str = "DROPPEN_TEST_BEHIND_A_PROXY_DONE";
+
+    /// Run the test `test` (its path in the crate) again behind the proxy.
+    /// In that process, `None`: the test does its part there and ends with
+    /// [`done`]. Here, the requests that reached the proxy, once that process
+    /// has passed.
+    pub(crate) fn rerun(test: &str) -> Option<Vec<String>> {
+        if std::env::var_os(DONE).is_some() {
+            return None;
+        }
+        // A proxy that writes down what reaches it, and refuses it.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let proxy = format!("http://{}", listener.local_addr().expect("addr"));
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let record = seen.clone();
+        std::thread::spawn(move || {
+            for mut stream in listener.incoming().flatten() {
+                let mut buf = [0u8; 4096];
+                let read = stream.read(&mut buf).unwrap_or(0);
+                record.lock().unwrap().push(String::from_utf8_lossy(&buf[..read]).into_owned());
+                let _ = stream.write_all(b"HTTP/1.1 502 Bad Gateway\r\ncontent-length: 0\r\nconnection: close\r\n\r\n");
+            }
+        });
+        let dir = tempfile::tempdir().expect("tempdir");
+        let done = dir.path().join("done");
+        let status = std::process::Command::new(std::env::current_exe().expect("this test binary"))
+            .args(["--exact", test, "--nocapture"])
+            .env(DONE, &done)
+            .env("HTTP_PROXY", &proxy)
+            .env("http_proxy", &proxy)
+            .env("ALL_PROXY", &proxy)
+            .env_remove("NO_PROXY")
+            .env_remove("no_proxy")
+            .status()
+            .expect("ran");
+        assert!(status.success() && done.exists(), "{test}, in a process of its own: {status}");
+        let seen = seen.lock().unwrap().clone();
+        Some(seen)
+    }
+
+    /// The test's part in the process of its own is over.
+    pub(crate) fn done() {
+        std::fs::write(std::env::var_os(DONE).expect("behind the proxy"), "").expect("done");
     }
 }
 
