@@ -568,6 +568,7 @@ mod tests {
             env_keys: Optional((kind == AccountKind::Env).then(|| vec!["ANTHROPIC_API_KEY".to_string()])),
             rest: Vec::new(),
             rotation: false,
+            auto_compact_window: Optional(None),
         };
 
         assert_eq!(
@@ -632,6 +633,7 @@ mod tests {
             env_keys: Optional(None),
             rest: Vec::new(),
             rotation: false,
+            auto_compact_window: Optional(None),
         };
         let config_dir = accounts.usage_config_dir(&account.id).expect("config dir");
         std::fs::create_dir_all(&config_dir).expect("config dir");

@@ -74,6 +74,31 @@ pub(crate) struct Fingerprint {
     /// `None` for the local login, which has no stored credential at all: that
     /// fingerprint is exactly what it was.
     pub credential: Option<String>,
+    /// The auto-compact window the account's settings started this process
+    /// with (`CLAUDE_CODE_AUTO_COMPACT_WINDOW`), as
+    /// [`droppen_accounts::store::AccountsStore::auto_compact_window`] reads it.
+    ///
+    /// The CLI reads the variable once, when it starts, so a window changed in
+    /// the settings reaches a running session only through a new process.
+    /// Compared exactly, like the credential beside it: the next message after
+    /// a change restarts the resident once, under `--resume`; an idle one is
+    /// left alone until then.
+    ///
+    /// With one exception, and it is the driver's to make: a process minding
+    /// background work is not restarted for a window, and a message is not
+    /// parked behind that work for one either. It goes to the running process,
+    /// which keeps the old window until its background work is done — the
+    /// next message then restarts it — or until it is replaced for a reason of
+    /// its own. See [`Fingerprint::fits_but_for_compact_window`].
+    ///
+    /// `None` is no window of the account's own: the local login, an account
+    /// with none set, and one whose block sets the variable itself (an edited
+    /// block is a new [`Fingerprint::credential`] already). A record written
+    /// before this field existed reads as `None` too, which is what every
+    /// account had then, so the upgrade restarts nothing. Not written when
+    /// `None`, so every such row stays the bytes it was.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub compact_window: Option<u64>,
     /// The instant-chat persona and `--disallowedTools *`.
     pub chat: bool,
     /// A tombstone for the intermediate build of the chat-attachment PR that
@@ -145,6 +170,7 @@ impl Fingerprint {
             && wants(&self.permission, &live.permission)
             && self.account == live.account
             && self.credential == live.credential
+            && self.compact_window == live.compact_window
             && self.chat == live.chat
             // A chat never runs with a permission mode: the server ignores one
             // in the body, and a process started with one by an earlier build
@@ -187,9 +213,26 @@ impl Fingerprint {
         let unlogged = |fingerprint: &Fingerprint| Fingerprint {
             account: None,
             credential: None,
+            compact_window: None,
             ..fingerprint.clone()
         };
         self.account.is_some() && unlogged(self).satisfied_by(&unlogged(live))
+    }
+
+    /// Whether a message wanting `self` would fit a process running `live` but
+    /// for the auto-compact window alone: the account's setting changed after
+    /// the process started.
+    ///
+    /// The one difference a process may be left running with while it minds
+    /// background work (see [`Fingerprint::compact_window`]): a window is a
+    /// preference, and a preference is not worth the work a restart would end.
+    pub(super) fn fits_but_for_compact_window(&self, live: &Fingerprint) -> bool {
+        self.compact_window != live.compact_window
+            && Fingerprint {
+                compact_window: live.compact_window,
+                ..self.clone()
+            }
+            .satisfied_by(live)
     }
 
     /// Why a message wanting `self` cannot go to a process running `live`, in
@@ -237,6 +280,13 @@ impl Fingerprint {
             // or its environment block edited after this process started.
             parts.push(format!(
                 "{}'s current credentials, which this process did not start with",
+                login(&self.account)
+            ));
+        } else if self.compact_window != live.compact_window {
+            // Same login and credential: the account's auto-compact window was
+            // changed in the settings after this process started.
+            parts.push(format!(
+                "{}'s current auto-compact window, which this process did not start with",
                 login(&self.account)
             ));
         }

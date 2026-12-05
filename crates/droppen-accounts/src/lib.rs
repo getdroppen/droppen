@@ -33,11 +33,15 @@ use serde::{Deserialize, Serialize};
 use droppen_http::error::{ApiError, Hinted};
 use droppen_http::extract::{ApiJson, ApiPath, ApiQuery};
 use droppen_http::SendResult;
-use droppen_http::openapi_ext::{required_nullable, Nullable, Optional};
+use droppen_http::openapi_ext::{double_option, required_nullable, Nullable, Optional};
 use rest::AccountLimitEventList;
 use store::{Account, AccountError, AccountKind, AccountList, AccountPatch, AccountProvider, Credential};
 
 /// `POST /api/accounts` body.
+///
+/// An auto-compact window is not set here: `PATCH /api/accounts/{id}` sets
+/// it once the account exists, and an `autoCompactWindow` in this body is
+/// ignored.
 #[derive(Debug, Clone, Serialize, Deserialize, Schematic)]
 #[serde(rename_all = "camelCase")]
 pub struct AccountCreate {
@@ -82,6 +86,21 @@ pub struct AccountUpdate {
     /// Put the account in or take it out of the rotation pool.
     #[serde(default, skip_serializing_if = "Optional::is_none")]
     pub rotation: Optional<bool>,
+    /// The auto-compact window this claude account's sessions start with, in
+    /// tokens (Claude Code's `CLAUDE_CODE_AUTO_COMPACT_WINDOW`), from 100000 to
+    /// 1000000; `null` clears it, leaving the CLI to its own default. Refused
+    /// for a codex account. Only this route sets it: `POST /api/accounts`
+    /// ignores one.
+    ///
+    /// Stored even when the account's environment block sets the variable
+    /// itself, which then wins; the stored window applies once the block no
+    /// longer does.
+    ///
+    /// New sessions start with it at once. A running session takes it with its
+    /// next message, which restarts its process once; one minding background
+    /// work keeps the old window until that work is done.
+    #[serde(default, deserialize_with = "double_option", skip_serializing_if = "Option::is_none")]
+    pub auto_compact_window: Option<Option<u64>>,
 }
 
 /// `GET /api/accounts/{id}/env` response.
@@ -385,7 +404,8 @@ pub async fn create_account(State(state): State<AccountsState>, ApiJson(body): A
         .map_err(|error| store_error(error, "cannot store account"))
 }
 
-/// Rename an account, or re-authorize it with a pasted credential.
+/// Rename an account, re-authorize it with a pasted credential, or change its
+/// settings.
 #[api(
     id = "update_account",
     group = "accounts",
@@ -394,7 +414,10 @@ pub async fn create_account(State(state): State<AccountsState>, ApiJson(body): A
         200 = "Account updated",
         response(status = 409, body = "AccountConflict", description = "That token is already stored under another label")
     ),
-    errors(400 = "Unusable label, or a token Anthropic refused", 404 = "Account not found")
+    errors(
+        400 = "Unusable label, a token Anthropic refused, or an auto-compact window out of range or on a codex account",
+        404 = "Account not found"
+    )
 )]
 pub async fn update_account(
     State(state): State<AccountsState>,
@@ -424,6 +447,7 @@ pub async fn update_account(
     let patch = AccountPatch {
         label: body.label.0,
         rotation: body.rotation.0,
+        auto_compact_window: body.auto_compact_window,
         credential,
         ..Default::default()
     };
@@ -733,6 +757,56 @@ mod tests {
         assert_eq!(left, 1, "the row is not deleted");
     }
 
+    /// `PATCH /api/accounts/{id}` with `autoCompactWindow`, read from the JSON
+    /// a client sends: absent, `null` and a number are three different
+    /// patches; a number outside what the CLI takes, or any window on a codex
+    /// account, is a `400` that changes nothing; and anything but a whole,
+    /// non-negative number of tokens does not get past the body.
+    #[tokio::test]
+    async fn the_patch_route_sets_leaves_or_clears_the_window_and_refuses_the_rest() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let paths = Arc::new(droppen_instance::paths::Paths::new(dir.path().to_path_buf()));
+        let accounts = Arc::new(store::AccountsStore::new(paths.clone(), login::Logins::stand_ins()));
+        let claude = accounts
+            .create("Work", AccountProvider::Claude, Credential::Oauth("sk-ant-token-one".into()))
+            .await
+            .expect("stored");
+        let block = droppen_base::env_block::parse_env_block("OPENAI_API_KEY=not-a-real-openai-key").expect("block");
+        let codex = accounts.create("Codex", AccountProvider::Codex, Credential::Env(block)).await.expect("stored");
+        let state = AccountsState {
+            accounts: accounts.clone(),
+            quota: Arc::new(quota::QuotaCache::new(paths.clone(), login::Logins::stand_ins())),
+            paths,
+            model_ids: Arc::new(NoModels),
+            recheck_holds: Arc::new(|| {}),
+        };
+        let patch = |id: &str, body: &str| {
+            let state = state.clone();
+            let id = id.to_string();
+            let body: AccountUpdate = serde_json::from_str(body).expect("a body the route reads");
+            async move { update_account(State(state), ApiPath(id), ApiJson(body)).await }
+        };
+        let window = |reply: Result<Json<Account>, ApiError>| reply.expect("updated").0.auto_compact_window.0;
+
+        assert_eq!(window(patch(&claude.id, r#"{"autoCompactWindow":500000}"#).await), Some(500_000));
+        assert_eq!(window(patch(&claude.id, r#"{"label":"Renamed"}"#).await), Some(500_000), "absent leaves it alone");
+        for body in [r#"{"autoCompactWindow":99999}"#, r#"{"autoCompactWindow":1000001}"#] {
+            let refused = patch(&claude.id, body).await.err().expect("refused");
+            assert_eq!(refused.status(), StatusCode::BAD_REQUEST, "{body}");
+        }
+        assert_eq!(accounts.get(&claude.id).await.expect("found").auto_compact_window.0, Some(500_000), "a refusal changes nothing");
+        assert_eq!(window(patch(&claude.id, r#"{"autoCompactWindow":null}"#).await), None, "null clears it");
+
+        for body in [r#"{"autoCompactWindow":500000}"#, r#"{"autoCompactWindow":null}"#] {
+            let refused = patch(&codex.id, body).await.err().expect("refused");
+            assert_eq!(refused.status(), StatusCode::BAD_REQUEST, "{body}");
+            assert!(refused.body().to_string().contains("only a claude account"), "{body}: {}", refused.body());
+        }
+        for body in [r#"{"autoCompactWindow":"500k"}"#, r#"{"autoCompactWindow":-1}"#, r#"{"autoCompactWindow":500000.5}"#] {
+            assert!(serde_json::from_str::<AccountUpdate>(body).is_err(), "{body}");
+        }
+    }
+
     /// What an account route checks before it touches the store: an id that
     /// is not a uuid is the same `404` as one that names no account, and a
     /// label is 1 to 100 characters, counted as characters rather than bytes.
@@ -797,6 +871,7 @@ mod tests {
             secret: Optional(secret.map(str::to_owned)),
             env: Optional(env.map(str::to_owned)),
             rotation: Optional(None),
+            auto_compact_window: None,
         };
 
         assert!(!touches_credential(&patch(None, None)), "a rename spends no request");
@@ -806,8 +881,9 @@ mod tests {
                 secret: Optional(None),
                 env: Optional(None),
                 rotation: Optional(Some(false)),
+                auto_compact_window: Some(Some(500_000)),
             }),
-            "…even with a label in it, or a change of pool"
+            "…even with a label in it, a change of pool or an auto-compact window"
         );
         assert!(touches_credential(&patch(Some("sk-ant-new"), None)), "a new token");
         assert!(

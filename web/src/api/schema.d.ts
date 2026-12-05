@@ -189,7 +189,8 @@ export interface paths {
         head?: never;
         /**
          * Update an account
-         * @description Rename an account, or re-authorize it with a pasted credential.
+         * @description Rename an account, re-authorize it with a pasted credential, or change its
+         *     settings.
          */
         patch: operations["update_account"];
         trace?: never;
@@ -2757,6 +2758,17 @@ export interface components {
          *     Named `Account` because that is the schema name in `openapi/openapi.json`.
          */
         Account: {
+            /**
+             * @description The auto-compact window a Claude account's sessions start with, in
+             *     tokens: Claude Code's `CLAUDE_CODE_AUTO_COMPACT_WINDOW`. Absent leaves
+             *     the CLI to its own default.
+             *
+             *     An env account whose block sets that variable itself runs with the
+             *     block's value instead, and one whose block declares
+             *     `CLAUDE_CODE_MAX_CONTEXT_TOKENS` with the smaller of the two, but never
+             *     less than 100000.
+             */
+            autoCompactWindow?: number;
             /** @description When it was stored, ISO-8601. */
             createdAt: string;
             /** @description Address of the login, once a usage verification has read one. */
@@ -2818,7 +2830,13 @@ export interface components {
             /** @description The label the token is already filed under. */
             existingLabel: string;
         };
-        /** @description `POST /api/accounts` body. */
+        /**
+         * @description `POST /api/accounts` body.
+         *
+         *     An auto-compact window is not set here: `PATCH /api/accounts/{id}` sets
+         *     it once the account exists, and an `autoCompactWindow` in this body is
+         *     ignored.
+         */
         AccountCreate: {
             /**
              * @description The `KEY=VALUE` block, for `kind: env`. Returned only by
@@ -3003,6 +3021,22 @@ export interface components {
         };
         /** @description `PATCH /api/accounts/{id}` body. */
         AccountUpdate: {
+            /**
+             * @description The auto-compact window this claude account's sessions start with, in
+             *     tokens (Claude Code's `CLAUDE_CODE_AUTO_COMPACT_WINDOW`), from 100000 to
+             *     1000000; `null` clears it, leaving the CLI to its own default. Refused
+             *     for a codex account. Only this route sets it: `POST /api/accounts`
+             *     ignores one.
+             *
+             *     Stored even when the account's environment block sets the variable
+             *     itself, which then wins; the stored window applies once the block no
+             *     longer does.
+             *
+             *     New sessions start with it at once. A running session takes it with its
+             *     next message, which restarts its process once; one minding background
+             *     work keeps the old window until that work is done.
+             */
+            autoCompactWindow?: number | null;
             /**
              * @description A replacement `KEY=VALUE` block, for an env account.
              *
@@ -6960,7 +6994,13 @@ export interface operations {
             path?: never;
             cookie?: never;
         };
-        /** @description `POST /api/accounts` body. */
+        /**
+         * @description `POST /api/accounts` body.
+         *
+         *     An auto-compact window is not set here: `PATCH /api/accounts/{id}` sets
+         *     it once the account exists, and an `autoCompactWindow` in this body is
+         *     ignored.
+         */
         requestBody: {
             content: {
                 "application/json": components["schemas"]["AccountCreate"];
@@ -7276,7 +7316,7 @@ export interface operations {
                     "application/json": components["schemas"]["Account"];
                 };
             };
-            /** @description Unusable label, or a token Anthropic refused */
+            /** @description Unusable label, a token Anthropic refused, or an auto-compact window out of range or on a codex account */
             400: {
                 headers: {
                     [name: string]: unknown;

@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { CheckIcon, CircleNotchIcon, PencilSimpleIcon, PlusIcon, ArrowsClockwiseIcon, TrashIcon } from "@phosphor-icons/react";
-import { useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import type { components } from "@/api/schema";
 import { Badge } from "@/components/ui/badge";
@@ -20,6 +20,15 @@ import {
   accountsForProvider,
   accountUsageState,
   activeWindows,
+  AUTO_COMPACT_WINDOW_ENV,
+  compactTriggerAt,
+  compactWindowCappedByBlock,
+  compactWindowSetByBlock,
+  compactWindowShown,
+  formatCompactWindow,
+  MAX_CONTEXT_TOKENS_ENV,
+  parseCompactWindow,
+  SMALL_CONTEXT_WINDOW,
   localLoginLabel,
   localLoginOf,
   localLoginSignedOut,
@@ -46,6 +55,7 @@ import { cn } from "@/lib/cn";
 import { PROVIDER_NAME } from "@/lib/provider-name";
 import { SettingsColumn, SettingField, SettingsHint, SettingsNote } from "@/features/settings/layout";
 import { InlineEdit } from "@/features/settings/inline-edit";
+import { isImeKeydown } from "@/lib/ime";
 import { useApi, useMachine } from "@/lib/machines/context";
 import { mq } from "@/lib/machines/query";
 
@@ -87,6 +97,203 @@ function AccountLabel({ account }: { account: Account }) {
       title={t("rename account")}
       onCommit={(label) => rename.mutateAsync(label)}
     />
+  );
+}
+
+/**
+ * A Claude account's auto-compact window: the context size, in tokens, the CLI
+ * measures its automatic compaction against (its own
+ * `CLAUDE_CODE_AUTO_COMPACT_WINDOW`). Typed as `500k` or `500000`, saved on
+ * Enter or when the box loses focus; an empty box is no window of the
+ * account's own, which leaves the CLI to its default. Beside it, about where
+ * the CLI then compacts: an estimate of the CLI's own rule, never sent.
+ *
+ * Greyed out when the env block sets the variable itself, because that is the
+ * value the CLI reads; a window saved before that is still shown, as not in
+ * use, and can be cleared. A block that declares the model's context window
+ * caps the setting, which is said rather than worked out here.
+ *
+ * The box stays focusable while a save is in flight (read-only, not
+ * disabled) and says when what is typed is not a window. Only what a screen
+ * reader should hear is in a live region: a warning, a failed save, the
+ * saved note. The estimate changes with every key and is read with the box
+ * instead (`aria-describedby`). Clearing an overridden window leaves focus
+ * on the line that says what still applies.
+ */
+function CompactWindowField({ account }: { account: Account }) {
+  const machine = useMachine();
+  const api = useApi();
+  const { t } = useTranslation();
+  const queryClient = useQueryClient();
+  const saved = account.autoCompactWindow ?? null;
+  // What is being typed; `null` is the box showing what is saved.
+  const [draft, setDraft] = useState<string | null>(null);
+  // What the last save did, for the note after it: a window saved (or a
+  // cleared one, which the CLI's default then replaces), or a window cleared
+  // that the block was overriding anyway, which changes nothing a session does.
+  const [savedNow, setSavedNow] = useState<"saved" | "cleared-overridden" | null>(null);
+  const hintRef = useRef<HTMLSpanElement>(null);
+  const locked = compactWindowSetByBlock(account);
+  const text = locked ? (saved === null ? "" : formatCompactWindow(saved)) : (draft ?? (saved === null ? "" : formatCompactWindow(saved)));
+  const typed = parseCompactWindow(text);
+  const invalid = !locked && "issue" in typed;
+  const id = `compact-window-${account.id}`;
+
+  const save = useMutation({
+    mutationFn: async (autoCompactWindow: number | null) => {
+      const res = await api.PATCH("/api/accounts/{id}", {
+        params: { path: { id: account.id } },
+        body: { autoCompactWindow },
+      });
+      if (res.error) throw new Error(res.error.error);
+      // A device whose Droppen predates the setting ignores it, and answers
+      // with the account as it was.
+      if ((res.data?.autoCompactWindow ?? null) !== autoCompactWindow) {
+        throw new Error(t("Droppen on this device is too old for this setting; update it first"));
+      }
+      return res.data;
+    },
+    onSuccess: (updated, autoCompactWindow) => {
+      setDraft(null);
+      setSavedNow(locked && autoCompactWindow === null ? "cleared-overridden" : "saved");
+      if (updated) {
+        queryClient.setQueryData<AccountList>(accountsKey(machine), (list) => (list ? withAccount(list, updated) : list));
+      } else {
+        void queryClient.invalidateQueries({ queryKey: accountsKey(machine) });
+      }
+    },
+  });
+
+  // The clear button goes once its window does: focus goes to the line that
+  // says what applies now, rather than to the page.
+  useEffect(() => {
+    if (savedNow === "cleared-overridden") hintRef.current?.focus();
+  }, [savedNow]);
+
+  // Nothing is sent for a box that says nothing new, or nothing usable (the
+  // line beside it says why), or while the last save is still on its way.
+  const commit = () => {
+    if (draft === null || "issue" in typed || save.isPending) return;
+    if (typed.tokens === saved) {
+      setDraft(null);
+      return;
+    }
+    save.mutate(typed.tokens);
+  };
+
+  let hint: ReactNode = null;
+  if (locked) {
+    hint =
+      saved === null ? (
+        <SettingsNote>{t("set by {{name}} in this account's environment block; change it there", { name: AUTO_COMPACT_WINDOW_ENV })}</SettingsNote>
+      ) : (
+        <SettingsNote>
+          {t("{{window}} is saved but not used: {{name}} in this account's environment block overrides it", {
+            window: formatCompactWindow(saved),
+            name: AUTO_COMPACT_WINDOW_ENV,
+          })}
+        </SettingsNote>
+      );
+  } else if ("issue" in typed) {
+    // Said in the live region below instead.
+  } else if (typed.tokens === null) {
+    hint = <SettingsNote>{t("empty: the CLI's own default")}</SettingsNote>;
+  } else {
+    const onLarge = compactTriggerAt(typed.tokens).toLocaleString("en-US");
+    hint = (
+      <SettingsNote>
+        {typed.tokens > SMALL_CONTEXT_WINDOW
+          ? t("compacts at about {{tokens}} tokens on a 1M-context model, about {{small}} on a 200k one (an estimate: the CLI decides)", {
+              tokens: onLarge,
+              small: compactTriggerAt(SMALL_CONTEXT_WINDOW).toLocaleString("en-US"),
+            })
+          : t("compacts at about {{tokens}} tokens (an estimate: the CLI decides)", { tokens: onLarge })}
+        {compactWindowCappedByBlock(account) && (
+          <>
+            {" · "}
+            {t("{{name}} in the environment block caps it when smaller", { name: MAX_CONTEXT_TOKENS_ENV })}
+          </>
+        )}
+      </SettingsNote>
+    );
+  }
+  const problem = save.isError ? (
+    <SettingsNote tone="danger">{save.error.message}</SettingsNote>
+  ) : invalid && "issue" in typed ? (
+    <SettingsNote tone="warn">
+      {typed.issue === "range" ? t("from 100k to 1M tokens") : t("a number of tokens, such as 500k or 500000")}
+    </SettingsNote>
+  ) : null;
+  const savedNote = savedNow !== null && draft === null && !save.isError;
+
+  return (
+    <div data-compact-window={locked ? "block" : saved === null ? "default" : "set"} className="flex w-full flex-wrap items-center gap-x-2 gap-y-1">
+      <label
+        htmlFor={id}
+        className="text-xs text-muted"
+        title={t("the context size Claude Code measures automatic compaction against, for this account's sessions")}
+      >
+        {t("auto-compact window")}
+      </label>
+      <Input
+        id={id}
+        value={text}
+        disabled={locked}
+        readOnly={save.isPending}
+        aria-busy={save.isPending || undefined}
+        aria-invalid={invalid || undefined}
+        inputMode="text"
+        autoComplete="off"
+        spellCheck={false}
+        placeholder={locked ? t("env block") : t("CLI default")}
+        aria-describedby={`${id}-hint ${id}-problem`}
+        onChange={(e) => {
+          setDraft(e.target.value);
+          setSavedNow(null);
+          save.reset();
+        }}
+        onBlur={commit}
+        onKeyDown={(e) => {
+          if (isImeKeydown(e)) return;
+          if (e.key === "Enter") {
+            e.preventDefault();
+            commit();
+          } else if (e.key === "Escape") {
+            e.preventDefault();
+            setDraft(null);
+          }
+        }}
+        className="w-28 font-mono disabled:cursor-not-allowed disabled:bg-raised disabled:text-faint"
+      />
+      {locked && saved !== null && (
+        <Button
+          variant="ghost"
+          aria-disabled={save.isPending || undefined}
+          onClick={() => {
+            if (!save.isPending) save.mutate(null);
+          }}
+          title={t("clear the saved window")}
+          className="h-auto px-1.5 py-0.5 font-mono text-2xs"
+        >
+          {t("clear")}
+        </Button>
+      )}
+      <span id={`${id}-hint`} ref={hintRef} tabIndex={-1} className="min-w-0">
+        {!problem && hint}
+      </span>
+      <span id={`${id}-problem`} role="status" className={problem ? "min-w-0" : "sr-only"}>
+        {problem}
+      </span>
+      <span role="status" className={savedNote ? "w-full" : "sr-only"}>
+        {savedNote && (
+          <SettingsNote tone="ok">
+            {savedNow === "cleared-overridden"
+              ? t("cleared: this account has no window of its own; {{name}} in its environment block still applies", { name: AUTO_COMPACT_WINDOW_ENV })
+              : t("saved: new sessions use it at once; a running session restarts with its next message to use it, one with background tasks once they finish")}
+          </SettingsNote>
+        )}
+      </span>
+    </div>
   );
 }
 
@@ -314,6 +521,7 @@ export function AccountRow({
           </Button>
         )}
       </div>
+      {compactWindowShown(account) && <CompactWindowField account={account} />}
       {remove.isError && (
         <SettingsNote tone="danger" className="w-full">{remove.error.message}</SettingsNote>
       )}

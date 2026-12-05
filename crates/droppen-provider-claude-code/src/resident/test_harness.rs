@@ -308,13 +308,18 @@ pub(super) fn write_claude(bin: &Path, body: &str) {
     }
 }
 
-/// A recipe whose environment can actually start the `claude` in `bin`.
+/// A recipe whose environment can actually start the `claude` in `bin`, with
+/// the auto-compact window its fingerprint names in it, as an account's
+/// launch puts it there on the send path.
 pub(super) fn recipe(bin: &Path, spawns: &Path, after: &Path, fingerprint: Fingerprint) -> Recipe {
     let mut env = Env::new();
     env.insert("PATH".into(), format!("{}:/bin:/usr/bin", bin.display()));
     env.insert("SPAWNS".into(), spawns.to_string_lossy().into_owned());
     env.insert("AFTER".into(), after.to_string_lossy().into_owned());
     env.insert("REFUSE".into(), bin.join("refuse").to_string_lossy().into_owned());
+    if let Some(window) = fingerprint.compact_window {
+        env.insert(droppen_accounts::store::CLAUDE_AUTO_COMPACT_WINDOW_ENV.into(), window.to_string());
+    }
     Recipe {
         args: vec![],
         env,

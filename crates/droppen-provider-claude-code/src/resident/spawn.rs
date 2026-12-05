@@ -196,10 +196,10 @@ fn claude_mcp_config_json(servers: &[StdioMcpServer]) -> serde_json::Value {
 }
 
 /// The variable the CLI's own compaction threshold is set through.
-const AUTO_COMPACT_WINDOW_ENV: &str = "CLAUDE_CODE_AUTO_COMPACT_WINDOW";
+const AUTO_COMPACT_WINDOW_ENV: &str = droppen_accounts::store::CLAUDE_AUTO_COMPACT_WINDOW_ENV;
 
 /// The variable an account declares the gateway's real window with.
-const MAX_CONTEXT_TOKENS_ENV: &str = "CLAUDE_CODE_MAX_CONTEXT_TOKENS";
+const MAX_CONTEXT_TOKENS_ENV: &str = droppen_accounts::store::CLAUDE_MAX_CONTEXT_TOKENS_ENV;
 
 /// The model variables an account maps the aliases to. The alias maps the CLI
 /// asked for never appear here — `--model opus` names whatever this says.
@@ -229,7 +229,9 @@ const MAPPED_MODEL_ENV: [&str; 3] = [
 /// Naming the window turns the source into `env`, which *is* enforced. The
 /// value is the window the account already declared for the gateway, falling
 /// back to the long-context size; the CLI clamps it to the model's own window,
-/// so overstating it costs nothing. A value the account set itself is kept.
+/// so overstating it costs nothing. A value the account set itself is kept:
+/// one in its block, and the auto-compact window of its settings, which the
+/// account's launch puts in the environment under the same name.
 pub(super) fn enforce_auto_compaction(env: &mut Env, asked: Option<&str>) {
     if env.contains_key(AUTO_COMPACT_WINDOW_ENV) {
         return;
@@ -269,6 +271,7 @@ pub(super) fn claude_recipe(paths: &Paths, cwd: Option<&str>, options: &SendOpti
             permission: options.permission.clone(),
             account: login.account,
             credential: login.credential,
+            compact_window: login.compact_window,
             chat: options.chat,
             // Never written by this build; read only to replace a resident the
             // intermediate Read-enabled build left behind.
@@ -279,15 +282,17 @@ pub(super) fn claude_recipe(paths: &Paths, cwd: Option<&str>, options: &SendOpti
     }
 }
 
-/// Which login a claude spawn runs under, in the two parts a resident is
-/// compared by.
+/// Which login a claude spawn runs under, in the parts a resident is compared
+/// by.
 ///
 /// The id alone was the whole answer until an env account was edited under a
 /// running process: the id says who is billed, and says nothing about what is
 /// actually in the environment. So the credential is named too — by its hash,
 /// which is the most the store will say about one — and a send that resolves to
 /// the same account holding a *different* credential no longer looks like the
-/// same login. See [`resident::Fingerprint::credential`].
+/// same login. See [`resident::Fingerprint::credential`]. The account's
+/// auto-compact window is the same kind of thing, read once by the CLI at
+/// start: see [`resident::Fingerprint::compact_window`].
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(super) struct ClaudeLogin {
     /// The account whose credential is in the environment; `None` is the
@@ -295,6 +300,8 @@ pub(super) struct ClaudeLogin {
     account: Option<String>,
     /// The hash of the credential that account held when this was resolved.
     credential: Option<String>,
+    /// The auto-compact window that account's launch puts in the environment.
+    compact_window: Option<u64>,
 }
 
 // ------------------------------------------------------------ account resolution
@@ -585,13 +592,23 @@ impl super::ClaudeCodeRuns {
             _ => None,
         };
         let env = match old {
-            Some(old) => swap_account_env(&recipe.env, &old.env, &new.env, inherited_var),
+            Some(old) => {
+                // The window too, when this process was started with one of
+                // `from`'s: one cleared since is not in `from`'s launch any
+                // more, and would otherwise outlive the account it came with.
+                let mut old_vars = old.env;
+                if recipe.fingerprint.compact_window.is_some() && !old_vars.iter().any(|(key, _)| key == AUTO_COMPACT_WINDOW_ENV) {
+                    old_vars.push((AUTO_COMPACT_WINDOW_ENV.to_string(), String::new()));
+                }
+                swap_account_env(&recipe.env, &old_vars, &new.env, inherited_var)
+            }
             None => self.account_spawn_env(session, to).await?,
         };
         let login = self.login_of(Some(to.to_string())).await;
         let mut fingerprint = recipe.fingerprint.clone();
         fingerprint.account = login.account;
         fingerprint.credential = login.credential;
+        fingerprint.compact_window = login.compact_window;
         fingerprint.resolved = None;
         Ok(resident::Recipe {
             args: recipe.args.clone(),
@@ -632,17 +649,25 @@ impl super::ClaudeCodeRuns {
         Ok(env)
     }
 
-    /// That account, plus a name for the credential it holds right now.
+    /// That account, plus a name for the credential it holds right now and
+    /// the auto-compact window its launch sets.
     ///
     /// Read here rather than carried out of [`super::ClaudeCodeRuns::owned_claude_env`] because it is
     /// wanted on the path that does not build an environment at all — a local-login
     /// send — and because the store is the only thing that may answer it.
     async fn login_of(&self, account: Option<String>) -> ClaudeLogin {
-        let credential = match account.as_deref() {
-            Some(id) => self.host.accounts.credential_hash(id).await,
-            None => None,
+        let (credential, compact_window) = match account.as_deref() {
+            Some(id) => (
+                self.host.accounts.credential_hash(id).await,
+                self.host.accounts.auto_compact_window(id).await,
+            ),
+            None => (None, None),
         };
-        ClaudeLogin { account, credential }
+        ClaudeLogin {
+            account,
+            credential,
+            compact_window,
+        }
     }
 }
 
@@ -741,6 +766,7 @@ mod tests {
         let login = ClaudeLogin {
             account: Some("acct-b".into()),
             credential: Some("hash-b".into()),
+            compact_window: Some(500_000),
         };
         let env = env_of(&[("CLAUDE_CODE_OAUTH_TOKEN", "token-b")]);
         let live = resident::Fingerprint {
@@ -775,6 +801,7 @@ mod tests {
         assert_eq!(settled.fingerprint.resolved, None, "only the CLI can say what it calls the model");
         assert_eq!(settled.fingerprint.account.as_deref(), Some("acct-b"), "the message's login, not the old process'");
         assert_eq!(settled.fingerprint.credential.as_deref(), Some("hash-b"));
+        assert_eq!(settled.fingerprint.compact_window, Some(500_000), "and the window it starts with");
         assert_eq!(settled.env, env);
         assert_eq!(settled.workdir, bus.workdir);
 
@@ -1024,6 +1051,35 @@ mod tests {
             (MAX_CONTEXT_TOKENS_ENV, "1000000"),
         ]);
         assert_eq!(enforced(&mut env, Some("opus")), Some("300000".to_string()));
+    }
+
+    /// The window an account's settings name is the window, for every model:
+    /// it reaches the spawn as the account's own variable, which the
+    /// long-context fill-in leaves alone. Cleared, the fill-in is back to what
+    /// it always was.
+    #[tokio::test]
+    async fn an_accounts_window_setting_wins_over_the_long_context_fill_in() {
+        use droppen_accounts::store::{AccountPatch, AccountsStore, Credential};
+        let home = tempfile::tempdir().expect("tempdir");
+        let store = AccountsStore::new(Arc::new(Paths::new(home.path().to_path_buf())), droppen_accounts::login::Logins::stand_ins());
+        let account = store
+            .create("Work", AccountProvider::Claude, Credential::Oauth("sk-ant-token-one".into()))
+            .await
+            .expect("account");
+        let set = |window: Option<u64>| AccountPatch {
+            auto_compact_window: Some(window),
+            ..Default::default()
+        };
+        store.update(&account.id, set(Some(500_000))).await.expect("update").expect("found");
+        let launched: Env = store.account_env(&account.id).await.expect("launch").env.into_iter().collect();
+        for asked in [Some("fable"), Some("claude-opus-5-5"), Some("opus[1m]"), Some("sonnet"), None] {
+            assert_eq!(enforced(&mut launched.clone(), asked), Some("500000".to_string()), "{asked:?}");
+        }
+
+        store.update(&account.id, set(None)).await.expect("update").expect("found");
+        let launched: Env = store.account_env(&account.id).await.expect("launch").env.into_iter().collect();
+        assert_eq!(enforced(&mut launched.clone(), Some("fable")), Some(LARGE_CONTEXT_WINDOW.to_string()));
+        assert_eq!(enforced(&mut launched.clone(), Some("sonnet")), None);
     }
 
     /// An ordinary 200k model already compacts on its own: the CLI recognises

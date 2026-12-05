@@ -359,7 +359,7 @@ impl Driver {
         if let Some(hold) = self.take_hold() {
             self.release_hold(hold, None, "a held message was steered");
         }
-        if !self.queue[at].fingerprint.accepted_by(self.live.as_ref()) {
+        if !self.queue[at].fingerprint.accepted_by(self.live.as_ref()) && !self.window_waits_for_background(&self.queue[at].fingerprint).await {
             return self.restart_for_steer(at).await;
         }
         // Before the write, so the fold this message may become cannot land in
@@ -402,8 +402,10 @@ impl Driver {
         }
         // In claude's stdin is handed over, whatever turn it ends up running in.
         self.receipt(&pending, ReceiptStatus::Sent);
-        // The same reason [`Driver::pump`] takes one: a message that fits the
-        // running process describes a process equivalent to it, which is what a
+        // The same reason [`Driver::pump`] takes one: a message steered here
+        // fits the running process, or differs from it only in an auto-compact
+        // window it keeps while it minds background work, so it describes the
+        // process — or the one the account now asks for — and that is what a
         // re-attached driver needs before it can respawn anything.
         //
         // The *fingerprint* is pointedly not taken here, and the asymmetry is
@@ -754,6 +756,21 @@ impl Driver {
                 Box::pin(self.pump()).await;
                 return;
             };
+            // A changed auto-compact window alone is not worth that trade, nor
+            // the wait below: the message goes to the process that is running,
+            // which keeps the old window until its background work is done.
+            if self.window_waits_for_background(&next.fingerprint).await {
+                tracing::info!(
+                    session = %self.id,
+                    tasks = self.background.len(),
+                    "the account's auto-compact window changed; the process keeps the old one until its background work is done"
+                );
+                self.take_settings(&next);
+                self.set_awaiting(false);
+                self.publish();
+                self.start_turn(next).await;
+                return;
+            }
             // A settings change is a *restart*, and a restart kills whatever the
             // process was minding in the background — the exact thing residents
             // exist to stop happening. So the message waits at the head of the
@@ -793,7 +810,11 @@ impl Driver {
     ///
     /// Two things a driver can be missing, both taken **once** and only from a
     /// message that fits the running process — which is to say from a message
-    /// describing a process equivalent to it:
+    /// describing a process equivalent to it — or from one that differs only in
+    /// an auto-compact window the process keeps while it minds background work
+    /// ([`Driver::window_waits_for_background`]). Such a recipe carries the
+    /// account's new window, so a respawn started from it is the process the
+    /// account now asks for, and the fingerprint it records says so:
     ///
     /// * the **recipe**, which is what a re-attached driver has no other way to
     ///   get: the journal remembers the settings but cannot hold an environment
@@ -857,6 +878,18 @@ impl Driver {
     /// subagent looks the same — cost seconds rather than minutes.
     pub(super) async fn minding_background(&self) -> bool {
         !self.background.is_empty() || self.subagents_recently_active().await
+    }
+
+    /// Whether a message wanting `wanted` goes to the running process although
+    /// its auto-compact window is not the one that process started with: the
+    /// window is the only difference, and the process is minding background
+    /// work. Neither restarted under that work nor parked behind it, the
+    /// message runs where the session is; the new window arrives with the
+    /// first message after the work is done, or with the next replacement the
+    /// process gets for a reason of its own. See
+    /// [`Fingerprint::fits_but_for_compact_window`].
+    async fn window_waits_for_background(&self, wanted: &Fingerprint) -> bool {
+        self.live.as_ref().is_some_and(|live| wanted.fits_but_for_compact_window(live)) && self.minding_background().await
     }
 
     /// Whether anything claude's background work writes to was written to just now.

@@ -18,7 +18,7 @@
  *   --theme <t>          light | dark | both (default both)
  *   --viewport <v>       desktop | mobile | both (default both)
  *   --channel <name>     Playwright browser channel, e.g. chrome (default: bundled Chromium)
- *   --fixture <f>        settings | devices | agents | new-chat | cloud-bar | connection-log | session-opening | no-copy | session-from-copy | welcome | desktop-app | updates | session-list | search-lazy-fold | acp-permission | tool-use | cross-session | quota | both (default both: every fixture)
+ *   --fixture <f>        settings | devices | agents | new-chat | cloud-bar | connection-log | session-opening | no-copy | session-from-copy | welcome | desktop-app | updates | session-list | search-lazy-fold | acp-permission | tool-use | cross-session | quota | accounts | both (default both: every fixture)
  *   --url <url>          skip the fixture and audit a running page
  *   --check              exit 1 if any target invariant fails
  *   --no-screenshots     skip writing PNG screenshots (all measurements and checks still run)
@@ -90,6 +90,7 @@ const runAcpPermission = which === "both" || which === "acp-permission";
 const runToolUse = which === "both" || which === "tool-use";
 const runCrossSession = which === "both" || which === "cross-session";
 const runQuota = which === "both" || which === "quota";
+const runAccounts = which === "both" || which === "accounts";
 
 await fs.mkdir(out, { recursive: true });
 
@@ -2929,6 +2930,170 @@ async function auditQuota(theme, view, context) {
   await page.close();
 }
 
+/**
+ * Settings › Agents & accounts, the Claude Code tab (`?fixture=accounts`):
+ * every Claude account row has its auto-compact window field — empty, set
+ * with the estimate beside it, greyed out where the env block owns the
+ * variable — within the content width and the visual language. The two
+ * states the field adds are also captured on their own.
+ */
+async function auditAccounts(theme, view, context) {
+  const page = await context.newPage();
+  const fail = (id, actual, expected) => failures.push({ id, theme, viewport: view.name, actual, expected });
+  await page.setViewportSize({ width: view.width, height: view.height });
+  await page.goto(`${base}ui-audit/index.html?fixture=accounts&theme=${theme}`);
+  await page.evaluate(() => document.fonts.ready);
+  await page.waitForSelector("[data-fixture-root] input[type=radio][name=rh-default-account-claude]");
+  await page.waitForTimeout(150);
+  const tall = await page.evaluate(() => Math.ceil(document.querySelector("[data-fixture-root]")?.getBoundingClientRect().height ?? 0));
+  await page.setViewportSize({ width: view.width, height: Math.max(view.height, tall + 16) });
+  await page.waitForTimeout(100);
+
+  const measured = await page.evaluate(() => {
+    const root = document.querySelector("[data-fixture-root]") ?? document.body;
+    const probe = document.body.appendChild(document.createElement("span"));
+    const tokens = new Set(
+      ["bg", "panel", "raised", "hover", "border", "border-strong", "fg", "muted", "faint", "mark"].map((name) => {
+        probe.style.color = `var(--color-${name})`;
+        return /rgba?\(([\d.]+), ([\d.]+), ([\d.]+)/.exec(getComputedStyle(probe).color)?.slice(1, 4).join(",") ?? "";
+      }),
+    );
+    probe.remove();
+    const gray = (c) => {
+      const m = /rgba?\(([\d.]+), ([\d.]+), ([\d.]+)(?:, ([\d.]+))?\)/.exec(c);
+      if (!m || (m[4] !== undefined && Number(m[4]) === 0)) return true;
+      const [r, g, b] = [Number(m[1]), Number(m[2]), Number(m[3])];
+      return Math.max(r, g, b) - Math.min(r, g, b) < 3 || tokens.has(`${m[1]},${m[2]},${m[3]}`);
+    };
+    const all = [root, ...root.querySelectorAll("*")].filter((e) => {
+      const r = e.getBoundingClientRect();
+      return r.width > 0 && r.height > 0;
+    });
+    const signalled = (e) => Boolean(e.closest("[data-signal],[data-edge],[data-activity],[data-unread],[data-pane-state],[data-diff],[data-allow-color]"));
+    const invalidRadiusShadow = all
+      .filter((e) => !e.closest("[data-shape]") && !(e.tagName === "INPUT" && (e.type === "radio" || e.type === "checkbox")))
+      .map((e) => {
+        const st = getComputedStyle(e);
+        return { tag: e.tagName, text: (e.textContent ?? "").trim().slice(0, 32), radius: st.borderRadius, shadow: st.boxShadow };
+      })
+      .filter((x) => parseFloat(x.radius) > 0 || (x.shadow !== "none" && !/inset/.test(x.shadow) && !/0px 0px 0px 0px/.test(x.shadow)));
+    const invalidBorderW = all
+      .filter((e) => !(e.tagName === "INPUT" && (e.type === "radio" || e.type === "checkbox")))
+      .map((e) => {
+        const st = getComputedStyle(e);
+        const widths = [st.borderTopWidth, st.borderRightWidth, st.borderBottomWidth, st.borderLeftWidth].map((w) => parseFloat(w) || 0);
+        return { tag: e.tagName, maxW: Math.max(...widths), signal: Boolean(e.closest("[data-signal],[data-edge]")) };
+      })
+      .filter((x) => x.maxW > 2 || (x.maxW === 2 && !x.signal));
+    const invalidColor = all
+      .filter((e) => !signalled(e))
+      .filter((e) => {
+        const st = getComputedStyle(e);
+        return !gray(st.color) || !gray(st.backgroundColor) || !gray(st.borderTopColor) || !gray(st.borderLeftColor);
+      })
+      .map((e) => {
+        const st = getComputedStyle(e);
+        return { tag: e.tagName, text: (e.textContent ?? "").trim().slice(0, 32), color: st.color, bg: st.backgroundColor };
+      });
+    const rootBox = root.getBoundingClientRect();
+    const fields = [...root.querySelectorAll("[data-compact-window]")].map((el) => {
+      const input = el.querySelector("input");
+      const box = el.getBoundingClientRect();
+      const inputStyle = input ? getComputedStyle(input) : null;
+      return {
+        state: el.getAttribute("data-compact-window"),
+        text: (el.textContent ?? "").trim(),
+        value: input?.value ?? null,
+        disabled: input?.disabled ?? null,
+        inputHeight: input ? Math.round(input.getBoundingClientRect().height) : null,
+        inputFontSize: inputStyle?.fontSize ?? null,
+        inside: box.left >= rootBox.left - 0.5 && box.right <= rootBox.right + 0.5,
+      };
+    });
+    return { overflow: { doc: document.documentElement.scrollWidth, win: window.innerWidth }, fields, invalidRadiusShadow, invalidBorderW, invalidColor };
+  });
+  await snap(page, { path: `${out}/accounts-${theme}-${view.name}.png`, animations: "disabled" });
+  for (const state of ["set", "block"]) {
+    const field = page.locator(`[data-fixture-root] [data-compact-window="${state}"]`).first();
+    if (await field.count()) await snap(field.locator("xpath=.."), { path: `${out}/accounts-${state}-${theme}-${view.name}.png`, animations: "disabled" });
+  }
+  results.push({ mode: "accounts", theme, viewport: view.name, ...measured });
+
+  // The states typing brings, on the first account's row: a box that holds no
+  // window, a saved one, and a device too old for the setting.
+  const typedStates = {};
+  const box = page.locator("[data-fixture-root] [data-compact-window] input").first();
+  if (await box.count()) {
+    const row = page.locator("[data-fixture-root] [data-compact-window]").first().locator("xpath=..");
+    await box.fill("50k");
+    await page.waitForSelector('[data-fixture-root] [data-compact-window] [role=status] [data-signal="warn"]');
+    typedStates.warn = await box.evaluate((el) => ({
+      invalid: el.getAttribute("aria-invalid"),
+      hint: (el.getAttribute("aria-describedby") ?? "")
+        .split(" ")
+        .map((id) => document.getElementById(id)?.textContent ?? "")
+        .join(" "),
+    }));
+    await snap(row, { path: `${out}/accounts-warn-${theme}-${view.name}.png`, animations: "disabled" });
+    await box.press("Escape");
+    await box.fill("600k");
+    await box.press("Enter");
+    await page.waitForSelector('[data-fixture-root] [data-compact-window] [role=status] [data-signal="ok"]');
+    typedStates.saved = await row.locator('[role=status] [data-signal="ok"]').first().innerText();
+    await snap(row, { path: `${out}/accounts-saved-${theme}-${view.name}.png`, animations: "disabled" });
+    // Clearing a window the block overrides: nothing a session does changes,
+    // and the note says so; focus stays on the row.
+    // The last block-owned row is the one with a saved window (Spare); its
+    // button goes once the clear lands, so the row is not found by it.
+    const overridden = page.locator('[data-fixture-root] [data-compact-window="block"]').last();
+    if (await overridden.locator("button").count()) {
+      await overridden.locator("button").click();
+      await overridden.locator('[role=status] [data-signal="ok"]').waitFor();
+      typedStates.cleared = await overridden.locator('[role=status] [data-signal="ok"]').innerText();
+      typedStates.clearedFocus = await page.evaluate(() => document.activeElement?.id ?? "");
+      await snap(overridden.locator("xpath=.."), { path: `${out}/accounts-cleared-${theme}-${view.name}.png`, animations: "disabled" });
+    }
+    await page.goto(`${base}ui-audit/index.html?fixture=accounts&theme=${theme}&server=old`);
+    await page.evaluate(() => document.fonts.ready);
+    const oldBox = page.locator("[data-fixture-root] [data-compact-window] input").first();
+    await oldBox.waitFor();
+    await oldBox.fill("500k");
+    await oldBox.press("Enter");
+    await page.waitForSelector('[data-fixture-root] [data-compact-window] [role=status] [data-signal="failed"]');
+    typedStates.error = await page.locator('[data-fixture-root] [data-compact-window] [role=status] [data-signal="failed"]').first().innerText();
+    await snap(page.locator("[data-fixture-root] [data-compact-window]").first().locator("xpath=.."), {
+      path: `${out}/accounts-error-${theme}-${view.name}.png`,
+      animations: "disabled",
+    });
+  }
+  results.push({ mode: "accounts-typed", theme, viewport: view.name, ...typedStates });
+
+  if (measured.overflow.doc > measured.overflow.win + 1) fail("accounts.overflow", measured.overflow, "no horizontal overflow");
+  if (measured.invalidRadiusShadow.length) fail("accounts.radius-shadow", measured.invalidRadiusShadow.slice(0, 5), "V1/V2: square corners, no drop shadows");
+  if (measured.invalidBorderW.length) fail("accounts.border-width", measured.invalidBorderW.slice(0, 5), "V3: 1px borders (2px only for signals)");
+  if (measured.invalidColor.length) fail("accounts.color", measured.invalidColor.slice(0, 5), "V4/V5: non-gray colour only inside signal markers");
+  const states = measured.fields.map((f) => f.state);
+  if (states.join(",") !== "default,set,block,set,block") fail("accounts.fields", states, "one auto-compact window field per Claude account: default, set, block, set, block");
+  const [plain, team, relay, gateway, spare] = measured.fields;
+  if (spare && !(spare.disabled && spare.value === "500k" && /saved but not used/.test(spare.text))) fail("accounts.overridden", spare, "a window the block overrides is shown, as not in use");
+  if (typedStates.warn?.invalid !== "true" || !/from 100k to 1M tokens/.test(typedStates.warn?.hint ?? "")) fail("accounts.warn", typedStates.warn, "50k: aria-invalid and the range, in the line the box points at");
+  if (!/^saved: new sessions use it at once/.test(typedStates.saved ?? "")) fail("accounts.saved", typedStates.saved, "a live note says when the window takes effect");
+  if (!/too old for this setting/.test(typedStates.error ?? "")) fail("accounts.old-device", typedStates.error, "a device too old for the setting is said, not claimed saved");
+  if (!/^cleared: .* still applies$/.test(typedStates.cleared ?? "")) fail("accounts.cleared", typedStates.cleared, "clearing an overridden window says the block still applies");
+  if (!/-hint$/.test(typedStates.clearedFocus ?? "")) fail("accounts.cleared-focus", typedStates.clearedFocus, "focus on the line beside the box after the clear button goes");
+  if (team && !/compacts at about 467,000 tokens/.test(team.text)) fail("accounts.estimate", team.text, "a 500k window says it compacts at about 467,000 tokens");
+  if (relay && !(relay.disabled && /CLAUDE_CODE_AUTO_COMPACT_WINDOW/.test(relay.text))) fail("accounts.block-owned", relay, "greyed out, naming the block's variable");
+  if (gateway && !/CLAUDE_CODE_MAX_CONTEXT_TOKENS/.test(gateway.text)) fail("accounts.capped", gateway.text, "says the declared context window caps it");
+  for (const field of measured.fields) {
+    if (!field.inside) fail("accounts.field-width", field, "the field wraps within the content width");
+    const height = view.name === "mobile" ? 40 : 32;
+    if (field.inputHeight !== height) fail("accounts.input-height", field, `a ${height}px form input`);
+    if (view.name === "mobile" && field.inputFontSize !== "16px") fail("accounts.input-font", field, "16px on a phone, so iOS does not zoom");
+  }
+  if (plain && plain.value !== "") fail("accounts.default-empty", plain, "an account with no window shows an empty box");
+  await page.close();
+}
+
 try {
   if (liveUrl) {
     for (const view of views) await auditLive(view);
@@ -2963,6 +3128,7 @@ try {
             if (runSearchLazyFold && theme === "light" && view.name === "mobile") await auditSearchLazyFold(theme, view, context);
             if (runCrossSession) await auditCrossSession(theme, view, context);
             if (runQuota) await auditQuota(theme, view, context);
+            if (runAccounts) await auditAccounts(theme, view, context);
           } finally {
             await context.close();
           }
