@@ -52,6 +52,7 @@ import {
   type PreviewScenarioId,
 } from "../fixtures/scenarios";
 import { PreviewBar } from "./preview-bar";
+import { installNetworkGuard } from "./network-guard";
 import type { PreviewStorageHandle } from "./storage-isolation";
 import {
   buildPreviewUrl,
@@ -80,21 +81,49 @@ const extraDiagnostics: MockDiagnostic[] = [];
 const extraDiagnosticListeners = new Set<() => void>();
 let nextExtraDiagId = 10_000;
 
-function recordGuardDiagnostic(detail: string, message: string): void {
+function recordGuardDiagnostic(
+  kind: MockDiagnostic["kind"],
+  detail: string,
+  message: string,
+): void {
   extraDiagnostics.push({
     id: nextExtraDiagId++,
-    kind: "unhandled-route",
+    kind,
     detail,
     message,
     at: new Date().toISOString(),
   });
   if (extraDiagnostics.length > 12) extraDiagnostics.splice(0, extraDiagnostics.length - 12);
+  syncDocumentDiagnostics();
   for (const listener of [...extraDiagnosticListeners]) listener();
 }
 
+function allActiveDiagnostics(): readonly MockDiagnostic[] {
+  return [...(activeServer?.diagnostics() ?? []), ...extraDiagnostics];
+}
+
+function syncDocumentDiagnostics(): void {
+  if (typeof document === "undefined") return;
+  const items = allActiveDiagnostics();
+  const root = document.documentElement;
+  if (items.length === 0) {
+    delete root.dataset.previewDiagnosticsCount;
+    delete root.dataset.previewDiagnostics;
+  } else {
+    root.dataset.previewDiagnosticsCount = String(items.length);
+    root.dataset.previewDiagnostics = JSON.stringify(
+      items.map((item) => ({ kind: item.kind, detail: item.detail, message: item.message })),
+    );
+  }
+}
+
 function clearGuardDiagnostics(): void {
-  if (extraDiagnostics.length === 0) return;
+  if (extraDiagnostics.length === 0) {
+    syncDocumentDiagnostics();
+    return;
+  }
   extraDiagnostics.length = 0;
+  syncDocumentDiagnostics();
   for (const listener of [...extraDiagnosticListeners]) listener();
 }
 
@@ -121,51 +150,49 @@ function isPreviewRelayHost(hostname: string): boolean {
 }
 
 /**
- * Intercept same-origin `/api/*` calls, synthetic Hub/Relay origins, and fail
- * closed on any unexpected external origin so preview can never contact a
- * production backend or third-party API.
+ * Intercept `fetch`, `WebSocket`, `EventSource`, `XMLHttpRequest`, and
+ * `navigator.sendBeacon` fail-closed so preview can never contact a production
+ * backend or third-party endpoint.
  */
-function installFetchGuard(): void {
-  if (fetchGuardInstalled || typeof window === "undefined" || typeof window.fetch !== "function") return;
+function installPreviewNetworkGuard(): void {
+  if (fetchGuardInstalled || typeof window === "undefined") return;
   fetchGuardInstalled = true;
-  const nativeFetch = window.fetch.bind(window);
-  window.fetch = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
-    const req = input instanceof Request ? input : new Request(input, init);
-    const url = new URL(req.url, window.location.origin);
-
-    if (url.origin === window.location.origin) {
-      if (url.pathname.startsWith("/api/") && activeServer) {
-        return activeServer.transport.fetch(req);
+  installNetworkGuard(window, {
+    baseOrigin: window.location.origin,
+    syntheticHubHttpOrigin: PREVIEW_HUB_HTTP_ORIGIN,
+    syntheticHubWsOrigin: PREVIEW_HUB_ORIGIN,
+    isSyntheticRelayHost: isPreviewRelayHost,
+    allowSameOriginNonApiWs: import.meta.env.DEV,
+    handleLocalFetch: (req) => (activeServer ? activeServer.transport.fetch(req) : null),
+    handleSyntheticHubFetch: (_url, req) => {
+      if (!activeCloud) return null;
+      return (async () => {
+        const body =
+          req.method !== "GET" && req.method !== "HEAD" ? await req.clone().text() : undefined;
+        return activeCloud.hub.fetch(req.url, {
+          method: req.method,
+          headers: req.headers,
+          ...(body !== undefined ? { body } : {}),
+        });
+      })();
+    },
+    handleSyntheticRelayFetch: (url, req) => {
+      if (!activeCloud) return null;
+      if (url.pathname === "/v1/ping" && req.method.toUpperCase() === "GET") {
+        if (!activeCloud.isHubOnline()) {
+          return Promise.reject(new TypeError("Failed to fetch: preview relay is offline"));
+        }
+        return Promise.resolve(new Response("ok", { status: 200 }));
       }
-      return nativeFetch(input, init);
-    }
-
-    if (
-      activeCloud &&
-      (url.origin === PREVIEW_HUB_HTTP_ORIGIN || isPreviewRelayHost(url.hostname))
-    ) {
-      const body =
-        req.method !== "GET" && req.method !== "HEAD" ? await req.clone().text() : undefined;
-      return activeCloud.hub.fetch(req.url, {
-        method: req.method,
-        headers: req.headers,
-        ...(body !== undefined ? { body } : {}),
-      });
-    }
-
-    // Fail closed on any external URL (never contact production endpoints from preview)
-    recordGuardDiagnostic(
-      `${req.method} ${url.origin}${url.pathname}`,
-      `Blocked external network request in preview: ${req.method} ${url.origin}${url.pathname}`,
-    );
-    return new Response(
-      JSON.stringify({
-        error: "preview_network_blocked",
-        message: `Preview blocked external fetch to ${url.origin}${url.pathname}`,
-      }),
-      { status: 503, headers: { "content-type": "application/json" } },
-    );
-  };
+      return null;
+    },
+    openLocalSocket: (pathname, url) =>
+      activeServer ? activeServer.transport.openSocket(`${pathname}${url.search}`) : null,
+    openSyntheticHubSocket: (url) => (activeCloud ? activeCloud.hub.makeSocket(url) : null),
+    onBlocked: (evt) => {
+      recordGuardDiagnostic("blocked-network", evt.detail, evt.message);
+    },
+  });
 }
 
 async function mountScenario(
@@ -328,7 +355,8 @@ function PreviewApp({ initialConfig, initialQueryClient, storage }: PreviewAppPr
   useEffect(() => {
     const server = activeServer;
     const syncDiagnostics = () => {
-      setDiagnostics([...(server?.diagnostics() ?? []), ...extraDiagnostics]);
+      syncDocumentDiagnostics();
+      setDiagnostics(allActiveDiagnostics());
     };
     syncDiagnostics();
     const unsubServer = server?.onDiagnostics(syncDiagnostics);
@@ -561,6 +589,21 @@ function PreviewApp({ initialConfig, initialQueryClient, storage }: PreviewAppPr
           <div className="dp-preview-frame">{appTree}</div>
         </div>
       )}
+      {diagnostics.length > 0 && (
+        <div
+          className="dp-preview-diag-banner"
+          role="alert"
+          data-testid="preview-diagnostics-banner"
+          data-preview-diagnostics-count={diagnostics.length}
+        >
+          <strong>
+            Preview diagnostic ({diagnostics.length}):
+          </strong>{" "}
+          <span>
+            [{diagnostics[diagnostics.length - 1]!.kind}] {diagnostics[diagnostics.length - 1]!.detail}
+          </span>
+        </div>
+      )}
       {initialConfig.chrome && (
         <PreviewBar
           scenarioId={scenarioId}
@@ -603,7 +646,7 @@ export async function bootPreview(
   initialConfig: PreviewUrlConfig,
   storage: PreviewStorageHandle,
 ): Promise<void> {
-  installFetchGuard();
+  installPreviewNetworkGuard();
   installViewportEmulation();
   if (initialConfig.viewport !== "full") {
     setEmulatedViewport(initialConfig.viewport);

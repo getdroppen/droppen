@@ -78,6 +78,8 @@ export interface CloudScenarioPreset {
   readonly planId: "free" | "pro";
   readonly downgradeGraceDays?: number;
   readonly storageFull?: boolean;
+  /** Chain version to construct (`2` models a pre-v3 account blocked on an outdated host). Defaults to `3`. */
+  readonly chainVersion?: 2 | 3;
   readonly thisDeviceId: string;
   readonly thisDeviceUa: string;
   readonly peerAdminId?: string;
@@ -94,7 +96,6 @@ export interface CloudScenarioPreset {
   }[];
   readonly hasPassword?: boolean;
   readonly passkeys?: readonly CloudPasskeySpec[];
-  readonly chainV3Waiting?: readonly string[];
 }
 
 const MINUTE = 60_000;
@@ -417,9 +418,9 @@ export function createCloudOutdatedPreset(): CloudScenarioPreset {
     email: CLOUD_PREVIEW_EMAIL,
     emailVerified: true,
     planId: "pro",
+    chainVersion: 2,
     thisDeviceId: CLOUD_THIS_DEVICE_ID,
     thisDeviceUa: "Mac · Chrome",
-    chainV3Waiting: [CLOUD_LEGACY_HOST_ID],
     hosts: [
       createDefaultHosts()[0]!,
       {

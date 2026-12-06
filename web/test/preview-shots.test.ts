@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import {
+  assertCleanCapture,
   buildCaptureMatrix,
   isPathInsideRepo,
   loadScenarioCatalog,
@@ -79,5 +82,65 @@ test("preview-shots defaults --out outside repo and rejects any --out path insid
   assert.throws(
     () => resolveOutDir(path.join(REPO_ROOT, "tmp-shots"), REPO_ROOT),
     /Refusing --out inside repository/,
+  );
+});
+
+test("preview-shots resolves symlinks before checking --out repo boundary (L1)", (t) => {
+  const scratchBase = fs.mkdtempSync(path.join(os.tmpdir(), "droppen-shots-symlink-"));
+  t.after(() => fs.rmSync(scratchBase, { recursive: true, force: true }));
+
+  const escapeLink = path.join(scratchBase, "link-into-repo");
+  fs.symlinkSync(path.join(REPO_ROOT, "web"), escapeLink);
+
+  // Direct symlink pointing inside repo AND non-existent child beneath it must both be rejected
+  assert.equal(isPathInsideRepo(escapeLink, REPO_ROOT), true);
+  assert.throws(() => resolveOutDir(escapeLink, REPO_ROOT), /Refusing --out inside repository/);
+  assert.throws(
+    () => resolveOutDir(path.join(escapeLink, "nested-uncreated/shots"), REPO_ROOT),
+    /Refusing --out inside repository/,
+  );
+
+  // Symlink pointing outside repo remains allowed
+  const safeTarget = path.join(scratchBase, "outside-real");
+  fs.mkdirSync(safeTarget);
+  const safeLink = path.join(scratchBase, "link-outside");
+  fs.symlinkSync(safeTarget, safeLink);
+  assert.equal(isPathInsideRepo(safeLink, REPO_ROOT), false);
+  assert.equal(resolveOutDir(safeLink, REPO_ROOT), path.resolve(safeLink));
+});
+
+test("preview-shots fails non-zero and names the diagnostic on unmocked socket or blocked network (M4)", () => {
+  assert.doesNotThrow(() => assertCleanCapture({ errors: [], externalRequests: [], diagnostics: [] }));
+
+  assert.throws(
+    () =>
+      assertCleanCapture({
+        errors: [],
+        externalRequests: [],
+        diagnostics: [
+          {
+            kind: "unsupported-socket",
+            detail: "/api/agg/ws",
+            message: 'MockTransport does not mock socket "/api/agg/ws" (closed with 4404)',
+          },
+        ],
+      }),
+    /Preview diagnostics detected \(1\):.*unsupported-socket.*\/api\/agg\/ws/,
+  );
+
+  assert.throws(
+    () =>
+      assertCleanCapture({
+        errors: [],
+        externalRequests: [],
+        diagnostics: [
+          {
+            kind: "blocked-network",
+            detail: "WebSocket wss://api.external.invalid/ws",
+            message: "Preview blocked external WebSocket: WebSocket wss://api.external.invalid/ws",
+          },
+        ],
+      }),
+    /blocked-network.*wss:\/\/api\.external\.invalid\/ws/,
   );
 });

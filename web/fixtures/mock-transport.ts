@@ -108,7 +108,11 @@ export type MockTransport = Transport & Pick<SwitchingTransport, "current" | "on
 
 export type WriteErrorPreset = "403-limited" | "412-stale" | "503-offline" | "500-internal";
 
-export type MockDiagnosticKind = "unsupported-socket" | "unknown-frame" | "unhandled-route";
+export type MockDiagnosticKind =
+  | "unsupported-socket"
+  | "unknown-frame"
+  | "unhandled-route"
+  | "blocked-network";
 
 export interface MockDiagnostic {
   readonly id: number;
@@ -860,6 +864,7 @@ export function createMockServer(
   };
 
   const recordDiagnostic = (kind: MockDiagnosticKind, detail: string, message: string) => {
+    console.error(`[droppen-preview][diagnostic:${kind}] ${message}`);
     diagnosticItems.push({
       id: nextDiagnosticId++,
       kind,

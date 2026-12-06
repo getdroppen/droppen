@@ -177,34 +177,45 @@ test("MockTransport serves OpenAPI routes, typed attachments, and records non-cr
     assert.equal(downloadRes.headers.get("content-disposition"), "inline");
     assert.equal(await downloadRes.text(), "synthetic image bytes");
 
-    // 9. Unknown socket URLs and unrecognized mux frames record diagnostics without throwing
+    // 9. Unknown socket URLs and unrecognized mux frames record diagnostics and emit console.error (M4)
     const observedCounts: number[] = [];
     const unsubDiag = mock.onDiagnostics((items) => observedCounts.push(items.length));
-
-    let aggClosed = false;
-    const aggWs = mock.transport.openSocket("/api/agg/ws");
-    aggWs.onclose = () => {
-      aggClosed = true;
+    const loggedErrors: string[] = [];
+    const origConsoleError = console.error;
+    console.error = (...args: unknown[]) => {
+      loggedErrors.push(args.map(String).join(" "));
     };
-    let legacyClosed = false;
-    const legacyWs = mock.transport.openSocket("/api/sessions/claude/sess-checkout-retry/ws");
-    legacyWs.onclose = () => {
-      legacyClosed = true;
-    };
-    ws.send(JSON.stringify({ type: "unsupported_future_op", value: 1 }));
-    ws.send("{not valid json");
-    await flushMicrotasks();
 
-    assert.equal(aggClosed, true, "unsupported socket must close asynchronously");
-    assert.equal(legacyClosed, true, "unsupported legacy session socket must close asynchronously");
-    const diags = mock.diagnostics();
-    assert.equal(diags.length, 4);
-    assert.equal(diags[0]?.kind, "unsupported-socket");
-    assert.equal(diags[0]?.detail, "/api/agg/ws");
-    assert.equal(diags[1]?.kind, "unsupported-socket");
-    assert.equal(diags[2]?.kind, "unknown-frame");
-    assert.equal(diags[3]?.kind, "unknown-frame");
-    assert.deepEqual(observedCounts, [1, 2, 3, 4]);
+    try {
+      let aggCloseCode: number | undefined;
+      const aggWs = mock.transport.openSocket("/api/agg/ws");
+      aggWs.onclose = (ev) => {
+        aggCloseCode = ev.code;
+      };
+      let legacyClosed = false;
+      const legacyWs = mock.transport.openSocket("/api/sessions/claude/sess-checkout-retry/ws");
+      legacyWs.onclose = () => {
+        legacyClosed = true;
+      };
+      ws.send(JSON.stringify({ type: "unsupported_future_op", value: 1 }));
+      ws.send("{not valid json");
+      await flushMicrotasks();
+
+      assert.equal(aggCloseCode, 4404, "unsupported socket must close asynchronously with 4404");
+      assert.equal(legacyClosed, true, "unsupported legacy session socket must close asynchronously");
+      const diags = mock.diagnostics();
+      assert.equal(diags.length, 4);
+      assert.equal(diags[0]?.kind, "unsupported-socket");
+      assert.equal(diags[0]?.detail, "/api/agg/ws");
+      assert.equal(diags[1]?.kind, "unsupported-socket");
+      assert.equal(diags[2]?.kind, "unknown-frame");
+      assert.equal(diags[3]?.kind, "unknown-frame");
+      assert.deepEqual(observedCounts, [1, 2, 3, 4]);
+      assert.equal(loggedErrors.length, 4, "every diagnostic must call console.error");
+      assert.ok(loggedErrors[0]?.includes("/api/agg/ws"));
+    } finally {
+      console.error = origConsoleError;
+    }
 
     mock.clearDiagnostics();
     assert.equal(mock.diagnostics().length, 0);

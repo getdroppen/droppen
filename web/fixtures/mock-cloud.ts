@@ -18,6 +18,7 @@ import { setHubShell } from "@/features/machines/shells";
 import {
   type Bytes,
   bytes,
+  CHAIN_VERSION,
   CHAIN_VERSION_3,
   context,
   type DeviceV3,
@@ -177,61 +178,152 @@ class ClosedRelaySocket implements SocketLike {
   }
 }
 
+const MIB = 1024 ** 2;
+const GIB = 1024 ** 3;
+const TIB = 1024 ** 4;
+
+interface HubPlanValues {
+  readonly retentionDays: number;
+  readonly storageBytes: number;
+  readonly relayMax: number;
+  readonly devicesMax: number;
+  readonly hostsMax: number;
+  readonly transferIncludedBytes: number;
+  readonly transferOverage: number;
+  readonly transferHardCapBytes: number;
+  readonly connBytesPerSec: number;
+  readonly streamsRecordsPerSec: number;
+  readonly relayBeta: number;
+  readonly chainEntries: number;
+}
+
+/** Exact copy of `FREE` and `PRO` in `rh-hub/src/plans.rs` and `PLAN_TABLE` in `web/src/lib/hub/plan.ts`. */
+const HUB_PLAN_VALUES: Record<"free" | "pro", HubPlanValues> = {
+  free: {
+    retentionDays: 7,
+    storageBytes: 5 * GIB,
+    relayMax: 2,
+    devicesMax: 8,
+    hostsMax: 3,
+    transferIncludedBytes: 10 * GIB,
+    transferOverage: 0,
+    transferHardCapBytes: 10 * GIB,
+    connBytesPerSec: 4 * MIB,
+    streamsRecordsPerSec: 100,
+    relayBeta: 0,
+    chainEntries: 5_000,
+  },
+  pro: {
+    retentionDays: 30,
+    storageBytes: 100 * GIB,
+    relayMax: 8,
+    devicesMax: 40,
+    hostsMax: 20,
+    transferIncludedBytes: 100 * GIB,
+    transferOverage: 1,
+    transferHardCapBytes: 2 * TIB,
+    connBytesPerSec: 8 * MIB,
+    streamsRecordsPerSec: 200,
+    relayBeta: 0,
+    chainEntries: 20_000,
+  },
+};
+
+function effectiveHubPlan(preset: CloudScenarioPreset): {
+  baseId: "free" | "pro";
+  gracePlan: "pro" | null;
+  values: HubPlanValues;
+} {
+  const hasGrace = Boolean(preset.downgradeGraceDays);
+  const baseId: "free" | "pro" = hasGrace ? "free" : preset.planId;
+  const gracePlan: "pro" | null = hasGrace ? "pro" : null;
+  const base = HUB_PLAN_VALUES[baseId];
+  if (!gracePlan) {
+    return { baseId, gracePlan: null, values: base };
+  }
+  const grace = HUB_PLAN_VALUES[gracePlan];
+  // Real hub (`plans.rs:resolve`): effective value during grace is max(plan[k], grace_plan[k]).
+  return {
+    baseId,
+    gracePlan,
+    values: {
+      retentionDays: Math.max(base.retentionDays, grace.retentionDays),
+      storageBytes: Math.max(base.storageBytes, grace.storageBytes),
+      relayMax: Math.max(base.relayMax, grace.relayMax),
+      devicesMax: Math.max(base.devicesMax, grace.devicesMax),
+      hostsMax: Math.max(base.hostsMax, grace.hostsMax),
+      transferIncludedBytes: Math.max(base.transferIncludedBytes, grace.transferIncludedBytes),
+      transferOverage: Math.max(base.transferOverage, grace.transferOverage),
+      transferHardCapBytes: Math.max(base.transferHardCapBytes, grace.transferHardCapBytes),
+      connBytesPerSec: Math.max(base.connBytesPerSec, grace.connBytesPerSec),
+      streamsRecordsPerSec: Math.max(base.streamsRecordsPerSec, grace.streamsRecordsPerSec),
+      relayBeta: Math.max(base.relayBeta, grace.relayBeta),
+      chainEntries: Math.max(base.chainEntries, grace.chainEntries),
+    },
+  };
+}
+
 function buildPlanView(
   preset: CloudScenarioPreset,
   nowMs: number,
   chainEntryCount: number,
 ): hubComponents["schemas"]["PlanView"] {
-  const isPro = preset.planId === "pro";
+  const { baseId, gracePlan, values } = effectiveHubPlan(preset);
   const hostCount = preset.hosts.length;
-  const activeDevices =
-    1 +
-    hostCount +
-    preset.browsers.filter((b) => !b.removed && !b.unjoined && !b.pendingRecovery).length;
+  const activeBrowsers =
+    1 + preset.browsers.filter((b) => !b.removed && !b.unjoined && !b.pendingRecovery).length;
+  const activeDevices = activeBrowsers + hostCount;
   const copyBytes = preset.hosts.reduce((sum, h) => sum + (h.copyBytes ?? 4_000_000), 0);
-  const storageLimit = isPro ? 500_000_000 : 25_000_000;
-  const transferLimit = isPro ? 50_000_000_000 : 1_000_000_000;
   const graceMs = preset.downgradeGraceDays ? preset.downgradeGraceDays * 86_400_000 : null;
   const periodStart = nowMs - 14 * 86_400_000;
   const periodEnd = nowMs + 16 * 86_400_000;
+  const isProOrGrace = baseId === "pro" || gracePlan === "pro";
   return {
-    id: graceMs ? "free" : preset.planId,
-    source: isPro ? "subscription" : "default",
-    status: graceMs ? "grace" : "active",
+    id: baseId,
+    source: baseId === "pro" ? "stripe" : "default",
+    status: "active",
     period_start_ms: periodStart,
     period_end_ms: periodEnd,
-    grace_plan: graceMs ? "pro" : null,
+    grace_plan: gracePlan,
     grace_until_ms: graceMs ? nowMs + graceMs : null,
     entitlements: {
-      "devices.max": isPro ? 20 : 5,
-      "hosts.max": isPro ? 10 : 2,
-      "relay.transfer.bytes": transferLimit,
-      "copy.storage.bytes": storageLimit,
-      "copy.window.days": isPro ? 90 : 7,
-      "relay.max": isPro ? 4 : 1,
-      "chain.entries": 2000,
+      "storage.retention_days": values.retentionDays,
+      "storage.bytes": values.storageBytes,
+      "relay.max": values.relayMax,
+      "devices.max": values.devicesMax,
+      "hosts.max": values.hostsMax,
+      "machines.max": values.hostsMax,
+      "transfer.included_bytes": values.transferIncludedBytes,
+      "transfer.overage": values.transferOverage,
+      "transfer.hard_cap_bytes": values.transferHardCapBytes,
+      "conn.bytes_per_sec": values.connBytesPerSec,
+      "streams.records_per_sec": values.streamsRecordsPerSec,
+      "relay.beta": values.relayBeta,
+      "chain.entries": values.chainEntries,
     },
     usage: {
       chain_entries: chainEntryCount,
       devices: activeDevices,
       hosts: hostCount,
       machines: hostCount,
-      relays: isPro ? 2 : 1,
-      storage_bytes: preset.storageFull ? storageLimit : copyBytes,
+      relays: isProOrGrace ? 2 : 1,
+      storage_bytes: preset.storageFull ? values.storageBytes : copyBytes,
       transfer: {
-        bytes: isPro ? 1_420_000_000 : 184_000_000,
-        included: transferLimit,
+        bytes: isProOrGrace ? 1_420_000_000 : 184_000_000,
+        included: values.transferIncludedBytes,
         overage_bytes: 0,
         period_start_ms: periodStart,
         period_end_ms: periodEnd,
         throttled: false,
       },
     },
-    warnings: preset.storageFull ? ["copy.storage.bytes"] : [],
+    warnings: chainEntryCount * 5 >= values.chainEntries * 4 ? ["chain.entries"] : [],
   };
 }
 
 function buildRelays(preset: CloudScenarioPreset, nowMs: number): hubComponents["schemas"]["RelayList"] {
+  const { values, baseId, gracePlan } = effectiveHubPlan(preset);
+  const isProOrGrace = baseId === "pro" || gracePlan === "pro";
   const agents: Record<string, Record<string, number>> = {};
   for (const host of preset.hosts) {
     if (host.presence === "online" && host.relaysSupported !== false) {
@@ -248,10 +340,10 @@ function buildRelays(preset: CloudScenarioPreset, nowMs: number): hubComponents[
       { id: "sin-1", city: "singapore", region: "ap-southeast", origin: "https://sin-1.relay.example.test", state: "up", load: 0.31 },
       { id: "fra-1", city: "frankfurt", region: "eu-central", origin: "https://fra-1.relay.example.test", state: "up", load: 0.19 },
     ],
-    limit: preset.planId === "pro" ? 4 : 1,
+    limit: values.relayMax,
     account_set: [
       { id: "nrt-1", last_used_ms: nowMs - 45_000 },
-      ...(preset.planId === "pro" ? [{ id: "sin-1", last_used_ms: nowMs - 120_000 }] : []),
+      ...(isProOrGrace ? [{ id: "sin-1", last_used_ms: nowMs - 120_000 }] : []),
     ],
     emergency: [],
     agents,
@@ -344,6 +436,9 @@ export async function createMockCloud(
   let seq = 0;
   let ts = nowMs - (preset.rotationDue ? 105 : 21) * 86_400_000;
 
+  const useV2Chain = preset.chainVersion === 2;
+  const draftVersion = useV2Chain ? CHAIN_VERSION : CHAIN_VERSION_3;
+
   const appendSigned = async (
     signer: Draft["signer"],
     signerKey: CryptoKey,
@@ -352,7 +447,7 @@ export async function createMockCloud(
   ): Promise<Entry> => {
     const createdMs = atMs ?? (ts += 60_000);
     const draft: Draft = {
-      version: CHAIN_VERSION_3,
+      version: draftVersion,
       account: preset.account,
       seq,
       prev: prevHash,
@@ -370,27 +465,41 @@ export async function createMockCloud(
   // In pairing view, this browser is NOT in the chain yet: another device ("d-anchor-admin") owns genesis.
   const anchorPair = preset.view === "pairing" ? await generateSyntheticKeyPair() : null;
   const genesisDeviceId = preset.view === "pairing" ? "d-anchor-admin" : preset.thisDeviceId;
+  const genesisSignPublic = anchorPair ? anchorPair.signPublic : thisKeys.signPublic;
+  const genesisDhPublic = anchorPair ? anchorPair.dhPublic : thisKeys.dhPublic;
   const genesisDevice: DeviceV3 = {
     id: genesisDeviceId,
-    signKey: anchorPair ? anchorPair.signPublic : thisKeys.signPublic,
-    dhKey: anchorPair ? anchorPair.dhPublic : thisKeys.dhPublic,
+    signKey: genesisSignPublic,
+    dhKey: genesisDhPublic,
     flags: { host: false, admin: true },
   };
   const genesisAdminKey = anchorPair ? anchorPair.signPrivate : thisKeys.sign.privateKey;
   const genesisEntry = await signDraft(
     {
-      version: CHAIN_VERSION_3,
+      version: draftVersion,
       account: preset.account,
       seq: 0,
       prev: bytes(32),
       createdMs: ts,
       signer: { type: "account" },
-      action: {
-        type: "genesis3",
-        accountKey: akPair.signPublic,
-        device: genesisDevice,
-        recoveryKey: recoveryKeyEntry,
-      },
+      action: useV2Chain
+        ? {
+            type: "genesis",
+            accountKey: akPair.signPublic,
+            device: {
+              id: genesisDeviceId,
+              signKey: genesisSignPublic,
+              dhKey: genesisDhPublic,
+              full: true,
+            },
+            recoveryKey: recoveryKeyEntry,
+          }
+        : {
+            type: "genesis3",
+            accountKey: akPair.signPublic,
+            device: genesisDevice,
+            recoveryKey: recoveryKeyEntry,
+          },
     },
     akPair.signPrivate,
   );
@@ -413,7 +522,7 @@ export async function createMockCloud(
     preset.rotationDue ? nowMs - 102 * 86_400_000 : nowMs - 18 * 86_400_000,
   );
 
-  // Add hosts and immediately commit each host's MK_0 epoch (chain v3 rule)
+  // Add hosts and immediately commit each host's MK_0 epoch (v2 addMachine / v3 addDevice3)
   const hostMaterials = new Map<string, { pair: SyntheticKeyPair; mkRaw: Bytes }>();
   for (const host of preset.hosts) {
     const pair = await generateSyntheticKeyPair();
@@ -422,15 +531,24 @@ export async function createMockCloud(
     await appendSigned(
       { type: "device", id: genesisDeviceId },
       genesisAdminKey,
-      {
-        type: "addDevice3",
-        device: {
-          id: host.id,
-          signKey: pair.signPublic,
-          dhKey: pair.dhPublic,
-          flags: { host: true, admin: false },
-        },
-      },
+      useV2Chain
+        ? {
+            type: "addMachine",
+            machine: {
+              id: host.id,
+              signKey: pair.signPublic,
+              dhKey: pair.dhPublic,
+            },
+          }
+        : {
+            type: "addDevice3",
+            device: {
+              id: host.id,
+              signKey: pair.signPublic,
+              dhKey: pair.dhPublic,
+              flags: { host: true, admin: false },
+            },
+          },
     );
     await appendSigned(
       { type: "device", id: genesisDeviceId },
@@ -458,22 +576,32 @@ export async function createMockCloud(
     await appendSigned(
       { type: "device", id: genesisDeviceId },
       genesisAdminKey,
-      {
-        type: "addDevice3",
-        device: {
-          id: browser.id,
-          signKey: pair.signPublic,
-          dhKey: pair.dhPublic,
-          flags: { host: false, admin: browser.admin },
-        },
-      },
+      useV2Chain
+        ? {
+            type: "addDevice",
+            device: {
+              id: browser.id,
+              signKey: pair.signPublic,
+              dhKey: pair.dhPublic,
+              full: browser.admin,
+            },
+          }
+        : {
+            type: "addDevice3",
+            device: {
+              id: browser.id,
+              signKey: pair.signPublic,
+              dhKey: pair.dhPublic,
+              flags: { host: false, admin: browser.admin },
+            },
+          },
       nowMs - 10 * 86_400_000,
     );
     if (browser.removed) {
       await appendSigned(
         { type: "device", id: genesisDeviceId },
         genesisAdminKey,
-        { type: "removeDevice3", id: browser.id },
+        useV2Chain ? { type: "removeDevice", id: browser.id } : { type: "removeDevice3", id: browser.id },
         nowMs - 5 * 86_400_000,
       );
     }
@@ -737,7 +865,12 @@ export async function createMockCloud(
   });
 
   const mainHost = preset.hosts.find((h) => h.main) ?? preset.hosts[0] ?? null;
-  const waitingHosts = [...(preset.chainV3Waiting ?? [])];
+  const waitingHosts = preset.hosts.filter((h) => h.readsV3 === false).map((h) => h.id);
+  const chainV3InUse = !useV2Chain;
+  const chainV3Mode = "write";
+  // Exact real hub formula (`rh-hub/src/api/me.rs:180`):
+  // `writable = (mode == "write") && (in_use || waiting.is_empty())`
+  const chainV3Writable = chainV3Mode === "write" && (chainV3InUse || waitingHosts.length === 0);
 
   const hubState: MockHubState = {
     account: preset.account,
@@ -756,10 +889,10 @@ export async function createMockCloud(
     machines: meMachines,
     chain: entries.map((e) => hex(encodeEntry(e))),
     chainV3: {
-      in_use: true,
-      mode: "write",
+      in_use: chainV3InUse,
+      mode: chainV3Mode,
       waiting: waitingHosts,
-      writable: waitingHosts.length === 0,
+      writable: chainV3Writable,
     },
     plan: buildPlanView(preset, nowMs, entries.length),
     relayPrefs: { standby: preset.planId === "pro" },
@@ -847,7 +980,18 @@ export async function createMockCloud(
   const relays = new RelayPool({
     api,
     account,
-    fetchImpl: (input, init) => hub.fetch(input, init),
+    fetchImpl: (input, init) => {
+      const parsed = new URL(input, PREVIEW_HUB_HTTP_ORIGIN);
+      const method = (init?.method ?? "GET").toUpperCase();
+      // `/v1/ping` is a relay-only health/RTT probe (`relays.ts`), never a hub route.
+      if (parsed.hostname.endsWith(".relay.example.test") && parsed.pathname === "/v1/ping" && method === "GET") {
+        if (!hub.isHubOnline()) {
+          return Promise.reject(new TypeError("Failed to fetch: preview relay is offline"));
+        }
+        return Promise.resolve(new Response("ok", { status: 200 }));
+      }
+      return hub.fetch(input, init);
+    },
     storage: null,
     makeLink: (relay, ticket) =>
       new RelayLink({

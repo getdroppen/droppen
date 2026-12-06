@@ -324,3 +324,19 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+
+.dp-preview-diag-banner {
+  position: fixed;
+  left: 12px;
+  bottom: 12px;
+  z-index: 2147483001;
+  max-width: min(520px, calc(100vw - 24px));
+  padding: 6px 10px;
+  border: 1px solid var(--color-danger, #dc2626);
+  background: var(--color-surface, #ffffff);
+  color: var(--color-danger, #b91c1c);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 11px;
+  line-height: 1.35;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.16);
+}

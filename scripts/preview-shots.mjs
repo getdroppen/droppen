@@ -83,12 +83,66 @@ function splitList(raw) {
     .filter(Boolean);
 }
 
-/** Return true if `candidatePath` is inside (or equal to) `repoRoot`. */
-export function isPathInsideRepo(candidatePath, repoRoot = REPO_ROOT) {
-  const resolvedRepo = path.resolve(repoRoot);
-  const resolvedCandidate = path.resolve(candidatePath);
-  const rel = path.relative(resolvedRepo, resolvedCandidate);
+function resolveRealPathPreservingMissing(targetPath) {
+  const abs = path.resolve(targetPath);
+  const missingSegments = [];
+  let cursor = abs;
+  while (true) {
+    if (fs.existsSync(cursor)) {
+      const realExisting = fs.realpathSync(cursor);
+      return missingSegments.length > 0
+        ? path.join(realExisting, ...missingSegments.reverse())
+        : realExisting;
+    }
+    const parent = path.dirname(cursor);
+    if (parent === cursor) return abs;
+    missingSegments.push(path.basename(cursor));
+    cursor = parent;
+  }
+}
+
+function isRelativeInside(baseDir, candidateDir) {
+  const rel = path.relative(baseDir, candidateDir);
   return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
+}
+
+/**
+ * Return true if `candidatePath` is inside (or equal to) `repoRoot`, checking
+ * both the lexical path and the symlink-resolved realpath so symlink escapes
+ * into the repository are rejected.
+ */
+export function isPathInsideRepo(candidatePath, repoRoot = REPO_ROOT) {
+  const lexicalRepo = path.resolve(repoRoot);
+  const lexicalCandidate = path.resolve(candidatePath);
+  if (isRelativeInside(lexicalRepo, lexicalCandidate)) return true;
+
+  const realRepo = resolveRealPathPreservingMissing(lexicalRepo);
+  const realCandidate = resolveRealPathPreservingMissing(lexicalCandidate);
+  return isRelativeInside(realRepo, realCandidate);
+}
+
+/**
+ * Validate a captured page's errors, external requests, and preview diagnostics.
+ * Throws a descriptive error listing every finding so `preview:shots` fails
+ * non-zero whenever any mock gap or blocked request occurs.
+ */
+export function assertCleanCapture({ errors = [], externalRequests = [], diagnostics = [] }) {
+  const problems = [];
+  if (externalRequests.length > 0) {
+    problems.push(`External requests detected: ${externalRequests.join(", ")}`);
+  }
+  if (diagnostics.length > 0) {
+    const formatted = diagnostics.map(
+      (d) => `[${d.kind ?? "diagnostic"}] ${d.detail ?? d.message ?? String(d)} (${d.message ?? ""})`,
+    );
+    problems.push(`Preview diagnostics detected (${diagnostics.length}): ${formatted.join(" | ")}`);
+  }
+  if (errors.length > 0) {
+    problems.push(`Console/page errors: ${errors.join(" | ")}`);
+  }
+  if (problems.length > 0) {
+    throw new Error(problems.join(" ; "));
+  }
 }
 
 /**
@@ -477,12 +531,22 @@ async function runCli(argv) {
       await page.evaluate(() => (document.fonts ? document.fonts.ready : Promise.resolve()));
       await page.waitForTimeout(350);
 
-      if (externalRequests.length > 0) {
-        throw new Error(`External requests detected: ${externalRequests.join(", ")}`);
-      }
-      if (errors.length > 0) {
-        throw new Error(`Console/page errors: ${errors.join(" | ")}`);
-      }
+      const pageDiagnostics = await page.evaluate(() => {
+        const raw = document.documentElement.dataset.previewDiagnostics;
+        if (!raw) return [];
+        try {
+          const parsed = JSON.parse(raw);
+          return Array.isArray(parsed) ? parsed : [{ kind: "diagnostic", detail: raw, message: raw }];
+        } catch {
+          return [{ kind: "diagnostic", detail: raw, message: raw }];
+        }
+      });
+
+      assertCleanCapture({
+        errors,
+        externalRequests,
+        diagnostics: pageDiagnostics,
+      });
 
       const filePath = path.join(outDir, job.filename);
       await page.screenshot({ path: filePath });

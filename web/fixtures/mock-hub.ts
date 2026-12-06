@@ -84,29 +84,17 @@ function hubErrorResponse(
   });
 }
 
-function pairingErrorResponse(preset: MockPairingErrorPreset): Response | null {
+function pairingCreateErrorResponse(preset: MockPairingErrorPreset): Response | null {
   switch (preset) {
-    case "none":
-      return null;
     case "tooMany":
       return hubErrorResponse(429, {
         error: "too_many_pairings",
-        message: "too many open pairing codes for this account",
+        message: "too many pairings are open for this account",
       });
     case "windowClosed":
       return hubErrorResponse(403, {
         error: "pairing_window_closed",
-        message: "numeric code pairing window has closed for this registration",
-      });
-    case "expired":
-      return hubErrorResponse(404, {
-        error: "not_found",
-        message: "pairing expired",
-      });
-    case "full":
-      return hubErrorResponse(429, {
-        error: "pairing_full",
-        message: "pairing reached its message limit",
+        message: "this device registered too long ago to open a pairing: sign in again on it",
       });
     case "rate":
       return hubErrorResponse(429, {
@@ -119,6 +107,45 @@ function pairingErrorResponse(preset: MockPairingErrorPreset): Response | null {
         error: "unavailable",
         message: "hub temporarily unavailable",
       });
+    case "none":
+    case "expired":
+    case "full":
+    case "offline":
+      return null;
+  }
+}
+
+function pairingMessageErrorResponse(
+  preset: MockPairingErrorPreset,
+  method: "GET" | "POST",
+): Response | null {
+  switch (preset) {
+    case "expired":
+      return hubErrorResponse(404, {
+        error: "not_found",
+        message: "no such pairing (or it expired)",
+      });
+    case "full":
+      return method === "POST"
+        ? hubErrorResponse(429, {
+            error: "pairing_full",
+            message: "pairing reached its message limit",
+          })
+        : null;
+    case "rate":
+      return hubErrorResponse(429, {
+        error: "rate",
+        message: "rate limited",
+        retry_after_ms: 15_000,
+      });
+    case "unavailable":
+      return hubErrorResponse(503, {
+        error: "unavailable",
+        message: "hub temporarily unavailable",
+      });
+    case "none":
+    case "tooMany":
+    case "windowClosed":
     case "offline":
       return null;
   }
@@ -130,6 +157,8 @@ function syntheticLatestRelease(version: string): Response {
     tag,
     version,
     published_at: "2026-12-05T12:00:00Z",
+    releases_page: `https://github.com/getdroppen/droppen/releases/tag/${tag}`,
+    fetched_ms: Date.now(),
     platforms: {
       macos: {
         name: `Droppen-${version}.dmg`,
@@ -154,6 +183,44 @@ function syntheticLatestRelease(version: string): Response {
   return new Response(JSON.stringify(body), {
     status: 200,
     headers: { "content-type": "application/json" },
+  });
+}
+
+function planViewWithCounts(state: MockHubState): hubComponents["schemas"]["PlanView"] {
+  const activeHosts = state.machines.filter((m) => m.in_chain).length;
+  const activeBrowsers = state.devices.filter((d) => d.in_chain && !d.removed_ms).length;
+  return {
+    ...state.plan,
+    usage: {
+      ...state.plan.usage,
+      // Real hub (`usage.rs:chain_counts`): devices includes every active chain member (hosts included).
+      devices: activeBrowsers + activeHosts,
+      hosts: activeHosts,
+      machines: activeHosts,
+      transfer: { ...state.plan.usage.transfer },
+    },
+    warnings: [...state.plan.warnings],
+  };
+}
+
+function planControlFrameOf(state: MockHubState): string {
+  const detail = planViewWithCounts(state);
+  const ent =
+    typeof detail.entitlements === "object" && detail.entitlements !== null
+      ? (detail.entitlements as Record<string, unknown>)
+      : {};
+  const retentionDays =
+    typeof ent["storage.retention_days"] === "number" ? ent["storage.retention_days"] : 7;
+  const storageBytes =
+    typeof ent["storage.bytes"] === "number" ? ent["storage.bytes"] : null;
+  return JSON.stringify({
+    t: "plan",
+    plan: detail.id,
+    retention_days: retentionDays,
+    storage_bytes: storageBytes,
+    usage_bytes: detail.usage.storage_bytes,
+    ...(detail.grace_until_ms != null ? { grace_until_ms: detail.grace_until_ms } : {}),
+    detail,
   });
 }
 
@@ -200,7 +267,14 @@ class MockHubLinkSocket implements SocketLike {
       }
       this.readyState = WS_OPEN;
       this.onopen?.({});
-      this.deliverText(JSON.stringify({ t: "challenge", nonce: "00".repeat(32) }));
+      this.deliverText(
+        JSON.stringify({
+          t: "challenge",
+          nonce: "00".repeat(32),
+          hub: PREVIEW_HUB_ORIGIN,
+          version: 1,
+        }),
+      );
     });
   }
 
@@ -252,34 +326,53 @@ class MockHubLinkSocket implements SocketLike {
     if (msg.t === "login") {
       if (this.signedIn) return;
       this.signedIn = true;
+      const loggedInId =
+        typeof msg.id === "string" && msg.id.length > 0
+          ? msg.id
+          : (this.state.devices[0]?.id ?? "d-browser-mac");
       queueMicrotask(() => {
         if (this.readyState !== WS_OPEN) return;
-        this.deliverText(JSON.stringify({ t: "welcome" }));
+        this.deliverText(
+          JSON.stringify({
+            t: "welcome",
+            account: this.state.account,
+            id: loggedInId,
+            chain_seq: this.state.chain.length > 0 ? this.state.chain.length - 1 : null,
+            features: ["rotate/1"],
+          }),
+        );
         this.deliverText(presenceFrameOf(this.state));
-        if (this.state.mainDevice.machine) {
-          this.deliverText(
-            JSON.stringify({
-              t: "main_device",
-              machine: this.state.mainDevice.machine,
-              set_ms: this.state.mainDevice.set_ms ?? Date.now(),
-            }),
-          );
-        }
+        this.deliverText(planControlFrameOf(this.state));
+        this.deliverText(
+          JSON.stringify({
+            t: "main_device",
+            machine: this.state.mainDevice.machine ?? null,
+            set_ms: this.state.mainDevice.set_ms ?? null,
+          }),
+        );
       });
       return;
-    }
-    if (msg.t === "ping") {
-      queueMicrotask(() => this.deliverText(JSON.stringify({ t: "pong", n: msg.n })));
     }
   }
 
   private handleBinary(bytes: Uint8Array): void {
     try {
       const frame = decodeFrame(bytes);
-      if (frame.type === "sub") {
+      if (frame.type === "ping") {
+        const pongFrame = encodeFrame({ type: "pong", nonce: frame.nonce });
+        queueMicrotask(() => this.deliverBinary(pongFrame));
+      } else if (frame.type === "sub") {
         // Confirm stream synced immediately so MachineMirror renders its pre-seeded copy without waiting.
         queueMicrotask(() => {
-          this.deliverText(JSON.stringify({ t: "stream_synced", ch: frame.ch, exists: true }));
+          this.deliverText(
+            JSON.stringify({
+              t: "stream_synced",
+              ch: frame.ch,
+              stream: hex(frame.stream),
+              next_seq: frame.fromSeq,
+              exists: true,
+            }),
+          );
         });
       } else if (frame.type === "open") {
         // Preview never runs Noise XX channel handshakes over the hub.
@@ -322,17 +415,7 @@ export function createMockHub(state: MockHubState): MockHubHandle {
       copy: { ...m.copy },
       presence: { ...m.presence, via: m.presence.via ? [...m.presence.via] : [] },
     })),
-    plan: {
-      ...state.plan,
-      usage: {
-        ...state.plan.usage,
-        devices: state.devices.filter((d) => d.in_chain && !d.removed_ms).length,
-        hosts: state.machines.filter((m) => m.in_chain).length,
-        machines: state.machines.filter((m) => m.in_chain).length,
-        transfer: { ...state.plan.usage.transfer },
-      },
-      warnings: [...state.plan.warnings],
-    },
+    plan: planViewWithCounts(state),
     relay_prefs: { ...state.relayPrefs },
     rotations: {
       enabled: state.meRotations.enabled,
@@ -591,33 +674,49 @@ export function createMockHub(state: MockHubState): MockHubHandle {
     const url = new URL(input, PREVIEW_HUB_HTTP_ORIGIN);
     const method = (init?.method ?? "GET").toUpperCase();
 
-    if (url.pathname === "/v1/releases/latest" && method === "GET") {
-      if (!state.hubOnline) return hubErrorResponse(503, { error: "unavailable", message: "hub offline" });
-      return syntheticLatestRelease(state.latestVersion);
-    }
-
-    if (url.pathname === "/v1/ping" && method === "GET") {
-      return new Response("ok", { status: 200 });
-    }
-
     if (!state.hubOnline) {
       throw new TypeError("Failed to fetch: preview hub is offline");
     }
 
-    // Pairing failure simulation on pairing endpoints (`POST /v1/pairings` or message poll).
+    if (url.pathname === "/v1/releases/latest" && method === "GET") {
+      return syntheticLatestRelease(state.latestVersion);
+    }
+
+    // Pairing failure simulation attached to the exact real hub routes that trigger each error:
+    // - `POST /v1/pairings`: `tooMany`, `windowClosed`, `rate`, `unavailable`, `offline`
+    // - `GET /v1/pairings/{id}/messages`: `expired` (404), `rate`, `unavailable`, `offline`
+    // - `POST /v1/pairings/{id}/messages`: `expired` (404), `full` (429), `rate`, `unavailable`, `offline`
     if (url.pathname === "/v1/pairings" && method === "POST") {
       if (state.pairingError === "offline") {
         throw new TypeError("Failed to fetch: preview hub is offline");
       }
-      const errRes = pairingErrorResponse(state.pairingError);
+      const errRes = pairingCreateErrorResponse(state.pairingError);
       if (errRes) return errRes;
     }
-    if (
-      state.pairingError === "expired" &&
-      method === "GET" &&
-      /^\/v1\/pairings\/[^/]+\/messages$/.test(url.pathname)
-    ) {
-      return hubErrorResponse(404, { error: "not_found", message: "pairing expired" });
+    const msgMatch =
+      method === "GET" || method === "POST"
+        ? /^\/v1\/pairings\/([^/]+)\/messages$/.exec(url.pathname)
+        : null;
+    if (msgMatch) {
+      if (state.pairingError === "offline") {
+        throw new TypeError("Failed to fetch: preview hub is offline");
+      }
+      const errRes = pairingMessageErrorResponse(state.pairingError, method as "GET" | "POST");
+      if (errRes) return errRes;
+      const pairingId = decodeURIComponent(msgMatch[1]!);
+      const pairing = state.pairings.get(pairingId);
+      if (!pairing) {
+        return hubErrorResponse(404, {
+          error: "not_found",
+          message: "no such pairing (or it expired)",
+        });
+      }
+      if (method === "POST" && pairing.messages.length >= 8) {
+        return hubErrorResponse(429, {
+          error: "pairing_full",
+          message: "pairing reached its message limit",
+        });
+      }
     }
 
     // Encode multi-segment `/v1/keys/<name>` (e.g. `mk/m-1/0/0`) so TypedRouter matches `{name}`.
