@@ -2932,10 +2932,12 @@ async function auditQuota(theme, view, context) {
 
 /**
  * Settings › Agents & accounts, the Claude Code tab (`?fixture=accounts`):
- * every Claude account row has its auto-compact window field — empty, set
- * with the estimate beside it, greyed out where the env block owns the
- * variable — within the content width and the visual language. The two
- * states the field adds are also captured on their own.
+ * the redesigned AccountsSection against six synthetic accounts, signed-out
+ * local login, an active weekly limit rest, and three limit-log entries.
+ * Verifies V1–V5/V10, no redundant provider badges, desktop action-rail
+ * alignment on long names/emails, collapsed auto-compact summaries, expanded
+ * auto-compact editors (default/set/block/capped/overridden + warn/saved/
+ * cleared/old-device states), hover state, and expanded limit log.
  */
 async function auditAccounts(theme, view, context) {
   const page = await context.newPage();
@@ -2945,86 +2947,156 @@ async function auditAccounts(theme, view, context) {
   await page.evaluate(() => document.fonts.ready);
   await page.waitForSelector("[data-fixture-root] input[type=radio][name=rh-default-account-claude]");
   await page.waitForTimeout(150);
-  const tall = await page.evaluate(() => Math.ceil(document.querySelector("[data-fixture-root]")?.getBoundingClientRect().height ?? 0));
-  await page.setViewportSize({ width: view.width, height: Math.max(view.height, tall + 16) });
-  await page.waitForTimeout(100);
+  const fitHeight = async () => {
+    const tall = await page.evaluate(() => Math.ceil(document.querySelector("[data-fixture-root]")?.getBoundingClientRect().height ?? 0));
+    await page.setViewportSize({ width: view.width, height: Math.max(view.height, tall + 24) });
+    await page.waitForTimeout(100);
+  };
+  await fitHeight();
 
-  const measured = await page.evaluate(() => {
-    const root = document.querySelector("[data-fixture-root]") ?? document.body;
-    const probe = document.body.appendChild(document.createElement("span"));
-    const tokens = new Set(
-      ["bg", "panel", "raised", "hover", "border", "border-strong", "fg", "muted", "faint", "mark"].map((name) => {
-        probe.style.color = `var(--color-${name})`;
-        return /rgba?\(([\d.]+), ([\d.]+), ([\d.]+)/.exec(getComputedStyle(probe).color)?.slice(1, 4).join(",") ?? "";
-      }),
-    );
-    probe.remove();
-    const gray = (c) => {
-      const m = /rgba?\(([\d.]+), ([\d.]+), ([\d.]+)(?:, ([\d.]+))?\)/.exec(c);
-      if (!m || (m[4] !== undefined && Number(m[4]) === 0)) return true;
-      const [r, g, b] = [Number(m[1]), Number(m[2]), Number(m[3])];
-      return Math.max(r, g, b) - Math.min(r, g, b) < 3 || tokens.has(`${m[1]},${m[2]},${m[3]}`);
-    };
-    const all = [root, ...root.querySelectorAll("*")].filter((e) => {
-      const r = e.getBoundingClientRect();
-      return r.width > 0 && r.height > 0;
-    });
-    const signalled = (e) => Boolean(e.closest("[data-signal],[data-edge],[data-activity],[data-unread],[data-pane-state],[data-diff],[data-allow-color]"));
-    const invalidRadiusShadow = all
-      .filter((e) => !e.closest("[data-shape]") && !(e.tagName === "INPUT" && (e.type === "radio" || e.type === "checkbox")))
-      .map((e) => {
-        const st = getComputedStyle(e);
-        return { tag: e.tagName, text: (e.textContent ?? "").trim().slice(0, 32), radius: st.borderRadius, shadow: st.boxShadow };
-      })
-      .filter((x) => parseFloat(x.radius) > 0 || (x.shadow !== "none" && !/inset/.test(x.shadow) && !/0px 0px 0px 0px/.test(x.shadow)));
-    const invalidBorderW = all
-      .filter((e) => !(e.tagName === "INPUT" && (e.type === "radio" || e.type === "checkbox")))
-      .map((e) => {
-        const st = getComputedStyle(e);
-        const widths = [st.borderTopWidth, st.borderRightWidth, st.borderBottomWidth, st.borderLeftWidth].map((w) => parseFloat(w) || 0);
-        return { tag: e.tagName, maxW: Math.max(...widths), signal: Boolean(e.closest("[data-signal],[data-edge]")) };
-      })
-      .filter((x) => x.maxW > 2 || (x.maxW === 2 && !x.signal));
-    const invalidColor = all
-      .filter((e) => !signalled(e))
-      .filter((e) => {
-        const st = getComputedStyle(e);
-        return !gray(st.color) || !gray(st.backgroundColor) || !gray(st.borderTopColor) || !gray(st.borderLeftColor);
-      })
-      .map((e) => {
-        const st = getComputedStyle(e);
-        return { tag: e.tagName, text: (e.textContent ?? "").trim().slice(0, 32), color: st.color, bg: st.backgroundColor };
+  const measureVisuals = () =>
+    page.evaluate(() => {
+      const root = document.querySelector("[data-fixture-root]") ?? document.body;
+      const probe = document.body.appendChild(document.createElement("span"));
+      const tokens = new Set(
+        ["bg", "panel", "raised", "hover", "border", "border-strong", "fg", "muted", "faint", "mark"].map((name) => {
+          probe.style.color = `var(--color-${name})`;
+          return /rgba?\(([\d.]+), ([\d.]+), ([\d.]+)/.exec(getComputedStyle(probe).color)?.slice(1, 4).join(",") ?? "";
+        }),
+      );
+      probe.remove();
+      const gray = (c) => {
+        const m = /rgba?\(([\d.]+), ([\d.]+), ([\d.]+)(?:, ([\d.]+))?\)/.exec(c);
+        if (!m || (m[4] !== undefined && Number(m[4]) === 0)) return true;
+        const [r, g, b] = [Number(m[1]), Number(m[2]), Number(m[3])];
+        return Math.max(r, g, b) - Math.min(r, g, b) < 3 || tokens.has(`${m[1]},${m[2]},${m[3]}`);
+      };
+      const all = [root, ...root.querySelectorAll("*")].filter((e) => {
+        const r = e.getBoundingClientRect();
+        return r.width > 0 && r.height > 0;
       });
-    const rootBox = root.getBoundingClientRect();
-    const fields = [...root.querySelectorAll("[data-compact-window]")].map((el) => {
-      const input = el.querySelector("input");
-      const box = el.getBoundingClientRect();
-      const inputStyle = input ? getComputedStyle(input) : null;
+      const signalled = (e) => Boolean(e.closest("[data-signal],[data-edge],[data-activity],[data-unread],[data-pane-state],[data-diff],[data-allow-color]"));
+      const invalidRadiusShadow = all
+        .filter((e) => !e.closest("[data-shape]") && !(e.tagName === "INPUT" && (e.type === "radio" || e.type === "checkbox")))
+        .map((e) => {
+          const st = getComputedStyle(e);
+          return { tag: e.tagName, text: (e.textContent ?? "").trim().slice(0, 32), radius: st.borderRadius, shadow: st.boxShadow };
+        })
+        .filter((x) => parseFloat(x.radius) > 0 || (x.shadow !== "none" && !/inset/.test(x.shadow) && !/0px 0px 0px 0px/.test(x.shadow)));
+      const invalidBorderW = all
+        .filter((e) => !(e.tagName === "INPUT" && (e.type === "radio" || e.type === "checkbox")))
+        .map((e) => {
+          const st = getComputedStyle(e);
+          const widths = [st.borderTopWidth, st.borderRightWidth, st.borderBottomWidth, st.borderLeftWidth].map((w) => parseFloat(w) || 0);
+          return { tag: e.tagName, maxW: Math.max(...widths), signal: Boolean(e.closest("[data-signal],[data-edge]")) };
+        })
+        .filter((x) => x.maxW > 2 || (x.maxW === 2 && !x.signal));
+      const invalidColor = all
+        .filter((e) => !signalled(e))
+        .filter((e) => {
+          const st = getComputedStyle(e);
+          return !gray(st.color) || !gray(st.backgroundColor) || !gray(st.borderTopColor) || !gray(st.borderLeftColor);
+        })
+        .map((e) => {
+          const st = getComputedStyle(e);
+          return { tag: e.tagName, text: (e.textContent ?? "").trim().slice(0, 32), color: st.color, bg: st.backgroundColor };
+        });
+      const rootBox = root.getBoundingClientRect();
+      const primaries = [...root.querySelectorAll('[data-variant="primary"]')].filter((e) => e.getBoundingClientRect().width > 0).length;
+      const rows = [...root.querySelectorAll("[data-account-row]")].map((el) => {
+        const rb = el.getBoundingClientRect();
+        const actions = el.querySelector("[data-account-actions]");
+        const ab = actions?.getBoundingClientRect();
+        return {
+          id: el.getAttribute("data-account-row"),
+          hasRedundantProviderBadge: /\bCLAUDE CODE\b/i.test(el.textContent ?? ""),
+          rowTop: Math.round(rb.top),
+          actionsTop: ab ? Math.round(ab.top) : null,
+          actionsRight: ab ? Math.round(ab.right) : null,
+        };
+      });
+      const toggles = [...root.querySelectorAll("[data-compact-toggle]")].map((el) => el.getAttribute("data-compact-toggle"));
+      const fields = [...root.querySelectorAll("[data-compact-window]")].map((el) => {
+        const input = el.querySelector("input");
+        const box = el.getBoundingClientRect();
+        const inputStyle = input ? getComputedStyle(input) : null;
+        return {
+          state: el.getAttribute("data-compact-window"),
+          text: (el.textContent ?? "").trim(),
+          value: input?.value ?? null,
+          disabled: input?.disabled ?? null,
+          inputHeight: input ? Math.round(input.getBoundingClientRect().height) : null,
+          inputFontSize: inputStyle?.fontSize ?? null,
+          inside: box.left >= rootBox.left - 0.5 && box.right <= rootBox.right + 0.5,
+        };
+      });
+      const localSignedOut = Boolean(root.querySelector('[data-local-signed-out][data-signal="warn"]'));
+      const quotaWarn = Boolean(
+        [...root.querySelectorAll('[data-account-row] [data-signal="warn"]')].find((el) => /weekly limit/i.test(el.textContent ?? "")),
+      );
       return {
-        state: el.getAttribute("data-compact-window"),
-        text: (el.textContent ?? "").trim(),
-        value: input?.value ?? null,
-        disabled: input?.disabled ?? null,
-        inputHeight: input ? Math.round(input.getBoundingClientRect().height) : null,
-        inputFontSize: inputStyle?.fontSize ?? null,
-        inside: box.left >= rootBox.left - 0.5 && box.right <= rootBox.right + 0.5,
+        overflow: { doc: document.documentElement.scrollWidth, win: window.innerWidth },
+        primaries,
+        rows,
+        toggles,
+        fields,
+        localSignedOut,
+        quotaWarn,
+        invalidRadiusShadow,
+        invalidBorderW,
+        invalidColor,
       };
     });
-    return { overflow: { doc: document.documentElement.scrollWidth, win: window.innerWidth }, fields, invalidRadiusShadow, invalidBorderW, invalidColor };
-  });
+
+  const initial = await measureVisuals();
   await snap(page, { path: `${out}/accounts-${theme}-${view.name}.png`, animations: "disabled" });
+
+  // Desktop hover check on first account row.
+  let hoverChanged = true;
+  if (view.name === "desktop") {
+    const firstRow = page.locator("[data-fixture-root] [data-account-row]").first();
+    const bgBefore = await firstRow.evaluate((el) => getComputedStyle(el).backgroundColor);
+    await firstRow.hover();
+    await page.waitForTimeout(120);
+    const bgAfter = await firstRow.evaluate((el) => getComputedStyle(el).backgroundColor);
+    hoverChanged = bgAfter !== bgBefore;
+    await page.mouse.move(0, 0);
+  }
+
+  // Expand all auto-compact window disclosures and inspect their fields.
+  const toggleLocators = page.locator("[data-fixture-root] [data-compact-toggle]");
+  const toggleCount = await toggleLocators.count();
+  for (let i = 0; i < toggleCount; i++) {
+    await toggleLocators.nth(i).click();
+  }
+  await page.waitForTimeout(150);
+  await fitHeight();
+  const expanded = await measureVisuals();
   for (const state of ["set", "block"]) {
     const field = page.locator(`[data-fixture-root] [data-compact-window="${state}"]`).first();
-    if (await field.count()) await snap(field.locator("xpath=.."), { path: `${out}/accounts-${state}-${theme}-${view.name}.png`, animations: "disabled" });
+    if (await field.count()) await snap(field.locator("xpath=ancestor::*[@data-account-row]"), { path: `${out}/accounts-${state}-${theme}-${view.name}.png`, animations: "disabled" });
   }
-  results.push({ mode: "accounts", theme, viewport: view.name, ...measured });
+
+  // Expand the limit log and verify its events and visual compliance.
+  const limitBtn = page.locator("[data-fixture-root] [data-limit-log] button[aria-expanded]").first();
+  let limitLogCount = 0;
+  let limitLogVisual = null;
+  if (await limitBtn.count()) {
+    await limitBtn.click();
+    await page.waitForSelector("[data-fixture-root] [data-limit-log] pre");
+    await page.waitForTimeout(120);
+    await fitHeight();
+    limitLogCount = await page.locator("[data-fixture-root] [data-limit-log] li").count();
+    limitLogVisual = await measureVisuals();
+  }
+  results.push({ mode: "accounts", theme, viewport: view.name, initial, expanded, limitLogCount, hoverChanged });
 
   // The states typing brings, on the first account's row: a box that holds no
-  // window, a saved one, and a device too old for the setting.
+  // window, a saved one, clearing an overridden window, and an old device.
   const typedStates = {};
   const box = page.locator("[data-fixture-root] [data-compact-window] input").first();
   if (await box.count()) {
-    const row = page.locator("[data-fixture-root] [data-compact-window]").first().locator("xpath=..");
+    const row = page.locator("[data-fixture-root] [data-compact-window]").first().locator("xpath=ancestor::*[@data-account-row]");
     await box.fill("50k");
     await page.waitForSelector('[data-fixture-root] [data-compact-window] [role=status] [data-signal="warn"]');
     typedStates.warn = await box.evaluate((el) => ({
@@ -3041,40 +3113,63 @@ async function auditAccounts(theme, view, context) {
     await page.waitForSelector('[data-fixture-root] [data-compact-window] [role=status] [data-signal="ok"]');
     typedStates.saved = await row.locator('[role=status] [data-signal="ok"]').first().innerText();
     await snap(row, { path: `${out}/accounts-saved-${theme}-${view.name}.png`, animations: "disabled" });
-    // Clearing a window the block overrides: nothing a session does changes,
-    // and the note says so; focus stays on the row.
-    // The last block-owned row is the one with a saved window (Spare); its
-    // button goes once the clear lands, so the row is not found by it.
     const overridden = page.locator('[data-fixture-root] [data-compact-window="block"]').last();
     if (await overridden.locator("button").count()) {
       await overridden.locator("button").click();
       await overridden.locator('[role=status] [data-signal="ok"]').waitFor();
       typedStates.cleared = await overridden.locator('[role=status] [data-signal="ok"]').innerText();
       typedStates.clearedFocus = await page.evaluate(() => document.activeElement?.id ?? "");
-      await snap(overridden.locator("xpath=.."), { path: `${out}/accounts-cleared-${theme}-${view.name}.png`, animations: "disabled" });
+      await snap(overridden.locator("xpath=ancestor::*[@data-account-row]"), { path: `${out}/accounts-cleared-${theme}-${view.name}.png`, animations: "disabled" });
     }
     await page.goto(`${base}ui-audit/index.html?fixture=accounts&theme=${theme}&server=old`);
     await page.evaluate(() => document.fonts.ready);
+    await page.locator("[data-fixture-root] [data-compact-toggle]").first().click();
     const oldBox = page.locator("[data-fixture-root] [data-compact-window] input").first();
     await oldBox.waitFor();
     await oldBox.fill("500k");
     await oldBox.press("Enter");
     await page.waitForSelector('[data-fixture-root] [data-compact-window] [role=status] [data-signal="failed"]');
     typedStates.error = await page.locator('[data-fixture-root] [data-compact-window] [role=status] [data-signal="failed"]').first().innerText();
-    await snap(page.locator("[data-fixture-root] [data-compact-window]").first().locator("xpath=.."), {
+    await snap(page.locator("[data-fixture-root] [data-compact-window]").first().locator("xpath=ancestor::*[@data-account-row]"), {
       path: `${out}/accounts-error-${theme}-${view.name}.png`,
       animations: "disabled",
     });
   }
   results.push({ mode: "accounts-typed", theme, viewport: view.name, ...typedStates });
 
-  if (measured.overflow.doc > measured.overflow.win + 1) fail("accounts.overflow", measured.overflow, "no horizontal overflow");
-  if (measured.invalidRadiusShadow.length) fail("accounts.radius-shadow", measured.invalidRadiusShadow.slice(0, 5), "V1/V2: square corners, no drop shadows");
-  if (measured.invalidBorderW.length) fail("accounts.border-width", measured.invalidBorderW.slice(0, 5), "V3: 1px borders (2px only for signals)");
-  if (measured.invalidColor.length) fail("accounts.color", measured.invalidColor.slice(0, 5), "V4/V5: non-gray colour only inside signal markers");
-  const states = measured.fields.map((f) => f.state);
-  if (states.join(",") !== "default,set,block,set,block") fail("accounts.fields", states, "one auto-compact window field per Claude account: default, set, block, set, block");
-  const [plain, team, relay, gateway, spare] = measured.fields;
+  for (const [label, snapData] of [
+    ["initial", initial],
+    ["expanded", expanded],
+    ...(limitLogVisual ? [["limit-log", limitLogVisual]] : []),
+  ]) {
+    if (snapData.overflow.doc > snapData.overflow.win + 1) fail(`accounts.${label}.overflow`, snapData.overflow, "no horizontal overflow");
+    if (snapData.invalidRadiusShadow.length) fail(`accounts.${label}.radius-shadow`, snapData.invalidRadiusShadow.slice(0, 5), "V1/V2: square corners, no drop shadows");
+    if (snapData.invalidBorderW.length) fail(`accounts.${label}.border-width`, snapData.invalidBorderW.slice(0, 5), "V3: 1px borders (2px only for signals)");
+    if (snapData.invalidColor.length) fail(`accounts.${label}.color`, snapData.invalidColor.slice(0, 5), "V4/V5: non-gray colour only inside signal markers");
+    if (snapData.primaries > 1) fail(`accounts.${label}.primary-count`, snapData.primaries, "V10: at most 1 visible primary button");
+  }
+  if (initial.rows.length !== 6) fail("accounts.row-count", initial.rows.length, "6 synthetic Claude accounts");
+  if (initial.rows.some((r) => r.hasRedundantProviderBadge)) fail("accounts.no-redundant-badge", initial.rows, "no CLAUDE CODE badge inside account rows");
+  if (view.name === "desktop") {
+    const misaligned = initial.rows.filter((r) => r.actionsTop === null || r.actionsTop - r.rowTop > 20);
+    if (misaligned.length) fail("accounts.desktop-alignment", misaligned, "actions stay on the top rail even for long names and emails");
+    const rights = new Set(initial.rows.map((r) => r.actionsRight));
+    if (rights.size > 1) fail("accounts.desktop-right-edge", [...rights], "every row's actions rail shares one right edge");
+    if (!hoverChanged) fail("accounts.hover", hoverChanged, "account row changes background on hover");
+  }
+  if (initial.fields.length !== 0) fail("accounts.collapsed-default", initial.fields.length, "auto-compact editors stay collapsed until toggled");
+  if (initial.toggles.join(",") !== "default,set,block,set,block,default") {
+    fail("accounts.toggles", initial.toggles, "one auto-compact toggle per Claude account: default, set, block, set, block, default");
+  }
+  if (!initial.localSignedOut) fail("accounts.local-signed-out", initial.localSignedOut, "signed-out local login alert is shown with data-signal=warn");
+  if (!initial.quotaWarn) fail("accounts.quota-alert", initial.quotaWarn, "weekly limit alert is shown with data-signal=warn");
+  if (limitLogCount < 3) fail("accounts.limit-log", limitLogCount, "expanding limit log reveals >= 3 synthetic entries");
+
+  const states = expanded.fields.map((f) => f.state);
+  if (states.join(",") !== "default,set,block,set,block,default") {
+    fail("accounts.fields", states, "one expanded auto-compact window field per Claude account: default, set, block, set, block, default");
+  }
+  const [plain, team, relay, gateway, spare, sandbox] = expanded.fields;
   if (spare && !(spare.disabled && spare.value === "500k" && /saved but not used/.test(spare.text))) fail("accounts.overridden", spare, "a window the block overrides is shown, as not in use");
   if (typedStates.warn?.invalid !== "true" || !/from 100k to 1M tokens/.test(typedStates.warn?.hint ?? "")) fail("accounts.warn", typedStates.warn, "50k: aria-invalid and the range, in the line the box points at");
   if (!/^saved: new sessions use it at once/.test(typedStates.saved ?? "")) fail("accounts.saved", typedStates.saved, "a live note says when the window takes effect");
@@ -3084,13 +3179,14 @@ async function auditAccounts(theme, view, context) {
   if (team && !/compacts at about 467,000 tokens/.test(team.text)) fail("accounts.estimate", team.text, "a 500k window says it compacts at about 467,000 tokens");
   if (relay && !(relay.disabled && /CLAUDE_CODE_AUTO_COMPACT_WINDOW/.test(relay.text))) fail("accounts.block-owned", relay, "greyed out, naming the block's variable");
   if (gateway && !/CLAUDE_CODE_MAX_CONTEXT_TOKENS/.test(gateway.text)) fail("accounts.capped", gateway.text, "says the declared context window caps it");
-  for (const field of measured.fields) {
+  for (const field of expanded.fields) {
     if (!field.inside) fail("accounts.field-width", field, "the field wraps within the content width");
     const height = view.name === "mobile" ? 40 : 32;
     if (field.inputHeight !== height) fail("accounts.input-height", field, `a ${height}px form input`);
     if (view.name === "mobile" && field.inputFontSize !== "16px") fail("accounts.input-font", field, "16px on a phone, so iOS does not zoom");
   }
   if (plain && plain.value !== "") fail("accounts.default-empty", plain, "an account with no window shows an empty box");
+  if (sandbox && sandbox.value !== "") fail("accounts.sandbox-empty", sandbox, "sandbox account with no window shows an empty box");
   await page.close();
 }
 

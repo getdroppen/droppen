@@ -744,6 +744,12 @@ export const zhTW: Record<string, string> = {
   "in the pool, a session moves to another pool account when its account hits a limit, and sessions from other pool accounts may move here; off keeps this account out in both directions":
     "參與輪換時，這個帳號上的會話在額度用完時會被移到池裡另一個帳號繼續；池裡其他帳號的會話也可能被移到這裡。關閉則兩個方向都不參與。",
   "auto-compact window": "自動壓縮視窗",
+  "default for new sessions": "新工作階段預設帳號",
+  "default account for {{provider}}": "{{provider}} 預設帳號",
+  "use {{label}} as default": "預設使用 {{label}}",
+  "signed out": "未登入",
+  "capped": "有上限",
+  "{{window}} unused": "{{window}} 未生效",
   "the context size Claude Code measures automatic compaction against, for this account's sessions": "Claude Code 判斷何時自動壓縮上下文所依據的上下文大小，作用於這個帳號的工作階段",
   "env block": "環境變數",
   "set by {{name}} in this account's environment block; change it there": "由這個帳號環境變數裡的 {{name}} 決定；請在那裡修改",

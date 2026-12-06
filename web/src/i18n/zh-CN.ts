@@ -744,6 +744,12 @@ export const zhCN: Record<string, string> = {
   "in the pool, a session moves to another pool account when its account hits a limit, and sessions from other pool accounts may move here; off keeps this account out in both directions":
     "参与轮换时，这个账号上的会话在额度用完时会被移到池里另一个账号继续；池里其他账号的会话也可能被移到这里。关闭则两个方向都不参与。",
   "auto-compact window": "自动压缩窗口",
+  "default for new sessions": "新会话默认账号",
+  "default account for {{provider}}": "{{provider}} 默认账号",
+  "use {{label}} as default": "默认使用 {{label}}",
+  "signed out": "未登录",
+  "capped": "有上限",
+  "{{window}} unused": "{{window}} 未生效",
   "the context size Claude Code measures automatic compaction against, for this account's sessions": "Claude Code 判断何时自动压缩上下文所依据的上下文大小，作用于这个账号的会话",
   "env block": "环境变量",
   "set by {{name}} in this account's environment block; change it there": "由这个账号环境变量里的 {{name}} 决定；请在那里修改",

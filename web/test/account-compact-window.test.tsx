@@ -187,6 +187,8 @@ async function mount(provider: "claude" | "codex", sent: Sent[], ignores = false
   return { root, errors };
 }
 
+const row = (id: string) => first((n) => n.getAttribute("data-account-row") === id);
+const compactToggle = (id: string) => row(id)?.querySelector("[data-compact-toggle]") as HTMLButtonElement | null | undefined;
 const field = (id: string) => first((n) => n.hasAttribute("data-compact-window") && !!n.querySelector(`#compact-window-${id}`));
 const input = (id: string) => first((n) => n.id === `compact-window-${id}`) as HTMLInputElement | undefined;
 /** The line beside the box, and the live region a warning or a failed save is said in. */
@@ -195,6 +197,14 @@ const hint = (id: string) =>
 const live = (id: string) => [...(field(id)?.querySelectorAll("[role=status]") ?? [])].map((n) => n.textContent ?? "").join("|");
 const patches = (sent: Sent[]) => sent.filter((s) => s.method === "PATCH").map((s) => [s.path, s.body]);
 
+async function expandCompact(id: string) {
+  await until(`compact toggle for ${id}`, () => !!compactToggle(id));
+  if (compactToggle(id)?.getAttribute("aria-expanded") !== "true") {
+    propsOf(compactToggle(id) as never).onClick!({});
+    await until(`compact field for ${id}`, () => !!input(id));
+  }
+}
+
 async function type(id: string, value: string, key: "Enter" | "Escape" = "Enter") {
   propsOf(input(id)).onChange!({ target: { value } });
   await flush();
@@ -202,11 +212,25 @@ async function type(id: string, value: string, key: "Enter" | "Escape" = "Enter"
   await flush();
 }
 
-test("every Claude account row has the field: empty is the CLI's default, a window shows where the CLI compacts", async (t) => {
+test("every Claude account row summarizes auto-compact collapsed and reveals the full editor when expanded", async (t) => {
   const sent: Sent[] = [];
   const { root, errors } = await mount("claude", sent);
   t.after(() => root.unmount());
-  await until("the rows", () => all().filter((n) => n.hasAttribute("data-compact-window")).length === 5);
+  await until("the rows", () => all().filter((n) => n.hasAttribute("data-compact-toggle")).length === 5);
+
+  // Collapsed by default: concise summary per row, no repeated long explanations.
+  assert.equal(all().filter((n) => n.hasAttribute("data-compact-window")).length, 0, "collapsed initially");
+  assert.equal(compactToggle(PLAIN)?.getAttribute("aria-expanded"), "false");
+  assert.equal(compactToggle(PLAIN)?.getAttribute("aria-controls"), `compact-panel-${PLAIN}`);
+  assert.match(compactToggle(PLAIN)?.textContent ?? "", /auto-compact window.*CLI default/);
+  assert.match(compactToggle(SET)?.textContent ?? "", /auto-compact window.*500k/);
+  assert.match(compactToggle(OWN)?.textContent ?? "", /auto-compact window.*env block/);
+  assert.match(compactToggle(CAPPED)?.textContent ?? "", /auto-compact window.*800k.*capped/);
+  assert.match(compactToggle(OVERRIDDEN)?.textContent ?? "", /auto-compact window.*env block · 500k unused/);
+
+  for (const id of [PLAIN, SET, OWN, CAPPED, OVERRIDDEN]) await expandCompact(id);
+  assert.equal(all().filter((n) => n.hasAttribute("data-compact-window")).length, 5);
+  assert.equal(compactToggle(PLAIN)?.getAttribute("aria-expanded"), "true");
 
   assert.equal(field(PLAIN)?.getAttribute("data-compact-window"), "default");
   assert.equal(input(PLAIN)?.value, "");
@@ -244,7 +268,11 @@ test("every Claude account row has the field: empty is the CLI's default, a wind
   assert.equal(live(SET), "|", "both empty while nothing is wrong or saved");
   assert.equal(input(SET)?.getAttribute("aria-describedby"), `compact-window-${SET}-hint compact-window-${SET}-problem`);
   assert.equal(input(SET)?.getAttribute("aria-invalid"), null);
-  assert.deepEqual(patches(sent), [], "drawing the rows sends nothing");
+  // Collapsing hides the editor again cleanly.
+  propsOf(compactToggle(PLAIN) as never).onClick!({});
+  await until("collapsed", () => !input(PLAIN));
+  assert.equal(compactToggle(PLAIN)?.getAttribute("aria-expanded"), "false");
+  assert.deepEqual(patches(sent), [], "drawing and toggling the rows sends nothing");
   assert.deepEqual(errors, []);
 });
 
@@ -255,13 +283,15 @@ test("a Codex account has no field", async (t) => {
   await until("the codex row", () => /codex/.test(container.textContent ?? "") && !!first((n) => n.getAttribute("type") === "radio"));
   await flush(100);
   assert.equal(first((n) => n.hasAttribute("data-compact-window")), undefined);
+  assert.equal(first((n) => n.hasAttribute("data-compact-toggle")), undefined);
 });
 
 test("Enter saves the window in tokens, an empty box clears it, and the row says when it takes effect", async (t) => {
   const sent: Sent[] = [];
   const { root, errors } = await mount("claude", sent);
   t.after(() => root.unmount());
-  await until("the rows", () => !!input(PLAIN));
+  await expandCompact(PLAIN);
+  await expandCompact(SET);
 
   await type(PLAIN, "500k");
   await until("the save", () => patches(sent).length === 1);
@@ -290,7 +320,7 @@ test("a box that says nothing usable sends nothing and says why; Escape puts the
   const sent: Sent[] = [];
   const { root } = await mount("claude", sent);
   t.after(() => root.unmount());
-  await until("the rows", () => !!input(SET));
+  await expandCompact(SET);
 
   // Typing toward a window says nothing until what is typed changes from a
   // window to not one: the warning is in the live region, the estimate never.
@@ -326,7 +356,7 @@ test("the box stays focusable while a save is on its way, and a second Enter sen
   const gate = new Promise<void>((resolve) => (open = resolve));
   const { root } = await mount("claude", sent, false, gate);
   t.after(() => root.unmount());
-  await until("the rows", () => !!input(PLAIN));
+  await expandCompact(PLAIN);
   await type(PLAIN, "500k");
   await until("the save to go out", () => patches(sent).length === 1);
   assert.equal(input(PLAIN)?.disabled, false, "not disabled: focus would drop to the page");
@@ -345,7 +375,7 @@ test("a window the env block overrides can be cleared from its row", async (t) =
   const sent: Sent[] = [];
   const { root, errors } = await mount("claude", sent);
   t.after(() => root.unmount());
-  await until("the rows", () => !!input(OVERRIDDEN));
+  await expandCompact(OVERRIDDEN);
   const clear = first((n) => n.nodeName === "BUTTON" && n.textContent === "clear" && !!n.parentElement?.querySelector(`#compact-window-${OVERRIDDEN}`));
   assert.ok(clear, "a clear button beside the greyed box");
   propsOf(clear).onClick!({});
@@ -367,7 +397,7 @@ test("the clear button stays focusable while its save is on its way, and a secon
   const gate = new Promise<void>((resolve) => (open = resolve));
   const { root } = await mount("claude", sent, false, gate);
   t.after(() => root.unmount());
-  await until("the rows", () => !!input(OVERRIDDEN));
+  await expandCompact(OVERRIDDEN);
   const clear = () => first((n) => n.nodeName === "BUTTON" && n.textContent === "clear" && !!n.parentElement?.querySelector(`#compact-window-${OVERRIDDEN}`)) as HTMLButtonElement | undefined;
   propsOf(clear()).onClick!({});
   await until("the clear to go out", () => patches(sent).length === 1);
@@ -384,7 +414,7 @@ test("a device too old for the setting answers without it, and the row says so i
   const sent: Sent[] = [];
   const { root } = await mount("claude", sent, true);
   t.after(() => root.unmount());
-  await until("the rows", () => !!input(PLAIN));
+  await expandCompact(PLAIN);
   await type(PLAIN, "500k");
   await until("the refusal", () => /Droppen on this device is too old for this setting; update it first/.test(hint(PLAIN)));
   assert.doesNotMatch(field(PLAIN)?.textContent ?? "", /saved:/);
@@ -394,6 +424,12 @@ test("a device too old for the setting answers without it, and the row says so i
 test("every string the field shows is translated in all three languages", () => {
   const keys = [
     "auto-compact window",
+    "default for new sessions",
+    "default account for {{provider}}",
+    "use {{label}} as default",
+    "signed out",
+    "capped",
+    "{{window}} unused",
     "the context size Claude Code measures automatic compaction against, for this account's sessions",
     "env block",
     "CLI default",

@@ -745,6 +745,12 @@ export const ja: Record<string, string> = {
   "in the pool, a session moves to another pool account when its account hits a limit, and sessions from other pool accounts may move here; off keeps this account out in both directions":
     "ローテーション対象のとき、このアカウントのセッションは上限に達するとプール内の別アカウントに移って続行し、他のアカウントのセッションがここへ移ることもあります。オフにすると両方向とも対象外になります。",
   "auto-compact window": "自動圧縮ウィンドウ",
+  "default for new sessions": "新規セッションの既定アカウント",
+  "default account for {{provider}}": "{{provider}} の既定アカウント",
+  "use {{label}} as default": "{{label}} を既定にする",
+  "signed out": "未ログイン",
+  "capped": "上限あり",
+  "{{window}} unused": "{{window}} 未使用",
   "the context size Claude Code measures automatic compaction against, for this account's sessions": "Claude Code がコンテキストを自動で圧縮するタイミングの基準にするコンテキストサイズ（このアカウントのセッションに適用）",
   "env block": "環境変数",
   "set by {{name}} in this account's environment block; change it there": "このアカウントの環境変数の {{name}} で決まります。変更はそちらで行ってください",

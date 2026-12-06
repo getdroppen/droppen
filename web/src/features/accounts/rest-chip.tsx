@@ -1,6 +1,6 @@
 import { CircleNotchIcon, WarningIcon } from "@phosphor-icons/react";
 import { useTranslation } from "react-i18next";
-import { restChipText, restTitle, restTone, type AccountRest } from "@/features/accounts/account-rest";
+import { restChipText, restSignal, restTitle, restTone, type AccountRest } from "@/features/accounts/account-rest";
 import { cn } from "@/lib/cn";
 
 /**
@@ -28,22 +28,23 @@ export function RestChip({
   const { t } = useTranslation();
   return (
     <span
+      data-signal={restSignal(rest.class)}
       className={cn(
-        "inline-flex max-w-full min-w-0 items-center gap-1 rounded px-1.5 py-px font-mono text-2xs leading-4 whitespace-nowrap",
+        "inline-flex max-w-full min-w-0 items-center gap-1.5 px-2 py-0.5 font-mono text-2xs leading-4 whitespace-nowrap",
         restTone(rest.class),
         className,
       )}
       title={title ?? restTitle(rest, t)}
     >
       {warning && <WarningIcon className="size-3 shrink-0" />}
-      <span className="min-w-0 truncate">{restChipText(rest, t)}</span>
+      <span className="min-w-0 truncate tabular-nums">{restChipText(rest, t)}</span>
       {onClear && (
         <button
           type="button"
           disabled={clearing}
           onClick={onClear}
           title={t("clear this rest so the account is used again")}
-          className="-mr-1 shrink-0 rounded px-1 text-muted hover:bg-hover hover:text-fg disabled:opacity-40"
+          className="-mr-1 shrink-0 px-1.5 font-sans-text text-xs font-medium text-fg hover:bg-hover disabled:opacity-40"
         >
           {clearing ? <CircleNotchIcon className="inline size-3 animate-spin align-[-2px]" /> : t("clear")}
         </button>

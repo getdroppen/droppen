@@ -1,14 +1,24 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { CheckIcon, CircleNotchIcon, PencilSimpleIcon, PlusIcon, ArrowsClockwiseIcon, TrashIcon } from "@phosphor-icons/react";
+import {
+  ArrowsClockwiseIcon,
+  CaretRightIcon,
+  CheckIcon,
+  CircleNotchIcon,
+  LockSimpleIcon,
+  PencilSimpleIcon,
+  PlusIcon,
+  TrashIcon,
+  WarningIcon,
+} from "@phosphor-icons/react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import type { components } from "@/api/schema";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { CheckboxField } from "@/components/ui/checkbox-field";
 import { Input } from "@/components/ui/input";
 import { SelectField } from "@/components/ui/select";
 import { Spinner } from "@/components/ui/spinner";
+import { Switch } from "@/components/ui/switch";
 import { Tabs, TabsList, TabsTab } from "@/components/ui/tabs";
 import { EnvBlockField } from "@/features/accounts/env-block-field";
 import { parseEnvBlock } from "@/features/accounts/env-block";
@@ -29,7 +39,6 @@ import {
   MAX_CONTEXT_TOKENS_ENV,
   parseCompactWindow,
   SMALL_CONTEXT_WINDOW,
-  localLoginLabel,
   localLoginOf,
   localLoginSignedOut,
   quotaKey,
@@ -94,9 +103,66 @@ function AccountLabel({ account }: { account: Account }) {
   return (
     <InlineEdit
       value={account.label}
-      title={t("rename account")}
+      title={`${account.label} — ${t("rename account")}`}
       onCommit={(label) => rename.mutateAsync(label)}
+      className="min-w-0 max-w-full truncate text-left text-sm font-semibold leading-5 text-fg hover:underline hover:underline-offset-2 group-hover/account:underline group-hover/account:underline-offset-2"
     />
+  );
+}
+
+/**
+ * Concise single-line summary for an account's auto-compact window on the
+ * collapsed row; clicking toggles the full inline editor below the row so the
+ * long estimate / env explanation never repeats across every account.
+ */
+function CompactWindowToggle({
+  account,
+  open,
+  controlsId,
+  onToggle,
+}: {
+  account: Account;
+  open: boolean;
+  controlsId: string;
+  onToggle: () => void;
+}) {
+  const { t } = useTranslation();
+  const saved = account.autoCompactWindow ?? null;
+  const locked = compactWindowSetByBlock(account);
+  const capped = !locked && saved !== null && compactWindowCappedByBlock(account);
+  const state = locked ? "block" : saved === null ? "default" : "set";
+
+  return (
+    <button
+      type="button"
+      data-compact-toggle={state}
+      aria-expanded={open}
+      aria-controls={controlsId}
+      onClick={onToggle}
+      title={t("the context size Claude Code measures automatic compaction against, for this account's sessions")}
+      className="inline-flex max-w-full min-w-0 items-center gap-1 text-xs leading-5 text-muted hover:text-fg"
+    >
+      <CaretRightIcon className={cn("size-3 shrink-0 text-faint transition-transform", open && "rotate-90")} />
+      <span className="shrink-0">{t("auto-compact window")}</span>
+      <span className="text-faint" aria-hidden="true">·</span>
+      {locked ? (
+        <span className={cn("inline-flex min-w-0 items-center gap-1 truncate font-mono text-2xs", saved !== null ? "text-muted" : "text-faint")}>
+          <LockSimpleIcon className="size-3 shrink-0" />
+          <span className="truncate">
+            {saved !== null
+              ? `${t("env block")} · ${t("{{window}} unused", { window: formatCompactWindow(saved) })}`
+              : t("env block")}
+          </span>
+        </span>
+      ) : saved !== null ? (
+        <span className="inline-flex min-w-0 items-center gap-1 truncate">
+          <span className="font-mono text-2xs font-semibold tabular-nums text-fg">{formatCompactWindow(saved)}</span>
+          {capped && <span className="text-xs text-faint">· {t("capped")}</span>}
+        </span>
+      ) : (
+        <span className="truncate text-xs text-faint">{t("CLI default")}</span>
+      )}
+    </button>
   );
 }
 
@@ -185,9 +251,11 @@ function CompactWindowField({ account }: { account: Account }) {
   if (locked) {
     hint =
       saved === null ? (
-        <SettingsNote>{t("set by {{name}} in this account's environment block; change it there", { name: AUTO_COMPACT_WINDOW_ENV })}</SettingsNote>
+        <SettingsNote mono={false} tone="muted" className="text-xs leading-5">
+          {t("set by {{name}} in this account's environment block; change it there", { name: AUTO_COMPACT_WINDOW_ENV })}
+        </SettingsNote>
       ) : (
-        <SettingsNote>
+        <SettingsNote mono={false} tone="muted" className="text-xs leading-5">
           {t("{{window}} is saved but not used: {{name}} in this account's environment block overrides it", {
             window: formatCompactWindow(saved),
             name: AUTO_COMPACT_WINDOW_ENV,
@@ -197,11 +265,15 @@ function CompactWindowField({ account }: { account: Account }) {
   } else if ("issue" in typed) {
     // Said in the live region below instead.
   } else if (typed.tokens === null) {
-    hint = <SettingsNote>{t("empty: the CLI's own default")}</SettingsNote>;
+    hint = (
+      <SettingsNote mono={false} tone="muted" className="text-xs leading-5">
+        {t("empty: the CLI's own default")}
+      </SettingsNote>
+    );
   } else {
     const onLarge = compactTriggerAt(typed.tokens).toLocaleString("en-US");
     hint = (
-      <SettingsNote>
+      <SettingsNote mono={false} tone="muted" className="text-xs leading-5 tabular-nums">
         {typed.tokens > SMALL_CONTEXT_WINDOW
           ? t("compacts at about {{tokens}} tokens on a 1M-context model, about {{small}} on a 200k one (an estimate: the CLI decides)", {
               tokens: onLarge,
@@ -218,75 +290,78 @@ function CompactWindowField({ account }: { account: Account }) {
     );
   }
   const problem = save.isError ? (
-    <SettingsNote tone="danger">{save.error.message}</SettingsNote>
+    <SettingsNote mono={false} tone="danger" className="text-xs leading-5">
+      {save.error.message}
+    </SettingsNote>
   ) : invalid && "issue" in typed ? (
-    <SettingsNote tone="warn">
+    <SettingsNote mono={false} tone="warn" className="text-xs leading-5">
       {typed.issue === "range" ? t("from 100k to 1M tokens") : t("a number of tokens, such as 500k or 500000")}
     </SettingsNote>
   ) : null;
   const savedNote = savedNow !== null && draft === null && !save.isError;
 
   return (
-    <div data-compact-window={locked ? "block" : saved === null ? "default" : "set"} className="flex w-full flex-wrap items-center gap-x-2 gap-y-1">
-      <label
-        htmlFor={id}
-        className="text-xs text-muted"
-        title={t("the context size Claude Code measures automatic compaction against, for this account's sessions")}
-      >
-        {t("auto-compact window")}
-      </label>
-      <Input
-        id={id}
-        value={text}
-        disabled={locked}
-        readOnly={save.isPending}
-        aria-busy={save.isPending || undefined}
-        aria-invalid={invalid || undefined}
-        inputMode="text"
-        autoComplete="off"
-        spellCheck={false}
-        placeholder={locked ? t("env block") : t("CLI default")}
-        aria-describedby={`${id}-hint ${id}-problem`}
-        onChange={(e) => {
-          setDraft(e.target.value);
-          setSavedNow(null);
-          save.reset();
-        }}
-        onBlur={commit}
-        onKeyDown={(e) => {
-          if (isImeKeydown(e)) return;
-          if (e.key === "Enter") {
-            e.preventDefault();
-            commit();
-          } else if (e.key === "Escape") {
-            e.preventDefault();
-            setDraft(null);
-          }
-        }}
-        className="w-28 font-mono disabled:cursor-not-allowed disabled:bg-raised disabled:text-faint"
-      />
-      {locked && saved !== null && (
-        <Button
-          variant="ghost"
-          aria-disabled={save.isPending || undefined}
-          onClick={() => {
-            if (!save.isPending) save.mutate(null);
-          }}
-          title={t("clear the saved window")}
-          className="h-auto px-1.5 py-0.5 font-mono text-2xs"
+    <div data-compact-window={locked ? "block" : saved === null ? "default" : "set"} className="flex w-full flex-col gap-1.5">
+      <div className="flex flex-wrap items-center gap-2">
+        <label
+          htmlFor={id}
+          className="text-xs font-medium text-fg"
+          title={t("the context size Claude Code measures automatic compaction against, for this account's sessions")}
         >
-          {t("clear")}
-        </Button>
-      )}
-      <span id={`${id}-hint`} ref={hintRef} tabIndex={-1} className="min-w-0">
+          {t("auto-compact window")}
+        </label>
+        <Input
+          id={id}
+          value={text}
+          disabled={locked}
+          readOnly={save.isPending}
+          aria-busy={save.isPending || undefined}
+          aria-invalid={invalid || undefined}
+          inputMode="text"
+          autoComplete="off"
+          spellCheck={false}
+          placeholder={locked ? t("env block") : t("CLI default")}
+          aria-describedby={`${id}-hint ${id}-problem`}
+          onChange={(e) => {
+            setDraft(e.target.value);
+            setSavedNow(null);
+            save.reset();
+          }}
+          onBlur={commit}
+          onKeyDown={(e) => {
+            if (isImeKeydown(e)) return;
+            if (e.key === "Enter") {
+              e.preventDefault();
+              commit();
+            } else if (e.key === "Escape") {
+              e.preventDefault();
+              setDraft(null);
+            }
+          }}
+          className="w-28 font-mono disabled:cursor-not-allowed disabled:bg-raised disabled:text-faint"
+        />
+        {locked && saved !== null && (
+          <Button
+            variant="secondary"
+            aria-disabled={save.isPending || undefined}
+            onClick={() => {
+              if (!save.isPending) save.mutate(null);
+            }}
+            title={t("clear the saved window")}
+          >
+            {t("clear")}
+          </Button>
+        )}
+      </div>
+      <span id={`${id}-hint`} ref={hintRef} tabIndex={-1} className="block min-w-0 max-w-3xl">
         {!problem && hint}
       </span>
-      <span id={`${id}-problem`} role="status" className={problem ? "min-w-0" : "sr-only"}>
+      <span id={`${id}-problem`} role="status" className={problem ? "block min-w-0 max-w-3xl" : "sr-only"}>
         {problem}
       </span>
-      <span role="status" className={savedNote ? "w-full" : "sr-only"}>
+      <span role="status" className={savedNote ? "block min-w-0 max-w-3xl" : "sr-only"}>
         {savedNote && (
-          <SettingsNote tone="ok">
+          <SettingsNote mono={false} tone="ok" className="text-xs leading-5">
             {savedNow === "cleared-overridden"
               ? t("cleared: this account has no window of its own; {{name}} in its environment block still applies", { name: AUTO_COMPACT_WINDOW_ENV })
               : t("saved: new sessions use it at once; a running session restarts with its next message to use it, one with background tasks once they finish")}
@@ -336,8 +411,12 @@ export function AccountRow({
   const { t } = useTranslation();
   const queryClient = useQueryClient();
   const [confirming, setConfirming] = useState(false);
+  const [compactOpen, setCompactOpen] = useState(false);
   const envKeys = accountEnvKeys(account);
   const rests = activeRests(account);
+  const hasCompact = compactWindowShown(account);
+  const hasRotation = accountRotationToggleShown(account);
+  const compactPanelId = `compact-panel-${account.id}`;
 
   // Clears one rest by its scope; the reply is the whole list, rests and all.
   const clearRest = useMutation({
@@ -374,7 +453,7 @@ export function AccountRow({
       }
     },
   });
-  // The pick shows while it is in flight, so the box does not flick back first.
+  // The pick shows while it is in flight, so the switch does not flick back first.
   const rotating = rotate.isPending ? rotate.variables : account.rotation;
 
   const remove = useMutation({
@@ -388,148 +467,216 @@ export function AccountRow({
     },
   });
 
+  const hasUsageLine = usage !== "not_applicable";
+  const hasMetaStrip = hasUsageLine || hasCompact;
+
   return (
-    <div className="flex flex-wrap items-center gap-x-2 gap-y-1 border-b border-border py-1.5">
-      <label className="flex shrink-0 items-center gap-1.5" title={t("new sessions use this account by default")}>
-        <input
-          type="radio"
-          name={radioName}
-          checked={isDefault}
-          onChange={onMakeDefault}
-          className="size-3 accent-accent"
-        />
-        <span className="text-xs text-muted">{t("default")}</span>
-      </label>
-      <AccountLabel account={account} />
-      <Badge variant={provider}>{PROVIDER_NAME[provider]}</Badge>
-      <Badge variant="outline">{accountKindLabel(account.kind)}</Badge>
-      {/*
-        Resting after a CLI turn under this account hit a limit. Shown only:
-        nothing in phase 1 routes around a resting account.
-      */}
-      {rests.map((rest) => (
-        <RestChip
-          key={`${rest.scope} ${rest.class}`}
-          rest={rest}
-          className="max-w-72"
-          clearing={clearRest.isPending && clearRest.variables === rest.scope}
-          onClear={() => clearRest.mutate(rest.scope)}
-        />
-      ))}
-      {/*
-        The names only, so the row never carries a credential. A long block
-        truncates rather than pushing the row's buttons onto another line; the
-        whole list is on the tooltip, and `edit` reads the values back for the
-        account it is editing.
-      */}
-      {envKeys.length > 0 && (
-        <span className="max-w-56 truncate font-mono text-2xs text-faint" title={envKeys.join(", ")}>
-          {envKeys.join(", ")}
-        </span>
-      )}
-      {account.email && (
-        <span className="max-w-48 truncate font-mono text-2xs text-faint" title={account.email}>
-          {account.email}
-        </span>
-      )}
-      {usage === "ready" && (
-        <SettingsNote tone="ok" className="flex items-center gap-0.5">
-          <CheckIcon className="size-3" />
-          {t("usage enabled")}
-        </SettingsNote>
-      )}
-      {usage === "unavailable" && (
-        <SettingsNote tone="faint" title={t("the last quota probe failed; it will be retried")}>
-          {t("usage unavailable")}
-        </SettingsNote>
-      )}
-      {usage === "login_expired" &&
-        (notice === "login_expired_idle" ? (
-          <SettingsNote tone="faint">{t("usage login expired · only affects the idle-time fallback")}</SettingsNote>
-        ) : (
-          <SettingsNote tone="warn">{t("usage login expired")}</SettingsNote>
-        ))}
-      {(usage === "login_needed" || usage === "login_expired") && (
-        <Button
-          variant="ghost"
-          onClick={onEnableUsage}
-          title={t("Optional: log this account in to /usage so Droppen can still refresh its quota while idle")}
-          className="h-auto px-1.5 py-0.5 text-xs text-fg"
+    <div
+      data-account-row={account.id}
+      data-provider={provider}
+      className="@container/account group/account px-3 py-3 transition-colors hover:bg-hover"
+    >
+      <div className="flex flex-col gap-2.5 @min-[42rem]/account:flex-row @min-[42rem]/account:items-start @min-[42rem]/account:justify-between @min-[42rem]/account:gap-4">
+        <div className="flex min-w-0 flex-1 items-start gap-3">
+          <label
+            className="-m-1 mt-0.5 flex shrink-0 cursor-pointer items-center p-1"
+            title={t("new sessions use this account by default")}
+          >
+            <input
+              type="radio"
+              name={radioName}
+              checked={isDefault}
+              onChange={onMakeDefault}
+              aria-label={t("use {{label}} as default", { label: account.label })}
+              className="size-3.5 accent-accent"
+            />
+          </label>
+          <div className="min-w-0 flex-1">
+            <div className="flex min-w-0 items-center gap-2">
+              <AccountLabel account={account} />
+              <Badge variant="default" className="shrink-0">
+                {accountKindLabel(account.kind)}
+              </Badge>
+              {isDefault && (
+                <Badge variant="outline" className="shrink-0">
+                  {t("default")}
+                </Badge>
+              )}
+            </div>
+            {account.email && (
+              <div className="mt-0.5 truncate font-mono text-2xs leading-4 text-muted" title={account.email}>
+                {account.email}
+              </div>
+            )}
+            {envKeys.length > 0 && (
+              <div className="mt-0.5 truncate font-mono text-2xs leading-4 text-faint" title={envKeys.join(", ")}>
+                {envKeys.join(", ")}
+              </div>
+            )}
+            {hasMetaStrip && (
+              <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1">
+                {usage === "ready" && (
+                  <span data-signal="ok" className="inline-flex items-center gap-1 text-xs leading-5 text-ok">
+                    <CheckIcon className="size-3 shrink-0" />
+                    {t("usage enabled")}
+                  </span>
+                )}
+                {usage === "unavailable" && (
+                  <span className="text-xs leading-5 text-faint" title={t("the last quota probe failed; it will be retried")}>
+                    {t("usage unavailable")}
+                  </span>
+                )}
+                {usage === "login_expired" &&
+                  (notice === "login_expired_idle" ? (
+                    <span className="text-xs leading-5 text-faint">
+                      {t("usage login expired · only affects the idle-time fallback")}
+                    </span>
+                  ) : (
+                    <span data-signal="warn" className="inline-flex items-center gap-1 text-xs leading-5 text-warn-fg">
+                      <WarningIcon className="size-3 shrink-0" />
+                      {t("usage login expired")}
+                    </span>
+                  ))}
+                {(usage === "login_needed" || usage === "login_expired") && (
+                  <button
+                    type="button"
+                    onClick={onEnableUsage}
+                    title={t("Optional: log this account in to /usage so Droppen can still refresh its quota while idle")}
+                    className="inline-flex items-center text-xs font-medium leading-5 text-fg underline decoration-border-strong underline-offset-2 hover:decoration-fg"
+                  >
+                    {usage === "login_expired" ? t("log in to usage again") : t("enable usage")}
+                  </button>
+                )}
+                {hasCompact && (
+                  <CompactWindowToggle
+                    account={account}
+                    open={compactOpen}
+                    controlsId={compactPanelId}
+                    onToggle={() => setCompactOpen((v) => !v)}
+                  />
+                )}
+              </div>
+            )}
+            {rests.length > 0 && (
+              <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                {rests.map((rest) => (
+                  <RestChip
+                    key={`${rest.scope} ${rest.class}`}
+                    rest={rest}
+                    warning
+                    clearing={clearRest.isPending && clearRest.variables === rest.scope}
+                    onClear={() => clearRest.mutate(rest.scope)}
+                  />
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+
+        <div
+          data-account-actions=""
+          className="flex shrink-0 flex-wrap items-center justify-between gap-2 pl-6.5 @min-[42rem]/account:flex-nowrap @min-[42rem]/account:justify-end @min-[42rem]/account:gap-3 @min-[42rem]/account:pl-0"
         >
-          {usage === "login_expired" ? t("log in to usage again") : t("enable usage")}
-        </Button>
-      )}
-      <div className="ml-auto flex max-w-full flex-wrap items-center justify-end gap-1">
-        {accountRotationToggleShown(account) && (
-          <CheckboxField
-            checked={rotating ?? false}
-            disabled={rotate.isPending}
-            onCheckedChange={(checked) => rotate.mutate(checked)}
-            className={cn("mr-1 shrink-0 items-center text-xs", rotate.isPending && "cursor-not-allowed opacity-60")}
-            title={t("in the pool, a session moves to another pool account when its account hits a limit, and sessions from other pool accounts may move here; off keeps this account out in both directions")}
-            labelClassName="text-xs text-muted"
-            label={t("auto-rotation")}
-          />
-        )}
-        {/*
-          An env account's block is editable in place; an OAuth one has a
-          credential to replace, not fields to correct.
-        */}
-        <Button
-          variant="ghost"
-          onClick={onReauth}
-          title={
-            account.kind === "env"
-              ? t("edit this account's environment variables")
-              : t("replace this account's credential, keeping its sessions")
-          }
-          className="h-auto gap-1 px-1.5 py-0.5 font-mono text-2xs"
-        >
-          {account.kind === "env" ? <PencilSimpleIcon className="size-3" /> : <ArrowsClockwiseIcon className="size-3" />}
-          {account.kind === "env" ? t("edit") : t("re-auth")}
-        </Button>
-        {confirming ? (
-          <>
-            <SettingsNote tone="warn">{t("remove this account?")}</SettingsNote>
+          {hasRotation && (
+            /* Keep the label visible on phones too (a bare switch says nothing there): clicking the label toggles it. */
+            <label
+              className={cn(
+                "flex shrink-0 cursor-pointer items-center gap-1.5 text-xs",
+                rotate.isPending ? "cursor-not-allowed text-faint" : "text-muted hover:text-fg",
+              )}
+              title={t(
+                "in the pool, a session moves to another pool account when its account hits a limit, and sessions from other pool accounts may move here; off keeps this account out in both directions",
+              )}
+            >
+              <Switch
+                on={rotating ?? false}
+                blocked={rotate.isPending}
+                label={t("auto-rotation")}
+                labelHidden
+                onChange={(checked) => rotate.mutate(checked)}
+                className="px-0"
+              />
+              <span className="whitespace-nowrap">{t("auto-rotation")}</span>
+            </label>
+          )}
+          <div className="flex shrink-0 items-center justify-end gap-1 @min-[42rem]/account:min-w-[7.5rem]">
+            {/*
+              An env account's block is editable in place; an OAuth one has a
+              credential to replace, not fields to correct.
+            */}
             <Button
               variant="ghost"
+              onClick={onReauth}
+              title={
+                account.kind === "env"
+                  ? t("edit this account's environment variables")
+                  : t("replace this account's credential, keeping its sessions")
+              }
+              className="px-2"
+            >
+              {account.kind === "env" ? <PencilSimpleIcon className="size-3.5" /> : <ArrowsClockwiseIcon className="size-3.5" />}
+              {account.kind === "env" ? t("edit") : t("re-auth")}
+            </Button>
+            <Button
+              variant="ghost"
+              title={t("delete account")}
+              aria-label={t("delete account")}
+              aria-expanded={confirming}
+              onClick={() => setConfirming((v) => !v)}
+              data-signal="failed"
+              className="size-7 p-0 text-muted hover:text-danger"
+            >
+              <TrashIcon className="size-3.5" />
+            </Button>
+          </div>
+        </div>
+      </div>
+
+      {confirming && (
+        <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 border-t border-border pt-2.5 pl-6.5 max-sm:pl-0">
+          <SettingsNote mono={false} tone="warn" className="text-xs">
+            {t("remove this account?")}
+          </SettingsNote>
+          <div className="flex items-center gap-1.5">
+            <Button
+              variant="danger"
               disabled={remove.isPending}
               onClick={() => remove.mutate()}
               data-signal="failed"
-              className="h-auto px-1.5 py-0.5 text-xs text-danger hover:bg-hover hover:text-danger"
             >
               {remove.isPending ? t("removing…") : t("remove")}
             </Button>
-            <Button
-              variant="ghost"
-              onClick={() => setConfirming(false)}
-              className="h-auto px-1.5 py-0.5 font-mono text-2xs"
-            >
+            <Button variant="ghost" onClick={() => setConfirming(false)}>
               {t("cancel")}
             </Button>
-          </>
-        ) : (
-          <Button
-            variant="ghost"
-            title={t("delete account")}
-            aria-label={t("delete account")}
-            onClick={() => setConfirming(true)}
-            data-signal="failed"
-            className="size-6 p-0 hover:text-danger"
-          >
-            <TrashIcon className="size-3.5" />
-          </Button>
-        )}
-      </div>
-      {compactWindowShown(account) && <CompactWindowField account={account} />}
-      {remove.isError && (
-        <SettingsNote tone="danger" className="w-full">{remove.error.message}</SettingsNote>
+          </div>
+        </div>
       )}
-      {clearRest.isError && (
-        <SettingsNote tone="danger" className="w-full">{clearRest.error.message}</SettingsNote>
+
+      {hasCompact && compactOpen && (
+        <div id={compactPanelId} className="mt-3 border-t border-border pt-3 pl-6.5 max-sm:pl-0">
+          <CompactWindowField account={account} />
+        </div>
       )}
-      {rotate.isError && (
-        <SettingsNote tone="danger" className="w-full">{rotate.error.message}</SettingsNote>
+
+      {(remove.isError || clearRest.isError || rotate.isError) && (
+        <div className="mt-2 flex flex-col gap-1 pl-6.5 max-sm:pl-0">
+          {remove.isError && (
+            <SettingsNote mono={false} tone="danger" className="text-xs">
+              {remove.error.message}
+            </SettingsNote>
+          )}
+          {clearRest.isError && (
+            <SettingsNote mono={false} tone="danger" className="text-xs">
+              {clearRest.error.message}
+            </SettingsNote>
+          )}
+          {rotate.isError && (
+            <SettingsNote mono={false} tone="danger" className="text-xs">
+              {rotate.error.message}
+            </SettingsNote>
+          )}
+        </div>
       )}
     </div>
   );
@@ -622,7 +769,7 @@ function AddAccountForm({
   const ready = label.trim() !== "" && credentialReady && !add.isPending;
 
   return (
-    <SettingsColumn className="mt-2 flex flex-col gap-2 border border-border bg-panel p-2">
+    <SettingsColumn className="mb-3 flex flex-col gap-2.5 border border-border bg-panel p-3">
       <div className="flex flex-col gap-1">
         <span className="text-xs text-muted">{t("cli")}</span>
         <Tabs
@@ -646,7 +793,7 @@ function AddAccountForm({
             options={(["oauth_wizard", "oauth_paste", "env"] as AddMode[]).map((m) => ({ value: m, label: t(MODE_KEY[m]) }))}
           />
         ) : (
-          <span className="font-mono text-2xs text-muted">{t(MODE_KEY.env)}</span>
+          <span className="text-xs text-muted">{t(MODE_KEY.env)}</span>
         )}
       </SettingField>
 
@@ -694,12 +841,12 @@ function AddAccountForm({
             </SettingField>
           )}
           {unverified && (
-            <SettingsNote tone="warn">
+            <SettingsNote mono={false} tone="warn" className="text-xs">
               {t("saved, but it could not be checked: {{why}}", { why: unverified })}
             </SettingsNote>
           )}
           {add.isError && (
-            <SettingsNote tone="danger">
+            <SettingsNote mono={false} tone="danger" className="text-xs">
               {add.error instanceof DuplicateAccountError
                 ? t("Already registered as {{label}}", { label: add.error.existingLabel })
                 : add.error.message}
@@ -721,9 +868,9 @@ function AddAccountForm({
 /**
  * One CLI's accounts and the one its new sessions start under.
  *
- * Each CLI keeps its own default, so each group carries its own radio set: the
- * local-login row and one row per account, all named after the provider so the
- * browser never treats the two groups as one choice.
+ * Each CLI keeps its own default, so each group carries its own radio set:
+ * automatic (when offered), the local-login row, and one row per account, all
+ * named after the provider so the browser treats them as one radio group.
  */
 function ProviderGroup({
   provider,
@@ -735,6 +882,9 @@ function ProviderGroup({
   onMakeDefault,
   onEnableUsage,
   onReauth,
+  addAction,
+  addForm,
+  defaultError,
 }: {
   provider: AccountProvider;
   accounts: Account[];
@@ -749,6 +899,9 @@ function ProviderGroup({
   onMakeDefault: (accountId: string | null, automatic?: boolean) => void;
   onEnableUsage: (account: Account) => void;
   onReauth: (account: Account) => void;
+  addAction: ReactNode;
+  addForm: ReactNode;
+  defaultError: ReactNode;
 }) {
   const { t } = useTranslation();
   const radioName = `rh-default-account-${provider}`;
@@ -767,82 +920,157 @@ function ProviderGroup({
   const noStandIn = automatic && start?.reason === "local_signed_out";
 
   return (
-    <div className="mt-4">
-      <div className="-mx-3 flex h-9 items-center gap-2 border-y border-border px-3">
-        <span data-label="" className="label-caps text-2xs text-fg">{PROVIDER_NAME[provider]}</span>
-        <span className="font-mono text-2xs text-faint">{t("accounts")}</span>
-        <span className="font-mono text-2xs tabular-nums text-faint">{accounts.length + (signedOut ? 0 : 1)}</span>
-      </div>
-      {automaticOffered && (
-        <label className="flex h-9 items-center gap-1.5 border-b border-border">
-          <input
-            type="radio"
-            name={radioName}
-            data-default-choice="automatic"
-            checked={automatic}
-            onChange={() => onMakeDefault(null, true)}
-            className="size-3 accent-accent"
-          />
-          <span className="font-mono text-xs text-fg">{t("automatic")}</span>
-          <span className="truncate font-mono text-2xs text-faint">
-            {t("your own login; an account in auto-rotation while it is signed out")}
+    <fieldset className={cn("min-w-0 border-0 p-0", provider === "claude" ? "mt-4" : "mt-1")}>
+      <legend className="sr-only">{t("default account for {{provider}}", { provider: PROVIDER_NAME[provider] })}</legend>
+
+      <div data-default-section="">
+        <div className="mb-2 flex items-center gap-2">
+          <span data-label="" className="label-caps text-2xs text-muted">
+            {t("default for new sessions")}
           </span>
-        </label>
-      )}
-      {automatic && signedOut && (
-        <p data-signal="warn" data-local-signed-out="" className="border-b border-border py-1.5 font-mono text-2xs text-warn-fg">
-          {standIn ? (
-            provider === "codex"
-              ? t("your own codex login on this device was refused, so new sessions that name no account start on {{label}}; after `codex login`, run one chat or session on the local login to switch back", { label: standIn.label })
-              : t("your own claude login on this device is signed out, so new sessions that name no account start on {{label}} until you sign in again", { label: standIn.label })
-          ) : (
-            <>
-              {localLoginHint(provider, t)}
-              {noStandIn && <>{" — "}{t("and no account in auto-rotation is free to take its place")}</>}
-            </>
+        </div>
+        <div className="divide-y divide-border border border-border">
+          {automaticOffered && (
+            <div>
+              <label className="flex cursor-pointer items-start gap-3 px-3 py-2.5 transition-colors hover:bg-hover">
+                <input
+                  type="radio"
+                  name={radioName}
+                  data-default-choice="automatic"
+                  checked={automatic}
+                  onChange={() => onMakeDefault(null, true)}
+                  className="mt-1 size-3.5 shrink-0 accent-accent"
+                />
+                <span className="min-w-0 flex-1">
+                  <span className="flex flex-wrap items-center gap-2">
+                    <span className="text-sm font-semibold leading-5 text-fg">{t("automatic")}</span>
+                    {automatic && <Badge variant="outline">{t("default")}</Badge>}
+                  </span>
+                  <span className="mt-0.5 block text-xs leading-4 text-muted">
+                    {t("your own login; an account in auto-rotation while it is signed out")}
+                  </span>
+                </span>
+              </label>
+              {automatic && signedOut && (
+                <div
+                  data-signal="warn"
+                  data-local-signed-out=""
+                  className="flex items-start gap-2 border-t border-border border-l-2 border-l-warn px-3 py-2 text-xs leading-5 text-warn-fg"
+                >
+                  <WarningIcon className="mt-0.5 size-3.5 shrink-0" />
+                  <p className="min-w-0 flex-1">
+                    {standIn ? (
+                      provider === "codex"
+                        ? t(
+                            "your own codex login on this device was refused, so new sessions that name no account start on {{label}}; after `codex login`, run one chat or session on the local login to switch back",
+                            { label: standIn.label },
+                          )
+                        : t(
+                            "your own claude login on this device is signed out, so new sessions that name no account start on {{label}} until you sign in again",
+                            { label: standIn.label },
+                          )
+                    ) : (
+                      <>
+                        {localLoginHint(provider, t)}
+                        {noStandIn && (
+                          <>
+                            {" — "}
+                            {t("and no account in auto-rotation is free to take its place")}
+                          </>
+                        )}
+                      </>
+                    )}
+                  </p>
+                </div>
+              )}
+            </div>
           )}
-        </p>
-      )}
-      <label className="flex h-9 items-center gap-1.5 border-b border-border">
-        <input
-          type="radio"
-          name={radioName}
-          data-default-choice="local"
-          checked={localChosen}
-          onChange={() => onMakeDefault(null)}
-          className="size-3 accent-accent"
-        />
-        <span className="font-mono text-xs text-fg">{localLoginLabel(local, t)}</span>
-        <span className="truncate font-mono text-2xs text-faint">
-          {localDir ?? (provider === "codex" ? t("your own codex login") : t("your own claude login"))}
-        </span>
-      </label>
-      {localChosen && signedOut && (
-        <p data-signal="warn" data-local-signed-out="" className="border-b border-border py-1.5 font-mono text-2xs text-warn-fg">
-          {localLoginHint(provider, t)}
-        </p>
-      )}
-      {accounts.map((account) => (
-        <AccountRow
-          key={account.id}
-          account={account}
-          provider={provider}
-          radioName={radioName}
-          {...usageFor(account)}
-          isDefault={defaultId === account.id}
-          onMakeDefault={() => onMakeDefault(account.id)}
-          onEnableUsage={() => onEnableUsage(account)}
-          onReauth={() => onReauth(account)}
-        />
-      ))}
-      {accounts.length === 0 && <p className="py-2 text-xs text-muted">{t("no accounts yet")}</p>}
-    </div>
+
+          <div>
+            <label className="flex cursor-pointer items-start gap-3 px-3 py-2.5 transition-colors hover:bg-hover">
+              <input
+                type="radio"
+                name={radioName}
+                data-default-choice="local"
+                checked={localChosen}
+                onChange={() => onMakeDefault(null)}
+                className="mt-1 size-3.5 shrink-0 accent-accent"
+              />
+              <span className="min-w-0 flex-1">
+                <span className="flex flex-wrap items-center gap-2">
+                  <span className="text-sm font-semibold leading-5 text-fg">{t("local login")}</span>
+                  {signedOut && (
+                    <span data-signal="warn" className="inline-flex items-center gap-1 text-xs font-medium leading-4 text-warn-fg">
+                      <WarningIcon className="size-3 shrink-0" />
+                      {t("signed out")}
+                    </span>
+                  )}
+                  {localChosen && <Badge variant="outline">{t("default")}</Badge>}
+                </span>
+                {localDir ? (
+                  <span className="mt-0.5 block truncate font-mono text-2xs leading-4 text-faint" title={localDir}>
+                    {localDir}
+                  </span>
+                ) : (
+                  <span className="mt-0.5 block text-xs leading-4 text-muted">
+                    {provider === "codex" ? t("your own codex login") : t("your own claude login")}
+                  </span>
+                )}
+              </span>
+            </label>
+            {localChosen && signedOut && (
+              <div
+                data-signal="warn"
+                data-local-signed-out=""
+                className="flex items-start gap-2 border-t border-border border-l-2 border-l-warn px-3 py-2 text-xs leading-5 text-warn-fg"
+              >
+                <WarningIcon className="mt-0.5 size-3.5 shrink-0" />
+                <p className="min-w-0 flex-1">{localLoginHint(provider, t)}</p>
+              </div>
+            )}
+          </div>
+        </div>
+        {defaultError}
+      </div>
+
+      <div data-accounts-section="" className="mt-6">
+        <div className="mb-2 flex min-h-7 flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <span data-label="" className="label-caps text-2xs text-muted">
+              {t("accounts")}
+            </span>
+            <span className="font-mono text-2xs tabular-nums text-faint">{accounts.length}</span>
+          </div>
+          {addAction}
+        </div>
+        {addForm}
+        {accounts.length > 0 ? (
+          <div className="divide-y divide-border border border-border">
+            {accounts.map((account) => (
+              <AccountRow
+                key={account.id}
+                account={account}
+                provider={provider}
+                radioName={radioName}
+                {...usageFor(account)}
+                isDefault={defaultId === account.id}
+                onMakeDefault={() => onMakeDefault(account.id)}
+                onEnableUsage={() => onEnableUsage(account)}
+                onReauth={() => onReauth(account)}
+              />
+            ))}
+          </div>
+        ) : (
+          <p className="border border-border px-3 py-4 text-xs text-muted">{t("no accounts yet")}</p>
+        )}
+      </div>
+    </fieldset>
   );
 }
 
 /**
  * One CLI's accounts remote-hand can run sessions under — the Claude Code or
- * the Codex tab of Settings › Agents & accounts, its rows as they always were.
+ * the Codex tab of Settings › Agents & accounts.
  * Secrets are write-only: they go to the server on add and are never read
  * back into the browser.
  */
@@ -883,6 +1111,22 @@ export function AccountsSection({ provider }: { provider: AccountProvider }) {
     codex: settings?.codexDir,
   };
 
+  const addButton = !adding ? (
+    <Button variant="primary" onClick={() => setAdding(true)}>
+      <PlusIcon className="size-3.5" />
+      {t("add account")}
+    </Button>
+  ) : null;
+
+  const addForm = adding ? (
+    <AddAccountForm
+      provider={addProvider}
+      onProviderChange={setAddProvider}
+      onRunWizard={() => setWizardOpen(true)}
+      onDone={() => setAdding(false)}
+    />
+  ) : null;
+
   return (
     <div data-tab-panel={provider} className="p-3">
       {provider === "claude" && (
@@ -896,15 +1140,16 @@ export function AccountsSection({ provider }: { provider: AccountProvider }) {
             {t("A local token is handed to the CLI through its environment instead, for the session it starts.")}
           </SettingsHint>
           {settings?.claudeManagedDir && (
-            <p className="mt-1 font-mono text-xs text-muted">
-              {t("managed config dir")}: <span className="break-all text-muted">{settings.claudeManagedDir}</span>
+            <p className="mt-1.5 flex flex-wrap items-baseline gap-x-2 gap-y-0.5 text-xs text-faint">
+              <span>{t("managed config dir")}</span>
+              <span className="font-mono text-2xs break-all text-muted">{settings.claudeManagedDir}</span>
             </p>
           )}
         </SettingsColumn>
       )}
 
       <div>
-        {isPending && <Spinner />}
+        {isPending && <Spinner className="mt-3" />}
         {data && (
           <ProviderGroup
             provider={provider}
@@ -924,28 +1169,18 @@ export function AccountsSection({ provider }: { provider: AccountProvider }) {
             onMakeDefault={(accountId, automatic) => setDefault.mutate({ accountId, provider, automatic })}
             onEnableUsage={setUsageFor}
             onReauth={setReauthFor}
+            addAction={addButton}
+            addForm={addForm}
+            defaultError={
+              setDefault.isError ? (
+                <SettingsNote as="p" mono={false} tone="danger" className="mt-2 text-xs">
+                  {setDefault.error.message}
+                </SettingsNote>
+              ) : null
+            }
           />
-        )}
-        {setDefault.isError && (
-          <SettingsNote as="p" tone="danger" className="mt-1">{setDefault.error.message}</SettingsNote>
         )}
       </div>
-
-      <SettingsColumn className="mt-3">
-        {adding ? (
-          <AddAccountForm
-            provider={addProvider}
-            onProviderChange={setAddProvider}
-            onRunWizard={() => setWizardOpen(true)}
-            onDone={() => setAdding(false)}
-          />
-        ) : (
-          <Button variant="primary" onClick={() => setAdding(true)}>
-            <PlusIcon className="size-3" />
-            {t("add account")}
-          </Button>
-        )}
-      </SettingsColumn>
 
       {/* The raw limit messages the server recorded, for whoever wants the CLIs' exact wording. */}
       {data && <LimitEventsPanel accounts={data.accounts} />}

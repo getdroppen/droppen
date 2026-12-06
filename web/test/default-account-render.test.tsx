@@ -475,6 +475,70 @@ test("settings: an env account offers edit, an OAuth one re-auth", async (t) => 
   assert.deepEqual(errors, []);
 });
 
+test("settings: account row interactions — no redundant provider badge, rotation switch, delete confirm, clear rest, and limit log", async (t) => {
+  const sent: Sent[] = [];
+  const data = list([account(WORK, "work", [RESTING]), gateway(GATEWAY, "gateway")], "signed_out");
+  reset(sent, data, undefined, {
+    "/api/accounts/limit-events": {
+      events: [
+        {
+          id: 1,
+          accountId: WORK,
+          source: "claude:result",
+          model: "claude-opus-4-1",
+          scope: "all",
+          class: "session",
+          untilAt: RESTING.untilAt,
+          observedAt: RESTING.observedAt,
+          sessionId: "s-1",
+          raw: "session limit hit",
+        },
+      ],
+    },
+  });
+  const { root, errors } = await mount(<AccountsSection provider="claude" />);
+  t.after(() => root.unmount());
+  const workRow = () => first((n) => n.getAttribute("data-account-row") === WORK);
+  await until("account rows", () => !!workRow());
+
+  // No redundant provider badge inside the Claude Code tab's account rows.
+  assert.doesNotMatch(workRow()!.textContent, /CLAUDE CODE/i);
+  // Each account radio has an accessible label naming the account.
+  const workRadio = workRow()!.querySelector('input[type="radio"]');
+  assert.equal(workRadio?.getAttribute("aria-label"), "use work as default");
+
+  // Auto-rotation switch sends PATCH /api/accounts/{id} with toggled boolean.
+  const rotSwitch = workRow()!.querySelector('[role="switch"]');
+  assert.equal(rotSwitch?.getAttribute("aria-checked"), "true");
+  propsOf(rotSwitch as never).onClick!();
+  await until("rotation patch", () => sent.some((s) => s.method === "PATCH" && s.path === `/api/accounts/${WORK}`));
+  assert.deepEqual(sent.find((s) => s.method === "PATCH" && s.path === `/api/accounts/${WORK}`)?.body, { rotation: false });
+
+  // Clearing an active rest sends DELETE /api/accounts/{id}/rest.
+  const clearRestBtn = [...workRow()!.querySelectorAll("button")].find((b) => b.textContent === "clear");
+  assert.ok(clearRestBtn, "rest chip offers clear");
+  propsOf(clearRestBtn as never).onClick!();
+  await until("rest clear", () => sent.some((s) => s.method === "DELETE" && s.path === `/api/accounts/${WORK}/rest`));
+
+  // Clicking delete opens inline confirmation with remove + cancel; cancel closes it cleanly.
+  const deleteBtn = workRow()!.querySelector('button[aria-label="delete account"]');
+  assert.ok(deleteBtn);
+  assert.equal(deleteBtn.getAttribute("aria-expanded"), "false");
+  propsOf(deleteBtn as never).onClick!();
+  await until("confirm prompt", () => /remove this account\?/.test(workRow()!.textContent));
+  const cancelBtn = [...workRow()!.querySelectorAll("button")].find((b) => b.textContent === "cancel");
+  assert.ok(cancelBtn);
+  propsOf(cancelBtn as never).onClick!();
+  await until("confirm dismissed", () => !/remove this account\?/.test(workRow()!.textContent));
+
+  // Expanding the limit log renders recorded CLI messages.
+  const logBtn = first((n) => n.nodeName === "BUTTON" && n.hasAttribute("aria-expanded") && /limit log/.test(n.textContent));
+  assert.ok(logBtn);
+  propsOf(logBtn).onClick!();
+  await until("limit event rendered", () => /session limit hit/.test(text()));
+  assert.deepEqual(errors, []);
+});
+
 test("settings: a local login somebody chose stays chosen while it is signed out, and says so", async (t) => {
   const sent: Sent[] = [];
   const chosen = list([account(WORK, "work")], "signed_out");
