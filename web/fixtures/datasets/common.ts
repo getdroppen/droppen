@@ -33,6 +33,17 @@ export const SYNTHETIC_PROJECTS = {
 /** Fixed reference clock for deterministic tests (2026-10-15T14:30:00.000Z). */
 export const FIXED_NOW_MS = Date.UTC(2026, 9, 15, 14, 30, 0);
 
+/**
+ * Canonical i18n keys matching `offlineMessages()` in
+ * `web/src/features/cloud/hub-shell.ts`. Translated via `i18next.t()` at
+ * emission time so offline banners, composer placeholders, and 503 hints
+ * follow the active preview language.
+ */
+export const OFFLINE_COPY_SEND_BLOCK_REASON = "the device is offline — this is a read-only copy";
+export const OFFLINE_NO_COPY_SEND_BLOCK_REASON =
+  "the device is offline, and there is no copy of this session here yet";
+export const OFFLINE_UNAVAILABLE_HINT = "the device is offline — this needs it to be online";
+
 export interface Clock {
   readonly now: number;
   isoOffset(deltaMs: number): string;

@@ -176,13 +176,24 @@ test("MockDesktopBridge builds distinct UpdateStatus presets, mutates settings, 
 
 test("URL parsing, route resolution, sanitization, and share link round-trip", () => {
   const parsed = parsePreviewUrl(
-    "http://127.0.0.1:5181/?scenario=settings-accounts&theme=dark&lang=zh-CN&viewport=mobile&chrome=0",
+    "http://127.0.0.1:5181/?scenario=settings-accounts&theme=dark&lang=zh-CN&viewport=mobile&chrome=0&reconnectHoldMs=5000",
   );
   assert.equal(parsed.scenario, "settings-accounts");
   assert.equal(parsed.theme, "dark");
   assert.equal(parsed.lang, "zh-CN");
   assert.equal(parsed.viewport, "mobile");
   assert.equal(parsed.chrome, false);
+  assert.equal(parsed.reconnectHoldMs, 5000);
+
+  // reconnectHoldMs edge cases: 0, infinity, clamped high value, invalid ignored
+  assert.equal(parsePreviewUrl("http://127.0.0.1:5181/?reconnectHoldMs=0").reconnectHoldMs, 0);
+  assert.equal(
+    parsePreviewUrl("http://127.0.0.1:5181/?reconnectHoldMs=infinity").reconnectHoldMs,
+    Number.POSITIVE_INFINITY,
+  );
+  assert.equal(parsePreviewUrl("http://127.0.0.1:5181/?reconnectHoldMs=9999999").reconnectHoldMs, 600_000);
+  assert.equal(parsePreviewUrl("http://127.0.0.1:5181/?reconnectHoldMs=-5").reconnectHoldMs, null);
+  assert.equal(parsePreviewUrl("http://127.0.0.1:5181/?reconnectHoldMs=invalid-ms").reconnectHoldMs, null);
 
   // Entry paths resolve to scenario defaultRoute
   assert.equal(
@@ -208,14 +219,19 @@ test("URL parsing, route resolution, sanitization, and share link round-trip", (
   assert.equal(sanitizePreviewRoute("https://evil.example"), null);
   assert.equal(sanitizePreviewRoute("/sessions/new"), "/sessions/new");
 
-  // Non-entry path strips preview-only params while keeping real app search params
-  const deep = parsePreviewUrl("http://127.0.0.1:5181/settings?section=accounts&tab=claude&theme=dark&chrome=0");
+  // Non-entry path strips preview-only params (including reconnectHoldMs) while keeping real app search params
+  const deep = parsePreviewUrl(
+    "http://127.0.0.1:5181/settings?section=accounts&tab=claude&theme=dark&chrome=0&reconnectHoldMs=4500",
+  );
   assert.equal(
-    resolveInitialRoute({ pathname: "/settings", search: "?section=accounts&tab=claude&theme=dark&chrome=0" }, deep),
+    resolveInitialRoute(
+      { pathname: "/settings", search: "?section=accounts&tab=claude&theme=dark&chrome=0&reconnectHoldMs=4500" },
+      deep,
+    ),
     "/settings?section=accounts&tab=claude",
   );
 
-  // Share link round-trips cleanly (including viewport)
+  // Share link round-trips cleanly (including viewport & reconnectHoldMs)
   const share = buildPreviewUrl({
     origin: "http://127.0.0.1:5181",
     scenario: "workspace-default",
@@ -224,6 +240,7 @@ test("URL parsing, route resolution, sanitization, and share link round-trip", (
     lang: "ja",
     viewport: "mobile",
     chrome: false,
+    reconnectHoldMs: 5000,
   });
   const reparsed = parsePreviewUrl(share);
   assert.equal(reparsed.scenario, "workspace-default");
@@ -232,6 +249,27 @@ test("URL parsing, route resolution, sanitization, and share link round-trip", (
   assert.equal(reparsed.lang, "ja");
   assert.equal(reparsed.viewport, "mobile");
   assert.equal(reparsed.chrome, false);
+  assert.equal(reparsed.reconnectHoldMs, 5000);
+
+  const shareInf = buildPreviewUrl({
+    origin: "http://127.0.0.1:5181",
+    scenario: "workspace-default",
+    route: "/sessions/claude/sess-checkout-retry",
+    theme: "light",
+    lang: "en",
+    reconnectHoldMs: Number.POSITIVE_INFINITY,
+  });
+  assert.equal(parsePreviewUrl(shareInf).reconnectHoldMs, Number.POSITIVE_INFINITY);
+
+  const shareZero = buildPreviewUrl({
+    origin: "http://127.0.0.1:5181",
+    scenario: "workspace-default",
+    route: "/sessions/claude/sess-checkout-retry",
+    theme: "light",
+    lang: "en",
+    reconnectHoldMs: 0,
+  });
+  assert.equal(parsePreviewUrl(shareZero).reconnectHoldMs, 0);
 });
 
 test("storage isolation keeps preview state off outer host storage, supports selective reset, and fails closed", () => {

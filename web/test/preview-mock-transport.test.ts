@@ -1,15 +1,18 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import i18next from "i18next";
 import { ApiError, errorText } from "../src/api/errors.js";
 import { FeedHub } from "../src/app/feed-hub.js";
 import { createSessionFeedPool } from "../src/features/sessions/session-feed-pool.js";
 import { isTerminalGoneFrame } from "../src/features/terminals/reconnect.js";
+import { zhCN } from "../src/i18n/zh-CN.js";
 import { createClock, FIXED_NOW_MS } from "../fixtures/datasets/common.js";
 import {
   createDefaultMockState,
   createMockServer,
   MAX_USAGE_STATS_DAYS,
   OFFLINE_COPY_SEND_BLOCK_REASON,
+  OFFLINE_NO_COPY_SEND_BLOCK_REASON,
   OFFLINE_UNAVAILABLE_HINT,
 } from "../fixtures/mock-transport.js";
 import { getScenario } from "../fixtures/scenarios/index.js";
@@ -882,11 +885,23 @@ test("contract: offline-copy models offline.ts without readOnly, delivers sendBl
     mock.dispose();
   });
 
-  // MachineInfo must never set `readOnly: true` (that flag means local gateway viewing another device)
+  // MachineInfo must never set `readOnly: true` (that flag means local gateway viewing another device),
+  // and `canManage` follows real `isAdmin` semantics rather than flipping to `false` when offline.
   assert.equal(mock.driver.info.get().readOnly, undefined);
+  assert.equal(mock.driver.info.get().canManage, true);
   assert.equal(mock.driver.info.get().state, "offline");
   assert.equal(mock.driver.info.get().live, "copy");
   assert.equal(mock.transport.current, "offline");
+
+  // Limited/non-admin viewer keeps `canManage: false` across online and offline modes.
+  const limitedMock = createMockServer(getScenario("error-offline").createState(clock), {
+    replyDelayMs: 0,
+    canManage: false,
+  });
+  t.after(() => limitedMock.dispose());
+  assert.equal(limitedMock.driver.info.get().canManage, false);
+  limitedMock.setConnectionMode("online");
+  assert.equal(limitedMock.driver.info.get().canManage, false);
 
   hub.start({
     onFrame: () => undefined,
@@ -955,6 +970,20 @@ test("contract: offline-copy models offline.ts without readOnly, delivers sendBl
   assert.equal(body.hint, OFFLINE_UNAVAILABLE_HINT);
   assert.equal(errorText(new ApiError(body)), OFFLINE_UNAVAILABLE_HINT);
 
+  // sess-no-copy carries the exact real `noCopy` offline string
+  const noCopyRes = await mock.transport.fetch(
+    new Request("http://preview.invalid/api/sessions/codex/sess-no-copy"),
+  );
+  assert.equal(noCopyRes.status, 200);
+  const noCopyBody = (await noCopyRes.json()) as {
+    fromCopy?: boolean;
+    canSend: boolean;
+    sendBlockReason: string | null;
+  };
+  assert.equal(noCopyBody.fromCopy, true);
+  assert.equal(noCopyBody.canSend, false);
+  assert.equal(noCopyBody.sendBlockReason, OFFLINE_NO_COPY_SEND_BLOCK_REASON);
+
   // Zero resyncs across offline snapshot + live online/offline state frames
   assert.deepEqual(
     sentClientFrames.filter((f) => f.type === "resync"),
@@ -962,6 +991,98 @@ test("contract: offline-copy models offline.ts without readOnly, delivers sendBl
     "offline-copy snapshot and state frames must never trigger resync",
   );
   assert.equal(sawResync, false, "SessionFeedPool must never enter isResyncing during offline transitions");
+});
+
+test("contract: offline sendBlockReason, noCopy, and 503 hint follow i18next language changes live", async (t) => {
+  if (!i18next.isInitialized) {
+    await i18next.init({
+      resources: {},
+      lng: "en",
+      fallbackLng: false,
+      keySeparator: false,
+      nsSeparator: false,
+      interpolation: { escapeValue: false },
+    });
+  }
+  const prevLang = i18next.language;
+  i18next.addResourceBundle("zh-CN", "translation", zhCN, true, true);
+
+  const clock = createClock(FIXED_NOW_MS);
+  const mock = createMockServer(getScenario("error-offline").createState(clock), { replyDelayMs: 0 });
+  const hub = new FeedHub({
+    socketUrl: (path) => mock.transport.socketUrl(path),
+    openSocket: (url) => mock.transport.openSocket(url),
+    noteFailure: () => undefined,
+    inflate: null,
+    compress: () => false,
+    random: () => 0,
+  });
+  const pool = createSessionFeedPool(
+    {
+      openFeed: (target) => hub.open(target),
+      socketUrl: async () => {
+        throw new Error("should stay multiplexed on FeedHub");
+      },
+      openSocket: () => {
+        throw new Error("should stay multiplexed on FeedHub");
+      },
+      noteFailure: () => undefined,
+      fetchHistory: async () => ({ status: 500 }),
+      fetchState: async () => null,
+    },
+    { cached: 8, idleSockets: 2, idleMs: 60_000 },
+  );
+
+  const cleanups: Array<() => void> = [];
+  t.after(async () => {
+    for (const fn of cleanups) fn();
+    for (const feed of pool.held()) feed.stop();
+    hub.shutdown();
+    mock.dispose();
+    await i18next.changeLanguage(prevLang || "en");
+  });
+
+  await i18next.changeLanguage("en");
+  hub.start({ onFrame: () => undefined, onOpen: () => undefined, onClose: () => undefined });
+  const offlineFeed = pool.feed("claude", "sess-offline-copy");
+  const noCopyFeed = pool.feed("codex", "sess-no-copy");
+  cleanups.push(pool.acquire(offlineFeed, { current: true }));
+  cleanups.push(pool.acquire(noCopyFeed, { current: false }));
+
+  await waitUntil(
+    () => offlineFeed.getView().data !== null && noCopyFeed.getView().data !== null,
+    "en offline snapshots",
+  );
+  assert.equal(offlineFeed.getView().data?.sendBlockReason, OFFLINE_COPY_SEND_BLOCK_REASON);
+  assert.equal(noCopyFeed.getView().data?.sendBlockReason, OFFLINE_NO_COPY_SEND_BLOCK_REASON);
+
+  // Switch live to zh-CN: frames re-emit localized offline copy & noCopy reasons
+  await i18next.changeLanguage("zh-CN");
+  await waitUntil(
+    () =>
+      offlineFeed.getView().data?.sendBlockReason === zhCN[OFFLINE_COPY_SEND_BLOCK_REASON] &&
+      noCopyFeed.getView().data?.sendBlockReason === zhCN[OFFLINE_NO_COPY_SEND_BLOCK_REASON],
+    "zh-CN live state frames",
+  );
+
+  // REST detail & 503 offline writes also return localized zh-CN text
+  const noCopyRes = await mock.transport.fetch(
+    new Request("http://preview.invalid/api/sessions/codex/sess-no-copy"),
+  );
+  const noCopyJson = (await noCopyRes.json()) as { sendBlockReason: string };
+  assert.equal(noCopyJson.sendBlockReason, zhCN[OFFLINE_NO_COPY_SEND_BLOCK_REASON]);
+
+  const writeRes = await mock.transport.fetch(
+    new Request("http://preview.invalid/api/sessions/claude/sess-offline-copy/message", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ text: "blocked offline zh" }),
+    }),
+  );
+  assert.equal(writeRes.status, 503);
+  const writeBody = (await writeRes.json()) as { error: string; message: string; hint: string };
+  assert.equal(writeBody.hint, zhCN[OFFLINE_UNAVAILABLE_HINT]);
+  assert.equal(errorText(new ApiError(writeBody)), zhCN[OFFLINE_UNAVAILABLE_HINT]);
 });
 
 test("contract: Reconn holds sockets disconnected for reconnectHoldMs so reconnecting state is observable, then resumes with zero resync", async (t) => {

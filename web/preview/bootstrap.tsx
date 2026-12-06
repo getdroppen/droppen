@@ -172,7 +172,7 @@ async function mountScenario(
   scenarioId: PreviewScenarioId,
   storage: PreviewStorageHandle,
   queryClient: QueryClient,
-  routeForCloud?: string,
+  opts: { routeForCloud?: string; reconnectHoldMs?: number | null } = {},
 ): Promise<{ server: MockServerHandle | null; cloud: MockCloudHandle | null }> {
   activeCloud?.dispose();
   activeCloud = null;
@@ -195,8 +195,8 @@ async function mountScenario(
       cloudPartsRegistered = true;
     }
     await loadLanguageBundle("cloud");
-    if (routeForCloud) {
-      window.history.replaceState(null, "", routeForCloud);
+    if (opts.routeForCloud) {
+      window.history.replaceState(null, "", opts.routeForCloud);
     }
     const cloud = await createMockCloud(scenario.createCloudPreset(), queryClient);
     activeCloud = cloud;
@@ -209,7 +209,11 @@ async function mountScenario(
       updatePreset: scenario.desktopUpdatePreset ?? "ready",
     });
   }
-  const server = createMockServer(scenario.createState());
+  const server = createMockServer(scenario.createState(), {
+    ...(opts.reconnectHoldMs !== null && opts.reconnectHoldMs !== undefined
+      ? { reconnectHoldMs: opts.reconnectHoldMs }
+      : {}),
+  });
   activeServer = server;
   openMachine(LOCAL, server.transport, server.driver);
   setShell("local", LOCAL);
@@ -366,7 +370,10 @@ function PreviewApp({ initialConfig, initialQueryClient, storage }: PreviewAppPr
         nextId,
         storage,
         nextQueryClient,
-        nextScenario.cloud ? targetRoute : undefined,
+        {
+          routeForCloud: nextScenario.cloud ? targetRoute : undefined,
+          reconnectHoldMs: initialConfig.reconnectHoldMs,
+        },
       );
 
       setArmedWriteError(null);
@@ -393,7 +400,7 @@ function PreviewApp({ initialConfig, initialQueryClient, storage }: PreviewAppPr
       setQueryClient(nextQueryClient);
       setMountKey((k) => k + 1);
     },
-    [storage, currentRoute],
+    [storage, currentRoute, initialConfig.reconnectHoldMs],
   );
 
   const resolveTargetSession = useCallback(async (): Promise<{ source: string; id: string } | null> => {
@@ -516,6 +523,7 @@ function PreviewApp({ initialConfig, initialQueryClient, storage }: PreviewAppPr
       lang,
       viewport,
       chrome: initialConfig.chrome,
+      reconnectHoldMs: initialConfig.reconnectHoldMs,
     });
     try {
       await navigator.clipboard.writeText(shareUrl);
@@ -523,7 +531,7 @@ function PreviewApp({ initialConfig, initialQueryClient, storage }: PreviewAppPr
     } catch {
       return false;
     }
-  }, [scenarioId, currentRoute, dark, lang, viewport, initialConfig.chrome]);
+  }, [scenarioId, currentRoute, dark, lang, viewport, initialConfig.chrome, initialConfig.reconnectHoldMs]);
 
   const appTree = (
     <AppErrorBoundary key={mountKey}>
@@ -607,7 +615,9 @@ export async function bootPreview(
     await applyLanguage(initialConfig.lang);
   }
   const initialQueryClient = makeQueryClient();
-  await mountScenario(initialConfig.scenario, storage, initialQueryClient);
+  await mountScenario(initialConfig.scenario, storage, initialQueryClient, {
+    reconnectHoldMs: initialConfig.reconnectHoldMs,
+  });
 
   const root = rootInLanguage(createRoot(document.getElementById("root")!), (children) => (
     <IconContext.Provider value={ICON_CONTEXT}>{children}</IconContext.Provider>

@@ -16,6 +16,8 @@ export type PreviewTheme = "light" | "dark";
 export type PreviewLang = "en" | "zh-CN" | "zh-TW" | "ja";
 export type PreviewViewport = "full" | "desktop" | "mobile";
 
+export const MAX_RECONNECT_HOLD_MS = 600_000;
+
 export interface PreviewUrlConfig {
   scenario: PreviewScenarioId;
   route: string | null;
@@ -23,9 +25,19 @@ export interface PreviewUrlConfig {
   lang: PreviewLang | null;
   viewport: PreviewViewport;
   chrome: boolean;
+  /** Optional override for `MockServerOptions.reconnectHoldMs` (`null` uses default `3000`). */
+  reconnectHoldMs: number | null;
 }
 
-const PREVIEW_ONLY_PARAMS = ["scenario", "route", "theme", "lang", "viewport", "chrome"] as const;
+const PREVIEW_ONLY_PARAMS = [
+  "scenario",
+  "route",
+  "theme",
+  "lang",
+  "viewport",
+  "chrome",
+  "reconnectHoldMs",
+] as const;
 
 const ENTRY_PATHS = new Set(["/", "/index.html", "/preview", "/preview/", "/preview/index.html"]);
 
@@ -39,6 +51,16 @@ function isLang(value: string | null): value is PreviewLang {
 
 function isViewport(value: string | null): value is PreviewViewport {
   return value === "full" || value === "desktop" || value === "mobile";
+}
+
+function parseReconnectHoldMs(raw: string | null): number | null {
+  if (raw === null) return null;
+  const trimmed = raw.trim().toLowerCase();
+  if (trimmed === "infinity") return Number.POSITIVE_INFINITY;
+  if (!/^\d+$/.test(trimmed)) return null;
+  const parsed = Number.parseInt(trimmed, 10);
+  if (!Number.isSafeInteger(parsed) || parsed < 0) return null;
+  return Math.min(MAX_RECONNECT_HOLD_MS, parsed);
 }
 
 /** Accept only same-origin relative paths (reject protocol-relative `//` or `\\`). */
@@ -58,6 +80,7 @@ export function parsePreviewUrl(href: string): PreviewUrlConfig {
   const langParam = sp.get("lang");
   const viewportParam = sp.get("viewport");
   const chromeParam = sp.get("chrome");
+  const reconnectHoldMsParam = sp.get("reconnectHoldMs");
 
   return {
     scenario: isScenarioId(scenarioParam) ? scenarioParam : DEFAULT_SCENARIO_ID,
@@ -66,6 +89,7 @@ export function parsePreviewUrl(href: string): PreviewUrlConfig {
     lang: isLang(langParam) ? langParam : null,
     viewport: isViewport(viewportParam) ? viewportParam : "full",
     chrome: chromeParam !== "0" && chromeParam !== "false",
+    reconnectHoldMs: parseReconnectHoldMs(reconnectHoldMsParam),
   };
 }
 
@@ -95,6 +119,7 @@ export interface ShareLinkInput {
   lang: PreviewLang;
   viewport?: PreviewViewport;
   chrome?: boolean;
+  reconnectHoldMs?: number | null;
 }
 
 export function buildPreviewUrl(input: ShareLinkInput): string {
@@ -110,5 +135,14 @@ export function buildPreviewUrl(input: ShareLinkInput): string {
     sp.set("viewport", input.viewport);
   }
   if (input.chrome === false) sp.set("chrome", "0");
+  if (input.reconnectHoldMs === Number.POSITIVE_INFINITY) {
+    sp.set("reconnectHoldMs", "infinity");
+  } else if (
+    typeof input.reconnectHoldMs === "number" &&
+    Number.isFinite(input.reconnectHoldMs) &&
+    input.reconnectHoldMs >= 0
+  ) {
+    sp.set("reconnectHoldMs", String(Math.min(MAX_RECONNECT_HOLD_MS, Math.floor(input.reconnectHoldMs))));
+  }
   return `${input.origin}/?${sp.toString()}`;
 }

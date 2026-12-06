@@ -2,6 +2,7 @@
  * In-memory `Transport`, `MachineDriver`, and strongly typed `/api/events?v=2`
  * mux socket backed by OpenAPI-verified REST handlers.
  */
+import i18next from "i18next";
 import type { components, paths } from "@/api/schema";
 import type {
   GlobalFeedClientFrame,
@@ -22,7 +23,15 @@ import { createStore, shallowEqual } from "@/lib/machines/store";
 import { machineOffline, offlineState, restingRow } from "@/lib/transport/offline";
 import type { CloudMode, SwitchingTransport } from "@/lib/transport/switching";
 import type { SocketLike, Transport } from "@/lib/transport/types";
-import { createClock, SYNTHETIC_HOST, SYNTHETIC_PROJECTS, type Clock } from "./datasets/common";
+import {
+  type Clock,
+  createClock,
+  OFFLINE_COPY_SEND_BLOCK_REASON,
+  OFFLINE_NO_COPY_SEND_BLOCK_REASON,
+  OFFLINE_UNAVAILABLE_HINT,
+  SYNTHETIC_HOST,
+  SYNTHETIC_PROJECTS,
+} from "./datasets/common";
 import {
   createCoreSessions,
   createResident,
@@ -81,10 +90,17 @@ const CLOSED = 3;
 const PAGE_SIZE = 200;
 const MIN_LIMIT = 20;
 
-export const OFFLINE_COPY_SEND_BLOCK_REASON = "the device is offline — this is a read-only copy";
-export const OFFLINE_UNAVAILABLE_HINT = "the device is offline — this needs it to be online";
+export {
+  OFFLINE_COPY_SEND_BLOCK_REASON,
+  OFFLINE_NO_COPY_SEND_BLOCK_REASON,
+  OFFLINE_UNAVAILABLE_HINT,
+};
 export const MAX_USAGE_STATS_DAYS = 365;
 export const DEFAULT_RECONNECT_HOLD_MS = 3_000;
+
+function translateOfflineKey(key: string): string {
+  return i18next.isInitialized ? i18next.t(key) : key;
+}
 
 export type MockConnectionMode = "online" | "offline-copy" | "reconnecting";
 
@@ -265,7 +281,7 @@ function stateFieldsForFrame(
   fromCopy: boolean,
 ): SessionStateFields & { fromCopy?: true } {
   if (!fromCopy) return stateFieldsOf(record);
-  const reason = record.sendBlockReason ?? OFFLINE_COPY_SEND_BLOCK_REASON;
+  const reason = translateOfflineKey(record.sendBlockReason ?? OFFLINE_COPY_SEND_BLOCK_REASON);
   return offlineState(restingRow(record.summary), reason);
 }
 
@@ -783,6 +799,13 @@ export interface MockServerOptions {
    * disconnected until manually switched back).
    */
   reconnectHoldMs?: number;
+  /**
+   * Whether this viewer carries account management rights, matching
+   * `HubShell`'s `account.isAdmin !== false` and local `registry.ts`
+   * (`canManage: true`). Defaults to `state.cloudStatus.canManage` (`true`)
+   * and stays independent of online/offline state.
+   */
+  canManage?: boolean;
 }
 
 export interface MockServerHandle {
@@ -1146,7 +1169,10 @@ export function createMockServer(
     const record = resolveSession(params.source, params.id);
     if (!record) return reply(404, { error: "session_not_found" });
     if (!record.canSend) {
-      return reply(409, { error: record.sendBlockReason ?? "cannot_send" });
+      const reason = record.fromCopy
+        ? translateOfflineKey(record.sendBlockReason ?? OFFLINE_COPY_SEND_BLOCK_REASON)
+        : (record.sendBlockReason ?? "cannot_send");
+      return reply(409, { error: reason });
     }
     const nowIso = new Date().toISOString();
     const fromIndex = record.items.length;
@@ -2309,6 +2335,7 @@ export function createMockServer(
 
   const machineKey = options.machineKey ?? "local";
   const machineName = options.machineName ?? state.settings.hostname;
+  const canManage = options.canManage ?? state.cloudStatus.canManage;
 
   const buildMachineInfo = (mode: MockConnectionMode): MachineInfo => {
     if (mode === "offline-copy") {
@@ -2318,7 +2345,7 @@ export function createMockServer(
         state: "offline",
         since: Date.now() - 120_000,
         copyAsOf: Date.now() - 180_000,
-        canManage: false,
+        canManage,
         live: "copy",
       };
     }
@@ -2328,7 +2355,7 @@ export function createMockServer(
         name: machineName,
         state: "online",
         since: Date.now(),
-        canManage: true,
+        canManage,
         live: "connecting",
       };
     }
@@ -2337,7 +2364,7 @@ export function createMockServer(
       name: machineName,
       state: "online",
       since: 0,
-      canManage: true,
+      canManage,
       live: "live",
     };
   };
@@ -2360,7 +2387,7 @@ export function createMockServer(
 
   const presetErrorResponse = (preset: WriteErrorPreset): Response => {
     if (preset === "503-offline") {
-      return machineOffline(OFFLINE_UNAVAILABLE_HINT);
+      return machineOffline(translateOfflineKey(OFFLINE_UNAVAILABLE_HINT));
     }
     const map: Record<Exclude<WriteErrorPreset, "503-offline">, { status: number; error: string; message: string }> = {
       "403-limited": {
@@ -2406,7 +2433,7 @@ export function createMockServer(
       isWriteMethod(request.method.toUpperCase()) &&
       !url.pathname.endsWith("/seen")
     ) {
-      return machineOffline(OFFLINE_UNAVAILABLE_HINT);
+      return machineOffline(translateOfflineKey(OFFLINE_UNAVAILABLE_HINT));
     }
     return null;
   };
@@ -2805,9 +2832,20 @@ export function createMockServer(
     },
   };
 
+  const handleLanguageChanged = (): void => {
+    if (disposed) return;
+    for (const record of state.sessions.values()) {
+      if (state.connectionMode === "offline-copy" || record.fromCopy === true) {
+        pushSessionState(record.summary.source, record.summary.id);
+      }
+    }
+  };
+  i18next.on("languageChanged", handleLanguageChanged);
+
   const dispose = () => {
     if (disposed) return;
     disposed = true;
+    i18next.off("languageChanged", handleLanguageChanged);
     clearReconnectTimer();
     modeListeners.clear();
     for (const timer of timers) clearTimeout(timer);

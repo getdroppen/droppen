@@ -24,6 +24,7 @@ Run the real Droppen web app against strongly typed, 100% synthetic in-memory mo
 | `lang` | `en` \| `zh-CN` \| `zh-TW` \| `ja` | Stored / browser | Applies the UI language before mount |
 | `viewport` | `full` \| `desktop` \| `mobile` | `full` | Frames the preview in a `1440×1000` or `390×844` stage without losing live state |
 | `chrome` | `1` \| `0` (`false`) | `1` | Set `chrome=0` to hide the floating preview switcher bar for clean screenshots |
+| `reconnectHoldMs` | Non-negative integer (`0`..`600000`) or `infinity` | `3000` | Overrides how long **Reconn** holds `/api/events` disconnected before resuming; preserved by **Copy link** |
 
 Press **`Alt+P`** (or **`Option+P`** on macOS; matched by physical `KeyP`) or click the bottom-right pill to open the floating switcher drawer.
 
@@ -35,7 +36,7 @@ Press **`Alt+P`** (or **`Option+P`** on macOS; matched by physical `KeyP`) or cl
 - **Queue msg**: appends a queued message to `resident.queuedMessages` for testing Steer and Cancel.
 - **Quota rotate**: triggers a recent `RotationNotice` and appends an entry to the shared limit log.
 - **Next write error**: arms a one-shot error (`403 limited_device`, `412 stale`, `503 machine_offline`, `500 internal_error`) on the next `POST`/`PUT`/`PATCH`/`DELETE` request.
-- **Connection**: toggles `Online` / `Offline` (modeled on `web/src/lib/transport/offline.ts`: `fromCopy: true`, `canSend: false`, `sendBlockReason`, and `503 machine_offline` responses with `hint`) / `Reconn` (holds the mux socket disconnected for a configurable duration — default `3s` — so the reconnecting banner is visibly rendered before resuming).
+- **Connection**: toggles `Online` / `Offline` (modeled on `web/src/lib/transport/offline.ts`: `fromCopy: true`, `canSend: false`, localized `i18next` `sendBlockReason` / `noCopy` copy, `503 machine_offline` responses with localized `hint`, and `canManage` aligned to `isAdmin` semantics) / `Reconn` (holds the mux socket disconnected for `reconnectHoldMs` — default `3s`, configurable via `?reconnectHoldMs=...` — so the reconnecting banner is visibly rendered before resuming).
 - **Viewport**: toggles `Full` / `1440` / `390` framed preview in place without reloading, emulating width-based CSS `@media` breakpoints and `window.matchMedia` queries while keeping live state intact. Note: floating popovers/dialogs can overflow the framed `390px` emulation box; for mobile screenshots, use a real `390×844` browser/Playwright viewport instead of the framed emulation.
 - **Desktop update state** (on desktop scenarios): switches `window.__droppenDesktop` between `ready`, `downloading`, `idle`, `translocated`, `package`, and `problem-signature`.
 - **Cloud controls** (on cloud scenarios): toggles **Hub link** (`Online` / `Offline`), switches between **My devices** (`/devices`) and **Account** (`/account`), and selects injected pairing errors (`429 too_many_pairings`, `403 pairing_window_closed`, `404 expired`, `429 rate`, network offline, `503 unavailable`) on pairing scenarios.
