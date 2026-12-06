@@ -9,7 +9,8 @@
 //!
 //! This server answers them on the machine the agent runs on, as the user the
 //! agent runs as: the same reach the agent's own built-in tools have, and
-//! nothing more. A terminal is a process group of its own, so killing one
+//! nothing more, but for Droppen's own state, which [`FsGuard`] keeps from
+//! these requests, and only from them. A terminal is a process group of its own, so killing one
 //! takes the commands its shell started with it, and every terminal still
 //! running when the agent's process goes is killed with it.
 //!
@@ -174,11 +175,15 @@ pub struct IncomingPermission {
 /// Where an agent's file requests may not reach: Droppen's own state, its
 /// config directory and its data directory, all of them but the uploads a
 /// session is pointed at, wherever the session works (one working in a state
-/// directory reaches the uploads there and nothing else). It keeps the stored
-/// credentials (the databases, accounts, the machine key, the cloud link,
-/// extra MCP servers, the token signing secret) from an agent that has only
-/// the file tools; one with a terminal runs as the same user as this server,
-/// and this does not stop it.
+/// directory reaches the uploads there and nothing else).
+///
+/// Defense in depth, not a boundary: it judges the file requests an agent
+/// sends through ACP (`fs/read_text_file`, `fs/write_text_file`) and nothing
+/// else. An agent with file or shell tools of its own works with the access
+/// of the user it runs as, this server's, and reaches the stored credentials
+/// (the databases, accounts, the machine key, the cloud link, extra MCP
+/// servers, the token signing secret) whatever this says: they sit within one
+/// trust boundary with it, as Droppen's account credentials always have.
 ///
 /// Directories are told apart by device and inode, not by their path, so a
 /// second name for one (a macOS firmlink under `/System/Volumes/Data`, a bind

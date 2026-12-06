@@ -23,6 +23,16 @@ says how to check it.
   request for coming from this computer. It runs the CLIs as you, with your
   files, so treat access to its port as access to your account on that
   computer.
+- **Extra MCP servers' credentials stay with Droppen, within your account's
+  trust boundary.** An ACP agent reaches such a server through Droppen's
+  loopback proxy, with a token bound to its session's process: the token stops
+  working when that process ends, and the agent may keep it in its own session
+  records. Droppen refuses its config and data directories to the files an
+  agent asks it for through ACP (`fs/read_text_file`, `fs/write_text_file`),
+  as defense in depth only. An agent with file or shell tools of its own runs
+  as you and can read those directories, the MCP credentials among them, like
+  the account credentials Droppen already keeps there. In the normal mode such
+  an agent usually asks before using its tools; in Turbo it does not.
 - **Every device has its own keys.** A Droppen install, a browser and a phone
   each have their own key pair. A signed device chain, which every device and
   computer checks for itself, decides which devices belong to your account.
