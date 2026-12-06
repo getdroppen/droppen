@@ -27,12 +27,15 @@ says how to check it.
   trust boundary.** An ACP agent reaches such a server through Droppen's
   loopback proxy, with a token bound to its session's process: the token stops
   working when that process ends, and the agent may keep it in its own session
-  records. Droppen refuses its config and data directories to the files an
-  agent asks it for through ACP (`fs/read_text_file`, `fs/write_text_file`),
-  as defense in depth only. An agent with file or shell tools of its own runs
-  as you and can read those directories, the MCP credentials among them, like
-  the account credentials Droppen already keeps there. In the normal mode such
-  an agent usually asks before using its tools; in Turbo it does not.
+  records. Droppen refuses its config and data directories, but for the
+  uploads, to the files an agent asks it for through ACP (`fs/read_text_file`,
+  `fs/write_text_file`), as defense in depth only. Commands an agent runs
+  through ACP's terminal (`terminal/*`), which Droppen runs as you, are not
+  judged, and an agent with file or shell tools of its own runs as you too:
+  either can read those directories, the MCP credentials among them, like the
+  account credentials Droppen already keeps there. An agent may ask before
+  using its tools, by rules of its own; Droppen does not make it, and in Turbo
+  the agent is started not to ask.
 - **Every device has its own keys.** A Droppen install, a browser and a phone
   each have their own key pair. A signed device chain, which every device and
   computer checks for itself, decides which devices belong to your account.

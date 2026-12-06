@@ -9,10 +9,12 @@
 //!
 //! This server answers them on the machine the agent runs on, as the user the
 //! agent runs as: the same reach the agent's own built-in tools have, and
-//! nothing more, but for Droppen's own state, which [`FsGuard`] keeps from
-//! these requests, and only from them. A terminal is a process group of its own, so killing one
-//! takes the commands its shell started with it, and every terminal still
-//! running when the agent's process goes is killed with it.
+//! nothing more. [`FsGuard`] keeps Droppen's own state from the file requests
+//! (`fs/*`) and only from them: a command run through a terminal request
+//! (`terminal/*`) runs as that user, Droppen's state within its reach. A
+//! terminal is a process group of its own, so killing one takes the commands
+//! its shell started with it, and every terminal still running when the
+//! agent's process goes is killed with it.
 //!
 //! Each request is answered on a task of its own (see [`super::conn`]),
 //! because `terminal/wait_for_exit` is answered when the command ends —
@@ -179,11 +181,13 @@ pub struct IncomingPermission {
 ///
 /// Defense in depth, not a boundary: it judges the file requests an agent
 /// sends through ACP (`fs/read_text_file`, `fs/write_text_file`) and nothing
-/// else. An agent with file or shell tools of its own works with the access
-/// of the user it runs as, this server's, and reaches the stored credentials
-/// (the databases, accounts, the machine key, the cloud link, extra MCP
-/// servers, the token signing secret) whatever this says: they sit within one
-/// trust boundary with it, as Droppen's account credentials always have.
+/// else. A command an agent runs through ACP's terminal (`terminal/*`), which
+/// this server runs as its own user, is not judged either, nor is a file or
+/// shell tool of the agent's own, which works with the access of the user it
+/// runs as. Either reaches the stored credentials (the databases, accounts,
+/// the machine key, the cloud link, extra MCP servers, the token signing
+/// secret) whatever this says: they sit within one trust boundary with the
+/// agent, as Droppen's account credentials always have.
 ///
 /// Directories are told apart by device and inode, not by their path, so a
 /// second name for one (a macOS firmlink under `/System/Volumes/Data`, a bind
