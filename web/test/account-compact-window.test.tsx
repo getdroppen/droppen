@@ -225,7 +225,7 @@ test("every Claude account row summarizes auto-compact collapsed and reveals the
   assert.match(compactToggle(PLAIN)?.textContent ?? "", /auto-compact window.*CLI default/);
   assert.match(compactToggle(SET)?.textContent ?? "", /auto-compact window.*500k/);
   assert.match(compactToggle(OWN)?.textContent ?? "", /auto-compact window.*env block/);
-  assert.match(compactToggle(CAPPED)?.textContent ?? "", /auto-compact window.*800k.*capped/);
+  assert.match(compactToggle(CAPPED)?.textContent ?? "", /auto-compact window.*800k.*may be capped/);
   assert.match(compactToggle(OVERRIDDEN)?.textContent ?? "", /auto-compact window.*env block · 500k unused/);
 
   for (const id of [PLAIN, SET, OWN, CAPPED, OVERRIDDEN]) await expandCompact(id);
@@ -421,15 +421,67 @@ test("a device too old for the setting answers without it, and the row says so i
   assert.equal(input(PLAIN)?.value, "500k", "what was typed stays, to try again after the update");
 });
 
+test("typing and clicking the summary keeps save feedback and errors visible instead of dropping them on collapse", async (t) => {
+  const sent: Sent[] = [];
+  const { root } = await mount("claude", sent);
+  t.after(() => root.unmount());
+  await expandCompact(PLAIN);
+
+  // Invalid draft: blur + immediate summary click keeps the panel open with the range warning.
+  propsOf(input(PLAIN)).onChange!({ target: { value: "50k" } });
+  await flush();
+  propsOf(input(PLAIN)).onBlur!({});
+  propsOf(compactToggle(PLAIN) as never).onClick!({});
+  await flush();
+  assert.ok(input(PLAIN), "stays open on invalid draft");
+  assert.match(hint(PLAIN), /from 100k to 1M tokens/);
+
+  // Valid changed draft: blur triggers save and immediate summary click keeps the saved note visible.
+  propsOf(input(PLAIN)).onChange!({ target: { value: "600k" } });
+  await flush();
+  propsOf(input(PLAIN)).onBlur!({});
+  propsOf(compactToggle(PLAIN) as never).onClick!({});
+  await until("saved note visible", () => /saved: new sessions use it at once/.test(live(PLAIN)));
+  assert.ok(input(PLAIN), "panel stays open to display saved note");
+  assert.deepEqual(patches(sent), [[`/api/accounts/${PLAIN}`, { autoCompactWindow: 600_000 }]]);
+
+  // Once settled, a deliberate summary click collapses cleanly.
+  propsOf(compactToggle(PLAIN) as never).onClick!({});
+  await until("collapsed after settling", () => !input(PLAIN));
+});
+
+test("an old-device save refusal survives clicking the summary and flags save failed if later collapsed", async (t) => {
+  const sent: Sent[] = [];
+  const { root } = await mount("claude", sent, true);
+  t.after(() => root.unmount());
+  await expandCompact(PLAIN);
+
+  propsOf(input(PLAIN)).onChange!({ target: { value: "500k" } });
+  await flush();
+  propsOf(input(PLAIN)).onBlur!({});
+  propsOf(compactToggle(PLAIN) as never).onClick!({});
+  await until("old-device refusal shown", () => /Droppen on this device is too old for this setting; update it first/.test(hint(PLAIN)));
+  assert.ok(input(PLAIN), "stays open so the refusal is read");
+
+  // Collapsing after reading the error still marks the summary as failed.
+  propsOf(compactToggle(PLAIN) as never).onClick!({});
+  await until("collapsed", () => !input(PLAIN));
+  assert.match(compactToggle(PLAIN)?.textContent ?? "", /save failed/);
+  assert.ok(compactToggle(PLAIN)?.querySelector('[data-signal="failed"]'));
+});
+
 test("every string the field shows is translated in all three languages", () => {
   const keys = [
     "auto-compact window",
     "default for new sessions",
-    "default account for {{provider}}",
+    "{{provider}} accounts",
+    "select one as the default for new sessions",
     "use {{label}} as default",
     "signed out",
-    "capped",
+    "may be capped",
     "{{window}} unused",
+    "save failed",
+    "failed to load accounts",
     "the context size Claude Code measures automatic compaction against, for this account's sessions",
     "env block",
     "CLI default",

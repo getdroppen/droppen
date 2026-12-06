@@ -520,12 +520,17 @@ test("settings: account row interactions — no redundant provider badge, rotati
   propsOf(clearRestBtn as never).onClick!();
   await until("rest clear", () => sent.some((s) => s.method === "DELETE" && s.path === `/api/accounts/${WORK}/rest`));
 
+  // Visible hint in ACCOUNTS header explains what the account radios do without relying on hover.
+  assert.match(text(), /select one as the default for new sessions/);
+
   // Clicking delete opens inline confirmation with remove + cancel; cancel closes it cleanly.
   const deleteBtn = workRow()!.querySelector('button[aria-label="delete account"]');
   assert.ok(deleteBtn);
   assert.equal(deleteBtn.getAttribute("aria-expanded"), "false");
+  assert.equal(deleteBtn.getAttribute("aria-controls"), `delete-confirm-${WORK}`);
   propsOf(deleteBtn as never).onClick!();
   await until("confirm prompt", () => /remove this account\?/.test(workRow()!.textContent));
+  assert.ok(workRow()!.querySelector(`#delete-confirm-${WORK}`), "confirmation strip matches aria-controls id");
   const cancelBtn = [...workRow()!.querySelectorAll("button")].find((b) => b.textContent === "cancel");
   assert.ok(cancelBtn);
   propsOf(cancelBtn as never).onClick!();
@@ -536,6 +541,20 @@ test("settings: account row interactions — no redundant provider badge, rotati
   assert.ok(logBtn);
   propsOf(logBtn).onClick!();
   await until("limit event rendered", () => /session limit hit/.test(text()));
+  assert.deepEqual(errors, []);
+});
+
+test("settings: add account button and form stay available when fetching accounts fails", async (t) => {
+  const sent: Sent[] = [];
+  reset(sent, () => {
+    throw new Error("accounts unavailable");
+  });
+  const { root, errors } = await mount(<AccountsSection provider="claude" />);
+  t.after(() => root.unmount());
+  const addBtn = () => first((n) => n.nodeName === "BUTTON" && /add account/.test(n.textContent));
+  await until("add account button shown despite fetch failure", () => !!addBtn());
+  propsOf(addBtn()).onClick!();
+  await until("add account form opens", () => /how it authenticates/.test(text()));
   assert.deepEqual(errors, []);
 });
 

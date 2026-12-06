@@ -56,13 +56,13 @@ import {
 } from "@/features/accounts/use-accounts";
 import { localLoginHint } from "@/features/accounts/account-picker";
 import { useComposerStart } from "@/features/sessions/composer-controls";
-import { activeRests, limitEventsKey } from "@/features/accounts/account-rest";
+import { activeRests, limitEventsKey, restSignal } from "@/features/accounts/account-rest";
 import { RestChip } from "@/features/accounts/rest-chip";
 import { ReauthDialog, SetupTokenDialog, UsageLoginDialog } from "@/features/settings/account-wizards";
 import { LimitEventsPanel } from "@/features/settings/limit-events-panel";
 import { cn } from "@/lib/cn";
 import { PROVIDER_NAME } from "@/lib/provider-name";
-import { SettingsColumn, SettingField, SettingsHint, SettingsNote } from "@/features/settings/layout";
+import { SETTING_LABEL_CLASS, SettingsColumn, SettingField, SettingsHint, SettingsNote } from "@/features/settings/layout";
 import { InlineEdit } from "@/features/settings/inline-edit";
 import { isImeKeydown } from "@/lib/ime";
 import { useApi, useMachine } from "@/lib/machines/context";
@@ -105,7 +105,7 @@ function AccountLabel({ account }: { account: Account }) {
       value={account.label}
       title={`${account.label} — ${t("rename account")}`}
       onCommit={(label) => rename.mutateAsync(label)}
-      className="min-w-0 max-w-full truncate text-left text-sm font-semibold leading-5 text-fg hover:underline hover:underline-offset-2 group-hover/account:underline group-hover/account:underline-offset-2"
+      className={cn(SETTING_LABEL_CLASS, "min-w-0 max-w-full truncate text-left hover:underline hover:underline-offset-2")}
     />
   );
 }
@@ -119,11 +119,13 @@ function CompactWindowToggle({
   account,
   open,
   controlsId,
+  saveError,
   onToggle,
 }: {
   account: Account;
   open: boolean;
   controlsId: string;
+  saveError: string | null;
   onToggle: () => void;
 }) {
   const { t } = useTranslation();
@@ -140,7 +142,7 @@ function CompactWindowToggle({
       aria-controls={controlsId}
       onClick={onToggle}
       title={t("the context size Claude Code measures automatic compaction against, for this account's sessions")}
-      className="inline-flex max-w-full min-w-0 items-center gap-1 text-xs leading-5 text-muted hover:text-fg"
+      className="inline-flex max-w-full min-w-0 items-center gap-1 text-xs leading-5 text-muted hover:text-fg pointer-coarse:min-h-9 pointer-coarse:py-1.5"
     >
       <CaretRightIcon className={cn("size-3 shrink-0 text-faint transition-transform", open && "rotate-90")} />
       <span className="shrink-0">{t("auto-compact window")}</span>
@@ -156,11 +158,17 @@ function CompactWindowToggle({
         </span>
       ) : saved !== null ? (
         <span className="inline-flex min-w-0 items-center gap-1 truncate">
-          <span className="font-mono text-2xs font-semibold tabular-nums text-fg">{formatCompactWindow(saved)}</span>
-          {capped && <span className="text-xs text-faint">· {t("capped")}</span>}
+          <span className="font-mono text-2xs font-medium tabular-nums text-fg">{formatCompactWindow(saved)}</span>
+          {capped && <span className="text-xs text-faint">· {t("may be capped")}</span>}
         </span>
       ) : (
         <span className="truncate text-xs text-faint">{t("CLI default")}</span>
+      )}
+      {!open && saveError && (
+        <span data-signal="failed" className="inline-flex shrink-0 items-center gap-1 text-xs text-danger" title={saveError}>
+          <WarningIcon className="size-3 shrink-0" />
+          {t("save failed")}
+        </span>
       )}
     </button>
   );
@@ -186,7 +194,15 @@ function CompactWindowToggle({
  * instead (`aria-describedby`). Clearing an overridden window leaves focus
  * on the line that says what still applies.
  */
-function CompactWindowField({ account }: { account: Account }) {
+function CompactWindowField({
+  account,
+  onStatusChange,
+  onBlurCommit,
+}: {
+  account: Account;
+  onStatusChange?: (status: { busy: boolean; error: string | null }) => void;
+  onBlurCommit?: () => void;
+}) {
   const machine = useMachine();
   const api = useApi();
   const { t } = useTranslation();
@@ -230,6 +246,13 @@ function CompactWindowField({ account }: { account: Account }) {
     },
   });
 
+  // Keep the enclosing disclosure aware of in-flight saves, invalid drafts, and
+  // save failures so clicking the summary cannot silently hide feedback.
+  const errorMessage = save.isError ? save.error.message : null;
+  useEffect(() => {
+    onStatusChange?.({ busy: save.isPending || invalid, error: errorMessage });
+  }, [onStatusChange, save.isPending, invalid, errorMessage]);
+
   // The clear button goes once its window does: focus goes to the line that
   // says what applies now, rather than to the page.
   useEffect(() => {
@@ -245,6 +268,13 @@ function CompactWindowField({ account }: { account: Account }) {
       return;
     }
     save.mutate(typed.tokens);
+  };
+
+  const handleBlur = () => {
+    if (draft !== null && ("issue" in typed || typed.tokens !== saved)) {
+      onBlurCommit?.();
+    }
+    commit();
   };
 
   let hint: ReactNode = null;
@@ -327,7 +357,7 @@ function CompactWindowField({ account }: { account: Account }) {
             setSavedNow(null);
             save.reset();
           }}
-          onBlur={commit}
+          onBlur={handleBlur}
           onKeyDown={(e) => {
             if (isImeKeydown(e)) return;
             if (e.key === "Enter") {
@@ -412,11 +442,26 @@ export function AccountRow({
   const queryClient = useQueryClient();
   const [confirming, setConfirming] = useState(false);
   const [compactOpen, setCompactOpen] = useState(false);
+  const [compactStatus, setCompactStatus] = useState<{ busy: boolean; error: string | null }>({ busy: false, error: null });
+  const blockCollapseUntilRef = useRef(0);
   const envKeys = accountEnvKeys(account);
   const rests = activeRests(account);
   const hasCompact = compactWindowShown(account);
   const hasRotation = accountRotationToggleShown(account);
   const compactPanelId = `compact-panel-${account.id}`;
+  const confirmId = `delete-confirm-${account.id}`;
+
+  const handleCompactToggle = () => {
+    if (compactOpen) {
+      if (compactStatus.busy || Date.now() < blockCollapseUntilRef.current) {
+        blockCollapseUntilRef.current = 0;
+        return;
+      }
+      setCompactOpen(false);
+    } else {
+      setCompactOpen(true);
+    }
+  };
 
   // Clears one rest by its scope; the reply is the whole list, rests and all.
   const clearRest = useMutation({
@@ -471,11 +516,7 @@ export function AccountRow({
   const hasMetaStrip = hasUsageLine || hasCompact;
 
   return (
-    <div
-      data-account-row={account.id}
-      data-provider={provider}
-      className="@container/account group/account px-3 py-3 transition-colors hover:bg-hover"
-    >
+    <div data-account-row={account.id} data-provider={provider} className="@container/account px-3 py-3">
       <div className="flex flex-col gap-2.5 @min-[42rem]/account:flex-row @min-[42rem]/account:items-start @min-[42rem]/account:justify-between @min-[42rem]/account:gap-4">
         <div className="flex min-w-0 flex-1 items-start gap-3">
           <label
@@ -542,7 +583,7 @@ export function AccountRow({
                     type="button"
                     onClick={onEnableUsage}
                     title={t("Optional: log this account in to /usage so Droppen can still refresh its quota while idle")}
-                    className="inline-flex items-center text-xs font-medium leading-5 text-fg underline decoration-border-strong underline-offset-2 hover:decoration-fg"
+                    className="inline-flex items-center text-xs font-medium leading-5 text-fg underline decoration-border-strong underline-offset-2 hover:decoration-fg pointer-coarse:min-h-9 pointer-coarse:py-1.5"
                   >
                     {usage === "login_expired" ? t("log in to usage again") : t("enable usage")}
                   </button>
@@ -552,7 +593,8 @@ export function AccountRow({
                     account={account}
                     open={compactOpen}
                     controlsId={compactPanelId}
-                    onToggle={() => setCompactOpen((v) => !v)}
+                    saveError={compactStatus.error}
+                    onToggle={handleCompactToggle}
                   />
                 )}
               </div>
@@ -563,7 +605,8 @@ export function AccountRow({
                   <RestChip
                     key={`${rest.scope} ${rest.class}`}
                     rest={rest}
-                    warning
+                    size="md"
+                    warning={restSignal(rest.class) !== undefined}
                     clearing={clearRest.isPending && clearRest.variables === rest.scope}
                     onClear={() => clearRest.mutate(rest.scope)}
                   />
@@ -599,7 +642,7 @@ export function AccountRow({
               <span className="whitespace-nowrap">{t("auto-rotation")}</span>
             </label>
           )}
-          <div className="flex shrink-0 items-center justify-end gap-1 @min-[42rem]/account:min-w-[7.5rem]">
+          <div className="ml-auto flex shrink-0 items-center justify-end gap-1 @min-[42rem]/account:ml-0 @min-[42rem]/account:min-w-[7.5rem]">
             {/*
               An env account's block is editable in place; an OAuth one has a
               credential to replace, not fields to correct.
@@ -622,6 +665,7 @@ export function AccountRow({
               title={t("delete account")}
               aria-label={t("delete account")}
               aria-expanded={confirming}
+              aria-controls={confirmId}
               onClick={() => setConfirming((v) => !v)}
               data-signal="failed"
               className="size-7 p-0 text-muted hover:text-danger"
@@ -633,7 +677,10 @@ export function AccountRow({
       </div>
 
       {confirming && (
-        <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 border-t border-border pt-2.5 pl-6.5 max-sm:pl-0">
+        <div
+          id={confirmId}
+          className="mt-2.5 flex flex-wrap items-center justify-between gap-2 border-t border-border pt-2.5 pl-6.5"
+        >
           <SettingsNote mono={false} tone="warn" className="text-xs">
             {t("remove this account?")}
           </SettingsNote>
@@ -654,13 +701,19 @@ export function AccountRow({
       )}
 
       {hasCompact && compactOpen && (
-        <div id={compactPanelId} className="mt-3 border-t border-border pt-3 pl-6.5 max-sm:pl-0">
-          <CompactWindowField account={account} />
+        <div id={compactPanelId} className="mt-3 border-t border-border pt-3 pl-6.5">
+          <CompactWindowField
+            account={account}
+            onStatusChange={setCompactStatus}
+            onBlurCommit={() => {
+              blockCollapseUntilRef.current = Date.now() + 400;
+            }}
+          />
         </div>
       )}
 
       {(remove.isError || clearRest.isError || rotate.isError) && (
-        <div className="mt-2 flex flex-col gap-1 pl-6.5 max-sm:pl-0">
+        <div className="mt-2 flex flex-col gap-1 pl-6.5">
           {remove.isError && (
             <SettingsNote mono={false} tone="danger" className="text-xs">
               {remove.error.message}
@@ -921,7 +974,7 @@ function ProviderGroup({
 
   return (
     <fieldset className={cn("min-w-0 border-0 p-0", provider === "claude" ? "mt-4" : "mt-1")}>
-      <legend className="sr-only">{t("default account for {{provider}}", { provider: PROVIDER_NAME[provider] })}</legend>
+      <legend className="sr-only">{t("{{provider}} accounts", { provider: PROVIDER_NAME[provider] })}</legend>
 
       <div data-default-section="">
         <div className="mb-2 flex items-center gap-2">
@@ -939,11 +992,11 @@ function ProviderGroup({
                   data-default-choice="automatic"
                   checked={automatic}
                   onChange={() => onMakeDefault(null, true)}
-                  className="mt-1 size-3.5 shrink-0 accent-accent"
+                  className="mt-0.5 size-3.5 shrink-0 accent-accent"
                 />
                 <span className="min-w-0 flex-1">
                   <span className="flex flex-wrap items-center gap-2">
-                    <span className="text-sm font-semibold leading-5 text-fg">{t("automatic")}</span>
+                    <span className={SETTING_LABEL_CLASS}>{t("automatic")}</span>
                     {automatic && <Badge variant="outline">{t("default")}</Badge>}
                   </span>
                   <span className="mt-0.5 block text-xs leading-4 text-muted">
@@ -994,11 +1047,11 @@ function ProviderGroup({
                 data-default-choice="local"
                 checked={localChosen}
                 onChange={() => onMakeDefault(null)}
-                className="mt-1 size-3.5 shrink-0 accent-accent"
+                className="mt-0.5 size-3.5 shrink-0 accent-accent"
               />
               <span className="min-w-0 flex-1">
                 <span className="flex flex-wrap items-center gap-2">
-                  <span className="text-sm font-semibold leading-5 text-fg">{t("local login")}</span>
+                  <span className={SETTING_LABEL_CLASS}>{t("local login")}</span>
                   {signedOut && (
                     <span data-signal="warn" className="inline-flex items-center gap-1 text-xs font-medium leading-4 text-warn-fg">
                       <WarningIcon className="size-3 shrink-0" />
@@ -1035,11 +1088,14 @@ function ProviderGroup({
 
       <div data-accounts-section="" className="mt-6">
         <div className="mb-2 flex min-h-7 flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
             <span data-label="" className="label-caps text-2xs text-muted">
               {t("accounts")}
             </span>
             <span className="font-mono text-2xs tabular-nums text-faint">{accounts.length}</span>
+            {accounts.length > 0 && (
+              <span className="text-xs text-faint">{t("select one as the default for new sessions")}</span>
+            )}
           </div>
           {addAction}
         </div>
@@ -1079,7 +1135,7 @@ export function AccountsSection({ provider }: { provider: AccountProvider }) {
   const machine = useMachine();
   const { t } = useTranslation();
   const queryClient = useQueryClient();
-  const { data, isPending } = useAccounts();
+  const { data, isPending, isError, error } = useAccounts();
   const { data: settings } = useQuery({
     queryKey: mq(machine, "settings"),
     queryFn: async () => (await api.GET("/api/settings")).data,
@@ -1149,8 +1205,7 @@ export function AccountsSection({ provider }: { provider: AccountProvider }) {
       )}
 
       <div>
-        {isPending && <Spinner className="mt-3" />}
-        {data && (
+        {data ? (
           <ProviderGroup
             provider={provider}
             accounts={accountsForProvider(data.accounts, provider)}
@@ -1179,6 +1234,26 @@ export function AccountsSection({ provider }: { provider: AccountProvider }) {
               ) : null
             }
           />
+        ) : (
+          <div data-accounts-section="" className={cn(provider === "claude" ? "mt-4" : "mt-1")}>
+            <div className="mb-2 flex min-h-7 flex-wrap items-center justify-between gap-2">
+              <span data-label="" className="label-caps text-2xs text-muted">
+                {t("accounts")}
+              </span>
+              {addButton}
+            </div>
+            {addForm}
+            {isPending && (
+              <div className="border border-border px-3 py-4">
+                <Spinner />
+              </div>
+            )}
+            {isError && (
+              <SettingsNote as="p" mono={false} tone="danger" className="border border-border px-3 py-3 text-xs">
+                {error instanceof Error && error.message ? error.message : t("failed to load accounts")}
+              </SettingsNote>
+            )}
+          </div>
         )}
       </div>
 

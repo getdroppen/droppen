@@ -38,6 +38,7 @@ import {
 import { AccountsSection } from "@/features/settings/accounts-section";
 import { AgentsTabStrip } from "@/features/settings/agents/agents-section";
 import { accountsSignal, NO_SIGNAL } from "@/features/settings/agents/agents-tabs";
+import { SessionAccountBadge } from "@/features/sessions/session-account-badge";
 import { applyLanguage, type LanguagePref } from "@/i18n";
 import { ICON_CONTEXT } from "@/lib/icon";
 import { MachineProvider } from "@/lib/machines/context";
@@ -287,6 +288,7 @@ function accountsDevice(state: AccountList, oldServer: boolean): Transport {
 export async function mountAccounts(query: URLSearchParams): Promise<void> {
   await applyLanguage((query.get("lang") as LanguagePref | null) ?? "en");
   const tab: AccountProvider = query.get("tab") === "codex" ? "codex" : "claude";
+  const view = query.get("view") ?? "settings";
   const defaultMode = query.get("default") ?? "auto";
   const state = initialAccounts(defaultMode);
   setShell("local", LOCAL);
@@ -312,14 +314,51 @@ export async function mountAccounts(query: URLSearchParams): Promise<void> {
       <IconContext.Provider value={ICON_CONTEXT}>
         <RouterContextProvider router={router}>
           <MachineProvider machine={LOCAL}>
-            <div
-              data-fixture-root=""
-              className="@container/settings mx-auto min-h-full w-full bg-bg md:border-x md:border-border"
-              style={{ maxWidth: 1000 }}
-            >
-              <AgentsTabStrip value={tab} onChange={() => undefined} signals={signals} />
-              <AccountsSection provider={tab} />
-            </div>
+            {view === "session-header" ? (
+              <div
+                data-fixture-root=""
+                data-session-header-audit=""
+                className="mx-auto flex w-full flex-col gap-3 bg-bg p-3"
+                style={{ maxWidth: 1000 }}
+              >
+                <div
+                  data-session-header-row="bound"
+                  className="flex min-h-8 flex-wrap items-center gap-1.5 border border-border bg-bg px-3 py-1"
+                >
+                  <span className="truncate text-xs font-medium text-fg">Refactor billing webhook retries</span>
+                  <SessionAccountBadge
+                    source="claude"
+                    id="sess-weekly-01"
+                    claudeRoot="managed"
+                    account={{ id: "a0000000-0000-4000-8000-000000000002", label: "Team Shared" }}
+                    scope="owned"
+                    model="claude-opus-4-1"
+                  />
+                </div>
+                <div
+                  data-session-header-row="local"
+                  className="flex min-h-8 flex-wrap items-center gap-1.5 border border-border bg-bg px-3 py-1"
+                >
+                  <span className="truncate text-xs font-medium text-fg">Inspect local staging logs</span>
+                  <SessionAccountBadge
+                    source="claude"
+                    id="sess-local-auth"
+                    claudeRoot="local"
+                    account={undefined}
+                    scope="owned"
+                  />
+                </div>
+              </div>
+            ) : (
+              <div
+                data-fixture-root=""
+                className="@container/settings mx-auto min-h-full w-full bg-bg md:border-x md:border-border"
+                style={{ maxWidth: 1000 }}
+              >
+                <AgentsTabStrip value={tab} onChange={() => undefined} signals={signals} />
+                <AccountsSection provider={tab} />
+              </div>
+            )}
           </MachineProvider>
         </RouterContextProvider>
       </IconContext.Provider>

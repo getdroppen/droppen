@@ -3007,13 +3007,21 @@ async function auditAccounts(theme, view, context) {
         const rb = el.getBoundingClientRect();
         const actions = el.querySelector("[data-account-actions]");
         const ab = actions?.getBoundingClientRect();
+        const nameBtn = el.querySelector('button[title*="rename account"]');
+        const toggle = el.querySelector("[data-compact-toggle]");
         return {
           id: el.getAttribute("data-account-row"),
           hasRedundantProviderBadge: /\bCLAUDE CODE\b/i.test(el.textContent ?? ""),
           rowTop: Math.round(rb.top),
           actionsTop: ab ? Math.round(ab.top) : null,
           actionsRight: ab ? Math.round(ab.right) : null,
+          nameFontSize: nameBtn ? getComputedStyle(nameBtn).fontSize : null,
+          toggleHeight: toggle ? Math.round(toggle.getBoundingClientRect().height) : null,
         };
+      });
+      const defaultLabels = [...root.querySelectorAll("[data-default-section] label")].map((lbl) => {
+        const title = lbl.querySelector("span > span > span");
+        return title ? getComputedStyle(title).fontSize : null;
       });
       const toggles = [...root.querySelectorAll("[data-compact-toggle]")].map((el) => el.getAttribute("data-compact-toggle"));
       const fields = [...root.querySelectorAll("[data-compact-window]")].map((el) => {
@@ -3038,6 +3046,7 @@ async function auditAccounts(theme, view, context) {
         overflow: { doc: document.documentElement.scrollWidth, win: window.innerWidth },
         primaries,
         rows,
+        defaultLabels,
         toggles,
         fields,
         localSignedOut,
@@ -3051,15 +3060,31 @@ async function auditAccounts(theme, view, context) {
   const initial = await measureVisuals();
   await snap(page, { path: `${out}/accounts-${theme}-${view.name}.png`, animations: "disabled" });
 
-  // Desktop hover check on first account row.
-  let hoverChanged = true;
+  // Desktop hover check: clickable controls respond on hover (rename button
+  // underlines, action button paints hover), while non-clickable row background
+  // stays unwashed (docs/ui-spec.md §3).
+  let hover = null;
   if (view.name === "desktop") {
     const firstRow = page.locator("[data-fixture-root] [data-account-row]").first();
-    const bgBefore = await firstRow.evaluate((el) => getComputedStyle(el).backgroundColor);
-    await firstRow.hover();
-    await page.waitForTimeout(120);
-    const bgAfter = await firstRow.evaluate((el) => getComputedStyle(el).backgroundColor);
-    hoverChanged = bgAfter !== bgBefore;
+    const rowBgBefore = await firstRow.evaluate((el) => getComputedStyle(el).backgroundColor);
+    const box = await firstRow.boundingBox();
+    if (box) await page.mouse.move(box.x + box.width * 0.5, box.y + 10);
+    await page.waitForTimeout(80);
+    const rowBgHovered = await firstRow.evaluate((el) => getComputedStyle(el).backgroundColor);
+    const nameBtn = firstRow.locator('button[title*="rename account"]').first();
+    await nameBtn.hover();
+    await page.waitForTimeout(80);
+    const nameUnderline = await nameBtn.evaluate((el) => getComputedStyle(el).textDecorationLine);
+    const actionBtn = firstRow.locator('[data-account-actions] button[data-variant="ghost"]').first();
+    const actionBgBefore = await actionBtn.evaluate((el) => getComputedStyle(el).backgroundColor);
+    await actionBtn.hover();
+    await page.waitForTimeout(80);
+    const actionBgAfter = await actionBtn.evaluate((el) => getComputedStyle(el).backgroundColor);
+    hover = {
+      rowUnwashed: rowBgHovered === rowBgBefore,
+      nameUnderlined: nameUnderline.includes("underline"),
+      actionChanged: actionBgAfter !== actionBgBefore,
+    };
     await page.mouse.move(0, 0);
   }
 
@@ -3089,7 +3114,7 @@ async function auditAccounts(theme, view, context) {
     limitLogCount = await page.locator("[data-fixture-root] [data-limit-log] li").count();
     limitLogVisual = await measureVisuals();
   }
-  results.push({ mode: "accounts", theme, viewport: view.name, initial, expanded, limitLogCount, hoverChanged });
+  results.push({ mode: "accounts", theme, viewport: view.name, initial, expanded, limitLogCount, hover });
 
   // The states typing brings, on the first account's row: a box that holds no
   // window, a saved one, clearing an overridden window, and an old device.
@@ -3137,6 +3162,35 @@ async function auditAccounts(theme, view, context) {
   }
   results.push({ mode: "accounts-typed", theme, viewport: view.name, ...typedStates });
 
+  // Session header check: shared RestChip keeps its compact 18px height aligned
+  // with the adjacent SessionAccountBadge trigger (bound account + local login).
+  await page.goto(`${base}ui-audit/index.html?fixture=accounts&view=session-header&theme=${theme}`);
+  await page.evaluate(() => document.fonts.ready);
+  await page.waitForSelector("[data-session-header-row='bound'] [data-signal='warn']");
+  await page.waitForSelector("[data-session-header-row='local'] [data-signal='failed']");
+  await page.waitForTimeout(100);
+  const sessionHeader = await page.evaluate(() => {
+    const rows = [...document.querySelectorAll("[data-session-header-row]")].map((row) => {
+      const trigger = row.querySelector("button");
+      const chip = row.querySelector("[data-signal]");
+      return {
+        kind: row.getAttribute("data-session-header-row"),
+        triggerH: trigger ? +trigger.getBoundingClientRect().height.toFixed(1) : null,
+        chipH: chip ? +chip.getBoundingClientRect().height.toFixed(1) : null,
+        signal: chip?.getAttribute("data-signal") ?? null,
+      };
+    });
+    return {
+      overflow: { doc: document.documentElement.scrollWidth, win: window.innerWidth },
+      rows,
+    };
+  });
+  await snap(page.locator("[data-session-header-audit]"), {
+    path: `${out}/accounts-session-header-${theme}-${view.name}.png`,
+    animations: "disabled",
+  });
+  results.push({ mode: "accounts-session-header", theme, viewport: view.name, ...sessionHeader });
+
   for (const [label, snapData] of [
     ["initial", initial],
     ["expanded", expanded],
@@ -3150,12 +3204,26 @@ async function auditAccounts(theme, view, context) {
   }
   if (initial.rows.length !== 6) fail("accounts.row-count", initial.rows.length, "6 synthetic Claude accounts");
   if (initial.rows.some((r) => r.hasRedundantProviderBadge)) fail("accounts.no-redundant-badge", initial.rows, "no CLAUDE CODE badge inside account rows");
+  if (initial.rows.some((r) => r.nameFontSize !== "13px") || initial.defaultLabels.some((s) => s !== "13px")) {
+    fail("accounts.label-font-size", { rows: initial.rows.map((r) => r.nameFontSize), defaults: initial.defaultLabels }, "13px settings label scale (docs/ui-spec.md §3)");
+  }
+  if (view.name === "mobile" && initial.rows.some((r) => (r.toggleHeight ?? 0) < 36)) {
+    fail("accounts.mobile-compact-touch", initial.rows.map((r) => r.toggleHeight), ">= 36px touch target on phones");
+  }
   if (view.name === "desktop") {
     const misaligned = initial.rows.filter((r) => r.actionsTop === null || r.actionsTop - r.rowTop > 20);
     if (misaligned.length) fail("accounts.desktop-alignment", misaligned, "actions stay on the top rail even for long names and emails");
     const rights = new Set(initial.rows.map((r) => r.actionsRight));
     if (rights.size > 1) fail("accounts.desktop-right-edge", [...rights], "every row's actions rail shares one right edge");
-    if (!hoverChanged) fail("accounts.hover", hoverChanged, "account row changes background on hover");
+    if (!hover || !hover.rowUnwashed || !hover.nameUnderlined || !hover.actionChanged) {
+      fail("accounts.hover", hover, "clickable controls respond on hover while non-clickable row stays unwashed");
+    }
+  }
+  if (sessionHeader.overflow.doc > sessionHeader.overflow.win + 1) fail("accounts.session-header.overflow", sessionHeader.overflow, "no horizontal overflow");
+  for (const row of sessionHeader.rows) {
+    if (row.triggerH !== 18 || row.chipH !== 18) {
+      fail("accounts.session-header.rest-chip-height", row, "RestChip keeps 18px height aligned with adjacent SessionAccountBadge trigger");
+    }
   }
   if (initial.fields.length !== 0) fail("accounts.collapsed-default", initial.fields.length, "auto-compact editors stay collapsed until toggled");
   if (initial.toggles.join(",") !== "default,set,block,set,block,default") {

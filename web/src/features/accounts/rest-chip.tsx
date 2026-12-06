@@ -14,6 +14,7 @@ export function RestChip({
   title,
   onClear,
   clearing = false,
+  size = "compact",
   className,
 }: {
   rest: AccountRest;
@@ -23,14 +24,18 @@ export function RestChip({
   title?: string;
   onClear?: () => void;
   clearing?: boolean;
+  /** `compact` matches 18px session header badges; `md` gives settings rows more breathing room. */
+  size?: "compact" | "md";
   className?: string;
 }) {
   const { t } = useTranslation();
+  const roomy = size === "md";
   return (
     <span
       data-signal={restSignal(rest.class)}
       className={cn(
-        "inline-flex max-w-full min-w-0 items-center gap-1.5 px-2 py-0.5 font-mono text-2xs leading-4 whitespace-nowrap",
+        "inline-flex max-w-full min-w-0 items-center font-mono text-2xs leading-4 whitespace-nowrap",
+        roomy ? "gap-1.5 px-2 py-0.5" : "gap-1 px-1.5 py-px",
         restTone(rest.class),
         className,
       )}
@@ -44,7 +49,12 @@ export function RestChip({
           disabled={clearing}
           onClick={onClear}
           title={t("clear this rest so the account is used again")}
-          className="-mr-1 shrink-0 px-1.5 font-sans-text text-xs font-medium text-fg hover:bg-hover disabled:opacity-40"
+          className={cn(
+            "-mr-1 shrink-0 hover:bg-hover disabled:opacity-40",
+            roomy
+              ? "px-1.5 font-sans-text text-xs font-medium text-fg"
+              : "px-1 text-muted hover:text-fg",
+          )}
         >
           {clearing ? <CircleNotchIcon className="inline size-3 animate-spin align-[-2px]" /> : t("clear")}
         </button>
