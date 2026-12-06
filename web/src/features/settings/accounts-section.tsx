@@ -110,6 +110,102 @@ function AccountLabel({ account }: { account: Account }) {
   );
 }
 
+function useCompactWindowEditor(account: Account) {
+  const machine = useMachine();
+  const api = useApi();
+  const { t } = useTranslation();
+  const queryClient = useQueryClient();
+  const saved = account.autoCompactWindow ?? null;
+  // What is being typed; `null` is the box showing what is saved.
+  const [draft, setDraft] = useState<string | null>(null);
+  // What the last save did, for the note after it: a window saved (or a
+  // cleared one, which the CLI's default then replaces), or a window cleared
+  // that the block was overriding anyway, which changes nothing a session does.
+  const [savedNow, setSavedNow] = useState<"saved" | "cleared-overridden" | null>(null);
+  const locked = compactWindowSetByBlock(account);
+  const text = locked ? (saved === null ? "" : formatCompactWindow(saved)) : (draft ?? (saved === null ? "" : formatCompactWindow(saved)));
+  const typed = parseCompactWindow(text);
+  const invalid = !locked && "issue" in typed;
+  const invalidReason =
+    invalid && "issue" in typed
+      ? typed.issue === "range"
+        ? t("from 100k to 1M tokens")
+        : t("a number of tokens, such as 500k or 500000")
+      : null;
+
+  const save = useMutation({
+    mutationFn: async (autoCompactWindow: number | null) => {
+      const res = await api.PATCH("/api/accounts/{id}", {
+        params: { path: { id: account.id } },
+        body: { autoCompactWindow },
+      });
+      if (res.error) throw new Error(res.error.error);
+      // A device whose Droppen predates the setting ignores it, and answers
+      // with the account as it was.
+      if ((res.data?.autoCompactWindow ?? null) !== autoCompactWindow) {
+        throw new Error(t("Droppen on this device is too old for this setting; update it first"));
+      }
+      return res.data;
+    },
+    onSuccess: (updated, autoCompactWindow) => {
+      setDraft(null);
+      setSavedNow(locked && autoCompactWindow === null ? "cleared-overridden" : "saved");
+      if (updated) {
+        queryClient.setQueryData<AccountList>(accountsKey(machine), (list) => (list ? withAccount(list, updated) : list));
+      } else {
+        void queryClient.invalidateQueries({ queryKey: accountsKey(machine) });
+      }
+    },
+  });
+
+  // Nothing is sent for a box that says nothing new, or nothing usable (the
+  // line beside it says why), or while the last save is still on its way.
+  const commit = () => {
+    if (draft === null || "issue" in typed || save.isPending) return;
+    if (typed.tokens === saved) {
+      setDraft(null);
+      return;
+    }
+    save.mutate(typed.tokens);
+  };
+
+  const savedNoteText =
+    savedNow !== null && draft === null && !save.isError
+      ? savedNow === "cleared-overridden"
+        ? t("cleared: this account has no window of its own; {{name}} in its environment block still applies", { name: AUTO_COMPACT_WINDOW_ENV })
+        : t("saved: new sessions use it at once; a running session restarts with its next message to use it, one with background tasks once they finish")
+      : null;
+
+  return {
+    saved,
+    locked,
+    draft,
+    text,
+    typed,
+    invalid,
+    invalidReason,
+    savedNow,
+    savedNoteText,
+    isPending: save.isPending,
+    error: save.isError ? save.error.message : null,
+    onDraftChange: (value: string) => {
+      setDraft(value);
+      setSavedNow(null);
+      save.reset();
+    },
+    onRevert: () => {
+      setDraft(null);
+      save.reset();
+    },
+    commit,
+    clearOverridden: () => {
+      if (!save.isPending) save.mutate(null);
+    },
+  };
+}
+
+type CompactWindowEditor = ReturnType<typeof useCompactWindowEditor>;
+
 /**
  * Concise single-line summary for an account's auto-compact window on the
  * collapsed row; clicking toggles the full inline editor below the row so the
@@ -119,13 +215,13 @@ function CompactWindowToggle({
   account,
   open,
   controlsId,
-  saveError,
+  editor,
   onToggle,
 }: {
   account: Account;
   open: boolean;
   controlsId: string;
-  saveError: string | null;
+  editor: CompactWindowEditor;
   onToggle: () => void;
 }) {
   const { t } = useTranslation();
@@ -164,12 +260,28 @@ function CompactWindowToggle({
       ) : (
         <span className="truncate text-xs text-faint">{t("CLI default")}</span>
       )}
-      {!open && saveError && (
-        <span data-signal="failed" className="inline-flex shrink-0 items-center gap-1 text-xs text-danger" title={saveError}>
-          <WarningIcon className="size-3 shrink-0" />
-          {t("save failed")}
-        </span>
-      )}
+      {!open &&
+        (editor.isPending ? (
+          <span className="inline-flex shrink-0 items-center gap-1 text-xs text-muted">
+            <CircleNotchIcon className="size-3 shrink-0 animate-spin" />
+            {t("saving…")}
+          </span>
+        ) : editor.error ? (
+          <span data-signal="failed" className="inline-flex shrink-0 items-center gap-1 text-xs text-danger" title={editor.error}>
+            <WarningIcon className="size-3 shrink-0" />
+            {t("save failed")}
+          </span>
+        ) : editor.invalidReason ? (
+          <span data-signal="warn" className="inline-flex shrink-0 items-center gap-1 text-xs text-warn-fg" title={editor.invalidReason}>
+            <WarningIcon className="size-3 shrink-0" />
+            {t("unsaved")}
+          </span>
+        ) : editor.savedNoteText ? (
+          <span data-signal="ok" className="inline-flex shrink-0 items-center gap-1 text-xs text-ok" title={editor.savedNoteText}>
+            <CheckIcon className="size-3 shrink-0" />
+            {t("saved")}
+          </span>
+        ) : null)}
     </button>
   );
 }
@@ -194,88 +306,20 @@ function CompactWindowToggle({
  * instead (`aria-describedby`). Clearing an overridden window leaves focus
  * on the line that says what still applies.
  */
-function CompactWindowField({
-  account,
-  onStatusChange,
-  onBlurCommit,
-}: {
-  account: Account;
-  onStatusChange?: (status: { busy: boolean; error: string | null }) => void;
-  onBlurCommit?: () => void;
-}) {
-  const machine = useMachine();
-  const api = useApi();
+function CompactWindowField({ account, editor }: { account: Account; editor: CompactWindowEditor }) {
   const { t } = useTranslation();
-  const queryClient = useQueryClient();
-  const saved = account.autoCompactWindow ?? null;
-  // What is being typed; `null` is the box showing what is saved.
-  const [draft, setDraft] = useState<string | null>(null);
-  // What the last save did, for the note after it: a window saved (or a
-  // cleared one, which the CLI's default then replaces), or a window cleared
-  // that the block was overriding anyway, which changes nothing a session does.
-  const [savedNow, setSavedNow] = useState<"saved" | "cleared-overridden" | null>(null);
   const hintRef = useRef<HTMLSpanElement>(null);
-  const locked = compactWindowSetByBlock(account);
-  const text = locked ? (saved === null ? "" : formatCompactWindow(saved)) : (draft ?? (saved === null ? "" : formatCompactWindow(saved)));
-  const typed = parseCompactWindow(text);
-  const invalid = !locked && "issue" in typed;
+  const { saved, locked, text, typed, invalid, invalidReason, savedNow, savedNoteText, isPending, error } = editor;
   const id = `compact-window-${account.id}`;
-
-  const save = useMutation({
-    mutationFn: async (autoCompactWindow: number | null) => {
-      const res = await api.PATCH("/api/accounts/{id}", {
-        params: { path: { id: account.id } },
-        body: { autoCompactWindow },
-      });
-      if (res.error) throw new Error(res.error.error);
-      // A device whose Droppen predates the setting ignores it, and answers
-      // with the account as it was.
-      if ((res.data?.autoCompactWindow ?? null) !== autoCompactWindow) {
-        throw new Error(t("Droppen on this device is too old for this setting; update it first"));
-      }
-      return res.data;
-    },
-    onSuccess: (updated, autoCompactWindow) => {
-      setDraft(null);
-      setSavedNow(locked && autoCompactWindow === null ? "cleared-overridden" : "saved");
-      if (updated) {
-        queryClient.setQueryData<AccountList>(accountsKey(machine), (list) => (list ? withAccount(list, updated) : list));
-      } else {
-        void queryClient.invalidateQueries({ queryKey: accountsKey(machine) });
-      }
-    },
-  });
-
-  // Keep the enclosing disclosure aware of in-flight saves, invalid drafts, and
-  // save failures so clicking the summary cannot silently hide feedback.
-  const errorMessage = save.isError ? save.error.message : null;
-  useEffect(() => {
-    onStatusChange?.({ busy: save.isPending || invalid, error: errorMessage });
-  }, [onStatusChange, save.isPending, invalid, errorMessage]);
 
   // The clear button goes once its window does: focus goes to the line that
   // says what applies now, rather than to the page.
+  const wasClearedRef = useRef(savedNow === "cleared-overridden");
   useEffect(() => {
-    if (savedNow === "cleared-overridden") hintRef.current?.focus();
+    const isCleared = savedNow === "cleared-overridden";
+    if (isCleared && !wasClearedRef.current) hintRef.current?.focus();
+    wasClearedRef.current = isCleared;
   }, [savedNow]);
-
-  // Nothing is sent for a box that says nothing new, or nothing usable (the
-  // line beside it says why), or while the last save is still on its way.
-  const commit = () => {
-    if (draft === null || "issue" in typed || save.isPending) return;
-    if (typed.tokens === saved) {
-      setDraft(null);
-      return;
-    }
-    save.mutate(typed.tokens);
-  };
-
-  const handleBlur = () => {
-    if (draft !== null && ("issue" in typed || typed.tokens !== saved)) {
-      onBlurCommit?.();
-    }
-    commit();
-  };
 
   let hint: ReactNode = null;
   if (locked) {
@@ -319,16 +363,15 @@ function CompactWindowField({
       </SettingsNote>
     );
   }
-  const problem = save.isError ? (
+  const problem = error ? (
     <SettingsNote mono={false} tone="danger" className="text-xs leading-5">
-      {save.error.message}
+      {error}
     </SettingsNote>
-  ) : invalid && "issue" in typed ? (
+  ) : invalidReason ? (
     <SettingsNote mono={false} tone="warn" className="text-xs leading-5">
-      {typed.issue === "range" ? t("from 100k to 1M tokens") : t("a number of tokens, such as 500k or 500000")}
+      {invalidReason}
     </SettingsNote>
   ) : null;
-  const savedNote = savedNow !== null && draft === null && !save.isError;
 
   return (
     <div data-compact-window={locked ? "block" : saved === null ? "default" : "set"} className="flex w-full flex-col gap-1.5">
@@ -344,28 +387,24 @@ function CompactWindowField({
           id={id}
           value={text}
           disabled={locked}
-          readOnly={save.isPending}
-          aria-busy={save.isPending || undefined}
+          readOnly={isPending}
+          aria-busy={isPending || undefined}
           aria-invalid={invalid || undefined}
           inputMode="text"
           autoComplete="off"
           spellCheck={false}
           placeholder={locked ? t("env block") : t("CLI default")}
           aria-describedby={`${id}-hint ${id}-problem`}
-          onChange={(e) => {
-            setDraft(e.target.value);
-            setSavedNow(null);
-            save.reset();
-          }}
-          onBlur={handleBlur}
+          onChange={(e) => editor.onDraftChange(e.target.value)}
+          onBlur={editor.commit}
           onKeyDown={(e) => {
             if (isImeKeydown(e)) return;
             if (e.key === "Enter") {
               e.preventDefault();
-              commit();
+              editor.commit();
             } else if (e.key === "Escape") {
               e.preventDefault();
-              setDraft(null);
+              editor.onRevert();
             }
           }}
           className="w-28 font-mono disabled:cursor-not-allowed disabled:bg-raised disabled:text-faint"
@@ -373,10 +412,8 @@ function CompactWindowField({
         {locked && saved !== null && (
           <Button
             variant="secondary"
-            aria-disabled={save.isPending || undefined}
-            onClick={() => {
-              if (!save.isPending) save.mutate(null);
-            }}
+            aria-disabled={isPending || undefined}
+            onClick={editor.clearOverridden}
             title={t("clear the saved window")}
           >
             {t("clear")}
@@ -389,12 +426,10 @@ function CompactWindowField({
       <span id={`${id}-problem`} role="status" className={problem ? "block min-w-0 max-w-3xl" : "sr-only"}>
         {problem}
       </span>
-      <span role="status" className={savedNote ? "block min-w-0 max-w-3xl" : "sr-only"}>
-        {savedNote && (
+      <span role="status" className={savedNoteText ? "block min-w-0 max-w-3xl" : "sr-only"}>
+        {savedNoteText && (
           <SettingsNote mono={false} tone="ok" className="text-xs leading-5">
-            {savedNow === "cleared-overridden"
-              ? t("cleared: this account has no window of its own; {{name}} in its environment block still applies", { name: AUTO_COMPACT_WINDOW_ENV })
-              : t("saved: new sessions use it at once; a running session restarts with its next message to use it, one with background tasks once they finish")}
+            {savedNoteText}
           </SettingsNote>
         )}
       </span>
@@ -442,26 +477,13 @@ export function AccountRow({
   const queryClient = useQueryClient();
   const [confirming, setConfirming] = useState(false);
   const [compactOpen, setCompactOpen] = useState(false);
-  const [compactStatus, setCompactStatus] = useState<{ busy: boolean; error: string | null }>({ busy: false, error: null });
-  const blockCollapseUntilRef = useRef(0);
+  const compactEditor = useCompactWindowEditor(account);
   const envKeys = accountEnvKeys(account);
   const rests = activeRests(account);
   const hasCompact = compactWindowShown(account);
   const hasRotation = accountRotationToggleShown(account);
   const compactPanelId = `compact-panel-${account.id}`;
   const confirmId = `delete-confirm-${account.id}`;
-
-  const handleCompactToggle = () => {
-    if (compactOpen) {
-      if (compactStatus.busy || Date.now() < blockCollapseUntilRef.current) {
-        blockCollapseUntilRef.current = 0;
-        return;
-      }
-      setCompactOpen(false);
-    } else {
-      setCompactOpen(true);
-    }
-  };
 
   // Clears one rest by its scope; the reply is the whole list, rests and all.
   const clearRest = useMutation({
@@ -589,13 +611,20 @@ export function AccountRow({
                   </button>
                 )}
                 {hasCompact && (
-                  <CompactWindowToggle
-                    account={account}
-                    open={compactOpen}
-                    controlsId={compactPanelId}
-                    saveError={compactStatus.error}
-                    onToggle={handleCompactToggle}
-                  />
+                  <>
+                    <CompactWindowToggle
+                      account={account}
+                      open={compactOpen}
+                      controlsId={compactPanelId}
+                      editor={compactEditor}
+                      onToggle={() => setCompactOpen((v) => !v)}
+                    />
+                    {!compactOpen && (
+                      <span data-compact-status="" role="status" className="sr-only">
+                        {compactEditor.error ?? compactEditor.invalidReason ?? compactEditor.savedNoteText ?? ""}
+                      </span>
+                    )}
+                  </>
                 )}
               </div>
             )}
@@ -702,13 +731,7 @@ export function AccountRow({
 
       {hasCompact && compactOpen && (
         <div id={compactPanelId} className="mt-3 border-t border-border pt-3 pl-6.5">
-          <CompactWindowField
-            account={account}
-            onStatusChange={setCompactStatus}
-            onBlurCommit={() => {
-              blockCollapseUntilRef.current = Date.now() + 400;
-            }}
-          />
+          <CompactWindowField account={account} editor={compactEditor} />
         </div>
       )}
 
@@ -1087,17 +1110,19 @@ function ProviderGroup({
       </div>
 
       <div data-accounts-section="" className="mt-6">
-        <div className="mb-2 flex min-h-7 flex-wrap items-center justify-between gap-2">
-          <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
-            <span data-label="" className="label-caps text-2xs text-muted">
-              {t("accounts")}
-            </span>
-            <span className="font-mono text-2xs tabular-nums text-faint">{accounts.length}</span>
-            {accounts.length > 0 && (
-              <span className="text-xs text-faint">{t("select one as the default for new sessions")}</span>
-            )}
+        <div className="mb-2">
+          <div className="flex min-h-7 items-center justify-between gap-2">
+            <div className="flex items-baseline gap-2">
+              <span data-label="" className="label-caps text-2xs text-muted">
+                {t("accounts")}
+              </span>
+              <span className="font-mono text-2xs tabular-nums text-faint">{accounts.length}</span>
+            </div>
+            {addAction}
           </div>
-          {addAction}
+          {accounts.length > 0 && (
+            <p className="mt-1 text-xs leading-4 text-faint">{t("select one as the default for new sessions")}</p>
+          )}
         </div>
         {addForm}
         {accounts.length > 0 ? (
@@ -1168,7 +1193,7 @@ export function AccountsSection({ provider }: { provider: AccountProvider }) {
   };
 
   const addButton = !adding ? (
-    <Button variant="primary" onClick={() => setAdding(true)}>
+    <Button variant="primary" className="shrink-0" onClick={() => setAdding(true)}>
       <PlusIcon className="size-3.5" />
       {t("add account")}
     </Button>

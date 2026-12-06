@@ -3042,11 +3042,25 @@ async function auditAccounts(theme, view, context) {
       const quotaWarn = Boolean(
         [...root.querySelectorAll('[data-account-row] [data-signal="warn"]')].find((el) => /weekly limit/i.test(el.textContent ?? "")),
       );
+      const accountsHeader = (() => {
+        const sec = root.querySelector("[data-accounts-section]");
+        const label = sec?.querySelector("[data-label]");
+        const addBtn = sec?.querySelector('button[data-variant="primary"]');
+        if (!sec || !label || !addBtn) return null;
+        const secBox = sec.getBoundingClientRect();
+        const labelBox = label.getBoundingClientRect();
+        const btnBox = addBtn.getBoundingClientRect();
+        return {
+          sameRow: Math.abs(btnBox.top + btnBox.height / 2 - (labelBox.top + labelBox.height / 2)) <= 8,
+          rightGap: +(secBox.right - btnBox.right).toFixed(1),
+        };
+      })();
       return {
         overflow: { doc: document.documentElement.scrollWidth, win: window.innerWidth },
         primaries,
         rows,
         defaultLabels,
+        accountsHeader,
         toggles,
         fields,
         localSignedOut,
@@ -3206,6 +3220,9 @@ async function auditAccounts(theme, view, context) {
   if (initial.rows.some((r) => r.hasRedundantProviderBadge)) fail("accounts.no-redundant-badge", initial.rows, "no CLAUDE CODE badge inside account rows");
   if (initial.rows.some((r) => r.nameFontSize !== "13px") || initial.defaultLabels.some((s) => s !== "13px")) {
     fail("accounts.label-font-size", { rows: initial.rows.map((r) => r.nameFontSize), defaults: initial.defaultLabels }, "13px settings label scale (docs/ui-spec.md §3)");
+  }
+  if (!initial.accountsHeader || !initial.accountsHeader.sameRow || Math.abs(initial.accountsHeader.rightGap) > 2) {
+    fail("accounts.add-button-alignment", initial.accountsHeader, "add account button stays flush right on the ACCOUNTS header row");
   }
   if (view.name === "mobile" && initial.rows.some((r) => (r.toggleHeight ?? 0) < 36)) {
     fail("accounts.mobile-compact-touch", initial.rows.map((r) => r.toggleHeight), ">= 36px touch target on phones");

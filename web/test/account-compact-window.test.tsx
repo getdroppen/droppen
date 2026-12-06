@@ -195,6 +195,7 @@ const input = (id: string) => first((n) => n.id === `compact-window-${id}`) as H
 const hint = (id: string) =>
   (first((n) => n.id === `compact-window-${id}-hint`)?.textContent ?? "") + (first((n) => n.id === `compact-window-${id}-problem`)?.textContent ?? "");
 const live = (id: string) => [...(field(id)?.querySelectorAll("[role=status]") ?? [])].map((n) => n.textContent ?? "").join("|");
+const compactStatus = (id: string) => row(id)?.querySelector("[data-compact-status]")?.textContent ?? "";
 const patches = (sent: Sent[]) => sent.filter((s) => s.method === "PATCH").map((s) => [s.path, s.body]);
 
 async function expandCompact(id: string) {
@@ -421,36 +422,57 @@ test("a device too old for the setting answers without it, and the row says so i
   assert.equal(input(PLAIN)?.value, "500k", "what was typed stays, to try again after the update");
 });
 
-test("typing and clicking the summary keeps save feedback and errors visible instead of dropping them on collapse", async (t) => {
+test("collapsing right after typing or blurring never swallows the click and surfaces unsaved/saved status", async (t) => {
   const sent: Sent[] = [];
   const { root } = await mount("claude", sent);
   t.after(() => root.unmount());
   await expandCompact(PLAIN);
 
-  // Invalid draft: blur + immediate summary click keeps the panel open with the range warning.
+  // Invalid draft: blur + immediate summary click collapses cleanly instead of ignoring
+  // the click, surfaces an unsaved warning with the reason, and keeps the draft on reopen.
   propsOf(input(PLAIN)).onChange!({ target: { value: "50k" } });
   await flush();
   propsOf(input(PLAIN)).onBlur!({});
   propsOf(compactToggle(PLAIN) as never).onClick!({});
-  await flush();
-  assert.ok(input(PLAIN), "stays open on invalid draft");
-  assert.match(hint(PLAIN), /from 100k to 1M tokens/);
+  await until("collapsed on invalid draft", () => !input(PLAIN));
+  assert.equal(compactToggle(PLAIN)?.getAttribute("aria-expanded"), "false");
+  assert.match(compactToggle(PLAIN)?.textContent ?? "", /unsaved/);
+  assert.ok(compactToggle(PLAIN)?.querySelector('[data-signal="warn"]'));
+  assert.match(compactStatus(PLAIN), /from 100k to 1M tokens/);
+  assert.deepEqual(patches(sent), [], "invalid draft is not sent");
 
-  // Valid changed draft: blur triggers save and immediate summary click keeps the saved note visible.
+  // Reopening keeps the invalid draft and warning; Escape reverts and clears unsaved.
+  await expandCompact(PLAIN);
+  assert.equal(input(PLAIN)?.value, "50k");
+  assert.equal(input(PLAIN)?.getAttribute("aria-invalid"), "true");
+  assert.match(hint(PLAIN), /from 100k to 1M tokens/);
+  propsOf(input(PLAIN)).onKeyDown!({ key: "Escape", nativeEvent: { isComposing: false }, keyCode: 27, preventDefault() {} });
+  await flush();
+  propsOf(compactToggle(PLAIN) as never).onClick!({});
+  await until("collapsed cleanly after Escape", () => !input(PLAIN));
+  assert.doesNotMatch(compactToggle(PLAIN)?.textContent ?? "", /unsaved/);
+
+  // Valid changed draft: blur triggers save and immediate summary click collapses without
+  // swallowing the click; the save completes in the row and surfaces saved feedback.
+  await expandCompact(PLAIN);
   propsOf(input(PLAIN)).onChange!({ target: { value: "600k" } });
   await flush();
   propsOf(input(PLAIN)).onBlur!({});
   propsOf(compactToggle(PLAIN) as never).onClick!({});
-  await until("saved note visible", () => /saved: new sessions use it at once/.test(live(PLAIN)));
-  assert.ok(input(PLAIN), "panel stays open to display saved note");
+  await until("collapsed immediately after blur", () => !input(PLAIN));
+  assert.equal(compactToggle(PLAIN)?.getAttribute("aria-expanded"), "false");
+  await until("saved badge shown on collapsed summary", () => /600k/.test(compactToggle(PLAIN)?.textContent ?? "") && /saved/.test(compactToggle(PLAIN)?.textContent ?? ""));
+  assert.ok(compactToggle(PLAIN)?.querySelector('[data-signal="ok"]'));
+  assert.match(compactStatus(PLAIN), /saved: new sessions use it at once/);
   assert.deepEqual(patches(sent), [[`/api/accounts/${PLAIN}`, { autoCompactWindow: 600_000 }]]);
 
-  // Once settled, a deliberate summary click collapses cleanly.
-  propsOf(compactToggle(PLAIN) as never).onClick!({});
-  await until("collapsed after settling", () => !input(PLAIN));
+  // Reopening still shows the saved value and note.
+  await expandCompact(PLAIN);
+  assert.equal(input(PLAIN)?.value, "600k");
+  assert.match(live(PLAIN), /saved: new sessions use it at once/);
 });
 
-test("an old-device save refusal survives clicking the summary and flags save failed if later collapsed", async (t) => {
+test("an old-device save refusal survives collapsing on blur+click and persists the draft on reopen", async (t) => {
   const sent: Sent[] = [];
   const { root } = await mount("claude", sent, true);
   t.after(() => root.unmount());
@@ -460,14 +482,20 @@ test("an old-device save refusal survives clicking the summary and flags save fa
   await flush();
   propsOf(input(PLAIN)).onBlur!({});
   propsOf(compactToggle(PLAIN) as never).onClick!({});
-  await until("old-device refusal shown", () => /Droppen on this device is too old for this setting; update it first/.test(hint(PLAIN)));
-  assert.ok(input(PLAIN), "stays open so the refusal is read");
-
-  // Collapsing after reading the error still marks the summary as failed.
-  propsOf(compactToggle(PLAIN) as never).onClick!({});
-  await until("collapsed", () => !input(PLAIN));
-  assert.match(compactToggle(PLAIN)?.textContent ?? "", /save failed/);
+  await until("collapsed immediately on old-device save", () => !input(PLAIN));
+  await until("save failed surfaced on collapsed summary", () => /save failed/.test(compactToggle(PLAIN)?.textContent ?? ""));
   assert.ok(compactToggle(PLAIN)?.querySelector('[data-signal="failed"]'));
+  assert.match(compactStatus(PLAIN), /Droppen on this device is too old for this setting; update it first/);
+
+  // Reopening preserves the typed value and full refusal text; Escape clears both.
+  await expandCompact(PLAIN);
+  assert.equal(input(PLAIN)?.value, "500k");
+  assert.match(hint(PLAIN), /Droppen on this device is too old for this setting; update it first/);
+  propsOf(input(PLAIN)).onKeyDown!({ key: "Escape", nativeEvent: { isComposing: false }, keyCode: 27, preventDefault() {} });
+  await flush();
+  propsOf(compactToggle(PLAIN) as never).onClick!({});
+  await until("collapsed cleanly after clearing refusal", () => !input(PLAIN));
+  assert.doesNotMatch(compactToggle(PLAIN)?.textContent ?? "", /save failed/);
 });
 
 test("every string the field shows is translated in all three languages", () => {
@@ -480,6 +508,9 @@ test("every string the field shows is translated in all three languages", () => 
     "signed out",
     "may be capped",
     "{{window}} unused",
+    "saving…",
+    "saved",
+    "unsaved",
     "save failed",
     "failed to load accounts",
     "the context size Claude Code measures automatic compaction against, for this account's sessions",
