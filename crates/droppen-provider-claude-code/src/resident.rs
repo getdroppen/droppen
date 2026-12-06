@@ -1184,128 +1184,14 @@ impl Run for ClaudeCode {
     // client disconnect never leaves a retired session unarchived.
     fn archive<'a>(&'a self, gate: &'a SpawnGate, id: &'a str) -> BoxFuture<'a, Result<droppen_provider::ArchiveCleanup, String>> {
         Box::pin(async move {
-            self.archive_checked(gate, id)
+            self.archive_inner(gate, id)
                 .await
                 .map_err(droppen_provider::ArchiveRefusal::into_message)
         })
     }
 
-    fn archive_checked<'a>(&'a self, gate: &'a SpawnGate, id: &'a str) -> BoxFuture<'a, Result<droppen_provider::ArchiveCleanup, droppen_provider::ArchiveRefusal>> {
-        Box::pin(async move {
-            let permit = gate.permit().await;
-            let retiring = {
-                let mut residents = self.runs.residents.lock().expect("residents poisoned");
-                match residents.get(id) {
-                    Some(handle) => {
-                        let (ack_tx, ack_rx) = tokio::sync::oneshot::channel();
-                        let (done_tx, done_rx) = tokio::sync::oneshot::channel();
-                        if handle
-                            .tx
-                            .send(Cmd::Retire {
-                                reason: RetireReason::Archive,
-                                ack: Some(ack_tx),
-                                done: Some(done_tx),
-                            })
-                            .is_ok()
-                        {
-                            #[cfg(any(test, feature = "test-support"))]
-                            self.runs.note_archive_retire_sent();
-                            Some((ack_rx, done_rx))
-                        } else {
-                            // Driver receiver already closed/dropped; clear stale
-                            // debris entry (mirrors `post_to_existing`).
-                            residents.remove(id);
-                            None
-                        }
-                    }
-                    None => None,
-                }
-            };
-            drop(permit);
-            let Some((mut ack_rx, done_rx)) = retiring else {
-                finalize_claude_archive(&self.runs, gate, id).await?;
-                return Ok(droppen_provider::ArchiveCleanup::default());
-            };
-            if let Some(gate_arc) = self.runs.host.spawn_gate() {
-                let runs = self.runs.clone();
-                let id_owned = id.to_string();
-                let (mut result_tx, result_rx) = tokio::sync::oneshot::channel();
-                tokio::spawn(async move {
-                    let ack_outcome = tokio::select! {
-                        biased;
-                        res = &mut ack_rx => Some(res),
-                        _ = tokio::time::sleep(ARCHIVE_ACK_TIMEOUT) => None,
-                        _ = result_tx.closed() => None,
-                    };
-                    let accepted = match ack_outcome {
-                        Some(Ok(Ok(()))) => true,
-                        Some(Ok(Err(refusal))) => {
-                            let _ = result_tx.send(Err(refusal));
-                            return;
-                        }
-                        // Driver dropped before replying: process is already gone;
-                        // proceed only if the caller is still waiting.
-                        Some(Err(_)) => !result_tx.is_closed(),
-                        None => {
-                            #[cfg(any(test, feature = "test-support"))]
-                            if let Some((entered, release)) = runs.take_archive_before_ack_close_pause() {
-                                let _ = entered.send(());
-                                let _ = release.await;
-                            }
-                            // Linearize with the driver's `ack_tx.send(Ok(()))`:
-                            // either `close()` wins (driver sees closed ack and
-                            // drops `Cmd::Retire` with zero side effects) or
-                            // `send(Ok(()))` already won and `try_recv()` sees it,
-                            // in which case we MUST finish archiving.
-                            ack_rx.close();
-                            match ack_rx.try_recv() {
-                                Ok(Ok(())) => true,
-                                Ok(Err(refusal)) => {
-                                    let _ = result_tx.send(Err(refusal));
-                                    return;
-                                }
-                                Err(_) => {
-                                    #[cfg(any(test, feature = "test-support"))]
-                                    runs.note_archive_ack_closed();
-                                    let _ = result_tx.send(Err(droppen_provider::ArchiveRefusal::Busy(
-                                        ARCHIVE_BUSY_ERR.to_string(),
-                                    )));
-                                    return;
-                                }
-                            }
-                        }
-                    };
-                    if !accepted {
-                        return;
-                    }
-                    let outcome = finish_retire_and_archive(&runs, &gate_arc, &id_owned, done_rx).await;
-                    let _ = result_tx.send(outcome);
-                });
-                return result_rx
-                    .await
-                    .unwrap_or_else(|_| Err(droppen_provider::ArchiveRefusal::Other("archive task aborted".to_string())));
-            }
-
-            // Fallback when invoked without a `ProviderRegistry` holding the gate.
-            match tokio::time::timeout(ARCHIVE_ACK_TIMEOUT, &mut ack_rx).await {
-                Ok(Ok(Ok(()))) => {}
-                Ok(Ok(Err(refusal))) => return Err(refusal),
-                Ok(Err(_)) => {}
-                Err(_) => {
-                    ack_rx.close();
-                    match ack_rx.try_recv() {
-                        Ok(Ok(())) => {}
-                        Ok(Err(refusal)) => return Err(refusal),
-                        Err(_) => {
-                            #[cfg(any(test, feature = "test-support"))]
-                            self.runs.note_archive_ack_closed();
-                            return Err(droppen_provider::ArchiveRefusal::Busy(ARCHIVE_BUSY_ERR.to_string()));
-                        }
-                    }
-                }
-            }
-            finish_retire_and_archive(&self.runs, gate, id, done_rx).await
-        })
+    fn archive_checked<'a>(&'a self, gate: &'a SpawnGate, id: &'a str) -> Option<BoxFuture<'a, Result<droppen_provider::ArchiveCleanup, droppen_provider::ArchiveRefusal>>> {
+        Some(Box::pin(self.archive_inner(gate, id)))
     }
 
     fn unarchive<'a>(&'a self, gate: &'a SpawnGate, id: &'a str) -> BoxFuture<'a, Result<(), String>> {
@@ -1385,6 +1271,128 @@ impl ClaudeCode {
     /// Whether this server holds a resident for session `id`.
     fn holds(&self, id: &str) -> bool {
         self.runs.residents.lock().expect("residents poisoned").contains_key(id)
+    }
+
+    /// Shared implementation backing both [`Run::archive`] and
+    /// [`Run::archive_checked`].
+    async fn archive_inner(
+        &self,
+        gate: &SpawnGate,
+        id: &str,
+    ) -> Result<droppen_provider::ArchiveCleanup, droppen_provider::ArchiveRefusal> {
+        let permit = gate.permit().await;
+        let retiring = {
+            let mut residents = self.runs.residents.lock().expect("residents poisoned");
+            match residents.get(id) {
+                Some(handle) => {
+                    let (ack_tx, ack_rx) = tokio::sync::oneshot::channel();
+                    let (done_tx, done_rx) = tokio::sync::oneshot::channel();
+                    if handle
+                        .tx
+                        .send(Cmd::Retire {
+                            reason: RetireReason::Archive,
+                            ack: Some(ack_tx),
+                            done: Some(done_tx),
+                        })
+                        .is_ok()
+                    {
+                        #[cfg(any(test, feature = "test-support"))]
+                        self.runs.note_archive_retire_sent();
+                        Some((ack_rx, done_rx))
+                    } else {
+                        // Driver receiver already closed/dropped; clear stale
+                        // debris entry (mirrors `post_to_existing`).
+                        residents.remove(id);
+                        None
+                    }
+                }
+                None => None,
+            }
+        };
+        drop(permit);
+        let Some((mut ack_rx, done_rx)) = retiring else {
+            finalize_claude_archive(&self.runs, gate, id).await?;
+            return Ok(droppen_provider::ArchiveCleanup::default());
+        };
+        if let Some(gate_arc) = self.runs.host.spawn_gate() {
+            let runs = self.runs.clone();
+            let id_owned = id.to_string();
+            let (mut result_tx, result_rx) = tokio::sync::oneshot::channel();
+            tokio::spawn(async move {
+                let ack_outcome = tokio::select! {
+                    biased;
+                    res = &mut ack_rx => Some(res),
+                    _ = tokio::time::sleep(ARCHIVE_ACK_TIMEOUT) => None,
+                    _ = result_tx.closed() => None,
+                };
+                let accepted = match ack_outcome {
+                    Some(Ok(Ok(()))) => true,
+                    Some(Ok(Err(refusal))) => {
+                        let _ = result_tx.send(Err(refusal));
+                        return;
+                    }
+                    // Driver dropped before replying: process is already gone;
+                    // proceed only if the caller is still waiting.
+                    Some(Err(_)) => !result_tx.is_closed(),
+                    None => {
+                        #[cfg(any(test, feature = "test-support"))]
+                        if let Some((entered, release)) = runs.take_archive_before_ack_close_pause() {
+                            let _ = entered.send(());
+                            let _ = release.await;
+                        }
+                        // Linearize with the driver's `ack_tx.send(Ok(()))`:
+                        // either `close()` wins (driver sees closed ack and
+                        // drops `Cmd::Retire` with zero side effects) or
+                        // `send(Ok(()))` already won and `try_recv()` sees it,
+                        // in which case we MUST finish archiving.
+                        ack_rx.close();
+                        match ack_rx.try_recv() {
+                            Ok(Ok(())) => true,
+                            Ok(Err(refusal)) => {
+                                let _ = result_tx.send(Err(refusal));
+                                return;
+                            }
+                            Err(_) => {
+                                #[cfg(any(test, feature = "test-support"))]
+                                runs.note_archive_ack_closed();
+                                let _ = result_tx.send(Err(droppen_provider::ArchiveRefusal::Busy(
+                                    ARCHIVE_BUSY_ERR.to_string(),
+                                )));
+                                return;
+                            }
+                        }
+                    }
+                };
+                if !accepted {
+                    return;
+                }
+                let outcome = finish_retire_and_archive(&runs, &gate_arc, &id_owned, done_rx).await;
+                let _ = result_tx.send(outcome);
+            });
+            return result_rx
+                .await
+                .unwrap_or_else(|_| Err(droppen_provider::ArchiveRefusal::Other("archive task aborted".to_string())));
+        }
+
+        // Fallback when invoked without a `ProviderRegistry` holding the gate.
+        match tokio::time::timeout(ARCHIVE_ACK_TIMEOUT, &mut ack_rx).await {
+            Ok(Ok(Ok(()))) => {}
+            Ok(Ok(Err(refusal))) => return Err(refusal),
+            Ok(Err(_)) => {}
+            Err(_) => {
+                ack_rx.close();
+                match ack_rx.try_recv() {
+                    Ok(Ok(())) => {}
+                    Ok(Err(refusal)) => return Err(refusal),
+                    Err(_) => {
+                        #[cfg(any(test, feature = "test-support"))]
+                        self.runs.note_archive_ack_closed();
+                        return Err(droppen_provider::ArchiveRefusal::Busy(ARCHIVE_BUSY_ERR.to_string()));
+                    }
+                }
+            }
+        }
+        finish_retire_and_archive(&self.runs, gate, id, done_rx).await
     }
 }
 

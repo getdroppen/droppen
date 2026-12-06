@@ -3461,6 +3461,46 @@ const FORCE_ARCHIVE_SETTLE_ATTEMPTS: usize = 2;
 #[cfg(test)]
 const FORCE_ARCHIVE_SETTLE_STEP: Duration = Duration::from_millis(5);
 
+#[cfg(test)]
+type ArchiveTaskDoneWaiters =
+    std::sync::Mutex<HashMap<(std::path::PathBuf, String), tokio::sync::oneshot::Sender<()>>>;
+
+#[cfg(test)]
+static ARCHIVE_TASK_DONE_WAITERS: std::sync::OnceLock<ArchiveTaskDoneWaiters> = std::sync::OnceLock::new();
+
+#[cfg(test)]
+fn register_archive_task_done_waiter(
+    home: &std::path::Path,
+    target_ref: &str,
+) -> tokio::sync::oneshot::Receiver<()> {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    ARCHIVE_TASK_DONE_WAITERS
+        .get_or_init(|| std::sync::Mutex::new(HashMap::new()))
+        .lock()
+        .expect("archive task done waiters poisoned")
+        .insert((home.to_path_buf(), target_ref.to_string()), tx);
+    rx
+}
+
+#[cfg(test)]
+struct ArchiveTaskDoneGuard {
+    home: std::path::PathBuf,
+    target_ref: String,
+}
+
+#[cfg(test)]
+impl Drop for ArchiveTaskDoneGuard {
+    fn drop(&mut self) {
+        if let Some(map) = ARCHIVE_TASK_DONE_WAITERS.get() {
+            if let Ok(mut guard) = map.lock() {
+                if let Some(tx) = guard.remove(&(self.home.clone(), self.target_ref.clone())) {
+                    let _ = tx.send(());
+                }
+            }
+        }
+    }
+}
+
 /// `POST /api/agents/sessions/archive` — archive any owned non-chat session.
 ///
 /// Mirrors the UI's `POST /api/sessions/{source}/{id}/archive` path. Refuses
@@ -3529,6 +3569,11 @@ pub async fn archive_agent_session(
     // archives still write no audit entry).
     let force = body.force;
     let task = tokio::spawn(async move {
+        #[cfg(test)]
+        let _done_guard = ArchiveTaskDoneGuard {
+            home: state.drive.paths.home.clone(),
+            target_ref: target_ref.clone(),
+        };
         let drive = &state.drive;
         let mut interrupted = false;
         if force {

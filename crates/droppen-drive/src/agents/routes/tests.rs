@@ -146,15 +146,14 @@ struct HarnessConfig {
     /// Non-resident sessions with a running legacy injection (`is_running == true`
     /// while `resident() == None`).
     legacy_running_runs: HashSet<(Source, String)>,
-    /// Optional synchronization gate per session for `MockProvider::archive_checked`,
+    /// Optional synchronization gate per session for `MockProvider::archive_inner`,
     /// mirroring a real detached provider completion that outlives a cancelled
-    /// HTTP/MCP handler. Tuple is `(entered_tx, release_rx, finished_tx)`.
+    /// HTTP/MCP handler. Tuple is `(entered_tx, release_rx)`.
     archive_gates: HashMap<
         (Source, String),
         (
             tokio::sync::oneshot::Sender<()>,
             tokio::sync::oneshot::Receiver<()>,
-            tokio::sync::oneshot::Sender<()>,
         ),
     >,
 }
@@ -663,21 +662,39 @@ impl Run for MockProvider {
     fn archive_checks_busy(&self) -> bool {
         self.source == Source::Claude
     }
-    fn archive<'a>(&'a self, gate: &'a SpawnGate, id: &'a str) -> BoxFuture<'a, Result<droppen_provider::ArchiveCleanup, String>> {
+    fn archive<'a>(&'a self, _: &'a SpawnGate, id: &'a str) -> BoxFuture<'a, Result<droppen_provider::ArchiveCleanup, String>> {
         Box::pin(async move {
-            self.archive_checked(gate, id)
+            self.archive_inner(id)
                 .await
                 .map_err(droppen_provider::ArchiveRefusal::into_message)
         })
     }
-    fn archive_checked<'a>(&'a self, _: &'a SpawnGate, id: &'a str) -> BoxFuture<'a, Result<droppen_provider::ArchiveCleanup, droppen_provider::ArchiveRefusal>> {
+    fn archive_checked<'a>(&'a self, _: &'a SpawnGate, id: &'a str) -> Option<BoxFuture<'a, Result<droppen_provider::ArchiveCleanup, droppen_provider::ArchiveRefusal>>> {
+        Some(self.archive_inner(id))
+    }
+    fn unarchive<'a>(&'a self, _: &'a SpawnGate, id: &'a str) -> BoxFuture<'a, Result<(), String>> {
+        let mut cfg = self.cfg.lock().unwrap();
+        let key = (self.source, id.to_string());
+        if cfg.archived.remove(&key) {
+            Box::pin(std::future::ready(Ok(())))
+        } else {
+            Box::pin(std::future::ready(Err("session is not archived".to_string())))
+        }
+    }
+}
+
+impl MockProvider {
+    fn archive_inner<'a>(
+        &'a self,
+        id: &'a str,
+    ) -> BoxFuture<'a, Result<droppen_provider::ArchiveCleanup, droppen_provider::ArchiveRefusal>> {
         let key = (self.source, id.to_string());
         let gate = {
             let mut cfg = self.cfg.lock().unwrap();
             cfg.archive_calls.push(key.clone());
             cfg.archive_gates.remove(&key)
         };
-        if let Some((entered_tx, release_rx, finished_tx)) = gate {
+        if let Some((entered_tx, release_rx)) = gate {
             let cfg = self.cfg.clone();
             let (result_tx, result_rx) = tokio::sync::oneshot::channel();
             tokio::spawn(async move {
@@ -699,7 +716,6 @@ impl Run for MockProvider {
                     }
                 };
                 let _ = result_tx.send(outcome);
-                let _ = finished_tx.send(());
             });
             return Box::pin(async move {
                 result_rx.await.unwrap_or_else(|_| {
@@ -724,15 +740,6 @@ impl Run for MockProvider {
         }
         cfg.archived.insert(key);
         Box::pin(std::future::ready(Ok(droppen_provider::ArchiveCleanup::default())))
-    }
-    fn unarchive<'a>(&'a self, _: &'a SpawnGate, id: &'a str) -> BoxFuture<'a, Result<(), String>> {
-        let mut cfg = self.cfg.lock().unwrap();
-        let key = (self.source, id.to_string());
-        if cfg.archived.remove(&key) {
-            Box::pin(std::future::ready(Ok(())))
-        } else {
-            Box::pin(std::future::ready(Err("session is not archived".to_string())))
-        }
     }
 }
 
@@ -3722,7 +3729,7 @@ async fn archive_agent_session_keeps_route_precheck_for_non_resident_busy_claude
     );
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn archive_agent_session_records_audit_when_caller_disconnects_mid_archive() {
     let (dir, state, cfg) = build_harness();
     add_session(dir.path(), &cfg, "boss", SessionScope::Owned, "/repo");
@@ -3751,28 +3758,25 @@ async fn archive_agent_session_records_audit_when_caller_disconnects_mid_archive
 
     let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
     let (release_tx, release_rx) = tokio::sync::oneshot::channel();
-    let (finished_tx, _finished_rx) = tokio::sync::oneshot::channel();
     let (busy_entered_tx, busy_entered_rx) = tokio::sync::oneshot::channel();
     let (busy_release_tx, busy_release_rx) = tokio::sync::oneshot::channel();
-    let (busy_finished_tx, busy_finished_rx) = tokio::sync::oneshot::channel();
     {
         let mut guard = cfg.lock().unwrap();
         let ok_key = (Source::Claude, "peer-disconnect".to_string());
         guard.residents.insert(ok_key.clone());
-        guard
-            .archive_gates
-            .insert(ok_key, (entered_tx, release_rx, finished_tx));
+        guard.archive_gates.insert(ok_key, (entered_tx, release_rx));
 
         let busy_key = (Source::Claude, "peer-disconnect-busy".to_string());
         guard.residents.insert(busy_key.clone());
         guard.busy_sessions.insert(busy_key.clone());
         guard
             .archive_gates
-            .insert(busy_key, (busy_entered_tx, busy_release_rx, busy_finished_tx));
+            .insert(busy_key, (busy_entered_tx, busy_release_rx));
     }
 
     // 1. Archive succeeds after handler disconnects -> both archive marker and
     //    `agent_audit_log` record must be persisted.
+    let ok_done_rx = register_archive_task_done_waiter(&state.paths.home, "claude/peer-disconnect");
     let state_for_ok = state.clone();
     let handler = tokio::spawn(async move {
         archive_agent_session(
@@ -3796,35 +3800,36 @@ async fn archive_agent_session_records_audit_when_caller_disconnects_mid_archive
     handler.abort();
     let _ = handler.await;
 
-    // Allow the detached provider archive to finish.
+    // Allow the detached provider archive to finish and wait deterministically
+    // for the detached route task itself to exit.
     let _ = release_tx.send(());
+    tokio::time::timeout(std::time::Duration::from_secs(5), ok_done_rx)
+        .await
+        .expect("timed out waiting for detached archive route task to exit")
+        .expect("ok_done_tx dropped");
 
-    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
-    loop {
-        let is_archived = cfg
-            .lock()
-            .unwrap()
-            .archived
-            .contains(&(Source::Claude, "peer-disconnect".to_string()));
-        let audits = store::list_audit(&state.paths, Some("claude/peer-disconnect"), 10);
-        let has_audit = audits.iter().any(|e| {
-            e.action == "archive_session"
-                && e.caller_ref == "claude/boss"
-                && e.reason.as_deref() == Some("caller disconnected mid-archive")
-                && e.summary.contains("force=false")
-        });
-        if is_archived && has_audit {
-            break;
-        }
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "timed out waiting for detached audit after caller disconnect (is_archived={is_archived}, audits={audits:?})"
-        );
-        tokio::time::sleep(std::time::Duration::from_millis(15)).await;
-    }
+    let is_archived = cfg
+        .lock()
+        .unwrap()
+        .archived
+        .contains(&(Source::Claude, "peer-disconnect".to_string()));
+    let audits = store::list_audit(&state.paths, Some("claude/peer-disconnect"), 10);
+    let has_audit = audits.iter().any(|e| {
+        e.action == "archive_session"
+            && e.caller_ref == "claude/boss"
+            && e.reason.as_deref() == Some("caller disconnected mid-archive")
+            && e.summary.contains("force=false")
+    });
+    assert!(
+        is_archived && has_audit,
+        "detached archive task exited without recording archive+audit (is_archived={is_archived}, audits={audits:?})"
+    );
 
-    // 2. Archive refuses (busy) after handler disconnects -> no archive marker
-    //    and NO spurious audit entry may be recorded.
+    // 2. Archive refuses (busy) after handler disconnects -> wait
+    //    deterministically for the detached route task itself to finish before
+    //    asserting neither archive marker nor audit entry was recorded.
+    let busy_done_rx =
+        register_archive_task_done_waiter(&state.paths.home, "claude/peer-disconnect-busy");
     let state_for_busy = state.clone();
     let busy_handler = tokio::spawn(async move {
         archive_agent_session(
@@ -3845,11 +3850,10 @@ async fn archive_agent_session_records_audit_when_caller_disconnects_mid_archive
     busy_handler.abort();
     let _ = busy_handler.await;
     let _ = busy_release_tx.send(());
-    tokio::time::timeout(std::time::Duration::from_secs(5), busy_finished_rx)
+    tokio::time::timeout(std::time::Duration::from_secs(5), busy_done_rx)
         .await
-        .expect("timed out waiting for busy provider archive task to finish")
-        .expect("busy_finished_tx dropped");
-    tokio::task::yield_now().await;
+        .expect("timed out waiting for detached busy archive route task to exit")
+        .expect("busy_done_tx dropped");
     assert!(!cfg
         .lock()
         .unwrap()
