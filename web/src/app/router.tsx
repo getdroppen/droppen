@@ -229,7 +229,9 @@ const terminalsRoute = createRoute({
 export interface SettingsSearch {
   /** Which section to open (`plugins`, …). */
   section?: string;
-  /** Agents & accounts: which provider's tab (`claude`, `codex`, `acp`). */
+  /** Agents & accounts: which provider section to jump to (`claude`, `codex`, `acp`). */
+  provider?: string;
+  /** Legacy alias for `provider`, kept so old tab deep links still land on the right section. */
   tab?: string;
   /** Agents & accounts: the ACP agent whose details are open. */
   agent?: string;
@@ -240,6 +242,7 @@ const settingsRoute = createRoute({
   path: "settings",
   validateSearch: (search: Record<string, unknown>): SettingsSearch => ({
     section: typeof search.section === "string" ? search.section : undefined,
+    provider: typeof search.provider === "string" ? search.provider : undefined,
     tab: typeof search.tab === "string" ? search.tab : undefined,
     agent: typeof search.agent === "string" ? search.agent : undefined,
   }),

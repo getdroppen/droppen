@@ -837,8 +837,12 @@ async function auditNewChat(theme, view, context) {
 /**
  * Settings › Agents & accounts (docs/ui-spec.md §3): text tabs, not a second
  * segmented strip; a card grid on the sheet's full width — three columns on a
- * desktop sheet, one on a phone — with the text kept to the 48rem column; the
- * details dialog with its error well; the empty state's preset cards.
+/*
+ * Settings › Agents & accounts (`?fixture=agents`): the sticky quick-jump bar
+ * and provider section headers (with explicit red/amber signals, no legacy tab
+ * strip); the ACP card grid — three columns on a desktop sheet, one on a phone
+ * — with the text kept to the 48rem column; the details dialog with its error
+ * well; the empty state's preset cards.
  */
 async function auditAgents(theme, view, context) {
   const page = await context.newPage();
@@ -853,27 +857,55 @@ async function auditAgents(theme, view, context) {
       };
       const cs = (e) => (e ? getComputedStyle(e) : null);
       const root = document.querySelector("[data-fixture-root]");
-      const list = document.querySelector('[role="tablist"]');
-      const active = document.querySelector('[role="tab"][aria-selected="true"]');
-      const idle = document.querySelector('[role="tab"][aria-selected="false"]');
+      const legacyTabs = document.querySelectorAll('[role="tablist"], [role="tab"]').length;
+      const nav = document.querySelector("[data-provider-nav]");
+      const jumps = [...document.querySelectorAll("[data-provider-jump]")].map((a) => ({
+        id: a.getAttribute("data-provider-jump"),
+        current: a.getAttribute("aria-current"),
+        bg: cs(a).backgroundColor,
+        color: cs(a).color,
+        shadow: cs(a).boxShadow,
+        size: cs(a).fontSize,
+        rect: rect(a),
+      }));
+      const headers = [...document.querySelectorAll("[data-provider-header]")].map((h) => {
+        const heading = h.querySelector("h2");
+        return {
+          id: h.getAttribute("data-provider-header"),
+          rect: rect(h),
+          bg: cs(h).backgroundColor,
+          borderBottom: cs(h).borderBottomWidth,
+          headingSize: heading ? cs(heading).fontSize : null,
+          headingWeight: heading ? Number(cs(heading).fontWeight) : null,
+          dangerText: h.querySelector('[data-signal="failed"]')?.textContent?.trim() ?? null,
+          warnText: h.querySelector('[data-signal="warn"]')?.textContent?.trim() ?? null,
+        };
+      });
       const grid = document.querySelector("[data-acp-grid]") ?? document.querySelector("[data-acp-preset]")?.closest("ul");
       const cards = [...document.querySelectorAll("[data-acp-card], [data-acp-preset] > button, [data-add-card]")];
       const card = document.querySelector("[data-acp-card]") ?? document.querySelector("[data-acp-preset] > button");
-      // The tab's lead: a `SettingsHint` in the panel's `SettingsColumn`.
-      const hint = document.querySelector('[data-tab-panel="acp"] > div:first-child > p');
+      // The ACP section's lead: a `SettingsHint` in the panel's `SettingsColumn`.
+      const hint = document.querySelector('[data-provider-panel="acp"] > div:first-child > p');
       const visible = (e) => e && e.getBoundingClientRect().width > 0;
-      const invalid = [...(root ?? document.body).querySelectorAll("button,input,[role=tab],li,pre,dl")]
+      const invalid = [...(root ?? document.body).querySelectorAll("button,a,input,[role=tab],li,pre,dl")]
         .filter(visible)
         .map((e) => ({ tag: e.tagName, radius: getComputedStyle(e).borderRadius, shadow: getComputedStyle(e).boxShadow }))
         .filter((x) => parseFloat(x.radius) > 0 || (x.shadow !== "none" && !x.shadow.includes("inset")));
       const details = document.querySelector("[data-acp-details]");
       const well = details?.querySelector('pre[data-signal="failed"]');
       return {
-        tabs: {
-          list: list ? { rect: rect(list), borderTop: cs(list).borderTopWidth, borderBottom: cs(list).borderBottomWidth, bg: cs(list).backgroundColor } : null,
-          active: active ? { rect: rect(active), bg: cs(active).backgroundColor, color: cs(active).color, shadow: cs(active).boxShadow, size: cs(active).fontSize } : null,
-          idle: idle ? { color: cs(idle).color } : null,
-        },
+        legacyTabs,
+        nav: nav
+          ? {
+              rect: rect(nav),
+              position: cs(nav).position,
+              borderTop: cs(nav).borderTopWidth,
+              borderBottom: cs(nav).borderBottomWidth,
+              bg: cs(nav).backgroundColor,
+              jumps,
+            }
+          : null,
+        headers,
         grid: grid ? { rect: rect(grid), columns: cs(grid).gridTemplateColumns } : null,
         cards: cards.map((c) => rect(c)),
         card: card ? { borderW: cs(card).borderTopWidth, border: cs(card).borderTopColor, radius: cs(card).borderRadius, padding: cs(card).padding } : null,
@@ -892,11 +924,29 @@ async function auditAgents(theme, view, context) {
     await snap(page, { path: `${out}/agents-${which}-${theme}-${view.name}.png` });
     results.push({ mode: "agents", view: which, theme, viewport: view.name, before });
     if (which === "cards") {
-      const tabs = before.tabs;
-      if (!tabs.list || tabs.list.borderTop !== "0px" || tabs.list.borderBottom !== "1px") fail("agents.tabs-rule", tabs.list, "words over one 1px rule, no frame");
-      if (!tabs.active || tabs.active.bg !== "rgba(0, 0, 0, 0)") fail("agents.tabs-fill", tabs.active?.bg, "no ink fill on the chosen tab");
-      if (!tabs.active || !/0px -2px 0px 0px|inset 0px -2px/.test(tabs.active.shadow)) fail("agents.tabs-underline", tabs.active?.shadow, "a 2px underline on the chosen tab");
-      if (tabs.active && tabs.idle && tabs.active.color === tabs.idle.color) fail("agents.tabs-ink", tabs.active.color, "the chosen tab in ink, the rest muted");
+      if (before.legacyTabs !== 0) fail("agents.no-tab-strip", before.legacyTabs, "0 tablist/tab roles on the unified single page");
+      const nav = before.nav;
+      const activeJump = nav?.jumps.find((j) => j.current === "location");
+      const idleJump = nav?.jumps.find((j) => j.current !== "location");
+      if (!nav || nav.position !== "sticky" || nav.borderTop !== "0px" || nav.borderBottom !== "1px" || nav.jumps.map((j) => j.id).join(",") !== "claude,codex,acp") {
+        fail("agents.nav-bar", nav, "sticky 1px-ruled directory nav bar with claude, codex, acp anchors");
+      }
+      if (!activeJump || activeJump.bg !== "rgba(0, 0, 0, 0)" || !/0px -2px 0px 0px|inset 0px -2px/.test(activeJump.shadow)) {
+        fail("agents.nav-active", activeJump, "active anchor uses 2px inset underline with transparent fill");
+      }
+      if (activeJump && idleJump && activeJump.color === idleJump.color) {
+        fail("agents.nav-ink", activeJump.color, "active anchor in ink, inactive anchors muted");
+      }
+      if (
+        before.headers.map((h) => h.id).join(",") !== "claude,codex,acp" ||
+        before.headers.some((h) => h.borderBottom !== "1px" || h.bg !== "rgba(0, 0, 0, 0)" || (h.rect?.h ?? 0) < 40 || h.headingSize !== "14px" || (h.headingWeight ?? 0) < 600)
+      ) {
+        fail("agents.section-headers", before.headers, "three transparent 1px-ruled provider headers (>= 40px) with 14px semibold h2 titles");
+      }
+      const [claudeH, codexH, acpH] = before.headers;
+      if (!claudeH?.dangerText || !claudeH?.warnText || codexH?.dangerText || codexH?.warnText || !acpH?.dangerText || acpH?.warnText) {
+        fail("agents.section-signals", before.headers, "Claude shows red + amber signals, Codex none, ACP red signal");
+      }
       const columns = before.grid?.columns.split(/\s+/).filter(Boolean).length ?? 0;
       if (desktop && columns < 3) fail("agents.columns", before.grid?.columns, ">= 3 card columns on a desktop sheet");
       if (!desktop && columns !== 1) fail("agents.mobile-columns", before.grid?.columns, "one column on a phone");
@@ -904,7 +954,7 @@ async function auditAgents(theme, view, context) {
       if (parseFloat(before.card?.radius ?? "1") !== 0) fail("agents.card-radius", before.card?.radius, "0");
       const firstRow = before.cards.filter((c) => c && Math.abs(c.y - before.cards[0].y) < 1);
       if (new Set(firstRow.map((c) => Math.round(c.h))).size > 1) fail("agents.card-height", firstRow, "one height per row");
-      if (!before.hint || before.hint.w > 768.5) fail("agents.text-column", before.hint?.w ?? null, "the tab's lead, within 48rem");
+      if (!before.hint || before.hint.w > 768.5) fail("agents.text-column", before.hint?.w ?? null, "the ACP lead, within 48rem");
       if (desktop) {
         await page.locator("[data-acp-card]").first().hover();
         await page.waitForTimeout(200);
@@ -917,7 +967,11 @@ async function auditAgents(theme, view, context) {
       else if (!/mono|Menlo|Consolas|SFMono/i.test(before.details.well.font)) fail("agents.details-error-font", before.details.well.font, "monospaced");
       if ((before.details?.rect.w ?? 0) > 512.5) fail("agents.details-width", before.details?.rect.w, "<= 32rem");
     }
-    if (which === "empty" && before.presets < 2) fail("agents.presets", before.presets, "the built-in presets as start cards");
+    if (which === "empty") {
+      if (before.presets < 2) fail("agents.presets", before.presets, "the built-in presets as start cards");
+      const acpHeader = before.headers.find((h) => h.id === "acp");
+      if (acpHeader?.dangerText || acpHeader?.warnText) fail("agents.empty-signals", acpHeader, "no ACP failure signal when empty");
+    }
     if (before.overflow.doc > before.overflow.win + 1) fail("agents.overflow", before.overflow, "no horizontal overflow");
     if (before.invalid.length) fail("agents.radius-shadow", before.invalid, "no radius, no drop shadow");
   }
@@ -2931,13 +2985,14 @@ async function auditQuota(theme, view, context) {
 }
 
 /**
- * Settings › Agents & accounts, the Claude Code tab (`?fixture=accounts`):
- * the redesigned AccountsSection against six synthetic accounts, signed-out
- * local login, an active weekly limit rest, and three limit-log entries.
- * Verifies V1–V5/V10, no redundant provider badges, desktop action-rail
- * alignment on long names/emails, collapsed auto-compact summaries, expanded
- * auto-compact editors (default/set/block/capped/overridden + warn/saved/
- * cleared/old-device states), hover state, and expanded limit log.
+ * Settings › Agents & accounts, unified single page (`?fixture=accounts`):
+ * the real AgentsSection (sticky jump bar, Claude Code + Codex provider
+ * sections, shared limit log, ACP card grid, instant chat) against synthetic
+ * data only. Verifies V1–V5/V10, section headers & signals, single shared
+ * limit log, flush-right add-account headers across both CLI providers,
+ * coordinated add-account form V10 exclusivity, desktop action-rail alignment,
+ * collapsed/expanded auto-compact editors (plus warn/saved/cleared/old-device),
+ * hover states, expanded limit log, and 18px session-header RestChip height.
  */
 async function auditAccounts(theme, view, context) {
   const page = await context.newPage();
@@ -2946,9 +3001,20 @@ async function auditAccounts(theme, view, context) {
   await page.goto(`${base}ui-audit/index.html?fixture=accounts&theme=${theme}`);
   await page.evaluate(() => document.fonts.ready);
   await page.waitForSelector("[data-fixture-root] input[type=radio][name=rh-default-account-claude]");
+  await page.waitForSelector("[data-fixture-root] [data-acp-card]");
   await page.waitForTimeout(150);
   const fitHeight = async () => {
-    const tall = await page.evaluate(() => Math.ceil(document.querySelector("[data-fixture-root]")?.getBoundingClientRect().height ?? 0));
+    const tall = await page.evaluate(() => {
+      const sheet = document.querySelector("[data-sheet]");
+      const root = document.querySelector("[data-fixture-root]");
+      return Math.ceil(
+        Math.max(
+          sheet?.scrollHeight ?? 0,
+          sheet?.getBoundingClientRect().height ?? 0,
+          root?.getBoundingClientRect().height ?? 0,
+        ),
+      );
+    });
     await page.setViewportSize({ width: view.width, height: Math.max(view.height, tall + 24) });
     await page.waitForTimeout(100);
   };
@@ -3001,9 +3067,9 @@ async function auditAccounts(theme, view, context) {
           const st = getComputedStyle(e);
           return { tag: e.tagName, text: (e.textContent ?? "").trim().slice(0, 32), color: st.color, bg: st.backgroundColor };
         });
-      const rootBox = root.getBoundingClientRect();
+      const rootBox = (root.querySelector("[data-sheet]") ?? root).getBoundingClientRect();
       const primaries = [...root.querySelectorAll('[data-variant="primary"]')].filter((e) => e.getBoundingClientRect().width > 0).length;
-      const rows = [...root.querySelectorAll("[data-account-row]")].map((el) => {
+      const mapRow = (el) => {
         const rb = el.getBoundingClientRect();
         const actions = el.querySelector("[data-account-actions]");
         const ab = actions?.getBoundingClientRect();
@@ -3018,13 +3084,27 @@ async function auditAccounts(theme, view, context) {
           nameFontSize: nameBtn ? getComputedStyle(nameBtn).fontSize : null,
           toggleHeight: toggle ? Math.round(toggle.getBoundingClientRect().height) : null,
         };
-      });
+      };
+      const rows = [...root.querySelectorAll('[data-provider-section="claude"] [data-account-row]')].map(mapRow);
+      const codexRows = [...root.querySelectorAll('[data-provider-section="codex"] [data-account-row]')].map(mapRow);
+      const sections = [...root.querySelectorAll("[data-provider-section]")].map((el) => el.getAttribute("data-provider-section"));
+      const legacyTabs = root.querySelectorAll('[role="tablist"], [role="tab"]').length;
+      const limitLogs = root.querySelectorAll("[data-limit-log]").length;
+      const acpCards = root.querySelectorAll('[data-provider-section="acp"] [data-acp-card]').length;
+      const sectionHeaders = [...root.querySelectorAll("[data-provider-header]")].map((h) => ({
+        id: h.getAttribute("data-provider-header"),
+        warn: Boolean(h.querySelector('[data-signal="warn"]')),
+        failed: Boolean(h.querySelector('[data-signal="failed"]')),
+        headingSize: h.querySelector("h2") ? getComputedStyle(h.querySelector("h2")).fontSize : null,
+      }));
       const defaultLabels = [...root.querySelectorAll("[data-default-section] label")].map((lbl) => {
         const title = lbl.querySelector("span > span > span");
         return title ? getComputedStyle(title).fontSize : null;
       });
-      const toggles = [...root.querySelectorAll("[data-compact-toggle]")].map((el) => el.getAttribute("data-compact-toggle"));
-      const fields = [...root.querySelectorAll("[data-compact-window]")].map((el) => {
+      const toggles = [...root.querySelectorAll('[data-provider-section="claude"] [data-compact-toggle]')].map((el) =>
+        el.getAttribute("data-compact-toggle"),
+      );
+      const fields = [...root.querySelectorAll('[data-provider-section="claude"] [data-compact-window]')].map((el) => {
         const input = el.querySelector("input");
         const box = el.getBoundingClientRect();
         const inputStyle = input ? getComputedStyle(input) : null;
@@ -3042,25 +3122,31 @@ async function auditAccounts(theme, view, context) {
       const quotaWarn = Boolean(
         [...root.querySelectorAll('[data-account-row] [data-signal="warn"]')].find((el) => /weekly limit/i.test(el.textContent ?? "")),
       );
-      const accountsHeader = (() => {
-        const sec = root.querySelector("[data-accounts-section]");
-        const label = sec?.querySelector("[data-label]");
-        const addBtn = sec?.querySelector('button[data-variant="primary"]');
-        if (!sec || !label || !addBtn) return null;
+      const accountsHeaders = [...root.querySelectorAll("[data-accounts-section]")].map((sec) => {
+        const label = sec.querySelector("[data-label]");
+        const addBtn = sec.querySelector("button[data-add-account]");
+        if (!label || !addBtn) return null;
         const secBox = sec.getBoundingClientRect();
         const labelBox = label.getBoundingClientRect();
         const btnBox = addBtn.getBoundingClientRect();
         return {
+          provider: addBtn.getAttribute("data-add-account"),
           sameRow: Math.abs(btnBox.top + btnBox.height / 2 - (labelBox.top + labelBox.height / 2)) <= 8,
           rightGap: +(secBox.right - btnBox.right).toFixed(1),
         };
-      })();
+      });
       return {
         overflow: { doc: document.documentElement.scrollWidth, win: window.innerWidth },
         primaries,
+        sections,
+        legacyTabs,
+        limitLogs,
+        acpCards,
+        sectionHeaders,
         rows,
+        codexRows,
         defaultLabels,
-        accountsHeader,
+        accountsHeaders,
         toggles,
         fields,
         localSignedOut,
@@ -3074,12 +3160,30 @@ async function auditAccounts(theme, view, context) {
   const initial = await measureVisuals();
   await snap(page, { path: `${out}/accounts-${theme}-${view.name}.png`, animations: "disabled" });
 
+  // Verify V10 exclusivity across sibling CLI sections: opening Claude's form
+  // produces 1 primary button, and opening Codex's form closes Claude's so
+  // visible primaries never exceed 1.
+  let addFormPrimaries = null;
+  await page.locator('[data-fixture-root] button[data-add-account="claude"]').click();
+  await page.waitForTimeout(80);
+  const afterClaudeAdd = await page.evaluate(
+    () => [...document.querySelectorAll('[data-fixture-root] [data-variant="primary"]')].filter((e) => e.getBoundingClientRect().width > 0).length,
+  );
+  await page.locator('[data-fixture-root] button[data-add-account="codex"]').click();
+  await page.waitForTimeout(80);
+  const afterCodexAdd = await page.evaluate(
+    () => [...document.querySelectorAll('[data-fixture-root] [data-variant="primary"]')].filter((e) => e.getBoundingClientRect().width > 0).length,
+  );
+  await page.locator('[data-provider-section="codex"] button').filter({ hasText: /^cancel$/i }).first().click();
+  await page.waitForTimeout(80);
+  addFormPrimaries = { afterClaudeAdd, afterCodexAdd };
+
   // Desktop hover check: clickable controls respond on hover (rename button
   // underlines, action button paints hover), while non-clickable row background
   // stays unwashed (docs/ui-spec.md §3).
   let hover = null;
   if (view.name === "desktop") {
-    const firstRow = page.locator("[data-fixture-root] [data-account-row]").first();
+    const firstRow = page.locator('[data-fixture-root] [data-provider-section="claude"] [data-account-row]').first();
     const rowBgBefore = await firstRow.evaluate((el) => getComputedStyle(el).backgroundColor);
     const box = await firstRow.boundingBox();
     if (box) await page.mouse.move(box.x + box.width * 0.5, box.y + 10);
@@ -3103,7 +3207,7 @@ async function auditAccounts(theme, view, context) {
   }
 
   // Expand all auto-compact window disclosures and inspect their fields.
-  const toggleLocators = page.locator("[data-fixture-root] [data-compact-toggle]");
+  const toggleLocators = page.locator('[data-fixture-root] [data-provider-section="claude"] [data-compact-toggle]');
   const toggleCount = await toggleLocators.count();
   for (let i = 0; i < toggleCount; i++) {
     await toggleLocators.nth(i).click();
@@ -3116,7 +3220,7 @@ async function auditAccounts(theme, view, context) {
     if (await field.count()) await snap(field.locator("xpath=ancestor::*[@data-account-row]"), { path: `${out}/accounts-${state}-${theme}-${view.name}.png`, animations: "disabled" });
   }
 
-  // Expand the limit log and verify its events and visual compliance.
+  // Expand the shared limit log and verify its events and visual compliance.
   const limitBtn = page.locator("[data-fixture-root] [data-limit-log] button[aria-expanded]").first();
   let limitLogCount = 0;
   let limitLogVisual = null;
@@ -3128,7 +3232,7 @@ async function auditAccounts(theme, view, context) {
     limitLogCount = await page.locator("[data-fixture-root] [data-limit-log] li").count();
     limitLogVisual = await measureVisuals();
   }
-  results.push({ mode: "accounts", theme, viewport: view.name, initial, expanded, limitLogCount, hover });
+  results.push({ mode: "accounts", theme, viewport: view.name, initial, expanded, limitLogCount, hover, addFormPrimaries });
 
   // The states typing brings, on the first account's row: a box that holds no
   // window, a saved one, clearing an overridden window, and an old device.
@@ -3162,7 +3266,7 @@ async function auditAccounts(theme, view, context) {
     }
     await page.goto(`${base}ui-audit/index.html?fixture=accounts&theme=${theme}&server=old`);
     await page.evaluate(() => document.fonts.ready);
-    await page.locator("[data-fixture-root] [data-compact-toggle]").first().click();
+    await page.locator('[data-fixture-root] [data-provider-section="claude"] [data-compact-toggle]').first().click();
     const oldBox = page.locator("[data-fixture-root] [data-compact-window] input").first();
     await oldBox.waitFor();
     await oldBox.fill("500k");
@@ -3216,21 +3320,54 @@ async function auditAccounts(theme, view, context) {
     if (snapData.invalidColor.length) fail(`accounts.${label}.color`, snapData.invalidColor.slice(0, 5), "V4/V5: non-gray colour only inside signal markers");
     if (snapData.primaries > 1) fail(`accounts.${label}.primary-count`, snapData.primaries, "V10: at most 1 visible primary button");
   }
+  if (initial.sections.join(",") !== "claude,codex,acp" || initial.legacyTabs !== 0) {
+    fail("accounts.single-page", { sections: initial.sections, legacyTabs: initial.legacyTabs }, "claude, codex, acp sections on one page with 0 legacy tabs");
+  }
+  if (initial.limitLogs !== 1) fail("accounts.single-limit-log", initial.limitLogs, "one shared CLI limit log");
+  if (initial.codexRows.length !== 2) fail("accounts.codex-row-count", initial.codexRows.length, "2 synthetic Codex accounts");
+  if (initial.acpCards !== 3) fail("accounts.acp-card-count", initial.acpCards, "3 synthetic ACP cards");
+  if (addFormPrimaries.afterClaudeAdd !== 1 || addFormPrimaries.afterCodexAdd !== 1) {
+    fail("accounts.add-form-primary", addFormPrimaries, "V10: opening either add-account form keeps visible primary count at 1");
+  }
+  const [claudeSecH, codexSecH, acpSecH] = initial.sectionHeaders;
+  if (
+    !claudeSecH?.warn ||
+    claudeSecH?.failed ||
+    codexSecH?.warn ||
+    codexSecH?.failed ||
+    !acpSecH?.failed ||
+    acpSecH?.warn ||
+    initial.sectionHeaders.some((h) => h.headingSize !== "14px")
+  ) {
+    fail("accounts.section-headers", initial.sectionHeaders, "14px provider headers with Claude warn, Codex clean, ACP failed");
+  }
   if (initial.rows.length !== 6) fail("accounts.row-count", initial.rows.length, "6 synthetic Claude accounts");
   if (initial.rows.some((r) => r.hasRedundantProviderBadge)) fail("accounts.no-redundant-badge", initial.rows, "no CLAUDE CODE badge inside account rows");
-  if (initial.rows.some((r) => r.nameFontSize !== "13px") || initial.defaultLabels.some((s) => s !== "13px")) {
-    fail("accounts.label-font-size", { rows: initial.rows.map((r) => r.nameFontSize), defaults: initial.defaultLabels }, "13px settings label scale (docs/ui-spec.md §3)");
+  if (
+    initial.rows.some((r) => r.nameFontSize !== "13px") ||
+    initial.codexRows.some((r) => r.nameFontSize !== "13px") ||
+    initial.defaultLabels.some((s) => s !== "13px")
+  ) {
+    fail(
+      "accounts.label-font-size",
+      { claude: initial.rows.map((r) => r.nameFontSize), codex: initial.codexRows.map((r) => r.nameFontSize), defaults: initial.defaultLabels },
+      "13px settings label scale (docs/ui-spec.md §3)",
+    );
   }
-  if (!initial.accountsHeader || !initial.accountsHeader.sameRow || Math.abs(initial.accountsHeader.rightGap) > 2) {
-    fail("accounts.add-button-alignment", initial.accountsHeader, "add account button stays flush right on the ACCOUNTS header row");
+  if (
+    initial.accountsHeaders.length !== 2 ||
+    initial.accountsHeaders.some((h) => !h || !h.sameRow || Math.abs(h.rightGap) > 2)
+  ) {
+    fail("accounts.add-button-alignment", initial.accountsHeaders, "add account button stays flush right on both Claude and Codex ACCOUNTS headers");
   }
   if (view.name === "mobile" && initial.rows.some((r) => (r.toggleHeight ?? 0) < 36)) {
     fail("accounts.mobile-compact-touch", initial.rows.map((r) => r.toggleHeight), ">= 36px touch target on phones");
   }
   if (view.name === "desktop") {
-    const misaligned = initial.rows.filter((r) => r.actionsTop === null || r.actionsTop - r.rowTop > 20);
+    const allCliRows = [...initial.rows, ...initial.codexRows];
+    const misaligned = allCliRows.filter((r) => r.actionsTop === null || r.actionsTop - r.rowTop > 20);
     if (misaligned.length) fail("accounts.desktop-alignment", misaligned, "actions stay on the top rail even for long names and emails");
-    const rights = new Set(initial.rows.map((r) => r.actionsRight));
+    const rights = new Set(allCliRows.map((r) => r.actionsRight));
     if (rights.size > 1) fail("accounts.desktop-right-edge", [...rights], "every row's actions rail shares one right edge");
     if (!hover || !hover.rowUnwashed || !hover.nameUnderlined || !hover.actionChanged) {
       fail("accounts.hover", hover, "clickable controls respond on hover while non-clickable row stays unwashed");

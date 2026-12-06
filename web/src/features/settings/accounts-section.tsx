@@ -1016,7 +1016,7 @@ function ProviderGroup({
   const noStandIn = automatic && start?.reason === "local_signed_out";
 
   return (
-    <fieldset className={cn("min-w-0 border-0 p-0", provider === "claude" ? "mt-4" : "mt-1")}>
+    <fieldset className={cn("min-w-0 border-0 p-0", provider === "claude" ? "mt-4" : "mt-0")}>
       <legend className="sr-only">{t("{{provider}} accounts", { provider: PROVIDER_NAME[provider] })}</legend>
 
       <div data-default-section="">
@@ -1171,11 +1171,26 @@ function ProviderGroup({
 
 /**
  * One CLI's accounts remote-hand can run sessions under — the Claude Code or
- * the Codex tab of Settings › Agents & accounts.
+ * the Codex section of Settings › Agents & accounts.
  * Secrets are write-only: they go to the server on add and are never read
  * back into the browser.
  */
-export function AccountsSection({ provider }: { provider: AccountProvider }) {
+export function AccountsSection({
+  provider,
+  embedded = false,
+  showLimitLog = true,
+  adding: controlledAdding,
+  onAddingChange,
+}: {
+  provider: AccountProvider;
+  /** True when mounted inside a provider section on the unified Agents & accounts page. */
+  embedded?: boolean;
+  /** Render the shared CLI limit log beneath this section (true by default for standalone mounts). */
+  showLimitLog?: boolean;
+  /** Optional controlled add-form state so sibling provider sections keep at most one open form (V10). */
+  adding?: boolean;
+  onAddingChange?: (open: boolean) => void;
+}) {
   const api = useApi();
   const machine = useMachine();
   const { t } = useTranslation();
@@ -1189,9 +1204,15 @@ export function AccountsSection({ provider }: { provider: AccountProvider }) {
   // Shares the composer's cache; it is the only place that knows whether an
   // account's /usage login actually works.
   const { data: quota } = useQuota();
-  const [adding, setAdding] = useState(false);
-  // Which CLI the open form is about: the tab's, unless switched in the form.
+  const [localAdding, setLocalAdding] = useState(false);
+  const adding = controlledAdding ?? localAdding;
+  // Which CLI the open form is about: this section's, unless switched in the form.
   const [addProvider, setAddProvider] = useState<AccountProvider>(provider);
+  const setAdding = (next: boolean) => {
+    if (next) setAddProvider(provider);
+    if (onAddingChange) onAddingChange(next);
+    else setLocalAdding(next);
+  };
   const [wizardOpen, setWizardOpen] = useState(false);
   const [usageFor, setUsageFor] = useState<Account | null>(null);
   const [reauthFor, setReauthFor] = useState<Account | null>(null);
@@ -1213,7 +1234,12 @@ export function AccountsSection({ provider }: { provider: AccountProvider }) {
   };
 
   const addButton = !adding ? (
-    <Button variant="primary" className="shrink-0" onClick={() => setAdding(true)}>
+    <Button
+      variant="secondary"
+      data-add-account={provider}
+      className="shrink-0"
+      onClick={() => setAdding(true)}
+    >
       <PlusIcon className="size-3.5" />
       {t("add account")}
     </Button>
@@ -1229,7 +1255,7 @@ export function AccountsSection({ provider }: { provider: AccountProvider }) {
   ) : null;
 
   return (
-    <div data-tab-panel={provider} className="p-3">
+    <div data-provider-panel={provider} className={cn(embedded ? "px-3 pt-3 pb-6" : "p-3")}>
       {provider === "claude" && (
         <SettingsColumn>
           <SettingsHint>
@@ -1280,7 +1306,7 @@ export function AccountsSection({ provider }: { provider: AccountProvider }) {
             }
           />
         ) : (
-          <div data-accounts-section="" className={cn(provider === "claude" ? "mt-4" : "mt-1")}>
+          <div data-accounts-section="" className={cn(provider === "claude" ? "mt-4" : "mt-0")}>
             <div className="mb-2 flex min-h-7 flex-wrap items-center justify-between gap-2">
               <span data-label="" className="label-caps text-2xs text-muted">
                 {t("accounts")}
@@ -1303,7 +1329,7 @@ export function AccountsSection({ provider }: { provider: AccountProvider }) {
       </div>
 
       {/* The raw limit messages the server recorded, for whoever wants the CLIs' exact wording. */}
-      {data && <LimitEventsPanel accounts={data.accounts} />}
+      {showLimitLog && data && <LimitEventsPanel accounts={data.accounts} />}
 
       <SetupTokenDialog
         open={wizardOpen}

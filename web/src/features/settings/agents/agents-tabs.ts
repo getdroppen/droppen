@@ -1,7 +1,7 @@
 /*
- * Settings › Agents & accounts: which tab opens, and what each tab's label
- * says about what it holds. Plain functions, so the rules are tested without
- * a page.
+ * Settings › Agents & accounts: provider sections, deep-link targeting, and
+ * what each provider's section header says about what needs attention. Plain
+ * functions, so the rules are tested without a page.
  */
 import type { components } from "@/api/schema";
 import { activeRests } from "@/features/accounts/account-rest";
@@ -20,37 +20,44 @@ import type { AcpAgentInfo } from "@/features/sessions/acp-agent";
 
 export type AcpCheck = components["schemas"]["AcpCheck"];
 
-/** The page's tabs, in order: the two CLIs, then every ACP agent. */
-export const AGENTS_TABS = ["claude", "codex", "acp"] as const;
-export type AgentsTab = (typeof AGENTS_TABS)[number];
+/** The page's provider sections, in order: the two CLIs, then every ACP agent. */
+export const AGENTS_PROVIDERS = ["claude", "codex", "acp"] as const;
+export type AgentsProvider = (typeof AGENTS_PROVIDERS)[number];
 
-export function isAgentsTab(value: unknown): value is AgentsTab {
-  return AGENTS_TABS.includes(value as AgentsTab);
+/** @deprecated Alias kept for callers importing the previous name. */
+export const AGENTS_TABS = AGENTS_PROVIDERS;
+/** @deprecated Alias kept for callers importing the previous name. */
+export type AgentsTab = AgentsProvider;
+
+export function isAgentsProvider(value: unknown): value is AgentsProvider {
+  return AGENTS_PROVIDERS.includes(value as AgentsProvider);
 }
 
-/** What each tab is called: the provider's own name, never translated. */
-export const TAB_NAME: Record<AgentsTab, string> = { claude: "Claude Code", codex: "Codex", acp: "ACP" };
-
-/** Where this browser keeps the tab it used last (a browser's own key, not a device's). */
-export const LAST_TAB_KEY = "rh.settings.agents-tab";
+/** What each provider section is called: the provider's own name, never translated. */
+export const TAB_NAME: Record<AgentsProvider, string> = { claude: "Claude Code", codex: "Codex", acp: "ACP" };
 
 /**
- * The tab the page opens on: the one the address names, else the one this
- * browser used last, else Claude Code. Never "the first with a problem": an
- * amber state can last for weeks, and every tab's label already says it.
+ * Which provider section the address asks to scroll and focus, if any.
+ * Accepts the current `provider` param, the legacy `tab` param, or an `agent`
+ * id (which always lives under ACP). Returns `null` when the address names
+ * none so opening the page naturally stays at the top.
  */
-export function openingTab(asked: unknown, stored: unknown): AgentsTab {
-  if (isAgentsTab(asked)) return asked;
-  if (isAgentsTab(stored)) return stored;
-  return "claude";
+export function targetProvider(search: { provider?: unknown; tab?: unknown; agent?: unknown }): AgentsProvider | null {
+  if (isAgentsProvider(search.provider)) return search.provider;
+  if (isAgentsProvider(search.tab)) return search.tab;
+  if (typeof search.agent === "string" && search.agent.length > 0) return "acp";
+  return null;
 }
 
-/** The page's link to a tab, and to one ACP agent's details. */
-export function agentsSearch(tab: AgentsTab, agent?: string | null): { section: "accounts"; tab: AgentsTab; agent?: string } {
-  return { section: "accounts", tab, ...(agent ? { agent } : {}) };
+/** The page's deep link to a provider section, and optionally to one ACP agent's details. */
+export function agentsSearch(
+  provider: AgentsProvider,
+  agent?: string | null,
+): { section: "accounts"; provider: AgentsProvider; agent?: string } {
+  return { section: "accounts", provider, ...(agent ? { agent } : {}) };
 }
 
-/** What a tab's label says: how many things need the person, and how many cannot run. */
+/** What a provider header says: how many things need the person, and how many cannot run. */
 export interface TabSignal {
   /** Amber: a signed-out local login, a usage login that expired behind old numbers. */
   warn: number;
@@ -61,7 +68,7 @@ export interface TabSignal {
 export const NO_SIGNAL: TabSignal = { warn: 0, danger: 0 };
 
 /**
- * A CLI tab's signal. Not counted: a limit rest (it ends by itself), usage
+ * A CLI section's signal. Not counted: a limit rest (it ends by itself), usage
  * that was never enabled, an expiry that only affects the idle-time fallback,
  * and numbers that are only old.
  */
@@ -81,7 +88,7 @@ export function accountsSignal(list: AccountList | undefined, quota: Quota | und
   return { warn, danger };
 }
 
-/** The ACP tab's signal: every agent whose last check found it cannot start. */
+/** The ACP section's signal: every agent whose last check found it cannot start. */
 export function acpSignal(agents: readonly AcpAgentInfo[] | undefined): TabSignal {
   return { warn: 0, danger: (agents ?? []).filter((agent) => checkFailed(agent.lastCheck)).length };
 }

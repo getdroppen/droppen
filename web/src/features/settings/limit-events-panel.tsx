@@ -103,7 +103,7 @@ function LimitEventRow({ event, accountName }: { event: AccountLimitEvent; accou
  * printed them. Collapsed by default; the count is read once so the header
  * says whether there is anything to open, and an open panel refreshes itself.
  */
-export function LimitEventsPanel({ accounts }: { accounts: Account[] }) {
+export function LimitEventsPanel({ accounts, className }: { accounts: Account[]; className?: string }) {
   const machine = useMachine();
   const api = useApi();
   const { t } = useTranslation();
@@ -131,7 +131,7 @@ export function LimitEventsPanel({ accounts }: { accounts: Account[] }) {
   const list = events.data?.events ?? [];
 
   return (
-    <div data-limit-log="" className="mt-6 border-t border-border pt-3">
+    <div data-limit-log="" className={cn("mt-6 border-t border-border pt-3", className)}>
       <div className="flex items-center justify-between gap-2">
         <Button
           variant="ghost"

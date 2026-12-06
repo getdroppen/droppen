@@ -1,8 +1,9 @@
 /*
- * Settings › Agents & accounts (`?fixture=accounts`, `&tab=claude|codex`,
- * `&lang=en|zh-CN`, `&theme=light|dark`, `&default=auto|local|account`):
- * the real AccountsSection framed by AgentsTabStrip, against a device that
- * answers with synthetic data only.
+ * Settings › Agents & accounts (`?fixture=accounts`, `&provider=claude|codex|acp`,
+ * legacy `&tab=claude|codex|acp`, `&agent=<id>`, `&acp=empty`, `&lang=en|zh-CN`,
+ * `&theme=light|dark`, `&default=auto|local|account`, `&view=settings|session-header`):
+ * the real unified AgentsSection (Claude Code, Codex, shared limit log, ACP,
+ * and instant chat) against a device that answers with synthetic data only.
  *
  * Claude accounts (6):
  * 1. Platform Engineering Primary Production Workspace — OAuth, long name &
@@ -18,16 +19,24 @@
  * 6. Personal Sandbox & Evaluations — OAuth, long email, usage not enabled,
  *    out of auto-rotation, no auto-compact window.
  *
- * Local Claude login is signed out, and the limit log holds three synthetic
- * entries (weekly, session, auth). Two synthetic Codex accounts cover
- * `&tab=codex`.
+ * Local Claude login is signed out, and the shared limit log holds three
+ * synthetic entries (weekly, session, auth). Two synthetic Codex accounts and
+ * three synthetic ACP agents (ready, command not found, unchecked) complete
+ * the unified single page.
  *
  * 100% synthetic data.
  */
 import "@/index.css";
 import { IconContext } from "@phosphor-icons/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { createMemoryHistory, createRootRoute, createRouter, RouterContextProvider } from "@tanstack/react-router";
+import {
+  createMemoryHistory,
+  createRootRoute,
+  createRoute,
+  createRouter,
+  Outlet,
+  RouterProvider,
+} from "@tanstack/react-router";
 import { createRoot } from "react-dom/client";
 import {
   startAccountFor,
@@ -35,10 +44,11 @@ import {
   type AccountProvider,
   type Quota,
 } from "@/features/accounts/use-accounts";
-import { AccountsSection } from "@/features/settings/accounts-section";
-import { AgentsTabStrip } from "@/features/settings/agents/agents-section";
-import { accountsSignal, NO_SIGNAL } from "@/features/settings/agents/agents-tabs";
+import type { AcpAgentInfo } from "@/features/sessions/acp-agent";
+import type { AcpAgentPreset } from "@/features/sessions/acp-agent-presets";
 import { SessionAccountBadge } from "@/features/sessions/session-account-badge";
+import { AgentsSection } from "@/features/settings/agents/agents-section";
+import type { AcpCheck } from "@/features/settings/agents/agents-tabs";
 import { applyLanguage, type LanguagePref } from "@/i18n";
 import { ICON_CONTEXT } from "@/lib/icon";
 import { MachineProvider } from "@/lib/machines/context";
@@ -51,6 +61,7 @@ const CREATED = "2026-10-01T00:00:00Z";
 const OBSERVED = "2026-10-19T05:11:15Z";
 const RESUMES_WEEKLY = "2099-12-10T08:00:00Z";
 const RESUMES_SESSION = "2099-12-06T20:00:00Z";
+const minutesAgo = (n: number) => new Date(Date.now() - n * 60_000).toISOString();
 
 const AUTH_REST = {
   scope: "all",
@@ -71,6 +82,39 @@ const WEEKLY_REST = {
   sessionId: "sess-weekly-01",
   source: "claude:result",
 };
+
+const READY_CHECK: AcpCheck = {
+  checkedAt: minutesAgo(2),
+  state: "ready",
+  resolvedPath: "/home/studio/.local/bin/bub",
+  protocolVersion: 1,
+  agentInfo: { name: "bub-acp-server", version: "0.1.0" },
+  capabilities: { loadSession: true, image: true, audio: false, embeddedContext: true, mcpHttp: false, mcpSse: false },
+};
+
+const FAILED_CHECK: AcpCheck = {
+  checkedAt: minutesAgo(5),
+  state: "not_found",
+  error: "lab-agent: no such executable\nPATH=/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/home/studio/.cargo/bin",
+};
+
+const ACP_AGENTS: AcpAgentInfo[] = [
+  { id: "bub", name: "Bub", command: "bub", args: ["acp"], envNames: ["OPENROUTER_API_KEY"], lastCheck: READY_CHECK, homepage: "https://bub.build/" },
+  {
+    id: "lab-agent",
+    name: "Lab agent",
+    command: "lab-agent",
+    args: ["--acp", "--stdio"],
+    envNames: ["LAB_API_TOKEN"],
+    lastCheck: { checkedAt: FAILED_CHECK.checkedAt, state: FAILED_CHECK.state },
+  },
+  { id: "opencode", name: "OpenCode", command: "opencode", args: ["acp"], envNames: [] },
+];
+
+const ACP_PRESETS: AcpAgentPreset[] = [
+  { id: "bub", name: "Bub", command: "bub", args: ["acp"], onPath: false, note: "Needs Bub's ACP server: bub install bub-acp-server@main" },
+  { id: "opencode", name: "OpenCode", command: "opencode", args: ["acp"], onPath: true },
+];
 
 const account = (id: string, label: string, extra: Record<string, unknown> = {}) => ({
   id,
@@ -219,10 +263,13 @@ const QUOTA: Quota = {
   codex: null,
 };
 
-function accountsDevice(state: AccountList, serverMode: string | null): Transport {
+function accountsDevice(state: AccountList, serverMode: string | null, acpMode: string | null): Transport {
+  const acpAgents = acpMode === "empty" ? [] : ACP_AGENTS;
   const answers: Record<string, unknown> = {
     "/api/accounts/limit-events": LIMIT_EVENTS,
     "/api/stats/quota": QUOTA,
+    "/api/acp/agents": { agents: acpAgents, presets: ACP_PRESETS },
+    "/api/chat-provider": { baseUrl: "https://openrouter.ai/api/v1", hasKey: true, model: "openai/gpt-5.4" },
     "/api/settings": {
       claudeDir: "/home/studio/.claude",
       codexDir: "/home/studio/.codex",
@@ -252,6 +299,9 @@ function accountsDevice(state: AccountList, serverMode: string | null): Transpor
           if (state.local?.claude) state.local.claude.isDefault = body.accountId === null && !body.automatic;
         }
         return Response.json(state);
+      }
+      if (request.method === "GET" && path === "/api/acp/agents/lab-agent/check") {
+        return Response.json(FAILED_CHECK);
       }
       if (request.method === "DELETE" && path.startsWith("/api/accounts/") && path.endsWith("/rest")) {
         const id = path.slice("/api/accounts/".length, -"/rest".length);
@@ -288,80 +338,84 @@ function accountsDevice(state: AccountList, serverMode: string | null): Transpor
 
 export async function mountAccounts(query: URLSearchParams): Promise<void> {
   await applyLanguage((query.get("lang") as LanguagePref | null) ?? "en");
-  const tab: AccountProvider = query.get("tab") === "codex" ? "codex" : "claude";
   const view = query.get("view") ?? "settings";
   const defaultMode = query.get("default") ?? "auto";
   const state = initialAccounts(defaultMode);
   setShell("local", LOCAL);
-  openMachine(LOCAL, accountsDevice(state, query.get("server")), {
+  openMachine(LOCAL, accountsDevice(state, query.get("server"), query.get("acp")), {
     info: constantStore({ key: LOCAL, name: "studio", state: "online" as const, since: 0, canManage: true, live: "live" as const }),
     ensureLive: () => undefined,
     hold: () => () => undefined,
     dispose: () => undefined,
   });
+
+  const search = new URLSearchParams({ section: "accounts" });
+  const providerParam = query.get("provider");
+  const tabParam = query.get("tab");
+  const agentParam = query.get("agent");
+  if (providerParam) search.set("provider", providerParam);
+  if (tabParam) search.set("tab", tabParam);
+  if (agentParam) search.set("agent", agentParam);
+
+  const rootRoute = createRootRoute({ component: () => <Outlet /> });
+  const settingsRoute = createRoute({
+    getParentRoute: () => rootRoute,
+    path: "settings",
+    component: () =>
+      view === "session-header" ? (
+        <div
+          data-fixture-root=""
+          data-session-header-audit=""
+          className="mx-auto flex w-full flex-col gap-3 bg-bg p-3"
+          style={{ maxWidth: 1000 }}
+        >
+          <div
+            data-session-header-row="bound"
+            className="flex min-h-8 flex-wrap items-center gap-1.5 border border-border bg-bg px-3 py-1"
+          >
+            <span className="truncate text-xs font-medium text-fg">Refactor billing webhook retries</span>
+            <SessionAccountBadge
+              source="claude"
+              id="sess-weekly-01"
+              claudeRoot="managed"
+              account={{ id: "a0000000-0000-4000-8000-000000000002", label: "Team Shared" }}
+              scope="owned"
+              model="claude-opus-4-1"
+            />
+          </div>
+          <div
+            data-session-header-row="local"
+            className="flex min-h-8 flex-wrap items-center gap-1.5 border border-border bg-bg px-3 py-1"
+          >
+            <span className="truncate text-xs font-medium text-fg">Inspect local staging logs</span>
+            <SessionAccountBadge
+              source="claude"
+              id="sess-local-auth"
+              claudeRoot="local"
+              account={undefined}
+              scope="owned"
+            />
+          </div>
+        </div>
+      ) : (
+        <div data-fixture-root="" className="@container/settings flex h-full w-full flex-col bg-bg">
+          <AgentsSection />
+        </div>
+      ),
+  });
+
   const router = createRouter({
-    routeTree: createRootRoute(),
-    history: createMemoryHistory({ initialEntries: ["/settings/accounts"] }),
+    routeTree: rootRoute.addChildren([settingsRoute]),
+    history: createMemoryHistory({ initialEntries: [`/settings?${search.toString()}`] }),
   });
   await router.load();
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  const signals = {
-    claude: accountsSignal(state, QUOTA, "claude"),
-    codex: accountsSignal(state, QUOTA, "codex"),
-    acp: NO_SIGNAL,
-  };
   createRoot(document.getElementById("root")!).render(
     <QueryClientProvider client={queryClient}>
       <IconContext.Provider value={ICON_CONTEXT}>
-        <RouterContextProvider router={router}>
-          <MachineProvider machine={LOCAL}>
-            {view === "session-header" ? (
-              <div
-                data-fixture-root=""
-                data-session-header-audit=""
-                className="mx-auto flex w-full flex-col gap-3 bg-bg p-3"
-                style={{ maxWidth: 1000 }}
-              >
-                <div
-                  data-session-header-row="bound"
-                  className="flex min-h-8 flex-wrap items-center gap-1.5 border border-border bg-bg px-3 py-1"
-                >
-                  <span className="truncate text-xs font-medium text-fg">Refactor billing webhook retries</span>
-                  <SessionAccountBadge
-                    source="claude"
-                    id="sess-weekly-01"
-                    claudeRoot="managed"
-                    account={{ id: "a0000000-0000-4000-8000-000000000002", label: "Team Shared" }}
-                    scope="owned"
-                    model="claude-opus-4-1"
-                  />
-                </div>
-                <div
-                  data-session-header-row="local"
-                  className="flex min-h-8 flex-wrap items-center gap-1.5 border border-border bg-bg px-3 py-1"
-                >
-                  <span className="truncate text-xs font-medium text-fg">Inspect local staging logs</span>
-                  <SessionAccountBadge
-                    source="claude"
-                    id="sess-local-auth"
-                    claudeRoot="local"
-                    account={undefined}
-                    scope="owned"
-                  />
-                </div>
-              </div>
-            ) : (
-              <div
-                data-fixture-root=""
-                className="@container/settings mx-auto min-h-full w-full bg-bg md:border-x md:border-border"
-                style={{ maxWidth: 1000 }}
-              >
-                <AgentsTabStrip value={tab} onChange={() => undefined} signals={signals} />
-                <AccountsSection provider={tab} />
-              </div>
-            )}
-          </MachineProvider>
-        </RouterContextProvider>
+        <MachineProvider machine={LOCAL}>
+          <RouterProvider router={router} />
+        </MachineProvider>
       </IconContext.Provider>
     </QueryClientProvider>,
   );
