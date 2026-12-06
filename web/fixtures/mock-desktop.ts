@@ -27,10 +27,22 @@ export interface MockDesktopBridgeObject {
   restartToUpdate?: () => void;
 }
 
-declare global {
-  interface Window {
-    __droppenDesktop?: MockDesktopBridgeObject;
-  }
+const DESKTOP_BRIDGE_KEY = "__droppenDesktop";
+
+/**
+ * Module-local accessor for `window.__droppenDesktop` so fixture types never
+ * augment the global `Window` interface shared with `web/src`.
+ */
+function readDesktopBridge(target: object): unknown {
+  return Reflect.get(target, DESKTOP_BRIDGE_KEY);
+}
+
+function writeDesktopBridge(target: object, bridge: MockDesktopBridgeObject): void {
+  Reflect.set(target, DESKTOP_BRIDGE_KEY, bridge);
+}
+
+function clearDesktopBridge(target: object): void {
+  Reflect.deleteProperty(target, DESKTOP_BRIDGE_KEY);
 }
 
 export interface MockDesktopOptions {
@@ -38,6 +50,8 @@ export interface MockDesktopOptions {
   readonly trayHost?: boolean;
   readonly settingsState?: DesktopSettingsState;
   readonly updatePreset?: DesktopUpdatePreset;
+  /** Target event host (defaults to `window` in browsers; injectable in Node tests). */
+  readonly target?: EventTarget;
 }
 
 export interface MockDesktopHandle {
@@ -118,6 +132,7 @@ export function createDesktopUpdateStatus(
 }
 
 export function installMockDesktopBridge(options: MockDesktopOptions = {}): MockDesktopHandle {
+  const host: EventTarget | undefined = options.target ?? (typeof window !== "undefined" ? window : undefined);
   let settings: DesktopSettingsState = options.settingsState ?? {
     checked: true,
     enabled: true,
@@ -128,9 +143,7 @@ export function installMockDesktopBridge(options: MockDesktopOptions = {}): Mock
   const timers = new Set<ReturnType<typeof setTimeout>>();
 
   const dispatch = (name: "droppen:settings" | "droppen:update") => {
-    if (typeof window !== "undefined") {
-      window.dispatchEvent(new Event(name));
-    }
+    host?.dispatchEvent(new Event(name));
   };
 
   const setUpdatePreset = (preset: DesktopUpdatePreset) => {
@@ -177,8 +190,8 @@ export function installMockDesktopBridge(options: MockDesktopOptions = {}): Mock
     },
   };
 
-  if (typeof window !== "undefined") {
-    window.__droppenDesktop = bridge;
+  if (host) {
+    writeDesktopBridge(host, bridge);
     dispatch("droppen:settings");
     dispatch("droppen:update");
   }
@@ -190,8 +203,8 @@ export function installMockDesktopBridge(options: MockDesktopOptions = {}): Mock
     dispose: () => {
       for (const timer of timers) clearTimeout(timer);
       timers.clear();
-      if (typeof window !== "undefined" && window.__droppenDesktop === bridge) {
-        delete window.__droppenDesktop;
+      if (host && readDesktopBridge(host) === bridge) {
+        clearDesktopBridge(host);
         dispatch("droppen:settings");
         dispatch("droppen:update");
       }

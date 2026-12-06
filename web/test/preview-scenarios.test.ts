@@ -58,7 +58,11 @@ test("every registered preview scenario builds a working mock server", async () 
   assert.ok(appRec.rotation);
 
   const accountsFull = getScenario("settings-accounts").createState(clock);
-  assert.ok(accountsFull.accounts.accounts.length >= 6);
+  assert.ok(accountsFull.accounts.accounts.length >= 7);
+  assert.ok(
+    accountsFull.accounts.accounts.some((a) => a.id === "acct-claude-team" && a.label === "Team Gateway"),
+    "Full accounts list must include rotation target acct-claude-team",
+  );
   assert.equal(accountsFull.acpAgents.agents.length, 3);
   assert.ok(accountsFull.accountLimitEvents.events.length >= 3);
 
@@ -74,19 +78,91 @@ test("every registered preview scenario builds a working mock server", async () 
   assert.equal(getScenario("unknown").id, DEFAULT_SCENARIO_ID);
 });
 
-test("MockDesktopBridge builds valid UpdateStatus presets and dispatches events cleanly", () => {
-  for (const preset of ["ready", "downloading", "idle", "translocated", "package", "problem-signature"] as const) {
-    const status = createDesktopUpdateStatus(preset, new Date(FIXED_NOW_MS).toISOString());
-    assert.equal(status.current, "0.2.153");
-  }
-  const handle = installMockDesktopBridge({ updatePreset: "ready" });
+test("MockDesktopBridge builds distinct UpdateStatus presets, mutates settings, and dispatches lifecycle events", () => {
+  const nowIso = new Date(FIXED_NOW_MS).toISOString();
+
+  const ready = createDesktopUpdateStatus("ready", nowIso);
+  assert.equal(ready.state, "ready");
+  assert.equal(ready.release?.version, "0.2.154");
+  assert.equal(ready.percent, 100);
+  assert.equal(ready.place, "updatable");
+  assert.ok(ready.notes?.english.includes("0.2.154"));
+  assert.ok(ready.notes?.chinese.includes("0.2.154"));
+
+  const downloading = createDesktopUpdateStatus("downloading", nowIso);
+  assert.equal(downloading.state, "downloading");
+  assert.equal(downloading.percent, 64);
+
+  const idle = createDesktopUpdateStatus("idle", nowIso);
+  assert.equal(idle.state, "idle");
+  assert.equal(idle.release, null);
+  assert.equal(idle.percent, null);
+
+  const translocated = createDesktopUpdateStatus("translocated", nowIso);
+  assert.equal(translocated.place, "translocated");
+  assert.equal(translocated.lastChecked, null);
+
+  const pkg = createDesktopUpdateStatus("package", nowIso);
+  assert.equal(pkg.place, "package");
+  assert.equal(pkg.lastChecked, null);
+
+  const problem = createDesktopUpdateStatus("problem-signature", nowIso);
+  assert.equal(problem.problem, "signature");
+  assert.equal(problem.state, "idle");
+
+  // Install onto an isolated EventTarget and verify live DOM bridge + events
+  const host = new EventTarget();
+  const events: string[] = [];
+  host.addEventListener("droppen:settings", () => events.push("settings"));
+  host.addEventListener("droppen:update", () => events.push("update"));
+
+  const handle = installMockDesktopBridge({
+    target: host,
+    updatePreset: "ready",
+    settingsState: { checked: true, enabled: true, note: "needsApproval" },
+  });
   try {
-    assert.equal(handle.preset(), "ready");
+    assert.deepEqual(events, ["settings", "update"]);
+    const bridge = Reflect.get(host, "__droppenDesktop") as {
+      startAtLogin?: boolean;
+      trayHost?: boolean;
+      settingsState: () => { checked: boolean; enabled: boolean; note: string | null };
+      setStartAtLogin: (on: boolean) => void;
+      openLoginItems: () => void;
+      updateState: () => { state: string; percent: number | null; problem: string | null };
+      restartToUpdate: () => void;
+    };
+    assert.equal(bridge.startAtLogin, true);
+    assert.equal(bridge.trayHost, true);
+    assert.equal(bridge.settingsState().note, "needsApproval");
+    assert.equal(bridge.updateState().state, "ready");
+
+    // Mutate login-item setting via bridge and via handle
+    bridge.setStartAtLogin(false);
+    assert.deepEqual(bridge.settingsState(), { checked: false, enabled: true, note: null });
+    assert.equal(events.at(-1), "settings");
+
+    handle.setSettingsState({ checked: true, enabled: false, note: "needsApproval" });
+    assert.equal(bridge.settingsState().enabled, false);
+    bridge.openLoginItems();
+    assert.equal(bridge.settingsState().note, null);
+
+    // Switch update preset and trigger restart
     handle.setUpdatePreset("downloading");
     assert.equal(handle.preset(), "downloading");
+    assert.equal(bridge.updateState().state, "downloading");
+    assert.equal(bridge.updateState().percent, 64);
+    assert.equal(events.at(-1), "update");
+
+    bridge.restartToUpdate();
+    assert.equal(bridge.updateState().state, "restarting");
   } finally {
     handle.dispose();
   }
+
+  // Dispose removes the bridge property and notifies listeners
+  assert.equal(Reflect.get(host, "__droppenDesktop"), undefined);
+  assert.deepEqual(events.slice(-2), ["settings", "update"]);
 });
 
 test("URL parsing, route resolution, sanitization, and share link round-trip", () => {

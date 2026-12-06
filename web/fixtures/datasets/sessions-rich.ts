@@ -1016,7 +1016,7 @@ export function createErrorSessions(clock: Clock = createClock()): SessionRecord
     {
       fromCopy: true,
       canSend: false,
-      sendBlockReason: "Offline read-only copy — reconnect studio-mac to send messages.",
+      sendBlockReason: "the device is offline — this is a read-only copy",
     },
   );
 

@@ -19,6 +19,8 @@ import type { MachineKey } from "@/lib/machines/key";
 import type { MachineDriver } from "@/lib/machines/registry";
 import type { MachineInfo } from "@/lib/machines/runtime";
 import { createStore, shallowEqual } from "@/lib/machines/store";
+import { machineOffline, offlineState, restingRow } from "@/lib/transport/offline";
+import type { CloudMode, SwitchingTransport } from "@/lib/transport/switching";
 import type { SocketLike, Transport } from "@/lib/transport/types";
 import { createClock, SYNTHETIC_HOST, SYNTHETIC_PROJECTS, type Clock } from "./datasets/common";
 import {
@@ -79,7 +81,14 @@ const CLOSED = 3;
 const PAGE_SIZE = 200;
 const MIN_LIMIT = 20;
 
+export const OFFLINE_COPY_SEND_BLOCK_REASON = "the device is offline — this is a read-only copy";
+export const OFFLINE_UNAVAILABLE_HINT = "the device is offline — this needs it to be online";
+export const MAX_USAGE_STATS_DAYS = 365;
+export const DEFAULT_RECONNECT_HOLD_MS = 3_000;
+
 export type MockConnectionMode = "online" | "offline-copy" | "reconnecting";
+
+export type MockTransport = Transport & Pick<SwitchingTransport, "current" | "onMode">;
 
 export type WriteErrorPreset = "403-limited" | "412-stale" | "503-offline" | "500-internal";
 
@@ -241,6 +250,19 @@ function stateFieldsOf(record: SessionRecord): SessionStateFields {
   };
 }
 
+function stateFieldsForFrame(
+  record: SessionRecord,
+  fromCopy: boolean,
+): SessionStateFields & { fromCopy?: true } {
+  if (!fromCopy) return stateFieldsOf(record);
+  const reason = record.sendBlockReason ?? OFFLINE_COPY_SEND_BLOCK_REASON;
+  return offlineState(restingRow(record.summary), reason);
+}
+
+function summaryForMode(record: SessionRecord, mode: MockConnectionMode): SessionSummary {
+  return mode === "offline-copy" ? restingRow(record.summary) : record.summary;
+}
+
 function sessionPage(record: SessionRecord, before: number, limit: number) {
   const total = record.items.length;
   const endIndex = Math.max(0, Math.min(before, total));
@@ -320,17 +342,45 @@ export class MockMuxSocket implements SocketLike {
   onclose: ((event: unknown) => void) | null = null;
 
   private readonly channels = new Map<number, SubscribedChannel>();
+  private readonly draftCursors = new Map<string, { turn: number; v: number; active: boolean }>();
   private highestSub = 0;
 
   constructor(
     private readonly state: MockServerState,
     private readonly onClosed: (socket: MockMuxSocket) => void,
+    private holdOpen = false,
   ) {
-    queueMicrotask(() => this.open());
+    if (!this.holdOpen) {
+      queueMicrotask(() => this.open());
+    }
+  }
+
+  /** Complete opening a socket that was held in `CONNECTING` during a simulated reconnect outage. */
+  releaseOpen(): void {
+    if (!this.holdOpen) return;
+    this.holdOpen = false;
+    if (this.readyState === CONNECTING) {
+      queueMicrotask(() => this.open());
+    }
+  }
+
+  private nextDraftCursor(source: string, id: string, blocks: readonly SessionDraftBlock[]): { turn: number; v: number } {
+    const key = sessionRecordKey(source, id);
+    const hasBlocks = blocks.length > 0;
+    const prev = this.draftCursors.get(key);
+    if (!prev) {
+      const next = { turn: 1, v: 1, active: hasBlocks };
+      this.draftCursors.set(key, next);
+      return { turn: next.turn, v: next.v };
+    }
+    const turn = !prev.active && hasBlocks ? prev.turn + 1 : prev.turn;
+    const v = prev.v + 1;
+    this.draftCursors.set(key, { turn, v, active: hasBlocks });
+    return { turn, v };
   }
 
   private open(): void {
-    if (this.readyState !== CONNECTING) return;
+    if (this.readyState !== CONNECTING || this.holdOpen) return;
     this.readyState = OPEN;
     this.onopen?.({});
     this.emit({ type: "hello", features: ["sub", "ping"], compress: null });
@@ -342,7 +392,7 @@ export class MockMuxSocket implements SocketLike {
     });
     this.emit({
       type: "sessions:snapshot",
-      sessions: [...this.state.sessions.values()].map((r) => r.summary),
+      sessions: [...this.state.sessions.values()].map((r) => summaryForMode(r, this.state.connectionMode)),
     });
   }
 
@@ -380,23 +430,27 @@ export class MockMuxSocket implements SocketLike {
     const record = this.state.sessions.get(sessionRecordKey(source, id));
     if (!record) return;
     const fromCopy = record.fromCopy === true || this.state.connectionMode === "offline-copy";
+    const fields = stateFieldsForFrame(record, fromCopy);
     for (const ch of this.channels.values()) {
       if (ch.source !== source || ch.id !== id) continue;
       this.emit({
         sub: ch.sub,
         type: "state",
-        ...stateFieldsOf(record),
-        ...(fromCopy ? { fromCopy: true as const } : {}),
+        ...fields,
       });
     }
   }
 
   pushSessionDraft(source: string, id: string, blocks: readonly SessionDraftBlock[]): void {
+    let cursor: { turn: number; v: number } | null = null;
     for (const ch of this.channels.values()) {
       if (ch.source !== source || ch.id !== id) continue;
+      cursor ??= this.nextDraftCursor(source, id, blocks);
       this.emit({
         sub: ch.sub,
         type: "draft",
+        turn: cursor.turn,
+        v: cursor.v,
         blocks,
       });
     }
@@ -475,6 +529,7 @@ export class MockMuxSocket implements SocketLike {
       }
       const total = record.items.length;
       const fromCopy = record.fromCopy === true || this.state.connectionMode === "offline-copy";
+      const fields = stateFieldsForFrame(record, fromCopy);
       if (
         typeof req.since === "number" &&
         typeof req.fp === "string" &&
@@ -495,8 +550,7 @@ export class MockMuxSocket implements SocketLike {
         this.emit({
           sub: req.sub,
           type: "state",
-          ...stateFieldsOf(record),
-          ...(fromCopy ? { fromCopy: true as const } : {}),
+          ...fields,
         });
         return;
       }
@@ -505,14 +559,16 @@ export class MockMuxSocket implements SocketLike {
         sub: req.sub,
         type: "snapshot",
         sig: sessionSig(record),
-        ...stateFieldsOf(record),
+        ...fields,
         ...page,
-        ...(fromCopy ? { fromCopy: true as const } : {}),
       });
-      if (record.initialDraft && record.initialDraft.length > 0) {
+      if (!fromCopy && record.initialDraft && record.initialDraft.length > 0) {
+        const cursor = this.nextDraftCursor(req.source, req.id, record.initialDraft);
         this.emit({
           sub: req.sub,
           type: "draft",
+          turn: cursor.turn,
+          v: cursor.v,
           blocks: record.initialDraft,
         });
       }
@@ -550,6 +606,21 @@ export class MockMuxSocket implements SocketLike {
       sig: sessionSig(record),
       ...page,
     });
+  }
+
+  /**
+   * Simulate a server restart / disconnect: notify every subscribed feed with a
+   * `{ sub, type: "closed" }` frame (matching real server shutdown semantics so
+   * open transcripts show `"connection lost — reconnecting…"`), then close the
+   * mux socket.
+   */
+  closeForReconnect(): void {
+    if (this.readyState === OPEN) {
+      for (const ch of this.channels.values()) {
+        this.emit({ sub: ch.sub, type: "closed" });
+      }
+    }
+    this.close();
   }
 
   close(): void {
@@ -660,12 +731,18 @@ export interface MockServerOptions {
   machineName?: string;
   /** Simulated reply latency in ms when posting a message (`0` disables async reply). */
   replyDelayMs?: number;
+  /**
+   * How long `setConnectionMode("reconnecting")` holds `/api/events` sockets
+   * disconnected before resuming (`3000` ms by default; pass `Infinity` to stay
+   * disconnected until manually switched back).
+   */
+  reconnectHoldMs?: number;
 }
 
 export interface MockServerHandle {
   readonly state: MockServerState;
   readonly router: TypedRouter<paths>;
-  readonly transport: Transport;
+  readonly transport: MockTransport;
   readonly driver: MachineDriver;
   pushSessionsDelta(upserts: SessionSummary[], removed?: string[]): void;
   pushSessionDelta(source: string, id: string, fromIndex: number): void;
@@ -694,6 +771,9 @@ export function createMockServer(
   const termSockets = new Set<MockTerminalSocket>();
   const timers = new Set<ReturnType<typeof setTimeout>>();
   const replyDelayMs = options.replyDelayMs ?? 320;
+  const reconnectHoldMs = options.reconnectHoldMs ?? DEFAULT_RECONNECT_HOLD_MS;
+  let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  let reconnectHoldActive = state.connectionMode === "reconnecting";
   let seq = 1;
   let disposed = false;
 
@@ -812,7 +892,7 @@ export function createMockServer(
     const limitRaw = query.limit;
     const limit = limitRaw ? Math.max(1, Math.min(1000, Number.parseInt(limitRaw, 10) || 200)) : 200;
     const rows = [...state.sessions.values()]
-      .map((r) => r.summary)
+      .map((r) => summaryForMode(r, state.connectionMode))
       .filter((row) => {
         if (sourceFilter && row.source !== sourceFilter) return false;
         if (scope !== "all" && row.scope !== scope) return false;
@@ -880,10 +960,12 @@ export function createMockServer(
     const record = resolveSession(params.source, params.id);
     if (!record) return reply(404, { error: "session_not_found" });
     const sig = sessionSig(record);
+    const fromCopy = record.fromCopy === true || state.connectionMode === "offline-copy";
+    const fields = stateFieldsForFrame(record, fromCopy);
     if (query.after !== undefined && query.sig === sig) {
       const at = Number.parseInt(query.after, 10) || 0;
       return {
-        ...stateFieldsOf(record),
+        ...fields,
         sig,
         items: [],
         startIndex: at,
@@ -897,7 +979,7 @@ export function createMockServer(
     }
     const page = sessionPage(record, record.items.length, PAGE_SIZE);
     return {
-      ...stateFieldsOf(record),
+      ...fields,
       sig,
       items: page.items,
       startIndex: page.startIndex,
@@ -1503,14 +1585,12 @@ export function createMockServer(
   router.on("get", "/api/stats/quota", () => state.quota);
 
   router.on("get", "/api/stats/usage", ({ query }) => {
-    const parsedDays = query.days ? Number.parseInt(query.days, 10) : 30;
-    if (Number.isFinite(parsedDays) && state.usageStatsByDays[parsedDays]) {
-      return state.usageStatsByDays[parsedDays]!;
+    const rawDays = query.days ? Number.parseInt(query.days, 10) : 30;
+    const days = Number.isFinite(rawDays) && rawDays > 0 ? Math.min(MAX_USAGE_STATS_DAYS, rawDays) : 30;
+    if (state.usageStatsByDays[days]) {
+      return state.usageStatsByDays[days]!;
     }
-    if (Number.isFinite(parsedDays) && parsedDays > 0) {
-      return createUsageStatsForDays(createClock(), parsedDays);
-    }
-    return state.usageStats;
+    return createUsageStatsForDays(createClock(), days);
   });
 
   router.on("get", "/api/acp/agents", () => state.acpAgents);
@@ -2167,7 +2247,6 @@ export function createMockServer(
         copyAsOf: Date.now() - 180_000,
         canManage: false,
         live: "copy",
-        readOnly: true,
       };
     }
     if (mode === "reconnecting") {
@@ -2191,6 +2270,14 @@ export function createMockServer(
   };
 
   const infoStore = createStore<MachineInfo>(buildMachineInfo(state.connectionMode), shallowEqual);
+  const modeListeners = new Set<(mode: CloudMode) => void>();
+  let currentCloudMode: CloudMode = state.connectionMode === "offline-copy" ? "offline" : "live";
+
+  const syncCloudMode = (next: CloudMode): void => {
+    if (next === currentCloudMode) return;
+    currentCloudMode = next;
+    for (const listener of [...modeListeners]) listener(next);
+  };
 
   let oneShotError: { preset: WriteErrorPreset; onConsumed?: () => void } | null = null;
   let customInterceptor: RequestInterceptor | null = null;
@@ -2199,7 +2286,10 @@ export function createMockServer(
     method === "POST" || method === "PUT" || method === "PATCH" || method === "DELETE";
 
   const presetErrorResponse = (preset: WriteErrorPreset): Response => {
-    const map: Record<WriteErrorPreset, { status: number; error: string; message: string }> = {
+    if (preset === "503-offline") {
+      return machineOffline(OFFLINE_UNAVAILABLE_HINT);
+    }
+    const map: Record<Exclude<WriteErrorPreset, "503-offline">, { status: number; error: string; message: string }> = {
       "403-limited": {
         status: 403,
         error: "limited_device",
@@ -2210,11 +2300,6 @@ export function createMockServer(
         error: "stale",
         message: "Preview injected error: stale revision precondition failed (412).",
       },
-      "503-offline": {
-        status: 503,
-        error: "machine_offline",
-        message: "Preview injected error: host machine is offline (503).",
-      },
       "500-internal": {
         status: 500,
         error: "internal_error",
@@ -2222,7 +2307,7 @@ export function createMockServer(
       },
     };
     const spec = map[preset];
-    return new Response(JSON.stringify({ error: spec.error, message: spec.message }), {
+    return new Response(JSON.stringify({ error: spec.error, message: spec.message, hint: spec.message }), {
       status: spec.status,
       headers: { "content-type": "application/json" },
     });
@@ -2248,13 +2333,7 @@ export function createMockServer(
       isWriteMethod(request.method.toUpperCase()) &&
       !url.pathname.endsWith("/seen")
     ) {
-      return new Response(
-        JSON.stringify({
-          error: "machine_offline",
-          message: `${machineName} is offline — showing read-only copy.`,
-        }),
-        { status: 503, headers: { "content-type": "application/json" } },
-      );
+      return machineOffline(OFFLINE_UNAVAILABLE_HINT);
     }
     return null;
   };
@@ -2493,11 +2572,20 @@ export function createMockServer(
     if (!record) return false;
     const nowIso = new Date().toISOString();
     const nextUntil = createClock().hoursFromNow(2);
+    const fromAccount =
+      state.accounts.accounts.find((a) => a.id === record.account?.id) ??
+      state.accounts.accounts.find((a) => a.id === "acct-claude-work") ??
+      { id: "acct-claude-work", label: "Work Pro" };
+    const toAccount =
+      state.accounts.accounts.find((a) => a.id === "acct-claude-team") ??
+      state.accounts.accounts.find((a) => a.provider === "claude" && a.id !== fromAccount.id) ??
+      state.accounts.accounts.find((a) => a.provider === "claude") ??
+      { id: "acct-claude-team", label: "Team Gateway" };
     record.rotation = {
       at: nowIso,
       class: "session",
-      from: { id: "acct-claude-work", label: "Work Pro" },
-      to: { id: "acct-claude-team", label: "Team Gateway" },
+      from: { id: fromAccount.id, label: fromAccount.label },
+      to: { id: toAccount.id, label: toAccount.label },
       outcome: "switched",
       trigger: "limit",
       scope: "all",
@@ -2505,13 +2593,13 @@ export function createMockServer(
       interruptedTasks: 0,
       usedPercent: 100,
     };
-    record.account = { id: "acct-claude-team", label: "Team Gateway" };
-    record.summary = { ...record.summary, accountId: "acct-claude-team", updatedAt: nowIso };
+    record.account = { id: toAccount.id, label: toAccount.label };
+    record.summary = { ...record.summary, accountId: toAccount.id, updatedAt: nowIso };
     state.accountLimitEvents = {
       events: [
         {
           id: 200 + seq++,
-          accountId: "acct-claude-work",
+          accountId: fromAccount.id,
           source,
           model: record.cliChoice?.model ?? null,
           class: "session",
@@ -2529,25 +2617,62 @@ export function createMockServer(
     return true;
   };
 
+  const clearReconnectTimer = (): void => {
+    if (reconnectTimer !== null) {
+      clearTimeout(reconnectTimer);
+      timers.delete(reconnectTimer);
+      reconnectTimer = null;
+    }
+  };
+
+  const releaseHeldSockets = (): void => {
+    reconnectHoldActive = false;
+    for (const ws of sockets) ws.releaseOpen();
+  };
+
   const setConnectionMode = (mode: MockConnectionMode): void => {
+    clearReconnectTimer();
     state.connectionMode = mode;
     infoStore.set(buildMachineInfo(mode));
+    syncCloudMode(mode === "offline-copy" ? "offline" : "live");
     if (mode === "reconnecting") {
-      for (const ws of [...sockets]) ws.close();
+      reconnectHoldActive = reconnectHoldMs > 0;
+      for (const ws of [...sockets]) ws.closeForReconnect();
+      if (Number.isFinite(reconnectHoldMs) && reconnectHoldMs > 0) {
+        const timer = setTimeout(() => {
+          timers.delete(timer);
+          if (reconnectTimer === timer) reconnectTimer = null;
+          if (disposed || state.connectionMode !== "reconnecting") return;
+          state.connectionMode = "online";
+          infoStore.set(buildMachineInfo("online"));
+          releaseHeldSockets();
+        }, reconnectHoldMs);
+        timers.add(timer);
+        reconnectTimer = timer;
+      }
       return;
     }
+    releaseHeldSockets();
     const offlineCopy = mode === "offline-copy";
     pushSettings({
       ...state.serverInfo,
       ...(offlineCopy ? { fromCopy: true } : {}),
     });
+    pushSessionsDelta([...state.sessions.values()].map((r) => summaryForMode(r, mode)));
     for (const record of state.sessions.values()) {
       pushSessionState(record.summary.source, record.summary.id);
     }
   };
 
-  const transport: Transport = {
+  const transport: MockTransport = {
     tunneled: true,
+    get current(): CloudMode {
+      return currentCloudMode;
+    },
+    onMode(fn: (mode: CloudMode) => void): () => void {
+      modeListeners.add(fn);
+      return () => modeListeners.delete(fn);
+    },
     fetch: async (request) => {
       const url = new URL(request.url, "http://preview.invalid");
       const guarded = await checkWriteGuards(request, url);
@@ -2565,7 +2690,7 @@ export function createMockServer(
     openSocket: (url) => {
       const pathname = new URL(url, "http://preview.invalid").pathname;
       if (pathname === "/api/events") {
-        const ws = new MockMuxSocket(state, (closed) => sockets.delete(closed));
+        const ws = new MockMuxSocket(state, (closed) => sockets.delete(closed), reconnectHoldActive);
         sockets.add(ws);
         if (state.versionDriftTo && state.connectionMode === "online") {
           const driftVersion = state.versionDriftTo;
@@ -2596,6 +2721,8 @@ export function createMockServer(
   const dispose = () => {
     if (disposed) return;
     disposed = true;
+    clearReconnectTimer();
+    modeListeners.clear();
     for (const timer of timers) clearTimeout(timer);
     timers.clear();
     for (const ws of [...sockets]) ws.close();

@@ -61,6 +61,18 @@ export function createFullAccounts(clock: Clock = createClock()): AccountList {
         updatedAt: clock.hoursAgo(4),
       },
       {
+        id: "acct-claude-team",
+        label: "Team Gateway",
+        provider: "claude",
+        kind: "env",
+        envKeys: ["ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN"],
+        rotation: true,
+        usageEnabled: false,
+        rest: [],
+        createdAt: clock.daysAgo(25),
+        updatedAt: clock.daysAgo(1),
+      },
+      {
         id: "acct-claude-capped",
         label: "Capped Gateway",
         provider: "claude",
@@ -124,23 +136,23 @@ export function createAccountEnvBlocks(): Map<string, string> {
   return new Map<string, string>([
     [
       "acct-claude-team",
-      "ANTHROPIC_BASE_URL=https://gateway.example.test/v1\nANTHROPIC_AUTH_TOKEN=sk-preview-redacted",
+      "ANTHROPIC_BASE_URL=https://gateway.example.test/v1\nANTHROPIC_AUTH_TOKEN=preview-placeholder-team",
     ],
     [
       "acct-claude-capped",
-      "ANTHROPIC_BASE_URL=https://gateway.example.test/v1\nANTHROPIC_AUTH_TOKEN=sk-preview-capped\nCLAUDE_CODE_MAX_CONTEXT_TOKENS=200000",
+      "ANTHROPIC_BASE_URL=https://gateway.example.test/v1\nANTHROPIC_AUTH_TOKEN=preview-placeholder-capped\nCLAUDE_CODE_MAX_CONTEXT_TOKENS=200000",
     ],
     [
       "acct-claude-env-override",
-      "ANTHROPIC_BASE_URL=https://gateway.example.test/v1\nANTHROPIC_AUTH_TOKEN=sk-preview-env\nCLAUDE_CODE_AUTO_COMPACT_WINDOW=400000",
+      "ANTHROPIC_BASE_URL=https://gateway.example.test/v1\nANTHROPIC_AUTH_TOKEN=preview-placeholder-env\nCLAUDE_CODE_AUTO_COMPACT_WINDOW=400000",
     ],
     [
       "acct-claude-stale-saved",
-      "ANTHROPIC_BASE_URL=https://gateway.example.test/v1\nANTHROPIC_AUTH_TOKEN=sk-preview-stale\nCLAUDE_CODE_AUTO_COMPACT_WINDOW=350000",
+      "ANTHROPIC_BASE_URL=https://gateway.example.test/v1\nANTHROPIC_AUTH_TOKEN=preview-placeholder-stale\nCLAUDE_CODE_AUTO_COMPACT_WINDOW=350000",
     ],
     [
       "acct-codex-main",
-      "OPENAI_BASE_URL=https://codex.example.test/v1\nOPENAI_API_KEY=sk-preview-codex",
+      "OPENAI_BASE_URL=https://codex.example.test/v1\nOPENAI_API_KEY=preview-placeholder-codex",
     ],
   ]);
 }

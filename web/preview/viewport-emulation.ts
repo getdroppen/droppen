@@ -401,17 +401,28 @@ function createChangeEvent(query: string, matches: boolean): MediaQueryListEvent
   return fallback as MediaQueryListEvent;
 }
 
+export interface MatchMediaHost {
+  matchMedia: (query: string) => MediaQueryList;
+}
+
 /**
  * Wrap `window.matchMedia` once so width-based queries (`useMediaQuery("(min-width: 768px)")`)
  * stay in sync with the active preview viewport while non-width queries
  * (`prefers-color-scheme`, `pointer`, `prefers-reduced-motion`) pass through untouched.
+ *
+ * Returns an uninstall callback that restores the original `matchMedia` implementation.
  */
-export function installViewportEmulation(): void {
-  if (installed || typeof window === "undefined" || typeof window.matchMedia !== "function") return;
+export function installViewportEmulation(
+  target: MatchMediaHost | undefined = typeof window !== "undefined" ? window : undefined,
+): () => void {
+  if (installed || !target || typeof target.matchMedia !== "function") {
+    return () => undefined;
+  }
   installed = true;
-  const nativeMatchMedia = window.matchMedia.bind(window);
+  const originalMatchMedia = target.matchMedia;
+  const nativeMatchMedia = originalMatchMedia.bind(target);
 
-  window.matchMedia = (query: string): MediaQueryList => {
+  target.matchMedia = (query: string): MediaQueryList => {
     const nativeMql = nativeMatchMedia(query);
     if (!WIDTH_KEYWORD_RE.test(query)) return nativeMql;
 
@@ -509,6 +520,14 @@ export function installViewportEmulation(): void {
     };
 
     return wrapper;
+  };
+
+  return () => {
+    if (!installed) return;
+    installed = false;
+    emulatedWidthPx = null;
+    activeMatchMediaEntries.clear();
+    target.matchMedia = originalMatchMedia;
   };
 }
 

@@ -34,8 +34,8 @@ Press **`Alt+P`** (or **`Option+P`** on macOS; matched by physical `KeyP`) or cl
 - **Queue msg**: appends a queued message to `resident.queuedMessages` for testing Steer and Cancel.
 - **Quota rotate**: triggers a recent `RotationNotice` and appends an entry to the shared limit log.
 - **Next write error**: arms a one-shot error (`403 limited_device`, `412 stale`, `503 machine_offline`, `500 internal_error`) on the next `POST`/`PUT`/`PATCH`/`DELETE` request.
-- **Connection**: toggles `Online` / `Offline` (`fromCopy: true`, `readOnly: true`, `503` writes) / `Reconn` live via the reactive `MachineInfo` store.
-- **Viewport**: toggles `Full` / `1440` / `390` framed preview in place without reloading, emulating width-based CSS `@media` breakpoints and `window.matchMedia` queries while keeping live state intact.
+- **Connection**: toggles `Online` / `Offline` (modeled on `web/src/lib/transport/offline.ts`: `fromCopy: true`, `canSend: false`, `sendBlockReason`, and `503 machine_offline` responses with `hint`) / `Reconn` (holds the mux socket disconnected for a configurable duration — default `3s` — so the reconnecting banner is visibly rendered before resuming).
+- **Viewport**: toggles `Full` / `1440` / `390` framed preview in place without reloading, emulating width-based CSS `@media` breakpoints and `window.matchMedia` queries while keeping live state intact. Note: floating popovers/dialogs can overflow the framed `390px` emulation box; for mobile screenshots, use a real `390×844` browser/Playwright viewport instead of the framed emulation.
 - **Desktop update state** (on desktop scenarios): switches `window.__droppenDesktop` between `ready`, `downloading`, `idle`, `translocated`, `package`, and `problem-signature`.
 - **Reset state / Copy link**: restores fresh scenario state or copies a shareable deep link.
 
@@ -67,7 +67,7 @@ Press **`Alt+P`** (or **`Option+P`** on macOS; matched by physical `KeyP`) or cl
 
 ## PR Screenshot Recipe
 
-Use `?chrome=0` so the floating preview bar is omitted, and capture desktop (`1440×1000`) and mobile (`390×844`) in both `light` and `dark` themes:
+Use `?chrome=0` so the floating preview bar is omitted, and capture desktop (`1440×1000`) and mobile (`390×844`) using real browser/Playwright viewports (do not rely on the framed `390` emulation for mobile screenshots) in both `light` and `dark` themes:
 
 ```sh
 # 1. Start the preview server
@@ -92,7 +92,7 @@ For UI PRs, capture identical scenario/route/theme/viewport pairs before and aft
 ### Mock transport & WebSocket / SSE protocol (`web/fixtures/mock-transport.ts`)
 - All REST routes run in memory via `createTypedRouter<paths>()` (any unintercepted `/api/*` HTTP request reaching Vite dev returns `404` JSON instead of HTML; unknown WebSocket URLs throw loudly until cloud gateway sockets are added in PR 3).
 - `POST /api/api-chats/{id}/message` (not in OpenAPI `schema.d.ts`) is handled explicitly in `transport.fetch` using typed `ApiChatStreamEvent` SSE frames matching `api-chat-view.tsx`.
-- `MockMuxSocket` negotiates `hello` with `compress: null` (raw deflate binary frames are not exercised in preview), does not enforce the server's `MAX_SUBSCRIPTIONS` (`limit`) fallback, and emits `draft` frames without `turn`/`v` fields.
+- `MockMuxSocket` negotiates `hello` with `compress: null` (raw deflate binary frames are not exercised in preview), does not enforce the server's `MAX_SUBSCRIPTIONS` (`limit`) fallback, and emits `draft` frames with monotonic `turn` and `v` counters matching `stream-draft.ts`.
 - Real consumer compatibility (`FeedHub` + `SessionFeedPool`, asserting zero `resync` fallbacks across live deltas, triggers, progress frames, and `fromCopy`) is verified by the contract tests in `web/test/preview-mock-transport.test.ts`.
 
 ### Storage isolation boundaries (`web/preview/storage-isolation.ts`)

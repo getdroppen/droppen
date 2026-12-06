@@ -1,10 +1,17 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { ApiError, errorText } from "../src/api/errors.js";
 import { FeedHub } from "../src/app/feed-hub.js";
 import { createSessionFeedPool } from "../src/features/sessions/session-feed-pool.js";
 import { isTerminalGoneFrame } from "../src/features/terminals/reconnect.js";
 import { createClock, FIXED_NOW_MS } from "../fixtures/datasets/common.js";
-import { createDefaultMockState, createMockServer } from "../fixtures/mock-transport.js";
+import {
+  createDefaultMockState,
+  createMockServer,
+  MAX_USAGE_STATS_DAYS,
+  OFFLINE_COPY_SEND_BLOCK_REASON,
+  OFFLINE_UNAVAILABLE_HINT,
+} from "../fixtures/mock-transport.js";
 import { getScenario } from "../fixtures/scenarios/index.js";
 
 function flushMicrotasks(): Promise<void> {
@@ -220,6 +227,7 @@ test("contract: real FeedHub and SessionFeedPool consume MockTransport frames en
   const clock = createClock(FIXED_NOW_MS);
   const mock = createMockServer(createDefaultMockState(clock), { replyDelayMs: 0 });
   const receivedFrames: Record<string, unknown>[] = [];
+  const rawServerFrames: Record<string, unknown>[] = [];
   const sentClientFrames: Record<string, unknown>[] = [];
   let opened = false;
   let sawResync = false;
@@ -237,6 +245,25 @@ test("contract: real FeedHub and SessionFeedPool consume MockTransport frames en
         }
         origSend(data);
       };
+      let handler: ((event: { data: unknown }) => void) | null = null;
+      Object.defineProperty(sock, "onmessage", {
+        configurable: true,
+        get: () => handler,
+        set: (fn: ((event: { data: unknown }) => void) | null) => {
+          handler = fn
+            ? (ev) => {
+                if (typeof ev.data === "string") {
+                  try {
+                    rawServerFrames.push(JSON.parse(ev.data) as Record<string, unknown>);
+                  } catch {
+                    // ignore
+                  }
+                }
+                fn(ev);
+              }
+            : null;
+        },
+      });
       return sock;
     },
     noteFailure: () => undefined,
@@ -338,12 +365,25 @@ test("contract: real FeedHub and SessionFeedPool consume MockTransport frames en
   );
 
   // 4. Draft frames delivered over FeedHub populate SessionFeedPool's DraftStore
+  // and include monotonic turn/v counters matching real stream-draft.ts frames
   mock.pushSessionDraft("claude", "sess-checkout-retry", [{ index: 0, kind: "thinking", thinkingTokens: 88 }]);
   await waitUntil(() => feed.drafts.get().tokens === 88, "SessionFeedPool draft frame");
   assert.equal(feed.drafts.get().tokens, 88);
 
   mock.pushSessionDraft("claude", "sess-checkout-retry", []);
   await waitUntil(() => feed.drafts.get().tokens === null, "SessionFeedPool draft clear");
+
+  mock.pushSessionDraft("claude", "sess-checkout-retry", [{ index: 0, kind: "thinking", thinkingTokens: 120 }]);
+  await waitUntil(() => feed.drafts.get().tokens === 120, "SessionFeedPool next-turn draft frame");
+
+  const draftFrames = rawServerFrames.filter((f) => f.type === "draft");
+  assert.equal(draftFrames.length, 3);
+  assert.equal(draftFrames[0]?.turn, 1);
+  assert.equal(draftFrames[0]?.v, 1);
+  assert.equal(draftFrames[1]?.turn, 1);
+  assert.equal(draftFrames[1]?.v, 2);
+  assert.equal(draftFrames[2]?.turn, 2);
+  assert.equal(draftFrames[2]?.v, 3);
 
   // 5. Live delta delivery must never fall back to resync (otherwise resync could mask delta schema drift)
   assert.deepEqual(
@@ -571,6 +611,12 @@ test("PR 2 OpenAPI routes: queues, tasks, subagents, accounts, ACP, schedules, s
     assert.equal(stats90.windowDays, 90);
     assert.equal(stats90.daily.length, 90);
 
+    const statsCapped = (await (
+      await mock.transport.fetch(new Request("http://preview.invalid/api/stats/usage?days=9999"))
+    ).json()) as { windowDays: number; daily: unknown[] };
+    assert.equal(statsCapped.windowDays, MAX_USAGE_STATS_DAYS);
+    assert.equal(statsCapped.daily.length, MAX_USAGE_STATS_DAYS);
+
     const homeList = await mock.transport.fetch(new Request("http://preview.invalid/api/fs/list?path=~"));
     assert.equal(homeList.status, 200);
 
@@ -607,14 +653,21 @@ test("PR 2 OpenAPI routes: queues, tasks, subagents, accounts, ACP, schedules, s
     assert.equal(nextOk.status, 200);
 
     mock.setConnectionMode("offline-copy");
-    assert.equal(mock.driver.info.get().readOnly, true);
+    assert.equal(mock.driver.info.get().readOnly, undefined);
     assert.equal(mock.driver.info.get().live, "copy");
+    assert.equal(mock.driver.info.get().state, "offline");
+    assert.equal(mock.transport.current, "offline");
     const offlineWrite = await mock.transport.fetch(
       new Request("http://preview.invalid/api/notify/test", { method: "POST" }),
     );
     assert.equal(offlineWrite.status, 503);
+    const offlineBody = (await offlineWrite.json()) as { error: string; message: string; hint: string };
+    assert.equal(offlineBody.error, "machine_offline");
+    assert.equal(offlineBody.hint, OFFLINE_UNAVAILABLE_HINT);
+    assert.equal(errorText(new ApiError(offlineBody)), OFFLINE_UNAVAILABLE_HINT);
     mock.setConnectionMode("online");
     assert.equal(mock.driver.info.get().live, "live");
+    assert.equal(mock.transport.current, "live");
   } finally {
     mock.dispose();
   }
@@ -750,4 +803,226 @@ test("contract: live triggers, progress frames, fromCopy, and version drift cons
     "PR 2 triggers and WS frames must never fall back to resync",
   );
   assert.equal(sawResync, false, "SessionFeedPool must never enter isResyncing");
+});
+
+test("contract: offline-copy models offline.ts without readOnly, delivers sendBlockReason with zero resync, and returns 503 hint", async (t) => {
+  const clock = createClock(FIXED_NOW_MS);
+  const mock = createMockServer(getScenario("error-offline").createState(clock), { replyDelayMs: 0 });
+  const sentClientFrames: Record<string, unknown>[] = [];
+  let sawResync = false;
+
+  const hub = new FeedHub({
+    socketUrl: (path) => mock.transport.socketUrl(path),
+    openSocket: (url) => {
+      const sock = mock.transport.openSocket(url);
+      const origSend = sock.send.bind(sock);
+      sock.send = (data: string) => {
+        try {
+          sentClientFrames.push(JSON.parse(data) as Record<string, unknown>);
+        } catch {
+          // ignore
+        }
+        origSend(data);
+      };
+      return sock;
+    },
+    noteFailure: () => undefined,
+    inflate: null,
+    compress: () => false,
+    random: () => 0,
+  });
+
+  const pool = createSessionFeedPool(
+    {
+      openFeed: (target) => hub.open(target),
+      socketUrl: async () => {
+        throw new Error("should stay multiplexed on FeedHub");
+      },
+      openSocket: () => {
+        throw new Error("should stay multiplexed on FeedHub");
+      },
+      noteFailure: () => undefined,
+      fetchHistory: async () => ({ status: 500 }),
+      fetchState: async () => null,
+    },
+    { cached: 8, idleSockets: 2, idleMs: 60_000 },
+  );
+
+  const cleanups: Array<() => void> = [];
+  t.after(() => {
+    for (const fn of cleanups) fn();
+    for (const feed of pool.held()) feed.stop();
+    hub.shutdown();
+    mock.dispose();
+  });
+
+  // MachineInfo must never set `readOnly: true` (that flag means local gateway viewing another device)
+  assert.equal(mock.driver.info.get().readOnly, undefined);
+  assert.equal(mock.driver.info.get().state, "offline");
+  assert.equal(mock.driver.info.get().live, "copy");
+  assert.equal(mock.transport.current, "offline");
+
+  hub.start({
+    onFrame: () => undefined,
+    onOpen: () => undefined,
+    onClose: () => undefined,
+  });
+
+  const feed = pool.feed("claude", "sess-offline-copy");
+  cleanups.push(
+    feed.subscribe(() => {
+      if (feed.getView().isResyncing) sawResync = true;
+    }),
+  );
+  cleanups.push(pool.acquire(feed, { current: true }));
+
+  await waitUntil(() => feed.getView().data !== null, "offline-copy initial snapshot");
+  const snapData = feed.getView().data!;
+  assert.equal(snapData.fromCopy, true);
+  assert.equal(snapData.canSend, false);
+  assert.equal(snapData.sendBlockReason, OFFLINE_COPY_SEND_BLOCK_REASON);
+  assert.equal(snapData.cliChoice, null);
+  assert.equal(snapData.account, null);
+  assert.equal(snapData.summary.activity, "idle");
+
+  // Also test live online -> offline-copy state transition on an active session
+  const activeFeed = pool.feed("claude", "sess-cli-error");
+  cleanups.push(
+    activeFeed.subscribe(() => {
+      if (activeFeed.getView().isResyncing) sawResync = true;
+    }),
+  );
+  cleanups.push(pool.acquire(activeFeed, { current: false }));
+  await waitUntil(() => activeFeed.getView().data !== null, "sess-cli-error snapshot in offline-copy");
+  assert.equal(activeFeed.getView().data?.fromCopy, true);
+  assert.equal(activeFeed.getView().data?.canSend, false);
+  assert.equal(activeFeed.getView().data?.sendBlockReason, OFFLINE_COPY_SEND_BLOCK_REASON);
+
+  // Toggle back to online, then back to offline-copy via live state frames
+  const modeChanges: string[] = [];
+  cleanups.push(mock.transport.onMode((m) => modeChanges.push(m)));
+  mock.setConnectionMode("online");
+  await waitUntil(() => activeFeed.getView().data?.canSend === true, "sess-cli-error restored online");
+  assert.equal(mock.transport.current, "live");
+
+  mock.setConnectionMode("offline-copy");
+  await waitUntil(
+    () =>
+      activeFeed.getView().data?.fromCopy === true &&
+      activeFeed.getView().data?.canSend === false &&
+      activeFeed.getView().data?.sendBlockReason === OFFLINE_COPY_SEND_BLOCK_REASON,
+    "sess-cli-error live offline-copy state frame",
+  );
+  assert.deepEqual(modeChanges, ["live", "offline"]);
+
+  // Writes while offline return 503 with matching error/message/hint
+  const writeRes = await mock.transport.fetch(
+    new Request("http://preview.invalid/api/sessions/claude/sess-offline-copy/message", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ text: "blocked offline" }),
+    }),
+  );
+  assert.equal(writeRes.status, 503);
+  const body = (await writeRes.json()) as { error: string; message: string; hint: string };
+  assert.equal(body.error, "machine_offline");
+  assert.equal(body.hint, OFFLINE_UNAVAILABLE_HINT);
+  assert.equal(errorText(new ApiError(body)), OFFLINE_UNAVAILABLE_HINT);
+
+  // Zero resyncs across offline snapshot + live online/offline state frames
+  assert.deepEqual(
+    sentClientFrames.filter((f) => f.type === "resync"),
+    [],
+    "offline-copy snapshot and state frames must never trigger resync",
+  );
+  assert.equal(sawResync, false, "SessionFeedPool must never enter isResyncing during offline transitions");
+});
+
+test("contract: Reconn holds sockets disconnected for reconnectHoldMs so reconnecting state is observable, then resumes with zero resync", async (t) => {
+  const clock = createClock(FIXED_NOW_MS);
+  const mock = createMockServer(createDefaultMockState(clock), {
+    replyDelayMs: 0,
+    reconnectHoldMs: 140,
+  });
+  const sentClientFrames: Record<string, unknown>[] = [];
+  let sawResync = false;
+
+  const hub = new FeedHub({
+    socketUrl: (path) => mock.transport.socketUrl(path),
+    openSocket: (url) => {
+      const sock = mock.transport.openSocket(url);
+      const origSend = sock.send.bind(sock);
+      sock.send = (data: string) => {
+        try {
+          sentClientFrames.push(JSON.parse(data) as Record<string, unknown>);
+        } catch {
+          // ignore
+        }
+        origSend(data);
+      };
+      return sock;
+    },
+    noteFailure: () => undefined,
+    inflate: null,
+    compress: () => false,
+    random: () => 0,
+  });
+
+  const pool = createSessionFeedPool(
+    {
+      openFeed: (target) => hub.open(target),
+      socketUrl: async () => {
+        throw new Error("should stay multiplexed on FeedHub");
+      },
+      openSocket: () => {
+        throw new Error("should stay multiplexed on FeedHub");
+      },
+      noteFailure: () => undefined,
+      fetchHistory: async () => ({ status: 500 }),
+      fetchState: async () => null,
+    },
+    { cached: 8, idleSockets: 2, idleMs: 60_000 },
+  );
+
+  const cleanups: Array<() => void> = [];
+  t.after(() => {
+    for (const fn of cleanups) fn();
+    for (const feed of pool.held()) feed.stop();
+    hub.shutdown();
+    mock.dispose();
+  });
+
+  hub.start({
+    onFrame: () => undefined,
+    onOpen: () => undefined,
+    onClose: () => undefined,
+  });
+
+  const feed = pool.feed("claude", "sess-checkout-retry");
+  cleanups.push(
+    feed.subscribe(() => {
+      if (feed.getView().isResyncing) sawResync = true;
+    }),
+  );
+  cleanups.push(pool.acquire(feed, { current: true }));
+  await waitUntil(() => feed.getView().connection === "live" && feed.getView().data !== null, "initial live feed");
+
+  mock.setConnectionMode("reconnecting");
+  await waitUntil(() => feed.getView().connection === "reconnecting", "feed enters reconnecting");
+  assert.equal(mock.driver.info.get().live, "connecting");
+
+  // Still visibly reconnecting midway through the hold window (not instantaneously reconnected)
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  assert.equal(feed.getView().connection, "reconnecting");
+  assert.equal(mock.getConnectionMode(), "reconnecting");
+
+  // Once reconnectHoldMs elapses, FeedHub resumes cleanly with zero resync
+  await waitUntil(() => feed.getView().connection === "live" && mock.getConnectionMode() === "online", "feed resumes live");
+  assert.equal(mock.driver.info.get().live, "live");
+  assert.deepEqual(
+    sentClientFrames.filter((f) => f.type === "resync"),
+    [],
+    "reconnect hold recovery must resume without resync",
+  );
+  assert.equal(sawResync, false);
 });

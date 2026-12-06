@@ -136,6 +136,14 @@ function PreviewApp({ initialConfig, storage }: PreviewAppProps) {
   }, [viewport]);
 
   useEffect(() => {
+    const server = activeServer;
+    if (!server) return;
+    return server.driver.info.subscribe(() => {
+      setConnectionMode(server.getConnectionMode());
+    });
+  }, [mountKey]);
+
+  useEffect(() => {
     return router.subscribe("onResolved", () => {
       setCurrentRoute(`${window.location.pathname}${window.location.search}`);
     });
