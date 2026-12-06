@@ -28,7 +28,7 @@ const { MachineProvider } = await import("../src/lib/machines/context.js");
 const { LOCAL } = await import("../src/lib/machines/key.js");
 const registry = await import("../src/lib/machines/registry.js");
 const { constantStore } = await import("../src/lib/machines/store.js");
-const { AccountsSection } = await import("../src/features/settings/accounts-section.js");
+const { AccountsSection, COMPACT_SAVED_SUMMARY_MS } = await import("../src/features/settings/accounts-section.js");
 const accounts = await import("../src/features/accounts/use-accounts.js");
 const { zhCN } = await import("../src/i18n/zh-CN.js");
 const { zhTW } = await import("../src/i18n/zh-TW.js");
@@ -466,10 +466,87 @@ test("collapsing right after typing or blurring never swallows the click and sur
   assert.match(compactStatus(PLAIN), /saved: new sessions use it at once/);
   assert.deepEqual(patches(sent), [[`/api/accounts/${PLAIN}`, { autoCompactWindow: 600_000 }]]);
 
-  // Reopening still shows the saved value and note.
+  // Reopening shows the saved value without replaying the stale saved note.
   await expandCompact(PLAIN);
   assert.equal(input(PLAIN)?.value, "600k");
-  assert.match(live(PLAIN), /saved: new sessions use it at once/);
+  assert.equal(live(PLAIN), "|", "reopening clears the stale saved note");
+});
+
+test("Escape during an in-flight save does not reset the mutation or drop saving/error feedback", async (t) => {
+  const sent: Sent[] = [];
+  let open!: () => void;
+  const gate = new Promise<void>((resolve) => (open = resolve));
+  const { root } = await mount("claude", sent, true, gate);
+  t.after(() => root.unmount());
+  await expandCompact(PLAIN);
+
+  await type(PLAIN, "500k");
+  await until("save in flight", () => patches(sent).length === 1);
+  assert.equal(input(PLAIN)?.readOnly, true);
+  assert.equal(input(PLAIN)?.getAttribute("aria-busy"), "true");
+
+  // Pressing Escape while saving must leave the mutation attached and keep the box read-only.
+  propsOf(input(PLAIN)).onKeyDown!({ key: "Escape", nativeEvent: { isComposing: false }, keyCode: 27, preventDefault() {} });
+  await flush();
+  assert.equal(input(PLAIN)?.readOnly, true, "still readOnly while save is in flight");
+  assert.equal(input(PLAIN)?.getAttribute("aria-busy"), "true");
+  assert.equal(input(PLAIN)?.value, "500k");
+
+  // Trying to edit or submit again while in flight sends nothing more.
+  propsOf(input(PLAIN)).onChange!({ target: { value: "600k" } });
+  propsOf(input(PLAIN)).onKeyDown!({ key: "Enter", nativeEvent: { isComposing: false }, keyCode: 13, preventDefault() {} });
+  await flush();
+  assert.equal(patches(sent).length, 1, "no duplicate save launched");
+
+  // Collapsing still displays saving…, and when the old-device refusal arrives, save failed appears.
+  propsOf(compactToggle(PLAIN) as never).onClick!({});
+  await until("collapsed while saving", () => !input(PLAIN));
+  assert.match(compactToggle(PLAIN)?.textContent ?? "", /saving…/);
+  open();
+  await until("save failed surfaced after in-flight refusal", () => /save failed/.test(compactToggle(PLAIN)?.textContent ?? ""));
+  assert.ok(compactToggle(PLAIN)?.querySelector('[data-signal="failed"]'));
+  assert.match(compactStatus(PLAIN), /Droppen on this device is too old for this setting; update it first/);
+});
+
+test("collapsed saved badge clears after a short delay while expanded saved note persists", async (t) => {
+  const sent: Sent[] = [];
+  const { root } = await mount("claude", sent);
+  t.after(() => {
+    t.mock.timers.reset();
+    root.unmount();
+  });
+  await expandCompact(PLAIN);
+  await type(PLAIN, "600k");
+  await until("expanded saved note", () => /saved: new sessions use it at once/.test(live(PLAIN)));
+
+  const drain = async () => {
+    for (let i = 0; i < 4; i++) {
+      t.mock.timers.tick(0);
+      await new Promise((r) => setImmediate(r));
+    }
+  };
+
+  // While expanded, the saved note does not auto-clear.
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  t.mock.timers.tick(COMPACT_SAVED_SUMMARY_MS + 1_000);
+  await drain();
+  assert.match(live(PLAIN), /saved: new sessions use it at once/, "expanded saved note persists");
+
+  // Collapsing shows the brief saved badge on the summary, then clears it after the delay.
+  propsOf(compactToggle(PLAIN) as never).onClick!({});
+  await drain();
+  assert.equal(input(PLAIN), undefined);
+  assert.match(compactToggle(PLAIN)?.textContent ?? "", /saved/);
+  assert.ok(compactToggle(PLAIN)?.querySelector('[data-signal="ok"]'));
+
+  t.mock.timers.tick(COMPACT_SAVED_SUMMARY_MS - 100);
+  await drain();
+  assert.match(compactToggle(PLAIN)?.textContent ?? "", /saved/, "still visible right before the delay expires");
+
+  t.mock.timers.tick(200);
+  await drain();
+  assert.doesNotMatch(compactToggle(PLAIN)?.textContent ?? "", /saved/, "cleared after the short delay");
+  assert.equal(compactStatus(PLAIN), "");
 });
 
 test("an old-device save refusal survives collapsing on blur+click and persists the draft on reopen", async (t) => {

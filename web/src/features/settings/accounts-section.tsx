@@ -10,7 +10,7 @@ import {
   TrashIcon,
   WarningIcon,
 } from "@phosphor-icons/react";
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import type { components } from "@/api/schema";
 import { Badge } from "@/components/ui/badge";
@@ -110,6 +110,9 @@ function AccountLabel({ account }: { account: Account }) {
   );
 }
 
+/** How long the collapsed auto-compact summary shows `saved` before clearing. */
+export const COMPACT_SAVED_SUMMARY_MS = 4_000;
+
 function useCompactWindowEditor(account: Account) {
   const machine = useMachine();
   const api = useApi();
@@ -176,6 +179,8 @@ function useCompactWindowEditor(account: Account) {
         : t("saved: new sessions use it at once; a running session restarts with its next message to use it, one with background tasks once they finish")
       : null;
 
+  const clearSaved = useCallback(() => setSavedNow(null), []);
+
   return {
     saved,
     locked,
@@ -189,14 +194,17 @@ function useCompactWindowEditor(account: Account) {
     isPending: save.isPending,
     error: save.isError ? save.error.message : null,
     onDraftChange: (value: string) => {
+      if (save.isPending) return;
       setDraft(value);
       setSavedNow(null);
       save.reset();
     },
     onRevert: () => {
+      if (save.isPending) return;
       setDraft(null);
       save.reset();
     },
+    clearSaved,
     commit,
     clearOverridden: () => {
       if (!save.isPending) save.mutate(null);
@@ -485,6 +493,15 @@ export function AccountRow({
   const compactPanelId = `compact-panel-${account.id}`;
   const confirmId = `delete-confirm-${account.id}`;
 
+  // Briefly surface `saved` on the collapsed summary, then clear it so it does
+  // not linger until refresh; while expanded, the saved note stays visible
+  // until the next edit (matching the original always-expanded behavior).
+  useEffect(() => {
+    if (compactOpen || compactEditor.savedNow === null) return;
+    const timer = setTimeout(() => compactEditor.clearSaved(), COMPACT_SAVED_SUMMARY_MS);
+    return () => clearTimeout(timer);
+  }, [compactOpen, compactEditor.savedNow, compactEditor.clearSaved]);
+
   // Clears one rest by its scope; the reply is the whole list, rests and all.
   const clearRest = useMutation({
     mutationFn: async (scope: string) => {
@@ -617,7 +634,10 @@ export function AccountRow({
                       open={compactOpen}
                       controlsId={compactPanelId}
                       editor={compactEditor}
-                      onToggle={() => setCompactOpen((v) => !v)}
+                      onToggle={() => {
+                        if (!compactOpen) compactEditor.clearSaved();
+                        setCompactOpen((v) => !v);
+                      }}
                     />
                     {!compactOpen && (
                       <span data-compact-status="" role="status" className="sr-only">

@@ -219,7 +219,7 @@ const QUOTA: Quota = {
   codex: null,
 };
 
-function accountsDevice(state: AccountList, oldServer: boolean): Transport {
+function accountsDevice(state: AccountList, serverMode: string | null): Transport {
   const answers: Record<string, unknown> = {
     "/api/accounts/limit-events": LIMIT_EVENTS,
     "/api/stats/quota": QUOTA,
@@ -266,7 +266,8 @@ function accountsDevice(state: AccountList, oldServer: boolean): Transport {
         const body = (await request.json()) as { autoCompactWindow?: number | null; rotation?: boolean; label?: string };
         const index = state.accounts.findIndex((a) => a.id === path.slice("/api/accounts/".length));
         if (index < 0) return Response.json({ error: "account not found" }, { status: 404 });
-        if (oldServer && "autoCompactWindow" in body) return Response.json(state.accounts[index]);
+        if (serverMode === "hang" && "autoCompactWindow" in body) return new Promise(() => undefined);
+        if (serverMode === "old" && "autoCompactWindow" in body) return Response.json(state.accounts[index]);
         const current = { ...(state.accounts[index] as Record<string, unknown>) };
         if ("autoCompactWindow" in body) {
           if (body.autoCompactWindow == null) delete current.autoCompactWindow;
@@ -292,7 +293,7 @@ export async function mountAccounts(query: URLSearchParams): Promise<void> {
   const defaultMode = query.get("default") ?? "auto";
   const state = initialAccounts(defaultMode);
   setShell("local", LOCAL);
-  openMachine(LOCAL, accountsDevice(state, query.get("server") === "old"), {
+  openMachine(LOCAL, accountsDevice(state, query.get("server")), {
     info: constantStore({ key: LOCAL, name: "studio", state: "online" as const, since: 0, canManage: true, live: "live" as const }),
     ensureLive: () => undefined,
     hold: () => () => undefined,
