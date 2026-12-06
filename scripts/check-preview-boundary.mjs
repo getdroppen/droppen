@@ -390,19 +390,67 @@ export function validatePreviewWranglerConfig(rawJsonc) {
   return problems;
 }
 
+const ALLOWED_DIST_ROOT_FILES = new Set(["index.html", "_headers", "robots.txt", "favicon.svg"]);
+const ALLOWED_DIST_ROOT_DIRS = new Set(["assets"]);
+const ALLOWED_DIST_ASSET_EXTENSIONS = new Set([
+  ".js",
+  ".mjs",
+  ".css",
+  ".woff2",
+  ".svg",
+  ".png",
+  ".webp",
+  ".jpg",
+  ".jpeg",
+  ".gif",
+  ".ico",
+]);
+
 const FORBIDDEN_DIST_NAMES = new Set([
   "sw.js",
   "manifest.webmanifest",
   ".well-known",
+  ".assetsignore",
+  "_redirects",
+  "_routes.json",
+  "_worker.js",
+  "tour",
+  "splash",
+  "og.png",
   "wrangler.toml",
   "wrangler.json",
   "wrangler.jsonc",
 ]);
 
 /**
- * Validate a built `web/dist-preview` directory before publishing it to a
- * public static host: no symlinks, no service worker, no hub meta, locked-down
- * CSP (`connect-src 'self'`), and `noindex` headers + `robots.txt`.
+ * Parse HTML tag attributes into a lowercase-keyed map. Only exact attribute
+ * names are recorded (so `data-src="x"` maps to `"data-src"`, never `"src"`).
+ */
+export function parseHtmlAttributes(rawAttrs) {
+  const attrs = new Map();
+  const token = /(?:^|[\s/])([a-zA-Z_:][a-zA-Z0-9_.:-]*)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g;
+  for (const m of rawAttrs.matchAll(token)) {
+    const name = m[1].toLowerCase();
+    const value = m[2] ?? m[3] ?? m[4] ?? "";
+    if (!attrs.has(name)) attrs.set(name, value);
+  }
+  return attrs;
+}
+
+/**
+ * Validate a built `web/dist-preview` directory against a strict allowlist:
+ * - Only `index.html`, `_headers`, `robots.txt`, `favicon.svg`, and `assets/`
+ *   are permitted at the root (blocking `_redirects`, `_routes.json`,
+ *   `_worker.js`, `.assetsignore`, dotfiles, `sw.js`, `manifest.webmanifest`,
+ *   `tour/`, `splash/`, `og.png`, and any unexpected files/directories).
+ * - Inside `assets/`, only known static asset extensions are permitted;
+ *   symlinks, dotfiles (`.*`), underscore control files (`_*`), and forbidden
+ *   filenames are rejected anywhere in the tree.
+ * - `index.html` attributes are parsed properly: every `<script>` must carry a
+ *   true local `src` attribute (`/assets/...` or `./assets/...`) with an empty
+ *   body (rejecting `<script data-src=...>` and inline/external scripts), no
+ *   `<meta http-equiv="refresh">`, no hub meta, no `<base>`/`<iframe>`, and a
+ *   `noindex, nofollow` robots meta tag.
  */
 export function validatePreviewDist(distDir) {
   const problems = [];
@@ -410,43 +458,120 @@ export function validatePreviewDist(distDir) {
     return [`preview dist directory does not exist: ${distDir}`];
   }
 
-  const walk = (dir) => {
+  const walkAssets = (dir) => {
     for (const entry of readdirSync(dir)) {
       const full = join(dir, entry);
-      const rel = relative(distDir, full);
+      const rel = relative(distDir, full).replaceAll("\\", "/");
       const st = lstatSync(full);
       if (st.isSymbolicLink()) {
         problems.push(`${rel}: symlinks are forbidden in preview dist`);
         continue;
       }
-      if (FORBIDDEN_DIST_NAMES.has(entry)) {
+      if (FORBIDDEN_DIST_NAMES.has(entry.toLowerCase())) {
         problems.push(`${rel}: forbidden file or directory in preview dist`);
+        continue;
+      }
+      if (entry.startsWith(".")) {
+        problems.push(`${rel}: dotfiles are forbidden in preview dist`);
+        continue;
+      }
+      if (entry.startsWith("_")) {
+        problems.push(`${rel}: underscore control files are forbidden under assets/`);
+        continue;
       }
       if (st.isDirectory()) {
-        walk(full);
+        walkAssets(full);
       } else if (!st.isFile()) {
         problems.push(`${rel}: non-regular file is forbidden in preview dist`);
+      } else {
+        const dot = entry.lastIndexOf(".");
+        const ext = dot >= 0 ? entry.slice(dot).toLowerCase() : "";
+        if (!ALLOWED_DIST_ASSET_EXTENSIONS.has(ext)) {
+          problems.push(`${rel}: disallowed asset file extension "${ext || "(none)"}" in preview dist`);
+        }
       }
     }
   };
-  walk(distDir);
+
+  for (const entry of readdirSync(distDir)) {
+    const full = join(distDir, entry);
+    const st = lstatSync(full);
+    if (st.isSymbolicLink()) {
+      problems.push(`${entry}: symlinks are forbidden in preview dist`);
+      continue;
+    }
+    if (FORBIDDEN_DIST_NAMES.has(entry.toLowerCase())) {
+      problems.push(`${entry}: forbidden file or directory in preview dist`);
+      continue;
+    }
+    if (entry.startsWith(".")) {
+      problems.push(`${entry}: dotfiles are forbidden in preview dist`);
+      continue;
+    }
+    if (st.isDirectory()) {
+      if (!ALLOWED_DIST_ROOT_DIRS.has(entry)) {
+        problems.push(`${entry}: disallowed top-level directory in preview dist (only assets/ is allowed)`);
+        continue;
+      }
+      walkAssets(full);
+    } else if (st.isFile()) {
+      if (!ALLOWED_DIST_ROOT_FILES.has(entry)) {
+        problems.push(`${entry}: disallowed top-level file in preview dist`);
+      }
+    } else {
+      problems.push(`${entry}: non-regular file is forbidden in preview dist`);
+    }
+  }
 
   const indexPath = join(distDir, "index.html");
   if (!existsSync(indexPath)) {
     problems.push("missing index.html");
   } else {
     const html = readFileSync(indexPath, "utf8");
-    if (/name\s*=\s*["'](?:droppen-hub|rh-hub)["']/i.test(html)) {
-      problems.push("index.html must not contain a droppen-hub or rh-hub meta tag");
+    const htmlNoComments = html.replace(/<!--[\s\S]*?-->/g, "");
+
+    let hasNoindexMeta = false;
+    for (const match of htmlNoComments.matchAll(/<meta\b([^>]*)>/gi)) {
+      const attrs = parseHtmlAttributes(match[1] ?? "");
+      const name = (attrs.get("name") ?? "").trim().toLowerCase();
+      const httpEquiv = (attrs.get("http-equiv") ?? "").trim().toLowerCase();
+      const content = (attrs.get("content") ?? "").trim().toLowerCase();
+      if (name === "droppen-hub" || name === "rh-hub") {
+        problems.push("index.html must not contain a droppen-hub or rh-hub meta tag");
+      }
+      if (httpEquiv === "refresh") {
+        problems.push('index.html must not contain <meta http-equiv="refresh">');
+      }
+      if (name === "robots" && /^noindex\s*,\s*nofollow$/.test(content)) {
+        hasNoindexMeta = true;
+      }
     }
-    if (!/<meta\s+name=["']robots["']\s+content=["']noindex,\s*nofollow["']/i.test(html)) {
+    if (!hasNoindexMeta) {
       problems.push('index.html must include <meta name="robots" content="noindex, nofollow" />');
     }
-    for (const match of html.matchAll(/<script\b([^>]*)>/gi)) {
-      const attrs = match[1] ?? "";
-      if (!/\bsrc\s*=/i.test(attrs)) {
-        problems.push("index.html must not contain inline <script> tags (violates script-src 'self')");
+
+    if (/<(?:base|iframe)\b/i.test(htmlNoComments)) {
+      problems.push("index.html must not contain <base> or <iframe> tags");
+    }
+
+    let scriptPairCount = 0;
+    for (const match of htmlNoComments.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script\s*>/gi)) {
+      scriptPairCount += 1;
+      const attrs = parseHtmlAttributes(match[1] ?? "");
+      const body = (match[2] ?? "").trim();
+      const src = attrs.get("src")?.trim() ?? "";
+      if (!attrs.has("src") || !src) {
+        problems.push("index.html must not contain inline <script> tags without a src attribute");
+      } else if (!/^(?:\.?\/)?assets\/[a-zA-Z0-9._/-]+$/.test(src) || src.includes("..")) {
+        problems.push(`index.html <script> src must be a local assets/ path (got "${src}")`);
       }
+      if (body.length > 0) {
+        problems.push("index.html <script> tags must not contain inline body content");
+      }
+    }
+    const openScriptCount = [...htmlNoComments.matchAll(/<script\b[^>]*>/gi)].length;
+    if (openScriptCount !== scriptPairCount) {
+      problems.push("index.html contains an unclosed or malformed <script> tag");
     }
   }
 

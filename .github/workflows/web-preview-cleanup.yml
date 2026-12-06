@@ -1,0 +1,506 @@
+name: web-preview-cleanup
+
+# Clean up per-PR Cloudflare Worker previews when a pull request closes, and
+# run a daily (or manual) sweep for any previews left behind by closed PRs
+# (including stacked PRs targeting non-default branches or transient failures).
+#
+# Security boundaries:
+# - `pull_request_target: [closed]` executes the trusted base-branch workflow
+#   without checking out PR code, running `pnpm install`, or invoking repo
+#   scripts. It is gated to PRs targeting the default branch (`main`) so the
+#   `web-preview` environment's `main`-only branch rule always holds.
+# - Intentionally has NO `paths:` filter so closing a PR always removes its
+#   preview even if the final diff no longer touches `web/**`.
+# - Uses the locked default-branch Wrangler package-lock with
+#   `npm ci --ignore-scripts`, retries transient delete errors, treats only
+#   Cloudflare code 10025 (PREVIEW_NOT_FOUND_ERR_CODE) as already absent, marks
+#   matching GitHub `web-preview` deployments inactive, and updates PR comments.
+on:
+  pull_request_target:
+    types: [closed]
+  schedule:
+    - cron: "17 4 * * *"
+  workflow_dispatch:
+    inputs:
+      include_open:
+        description: "Also delete previews for currently open PRs (use before disabling WEB_PREVIEW_DEPLOY)"
+        type: boolean
+        required: false
+        default: false
+
+permissions: {}
+
+concurrency:
+  group: web-preview-cleanup-${{ github.event.pull_request.number || 'sweep' }}
+  cancel-in-progress: false
+
+jobs:
+  preview-cleanup:
+    if: >-
+      github.event_name == 'pull_request_target' &&
+      github.event.action == 'closed' &&
+      vars.WEB_PREVIEW_DEPLOY == 'true' &&
+      github.event.pull_request.base.ref == github.event.repository.default_branch &&
+      github.event.pull_request.head.repo != null &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.pull_request.user.login != 'dependabot[bot]'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: web-preview
+    permissions:
+      contents: read
+      pull-requests: write
+      deployments: write
+    steps:
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "22"
+          package-manager-cache: false
+      - name: Install locked Wrangler CLI and write trusted config
+        id: setup
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TRUSTED_SHA: ${{ github.sha }}
+          RAW_WORKER_NAME: ${{ vars.WEB_PREVIEW_WORKER_NAME }}
+          PREVIEW_WORK_DIR: ${{ runner.temp }}/preview
+          WRANGLER_DIR: ${{ runner.temp }}/wrangler-cli
+          npm_config_userconfig: /dev/null
+          NPM_CONFIG_UPDATE_NOTIFIER: "false"
+          NPM_CONFIG_FUND: "false"
+          NPM_CONFIG_AUDIT: "false"
+        run: |
+          set -euo pipefail
+          worker_name="${RAW_WORKER_NAME:-droppen-preview}"
+          case "$worker_name" in
+            droppen-my|droppen-www)
+              echo "::error::Refusing to target production Worker: ${worker_name}"
+              exit 1
+              ;;
+          esac
+          if ! printf '%s' "$worker_name" | grep -Eq '^[a-z0-9][a-z0-9-]{0,62}$'; then
+            echo "::error::Invalid WEB_PREVIEW_WORKER_NAME: ${worker_name}"
+            exit 1
+          fi
+          case "$worker_name" in
+            *preview*) ;;
+            *)
+              echo "::error::WEB_PREVIEW_WORKER_NAME must contain 'preview' (got ${worker_name})"
+              exit 1
+              ;;
+          esac
+          echo "worker_name=${worker_name}" >> "$GITHUB_OUTPUT"
+
+          mkdir -p "$PREVIEW_WORK_DIR/dist-preview" "$WRANGLER_DIR"
+          WORKER_NAME="$worker_name" PREVIEW_WORK_DIR="$PREVIEW_WORK_DIR" node <<'NODE'
+          const fs = require("node:fs");
+          const path = require("node:path");
+          const workerName = process.env.WORKER_NAME;
+          const config = {
+            name: workerName,
+            compatibility_date: "2026-10-01",
+            workers_dev: true,
+            preview_urls: true,
+            assets: {
+              directory: "./dist-preview",
+              not_found_handling: "single-page-application",
+            },
+            previews: {},
+          };
+          fs.writeFileSync(
+            path.join(process.env.PREVIEW_WORK_DIR, "wrangler.preview.jsonc"),
+            `${JSON.stringify(config, null, 2)}\n`,
+          );
+          NODE
+
+          gh api -H "Accept: application/vnd.github.raw+json" \
+            "repos/${GH_REPO}/contents/.github/preview-wrangler/package.json?ref=${TRUSTED_SHA}" \
+            > "${WRANGLER_DIR}/package.json"
+          gh api -H "Accept: application/vnd.github.raw+json" \
+            "repos/${GH_REPO}/contents/.github/preview-wrangler/package-lock.json?ref=${TRUSTED_SHA}" \
+            > "${WRANGLER_DIR}/package-lock.json"
+
+          WRANGLER_DIR="$WRANGLER_DIR" node <<'NODE'
+          const fs = require("node:fs");
+          const path = require("node:path");
+          const dir = process.env.WRANGLER_DIR;
+          const pkg = JSON.parse(fs.readFileSync(path.join(dir, "package.json"), "utf8"));
+          const deps = pkg.dependencies ?? {};
+          if (Object.keys(deps).length !== 1 || deps.wrangler !== "4.152.0") {
+            throw new Error("preview-wrangler package.json must pin only wrangler@4.152.0");
+          }
+          if (pkg.scripts && Object.keys(pkg.scripts).length > 0) {
+            throw new Error("preview-wrangler package.json must not define scripts");
+          }
+          const lock = JSON.parse(fs.readFileSync(path.join(dir, "package-lock.json"), "utf8"));
+          if (lock.lockfileVersion !== 3 || lock.packages?.["node_modules/wrangler"]?.version !== "4.152.0") {
+            throw new Error("preview-wrangler package-lock.json must lock wrangler@4.152.0");
+          }
+          for (const [key, entry] of Object.entries(lock.packages ?? {})) {
+            if (key && !entry.integrity) {
+              throw new Error(`Missing integrity hash in package-lock.json for ${key}`);
+            }
+          }
+          NODE
+
+          npm --prefix "$WRANGLER_DIR" ci --ignore-scripts --no-audit --no-fund
+      - name: Delete PR preview from Cloudflare Workers (with retries)
+        working-directory: ${{ runner.temp }}/preview
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_PREVIEW_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID || secrets.CLOUDFLARE_ACCOUNT_ID }}
+          WORKER_NAME: ${{ steps.setup.outputs.worker_name }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          WRANGLER_BIN: ${{ runner.temp }}/wrangler-cli/node_modules/.bin/wrangler
+          WRANGLER_SEND_METRICS: "false"
+        run: |
+          set -euo pipefail
+          if [ -z "${CLOUDFLARE_API_TOKEN:-}" ] || [ -z "${CLOUDFLARE_ACCOUNT_ID:-}" ]; then
+            echo "::error::Missing Cloudflare preview credentials in environment web-preview"
+            exit 1
+          fi
+          case "$PR_NUMBER" in
+            ''|*[!0-9]*) echo "::error::Invalid PR_NUMBER"; exit 1 ;;
+          esac
+
+          deleted=0
+          for attempt in 1 2 3; do
+            log_file="$RUNNER_TEMP/wrangler-preview-delete-${attempt}.log"
+            set +e
+            "$WRANGLER_BIN" preview delete \
+              -c "$RUNNER_TEMP/preview/wrangler.preview.jsonc" \
+              --name "pr-${PR_NUMBER}" \
+              --worker-name "${WORKER_NAME}" \
+              -y \
+              > "$log_file" 2>&1
+            status=$?
+            set -e
+            cat "$log_file"
+            if [ "$status" -eq 0 ]; then
+              deleted=1
+              break
+            fi
+            # Only Cloudflare error code 10025 (PREVIEW_NOT_FOUND_ERR_CODE) means
+            # the preview was already absent. Misconfigured worker/account errors
+            # (such as 10007 WORKER_NOT_FOUND) must fail loudly.
+            if grep -qE '\[code:\s*10025\]' "$log_file"; then
+              echo "Preview pr-${PR_NUMBER} was already absent (code 10025); nothing to delete."
+              deleted=1
+              break
+            fi
+            if [ "$attempt" -lt 3 ]; then
+              echo "Delete attempt ${attempt} failed (exit ${status}); retrying..."
+              sleep $((attempt * 3))
+            fi
+          done
+          if [ "$deleted" -ne 1 ]; then
+            echo "::error::Failed to delete preview pr-${PR_NUMBER} from ${WORKER_NAME} after 3 attempts"
+            exit 1
+          fi
+      - name: Mark GitHub deployments inactive and update PR comment
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          # Deactivate any web-preview GitHub deployment whose latest environment_url
+          # belongs to this PR (`https://pr-<n>-...`).
+          deployments_json="$RUNNER_TEMP/deployments.json"
+          gh api "repos/${GH_REPO}/deployments?environment=web-preview&per_page=50" > "$deployments_json" || echo "[]" > "$deployments_json"
+          for dep_id in $(jq -r '.[].id' "$deployments_json"); do
+            status_json="$(gh api "repos/${GH_REPO}/deployments/${dep_id}/statuses?per_page=1" 2>/dev/null || echo '[]')"
+            state="$(printf '%s' "$status_json" | jq -r '.[0].state // ""')"
+            env_url="$(printf '%s' "$status_json" | jq -r '.[0].environment_url // ""')"
+            if [ "$state" != "inactive" ] && printf '%s' "$env_url" | grep -Eq "^https://pr-${PR_NUMBER}-"; then
+              gh api --method POST "repos/${GH_REPO}/deployments/${dep_id}/statuses" \
+                -f state=inactive \
+                -f description="Preview removed after PR #${PR_NUMBER} closed" >/dev/null || true
+            fi
+          done
+
+          marker="<!-- droppen-web-preview -->"
+          existing_id="$(gh api --paginate "repos/${GH_REPO}/issues/${PR_NUMBER}/comments" \
+            --jq ".[] | select(.user.login == \"github-actions[bot]\" and ((.body // \"\") | contains(\"${marker}\"))) | .id" | head -n 1 || true)"
+          if [ -z "$existing_id" ]; then
+            exit 0
+          fi
+          payload="$RUNNER_TEMP/preview-comment-closed.json"
+          PAYLOAD_FILE="$payload" node <<'NODE'
+          const fs = require("node:fs");
+          const body = [
+            "<!-- droppen-web-preview -->",
+            "### Frontend Preview",
+            "",
+            "Preview deployment removed after this pull request was closed.",
+          ].join("\n");
+          fs.writeFileSync(process.env.PAYLOAD_FILE, JSON.stringify({ body }));
+          NODE
+          gh api --method PATCH "repos/${GH_REPO}/issues/comments/${existing_id}" --input "$payload" >/dev/null
+
+  # Scheduled / manual sweep on the default branch: finds previews belonging to
+  # closed PRs (or all PRs when `include_open=true` via manual dispatch before
+  # disabling `WEB_PREVIEW_DEPLOY`) and deletes them cleanly.
+  preview-sweep:
+    if: >-
+      (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') &&
+      github.ref == format('refs/heads/{0}', github.event.repository.default_branch) &&
+      (vars.WEB_PREVIEW_DEPLOY == 'true' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: web-preview
+    permissions:
+      contents: read
+      pull-requests: write
+      deployments: write
+    steps:
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "22"
+          package-manager-cache: false
+      - name: Install locked Wrangler CLI and write trusted config
+        id: setup
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TRUSTED_SHA: ${{ github.sha }}
+          RAW_WORKER_NAME: ${{ vars.WEB_PREVIEW_WORKER_NAME }}
+          PREVIEW_WORK_DIR: ${{ runner.temp }}/preview
+          WRANGLER_DIR: ${{ runner.temp }}/wrangler-cli
+          npm_config_userconfig: /dev/null
+          NPM_CONFIG_UPDATE_NOTIFIER: "false"
+          NPM_CONFIG_FUND: "false"
+          NPM_CONFIG_AUDIT: "false"
+        run: |
+          set -euo pipefail
+          worker_name="${RAW_WORKER_NAME:-droppen-preview}"
+          case "$worker_name" in
+            droppen-my|droppen-www)
+              echo "::error::Refusing to target production Worker: ${worker_name}"
+              exit 1
+              ;;
+          esac
+          if ! printf '%s' "$worker_name" | grep -Eq '^[a-z0-9][a-z0-9-]{0,62}$'; then
+            echo "::error::Invalid WEB_PREVIEW_WORKER_NAME: ${worker_name}"
+            exit 1
+          fi
+          case "$worker_name" in
+            *preview*) ;;
+            *)
+              echo "::error::WEB_PREVIEW_WORKER_NAME must contain 'preview' (got ${worker_name})"
+              exit 1
+              ;;
+          esac
+          echo "worker_name=${worker_name}" >> "$GITHUB_OUTPUT"
+
+          mkdir -p "$PREVIEW_WORK_DIR/dist-preview" "$WRANGLER_DIR"
+          WORKER_NAME="$worker_name" PREVIEW_WORK_DIR="$PREVIEW_WORK_DIR" node <<'NODE'
+          const fs = require("node:fs");
+          const path = require("node:path");
+          const workerName = process.env.WORKER_NAME;
+          const config = {
+            name: workerName,
+            compatibility_date: "2026-10-01",
+            workers_dev: true,
+            preview_urls: true,
+            assets: {
+              directory: "./dist-preview",
+              not_found_handling: "single-page-application",
+            },
+            previews: {},
+          };
+          fs.writeFileSync(
+            path.join(process.env.PREVIEW_WORK_DIR, "wrangler.preview.jsonc"),
+            `${JSON.stringify(config, null, 2)}\n`,
+          );
+          NODE
+
+          gh api -H "Accept: application/vnd.github.raw+json" \
+            "repos/${GH_REPO}/contents/.github/preview-wrangler/package.json?ref=${TRUSTED_SHA}" \
+            > "${WRANGLER_DIR}/package.json"
+          gh api -H "Accept: application/vnd.github.raw+json" \
+            "repos/${GH_REPO}/contents/.github/preview-wrangler/package-lock.json?ref=${TRUSTED_SHA}" \
+            > "${WRANGLER_DIR}/package-lock.json"
+
+          WRANGLER_DIR="$WRANGLER_DIR" node <<'NODE'
+          const fs = require("node:fs");
+          const path = require("node:path");
+          const dir = process.env.WRANGLER_DIR;
+          const pkg = JSON.parse(fs.readFileSync(path.join(dir, "package.json"), "utf8"));
+          const deps = pkg.dependencies ?? {};
+          if (Object.keys(deps).length !== 1 || deps.wrangler !== "4.152.0") {
+            throw new Error("preview-wrangler package.json must pin only wrangler@4.152.0");
+          }
+          if (pkg.scripts && Object.keys(pkg.scripts).length > 0) {
+            throw new Error("preview-wrangler package.json must not define scripts");
+          }
+          const lock = JSON.parse(fs.readFileSync(path.join(dir, "package-lock.json"), "utf8"));
+          if (lock.lockfileVersion !== 3 || lock.packages?.["node_modules/wrangler"]?.version !== "4.152.0") {
+            throw new Error("preview-wrangler package-lock.json must lock wrangler@4.152.0");
+          }
+          for (const [key, entry] of Object.entries(lock.packages ?? {})) {
+            if (key && !entry.integrity) {
+              throw new Error(`Missing integrity hash in package-lock.json for ${key}`);
+            }
+          }
+          NODE
+
+          npm --prefix "$WRANGLER_DIR" ci --ignore-scripts --no-audit --no-fund
+      - name: Sweep closed PR previews
+        working-directory: ${{ runner.temp }}/preview
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_PREVIEW_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID || secrets.CLOUDFLARE_ACCOUNT_ID }}
+          WORKER_NAME: ${{ steps.setup.outputs.worker_name }}
+          INCLUDE_OPEN: ${{ inputs.include_open || false }}
+          WRANGLER_BIN: ${{ runner.temp }}/wrangler-cli/node_modules/.bin/wrangler
+          WRANGLER_SEND_METRICS: "false"
+        run: |
+          set -euo pipefail
+          if [ -z "${CLOUDFLARE_API_TOKEN:-}" ] || [ -z "${CLOUDFLARE_ACCOUNT_ID:-}" ]; then
+            echo "::error::Missing Cloudflare preview credentials in environment web-preview"
+            exit 1
+          fi
+
+          # Collect candidate PR numbers from:
+          # 1. Cloudflare Workers Previews list API (authoritative when readable),
+          # 2. Active `web-preview` GitHub deployments,
+          # 3. Recently updated closed (and optionally open) PRs with an un-cleared preview comment.
+          candidates_file="$RUNNER_TEMP/sweep-candidates.txt"
+          active_set_file="$RUNNER_TEMP/sweep-active.txt"
+          : > "$candidates_file"
+          : > "$active_set_file"
+
+          cf_list="$RUNNER_TEMP/cf-previews.json"
+          if curl -fsS --proto '=https' --max-time 20 \
+            -H "Authorization: Bearer ${CLOUDFLARE_API_TOKEN}" \
+            "https://api.cloudflare.com/client/v4/accounts/${CLOUDFLARE_ACCOUNT_ID}/workers/workers/${WORKER_NAME}/previews?per_page=100" \
+            > "$cf_list" 2>/dev/null; then
+            CF_LIST="$cf_list" node <<'NODE' >> "$active_set_file"
+          const fs = require("node:fs");
+          const data = JSON.parse(fs.readFileSync(process.env.CF_LIST, "utf8"));
+          const items = Array.isArray(data?.result) ? data.result : [];
+          for (const item of items) {
+            const name = String(item?.name ?? item?.slug ?? item?.id ?? "");
+            const m = /^pr-(\d+)$/.exec(name);
+            if (m) console.log(m[1]);
+          }
+          NODE
+          else
+            echo "Cloudflare previews list endpoint unavailable; falling back to GitHub deployments and PR comments."
+          fi
+
+          deployments_json="$RUNNER_TEMP/sweep-deployments.json"
+          gh api "repos/${GH_REPO}/deployments?environment=web-preview&per_page=100" > "$deployments_json" || echo "[]" > "$deployments_json"
+          for dep_id in $(jq -r '.[].id' "$deployments_json"); do
+            status_json="$(gh api "repos/${GH_REPO}/deployments/${dep_id}/statuses?per_page=1" 2>/dev/null || echo '[]')"
+            state="$(printf '%s' "$status_json" | jq -r '.[0].state // ""')"
+            env_url="$(printf '%s' "$status_json" | jq -r '.[0].environment_url // ""')"
+            if [ "$state" != "inactive" ]; then
+              pr_from_url="$(printf '%s' "$env_url" | sed -nE 's|^https://pr-([0-9]+)-.*|\1|p')"
+              if [ -n "$pr_from_url" ]; then
+                echo "$pr_from_url" >> "$active_set_file"
+              fi
+            fi
+          done
+
+          cat "$active_set_file" >> "$candidates_file"
+          if [ "$INCLUDE_OPEN" = "true" ]; then
+            gh api "repos/${GH_REPO}/pulls?state=open&per_page=100&sort=updated&direction=desc" --jq '.[].number' >> "$candidates_file" || true
+          fi
+          gh api "repos/${GH_REPO}/pulls?state=closed&per_page=50&sort=updated&direction=desc" --jq '.[].number' >> "$candidates_file" || true
+
+          marker="<!-- droppen-web-preview -->"
+          failed=0
+          sorted_candidates="$RUNNER_TEMP/sweep-candidates-sorted.txt"
+          sort -un "$candidates_file" > "$sorted_candidates"
+          while IFS= read -r pr_number; do
+            case "$pr_number" in
+              ''|*[!0-9]*) continue ;;
+            esac
+            pr_state="$(gh api "repos/${GH_REPO}/pulls/${pr_number}" --jq '.state' 2>/dev/null || echo '')"
+            if [ "$pr_state" = "open" ] && [ "$INCLUDE_OPEN" != "true" ]; then
+              continue
+            fi
+
+            in_active=0
+            if grep -qx "$pr_number" "$active_set_file"; then
+              in_active=1
+            fi
+
+            existing_comment="$(gh api --paginate "repos/${GH_REPO}/issues/${pr_number}/comments" \
+              --jq ".[] | select(.user.login == \"github-actions[bot]\" and ((.body // \"\") | contains(\"${marker}\"))) | {id, body}" \
+              | jq -s '.[0] // empty' || true)"
+            if [ -z "$existing_comment" ]; then
+              if [ "$in_active" -ne 1 ]; then
+                continue
+              fi
+            else
+              already_removed="$(printf '%s' "$existing_comment" | jq -r '(.body // "") | contains("Preview deployment removed")')"
+              if [ "$already_removed" = "true" ] && [ "$in_active" -ne 1 ]; then
+                continue
+              fi
+            fi
+
+            echo "Sweeping preview pr-${pr_number} (PR state: ${pr_state:-unknown})..."
+            deleted=0
+            for attempt in 1 2 3; do
+              log_file="$RUNNER_TEMP/wrangler-sweep-${pr_number}-${attempt}.log"
+              set +e
+              "$WRANGLER_BIN" preview delete \
+                -c "$RUNNER_TEMP/preview/wrangler.preview.jsonc" \
+                --name "pr-${pr_number}" \
+                --worker-name "${WORKER_NAME}" \
+                -y \
+                > "$log_file" 2>&1
+              status=$?
+              set -e
+              cat "$log_file"
+              if [ "$status" -eq 0 ] || grep -qE '\[code:\s*10025\]' "$log_file"; then
+                deleted=1
+                break
+              fi
+              if [ "$attempt" -lt 3 ]; then
+                sleep $((attempt * 3))
+              fi
+            done
+
+            if [ "$deleted" -ne 1 ]; then
+              echo "::error::Failed to sweep preview pr-${pr_number}"
+              failed=1
+              continue
+            fi
+
+            for dep_id in $(jq -r '.[].id' "$deployments_json"); do
+              status_json="$(gh api "repos/${GH_REPO}/deployments/${dep_id}/statuses?per_page=1" 2>/dev/null || echo '[]')"
+              state="$(printf '%s' "$status_json" | jq -r '.[0].state // ""')"
+              env_url="$(printf '%s' "$status_json" | jq -r '.[0].environment_url // ""')"
+              if [ "$state" != "inactive" ] && printf '%s' "$env_url" | grep -Eq "^https://pr-${pr_number}-"; then
+                gh api --method POST "repos/${GH_REPO}/deployments/${dep_id}/statuses" \
+                  -f state=inactive \
+                  -f description="Preview swept for PR #${pr_number}" >/dev/null || true
+              fi
+            done
+
+            if [ -n "$existing_comment" ]; then
+              comment_id="$(printf '%s' "$existing_comment" | jq -r '.id')"
+              payload="$RUNNER_TEMP/sweep-comment-${pr_number}.json"
+              PAYLOAD_FILE="$payload" node <<'NODE'
+          const fs = require("node:fs");
+          const body = [
+            "<!-- droppen-web-preview -->",
+            "### Frontend Preview",
+            "",
+            "Preview deployment removed after this pull request was closed.",
+          ].join("\n");
+          fs.writeFileSync(process.env.PAYLOAD_FILE, JSON.stringify({ body }));
+          NODE
+              gh api --method PATCH "repos/${GH_REPO}/issues/comments/${comment_id}" --input "$payload" >/dev/null || true
+            fi
+          done < "$sorted_candidates"
+
+          if [ "$failed" -ne 0 ]; then
+            exit 1
+          fi
