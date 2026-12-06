@@ -422,9 +422,40 @@ const FORBIDDEN_DIST_NAMES = new Set([
   "wrangler.jsonc",
 ]);
 
+const EXPECTED_PREVIEW_CSP = [
+  "default-src 'self'",
+  "script-src 'self'",
+  "style-src 'self' 'unsafe-inline'",
+  "img-src 'self' data: blob:",
+  "font-src 'self' data:",
+  "connect-src 'self'",
+  "worker-src 'self' blob:",
+  "manifest-src 'none'",
+  "frame-src 'none'",
+  "frame-ancestors 'none'",
+  "base-uri 'self'",
+  "form-action 'self'",
+  "object-src 'none'",
+].join("; ");
+
+export const EXPECTED_PREVIEW_HEADERS = [
+  "/*",
+  `  Content-Security-Policy: ${EXPECTED_PREVIEW_CSP}`,
+  "  X-Robots-Tag: noindex, nofollow",
+  "  Permissions-Policy: publickey-credentials-get=(), publickey-credentials-create=()",
+  "  Referrer-Policy: no-referrer",
+  "  Strict-Transport-Security: max-age=31536000; includeSubDomains",
+  "  X-Content-Type-Options: nosniff",
+  "",
+].join("\n");
+
+export const EXPECTED_PREVIEW_ROBOTS = "User-agent: *\nDisallow: /\n";
+
 /**
- * Parse HTML tag attributes into a lowercase-keyed map. Only exact attribute
- * names are recorded (so `data-src="x"` maps to `"data-src"`, never `"src"`).
+ * Best-effort HTML tag attribute tokenizer into a lowercase-keyed map. Only
+ * exact attribute names are recorded (so `data-src="x"` maps to `"data-src"`,
+ * never `"src"`). Used as defense-in-depth linting only; the actual security
+ * boundary is the byte-exact `_headers` CSP enforced by Cloudflare.
  */
 export function parseHtmlAttributes(rawAttrs) {
   const attrs = new Map();
@@ -446,11 +477,14 @@ export function parseHtmlAttributes(rawAttrs) {
  * - Inside `assets/`, only known static asset extensions are permitted;
  *   symlinks, dotfiles (`.*`), underscore control files (`_*`), and forbidden
  *   filenames are rejected anywhere in the tree.
- * - `index.html` attributes are parsed properly: every `<script>` must carry a
- *   true local `src` attribute (`/assets/...` or `./assets/...`) with an empty
- *   body (rejecting `<script data-src=...>` and inline/external scripts), no
- *   `<meta http-equiv="refresh">`, no hub meta, no `<base>`/`<iframe>`, and a
- *   `noindex, nofollow` robots meta tag.
+ * - `_headers` and `robots.txt` must match `EXPECTED_PREVIEW_HEADERS` and
+ *   `EXPECTED_PREVIEW_ROBOTS` byte-for-byte (same policy as the deploy gate).
+ * - `index.html` undergoes a best-effort defense-in-depth regex/attribute scan
+ *   for `<script>` `src`, `<meta http-equiv="refresh">`, hub meta, `<base>`,
+ *   `<iframe>`, and `noindex, nofollow`. Because regex HTML scanning can be
+ *   bypassed by HTML entities or comment tricks, the real enforcement boundary
+ *   is the byte-exact `_headers` CSP (`script-src 'self'`, `connect-src 'self'`,
+ *   `base-uri 'self'`) enforced by Cloudflare and verified live via curl.
  */
 export function validatePreviewDist(distDir) {
   const problems = [];
@@ -580,29 +614,8 @@ export function validatePreviewDist(distDir) {
     problems.push("missing _headers");
   } else {
     const headers = readFileSync(headersPath, "utf8");
-    const cspLine = headers.match(/^\s*Content-Security-Policy:\s*(.+)$/m)?.[1]?.trim() ?? "";
-    if (!cspLine) {
-      problems.push("_headers missing Content-Security-Policy");
-    } else {
-      const requiredDirectives = [
-        /(?:^|;\s*)default-src\s+'self'\s*(?:;|$)/,
-        /(?:^|;\s*)script-src\s+'self'\s*(?:;|$)/,
-        /(?:^|;\s*)connect-src\s+'self'\s*(?:;|$)/,
-        /(?:^|;\s*)frame-src\s+'none'\s*(?:;|$)/,
-        /(?:^|;\s*)frame-ancestors\s+'none'\s*(?:;|$)/,
-        /(?:^|;\s*)object-src\s+'none'\s*(?:;|$)/,
-      ];
-      for (const directive of requiredDirectives) {
-        if (!directive.test(cspLine)) {
-          problems.push(`_headers CSP missing required directive (${directive.source})`);
-        }
-      }
-      if (/unsafe-eval|api\.droppen\.app|relay\.droppen\.app/i.test(cspLine)) {
-        problems.push("_headers CSP must not permit unsafe-eval or production hub/relay origins");
-      }
-    }
-    if (!/^\s*X-Robots-Tag:\s*noindex,\s*nofollow\s*$/m.test(headers)) {
-      problems.push("_headers missing X-Robots-Tag: noindex, nofollow");
+    if (headers !== EXPECTED_PREVIEW_HEADERS) {
+      problems.push("_headers does not match the exact preview security policy");
     }
   }
 
@@ -611,8 +624,8 @@ export function validatePreviewDist(distDir) {
     problems.push("missing robots.txt");
   } else {
     const robots = readFileSync(robotsPath, "utf8");
-    if (!/^User-agent:\s*\*\s*$/m.test(robots) || !/^Disallow:\s*\/\s*$/m.test(robots)) {
-      problems.push("robots.txt must disallow all crawlers (User-agent: * / Disallow: /)");
+    if (robots !== EXPECTED_PREVIEW_ROBOTS) {
+      problems.push("robots.txt does not match the exact preview crawler policy");
     }
   }
 

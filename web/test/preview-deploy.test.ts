@@ -1,6 +1,7 @@
 // Verifies the isolated PR preview deployment setup:
 // 1. web/wrangler.preview.jsonc strict allowlist (no routes/bindings/vars/secrets)
-// 2. validatePreviewDist strict allowlist + real HTML attribute parsing (M2)
+// 2. validatePreviewDist strict allowlist, byte-exact _headers/robots.txt, and
+//    best-effort HTML attribute scan (CSP is the enforced boundary)
 // 3. Inline deploy-gate script extracted from web-preview-deploy.yml executed
 //    directly against every positive and negative M2 artifact case
 // 4. Three-workflow H1 security separation (untrusted pull_request build with
@@ -18,7 +19,13 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import test from "node:test";
 // @ts-expect-error — plain .mjs script without .d.ts
-import { parseHtmlAttributes, validatePreviewDist, validatePreviewWranglerConfig } from "../../scripts/check-preview-boundary.mjs";
+import {
+  EXPECTED_PREVIEW_HEADERS,
+  EXPECTED_PREVIEW_ROBOTS,
+  parseHtmlAttributes,
+  validatePreviewDist,
+  validatePreviewWranglerConfig,
+} from "../../scripts/check-preview-boundary.mjs";
 import { PREVIEW_CSP, PREVIEW_HEADERS_FILE, PREVIEW_ROBOTS_TXT } from "../preview/headers";
 
 const REPO_ROOT = resolve(import.meta.dirname, "../..");
@@ -327,12 +334,17 @@ const NEGATIVE_DIST_CASES: Array<[string, Record<string, string>, string]> = [
   [
     "weakened connect-src CSP",
     { ...VALID_DIST_FILES, _headers: PREVIEW_HEADERS_FILE.replace("connect-src 'self'", "connect-src 'self' https://api.droppen.app") },
-    "connect-src",
+    "_headers",
   ],
   [
     "missing X-Robots-Tag",
     { ...VALID_DIST_FILES, _headers: PREVIEW_HEADERS_FILE.replace("  X-Robots-Tag: noindex, nofollow\n", "") },
-    "X-Robots-Tag",
+    "_headers",
+  ],
+  [
+    "trailing rule appended to _headers",
+    { ...VALID_DIST_FILES, _headers: `${PREVIEW_HEADERS_FILE}\n/extra\n  X-Extra: 1\n` },
+    "_headers",
   ],
   [
     "permissive robots.txt",
@@ -340,6 +352,11 @@ const NEGATIVE_DIST_CASES: Array<[string, Record<string, string>, string]> = [
     "robots.txt",
   ],
 ];
+
+test("local check:preview:dist policy constants match web/preview/headers.ts byte-for-byte", () => {
+  assert.equal(EXPECTED_PREVIEW_HEADERS, PREVIEW_HEADERS_FILE);
+  assert.equal(EXPECTED_PREVIEW_ROBOTS, PREVIEW_ROBOTS_TXT);
+});
 
 test("validatePreviewDist rejects every M2 forbidden file, dotfile, unknown extension, data-src script, refresh meta, and policy drift", () => {
   for (const [label, files, expectedSubstring] of NEGATIVE_DIST_CASES) {
@@ -467,10 +484,21 @@ test("H1 three-workflow separation enforces zero secrets in PR build, default-br
   assert.ok(deployCode.includes("--ignore-base-config"), "must pass --ignore-base-config");
   assert.ok(deployCode.includes("curl -fsS"), "must curl live preview URL");
   assert.ok(
-    deployCode.includes("if: failure() && steps.publish.outcome == 'success' && steps.verify.outcome != 'success'"),
-    "L2: must roll back preview when live verification fails",
+    deployCode.includes("if: failure() && steps.publish.outcome != 'skipped' && steps.verify.outcome != 'success'"),
+    "L2: must roll back preview when publish partially fails or live verification fails",
   );
   assert.ok(deployCode.includes("preview delete"), "L2: rollback step must run wrangler preview delete");
+
+  // Verify rollback step condition matrix directly across step outcomes.
+  const shouldRollback = (
+    jobFailed: boolean,
+    publishOutcome: "success" | "failure" | "skipped",
+    verifyOutcome: "success" | "failure" | "skipped",
+  ) => jobFailed && publishOutcome !== "skipped" && verifyOutcome !== "success";
+  assert.equal(shouldRollback(true, "success", "failure"), true, "rolls back when verify fails after publish");
+  assert.equal(shouldRollback(true, "failure", "skipped"), true, "rolls back when publish itself fails partway through");
+  assert.equal(shouldRollback(true, "skipped", "skipped"), false, "skips rollback when publish never ran (e.g. gate failed)");
+  assert.equal(shouldRollback(false, "success", "success"), false, "skips rollback on clean deploy");
 
   // Trusted inline policy in web-preview-deploy.yml stays in sync with headers.ts and wrangler.preview.jsonc.
   const wranglerConfig = JSON.parse(readFileSync(WRANGLER_PATH, "utf8")) as Record<string, unknown>;

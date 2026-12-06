@@ -323,7 +323,11 @@ jobs:
             }
           }
 
-          // True HTML attribute parser so `data-src="..."` cannot bypass `src` check.
+          // Best-effort defense-in-depth HTML attribute scanner (distinguishes
+          // `data-src` from `src`). Entity encoding or comment tricks can bypass
+          // regex HTML scanning; the real security boundary is the byte-exact
+          // `_headers` CSP (`script-src 'self'`, `connect-src 'self'`,
+          // `base-uri 'self'`) enforced by Cloudflare and verified live via curl.
           const parseAttrs = (rawAttrs) => {
             const attrs = new Map();
             const token = /(?:^|[\s/])([a-zA-Z_:][a-zA-Z0-9_.:-]*)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g;
@@ -556,8 +560,8 @@ jobs:
           }
           console.log("Verified live preview headers:", { csp, robots });
           NODE
-      - name: Rollback preview if live verification failed
-        if: failure() && steps.publish.outcome == 'success' && steps.verify.outcome != 'success'
+      - name: Rollback preview if publish or live verification failed
+        if: failure() && steps.publish.outcome != 'skipped' && steps.verify.outcome != 'success'
         working-directory: ${{ runner.temp }}/preview
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_PREVIEW_API_TOKEN }}
@@ -568,7 +572,11 @@ jobs:
           WRANGLER_SEND_METRICS: "false"
         run: |
           set -euo pipefail
-          echo "Live preview verification failed; deleting pr-${PR_NUMBER} from ${WORKER_NAME}..."
+          if [ -z "${CLOUDFLARE_API_TOKEN:-}" ] || [ -z "${CLOUDFLARE_ACCOUNT_ID:-}" ]; then
+            echo "Skipping rollback: missing Cloudflare credentials."
+            exit 0
+          fi
+          echo "Publish or live preview verification failed; deleting pr-${PR_NUMBER} from ${WORKER_NAME}..."
           for attempt in 1 2 3; do
             log_file="$RUNNER_TEMP/wrangler-rollback-${attempt}.log"
             set +e

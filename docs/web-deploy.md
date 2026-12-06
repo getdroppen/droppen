@@ -92,8 +92,8 @@ Cloudflare 保留已有设置；没有设置时按 `workers_dev` 计算。写明
 - **独立 Worker**：默认名为 `droppen-preview`（可通过变量 `WEB_PREVIEW_WORKER_NAME` 覆盖，配置见 `web/wrangler.preview.jsonc`），仅托管 `web/dist-preview` 静态资源，不挂任何自定义域名、路由、binding、环境变量或生产代码；`web/preview/vite.preview.config.ts` 关闭了 `publicDir` 复制（仅保留 `favicon.svg`），彻底不带 `sw.js`、`manifest.webmanifest`、`.well-known`、`tour/`、`splash/`、`og.png`。
 - **三段式权限隔离**：
   1. `.github/workflows/web-preview.yml`（`pull_request`）：在 PR 分支上只跑构建、检查和上传静态产物 `web-preview-dist`，**不持有任何密钥、不引用任何 environment**。
-  2. `.github/workflows/web-preview-deploy.yml`（`workflow_run`）：始终执行默认分支 `main` 上的定义，进入受 `main` 分支限制的 `web-preview` environment；**不检出 PR 代码、不跑 `pnpm install`、不执行仓库脚本**，从 `workflow_run` payload 解析并二次核验同仓库未关闭 PR 与 `head_sha`，按 `run_id` 下载静态产物并执行严格白名单闸门（仅允许 `index.html`、`_headers`、`robots.txt`、`favicon.svg` 与 `assets/` 下已知静态扩展名，拦截 `_redirects`、`_routes.json`、`_worker.js`、`.assetsignore`、任意点文件、`<script data-src=...>` 等伪造属性与 `<meta http-equiv="refresh">`），用锁定在 `.github/preview-wrangler/package-lock.json` 的 `wrangler@4.152.0`（`npm ci --ignore-scripts`，`WRANGLER_SEND_METRICS=false`）发布。部署后立即 `curl` 实测线上 `Content-Security-Policy`（`connect-src 'self'`、`script-src 'self'`、`frame-ancestors 'none'`）与 `X-Robots-Tag: noindex`，**校验失败会自动执行 `wrangler preview delete` 撤回本次预览**。
-  3. `.github/workflows/web-preview-cleanup.yml`（`pull_request_target: [closed]` + 每日 `schedule` + 手动 `workflow_dispatch`）：同样不检出 PR 代码、不受 `paths` 过滤，带 3 次重试删除预览（仅将 Cloudflare `10025` 视为已不存在，不掩盖 `10007` 等配置错误），同步将对应 GitHub Deployment 标为 `inactive` 并更新 PR 评论；每日定时清扫兜底清理所有已关闭 PR（含叠分支 PR）的残留预览。
+  2. `.github/workflows/web-preview-deploy.yml`（`workflow_run`）：始终执行默认分支 `main` 上的定义，进入受 `main` 分支限制的 `web-preview` environment；**不检出 PR 代码、不跑 `pnpm install`、不执行仓库脚本**，从 `workflow_run` payload 解析并二次核验同仓库未关闭 PR 与 `head_sha`，按 `run_id` 下载静态产物并执行文件白名单与策略校验（仅允许 `index.html`、`_headers`、`robots.txt`、`favicon.svg` 与 `assets/` 下已知静态扩展名，拦截 `_redirects`、`_routes.json`、`_worker.js`、`.assetsignore` 与任意点文件；`_headers` 与 `robots.txt` 逐字节比对；`index.html` 的正则/属性检查仅作尽力而为的纵深防御——实体编码或属性值注释技巧可绕过正则扫描，**真正的安全防线是逐字节校验并在部署后经 `curl` 实测的 `_headers` CSP**，如 `script-src 'self'`、`connect-src 'self'`、`base-uri 'self'`、`frame-ancestors 'none'` 与 `X-Robots-Tag: noindex`），用锁定在 `.github/preview-wrangler/package-lock.json` 的 `wrangler@4.152.0`（`npm ci --ignore-scripts`，`WRANGLER_SEND_METRICS=false`）发布。**publish 部分失败或线上 header 校验失败都会自动执行 `wrangler preview delete` 撤回本次预览**。
+  3. `.github/workflows/web-preview-cleanup.yml`（`pull_request_target: [closed]` + 每日 `schedule` + 手动 `workflow_dispatch`）：同样不检出 PR 代码、不受 `paths` 过滤，带 3 次重试删除预览（仅将 Cloudflare `10025` 视为已不存在，不掩盖 `10007` 等配置错误），同步将对应 GitHub Deployment 标为 `inactive` 并更新 PR 评论；每日定时清扫兜底清理所有已关闭 PR（含叠分支 PR，以及在推送后立即关闭 PR 时因 deploy 与 cleanup 竞态可能短暂留下的孤儿预览）。
 
 ### 启用前配置（二选一）
 
@@ -105,13 +105,15 @@ Cloudflare 保留已有设置；没有设置时按 `workers_dev` 计算。写明
   3. 在 GitHub 新建 Environment `web-preview`，部署分支策略设为**仅允许 `main`**（无需人工审批）；写入 environment secret `CLOUDFLARE_PREVIEW_API_TOKEN`，并**新建** environment 变量（或 secret）`CLOUDFLARE_ACCOUNT_ID`（仓库现有配置中不存在该项，需新建；如需改名可设变量 `WEB_PREVIEW_WORKER_NAME`）。
 - **方案 B：同一 Cloudflare 账号 + 单 Worker 最小权限 Token**
   1. 由管理员先手动创建 Worker `droppen-preview`（例如本地 `pnpm build:preview` 后一次性发布，或在 Dashboard 创建；**首次 `wrangler preview` 在最小权限下无法自动创建 Worker**），确认账号已开启 `workers.dev` 子域名，开启 Preview URLs，不配 routes / 自定义域名 / bindings / vars。
-  2. 创建 `CLOUDFLARE_PREVIEW_API_TOKEN`：**Workers Editor 角色，范围必须选 Individual Workers → 仅勾选 `droppen-preview`**；切勿授予 `Account → Workers Scripts: Edit`（它等价于账号内所有 Worker 的 Editor，会覆盖生产 `droppen-my` / `droppen-www`），也不授予 Zone/DNS/Routes/KV/D1/R2 权限。首次开启时需实测该单 Worker Editor 权限是否满足 `wrangler preview`（若缺权限仅按最小化原则补缺项，绝不升级到产品范围）。
+  2. 创建 `CLOUDFLARE_PREVIEW_API_TOKEN`：**Workers Editor 角色，范围必须选 Individual Workers → 仅勾选 `droppen-preview`**；切勿授予 `Account → Workers Scripts: Edit`（它等价于账号内所有 Worker 的 Editor，会覆盖生产 `droppen-my` / `droppen-www`），也不授予 Zone/DNS/Routes/KV/D1/R2 权限。首次开启后请开一个测试 PR 实测：先确认 `wrangler preview` 成功拿到预览地址，再**关闭该测试 PR 并验证 `web-preview-cleanup` 删除成功**（若缺少权限仅按最小化原则补缺项，绝不升级到产品范围；删不掉时 cleanup 会大声失败）。
   3. 在 GitHub Environment `web-preview`（部署分支**仅允许 `main`**）写入 secret `CLOUDFLARE_PREVIEW_API_TOKEN`，并**新建**变量/secret `CLOUDFLARE_ACCOUNT_ID`（及可选 `WEB_PREVIEW_WORKER_NAME`）。
 
-最后设置仓库变量 `WEB_PREVIEW_DEPLOY=true` 即可生效。**关闭开关前**，请先手动触发一次 `web-preview-cleanup`（勾选 `include_open=true`）清理所有线上预览，否则关闭 `WEB_PREVIEW_DEPLOY` 后自动清理会被跳过。
+最后设置仓库变量 `WEB_PREVIEW_DEPLOY=true` 即可生效。开启后请用测试 PR 走完“发布预览 → 关闭 PR → 验证 `web-preview-cleanup` 清理成功”全流程。**关闭开关前**，请先手动触发一次 `web-preview-cleanup`（勾选 `include_open=true`）清理所有线上预览，否则关闭 `WEB_PREVIEW_DEPLOY` 后自动清理会被跳过。
 
-### 配额、公开性与同站风险说明
+### 配额、公开性、竞态与同站风险说明
 
 - **Open Beta 与配额**：Cloudflare Worker Previews 当前处于 open beta；每个 Worker 最多 **100 个（免费）或 500 个（付费）** Preview（每个 Preview 最多 100 个 deployment），超限时由 Cloudflare 自动淘汰最久未部署的 Preview。
 - **公网可读与防索引**：Preview URL 公网可访问（无 Cloudflare Access 鉴权），仅包含 100% 合成数据，通过 Cloudflare 默认 `X-Robots-Tag: noindex` + 产物自带 `_headers`（严格 CSP 与 `X-Robots-Tag: noindex, nofollow`）+ `robots.txt`（`Disallow: /`）防止索引和外联。
+- **公开仓库 `pull_request_target` 策略**：本仓库为公开仓库，GitHub 自 2026-12-02 起默认拦截公开仓库的 `pull_request_target`（2026-12-06 实测本仓库未被拦截）。若后续启用或收紧该策略导致拦截，请在仓库 Actions 设置中放行 `web-preview-cleanup.yml`；否则关闭 PR 后的清理将退化为依赖每日 `schedule` 巡检。
+- **关闭 PR 与部署竞态**：`web-preview-deploy.yml` 与 `web-preview-cleanup.yml` 分属不同 concurrency 分组；若在推送新提交后极短时间内关闭 PR，进行中的部署可能在 cleanup 之后才完成发布并短暂留下孤儿预览，由每日巡检（扫描 Cloudflare 列表、GitHub Deployment 与 PR 评论）自动兜底清理。
 - **同账号 `workers.dev` 同站风险**：若采用方案 B（与生产共用同一 Cloudflare 账号），且生产 Worker `droppen-my` / `droppen-www` 仍开启 `workers_dev: true`，则 `pr-<n>-droppen-preview.<sub>.workers.dev` 与 `droppen-my.<sub>.workers.dev` 同属 `<sub>.workers.dev` 同一站点（`workers.dev` 在 PSL 上），PR 控制的预览 JS 理论上可对生产 `workers.dev` 主机发起同站请求或 cookie tossing。**方案 A（独立 Cloudflare 账号）可从根源消除该风险**；如使用方案 B，建议同时关闭生产 Worker 的 `workers_dev`。
