@@ -1,10 +1,37 @@
 import { createClock, type Clock } from "../datasets/common";
-import { createDefaultMockState, type MockServerState } from "../mock-transport";
+import { type SessionRecord } from "../datasets/sessions";
+import {
+  createApprovalSessions,
+  createCrossAgentSessions,
+  createErrorSessions,
+  createLongHistorySessions,
+  createStreamingSessions,
+  createToolShowcaseSessions,
+  createWorkspaceSessions,
+} from "../datasets/sessions-rich";
+import {
+  createFullAccountLimitEvents,
+  createFullAccounts,
+  createFullAcpAgents,
+  createFullAuthSessions,
+  createFullNotifyConfig,
+  createFullPlugins,
+  createFullQuota,
+  createFullScheduledTasks,
+  createInstantChatData,
+  createLinkedCloudStatus,
+  createOutdatedToolsReport,
+  createQuotaAlertsData,
+  createRichSyntheticFs,
+  createSplitWorkspaceData,
+} from "../datasets/settings-rich";
+import { createDefaultMockState, sessionRecordKey, type MockServerState } from "../mock-transport";
 import {
   DEFAULT_SCENARIO_ID,
   getScenarioMeta,
   isScenarioId,
   PREVIEW_SCENARIO_META,
+  type PreviewDesktopUpdatePreset,
   type PreviewScenarioGroup,
   type PreviewScenarioId,
   type PreviewScenarioMeta,
@@ -15,6 +42,7 @@ export {
   getScenarioMeta,
   isScenarioId,
   PREVIEW_SCENARIO_META,
+  type PreviewDesktopUpdatePreset,
   type PreviewScenarioGroup,
   type PreviewScenarioId,
   type PreviewScenarioMeta,
@@ -24,11 +52,156 @@ export interface PreviewScenario extends PreviewScenarioMeta {
   createState(clock?: Clock): MockServerState;
 }
 
+function replaceSessions(state: MockServerState, records: readonly SessionRecord[]): MockServerState {
+  state.sessions.clear();
+  for (const record of records) {
+    state.sessions.set(sessionRecordKey(record.summary.source, record.summary.id), record);
+  }
+  const claudeCount = records.filter((r) => r.summary.source === "claude").length;
+  const codexCount = records.filter((r) => r.summary.source === "codex").length;
+  state.settings = { ...state.settings, claudeSessionCount: claudeCount, codexSessionCount: codexCount };
+  return state;
+}
+
+function populateRichSettings(state: MockServerState, clock: Clock): MockServerState {
+  const acp = createFullAcpAgents(clock);
+  const plugins = createFullPlugins();
+  const chat = createInstantChatData(clock);
+  state.accounts = createFullAccounts(clock);
+  state.quota = createFullQuota(clock);
+  state.accountLimitEvents = createFullAccountLimitEvents(clock);
+  state.acpAgents = acp.list;
+  state.acpCheckDetails = acp.checkDetails;
+  state.plugins = plugins;
+  state.settings = { ...state.settings, plugins: plugins.plugins };
+  state.serverInfo = { ...state.serverInfo, plugins: plugins.plugins };
+  state.scheduledTasks = createFullScheduledTasks(clock);
+  state.notifyConfig = createFullNotifyConfig();
+  state.chatProvider = chat.provider;
+  state.chats = chat.chats;
+  state.apiChats = chat.apiChats;
+  state.fs = createRichSyntheticFs(clock);
+  return state;
+}
+
 const BUILDERS: Record<PreviewScenarioId, (clock: Clock) => MockServerState> = {
-  "workspace-default": (clock) => createDefaultMockState(clock),
-  "session-new": (clock) => createDefaultMockState(clock),
-  "settings-general": (clock) => createDefaultMockState(clock),
-  "settings-accounts": (clock) => createDefaultMockState(clock),
+  "workspace-default": (clock) => {
+    const state = populateRichSettings(createDefaultMockState(clock), clock);
+    return replaceSessions(state, createWorkspaceSessions(clock));
+  },
+
+  "session-streaming": (clock) => {
+    const state = populateRichSettings(createDefaultMockState(clock), clock);
+    return replaceSessions(state, createStreamingSessions(clock));
+  },
+
+  "session-tools": (clock) => {
+    const state = populateRichSettings(createDefaultMockState(clock), clock);
+    return replaceSessions(state, createToolShowcaseSessions(clock));
+  },
+
+  "session-approvals": (clock) => {
+    const state = populateRichSettings(createDefaultMockState(clock), clock);
+    return replaceSessions(state, createApprovalSessions(clock));
+  },
+
+  "session-cross-agent": (clock) => {
+    const state = populateRichSettings(createDefaultMockState(clock), clock);
+    return replaceSessions(state, createCrossAgentSessions(clock));
+  },
+
+  "session-long-history": (clock) => {
+    const state = populateRichSettings(createDefaultMockState(clock), clock);
+    return replaceSessions(state, createLongHistorySessions(clock));
+  },
+
+  "session-errors": (clock) => {
+    const state = createDefaultMockState(clock);
+    return replaceSessions(state, createErrorSessions(clock));
+  },
+
+  "session-new": (clock) => populateRichSettings(createDefaultMockState(clock), clock),
+
+  "instant-chat": (clock) => {
+    const state = populateRichSettings(createDefaultMockState(clock), clock);
+    return state;
+  },
+
+  "workspace-split": (clock) => {
+    const state = populateRichSettings(createDefaultMockState(clock), clock);
+    const split = createSplitWorkspaceData(clock);
+    state.screens = split.screens;
+    state.terminals = split.terminals;
+    state.fs = split.fs;
+    return state;
+  },
+
+  "settings-general": (clock) => populateRichSettings(createDefaultMockState(clock), clock),
+
+  "settings-accounts": (clock) => populateRichSettings(createDefaultMockState(clock), clock),
+
+  "accounts-quota-alerts": (clock) => {
+    const state = populateRichSettings(createDefaultMockState(clock), clock);
+    const alerts = createQuotaAlertsData(clock);
+    state.accounts = alerts.accounts;
+    state.quota = alerts.quota;
+    state.accountLimitEvents = alerts.limitEvents;
+    return state;
+  },
+
+  "accounts-empty": (clock) => {
+    const state = createDefaultMockState(clock);
+    state.accounts = {
+      accounts: [],
+      defaultAccountId: null,
+      defaultCodexAccountId: null,
+      local: {
+        claude: { state: "signed_in", rest: [], isDefault: true },
+        codex: { state: "signed_in", rest: [], isDefault: true },
+      },
+    };
+    state.quota = { claude: null, codex: null, accounts: [] };
+    state.accountLimitEvents = { events: [] };
+    state.acpAgents = { agents: [], presets: [] };
+    return state;
+  },
+
+  "settings-access": (clock) => {
+    const state = populateRichSettings(createDefaultMockState(clock), clock);
+    state.authStatus = {
+      ...state.authStatus,
+      authOff: false,
+      authRequired: true,
+    };
+    state.authSessions = createFullAuthSessions(clock);
+    state.cloudStatus = createLinkedCloudStatus(clock);
+    return state;
+  },
+
+  "settings-schedules": (clock) => populateRichSettings(createDefaultMockState(clock), clock),
+
+  "desktop-updates": (clock) => {
+    const state = populateRichSettings(createDefaultMockState(clock), clock);
+    state.authStatus = { ...state.authStatus, desktopApp: true };
+    return state;
+  },
+
+  "alerts-local": (clock) => {
+    const state = populateRichSettings(createDefaultMockState(clock), clock);
+    state.authStatus = { ...state.authStatus, desktopApp: true };
+    state.toolsReport = createOutdatedToolsReport();
+    state.setupProgress = {
+      ...state.setupProgress,
+      dismissed: false,
+      startedAt: null,
+      finishedAt: null,
+      steps: { first: "pending", tools: "pending", where: "pending", wrap: "pending" },
+    };
+    state.prefs = { ...state.prefs, archivedRetention: "7d" };
+    state.versionDriftTo = "0.2.154+preview";
+    return state;
+  },
+
   "empty-fresh": (clock) => {
     const state = createDefaultMockState(clock);
     state.sessions.clear();
@@ -36,9 +209,23 @@ const BUILDERS: Record<PreviewScenarioId, (clock: Clock) => MockServerState> = {
     state.recentFolders = { folders: [] };
     state.terminals = { terminals: [] };
     state.chats = { chats: [] };
-    state.settings = { ...state.settings, claudeSessionCount: 0, codexSessionCount: 0 };
+    state.apiChats.clear();
+    state.plugins = { plugins: [] };
+    state.scheduledTasks = { tasks: [] };
+    state.screens = { listRevision: 1, screens: [] };
+    state.settings = { ...state.settings, claudeSessionCount: 0, codexSessionCount: 0, plugins: [] };
+    state.serverInfo = { ...state.serverInfo, plugins: [] };
     return state;
   },
+
+  "error-offline": (clock) => {
+    const state = createDefaultMockState(clock);
+    replaceSessions(state, createErrorSessions(clock));
+    state.connectionMode = "offline-copy";
+    return state;
+  },
+
+  "error-boundary": (clock) => createDefaultMockState(clock),
 };
 
 export const PREVIEW_SCENARIOS: readonly PreviewScenario[] = PREVIEW_SCENARIO_META.map((meta) => ({

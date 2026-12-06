@@ -2,8 +2,10 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { FeedHub } from "../src/app/feed-hub.js";
 import { createSessionFeedPool } from "../src/features/sessions/session-feed-pool.js";
+import { isTerminalGoneFrame } from "../src/features/terminals/reconnect.js";
 import { createClock, FIXED_NOW_MS } from "../fixtures/datasets/common.js";
 import { createDefaultMockState, createMockServer } from "../fixtures/mock-transport.js";
+import { getScenario } from "../fixtures/scenarios/index.js";
 
 function flushMicrotasks(): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, 0));
@@ -451,4 +453,301 @@ test("contract: drifted live delta field triggers resync so zero-resync contract
     "resync emitted after drifted delta frame",
   );
   assert.ok(sentClientFrames.some((f) => f.type === "resync"));
+});
+
+test("PR 2 OpenAPI routes: queues, tasks, subagents, accounts, ACP, schedules, screens, terminals, SSE chat, and error injection", async () => {
+  const clock = createClock(FIXED_NOW_MS);
+  const mock = createMockServer(getScenario("session-approvals").createState(clock), { replyDelayMs: 0 });
+  try {
+    // 1. Steer & cancel queued messages
+    const steerRes = await mock.transport.fetch(
+      new Request("http://preview.invalid/api/sessions/claude/sess-approvals-live/queue/q-approve-1/steer", {
+        method: "POST",
+      }),
+    );
+    assert.equal(steerRes.status, 200);
+    assert.equal(
+      mock.state.sessions.get("claude/sess-approvals-live")?.summary.resident?.queuedMessages[0]?.steered,
+      true,
+    );
+
+    const dropRes = await mock.transport.fetch(
+      new Request("http://preview.invalid/api/sessions/claude/sess-approvals-live/queue/q-approve-2", {
+        method: "DELETE",
+      }),
+    );
+    assert.equal(dropRes.status, 200);
+    assert.equal(mock.state.sessions.get("claude/sess-approvals-live")?.summary.resident?.queued, 1);
+
+    // 2. Accounts POST (201), GET env, DELETE rest, limit-events
+    const createAcct = await mock.transport.fetch(
+      new Request("http://preview.invalid/api/accounts", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          label: "Preview Env",
+          provider: "claude",
+          kind: "env",
+          env: "ANTHROPIC_BASE_URL=https://preview.example.test\nANTHROPIC_AUTH_TOKEN=test",
+        }),
+      }),
+    );
+    assert.equal(createAcct.status, 201);
+    const createdAcct = (await createAcct.json()) as { id: string; envKeys?: string[] };
+    assert.deepEqual(createdAcct.envKeys, ["ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN"]);
+
+    const envRes = await mock.transport.fetch(
+      new Request(`http://preview.invalid/api/accounts/${createdAcct.id}/env`),
+    );
+    assert.equal(envRes.status, 200);
+    assert.ok(((await envRes.json()) as { env: string }).env.includes("preview.example.test"));
+
+    // 3. ACP PUT, POST check, GET check, DELETE
+    const putAcp = await mock.transport.fetch(
+      new Request("http://preview.invalid/api/acp/agents/custom-acp", {
+        method: "PUT",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ name: "Custom ACP", command: "custom-acp", args: ["--stdio"] }),
+      }),
+    );
+    assert.equal(putAcp.status, 200);
+    const checkAcp = await mock.transport.fetch(
+      new Request("http://preview.invalid/api/acp/agents/custom-acp/check", { method: "POST" }),
+    );
+    assert.equal(checkAcp.status, 200);
+    assert.equal(((await checkAcp.json()) as { state: string }).state, "ready");
+
+    // 4. Instant Chat SSE stream + persistence
+    const newChatRes = await mock.transport.fetch(
+      new Request("http://preview.invalid/api/chats/new", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ backend: "api", model: "preview-balanced" }),
+      }),
+    );
+    assert.equal(newChatRes.status, 200);
+    const { id: chatId } = (await newChatRes.json()) as { id: string };
+    const sseRes = await mock.transport.fetch(
+      new Request(`http://preview.invalid/api/api-chats/${chatId}/message`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ text: "Verify SSE framing" }),
+      }),
+    );
+    assert.equal(sseRes.status, 200);
+    assert.ok((sseRes.headers.get("content-type") ?? "").includes("text/event-stream"));
+    const sseBody = await sseRes.text();
+    assert.ok(sseBody.includes('"type":"delta"'));
+    assert.ok(sseBody.includes('"type":"done"'));
+    const chatAfter = (await (
+      await mock.transport.fetch(new Request(`http://preview.invalid/api/api-chats/${chatId}`))
+    ).json()) as { messages: { role: string }[] };
+    assert.equal(chatAfter.messages.length, 2);
+
+    // 5. Scheduled tasks CRUD + stats ?days=7|30|90 + fs ~
+    const createSched = await mock.transport.fetch(
+      new Request("http://preview.invalid/api/scheduled-tasks", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          name: "Smoke cron",
+          source: "claude",
+          cwd: "/Users/alex/code/shop-api",
+          expr: "0 10 * * *",
+          prompt: "Run smoke checks",
+        }),
+      }),
+    );
+    assert.equal(createSched.status, 200);
+    const sched = (await createSched.json()) as { id: string };
+    assert.equal(
+      (await mock.transport.fetch(new Request(`http://preview.invalid/api/scheduled-tasks/${sched.id}`, { method: "DELETE" }))).status,
+      200,
+    );
+
+    const stats90 = (await (
+      await mock.transport.fetch(new Request("http://preview.invalid/api/stats/usage?days=90"))
+    ).json()) as { windowDays: number; daily: unknown[] };
+    assert.equal(stats90.windowDays, 90);
+    assert.equal(stats90.daily.length, 90);
+
+    const homeList = await mock.transport.fetch(new Request("http://preview.invalid/api/fs/list?path=~"));
+    assert.equal(homeList.status, 200);
+
+    // 6. Terminal WS replay + gone sentinel (`[terminal not found]`)
+    const liveTerm = mock.transport.openSocket("/api/terminals/term-shop-api/ws");
+    const liveOut: string[] = [];
+    liveTerm.onmessage = (ev) => liveOut.push(String(ev.data));
+    await flushMicrotasks();
+    assert.ok(liveOut[0]?.includes("shop-api"));
+    liveTerm.send(JSON.stringify({ type: "input", data: "ls" }));
+    liveTerm.send(JSON.stringify({ type: "input", data: "\r" }));
+    assert.ok(liveOut.some((chunk) => chunk.includes("README.md")));
+    liveTerm.close();
+
+    const goneTerm = mock.transport.openSocket("/api/terminals/does-not-exist/ws");
+    const goneOut: string[] = [];
+    goneTerm.onmessage = (ev) => goneOut.push(String(ev.data));
+    await flushMicrotasks();
+    assert.equal(isTerminalGoneFrame(goneOut[0] ?? ""), true);
+
+    // 7. One-shot write error injection & offline-copy 503 gate
+    let consumed = false;
+    mock.injectNextWriteError("403-limited", () => {
+      consumed = true;
+    });
+    const blocked = await mock.transport.fetch(
+      new Request("http://preview.invalid/api/notify/test", { method: "POST" }),
+    );
+    assert.equal(blocked.status, 403);
+    assert.equal(consumed, true);
+    const nextOk = await mock.transport.fetch(
+      new Request("http://preview.invalid/api/notify/test", { method: "POST" }),
+    );
+    assert.equal(nextOk.status, 200);
+
+    mock.setConnectionMode("offline-copy");
+    assert.equal(mock.driver.info.get().readOnly, true);
+    assert.equal(mock.driver.info.get().live, "copy");
+    const offlineWrite = await mock.transport.fetch(
+      new Request("http://preview.invalid/api/notify/test", { method: "POST" }),
+    );
+    assert.equal(offlineWrite.status, 503);
+    mock.setConnectionMode("online");
+    assert.equal(mock.driver.info.get().live, "live");
+  } finally {
+    mock.dispose();
+  }
+});
+
+test("contract: live triggers, progress frames, fromCopy, and version drift consume cleanly with zero resync", async (t) => {
+  const clock = createClock(FIXED_NOW_MS);
+  const state = getScenario("session-errors").createState(clock);
+  state.versionDriftTo = "0.2.154+preview";
+  const mock = createMockServer(state, { replyDelayMs: 0 });
+  const receivedFrames: Record<string, unknown>[] = [];
+  const sentClientFrames: Record<string, unknown>[] = [];
+  let sawResync = false;
+
+  const hub = new FeedHub({
+    socketUrl: (path) => mock.transport.socketUrl(path),
+    openSocket: (url) => {
+      const sock = mock.transport.openSocket(url);
+      const origSend = sock.send.bind(sock);
+      sock.send = (data: string) => {
+        try {
+          sentClientFrames.push(JSON.parse(data) as Record<string, unknown>);
+        } catch {
+          // ignore
+        }
+        origSend(data);
+      };
+      return sock;
+    },
+    noteFailure: () => undefined,
+    inflate: null,
+    compress: () => false,
+    random: () => 0,
+  });
+
+  const pool = createSessionFeedPool(
+    {
+      openFeed: (target) => hub.open(target),
+      socketUrl: async () => {
+        throw new Error("should stay multiplexed on FeedHub");
+      },
+      openSocket: () => {
+        throw new Error("should stay multiplexed on FeedHub");
+      },
+      noteFailure: () => undefined,
+      fetchHistory: async () => ({ status: 500 }),
+      fetchState: async () => null,
+    },
+    { cached: 8, idleSockets: 4, idleMs: 60_000 },
+  );
+
+  const cleanups: Array<() => void> = [];
+  t.after(() => {
+    for (const fn of cleanups) fn();
+    for (const feed of pool.held()) feed.stop();
+    hub.shutdown();
+    mock.dispose();
+  });
+
+  hub.start({
+    onFrame: (frame) => receivedFrames.push(frame),
+    onOpen: () => undefined,
+    onClose: () => undefined,
+  });
+
+  // 1. Live session + all interactive triggers (stream, permission, question, queue, rotation) with ZERO resync
+  const liveFeed = pool.feed("claude", "sess-cli-error");
+  cleanups.push(
+    liveFeed.subscribe(() => {
+      if (liveFeed.getView().isResyncing) sawResync = true;
+    }),
+  );
+  cleanups.push(pool.acquire(liveFeed, { current: true }));
+  await waitUntil(() => liveFeed.getView().data !== null, "sess-cli-error initial snapshot");
+
+  const startItems = liveFeed.getView().data!.items.length;
+  assert.equal(mock.triggerStreamingReply("claude", "sess-cli-error"), true);
+  await waitUntil(
+    () => (liveFeed.getView().data?.items.length ?? 0) === startItems + 4,
+    "triggerStreamingReply delta items (user + tool_use + tool_result + assistant)",
+  );
+
+  assert.ok(mock.triggerPermissionPrompt("claude", "sess-cli-error", "claude"));
+  await waitUntil(
+    () => (liveFeed.getView().data?.permissions?.length ?? 0) === 1,
+    "triggerPermissionPrompt state frame",
+  );
+
+  assert.ok(mock.triggerQuestionPrompt("claude", "sess-cli-error"));
+  await waitUntil(
+    () => (liveFeed.getView().data?.questions?.length ?? 0) === 1,
+    "triggerQuestionPrompt delta + state frames",
+  );
+
+  assert.equal(mock.triggerQueuedMessage("claude", "sess-cli-error"), true);
+  await waitUntil(
+    () => (liveFeed.getView().data?.summary.resident?.queued ?? 0) === 1,
+    "triggerQueuedMessage state frame",
+  );
+
+  assert.equal(mock.triggerQuotaRotation("claude", "sess-cli-error"), true);
+  await waitUntil(
+    () => liveFeed.getView().data?.rotation?.outcome === "switched",
+    "triggerQuotaRotation state frame",
+  );
+
+  // 2. Progress frame (`sess-opening`) populates feed opening state
+  const openingFeed = pool.feed("claude", "sess-opening");
+  cleanups.push(pool.acquire(openingFeed, { current: false }));
+  await waitUntil(
+    () => openingFeed.getView().opening?.stage === "copy" && openingFeed.getView().opening?.done === 3,
+    "SessionOpening progress frame",
+  );
+
+  // 3. Offline read-only copy (`sess-offline-copy`) sets fromCopy=true
+  const copyFeed = pool.feed("claude", "sess-offline-copy");
+  cleanups.push(pool.acquire(copyFeed, { current: false }));
+  await waitUntil(
+    () => copyFeed.getView().data?.fromCopy === true,
+    "offline copy snapshot fromCopy=true",
+  );
+
+  // 4. Version drift emits second settings frame with updated serverVersion
+  await waitUntil(
+    () => receivedFrames.some((f) => f.type === "settings" && f.serverVersion === "0.2.154+preview"),
+    "VersionBanner drift settings frame",
+  );
+
+  // 5. Assert ZERO resync frames across the entire multi-trigger run
+  assert.deepEqual(
+    sentClientFrames.filter((f) => f.type === "resync"),
+    [],
+    "PR 2 triggers and WS frames must never fall back to resync",
+  );
+  assert.equal(sawResync, false, "SessionFeedPool must never enter isResyncing");
 });

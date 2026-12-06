@@ -2,7 +2,8 @@
  * URL query-parameter state for the standalone preview shell.
  *
  * Pure module with no `@/` imports so `preview/main.tsx` can resolve the
- * target route, theme, language, and chrome visibility before loading the app.
+ * target route, theme, language, viewport, and chrome visibility before
+ * loading the app.
  */
 import {
   DEFAULT_SCENARIO_ID,
@@ -13,16 +14,18 @@ import {
 
 export type PreviewTheme = "light" | "dark";
 export type PreviewLang = "en" | "zh-CN" | "zh-TW" | "ja";
+export type PreviewViewport = "full" | "desktop" | "mobile";
 
 export interface PreviewUrlConfig {
   scenario: PreviewScenarioId;
   route: string | null;
   theme: PreviewTheme | null;
   lang: PreviewLang | null;
+  viewport: PreviewViewport;
   chrome: boolean;
 }
 
-const PREVIEW_ONLY_PARAMS = ["scenario", "route", "theme", "lang", "chrome"] as const;
+const PREVIEW_ONLY_PARAMS = ["scenario", "route", "theme", "lang", "viewport", "chrome"] as const;
 
 const ENTRY_PATHS = new Set(["/", "/index.html", "/preview", "/preview/", "/preview/index.html"]);
 
@@ -32,6 +35,10 @@ function isTheme(value: string | null): value is PreviewTheme {
 
 function isLang(value: string | null): value is PreviewLang {
   return value === "en" || value === "zh-CN" || value === "zh-TW" || value === "ja";
+}
+
+function isViewport(value: string | null): value is PreviewViewport {
+  return value === "full" || value === "desktop" || value === "mobile";
 }
 
 /** Accept only same-origin relative paths (reject protocol-relative `//` or `\\`). */
@@ -49,6 +56,7 @@ export function parsePreviewUrl(href: string): PreviewUrlConfig {
   const scenarioParam = sp.get("scenario");
   const themeParam = sp.get("theme");
   const langParam = sp.get("lang");
+  const viewportParam = sp.get("viewport");
   const chromeParam = sp.get("chrome");
 
   return {
@@ -56,6 +64,7 @@ export function parsePreviewUrl(href: string): PreviewUrlConfig {
     route: sanitizePreviewRoute(sp.get("route")),
     theme: isTheme(themeParam) ? themeParam : null,
     lang: isLang(langParam) ? langParam : null,
+    viewport: isViewport(viewportParam) ? viewportParam : "full",
     chrome: chromeParam !== "0" && chromeParam !== "false",
   };
 }
@@ -84,6 +93,7 @@ export interface ShareLinkInput {
   route: string;
   theme: PreviewTheme;
   lang: PreviewLang;
+  viewport?: PreviewViewport;
   chrome?: boolean;
 }
 
@@ -96,6 +106,9 @@ export function buildPreviewUrl(input: ShareLinkInput): string {
   }
   sp.set("theme", input.theme);
   sp.set("lang", input.lang);
+  if (input.viewport && input.viewport !== "full") {
+    sp.set("viewport", input.viewport);
+  }
   if (input.chrome === false) sp.set("chrome", "0");
   return `${input.origin}/?${sp.toString()}`;
 }
