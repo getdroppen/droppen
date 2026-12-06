@@ -443,7 +443,7 @@ pub async fn check_mcp_server(
         let after_snapshot = droppen_base::process_env::redact_values(text, variants);
         host.redact(&after_snapshot)
     };
-    let result = check_server(state.drive.mcp.http_for(&server.url), &server, redact).await;
+    let result = check_server(state.drive.mcp.http_for(&server.url), &server, &state.drive.paths.home, redact).await;
     store.record_check(&server, &result);
     record_mcp_check_audit(&state.drive, &caller, &server, &result);
     Ok(Json(result))

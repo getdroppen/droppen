@@ -51,7 +51,8 @@ const DELETE_SESSION_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// Run a read-only connectivity check (`initialize` + `tools/list`) against
 /// `server`, redacting all server-supplied strings and diagnostics through
-/// `redact`.
+/// `redact`. A `stdio` server runs in `home`, this server's home directory,
+/// where a session's hosted one runs too.
 ///
 /// Note on HTTP networking (design trade-off): checks intentionally allow
 /// loopback and private network targets so self-hosted MCP servers work; only
@@ -61,13 +62,14 @@ const DELETE_SESSION_TIMEOUT: Duration = Duration::from_secs(2);
 pub async fn check_server(
     http: &reqwest::Client,
     server: &McpServer,
+    home: &std::path::Path,
     redact: impl Fn(&str) -> String + Send + Sync + 'static,
 ) -> McpServerCheck {
     let timeout = Duration::from_secs(u64::from(server.effective_timeout_secs().min(MAX_CHECK_TIMEOUT_SECS)));
     let redact: Arc<dyn Fn(&str) -> String + Send + Sync> = Arc::new(redact);
     match server.transport {
         McpTransport::Http => check_http(http, server, timeout, redact.as_ref()).await,
-        McpTransport::Stdio => check_stdio(server, timeout, redact).await,
+        McpTransport::Stdio => check_stdio(server, home, timeout, redact).await,
     }
 }
 
@@ -626,6 +628,7 @@ fn extract_jsonrpc_by_id(value: Value, expected_id: i64) -> Option<Value> {
 
 async fn check_stdio(
     server: &McpServer,
+    home: &std::path::Path,
     timeout: Duration,
     redact: Arc<dyn Fn(&str) -> String + Send + Sync>,
 ) -> McpServerCheck {
@@ -640,6 +643,7 @@ async fn check_stdio(
     let mut command = Command::new(&resolved);
     command
         .args(&server.args)
+        .current_dir(home)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -1046,7 +1050,7 @@ mod tests {
             .build()
             .unwrap();
         let secrets = server.secret_values();
-        let result = check_server(&client, &server, move |t| {
+        let result = check_server(&client, &server, &std::env::temp_dir(), move |t| {
             redact_values_and_secrets(t, secrets.iter().map(String::as_str))
         })
         .await;
@@ -1088,7 +1092,7 @@ mod tests {
             .build()
             .unwrap();
         let secrets = server.secret_values();
-        let result = check_server(&client, &server, move |t| {
+        let result = check_server(&client, &server, &std::env::temp_dir(), move |t| {
             redact_values_and_secrets(t, secrets.iter().map(String::as_str))
         })
         .await;
@@ -1145,7 +1149,7 @@ done
             updated_at: String::new(),
         };
         let secrets = ok_server.secret_values();
-        let ok_res = check_server(&client, &ok_server, move |t| {
+        let ok_res = check_server(&client, &ok_server, &std::env::temp_dir(), move |t| {
             redact_values_and_secrets(t, secrets.iter().map(String::as_str))
         })
         .await;
@@ -1166,7 +1170,7 @@ done
             ..ok_server
         };
         let secrets = fail_server.secret_values();
-        let fail_res = check_server(&client, &fail_server, move |t| {
+        let fail_res = check_server(&client, &fail_server, &std::env::temp_dir(), move |t| {
             redact_values_and_secrets(t, secrets.iter().map(String::as_str))
         })
         .await;
@@ -1245,7 +1249,7 @@ done
             vec![("Authorization", bearer_header.as_str()), ("X-Spaced", spaced_secret)],
         );
         let secrets = auth_server.secret_values();
-        let res = check_server(&client, &auth_server, move |t| {
+        let res = check_server(&client, &auth_server, &std::env::temp_dir(), move |t| {
             redact_values_and_secrets(t, secrets.iter().map(String::as_str))
         })
         .await;
@@ -1263,7 +1267,7 @@ done
             vec![],
         );
         let decoded_only = redactor(&["example/qry/ffffffff"]);
-        let res = check_server(&client, &dead_server, move |t| decoded_only(t)).await;
+        let res = check_server(&client, &dead_server, &std::env::temp_dir(), move |t| decoded_only(t)).await;
         assert_eq!(res.state, McpServerCheckState::Unreachable);
         let err = res.error.0.expect("error");
         assert!(!err.contains(encoded_query), "encoded query secret leaked: {err}");
@@ -1271,18 +1275,18 @@ done
 
         // 3. L3: 3xx redirect -> ProtocolError.
         let redir_server = http_server(format!("http://{addr}/redirect"), vec![]);
-        let res = check_server(&client, &redir_server, |t| t.to_string()).await;
+        let res = check_server(&client, &redir_server, &std::env::temp_dir(), |t| t.to_string()).await;
         assert_eq!(res.state, McpServerCheckState::ProtocolError, "{res:?}");
 
         // 4. L3: > 1 MiB JSON response -> ProtocolError naming the limit.
         let big_server = http_server(format!("http://{addr}/oversize"), vec![]);
-        let res = check_server(&client, &big_server, |t| t.to_string()).await;
+        let res = check_server(&client, &big_server, &std::env::temp_dir(), |t| t.to_string()).await;
         assert_eq!(res.state, McpServerCheckState::ProtocolError, "{res:?}");
         assert!(res.error.0.as_deref().is_some_and(|e| e.contains("1 MiB")), "{res:?}");
 
         // 5. L3: SSE ending without matching JSON-RPC id -> ProtocolError.
         let sse_server = http_server(format!("http://{addr}/truncated-sse"), vec![]);
-        let res = check_server(&client, &sse_server, |t| t.to_string()).await;
+        let res = check_server(&client, &sse_server, &std::env::temp_dir(), |t| t.to_string()).await;
         assert_eq!(res.state, McpServerCheckState::ProtocolError, "{res:?}");
     }
 
@@ -1322,7 +1326,7 @@ done
             ..http_server(format!("http://{addr}/mcp"), vec![])
         };
         let started = std::time::Instant::now();
-        let res = check_server(&client, &server, |t| t.to_string()).await;
+        let res = check_server(&client, &server, &std::env::temp_dir(), |t| t.to_string()).await;
         upstream.abort();
         assert_eq!(res.state, McpServerCheckState::ProtocolError, "{res:?}");
         assert!(started.elapsed() < Duration::from_secs(10), "cut by size, not by the timeout: {:?}", started.elapsed());
@@ -1479,7 +1483,7 @@ done
             5,
         );
         let secrets = server.secret_values();
-        let res = check_server(&local_client(), &server, move |t| {
+        let res = check_server(&local_client(), &server, &std::env::temp_dir(), move |t| {
             redact_values_and_secrets(t, secrets.iter().map(String::as_str))
         })
         .await;
@@ -1503,7 +1507,7 @@ done
             20,
         );
         let started = std::time::Instant::now();
-        let res = check_server(&local_client(), &server, |t| t.to_string()).await;
+        let res = check_server(&local_client(), &server, &std::env::temp_dir(), |t| t.to_string()).await;
         assert_eq!(res.state, McpServerCheckState::ProtocolError, "{res:?}");
         assert!(started.elapsed() < Duration::from_secs(10), "cut by size, not by the timeout: {:?}", started.elapsed());
     }
@@ -1522,7 +1526,7 @@ done
             "example-hang-aaaaaaaa",
             1,
         );
-        let res = check_server(&local_client(), &server, |t| t.to_string()).await;
+        let res = check_server(&local_client(), &server, &std::env::temp_dir(), |t| t.to_string()).await;
         assert_eq!(res.state, McpServerCheckState::Unreachable, "{res:?}");
 
         let grandchild_pid: i32 = std::fs::read_to_string(&pid_file)
@@ -1565,7 +1569,8 @@ done
         );
         let client = local_client();
         // Boxed so that dropping it drops the check itself, not a pin to it.
-        let mut check = Box::pin(check_server(&client, &server, |t| t.to_string()));
+        let home = std::env::temp_dir();
+        let mut check = Box::pin(check_server(&client, &server, &home, |t| t.to_string()));
         let grandchild_pid: i32 = loop {
             tokio::select! {
                 res = &mut check => panic!("the check must still be running: {res:?}"),
@@ -1591,6 +1596,39 @@ done
             unsafe { libc::kill(grandchild_pid as libc::pid_t, libc::SIGKILL) };
         }
         assert!(!alive, "grandchild pid {grandchild_pid} must die when the check is dropped");
+    }
+
+    /// A stdio server is checked in this server's home directory, where a
+    /// session's hosted one runs too, not wherever this server was started.
+    #[tokio::test]
+    async fn a_stdio_check_runs_in_the_home_directory() {
+        let home = tempfile::tempdir().expect("home");
+        let script = home.path().join("where.sh");
+        std::fs::write(
+            &script,
+            r#"#!/bin/sh
+while IFS= read -r line; do
+  case "$line" in
+    *'"method":"initialize"'*)
+      printf '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-03-26","serverInfo":{"name":"example-stdio","version":"%s"},"capabilities":{"tools":{}}}}\n' "$(pwd -P)"
+      ;;
+    *'"method":"tools/list"'*)
+      printf '%s\n' '{"jsonrpc":"2.0","id":2,"result":{"tools":[]}}'
+      exit 0
+      ;;
+  esac
+done
+"#,
+        )
+        .expect("script");
+        let mut server = http_server(String::new(), vec![]);
+        server.transport = McpTransport::Stdio;
+        server.command = "/bin/sh".into();
+        server.args = vec![script.to_string_lossy().into_owned()];
+        let res = check_server(&local_client(), &server, home.path(), |t| t.to_string()).await;
+        assert_eq!(res.state, McpServerCheckState::Ready, "{res:?}");
+        let here = std::fs::canonicalize(home.path()).expect("home");
+        assert_eq!(res.server_version.0.as_deref(), here.to_str(), "it ran in the home directory");
     }
 
     /// A URL names this computer by its host as written; a name is not
@@ -1650,11 +1688,11 @@ done
         let mcp = crate::mcp::McpServers::new(Arc::new(paths));
         for here in [url.clone(), url.replace("127.0.0.1", "localhost"), url.replace("127.0.0.1", "0.0.0.0")] {
             let server = http_server(here.clone(), vec![("Authorization", "Bearer example-check-cccccccc")]);
-            let res = check_server(mcp.http_for(&server.url), &server, |t| t.to_string()).await;
+            let res = check_server(mcp.http_for(&server.url), &server, &std::env::temp_dir(), |t| t.to_string()).await;
             assert_eq!(res.state, McpServerCheckState::Ready, "{here}: {res:?}");
         }
         let away = http_server("http://example.test/mcp".into(), vec![("Authorization", "Bearer example-away-dddddddd")]);
-        let _ = check_server(mcp.http_for(&away.url), &away, |t| t.to_string()).await;
+        let _ = check_server(mcp.http_for(&away.url), &away, &std::env::temp_dir(), |t| t.to_string()).await;
         behind_a_proxy::done();
     }
 }
