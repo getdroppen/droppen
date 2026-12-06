@@ -238,6 +238,15 @@ pub trait Run: Send + Sync {
     /// out of it — once no turn is in flight.
     fn permission_picked(&self, _id: &str, _permission: &str) {}
 
+    /// Whether [`Run::archive`] performs its own driver-serialized busy check
+    /// (handling turn-end wrap-up and exit teardown without relying on a stale
+    /// mirror snapshot). Route callers that enforce a pre-archive busy
+    /// guardrail skip their mirror pre-check when this is true and let
+    /// [`Run::archive`] decide authoritatively.
+    fn archive_checks_busy(&self) -> bool {
+        false
+    }
+
     /// Put the session away, so it leaves the list; or why not, in the words
     /// the archive route refuses with. Each CLI keeps its archive its own way,
     /// so every provider answers. Under `gate` where the CLI must not start
@@ -601,6 +610,11 @@ impl ProviderRegistry {
         if let Some(run) = self.run(source) {
             run.permission_picked(id, permission);
         }
+    }
+
+    /// See [`Run::archive_checks_busy`].
+    pub fn archive_checks_busy(&self, source: Source) -> bool {
+        self.run(source).is_some_and(Run::archive_checks_busy)
     }
 
     /// See [`Run::archive`]. A source no provider runs is refused: nothing

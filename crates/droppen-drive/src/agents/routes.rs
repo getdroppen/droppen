@@ -3496,32 +3496,34 @@ pub async fn archive_agent_session(
         return Err(ApiError::bad_request("cannot archive your own session"));
     }
 
-    let resident = drive.providers.resident_info(target_source, &target_id);
-    let queued_count = resident.as_ref().map_or(0, |r| r.queued as usize);
-    let running = drive.providers.is_running(target_source, &target_id)
-        || matches!(
-            &resolved,
-            ResolvedTarget::Summary(s)
-                if s.status == SessionStatus::Running
-                    || matches!(s.activity, SessionActivity::Working | SessionActivity::Queued)
-        );
-    let caps = drive.providers.capabilities(target_source);
-    let pending_permissions = if caps.permissions {
-        drive.injections.host.permissions().pending_for(&target_id).len()
-    } else {
-        0
-    };
-    let pending_questions = if caps.questions {
-        drive.injections.host.questions().pending_for(&target_id).len()
-    } else {
-        0
-    };
+    if !body.force && !drive.providers.archive_checks_busy(target_source) {
+        let resident = drive.providers.resident_info(target_source, &target_id);
+        let queued_count = resident.as_ref().map_or(0, |r| r.queued as usize);
+        let running = drive.providers.is_running(target_source, &target_id)
+            || matches!(
+                &resolved,
+                ResolvedTarget::Summary(s)
+                    if s.status == SessionStatus::Running
+                        || matches!(s.activity, SessionActivity::Working | SessionActivity::Queued)
+            );
+        let caps = drive.providers.capabilities(target_source);
+        let pending_permissions = if caps.permissions {
+            drive.injections.host.permissions().pending_for(&target_id).len()
+        } else {
+            0
+        };
+        let pending_questions = if caps.questions {
+            drive.injections.host.questions().pending_for(&target_id).len()
+        } else {
+            0
+        };
 
-    let is_busy = running || queued_count > 0 || pending_permissions > 0 || pending_questions > 0;
-    if is_busy && !body.force {
-        return Err(ApiError::conflict(format!(
-            "target session {target_ref} is busy (running={running}, queued={queued_count}, pendingPermissions={pending_permissions}, pendingQuestions={pending_questions}); pass force=true to interrupt and archive"
-        )));
+        let is_busy = running || queued_count > 0 || pending_permissions > 0 || pending_questions > 0;
+        if is_busy {
+            return Err(ApiError::conflict(format!(
+                "target session {target_ref} is busy (running={running}, queued={queued_count}, pendingPermissions={pending_permissions}, pendingQuestions={pending_questions}); pass force=true to interrupt and archive"
+            )));
+        }
     }
 
     let mut interrupted = false;

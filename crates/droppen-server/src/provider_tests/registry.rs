@@ -305,6 +305,9 @@ fn a_session_is_blocked_only_when_its_acp_agent_is_gone() {
 async fn each_provider_archives_its_own_sessions() {
     let home = tempfile::tempdir().expect("tempdir");
     let providers = providers(home.path());
+    assert!(providers.archive_checks_busy(Source::Claude));
+    assert!(!providers.archive_checks_busy(Source::Codex));
+    assert!(!providers.archive_checks_busy(Source::Acp));
     let paths = Paths::new(home.path().to_path_buf());
     providers.archive(Source::Claude, "c1").await.expect("archived");
     assert!(droppen_provider_claude_code::sessions::claude::archive::archived_ids(&paths).contains("c1"));

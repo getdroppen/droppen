@@ -149,6 +149,18 @@ const DEFAULT_RESIDENT_IDLE: Duration = Duration::from_secs(60);
 /// Overridable via `DROPPEN_RETIRE_TERM_GRACE_MS` for tests.
 const RETIRE_TERM_GRACE: Duration = Duration::from_secs(5);
 
+/// Short budget [`ClaudeCode::archive`] waits for a live driver to acknowledge
+/// or refuse `Cmd::Retire` before treating an unresponsive driver (for example
+/// one sleeping in crash-recovery backoff or awaiting a settings respawn) as
+/// busy and returning [`ARCHIVE_BUSY_ERR`].
+const ARCHIVE_ACK_TIMEOUT: Duration = Duration::from_millis(1500);
+
+/// Busy refusal text returned when archiving a Claude session that still has an
+/// active turn, queued messages, pending prompts, background tasks, or a driver
+/// busy inside a blocking recovery/respawn step.
+pub(super) const ARCHIVE_BUSY_ERR: &str =
+    "Claude session is running or has queued messages, pending prompts, or background tasks; stop it and clear the queue before archiving";
+
 /// How long an archived session's transcript must remain quiet before a stuck
 /// turn or pending prompt is treated as stale and retired gracefully.
 ///
@@ -345,9 +357,15 @@ enum Cmd {
     /// `SIGTERM` after [`ClaudeCodeRuns::close_grace`]; never `SIGKILL`).
     Retire {
         reason: RetireReason,
+        /// Answered as soon as the driver inspects the command: `Ok(())` once
+        /// retirement is accepted (or attached to an in-progress retirement),
+        /// or `Err(reason)` when busy or `TimedOut`. If the receiver is already
+        /// closed (caller timed out or disconnected before driver acceptance),
+        /// the driver drops this command without starting retirement.
+        ack: Option<tokio::sync::oneshot::Sender<Result<(), String>>>,
         /// Answered once the driver has removed itself from `residents`,
         /// cleared its journal record, and released its session lease (or with
-        /// `Err` if `Archive` was refused because work is in flight).
+        /// `Err` if `Archive` was refused when no `ack` channel was supplied).
         done: Option<tokio::sync::oneshot::Sender<Result<droppen_provider::ArchiveCleanup, String>>>,
     },
     /// A boot-time retirement semaphore slot became available for an already
@@ -724,8 +742,8 @@ pub struct ClaudeCodeRuns {
 #[cfg(any(test, feature = "test-support"))]
 type PauseSlot = Mutex<Option<(tokio::sync::oneshot::Sender<()>, tokio::sync::oneshot::Receiver<()>)>>;
 
-/// Test-only pause hooks inside [`Driver`] so concurrency tests can land
-/// requests deterministically inside turn-end and exit-teardown windows.
+/// Test-only pause hooks and deterministic test counters inside [`Driver`] /
+/// [`ClaudeCode`] so concurrency tests can synchronize without wall-clock sleeps.
 #[cfg(any(test, feature = "test-support"))]
 #[derive(Default)]
 struct TestPauses {
@@ -739,6 +757,17 @@ struct TestPauses {
     /// Pause in [`Driver::finish`] right after releasing `lease` and before
     /// removing `residents` / closing `rx`.
     finish: PauseSlot,
+    /// Incremented whenever [`ClaudeCode::archive`] enqueues `Cmd::Retire`
+    /// into a live resident's `rx`.
+    archive_retire_sent: std::sync::atomic::AtomicUsize,
+    /// Incremented whenever [`ClaudeCode::archive`] closes `ack_rx` without
+    /// driver acceptance (timeout or caller disconnect before ack).
+    archive_ack_closed: std::sync::atomic::AtomicUsize,
+    /// Incremented whenever [`Driver`] drops an abandoned `Cmd::Retire` whose
+    /// `ack` receiver was already closed.
+    retire_dropped_closed: std::sync::atomic::AtomicUsize,
+    /// Incremented right before [`Driver::recover`] enters its backoff sleep.
+    recover_entered: std::sync::atomic::AtomicUsize,
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -852,6 +881,46 @@ impl ClaudeCodeRuns {
         &self,
     ) -> Option<(tokio::sync::oneshot::Sender<()>, tokio::sync::oneshot::Receiver<()>)> {
         TestPauses::take(&self.test_pauses.finish)
+    }
+
+    #[cfg(test)]
+    pub(super) fn archive_retire_sent(&self) -> usize {
+        self.test_pauses.archive_retire_sent.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub(super) fn note_archive_retire_sent(&self) {
+        self.test_pauses.archive_retire_sent.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    #[cfg(test)]
+    pub(super) fn archive_ack_closed(&self) -> usize {
+        self.test_pauses.archive_ack_closed.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub(super) fn note_archive_ack_closed(&self) {
+        self.test_pauses.archive_ack_closed.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    #[cfg(test)]
+    pub(super) fn retire_dropped_closed(&self) -> usize {
+        self.test_pauses.retire_dropped_closed.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub(super) fn note_retire_dropped_closed(&self) {
+        self.test_pauses.retire_dropped_closed.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    #[cfg(test)]
+    pub(super) fn recover_entered(&self) -> usize {
+        self.test_pauses.recover_entered.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub(super) fn note_recover_entered(&self) {
+        self.test_pauses.recover_entered.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     }
 }
 
@@ -1065,34 +1134,42 @@ impl Run for ClaudeCode {
         Box::pin(self.runs.respond_permission(id, request_id, reply, by))
     }
 
+    fn archive_checks_busy(&self) -> bool {
+        true
+    }
+
     // Onto this server's hidden list: claude keeps no archive of its own.
     // Mirrors Codex and ACP archive semantics: take the spawn gate, hand
     // `Cmd::Retire { reason: RetireReason::Archive }` to the live resident so
     // the driver serializes the busy check after any already-buffered `result`
-    // or in-flight `finish()` teardown instead of rejecting on a stale mirror,
-    // release the gate while waiting for the driver's verdict and exit, then
-    // re-take the gate, verify no replacement started, and write the archive
-    // marker.
+    // or in-flight `finish()` teardown instead of rejecting on a stale mirror.
+    // Wait up to `ARCHIVE_ACK_TIMEOUT` for driver acceptance/refusal so a
+    // driver blocked in recovery backoff or settings respawn still returns 409
+    // with `ARCHIVE_BUSY_ERR` promptly (and drops the abandoned command if the
+    // caller leaves). Once accepted, waiting for exit, writing the archive
+    // marker, and cleaning up run inside a detached task so a mid-retirement
+    // client disconnect never leaves a retired session unarchived.
     fn archive<'a>(&'a self, gate: &'a SpawnGate, id: &'a str) -> BoxFuture<'a, Result<droppen_provider::ArchiveCleanup, String>> {
         Box::pin(async move {
-            let busy_err = || {
-                "Claude session is running or has queued messages, pending prompts, or background tasks; stop it and clear the queue before archiving".to_string()
-            };
             let permit = gate.permit().await;
             let retiring = {
                 let mut residents = self.runs.residents.lock().expect("residents poisoned");
                 match residents.get(id) {
                     Some(handle) => {
-                        let (tx, rx) = tokio::sync::oneshot::channel();
+                        let (ack_tx, ack_rx) = tokio::sync::oneshot::channel();
+                        let (done_tx, done_rx) = tokio::sync::oneshot::channel();
                         if handle
                             .tx
                             .send(Cmd::Retire {
                                 reason: RetireReason::Archive,
-                                done: Some(tx),
+                                ack: Some(ack_tx),
+                                done: Some(done_tx),
                             })
                             .is_ok()
                         {
-                            Some(rx)
+                            #[cfg(any(test, feature = "test-support"))]
+                            self.runs.note_archive_retire_sent();
+                            Some((ack_rx, done_rx))
                         } else {
                             // Driver receiver already closed/dropped; clear stale
                             // debris entry (mirrors `post_to_existing`).
@@ -1104,40 +1181,80 @@ impl Run for ClaudeCode {
                 }
             };
             drop(permit);
-            let mut cleanup = droppen_provider::ArchiveCleanup::default();
-            if let Some(rx) = retiring {
-                let wait = self.runs.close_grace + self.runs.retire_term_grace + Duration::from_secs(5);
-                match tokio::time::timeout(wait, rx).await {
-                    Ok(Ok(Ok(report))) => cleanup = report,
-                    Ok(Ok(Err(reason))) => return Err(reason),
-                    // Driver dropped before replying: process is already gone.
-                    Ok(Err(_)) => {}
-                    Err(_) => {
-                        return Err("Claude session did not stop in time to archive".to_string());
+            let Some((mut ack_rx, done_rx)) = retiring else {
+                finalize_claude_archive(&self.runs, gate, id).await?;
+                return Ok(droppen_provider::ArchiveCleanup::default());
+            };
+            if let Some(gate_arc) = self.runs.host.spawn_gate() {
+                let runs = self.runs.clone();
+                let id_owned = id.to_string();
+                let (mut result_tx, result_rx) = tokio::sync::oneshot::channel();
+                tokio::spawn(async move {
+                    let ack_outcome = tokio::select! {
+                        biased;
+                        res = &mut ack_rx => Some(res),
+                        _ = tokio::time::sleep(ARCHIVE_ACK_TIMEOUT) => None,
+                        _ = result_tx.closed() => None,
+                    };
+                    let accepted = match ack_outcome {
+                        Some(Ok(Ok(()))) => true,
+                        Some(Ok(Err(reason))) => {
+                            let _ = result_tx.send(Err(reason));
+                            return;
+                        }
+                        // Driver dropped before replying: process is already gone;
+                        // proceed only if the caller is still waiting.
+                        Some(Err(_)) => !result_tx.is_closed(),
+                        None => {
+                            // Linearize with the driver's `ack_tx.send(Ok(()))`:
+                            // either `close()` wins (driver sees closed ack and
+                            // drops `Cmd::Retire` with zero side effects) or
+                            // `send(Ok(()))` already won and `try_recv()` sees it,
+                            // in which case we MUST finish archiving.
+                            ack_rx.close();
+                            match ack_rx.try_recv() {
+                                Ok(Ok(())) => true,
+                                Ok(Err(reason)) => {
+                                    let _ = result_tx.send(Err(reason));
+                                    return;
+                                }
+                                Err(_) => {
+                                    #[cfg(any(test, feature = "test-support"))]
+                                    runs.note_archive_ack_closed();
+                                    let _ = result_tx.send(Err(ARCHIVE_BUSY_ERR.to_string()));
+                                    return;
+                                }
+                            }
+                        }
+                    };
+                    if !accepted {
+                        return;
+                    }
+                    let outcome = finish_retire_and_archive(&runs, &gate_arc, &id_owned, done_rx).await;
+                    let _ = result_tx.send(outcome);
+                });
+                return result_rx.await.unwrap_or_else(|_| Err("archive task aborted".to_string()));
+            }
+
+            // Fallback when invoked without a `ProviderRegistry` holding the gate.
+            match tokio::time::timeout(ARCHIVE_ACK_TIMEOUT, &mut ack_rx).await {
+                Ok(Ok(Ok(()))) => {}
+                Ok(Ok(Err(reason))) => return Err(reason),
+                Ok(Err(_)) => {}
+                Err(_) => {
+                    ack_rx.close();
+                    match ack_rx.try_recv() {
+                        Ok(Ok(())) => {}
+                        Ok(Err(reason)) => return Err(reason),
+                        Err(_) => {
+                            #[cfg(any(test, feature = "test-support"))]
+                            self.runs.note_archive_ack_closed();
+                            return Err(ARCHIVE_BUSY_ERR.to_string());
+                        }
                     }
                 }
             }
-            let _permit = gate.permit().await;
-            if self.runs.residents.lock().expect("residents poisoned").contains_key(id) {
-                return Err(busy_err());
-            }
-            crate::sessions::claude::archive::archive_claude_session(&self.runs.host.paths, id)
-                .await
-                .map_err(|_| "archive failed".to_string())?;
-            for record in self
-                .runs
-                .host
-                .journal
-                .read()
-                .into_iter()
-                .filter(|r| r.source == Source::Claude && r.session_id == id)
-            {
-                self.runs.remove_mcp_config(record.shim.as_deref());
-            }
-            // Legacy cleanup for residents started under an older build that
-            // keyed Claude MCP configs by session id.
-            let _ = std::fs::remove_file(self.runs.mcp_configs_dir.join(format!("claude-{id}.json")));
-            Ok(cleanup)
+            finish_retire_and_archive(&self.runs, gate, id, done_rx).await
         })
     }
 
@@ -1153,6 +1270,63 @@ impl Run for ClaudeCode {
             Ok(())
         })
     }
+}
+
+/// Wait for an accepted `Cmd::Retire { reason: Archive }` to finish tearing
+/// down the resident, then write the archive marker and clean up session state.
+async fn finish_retire_and_archive(
+    runs: &ClaudeCodeRuns,
+    gate: &SpawnGate,
+    id: &str,
+    done_rx: tokio::sync::oneshot::Receiver<Result<droppen_provider::ArchiveCleanup, String>>,
+) -> Result<droppen_provider::ArchiveCleanup, String> {
+    let wait = runs.close_grace + runs.retire_term_grace + Duration::from_secs(5);
+    let cleanup = match tokio::time::timeout(wait, done_rx).await {
+        Ok(Ok(Ok(report))) => report,
+        Ok(Ok(Err(reason))) => return Err(reason),
+        // Driver dropped before replying: process is already gone.
+        Ok(Err(_)) => droppen_provider::ArchiveCleanup::default(),
+        Err(_) => {
+            return Err("Claude session did not stop in time to archive".to_string());
+        }
+    };
+    finalize_claude_archive(runs, gate, id).await?;
+    Ok(cleanup)
+}
+
+/// Acquire `gate`, verify no replacement resident started for `id`, write the
+/// Claude archive marker, and clean up MCP configs, stored permission picks,
+/// notices, and chat delivery rows.
+async fn finalize_claude_archive(runs: &ClaudeCodeRuns, gate: &SpawnGate, id: &str) -> Result<(), String> {
+    let _permit = gate.permit().await;
+    if runs.residents.lock().expect("residents poisoned").contains_key(id) {
+        return Err(ARCHIVE_BUSY_ERR.to_string());
+    }
+    crate::sessions::claude::archive::archive_claude_session(&runs.host.paths, id)
+        .await
+        .map_err(|_| "archive failed".to_string())?;
+    for record in runs
+        .host
+        .journal
+        .read()
+        .into_iter()
+        .filter(|r| r.source == Source::Claude && r.session_id == id)
+    {
+        runs.remove_mcp_config(record.shim.as_deref());
+    }
+    // Legacy cleanup for residents started under an older build that
+    // keyed Claude MCP configs by session id.
+    let _ = std::fs::remove_file(runs.mcp_configs_dir.join(format!("claude-{id}.json")));
+    // Also clear stored permission pick, notices, and chat delivery rows inside
+    // the detached completion path so a mid-retirement caller disconnect never
+    // leaves stale mode picks or delivery state behind (idempotent with callers).
+    if let Some(picks) = runs.host.picks.get() {
+        picks.clear_permission(Source::Claude, id);
+    }
+    runs.host.clear_notices(Source::Claude, id);
+    droppen_sessions::chat_delivery::prune_session(&runs.host.paths, Source::Claude, id);
+    runs.host.refresh_list();
+    Ok(())
 }
 
 impl ClaudeCode {

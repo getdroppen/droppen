@@ -108,6 +108,7 @@ pub(super) fn registry_with_retire(
         stale_archived_after,
         BOOT_RETIRE_CONCURRENCY,
         children::ProcessTableCache::default(),
+        [Duration::from_millis(30); 3],
     )
 }
 
@@ -125,6 +126,7 @@ pub(super) fn registry_with_retire_opts(
     stale_archived_after: Duration,
     boot_retire_concurrency: usize,
     process_cache: children::ProcessTableCache,
+    recovery_backoff: [Duration; 3],
 ) -> (Arc<InjectionRegistry>, Arc<ClaudeCodeRuns>) {
     let paths = Arc::new(Paths::new(home.to_path_buf()));
     let dirs = InstanceDirs::new(&paths.data_dir(), droppen_instance::instance::DEFAULT_INSTANCE).expect("valid name");
@@ -156,7 +158,7 @@ pub(super) fn registry_with_retire_opts(
         // This test's own, so the corroboration probe reads a directory the
         // test controls rather than whatever `/tmp` happens to hold.
         task_root: home.join("task-root"),
-        recovery_backoff: [Duration::from_millis(30); 3],
+        recovery_backoff,
         steer_settle: settle,
         absorb_poll,
         // Recording on, into this test's own instance directory, for the
@@ -460,6 +462,8 @@ pub(super) struct Adoption {
     pub(super) archived: bool,
     /// Journal `turn_at` mark inherited by an adopted driver.
     pub(super) pending_turn: Option<u64>,
+    /// Optional crash-recovery backoff ladder override.
+    pub(super) recovery_backoff: Option<[Duration; 3]>,
 }
 
 impl Default for Adoption {
@@ -484,6 +488,7 @@ impl Default for Adoption {
             process_cache: None,
             archived: false,
             pending_turn: None,
+            recovery_backoff: None,
         }
     }
 }
@@ -624,6 +629,7 @@ impl Harness {
             process_cache,
             archived,
             pending_turn,
+            recovery_backoff,
         } = adoption;
         let (injections, registry) = registry_with_retire_opts(
             home.path(),
@@ -638,6 +644,7 @@ impl Harness {
             stale_archived_after,
             boot_retire_concurrency,
             process_cache.unwrap_or_default(),
+            recovery_backoff.unwrap_or([Duration::from_millis(30); 3]),
         );
         if archived {
             crate::sessions::claude::archive::archive_claude_session(&registry.host.paths, SESSION)

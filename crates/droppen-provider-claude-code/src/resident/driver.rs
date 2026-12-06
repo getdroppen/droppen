@@ -1265,6 +1265,8 @@ impl Driver {
         // is a different bug from three saying different things.
         self.recorder
             .lifecycle_with(Stage::Recover, None, Some(selector.name()), Some(&self.death_reason()));
+        #[cfg(any(test, feature = "test-support"))]
+        self.runs.note_recover_entered();
         tokio::time::sleep(backoff).await;
 
         // The turn that was in flight is failed either way. Its work is in the
@@ -1497,7 +1499,14 @@ impl Driver {
         while let Ok(cmd) = self.rx.try_recv() {
             match cmd {
                 Cmd::Deliver { recorded, .. } => self.parked_deliveries.push(recorded),
-                Cmd::Retire { reason, done } => {
+                Cmd::Retire { reason, ack, done } => {
+                    if let Some(tx) = ack {
+                        if tx.send(Ok(())).is_err() {
+                            #[cfg(any(test, feature = "test-support"))]
+                            self.runs.note_retire_dropped_closed();
+                            continue;
+                        }
+                    }
                     if reason == RetireReason::Archive {
                         archive_requested = true;
                     }
@@ -1632,16 +1641,15 @@ impl Driver {
             state.finished_at = Some(iso8601(std::time::SystemTime::now()));
             state.interrupted
         };
-        // The phase goes back to idle *before* waking `turn.run.finished` or
-        // sending `alerts.turn`, and the order is the whole point: any waiter
-        // on `turn.run.finished` and [`droppen_notify::push`] read the driver's
-        // own account of the session, and a snapshot taken a line earlier would
-        // still say `Working` — reporting the turn that just ended as still in
-        // flight. After this line what is left in the snapshot is only what is
-        // genuinely outstanding: a message queued behind this turn, or
-        // background work claude is still minding.
-        self.set_phase(Phase::Idle);
         let _ = turn.run.finished.send(true);
+        // The phase goes back to idle *before* the notification, and the order is
+        // the whole point: [`droppen_notify::push`] now reads the driver's own account of
+        // the session, and a snapshot taken a line earlier would still say
+        // `Working` — it would report the turn that just ended as still in
+        // flight. After this line what is left in the snapshot is only what is
+        // genuinely outstanding: a message queued behind this turn, or background
+        // work claude is still minding.
+        self.set_phase(Phase::Idle);
         // Taken here rather than inside the spawned task. `on_result` pumps the
         // next queued message the moment this returns, so a snapshot read
         // asynchronously would be a coin toss between this turn and the next.

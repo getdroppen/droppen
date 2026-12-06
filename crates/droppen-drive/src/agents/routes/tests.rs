@@ -138,6 +138,11 @@ struct HarnessConfig {
     rotations: bool,
     /// Sessions minding a background task between turns.
     background: HashSet<(Source, String)>,
+    /// Sessions for which `Run::archive` was invoked.
+    archive_calls: Vec<(Source, String)>,
+    /// Sessions whose `Run::archive` succeeds even when the stale summary /
+    /// mirror still reports busy (simulating turn-end wrap-up or finish).
+    archive_allow_stale_busy: HashSet<(Source, String)>,
 }
 
 struct MockReader {
@@ -633,11 +638,20 @@ impl Run for MockProvider {
             false
         }
     }
+    fn archive_checks_busy(&self) -> bool {
+        self.source == Source::Claude
+    }
     fn archive<'a>(&'a self, _: &'a SpawnGate, id: &'a str) -> BoxFuture<'a, Result<droppen_provider::ArchiveCleanup, String>> {
         let mut cfg = self.cfg.lock().unwrap();
         let key = (self.source, id.to_string());
-        if cfg.busy_sessions.contains(&key)
-            || cfg.queues.get(&key).is_some_and(|q| !q.is_empty())
+        cfg.archive_calls.push(key.clone());
+        let allow_stale = cfg.archive_allow_stale_busy.contains(&key);
+        let has_pending_prompt = !self.runs.host.permissions().pending_for(id).is_empty()
+            || !self.runs.host.questions().pending_for(id).is_empty();
+        if !allow_stale
+            && (cfg.busy_sessions.contains(&key)
+                || cfg.queues.get(&key).is_some_and(|q| !q.is_empty())
+                || has_pending_prompt)
         {
             return Box::pin(std::future::ready(Err(
                 "session is running or has queued messages".to_string(),
@@ -3424,6 +3438,139 @@ async fn archive_and_unarchive_session_enforce_guardrails_list_archived_and_audi
             && e.reason.as_deref() == Some("superseded task")
             && e.summary.contains("force=true, interrupted=true")
     }));
+}
+
+#[tokio::test]
+async fn archive_agent_session_delegates_claude_busy_check_to_provider_and_keeps_non_claude_precheck() {
+    let (dir, state, cfg) = build_harness();
+    add_session(dir.path(), &cfg, "boss", SessionScope::Owned, "/repo");
+    add_session_full(
+        dir.path(),
+        &cfg,
+        Source::Claude,
+        "claude-wrapup",
+        SessionScope::Owned,
+        "/repo",
+        Some("claude-wrapup"),
+        SessionStatus::Running,
+        "2026-10-10T01:00:00.000Z",
+    );
+    add_session_full(
+        dir.path(),
+        &cfg,
+        Source::Claude,
+        "claude-busy",
+        SessionScope::Owned,
+        "/repo",
+        Some("claude-busy"),
+        SessionStatus::Running,
+        "2026-10-10T01:01:00.000Z",
+    );
+    add_session_full(
+        dir.path(),
+        &cfg,
+        Source::Codex,
+        "codex-busy",
+        SessionScope::Owned,
+        "/repo",
+        Some("codex-busy"),
+        SessionStatus::Running,
+        "2026-10-10T01:02:00.000Z",
+    );
+    add_session_full(
+        dir.path(),
+        &cfg,
+        Source::Acp,
+        "acp-busy",
+        SessionScope::Owned,
+        "/repo",
+        Some("acp-busy"),
+        SessionStatus::Running,
+        "2026-10-10T01:03:00.000Z",
+    );
+
+    {
+        let mut guard = cfg.lock().unwrap();
+        for key in [
+            (Source::Claude, "claude-wrapup".to_string()),
+            (Source::Claude, "claude-busy".to_string()),
+            (Source::Codex, "codex-busy".to_string()),
+            (Source::Acp, "acp-busy".to_string()),
+        ] {
+            guard.busy_sessions.insert(key.clone());
+            guard.residents.insert(key);
+        }
+        guard
+            .archive_allow_stale_busy
+            .insert((Source::Claude, "claude-wrapup".to_string()));
+        guard
+            .archive_allow_stale_busy
+            .insert((Source::Codex, "codex-busy".to_string()));
+        guard
+            .archive_allow_stale_busy
+            .insert((Source::Acp, "acp-busy".to_string()));
+    }
+
+    // 1. Claude session in turn-end / finish wrap-up (mirror/summary still
+    //    says Running, but driver-serialized `Run::archive` accepts): must
+    //    bypass route-level mirror pre-check and archive with 200 OK.
+    let ok = archive_agent_session(
+        State(state.clone()),
+        caller_of("boss"),
+        ApiJson(ArchiveAgentSessionBody {
+            target: "claude/claude-wrapup".to_string(),
+            reason: "turn finished".to_string(),
+            force: false,
+        }),
+    )
+    .await
+    .expect("claude archive must delegate to driver rather than pre-rejecting on stale mirror")
+    .0;
+    assert!(ok.archived);
+    assert_eq!(ok.target, "claude/claude-wrapup");
+
+    // 2. Genuinely busy Claude session: `Run::archive` rejects with 409.
+    let claude_busy_err = archive_agent_session(
+        State(state.clone()),
+        caller_of("boss"),
+        ApiJson(ArchiveAgentSessionBody {
+            target: "claude/claude-busy".to_string(),
+            reason: "still working".to_string(),
+            force: false,
+        }),
+    )
+    .await
+    .expect_err("genuinely busy claude session must still return 409");
+    assert_eq!(claude_busy_err.status(), StatusCode::CONFLICT);
+
+    // 3. Non-Claude providers (Codex, ACP): keep existing route-level pre-check
+    //    so busy sessions reject with 409 without invoking `Run::archive`.
+    for (source, target) in [
+        (Source::Codex, "codex/codex-busy"),
+        (Source::Acp, "acp/acp-busy"),
+    ] {
+        let err = archive_agent_session(
+            State(state.clone()),
+            caller_of("boss"),
+            ApiJson(ArchiveAgentSessionBody {
+                target: target.to_string(),
+                reason: "busy non-claude".to_string(),
+                force: false,
+            }),
+        )
+        .await
+        .expect_err("non-claude busy session must still be pre-rejected at route layer");
+        assert_eq!(err.status(), StatusCode::CONFLICT);
+        assert!(
+            !cfg
+                .lock()
+                .unwrap()
+                .archive_calls
+                .iter()
+                .any(|(s, _)| *s == source),
+            "route pre-check must reject {target} before calling Run::archive"
+        );
+    }
 }
 
 #[tokio::test]
