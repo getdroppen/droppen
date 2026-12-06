@@ -137,7 +137,7 @@ while IFS= read -r path; do
   matched=0
 
   case "$path" in
-    web/*|packages/*|package.json|pnpm-lock.yaml|pnpm-workspace.yaml|.nvmrc|e2e/package.json|distribution.json|openapi/*|docs/hub-api/*|scripts/check-plugin-boundary.mjs|scripts/check-machine-keys.mjs|scripts/check-open-boundary.mjs|scripts/check-open-boundary.test.mjs|crates/droppen-agent/src/*|crates/droppen-aggregator/src/*|crates/droppen-relay-core/src/*|crates/droppen-client/src/*|crates/droppen-devkit/src/*|crates/droppen-plugin-sdk/*)
+    web/*|packages/*|package.json|pnpm-lock.yaml|pnpm-workspace.yaml|.nvmrc|e2e/package.json|distribution.json|openapi/*|docs/hub-api/*|scripts/check-plugin-boundary.mjs|scripts/check-machine-keys.mjs|scripts/check-preview-boundary.mjs|scripts/check-open-boundary.mjs|scripts/check-open-boundary.test.mjs|crates/droppen-agent/src/*|crates/droppen-aggregator/src/*|crates/droppen-relay-core/src/*|crates/droppen-client/src/*|crates/droppen-devkit/src/*|crates/droppen-plugin-sdk/*)
       web=1; matched=1 ;;
   esac
 
@@ -146,7 +146,7 @@ while IFS= read -r path; do
   # links to (it stats them), SECURITY.md, the distribution manifest, and the
   # two lint scripts they import.
   case "$path" in
-    web/*|packages/*|package.json|pnpm-lock.yaml|pnpm-workspace.yaml|.nvmrc|e2e/package.json|distribution.json|SECURITY.md|docs/web-integrity.md|scripts/check-machine-keys.mjs|scripts/check-plugin-boundary.mjs|scripts/install.sh|scripts/verify-web.mjs|crates/droppen-proto/*|crates/droppen-relay-core/*|crates/droppen-client/*|crates/droppen-relay/*|crates/droppen-provider/src/drafts.rs)
+    web/*|packages/*|package.json|pnpm-lock.yaml|pnpm-workspace.yaml|.nvmrc|e2e/package.json|distribution.json|SECURITY.md|docs/web-integrity.md|scripts/check-machine-keys.mjs|scripts/check-plugin-boundary.mjs|scripts/check-preview-boundary.mjs|scripts/install.sh|scripts/verify-web.mjs|crates/droppen-proto/*|crates/droppen-relay-core/*|crates/droppen-client/*|crates/droppen-relay/*|crates/droppen-provider/src/drafts.rs)
       web_tests=1; matched=1 ;;
   esac
 

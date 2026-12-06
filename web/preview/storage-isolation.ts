@@ -1,0 +1,81 @@
+/**
+ * Browser storage isolation for the standalone preview shell.
+ *
+ * Installed before any application module loads so preview state never reads
+ * or overwrites a developer's real `localStorage`, `sessionStorage`, or
+ * `rh-local-cache` IndexedDB entries, even if served on the same origin.
+ */
+
+export interface PreviewStorageHandle {
+  readonly local: Storage;
+  readonly session: Storage;
+  /** Clear isolated storage while optionally keeping keys such as theme/lang. */
+  reset(preserveLocalKeys?: readonly string[]): void;
+}
+
+export function createMemoryStorage(): Storage {
+  const store = new Map<string, string>();
+  return {
+    get length(): number {
+      return store.size;
+    },
+    key(index: number): string | null {
+      if (index < 0 || index >= store.size) return null;
+      return [...store.keys()][index] ?? null;
+    },
+    getItem(key: string): string | null {
+      return store.has(key) ? (store.get(key) ?? null) : null;
+    },
+    setItem(key: string, value: string): void {
+      store.set(String(key), String(value));
+    },
+    removeItem(key: string): void {
+      store.delete(key);
+    },
+    clear(): void {
+      store.clear();
+    },
+  };
+}
+
+function shadowProperty(target: object, name: string, value: unknown): boolean {
+  try {
+    Object.defineProperty(target, name, {
+      configurable: true,
+      enumerable: true,
+      writable: true,
+      value,
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Replace `localStorage`, `sessionStorage`, and `indexedDB` on `target` with
+ * isolated in-memory equivalents (and `undefined` for IndexedDB so
+ * `lib/local-cache.ts` cleanly treats cache lookups as instant misses).
+ */
+export function installPreviewStorage(target: typeof globalThis = globalThis): PreviewStorageHandle {
+  const local = createMemoryStorage();
+  const session = createMemoryStorage();
+  shadowProperty(target, "localStorage", local);
+  shadowProperty(target, "sessionStorage", session);
+  shadowProperty(target, "indexedDB", undefined);
+
+  return {
+    local,
+    session,
+    reset(preserveLocalKeys: readonly string[] = []) {
+      const kept = new Map<string, string>();
+      for (const key of preserveLocalKeys) {
+        const val = local.getItem(key);
+        if (val !== null) kept.set(key, val);
+      }
+      local.clear();
+      session.clear();
+      for (const [key, val] of kept) local.setItem(key, val);
+    },
+  };
+}

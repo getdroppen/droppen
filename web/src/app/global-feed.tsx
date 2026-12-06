@@ -6,6 +6,7 @@ import {
   useSyncExternalStore,
 } from "react";
 import type { components } from "@/api/schema";
+import type { MuxedSessionFeedFrame } from "@/features/sessions/session-feed-state";
 import { compareSessions } from "@/features/sessions/session-list-model";
 import { readLocally } from "@/features/sessions/session-attention";
 import { screensFeedEvent, type ScreensFeedEvent } from "./screen-sync";
@@ -507,3 +508,59 @@ export function GlobalFeedProvider({ children }: { children: React.ReactNode }) 
   useEffect(() => (isOpen(machine) ? feed.acquire() : undefined), [feed, machine]);
   return <GlobalFeedContext.Provider value={feed.store}>{children}</GlobalFeedContext.Provider>;
 }
+
+/** Handshake frame sent when `/api/events?v=2` connects in mux mode. */
+export interface GlobalFeedHelloFrame {
+  type: "hello";
+  features: readonly string[];
+  compress: string | null;
+}
+
+/** Heartbeat acknowledgement frame on `/api/events?v=2`. */
+export interface GlobalFeedPongFrame {
+  type: "pong";
+}
+
+/** Server info frame pushed on connect and after settings changes. */
+export type GlobalFeedSettingsFrame = ServerInfo & {
+  type: "settings";
+};
+
+/** Full session list snapshot on `/api/events?v=2`. */
+export interface GlobalFeedSessionsSnapshotFrame {
+  type: "sessions:snapshot";
+  sessions: SessionSummary[];
+}
+
+/** Incremental session list diff on `/api/events?v=2`. */
+export interface GlobalFeedSessionsDeltaFrame {
+  type: "sessions:delta";
+  upserts: SessionSummary[];
+  removed: string[];
+}
+
+/** Discriminated union of server-to-client frames on `/api/events?v=2`. */
+export type GlobalFeedServerFrame =
+  | GlobalFeedHelloFrame
+  | GlobalFeedPongFrame
+  | GlobalFeedSettingsFrame
+  | GlobalFeedSessionsSnapshotFrame
+  | GlobalFeedSessionsDeltaFrame
+  | MuxedSessionFeedFrame;
+
+/** One subscription entry sent in a client `sub` frame on `/api/events?v=2`. */
+export interface GlobalFeedSubRequest {
+  sub: number;
+  source: string;
+  id: string;
+  since?: number;
+  fp?: string | null;
+  limit?: number;
+}
+
+/** Discriminated union of client-to-server frames on `/api/events?v=2`. */
+export type GlobalFeedClientFrame =
+  | { type: "ping" }
+  | { type: "sub"; feeds: readonly GlobalFeedSubRequest[] }
+  | { type: "unsub"; subs: readonly number[] }
+  | { type: "resync"; sub: number; since?: number; fp?: string };

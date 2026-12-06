@@ -63,6 +63,7 @@ The desktop app (macOS only) is built with `desktop/build.sh`; see
 pnpm install
 pnpm dev:server   # cargo run -- serve on http://127.0.0.1:8700; needs no web build
 pnpm dev:web      # Vite on http://localhost:5180, proxying /api and /embed to the server
+pnpm dev:preview  # standalone frontend preview on http://localhost:5181 with typed in-memory mock data (no server needed)
 ```
 
 Tests and checks:

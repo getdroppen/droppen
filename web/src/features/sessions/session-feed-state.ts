@@ -672,3 +672,100 @@ export function applyStateFrame<T extends SessionStateFields>(
     ...(notices !== undefined ? { notices } : {}),
   } as T;
 }
+
+/** One block in a `draft` frame (`stream-draft.ts`). */
+export interface SessionDraftBlock {
+  index: number;
+  kind: string;
+  thinkingTokens?: number;
+  uuid?: string;
+  done?: boolean;
+}
+
+/** Live thinking-token estimate while an agent turn is in flight. */
+export interface SessionDraftFrame {
+  type: "draft";
+  turn?: string | number;
+  v?: number;
+  blocks: readonly SessionDraftBlock[];
+}
+
+/** Opening or copy-download progress frame before a session window lands. */
+export interface SessionProgressFrame {
+  type: "progress";
+  stage: "copy" | "read";
+  done?: number;
+  total?: number;
+}
+
+/** Server notification that a session feed closed (or a mux sub was refused). */
+export interface SessionClosedFrame {
+  type: "closed";
+  reason?: "invalid" | "reused" | "limit" | string;
+}
+
+/** Initial session attach payload: full state plus initial transcript window. */
+export type SessionSnapshotFrame = SessionStateFields & {
+  type: "snapshot";
+  sig: string;
+  items: TranscriptItem[];
+  startIndex: number;
+  endIndex: number;
+  totalItems: number;
+  hasMoreBefore: boolean;
+  omittedItems: number;
+  prefixFp: string;
+  startFp: string;
+  fromCopy?: true;
+};
+
+/** Full window replacement after a transcript rewrite or failed resync. */
+export interface SessionResetFrame {
+  type: "reset";
+  sig: string;
+  items: TranscriptItem[];
+  startIndex: number;
+  endIndex: number;
+  totalItems: number;
+  hasMoreBefore: boolean;
+  omittedItems: number;
+  prefixFp: string;
+  startFp: string;
+}
+
+/** Incremental replace-from transcript update. */
+export interface SessionDeltaFrame {
+  type: "delta";
+  sig: string;
+  fromIndex: number;
+  items: TranscriptItem[];
+  endIndex: number;
+  totalItems: number;
+  prefixFp: string;
+}
+
+/** Session state update frame without rewriting the transcript window. */
+export type SessionStateFrame = Partial<SessionStateFields> & {
+  type: "state";
+  fromCopy?: true;
+};
+
+/** Discriminated union of server-to-client session feed frames. */
+export type SessionFeedServerFrame =
+  | SessionSnapshotFrame
+  | SessionResetFrame
+  | SessionDeltaFrame
+  | SessionStateFrame
+  | SessionDraftFrame
+  | SessionProgressFrame
+  | SessionClosedFrame;
+
+/** A session feed frame multiplexed onto `/api/events?v=2` with its subscription id. */
+export type MuxedSessionFeedFrame = SessionFeedServerFrame & { sub: number };
+
+/** Client-to-server control frame on a session feed channel. */
+export interface SessionFeedClientFrame {
+  type: "resync";
+  since?: number;
+  fp?: string;
+}
