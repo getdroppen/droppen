@@ -9,9 +9,11 @@
 //! They are in the process's own environment, though, which anything running
 //! as the same OS user can read (`/proc/<pid>/environ`, `ps eww`). The file
 //! guard refuses `/proc` to the files an agent asks for through ACP
-//! (`fs/read_text_file`) and nothing more: an agent with file or shell tools
-//! of its own runs with the access of the user it runs as, outside that
-//! guard, and reads them like any local command's.
+//! (`fs/read_text_file`) and nothing more. A command an agent runs through
+//! ACP's terminal (`terminal/*`), which this server runs as its own user, is
+//! outside that guard, and so is a file or shell tool of the agent's own,
+//! which works with the access of the user it runs as: either reads that
+//! environment like any local command's.
 //!
 //! # Lifecycle
 //!
@@ -27,7 +29,8 @@
 //!   do, and neither is what it says while no request is open, however
 //!   much), when its session is revoked or the session's agent process that
 //!   started it ends (found at the next idle check), when the server is
-//!   removed, disabled or given another command, arguments or environment,
+//!   removed, disabled, made an HTTP one or given another command,
+//!   arguments, environment or timeout (a new name alone is no change),
 //!   when a write to it does not get through in time, when the client that
 //!   started it goes before it answered `initialize`, and when it exits by
 //!   itself. It runs in a process group of its own, stopped as a whole
