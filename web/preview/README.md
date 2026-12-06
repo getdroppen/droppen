@@ -9,7 +9,7 @@ Run the real Droppen web app against strongly typed, 100% synthetic in-memory mo
 | `pnpm dev:preview` | Start the standalone Vite dev server on `http://localhost:5181` (override with `DROPPEN_PREVIEW_PORT`) |
 | `pnpm build:preview` | Build the static preview bundle into `web/dist-preview/` |
 | `pnpm check:preview` | Run static isolation, strict-typing, and synthetic-email checks (`scripts/check-preview-boundary.mjs`) |
-| `pnpm typecheck` | Typecheck `web/src` and `web/fixtures` + `web/preview` (`web/tsconfig.preview.json`) against OpenAPI `schema.d.ts` |
+| `pnpm typecheck` | Typecheck `web/src`, `web/fixtures`, and `web/preview` in one pass (`web/tsconfig.json`) against OpenAPI `schema.d.ts` |
 | `pnpm lint:web` | Lint `web/src`, `web/fixtures`, and `web/preview` with Biome |
 | `pnpm --filter @droppen/web exec tsx --test test/preview-*.test.ts` | Run the preview boundary, router, mock-transport/FeedHub contract, and scenario unit tests |
 
@@ -31,7 +31,7 @@ Press **`Alt+P`** (or **`Option+P`** on macOS; matched by physical `KeyP`) or cl
 |---|---|---|---|
 | `workspace-default` | Workspace | `/sessions/claude/sess-checkout-retry` | Multi-project sessions across Claude Code, Codex, and ACP (working, asking, unread, pinned, idle) |
 | `session-new` | Workspace | `/sessions/new` | New session composer with synthetic directories, models, efforts, permissions, and accounts |
-| `settings-general` | Settings | `/settings?section=general` | General preferences, retention, notifications, and synthetic server details |
+| `settings-general` | Settings | `/settings` | General preferences, retention, notifications, and synthetic server details |
 | `settings-accounts` | Settings | `/settings?section=accounts` | Claude/Codex accounts, quota gauges, auto-compact windows, and ACP agent cards |
 | `empty-fresh` | States | `/sessions` | First-run workspace with zero sessions, zero terminals, and empty recent directories |
 

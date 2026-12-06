@@ -244,6 +244,8 @@ function languageChunks(bundle: Rollup.OutputBundle, boot: ReadonlySet<string>):
   return out;
 }
 
+const webRoot = fileURLToPath(new URL(".", import.meta.url));
+
 export default defineConfig({
   build: {
     target: BUILD_TARGET,
@@ -256,16 +258,16 @@ export default defineConfig({
   // `new Worker(…, { type: "module" })` matches the ES output. Its modules
   // are recorded for THIRD_PARTY_NOTICES.txt: the main bundle only sees the
   // worker as an asset (build/worker-notices.mjs).
-  worker: { format: "es", plugins: () => [recordWorkerModules()] },
+  worker: { format: "es", plugins: () => [recordWorkerModules(), guardPreviewIsolation({ webRoot })] },
   plugins: [
     // The host's React and plugin SDK as facade chunks, named by the shell's
     // import map: runtime plugins share this build's instances of them (§3).
-    pluginShared({ webRoot: fileURLToPath(new URL(".", import.meta.url)) }),
+    pluginShared({ webRoot }),
     // The sandboxed cloud plugin iframe (`/plugin-frame.html`) and its
     // self-contained runtime bundle (`assets/plugin-frame-runtime-<hash>.js`).
-    pluginFrame({ webRoot: fileURLToPath(new URL(".", import.meta.url)) }),
-    // Fail production builds if any web/fixtures or web/preview module enters the graph.
-    guardPreviewIsolation(),
+    pluginFrame({ webRoot }),
+    // Fail production builds if any web/fixtures or web/preview file enters the bundle.
+    guardPreviewIsolation({ webRoot }),
     // Strip unused Phosphor icon weights and fail build if src/ uses a stripped weight.
     phosphorTrim(),
     react(),

@@ -218,11 +218,25 @@ test("contract: real FeedHub and SessionFeedPool consume MockTransport frames en
   const clock = createClock(FIXED_NOW_MS);
   const mock = createMockServer(createDefaultMockState(clock), { replyDelayMs: 0 });
   const receivedFrames: Record<string, unknown>[] = [];
+  const sentClientFrames: Record<string, unknown>[] = [];
   let opened = false;
+  let sawResync = false;
 
   const hub = new FeedHub({
     socketUrl: (path) => mock.transport.socketUrl(path),
-    openSocket: (url) => mock.transport.openSocket(url),
+    openSocket: (url) => {
+      const sock = mock.transport.openSocket(url);
+      const origSend = sock.send.bind(sock);
+      sock.send = (data: string) => {
+        try {
+          sentClientFrames.push(JSON.parse(data) as Record<string, unknown>);
+        } catch {
+          // ignore non-JSON frames
+        }
+        origSend(data);
+      };
+      return sock;
+    },
     noteFailure: () => undefined,
     inflate: null,
     compress: () => false,
@@ -246,7 +260,9 @@ test("contract: real FeedHub and SessionFeedPool consume MockTransport frames en
   );
 
   let releaseFeed: (() => void) | null = null;
+  let unsubFeed: (() => void) | null = null;
   t.after(() => {
+    unsubFeed?.();
     releaseFeed?.();
     for (const feed of pool.held()) feed.stop();
     hub.shutdown();
@@ -278,6 +294,9 @@ test("contract: real FeedHub and SessionFeedPool consume MockTransport frames en
 
   // 2. Real SessionFeedPool receives snapshot through FeedHub
   const feed = pool.feed("claude", "sess-checkout-retry");
+  unsubFeed = feed.subscribe(() => {
+    if (feed.getView().isResyncing) sawResync = true;
+  });
   releaseFeed = pool.acquire(feed, { current: true });
 
   await waitUntil(
@@ -323,4 +342,113 @@ test("contract: real FeedHub and SessionFeedPool consume MockTransport frames en
 
   mock.pushSessionDraft("claude", "sess-checkout-retry", []);
   await waitUntil(() => feed.drafts.get().tokens === null, "SessionFeedPool draft clear");
+
+  // 5. Live delta delivery must never fall back to resync (otherwise resync could mask delta schema drift)
+  assert.deepEqual(
+    sentClientFrames.filter((f) => f.type === "resync"),
+    [],
+    "SessionFeedPool must not request resync during normal live delta delivery",
+  );
+  assert.equal(sawResync, false, "SessionFeedPool must never enter isResyncing during live delta delivery");
+});
+
+test("contract: drifted live delta field triggers resync so zero-resync contract catches it", async (t) => {
+  const clock = createClock(FIXED_NOW_MS);
+  const mock = createMockServer(createDefaultMockState(clock), { replyDelayMs: 0 });
+  const sentClientFrames: Record<string, unknown>[] = [];
+  let mutatedLiveDelta = false;
+
+  const hub = new FeedHub({
+    socketUrl: (path) => mock.transport.socketUrl(path),
+    openSocket: (url) => {
+      const sock = mock.transport.openSocket(url);
+      const origSend = sock.send.bind(sock);
+      sock.send = (data: string) => {
+        try {
+          sentClientFrames.push(JSON.parse(data) as Record<string, unknown>);
+        } catch {
+          // ignore non-JSON frames
+        }
+        origSend(data);
+      };
+      let handler: ((event: { data: unknown }) => void) | null = null;
+      Object.defineProperty(sock, "onmessage", {
+        configurable: true,
+        get: () => handler,
+        set: (fn: ((event: { data: unknown }) => void) | null) => {
+          handler = fn
+            ? (ev) => {
+                if (!mutatedLiveDelta && typeof ev.data === "string") {
+                  const parsed = JSON.parse(ev.data) as Record<string, unknown>;
+                  if (parsed.type === "delta" && "items" in parsed) {
+                    mutatedLiveDelta = true;
+                    const { items, ...rest } = parsed;
+                    fn({ data: JSON.stringify({ ...rest, entries: items }) });
+                    return;
+                  }
+                }
+                fn(ev);
+              }
+            : null;
+        },
+      });
+      return sock;
+    },
+    noteFailure: () => undefined,
+    inflate: null,
+    compress: () => false,
+    random: () => 0,
+  });
+
+  const pool = createSessionFeedPool(
+    {
+      openFeed: (target) => hub.open(target),
+      socketUrl: async () => {
+        throw new Error("should stay multiplexed on FeedHub");
+      },
+      openSocket: () => {
+        throw new Error("should stay multiplexed on FeedHub");
+      },
+      noteFailure: () => undefined,
+      fetchHistory: async () => ({ status: 500 }),
+      fetchState: async () => null,
+    },
+    { cached: 8, idleSockets: 2, idleMs: 60_000 },
+  );
+
+  let releaseFeed: (() => void) | null = null;
+  t.after(() => {
+    releaseFeed?.();
+    for (const feed of pool.held()) feed.stop();
+    hub.shutdown();
+    mock.dispose();
+  });
+
+  hub.start({
+    onFrame: () => undefined,
+    onOpen: () => undefined,
+    onClose: () => undefined,
+  });
+
+  const feed = pool.feed("claude", "sess-checkout-retry");
+  releaseFeed = pool.acquire(feed, { current: true });
+  await waitUntil(
+    () => feed.getView().connection === "live" && feed.getView().data !== null,
+    "initial live snapshot",
+  );
+
+  const sendRes = await mock.transport.fetch(
+    new Request("http://preview.invalid/api/sessions/claude/sess-checkout-retry/message", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ text: "Trigger drifted delta" }),
+    }),
+  );
+  assert.equal(sendRes.status, 200);
+
+  await waitUntil(
+    () => mutatedLiveDelta && sentClientFrames.some((f) => f.type === "resync"),
+    "resync emitted after drifted delta frame",
+  );
+  assert.ok(sentClientFrames.some((f) => f.type === "resync"));
 });

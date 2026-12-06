@@ -1,12 +1,13 @@
 // Verifies scripts/check-preview-boundary.mjs and web/build/preview-isolation.ts
 // against the real repository tree and synthetic scratch trees covering every
 // reverse-import bypass form, type escape hatch, and non-synthetic email.
+import tailwindcss from "@tailwindcss/vite";
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import test from "node:test";
-import type { ResolvedConfig } from "vite";
+import { build as viteBuild, type ResolvedConfig } from "vite";
 // @ts-expect-error — plain .mjs script without .d.ts
 import { checkPreviewBoundary } from "../../scripts/check-preview-boundary.mjs";
 import { guardPreviewIsolation } from "../build/preview-isolation";
@@ -186,6 +187,103 @@ test("guardPreviewIsolation Vite plugin fails build on fixtures/preview modules 
       }),
     /preview-isolation/,
   );
+});
+
+test("guardPreviewIsolation blocks new URL, CSS @import/url(), and Worker injections in real Vite builds", async () => {
+  const baseFiles: Record<string, string> = {
+    "index.html": '<!doctype html><html><body><script type="module" src="/src/main.ts"></script></body></html>\n',
+    "preview/leak.css": ".preview-leak { color: red; }\n",
+    "preview/dot.svg": '<svg xmlns="http://www.w3.org/2000/svg" width="4" height="4"></svg>\n',
+    "preview/large.svg": `<svg xmlns="http://www.w3.org/2000/svg"><!-- ${"x".repeat(5000)} --></svg>\n`,
+    "preview/leak-worker.ts": 'self.postMessage("preview-worker");\n',
+    "fixtures/leak.ts": 'export const leaked = "from-fixture";\n',
+  };
+
+  async function runIsolatedBuild(extraFiles: Record<string, string>) {
+    const root = makeTree({ ...baseFiles, ...extraFiles });
+    try {
+      await viteBuild({
+        root,
+        configFile: false,
+        logLevel: "silent",
+        resolve: {
+          alias: [{ find: "@", replacement: join(root, "src") }],
+        },
+        worker: {
+          format: "es",
+          plugins: () => [guardPreviewIsolation({ webRoot: root })],
+        },
+        plugins: [guardPreviewIsolation({ webRoot: root }), tailwindcss()],
+        build: { write: false },
+      });
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  }
+
+  // Positive control: clean production entry builds cleanly with Tailwind + worker guard enabled.
+  await assert.doesNotReject(() =>
+    runIsolatedBuild({
+      "src/index.css": ".ok { color: green; }\n",
+      "src/main.ts": 'import "./index.css";\nexport const ok = true;\n',
+    }),
+  );
+
+  const injectionCases: Array<[string, Record<string, string>]> = [
+    [
+      "new URL inlineable asset (<4 KiB)",
+      { "src/main.ts": 'export const u = new URL("../preview/dot.svg", import.meta.url).href;\n' },
+    ],
+    [
+      "new URL emitted asset (>4 KiB)",
+      { "src/main.ts": 'export const u = new URL("../preview/large.svg", import.meta.url).href;\n' },
+    ],
+    [
+      "CSS @import relative",
+      {
+        "src/index.css": '@import "../preview/leak.css";\n.app { color: blue; }\n',
+        "src/main.ts": 'import "./index.css";\n',
+      },
+    ],
+    [
+      "CSS nested @import",
+      {
+        "src/nested.css": '@import "../preview/leak.css";\n',
+        "src/index.css": '@import "./nested.css";\n.app { color: blue; }\n',
+        "src/main.ts": 'import "./index.css";\n',
+      },
+    ],
+    [
+      "CSS url() relative",
+      {
+        "src/index.css": '.app { background-image: url("../preview/dot.svg"); }\n',
+        "src/main.ts": 'import "./index.css";\n',
+      },
+    ],
+    [
+      "new Worker pointing directly to web/preview",
+      {
+        "src/main.ts":
+          'export const w = new Worker(new URL("../preview/leak-worker.ts", import.meta.url), { type: "module" });\n',
+      },
+    ],
+    [
+      "new Worker in web/src importing web/fixtures",
+      {
+        "src/ok-worker.ts": 'import { leaked } from "../fixtures/leak";\nself.postMessage(leaked);\n',
+        "src/main.ts":
+          'export const w = new Worker(new URL("./ok-worker.ts", import.meta.url), { type: "module" });\n',
+      },
+    ],
+  ];
+
+  for (const [label, files] of injectionCases) {
+    await assert.rejects(
+      () => runIsolatedBuild(files),
+      /preview-isolation/,
+      `expected real Vite build with guardPreviewIsolation to block: ${label}`,
+    );
+  }
 });
 
 test("flags type escape hatches in web/fixtures while allowing *.typecheck.ts expectations", () => {

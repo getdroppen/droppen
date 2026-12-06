@@ -1,6 +1,6 @@
 /**
  * Compile-time type constraint verification for `createTypedRouter` and shared
- * WebSocket frame unions. Included by `web/tsconfig.preview.json`, so every
+ * WebSocket frame unions. Included by `web/tsconfig.json`, so every
  * `@ts-expect-error` below MUST remain a type error during `pnpm typecheck`.
  */
 import type { paths } from "@/api/schema";
