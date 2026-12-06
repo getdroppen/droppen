@@ -39,7 +39,13 @@ const { LOCAL } = await import("../src/lib/machines/key.js");
 const registry = await import("../src/lib/machines/registry.js");
 const { constantStore } = await import("../src/lib/machines/store.js");
 const { AgentsSection } = await import("../src/features/settings/agents/agents-section.js");
-const { readAccountOrder } = await import("../src/features/accounts/account-order.js");
+const {
+  ACCOUNT_ORDER_NAME,
+  readAccountOrder,
+  writeAccountOrder,
+} = await import("../src/features/accounts/account-order.js");
+const { machineStorageKey } = await import("../src/lib/machines/storage.js");
+const { accountsKey } = await import("../src/features/accounts/use-accounts.js");
 type Transport = import("../src/lib/transport/index.js").Transport;
 
 interface Sent {
@@ -79,7 +85,13 @@ type DeviceState = {
   waitAcp?: Promise<void>;
 };
 
-const accountFixture = (id: string, label: string, provider: "claude" | "codex", kind: "oauth_token" | "env") => ({
+const accountFixture = (
+  id: string,
+  label: string,
+  provider: "claude" | "codex",
+  kind: "oauth_token" | "env",
+  extra: Record<string, unknown> = {},
+) => ({
   id,
   label,
   provider,
@@ -91,6 +103,7 @@ const accountFixture = (id: string, label: string, provider: "claude" | "codex",
   rest: [],
   createdAt: "2026-10-01T00:00:00Z",
   updatedAt: "2026-10-01T00:00:00Z",
+  ...extra,
 });
 
 /** The device: its agent list, and how it answers a removal and a check. */
@@ -217,7 +230,7 @@ async function mount(sent: Sent[], state: DeviceState, address: string) {
     });
     await settle();
   };
-  return { routes, syncRouter };
+  return { routes, syncRouter, queries };
 }
 
 const settle = (ms = 30) => act(async () => new Promise((resolve) => setTimeout(resolve, ms)));
@@ -422,9 +435,19 @@ test("keyboard reordering on drag handle and ⋯ menu move up/down update list o
   const rowIds = () => [...document.querySelectorAll<HTMLElement>("[data-account-row]")].map((r) => r.getAttribute("data-account-row"));
   assert.deepEqual(rowIds(), ["acc-1", "acc-2", "acc-3"]);
 
-  // 1. Space grab → ArrowDown → Space drop on first handle.
+  // 0. Pressing ArrowUp/ArrowDown WITHOUT Space/Enter grab does NOT reorder or write localStorage (L1).
   const firstHandle = $('[data-drag-handle="acc-1"]')!;
   assert.equal(firstHandle.getAttribute("aria-roledescription"), "sortable");
+  await act(async () => {
+    firstHandle.focus();
+    firstHandle.dispatchEvent(new window.KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true }));
+    firstHandle.dispatchEvent(new window.KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true, cancelable: true }));
+  });
+  assert.deepEqual(rowIds(), ["acc-1", "acc-2", "acc-3"], "ungrabbed arrow keys never reorder rows");
+  assert.deepEqual(readAccountOrder(LOCAL), [], "ungrabbed arrow keys never write localStorage");
+  assert.equal($("[data-reorder-status]")?.textContent ?? "", "", "ungrabbed arrow keys do not emit reorder announcement");
+
+  // 1. Space grab → ArrowDown → Space drop on first handle.
   await act(async () => {
     firstHandle.focus();
     firstHandle.dispatchEvent(new window.KeyboardEvent("keydown", { key: " ", bubbles: true, cancelable: true }));
@@ -446,7 +469,7 @@ test("keyboard reordering on drag handle and ⋯ menu move up/down update list o
   assert.match($("[data-reorder-status]")?.textContent ?? "", /Dropped First Claude at position 2 of 3/);
   assert.deepEqual(readAccountOrder(LOCAL), ["acc-2", "acc-1", "acc-3"], "order persisted to localStorage");
 
-  // 2. Escape during keyboard grab restores original order.
+  // 2. Escape during keyboard grab restores original order and announces cancellation.
   await act(async () => {
     $('[data-drag-handle="acc-1"]')!.dispatchEvent(new window.KeyboardEvent("keydown", { key: " ", bubbles: true, cancelable: true }));
   });
@@ -460,13 +483,21 @@ test("keyboard reordering on drag handle and ⋯ menu move up/down update list o
   assert.deepEqual(rowIds(), ["acc-2", "acc-1", "acc-3"], "Escape restores pre-grab order");
   assert.match($("[data-reorder-status]")?.textContent ?? "", /Reordering cancelled/);
 
-  // 3. Direct ArrowUp without Space also moves immediately.
+  // 3. Enter grab → ArrowUp → Enter drop on third handle.
   await act(async () => {
     const h3 = $('[data-drag-handle="acc-3"]')!;
     h3.focus();
-    h3.dispatchEvent(new window.KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true, cancelable: true }));
+    h3.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+  });
+  assert.match($("[data-reorder-status]")?.textContent ?? "", /Grabbed Third Codex, position 3 of 3/);
+  await act(async () => {
+    $('[data-drag-handle="acc-3"]')!.dispatchEvent(new window.KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true, cancelable: true }));
   });
   assert.deepEqual(rowIds(), ["acc-2", "acc-3", "acc-1"]);
+  await act(async () => {
+    $('[data-drag-handle="acc-3"]')!.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+  });
+  assert.match($("[data-reorder-status]")?.textContent ?? "", /Dropped Third Codex at position 2 of 3/);
 
   // 4. ⋯ menu move up / move down works via UI popup.
   await click($('[data-testid="actions-account-acc-1"]'));
@@ -474,6 +505,114 @@ test("keyboard reordering on drag handle and ⋯ menu move up/down update list o
   await click($('[data-testid="move-up-acc-1"]'));
   await until("moved via menu", () => rowIds().join(",") === "acc-2,acc-1,acc-3");
   assert.deepEqual(readAccountOrder(LOCAL), ["acc-2", "acc-1", "acc-3"]);
+});
+
+test("cold-start provider deep link does not steal focus when the user already tabbed away before accounts resolve", async () => {
+  let releaseAccounts!: () => void;
+  const waitAccounts = new Promise<void>((resolve) => {
+    releaseAccounts = resolve;
+  });
+  const sent: Sent[] = [];
+  await mount(
+    sent,
+    {
+      agents: [],
+      accounts: [accountFixture("codex-1", "Codex One", "codex", "env")],
+      waitAccounts,
+    },
+    "/settings?section=accounts&provider=codex",
+  );
+  await until("fallback heading focused while accounts load", () => document.activeElement?.id === "provider-heading-accounts");
+
+  // User tabs onto `+ add` before accounts finish loading.
+  const addBtn = $("[data-add-entry]")!;
+  await act(async () => {
+    addBtn.focus();
+  });
+  assert.equal(document.activeElement, addBtn);
+
+  await act(async () => {
+    releaseAccounts();
+    await new Promise((r) => setTimeout(r, 40));
+  });
+  await until("codex default row mounted", () => !!$('[data-default-row="codex"]'));
+  assert.equal(document.activeElement, addBtn, "focus stays where the user tabbed instead of jumping to default-row-codex");
+});
+
+test("cross-tab storage sync preserves newly created account order from another tab and merges local reorders", async () => {
+  const sent: Sent[] = [];
+  const state: DeviceState = {
+    agents: [],
+    accounts: [
+      accountFixture("acc-1", "Alpha", "claude", "oauth_token"),
+      accountFixture("acc-2", "Beta", "claude", "env"),
+    ],
+  };
+  const { queries } = await mount(sent, state, "/settings?section=accounts");
+  await until("two initial rows", () => document.querySelectorAll("[data-account-row]").length === 2);
+
+  const rowIds = () => [...document.querySelectorAll<HTMLElement>("[data-account-row]")].map((r) => r.getAttribute("data-account-row"));
+  assert.deepEqual(rowIds(), ["acc-1", "acc-2"]);
+
+  // Tab B creates `acc-new` and puts it first, writing localStorage and firing `storage` in Tab A
+  // while Tab A still holds stale `[acc-1, acc-2]`.
+  const storageKey = machineStorageKey(LOCAL, ACCOUNT_ORDER_NAME);
+  localStorage.setItem(storageKey, JSON.stringify(["acc-new", "acc-1", "acc-2"]));
+  await act(async () => {
+    window.dispatchEvent(new window.StorageEvent("storage", { key: storageKey }));
+    await new Promise((r) => setTimeout(r, 30));
+  });
+  assert.deepEqual(
+    readAccountOrder(LOCAL),
+    ["acc-new", "acc-1", "acc-2"],
+    "stale cache must not prune a cross-tab newly created account id on storage event",
+  );
+
+  // Tab A reorders `acc-2` above `acc-1` before fetching `acc-new`: write must merge against latest localStorage.
+  await click($('[data-testid="actions-account-acc-2"]'));
+  await until("menu open for acc-2", () => !!$('[data-testid="move-up-acc-2"]'));
+  await click($('[data-testid="move-up-acc-2"]'));
+  await until("acc-2 moved ahead of acc-1", () => rowIds().join(",") === "acc-2,acc-1");
+  assert.deepEqual(
+    readAccountOrder(LOCAL),
+    ["acc-new", "acc-2", "acc-1"],
+    "local reorder merges with latest localStorage and keeps cross-tab acc-new at slot 0",
+  );
+
+  // Once Tab A refreshes accounts and receives `acc-new`, it renders first.
+  state.accounts = [...state.accounts!, accountFixture("acc-new", "Cross-Tab New", "codex", "env")];
+  await act(async () => {
+    await queries.invalidateQueries({ queryKey: accountsKey(LOCAL) });
+  });
+  await until("three rows including acc-new", () => document.querySelectorAll("[data-account-row]").length === 3);
+  assert.deepEqual(rowIds(), ["acc-new", "acc-2", "acc-1"]);
+
+  // Genuine deletion of `acc-2` DOES prune `acc-2` once the settled server list drops it.
+  state.accounts = state.accounts.filter((a) => (a as { id: string }).id !== "acc-2");
+  await act(async () => {
+    await queries.invalidateQueries({ queryKey: accountsKey(LOCAL) });
+  });
+  await until("two rows after acc-2 removed", () => document.querySelectorAll("[data-account-row]").length === 2);
+  assert.deepEqual(readAccountOrder(LOCAL), ["acc-new", "acc-1"]);
+  // Cleanup helper reference check (ensures writeAccountOrder import stays covered).
+  writeAccountOrder(LOCAL, ["acc-new", "acc-1"]);
+});
+
+test("older server omitting Claude rotation field renders no Codex tooltip on Claude rows", async () => {
+  const sent: Sent[] = [];
+  const oldClaude = accountFixture("old-claude", "Legacy Claude", "claude", "oauth_token", { rotation: undefined });
+  const codexAcc = accountFixture("codex-1", "Codex Key", "codex", "env", { rotation: false });
+  await mount(sent, { agents: [], accounts: [oldClaude, codexAcc] }, "/settings?section=accounts");
+  await until("two rows mounted", () => document.querySelectorAll("[data-account-row]").length === 2);
+
+  const claudeRot = $('[data-account-row="old-claude"] [data-account-rotation]')!;
+  assert.equal(claudeRot.textContent?.trim(), "", "legacy Claude row without rotation renders blank alignment cell");
+  assert.equal(claudeRot.querySelector('[title*="Codex"]'), null, "legacy Claude row never displays Codex tooltip");
+  assert.equal(claudeRot.querySelector('[aria-label*="Codex"]'), null, "legacy Claude row never sets Codex aria-label");
+
+  const codexRot = $('[data-account-row="codex-1"] [data-account-rotation]')!;
+  assert.equal(codexRot.textContent?.trim(), "—", "Codex row keeps muted dash placeholder");
+  assert.ok(codexRot.querySelector('[title="Codex does not support auto-rotation"]'), "Codex row keeps Codex tooltip");
 });
 
 test("two-step + add modal supports back navigation, Escape close, Codex env creation, and ACP handoff", async () => {
@@ -524,12 +663,14 @@ test("two-step + add modal supports back navigation, Escape close, Codex env cre
   });
   await until("modal closed after create", () => !$("[data-add-modal-step]"));
 
-  // Reopen and pick ACP agent: hands off directly to ACP's AgentDialog preset picker.
+  // Reopen and pick ACP agent: hands off directly to ACP's AgentDialog preset picker with focus inside AgentDialog.
   await click($("[data-add-entry]"));
   await until("step 1 reopened", () => !!$('[data-add-modal-step="pick"]'));
   await click($('[data-add-type="acp"]'));
   await until("ACP preset picker opened", () => !!$('[data-acp-choice="opencode"]'));
   assert.equal($("[data-add-modal-step]"), null, "AddAccountModal closed during handoff");
+  const acpDialog = $('[data-acp-choice="opencode"]')?.closest('[role="dialog"]');
+  assert.ok(acpDialog && document.activeElement && acpDialog.contains(document.activeElement), "focus lands inside ACP AgentDialog");
 
   // Escape closes the dialog cleanly.
   await act(async () => {

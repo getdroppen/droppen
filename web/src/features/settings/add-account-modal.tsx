@@ -7,6 +7,7 @@
  *
  * Conforms to docs/ui-spec.md (0px radius, no shadows, 1px borders, at most 1
  * primary button visible in the dialog, Escape closes and restores focus).
+ * The secret is write-only: it is sent to the server and never read back.
  */
 import { ArrowLeftIcon, CaretRightIcon, CircleNotchIcon } from "@phosphor-icons/react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
@@ -40,6 +41,11 @@ type SetupTokenStarted = components["schemas"]["SetupTokenStarted"];
 export type AddEntryType = "claude-oauth" | "claude-env" | "codex-env" | "acp";
 
 type Step = "pick" | "claude-oauth" | "claude-env" | "codex-env";
+/**
+ * How a Claude OAuth credential gets here. The wizard is not a separate server
+ * kind — it is the OAuth mode driven from this app instead of from a token the
+ * user minted elsewhere. Codex has no OAuth flow here, only env.
+ */
 type OAuthMethod = "wizard" | "paste";
 
 /** POST /api/accounts answered 409: the same secret is already stored. */
@@ -81,6 +87,9 @@ export function AddAccountModal({
   const [unverified, setUnverified] = useState<string | null>(null);
   const lastChoiceRef = useRef<AddEntryType>("claude-oauth");
   const returningToPickRef = useRef(false);
+  // Suppress Base UI's finalFocus restoration when handing off directly to ACP's
+  // AgentDialog so closing this modal does not steal focus back to `+ add`.
+  const handingOffRef = useRef(false);
 
   const settled = useCaptureSettled(() => onOpenChange(false));
 
@@ -95,6 +104,8 @@ export function AddAccountModal({
 
   const provider: AccountProvider = step === "codex-env" ? "codex" : "claude";
   const kind: AccountKind = step === "claude-oauth" ? "oauth_token" : "env";
+  // Parsed on every keystroke: the server applies the same rules, and a line
+  // number is only useful while the line is still on screen.
   const block = parseEnvBlock(env, provider);
 
   const addAccount = useMutation({
@@ -104,6 +115,8 @@ export function AddAccountModal({
           label: label.trim(),
           provider,
           kind,
+          // One or the other, never both: the block is the credential for an
+          // env account, the token is for an OAuth one.
           ...(kind === "env" ? { env } : { secret: secret.trim() }),
         },
       });
@@ -116,12 +129,15 @@ export function AddAccountModal({
       return res.data;
     },
     onSuccess: (data) => {
+      // Never keep the secret around once the server has it.
       setSecret("");
       setEnv("");
       setLabel("");
       void queryClient.invalidateQueries({ queryKey: accountsKey(machine) });
       void queryClient.invalidateQueries({ queryKey: quotaKey(machine) });
       onAdded?.(data?.id ?? null);
+      // The account is in the list above either way; the dialog stays open only
+      // to say that nothing proved the credential works.
       if (data?.unverified) {
         setUnverified(data.unverified);
         return;
@@ -143,6 +159,7 @@ export function AddAccountModal({
 
   useEffect(() => {
     if (!open) return;
+    handingOffRef.current = false;
     setStep("pick");
     returningToPickRef.current = false;
     resetFormState();
@@ -160,6 +177,7 @@ export function AddAccountModal({
   const pickType = (choice: AddEntryType) => {
     lastChoiceRef.current = choice;
     if (choice === "acp") {
+      handingOffRef.current = true;
       onOpenChange(false);
       onSelectAcp?.();
       return;
@@ -226,7 +244,11 @@ export function AddAccountModal({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent title={title} className={capture ? WIZARD_WIDE : MODAL_WIDTH}>
+      <DialogContent
+        title={title}
+        className={capture ? WIZARD_WIDE : MODAL_WIDTH}
+        finalFocus={() => (handingOffRef.current ? false : true)}
+      >
         {step === "pick" ? (
           <div data-add-modal-step="pick" className="flex flex-col gap-2">
             <SettingsHint>{t("Choose what to add. Managed accounts appear in the unified list; ACP agents appear below.")}</SettingsHint>

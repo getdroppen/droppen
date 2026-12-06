@@ -7,7 +7,7 @@
  * `AccountPicker` / `AccountRows` in this browser; never mutates server state
  * or auto-rotation rules.
  */
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useMachine } from "@/lib/machines/context";
 import type { MachineKey } from "@/lib/machines/key";
 import {
@@ -96,6 +96,45 @@ export function sortAccountsByOrder<T extends { id: string }>(
   return out;
 }
 
+/**
+ * Merge a tab's reordered `visibleNext` ids back into the latest `localStorage`
+ * list (`latestStored`) so unknown ids added and ordered in another tab stay
+ * in their chosen slots instead of being overwritten or pushed to the end.
+ */
+export function mergeReorderedIds(latestStored: readonly string[], visibleNext: readonly string[]): string[] {
+  const visibleSet = new Set(visibleNext);
+  const dedupedLatest: string[] = [];
+  const seenLatest = new Set<string>();
+  for (const id of latestStored) {
+    if (typeof id !== "string" || id.length === 0 || seenLatest.has(id)) continue;
+    seenLatest.add(id);
+    dedupedLatest.push(id);
+  }
+  const merged: string[] = [];
+  const seen = new Set<string>();
+  let cursor = 0;
+  for (const id of dedupedLatest) {
+    if (visibleSet.has(id)) {
+      while (cursor < visibleNext.length && seen.has(visibleNext[cursor]!)) cursor++;
+      const nextId = visibleNext[cursor++];
+      if (nextId !== undefined) {
+        seen.add(nextId);
+        merged.push(nextId);
+      }
+    } else if (!seen.has(id)) {
+      seen.add(id);
+      merged.push(id);
+    }
+  }
+  for (const id of visibleNext) {
+    if (!seen.has(id)) {
+      seen.add(id);
+      merged.push(id);
+    }
+  }
+  return merged;
+}
+
 /** Pure immutable move of an id from `fromIndex` to `toIndex` (clamped). */
 export function moveAccountId(ids: readonly string[], fromIndex: number, toIndex: number): string[] {
   if (ids.length <= 1) return [...ids];
@@ -178,9 +217,15 @@ export function useOrderedAccounts<T extends { id: string }>(accounts: readonly 
 
 /**
  * Full read/write ordering hook for Settings › Agents & accounts.
- * Automatically prunes deleted account ids from `localStorage` once `loaded` is true.
+ *
+ * Prunes deleted account ids only when this tab's account id set loads or
+ * changes (and is not mid-fetch), never in reaction to cross-tab `storage`
+ * events where another tab may have already ordered a brand-new account that
+ * this tab's cache has not fetched yet. All writes re-read the latest
+ * `localStorage` value and merge via `mergeReorderedIds` so concurrent cross-tab
+ * additions are preserved in place.
  */
-export function useAccountOrder(accounts: readonly Account[], loaded: boolean) {
+export function useAccountOrder(accounts: readonly Account[], loaded: boolean, isFetching = false) {
   const machine = useMachine();
   const [storedIds, setStoredIds] = useState<string[]>(() => readAccountOrder(machine));
 
@@ -190,25 +235,49 @@ export function useAccountOrder(accounts: readonly Account[], loaded: boolean) {
   }, [machine]);
 
   const orderedAccounts = useMemo(() => sortAccountsByOrder(accounts, storedIds), [accounts, storedIds]);
+  const accountIdsKey = useMemo(
+    () =>
+      accounts
+        .map((a) => a.id)
+        .sort()
+        .join("\0"),
+    [accounts],
+  );
+  const lastPrunedKeyRef = useRef<string | null>(null);
 
-  // Prune deleted ids once the live account list has loaded so stale ids do not accumulate.
+  // Prune genuinely deleted ids only when this tab's live account id set loads
+  // or changes while settled (not mid-fetch). Intentionally does not depend on
+  // `storedIds` so cross-tab `storage` events never prune a newly created id
+  // before this tab refetches the server list.
   useEffect(() => {
-    if (!loaded || storedIds.length === 0) return;
+    if (!loaded || isFetching) return;
+    const scopeKey = `${machine}\0${accountIdsKey}`;
+    if (lastPrunedKeyRef.current === scopeKey) return;
+    lastPrunedKeyRef.current = scopeKey;
+    const latest = readAccountOrder(machine);
+    if (latest.length === 0) return;
     const present = new Set(accounts.map((a) => a.id));
-    const pruned = storedIds.filter((id) => present.has(id));
-    if (pruned.length !== storedIds.length) {
+    const pruned = latest.filter((id) => present.has(id));
+    if (pruned.length !== latest.length) {
       setStoredIds(pruned);
       writeAccountOrder(machine, pruned);
     }
-  }, [loaded, accounts, storedIds, machine]);
+  }, [loaded, isFetching, accounts, accountIdsKey, machine]);
+
+  const commitMerged = useCallback(
+    (visibleNext: readonly string[]) => {
+      const merged = mergeReorderedIds(readAccountOrder(machine), visibleNext);
+      setStoredIds(merged);
+      writeAccountOrder(machine, merged);
+    },
+    [machine],
+  );
 
   const setOrder = useCallback(
     (ids: readonly string[]) => {
-      const next = [...ids];
-      setStoredIds(next);
-      writeAccountOrder(machine, next);
+      commitMerged(ids);
     },
-    [machine],
+    [commitMerged],
   );
 
   const reorder = useCallback(
@@ -216,12 +285,11 @@ export function useAccountOrder(accounts: readonly Account[], loaded: boolean) {
       const current = orderedAccounts.map((a) => a.id);
       const next = moveAccountId(current, fromIndex, toIndex);
       if (next.some((id, i) => id !== current[i])) {
-        setStoredIds(next);
-        writeAccountOrder(machine, next);
+        commitMerged(next);
       }
       return next;
     },
-    [orderedAccounts, machine],
+    [orderedAccounts, commitMerged],
   );
 
   const move = useCallback(
@@ -232,11 +300,10 @@ export function useAccountOrder(accounts: readonly Account[], loaded: boolean) {
       const to = Math.max(0, Math.min(current.length - 1, from + delta));
       if (to === from) return null;
       const next = moveAccountId(current, from, to);
-      setStoredIds(next);
-      writeAccountOrder(machine, next);
+      commitMerged(next);
       return { from, to, total: current.length };
     },
-    [orderedAccounts, machine],
+    [orderedAccounts, commitMerged],
   );
 
   return { orderedAccounts, reorder, move, setOrder };

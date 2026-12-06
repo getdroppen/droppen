@@ -345,10 +345,13 @@ export function AgentsSection() {
         else focusAndScrollTarget("acp", { focusTarget: false });
       } else {
         // When `claude`/`codex` default rows just mounted after cold-start loading,
-        // move focus from the fallback page heading onto the specific default row.
+        // move focus onto the specific default row only if focus has not already
+        // moved elsewhere (e.g., user tabbed away while accounts were loading).
+        const active = document.activeElement;
+        const focusAtFallback =
+          !active || active === document.body || active.id === "provider-heading-accounts";
         const focusRow =
-          (pending === "claude" || pending === "codex") &&
-          document.activeElement?.id !== `default-row-${pending}`;
+          (pending === "claude" || pending === "codex") && focusAtFallback;
         focusAndScrollTarget(pending, { focusTarget: focusRow });
       }
       recordAlignedScrollTop();

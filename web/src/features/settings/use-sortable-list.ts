@@ -6,10 +6,10 @@
  * - Pointer drag: starts only from the row's drag handle (`touch-action: none`)
  *   after a 4px drag threshold so clicks and focus remain crisp.
  * - Keyboard: focusing a handle and pressing Space/Enter enters grab mode
- *   (ArrowUp/ArrowDown move, Space/Enter drops, Escape restores the original
- *   order); ArrowUp/ArrowDown while focused on a handle also moves immediately
- *   so either keyboard mental model works seamlessly with assertive live
- *   announcements and preserved focus.
+ *   (ArrowUp/ArrowDown move, Space/Enter drops, Escape cancels and restores
+ *   the original order) with assertive live announcements and preserved focus.
+ *   ArrowUp/ArrowDown while not grabbed are ignored so keyboard scrolling does
+ *   not accidentally reorder rows.
  */
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent, type PointerEvent, type RefObject } from "react";
 import { useTranslation } from "react-i18next";
@@ -213,16 +213,14 @@ export function useSortableList({
         return;
       }
 
-      if (event.key === "ArrowUp" || event.key === "ArrowDown") {
+      if ((event.key === "ArrowUp" || event.key === "ArrowDown") && grabbed) {
         const delta = event.key === "ArrowUp" ? -1 : 1;
         const target = Math.max(0, Math.min(total - 1, index + delta));
         event.preventDefault();
         if (target === index) return;
         focusAfterMoveRef.current = id;
         onReorder(index, target);
-        if (grabbed) {
-          setDragState({ draggingId: id, fromIndex: target, overIndex: target, mode: "keyboard" });
-        }
+        setDragState({ draggingId: id, fromIndex: target, overIndex: target, mode: "keyboard" });
         setAnnouncement(
           t("Moved {{label}} to position {{position}} of {{total}}", {
             label,

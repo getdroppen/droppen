@@ -6,6 +6,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   ACCOUNT_ORDER_NAME,
+  mergeReorderedIds,
   moveAccountId,
   parseAccountOrder,
   readAccountOrder,
@@ -101,6 +102,17 @@ test("readAccountOrder and writeAccountOrder isolate per machine via machineStor
       throw new Error("storage blocked");
     },
   };
-  assert.deepEqual(readAccountOrder(LOCAL, broken), []);
+  assert.equal(readAccountOrder(LOCAL, broken).length, 0);
   assert.doesNotThrow(() => writeAccountOrder(LOCAL, ["a"], broken));
+});
+
+test("mergeReorderedIds preserves unknown cross-tab ids in their chosen slots", () => {
+  // Another tab added `x` at the front; this tab only knows `[a, b]` and swaps them to `[b, a]`.
+  assert.deepEqual(mergeReorderedIds(["x", "a", "b"], ["b", "a"]), ["x", "b", "a"]);
+  // Unknown id sitting in the middle stays in its slot while visible ids swap around it.
+  assert.deepEqual(mergeReorderedIds(["a", "x", "b"], ["b", "a"]), ["b", "x", "a"]);
+  // Deduplicates latestStored and appends visible ids not yet stored.
+  assert.deepEqual(mergeReorderedIds(["a", "a", "x"], ["b", "a"]), ["b", "x", "a"]);
+  // Empty latest storage falls through cleanly to visibleNext.
+  assert.deepEqual(mergeReorderedIds([], ["b", "a"]), ["b", "a"]);
 });

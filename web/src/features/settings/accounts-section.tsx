@@ -113,7 +113,11 @@ function useCompactWindowEditor(account: Account) {
   const { t } = useTranslation();
   const queryClient = useQueryClient();
   const saved = account.autoCompactWindow ?? null;
+  // What is being typed; `null` is the box showing what is saved.
   const [draft, setDraft] = useState<string | null>(null);
+  // What the last save did, for the note after it: a window saved (or a
+  // cleared one, which the CLI's default then replaces), or a window cleared
+  // that the block was overriding anyway, which changes nothing a session does.
   const [savedNow, setSavedNow] = useState<"saved" | "cleared-overridden" | null>(null);
   const locked = compactWindowSetByBlock(account);
   const text = locked ? (saved === null ? "" : formatCompactWindow(saved)) : (draft ?? (saved === null ? "" : formatCompactWindow(saved)));
@@ -133,6 +137,8 @@ function useCompactWindowEditor(account: Account) {
         body: { autoCompactWindow },
       });
       if (res.error) throw new Error(res.error.error);
+      // A device whose Droppen predates the setting ignores it, and answers
+      // with the account as it was.
       if ((res.data?.autoCompactWindow ?? null) !== autoCompactWindow) {
         throw new Error(t("Droppen on this device is too old for this setting; update it first"));
       }
@@ -149,6 +155,8 @@ function useCompactWindowEditor(account: Account) {
     },
   });
 
+  // Nothing is sent for a box that says nothing new, or nothing usable (the
+  // line beside it says why), or while the last save is still on its way.
   const commit = () => {
     if (draft === null || "issue" in typed || save.isPending) return;
     if (typed.tokens === saved) {
@@ -186,6 +194,7 @@ function useCompactWindowEditor(account: Account) {
       save.reset();
     },
     onRevert: () => {
+      // Never reset an in-flight mutation on Escape, or saving/error feedback disappears.
       if (save.isPending) return;
       setDraft(null);
       save.reset();
@@ -200,7 +209,11 @@ function useCompactWindowEditor(account: Account) {
 
 type CompactWindowEditor = ReturnType<typeof useCompactWindowEditor>;
 
-/** Concise single-line summary for an account's auto-compact window on the collapsed row. */
+/**
+ * Concise single-line summary for an account's auto-compact window on the
+ * collapsed row; clicking toggles the full inline editor below the row so the
+ * long estimate / env explanation never repeats across every account.
+ */
 function CompactWindowToggle({
   account,
   open,
@@ -276,13 +289,34 @@ function CompactWindowToggle({
   );
 }
 
-/** Inline auto-compact window editor expanded beneath an account row. */
+/**
+ * A Claude account's auto-compact window: the context size, in tokens, the CLI
+ * measures its automatic compaction against (its own
+ * `CLAUDE_CODE_AUTO_COMPACT_WINDOW`). Typed as `500k` or `500000`, saved on
+ * Enter or when the box loses focus; an empty box is no window of the
+ * account's own, which leaves the CLI to its default. Beside it, about where
+ * the CLI then compacts: an estimate of the CLI's own rule, never sent.
+ *
+ * Greyed out when the env block sets the variable itself, because that is the
+ * value the CLI reads; a window saved before that is still shown, as not in
+ * use, and can be cleared. A block that declares the model's context window
+ * caps the setting, which is said rather than worked out here.
+ *
+ * The box stays focusable while a save is in flight (read-only, not
+ * disabled) and says when what is typed is not a window. Only what a screen
+ * reader should hear is in a live region: a warning, a failed save, the
+ * saved note. The estimate changes with every key and is read with the box
+ * instead (`aria-describedby`). Clearing an overridden window leaves focus
+ * on the line that says what still applies.
+ */
 function CompactWindowField({ account, editor }: { account: Account; editor: CompactWindowEditor }) {
   const { t } = useTranslation();
   const hintRef = useRef<HTMLSpanElement>(null);
   const { saved, locked, text, typed, invalid, invalidReason, savedNow, savedNoteText, isPending, error } = editor;
   const id = `compact-window-${account.id}`;
 
+  // The clear button goes once its window does: focus goes to the line that
+  // says what applies now, rather than to the page.
   const wasClearedRef = useRef(savedNow === "cleared-overridden");
   useEffect(() => {
     const isCleared = savedNow === "cleared-overridden";
@@ -306,7 +340,7 @@ function CompactWindowField({ account, editor }: { account: Account; editor: Com
         </SettingsNote>
       );
   } else if ("issue" in typed) {
-    // Announced in the live region below.
+    // Said in the live region below instead.
   } else if (typed.tokens === null) {
     hint = (
       <SettingsNote mono={false} tone="muted" className="text-xs leading-5">
@@ -438,9 +472,21 @@ export function AccountRow({
   highlighted = false,
 }: {
   account: Account;
+  /** The CLI this account belongs to (derived from `account` when omitted). */
   provider?: AccountProvider;
   isDefault: boolean;
+  /**
+   * `usageEnabled` is the verified login (accounts start false and flip only
+   * after usage-verify); the quota probe adds `not_logged_in` for a login that
+   * has since expired, and `probe_failed` for a probe that broke, which says
+   * nothing about the login and must not send the user back to the wizard.
+   */
   usage: AccountUsageState;
+  /**
+   * The same state weighed against how fresh the account's reading is: an
+   * expired /usage login behind numbers its sessions keep current is only the
+   * idle-time fallback lost, and reads faint rather than as an alarm.
+   */
   notice: UsageNotice;
   onMakeDefault: () => void;
   onEnableUsage: () => void;
@@ -474,12 +520,16 @@ export function AccountRow({
   const compactPanelId = `compact-panel-${account.id}`;
   const confirmId = `delete-confirm-${account.id}`;
 
+  // Briefly surface `saved` on the collapsed summary, then clear it so it does
+  // not linger until refresh; while expanded, the saved note stays visible
+  // until the next edit (matching the original always-expanded behavior).
   useEffect(() => {
     if (compactOpen || compactEditor.savedNow === null) return;
     const timer = setTimeout(() => compactEditor.clearSaved(), COMPACT_SAVED_SUMMARY_MS);
     return () => clearTimeout(timer);
   }, [compactOpen, compactEditor.savedNow, compactEditor.clearSaved]);
 
+  // Clears one rest by its scope; the reply is the whole list, rests and all.
   const clearRest = useMutation({
     mutationFn: async (scope: string) => {
       const res = await api.DELETE("/api/accounts/{id}/rest", {
@@ -495,6 +545,8 @@ export function AccountRow({
     },
   });
 
+  // In or out of the rotation pool; the reply is this account alone, which
+  // replaces its entry in the cached list.
   const rotate = useMutation({
     mutationFn: async (rotation: boolean) => {
       const res = await api.PATCH("/api/accounts/{id}", {
@@ -512,6 +564,7 @@ export function AccountRow({
       }
     },
   });
+  // The pick shows while it is in flight, so the switch does not flick back first.
   const rotating = rotate.isPending ? rotate.variables : account.rotation;
 
   const remove = useMutation({
@@ -745,7 +798,7 @@ export function AccountRow({
           )}
         </div>
 
-        {/* Auto-rotation column: Switch for Claude, quiet dash on desktop for Codex so columns align. */}
+        {/* Auto-rotation column: Switch for Claude, quiet dash on desktop for Codex; older servers omitting Claude `rotation` stay blank so Claude rows never show a Codex tooltip. */}
         <div
           data-account-rotation=""
           className={cn(
@@ -757,6 +810,7 @@ export function AccountRow({
           )}
         >
           {hasRotation ? (
+            /* Keep the label visible on phones too (a bare switch says nothing there): clicking the label toggles it. */
             <label
               className={cn(
                 "flex shrink-0 cursor-pointer items-center gap-1.5 text-xs",
@@ -776,7 +830,7 @@ export function AccountRow({
               />
               <span className="whitespace-nowrap">{t("auto-rotation")}</span>
             </label>
-          ) : (
+          ) : provider === "codex" ? (
             <span
               className="font-mono text-xs text-faint"
               title={t("Codex does not support auto-rotation")}
@@ -784,7 +838,7 @@ export function AccountRow({
             >
               —
             </span>
-          )}
+          ) : null}
         </div>
 
         {/* Actions column: primary row action (re-auth / edit) + ⋯ menu (set default, move up/down, delete). */}
@@ -879,17 +933,26 @@ function DefaultProviderRow({
   provider: AccountProvider;
   accounts: Account[];
   defaultId: string | null;
+  /** The CLI's own login: whether it is signed out, and whether somebody chose it as the default. */
   local: LocalLogin | null;
+  /** The CLI's own config dir, when the server reported one. */
   localDir: string | undefined;
   highlighted: boolean;
+  /** `null` with `automatic` clears the default; `null` alone chooses the local login. */
   onMakeDefault: (accountId: string | null, automatic?: boolean) => void;
 }) {
   const { t } = useTranslation();
   const signedOut = localLoginSignedOut(local);
+  // Three answers to "where do new sessions start", on a server that tells a
+  // chosen local login from no choice (`isDefault`) and with accounts to stand
+  // in: an account; always the local login; or automatic — the local login,
+  // and while it is signed out an account in the auto-rotation pool. With no
+  // accounts, or on an older server, the last two are the same thing.
   const automaticOffered = typeof local?.isDefault === "boolean" && accounts.length > 0;
   const automatic = automaticOffered && defaultId === null && !local?.isDefault;
   const localChosen = defaultId === null && !automatic;
 
+  // Where a new composer of this CLI would start now: what the note names.
   const { start } = useComposerStart(provider);
   const standIn = automatic && start?.reason === "fallback" ? accounts.find((a) => a.id === start.accountId) : undefined;
   const noStandIn = automatic && start?.reason === "local_signed_out";
@@ -1002,9 +1065,11 @@ function DefaultProviderRow({
 }
 
 /**
- * Unified managed accounts view: compact 2-row "Default for new sessions" bar
- * above a single sortable list of all Claude Code (OAuth / env) and Codex (env)
- * accounts, with a two-step `+ add` modal.
+ * Unified managed accounts view for Settings › Agents & accounts: compact
+ * 2-row "Default for new sessions" bar above a single sortable list of all
+ * Claude Code (OAuth / env) and Codex (env) accounts, with a two-step `+ add`
+ * modal. Secrets are write-only: they go to the server on add and are never
+ * read back into the browser.
  */
 export function AccountsSection({
   embedded = false,
@@ -1016,6 +1081,7 @@ export function AccountsSection({
 }: {
   /** True when mounted inside AgentsSection (which renders the page header + `+ add` button and shared limit log). */
   embedded?: boolean;
+  /** Render the shared CLI limit log beneath this section (true by default for standalone mounts). */
   showLimitLog?: boolean;
   /** Provider highlighted by a deep link (`?provider=claude|codex` or legacy `?tab=`). */
   highlightedProvider?: AccountProvider | null;
@@ -1029,12 +1095,14 @@ export function AccountsSection({
   const machine = useMachine();
   const { t } = useTranslation();
   const queryClient = useQueryClient();
-  const { data, isPending, isError, error } = useAccounts();
+  const { data, isPending, isFetching, isError, error } = useAccounts();
   const { data: settings } = useQuery({
     queryKey: mq(machine, "settings"),
     queryFn: async () => (await api.GET("/api/settings")).data,
     staleTime: 5 * 60_000,
   });
+  // Shares the composer's cache; it is the only place that knows whether an
+  // account's /usage login actually works.
   const { data: quota } = useQuota();
 
   const [localAddOpen, setLocalAddOpen] = useState(false);
@@ -1049,7 +1117,7 @@ export function AccountsSection({
   const listRef = useRef<HTMLUListElement>(null);
 
   const rawAccounts = data?.accounts ?? [];
-  const { orderedAccounts, reorder, move, setOrder } = useAccountOrder(rawAccounts, data !== undefined);
+  const { orderedAccounts, reorder, move, setOrder } = useAccountOrder(rawAccounts, data !== undefined, isFetching);
 
   const { dragState, announcement, announceMove, startPointerDrag, onHandleKeyDown, onHandleBlur } = useSortableList({
     items: orderedAccounts,
@@ -1080,6 +1148,8 @@ export function AccountsSection({
     codex: settings?.codexDir,
   };
 
+  // `?? null` for the refresh where a new web build is talking to a server
+  // that has no Codex default yet.
   const defaultIdFor = (provider: AccountProvider): string | null =>
     provider === "codex" ? (data?.defaultCodexAccountId ?? null) : (data?.defaultAccountId ?? null);
 

@@ -38,8 +38,12 @@ import {
   RouterProvider,
 } from "@tanstack/react-router";
 import { createRoot } from "react-dom/client";
+import { useState } from "react";
+import { AccountPicker } from "@/features/accounts/account-picker";
 import {
+  accountsForProvider,
   startAccountFor,
+  useAccounts,
   type AccountList,
   type AccountProvider,
   type Quota,
@@ -336,6 +340,31 @@ function accountsDevice(state: AccountList, serverMode: string | null, acpMode: 
   };
 }
 
+function AccountPickerAudit() {
+  const { data } = useAccounts();
+  const claudeAccounts = accountsForProvider(data?.accounts ?? [], "claude");
+  const [selected, setSelected] = useState<string | null>("a0000000-0000-4000-8000-000000000001");
+  return (
+    <div
+      data-fixture-root=""
+      data-account-picker-audit=""
+      className="mx-auto flex min-h-[420px] w-full flex-col gap-3 bg-bg p-4"
+      style={{ maxWidth: 640 }}
+    >
+      <div className="flex items-center gap-2 border border-border bg-bg px-3 py-2">
+        <span className="font-mono text-2xs text-faint">new session · Claude Code</span>
+        <AccountPicker
+          accounts={claudeAccounts}
+          value={selected}
+          onSelect={setSelected}
+          allowLocal
+          provider="claude"
+        />
+      </div>
+    </div>
+  );
+}
+
 export async function mountAccounts(query: URLSearchParams): Promise<void> {
   await applyLanguage((query.get("lang") as LanguagePref | null) ?? "en");
   const view = query.get("view") ?? "settings";
@@ -397,6 +426,8 @@ export async function mountAccounts(query: URLSearchParams): Promise<void> {
             />
           </div>
         </div>
+      ) : view === "account-picker" ? (
+        <AccountPickerAudit />
       ) : (
         <div data-fixture-root="" className="@container/settings flex h-full w-full flex-col bg-bg">
           <AgentsSection />

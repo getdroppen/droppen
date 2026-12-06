@@ -430,10 +430,11 @@ export function PresetChoices({
     <div className="flex flex-col gap-2">
       <SettingsHint>{t("Start from a known agent or any command; every field stays editable.")}</SettingsHint>
       <div className="flex flex-col">
-        {[...presets, null].map((preset) => (
+        {[...presets, null].map((preset, idx) => (
           <button
             key={preset?.id ?? CUSTOM_PRESET}
             type="button"
+            autoFocus={idx === 0}
             data-acp-choice={preset?.id ?? CUSTOM_PRESET}
             onClick={() => onPick(preset?.id ?? CUSTOM_PRESET)}
             className="relative -mt-px flex min-h-12 w-full min-w-0 items-center gap-2.5 border border-border bg-bg px-2.5 py-2 text-left first:mt-0 hover:bg-hover"
@@ -574,12 +575,15 @@ function AgentDialog({
   presets,
   onClose,
   onStep,
+  returnToHeaderAdd = false,
 }: {
   editing: Editing;
   agents: readonly AcpAgentInfo[];
   presets: readonly AcpAgentPreset[];
   onClose: () => void;
   onStep: (next: Editing) => void;
+  /** When opened via the page-level `+ add` modal, return focus to `+ add` on close. */
+  returnToHeaderAdd?: boolean;
 }) {
   const { t } = useTranslation();
   const api = useApi();
@@ -653,7 +657,15 @@ function AgentDialog({
   const error = save.error ?? recheck.error ?? clearEnv.error;
   return (
     <Dialog open onOpenChange={(open) => !open && onClose()}>
-      <DialogContent title={title} className={DIALOG_WIDTH}>
+      <DialogContent
+        title={title}
+        className={DIALOG_WIDTH}
+        finalFocus={
+          returnToHeaderAdd
+            ? () => document.querySelector<HTMLElement>("[data-add-entry]") ?? true
+            : undefined
+        }
+      >
         {editing.mode === "add" && editing.step === "pick" ? (
           <PresetChoices presets={presets} added={taken} onPick={(next) => onStep({ mode: "add", step: "form", preset: next })} />
         ) : (
@@ -812,6 +824,7 @@ export function AcpTab({
   const agents = data?.agents ?? [];
   const presets = data?.presets ?? [];
   const [editing, setEditing] = useState<Editing | null>(null);
+  const [openedFromHeader, setOpenedFromHeader] = useState(false);
   const [confirmFirst, setConfirmFirst] = useState(false);
   const [checking, setChecking] = useState<ReadonlySet<string>>(new Set());
   const lastAddRequestRef = useRef(addRequest);
@@ -819,6 +832,7 @@ export function AcpTab({
   useEffect(() => {
     if (addRequest === lastAddRequestRef.current) return;
     lastAddRequestRef.current = addRequest;
+    setOpenedFromHeader(true);
     setEditing({ mode: "add", step: "pick" });
   }, [addRequest]);
 
@@ -843,7 +857,10 @@ export function AcpTab({
       onOpenAgent(id);
     },
     onCheck: (id) => check.mutate(id),
-    onEdit: (id) => setEditing({ mode: "edit", id }),
+    onEdit: (id) => {
+      setOpenedFromHeader(false);
+      setEditing({ mode: "edit", id });
+    },
     onRemove: (id) => {
       setConfirmFirst(true);
       onOpenAgent(id);
@@ -857,7 +874,10 @@ export function AcpTab({
         presets={presets}
         statusOf={statusOf}
         actions={actions}
-        onAdd={(preset) => setEditing(preset ? { mode: "add", step: "form", preset } : { mode: "add", step: "pick" })}
+        onAdd={(preset) => {
+          setOpenedFromHeader(false);
+          setEditing(preset ? { mode: "add", step: "form", preset } : { mode: "add", step: "pick" });
+        }}
         embedded={embedded}
       />
       {open && !editing && (
@@ -882,8 +902,12 @@ export function AcpTab({
           editing={editing}
           agents={agents}
           presets={presets}
+          returnToHeaderAdd={openedFromHeader}
           onStep={setEditing}
-          onClose={() => setEditing(null)}
+          onClose={() => {
+            setOpenedFromHeader(false);
+            setEditing(null);
+          }}
         />
       )}
     </>

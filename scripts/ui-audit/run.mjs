@@ -862,6 +862,8 @@ async function auditAgents(theme, view, context) {
       const pageHeader = pageHeaderEl
         ? {
             rect: rect(pageHeaderEl),
+            headingRect: rect(pageHeading),
+            addRect: rect(addEntry),
             bg: cs(pageHeaderEl).backgroundColor,
             borderBottom: cs(pageHeaderEl).borderBottomWidth,
             headingSize: pageHeading ? cs(pageHeading).fontSize : null,
@@ -920,6 +922,13 @@ async function auditAgents(theme, view, context) {
     if (which === "cards") {
       if (before.legacyTabs !== 0) fail("agents.no-tab-strip", before.legacyTabs, "0 tablist/tab roles on the unified single page");
       const ph = before.pageHeader;
+      const phAddFlushRight =
+        ph?.rect &&
+        ph?.headingRect &&
+        ph?.addRect &&
+        ph.rect.x + ph.rect.w - (ph.addRect.x + ph.addRect.w) <= 16 &&
+        Math.abs(ph.addRect.y - ph.headingRect.y) <= 12 &&
+        ph.addRect.x >= ph.headingRect.x + ph.headingRect.w - 1;
       if (
         !ph ||
         ph.borderBottom !== "1px" ||
@@ -928,10 +937,15 @@ async function auditAgents(theme, view, context) {
         ph.headingSize !== "14px" ||
         (ph.headingWeight ?? 0) < 600 ||
         !ph.addPrimary ||
+        !phAddFlushRight ||
         !ph.dangerText ||
         !ph.warnText
       ) {
-        fail("agents.page-header", ph, "transparent 1px-ruled page header (>= 44px, 14px semibold h2, primary + add button, combined red & amber signals)");
+        fail(
+          "agents.page-header",
+          { ...ph, phAddFlushRight },
+          "transparent 1px-ruled page header (>= 44px, 14px semibold h2, primary + add flush right on row 1, combined red & amber signals)",
+        );
       }
       if (
         before.headers.map((h) => h.id).join(",") !== "acp,chat" ||
@@ -3099,13 +3113,23 @@ async function auditAccounts(theme, view, context) {
       const sections = [...root.querySelectorAll("[data-provider-section]")].map((el) => el.getAttribute("data-provider-section"));
       const pageHeaderEl = root.querySelector("[data-agents-header]");
       const pageHeader = pageHeaderEl
-        ? {
-            countText: pageHeaderEl.querySelector("[data-accounts-count]")?.textContent?.trim() ?? null,
-            warn: Boolean(pageHeaderEl.querySelector('[data-signal="warn"]')),
-            failed: Boolean(pageHeaderEl.querySelector('[data-signal="failed"]')),
-            addPrimary: pageHeaderEl.querySelector('[data-add-entry][data-variant="primary"]') !== null,
-            headingSize: pageHeaderEl.querySelector("h2") ? getComputedStyle(pageHeaderEl.querySelector("h2")).fontSize : null,
-          }
+        ? (() => {
+            const hBox = pageHeaderEl.getBoundingClientRect();
+            const headingEl = pageHeaderEl.querySelector("h2");
+            const headingBox = headingEl?.getBoundingClientRect() ?? null;
+            const addBtn = pageHeaderEl.querySelector('[data-add-entry][data-variant="primary"]');
+            const addBox = addBtn?.getBoundingClientRect() ?? null;
+            return {
+              countText: pageHeaderEl.querySelector("[data-accounts-count]")?.textContent?.trim() ?? null,
+              warn: Boolean(pageHeaderEl.querySelector('[data-signal="warn"]')),
+              failed: Boolean(pageHeaderEl.querySelector('[data-signal="failed"]')),
+              addPrimary: addBtn !== null,
+              headingSize: headingEl ? getComputedStyle(headingEl).fontSize : null,
+              addRightGap: addBox ? Math.round(hBox.right - addBox.right) : null,
+              addSameTopRow: Boolean(addBox && headingBox && Math.abs(addBox.top - headingBox.top) <= 12),
+              addRightOfHeading: Boolean(addBox && headingBox && addBox.left >= headingBox.right - 1),
+            };
+          })()
         : null;
       const defaultRows = [...root.querySelectorAll("[data-default-row]")].map((row) => ({
         provider: row.getAttribute("data-default-row"),
@@ -3170,23 +3194,54 @@ async function auditAccounts(theme, view, context) {
   const initial = await measureVisuals();
   await snap(page, { path: `${out}/accounts-${theme}-${view.name}.png`, animations: "disabled" });
 
-  // Verify two-step `+ add` modal: Step 1 lists all 4 types, Step 2 shows a
-  // back button and 1 primary button, and Escape closes cleanly.
+  // Verify two-step `+ add` modal across all 4 types:
+  // - Step 1 lists all 4 types (claude-oauth, claude-env, codex-env, acp)
+  // - Each account Step 2 opens with a back button and exactly 1 visible primary button (V10)
+  // - Picking ACP hands off cleanly to AgentDialog with focus inside AgentDialog (not stolen back to `+ add`)
+  // - Escape closes both AgentDialog and AddAccountModal cleanly.
   await page.locator("[data-fixture-root] button[data-add-entry]").click();
   await page.waitForSelector('[data-add-modal-step="pick"]');
   const step1Types = await page.evaluate(() =>
     [...document.querySelectorAll("[data-add-type]")].map((b) => b.getAttribute("data-add-type")),
   );
-  await page.locator('[data-add-type="claude-env"]').click();
-  await page.waitForSelector('[data-add-modal-step="claude-env"]');
-  const step2Check = await page.evaluate(() => ({
-    hasBack: Boolean(document.querySelector("[data-add-back]")),
-    dialogPrimaries: [...document.querySelectorAll('[role="dialog"] [data-variant="primary"]')].filter((e) => e.getBoundingClientRect().width > 0).length,
-  }));
+  const step2Checks = {};
+  for (const type of ["claude-oauth", "claude-env", "codex-env"]) {
+    await page.locator(`[data-add-type="${type}"]`).click();
+    await page.waitForSelector(`[data-add-modal-step="${type}"]`);
+    step2Checks[type] = await page.evaluate(() => ({
+      hasBack: Boolean(document.querySelector("[data-add-back]")),
+      dialogPrimaries: [...document.querySelectorAll('[role="dialog"] [data-variant="primary"]')].filter(
+        (e) => e.getBoundingClientRect().width > 0,
+      ).length,
+    }));
+    await page.locator("[data-add-back]").click();
+    await page.waitForSelector('[data-add-modal-step="pick"]');
+  }
+  await page.locator('[data-add-type="acp"]').click();
+  await page.waitForSelector('[role="dialog"] [data-acp-choice]');
+  await page.waitForTimeout(120);
+  const acpHandoff = await page.evaluate(() => {
+    const acpDialog = document.querySelector('[role="dialog"] [data-acp-choice]')?.closest('[role="dialog"]') ?? null;
+    const active = document.activeElement;
+    return {
+      addModalClosed: !document.querySelector("[data-add-modal-step]"),
+      acpDialogOpen: Boolean(acpDialog),
+      focusInsideAcpDialog: Boolean(acpDialog && active && acpDialog.contains(active)),
+      activeElement: active
+        ? `${active.tagName.toLowerCase()}${active.getAttribute("data-acp-choice") ? `[data-acp-choice=${active.getAttribute("data-acp-choice")}]` : active.getAttribute("data-add-entry") !== null ? "[data-add-entry]" : ""}`
+        : null,
+    };
+  });
+  await page.keyboard.press("Escape");
+  await page.waitForTimeout(100);
+  const acpClosed = await page.evaluate(() => !document.querySelector('[role="dialog"]'));
+
+  await page.locator("[data-fixture-root] button[data-add-entry]").click();
+  await page.waitForSelector('[data-add-modal-step="pick"]');
   await page.keyboard.press("Escape");
   await page.waitForTimeout(100);
   const modalClosed = await page.evaluate(() => !document.querySelector("[data-add-modal-step]"));
-  const addModalCheck = { step1Types, ...step2Check, modalClosed };
+  const addModalCheck = { step1Types, step2Checks, acpHandoff, acpClosed, modalClosed };
 
   // Desktop hover check: clickable controls respond on hover (rename button
   // underlines, action button paints hover), while non-clickable row background
@@ -3352,6 +3407,13 @@ async function auditAccounts(theme, view, context) {
   ) {
     fail("accounts.page-header-signals", initial.pageHeader, "14px header with 8 accounts count, red + amber signals, and sole primary + add button");
   }
+  if (
+    !initial.pageHeader?.addSameTopRow ||
+    !initial.pageHeader?.addRightOfHeading ||
+    (initial.pageHeader?.addRightGap ?? 999) > 16
+  ) {
+    fail("accounts.page-header-alignment", initial.pageHeader, "+ add button sits flush right on row 1 beside the heading on desktop and mobile");
+  }
   if (initial.limitLogs !== 1 || !initial.limitLogScope) {
     fail("accounts.single-limit-log", { limitLogs: initial.limitLogs, scope: initial.limitLogScope }, "one shared CLI limit log with a scope title");
   }
@@ -3362,13 +3424,29 @@ async function auditAccounts(theme, view, context) {
     fail("accounts.type-and-handles", initial.allAccountRows, "every row renders a leading type column and sortable drag handle");
   }
   if (initial.acpCards !== 3) fail("accounts.acp-card-count", initial.acpCards, "3 synthetic ACP cards");
+  const step2Ok = ["claude-oauth", "claude-env", "codex-env"].every(
+    (type) => addModalCheck.step2Checks?.[type]?.hasBack && addModalCheck.step2Checks?.[type]?.dialogPrimaries === 1,
+  );
   if (
     addModalCheck.step1Types.join(",") !== "claude-oauth,claude-env,codex-env,acp" ||
-    !addModalCheck.hasBack ||
-    addModalCheck.dialogPrimaries !== 1 ||
+    !step2Ok ||
+    !addModalCheck.acpHandoff?.addModalClosed ||
+    !addModalCheck.acpHandoff?.acpDialogOpen ||
+    !addModalCheck.acpClosed ||
     !addModalCheck.modalClosed
   ) {
-    fail("accounts.add-modal", addModalCheck, "two-step + add modal lists 4 types, advances with back button & 1 primary button, and closes on Escape");
+    fail(
+      "accounts.add-modal",
+      addModalCheck,
+      "two-step + add modal lists all 4 types, opens Step 2 for every account type (with back button & 1 primary) and ACP AgentDialog, and closes cleanly on Escape",
+    );
+  }
+  if (!addModalCheck.acpHandoff?.focusInsideAcpDialog) {
+    fail(
+      "accounts.add-modal-acp-focus",
+      addModalCheck.acpHandoff,
+      "picking ACP agent in + add modal moves focus into AgentDialog instead of returning it to + add",
+    );
   }
   const [acpSecH, chatSecH] = initial.sectionHeaders;
   if (
