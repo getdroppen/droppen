@@ -144,8 +144,6 @@ function PreviewApp({ initialConfig, storage }: PreviewAppProps) {
       theme: dark ? "dark" : "light",
       lang,
       chrome: initialConfig.chrome,
-      mode: initialConfig.mode,
-      viewport: initialConfig.viewport,
     });
     try {
       await navigator.clipboard.writeText(shareUrl);
@@ -153,7 +151,7 @@ function PreviewApp({ initialConfig, storage }: PreviewAppProps) {
     } catch {
       return false;
     }
-  }, [scenarioId, currentRoute, dark, lang, initialConfig.chrome, initialConfig.mode, initialConfig.viewport]);
+  }, [scenarioId, currentRoute, dark, lang, initialConfig.chrome]);
 
   return (
     <AppErrorBoundary>

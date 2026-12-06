@@ -29,7 +29,6 @@ import {
   createTranscriptItem,
   type SessionRecord,
   type SessionSummary,
-  type Source,
   type TranscriptItem,
 } from "./datasets/sessions";
 import {
@@ -123,7 +122,10 @@ export function createDefaultMockState(clock: Clock = createClock()): MockServer
     "</svg>",
   ].join("");
   const blobs = new Map<string, MockBlobEntry>([
-    ["preview-sample.svg", { contentType: "image/svg+xml", body: previewSvg }],
+    [
+      `${SYNTHETIC_HOST.homeDir}/.droppen/uploads/preview-sample.svg`,
+      { contentType: "image/svg+xml", body: previewSvg },
+    ],
   ]);
 
   return {
@@ -651,11 +653,11 @@ export function createMockServer(
 
   // --- Sessions ---
 
-  router.on("get", "/api/sessions", ({ searchParams }) => {
-    const scope = searchParams.get("scope") ?? "owned";
-    const sourceFilter = searchParams.get("source");
-    const needle = (searchParams.get("q") ?? "").toLowerCase();
-    const limitRaw = searchParams.get("limit");
+  router.on("get", "/api/sessions", ({ query }) => {
+    const scope = query.scope ?? "owned";
+    const sourceFilter = query.source;
+    const needle = (query.q ?? "").toLowerCase();
+    const limitRaw = query.limit;
     const limit = limitRaw ? Math.max(1, Math.min(1000, Number.parseInt(limitRaw, 10) || 200)) : 200;
     const rows = [...state.sessions.values()]
       .map((r) => r.summary)
@@ -722,13 +724,12 @@ export function createMockServer(
     return { id };
   });
 
-  router.on("get", "/api/sessions/{source}/{id}", ({ params, searchParams, reply }) => {
+  router.on("get", "/api/sessions/{source}/{id}", ({ params, query, reply }) => {
     const record = resolveSession(params.source, params.id);
     if (!record) return reply(404, { error: "session_not_found" });
     const sig = sessionSig(record);
-    const afterParam = searchParams.get("after");
-    if (afterParam !== null && searchParams.get("sig") === sig) {
-      const at = Number.parseInt(afterParam, 10) || 0;
+    if (query.after !== undefined && query.sig === sig) {
+      const at = Number.parseInt(query.after, 10) || 0;
       return {
         ...stateFieldsOf(record),
         sig,
@@ -757,16 +758,16 @@ export function createMockServer(
     };
   });
 
-  router.on("get", "/api/sessions/{source}/{id}/history", ({ params, searchParams, reply }) => {
+  router.on("get", "/api/sessions/{source}/{id}/history", ({ params, query, reply }) => {
     const record = resolveSession(params.source, params.id);
     if (!record) return reply(404, { error: "session_not_found" });
-    const before = Number.parseInt(searchParams.get("before") ?? String(record.items.length), 10);
+    const before = Number.parseInt(query.before ?? String(record.items.length), 10);
     if (!Number.isInteger(before) || before < 0) {
       return reply(404, { error: "invalid_before" });
     }
-    const fromParam = searchParams.get("from");
+    const fromParam = query.from;
     const size =
-      fromParam !== null && /^\d+$/.test(fromParam)
+      fromParam !== undefined && /^\d+$/.test(fromParam)
         ? Math.max(PAGE_SIZE, Math.min(MAX_HISTORY_ITEMS, before - Number.parseInt(fromParam, 10)))
         : PAGE_SIZE;
     const page = sessionPage(record, before, size);
@@ -781,10 +782,12 @@ export function createMockServer(
     };
   });
 
-  router.on("get", "/api/sessions/{source}/{id}/search", ({ params, searchParams, reply }) => {
+  router.on("get", "/api/sessions/{source}/{id}/search", ({ params, query, reply }) => {
     const record = resolveSession(params.source, params.id);
     if (!record) return reply(404, { error: "session_not_found" });
-    const q = (searchParams.get("q") ?? "").trim();
+    const q = (query.q ?? "").trim();
+    const limitRaw = query.limit;
+    const limit = limitRaw ? Math.max(1, Math.min(1000, Number.parseInt(limitRaw, 10) || 200)) : 200;
     const needle = q.toLowerCase();
     const matches: components["schemas"]["SearchMatch"][] = [];
     if (needle) {
@@ -806,7 +809,8 @@ export function createMockServer(
         }
       });
     }
-    return { matches, query: q, total: matches.length, truncated: false };
+    const truncated = matches.length > limit;
+    return { matches: matches.slice(0, limit), query: q, total: matches.length, truncated };
   });
 
   router.on("get", "/api/sessions/{source}/{id}/first-unread", ({ params, reply }) => {
@@ -1016,8 +1020,8 @@ export function createMockServer(
 
   router.on("get", "/api/accounts", () => state.accounts);
 
-  router.on("get", "/api/accounts/start", ({ searchParams }) => {
-    const provider = searchParams.get("provider") === "codex" ? "codex" : "claude";
+  router.on("get", "/api/accounts/start", ({ query }) => {
+    const provider = query.provider === "codex" ? "codex" : "claude";
     const accountId =
       provider === "codex" ? state.accounts.defaultCodexAccountId : state.accounts.defaultAccountId;
     return {
@@ -1140,15 +1144,15 @@ export function createMockServer(
 
   router.on("get", "/api/notify/config", () => state.notifyConfig);
 
-  router.on("get", "/api/fs/list", ({ searchParams, reply }) => {
-    const requested = searchParams.get("path") || state.settings.homeDir;
+  router.on("get", "/api/fs/list", ({ query, reply }) => {
+    const requested = query.path || state.settings.homeDir;
     const found = state.fs.dirs[requested];
     if (!found) return reply(400, { error: "not_found" });
     return found;
   });
 
-  router.on("get", "/api/fs/read", ({ searchParams, reply }) => {
-    const requested = searchParams.get("path") || "";
+  router.on("get", "/api/fs/read", ({ query, reply }) => {
+    const requested = query.path || "";
     const found = state.fs.files[requested];
     if (!found) return reply(400, { error: "not_found" });
     return found;
@@ -1167,28 +1171,65 @@ export function createMockServer(
 
   router.on("get", "/api/setup/commands", () => state.setupCommands);
 
-  // --- Raw blob / media routes ---
+  // --- Attachment upload & binary download routes (OpenAPI-locked) ---
 
-  router.onRaw("get", "/api/fs/raw", ({ searchParams }) => {
-    const name = searchParams.get("path") ?? "preview-sample.svg";
-    const entry = state.blobs.get(name) ?? state.blobs.get("preview-sample.svg");
-    if (!entry) return new Response("not found", { status: 404 });
-    return new Response(entry.body, { status: 200, headers: { "content-type": entry.contentType } });
+  router.on("post", "/api/uploads", async ({ request }) => {
+    const ct = (request.headers.get("content-type") ?? "").toLowerCase();
+    let name = `upload-${seq++}.bin`;
+    let contentType = ct || "application/octet-stream";
+    let bytes: ArrayBuffer;
+    if (ct.includes("multipart/form-data")) {
+      const form = await request.formData();
+      const field = form.get("file");
+      if (field instanceof Blob) {
+        if ("name" in field && typeof field.name === "string" && field.name.trim()) {
+          name = field.name.trim();
+        }
+        contentType = field.type || "application/octet-stream";
+        bytes = await field.arrayBuffer();
+      } else {
+        bytes = new ArrayBuffer(0);
+      }
+    } else {
+      bytes = await request.arrayBuffer();
+    }
+    const uploadPath = `${SYNTHETIC_HOST.homeDir}/.droppen/uploads/${name}`;
+    state.blobs.set(uploadPath, { contentType, body: bytes });
+    const isImage =
+      contentType.startsWith("image/") || /\.(?:png|jpe?g|gif|webp|svg|avif)$/i.test(name);
+    return {
+      isImage,
+      name,
+      path: uploadPath,
+      sizeBytes: bytes.byteLength,
+    };
   });
 
-  router.onRaw("get", "/api/uploads/{name}", ({ params }) => {
-    const entry = state.blobs.get(params.name ?? "") ?? state.blobs.get("preview-sample.svg");
-    if (!entry) return new Response("not found", { status: 404 });
-    return new Response(entry.body, { status: 200, headers: { "content-type": entry.contentType } });
-  });
-
-  router.onRaw("post", "/api/uploads", async ({ request }) => {
-    const id = `upload-${seq++}.bin`;
-    const bytes = await request.arrayBuffer();
-    const contentType = request.headers.get("content-type") ?? "application/octet-stream";
-    state.blobs.set(id, { contentType, body: bytes });
-    return new Response(JSON.stringify({ path: `/api/uploads/${id}`, name: id, size: bytes.byteLength }), {
-      status: 200,
+  router.onRaw("get", "/api/fs/download", ({ query }) => {
+    const requested = query.path ?? "";
+    const inline = query.inline === "true" || query.inline === "1";
+    const blob = state.blobs.get(requested);
+    if (blob) {
+      return new Response(blob.body, {
+        status: 200,
+        headers: {
+          "content-type": blob.contentType,
+          "content-disposition": inline ? "inline" : "attachment",
+        },
+      });
+    }
+    const file = state.fs.files[requested];
+    if (file) {
+      return new Response(file.content, {
+        status: 200,
+        headers: {
+          "content-type": "text/plain; charset=utf-8",
+          "content-disposition": inline ? "inline" : "attachment",
+        },
+      });
+    }
+    return new Response(JSON.stringify({ error: "not_found" }), {
+      status: 404,
       headers: { "content-type": "application/json" },
     });
   });
@@ -1198,19 +1239,18 @@ export function createMockServer(
     fetch: (request) => router.handle(request),
     socketUrl: async (path) => path,
     openSocket: (url) => {
-      if (url.startsWith("/api/events")) {
+      const pathname = new URL(url, "http://preview.invalid").pathname;
+      if (pathname === "/api/events") {
         const ws = new MockMuxSocket(state, (closed) => sockets.delete(closed));
         sockets.add(ws);
         return ws;
       }
-      if (url.startsWith("/api/terminals/")) {
+      if (pathname.startsWith("/api/terminals/")) {
         const term = new MockTerminalSocket(SYNTHETIC_PROJECTS.shopApi);
         termSockets.add(term);
         return term;
       }
-      const ws = new MockMuxSocket(state, (closed) => sockets.delete(closed));
-      sockets.add(ws);
-      return ws;
+      throw new Error(`MockTransport: unsupported socket URL "${url}"`);
     },
   };
 

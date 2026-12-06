@@ -16,7 +16,7 @@
     "build:web": "pnpm --filter @droppen/web build",
     "build:preview": "pnpm --filter @droppen/web build:preview",
     "gen:api": "DROPPEN_EXPORT_ROOT=$(mktemp -d) && DROPPEN_CONFIG_DIR=$DROPPEN_EXPORT_ROOT/config DROPPEN_DATA_DIR=$DROPPEN_EXPORT_ROOT/data APP_INSTANCE=openapi-export DROPPEN_ALLOW_MISSING_WEB_DIST=1 cargo run --quiet --manifest-path Cargo.toml -p droppen-server -- export-openapi --out openapi/openapi.json; status=$?; rm -rf $DROPPEN_EXPORT_ROOT; [ $status -eq 0 ] && pnpm --filter @droppen/web gen:api",
-    "lint:web": "biome lint web/src",
+    "lint:web": "biome lint web/src web/fixtures web/preview",
     "typecheck": "pnpm -r typecheck",
     "check:hub-api": "node docs/hub-api/check.mjs",
     "test": "pnpm --filter @droppen/web test && DROPPEN_ALLOW_MISSING_WEB_DIST=1 cargo test --manifest-path Cargo.toml -p droppen-server",

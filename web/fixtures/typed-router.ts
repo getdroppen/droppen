@@ -99,14 +99,17 @@ export type TypedRouteHandler<Paths, P extends keyof Paths, M extends HttpMethod
   | TypedReply
   | Promise<SuccessBodyOf<OperationOf<Paths, P, M>> | TypedReply>;
 
-export interface RawRequestContext {
-  readonly params: Record<string, string>;
+export interface RawRequestContext<Paths, P extends keyof Paths, M extends HttpMethod> {
+  readonly params: PathParamsOf<OperationOf<Paths, P, M>>;
+  readonly query: QueryParamsOf<OperationOf<Paths, P, M>>;
   readonly searchParams: URLSearchParams;
   readonly request: Request;
   readonly url: URL;
 }
 
-export type RawRouteHandler = (ctx: RawRequestContext) => Response | Promise<Response>;
+export type RawRouteHandler<Paths, P extends keyof Paths, M extends HttpMethod> = (
+  ctx: RawRequestContext<Paths, P, M>,
+) => Response | Promise<Response>;
 
 export type RequestInterceptor = (
   request: Request,
@@ -179,10 +182,15 @@ export interface TypedRouter<Paths> {
     options?: { successStatus?: SuccessStatusOf<OperationOf<Paths, P, M>> },
   ): TypedRouter<Paths>;
   /**
-   * Register a raw `Response` handler for non-JSON endpoints (binary blobs,
-   * file uploads, SSE streams). Pattern uses the same `{param}` template syntax.
+   * Register a raw `Response` handler for non-JSON responses (binary downloads,
+   * SSE streams) while still locking HTTP method, path, params, and query
+   * parameters to OpenAPI `Paths`.
    */
-  onRaw(method: HttpMethod, pattern: string, handler: RawRouteHandler): TypedRouter<Paths>;
+  onRaw<M extends HttpMethod, P extends PathsForMethod<Paths, M> & string>(
+    method: M,
+    pattern: P,
+    handler: RawRouteHandler<Paths, P, M>,
+  ): TypedRouter<Paths>;
   /** Optional hook run before route dispatch (e.g. error/latency injection). */
   setInterceptor(interceptor: RequestInterceptor | null): void;
   /** Dispatch a `Request` through registered routes. */
@@ -226,8 +234,10 @@ export function createTypedRouter<Paths>(): TypedRouter<Paths> {
         literalCount,
         async invoke(request, url, rawParams) {
           const hasBody = upper !== "GET" && upper !== "HEAD";
+          const contentType = (request.headers.get("content-type") ?? "").toLowerCase();
+          const shouldParseJson = contentType === "" || contentType.includes("application/json");
           let parsedBody: ReturnType<Request["json"]> extends Promise<infer B> ? B : never = undefined;
-          if (hasBody) {
+          if (hasBody && shouldParseJson) {
             const text = await request.text();
             if (text.length > 0) {
               try {
@@ -270,7 +280,15 @@ export function createTypedRouter<Paths>(): TypedRouter<Paths> {
         segments,
         literalCount,
         async invoke(request, url, rawParams) {
-          return handler({ params: rawParams, searchParams: url.searchParams, request, url });
+          const queryObj = Object.assign(Object.create(null), Object.fromEntries(url.searchParams.entries()));
+          const paramsObj = Object.assign(Object.create(null), rawParams);
+          return handler({
+            params: paramsObj,
+            query: queryObj,
+            searchParams: url.searchParams,
+            request,
+            url,
+          });
         },
       });
       return router;

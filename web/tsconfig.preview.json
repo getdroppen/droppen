@@ -1,4 +1,4 @@
 {
   "extends": "./tsconfig.json",
-  "include": ["src", "fixtures", "preview", "vite.config.ts"]
+  "include": ["src/vite-env.d.ts", "fixtures", "preview"]
 }

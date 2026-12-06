@@ -44,7 +44,23 @@ router.on("get", "/api/prefs", ({ reply }) => {
   return reply(418, { error: "teapot" });
 });
 
-// 7. Invalid WebSocket frame payloads must fail typecheck.
+// 7. Unknown query parameter name must fail typecheck.
+router.on("get", "/api/sessions", ({ query }) => {
+  // @ts-expect-error — `nonexistent` is not a documented query parameter on GET /api/sessions
+  const bad: string | undefined = query.nonexistent;
+  void bad;
+  return { sessions: [], total: 0 };
+});
+
+// 8. `onRaw` must reject routes not defined in OpenAPI paths.
+// @ts-expect-error — `/api/fs/raw` does not exist in OpenAPI paths (real route is `/api/fs/download`)
+router.onRaw("get", "/api/fs/raw", () => new Response("ok"));
+
+// 9. Multipart upload route `POST /api/uploads` must match OpenAPI `Attachment` response.
+// @ts-expect-error — `Attachment` requires `isImage` and `sizeBytes`, not `size`
+router.on("post", "/api/uploads", () => ({ path: "/Users/alex/.droppen/uploads/a.txt", name: "a.txt", size: 10 }));
+
+// 10. Invalid WebSocket frame payloads must fail typecheck.
 // @ts-expect-error — `sessions:snapshot` requires `sessions: SessionSummary[]`
 export const badGlobalFrame: GlobalFeedServerFrame = { type: "sessions:snapshot" };
 

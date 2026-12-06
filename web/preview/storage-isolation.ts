@@ -3,8 +3,33 @@
  *
  * Installed before any application module loads so preview state never reads
  * or overwrites a developer's real `localStorage`, `sessionStorage`, or
- * `rh-local-cache` IndexedDB entries, even if served on the same origin.
+ * `rh-local-cache` IndexedDB entries.
+ *
+ * Scope boundaries:
+ * - Isolated here: `localStorage`, `sessionStorage`, and `indexedDB` (shadowed
+ *   with `undefined` so `lib/local-cache.ts` treats lookups as instant misses).
+ * - NOT isolated here: same-origin Service Workers, `CacheStorage`, and
+ *   cookies. Keep preview on its own dedicated origin (default `vite` port
+ *   `5181`, distinct from `5180` / `8700`) so an existing production Service
+ *   Worker cannot intercept navigation or share cookies/caches.
+ * - Fail-closed: if any storage property cannot be shadowed on `target`,
+ *   {@link installPreviewStorage} throws {@link PreviewStorageIsolationError}
+ *   rather than silently falling back to real browser storage.
  */
+
+export class PreviewStorageIsolationError extends Error {
+  readonly property: string;
+
+  constructor(property: string, cause?: unknown) {
+    super(
+      `Preview refused to start: could not isolate "${property}" on this window. ` +
+        "Open preview on its dedicated origin without a frozen storage object.",
+      cause !== undefined ? { cause } : undefined,
+    );
+    this.name = "PreviewStorageIsolationError";
+    this.property = property;
+  }
+}
 
 export interface PreviewStorageHandle {
   readonly local: Storage;
@@ -38,7 +63,7 @@ export function createMemoryStorage(): Storage {
   };
 }
 
-function shadowProperty(target: object, name: string, value: unknown): boolean {
+function shadowProperty(target: object, name: string, value: unknown): void {
   try {
     Object.defineProperty(target, name, {
       configurable: true,
@@ -46,16 +71,19 @@ function shadowProperty(target: object, name: string, value: unknown): boolean {
       writable: true,
       value,
     });
-    return true;
-  } catch {
-    return false;
+  } catch (err) {
+    throw new PreviewStorageIsolationError(name, err);
+  }
+  const actual = (target as Record<string, unknown>)[name];
+  if (actual !== value) {
+    throw new PreviewStorageIsolationError(name);
   }
 }
 
 /**
  * Replace `localStorage`, `sessionStorage`, and `indexedDB` on `target` with
- * isolated in-memory equivalents (and `undefined` for IndexedDB so
- * `lib/local-cache.ts` cleanly treats cache lookups as instant misses).
+ * isolated in-memory equivalents (and `undefined` for IndexedDB). Throws
+ * {@link PreviewStorageIsolationError} if any property cannot be replaced.
  */
 export function installPreviewStorage(target: typeof globalThis = globalThis): PreviewStorageHandle {
   const local = createMemoryStorage();

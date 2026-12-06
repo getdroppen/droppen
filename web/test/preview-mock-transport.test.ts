@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { FeedHub } from "../src/app/feed-hub.js";
+import { createSessionFeedPool } from "../src/features/sessions/session-feed-pool.js";
 import { createClock, FIXED_NOW_MS } from "../fixtures/datasets/common.js";
 import { createDefaultMockState, createMockServer } from "../fixtures/mock-transport.js";
 
@@ -7,7 +9,15 @@ function flushMicrotasks(): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, 0));
 }
 
-test("MockTransport serves OpenAPI routes, supports mutations, and emits typed WS frames", async () => {
+async function waitUntil(cond: () => boolean, label: string, timeoutMs = 5_000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (!cond()) {
+    if (Date.now() > deadline) throw new Error(`Timed out waiting for: ${label}`);
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+}
+
+test("MockTransport serves OpenAPI routes, typed attachments, and rejects unknown sockets", async () => {
   const clock = createClock(FIXED_NOW_MS);
   const mock = createMockServer(createDefaultMockState(clock), { replyDelayMs: 0 });
   try {
@@ -31,7 +41,22 @@ test("MockTransport serves OpenAPI routes, supports mutations, and emits typed W
     assert.equal(putPrefs.status, 200);
     assert.equal(((await putPrefs.json()) as { sessionGrouping: string }).sessionGrouping, "flat");
 
-    // 2. Mux socket handshake + subscription snapshot + ping/pong
+    // 2. Typed query parameters on /api/sessions, /api/sessions/.../search, /api/accounts/start
+    const filteredSessions = await mock.transport.fetch(
+      new Request("http://preview.invalid/api/sessions?source=claude&limit=2"),
+    );
+    assert.equal(filteredSessions.status, 200);
+    const filteredData = (await filteredSessions.json()) as { sessions: { source: string }[] };
+    assert.ok(filteredData.sessions.length > 0 && filteredData.sessions.length <= 2);
+    assert.ok(filteredData.sessions.every((s) => s.source === "claude"));
+
+    const startRes = await mock.transport.fetch(
+      new Request("http://preview.invalid/api/accounts/start?provider=codex"),
+    );
+    assert.equal(startRes.status, 200);
+    assert.equal(((await startRes.json()) as { accountId: string | null }).accountId, "acct-codex-main");
+
+    // 3. Mux socket handshake + subscription snapshot + ping/pong
     const frames: Record<string, unknown>[] = [];
     const wsUrl = await mock.transport.socketUrl("/api/events?v=2");
     const ws = mock.transport.openSocket(wsUrl);
@@ -62,7 +87,7 @@ test("MockTransport serves OpenAPI routes, supports mutations, and emits typed W
     const initialCount = (snap.items as unknown[]).length;
     assert.ok(initialCount > 0);
 
-    // 3. Posting a message appends to the transcript and pushes delta + state + sessions:delta
+    // 4. Posting a message appends to the transcript and pushes delta + state + sessions:delta
     const sendRes = await mock.transport.fetch(
       new Request("http://preview.invalid/api/sessions/claude/sess-checkout-retry/message", {
         method: "POST",
@@ -76,16 +101,16 @@ test("MockTransport serves OpenAPI routes, supports mutations, and emits typed W
     assert.equal(delta.fromIndex, initialCount);
     assert.equal(delta.totalItems, initialCount + 1);
 
-    // 4. Search finds the newly posted message
+    // 5. Search respects typed `q` and `limit`
     const searchRes = await mock.transport.fetch(
-      new Request("http://preview.invalid/api/sessions/claude/sess-checkout-retry/search?q=edge%20case"),
+      new Request("http://preview.invalid/api/sessions/claude/sess-checkout-retry/search?q=edge%20case&limit=10"),
     );
     assert.equal(searchRes.status, 200);
     const search = (await searchRes.json()) as { total: number; matches: { index: number }[] };
     assert.equal(search.total, 1);
     assert.equal(search.matches[0]?.index, initialCount);
 
-    // 5. Creating a new session emits sessions:delta and makes it readable
+    // 6. Creating a new session emits sessions:delta and makes it readable
     const createRes = await mock.transport.fetch(
       new Request("http://preview.invalid/api/sessions/new", {
         method: "POST",
@@ -102,7 +127,7 @@ test("MockTransport serves OpenAPI routes, supports mutations, and emits typed W
     assert.ok(created.id.startsWith("sess-preview-"));
     assert.ok(mock.state.sessions.has(`claude/${created.id}`));
 
-    // 6. Answering the pending ACP question clears asking state
+    // 7. Answering the pending ACP question clears asking state
     const answerRes = await mock.transport.fetch(
       new Request("http://preview.invalid/api/sessions/acp/sess-release-notes/questions/req-q-release-channel/answer", {
         method: "POST",
@@ -114,19 +139,38 @@ test("MockTransport serves OpenAPI routes, supports mutations, and emits typed W
     const releaseRecord = mock.state.sessions.get("acp/sess-release-notes");
     assert.equal(releaseRecord?.summary.asking, false);
 
-    // 7. Blob upload & fetch stay inside MockTransport
+    // 8. Multipart POST /api/uploads returns OpenAPI Attachment and serves via GET /api/fs/download
+    const form = new FormData();
+    form.append("file", new Blob(["synthetic image bytes"], { type: "image/png" }), "shot.png");
     const uploadRes = await mock.transport.fetch(
-      new Request("http://preview.invalid/api/uploads", {
-        method: "POST",
-        headers: { "content-type": "text/plain" },
-        body: "synthetic attachment",
-      }),
+      new Request("http://preview.invalid/api/uploads", { method: "POST", body: form }),
     );
     assert.equal(uploadRes.status, 200);
-    const uploaded = (await uploadRes.json()) as { path: string };
-    const fetchBlob = await mock.transport.fetch(new Request(`http://preview.invalid${uploaded.path}`));
-    assert.equal(fetchBlob.status, 200);
-    assert.equal(await fetchBlob.text(), "synthetic attachment");
+    const uploaded = (await uploadRes.json()) as {
+      isImage: boolean;
+      name: string;
+      path: string;
+      sizeBytes: number;
+    };
+    assert.equal(uploaded.isImage, true);
+    assert.equal(uploaded.name, "shot.png");
+    assert.equal(uploaded.path, "/Users/alex/.droppen/uploads/shot.png");
+    assert.equal(uploaded.sizeBytes, "synthetic image bytes".length);
+
+    const downloadRes = await mock.transport.fetch(
+      new Request(`http://preview.invalid/api/fs/download?path=${encodeURIComponent(uploaded.path)}&inline=true`),
+    );
+    assert.equal(downloadRes.status, 200);
+    assert.equal(downloadRes.headers.get("content-type"), "image/png");
+    assert.equal(downloadRes.headers.get("content-disposition"), "inline");
+    assert.equal(await downloadRes.text(), "synthetic image bytes");
+
+    // 9. Unknown socket URLs fail loudly instead of silently returning MockMuxSocket
+    assert.throws(() => mock.transport.openSocket("/api/agg/ws"), /unsupported socket URL/);
+    assert.throws(
+      () => mock.transport.openSocket("/api/sessions/claude/sess-checkout-retry/ws"),
+      /unsupported socket URL/,
+    );
 
     ws.close();
   } finally {
@@ -168,4 +212,115 @@ test("MockMuxSocket handles unknown session, reused sub id, and resync", async (
   } finally {
     mock.dispose();
   }
+});
+
+test("contract: real FeedHub and SessionFeedPool consume MockTransport frames end-to-end", async (t) => {
+  const clock = createClock(FIXED_NOW_MS);
+  const mock = createMockServer(createDefaultMockState(clock), { replyDelayMs: 0 });
+  const receivedFrames: Record<string, unknown>[] = [];
+  let opened = false;
+
+  const hub = new FeedHub({
+    socketUrl: (path) => mock.transport.socketUrl(path),
+    openSocket: (url) => mock.transport.openSocket(url),
+    noteFailure: () => undefined,
+    inflate: null,
+    compress: () => false,
+    random: () => 0,
+  });
+
+  const pool = createSessionFeedPool(
+    {
+      openFeed: (target) => hub.open(target),
+      socketUrl: async () => {
+        throw new Error("should stay multiplexed on FeedHub");
+      },
+      openSocket: () => {
+        throw new Error("should stay multiplexed on FeedHub");
+      },
+      noteFailure: () => undefined,
+      fetchHistory: async () => ({ status: 500 }),
+      fetchState: async () => null,
+    },
+    { cached: 8, idleSockets: 2, idleMs: 60_000 },
+  );
+
+  let releaseFeed: (() => void) | null = null;
+  t.after(() => {
+    releaseFeed?.();
+    for (const feed of pool.held()) feed.stop();
+    hub.shutdown();
+    mock.dispose();
+  });
+
+  hub.start({
+    onFrame: (frame) => receivedFrames.push(frame),
+    onOpen: () => {
+      opened = true;
+    },
+    onClose: () => undefined,
+  });
+
+  // 1. FeedHub negotiates mux mode and receives settings + sessions:snapshot
+  await waitUntil(
+    () =>
+      opened &&
+      hub.mode === "mux" &&
+      receivedFrames.some((f) => f.type === "settings") &&
+      receivedFrames.some((f) => f.type === "sessions:snapshot"),
+    "FeedHub mux handshake and initial frames",
+  );
+  const settingsFrame = receivedFrames.find((f) => f.type === "settings");
+  assert.equal(settingsFrame?.hostname, "studio-mac");
+  const snapshotFrame = receivedFrames.find((f) => f.type === "sessions:snapshot");
+  const listedSessions = snapshotFrame?.sessions as { id: string }[];
+  assert.ok(listedSessions.some((s) => s.id === "sess-checkout-retry"));
+
+  // 2. Real SessionFeedPool receives snapshot through FeedHub
+  const feed = pool.feed("claude", "sess-checkout-retry");
+  releaseFeed = pool.acquire(feed, { current: true });
+
+  await waitUntil(
+    () => feed.getView().connection === "live" && feed.getView().data !== null,
+    "SessionFeedPool live snapshot",
+  );
+  const beforeData = feed.getView().data!;
+  const beforeLen = beforeData.items.length;
+  assert.equal(beforeData.summary.id, "sess-checkout-retry");
+  assert.ok(beforeLen > 0);
+  assert.equal(beforeData.account?.label, "Work Pro");
+  assert.ok(typeof beforeData.prefixFp === "string" && beforeData.prefixFp.length > 0);
+
+  // 3. Posting a message updates SessionFeedPool via live delta + state frames and notifies FeedHub
+  const sendRes = await mock.transport.fetch(
+    new Request("http://preview.invalid/api/sessions/claude/sess-checkout-retry/message", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ text: "Verify contract test delta delivery" }),
+    }),
+  );
+  assert.equal(sendRes.status, 200);
+
+  await waitUntil(
+    () => (feed.getView().data?.items.length ?? 0) === beforeLen + 1,
+    "SessionFeedPool delta append",
+  );
+  assert.equal(feed.getView().data?.items.at(-1)?.text, "Verify contract test delta delivery");
+  assert.ok(
+    receivedFrames.some(
+      (f) =>
+        f.type === "sessions:delta" &&
+        Array.isArray(f.upserts) &&
+        f.upserts.some((u) => (u as { id?: string }).id === "sess-checkout-retry"),
+    ),
+    "FeedHub must receive sessions:delta after message post",
+  );
+
+  // 4. Draft frames delivered over FeedHub populate SessionFeedPool's DraftStore
+  mock.pushSessionDraft("claude", "sess-checkout-retry", [{ index: 0, kind: "thinking", thinkingTokens: 88 }]);
+  await waitUntil(() => feed.drafts.get().tokens === 88, "SessionFeedPool draft frame");
+  assert.equal(feed.drafts.get().tokens, 88);
+
+  mock.pushSessionDraft("claude", "sess-checkout-retry", []);
+  await waitUntil(() => feed.drafts.get().tokens === null, "SessionFeedPool draft clear");
 });

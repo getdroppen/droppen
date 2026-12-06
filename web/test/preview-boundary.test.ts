@@ -1,13 +1,15 @@
-// Verifies scripts/check-preview-boundary.mjs against both the real repository
-// tree and synthetic scratch trees with forbidden reverse imports, type escape
-// hatches, and non-synthetic emails.
+// Verifies scripts/check-preview-boundary.mjs and web/build/preview-isolation.ts
+// against the real repository tree and synthetic scratch trees covering every
+// reverse-import bypass form, type escape hatch, and non-synthetic email.
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import test from "node:test";
+import type { ResolvedConfig } from "vite";
 // @ts-expect-error — plain .mjs script without .d.ts
 import { checkPreviewBoundary } from "../../scripts/check-preview-boundary.mjs";
+import { guardPreviewIsolation } from "../build/preview-isolation";
 
 function makeTree(files: Record<string, string>): string {
   const root = mkdtempSync(join(tmpdir(), "droppen-preview-boundary-"));
@@ -23,7 +25,7 @@ test("the real repository tree has zero preview boundary violations", () => {
   assert.deepEqual(problems, []);
 });
 
-test("flags reverse imports from web/src into web/fixtures or web/preview", () => {
+test("flags standard relative reverse imports from web/src into web/fixtures or web/preview", () => {
   const root = makeTree({
     "web/src/ok.ts": 'import { cn } from "./lib/cn";\nexport const x = cn("a");\n',
     "web/src/bad-static.ts": 'import { createMockServer } from "../fixtures/mock-transport";\n',
@@ -41,6 +43,149 @@ test("flags reverse imports from web/src into web/fixtures or web/preview", () =
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+test("flags every bypass form: @/ alias traversal, root-absolute paths, import.meta.glob, template import(), new URL(), CSS @import/@source/url(), and .jsx/.cjs/.cts/.mjs", () => {
+  const cases: Array<[string, Record<string, string>]> = [
+    [
+      "@/ alias traversal",
+      { "web/src/alias-bypass.ts": 'import { createMockServer } from "@/../fixtures/mock-transport";\n' },
+    ],
+    [
+      "root-absolute /fixtures/ import",
+      { "web/src/root-fixtures.ts": 'import "/fixtures/mock-transport";\n' },
+    ],
+    [
+      "root-absolute /preview/ CSS import",
+      { "web/src/root-preview.ts": 'import "/preview/preview.css";\n' },
+    ],
+    [
+      "import.meta.glob single string",
+      { "web/src/glob-single.ts": 'export const mods = import.meta.glob("../fixtures/**/*.ts", { eager: true });\n' },
+    ],
+    [
+      "import.meta.glob array with alias and root path",
+      { "web/src/glob-array.ts": 'export const mods = import.meta.glob(["@/lib/*.ts", "/preview/*.tsx"]);\n' },
+    ],
+    [
+      "template literal dynamic import()",
+      { "web/src/template-import.ts": "export const load = (n: string) => import(`../fixtures/${n}`);\n" },
+    ],
+    [
+      "new URL(..., import.meta.url)",
+      { "web/src/new-url.ts": 'export const u = new URL("../preview/preview.css", import.meta.url);\n' },
+    ],
+    [
+      "CSS @import",
+      { "web/src/bad.css": '@import "../preview/preview.css";\n' },
+    ],
+    [
+      "CSS @import url() root-absolute",
+      { "web/src/bad-root.css": '@import url("/preview/preview.css");\n' },
+    ],
+    [
+      "CSS positive @source",
+      { "web/src/bad-source.css": '@source "../fixtures";\n' },
+    ],
+    [
+      "CSS url()",
+      { "web/src/bad-url.css": '.x { background: url("../preview/dot.svg"); }\n' },
+    ],
+    [
+      ".jsx file",
+      { "web/src/bad.jsx": 'import { PreviewBar } from "../preview/preview-bar";\nexport default PreviewBar;\n' },
+    ],
+    [
+      ".cjs file",
+      { "web/src/bad.cjs": 'module.exports = require("../fixtures/datasets/common");\n' },
+    ],
+    [
+      ".cts file",
+      { "web/src/bad.cts": 'import { createClock } from "@/../fixtures/datasets/common";\nexport { createClock };\n' },
+    ],
+    [
+      ".mjs file",
+      { "web/src/bad.mjs": 'export * from "/fixtures/scenarios/meta";\n' },
+    ],
+  ];
+
+  for (const [label, files] of cases) {
+    const root = makeTree(files);
+    try {
+      const problems: string[] = checkPreviewBoundary(root);
+      assert.ok(problems.length > 0, `expected checkPreviewBoundary to catch bypass: ${label}`);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  }
+
+  // Positive control: `@source not` exclusions and normal `@/` imports remain valid.
+  const okRoot = makeTree({
+    "web/src/index.css": '@import "tailwindcss";\n@source not "../fixtures";\n@source not "../preview";\n',
+    "web/src/ok.ts": 'import { cn } from "@/lib/cn";\nexport const x = cn("a");\n',
+  });
+  try {
+    assert.deepEqual(checkPreviewBoundary(okRoot), []);
+  } finally {
+    rmSync(okRoot, { recursive: true, force: true });
+  }
+});
+
+test("guardPreviewIsolation Vite plugin fails build on fixtures/preview modules and ignores web/src", () => {
+  const webRoot = resolve(import.meta.dirname, "..");
+  const plugin = guardPreviewIsolation();
+
+  const configResolved = plugin.configResolved;
+  assert.equal(typeof configResolved, "function");
+  (configResolved as (config: ResolvedConfig) => void)({ root: webRoot } as ResolvedConfig);
+
+  const loadErrors: string[] = [];
+  const loadCtx = {
+    error(msg: string) {
+      loadErrors.push(msg);
+      throw new Error(msg);
+    },
+  };
+  const loadHook = plugin.load as (this: typeof loadCtx, id: string) => unknown;
+
+  // Normal production source passes cleanly.
+  assert.equal(loadHook.call(loadCtx, join(webRoot, "src/main.tsx")), null);
+  assert.equal(loadHook.call(loadCtx, "\0virtual:tailwind"), null);
+
+  // Fixture and preview modules (including with Vite query strings) fail loudly.
+  assert.throws(
+    () => loadHook.call(loadCtx, `${join(webRoot, "fixtures/mock-transport.ts")}?v=123`),
+    /preview-isolation/,
+  );
+  assert.throws(
+    () => loadHook.call(loadCtx, `${join(webRoot, "preview/preview.css")}?inline`),
+    /preview-isolation/,
+  );
+  assert.equal(loadErrors.length, 2);
+
+  // generateBundle also catches any module id in the Rollup graph.
+  const bundleHook = plugin.generateBundle as (this: {
+    getModuleIds: () => Iterable<string>;
+    error: (msg: string) => never;
+  }) => void;
+  assert.doesNotThrow(() =>
+    bundleHook.call({
+      getModuleIds: () => [join(webRoot, "src/main.tsx"), "\0virtual:entry"],
+      error(msg: string) {
+        throw new Error(msg);
+      },
+    }),
+  );
+  assert.throws(
+    () =>
+      bundleHook.call({
+        getModuleIds: () => [join(webRoot, "src/main.tsx"), join(webRoot, "preview/bootstrap.tsx")],
+        error(msg: string) {
+          throw new Error(msg);
+        },
+      }),
+    /preview-isolation/,
+  );
 });
 
 test("flags type escape hatches in web/fixtures while allowing *.typecheck.ts expectations", () => {

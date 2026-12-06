@@ -8,7 +8,8 @@ import {
   isScenarioId,
   PREVIEW_SCENARIOS,
 } from "../fixtures/scenarios/index.js";
-import { installPreviewStorage } from "../preview/storage-isolation.js";
+import { isPreviewToggleShortcut } from "../preview/preview-bar.js";
+import { installPreviewStorage, PreviewStorageIsolationError } from "../preview/storage-isolation.js";
 import {
   buildPreviewUrl,
   parsePreviewUrl,
@@ -45,13 +46,12 @@ test("every registered preview scenario builds a working mock server", async () 
 
 test("URL parsing, route resolution, sanitization, and share link round-trip", () => {
   const parsed = parsePreviewUrl(
-    "http://127.0.0.1:5181/?scenario=settings-accounts&theme=dark&lang=zh-CN&chrome=0&viewport=mobile",
+    "http://127.0.0.1:5181/?scenario=settings-accounts&theme=dark&lang=zh-CN&chrome=0",
   );
   assert.equal(parsed.scenario, "settings-accounts");
   assert.equal(parsed.theme, "dark");
   assert.equal(parsed.lang, "zh-CN");
   assert.equal(parsed.chrome, false);
-  assert.equal(parsed.viewport, "mobile");
 
   // Entry paths resolve to scenario defaultRoute
   assert.equal(
@@ -59,12 +59,17 @@ test("URL parsing, route resolution, sanitization, and share link round-trip", (
     "/settings?section=accounts",
   );
   assert.equal(
-    resolveInitialRoute({ pathname: "/preview/index.html", search: "?scenario=empty-fresh" }, parsePreviewUrl("http://x/?scenario=empty-fresh")),
+    resolveInitialRoute(
+      { pathname: "/preview/index.html", search: "?scenario=empty-fresh" },
+      parsePreviewUrl("http://x/?scenario=empty-fresh"),
+    ),
     "/sessions",
   );
 
   // Explicit route overrides scenario defaultRoute, while unsafe external routes are ignored
-  const withRoute = parsePreviewUrl("http://127.0.0.1:5181/?scenario=workspace-default&route=%2Ffiles%3Fpath%3D%2FUsers%2Falex");
+  const withRoute = parsePreviewUrl(
+    "http://127.0.0.1:5181/?scenario=workspace-default&route=%2Ffiles%3Fpath%3D%2FUsers%2Falex",
+  );
   assert.equal(resolveInitialRoute({ pathname: "/", search: "" }, withRoute), "/files?path=/Users/alex");
 
   assert.equal(sanitizePreviewRoute("//evil.example/phish"), null);
@@ -96,7 +101,7 @@ test("URL parsing, route resolution, sanitization, and share link round-trip", (
   assert.equal(reparsed.chrome, false);
 });
 
-test("storage isolation keeps preview state off the outer host storage and supports selective reset", () => {
+test("storage isolation keeps preview state off outer host storage, supports selective reset, and fails closed", () => {
   const outerLocal = new Map<string, string>([["rh.auth.token", "real-token"]]);
   const fakeWindow = {
     localStorage: {
@@ -104,7 +109,11 @@ test("storage isolation keeps preview state off the outer host storage and suppo
       setItem: (k: string, v: string) => outerLocal.set(k, v),
     },
     sessionStorage: {},
-    indexedDB: { open: () => { throw new Error("must not open real IndexedDB"); } },
+    indexedDB: {
+      open: () => {
+        throw new Error("must not open real IndexedDB");
+      },
+    },
   };
 
   const handle = installPreviewStorage(fakeWindow as unknown as typeof globalThis);
@@ -126,4 +135,39 @@ test("storage isolation keeps preview state off the outer host storage and suppo
   assert.equal(handle.local.getItem("rh.lang"), "zh-CN");
   assert.equal(handle.local.getItem("rh.draft.claude.s1"), null);
   assert.equal(handle.session.length, 0);
+
+  // Fail-closed: non-configurable storage property must throw instead of falling back
+  const lockedWindow = {};
+  Object.defineProperty(lockedWindow, "localStorage", {
+    configurable: false,
+    writable: false,
+    value: { getItem: () => "real-secret" },
+  });
+  assert.throws(
+    () => installPreviewStorage(lockedWindow as unknown as typeof globalThis),
+    (err: unknown) => err instanceof PreviewStorageIsolationError && err.property === "localStorage",
+  );
+});
+
+test("Alt+P shortcut matches physical KeyP across layouts including macOS Option+P", () => {
+  assert.equal(
+    isPreviewToggleShortcut({ altKey: true, ctrlKey: false, metaKey: false, code: "KeyP" }),
+    true,
+  );
+  assert.equal(
+    isPreviewToggleShortcut({ altKey: true, ctrlKey: true, metaKey: false, code: "KeyP" }),
+    false,
+  );
+  assert.equal(
+    isPreviewToggleShortcut({ altKey: true, ctrlKey: false, metaKey: true, code: "KeyP" }),
+    false,
+  );
+  assert.equal(
+    isPreviewToggleShortcut({ altKey: false, ctrlKey: false, metaKey: false, code: "KeyP" }),
+    false,
+  );
+  assert.equal(
+    isPreviewToggleShortcut({ altKey: true, ctrlKey: false, metaKey: false, code: "KeyO" }),
+    false,
+  );
 });

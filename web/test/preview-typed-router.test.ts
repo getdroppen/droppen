@@ -88,17 +88,48 @@ test("returns 400 on malformed JSON body and 404 on unregistered routes", async 
   assert.equal(body.error, "mock_not_found");
 });
 
-test("supports raw binary routes and request interceptors for fault injection", async () => {
+test("supports multipart typed routes, OpenAPI-locked raw binary routes, and request interceptors", async () => {
   const router = createTypedRouter<paths>();
-  router.onRaw("get", "/api/fs/raw", () => new Response("svg-data", { headers: { "content-type": "image/svg+xml" } }));
 
-  const raw = await router.handle(new Request("http://preview.invalid/api/fs/raw?path=demo.svg"));
+  router.on("post", "/api/uploads", async ({ request }) => {
+    const form = await request.formData();
+    const file = form.get("file");
+    assert.ok(file instanceof Blob);
+    const buf = await file.arrayBuffer();
+    return {
+      isImage: true,
+      name: "diagram.png",
+      path: "/Users/alex/.droppen/uploads/diagram.png",
+      sizeBytes: buf.byteLength,
+    };
+  });
+
+  const form = new FormData();
+  form.append("file", new Blob(["png-bytes"], { type: "image/png" }), "diagram.png");
+  const uploaded = await router.handle(
+    new Request("http://preview.invalid/api/uploads", { method: "POST", body: form }),
+  );
+  assert.equal(uploaded.status, 200);
+  assert.deepEqual(await uploaded.json(), {
+    isImage: true,
+    name: "diagram.png",
+    path: "/Users/alex/.droppen/uploads/diagram.png",
+    sizeBytes: 9,
+  });
+
+  router.onRaw("get", "/api/fs/download", ({ query }) =>
+    new Response(`file:${query.path}`, { headers: { "content-type": "image/svg+xml" } }),
+  );
+
+  const raw = await router.handle(
+    new Request("http://preview.invalid/api/fs/download?path=%2FUsers%2Falex%2Fdemo.svg&inline=true"),
+  );
   assert.equal(raw.status, 200);
   assert.equal(raw.headers.get("content-type"), "image/svg+xml");
-  assert.equal(await raw.text(), "svg-data");
+  assert.equal(await raw.text(), "file:/Users/alex/demo.svg");
 
   router.setInterceptor((_req, url) => {
-    if (url.pathname === "/api/fs/raw") {
+    if (url.pathname === "/api/fs/download") {
       return new Response(JSON.stringify({ error: "machine_offline" }), {
         status: 503,
         headers: { "content-type": "application/json" },
@@ -107,7 +138,7 @@ test("supports raw binary routes and request interceptors for fault injection", 
     return null;
   });
 
-  const injected = await router.handle(new Request("http://preview.invalid/api/fs/raw"));
+  const injected = await router.handle(new Request("http://preview.invalid/api/fs/download?path=%2FUsers%2Falex%2Fdemo.svg"));
   assert.equal(injected.status, 503);
   assert.deepEqual(await injected.json(), { error: "machine_offline" });
 });

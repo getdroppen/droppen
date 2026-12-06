@@ -4,6 +4,8 @@ import { existsSync, renameSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { defineConfig, type Plugin } from "vite";
+import { katexWoff2Only } from "../build/katex-woff2";
+import { phosphorTrim } from "../build/phosphor-trim";
 import { BUILD_TARGET } from "../build/target";
 
 const webRoot = fileURLToPath(new URL("..", import.meta.url));
@@ -27,13 +29,27 @@ function previewEntryPlugin(): Plugin {
       outDir = config.build.outDir;
     },
     configureServer(server) {
-      server.middlewares.use((req, _res, next) => {
+      server.middlewares.use((req, res, next) => {
         if ((req.method !== "GET" && req.method !== "HEAD") || !req.url) {
           next();
           return;
         }
         const parsed = new URL(req.url, "http://127.0.0.1");
         const pathname = parsed.pathname;
+        // Fail loudly if an unintercepted /api/* request ever reaches the dev server
+        // instead of returning 200 text/html index.html.
+        if (pathname === "/api" || pathname.startsWith("/api/")) {
+          res.statusCode = 404;
+          res.setHeader("content-type", "application/json");
+          res.end(
+            JSON.stringify({
+              error: "preview_api_unintercepted",
+              path: pathname,
+              message: "Preview serves /api/* in memory via MockTransport; this request bypassed the mock.",
+            }),
+          );
+          return;
+        }
         if (pathname === "/" || pathname === "/index.html" || pathname === "/preview" || pathname === "/preview/") {
           req.url = `/preview/index.html${parsed.search}`;
           next();
@@ -69,7 +85,7 @@ function previewEntryPlugin(): Plugin {
 export default defineConfig({
   root: webRoot,
   publicDir: join(webRoot, "public"),
-  plugins: [react(), tailwindcss(), previewEntryPlugin()],
+  plugins: [phosphorTrim(), react(), tailwindcss(), katexWoff2Only(), previewEntryPlugin()],
   worker: { format: "es" },
   resolve: {
     alias: [{ find: "@", replacement: join(webRoot, "src") }],

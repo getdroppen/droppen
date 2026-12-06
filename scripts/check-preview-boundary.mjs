@@ -6,9 +6,11 @@
  * into the production web bundle, bypass OpenAPI schema checking, or introduce
  * non-synthetic user data into the open-source repository:
  *
- * 1. Production isolation: nothing under `web/src/**` may import from
- *    `web/fixtures/**` or `web/preview/**` (static import/export, dynamic
- *    `import()`, or `require()`).
+ * 1. Production isolation: nothing under `web/src/**` (TS/JS/JSX/MTS/CTS/CJS/MJS
+ *    or CSS) may reference `web/fixtures/**` or `web/preview/**` via relative
+ *    imports, `@/` alias traversal, Vite root-absolute paths, dynamic/template
+ *    `import()`, `require()`, `import.meta.glob()`, `new URL(..., import.meta.url)`,
+ *    or CSS `@import` / `@source` / `url()` (excluding `@source not`).
  * 2. Strict typing under `web/fixtures/**`: no `as any`, `as unknown as`,
  *    `@ts-ignore`, or `@ts-nocheck` escape hatches that could mask OpenAPI
  *    schema drift. (`@ts-expect-error` is permitted only in `*.typecheck.ts`.)
@@ -21,8 +23,16 @@ import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
-const IMPORT =
-  /(?:^|[\s;])(?:import|export)\s[^'"`]*?from\s*["']([^"']+)["']|(?:^|[\s;(=,!])import\s*\(\s*["']([^"']+)["']\s*\)|(?:^|[\s;])import\s*["']([^"']+)["']|(?:^|[^\w$.])require(?:\.resolve)?\s*\(\s*["']([^"']+)["']\s*\)/gm;
+const STATIC_OR_DYNAMIC_IMPORT =
+  /(?:^|[\s;])(?:import|export)\s[^'"`]*?from\s*["']([^"']+)["']|(?:^|[\s;(=,!])import\s*\(\s*["'`]([^"'`]+)["'`]\s*(?:,|\))|(?:^|[\s;])import\s*["']([^"']+)["']|(?:^|[^\w$.])require(?:\.resolve)?\s*\(\s*["'`]([^"'`]+)["'`]\s*\)/gm;
+
+const IMPORT_META_GLOB = /\bimport\.meta\.glob\s*\(\s*(\[[\s\S]*?\]|["'`][^"'`]+["'`])/gm;
+const NEW_URL_IMPORT_META = /\bnew\s+URL\s*\(\s*["'`]([^"'`]+)["'`]\s*,\s*import\.meta\.url\s*,?\s*\)/gm;
+const STRING_LITERAL = /["'`]([^"'`]+)["'`]/g;
+
+const CSS_IMPORT = /@import\s+(?:url\(\s*)?(?:["']([^"']+)["']|([^)"'\s;]+))\s*\)?/gm;
+const CSS_SOURCE = /@source\s+(?!not\b)["']([^"']+)["']/gm;
+const CSS_URL = /\burl\(\s*(?:["']([^"']+)["']|([^)"'\s]+))\s*\)/gm;
 
 const EMAIL = /\b[a-zA-Z0-9._%+-]+@([a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)+)\b/g;
 
@@ -42,7 +52,7 @@ const SYNTHETIC_EMAIL_EXACT = new Set([
   "example.test",
 ]);
 
-function walkFiles(dir, pattern = /\.(ts|tsx|mts|js|mjs)$/) {
+function walkFiles(dir, pattern = /\.(ts|tsx|mts|cts|js|jsx|mjs|cjs)$/) {
   if (!existsSync(dir)) return [];
   const out = [];
   for (const name of readdirSync(dir)) {
@@ -53,18 +63,130 @@ function walkFiles(dir, pattern = /\.(ts|tsx|mts|js|mjs)$/) {
   return out;
 }
 
-function stripComments(text) {
-  return text
-    .replace(/\/\*[\s\S]*?\*\//g, (m) => m.replace(/[^\n]/g, " "))
-    .replace(/(?<![:\\])\/\/[^\n]*/g, "");
+/** Strip `//` and `/* *\/` comments while keeping string and template literals intact (e.g. globs like `"../fixtures/**\/*.ts"`). */
+function stripJsComments(text) {
+  let out = "";
+  let i = 0;
+  const n = text.length;
+  while (i < n) {
+    const ch = text[i];
+    const next = text[i + 1];
+    if (ch === "'" || ch === '"' || ch === "`") {
+      const quote = ch;
+      out += ch;
+      i += 1;
+      while (i < n) {
+        const c = text[i];
+        out += c;
+        if (c === "\\" && i + 1 < n) {
+          out += text[i + 1];
+          i += 2;
+          continue;
+        }
+        i += 1;
+        if (c === quote) break;
+      }
+      continue;
+    }
+    if (ch === "/" && next === "/") {
+      while (i < n && text[i] !== "\n") {
+        out += " ";
+        i += 1;
+      }
+      continue;
+    }
+    if (ch === "/" && next === "*") {
+      out += "  ";
+      i += 2;
+      while (i < n && !(text[i] === "*" && text[i + 1] === "/")) {
+        out += text[i] === "\n" ? "\n" : " ";
+        i += 1;
+      }
+      if (i + 1 < n) {
+        out += "  ";
+        i += 2;
+      }
+      continue;
+    }
+    out += ch;
+    i += 1;
+  }
+  return out;
 }
 
-function importsIn(text) {
-  const cleaned = stripComments(text);
-  return [...cleaned.matchAll(IMPORT)].map((m) => m[1] ?? m[2] ?? m[3] ?? m[4]);
+function stripCssComments(text) {
+  return text.replace(/\/\*[\s\S]*?\*\//g, (m) => m.replace(/[^\n]/g, " "));
+}
+
+function referencesInJs(text) {
+  const cleaned = stripJsComments(text);
+  const specs = [];
+  for (const m of cleaned.matchAll(STATIC_OR_DYNAMIC_IMPORT)) {
+    specs.push(m[1] ?? m[2] ?? m[3] ?? m[4]);
+  }
+  for (const m of cleaned.matchAll(IMPORT_META_GLOB)) {
+    const firstArg = m[1] ?? "";
+    for (const lit of firstArg.matchAll(STRING_LITERAL)) {
+      specs.push(lit[1]);
+    }
+  }
+  for (const m of cleaned.matchAll(NEW_URL_IMPORT_META)) {
+    specs.push(m[1]);
+  }
+  return specs;
+}
+
+function referencesInCss(text) {
+  const cleaned = stripCssComments(text);
+  const specs = new Set();
+  for (const m of cleaned.matchAll(CSS_IMPORT)) {
+    specs.add(m[1] ?? m[2]);
+  }
+  for (const m of cleaned.matchAll(CSS_SOURCE)) {
+    specs.add(m[1]);
+  }
+  for (const m of cleaned.matchAll(CSS_URL)) {
+    specs.add(m[1] ?? m[2]);
+  }
+  return [...specs];
+}
+
+/** Expand a single level of `{a,b}` glob brace alternatives for static path checks. */
+function expandBraces(spec) {
+  const match = /\{([^{}]+)\}/.exec(spec);
+  if (!match) return [spec];
+  const prefix = spec.slice(0, match.index);
+  const suffix = spec.slice(match.index + match[0].length);
+  return match[1].split(",").flatMap((alt) => expandBraces(`${prefix}${alt.trim()}${suffix}`));
 }
 
 const inside = (path, dir) => path === dir || path.startsWith(dir + sep);
+
+function resolveSpecifierTargets(rawSpec, filePath, root) {
+  const webRoot = join(root, "web");
+  const webSrcDir = join(root, "web/src");
+  const trimmed = rawSpec.trim().replace(/^!+/, "");
+  if (!trimmed) return [];
+  if (/^(?:data:|https?:|mailto:|blob:|#)/i.test(trimmed)) return [];
+
+  const noQuery = trimmed.split(/[?#]/, 1)[0] ?? "";
+  if (!noQuery) return [];
+  const normalizedExpr = noQuery.replace(/\$\{[^}]*\}/g, "__expr__");
+
+  const targets = [];
+  for (const variant of expandBraces(normalizedExpr)) {
+    if (variant.startsWith("@/")) {
+      targets.push(resolve(webSrcDir, variant.slice(2)));
+    } else if (variant.startsWith("/")) {
+      targets.push(resolve(webRoot, variant.slice(1)));
+    } else if (variant.startsWith(".")) {
+      targets.push(resolve(dirname(filePath), variant));
+    } else if (variant.startsWith("web/fixtures") || variant.startsWith("web/preview")) {
+      targets.push(resolve(root, variant));
+    }
+  }
+  return targets;
+}
 
 function isSyntheticDomain(domain) {
   const lower = domain.toLowerCase();
@@ -82,23 +204,16 @@ export function checkPreviewBoundary(root) {
   const fixturesDir = join(root, "web/fixtures");
   const previewDir = join(root, "web/preview");
 
-  // 1. web/src must never import web/fixtures or web/preview.
-  for (const file of walkFiles(join(root, "web/src"))) {
+  // 1. web/src (code and CSS) must never reference web/fixtures or web/preview.
+  for (const file of walkFiles(join(root, "web/src"), /\.(ts|tsx|mts|cts|js|jsx|mjs|cjs|css)$/)) {
     const raw = readFileSync(file, "utf8");
-    for (const spec of importsIn(raw)) {
-      const target = spec.startsWith(".") ? resolve(dirname(file), spec) : null;
-      const forbiddenTarget =
-        target !== null && (inside(target, fixturesDir) || inside(target, previewDir));
-      const forbiddenBare =
-        /(?:^|\/)(?:fixtures|preview)(?:\/|$)/.test(spec) &&
-        !spec.startsWith("@/") &&
-        (spec.includes("../fixtures") ||
-          spec.includes("../preview") ||
-          spec.startsWith("web/fixtures") ||
-          spec.startsWith("web/preview"));
-      if (forbiddenTarget || forbiddenBare) {
+    const specs = file.endsWith(".css") ? referencesInCss(raw) : referencesInJs(raw);
+    for (const spec of specs) {
+      const targets = resolveSpecifierTargets(spec, file, root);
+      const violates = targets.some((target) => inside(target, fixturesDir) || inside(target, previewDir));
+      if (violates) {
         problems.push(
-          `${relative(root, file)}: imports "${spec}" — production web/src must not depend on web/fixtures or web/preview`,
+          `${relative(root, file)}: references "${spec}" — production web/src must not depend on web/fixtures or web/preview`,
         );
       }
     }
@@ -108,7 +223,7 @@ export function checkPreviewBoundary(root) {
   for (const file of walkFiles(fixturesDir)) {
     const raw = readFileSync(file, "utf8");
     const rel = relative(root, file);
-    const cleaned = stripComments(raw);
+    const cleaned = stripJsComments(raw);
     for (const m of cleaned.matchAll(/\bas\s+any\b/g)) {
       problems.push(`${rel}:${lineNumber(cleaned, m.index)}: forbidden "as any" in web/fixtures`);
     }
@@ -129,7 +244,7 @@ export function checkPreviewBoundary(root) {
 
   // 3. Email literals in web/fixtures and web/preview must use synthetic domains.
   for (const dir of [fixturesDir, previewDir]) {
-    for (const file of walkFiles(dir, /\.(ts|tsx|mts|js|mjs|json|html)$/)) {
+    for (const file of walkFiles(dir, /\.(ts|tsx|mts|cts|js|jsx|mjs|cjs|json|html)$/)) {
       const raw = readFileSync(file, "utf8");
       const rel = relative(root, file);
       for (const m of raw.matchAll(EMAIL)) {

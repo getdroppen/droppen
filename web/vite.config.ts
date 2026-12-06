@@ -5,10 +5,12 @@ import { fileURLToPath } from "node:url";
 import { defineConfig, type Plugin, type Rollup } from "vite";
 import { cloudBuild, cloudConfig } from "./build/cloud-mode";
 import { devTools } from "./build/dev-tools";
+import { katexWoff2Only } from "./build/katex-woff2";
 import { hubPagesSet, localBoot } from "./build/local-boot";
 import { phosphorTrim } from "./build/phosphor-trim";
 import { pluginFrame } from "./build/plugin-frame";
 import { pluginShared } from "./build/plugin-shared";
+import { guardPreviewIsolation } from "./build/preview-isolation";
 import { fillServiceWorker, type LanguageFiles } from "./build/service-worker";
 import { BUILD_TARGET } from "./build/target";
 import { thirdPartyNotices } from "./build/third-party-notices.mjs";
@@ -130,25 +132,6 @@ const PREFETCH = {
     "src/plugins/plugin-route.tsx",
   ],
 };
-
-/**
- * KaTeX's stylesheet offers each of its twenty fonts as woff2, woff and ttf.
- * Every browser the app runs in takes woff2, so the other forty would be
- * files the build emits, the server embeds and the worker hashes, and no page
- * ever fetches. Before `vite:css`, so the fonts it no longer names are never
- * emitted.
- */
-function katexWoff2Only(): Plugin {
-  return {
-    name: "rh-katex-woff2-only",
-    apply: "build",
-    enforce: "pre",
-    transform(code, id) {
-      if (!/\/katex\/dist\/katex(?:\.min)?\.css(?:\?|$)/.test(id)) return null;
-      return code.replace(/,\s*url\([^)]*\.(?:woff|ttf)\)\s*format\("(?:woff|truetype)"\)/g, "");
-    },
-  };
-}
 
 /**
  * Tell the service worker (`public/sw.js`) which assets this build boots from,
@@ -281,6 +264,8 @@ export default defineConfig({
     // The sandboxed cloud plugin iframe (`/plugin-frame.html`) and its
     // self-contained runtime bundle (`assets/plugin-frame-runtime-<hash>.js`).
     pluginFrame({ webRoot: fileURLToPath(new URL(".", import.meta.url)) }),
+    // Fail production builds if any web/fixtures or web/preview module enters the graph.
+    guardPreviewIsolation(),
     // Strip unused Phosphor icon weights and fail build if src/ uses a stripped weight.
     phosphorTrim(),
     react(),

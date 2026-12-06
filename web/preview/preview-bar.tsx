@@ -34,6 +34,13 @@ export interface PreviewBarProps {
   onCopyLink: () => Promise<boolean>;
 }
 
+/** Match Alt+P across keyboard layouts, including macOS where Option+P yields `π`. */
+export function isPreviewToggleShortcut(
+  event: Pick<KeyboardEvent, "altKey" | "ctrlKey" | "metaKey" | "code">,
+): boolean {
+  return event.altKey && !event.ctrlKey && !event.metaKey && event.code === "KeyP";
+}
+
 /**
  * Non-intrusive floating scenario switcher for `pnpm dev:preview`.
  * Collapsed by default to a 28px bottom-right pill (`Alt+P` toggles).
@@ -55,7 +62,7 @@ export function PreviewBar({
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.altKey && !event.ctrlKey && !event.metaKey && event.key.toLowerCase() === "p") {
+      if (isPreviewToggleShortcut(event)) {
         event.preventDefault();
         setOpen((prev) => !prev);
       }

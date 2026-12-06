@@ -10,9 +10,12 @@
     "ignoreUnknown": true,
     "includes": [
       "web/src/**",
+      "web/fixtures/**",
+      "web/preview/**",
       "!web/src/api/schema.d.ts",
       "!web/src/api/hub-schema.d.ts",
-      "!web/dist"
+      "!web/dist",
+      "!web/dist-preview"
     ]
   },
   "css": {
