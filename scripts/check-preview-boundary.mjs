@@ -19,7 +19,7 @@
  *    (`.example`, `.example.com`, `.example.org`, `.example.net`,
  *    `.example.test`, or `.test`).
  */
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { existsSync, lstatSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
@@ -258,10 +258,261 @@ export function checkPreviewBoundary(root) {
     }
   }
 
+  // 4. Preview Wrangler config must stay strictly isolated (assets-only, no routes/bindings/vars).
+  const wranglerConfigPath = join(root, "web/wrangler.preview.jsonc");
+  if (existsSync(wranglerConfigPath)) {
+    for (const err of validatePreviewWranglerConfig(readFileSync(wranglerConfigPath, "utf8"))) {
+      problems.push(`web/wrangler.preview.jsonc: ${err}`);
+    }
+  } else if (existsSync(join(previewDir, "vite.preview.config.ts"))) {
+    problems.push("web/wrangler.preview.jsonc: missing isolated preview Worker configuration");
+  }
+
+  return problems;
+}
+
+const ALLOWED_WRANGLER_KEYS = new Set([
+  "name",
+  "compatibility_date",
+  "workers_dev",
+  "preview_urls",
+  "assets",
+  "previews",
+]);
+
+const ALLOWED_ASSETS_KEYS = new Set(["directory", "not_found_handling"]);
+
+function isPlainObject(value) {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/** Strip `//` and `/* *\/` comments from JSONC while preserving string literals. */
+function stripJsoncComments(text) {
+  let out = "";
+  let i = 0;
+  let inString = false;
+  while (i < text.length) {
+    const ch = text[i];
+    const next = text[i + 1];
+    if (inString) {
+      out += ch;
+      if (ch === "\\" && i + 1 < text.length) {
+        out += next;
+        i += 2;
+        continue;
+      }
+      if (ch === '"') inString = false;
+      i += 1;
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+      out += ch;
+      i += 1;
+      continue;
+    }
+    if (ch === "/" && next === "/") {
+      while (i < text.length && text[i] !== "\n") i += 1;
+      continue;
+    }
+    if (ch === "/" && next === "*") {
+      i += 2;
+      while (i < text.length && !(text[i] === "*" && text[i + 1] === "/")) i += 1;
+      i += 2;
+      continue;
+    }
+    out += ch;
+    i += 1;
+  }
+  return out;
+}
+
+/**
+ * Validate `wrangler.preview.jsonc` against a strict allowlist:
+ * - Worker `name` MUST be `"droppen-preview"`
+ * - NO `routes`, `route`, `custom_domain`, `main`, `env`, `vars`, secrets, or bindings
+ * - `assets` MUST be static-only (`directory: "./dist-preview"`, SPA fallback, no `binding`)
+ * - `previews` MUST be `{}` (no overrides or bindings)
+ */
+export function validatePreviewWranglerConfig(rawJsonc) {
+  const problems = [];
+  let config;
+  try {
+    config = JSON.parse(stripJsoncComments(rawJsonc));
+  } catch (err) {
+    return [`invalid JSONC: ${err instanceof Error ? err.message : String(err)}`];
+  }
+  if (!isPlainObject(config)) {
+    return ["root value must be a JSON object"];
+  }
+
+  for (const key of Object.keys(config)) {
+    if (!ALLOWED_WRANGLER_KEYS.has(key)) {
+      problems.push(`disallowed key "${key}" (preview Worker forbids routes, bindings, vars, secrets, and scripts)`);
+    }
+  }
+
+  if (config.name !== "droppen-preview") {
+    problems.push(`"name" must be "droppen-preview" (got ${JSON.stringify(config.name)})`);
+  }
+  if (typeof config.compatibility_date !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(config.compatibility_date)) {
+    problems.push(`"compatibility_date" must be a YYYY-MM-DD date string`);
+  }
+  if (config.workers_dev !== true) {
+    problems.push(`"workers_dev" must be true`);
+  }
+  if (config.preview_urls !== true) {
+    problems.push(`"preview_urls" must be true`);
+  }
+
+  if (!isPlainObject(config.assets)) {
+    problems.push(`"assets" must be an object`);
+  } else {
+    for (const key of Object.keys(config.assets)) {
+      if (!ALLOWED_ASSETS_KEYS.has(key)) {
+        problems.push(`disallowed "assets.${key}" (preview Worker forbids asset bindings and custom routing)`);
+      }
+    }
+    if (config.assets.directory !== "./dist-preview") {
+      problems.push(`"assets.directory" must be "./dist-preview" (got ${JSON.stringify(config.assets.directory)})`);
+    }
+    if (config.assets.not_found_handling !== "single-page-application") {
+      problems.push(
+        `"assets.not_found_handling" must be "single-page-application" (got ${JSON.stringify(config.assets.not_found_handling)})`,
+      );
+    }
+  }
+
+  if (!isPlainObject(config.previews) || Object.keys(config.previews).length !== 0) {
+    problems.push(`"previews" must be an empty object {}`);
+  }
+
+  return problems;
+}
+
+const FORBIDDEN_DIST_NAMES = new Set([
+  "sw.js",
+  "manifest.webmanifest",
+  ".well-known",
+  "wrangler.toml",
+  "wrangler.json",
+  "wrangler.jsonc",
+]);
+
+/**
+ * Validate a built `web/dist-preview` directory before publishing it to a
+ * public static host: no symlinks, no service worker, no hub meta, locked-down
+ * CSP (`connect-src 'self'`), and `noindex` headers + `robots.txt`.
+ */
+export function validatePreviewDist(distDir) {
+  const problems = [];
+  if (!existsSync(distDir) || !lstatSync(distDir).isDirectory()) {
+    return [`preview dist directory does not exist: ${distDir}`];
+  }
+
+  const walk = (dir) => {
+    for (const entry of readdirSync(dir)) {
+      const full = join(dir, entry);
+      const rel = relative(distDir, full);
+      const st = lstatSync(full);
+      if (st.isSymbolicLink()) {
+        problems.push(`${rel}: symlinks are forbidden in preview dist`);
+        continue;
+      }
+      if (FORBIDDEN_DIST_NAMES.has(entry)) {
+        problems.push(`${rel}: forbidden file or directory in preview dist`);
+      }
+      if (st.isDirectory()) {
+        walk(full);
+      } else if (!st.isFile()) {
+        problems.push(`${rel}: non-regular file is forbidden in preview dist`);
+      }
+    }
+  };
+  walk(distDir);
+
+  const indexPath = join(distDir, "index.html");
+  if (!existsSync(indexPath)) {
+    problems.push("missing index.html");
+  } else {
+    const html = readFileSync(indexPath, "utf8");
+    if (/name\s*=\s*["'](?:droppen-hub|rh-hub)["']/i.test(html)) {
+      problems.push("index.html must not contain a droppen-hub or rh-hub meta tag");
+    }
+    if (!/<meta\s+name=["']robots["']\s+content=["']noindex,\s*nofollow["']/i.test(html)) {
+      problems.push('index.html must include <meta name="robots" content="noindex, nofollow" />');
+    }
+    for (const match of html.matchAll(/<script\b([^>]*)>/gi)) {
+      const attrs = match[1] ?? "";
+      if (!/\bsrc\s*=/i.test(attrs)) {
+        problems.push("index.html must not contain inline <script> tags (violates script-src 'self')");
+      }
+    }
+  }
+
+  const headersPath = join(distDir, "_headers");
+  if (!existsSync(headersPath)) {
+    problems.push("missing _headers");
+  } else {
+    const headers = readFileSync(headersPath, "utf8");
+    const cspLine = headers.match(/^\s*Content-Security-Policy:\s*(.+)$/m)?.[1]?.trim() ?? "";
+    if (!cspLine) {
+      problems.push("_headers missing Content-Security-Policy");
+    } else {
+      const requiredDirectives = [
+        /(?:^|;\s*)default-src\s+'self'\s*(?:;|$)/,
+        /(?:^|;\s*)script-src\s+'self'\s*(?:;|$)/,
+        /(?:^|;\s*)connect-src\s+'self'\s*(?:;|$)/,
+        /(?:^|;\s*)frame-src\s+'none'\s*(?:;|$)/,
+        /(?:^|;\s*)frame-ancestors\s+'none'\s*(?:;|$)/,
+        /(?:^|;\s*)object-src\s+'none'\s*(?:;|$)/,
+      ];
+      for (const directive of requiredDirectives) {
+        if (!directive.test(cspLine)) {
+          problems.push(`_headers CSP missing required directive (${directive.source})`);
+        }
+      }
+      if (/unsafe-eval|api\.droppen\.app|relay\.droppen\.app/i.test(cspLine)) {
+        problems.push("_headers CSP must not permit unsafe-eval or production hub/relay origins");
+      }
+    }
+    if (!/^\s*X-Robots-Tag:\s*noindex,\s*nofollow\s*$/m.test(headers)) {
+      problems.push("_headers missing X-Robots-Tag: noindex, nofollow");
+    }
+  }
+
+  const robotsPath = join(distDir, "robots.txt");
+  if (!existsSync(robotsPath)) {
+    problems.push("missing robots.txt");
+  } else {
+    const robots = readFileSync(robotsPath, "utf8");
+    if (!/^User-agent:\s*\*\s*$/m.test(robots) || !/^Disallow:\s*\/\s*$/m.test(robots)) {
+      problems.push("robots.txt must disallow all crawlers (User-agent: * / Disallow: /)");
+    }
+  }
+
   return problems;
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
+  const args = process.argv.slice(2);
+  const distIdx = args.indexOf("--dist");
+  if (distIdx !== -1) {
+    const targetDir = args[distIdx + 1];
+    if (!targetDir) {
+      console.error("usage: check-preview-boundary.mjs --dist <dir>");
+      process.exit(2);
+    }
+    const problems = validatePreviewDist(resolve(targetDir));
+    if (problems.length) {
+      console.error(problems.join("\n"));
+      console.error(`\n${problems.length} preview dist violation(s).`);
+      process.exit(1);
+    }
+    console.log("preview dist: ok");
+    process.exit(0);
+  }
+
   const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
   const problems = checkPreviewBoundary(root);
   if (problems.length) {

@@ -82,3 +82,24 @@ Cloudflare 保留已有设置；没有设置时按 `workers_dev` 计算。写明
 
 两个 Worker 的 `wrangler.my.jsonc` / `wrangler.www.jsonc` 里已经有
 `routes`（`custom_domain: true`）；连接 Git 时选**现有** Worker，域名不动。
+
+## PR 纯前端预览（`droppen-preview`）
+
+仓库内 PR 改动前端后，由 `.github/workflows/web-preview.yml` 发布一个独立的纯前端
+mock 预览地址，方便桌面与手机直接打开验收；PR 关闭时自动删除该预览。
+
+- **独立 Worker**：`droppen-preview`（配置见 `web/wrangler.preview.jsonc`），仅托管
+  `web/dist-preview` 静态资源，不挂任何自定义域名、路由、binding、环境变量或生产代码，
+  也不包含 `sw.js` 或 hub 元信息。
+- **两段式隔离**：`preview-build` 作业不持有任何密钥，仅构建并上传静态产物；
+  `preview-deploy` / `preview-cleanup` 作业不检出 PR 代码、不运行 `pnpm install` 或仓库
+  脚本，仅下载静态产物并用 workflow 内写死的受信任配置和固定版本 `wrangler@4.152.0`
+  调用 `wrangler preview` / `wrangler preview delete`。
+- **开启开关与凭据**：默认关闭（未开启时所有作业自动跳过）。开启需配置仓库变量
+  `WEB_PREVIEW_DEPLOY=true`、GitHub Environment `web-preview`、以及该环境下的专用密钥
+  `CLOUDFLARE_PREVIEW_API_TOKEN`（仅授予 `Account -> Workers Scripts: Edit`，不复用生产
+  `CLOUDFLARE_API_TOKEN`）和 `CLOUDFLARE_ACCOUNT_ID`。
+- **安全与防索引**：预览产物通过 `_headers` 强制 `Content-Security-Policy`
+  （`connect-src 'self'`、`script-src 'self'`、`frame-ancestors 'none'`）与
+  `X-Robots-Tag: noindex, nofollow`，并附带 `Disallow: /` 的 `robots.txt`；部署后 workflow
+  会立即 `curl` 实测线上响应头。

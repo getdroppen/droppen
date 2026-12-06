@@ -1,0 +1,11 @@
+{
+  "name": "droppen-preview",
+  "compatibility_date": "2026-10-01",
+  "workers_dev": true,
+  "preview_urls": true,
+  "assets": {
+    "directory": "./dist-preview",
+    "not_found_handling": "single-page-application"
+  },
+  "previews": {}
+}

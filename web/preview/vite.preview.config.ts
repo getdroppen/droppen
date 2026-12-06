@@ -1,12 +1,13 @@
 import tailwindcss from "@tailwindcss/vite";
 import react from "@vitejs/plugin-react";
-import { existsSync, renameSync, rmSync } from "node:fs";
+import { existsSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { defineConfig, type Plugin } from "vite";
 import { katexWoff2Only } from "../build/katex-woff2";
 import { phosphorTrim } from "../build/phosphor-trim";
 import { BUILD_TARGET } from "../build/target";
+import { PREVIEW_HEADERS_FILE, PREVIEW_ROBOTS_TXT } from "./headers";
 
 const webRoot = fileURLToPath(new URL("..", import.meta.url));
 const previewEntry = fileURLToPath(new URL("./index.html", import.meta.url));
@@ -72,12 +73,29 @@ function previewEntryPlugin(): Plugin {
     },
     closeBundle() {
       const nestedHtml = join(outDir, "preview/index.html");
+      const indexPath = join(outDir, "index.html");
       if (existsSync(nestedHtml)) {
-        renameSync(nestedHtml, join(outDir, "index.html"));
+        renameSync(nestedHtml, indexPath);
         rmSync(join(outDir, "preview"), { recursive: true, force: true });
       }
-      // Never ship the production service worker in a static preview bundle.
+      // Never ship production PWA/service-worker or hub-discovery files in a preview bundle.
       rmSync(join(outDir, "sw.js"), { force: true });
+      rmSync(join(outDir, "manifest.webmanifest"), { force: true });
+      rmSync(join(outDir, ".well-known"), { recursive: true, force: true });
+
+      // Enforce locked-down static-host headers and block search engine indexing.
+      writeFileSync(join(outDir, "_headers"), PREVIEW_HEADERS_FILE);
+      writeFileSync(join(outDir, "robots.txt"), PREVIEW_ROBOTS_TXT);
+
+      if (existsSync(indexPath)) {
+        const html = readFileSync(indexPath, "utf8");
+        if (/name\s*=\s*["'](?:droppen-hub|rh-hub)["']/i.test(html)) {
+          throw new Error("preview index.html must not contain a hub meta tag");
+        }
+        if (!/<meta\s+name=["']robots["']\s+content=["']noindex,\s*nofollow["']/i.test(html)) {
+          throw new Error("preview index.html must include <meta name=\"robots\" content=\"noindex, nofollow\" />");
+        }
+      }
     },
   };
 }

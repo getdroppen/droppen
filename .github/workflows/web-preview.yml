@@ -1,0 +1,521 @@
+name: web-preview
+
+# Deploy a standalone, mock-only frontend preview for in-repo pull requests to
+# an isolated Cloudflare Worker (`droppen-preview`), and remove it when the PR
+# closes.
+#
+# Security boundaries:
+# - Uses `pull_request` (never `pull_request_target` or `workflow_run`).
+# - Split into two jobs: `preview-build` builds PR code with zero secrets and
+#   uploads `web/dist-preview`; `preview-deploy` / `preview-cleanup` run in the
+#   `web-preview` GitHub environment with `CLOUDFLARE_PREVIEW_API_TOKEN`, never
+#   check out PR code, never run `pnpm install` or repository scripts, and use
+#   only the trusted Wrangler config and header policy embedded below.
+# - Production `CLOUDFLARE_API_TOKEN` is never referenced here.
+# - Off by default until repository variable `WEB_PREVIEW_DEPLOY` is `'true'`;
+#   when unset, all jobs skip cleanly and CI remains green.
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, closed]
+    paths:
+      - web/**
+      - packages/**
+      - openapi/**
+      - distribution.json
+      - package.json
+      - pnpm-lock.yaml
+      - pnpm-workspace.yaml
+      - .nvmrc
+      - scripts/check-preview-boundary.mjs
+      - .github/workflows/web-preview.yml
+
+# Least privilege: each job grants only what it needs.
+permissions: {}
+
+# Group per PR so a new push cancels an in-flight build/deploy, and closing a
+# PR cancels any stale deploy before cleaning up.
+concurrency:
+  group: web-preview-pr-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  # Untrusted PR build job: no environment, no secrets.
+  preview-build:
+    if: >-
+      github.event.action != 'closed' &&
+      vars.WEB_PREVIEW_DEPLOY == 'true' &&
+      github.event.pull_request.head.repo != null &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.actor != 'dependabot[bot]' &&
+      github.event.pull_request.user.login != 'dependabot[bot]'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+      - name: Install web dependencies
+        run: pnpm install --frozen-lockfile --filter "@droppen/web..."
+      - name: Check preview isolation and Wrangler config
+        run: pnpm check:preview
+      - name: Build static preview bundle
+        run: pnpm build:preview
+      - name: Validate preview bundle before upload
+        run: pnpm check:preview:dist
+      - name: Upload preview bundle artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: web-preview-dist-pr-${{ github.event.pull_request.number }}
+          path: web/dist-preview
+          include-hidden-files: false
+          if-no-files-found: error
+          retention-days: 1
+
+  # Trusted deploy job: never checks out PR code, never runs pnpm install or
+  # repository scripts. Only downloads the static artifact, validates it and
+  # the inline trusted Wrangler config, publishes with pinned Wrangler 4.152.0,
+  # and verifies live CSP + X-Robots-Tag headers.
+  preview-deploy:
+    needs: preview-build
+    if: >-
+      github.event.action != 'closed' &&
+      vars.WEB_PREVIEW_DEPLOY == 'true' &&
+      github.event.pull_request.head.repo != null &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.actor != 'dependabot[bot]' &&
+      github.event.pull_request.user.login != 'dependabot[bot]'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment:
+      name: web-preview
+      url: ${{ steps.publish.outputs.preview_url }}
+    permissions:
+      pull-requests: write
+      deployments: write
+    steps:
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "22"
+          package-manager-cache: false
+      - name: Download static preview artifact
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: web-preview-dist-pr-${{ github.event.pull_request.number }}
+          path: ${{ runner.temp }}/preview/dist-preview
+      - name: Write trusted Wrangler config and verify config and artifact
+        env:
+          PREVIEW_WORK_DIR: ${{ runner.temp }}/preview
+        run: |
+          set -euo pipefail
+          node <<'NODE'
+          const fs = require("node:fs");
+          const path = require("node:path");
+
+          const workDir = process.env.PREVIEW_WORK_DIR;
+          const distDir = path.join(workDir, "dist-preview");
+          const configPath = path.join(workDir, "wrangler.preview.jsonc");
+
+          const TRUSTED_WRANGLER_CONFIG = {
+            name: "droppen-preview",
+            compatibility_date: "2026-10-01",
+            workers_dev: true,
+            preview_urls: true,
+            assets: {
+              directory: "./dist-preview",
+              not_found_handling: "single-page-application",
+            },
+            previews: {},
+          };
+
+          const EXPECTED_CSP = [
+            "default-src 'self'",
+            "script-src 'self'",
+            "style-src 'self' 'unsafe-inline'",
+            "img-src 'self' data: blob:",
+            "font-src 'self' data:",
+            "connect-src 'self'",
+            "worker-src 'self' blob:",
+            "manifest-src 'none'",
+            "frame-src 'none'",
+            "frame-ancestors 'none'",
+            "base-uri 'self'",
+            "form-action 'self'",
+            "object-src 'none'",
+          ].join("; ");
+
+          const EXPECTED_HEADERS = [
+            "/*",
+            `  Content-Security-Policy: ${EXPECTED_CSP}`,
+            "  X-Robots-Tag: noindex, nofollow",
+            "  Permissions-Policy: publickey-credentials-get=(), publickey-credentials-create=()",
+            "  Referrer-Policy: no-referrer",
+            "  Strict-Transport-Security: max-age=31536000; includeSubDomains",
+            "  X-Content-Type-Options: nosniff",
+            "",
+          ].join("\n");
+
+          const EXPECTED_ROBOTS = "User-agent: *\nDisallow: /\n";
+
+          fs.mkdirSync(workDir, { recursive: true });
+          const rawConfig = `${JSON.stringify(TRUSTED_WRANGLER_CONFIG, null, 2)}\n`;
+          fs.writeFileSync(configPath, rawConfig);
+
+          // Pre-deploy strict config allowlist check: no routes, custom_domain,
+          // bindings, vars, secrets, scripts, or non-empty previews block.
+          const parsed = JSON.parse(fs.readFileSync(configPath, "utf8"));
+          const allowedTop = new Set(["name", "compatibility_date", "workers_dev", "preview_urls", "assets", "previews"]);
+          const allowedAssets = new Set(["directory", "not_found_handling"]);
+          const fail = (msg) => {
+            console.error(`::error::${msg}`);
+            process.exit(1);
+          };
+          for (const key of Object.keys(parsed)) {
+            if (!allowedTop.has(key)) fail(`Disallowed Wrangler config key: ${key}`);
+          }
+          if (parsed.name !== "droppen-preview") fail(`Wrangler name must be droppen-preview, got ${parsed.name}`);
+          if (parsed.workers_dev !== true || parsed.preview_urls !== true) fail("Wrangler workers_dev and preview_urls must be true");
+          if (!parsed.assets || typeof parsed.assets !== "object") fail("Wrangler assets must be an object");
+          for (const key of Object.keys(parsed.assets)) {
+            if (!allowedAssets.has(key)) fail(`Disallowed Wrangler assets key: ${key}`);
+          }
+          if (parsed.assets.directory !== "./dist-preview") fail("Wrangler assets.directory must be ./dist-preview");
+          if (parsed.assets.not_found_handling !== "single-page-application") fail("Wrangler assets.not_found_handling must be single-page-application");
+          if (!parsed.previews || typeof parsed.previews !== "object" || Object.keys(parsed.previews).length !== 0) {
+            fail("Wrangler previews must be {}");
+          }
+
+          // Strict artifact verification: no symlinks, no sw.js, no hub meta,
+          // exact trusted _headers and robots.txt.
+          const forbiddenNames = new Set([
+            "sw.js",
+            "manifest.webmanifest",
+            ".well-known",
+            "wrangler.toml",
+            "wrangler.json",
+            "wrangler.jsonc",
+          ]);
+          const walk = (dir) => {
+            for (const entry of fs.readdirSync(dir)) {
+              const full = path.join(dir, entry);
+              const st = fs.lstatSync(full);
+              if (st.isSymbolicLink()) fail(`Symlink forbidden in preview artifact: ${path.relative(distDir, full)}`);
+              if (forbiddenNames.has(entry)) fail(`Forbidden file in preview artifact: ${path.relative(distDir, full)}`);
+              if (st.isDirectory()) walk(full);
+              else if (!st.isFile()) fail(`Non-regular file forbidden in preview artifact: ${path.relative(distDir, full)}`);
+            }
+          };
+          walk(distDir);
+
+          const indexHtml = fs.readFileSync(path.join(distDir, "index.html"), "utf8");
+          if (/name\s*=\s*["'](?:droppen-hub|rh-hub)["']/i.test(indexHtml)) {
+            fail("Preview index.html must not contain a hub meta tag");
+          }
+          if (!/<meta\s+name=["']robots["']\s+content=["']noindex,\s*nofollow["']/i.test(indexHtml)) {
+            fail("Preview index.html missing noindex meta tag");
+          }
+          for (const match of indexHtml.matchAll(/<script\b([^>]*)>/gi)) {
+            if (!/\bsrc\s*=/i.test(match[1] ?? "")) {
+              fail("Preview index.html must not contain inline <script> tags");
+            }
+          }
+
+          const actualHeaders = fs.readFileSync(path.join(distDir, "_headers"), "utf8");
+          if (actualHeaders !== EXPECTED_HEADERS) {
+            fail("Preview artifact _headers does not match the trusted policy");
+          }
+          const actualRobots = fs.readFileSync(path.join(distDir, "robots.txt"), "utf8");
+          if (actualRobots !== EXPECTED_ROBOTS) {
+            fail("Preview artifact robots.txt does not match the trusted policy");
+          }
+
+          console.log("Verified trusted wrangler.preview.jsonc and preview artifact.");
+          NODE
+      - name: Publish preview with pinned Wrangler
+        id: publish
+        working-directory: ${{ runner.temp }}/preview
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_PREVIEW_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          npm_config_userconfig: /dev/null
+          NPM_CONFIG_UPDATE_NOTIFIER: "false"
+          NPM_CONFIG_FUND: "false"
+          NPM_CONFIG_AUDIT: "false"
+        run: |
+          set -euo pipefail
+          if [ -z "${CLOUDFLARE_API_TOKEN:-}" ]; then
+            echo "::error::Missing secret CLOUDFLARE_PREVIEW_API_TOKEN in environment web-preview"
+            exit 1
+          fi
+          if [ -z "${CLOUDFLARE_ACCOUNT_ID:-}" ]; then
+            echo "::error::Missing secret CLOUDFLARE_ACCOUNT_ID"
+            exit 1
+          fi
+          case "$PR_NUMBER" in
+            ''|*[!0-9]*) echo "::error::Invalid PR_NUMBER"; exit 1 ;;
+          esac
+          case "$HEAD_SHA" in
+            ''|*[!0-9a-f]*) echo "::error::Invalid HEAD_SHA"; exit 1 ;;
+          esac
+          short_sha="${HEAD_SHA:0:7}"
+          out_file="$RUNNER_TEMP/wrangler-preview.json"
+
+          npx --yes wrangler@4.152.0 preview \
+            -c "$RUNNER_TEMP/preview/wrangler.preview.jsonc" \
+            --name "pr-${PR_NUMBER}" \
+            --worker-name droppen-preview \
+            --ignore-base-config \
+            --tag "${short_sha}" \
+            --message "PR #${PR_NUMBER} (${short_sha})" \
+            --json \
+            > "$out_file"
+
+          preview_url="$(OUT_FILE="$out_file" node <<'NODE'
+          const fs = require("node:fs");
+          const raw = fs.readFileSync(process.env.OUT_FILE, "utf8").trim();
+          const start = raw.indexOf("{");
+          const end = raw.lastIndexOf("}");
+          if (start < 0 || end < start) {
+            console.error("Could not locate JSON in wrangler preview output");
+            process.exit(1);
+          }
+          const data = JSON.parse(raw.slice(start, end + 1));
+          const candidate = data?.preview?.urls?.[0] ?? data?.deployment?.urls?.[0] ?? "";
+          if (typeof candidate !== "string" || !candidate || /[\s\r\n]/.test(candidate)) {
+            console.error("Missing preview URL in wrangler preview JSON output");
+            process.exit(1);
+          }
+          const parsed = new URL(candidate);
+          if (parsed.protocol !== "https:" || !parsed.hostname.endsWith(".workers.dev")) {
+            console.error("Unexpected preview URL host:", candidate);
+            process.exit(1);
+          }
+          process.stdout.write(parsed.origin);
+          NODE
+          )"
+
+          echo "preview_url=${preview_url}" >> "$GITHUB_OUTPUT"
+          echo "Published preview: ${preview_url}"
+      - name: Verify live preview CSP and X-Robots-Tag headers
+        env:
+          PREVIEW_URL: ${{ steps.publish.outputs.preview_url }}
+        run: |
+          set -euo pipefail
+          headers_file="$RUNNER_TEMP/preview-live-headers.txt"
+          fetched=0
+          for attempt in 1 2 3 4 5; do
+            if curl -fsS --proto '=https' --max-time 15 -D "$headers_file" -o /dev/null "$PREVIEW_URL"; then
+              fetched=1
+              break
+            fi
+            echo "Attempt ${attempt} failed, retrying in 3s..."
+            sleep 3
+          done
+          if [ "$fetched" -ne 1 ]; then
+            echo "::error::Failed to fetch live preview URL: ${PREVIEW_URL}"
+            exit 1
+          fi
+
+          HEADERS_FILE="$headers_file" node <<'NODE'
+          const fs = require("node:fs");
+          const raw = fs.readFileSync(process.env.HEADERS_FILE, "utf8");
+          const headers = new Map();
+          for (const line of raw.split(/\r?\n/)) {
+            const sep = line.indexOf(":");
+            if (sep <= 0) continue;
+            const name = line.slice(0, sep).trim().toLowerCase();
+            const value = line.slice(sep + 1).trim();
+            headers.set(name, headers.has(name) ? `${headers.get(name)}; ${value}` : value);
+          }
+          const csp = headers.get("content-security-policy") ?? "";
+          const robots = headers.get("x-robots-tag") ?? "";
+          if (!/(?:^|;\s*)default-src\s+'self'\s*(?:;|$)/.test(csp)) {
+            console.error("Live preview missing CSP default-src 'self':", csp);
+            process.exit(1);
+          }
+          if (!/(?:^|;\s*)script-src\s+'self'\s*(?:;|$)/.test(csp)) {
+            console.error("Live preview missing CSP script-src 'self':", csp);
+            process.exit(1);
+          }
+          if (!/(?:^|;\s*)connect-src\s+'self'\s*(?:;|$)/.test(csp)) {
+            console.error("Live preview missing strict CSP connect-src 'self':", csp);
+            process.exit(1);
+          }
+          if (!/(?:^|;\s*)frame-ancestors\s+'none'\s*(?:;|$)/.test(csp)) {
+            console.error("Live preview missing CSP frame-ancestors 'none':", csp);
+            process.exit(1);
+          }
+          if (!/\bnoindex\b/i.test(robots)) {
+            console.error("Live preview missing X-Robots-Tag noindex:", robots);
+            process.exit(1);
+          }
+          console.log("Verified live preview headers:", { csp, robots });
+          NODE
+      - name: Upsert PR preview comment
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PREVIEW_URL: ${{ steps.publish.outputs.preview_url }}
+        run: |
+          set -euo pipefail
+          marker="<!-- droppen-web-preview -->"
+          existing_id="$(gh api --paginate "repos/${GH_REPO}/issues/${PR_NUMBER}/comments" \
+            --jq ".[] | select(.user.login == \"github-actions[bot]\" and ((.body // \"\") | contains(\"${marker}\"))) | .id" | head -n 1 || true)"
+
+          payload="$RUNNER_TEMP/preview-comment.json"
+          PAYLOAD_FILE="$payload" node <<'NODE'
+          const fs = require("node:fs");
+          const url = process.env.PREVIEW_URL;
+          const sha = (process.env.HEAD_SHA || "").slice(0, 7);
+          const scenarios = [
+            "workspace-default",
+            "session-new",
+            "settings-general",
+            "settings-accounts",
+            "empty-fresh",
+          ];
+          const links = scenarios.map((id) => `[\`${id}\`](${url}/?scenario=${id})`).join(" · ");
+          const body = [
+            "<!-- droppen-web-preview -->",
+            `### Frontend Preview (\`${sha}\`)`,
+            "",
+            `- **Preview URL**: ${url}`,
+            `- **Scenarios**: ${links}`,
+            "- **Isolation**: static mock-only bundle (`connect-src 'self'`, `X-Robots-Tag: noindex, nofollow`, no service worker, no hub connection).",
+          ].join("\n");
+          fs.writeFileSync(process.env.PAYLOAD_FILE, JSON.stringify({ body }));
+          NODE
+
+          if [ -n "$existing_id" ]; then
+            gh api --method PATCH "repos/${GH_REPO}/issues/comments/${existing_id}" --input "$payload" >/dev/null
+          else
+            gh api --method POST "repos/${GH_REPO}/issues/${PR_NUMBER}/comments" --input "$payload" >/dev/null
+          fi
+
+  # Cleanup job when the PR closes: never checks out PR code, deletes the
+  # PR-scoped preview from `droppen-preview` and updates the PR comment if one
+  # was posted.
+  preview-cleanup:
+    if: >-
+      github.event.action == 'closed' &&
+      vars.WEB_PREVIEW_DEPLOY == 'true' &&
+      github.event.pull_request.head.repo != null &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.actor != 'dependabot[bot]' &&
+      github.event.pull_request.user.login != 'dependabot[bot]'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: web-preview
+    permissions:
+      pull-requests: write
+    steps:
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "22"
+          package-manager-cache: false
+      - name: Write trusted Wrangler config for cleanup
+        env:
+          PREVIEW_WORK_DIR: ${{ runner.temp }}/preview
+        run: |
+          set -euo pipefail
+          node <<'NODE'
+          const fs = require("node:fs");
+          const path = require("node:path");
+
+          const workDir = process.env.PREVIEW_WORK_DIR;
+          fs.mkdirSync(path.join(workDir, "dist-preview"), { recursive: true });
+          const config = {
+            name: "droppen-preview",
+            compatibility_date: "2026-10-01",
+            workers_dev: true,
+            preview_urls: true,
+            assets: {
+              directory: "./dist-preview",
+              not_found_handling: "single-page-application",
+            },
+            previews: {},
+          };
+          const configPath = path.join(workDir, "wrangler.preview.jsonc");
+          fs.writeFileSync(configPath, `${JSON.stringify(config, null, 2)}\n`);
+          const parsed = JSON.parse(fs.readFileSync(configPath, "utf8"));
+          const allowedTop = new Set(["name", "compatibility_date", "workers_dev", "preview_urls", "assets", "previews"]);
+          for (const key of Object.keys(parsed)) {
+            if (!allowedTop.has(key)) throw new Error(`Disallowed Wrangler config key: ${key}`);
+          }
+          if (parsed.name !== "droppen-preview" || Object.keys(parsed.previews).length !== 0) {
+            throw new Error("Invalid cleanup Wrangler config");
+          }
+          NODE
+      - name: Delete PR preview from Cloudflare Workers
+        working-directory: ${{ runner.temp }}/preview
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_PREVIEW_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          npm_config_userconfig: /dev/null
+          NPM_CONFIG_UPDATE_NOTIFIER: "false"
+          NPM_CONFIG_FUND: "false"
+          NPM_CONFIG_AUDIT: "false"
+        run: |
+          set -euo pipefail
+          if [ -z "${CLOUDFLARE_API_TOKEN:-}" ] || [ -z "${CLOUDFLARE_ACCOUNT_ID:-}" ]; then
+            echo "::error::Missing Cloudflare preview credentials in environment web-preview"
+            exit 1
+          fi
+          case "$PR_NUMBER" in
+            ''|*[!0-9]*) echo "::error::Invalid PR_NUMBER"; exit 1 ;;
+          esac
+
+          log_file="$RUNNER_TEMP/wrangler-preview-delete.log"
+          set +e
+          npx --yes wrangler@4.152.0 preview delete \
+            -c "$RUNNER_TEMP/preview/wrangler.preview.jsonc" \
+            --name "pr-${PR_NUMBER}" \
+            --worker-name droppen-preview \
+            -y \
+            > "$log_file" 2>&1
+          status=$?
+          set -e
+          cat "$log_file"
+          if [ "$status" -ne 0 ]; then
+            if grep -qiE '(10025|10007|not found|does not exist)' "$log_file"; then
+              echo "Preview pr-${PR_NUMBER} was already absent; nothing to delete."
+              exit 0
+            fi
+            exit "$status"
+          fi
+      - name: Mark preview removed in PR comment
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          marker="<!-- droppen-web-preview -->"
+          existing_id="$(gh api --paginate "repos/${GH_REPO}/issues/${PR_NUMBER}/comments" \
+            --jq ".[] | select(.user.login == \"github-actions[bot]\" and ((.body // \"\") | contains(\"${marker}\"))) | .id" | head -n 1 || true)"
+          if [ -z "$existing_id" ]; then
+            exit 0
+          fi
+          payload="$RUNNER_TEMP/preview-comment-closed.json"
+          PAYLOAD_FILE="$payload" node <<'NODE'
+          const fs = require("node:fs");
+          const body = [
+            "<!-- droppen-web-preview -->",
+            "### Frontend Preview",
+            "",
+            "Preview deployment removed after this pull request was closed.",
+          ].join("\n");
+          fs.writeFileSync(process.env.PAYLOAD_FILE, JSON.stringify({ body }));
+          NODE
+          gh api --method PATCH "repos/${GH_REPO}/issues/comments/${existing_id}" --input "$payload" >/dev/null
