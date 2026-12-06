@@ -7,7 +7,8 @@
  *
  * Conforms to docs/ui-spec.md (0px radius, no shadows, 1px borders, at most 1
  * primary button visible in the dialog, Escape closes and restores focus).
- * The secret is write-only: it is sent to the server and never read back.
+ * OAuth tokens are write-only; env blocks are sent on add and only read back
+ * when explicitly opening an account's env editor (`GET /api/accounts/{id}/env`).
  */
 import { ArrowLeftIcon, CaretRightIcon, CircleNotchIcon } from "@phosphor-icons/react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";

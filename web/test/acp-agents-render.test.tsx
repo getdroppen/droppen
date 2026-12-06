@@ -663,20 +663,22 @@ test("two-step + add modal supports back navigation, Escape close, Codex env cre
   });
   await until("modal closed after create", () => !$("[data-add-modal-step]"));
 
-  // Reopen and pick ACP agent: hands off directly to ACP's AgentDialog preset picker with focus inside AgentDialog.
+  // Reopen and pick ACP agent: hands off directly to ACP's AgentDialog preset picker with focus on the first preset, and returns to `+ add` on close.
   await click($("[data-add-entry]"));
   await until("step 1 reopened", () => !!$('[data-add-modal-step="pick"]'));
   await click($('[data-add-type="acp"]'));
   await until("ACP preset picker opened", () => !!$('[data-acp-choice="opencode"]'));
   assert.equal($("[data-add-modal-step]"), null, "AddAccountModal closed during handoff");
-  const acpDialog = $('[data-acp-choice="opencode"]')?.closest('[role="dialog"]');
-  assert.ok(acpDialog && document.activeElement && acpDialog.contains(document.activeElement), "focus lands inside ACP AgentDialog");
+  const firstPreset = document.querySelector<HTMLElement>('[role="dialog"] [data-acp-choice]');
+  assert.ok(firstPreset, "ACP preset picker renders presets");
+  assert.equal(document.activeElement, firstPreset, "focus lands on the first preset inside ACP AgentDialog");
 
-  // Escape closes the dialog cleanly.
+  // Escape closes the dialog cleanly and returns focus to the `+ add` button.
   await act(async () => {
     document.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
   });
   await until("ACP dialog closed on Escape", () => !$('[data-acp-choice="opencode"]'));
+  assert.equal(document.activeElement, $("[data-add-entry]"), "focus returns to + add button after closing AgentDialog");
 });
 
 test("deep-linking an ACP agent scrolls to its card, opens details, and clears agent param on close", async () => {

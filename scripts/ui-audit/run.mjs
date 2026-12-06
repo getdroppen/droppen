@@ -3222,26 +3222,38 @@ async function auditAccounts(theme, view, context) {
   await page.waitForTimeout(120);
   const acpHandoff = await page.evaluate(() => {
     const acpDialog = document.querySelector('[role="dialog"] [data-acp-choice]')?.closest('[role="dialog"]') ?? null;
+    const firstPreset = acpDialog?.querySelector("[data-acp-choice]") ?? null;
     const active = document.activeElement;
     return {
       addModalClosed: !document.querySelector("[data-add-modal-step]"),
       acpDialogOpen: Boolean(acpDialog),
-      focusInsideAcpDialog: Boolean(acpDialog && active && acpDialog.contains(active)),
+      firstPresetId: firstPreset?.getAttribute("data-acp-choice") ?? null,
+      focusOnFirstPreset: Boolean(firstPreset && active === firstPreset),
       activeElement: active
-        ? `${active.tagName.toLowerCase()}${active.getAttribute("data-acp-choice") ? `[data-acp-choice=${active.getAttribute("data-acp-choice")}]` : active.getAttribute("data-add-entry") !== null ? "[data-add-entry]" : ""}`
+        ? `${active.tagName.toLowerCase()}${active.getAttribute("data-acp-choice") ? `[data-acp-choice=${active.getAttribute("data-acp-choice")}]` : active.getAttribute("data-add-entry") !== null ? "[data-add-entry]" : active.getAttribute("aria-label") ? `[aria-label=${active.getAttribute("aria-label")}]` : ""}`
         : null,
     };
   });
   await page.keyboard.press("Escape");
   await page.waitForTimeout(100);
-  const acpClosed = await page.evaluate(() => !document.querySelector('[role="dialog"]'));
+  const acpAfterClose = await page.evaluate(() => {
+    const active = document.activeElement;
+    const addBtn = document.querySelector("[data-fixture-root] button[data-add-entry]");
+    return {
+      acpClosed: !document.querySelector('[role="dialog"]'),
+      focusReturnedToAdd: Boolean(addBtn && active === addBtn),
+      activeAfterClose: active
+        ? `${active.tagName.toLowerCase()}${active.getAttribute("data-add-entry") !== null ? "[data-add-entry]" : ""}`
+        : null,
+    };
+  });
 
   await page.locator("[data-fixture-root] button[data-add-entry]").click();
   await page.waitForSelector('[data-add-modal-step="pick"]');
   await page.keyboard.press("Escape");
   await page.waitForTimeout(100);
   const modalClosed = await page.evaluate(() => !document.querySelector("[data-add-modal-step]"));
-  const addModalCheck = { step1Types, step2Checks, acpHandoff, acpClosed, modalClosed };
+  const addModalCheck = { step1Types, step2Checks, acpHandoff, ...acpAfterClose, modalClosed };
 
   // Desktop hover check: clickable controls respond on hover (rename button
   // underlines, action button paints hover), while non-clickable row background
@@ -3441,11 +3453,15 @@ async function auditAccounts(theme, view, context) {
       "two-step + add modal lists all 4 types, opens Step 2 for every account type (with back button & 1 primary) and ACP AgentDialog, and closes cleanly on Escape",
     );
   }
-  if (!addModalCheck.acpHandoff?.focusInsideAcpDialog) {
+  if (!addModalCheck.acpHandoff?.focusOnFirstPreset || !addModalCheck.focusReturnedToAdd) {
     fail(
       "accounts.add-modal-acp-focus",
-      addModalCheck.acpHandoff,
-      "picking ACP agent in + add modal moves focus into AgentDialog instead of returning it to + add",
+      {
+        acpHandoff: addModalCheck.acpHandoff,
+        focusReturnedToAdd: addModalCheck.focusReturnedToAdd,
+        activeAfterClose: addModalCheck.activeAfterClose,
+      },
+      "picking ACP agent focuses the first preset inside AgentDialog, and closing returns focus to the + add button",
     );
   }
   const [acpSecH, chatSecH] = initial.sectionHeaders;

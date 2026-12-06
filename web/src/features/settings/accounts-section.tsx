@@ -1068,8 +1068,9 @@ function DefaultProviderRow({
  * Unified managed accounts view for Settings › Agents & accounts: compact
  * 2-row "Default for new sessions" bar above a single sortable list of all
  * Claude Code (OAuth / env) and Codex (env) accounts, with a two-step `+ add`
- * modal. Secrets are write-only: they go to the server on add and are never
- * read back into the browser.
+ * modal. OAuth tokens are write-only; for env accounts, the list and account
+ * rows receive only variable names (`envKeys`) and never read values back —
+ * only opening the env editor fetches the block via `GET /api/accounts/{id}/env`.
  */
 export function AccountsSection({
   embedded = false,
