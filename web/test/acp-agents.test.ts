@@ -14,6 +14,7 @@ import {
   acpStatus,
   agentsSearch,
   agoKey,
+  combineSignals,
   targetProvider,
 } from "../src/features/settings/agents/agents-tabs.js";
 import { LOCAL } from "../src/lib/machines/key.js";
@@ -220,4 +221,8 @@ test("a CLI tab counts a signed-out local login and an expired usage login in am
   assert.deepEqual(accountsSignal(list, quota, "claude", AT), { warn: 2, danger: 1 });
   assert.deepEqual(accountsSignal(list, quota, "codex", AT), { warn: 0, danger: 0 });
   assert.deepEqual(accountsSignal(undefined, quota, "claude", AT), { warn: 0, danger: 0 });
+  assert.deepEqual(
+    combineSignals({ warn: 2, danger: 1 }, { warn: 1, danger: 0 }, { warn: 0, danger: 2 }),
+    { warn: 3, danger: 3 },
+  );
 });

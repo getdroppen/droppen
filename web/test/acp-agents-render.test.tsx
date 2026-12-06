@@ -38,8 +38,8 @@ const { MachineProvider } = await import("../src/lib/machines/context.js");
 const { LOCAL } = await import("../src/lib/machines/key.js");
 const registry = await import("../src/lib/machines/registry.js");
 const { constantStore } = await import("../src/lib/machines/store.js");
-const { AgentsJumpBar, AgentsSection } = await import("../src/features/settings/agents/agents-section.js");
-const { NO_SIGNAL } = await import("../src/features/settings/agents/agents-tabs.js");
+const { AgentsSection } = await import("../src/features/settings/agents/agents-section.js");
+const { readAccountOrder } = await import("../src/features/accounts/account-order.js");
 type Transport = import("../src/lib/transport/index.js").Transport;
 
 interface Sent {
@@ -66,6 +66,7 @@ const agent = (id: string, name: string, lastCheck?: unknown) => ({
 
 type DeviceState = {
   agents: unknown[];
+  accounts?: unknown[];
   remove?: number;
   /** What a check run now answers, or that it is refused. */
   check?: unknown;
@@ -77,6 +78,20 @@ type DeviceState = {
   waitAccounts?: Promise<void>;
   waitAcp?: Promise<void>;
 };
+
+const accountFixture = (id: string, label: string, provider: "claude" | "codex", kind: "oauth_token" | "env") => ({
+  id,
+  label,
+  provider,
+  kind,
+  email: kind === "oauth_token" ? `${id}@example.com` : undefined,
+  envKeys: kind === "env" ? [provider === "codex" ? "OPENAI_API_KEY" : "ANTHROPIC_API_KEY"] : undefined,
+  usageEnabled: kind === "oauth_token",
+  rotation: provider === "claude" && kind === "oauth_token",
+  rest: [],
+  createdAt: "2026-10-01T00:00:00Z",
+  updatedAt: "2026-10-01T00:00:00Z",
+});
 
 /** The device: its agent list, and how it answers a removal and a check. */
 function device(sent: Sent[], state: DeviceState): Transport {
@@ -110,9 +125,38 @@ function device(sent: Sent[], state: DeviceState): Transport {
           ? Response.json({ error: "Lab agent is running a turn; stop it, or let it finish, then remove the agent" }, { status: 409 })
           : Response.json({ accepted: true });
       }
+      if (url.pathname === "/api/accounts" && request.method === "POST") {
+        const b = body as { label: string; provider: "claude" | "codex"; kind: "oauth_token" | "env" };
+        const created = accountFixture(`created-${Date.now()}`, b.label, b.provider, b.kind);
+        state.accounts = [...(state.accounts ?? []), created];
+        return Response.json(created, { status: 201 });
+      }
       if (url.pathname === "/api/accounts") {
         if (state.waitAccounts) await state.waitAccounts;
-        return Response.json({ accounts: [], defaultAccountId: null, defaultCodexAccountId: null });
+        return Response.json({
+          accounts: state.accounts ?? [],
+          defaultAccountId: null,
+          defaultCodexAccountId: null,
+          local: {
+            claude: { state: "signed_in", rest: [], isDefault: false },
+            codex: { state: "signed_in", rest: [], isDefault: false },
+          },
+        });
+      }
+      if (url.pathname === "/api/accounts/start") {
+        return Response.json({ accountId: null, reason: "local", model: null, placed: true });
+      }
+      if (url.pathname === "/api/accounts/default" && request.method === "PUT") {
+        const b = body as { accountId: string | null; provider: "claude" | "codex" };
+        return Response.json({
+          accounts: state.accounts ?? [],
+          defaultAccountId: b.provider === "claude" ? b.accountId : null,
+          defaultCodexAccountId: b.provider === "codex" ? b.accountId : null,
+          local: {
+            claude: { state: "signed_in", rest: [], isDefault: false },
+            codex: { state: "signed_in", rest: [], isDefault: false },
+          },
+        });
       }
       if (url.pathname === "/api/accounts/limit-events") return Response.json({ events: [] });
       if (url.pathname === "/api/chat-provider") return Response.json({ baseUrl: "", hasKey: false, model: "" });
@@ -192,62 +236,70 @@ const click = (el: HTMLElement | null) =>
     el.dispatchEvent(new window.MouseEvent("click", { bubbles: true, cancelable: true }));
   });
 
-test("all providers render on one sheet with section headers, signals, and no legacy tab strip or stored tab", async () => {
+test("unified page renders page header, default bar, sortable accounts list, shared limit log, ACP, and Instant chat", async () => {
   const sent: Sent[] = [];
   await mount(
     sent,
-    { agents: [agent("bub", "Bub", READY), agent("lab-agent", "Lab agent", listed(NOT_FOUND)), agent("new", "New one")] },
+    {
+      agents: [agent("bub", "Bub", READY), agent("lab-agent", "Lab agent", listed(NOT_FOUND)), agent("new", "New one")],
+      accounts: [
+        accountFixture("acc-1", "Work Claude", "claude", "oauth_token"),
+        accountFixture("acc-2", "Codex Prod", "codex", "env"),
+      ],
+    },
     "/settings?section=accounts",
   );
-  await until("the cards", () => document.querySelectorAll("[data-acp-card]").length === 3);
+  await until("the cards and rows", () => document.querySelectorAll("[data-acp-card]").length === 3 && document.querySelectorAll("[data-account-row]").length === 2);
   assert.equal(document.querySelectorAll('[role="tablist"], [role="tab"]').length, 0, "no legacy tab strip");
   assert.deepEqual(
     [...document.querySelectorAll<HTMLElement>("[data-provider-section]")].map((el) => el.getAttribute("data-provider-section")),
-    ["claude", "codex", "acp", "chat"],
-    "all four provider sections (including Instant chat) render on one page",
+    ["accounts", "acp", "chat"],
+    "unified accounts section sits above ACP and Instant chat",
+  );
+  assert.equal($("[data-agents-header] [data-accounts-count]")?.textContent?.trim(), "2 accounts");
+  assert.equal($('[data-agents-header] [data-signal="failed"]')?.textContent, "1 cannot run", "page header summarizes ACP failure signal");
+  assert.equal(document.querySelectorAll('[data-variant="primary"]').length, 1, "sole primary + add button at rest");
+  assert.deepEqual(
+    [...document.querySelectorAll<HTMLElement>("[data-default-row]")].map((el) => el.getAttribute("data-default-row")),
+    ["claude", "codex"],
+    "compact default bar has one row per CLI",
   );
   assert.deepEqual(
-    [...document.querySelectorAll<HTMLElement>("[data-provider-jump]")].map((el) => el.getAttribute("data-provider-jump")),
-    ["claude", "codex", "acp", "chat"],
-    "sticky jump bar covers all four providers",
+    [...document.querySelectorAll<HTMLElement>("[data-account-type]")].map((el) => el.getAttribute("data-account-type")),
+    ["claude:oauth_token", "codex:env"],
+    "leading type column shows both Claude OAuth and Codex env in one unified list",
   );
-  assert.ok($("[data-sheet]")?.parentElement?.className.includes("scroll-pt-9"), "scroll container reserves padding for sticky jump bar");
   assert.equal(document.querySelectorAll("[data-limit-log]").length, 1, "one shared CLI limit log");
   assert.equal($("[data-limit-log] [data-label]")?.textContent?.trim(), "Claude Code & Codex", "shared limit log carries an explicit scope label");
-  assert.equal(
-    document.querySelector('[data-provider-section="claude"] [data-accounts-section] [data-label]')?.nextElementSibling,
-    null,
-    "embedded ACCOUNTS sub-label does not duplicate the section header count",
-  );
   assert.equal(scrolled.length, 0, "opening without a target stays at the top");
-  assert.equal($('[data-provider-jump="claude"]')?.getAttribute("aria-current"), "location");
 
   assert.match($('[data-acp-card="bub"]')!.textContent!, /Bub.*bub --acp.*API_TOKEN.*ready to run.*checked 2 min ago/);
   const failing = $('[data-acp-card="lab-agent"] [data-signal="failed"]');
   assert.equal(failing?.textContent, "command not found");
   assert.match($('[data-acp-card="new"]')!.textContent!, /not checked yet/);
   assert.ok($("[data-add-card]"), "the grid ends with the add card");
-
   assert.equal($('[data-provider-header="acp"] [data-signal="failed"]')?.textContent, "1 cannot run", "explicit red signal on the ACP section header");
-  assert.equal($('[data-provider-jump="acp"] [data-signal="failed"]')?.textContent, "1", "compact red count on the sticky jump bar");
   assert.equal(localStorage.getItem("rh.settings.agents-tab"), null, "last-tab storage is gone");
 });
 
-test("deep links with provider= and legacy tab= scroll and focus the target provider section", async () => {
+test("deep links with provider= and legacy tab= highlight CLI rows or scroll to ACP and Instant chat", async () => {
   const sent: Sent[] = [];
-  await mount(sent, { agents: [] }, "/settings?section=accounts&provider=codex");
-  await until("codex section scrolled", () => scrolled.some((s) => s.id === "provider-codex"));
-  assert.equal(document.activeElement?.id, "provider-heading-codex", "provider heading receives focus");
-  assert.equal($('[data-provider-jump="codex"]')?.getAttribute("aria-current"), "location");
+  const sampleAccounts = [
+    accountFixture("acc-1", "Work Claude", "claude", "oauth_token"),
+    accountFixture("acc-2", "Codex Prod", "codex", "env"),
+  ];
+  await mount(sent, { agents: [], accounts: sampleAccounts }, "/settings?section=accounts&provider=codex");
+  await until("codex default row highlighted", () => $('[data-default-row="codex"]')?.getAttribute("data-deep-highlight") === "true");
+  assert.equal(document.activeElement?.id, "default-row-codex", "Codex default row receives focus");
+  assert.equal($('[data-account-row="acc-2"]')?.getAttribute("data-deep-highlight"), "true", "first Codex account is highlighted too");
 
   await act(async () => root?.unmount());
   root = null;
   scrolled.length = 0;
 
-  await mount(sent, { agents: [] }, "/settings?section=accounts&tab=codex");
-  await until("legacy tab=codex scrolled", () => scrolled.some((s) => s.id === "provider-codex"));
-  assert.equal(document.activeElement?.id, "provider-heading-codex", "legacy tab param still focuses the section heading");
-  assert.equal($('[data-provider-jump="codex"]')?.getAttribute("aria-current"), "location");
+  await mount(sent, { agents: [], accounts: sampleAccounts }, "/settings?section=accounts&tab=codex");
+  await until("legacy tab=codex highlighted", () => $('[data-default-row="codex"]')?.getAttribute("data-deep-highlight") === "true");
+  assert.equal(document.activeElement?.id, "default-row-codex", "legacy tab param still focuses and highlights Codex");
 
   await act(async () => root?.unmount());
   root = null;
@@ -256,7 +308,6 @@ test("deep links with provider= and legacy tab= scroll and focus the target prov
   await mount(sent, { agents: [] }, "/settings?section=accounts&provider=chat");
   await until("provider=chat scrolled", () => scrolled.some((s) => s.id === "provider-chat"));
   assert.equal(document.activeElement?.id, "provider-heading-chat", "provider=chat focuses Instant chat heading");
-  assert.equal($('[data-provider-jump="chat"]')?.getAttribute("aria-current"), "location");
 });
 
 test("cold-start deep link re-aligns target section after above-fold async data finishes loading", async () => {
@@ -358,70 +409,133 @@ test("cold-start deep link cancels re-alignment on keyboard scroll, scrollbar dr
   }
 });
 
-test("AgentsJumpBar scrolls the active anchor into view horizontally when the bar overflows", async () => {
-  const signals = { claude: NO_SIGNAL, codex: NO_SIGNAL, acp: NO_SIGNAL, chat: NO_SIGNAL };
-  root = createRoot(container);
-  await act(async () => {
-    root!.render(<AgentsJumpBar active="claude" onJump={() => {}} signals={signals} />);
-  });
-  const nav = $("[data-provider-nav]") as HTMLElement;
-  const chatAnchor = $('[data-provider-jump="chat"]') as HTMLElement;
-  const claudeAnchor = $('[data-provider-jump="claude"]') as HTMLElement;
-  assert.ok(nav && chatAnchor && claudeAnchor);
+test("keyboard reordering on drag handle and ⋯ menu move up/down update list order, announce via live region, and persist to localStorage", async () => {
+  const sent: Sent[] = [];
+  const sampleAccounts = [
+    accountFixture("acc-1", "First Claude", "claude", "oauth_token"),
+    accountFixture("acc-2", "Second Env", "claude", "env"),
+    accountFixture("acc-3", "Third Codex", "codex", "env"),
+  ];
+  await mount(sent, { agents: [], accounts: sampleAccounts }, "/settings?section=accounts");
+  await until("three unified rows", () => document.querySelectorAll("[data-account-row]").length === 3);
 
-  const navScrollCalls: Array<{ left?: number }> = [];
-  Object.defineProperty(nav, "scrollWidth", { configurable: true, value: 440 });
-  Object.defineProperty(nav, "clientWidth", { configurable: true, value: 320 });
-  nav.scrollLeft = 0;
-  nav.scrollTo = ((opts: { left?: number }) => {
-    navScrollCalls.push(opts);
-    if (typeof opts.left === "number") nav.scrollLeft = opts.left;
-  }) as typeof nav.scrollTo;
-  nav.getBoundingClientRect = () => ({ left: 0, right: 320, top: 0, bottom: 36, width: 320, height: 36, x: 0, y: 0, toJSON() {} });
-  chatAnchor.getBoundingClientRect = () => ({ left: 330, right: 420, top: 0, bottom: 36, width: 90, height: 36, x: 330, y: 0, toJSON() {} });
-  claudeAnchor.getBoundingClientRect = () => ({ left: -80, right: 10, top: 0, bottom: 36, width: 90, height: 36, x: -80, y: 0, toJSON() {} });
+  const rowIds = () => [...document.querySelectorAll<HTMLElement>("[data-account-row]")].map((r) => r.getAttribute("data-account-row"));
+  assert.deepEqual(rowIds(), ["acc-1", "acc-2", "acc-3"]);
 
-  scrolled.length = 0;
+  // 1. Space grab → ArrowDown → Space drop on first handle.
+  const firstHandle = $('[data-drag-handle="acc-1"]')!;
+  assert.equal(firstHandle.getAttribute("aria-roledescription"), "sortable");
   await act(async () => {
-    root!.render(<AgentsJumpBar active="chat" onJump={() => {}} signals={signals} />);
+    firstHandle.focus();
+    firstHandle.dispatchEvent(new window.KeyboardEvent("keydown", { key: " ", bubbles: true, cancelable: true }));
   });
-  assert.equal(scrolled.length, 0, "does not invoke vertical scrollIntoView on the page");
-  assert.equal(navScrollCalls.length, 1);
-  assert.equal(navScrollCalls[0]?.left, 112, "scrolls nav right so active chat anchor sits 12px inside the right edge");
+  assert.equal($('[data-account-row="acc-1"]')?.getAttribute("data-keyboard-grabbed"), "true");
+  assert.match($("[data-reorder-status]")?.textContent ?? "", /Grabbed First Claude, position 1 of 3/);
 
   await act(async () => {
-    root!.render(<AgentsJumpBar active="claude" onJump={() => {}} signals={signals} />);
+    $('[data-drag-handle="acc-1"]')!.dispatchEvent(new window.KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true }));
   });
-  assert.equal(navScrollCalls.length, 2);
-  assert.equal(navScrollCalls[1]?.left, 20, "scrolls nav left when active anchor is clipped on the left");
+  assert.deepEqual(rowIds(), ["acc-2", "acc-1", "acc-3"]);
+  assert.match($("[data-reorder-status]")?.textContent ?? "", /Moved First Claude to position 2 of 3/);
+  assert.equal(document.activeElement?.getAttribute("data-drag-handle"), "acc-1", "focus stays on moved handle");
+
+  await act(async () => {
+    $('[data-drag-handle="acc-1"]')!.dispatchEvent(new window.KeyboardEvent("keydown", { key: " ", bubbles: true, cancelable: true }));
+  });
+  assert.equal($('[data-account-row="acc-1"]')?.getAttribute("data-keyboard-grabbed"), null);
+  assert.match($("[data-reorder-status]")?.textContent ?? "", /Dropped First Claude at position 2 of 3/);
+  assert.deepEqual(readAccountOrder(LOCAL), ["acc-2", "acc-1", "acc-3"], "order persisted to localStorage");
+
+  // 2. Escape during keyboard grab restores original order.
+  await act(async () => {
+    $('[data-drag-handle="acc-1"]')!.dispatchEvent(new window.KeyboardEvent("keydown", { key: " ", bubbles: true, cancelable: true }));
+  });
+  await act(async () => {
+    $('[data-drag-handle="acc-1"]')!.dispatchEvent(new window.KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true }));
+  });
+  assert.deepEqual(rowIds(), ["acc-2", "acc-3", "acc-1"]);
+  await act(async () => {
+    $('[data-drag-handle="acc-1"]')!.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+  });
+  assert.deepEqual(rowIds(), ["acc-2", "acc-1", "acc-3"], "Escape restores pre-grab order");
+  assert.match($("[data-reorder-status]")?.textContent ?? "", /Reordering cancelled/);
+
+  // 3. Direct ArrowUp without Space also moves immediately.
+  await act(async () => {
+    const h3 = $('[data-drag-handle="acc-3"]')!;
+    h3.focus();
+    h3.dispatchEvent(new window.KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true, cancelable: true }));
+  });
+  assert.deepEqual(rowIds(), ["acc-2", "acc-3", "acc-1"]);
+
+  // 4. ⋯ menu move up / move down works via UI popup.
+  await click($('[data-testid="actions-account-acc-1"]'));
+  await until("menu open", () => !!$('[data-testid="move-up-acc-1"]'));
+  await click($('[data-testid="move-up-acc-1"]'));
+  await until("moved via menu", () => rowIds().join(",") === "acc-2,acc-1,acc-3");
+  assert.deepEqual(readAccountOrder(LOCAL), ["acc-2", "acc-1", "acc-3"]);
 });
 
-test("clicking a jump-bar anchor scrolls and focuses the target section and updates the address", async () => {
+test("two-step + add modal supports back navigation, Escape close, Codex env creation, and ACP handoff", async () => {
   const sent: Sent[] = [];
-  const { routes } = await mount(sent, { agents: [agent("bub", "Bub", READY)] }, "/settings?section=accounts");
-  await until("the cards", () => document.querySelectorAll("[data-acp-card]").length === 1);
-  assert.equal(scrolled.length, 0);
+  await mount(sent, { agents: [], accounts: [] }, "/settings?section=accounts");
+  await until("add button", () => !!$("[data-add-entry]"));
 
-  await click($('[data-provider-jump="acp"]'));
-  assert.ok(scrolled.some((s) => s.id === "provider-acp"), "jump link scrolls the ACP section into view");
-  assert.equal(document.activeElement?.id, "provider-heading-acp", "jump link moves focus to the ACP heading");
-  assert.equal($('[data-provider-jump="acp"]')?.getAttribute("aria-current"), "location");
-  const params = new URLSearchParams(routes.state.location.searchStr);
-  assert.equal(params.get("provider"), "acp");
-  assert.equal(params.get("tab"), null);
-});
+  // Step 1: lists all four choices.
+  await click($("[data-add-entry]"));
+  await until("step 1 visible", () => !!$('[data-add-modal-step="pick"]'));
+  assert.deepEqual(
+    [...document.querySelectorAll<HTMLElement>("[data-add-type]")].map((b) => b.getAttribute("data-add-type")),
+    ["claude-oauth", "claude-env", "codex-env", "acp"],
+  );
 
-test("opening add-account forms across Claude Code and Codex keeps at most one primary button", async () => {
-  const sent: Sent[] = [];
-  await mount(sent, { agents: [] }, "/settings?section=accounts");
-  await until("both add buttons", () => !!$('[data-add-account="claude"]') && !!$('[data-add-account="codex"]'));
-  assert.equal(document.querySelectorAll('[data-variant="primary"]').length, 0, "at rest neither add button is primary");
+  // Step 2 (Claude OAuth): offers wizard & paste, back button returns to Step 1 and restores focus.
+  await click($('[data-add-type="claude-oauth"]'));
+  await until("claude-oauth step 2", () => !!$('[data-add-modal-step="claude-oauth"]'));
+  assert.ok($('[data-oauth-method="wizard"]'));
+  assert.ok($('[data-oauth-method="paste"]'));
+  await click($("[data-add-back]"));
+  await until("back at step 1", () => !!$('[data-add-modal-step="pick"]'));
+  assert.equal(document.activeElement?.getAttribute("data-add-type"), "claude-oauth", "focus returns to chosen type");
 
-  await click($('[data-add-account="claude"]'));
-  assert.equal(document.querySelectorAll('[data-variant="primary"]').length, 1, "opening Claude form shows one primary action");
-  await click($('[data-add-account="codex"]'));
-  assert.equal(document.querySelectorAll('[data-variant="primary"]').length, 1, "opening Codex form closes Claude form to keep V10");
-  assert.ok($('[data-add-account="claude"]'), "Claude add button returns when Codex form takes over");
+  // Step 2 (Codex env): submits POST /api/accounts and closes modal.
+  await click($('[data-add-type="codex-env"]'));
+  await until("codex-env step 2", () => !!$('[data-add-modal-step="codex-env"]'));
+  const labelInput = $('[data-add-modal-step="codex-env"] input') as HTMLInputElement;
+  const envBox = $('[data-add-modal-step="codex-env"] textarea') as HTMLTextAreaElement;
+  assert.ok(labelInput && envBox);
+  await act(async () => {
+    const setVal = (el: HTMLInputElement | HTMLTextAreaElement, val: string) => {
+      const proto = el instanceof window.HTMLTextAreaElement ? window.HTMLTextAreaElement.prototype : window.HTMLInputElement.prototype;
+      Object.getOwnPropertyDescriptor(proto, "value")!.set!.call(el, val);
+      el.dispatchEvent(new window.Event("input", { bubbles: true }));
+    };
+    setVal(labelInput, "Codex CI Key");
+    setVal(envBox, "OPENAI_API_KEY=sk-1");
+  });
+  await click(byText('[data-add-modal-step="codex-env"] button', "add account"));
+  await until("account created", () => sent.some((s) => s.method === "POST" && s.path === "/api/accounts"));
+  const post = sent.find((s) => s.method === "POST" && s.path === "/api/accounts");
+  assert.deepEqual(post?.body, {
+    label: "Codex CI Key",
+    provider: "codex",
+    kind: "env",
+    env: "OPENAI_API_KEY=sk-1",
+  });
+  await until("modal closed after create", () => !$("[data-add-modal-step]"));
+
+  // Reopen and pick ACP agent: hands off directly to ACP's AgentDialog preset picker.
+  await click($("[data-add-entry]"));
+  await until("step 1 reopened", () => !!$('[data-add-modal-step="pick"]'));
+  await click($('[data-add-type="acp"]'));
+  await until("ACP preset picker opened", () => !!$('[data-acp-choice="opencode"]'));
+  assert.equal($("[data-add-modal-step]"), null, "AddAccountModal closed during handoff");
+
+  // Escape closes the dialog cleanly.
+  await act(async () => {
+    document.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+  });
+  await until("ACP dialog closed on Escape", () => !$('[data-acp-choice="opencode"]'));
 });
 
 test("deep-linking an ACP agent scrolls to its card, opens details, and clears agent param on close", async () => {

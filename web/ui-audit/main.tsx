@@ -91,8 +91,8 @@ import { ConnectionLog, maskId } from "@/lib/connection-log";
 import { ConnectionLogButton, ConnectionLogDialog } from "@/features/cloud/connection-log";
 import { ConnectionLogSetting, DirectConnectionSetting } from "@/features/cloud/this-device";
 import { AcpDetailsBody, AcpTabView } from "@/features/settings/agents/acp-tab";
-import { AgentsJumpBar, ProviderSection } from "@/features/settings/agents/agents-section";
-import { acpStatus, acpSignal, NO_SIGNAL, type AcpCheck } from "@/features/settings/agents/agents-tabs";
+import { AgentsPageHeader, ProviderSection } from "@/features/settings/agents/agents-section";
+import { acpStatus, acpSignal, combineSignals, NO_SIGNAL, type AcpCheck } from "@/features/settings/agents/agents-tabs";
 import { SettingRow, SettingsSection } from "@/features/settings/layout";
 import { applyLanguage, loadLanguageBundle, type LanguagePref } from "@/i18n";
 import { mountAcpPermission } from "./acp-permission";
@@ -295,16 +295,12 @@ const presetsFixture: AcpAgentPreset[] = [
 ];
 const acpActions = { onOpen: noop, onCheck: noop, onEdit: noop, onRemove: noop };
 
-/** Settings › Agents & accounts single-page layout: sticky jump bar, provider section headers, ACP grid, details, empty state. */
+/** Settings › Agents & accounts unified page frame: page header + ACP grid, details, empty state, and Instant chat header. */
 function AgentsFixture() {
   const view = query.get("view") ?? "cards";
   const agents = view === "empty" ? [] : agentsFixture;
-  const signals = {
-    claude: { warn: 2, danger: 1 },
-    codex: { warn: 0, danger: 0 },
-    acp: acpSignal(agents),
-    chat: NO_SIGNAL,
-  };
+  const acpSig = acpSignal(agents);
+  const totalSignal = combineSignals({ warn: 2, danger: 1 }, acpSig);
   const acpCount = agents.length > 0 ? `${agents.length} agents` : "no ACP agents yet";
   return (
     <div
@@ -312,13 +308,11 @@ function AgentsFixture() {
       className="@container/settings mx-auto w-full md:border-x md:border-border"
       style={{ maxWidth: 1000 }}
     >
-      <AgentsJumpBar active="acp" onJump={noop} signals={signals} />
-      <ProviderSection provider="claude" countText="6 accounts" signal={signals.claude} />
-      <ProviderSection provider="codex" countText="2 accounts" signal={signals.codex} />
-      <ProviderSection provider="acp" countText={acpCount} signal={signals.acp}>
+      <AgentsPageHeader countText="8 accounts" signal={totalSignal} onAdd={noop} />
+      <ProviderSection provider="acp" countText={acpCount} signal={acpSig}>
         <AcpTabView agents={agents} presets={presetsFixture} statusOf={(agent) => acpStatus(agent.lastCheck)} actions={acpActions} onAdd={noop} embedded />
       </ProviderSection>
-      <ProviderSection provider="chat" countText="API provider" signal={signals.chat} className="border-b-0" />
+      <ProviderSection provider="chat" countText="API provider" signal={NO_SIGNAL} className="border-b-0" />
       {view === "details" && (
         <Dialog open>
           <DialogContent title="Lab agent" className="w-[min(32rem,calc(100vw-2rem))]">

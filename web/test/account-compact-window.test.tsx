@@ -157,7 +157,7 @@ function device(sent: Sent[], ignores = false, gate?: Promise<void>): Transport 
   };
 }
 
-async function mount(provider: "claude" | "codex", sent: Sent[], ignores = false, gate?: Promise<void>) {
+async function mount(_provider: "claude" | "codex", sent: Sent[], ignores = false, gate?: Promise<void>) {
   registry.setShell("local", LOCAL);
   registry.openMachine(LOCAL, device(sent, ignores, gate), {
     info: constantStore({ key: LOCAL, name: "studio", state: "online" as const, since: 0, canManage: true, live: "live" as const }),
@@ -172,7 +172,7 @@ async function mount(provider: "claude" | "codex", sent: Sent[], ignores = false
   });
   const queries = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const routes = router.createRouter({
-    routeTree: router.createRootRoute({ component: () => <AccountsSection provider={provider} /> }),
+    routeTree: router.createRootRoute({ component: () => <AccountsSection /> }),
     history: router.createMemoryHistory({ initialEntries: ["/settings"] }),
   });
   await routes.load();
@@ -281,10 +281,11 @@ test("a Codex account has no field", async (t) => {
   const sent: Sent[] = [];
   const { root } = await mount("codex", sent);
   t.after(() => root.unmount());
-  await until("the codex row", () => /codex/.test(container.textContent ?? "") && !!first((n) => n.getAttribute("type") === "radio"));
+  await until("the codex row", () => !!row(CODEX));
   await flush(100);
-  assert.equal(first((n) => n.hasAttribute("data-compact-window")), undefined);
-  assert.equal(first((n) => n.hasAttribute("data-compact-toggle")), undefined);
+  assert.equal(row(CODEX)?.getAttribute("data-provider"), "codex");
+  assert.equal(row(CODEX)?.querySelector("[data-compact-window]"), null);
+  assert.equal(row(CODEX)?.querySelector("[data-compact-toggle]"), null);
 });
 
 test("Enter saves the window in tokens, an empty box clears it, and the row says when it takes effect", async (t) => {

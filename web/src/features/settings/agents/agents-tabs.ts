@@ -67,6 +67,17 @@ export interface TabSignal {
 
 export const NO_SIGNAL: TabSignal = { warn: 0, danger: 0 };
 
+/** Combine status signals across providers for the page-level summary header. */
+export function combineSignals(...signals: readonly TabSignal[]): TabSignal {
+  let warn = 0;
+  let danger = 0;
+  for (const s of signals) {
+    warn += s.warn;
+    danger += s.danger;
+  }
+  return { warn, danger };
+}
+
 /**
  * A CLI section's signal. Not counted: a limit rest (it ends by itself), usage
  * that was never enabled, an expiry that only affects the idle-time fallback,

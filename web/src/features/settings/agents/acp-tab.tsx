@@ -20,7 +20,7 @@
  */
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { CaretRightIcon, ArrowSquareOutIcon, PlusIcon, ArrowsClockwiseIcon } from "@phosphor-icons/react";
-import { useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { ApiError, errorText } from "@/api/errors";
 import type { components } from "@/api/schema";
@@ -797,10 +797,13 @@ export function AcpTab({
   openAgent,
   onOpenAgent,
   embedded = false,
+  addRequest = 0,
 }: {
   openAgent: string | null;
   onOpenAgent: (id: string | null) => void;
   embedded?: boolean;
+  /** Incrementing token from the page-level `+ add` modal to open ACP's add flow. */
+  addRequest?: number;
 }) {
   const api = useApi();
   const machine = useMachine();
@@ -811,6 +814,13 @@ export function AcpTab({
   const [editing, setEditing] = useState<Editing | null>(null);
   const [confirmFirst, setConfirmFirst] = useState(false);
   const [checking, setChecking] = useState<ReadonlySet<string>>(new Set());
+  const lastAddRequestRef = useRef(addRequest);
+
+  useEffect(() => {
+    if (addRequest === lastAddRequestRef.current) return;
+    lastAddRequestRef.current = addRequest;
+    setEditing({ mode: "add", step: "pick" });
+  }, [addRequest]);
 
   const check = useMutation({
     mutationFn: (id: string) => runCheck(api, id),

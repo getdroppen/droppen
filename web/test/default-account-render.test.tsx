@@ -34,6 +34,8 @@ const { constantStore } = await import("../src/lib/machines/store.js");
 const { ChatHome } = await import("../src/features/chat/chat-home.js");
 const { ScheduleSection } = await import("../src/features/settings/schedule-section.js");
 const { AccountsSection } = await import("../src/features/settings/accounts-section.js");
+const { AccountRows } = await import("../src/features/accounts/account-picker.js");
+const { writeAccountOrder } = await import("../src/features/accounts/account-order.js");
 type Transport = import("../src/lib/transport/index.js").Transport;
 
 interface Sent {
@@ -439,32 +441,42 @@ test("the local login picked by hand while it is signed out is sent as the chat'
   assert.deepEqual(errors, []);
 });
 
-const defaultRadios = (provider = "claude") =>
-  all().filter((n) => n.nodeName === "INPUT" && (propsOf(n).name as unknown) === `rh-default-account-${provider}`);
-const checkedRadios = (provider = "claude") => defaultRadios(provider).map((n) => propsOf(n).checked as unknown);
+const defaultSelect = (provider: "claude" | "codex" = "claude") =>
+  first((n) => n.id === `default-select-${provider}`);
+const defaultSelectProps = (provider: "claude" | "codex" = "claude") =>
+  componentProps(defaultSelect(provider), "SelectFieldView") as {
+    value: string;
+    options: Array<{ value: string; label: string }>;
+    onValueChange: (value: string) => void;
+  };
+const noticeFor = (provider?: "claude" | "codex") =>
+  provider
+    ? first((n) => n.getAttribute("data-local-signed-out") === provider)
+    : notice();
 
 test("settings: automatic, always the local login, or an account — and automatic names its stand-in while the local login is signed out", async (t) => {
   const sent: Sent[] = [];
   reset(sent, list([gateway(GATEWAY, "gateway"), account(WORK, "work")], "signed_out"));
-  const { root, errors } = await mount(<AccountsSection provider="claude" />);
+  const { root, errors } = await mount(<AccountsSection />);
   t.after(() => root.unmount());
-  await until("the radios", () => defaultRadios().length === 4);
+  await until("the default select", () => !!defaultSelect("claude"));
+  const select = defaultSelectProps("claude");
   assert.deepEqual(
-    defaultRadios().map((n) => n.getAttribute("data-default-choice")),
-    ["automatic", "local", null, null],
-    "automatic, the local login, then the accounts",
+    select.options.map((o) => o.value),
+    ["__automatic__", "__local__", GATEWAY, WORK],
+    "automatic, the local login, then the Claude accounts",
   );
-  assert.deepEqual(checkedRadios(), [true, false, false, false], "nobody chose: automatic");
+  assert.equal(select.value, "__automatic__", "nobody chose: automatic");
   assert.match(
-    notice()!.textContent,
+    noticeFor("claude")!.textContent,
     /your own claude login on this device is signed out, so new sessions that name no account start on work until you sign in again/,
     "the stand-in is the pool account, never the gateway listed first",
   );
 
-  propsOf(defaultRadios()[1]).onChange!();
+  select.onValueChange("__local__");
   await until("the choice", () => sent.some((s) => s.path === "/api/accounts/default"));
   assert.deepEqual(sent.filter((s) => s.path === "/api/accounts/default").at(-1)?.body, { accountId: null, provider: "claude" });
-  propsOf(defaultRadios()[0]).onChange!();
+  defaultSelectProps("claude").onValueChange("__automatic__");
   await until("back to automatic", () => sent.filter((s) => s.path === "/api/accounts/default").length === 2);
   assert.deepEqual(sent.filter((s) => s.path === "/api/accounts/default").at(-1)?.body, { accountId: null, provider: "claude", automatic: true });
   assert.deepEqual(errors, []);
@@ -474,7 +486,7 @@ test("settings: an env account offers edit, an OAuth one re-auth", async (t) => 
   const sent: Sent[] = [];
   // A gateway (env) beside an OAuth account: only the first has fields to edit.
   reset(sent, list([gateway(GATEWAY, "gateway"), account(WORK, "work")], "unknown"));
-  const { root, errors } = await mount(<AccountsSection provider="claude" />);
+  const { root, errors } = await mount(<AccountsSection />);
   t.after(() => root.unmount());
   const edit = () =>
     first((n) => n.nodeName === "BUTTON" && n.getAttribute("title") === "edit this account's environment variables");
@@ -485,7 +497,7 @@ test("settings: an env account offers edit, an OAuth one re-auth", async (t) => 
   assert.deepEqual(errors, []);
 });
 
-test("settings: account row interactions — no redundant provider badge, rotation switch, delete confirm, clear rest, and limit log", async (t) => {
+test("settings: unified row interactions — leading type column, rotation switch, menu delete confirm, clear rest, and limit log", async (t) => {
   const sent: Sent[] = [];
   const data = list([account(WORK, "work", [RESTING]), gateway(GATEWAY, "gateway")], "signed_out");
   reset(sent, data, undefined, {
@@ -506,16 +518,17 @@ test("settings: account row interactions — no redundant provider badge, rotati
       ],
     },
   });
-  const { root, errors } = await mount(<AccountsSection provider="claude" />);
+  const { root, errors } = await mount(<AccountsSection />);
   t.after(() => root.unmount());
   const workRow = () => first((n) => n.getAttribute("data-account-row") === WORK);
   await until("account rows", () => !!workRow());
 
-  // No redundant provider badge inside the Claude Code tab's account rows.
-  assert.doesNotMatch(workRow()!.textContent, /CLAUDE CODE/i);
-  // Each account radio has an accessible label naming the account.
-  const workRadio = workRow()!.querySelector('input[type="radio"]');
-  assert.equal(workRadio?.getAttribute("aria-label"), "use work as default");
+  // Leading type column names provider + credential kind explicitly.
+  const workType = workRow()!.querySelector("[data-account-type]");
+  assert.equal(workType?.getAttribute("data-account-type"), "claude:oauth_token");
+  assert.match(workType?.textContent ?? "", /Claude Code.*OAuth/);
+  const gwRow = first((n) => n.getAttribute("data-account-row") === GATEWAY);
+  assert.equal(gwRow?.querySelector("[data-account-type]")?.getAttribute("data-account-type"), "claude:env");
 
   // Auto-rotation switch sends PATCH /api/accounts/{id} with toggled boolean.
   const rotSwitch = workRow()!.querySelector('[role="switch"]');
@@ -530,17 +543,17 @@ test("settings: account row interactions — no redundant provider badge, rotati
   propsOf(clearRestBtn as never).onClick!();
   await until("rest clear", () => sent.some((s) => s.method === "DELETE" && s.path === `/api/accounts/${WORK}/rest`));
 
-  // Visible hint in ACCOUNTS header explains what the account radios do without relying on hover.
-  assert.match(text(), /select one as the default for new sessions/);
-
-  // Clicking delete opens inline confirmation with remove + cancel; cancel closes it cleanly.
-  const deleteBtn = workRow()!.querySelector('button[aria-label="delete account"]');
-  assert.ok(deleteBtn);
-  assert.equal(deleteBtn.getAttribute("aria-expanded"), "false");
-  assert.equal(deleteBtn.getAttribute("aria-controls"), `delete-confirm-${WORK}`);
-  propsOf(deleteBtn as never).onClick!();
+  // RowMenu contains set-default, move-up, move-down, and delete account; choosing delete opens inline confirmation.
+  const menuTrigger = workRow()!.querySelector(`[data-testid="actions-account-${WORK}"]`);
+  assert.ok(menuTrigger, "row renders ⋯ menu trigger");
+  const menuItems = (componentProps(menuTrigger as never, "RowMenu").items as Array<{ id: string; onSelect: () => void }>);
+  assert.deepEqual(
+    menuItems.map((i) => i.id),
+    [`set-default-${WORK}`, `move-up-${WORK}`, `move-down-${WORK}`, `remove-${WORK}`],
+  );
+  menuItems.find((i) => i.id === `remove-${WORK}`)!.onSelect();
   await until("confirm prompt", () => /remove this account\?/.test(workRow()!.textContent));
-  assert.ok(workRow()!.querySelector(`#delete-confirm-${WORK}`), "confirmation strip matches aria-controls id");
+  assert.ok(workRow()!.querySelector(`#delete-confirm-${WORK}`), "confirmation strip mounts inline");
   const cancelBtn = [...workRow()!.querySelectorAll("button")].find((b) => b.textContent === "cancel");
   assert.ok(cancelBtn);
   propsOf(cancelBtn as never).onClick!();
@@ -554,17 +567,36 @@ test("settings: account row interactions — no redundant provider badge, rotati
   assert.deepEqual(errors, []);
 });
 
-test("settings: add account button and form stay available when fetching accounts fails", async (t) => {
+test("settings: + add button and two-step modal stay available when fetching accounts fails", async (t) => {
   const sent: Sent[] = [];
   reset(sent, () => {
     throw new Error("accounts unavailable");
   });
-  const { root, errors } = await mount(<AccountsSection provider="claude" />);
+  const { root, errors } = await mount(<AccountsSection />);
   t.after(() => root.unmount());
-  const addBtn = () => first((n) => n.nodeName === "BUTTON" && /add account/.test(n.textContent));
-  await until("add account button shown despite fetch failure", () => !!addBtn());
+  const addBtn = () => first((n) => n.hasAttribute("data-add-entry"));
+  await until("add button shown despite fetch failure", () => !!addBtn());
   propsOf(addBtn()).onClick!();
-  await until("add account form opens", () => /how it authenticates/.test(text()));
+  await until("step 1 modal opens", () => !!document.querySelector('[data-add-modal-step="pick"]'));
+  assert.deepEqual(errors, []);
+});
+
+test("AccountRows orders accounts by this browser's saved localStorage order", async (t) => {
+  const sent: Sent[] = [];
+  const data = list([account(WORK, "work"), account(SPARE, "spare"), gateway(GATEWAY, "gateway")], "signed_in");
+  reset(sent, data);
+  writeAccountOrder(LOCAL, [GATEWAY, SPARE, WORK]);
+  t.after(() => localStorage.clear());
+
+  const { root, errors } = await mount(
+    <AccountRows accounts={data.accounts as never} value={WORK} provider="claude" onSelect={() => {}} />,
+  );
+  t.after(() => root.unmount());
+  await until("ordered picker buttons", () => all().filter((n) => n.nodeName === "BUTTON").length === 3);
+  const labels = all()
+    .filter((n) => n.nodeName === "BUTTON")
+    .map((b) => b.querySelector("span > span")?.textContent?.trim());
+  assert.deepEqual(labels, ["gateway", "spare", "work"], "AccountRows obeys the shared browser-local order");
   assert.deepEqual(errors, []);
 });
 
@@ -573,12 +605,12 @@ test("settings: a local login somebody chose stays chosen while it is signed out
   const chosen = list([account(WORK, "work")], "signed_out");
   chosen.local.claude = { ...chosen.local.claude, isDefault: true };
   reset(sent, chosen);
-  const { root } = await mount(<AccountsSection provider="claude" />);
+  const { root } = await mount(<AccountsSection />);
   t.after(() => root.unmount());
-  await until("the radios", () => defaultRadios().length === 3);
-  assert.deepEqual(checkedRadios(), [false, true, false]);
-  assert.match(notice()!.textContent, /run `claude` in a terminal on this device, then `\/login`/);
-  assert.doesNotMatch(notice()!.textContent, /start on/, "a choice, not a lapse: nothing stands in for it");
+  await until("the default select", () => !!defaultSelect("claude"));
+  assert.equal(defaultSelectProps("claude").value, "__local__");
+  assert.match(noticeFor("claude")!.textContent, /run `claude` in a terminal on this device, then `\/login`/);
+  assert.doesNotMatch(noticeFor("claude")!.textContent, /start on/, "a choice, not a lapse: nothing stands in for it");
 });
 
 test("settings: a codex stand-in says how codex's own login comes back", async (t) => {
@@ -586,11 +618,11 @@ test("settings: a codex stand-in says how codex's own login comes back", async (
   const codex = list([{ ...account(SPARE, "codex key"), provider: "codex", kind: "env", rotation: true }], "unknown");
   codex.local.codex = { state: "signed_out", rest: [{ ...AUTH_REST, source: "codex:turn" }], isDefault: false };
   reset(sent, codex);
-  const { root } = await mount(<AccountsSection provider="codex" />);
+  const { root } = await mount(<AccountsSection />);
   t.after(() => root.unmount());
-  await until("the codex note", () => /codex key/.test(notice()?.textContent ?? ""));
+  await until("the codex note", () => /codex key/.test(noticeFor("codex")?.textContent ?? ""));
   assert.match(
-    notice()!.textContent,
+    noticeFor("codex")!.textContent,
     /codex login on this device was refused, so new sessions that name no account start on codex key; after `codex login`, run one chat or session on the local login to switch back/,
   );
 });
@@ -600,9 +632,14 @@ test("an older server: no automatic choice in settings, the old rule in the chat
   const old = { accounts: [account(WORK, "work"), account(SPARE, "spare")], defaultAccountId: null, defaultCodexAccountId: null,
     local: { claude: { state: "signed_out", rest: [AUTH_REST] }, codex: { state: "unknown", rest: [] } } };
   reset(sent, old);
-  const settings = await mount(<AccountsSection provider="claude" />);
-  await until("the radios", () => defaultRadios().length === 3);
-  assert.deepEqual(checkedRadios(), [true, false, false], "the local login: what an older server starts on");
+  const settings = await mount(<AccountsSection />);
+  await until("the default select", () => !!defaultSelect("claude"));
+  assert.equal(defaultSelectProps("claude").value, "__local__", "the local login: what an older server starts on");
+  assert.equal(
+    defaultSelectProps("claude").options.some((o) => o.value === "__automatic__"),
+    false,
+    "older server offers no automatic option",
+  );
   settings.root.unmount();
 
   const chat = await mount(<ChatHome />);

@@ -24,7 +24,8 @@ import { mq } from "@/lib/machines/query";
 type SetupTokenStatus = components["schemas"]["SetupTokenStatus"];
 type SetupTokenStarted = components["schemas"]["SetupTokenStarted"];
 
-const WIDE = "w-[min(48rem,calc(100vw-2rem))]";
+export const WIZARD_WIDE = "w-[min(48rem,calc(100vw-2rem))]";
+const WIDE = WIZARD_WIDE;
 const TERMINAL_BOX = "h-[min(50vh,22rem)] overflow-hidden rounded border border-border";
 
 /** The URL to authorize, as text to copy. Nothing here opens a browser. */
@@ -111,7 +112,7 @@ function CodeBox({ captureId }: { captureId: string }) {
  * wrapped, which makes it awkward to read in a narrow pane. So it is folded away
  * behind a disclosure, for when something has gone wrong and the output matters.
  */
-function CapturePanel({
+export function CapturePanel({
   capture,
   onCaptured,
   onRestart,
@@ -214,7 +215,7 @@ function CapturePanel({
  * Both wizard flows end the same way: re-read the account list and the quota
  * that hangs off it, then let the result stand for a moment before closing.
  */
-function useCaptureSettled(onDone: () => void) {
+export function useCaptureSettled(onDone: () => void) {
   const machine = useMachine();
   const queryClient = useQueryClient();
   // `null` re-reads the caches but leaves the dialog open, for the one outcome
