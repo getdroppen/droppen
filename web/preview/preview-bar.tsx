@@ -1,5 +1,10 @@
 import { useEffect, useState } from "react";
-import type { MockConnectionMode, WriteErrorPreset } from "../fixtures/mock-transport";
+import type { MockPairingErrorPreset } from "../fixtures/mock-hub";
+import type {
+  MockConnectionMode,
+  MockDiagnostic,
+  WriteErrorPreset,
+} from "../fixtures/mock-transport";
 import {
   getScenarioMeta,
   PREVIEW_SCENARIO_META,
@@ -14,9 +19,21 @@ const GROUP_LABELS: Record<PreviewScenarioGroup, string> = {
   workspace: "Chat & Workspace",
   settings: "Settings & Accounts",
   states: "Alerts & States",
+  cloud: "Cloud & Devices",
 };
 
-const GROUPS: readonly PreviewScenarioGroup[] = ["sessions", "workspace", "settings", "states"];
+const GROUPS: readonly PreviewScenarioGroup[] = ["sessions", "workspace", "settings", "states", "cloud"];
+
+const PAIRING_ERRORS: readonly { id: MockPairingErrorPreset; label: string }[] = [
+  { id: "none", label: "None (pairing succeeds)" },
+  { id: "tooMany", label: "429 too_many_pairings" },
+  { id: "windowClosed", label: "403 pairing_window_closed" },
+  { id: "expired", label: "404 pairing expired" },
+  { id: "full", label: "429 pairing_full" },
+  { id: "rate", label: "429 rate limited" },
+  { id: "offline", label: "Network error (offline)" },
+  { id: "unavailable", label: "503 hub unavailable" },
+];
 
 const LANGUAGES: readonly { id: PreviewLang; label: string }[] = [
   { id: "en", label: "English" },
@@ -62,6 +79,10 @@ export interface PreviewBarProps {
   connectionMode: MockConnectionMode;
   armedWriteError: WriteErrorPreset | null;
   desktopUpdatePreset: PreviewDesktopUpdatePreset | null;
+  cloudHubOnline: boolean;
+  cloudView: "shell" | "pairing" | null;
+  cloudPairingError: MockPairingErrorPreset;
+  diagnostics: readonly MockDiagnostic[];
   currentRoute: string;
   onSelectScenario: (id: PreviewScenarioId) => void;
   onResetScenario: () => void;
@@ -71,6 +92,10 @@ export interface PreviewBarProps {
   onChangeConnection: (mode: MockConnectionMode) => void;
   onChangeWriteError: (preset: WriteErrorPreset | null) => void;
   onChangeDesktopUpdatePreset: (preset: PreviewDesktopUpdatePreset) => void;
+  onChangeCloudHubOnline: (online: boolean) => void;
+  onChangeCloudPairingError: (preset: MockPairingErrorPreset) => void;
+  onNavigateCloudPage: (page: "devices" | "account") => void;
+  onClearDiagnostics: () => void;
   onTriggerStream: () => void;
   onTriggerPermission: (kind: "claude" | "acp") => void;
   onTriggerQuestion: () => void;
@@ -99,6 +124,10 @@ export function PreviewBar({
   connectionMode,
   armedWriteError,
   desktopUpdatePreset,
+  cloudHubOnline,
+  cloudView,
+  cloudPairingError,
+  diagnostics,
   currentRoute,
   onSelectScenario,
   onResetScenario,
@@ -108,6 +137,10 @@ export function PreviewBar({
   onChangeConnection,
   onChangeWriteError,
   onChangeDesktopUpdatePreset,
+  onChangeCloudHubOnline,
+  onChangeCloudPairingError,
+  onNavigateCloudPage,
+  onClearDiagnostics,
   onTriggerStream,
   onTriggerPermission,
   onTriggerQuestion,
@@ -138,6 +171,15 @@ export function PreviewBar({
   };
 
   const framed = viewport !== "full";
+  const isCloudScenario = meta.cloud === true;
+  const dotState =
+    diagnostics.length > 0 || armedWriteError
+      ? "warn"
+      : isCloudScenario
+        ? cloudHubOnline
+          ? "online"
+          : "offline-copy"
+        : connectionMode;
 
   if (!open) {
     return (
@@ -151,10 +193,15 @@ export function PreviewBar({
         >
           <span
             className="dp-preview-dot"
-            data-state={armedWriteError ? "warn" : connectionMode}
+            data-state={dotState}
             aria-hidden="true"
           />
           <span>{meta.label}</span>
+          {diagnostics.length > 0 && (
+            <span className="dp-preview-diag-badge" data-diagnostics-count={diagnostics.length}>
+              {diagnostics.length} diag
+            </span>
+          )}
           {viewport !== "full" && <span className="dp-preview-kbd">{viewport === "mobile" ? "390" : "1440"}</span>}
           <span className="dp-preview-kbd">Alt+P</span>
         </button>
@@ -174,7 +221,7 @@ export function PreviewBar({
           <span className="dp-preview-head-title">
             <span
               className="dp-preview-dot"
-              data-state={armedWriteError ? "warn" : connectionMode}
+              data-state={dotState}
               aria-hidden="true"
             />
             <span>Preview</span>
@@ -268,22 +315,46 @@ export function PreviewBar({
               </div>
             </div>
 
-            <div className="dp-preview-field">
-              <span className="dp-preview-label">Connection</span>
-              <div className="dp-preview-seg dp-preview-seg-3" role="group" aria-label="Mock connection mode">
-                {CONNECTIONS.map((conn) => (
+            {isCloudScenario ? (
+              <div className="dp-preview-field">
+                <span className="dp-preview-label">Hub link</span>
+                <div className="dp-preview-seg" role="group" aria-label="Mock hub availability">
                   <button
-                    key={conn.id}
                     type="button"
                     className="dp-preview-seg-btn"
-                    data-active={connectionMode === conn.id ? "true" : "false"}
-                    onClick={() => onChangeConnection(conn.id)}
+                    data-active={cloudHubOnline ? "true" : "false"}
+                    onClick={() => onChangeCloudHubOnline(true)}
                   >
-                    {conn.label}
+                    Online
                   </button>
-                ))}
+                  <button
+                    type="button"
+                    className="dp-preview-seg-btn"
+                    data-active={!cloudHubOnline ? "true" : "false"}
+                    onClick={() => onChangeCloudHubOnline(false)}
+                  >
+                    Offline
+                  </button>
+                </div>
               </div>
-            </div>
+            ) : (
+              <div className="dp-preview-field">
+                <span className="dp-preview-label">Connection</span>
+                <div className="dp-preview-seg dp-preview-seg-3" role="group" aria-label="Mock connection mode">
+                  {CONNECTIONS.map((conn) => (
+                    <button
+                      key={conn.id}
+                      type="button"
+                      className="dp-preview-seg-btn"
+                      data-active={connectionMode === conn.id ? "true" : "false"}
+                      onClick={() => onChangeConnection(conn.id)}
+                    >
+                      {conn.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
           </div>
 
           {desktopUpdatePreset !== null && (
@@ -304,49 +375,109 @@ export function PreviewBar({
             </label>
           )}
 
-          <div className="dp-preview-section">
-            <span className="dp-preview-label">Live triggers</span>
-            <div className="dp-preview-trigger-grid">
-              <button type="button" className="dp-preview-chip" onClick={onTriggerStream}>
-                Stream reply
-              </button>
-              <button type="button" className="dp-preview-chip" onClick={() => onTriggerPermission("claude")}>
-                Permission
-              </button>
-              <button type="button" className="dp-preview-chip" onClick={() => onTriggerPermission("acp")}>
-                ACP perm
-              </button>
-              <button type="button" className="dp-preview-chip" onClick={onTriggerQuestion}>
-                Question
-              </button>
-              <button type="button" className="dp-preview-chip" onClick={onTriggerQueue}>
-                Queue msg
-              </button>
-              <button type="button" className="dp-preview-chip" onClick={onTriggerRotation}>
-                Quota rotate
-              </button>
+          {isCloudScenario ? (
+            <div className="dp-preview-section">
+              <span className="dp-preview-label">Cloud controls</span>
+              {cloudView === "shell" && (
+                <div className="dp-preview-row">
+                  <button
+                    type="button"
+                    className="dp-preview-chip"
+                    onClick={() => onNavigateCloudPage("devices")}
+                  >
+                    My devices
+                  </button>
+                  <button
+                    type="button"
+                    className="dp-preview-chip"
+                    onClick={() => onNavigateCloudPage("account")}
+                  >
+                    Account
+                  </button>
+                </div>
+              )}
+              {cloudView === "pairing" && (
+                <label className="dp-preview-field">
+                  <span className="dp-preview-label">Pairing error</span>
+                  <select
+                    className="dp-preview-select"
+                    aria-label="Mock pairing error"
+                    value={cloudPairingError}
+                    onChange={(e) => onChangeCloudPairingError(e.target.value as MockPairingErrorPreset)}
+                  >
+                    {PAIRING_ERRORS.map((item) => (
+                      <option key={item.id} value={item.id}>
+                        {item.label}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              )}
             </div>
-            <label className="dp-preview-field">
-              <span className="dp-preview-label">
-                Next write error{armedWriteError ? " (armed)" : ""}
-              </span>
-              <select
-                className="dp-preview-select"
-                aria-label="Inject next write error"
-                value={armedWriteError ?? ""}
-                onChange={(e) => {
-                  const raw = e.target.value;
-                  onChangeWriteError(raw ? (raw as WriteErrorPreset) : null);
-                }}
-              >
-                {WRITE_ERRORS.map((item) => (
-                  <option key={item.id || "off"} value={item.id}>
-                    {item.label}
-                  </option>
+          ) : (
+            <div className="dp-preview-section">
+              <span className="dp-preview-label">Live triggers</span>
+              <div className="dp-preview-trigger-grid">
+                <button type="button" className="dp-preview-chip" onClick={onTriggerStream}>
+                  Stream reply
+                </button>
+                <button type="button" className="dp-preview-chip" onClick={() => onTriggerPermission("claude")}>
+                  Permission
+                </button>
+                <button type="button" className="dp-preview-chip" onClick={() => onTriggerPermission("acp")}>
+                  ACP perm
+                </button>
+                <button type="button" className="dp-preview-chip" onClick={onTriggerQuestion}>
+                  Question
+                </button>
+                <button type="button" className="dp-preview-chip" onClick={onTriggerQueue}>
+                  Queue msg
+                </button>
+                <button type="button" className="dp-preview-chip" onClick={onTriggerRotation}>
+                  Quota rotate
+                </button>
+              </div>
+              <label className="dp-preview-field">
+                <span className="dp-preview-label">
+                  Next write error{armedWriteError ? " (armed)" : ""}
+                </span>
+                <select
+                  className="dp-preview-select"
+                  aria-label="Inject next write error"
+                  value={armedWriteError ?? ""}
+                  onChange={(e) => {
+                    const raw = e.target.value;
+                    onChangeWriteError(raw ? (raw as WriteErrorPreset) : null);
+                  }}
+                >
+                  {WRITE_ERRORS.map((item) => (
+                    <option key={item.id || "off"} value={item.id}>
+                      {item.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            </div>
+          )}
+
+          {diagnostics.length > 0 && (
+            <div className="dp-preview-section" data-testid="preview-diagnostics">
+              <div className="dp-preview-diag-head">
+                <span className="dp-preview-label">Mock diagnostics ({diagnostics.length})</span>
+                <button type="button" className="dp-preview-diag-clear" onClick={onClearDiagnostics}>
+                  Clear
+                </button>
+              </div>
+              <div className="dp-preview-diag-list" role="log" aria-live="polite">
+                {diagnostics.map((item) => (
+                  <div key={item.id} className="dp-preview-diag-item">
+                    <span className="dp-preview-diag-kind">[{item.kind}]</span>
+                    <span>{item.message}</span>
+                  </div>
                 ))}
-              </select>
-            </label>
-          </div>
+              </div>
+            </div>
+          )}
 
           <div className="dp-preview-route" title={currentRoute}>
             {currentRoute}

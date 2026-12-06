@@ -1,0 +1,713 @@
+/**
+ * OpenAPI-locked in-memory Hub REST server and lightweight `/v1/client` control
+ * socket for cloud-mode preview scenarios.
+ *
+ * All REST routes are statically checked against `openapi/hub.json`
+ * (`@/api/hub-schema`) through `createTypedRouter<hubPaths>()` with zero
+ * `as any` / `as unknown as` escape hatches. No real Noise XX channel handshake
+ * or remote relay connection is performed.
+ */
+import type { components as hubComponents, paths as hubPaths } from "@/api/hub-schema";
+import { decodeFrame, encodeFrame, hex } from "@/lib/e2e";
+import { HUB_NO_CHANNELS } from "@/lib/hub/link";
+import type { SocketLike } from "@/lib/hub/socket-link";
+import { createTypedRouter, type TypedRouter } from "./typed-router";
+
+export const PREVIEW_HUB_ORIGIN = "wss://hub.example.test";
+export const PREVIEW_HUB_HTTP_ORIGIN = "https://hub.example.test";
+
+export type MockPairingErrorPreset =
+  | "none"
+  | "tooMany"
+  | "windowClosed"
+  | "expired"
+  | "full"
+  | "rate"
+  | "offline"
+  | "unavailable";
+
+export interface MockPairingRecord {
+  id: string;
+  device: string;
+  created_ms: number;
+  messages: hubComponents["schemas"]["PairingMessageEntry"][];
+}
+
+export interface MockHubState {
+  account: string;
+  email: hubComponents["schemas"]["MeEmail"];
+  devices: hubComponents["schemas"]["MeDevice"][];
+  machines: hubComponents["schemas"]["MeMachine"][];
+  chain: string[];
+  chainV3: hubComponents["schemas"]["MeChainV3"];
+  plan: hubComponents["schemas"]["PlanView"];
+  relayPrefs: hubComponents["schemas"]["MeRelayPrefs"];
+  relays: hubComponents["schemas"]["RelayList"];
+  rotations: hubComponents["schemas"]["RotationsView"];
+  meRotations: hubComponents["schemas"]["MeRotations"];
+  signInChanges: hubComponents["schemas"]["SignInChange"][];
+  passkeys: hubComponents["schemas"]["PasskeyList"];
+  keys: Map<string, hubComponents["schemas"]["KeyEntry"]>;
+  mailbox: hubComponents["schemas"]["MailEntry"][];
+  pairings: Map<string, MockPairingRecord>;
+  mainDevice: hubComponents["schemas"]["MainDevice"];
+  hubOnline: boolean;
+  pairingError: MockPairingErrorPreset;
+  /** Used for synthetic `/v1/releases/latest` answers (zero GitHub requests). */
+  latestVersion: string;
+}
+
+export interface MockHubHandle {
+  readonly state: MockHubState;
+  readonly router: TypedRouter<hubPaths>;
+  readonly origin: string;
+  readonly httpOrigin: string;
+  fetch(input: string, init?: RequestInit): Promise<Response>;
+  makeSocket(url: string): SocketLike;
+  setHubOnline(online: boolean): void;
+  isHubOnline(): boolean;
+  setPairingError(preset: MockPairingErrorPreset): void;
+  getPairingError(): MockPairingErrorPreset;
+  setHostPresence(hostId: string, next: hubComponents["schemas"]["PresenceState"]): void;
+  pushSignInChange(kind: string, label: string, device?: string | null): void;
+  pushControl(message: Record<string, unknown>): void;
+  dispose(): void;
+}
+
+function hubErrorResponse(
+  status: number,
+  body: hubComponents["schemas"]["ApiErrorBody"],
+): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { "content-type": "application/json" },
+  });
+}
+
+function pairingErrorResponse(preset: MockPairingErrorPreset): Response | null {
+  switch (preset) {
+    case "none":
+      return null;
+    case "tooMany":
+      return hubErrorResponse(429, {
+        error: "too_many_pairings",
+        message: "too many open pairing codes for this account",
+      });
+    case "windowClosed":
+      return hubErrorResponse(403, {
+        error: "pairing_window_closed",
+        message: "numeric code pairing window has closed for this registration",
+      });
+    case "expired":
+      return hubErrorResponse(404, {
+        error: "not_found",
+        message: "pairing expired",
+      });
+    case "full":
+      return hubErrorResponse(429, {
+        error: "pairing_full",
+        message: "pairing reached its message limit",
+      });
+    case "rate":
+      return hubErrorResponse(429, {
+        error: "rate",
+        message: "rate limited",
+        retry_after_ms: 15_000,
+      });
+    case "unavailable":
+      return hubErrorResponse(503, {
+        error: "unavailable",
+        message: "hub temporarily unavailable",
+      });
+    case "offline":
+      return null;
+  }
+}
+
+function syntheticLatestRelease(version: string): Response {
+  const tag = `v${version}`;
+  const body = {
+    tag,
+    version,
+    published_at: "2026-12-05T12:00:00Z",
+    platforms: {
+      macos: {
+        name: `Droppen-${version}.dmg`,
+        url: `https://github.com/getdroppen/droppen/releases/download/${tag}/Droppen-${version}.dmg`,
+        size: 48_234_496,
+        download_path: "/dl/macos",
+      },
+      "linux-x86_64": {
+        name: `droppen-${tag}-linux-x86_64.tar.gz`,
+        url: `https://github.com/getdroppen/droppen/releases/download/${tag}/droppen-${tag}-linux-x86_64.tar.gz`,
+        size: 21_495_808,
+        download_path: "/dl/linux-x86_64",
+      },
+      "linux-aarch64": {
+        name: `droppen-${tag}-linux-aarch64.tar.gz`,
+        url: `https://github.com/getdroppen/droppen/releases/download/${tag}/droppen-${tag}-linux-aarch64.tar.gz`,
+        size: 20_971_520,
+        download_path: "/dl/linux-aarch64",
+      },
+    },
+  };
+  return new Response(JSON.stringify(body), {
+    status: 200,
+    headers: { "content-type": "application/json" },
+  });
+}
+
+function presenceFrameOf(state: MockHubState): string {
+  return JSON.stringify({
+    t: "presence",
+    machines: state.machines.map((m) => ({
+      id: m.presence.id,
+      state: m.presence.state,
+      since_ms: m.presence.since_ms,
+      via: m.presence.via ?? [],
+      ...(typeof m.presence.relays === "boolean" ? { relays: m.presence.relays } : {}),
+    })),
+  });
+}
+
+const WS_CONNECTING = 0;
+const WS_OPEN = 1;
+const WS_CLOSED = 3;
+
+class MockHubLinkSocket implements SocketLike {
+  binaryType = "arraybuffer";
+  readyState = WS_CONNECTING;
+  readonly bufferedAmount = 0;
+  onopen: ((ev: unknown) => void) | null = null;
+  onmessage: ((ev: { data: unknown }) => void) | null = null;
+  onclose: ((ev: { code?: number; reason?: string; wasClean?: boolean }) => void) | null = null;
+  onerror: ((ev: unknown) => void) | null = null;
+
+  private signedIn = false;
+
+  constructor(
+    private readonly state: MockHubState,
+    private readonly onClosed: (socket: MockHubLinkSocket) => void,
+  ) {
+    queueMicrotask(() => {
+      if (this.readyState === WS_CLOSED) return;
+      if (!this.state.hubOnline) {
+        this.readyState = WS_CLOSED;
+        this.onClosed(this);
+        this.onerror?.(new Error("hub offline"));
+        this.onclose?.({ code: 1006, reason: "hub offline", wasClean: false });
+        return;
+      }
+      this.readyState = WS_OPEN;
+      this.onopen?.({});
+      this.deliverText(JSON.stringify({ t: "challenge", nonce: "00".repeat(32) }));
+    });
+  }
+
+  deliverText(text: string): void {
+    if (this.readyState !== WS_OPEN) return;
+    this.onmessage?.({ data: text });
+  }
+
+  deliverBinary(bytes: Uint8Array): void {
+    if (this.readyState !== WS_OPEN) return;
+    const copy = new Uint8Array(bytes.byteLength);
+    copy.set(bytes);
+    this.onmessage?.({ data: copy.buffer });
+  }
+
+  send(data: string | ArrayBufferLike | ArrayBufferView): void {
+    if (this.readyState !== WS_OPEN) return;
+    if (typeof data === "string") {
+      this.handleText(data);
+      return;
+    }
+    const bytes =
+      data instanceof ArrayBuffer
+        ? new Uint8Array(data)
+        : ArrayBuffer.isView(data)
+          ? new Uint8Array(data.buffer, data.byteOffset, data.byteLength)
+          : null;
+    if (!bytes) return;
+    this.handleBinary(bytes);
+  }
+
+  close(code = 1000, reason = "closed"): void {
+    if (this.readyState === WS_CLOSED) return;
+    this.readyState = WS_CLOSED;
+    this.signedIn = false;
+    this.onClosed(this);
+    queueMicrotask(() => this.onclose?.({ code, reason, wasClean: code === 1000 }));
+  }
+
+  private handleText(raw: string): void {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      return;
+    }
+    if (typeof parsed !== "object" || parsed === null) return;
+    const msg = parsed as Record<string, unknown>;
+    if (msg.t === "login") {
+      if (this.signedIn) return;
+      this.signedIn = true;
+      queueMicrotask(() => {
+        if (this.readyState !== WS_OPEN) return;
+        this.deliverText(JSON.stringify({ t: "welcome" }));
+        this.deliverText(presenceFrameOf(this.state));
+        if (this.state.mainDevice.machine) {
+          this.deliverText(
+            JSON.stringify({
+              t: "main_device",
+              machine: this.state.mainDevice.machine,
+              set_ms: this.state.mainDevice.set_ms ?? Date.now(),
+            }),
+          );
+        }
+      });
+      return;
+    }
+    if (msg.t === "ping") {
+      queueMicrotask(() => this.deliverText(JSON.stringify({ t: "pong", n: msg.n })));
+    }
+  }
+
+  private handleBinary(bytes: Uint8Array): void {
+    try {
+      const frame = decodeFrame(bytes);
+      if (frame.type === "sub") {
+        // Confirm stream synced immediately so MachineMirror renders its pre-seeded copy without waiting.
+        queueMicrotask(() => {
+          this.deliverText(JSON.stringify({ t: "stream_synced", ch: frame.ch, exists: true }));
+        });
+      } else if (frame.type === "open") {
+        // Preview never runs Noise XX channel handshakes over the hub.
+        const closeFrame = encodeFrame({
+          type: "close",
+          ch: frame.ch,
+          code: HUB_NO_CHANNELS,
+          reason: "hub carries no channels",
+        });
+        queueMicrotask(() => this.deliverBinary(closeFrame));
+      }
+    } catch {
+      // Ignore unrecognized binary frames in lightweight preview hub.
+    }
+  }
+}
+
+export function createMockHub(state: MockHubState): MockHubHandle {
+  const router = createTypedRouter<hubPaths>();
+  const sockets = new Set<MockHubLinkSocket>();
+  let nextMailId = Math.max(0, ...state.mailbox.map((m) => m.id)) + 1;
+  let nextPairingSeq = 1;
+  let nextDeviceSeq = 1;
+  let nextChangeId = Math.max(0, ...state.signInChanges.map((c) => c.id)) + 1;
+  let disposed = false;
+
+  const buildMe = (): hubComponents["schemas"]["Me"] => ({
+    account: state.account,
+    chain_seq: state.chain.length > 0 ? state.chain.length - 1 : null,
+    chain_v3: { ...state.chainV3, waiting: [...state.chainV3.waiting] },
+    credentials: {
+      passkeys: state.passkeys.passkeys.length,
+      password: state.passkeys.password,
+    },
+    devices: state.devices.map((d) => ({ ...d })),
+    email: { ...state.email },
+    known_client: null,
+    machines: state.machines.map((m) => ({
+      ...m,
+      copy: { ...m.copy },
+      presence: { ...m.presence, via: m.presence.via ? [...m.presence.via] : [] },
+    })),
+    plan: {
+      ...state.plan,
+      usage: {
+        ...state.plan.usage,
+        devices: state.devices.filter((d) => d.in_chain && !d.removed_ms).length,
+        hosts: state.machines.filter((m) => m.in_chain).length,
+        machines: state.machines.filter((m) => m.in_chain).length,
+        transfer: { ...state.plan.usage.transfer },
+      },
+      warnings: [...state.plan.warnings],
+    },
+    relay_prefs: { ...state.relayPrefs },
+    rotations: {
+      enabled: state.meRotations.enabled,
+      window_ms: state.meRotations.window_ms,
+      active: state.meRotations.active.map((a) => ({ ...a })),
+    },
+    sign_in_changes: state.signInChanges.map((c) => ({ ...c })),
+  });
+
+  // ---- Account & `/v1/me`
+  router.on("get", "/v1/me", () => buildMe());
+
+  router.on("delete", "/v1/account", () => ({ deleted: true, purged: true }));
+
+  router.on("post", "/v1/logout", () => undefined, { successStatus: 204 });
+
+  router.on("post", "/v1/email/resend", () => ({ queued: 1 }));
+
+  router.on("post", "/v1/email/verify", () => {
+    state.email = { ...state.email, verified: true };
+    return { account: state.account, verified: true };
+  });
+
+  // ---- Sessions & Device Registration
+  router.on("post", "/v1/session/challenge", () => ({ nonce: "11".repeat(32) }));
+
+  router.on("post", "/v1/session", ({ body }) => ({
+    account: body.account,
+    device: body.device,
+    expires_ms: Date.now() + 3_600_000,
+    token: `preview-dev-${body.device}`,
+  }));
+
+  router.on("post", "/v1/devices", ({ body }) => {
+    const id = `d-preview-${nextDeviceSeq++}`;
+    state.devices.push({
+      id,
+      created_ms: Date.now(),
+      dh_key: body.dh_key,
+      sign_key: body.sign_key,
+      in_chain: false,
+      online: true,
+      last_seen_ms: Date.now(),
+      replaces: body.replaces ?? null,
+      ua_label: "Mac · Chrome",
+    });
+    return { device: id };
+  });
+
+  router.on("delete", "/v1/devices/{id}", ({ params }) => {
+    state.devices = state.devices.filter((d) => d.id !== params.id);
+    return undefined;
+  }, { successStatus: 204 });
+
+  // ---- Sign-in Methods (Password & Passkeys)
+  router.on("get", "/v1/passkeys", () => ({
+    max: state.passkeys.max,
+    password: state.passkeys.password,
+    passkeys: state.passkeys.passkeys.map((pk) => ({ ...pk, transports: [...pk.transports] })),
+  }));
+
+  router.on("patch", "/v1/passkeys/{id}", ({ params, body }) => {
+    const found = state.passkeys.passkeys.find((pk) => pk.id === params.id);
+    if (found) {
+      found.label = body.label;
+      return { ...found, transports: [...found.transports] };
+    }
+    return {
+      id: params.id,
+      label: body.label,
+      provider: "iCloud Keychain",
+      credential_id: "cHJldmlldy1jcmVk",
+      cred_hash: "aa".repeat(32),
+      backup_eligible: true,
+      backup_state: true,
+      prf: "yes",
+      created_ms: Date.now() - 86_400_000,
+      created_by: state.devices[0]?.id ?? null,
+      last_used_ms: Date.now() - 3_600_000,
+      transports: ["internal", "hybrid"],
+      unlock: "on",
+    };
+  });
+
+  router.on("delete", "/v1/passkeys/{id}", ({ params }) => {
+    state.passkeys.passkeys = state.passkeys.passkeys.filter((pk) => pk.id !== params.id);
+    return { id: params.id, removed: true };
+  });
+
+  router.on("put", "/v1/password", () => {
+    state.passkeys.password = true;
+    return { password: true };
+  });
+
+  router.on("delete", "/v1/password", () => {
+    state.passkeys.password = false;
+    return { password: false };
+  });
+
+  // ---- Device Chain, Keyring, Mailbox
+  router.on("get", "/v1/chain", ({ query }) => {
+    const from = Number.parseInt(query.from ?? "0", 10);
+    const start = Number.isFinite(from) && from > 0 ? from : 0;
+    return {
+      entries: state.chain.slice(start),
+      seq: state.chain.length > 0 ? state.chain.length - 1 : null,
+    };
+  });
+
+  router.on("post", "/v1/chain", ({ body }) => {
+    for (const entry of body.entries) {
+      state.chain.push(entry);
+    }
+    return { seq: state.chain.length - 1 };
+  });
+
+  router.on("get", "/v1/keys", () => ({
+    keys: [...state.keys.values()].map((k) => ({ ...k })),
+  }));
+
+  router.on("put", "/v1/keys/{name}", ({ params, body }) => {
+    const name = params.name;
+    const existing = state.keys.has(name);
+    if (!existing) {
+      state.keys.set(name, {
+        name,
+        blob: body.blob,
+        updated_ms: Date.now(),
+        writer: state.devices[0]?.id ?? "d-browser-mac",
+      });
+    }
+    return { name, stored: !existing };
+  });
+
+  router.on("get", "/v1/mailbox", ({ query }) => {
+    const after = Number.parseInt(query.after ?? "0", 10);
+    const floor = Number.isFinite(after) ? after : 0;
+    return {
+      mail: state.mailbox.filter((m) => m.id > floor).map((m) => ({ ...m })),
+    };
+  });
+
+  router.on("post", "/v1/mailbox", ({ body }) => {
+    const id = nextMailId++;
+    state.mailbox.push({
+      id,
+      epoch: body.epoch,
+      purpose: body.purpose,
+      sealed: body.sealed,
+      sender: state.devices[0]?.id ?? "d-browser-mac",
+    });
+    return { id };
+  });
+
+  router.on("delete", "/v1/mailbox/{id}", ({ params }) => {
+    const id = Number(params.id);
+    state.mailbox = state.mailbox.filter((m) => m.id !== id);
+    return undefined;
+  }, { successStatus: 204 });
+
+  // ---- Pairings
+  router.on("post", "/v1/pairings", ({ body }) => {
+    const id = `p-preview-${nextPairingSeq++}`;
+    state.pairings.set(id, {
+      id,
+      device: body.device ?? state.devices[0]?.id ?? "d-browser-mac",
+      created_ms: Date.now(),
+      messages: [],
+    });
+    return { id };
+  });
+
+  router.on("get", "/v1/pairings", () => ({
+    pairings: [...state.pairings.values()].map((p) => ({
+      id: p.id,
+      device: p.device,
+      created_ms: p.created_ms,
+    })),
+  }));
+
+  router.on("get", "/v1/pairings/{id}/messages", ({ params, query }) => {
+    const pairing = state.pairings.get(params.id);
+    const after = Number.parseInt(query.after ?? "0", 10);
+    const floor = Number.isFinite(after) ? after : 0;
+    return {
+      messages: pairing ? pairing.messages.filter((m) => m.n > floor).map((m) => ({ ...m })) : [],
+    };
+  });
+
+  router.on("post", "/v1/pairings/{id}/messages", ({ params, body }) => {
+    const pairing = state.pairings.get(params.id);
+    const n = (pairing?.messages.length ?? 0) + 1;
+    if (pairing) {
+      pairing.messages.push({ n, from: body.from, body: body.body });
+    }
+    return { n };
+  });
+
+  router.on("delete", "/v1/pairings/{id}", ({ params }) => {
+    state.pairings.delete(params.id);
+    return undefined;
+  }, { successStatus: 204 });
+
+  // ---- Relays, Main Device, Rotations, Enrollments
+  router.on("get", "/v1/relays", () => ({
+    account_set: state.relays.account_set.map((entry) => ({ ...entry })),
+    agents: state.relays.agents,
+    emergency: [...state.relays.emergency],
+    limit: state.relays.limit,
+    relays: [...state.relays.relays],
+    throttled: state.relays.throttled,
+  }));
+
+  router.on("patch", "/v1/relays/prefs", ({ body }) => {
+    const standby = body.standby ?? state.relayPrefs.standby;
+    state.relayPrefs = { standby };
+    return { standby };
+  });
+
+  router.on("post", "/v1/relays/tickets", ({ body }) => ({
+    errors: [],
+    tickets: body.relays.map((relay) => ({
+      relay,
+      origin: `wss://${relay}.relay.example.test`,
+      ticket: `preview-ticket-${relay}`,
+      expires_ms: Date.now() + 900_000,
+    })),
+  }));
+
+  router.on("get", "/v1/main-device", () => ({ ...state.mainDevice }));
+
+  router.on("put", "/v1/main-device", ({ body }) => {
+    if (!body.if_unset || !state.mainDevice.machine) {
+      state.mainDevice = { machine: body.machine, set_ms: Date.now() };
+    }
+    return { ...state.mainDevice };
+  });
+
+  router.on("get", "/v1/rotations", () => ({
+    ...state.rotations,
+    now_ms: Date.now(),
+    hosts: state.rotations.hosts.map((h) => ({ ...h })),
+    disputes: [...state.rotations.disputes],
+  }));
+
+  router.on("put", "/v1/rotations/{host}", () => ({}));
+  router.on("delete", "/v1/rotations/{host}", () => ({}));
+
+  router.on("post", "/v1/enrollments", () => ({ expires_ms: Date.now() + 600_000 }));
+  router.on("get", "/v1/enrollments/{token}", () => ({
+    state: "waiting",
+    expires_ms: Date.now() + 600_000,
+  }));
+
+  const fetchImpl = async (input: string, init?: RequestInit): Promise<Response> => {
+    const url = new URL(input, PREVIEW_HUB_HTTP_ORIGIN);
+    const method = (init?.method ?? "GET").toUpperCase();
+
+    if (url.pathname === "/v1/releases/latest" && method === "GET") {
+      if (!state.hubOnline) return hubErrorResponse(503, { error: "unavailable", message: "hub offline" });
+      return syntheticLatestRelease(state.latestVersion);
+    }
+
+    if (url.pathname === "/v1/ping" && method === "GET") {
+      return new Response("ok", { status: 200 });
+    }
+
+    if (!state.hubOnline) {
+      throw new TypeError("Failed to fetch: preview hub is offline");
+    }
+
+    // Pairing failure simulation on pairing endpoints (`POST /v1/pairings` or message poll).
+    if (url.pathname === "/v1/pairings" && method === "POST") {
+      if (state.pairingError === "offline") {
+        throw new TypeError("Failed to fetch: preview hub is offline");
+      }
+      const errRes = pairingErrorResponse(state.pairingError);
+      if (errRes) return errRes;
+    }
+    if (
+      state.pairingError === "expired" &&
+      method === "GET" &&
+      /^\/v1\/pairings\/[^/]+\/messages$/.test(url.pathname)
+    ) {
+      return hubErrorResponse(404, { error: "not_found", message: "pairing expired" });
+    }
+
+    // Encode multi-segment `/v1/keys/<name>` (e.g. `mk/m-1/0/0`) so TypedRouter matches `{name}`.
+    let dispatchUrl = url.toString();
+    if (url.pathname.startsWith("/v1/keys/")) {
+      const rawName = url.pathname.slice("/v1/keys/".length);
+      if (rawName.includes("/")) {
+        const rewritten = new URL(url.toString());
+        rewritten.pathname = `/v1/keys/${encodeURIComponent(rawName)}`;
+        dispatchUrl = rewritten.toString();
+      }
+    }
+
+    const req = new Request(dispatchUrl, init);
+    return router.handle(req);
+  };
+
+  const makeSocket = (_url: string): SocketLike => {
+    const sock = new MockHubLinkSocket(state, (closed) => sockets.delete(closed));
+    sockets.add(sock);
+    return sock;
+  };
+
+  const broadcastText = (text: string) => {
+    for (const sock of [...sockets]) sock.deliverText(text);
+  };
+
+  return {
+    state,
+    router,
+    origin: PREVIEW_HUB_ORIGIN,
+    httpOrigin: PREVIEW_HUB_HTTP_ORIGIN,
+    fetch: fetchImpl,
+    makeSocket,
+    setHubOnline(online) {
+      if (state.hubOnline === online) return;
+      state.hubOnline = online;
+      if (!online) {
+        for (const sock of [...sockets]) sock.close(1006, "hub offline");
+      }
+    },
+    isHubOnline: () => state.hubOnline,
+    setPairingError(preset) {
+      state.pairingError = preset;
+    },
+    getPairingError: () => state.pairingError,
+    setHostPresence(hostId, next) {
+      const found = state.machines.find((m) => m.id === hostId);
+      if (!found) return;
+      found.presence = {
+        ...found.presence,
+        state: next,
+        since_ms: Date.now(),
+        via: next === "online" ? (found.presence.via?.length ? found.presence.via : [{ relay: "nrt-1", rtt_ms: 18 }]) : [],
+      };
+      if (next === "offline") found.last_seen_ms = Date.now();
+      broadcastText(presenceFrameOf(state));
+    },
+    pushSignInChange(kind, label, device = state.devices[0]?.id ?? null) {
+      const change: hubComponents["schemas"]["SignInChange"] = {
+        id: nextChangeId++,
+        at_ms: Date.now(),
+        kind,
+        label,
+        device,
+      };
+      state.signInChanges.push(change);
+      broadcastText(
+        JSON.stringify({
+          t: "sign_in_changed",
+          id: change.id,
+          at_ms: change.at_ms,
+          kind: change.kind,
+          label: change.label,
+          device: change.device,
+        }),
+      );
+    },
+    pushControl(message) {
+      broadcastText(JSON.stringify(message));
+    },
+    dispose() {
+      if (disposed) return;
+      disposed = true;
+      for (const sock of [...sockets]) sock.close(1000, "disposed");
+      sockets.clear();
+    },
+  };
+}
+
+export function hexBytes(bytes: Uint8Array): string {
+  return hex(bytes);
+}

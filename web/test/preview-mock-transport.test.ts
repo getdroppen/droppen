@@ -26,7 +26,7 @@ async function waitUntil(cond: () => boolean, label: string, timeoutMs = 5_000):
   }
 }
 
-test("MockTransport serves OpenAPI routes, typed attachments, and rejects unknown sockets", async () => {
+test("MockTransport serves OpenAPI routes, typed attachments, and records non-crashing diagnostics for unknown sockets and frames", async () => {
   const clock = createClock(FIXED_NOW_MS);
   const mock = createMockServer(createDefaultMockState(clock), { replyDelayMs: 0 });
   try {
@@ -174,12 +174,38 @@ test("MockTransport serves OpenAPI routes, typed attachments, and rejects unknow
     assert.equal(downloadRes.headers.get("content-disposition"), "inline");
     assert.equal(await downloadRes.text(), "synthetic image bytes");
 
-    // 9. Unknown socket URLs fail loudly instead of silently returning MockMuxSocket
-    assert.throws(() => mock.transport.openSocket("/api/agg/ws"), /unsupported socket URL/);
-    assert.throws(
-      () => mock.transport.openSocket("/api/sessions/claude/sess-checkout-retry/ws"),
-      /unsupported socket URL/,
-    );
+    // 9. Unknown socket URLs and unrecognized mux frames record diagnostics without throwing
+    const observedCounts: number[] = [];
+    const unsubDiag = mock.onDiagnostics((items) => observedCounts.push(items.length));
+
+    let aggClosed = false;
+    const aggWs = mock.transport.openSocket("/api/agg/ws");
+    aggWs.onclose = () => {
+      aggClosed = true;
+    };
+    let legacyClosed = false;
+    const legacyWs = mock.transport.openSocket("/api/sessions/claude/sess-checkout-retry/ws");
+    legacyWs.onclose = () => {
+      legacyClosed = true;
+    };
+    ws.send(JSON.stringify({ type: "unsupported_future_op", value: 1 }));
+    ws.send("{not valid json");
+    await flushMicrotasks();
+
+    assert.equal(aggClosed, true, "unsupported socket must close asynchronously");
+    assert.equal(legacyClosed, true, "unsupported legacy session socket must close asynchronously");
+    const diags = mock.diagnostics();
+    assert.equal(diags.length, 4);
+    assert.equal(diags[0]?.kind, "unsupported-socket");
+    assert.equal(diags[0]?.detail, "/api/agg/ws");
+    assert.equal(diags[1]?.kind, "unsupported-socket");
+    assert.equal(diags[2]?.kind, "unknown-frame");
+    assert.equal(diags[3]?.kind, "unknown-frame");
+    assert.deepEqual(observedCounts, [1, 2, 3, 4]);
+
+    mock.clearDiagnostics();
+    assert.equal(mock.diagnostics().length, 0);
+    unsubDiag();
 
     ws.close();
   } finally {

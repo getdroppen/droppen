@@ -267,6 +267,55 @@
   background: var(--color-hover, #f0f0f0);
 }
 
+.dp-preview-diag-badge {
+  padding: 0 4px;
+  border: 1px solid var(--color-warn, #b45309);
+  background: color-mix(in srgb, var(--color-warn, #b45309) 14%, transparent);
+  color: var(--color-warn-fg, #b45309);
+  font-size: 10px;
+}
+
+.dp-preview-diag-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.dp-preview-diag-clear {
+  border: 1px solid var(--color-border-strong, #a3a3a3);
+  background: transparent;
+  color: var(--color-muted, #666666);
+  cursor: pointer;
+  padding: 1px 6px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 10px;
+}
+
+.dp-preview-diag-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 112px;
+  overflow-y: auto;
+  padding: 6px;
+  border: 1px solid var(--color-warn, #b45309);
+  background: color-mix(in srgb, var(--color-warn, #b45309) 8%, transparent);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 10px;
+}
+
+.dp-preview-diag-item {
+  word-break: break-word;
+  color: var(--color-fg, #1a1e23);
+}
+
+.dp-preview-diag-kind {
+  color: var(--color-warn-fg, #b45309);
+  font-weight: 600;
+  margin-right: 4px;
+}
+
 .dp-preview-route {
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
   font-size: 10px;

@@ -5,20 +5,44 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { RouterProvider } from "@tanstack/react-router";
 import { StrictMode, useCallback, useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
+import { provideCloudParts } from "@/app/cloud-parts";
 import { router } from "@/app/router";
 import { AppErrorBoundary } from "@/components/error-boundary";
+import { AccountScreen } from "@/features/cloud/account-settings";
+import { CloudBar } from "@/features/cloud/cloud-bar";
+import { ConnectionLogHost } from "@/features/cloud/connection-log";
+import { ACCOUNT_PATH, DEVICES_PATH, isAccountPath } from "@/features/cloud/devices-route";
+import { MyDevicesScreen, openAccount, openMyDevices } from "@/features/cloud/my-devices";
+import { AddDeviceHint, SideBySideTip } from "@/features/cloud/onboarding-hints";
+import { PairingScreen } from "@/features/cloud/pairing-screen";
+import { CopyWindowNotice } from "@/features/cloud/plan";
+import { goPublic, usePathname } from "@/features/landing/route";
 import { resetKnownFeedIndexes } from "@/features/sessions/feed-persist";
-import i18n, { applyLanguage, resolveLanguage, rootInLanguage, storedLanguagePref } from "@/i18n";
+import i18n, {
+  applyLanguage,
+  loadLanguageBundle,
+  resolveLanguage,
+  rootInLanguage,
+  storedLanguagePref,
+} from "@/i18n";
 import { forgetAuthStatus } from "@/lib/auth";
 import { ICON_CONTEXT } from "@/lib/icon";
-import { LOCAL } from "@/lib/machines/key";
+import { LOCAL, type MachineKey } from "@/lib/machines/key";
 import { closeMachine, openMachine, setShell } from "@/lib/machines/registry";
+import { constantStore, useStore } from "@/lib/machines/store";
 import { applyThemeMode, useDarkTheme } from "@/lib/theme";
 import { hostBlobs } from "@/lib/transport/blob";
+import { createMockCloud, type MockCloudHandle } from "../fixtures/mock-cloud";
 import { installMockDesktopBridge, type MockDesktopHandle } from "../fixtures/mock-desktop";
+import {
+  type MockPairingErrorPreset,
+  PREVIEW_HUB_HTTP_ORIGIN,
+  PREVIEW_HUB_ORIGIN,
+} from "../fixtures/mock-hub";
 import {
   createMockServer,
   type MockConnectionMode,
+  type MockDiagnostic,
   type MockServerHandle,
   type WriteErrorPreset,
 } from "../fixtures/mock-transport";
@@ -48,31 +72,115 @@ function makeQueryClient(): QueryClient {
 
 let activeServer: MockServerHandle | null = null;
 let activeDesktop: MockDesktopHandle | null = null;
+let activeCloud: MockCloudHandle | null = null;
+let cloudPartsRegistered = false;
 let fetchGuardInstalled = false;
 
+const extraDiagnostics: MockDiagnostic[] = [];
+const extraDiagnosticListeners = new Set<() => void>();
+let nextExtraDiagId = 10_000;
+
+function recordGuardDiagnostic(detail: string, message: string): void {
+  extraDiagnostics.push({
+    id: nextExtraDiagId++,
+    kind: "unhandled-route",
+    detail,
+    message,
+    at: new Date().toISOString(),
+  });
+  if (extraDiagnostics.length > 12) extraDiagnostics.splice(0, extraDiagnostics.length - 12);
+  for (const listener of [...extraDiagnosticListeners]) listener();
+}
+
+function clearGuardDiagnostics(): void {
+  if (extraDiagnostics.length === 0) return;
+  extraDiagnostics.length = 0;
+  for (const listener of [...extraDiagnosticListeners]) listener();
+}
+
+function syncPreviewHubMeta(enabled: boolean): void {
+  if (typeof document === "undefined") return;
+  const existing = document.head.querySelector('meta[data-preview-hub="1"]');
+  if (enabled) {
+    if (existing) {
+      existing.setAttribute("content", PREVIEW_HUB_ORIGIN);
+      return;
+    }
+    const meta = document.createElement("meta");
+    meta.setAttribute("name", "droppen-hub");
+    meta.setAttribute("content", PREVIEW_HUB_ORIGIN);
+    meta.setAttribute("data-preview-hub", "1");
+    document.head.appendChild(meta);
+  } else {
+    existing?.remove();
+  }
+}
+
+function isPreviewRelayHost(hostname: string): boolean {
+  return hostname.endsWith(".relay.example.test");
+}
+
 /**
- * Intercept any accidental direct `/api/*` `fetch` call that bypassed
- * `Transport`, routing it through the active in-memory `MockTransport` instead
- * of hitting the real network. Vite dev modules and static assets pass through.
+ * Intercept same-origin `/api/*` calls, synthetic Hub/Relay origins, and fail
+ * closed on any unexpected external origin so preview can never contact a
+ * production backend or third-party API.
  */
 function installFetchGuard(): void {
   if (fetchGuardInstalled || typeof window === "undefined" || typeof window.fetch !== "function") return;
   fetchGuardInstalled = true;
   const nativeFetch = window.fetch.bind(window);
-  window.fetch = (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+  window.fetch = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
     const req = input instanceof Request ? input : new Request(input, init);
     const url = new URL(req.url, window.location.origin);
-    if (url.origin === window.location.origin && url.pathname.startsWith("/api/") && activeServer) {
-      return activeServer.transport.fetch(req);
+
+    if (url.origin === window.location.origin) {
+      if (url.pathname.startsWith("/api/") && activeServer) {
+        return activeServer.transport.fetch(req);
+      }
+      return nativeFetch(input, init);
     }
-    return nativeFetch(input, init);
+
+    if (
+      activeCloud &&
+      (url.origin === PREVIEW_HUB_HTTP_ORIGIN || isPreviewRelayHost(url.hostname))
+    ) {
+      const body =
+        req.method !== "GET" && req.method !== "HEAD" ? await req.clone().text() : undefined;
+      return activeCloud.hub.fetch(req.url, {
+        method: req.method,
+        headers: req.headers,
+        ...(body !== undefined ? { body } : {}),
+      });
+    }
+
+    // Fail closed on any external URL (never contact production endpoints from preview)
+    recordGuardDiagnostic(
+      `${req.method} ${url.origin}${url.pathname}`,
+      `Blocked external network request in preview: ${req.method} ${url.origin}${url.pathname}`,
+    );
+    return new Response(
+      JSON.stringify({
+        error: "preview_network_blocked",
+        message: `Preview blocked external fetch to ${url.origin}${url.pathname}`,
+      }),
+      { status: 503, headers: { "content-type": "application/json" } },
+    );
   };
 }
 
-function mountMockMachine(scenarioId: PreviewScenarioId, storage: PreviewStorageHandle): MockServerHandle {
+async function mountScenario(
+  scenarioId: PreviewScenarioId,
+  storage: PreviewStorageHandle,
+  queryClient: QueryClient,
+  routeForCloud?: string,
+): Promise<{ server: MockServerHandle | null; cloud: MockCloudHandle | null }> {
+  activeCloud?.dispose();
+  activeCloud = null;
   activeServer?.dispose();
+  activeServer = null;
   activeDesktop?.dispose();
   activeDesktop = null;
+  clearGuardDiagnostics();
   hostBlobs.clear();
   storage.reset(["rh.theme", "rh.lang"]);
   resetKnownFeedIndexes();
@@ -80,6 +188,22 @@ function mountMockMachine(scenarioId: PreviewScenarioId, storage: PreviewStorage
   closeMachine(LOCAL, { evenTheHome: true });
 
   const scenario = getScenario(scenarioId);
+  if (scenario.cloud && scenario.createCloudPreset) {
+    syncPreviewHubMeta(true);
+    if (!cloudPartsRegistered) {
+      provideCloudParts({ CloudBar, SideBySideTip, AddDeviceHint, CopyWindowNotice });
+      cloudPartsRegistered = true;
+    }
+    await loadLanguageBundle("cloud");
+    if (routeForCloud) {
+      window.history.replaceState(null, "", routeForCloud);
+    }
+    const cloud = await createMockCloud(scenario.createCloudPreset(), queryClient);
+    activeCloud = cloud;
+    return { server: null, cloud };
+  }
+
+  syncPreviewHubMeta(false);
   if (scenario.desktop) {
     activeDesktop = installMockDesktopBridge({
       updatePreset: scenario.desktopUpdatePreset ?? "ready",
@@ -89,7 +213,7 @@ function mountMockMachine(scenarioId: PreviewScenarioId, storage: PreviewStorage
   activeServer = server;
   openMachine(LOCAL, server.transport, server.driver);
   setShell("local", LOCAL);
-  return server;
+  return { server, cloud: null };
 }
 
 function PreviewErrorTrigger({ message }: { message: string }): never {
@@ -103,23 +227,85 @@ function parseSessionFromRoute(route: string): { source: string; id: string } | 
   return { source: match[1]!, id: decodeURIComponent(match[2]!) };
 }
 
+const NULL_FOCUS_STORE = constantStore<MachineKey | null>(null);
+
+function PreviewCloudApp({
+  cloud,
+  queryClient,
+  mountKey,
+  onRouteChange,
+}: {
+  cloud: MockCloudHandle;
+  queryClient: QueryClient;
+  mountKey: number;
+  onRouteChange: (route: string) => void;
+}) {
+  const pathname = usePathname();
+  const focus = useStore(cloud.shell?.focus ?? NULL_FOCUS_STORE);
+
+  useEffect(() => {
+    onRouteChange(`${window.location.pathname}${window.location.search}`);
+  }, [pathname, focus, onRouteChange]);
+
+  if (cloud.view === "pairing" || !cloud.shell) {
+    return (
+      <>
+        <PairingScreen
+          account={cloud.account}
+          onPaired={() => undefined}
+          onPending={() => undefined}
+          onSignOut={() => undefined}
+        />
+        <ConnectionLogHost />
+      </>
+    );
+  }
+
+  return (
+    <>
+      {focus !== null ? (
+        <QueryClientProvider key={mountKey} client={queryClient}>
+          <RouterProvider key={mountKey} router={router} />
+        </QueryClientProvider>
+      ) : isAccountPath(pathname) ? (
+        <AccountScreen account={cloud.account} link={cloud.link} />
+      ) : (
+        <MyDevicesScreen account={cloud.account} link={cloud.link} />
+      )}
+      <ConnectionLogHost />
+    </>
+  );
+}
+
 interface PreviewAppProps {
   initialConfig: PreviewUrlConfig;
+  initialQueryClient: QueryClient;
   storage: PreviewStorageHandle;
 }
 
-function PreviewApp({ initialConfig, storage }: PreviewAppProps) {
+function PreviewApp({ initialConfig, initialQueryClient, storage }: PreviewAppProps) {
   const [scenarioId, setScenarioId] = useState<PreviewScenarioId>(initialConfig.scenario);
   const [mountKey, setMountKey] = useState(0);
-  const [queryClient, setQueryClient] = useState<QueryClient>(makeQueryClient);
+  const [queryClient, setQueryClient] = useState<QueryClient>(initialQueryClient);
+  const [cloudHandle, setCloudHandle] = useState<MockCloudHandle | null>(() => activeCloud);
   const [viewport, setViewport] = useState<PreviewViewport>(initialConfig.viewport);
   const [connectionMode, setConnectionMode] = useState<MockConnectionMode>(
     () => activeServer?.getConnectionMode() ?? "online",
+  );
+  const [cloudHubOnline, setCloudHubOnline] = useState<boolean>(
+    () => activeCloud?.isHubOnline() ?? true,
+  );
+  const [cloudPairingError, setCloudPairingError] = useState<MockPairingErrorPreset>(
+    () => activeCloud?.getPairingError() ?? "none",
   );
   const [armedWriteError, setArmedWriteError] = useState<WriteErrorPreset | null>(null);
   const [desktopUpdatePreset, setDesktopUpdatePreset] = useState<PreviewDesktopUpdatePreset | null>(
     () => activeDesktop?.preset() ?? null,
   );
+  const [diagnostics, setDiagnostics] = useState<readonly MockDiagnostic[]>(() => [
+    ...(activeServer?.diagnostics() ?? []),
+    ...extraDiagnostics,
+  ]);
   const dark = useDarkTheme();
   const [lang, setLang] = useState<PreviewLang>(() => initialConfig.lang ?? resolveLanguage(storedLanguagePref()));
   const [currentRoute, setCurrentRoute] = useState<string>(
@@ -137,10 +323,20 @@ function PreviewApp({ initialConfig, storage }: PreviewAppProps) {
 
   useEffect(() => {
     const server = activeServer;
-    if (!server) return;
-    return server.driver.info.subscribe(() => {
+    const syncDiagnostics = () => {
+      setDiagnostics([...(server?.diagnostics() ?? []), ...extraDiagnostics]);
+    };
+    syncDiagnostics();
+    const unsubServer = server?.onDiagnostics(syncDiagnostics);
+    extraDiagnosticListeners.add(syncDiagnostics);
+    const unsubInfo = server?.driver.info.subscribe(() => {
       setConnectionMode(server.getConnectionMode());
     });
+    return () => {
+      unsubServer?.();
+      unsubInfo?.();
+      extraDiagnosticListeners.delete(syncDiagnostics);
+    };
   }, [mountKey]);
 
   useEffect(() => {
@@ -163,12 +359,30 @@ function PreviewApp({ initialConfig, storage }: PreviewAppProps) {
 
   const activateScenario = useCallback(
     async (nextId: PreviewScenarioId, navigateToDefault: boolean) => {
-      const server = mountMockMachine(nextId, storage);
       const nextScenario = getScenario(nextId);
+      const nextQueryClient = makeQueryClient();
+      const targetRoute = navigateToDefault ? nextScenario.defaultRoute : currentRoute;
+      const { server, cloud } = await mountScenario(
+        nextId,
+        storage,
+        nextQueryClient,
+        nextScenario.cloud ? targetRoute : undefined,
+      );
+
       setArmedWriteError(null);
-      setConnectionMode(server.getConnectionMode());
+      setConnectionMode(server?.getConnectionMode() ?? "online");
       setDesktopUpdatePreset(activeDesktop?.preset() ?? null);
-      if (navigateToDefault) {
+      setCloudHandle(cloud);
+      setCloudHubOnline(cloud?.isHubOnline() ?? true);
+      setCloudPairingError(cloud?.getPairingError() ?? "none");
+
+      if (cloud) {
+        const effectiveRoute = `${window.location.pathname}${window.location.search}`;
+        if (cloud.shell && cloud.shell.focus.get() !== null) {
+          await router.navigate({ href: effectiveRoute, replace: true });
+        }
+        setCurrentRoute(effectiveRoute);
+      } else if (navigateToDefault) {
         await router.navigate({ href: nextScenario.defaultRoute, replace: true });
         setCurrentRoute(nextScenario.defaultRoute);
       } else {
@@ -176,10 +390,10 @@ function PreviewApp({ initialConfig, storage }: PreviewAppProps) {
         await router.load();
       }
       setScenarioId(nextId);
-      setQueryClient(makeQueryClient());
+      setQueryClient(nextQueryClient);
       setMountKey((k) => k + 1);
     },
-    [storage],
+    [storage, currentRoute],
   );
 
   const resolveTargetSession = useCallback(async (): Promise<{ source: string; id: string } | null> => {
@@ -220,6 +434,34 @@ function PreviewApp({ initialConfig, storage }: PreviewAppProps) {
   const handleChangeConnection = useCallback((mode: MockConnectionMode) => {
     setConnectionMode(mode);
     activeServer?.setConnectionMode(mode);
+  }, []);
+
+  const handleChangeCloudHubOnline = useCallback((online: boolean) => {
+    setCloudHubOnline(online);
+    activeCloud?.setHubOnline(online);
+  }, []);
+
+  const handleChangeCloudPairingError = useCallback((preset: MockPairingErrorPreset) => {
+    setCloudPairingError(preset);
+    activeCloud?.setPairingError(preset);
+  }, []);
+
+  const handleNavigateCloudPage = useCallback((page: "devices" | "account") => {
+    if (page === "account") {
+      openAccount();
+      setCurrentRoute(ACCOUNT_PATH);
+    } else {
+      openMyDevices();
+      if (window.location.pathname !== DEVICES_PATH) {
+        goPublic(DEVICES_PATH);
+      }
+      setCurrentRoute(DEVICES_PATH);
+    }
+  }, []);
+
+  const handleClearDiagnostics = useCallback(() => {
+    activeServer?.clearDiagnostics();
+    clearGuardDiagnostics();
   }, []);
 
   const handleChangeWriteError = useCallback((preset: WriteErrorPreset | null) => {
@@ -287,6 +529,13 @@ function PreviewApp({ initialConfig, storage }: PreviewAppProps) {
     <AppErrorBoundary key={mountKey}>
       {activeScenarioMeta.crashMessage ? (
         <PreviewErrorTrigger message={activeScenarioMeta.crashMessage} />
+      ) : cloudHandle ? (
+        <PreviewCloudApp
+          cloud={cloudHandle}
+          queryClient={queryClient}
+          mountKey={mountKey}
+          onRouteChange={setCurrentRoute}
+        />
       ) : (
         <QueryClientProvider key={mountKey} client={queryClient}>
           <RouterProvider key={mountKey} router={router} />
@@ -313,6 +562,10 @@ function PreviewApp({ initialConfig, storage }: PreviewAppProps) {
           connectionMode={connectionMode}
           armedWriteError={armedWriteError}
           desktopUpdatePreset={desktopUpdatePreset}
+          cloudHubOnline={cloudHubOnline}
+          cloudView={cloudHandle?.view ?? null}
+          cloudPairingError={cloudPairingError}
+          diagnostics={diagnostics}
           currentRoute={currentRoute}
           onSelectScenario={handleSelectScenario}
           onResetScenario={handleResetScenario}
@@ -322,6 +575,10 @@ function PreviewApp({ initialConfig, storage }: PreviewAppProps) {
           onChangeConnection={handleChangeConnection}
           onChangeWriteError={handleChangeWriteError}
           onChangeDesktopUpdatePreset={handleChangeDesktopUpdatePreset}
+          onChangeCloudHubOnline={handleChangeCloudHubOnline}
+          onChangeCloudPairingError={handleChangeCloudPairingError}
+          onNavigateCloudPage={handleNavigateCloudPage}
+          onClearDiagnostics={handleClearDiagnostics}
           onTriggerStream={handleTriggerStream}
           onTriggerPermission={handleTriggerPermission}
           onTriggerQuestion={handleTriggerQuestion}
@@ -349,7 +606,8 @@ export async function bootPreview(
   if (initialConfig.lang) {
     await applyLanguage(initialConfig.lang);
   }
-  mountMockMachine(initialConfig.scenario, storage);
+  const initialQueryClient = makeQueryClient();
+  await mountScenario(initialConfig.scenario, storage, initialQueryClient);
 
   const root = rootInLanguage(createRoot(document.getElementById("root")!), (children) => (
     <IconContext.Provider value={ICON_CONTEXT}>{children}</IconContext.Provider>
@@ -357,7 +615,11 @@ export async function bootPreview(
 
   root.render(
     <StrictMode>
-      <PreviewApp initialConfig={initialConfig} storage={storage} />
+      <PreviewApp
+        initialConfig={initialConfig}
+        initialQueryClient={initialQueryClient}
+        storage={storage}
+      />
     </StrictMode>,
   );
 }

@@ -20,9 +20,18 @@ import {
 
 test("every registered preview scenario builds a working mock server", async () => {
   const clock = createClock(FIXED_NOW_MS);
-  assert.equal(PREVIEW_SCENARIOS.length, 21);
+  assert.equal(PREVIEW_SCENARIOS.length, 29);
   assert.ok(isScenarioId(DEFAULT_SCENARIO_ID));
   assert.equal(isScenarioId("nonexistent-scenario"), false);
+
+  const cloudScenarios = PREVIEW_SCENARIOS.filter((s) => s.cloud === true);
+  assert.equal(cloudScenarios.length, 8);
+  for (const cs of cloudScenarios) {
+    assert.equal(typeof cs.createCloudPreset, "function", `${cs.id} must provide createCloudPreset`);
+    const preset = cs.createCloudPreset!();
+    assert.equal(preset.account, "a-preview");
+    assert.ok(preset.email.endsWith(".example.test") || preset.email.endsWith("@example.test"));
+  }
 
   for (const scenario of PREVIEW_SCENARIOS) {
     const mock = createMockServer(scenario.createState(clock), { replyDelayMs: 0 });

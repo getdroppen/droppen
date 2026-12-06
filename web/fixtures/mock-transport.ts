@@ -92,6 +92,16 @@ export type MockTransport = Transport & Pick<SwitchingTransport, "current" | "on
 
 export type WriteErrorPreset = "403-limited" | "412-stale" | "503-offline" | "500-internal";
 
+export type MockDiagnosticKind = "unsupported-socket" | "unknown-frame" | "unhandled-route";
+
+export interface MockDiagnostic {
+  readonly id: number;
+  readonly kind: MockDiagnosticKind;
+  readonly detail: string;
+  readonly message: string;
+  readonly at: string;
+}
+
 /** SSE wire frame emitted by `POST /api/api-chats/{id}/message` (`api-chat-view.tsx`). */
 export interface ApiChatStreamEvent {
   readonly type: "delta" | "done" | "error";
@@ -349,6 +359,7 @@ export class MockMuxSocket implements SocketLike {
     private readonly state: MockServerState,
     private readonly onClosed: (socket: MockMuxSocket) => void,
     private holdOpen = false,
+    private readonly onUnknownFrame?: (raw: string) => void,
   ) {
     if (!this.holdOpen) {
       queueMicrotask(() => this.open());
@@ -479,7 +490,10 @@ export class MockMuxSocket implements SocketLike {
     }
     if (this.readyState !== OPEN) return;
     const frame = parseClientFrame(data);
-    if (!frame) return;
+    if (!frame) {
+      this.onUnknownFrame?.(data);
+      return;
+    }
     switch (frame.type) {
       case "ping":
         queueMicrotask(() => this.emit({ type: "pong" }));
@@ -724,6 +738,38 @@ export class MockTerminalSocket implements SocketLike {
   }
 }
 
+/**
+ * Non-crashing socket returned when a view opens a WebSocket URL that the
+ * preview transport does not yet mock. Matches `Transport.openSocket`'s
+ * contract by closing asynchronously with code `4404` while surfacing a
+ * structured diagnostic in `PreviewBar` instead of white-screening the page.
+ */
+class UnsupportedMockSocket implements SocketLike {
+  readyState = CONNECTING;
+  binaryType = "blob";
+  onopen: ((event: unknown) => void) | null = null;
+  onmessage: ((event: { data: unknown }) => void) | null = null;
+  onclose: ((event: unknown) => void) | null = null;
+
+  constructor(private readonly reason: string) {
+    queueMicrotask(() => {
+      if (this.readyState === CLOSED) return;
+      this.readyState = CLOSED;
+      this.onclose?.({ code: 4404, reason: this.reason, wasClean: false });
+    });
+  }
+
+  send(_data: string): void {
+    // Socket never opens; ignore late frames.
+  }
+
+  close(): void {
+    if (this.readyState === CLOSED) return;
+    this.readyState = CLOSED;
+    queueMicrotask(() => this.onclose?.({ code: 1000, reason: "closed", wasClean: true }));
+  }
+}
+
 export interface MockServerOptions {
   /** Machine key used for the generated `MachineDriver` (defaults to `"local"`). */
   machineKey?: MachineKey;
@@ -759,6 +805,9 @@ export interface MockServerHandle {
   getConnectionMode(): MockConnectionMode;
   injectNextWriteError(preset: WriteErrorPreset | null, onConsumed?: () => void): void;
   setErrorInterceptor(interceptor: RequestInterceptor | null): void;
+  diagnostics(): readonly MockDiagnostic[];
+  onDiagnostics(listener: (items: readonly MockDiagnostic[]) => void): () => void;
+  clearDiagnostics(): void;
   dispose(): void;
 }
 
@@ -774,8 +823,32 @@ export function createMockServer(
   const reconnectHoldMs = options.reconnectHoldMs ?? DEFAULT_RECONNECT_HOLD_MS;
   let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   let reconnectHoldActive = state.connectionMode === "reconnecting";
+  const diagnosticItems: MockDiagnostic[] = [];
+  const diagnosticListeners = new Set<(items: readonly MockDiagnostic[]) => void>();
+  let nextDiagnosticId = 1;
   let seq = 1;
   let disposed = false;
+
+  const MAX_DIAGNOSTICS = 12;
+
+  const emitDiagnostics = () => {
+    const snapshot = [...diagnosticItems];
+    for (const fn of [...diagnosticListeners]) fn(snapshot);
+  };
+
+  const recordDiagnostic = (kind: MockDiagnosticKind, detail: string, message: string) => {
+    diagnosticItems.push({
+      id: nextDiagnosticId++,
+      kind,
+      detail,
+      message,
+      at: new Date().toISOString(),
+    });
+    if (diagnosticItems.length > MAX_DIAGNOSTICS) {
+      diagnosticItems.splice(0, diagnosticItems.length - MAX_DIAGNOSTICS);
+    }
+    emitDiagnostics();
+  };
 
   const schedule = (fn: () => void, ms: number) => {
     const timer = setTimeout(() => {
@@ -2690,7 +2763,19 @@ export function createMockServer(
     openSocket: (url) => {
       const pathname = new URL(url, "http://preview.invalid").pathname;
       if (pathname === "/api/events") {
-        const ws = new MockMuxSocket(state, (closed) => sockets.delete(closed), reconnectHoldActive);
+        const ws = new MockMuxSocket(
+          state,
+          (closed) => sockets.delete(closed),
+          reconnectHoldActive,
+          (raw) => {
+            const snippet = raw.length > 80 ? `${raw.slice(0, 77)}...` : raw;
+            recordDiagnostic(
+              "unknown-frame",
+              snippet,
+              `MockMuxSocket ignored unrecognized client frame: ${snippet}`,
+            );
+          },
+        );
         sockets.add(ws);
         if (state.versionDriftTo && state.connectionMode === "online") {
           const driftVersion = state.versionDriftTo;
@@ -2714,7 +2799,9 @@ export function createMockServer(
         termSockets.add(term);
         return term;
       }
-      throw new Error(`MockTransport: unsupported socket URL "${url}"`);
+      const message = `MockTransport does not mock socket "${pathname}" (closed with 4404)`;
+      recordDiagnostic("unsupported-socket", pathname, message);
+      return new UnsupportedMockSocket(message);
     },
   };
 
@@ -2760,6 +2847,17 @@ export function createMockServer(
     },
     setErrorInterceptor: (fn) => {
       customInterceptor = fn;
+    },
+    diagnostics: () => [...diagnosticItems],
+    onDiagnostics: (listener) => {
+      diagnosticListeners.add(listener);
+      return () => {
+        diagnosticListeners.delete(listener);
+      };
+    },
+    clearDiagnostics: () => {
+      diagnosticItems.length = 0;
+      emitDiagnostics();
     },
     dispose,
   };
