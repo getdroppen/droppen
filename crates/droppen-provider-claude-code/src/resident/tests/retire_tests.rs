@@ -1512,3 +1512,650 @@ async fn t4_archived_replay_ending_in_other_line_between_turns_does_not_open_gho
     })
     .await;
 }
+
+#[tokio::test]
+async fn archive_during_turn_end_wrap_up_succeeds_and_preserves_busy_conflicts() {
+    // 1. Archive arriving while a turn is genuinely in flight must refuse
+    //    immediately; archive arriving once `result` has landed and `on_result`
+    //    is wrapping up (mirror still `Working`) must wait for turn close and
+    //    retire cleanly instead of failing with a spurious conflict.
+    let harness = Harness::build(
+        &preamble(),
+        hold_until_released(),
+        Duration::from_secs(3600),
+        Duration::from_secs(3600),
+        Duration::from_millis(120),
+        NEVER_SETTLES,
+        Adoption {
+            resident_idle: Some(Duration::from_secs(3600)),
+            ..Adoption::default()
+        },
+    )
+    .await;
+
+    harness.send("working turn");
+    until("turn working", || harness.state().phase == Phase::Working).await;
+
+    // Genuinely active turn must still refuse immediately without blocking.
+    let busy_err = tokio::time::timeout(
+        Duration::from_secs(2),
+        harness.providers.archive(Source::Claude, SESSION),
+    )
+    .await
+    .expect("archive of active turn must return promptly")
+    .expect_err("archive must refuse a genuinely running turn");
+    assert!(busy_err.contains("running"), "unexpected error: {busy_err}");
+    assert!(!crate::sessions::claude::archive::is_claude_archived(&harness.registry.host.paths, SESSION));
+    assert!(harness.registry.residents.lock().unwrap().contains_key(SESSION));
+
+    // Pause `Driver::on_result` right before `close_turn` so the published
+    // mirror still reports `Phase::Working` even though `result` has arrived.
+    let (entered_turn_end, release_turn_end) = harness.registry.install_turn_end_pause();
+    harness.release();
+    tokio::time::timeout(Duration::from_secs(10), entered_turn_end)
+        .await
+        .expect("timed out waiting for Driver::on_result")
+        .expect("turn_end pause sender dropped");
+    assert_eq!(
+        harness.state().phase,
+        Phase::Working,
+        "precondition: mirror still shows Working during on_result wrap-up"
+    );
+
+    let sent_before = harness.registry.archive_retire_sent();
+    let providers = harness.providers.clone();
+    let archive_task = tokio::spawn(async move { providers.archive(Source::Claude, SESSION).await });
+    until("archive Cmd::Retire queued during on_result", || {
+        harness.registry.archive_retire_sent() > sent_before || archive_task.is_finished()
+    })
+    .await;
+    let _ = release_turn_end.send(());
+
+    archive_task
+        .await
+        .expect("archive task join")
+        .expect("archive during turn-end wrap-up must wait and succeed");
+    assert!(
+        !harness.registry.residents.lock().unwrap().contains_key(SESSION),
+        "archived resident must be removed before archive returns"
+    );
+    assert!(crate::sessions::claude::archive::is_claude_archived(
+        &harness.registry.host.paths,
+        SESSION
+    ));
+
+    // 2. Archive arriving during `on_result` when a follow-up message IS
+    //    queued must still refuse with conflict once `pump()` opens the next
+    //    turn, without dropping the queued work.
+    let queued_body = r#"
+while IFS= read -r line; do
+    printf '%s\n' "$line" >> "$LOG"
+    await_go
+    rm -f "$GO"
+    printf '{"type":"result","subtype":"success","is_error":false,"result":"ok"}\n'
+done
+"#;
+    let queued = Harness::build(
+        &preamble(),
+        queued_body,
+        Duration::from_secs(3600),
+        Duration::from_secs(3600),
+        Duration::from_millis(120),
+        NEVER_SETTLES,
+        Adoption {
+            resident_idle: Some(Duration::from_secs(3600)),
+            ..Adoption::default()
+        },
+    )
+    .await;
+
+    queued.send("turn 1");
+    until("turn 1 working", || queued.state().phase == Phase::Working).await;
+    queued.send("turn 2 queued");
+    until("turn 2 queued", || queued.state().queued == 1).await;
+
+    let (entered_turn_end, release_turn_end) = queued.registry.install_turn_end_pause();
+    queued.release();
+    tokio::time::timeout(Duration::from_secs(10), entered_turn_end)
+        .await
+        .expect("timed out waiting for queued Driver::on_result")
+        .expect("turn_end pause sender dropped");
+
+    let sent_before = queued.registry.archive_retire_sent();
+    let providers = queued.providers.clone();
+    let archive_task = tokio::spawn(async move { providers.archive(Source::Claude, SESSION).await });
+    until("queued archive Cmd::Retire queued during on_result", || {
+        queued.registry.archive_retire_sent() > sent_before || archive_task.is_finished()
+    })
+    .await;
+    let _ = release_turn_end.send(());
+
+    let err = archive_task
+        .await
+        .expect("queued archive task join")
+        .expect_err("archive must refuse when a queued turn follows immediately");
+    assert!(err.contains("running") || err.contains("queued"), "unexpected error: {err}");
+    assert!(!crate::sessions::claude::archive::is_claude_archived(
+        &queued.registry.host.paths,
+        SESSION
+    ));
+    until("turn 2 started", || {
+        queued.state().phase == Phase::Working && log_lines(&queued).len() == 2
+    })
+    .await;
+    queued.release();
+    until("turn 2 finished", || queued.state().phase == Phase::Idle).await;
+}
+
+#[tokio::test]
+async fn archive_during_post_exit_finish_window_succeeds_even_with_stale_busy_state() {
+    // 1. Process exits after interrupt (no recovery -> enters `Driver::finish`)
+    //    while the mirror still reports `Phase::Working`. Archive arriving
+    //    before `close_turn` / `residents.remove` must wait for teardown and
+    //    succeed instead of returning a spurious 409 conflict.
+    let die_on_interrupt = r#"
+while IFS= read -r line; do
+    printf '%s\n' "$line" >> "$LOG"
+    case "$line" in
+        *'"subtype":"interrupt"'*) exit 0 ;;
+    esac
+done
+"#;
+    let harness = Harness::build(
+        &preamble(),
+        die_on_interrupt,
+        Duration::from_secs(3600),
+        Duration::from_secs(3600),
+        Duration::from_millis(120),
+        NEVER_SETTLES,
+        Adoption {
+            resident_idle: Some(Duration::from_secs(3600)),
+            ..Adoption::default()
+        },
+    )
+    .await;
+
+    harness.send("interrupted turn");
+    until("turn working", || harness.state().phase == Phase::Working).await;
+
+    let (entered_finish, release_finish) = harness.registry.install_finish_entry_pause();
+    assert!(harness.providers.interrupt(Source::Claude, SESSION));
+    tokio::time::timeout(Duration::from_secs(10), entered_finish)
+        .await
+        .expect("timed out waiting for Driver::finish entry")
+        .expect("finish_entry pause sender dropped");
+    assert_eq!(
+        harness.state().phase,
+        Phase::Working,
+        "precondition: mirror still shows Working at Driver::finish entry"
+    );
+
+    let sent_before = harness.registry.archive_retire_sent();
+    let providers = harness.providers.clone();
+    let archive_task = tokio::spawn(async move { providers.archive(Source::Claude, SESSION).await });
+    until("archive Cmd::Retire queued at finish entry", || {
+        harness.registry.archive_retire_sent() > sent_before || archive_task.is_finished()
+    })
+    .await;
+    let _ = release_finish.send(());
+
+    archive_task
+        .await
+        .expect("archive task join")
+        .expect("archive during post-exit finish window must wait and succeed");
+    assert!(!harness.registry.residents.lock().unwrap().contains_key(SESSION));
+    assert!(crate::sessions::claude::archive::is_claude_archived(
+        &harness.registry.host.paths,
+        SESSION
+    ));
+
+    // 2. Process exits after a turn that had a background task tracked; once
+    //    `Driver::finish` reaches `lease.release()` (before `residents.remove`),
+    //    stale background/queue flags must already be cleared and archiving
+    //    inside that window must succeed cleanly.
+    let exit_with_bg = r#"
+while IFS= read -r line; do
+    printf '%s\n' "$line" >> "$LOG"
+    printf '{"type":"system","subtype":"task_started","task_id":"bg-exit","task_type":"local_bash","description":"job"}\n'
+    printf '{"type":"result","subtype":"success","is_error":false,"result":"done"}\n'
+    exit 0
+done
+"#;
+    let bg = Harness::build(
+        &preamble(),
+        exit_with_bg,
+        Duration::from_secs(3600),
+        Duration::from_secs(3600),
+        Duration::from_millis(120),
+        NEVER_SETTLES,
+        Adoption {
+            resident_idle: Some(Duration::from_secs(3600)),
+            ..Adoption::default()
+        },
+    )
+    .await;
+
+    let (entered_finish, release_finish) = bg.registry.install_finish_pause();
+    bg.send("bg turn then exit");
+    tokio::time::timeout(Duration::from_secs(10), entered_finish)
+        .await
+        .expect("timed out waiting for Driver::finish pause")
+        .expect("finish pause sender dropped");
+    assert_eq!(
+        bg.state().background,
+        0,
+        "Driver::finish must clear stale background count before removing resident"
+    );
+
+    let sent_before = bg.registry.archive_retire_sent();
+    let providers = bg.providers.clone();
+    let archive_task = tokio::spawn(async move { providers.archive(Source::Claude, SESSION).await });
+    until("bg archive Cmd::Retire queued during finish", || {
+        bg.registry.archive_retire_sent() > sent_before || archive_task.is_finished()
+    })
+    .await;
+    let _ = release_finish.send(());
+
+    archive_task
+        .await
+        .expect("bg archive task join")
+        .expect("archive during post-exit finish window with exited background task must succeed");
+    assert!(!bg.registry.residents.lock().unwrap().contains_key(SESSION));
+    assert!(crate::sessions::claude::archive::is_claude_archived(
+        &bg.registry.host.paths,
+        SESSION
+    ));
+}
+
+#[tokio::test]
+async fn archive_during_recover_backoff_returns_busy_promptly_and_drops_abandoned_retire() {
+    // 1. Driver blocked in `Driver::recover()` backoff sleep: archive must hit
+    //    the short ack timeout (1-2s) and return the original busy conflict
+    //    text rather than blocking for the full retirement timeout and
+    //    returning "did not stop in time to archive".
+    let recover_harness = Harness::build(
+        &preamble(),
+        die_when_released(),
+        Duration::from_secs(3600),
+        Duration::from_secs(3600),
+        Duration::from_millis(120),
+        NEVER_SETTLES,
+        Adoption {
+            resident_idle: Some(Duration::from_secs(3600)),
+            close_grace: Duration::from_millis(200),
+            retire_term_grace: Duration::from_millis(200),
+            recovery_backoff: Some([Duration::from_secs(6); 3]),
+            ..Adoption::default()
+        },
+    )
+    .await;
+
+    recover_harness.send("crash mid-turn");
+    until("turn working before crash", || recover_harness.state().phase == Phase::Working).await;
+    recover_harness.release();
+    until("driver entered recover backoff", || recover_harness.registry.recover_entered() >= 1).await;
+    assert_eq!(
+        recover_harness.state().phase,
+        Phase::Working,
+        "precondition: mirror stays Working during recover backoff"
+    );
+
+    let started = std::time::Instant::now();
+    let err = recover_harness
+        .providers
+        .archive(Source::Claude, SESSION)
+        .await
+        .expect_err("archive during recover backoff must refuse with busy conflict");
+    let elapsed = started.elapsed();
+    assert!(
+        elapsed < Duration::from_secs(3),
+        "archive must fail within the short ack budget instead of waiting for retire timeout (elapsed={elapsed:?}, err={err})"
+    );
+    assert!(
+        err.contains("running or has queued messages"),
+        "expected original busy conflict text, got: {err}"
+    );
+    assert!(
+        !err.contains("did not stop in time"),
+        "must not misreport busy recover backoff as retirement timeout: {err}"
+    );
+    assert!(!crate::sessions::claude::archive::is_claude_archived(
+        &recover_harness.registry.host.paths,
+        SESSION
+    ));
+
+    // 2. Abandoned `Cmd::Retire` left in `rx` after the caller timed out or
+    //    disconnected before driver acceptance must be dropped without
+    //    retiring the resident even when the driver immediately becomes idle.
+    let idle_harness = Harness::build(
+        &preamble(),
+        hold_until_released(),
+        Duration::from_secs(3600),
+        Duration::from_secs(3600),
+        Duration::from_millis(120),
+        NEVER_SETTLES,
+        Adoption {
+            resident_idle: Some(Duration::from_secs(3600)),
+            ..Adoption::default()
+        },
+    )
+    .await;
+
+    idle_harness.send("turn before abandon");
+    until("turn working before abandon", || idle_harness.state().phase == Phase::Working).await;
+
+    let (entered_turn_end, release_turn_end) = idle_harness.registry.install_turn_end_pause();
+    idle_harness.release();
+    tokio::time::timeout(Duration::from_secs(10), entered_turn_end)
+        .await
+        .expect("timed out waiting for Driver::on_result")
+        .expect("turn_end pause sender dropped");
+
+    let sent_before = idle_harness.registry.archive_retire_sent();
+    let closed_before = idle_harness.registry.archive_ack_closed();
+    let dropped_before = idle_harness.registry.retire_dropped_closed();
+    let providers = idle_harness.providers.clone();
+    let archive_task = tokio::spawn(async move { providers.archive(Source::Claude, SESSION).await });
+    until("abandoned Cmd::Retire queued in rx", || {
+        idle_harness.registry.archive_retire_sent() > sent_before
+    })
+    .await;
+
+    // Caller disconnects while `Cmd::Retire` is still unread in `rx`.
+    archive_task.abort();
+    let _ = archive_task.await;
+    until("detached task closed ack_rx on caller disconnect", || {
+        idle_harness.registry.archive_ack_closed() > closed_before
+    })
+    .await;
+
+    // Release `on_result`: driver finishes closing the turn, becomes fully
+    // idle (`ready == true`, `turn == None`, `queue == empty`), then pops the
+    // abandoned `Cmd::Retire` and must drop it without retiring.
+    let _ = release_turn_end.send(());
+    until("driver dropped abandoned Cmd::Retire and stayed idle", || {
+        idle_harness.registry.retire_dropped_closed() > dropped_before
+            && idle_harness.state().phase == Phase::Idle
+    })
+    .await;
+    assert!(
+        idle_harness.registry.residents.lock().unwrap().contains_key(SESSION),
+        "abandoned Cmd::Retire must not retire the live resident"
+    );
+    assert!(!crate::sessions::claude::archive::is_claude_archived(
+        &idle_harness.registry.host.paths,
+        SESSION
+    ));
+
+    // Confirm the resident is genuinely still alive and serves a follow-up turn.
+    let log_before = log_lines(&idle_harness).len();
+    idle_harness.send("still alive");
+    until("follow-up turn accepted", || {
+        idle_harness.state().phase == Phase::Working && log_lines(&idle_harness).len() > log_before
+    })
+    .await;
+    idle_harness.release();
+    until("follow-up turn finished", || idle_harness.state().phase == Phase::Idle).await;
+}
+
+#[tokio::test]
+async fn archive_completes_after_caller_disconnects_post_ack() {
+    struct RecordingPicks {
+        cleared: Mutex<Vec<(Source, String)>>,
+    }
+
+    impl droppen_provider::PermissionPicks for RecordingPicks {
+        fn fell_back(&self, _source: Source, _id: &str, _permission: &str) {}
+        fn clear_permission(&self, source: Source, id: &str) {
+            self.cleared.lock().unwrap().push((source, id.to_string()));
+        }
+    }
+
+    // Fake CLI touches `${GO}.retiring` on stdin EOF, then waits for
+    // `await_file exit_go` so the test can deterministically disconnect the
+    // archive caller AFTER driver acceptance and BEFORE process exit.
+    let slow_exit_body = r#"
+while IFS= read -r line; do
+    printf '%s\n' "$line" >> "$LOG"
+    printf '{"type":"result","subtype":"success","is_error":false,"result":"ok"}\n'
+done
+touch "${GO}.retiring"
+await_file exit_go
+exit 0
+"#;
+    let harness = Harness::build(
+        &preamble(),
+        slow_exit_body,
+        Duration::from_secs(3600),
+        Duration::from_secs(3600),
+        Duration::from_millis(120),
+        NEVER_SETTLES,
+        Adoption {
+            resident_idle: Some(Duration::from_secs(3600)),
+            close_grace: Duration::from_secs(10),
+            ..Adoption::default()
+        },
+    )
+    .await;
+
+    let picks = Arc::new(RecordingPicks {
+        cleared: Mutex::new(Vec::new()),
+    });
+    harness.registry.host.attach_picks(picks.clone());
+
+    std::fs::create_dir_all(&harness.registry.mcp_configs_dir).expect("mcp configs dir");
+    let legacy_mcp = harness.registry.mcp_configs_dir.join(format!("claude-{SESSION}.json"));
+    std::fs::write(&legacy_mcp, b"{}").expect("write legacy mcp config");
+
+    let retiring_marker = harness.go.with_extension("retiring");
+    let providers = harness.providers.clone();
+    let archive_task = tokio::spawn(async move { providers.archive(Source::Claude, SESSION).await });
+
+    // Wait until driver accepted `Cmd::Retire` and closed stdin.
+    until("driver accepted archive retirement and closed stdin", || retiring_marker.exists()).await;
+
+    // Simulate HTTP client disconnect / MCP caller timeout mid-retirement.
+    archive_task.abort();
+    let _ = archive_task.await;
+
+    // Let the retiring CLI exit now; the detached archive task must finish
+    // writing the archive marker, clearing stored permission, and removing MCP
+    // config files.
+    harness.nudge("exit_go");
+
+    until("detached archive completed after caller disconnect", || {
+        !harness.registry.residents.lock().unwrap().contains_key(SESSION)
+            && crate::sessions::claude::archive::is_claude_archived(&harness.registry.host.paths, SESSION)
+            && picks
+                .cleared
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|(src, sid)| *src == Source::Claude && sid == SESSION)
+            && !legacy_mcp.exists()
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn archive_ack_timeout_linearizes_with_concurrent_driver_acceptance() {
+    // Deterministically hit the M4 race: `ARCHIVE_ACK_TIMEOUT` fires first in
+    // `select!`, then the driver calls `ack_tx.send(Ok(()))` and starts
+    // retiring BEFORE `ack_rx.close()` runs. `ack_rx.close()` + `try_recv()`
+    // must observe `Ok(Ok(()))`, complete retirement + archive marker write,
+    // and return `Ok` to the caller rather than returning a spurious 409 busy
+    // error while leaving the retired session unarchived.
+    let body = r#"
+while IFS= read -r line; do
+    printf '%s\n' "$line" >> "$LOG"
+    await_go
+    rm -f "$GO"
+    printf '{"type":"result","subtype":"success","is_error":false,"result":"ok"}\n'
+done
+touch "${GO}.retiring"
+exit 0
+"#;
+    let harness = Harness::build(
+        &preamble(),
+        body,
+        Duration::from_secs(3600),
+        Duration::from_secs(3600),
+        Duration::from_millis(120),
+        NEVER_SETTLES,
+        Adoption {
+            resident_idle: Some(Duration::from_secs(3600)),
+            ..Adoption::default()
+        },
+    )
+    .await;
+
+    harness.send("turn before linearization");
+    until("turn working", || harness.state().phase == Phase::Working).await;
+
+    let (entered_turn_end, release_turn_end) = harness.registry.install_turn_end_pause();
+    let (entered_before_close, release_before_close) = harness.registry.install_archive_before_ack_close_pause();
+    harness.release();
+    tokio::time::timeout(Duration::from_secs(10), entered_turn_end)
+        .await
+        .expect("timed out waiting for Driver::on_result")
+        .expect("turn_end pause sender dropped");
+
+    let retiring_marker = harness.go.with_extension("retiring");
+    let providers = harness.providers.clone();
+    let archive_task = tokio::spawn(async move { providers.archive(Source::Claude, SESSION).await });
+
+    // Wait until `ARCHIVE_ACK_TIMEOUT` (~1.5s) fires and enters the `None`
+    // branch right before `ack_rx.close()`.
+    tokio::time::timeout(Duration::from_secs(10), entered_before_close)
+        .await
+        .expect("timed out waiting for archive ack timeout branch")
+        .expect("before_ack_close sender dropped");
+
+    // Now release the driver: it closes the turn, pops `Cmd::Retire`, sends
+    // `ack = Ok(())` into the still-open `ack_rx`, and closes stdin so the
+    // fake CLI touches `${GO}.retiring` and exits.
+    let _ = release_turn_end.send(());
+    until("driver accepted Cmd::Retire and started retiring", || retiring_marker.exists()).await;
+
+    // Release the detached archive task so `ack_rx.close()` + `try_recv()`
+    // runs AFTER driver acceptance.
+    let _ = release_before_close.send(());
+
+    archive_task
+        .await
+        .expect("archive task join")
+        .expect("archive must observe concurrent driver acceptance via try_recv() and finish archiving");
+    assert!(
+        !harness.registry.residents.lock().unwrap().contains_key(SESSION),
+        "retired resident must be removed"
+    );
+    assert!(
+        crate::sessions::claude::archive::is_claude_archived(&harness.registry.host.paths, SESSION),
+        "archive marker must be written whenever the driver accepted retirement"
+    );
+}
+
+#[tokio::test]
+async fn finish_drops_abandoned_retire_and_does_not_reject_parked_deliver() {
+    // Deterministically hit the M6 branch: a `Cmd::Retire { Archive }` whose
+    // caller already abandoned (`ack` closed) sits in `self.rx` alongside a
+    // concurrent `Cmd::Deliver` while `Driver::finish()` is tearing down a
+    // non-retiring exit. `finish()` must drop the abandoned `Cmd::Retire`
+    // without flipping `archive_requested = true`, so the parked `Deliver`
+    // cold-resumes cleanly instead of being rejected with "being archived".
+    let body = r#"
+while IFS= read -r line; do
+    printf '%s\n' "$line" >> "$LOG"
+    printf '{"type":"result","subtype":"success","is_error":false,"result":"ok"}\n'
+    exit 0
+done
+"#;
+    let harness = Harness::build(
+        &preamble(),
+        body,
+        Duration::from_secs(3600),
+        Duration::from_secs(3600),
+        Duration::from_millis(120),
+        NEVER_SETTLES,
+        Adoption::default(),
+    )
+    .await;
+
+    // Seed a transcript so cold-resume uses `--resume`.
+    let project = crate::claude_roots::ClaudeRoots::of(&harness.registry.host.paths)
+        .projects_dir(droppen_instance::paths::ClaudeRoot::Local)
+        .join("-ws");
+    std::fs::create_dir_all(&project).expect("project dir");
+    std::fs::write(project.join(format!("{SESSION}.jsonl")), "{}\n").expect("seed transcript");
+
+    let (entered_finish, release_finish) = harness.registry.install_finish_pause();
+    harness.send("turn 1 then exit");
+    tokio::time::timeout(Duration::from_secs(10), entered_finish)
+        .await
+        .expect("timed out waiting for Driver::finish pause")
+        .expect("finish pause sender dropped");
+
+    // Enqueue `Cmd::Retire { Archive }` inside the finish window, then abort
+    // the archive caller so `ack_rx` closes BEFORE `finish()` drains `rx`.
+    let sent_before = harness.registry.archive_retire_sent();
+    let closed_before = harness.registry.archive_ack_closed();
+    let dropped_before = harness.registry.retire_dropped_closed();
+    let providers_arch = harness.providers.clone();
+    let archive_task = tokio::spawn(async move { providers_arch.archive(Source::Claude, SESSION).await });
+    until("abandoned Cmd::Retire queued in finish rx", || {
+        harness.registry.archive_retire_sent() > sent_before
+    })
+    .await;
+    archive_task.abort();
+    let _ = archive_task.await;
+    until("detached task closed ack_rx before finish drain", || {
+        harness.registry.archive_ack_closed() > closed_before
+    })
+    .await;
+
+    // Park a concurrent `Cmd::Deliver` in the same `self.rx`.
+    let deliver_before = harness.registry.deliver_enqueued();
+    let reg = harness.registry.clone();
+    let providers_send = harness.providers.clone();
+    let recipe = harness.recipe(Fingerprint::default());
+    let send_task = tokio::spawn(async move {
+        reg.deliver(
+            providers_send.gate(),
+            SESSION,
+            "turn 2 across abandoned archive",
+            Vec::new(),
+            Vec::new(),
+            recipe,
+            None,
+            Placement::default(),
+        )
+        .await
+    });
+    until("concurrent Cmd::Deliver queued in finish rx", || {
+        harness.registry.deliver_enqueued() > deliver_before
+    })
+    .await;
+
+    // Release `finish()` to close and drain `rx`.
+    let _ = release_finish.send(());
+
+    send_task
+        .await
+        .expect("deliver task join")
+        .expect("parked deliver must not be rejected as being archived by an abandoned Retire");
+    assert!(
+        harness.registry.retire_dropped_closed() > dropped_before,
+        "Driver::finish must drop abandoned Cmd::Retire whose ack receiver is closed"
+    );
+    assert!(
+        !crate::sessions::claude::archive::is_claude_archived(&harness.registry.host.paths, SESSION),
+        "session must not be archived after abandoned archive caller disconnected"
+    );
+    until("replacement process delivered turn 2", || {
+        harness
+            .after()
+            .iter()
+            .any(|line| line.contains("turn 2 across abandoned archive"))
+    })
+    .await;
+}

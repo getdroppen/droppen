@@ -3461,6 +3461,46 @@ const FORCE_ARCHIVE_SETTLE_ATTEMPTS: usize = 2;
 #[cfg(test)]
 const FORCE_ARCHIVE_SETTLE_STEP: Duration = Duration::from_millis(5);
 
+#[cfg(test)]
+type ArchiveTaskDoneWaiters =
+    std::sync::Mutex<HashMap<(std::path::PathBuf, String), tokio::sync::oneshot::Sender<()>>>;
+
+#[cfg(test)]
+static ARCHIVE_TASK_DONE_WAITERS: std::sync::OnceLock<ArchiveTaskDoneWaiters> = std::sync::OnceLock::new();
+
+#[cfg(test)]
+fn register_archive_task_done_waiter(
+    home: &std::path::Path,
+    target_ref: &str,
+) -> tokio::sync::oneshot::Receiver<()> {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    ARCHIVE_TASK_DONE_WAITERS
+        .get_or_init(|| std::sync::Mutex::new(HashMap::new()))
+        .lock()
+        .expect("archive task done waiters poisoned")
+        .insert((home.to_path_buf(), target_ref.to_string()), tx);
+    rx
+}
+
+#[cfg(test)]
+struct ArchiveTaskDoneGuard {
+    home: std::path::PathBuf,
+    target_ref: String,
+}
+
+#[cfg(test)]
+impl Drop for ArchiveTaskDoneGuard {
+    fn drop(&mut self) {
+        if let Some(map) = ARCHIVE_TASK_DONE_WAITERS.get() {
+            if let Ok(mut guard) = map.lock() {
+                if let Some(tx) = guard.remove(&(self.home.clone(), self.target_ref.clone())) {
+                    let _ = tx.send(());
+                }
+            }
+        }
+    }
+}
+
 /// `POST /api/agents/sessions/archive` — archive any owned non-chat session.
 ///
 /// Mirrors the UI's `POST /api/sessions/{source}/{id}/archive` path. Refuses
@@ -3497,128 +3537,222 @@ pub async fn archive_agent_session(
     }
 
     let resident = drive.providers.resident_info(target_source, &target_id);
-    let queued_count = resident.as_ref().map_or(0, |r| r.queued as usize);
-    let running = drive.providers.is_running(target_source, &target_id)
-        || matches!(
-            &resolved,
-            ResolvedTarget::Summary(s)
-                if s.status == SessionStatus::Running
-                    || matches!(s.activity, SessionActivity::Working | SessionActivity::Queued)
+    let summary_busy = matches!(
+        &resolved,
+        ResolvedTarget::Summary(s)
+            if s.status == SessionStatus::Running
+                || matches!(s.activity, SessionActivity::Working | SessionActivity::Queued)
+    );
+    // Delegate busy checking to the provider's driver ONLY when a live local
+    // resident exists for this session; non-resident busy sessions (such as an
+    // adopted legacy one-shot run or a terminal `--resume` session) and
+    // non-delegating providers keep the route-level pre-check.
+    let delegate_busy_check =
+        !body.force && resident.is_some() && drive.providers.archive_checks_busy(target_source);
+
+    if !body.force && !delegate_busy_check {
+        if let Some(err) = check_agent_archive_busy(
+            drive,
+            target_source,
+            &target_id,
+            &target_ref,
+            summary_busy,
+            resident.as_ref(),
+        ) {
+            return Err(err);
+        }
+    }
+
+    // Detach archive execution + post-archive cleanup + status flush + audit
+    // logging so an HTTP/MCP caller disconnecting mid-retirement never leaves
+    // an archived session without its `agent_audit_log` entry (while refused
+    // archives still write no audit entry).
+    let force = body.force;
+    let task = tokio::spawn(async move {
+        #[cfg(test)]
+        let _done_guard = ArchiveTaskDoneGuard {
+            home: state.drive.paths.home.clone(),
+            target_ref: target_ref.clone(),
+        };
+        let drive = &state.drive;
+        let mut interrupted = false;
+        if force {
+            drive.agent_status.archiving(&target_ref, &caller_ref);
+            interrupted = drive.providers.interrupt(target_source, &target_id);
+            if let Some(info) = drive.providers.resident_info(target_source, &target_id) {
+                for msg in info.queued_messages.iter().filter(|m| !m.steered) {
+                    let _ = drive
+                        .providers
+                        .drop_queued_message(target_source, &target_id, &msg.id)
+                        .await;
+                }
+            }
+            if interrupted {
+                for _ in 0..FORCE_ARCHIVE_SETTLE_ATTEMPTS {
+                    if !drive.providers.is_running(target_source, &target_id) {
+                        break;
+                    }
+                    tokio::time::sleep(FORCE_ARCHIVE_SETTLE_STEP).await;
+                }
+            }
+        }
+
+        let cleanup = match drive.providers.archive_checked(target_source, &target_id).await {
+            Ok(cleanup) => cleanup,
+            Err(droppen_provider::ArchiveRefusal::Busy(msg)) if delegate_busy_check => {
+                return Err(format_delegated_agent_busy_error(
+                    drive,
+                    target_source,
+                    &target_id,
+                    &target_ref,
+                    summary_busy,
+                    msg,
+                ));
+            }
+            Err(err) => return Err(ApiError::conflict(err.into_message())),
+        };
+        droppen_sessions::chat_delivery::prune_session(&drive.paths, target_source, &target_id);
+        super::status::archived(drive, &target_ref).await;
+
+        let mut audit_payload = format!(
+            "target={target_ref}\nforce={force}\ninterrupted={interrupted}\nreason={reason}"
         );
+        if !cleanup.cancelled_scheduled_tasks.is_empty() {
+            audit_payload.push_str(&format!(
+                "\ncancelled_scheduled_tasks={}",
+                cleanup.cancelled_scheduled_tasks.join(", ")
+            ));
+        }
+        if !cleanup.terminated_children.is_empty() {
+            audit_payload.push_str(&format!(
+                "\nterminated_children={}",
+                cleanup.terminated_children.join("; ")
+            ));
+        }
+        if !cleanup.surviving_children.is_empty() {
+            audit_payload.push_str(&format!(
+                "\nsurviving_children={}",
+                cleanup.surviving_children.join("; ")
+            ));
+        }
+        if let Some(force_killed) = cleanup.force_killed.as_deref() {
+            audit_payload.push_str(&format!("\nforce_killed={force_killed}"));
+        }
+        store::record_audit(
+            &drive.paths,
+            &caller_ref,
+            "archive_session",
+            Some(&target_ref),
+            None,
+            &format!(
+                "archived session (force={force}, interrupted={interrupted}, cancelled_scheduled={}, terminated_children={}, surviving_children={}, force_killed={})",
+                cleanup.cancelled_scheduled_tasks.len(),
+                cleanup.terminated_children.len(),
+                cleanup.surviving_children.len(),
+                cleanup.force_killed.as_deref().unwrap_or("none"),
+            ),
+            Some(&reason),
+            &audit_payload,
+        );
+        state.global.request_refresh(None);
+        tracing::info!(
+            caller = %caller_ref,
+            target = %target_ref,
+            force,
+            interrupted,
+            cancelled_scheduled = cleanup.cancelled_scheduled_tasks.len(),
+            terminated_children = cleanup.terminated_children.len(),
+            surviving_children = cleanup.surviving_children.len(),
+            force_killed = ?cleanup.force_killed,
+            "agents: archived session"
+        );
+
+        Ok(Json(ArchiveAgentSessionResponse {
+            archived: true,
+            target: target_ref,
+            force,
+            interrupted,
+            cancelled_scheduled_tasks: cleanup.cancelled_scheduled_tasks,
+            terminated_children: cleanup.terminated_children,
+            surviving_children: cleanup.surviving_children,
+            force_killed: cleanup.force_killed,
+        }))
+    });
+
+    task.await
+        .map_err(|_| ApiError::internal("archive session task failed"))?
+}
+
+fn check_agent_archive_busy(
+    drive: &crate::Drive,
+    target_source: Source,
+    target_id: &str,
+    target_ref: &str,
+    summary_busy: bool,
+    resident: Option<&droppen_sessions::ResidentInfo>,
+) -> Option<ApiError> {
+    let queued_count = resident.map_or(0, |r| r.queued as usize);
+    let running = drive.providers.is_running(target_source, target_id) || summary_busy;
     let caps = drive.providers.capabilities(target_source);
     let pending_permissions = if caps.permissions {
-        drive.injections.host.permissions().pending_for(&target_id).len()
+        drive.injections.host.permissions().pending_for(target_id).len()
     } else {
         0
     };
     let pending_questions = if caps.questions {
-        drive.injections.host.questions().pending_for(&target_id).len()
+        drive.injections.host.questions().pending_for(target_id).len()
     } else {
         0
     };
-
     let is_busy = running || queued_count > 0 || pending_permissions > 0 || pending_questions > 0;
-    if is_busy && !body.force {
-        return Err(ApiError::conflict(format!(
+    is_busy.then(|| {
+        ApiError::conflict(format!(
             "target session {target_ref} is busy (running={running}, queued={queued_count}, pendingPermissions={pending_permissions}, pendingQuestions={pending_questions}); pass force=true to interrupt and archive"
-        )));
-    }
+        ))
+    })
+}
 
-    let mut interrupted = false;
-    if body.force {
-        drive.agent_status.archiving(&target_ref, &caller_ref);
-        interrupted = drive.providers.interrupt(target_source, &target_id);
-        if let Some(info) = drive.providers.resident_info(target_source, &target_id) {
-            for msg in info.queued_messages.iter().filter(|m| !m.steered) {
-                let _ = drive
-                    .providers
-                    .drop_queued_message(target_source, &target_id, &msg.id)
-                    .await;
-            }
+fn format_delegated_agent_busy_error(
+    drive: &crate::Drive,
+    target_source: Source,
+    target_id: &str,
+    target_ref: &str,
+    summary_busy: bool,
+    provider_msg: String,
+) -> ApiError {
+    let resident = drive.providers.resident_info(target_source, target_id);
+    let queued_count = resident.as_ref().map_or(0, |r| r.queued as usize);
+    let has_background = resident
+        .as_ref()
+        .is_some_and(|r| r.background > 0 || r.awaiting_background);
+    let caps = drive.providers.capabilities(target_source);
+    let pending_permissions = if caps.permissions {
+        drive.injections.host.permissions().pending_for(target_id).len()
+    } else {
+        0
+    };
+    let pending_questions = if caps.questions {
+        drive.injections.host.questions().pending_for(target_id).len()
+    } else {
+        0
+    };
+    let mut running = drive.providers.is_running(target_source, target_id)
+        || resident
+            .as_ref()
+            .is_some_and(|r| r.phase != droppen_sessions::ResidentPhase::Idle)
+        || summary_busy;
+    // Background-only refusal matches main: `force=true` does not stop tracked
+    // background tasks, so preserve the provider's explanation rather than
+    // suggesting `force=true`.
+    if !running && queued_count == 0 && pending_permissions == 0 && pending_questions == 0 {
+        if has_background {
+            return ApiError::conflict(provider_msg);
         }
-        if interrupted {
-            for _ in 0..FORCE_ARCHIVE_SETTLE_ATTEMPTS {
-                if !drive.providers.is_running(target_source, &target_id) {
-                    break;
-                }
-                tokio::time::sleep(FORCE_ARCHIVE_SETTLE_STEP).await;
-            }
-        }
+        running = true;
     }
-
-    let cleanup = drive
-        .providers
-        .archive(target_source, &target_id)
-        .await
-        .map_err(ApiError::conflict)?;
-    droppen_sessions::chat_delivery::prune_session(&drive.paths, target_source, &target_id);
-    super::status::archived(drive, &target_ref).await;
-
-    let mut audit_payload = format!(
-        "target={target_ref}\nforce={}\ninterrupted={interrupted}\nreason={reason}",
-        body.force
-    );
-    if !cleanup.cancelled_scheduled_tasks.is_empty() {
-        audit_payload.push_str(&format!(
-            "\ncancelled_scheduled_tasks={}",
-            cleanup.cancelled_scheduled_tasks.join(", ")
-        ));
-    }
-    if !cleanup.terminated_children.is_empty() {
-        audit_payload.push_str(&format!(
-            "\nterminated_children={}",
-            cleanup.terminated_children.join("; ")
-        ));
-    }
-    if !cleanup.surviving_children.is_empty() {
-        audit_payload.push_str(&format!(
-            "\nsurviving_children={}",
-            cleanup.surviving_children.join("; ")
-        ));
-    }
-    if let Some(force_killed) = cleanup.force_killed.as_deref() {
-        audit_payload.push_str(&format!("\nforce_killed={force_killed}"));
-    }
-    store::record_audit(
-        &drive.paths,
-        &caller_ref,
-        "archive_session",
-        Some(&target_ref),
-        None,
-        &format!(
-            "archived session (force={}, interrupted={interrupted}, cancelled_scheduled={}, terminated_children={}, surviving_children={}, force_killed={})",
-            body.force,
-            cleanup.cancelled_scheduled_tasks.len(),
-            cleanup.terminated_children.len(),
-            cleanup.surviving_children.len(),
-            cleanup.force_killed.as_deref().unwrap_or("none"),
-        ),
-        Some(&reason),
-        &audit_payload,
-    );
-    state.global.request_refresh(None);
-    tracing::info!(
-        caller = %caller_ref,
-        target = %target_ref,
-        force = body.force,
-        interrupted,
-        cancelled_scheduled = cleanup.cancelled_scheduled_tasks.len(),
-        terminated_children = cleanup.terminated_children.len(),
-        surviving_children = cleanup.surviving_children.len(),
-        force_killed = ?cleanup.force_killed,
-        "agents: archived session"
-    );
-
-    Ok(Json(ArchiveAgentSessionResponse {
-        archived: true,
-        target: target_ref,
-        force: body.force,
-        interrupted,
-        cancelled_scheduled_tasks: cleanup.cancelled_scheduled_tasks,
-        terminated_children: cleanup.terminated_children,
-        surviving_children: cleanup.surviving_children,
-        force_killed: cleanup.force_killed,
-    }))
+    ApiError::conflict(format!(
+        "target session {target_ref} is busy (running={running}, queued={queued_count}, pendingPermissions={pending_permissions}, pendingQuestions={pending_questions}); pass force=true to interrupt and archive"
+    ))
 }
 
 /// Resolve an archived owned target by `<source>/<id>`, `agentName`, or `@agentName`.

@@ -22,11 +22,13 @@ import json, os, sys, time
 cwd = os.getcwd()
 def p(name): return os.path.join(cwd, name)
 
-with open(p("argv.txt"), "a", encoding="utf-8") as fp:
-    fp.write(" ".join(sys.argv[1:]) + "\n")
+# Write `pid.txt` atomically BEFORE appending `argv.txt` so callers polling
+# `argv.txt` line count can never read the previous spawn's exited PID.
 with open(p("pid.tmp"), "w", encoding="utf-8") as fp:
     fp.write(f"{os.getpid()}\n")
 os.replace(p("pid.tmp"), p("pid.txt"))
+with open(p("argv.txt"), "a", encoding="utf-8") as fp:
+    fp.write(" ".join(sys.argv[1:]) + "\n")
 with open(p("calls.txt"), "a", encoding="utf-8") as fp:
     fp.write("call\n")
 
@@ -1516,6 +1518,7 @@ async fn real_server_dangerous_mode_guardrails_manual_off_archive_and_removed_mo
     })
     .await;
     let cpid2 = read_u32(&claude_ws.join("pid.txt"));
+    assert_ne!(cpid2, cpid1, "claude spawn 2 must publish its own pid before argv.txt");
     let claude_argvs: Vec<String> = std::fs::read_to_string(claude_ws.join("argv.txt")).unwrap().lines().map(str::to_owned).collect();
     assert!(claude_argvs[1].contains("bypassPermissions"), "explicit pick must restore: {claude_argvs:?}");
     common::wait_for("claude pid 2 exits", Duration::from_secs(12), || !droppen_base::procs::alive(cpid2)).await;
@@ -1550,6 +1553,7 @@ async fn real_server_dangerous_mode_guardrails_manual_off_archive_and_removed_mo
     })
     .await;
     let cpid3_manual = read_u32(&claude_ws.join("pid.txt"));
+    assert_ne!(cpid3_manual, cpid2, "claude spawn 3 must publish its own pid before argv.txt");
     let claude_argvs: Vec<String> = std::fs::read_to_string(claude_ws.join("argv.txt")).unwrap().lines().map(str::to_owned).collect();
     assert!(
         !claude_argvs[2].contains("bypassPermissions"),
@@ -1570,7 +1574,8 @@ async fn real_server_dangerous_mode_guardrails_manual_off_archive_and_removed_mo
         .0,
         200
     );
-    assert_eq!(http_json(server.addr, "POST", &format!("/api/sessions/claude/{claude_id}/archive"), None, None).await.0, 200);
+    let (arch_st, arch_body) = http_json(server.addr, "POST", &format!("/api/sessions/claude/{claude_id}/archive"), None, None).await;
+    assert_eq!(arch_st, 200, "archive claude: {arch_body}");
     let (_, claude_after_arch) = http_json(server.addr, "GET", &format!("/api/composer-prefs/claude/{claude_id}"), None, None).await;
     assert!(claude_after_arch["permission"].is_null(), "archiving Claude must clear stored permission: {claude_after_arch}");
     let (st, unarch) = http_json(
@@ -2033,7 +2038,8 @@ async fn real_server_dangerous_mode_guardrails_manual_off_archive_and_removed_mo
     assert_eq!(st, 200);
     let cpid3 = read_u32(&claude_ws.join("pid.txt"));
     common::wait_for("claude pid 3 exits", Duration::from_secs(12), || !droppen_base::procs::alive(cpid3)).await;
-    assert_eq!(http_json(server.addr, "POST", &format!("/api/sessions/claude/{claude_id}/archive"), None, None).await.0, 200);
+    let (arch_st, arch_body) = http_json(server.addr, "POST", &format!("/api/sessions/claude/{claude_id}/archive"), None, None).await;
+    assert_eq!(arch_st, 200, "archive claude: {arch_body}");
     let (_, claude_safe_arch) = http_json(server.addr, "GET", &format!("/api/composer-prefs/claude/{claude_id}"), None, None).await;
     assert_eq!(
         claude_safe_arch["permission"], "plan",

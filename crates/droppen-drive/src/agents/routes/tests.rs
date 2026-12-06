@@ -138,6 +138,24 @@ struct HarnessConfig {
     rotations: bool,
     /// Sessions minding a background task between turns.
     background: HashSet<(Source, String)>,
+    /// Sessions for which `Run::archive` was invoked.
+    archive_calls: Vec<(Source, String)>,
+    /// Sessions whose `Run::archive` succeeds even when the stale summary /
+    /// mirror still reports busy (simulating turn-end wrap-up or finish).
+    archive_allow_stale_busy: HashSet<(Source, String)>,
+    /// Non-resident sessions with a running legacy injection (`is_running == true`
+    /// while `resident() == None`).
+    legacy_running_runs: HashSet<(Source, String)>,
+    /// Optional synchronization gate per session for `MockProvider::archive_inner`,
+    /// mirroring a real detached provider completion that outlives a cancelled
+    /// HTTP/MCP handler. Tuple is `(entered_tx, release_rx)`.
+    archive_gates: HashMap<
+        (Source, String),
+        (
+            tokio::sync::oneshot::Sender<()>,
+            tokio::sync::oneshot::Receiver<()>,
+        ),
+    >,
 }
 
 struct MockReader {
@@ -479,8 +497,16 @@ impl Run for MockProvider {
         }
         Box::pin(std::future::ready(Ok(id)))
     }
-    fn injection(&self, _: &str) -> Option<Injection> {
-        None
+    fn injection(&self, id: &str) -> Option<Injection> {
+        let cfg = self.cfg.lock().unwrap();
+        let key = (self.source, id.to_string());
+        cfg.legacy_running_runs.contains(&key).then(|| Injection {
+            state: droppen_sessions::InjectionRunState::Running,
+            error: droppen_http::openapi_ext::Nullable(None),
+            interrupted: false,
+            started_at: "2026-10-10T01:01:00.000Z".to_string(),
+            finished_at: droppen_http::openapi_ext::Nullable(None),
+        })
     }
     fn resident(&self, id: &str) -> Option<ResidentState> {
         let cfg = self.cfg.lock().unwrap();
@@ -633,18 +659,18 @@ impl Run for MockProvider {
             false
         }
     }
+    fn archive_checks_busy(&self) -> bool {
+        self.source == Source::Claude
+    }
     fn archive<'a>(&'a self, _: &'a SpawnGate, id: &'a str) -> BoxFuture<'a, Result<droppen_provider::ArchiveCleanup, String>> {
-        let mut cfg = self.cfg.lock().unwrap();
-        let key = (self.source, id.to_string());
-        if cfg.busy_sessions.contains(&key)
-            || cfg.queues.get(&key).is_some_and(|q| !q.is_empty())
-        {
-            return Box::pin(std::future::ready(Err(
-                "session is running or has queued messages".to_string(),
-            )));
-        }
-        cfg.archived.insert(key);
-        Box::pin(std::future::ready(Ok(droppen_provider::ArchiveCleanup::default())))
+        Box::pin(async move {
+            self.archive_inner(id)
+                .await
+                .map_err(droppen_provider::ArchiveRefusal::into_message)
+        })
+    }
+    fn archive_checked<'a>(&'a self, _: &'a SpawnGate, id: &'a str) -> Option<BoxFuture<'a, Result<droppen_provider::ArchiveCleanup, droppen_provider::ArchiveRefusal>>> {
+        Some(self.archive_inner(id))
     }
     fn unarchive<'a>(&'a self, _: &'a SpawnGate, id: &'a str) -> BoxFuture<'a, Result<(), String>> {
         let mut cfg = self.cfg.lock().unwrap();
@@ -654,6 +680,66 @@ impl Run for MockProvider {
         } else {
             Box::pin(std::future::ready(Err("session is not archived".to_string())))
         }
+    }
+}
+
+impl MockProvider {
+    fn archive_inner<'a>(
+        &'a self,
+        id: &'a str,
+    ) -> BoxFuture<'a, Result<droppen_provider::ArchiveCleanup, droppen_provider::ArchiveRefusal>> {
+        let key = (self.source, id.to_string());
+        let gate = {
+            let mut cfg = self.cfg.lock().unwrap();
+            cfg.archive_calls.push(key.clone());
+            cfg.archive_gates.remove(&key)
+        };
+        if let Some((entered_tx, release_rx)) = gate {
+            let cfg = self.cfg.clone();
+            let (result_tx, result_rx) = tokio::sync::oneshot::channel();
+            tokio::spawn(async move {
+                let _ = entered_tx.send(());
+                let _ = release_rx.await;
+                let outcome = {
+                    let mut guard = cfg.lock().unwrap();
+                    let allow_stale = guard.archive_allow_stale_busy.contains(&key);
+                    if !allow_stale
+                        && (guard.busy_sessions.contains(&key)
+                            || guard.queues.get(&key).is_some_and(|q| !q.is_empty()))
+                    {
+                        Err(droppen_provider::ArchiveRefusal::Busy(
+                            "Claude session is running or has queued messages, pending prompts, or background tasks; stop it and clear the queue before archiving".to_string(),
+                        ))
+                    } else {
+                        guard.archived.insert(key);
+                        Ok(droppen_provider::ArchiveCleanup::default())
+                    }
+                };
+                let _ = result_tx.send(outcome);
+            });
+            return Box::pin(async move {
+                result_rx.await.unwrap_or_else(|_| {
+                    Err(droppen_provider::ArchiveRefusal::Other(
+                        "archive task aborted".to_string(),
+                    ))
+                })
+            });
+        }
+        let mut cfg = self.cfg.lock().unwrap();
+        let allow_stale = cfg.archive_allow_stale_busy.contains(&key);
+        let has_pending_prompt = !self.runs.host.permissions().pending_for(id).is_empty()
+            || !self.runs.host.questions().pending_for(id).is_empty();
+        if !allow_stale
+            && (cfg.busy_sessions.contains(&key)
+                || cfg.queues.get(&key).is_some_and(|q| !q.is_empty())
+                || has_pending_prompt)
+        {
+            return Box::pin(std::future::ready(Err(droppen_provider::ArchiveRefusal::Busy(
+                "Claude session is running or has queued messages, pending prompts, or background tasks; stop it and clear the queue before archiving".to_string(),
+            ))));
+        }
+        cfg.archived.insert(key);
+        Box::pin(std::future::ready(Ok(droppen_provider::ArchiveCleanup::default())))
     }
 }
 
@@ -3424,6 +3510,359 @@ async fn archive_and_unarchive_session_enforce_guardrails_list_archived_and_audi
             && e.reason.as_deref() == Some("superseded task")
             && e.summary.contains("force=true, interrupted=true")
     }));
+}
+
+#[tokio::test]
+async fn archive_agent_session_delegates_claude_busy_check_to_provider_and_keeps_non_claude_precheck() {
+    let (dir, state, cfg) = build_harness();
+    add_session(dir.path(), &cfg, "boss", SessionScope::Owned, "/repo");
+    add_session_full(
+        dir.path(),
+        &cfg,
+        Source::Claude,
+        "claude-wrapup",
+        SessionScope::Owned,
+        "/repo",
+        Some("claude-wrapup"),
+        SessionStatus::Running,
+        "2026-10-10T01:00:00.000Z",
+    );
+    add_session_full(
+        dir.path(),
+        &cfg,
+        Source::Claude,
+        "claude-busy",
+        SessionScope::Owned,
+        "/repo",
+        Some("claude-busy"),
+        SessionStatus::Running,
+        "2026-10-10T01:01:00.000Z",
+    );
+    add_session_full(
+        dir.path(),
+        &cfg,
+        Source::Codex,
+        "codex-busy",
+        SessionScope::Owned,
+        "/repo",
+        Some("codex-busy"),
+        SessionStatus::Running,
+        "2026-10-10T01:02:00.000Z",
+    );
+    add_session_full(
+        dir.path(),
+        &cfg,
+        Source::Acp,
+        "acp-busy",
+        SessionScope::Owned,
+        "/repo",
+        Some("acp-busy"),
+        SessionStatus::Running,
+        "2026-10-10T01:03:00.000Z",
+    );
+
+    {
+        let mut guard = cfg.lock().unwrap();
+        for key in [
+            (Source::Claude, "claude-wrapup".to_string()),
+            (Source::Claude, "claude-busy".to_string()),
+            (Source::Codex, "codex-busy".to_string()),
+            (Source::Acp, "acp-busy".to_string()),
+        ] {
+            guard.busy_sessions.insert(key.clone());
+            guard.residents.insert(key);
+        }
+        guard
+            .archive_allow_stale_busy
+            .insert((Source::Claude, "claude-wrapup".to_string()));
+        guard
+            .archive_allow_stale_busy
+            .insert((Source::Codex, "codex-busy".to_string()));
+        guard
+            .archive_allow_stale_busy
+            .insert((Source::Acp, "acp-busy".to_string()));
+    }
+
+    // 1. Claude session in turn-end / finish wrap-up (mirror/summary still
+    //    says Running, but driver-serialized `Run::archive` accepts): must
+    //    bypass route-level mirror pre-check and archive with 200 OK.
+    let ok = archive_agent_session(
+        State(state.clone()),
+        caller_of("boss"),
+        ApiJson(ArchiveAgentSessionBody {
+            target: "claude/claude-wrapup".to_string(),
+            reason: "turn finished".to_string(),
+            force: false,
+        }),
+    )
+    .await
+    .expect("claude archive must delegate to driver rather than pre-rejecting on stale mirror")
+    .0;
+    assert!(ok.archived);
+    assert_eq!(ok.target, "claude/claude-wrapup");
+
+    // 2. Genuinely busy Claude session: `Run::archive` rejects with 409 and
+    //    `archive_agent_session` preserves the original agent-route error
+    //    format (including counts and `pass force=true to interrupt and archive`).
+    let claude_busy_err = archive_agent_session(
+        State(state.clone()),
+        caller_of("boss"),
+        ApiJson(ArchiveAgentSessionBody {
+            target: "claude/claude-busy".to_string(),
+            reason: "still working".to_string(),
+            force: false,
+        }),
+    )
+    .await
+    .expect_err("genuinely busy claude session must still return 409");
+    assert_eq!(claude_busy_err.status(), StatusCode::CONFLICT);
+    let busy_msg = claude_busy_err.body()["error"].as_str().unwrap_or_default();
+    assert!(
+        busy_msg.contains("target session claude/claude-busy is busy")
+            && busy_msg.contains("running=true")
+            && busy_msg.contains("pass force=true to interrupt and archive"),
+        "delegated busy Claude error must preserve main agent-route format: {busy_msg}"
+    );
+
+    // 3. Non-Claude providers (Codex, ACP): keep existing route-level pre-check
+    //    so busy sessions reject with 409 without invoking `Run::archive`.
+    for (source, target) in [
+        (Source::Codex, "codex/codex-busy"),
+        (Source::Acp, "acp/acp-busy"),
+    ] {
+        let err = archive_agent_session(
+            State(state.clone()),
+            caller_of("boss"),
+            ApiJson(ArchiveAgentSessionBody {
+                target: target.to_string(),
+                reason: "busy non-claude".to_string(),
+                force: false,
+            }),
+        )
+        .await
+        .expect_err("non-claude busy session must still be pre-rejected at route layer");
+        assert_eq!(err.status(), StatusCode::CONFLICT);
+        assert!(
+            !cfg
+                .lock()
+                .unwrap()
+                .archive_calls
+                .iter()
+                .any(|(s, _)| *s == source),
+            "route pre-check must reject {target} before calling Run::archive"
+        );
+    }
+}
+
+#[tokio::test]
+async fn archive_agent_session_keeps_route_precheck_for_non_resident_busy_claude() {
+    // Owned Claude sessions with NO local resident (for example an adopted
+    // legacy one-shot run or a terminal `--resume` session whose summary says
+    // Running) must keep main's route-level pre-check instead of delegating to
+    // `ClaudeCode::archive` (which archives immediately when no resident is
+    // registered).
+    let (dir, state, cfg) = build_harness();
+    add_session(dir.path(), &cfg, "boss", SessionScope::Owned, "/repo");
+    add_session_full(
+        dir.path(),
+        &cfg,
+        Source::Claude,
+        "claude-terminal-run",
+        SessionScope::Owned,
+        "/repo",
+        Some("claude-terminal-run"),
+        SessionStatus::Running,
+        "2026-10-10T01:00:00.000Z",
+    );
+    add_session_full(
+        dir.path(),
+        &cfg,
+        Source::Claude,
+        "claude-legacy-run",
+        SessionScope::Owned,
+        "/repo",
+        Some("claude-legacy-run"),
+        SessionStatus::Idle,
+        "2026-10-10T01:01:00.000Z",
+    );
+
+    {
+        let mut guard = cfg.lock().unwrap();
+        // Neither session is in `guard.residents` (no local resident handle).
+        guard
+            .legacy_running_runs
+            .insert((Source::Claude, "claude-legacy-run".to_string()));
+        // Simulate real `ClaudeCode::archive` succeeding immediately when there
+        // is no local resident.
+        guard
+            .archive_allow_stale_busy
+            .insert((Source::Claude, "claude-terminal-run".to_string()));
+        guard
+            .archive_allow_stale_busy
+            .insert((Source::Claude, "claude-legacy-run".to_string()));
+    }
+
+    for target in ["claude/claude-terminal-run", "claude/claude-legacy-run"] {
+        let err = archive_agent_session(
+            State(state.clone()),
+            caller_of("boss"),
+            ApiJson(ArchiveAgentSessionBody {
+                target: target.to_string(),
+                reason: "busy without resident".to_string(),
+                force: false,
+            }),
+        )
+        .await
+        .expect_err("busy non-resident Claude session must still be refused at route layer");
+        assert_eq!(err.status(), StatusCode::CONFLICT, "{target}");
+        let msg = err.body()["error"].as_str().unwrap_or_default();
+        assert!(
+            msg.contains(&format!("target session {target} is busy"))
+                && msg.contains("running=true")
+                && msg.contains("pass force=true to interrupt and archive"),
+            "{target}: unexpected message: {msg}"
+        );
+    }
+    assert!(
+        cfg.lock().unwrap().archive_calls.is_empty(),
+        "route pre-check must reject non-resident busy Claude sessions before calling Run::archive"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn archive_agent_session_records_audit_when_caller_disconnects_mid_archive() {
+    let (dir, state, cfg) = build_harness();
+    add_session(dir.path(), &cfg, "boss", SessionScope::Owned, "/repo");
+    add_session_full(
+        dir.path(),
+        &cfg,
+        Source::Claude,
+        "peer-disconnect",
+        SessionScope::Owned,
+        "/repo",
+        Some("peer-disconnect"),
+        SessionStatus::Idle,
+        "2026-10-10T01:00:00.000Z",
+    );
+    add_session_full(
+        dir.path(),
+        &cfg,
+        Source::Claude,
+        "peer-disconnect-busy",
+        SessionScope::Owned,
+        "/repo",
+        Some("peer-disconnect-busy"),
+        SessionStatus::Running,
+        "2026-10-10T01:01:00.000Z",
+    );
+
+    let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
+    let (release_tx, release_rx) = tokio::sync::oneshot::channel();
+    let (busy_entered_tx, busy_entered_rx) = tokio::sync::oneshot::channel();
+    let (busy_release_tx, busy_release_rx) = tokio::sync::oneshot::channel();
+    {
+        let mut guard = cfg.lock().unwrap();
+        let ok_key = (Source::Claude, "peer-disconnect".to_string());
+        guard.residents.insert(ok_key.clone());
+        guard.archive_gates.insert(ok_key, (entered_tx, release_rx));
+
+        let busy_key = (Source::Claude, "peer-disconnect-busy".to_string());
+        guard.residents.insert(busy_key.clone());
+        guard.busy_sessions.insert(busy_key.clone());
+        guard
+            .archive_gates
+            .insert(busy_key, (busy_entered_tx, busy_release_rx));
+    }
+
+    // 1. Archive succeeds after handler disconnects -> both archive marker and
+    //    `agent_audit_log` record must be persisted.
+    let ok_done_rx = register_archive_task_done_waiter(&state.paths.home, "claude/peer-disconnect");
+    let state_for_ok = state.clone();
+    let handler = tokio::spawn(async move {
+        archive_agent_session(
+            State(state_for_ok),
+            caller_of("boss"),
+            ApiJson(ArchiveAgentSessionBody {
+                target: "claude/peer-disconnect".to_string(),
+                reason: "caller disconnected mid-archive".to_string(),
+                force: false,
+            }),
+        )
+        .await
+    });
+
+    tokio::time::timeout(std::time::Duration::from_secs(5), entered_rx)
+        .await
+        .expect("timed out waiting for provider archive to start")
+        .expect("entered_tx dropped");
+
+    // Simulate MCP client disconnect / axum cancelling the handler future.
+    handler.abort();
+    let _ = handler.await;
+
+    // Allow the detached provider archive to finish and wait deterministically
+    // for the detached route task itself to exit.
+    let _ = release_tx.send(());
+    tokio::time::timeout(std::time::Duration::from_secs(5), ok_done_rx)
+        .await
+        .expect("timed out waiting for detached archive route task to exit")
+        .expect("ok_done_tx dropped");
+
+    let is_archived = cfg
+        .lock()
+        .unwrap()
+        .archived
+        .contains(&(Source::Claude, "peer-disconnect".to_string()));
+    let audits = store::list_audit(&state.paths, Some("claude/peer-disconnect"), 10);
+    let has_audit = audits.iter().any(|e| {
+        e.action == "archive_session"
+            && e.caller_ref == "claude/boss"
+            && e.reason.as_deref() == Some("caller disconnected mid-archive")
+            && e.summary.contains("force=false")
+    });
+    assert!(
+        is_archived && has_audit,
+        "detached archive task exited without recording archive+audit (is_archived={is_archived}, audits={audits:?})"
+    );
+
+    // 2. Archive refuses (busy) after handler disconnects -> wait
+    //    deterministically for the detached route task itself to finish before
+    //    asserting neither archive marker nor audit entry was recorded.
+    let busy_done_rx =
+        register_archive_task_done_waiter(&state.paths.home, "claude/peer-disconnect-busy");
+    let state_for_busy = state.clone();
+    let busy_handler = tokio::spawn(async move {
+        archive_agent_session(
+            State(state_for_busy),
+            caller_of("boss"),
+            ApiJson(ArchiveAgentSessionBody {
+                target: "claude/peer-disconnect-busy".to_string(),
+                reason: "must not audit failed archive".to_string(),
+                force: false,
+            }),
+        )
+        .await
+    });
+    tokio::time::timeout(std::time::Duration::from_secs(5), busy_entered_rx)
+        .await
+        .expect("timed out waiting for busy provider archive to start")
+        .expect("busy_entered_tx dropped");
+    busy_handler.abort();
+    let _ = busy_handler.await;
+    let _ = busy_release_tx.send(());
+    tokio::time::timeout(std::time::Duration::from_secs(5), busy_done_rx)
+        .await
+        .expect("timed out waiting for detached busy archive route task to exit")
+        .expect("busy_done_tx dropped");
+    assert!(!cfg
+        .lock()
+        .unwrap()
+        .archived
+        .contains(&(Source::Claude, "peer-disconnect-busy".to_string())));
+    assert!(
+        store::list_audit(&state.paths, Some("claude/peer-disconnect-busy"), 10).is_empty(),
+        "failed archive must not write an audit entry"
+    );
 }
 
 #[tokio::test]

@@ -1011,7 +1011,7 @@ impl Driver {
                     let _ = tx.send(LandOutcome::Rejected(msg.clone()));
                 }
                 for tx in self.retire_waiters.drain(..) {
-                    let _ = tx.send(Err(msg.clone()));
+                    let _ = tx.send(Err(droppen_provider::ArchiveRefusal::Other(msg.clone())));
                 }
             }
             RetireStage::None | RetireStage::TimedOut => {
@@ -1265,6 +1265,8 @@ impl Driver {
         // is a different bug from three saying different things.
         self.recorder
             .lifecycle_with(Stage::Recover, None, Some(selector.name()), Some(&self.death_reason()));
+        #[cfg(any(test, feature = "test-support"))]
+        self.runs.note_recover_entered();
         tokio::time::sleep(backoff).await;
 
         // The turn that was in flight is failed either way. Its work is in the
@@ -1352,6 +1354,11 @@ impl Driver {
     /// wrote it down first — the tombstone and the stderr tail are already on
     /// disk by the time `recv` returns `None`.
     pub(super) async fn finish(mut self) {
+        #[cfg(any(test, feature = "test-support"))]
+        if let Some((entered, release)) = self.runs.take_finish_entry_pause() {
+            let _ = entered.send(());
+            let _ = release.await;
+        }
         // Keep `self.rx` OPEN until after `self.lease` is released and our
         // `residents` entry is removed so any concurrent `Deliver` arriving
         // during `finish()` queues into `self.rx` and waits for cleanup rather
@@ -1437,6 +1444,10 @@ impl Driver {
             for pending in &self.queue {
                 self.receipt(pending, ReceiptStatus::Failed);
             }
+            self.queue.clear();
+            self.background.clear();
+            self.set_awaiting(false);
+            self.publish();
             let turn = Turn {
                 run: self.open_turn(),
                 at: self.link.at(),
@@ -1450,6 +1461,15 @@ impl Driver {
                 InjectionRunState::Failed,
                 Some(format!("{detailed}\n{dropped} queued message(s) were not delivered")),
             );
+        } else {
+            // The process is dead and will not recover; clear any leftover
+            // mirror state (e.g. startup phase or background tasks) before
+            // releasing the journal and session lease so callers inspecting
+            // resident state during teardown never observe stale busy flags.
+            self.background.clear();
+            self.set_awaiting(false);
+            self.set_phase(Phase::Idle);
+            self.publish();
         }
 
         self.cancel_boot_retire_waiter();
@@ -1479,7 +1499,14 @@ impl Driver {
         while let Ok(cmd) = self.rx.try_recv() {
             match cmd {
                 Cmd::Deliver { recorded, .. } => self.parked_deliveries.push(recorded),
-                Cmd::Retire { reason, done } => {
+                Cmd::Retire { reason, ack, done } => {
+                    if let Some(tx) = ack {
+                        if tx.send(Ok(())).is_err() {
+                            #[cfg(any(test, feature = "test-support"))]
+                            self.runs.note_retire_dropped_closed();
+                            continue;
+                        }
+                    }
                     if reason == RetireReason::Archive {
                         archive_requested = true;
                     }

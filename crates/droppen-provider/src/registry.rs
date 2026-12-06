@@ -238,11 +238,44 @@ pub trait Run: Send + Sync {
     /// out of it — once no turn is in flight.
     fn permission_picked(&self, _id: &str, _permission: &str) {}
 
+    /// Whether [`Run::archive`] / [`Run::archive_checked`] performs its own
+    /// driver-serialized busy check (handling turn-end wrap-up and exit
+    /// teardown without relying on a stale mirror snapshot). Route callers that
+    /// enforce a pre-archive busy guardrail skip their mirror pre-check when
+    /// this is true and let the provider decide authoritatively.
+    ///
+    /// Providers returning `true` here should also override
+    /// [`Run::archive_checked`] so callers can distinguish
+    /// [`ArchiveRefusal::Busy`] from [`ArchiveRefusal::Other`].
+    fn archive_checks_busy(&self) -> bool {
+        false
+    }
+
     /// Put the session away, so it leaves the list; or why not, in the words
     /// the archive route refuses with. Each CLI keeps its archive its own way,
     /// so every provider answers. Under `gate` where the CLI must not start
     /// meanwhile.
+    ///
+    /// Do not implement this by delegating to [`Run::archive_checked`] (whose
+    /// default returns `None`). Providers that override both methods should
+    /// share a private inherent helper so both entrypoints stay in sync.
     fn archive<'a>(&'a self, gate: &'a SpawnGate, id: &'a str) -> BoxFuture<'a, Result<ArchiveCleanup, String>>;
+
+    /// Optional structured archive hook for providers that distinguish a busy
+    /// conflict ([`ArchiveRefusal::Busy`]) from other archive failures
+    /// ([`ArchiveRefusal::Other`]), so callers like the agent archive route do
+    /// not match on error strings.
+    ///
+    /// The default returns `None`, in which case
+    /// [`ProviderRegistry::archive_checked`] falls back to [`Run::archive`]
+    /// and classifies any error as [`ArchiveRefusal::Other`]. Because the
+    /// default never calls [`Run::archive`], an implementor cannot
+    /// accidentally create mutual recursion between `archive` and
+    /// `archive_checked`. Providers that override this to return `Some(...)`
+    /// should share a private inherent helper with [`Run::archive`].
+    fn archive_checked<'a>(&'a self, _gate: &'a SpawnGate, _id: &'a str) -> Option<BoxFuture<'a, Result<ArchiveCleanup, ArchiveRefusal>>> {
+        None
+    }
 
     /// Restore an archived session so it returns to the session list, or explain
     /// why it could not be restored.
@@ -250,6 +283,29 @@ pub trait Run: Send + Sync {
         Box::pin(std::future::ready(Err(
             "unarchive is not supported for this provider".to_string(),
         )))
+    }
+}
+
+/// Structured refusal returned by [`Run::archive_checked`] and
+/// [`ProviderRegistry::archive_checked`], distinguishing a busy session from
+/// other archive failures (such as I/O errors or a `TimedOut` process refusing
+/// `SIGTERM`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ArchiveRefusal {
+    /// The session is still busy (active turn, queued messages, pending
+    /// prompts, tracked background tasks, or a driver blocked inside a
+    /// recovery/respawn step).
+    Busy(String),
+    /// Any non-busy refusal (I/O error, `TimedOut` pid message, etc.).
+    Other(String),
+}
+
+impl ArchiveRefusal {
+    /// Unwrap the human-readable error message.
+    pub fn into_message(self) -> String {
+        match self {
+            Self::Busy(msg) | Self::Other(msg) => msg,
+        }
     }
 }
 
@@ -603,23 +659,43 @@ impl ProviderRegistry {
         }
     }
 
-    /// See [`Run::archive`]. A source no provider runs is refused: nothing
-    /// could put its session away.
+    /// See [`Run::archive_checks_busy`].
+    pub fn archive_checks_busy(&self, source: Source) -> bool {
+        self.run(source).is_some_and(Run::archive_checks_busy)
+    }
+
+    /// Like [`ProviderRegistry::archive`], preserving whether a refusal was a
+    /// busy conflict ([`ArchiveRefusal::Busy`]) or another error
+    /// ([`ArchiveRefusal::Other`]).
     ///
     /// Clears any stored per-session permission pick once the archive succeeds
     /// so unarchiving never restores a previously chosen dangerous mode.
-    pub async fn archive(&self, source: Source, id: &str) -> Result<ArchiveCleanup, String> {
+    pub async fn archive_checked(&self, source: Source, id: &str) -> Result<ArchiveCleanup, ArchiveRefusal> {
         match self.run(source) {
             Some(run) => {
-                let cleanup = run.archive(&self.gate, id).await?;
+                let cleanup = match run.archive_checked(&self.gate, id) {
+                    Some(fut) => fut.await?,
+                    None => run.archive(&self.gate, id).await.map_err(ArchiveRefusal::Other)?,
+                };
                 if let Some(picks) = self.injections.host.picks.get() {
                     picks.clear_permission(source, id);
                 }
                 self.injections.host.clear_notices(source, id);
                 Ok(cleanup)
             }
-            None => Err(format!("no provider runs {source} sessions")),
+            None => Err(ArchiveRefusal::Other(format!("no provider runs {source} sessions"))),
         }
+    }
+
+    /// See [`Run::archive`]. A source no provider runs is refused: nothing
+    /// could put its session away.
+    ///
+    /// Clears any stored per-session permission pick once the archive succeeds
+    /// so unarchiving never restores a previously chosen dangerous mode.
+    pub async fn archive(&self, source: Source, id: &str) -> Result<ArchiveCleanup, String> {
+        self.archive_checked(source, id)
+            .await
+            .map_err(ArchiveRefusal::into_message)
     }
 
     /// See [`Run::unarchive`]. A source no provider runs is refused: nothing

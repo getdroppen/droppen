@@ -210,16 +210,31 @@ impl Driver {
                 let outcome = self.respond_permission(&request_id, reply, by).await;
                 let _ = respond.send(outcome);
             }
-            Cmd::Retire { reason, done } => {
+            Cmd::Retire { reason, ack, done } => {
+                if ack.as_ref().is_some_and(tokio::sync::oneshot::Sender::is_closed) {
+                    #[cfg(any(test, feature = "test-support"))]
+                    self.runs.note_retire_dropped_closed();
+                    return;
+                }
                 if self.retiring {
                     if self.retire_stage == RetireStage::TimedOut {
                         let pid = self.link.claude_pid();
-                        if let Some(tx) = done {
-                            let _ = tx.send(Err(format!(
-                                "Claude session (pid {pid}) did not stop after SIGTERM; end pid {pid} manually or retry once it exits"
-                            )));
+                        let refusal = droppen_provider::ArchiveRefusal::Other(format!(
+                            "Claude session (pid {pid}) did not stop after SIGTERM; end pid {pid} manually or retry once it exits"
+                        ));
+                        if let Some(tx) = ack {
+                            let _ = tx.send(Err(refusal));
+                        } else if let Some(tx) = done {
+                            let _ = tx.send(Err(refusal));
                         }
                         return;
+                    }
+                    if let Some(tx) = ack {
+                        if tx.send(Ok(())).is_err() {
+                            #[cfg(any(test, feature = "test-support"))]
+                            self.runs.note_retire_dropped_closed();
+                            return;
+                        }
                     }
                     if reason == RetireReason::Archive {
                         // M1: upgrading an in-progress idle retirement to Archive
@@ -257,12 +272,34 @@ impl Driver {
                         || !self.background.is_empty()
                         || self.awaiting_background;
                     if busy {
-                        if let Some(tx) = done {
-                            let _ = tx.send(Err(
-                                "Claude session is running or has queued messages, pending prompts, or background tasks; stop it and clear the queue before archiving".to_string(),
-                            ));
+                        let refusal = droppen_provider::ArchiveRefusal::Busy(ARCHIVE_BUSY_ERR.to_string());
+                        if let Some(tx) = ack {
+                            let _ = tx.send(Err(refusal));
+                        } else if let Some(tx) = done {
+                            let _ = tx.send(Err(refusal));
                         }
                         return;
+                    }
+                    let child_targets = match self.non_mcp_children().await {
+                        Ok(list) => list,
+                        Err(()) => {
+                            tracing::warn!(
+                                session = %self.id,
+                                "could not read process table while archiving Claude session; proceeding with graceful retirement"
+                            );
+                            Vec::new()
+                        }
+                    };
+                    // Commit acceptance atomically before mutating scheduled tasks
+                    // or starting retirement: if the caller already timed out or
+                    // disconnected while we snapshotted children, drop with zero
+                    // side effects.
+                    if let Some(tx) = ack {
+                        if tx.send(Ok(())).is_err() {
+                            #[cfg(any(test, feature = "test-support"))]
+                            self.runs.note_retire_dropped_closed();
+                            return;
+                        }
                     }
                     let cancelled_scheduled_tasks = self.scheduled.active_descriptions(now);
                     if !cancelled_scheduled_tasks.is_empty() {
@@ -273,33 +310,28 @@ impl Driver {
                         );
                         self.scheduled.clear();
                     }
+                    if !child_targets.is_empty() {
+                        let labels: Vec<String> = child_targets.iter().map(|c| c.safe_label()).collect();
+                        tracing::info!(
+                            session = %self.id,
+                            children = %labels.join("; "),
+                            "archiving Claude session with running non-MCP child processes"
+                        );
+                    }
                     self.retire_claude_pid = self.link.claude_pid();
-                    self.retire_child_targets = match self.non_mcp_children().await {
-                        Ok(list) => {
-                            if !list.is_empty() {
-                                let labels: Vec<String> = list.iter().map(|c| c.safe_label()).collect();
-                                tracing::info!(
-                                    session = %self.id,
-                                    children = %labels.join("; "),
-                                    "archiving Claude session with running non-MCP child processes"
-                                );
-                            }
-                            list
-                        }
-                        Err(()) => {
-                            tracing::warn!(
-                                session = %self.id,
-                                "could not read process table while archiving Claude session; proceeding with graceful retirement"
-                            );
-                            Vec::new()
-                        }
-                    };
+                    self.retire_child_targets = child_targets;
                     self.retire_cleanup = droppen_provider::ArchiveCleanup {
                         cancelled_scheduled_tasks,
                         terminated_children: Vec::new(),
                         surviving_children: Vec::new(),
                         force_killed: None,
                     };
+                } else if let Some(tx) = ack {
+                    if tx.send(Ok(())).is_err() {
+                        #[cfg(any(test, feature = "test-support"))]
+                        self.runs.note_retire_dropped_closed();
+                        return;
+                    }
                 }
                 if let Some(tx) = done {
                     self.retire_waiters.push(tx);
