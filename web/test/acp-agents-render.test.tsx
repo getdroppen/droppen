@@ -38,7 +38,8 @@ const { MachineProvider } = await import("../src/lib/machines/context.js");
 const { LOCAL } = await import("../src/lib/machines/key.js");
 const registry = await import("../src/lib/machines/registry.js");
 const { constantStore } = await import("../src/lib/machines/store.js");
-const { AgentsSection } = await import("../src/features/settings/agents/agents-section.js");
+const { AgentsJumpBar, AgentsSection } = await import("../src/features/settings/agents/agents-section.js");
+const { NO_SIGNAL } = await import("../src/features/settings/agents/agents-tabs.js");
 type Transport = import("../src/lib/transport/index.js").Transport;
 
 interface Sent {
@@ -291,6 +292,108 @@ test("cold-start deep link re-aligns target section after above-fold async data 
   });
   await until("re-aligned after ACP loaded", () => scrolled.some((s) => s.id === "provider-chat"));
   assert.equal(document.activeElement?.id, "provider-heading-chat", "focus remains on Instant chat heading");
+});
+
+test("cold-start deep link cancels re-alignment on keyboard scroll, scrollbar drag, or scrollTop drift", async () => {
+  const cases: Array<{ label: string; trigger: (scrollRoot: HTMLElement) => void }> = [
+    {
+      label: "keyboard PageDown",
+      trigger: () => window.dispatchEvent(new window.KeyboardEvent("keydown", { key: "PageDown", bubbles: true })),
+    },
+    {
+      label: "keyboard ArrowDown",
+      trigger: () => window.dispatchEvent(new window.KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true })),
+    },
+    {
+      label: "keyboard Space",
+      trigger: () => window.dispatchEvent(new window.KeyboardEvent("keydown", { key: " ", bubbles: true })),
+    },
+    {
+      label: "scrollbar pointerdown",
+      trigger: (scrollRoot) => scrollRoot.dispatchEvent(new window.Event("pointerdown", { bubbles: true })),
+    },
+    {
+      label: "scrollTop drift",
+      trigger: (scrollRoot) => {
+        scrollRoot.scrollTop = 180;
+        scrollRoot.dispatchEvent(new window.Event("scroll"));
+      },
+    },
+  ];
+
+  for (const { label, trigger } of cases) {
+    let releaseAccounts!: () => void;
+    let releaseAcp!: () => void;
+    const waitAccounts = new Promise<void>((resolve) => {
+      releaseAccounts = resolve;
+    });
+    const waitAcp = new Promise<void>((resolve) => {
+      releaseAcp = resolve;
+    });
+    const sent: Sent[] = [];
+    await mount(
+      sent,
+      { agents: [agent("bub", "Bub", READY)], waitAccounts, waitAcp },
+      "/settings?section=accounts&provider=chat",
+    );
+    await until(`${label}: initial scroll`, () => scrolled.some((s) => s.id === "provider-chat"));
+    const scrollRoot = $("[data-sheet]")?.parentElement as HTMLElement;
+    assert.ok(scrollRoot, `${label}: sheet scroll container exists`);
+
+    scrolled.length = 0;
+    await act(async () => {
+      trigger(scrollRoot);
+    });
+    await act(async () => {
+      releaseAccounts();
+      releaseAcp();
+      await new Promise((r) => setTimeout(r, 40));
+    });
+    await until(`${label}: async ACP settled`, () => document.querySelectorAll("[data-acp-card]").length === 1);
+    assert.equal(scrolled.length, 0, `${label}: cancels cold-start re-alignment`);
+
+    await act(async () => root?.unmount());
+    root = null;
+    scrolled.length = 0;
+  }
+});
+
+test("AgentsJumpBar scrolls the active anchor into view horizontally when the bar overflows", async () => {
+  const signals = { claude: NO_SIGNAL, codex: NO_SIGNAL, acp: NO_SIGNAL, chat: NO_SIGNAL };
+  root = createRoot(container);
+  await act(async () => {
+    root!.render(<AgentsJumpBar active="claude" onJump={() => {}} signals={signals} />);
+  });
+  const nav = $("[data-provider-nav]") as HTMLElement;
+  const chatAnchor = $('[data-provider-jump="chat"]') as HTMLElement;
+  const claudeAnchor = $('[data-provider-jump="claude"]') as HTMLElement;
+  assert.ok(nav && chatAnchor && claudeAnchor);
+
+  const navScrollCalls: Array<{ left?: number }> = [];
+  Object.defineProperty(nav, "scrollWidth", { configurable: true, value: 440 });
+  Object.defineProperty(nav, "clientWidth", { configurable: true, value: 320 });
+  nav.scrollLeft = 0;
+  nav.scrollTo = ((opts: { left?: number }) => {
+    navScrollCalls.push(opts);
+    if (typeof opts.left === "number") nav.scrollLeft = opts.left;
+  }) as typeof nav.scrollTo;
+  nav.getBoundingClientRect = () => ({ left: 0, right: 320, top: 0, bottom: 36, width: 320, height: 36, x: 0, y: 0, toJSON() {} });
+  chatAnchor.getBoundingClientRect = () => ({ left: 330, right: 420, top: 0, bottom: 36, width: 90, height: 36, x: 330, y: 0, toJSON() {} });
+  claudeAnchor.getBoundingClientRect = () => ({ left: -80, right: 10, top: 0, bottom: 36, width: 90, height: 36, x: -80, y: 0, toJSON() {} });
+
+  scrolled.length = 0;
+  await act(async () => {
+    root!.render(<AgentsJumpBar active="chat" onJump={() => {}} signals={signals} />);
+  });
+  assert.equal(scrolled.length, 0, "does not invoke vertical scrollIntoView on the page");
+  assert.equal(navScrollCalls.length, 1);
+  assert.equal(navScrollCalls[0]?.left, 112, "scrolls nav right so active chat anchor sits 12px inside the right edge");
+
+  await act(async () => {
+    root!.render(<AgentsJumpBar active="claude" onJump={() => {}} signals={signals} />);
+  });
+  assert.equal(navScrollCalls.length, 2);
+  assert.equal(navScrollCalls[1]?.left, 20, "scrolls nav left when active anchor is clipped on the left");
 });
 
 test("clicking a jump-bar anchor scrolls and focuses the target section and updates the address", async () => {

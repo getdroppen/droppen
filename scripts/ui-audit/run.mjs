@@ -895,6 +895,8 @@ async function auditAgents(theme, view, context) {
         nav: nav
           ? {
               rect: rect(nav),
+              scrollWidth: nav.scrollWidth,
+              clientWidth: nav.clientWidth,
               position: cs(nav).position,
               borderTop: cs(nav).borderTopWidth,
               borderBottom: cs(nav).borderBottomWidth,
@@ -927,6 +929,9 @@ async function auditAgents(theme, view, context) {
       const idleJump = nav?.jumps.find((j) => j.current !== "location");
       if (!nav || nav.position !== "sticky" || nav.borderTop !== "0px" || nav.borderBottom !== "1px" || nav.jumps.map((j) => j.id).join(",") !== "claude,codex,acp,chat") {
         fail("agents.nav-bar", nav, "sticky 1px-ruled directory nav bar with claude, codex, acp, chat anchors");
+      }
+      if (nav && nav.scrollWidth > nav.clientWidth + 1) {
+        fail("agents.nav-fit", { scrollWidth: nav.scrollWidth, clientWidth: nav.clientWidth }, "all four jump anchors fit inside the bar without clipping");
       }
       if (!activeJump || activeJump.bg !== "rgba(0, 0, 0, 0)" || !/0px -2px 0px 0px|inset 0px -2px/.test(activeJump.shadow)) {
         fail("agents.nav-active", activeJump, "active anchor uses 2px inset underline with transparent fill");
@@ -3085,6 +3090,8 @@ async function auditAccounts(theme, view, context) {
       const rows = [...root.querySelectorAll('[data-provider-section="claude"] [data-account-row]')].map(mapRow);
       const codexRows = [...root.querySelectorAll('[data-provider-section="codex"] [data-account-row]')].map(mapRow);
       const sections = [...root.querySelectorAll("[data-provider-section]")].map((el) => el.getAttribute("data-provider-section"));
+      const navEl = root.querySelector("[data-provider-nav]");
+      const navFit = navEl ? { scrollWidth: navEl.scrollWidth, clientWidth: navEl.clientWidth } : null;
       const navJumps = [...root.querySelectorAll("[data-provider-jump]")].map((el) => el.getAttribute("data-provider-jump"));
       const sheetScroll = root.querySelector("[data-sheet]")?.parentElement ?? null;
       const scrollPaddingTop = sheetScroll ? getComputedStyle(sheetScroll).scrollPaddingTop : null;
@@ -3141,6 +3148,7 @@ async function auditAccounts(theme, view, context) {
         overflow: { doc: document.documentElement.scrollWidth, win: window.innerWidth },
         primaries,
         sections,
+        navFit,
         navJumps,
         scrollPaddingTop,
         legacyTabs,
@@ -3331,6 +3339,9 @@ async function auditAccounts(theme, view, context) {
       { sections: initial.sections, navJumps: initial.navJumps, legacyTabs: initial.legacyTabs },
       "claude, codex, acp, chat sections & nav anchors on one page with 0 legacy tabs",
     );
+  }
+  if (!initial.navFit || initial.navFit.scrollWidth > initial.navFit.clientWidth + 1) {
+    fail("accounts.nav-fit", initial.navFit, "all four jump anchors fit inside the sticky bar without clipping on desktop and phone");
   }
   if (initial.scrollPaddingTop !== "36px") {
     fail("accounts.sticky-scroll-padding", initial.scrollPaddingTop, "36px scroll-padding-top matching the 36px sticky nav bar");

@@ -187,7 +187,6 @@ export const zhCN: Record<string, string> = {
   "general": "通用",
   "go to home": "回到主目录",
   "group sessions by project directory": "按项目目录分组会话",
-  "instant chat · api provider": "即时聊天 · API 服务商",
   "interrupt the running message": "中断正在运行的消息",
   "jump to the newest messages": "回到最新消息",
   "kill terminal": "结束终端",

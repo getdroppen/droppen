@@ -187,7 +187,6 @@ export const zhTW: Record<string, string> = {
   "general": "一般",
   "go to home": "回到主目錄",
   "group sessions by project directory": "依專案目錄分組工作階段",
-  "instant chat · api provider": "即時聊天 · API 供應商",
   "interrupt the running message": "中斷正在執行的訊息",
   "jump to the newest messages": "回到最新訊息",
   "kill terminal": "結束終端機",

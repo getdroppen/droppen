@@ -22,7 +22,7 @@
 import { RobotIcon } from "@phosphor-icons/react";
 import { useQuery } from "@tanstack/react-query";
 import { useSearch } from "@tanstack/react-router";
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { useMachineNavigate } from "@/app/machine-route";
 import { GlyphIcon } from "@/components/glyph";
@@ -123,11 +123,38 @@ export function AgentsJumpBar({
 }) {
   const { t } = useTranslation();
   const titleOf = useProviderTitle();
+  const navRef = useRef<HTMLElement>(null);
+
+  // If the bar overflows horizontally on a narrow or enlarged viewport, keep
+  // the active anchor inside the bar's visible edge without touching page scroll.
+  useEffect(() => {
+    const nav = navRef.current;
+    if (!nav || nav.scrollWidth <= nav.clientWidth) return;
+    const anchor = nav.querySelector<HTMLElement>(`[data-provider-jump="${active}"]`);
+    if (!anchor) return;
+    const navRect = nav.getBoundingClientRect();
+    const anchorRect = anchor.getBoundingClientRect();
+    const pad = 12;
+    let nextLeft: number | null = null;
+    if (anchorRect.left < navRect.left + pad) {
+      nextLeft = Math.max(0, nav.scrollLeft + (anchorRect.left - (navRect.left + pad)));
+    } else if (anchorRect.right > navRect.right - pad) {
+      nextLeft = nav.scrollLeft + (anchorRect.right - (navRect.right - pad));
+    }
+    if (nextLeft === null) return;
+    if (typeof nav.scrollTo === "function") {
+      nav.scrollTo({ left: nextLeft, behavior: prefersReducedMotion() ? "auto" : "smooth" });
+    } else {
+      nav.scrollLeft = nextLeft;
+    }
+  }, [active]);
+
   return (
     <nav
+      ref={navRef}
       data-provider-nav=""
       aria-label={t("agents & accounts")}
-      className="sticky top-0 z-10 flex h-9 items-stretch gap-4 overflow-x-auto border-b border-border bg-bg px-3"
+      className="sticky top-0 z-10 flex h-9 items-stretch gap-3 overflow-x-auto border-b border-border bg-bg px-3 sm:gap-4"
     >
       {AGENTS_PROVIDERS.map((provider) => {
         const current = active === provider;
@@ -146,7 +173,7 @@ export function AgentsJumpBar({
               current ? "text-fg shadow-[inset_0_-2px_0_0_var(--color-fg)]" : "text-muted hover:text-fg",
             )}
           >
-            <ProviderIcon provider={provider} className="size-3.5" />
+            <ProviderIcon provider={provider} className="hidden size-3.5 shrink-0 sm:block" />
             <span>{titleOf(provider)}</span>
             <SignalCount signal={signals[provider]} />
           </a>
@@ -231,6 +258,8 @@ function findAcpCard(agentId: string): HTMLElement | null {
   return null;
 }
 
+const SCROLL_KEYS = new Set(["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", " "]);
+
 function prefersReducedMotion(): boolean {
   return typeof window !== "undefined" && typeof window.matchMedia === "function" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 }
@@ -251,6 +280,7 @@ export function AgentsSection() {
   const returnFocusAgentRef = useRef<string | null>(null);
   const pendingColdAlignRef = useRef<AgentsProvider | null>(null);
   const alignedReadyRef = useRef({ accounts: false, settings: false, acp: false });
+  const expectedScrollTopRef = useRef<number | null>(null);
   const userScrolledRef = useRef(false);
   const lockUntilRef = useRef(0);
 
@@ -275,6 +305,22 @@ export function AgentsSection() {
   const settingsReady = Boolean(settingsQuery.data);
   const acpReady = Boolean(acp);
 
+  const getScrollRoot = useCallback(
+    () => containerRef.current?.closest("[data-sheet]")?.parentElement ?? null,
+    [],
+  );
+
+  const recordAlignedScrollTop = useCallback(() => {
+    const scrollRoot = getScrollRoot();
+    expectedScrollTopRef.current = scrollRoot ? scrollRoot.scrollTop : null;
+  }, [getScrollRoot]);
+
+  const cancelColdAlign = useCallback(() => {
+    userScrolledRef.current = true;
+    pendingColdAlignRef.current = null;
+    expectedScrollTopRef.current = null;
+  }, []);
+
   const scrollToProvider = useCallback((provider: AgentsProvider, { smooth, focusHeading }: { smooth: boolean; focusHeading: boolean }) => {
     const section = document.getElementById(`provider-${provider}`);
     section?.scrollIntoView?.({ behavior: smooth && !prefersReducedMotion() ? "smooth" : "auto", block: "start" });
@@ -286,10 +332,11 @@ export function AgentsSection() {
 
   // Honor deep links (`?provider=…`, legacy `?tab=…`, `&agent=…`) by scrolling
   // and moving focus to the target section once per address change.
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!target) {
       handledTargetRef.current = null;
       pendingColdAlignRef.current = null;
+      expectedScrollTopRef.current = null;
       return;
     }
     const key = `${target}:${openAgent ?? ""}`;
@@ -302,17 +349,20 @@ export function AgentsSection() {
 
     // On a cold start, queries above the target section (accounts, settings,
     // and for Instant chat also ACP) may still be in flight and shift the
-    // target down once they paint. Re-align once those queries resolve unless
-    // the person starts scrolling manually.
+    // target down once they paint. Re-align before paint once those queries
+    // resolve unless the person scrolls or interacts manually.
     const aboveStillLoading =
       target !== "claude" &&
       (accountsQuery.isPending || settingsQuery.isPending || (target === "chat" && acpQuery.isPending));
     pendingColdAlignRef.current = aboveStillLoading ? target : null;
     alignedReadyRef.current = { accounts: accountsReady, settings: settingsReady, acp: acpReady };
-  }, [target, openAgent, scrollToProvider, accountsQuery.isPending, settingsQuery.isPending, acpQuery.isPending, accountsReady, settingsReady, acpReady]);
+    if (aboveStillLoading) recordAlignedScrollTop();
+    else expectedScrollTopRef.current = null;
+  }, [target, openAgent, scrollToProvider, recordAlignedScrollTop, accountsQuery.isPending, settingsQuery.isPending, acpQuery.isPending, accountsReady, settingsReady, acpReady]);
 
-  // Re-align a cold-started deep link when above-fold async data finishes loading.
-  useEffect(() => {
+  // Re-align a cold-started deep link before paint when above-fold async data
+  // finishes loading, unless the person has started scrolling.
+  useLayoutEffect(() => {
     const pending = pendingColdAlignRef.current;
     if (!pending || userScrolledRef.current) return;
     const prev = alignedReadyRef.current;
@@ -330,17 +380,19 @@ export function AgentsSection() {
       } else {
         scrollToProvider(pending, { smooth: false, focusHeading: false });
       }
+      recordAlignedScrollTop();
     }
     const aboveSettled =
       !accountsQuery.isPending && !settingsQuery.isPending && (pending !== "chat" || !acpQuery.isPending);
     if (aboveSettled) {
       pendingColdAlignRef.current = null;
+      expectedScrollTopRef.current = null;
     }
-  }, [accountsReady, settingsReady, acpReady, accountsQuery.isPending, settingsQuery.isPending, acpQuery.isPending, openAgent, scrollToProvider]);
+  }, [accountsReady, settingsReady, acpReady, accountsQuery.isPending, settingsQuery.isPending, acpQuery.isPending, openAgent, scrollToProvider, recordAlignedScrollTop]);
 
   // When an address names an ACP agent (`&agent=<id>`), scroll its card into
   // view once loaded; if the agent is missing, focus the ACP section heading.
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!openAgent) {
       scrolledAgentRef.current = null;
       return;
@@ -351,10 +403,11 @@ export function AgentsSection() {
     const card = findAcpCard(openAgent);
     if (card) {
       card.scrollIntoView?.({ block: "center" });
+      if (pendingColdAlignRef.current) recordAlignedScrollTop();
     } else {
       document.getElementById("provider-heading-acp")?.focus?.({ preventScroll: true });
     }
-  }, [openAgent, acp]);
+  }, [openAgent, acp, recordAlignedScrollTop]);
 
   // After an ACP details dialog closes and unmounts (`openAgent` clears),
   // return keyboard focus to the card button that corresponds to it.
@@ -366,9 +419,11 @@ export function AgentsSection() {
   }, [openAgent]);
 
   // Track which provider section is currently in view while scrolling the sheet,
-  // and cancel cold-start re-alignment as soon as the person scrolls manually.
+  // and cancel cold-start re-alignment on any user-initiated scroll (wheel,
+  // touch, scrollbar drag, keyboard scroll keys, or scrollTop moving away from
+  // our own aligned offset).
   useEffect(() => {
-    const scrollRoot = containerRef.current?.closest("[data-sheet]")?.parentElement;
+    const scrollRoot = getScrollRoot();
     if (!scrollRoot) return;
     let frame = 0;
     const syncActive = () => {
@@ -389,26 +444,37 @@ export function AgentsSection() {
       setActive(current);
     };
     const onScroll = () => {
+      if (
+        pendingColdAlignRef.current &&
+        expectedScrollTopRef.current !== null &&
+        Math.abs(scrollRoot.scrollTop - expectedScrollTopRef.current) > 2
+      ) {
+        cancelColdAlign();
+      }
       if (!frame) frame = requestAnimationFrame(syncActive);
     };
-    const onUserScrollIntent = () => {
-      userScrolledRef.current = true;
-      pendingColdAlignRef.current = null;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (SCROLL_KEYS.has(event.key)) cancelColdAlign();
     };
     scrollRoot.addEventListener("scroll", onScroll, { passive: true });
-    scrollRoot.addEventListener("wheel", onUserScrollIntent, { passive: true });
-    scrollRoot.addEventListener("touchstart", onUserScrollIntent, { passive: true });
+    scrollRoot.addEventListener("wheel", cancelColdAlign, { passive: true });
+    scrollRoot.addEventListener("touchstart", cancelColdAlign, { passive: true });
+    scrollRoot.addEventListener("pointerdown", cancelColdAlign, { passive: true });
+    window.addEventListener("keydown", onKeyDown, { passive: true });
     return () => {
       scrollRoot.removeEventListener("scroll", onScroll);
-      scrollRoot.removeEventListener("wheel", onUserScrollIntent);
-      scrollRoot.removeEventListener("touchstart", onUserScrollIntent);
+      scrollRoot.removeEventListener("wheel", cancelColdAlign);
+      scrollRoot.removeEventListener("touchstart", cancelColdAlign);
+      scrollRoot.removeEventListener("pointerdown", cancelColdAlign);
+      window.removeEventListener("keydown", onKeyDown);
       if (frame) cancelAnimationFrame(frame);
     };
-  }, []);
+  }, [getScrollRoot, cancelColdAlign]);
 
   const onJump = (next: AgentsProvider) => {
     setActive(next);
     pendingColdAlignRef.current = null;
+    expectedScrollTopRef.current = null;
     lockUntilRef.current = Date.now() + 1000;
     handledTargetRef.current = `${next}:`;
     scrollToProvider(next, { smooth: true, focusHeading: true });
@@ -418,6 +484,7 @@ export function AgentsSection() {
   const onOpenAgent = (agent: string | null) => {
     returnFocusAgentRef.current = !agent ? openAgent : null;
     pendingColdAlignRef.current = null;
+    expectedScrollTopRef.current = null;
     setActive("acp");
     handledTargetRef.current = `acp:${agent ?? ""}`;
     scrolledAgentRef.current = agent;
@@ -472,7 +539,7 @@ export function AgentsSection() {
           <AcpTab openAgent={openAgent} onOpenAgent={onOpenAgent} embedded />
         </ProviderSection>
         <ProviderSection provider="chat" countText={t("API provider")} signal={signals.chat} className="border-b-0">
-          <ChatProviderSection embedded />
+          <ChatProviderSection />
         </ProviderSection>
       </div>
     </Sheet>

@@ -187,7 +187,6 @@ export const ja: Record<string, string> = {
   "general": "一般",
   "go to home": "ホームへ戻る",
   "group sessions by project directory": "プロジェクトディレクトリ別にグループ化",
-  "instant chat · api provider": "インスタントチャット · API プロバイダ",
   "interrupt the running message": "実行中のメッセージを中断",
   "jump to the newest messages": "最新のメッセージへ移動",
   "kill terminal": "ターミナルを終了",
