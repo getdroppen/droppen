@@ -92,7 +92,7 @@ import { ConnectionLogButton, ConnectionLogDialog } from "@/features/cloud/conne
 import { ConnectionLogSetting, DirectConnectionSetting } from "@/features/cloud/this-device";
 import { AcpDetailsBody, AcpTabView } from "@/features/settings/agents/acp-tab";
 import { AgentsJumpBar, ProviderSection } from "@/features/settings/agents/agents-section";
-import { acpStatus, acpSignal, type AcpCheck } from "@/features/settings/agents/agents-tabs";
+import { acpStatus, acpSignal, NO_SIGNAL, type AcpCheck } from "@/features/settings/agents/agents-tabs";
 import { SettingRow, SettingsSection } from "@/features/settings/layout";
 import { applyLanguage, loadLanguageBundle, type LanguagePref } from "@/i18n";
 import { mountAcpPermission } from "./acp-permission";
@@ -303,16 +303,22 @@ function AgentsFixture() {
     claude: { warn: 2, danger: 1 },
     codex: { warn: 0, danger: 0 },
     acp: acpSignal(agents),
+    chat: NO_SIGNAL,
   };
   const acpCount = agents.length > 0 ? `${agents.length} agents` : "no ACP agents yet";
   return (
-    <div data-fixture-root="" className="@container/settings mx-auto max-w-[1000px] md:border-x md:border-border">
+    <div
+      data-fixture-root=""
+      className="@container/settings mx-auto w-full md:border-x md:border-border"
+      style={{ maxWidth: 1000 }}
+    >
       <AgentsJumpBar active="acp" onJump={noop} signals={signals} />
       <ProviderSection provider="claude" countText="6 accounts" signal={signals.claude} />
       <ProviderSection provider="codex" countText="2 accounts" signal={signals.codex} />
-      <ProviderSection provider="acp" countText={acpCount} signal={signals.acp} className="border-b-0">
+      <ProviderSection provider="acp" countText={acpCount} signal={signals.acp}>
         <AcpTabView agents={agents} presets={presetsFixture} statusOf={(agent) => acpStatus(agent.lastCheck)} actions={acpActions} onAdd={noop} embedded />
       </ProviderSection>
+      <ProviderSection provider="chat" countText="API provider" signal={signals.chat} className="border-b-0" />
       {view === "details" && (
         <Dialog open>
           <DialogContent title="Lab agent" className="w-[min(32rem,calc(100vw-2rem))]">

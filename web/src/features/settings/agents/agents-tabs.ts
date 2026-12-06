@@ -20,31 +20,31 @@ import type { AcpAgentInfo } from "@/features/sessions/acp-agent";
 
 export type AcpCheck = components["schemas"]["AcpCheck"];
 
-/** The page's provider sections, in order: the two CLIs, then every ACP agent. */
-export const AGENTS_PROVIDERS = ["claude", "codex", "acp"] as const;
+/** The page's provider sections, in order: the two CLIs, ACP agents, and instant-chat API. */
+export const AGENTS_PROVIDERS = ["claude", "codex", "acp", "chat"] as const;
 export type AgentsProvider = (typeof AGENTS_PROVIDERS)[number];
-
-/** @deprecated Alias kept for callers importing the previous name. */
-export const AGENTS_TABS = AGENTS_PROVIDERS;
-/** @deprecated Alias kept for callers importing the previous name. */
-export type AgentsTab = AgentsProvider;
 
 export function isAgentsProvider(value: unknown): value is AgentsProvider {
   return AGENTS_PROVIDERS.includes(value as AgentsProvider);
 }
 
-/** What each provider section is called: the provider's own name, never translated. */
-export const TAB_NAME: Record<AgentsProvider, string> = { claude: "Claude Code", codex: "Codex", acp: "ACP" };
+/** What each session provider is called: the provider's own name, never translated. */
+export const TAB_NAME: Record<Exclude<AgentsProvider, "chat">, string> = {
+  claude: "Claude Code",
+  codex: "Codex",
+  acp: "ACP",
+};
 
 /**
  * Which provider section the address asks to scroll and focus, if any.
- * Accepts the current `provider` param, the legacy `tab` param, or an `agent`
- * id (which always lives under ACP). Returns `null` when the address names
- * none so opening the page naturally stays at the top.
+ * Accepts the current `provider` param (`claude`, `codex`, `acp`, `chat`), the
+ * legacy `tab` param (`claude`, `codex`, `acp`), or an `agent` id (which always
+ * lives under ACP). Returns `null` when the address names none so opening the
+ * page naturally stays at the top.
  */
 export function targetProvider(search: { provider?: unknown; tab?: unknown; agent?: unknown }): AgentsProvider | null {
   if (isAgentsProvider(search.provider)) return search.provider;
-  if (isAgentsProvider(search.tab)) return search.tab;
+  if (search.tab === "claude" || search.tab === "codex" || search.tab === "acp") return search.tab;
   if (typeof search.agent === "string" && search.agent.length > 0) return "acp";
   return null;
 }

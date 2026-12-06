@@ -72,6 +72,9 @@ type DeviceState = {
   /** Each agent's last check in full, or that this device may not read it. */
   full?: Record<string, unknown>;
   fullRefused?: boolean;
+  /** Optional gates that delay cold-start responses until a test resolves them. */
+  waitAccounts?: Promise<void>;
+  waitAcp?: Promise<void>;
 };
 
 /** The device: its agent list, and how it answers a removal and a check. */
@@ -81,7 +84,10 @@ function device(sent: Sent[], state: DeviceState): Transport {
       const url = new URL(request.url);
       const body = request.method === "GET" || request.method === "DELETE" ? null : await request.json().catch(() => null);
       sent.push({ method: request.method, path: url.pathname, body });
-      if (url.pathname === "/api/acp/agents" && request.method === "GET") return Response.json({ agents: state.agents, presets: PRESETS });
+      if (url.pathname === "/api/acp/agents" && request.method === "GET") {
+        if (state.waitAcp) await state.waitAcp;
+        return Response.json({ agents: state.agents, presets: PRESETS });
+      }
       const id = /^\/api\/acp\/agents\/([^/]+)/.exec(url.pathname)?.[1];
       if (id && url.pathname.endsWith("/check") && request.method === "GET") {
         if (state.fullRefused) return Response.json({ error: "limited_device", message: "this device cannot manage the account" }, { status: 403 });
@@ -103,7 +109,10 @@ function device(sent: Sent[], state: DeviceState): Transport {
           ? Response.json({ error: "Lab agent is running a turn; stop it, or let it finish, then remove the agent" }, { status: 409 })
           : Response.json({ accepted: true });
       }
-      if (url.pathname === "/api/accounts") return Response.json({ accounts: [], defaultAccountId: null, defaultCodexAccountId: null });
+      if (url.pathname === "/api/accounts") {
+        if (state.waitAccounts) await state.waitAccounts;
+        return Response.json({ accounts: [], defaultAccountId: null, defaultCodexAccountId: null });
+      }
       if (url.pathname === "/api/accounts/limit-events") return Response.json({ events: [] });
       if (url.pathname === "/api/chat-provider") return Response.json({ baseUrl: "", hasKey: false, model: "" });
       return Response.json({ error: "not here" }, { status: 404 });
@@ -193,10 +202,22 @@ test("all providers render on one sheet with section headers, signals, and no le
   assert.equal(document.querySelectorAll('[role="tablist"], [role="tab"]').length, 0, "no legacy tab strip");
   assert.deepEqual(
     [...document.querySelectorAll<HTMLElement>("[data-provider-section]")].map((el) => el.getAttribute("data-provider-section")),
-    ["claude", "codex", "acp"],
-    "all three provider sections render on one page",
+    ["claude", "codex", "acp", "chat"],
+    "all four provider sections (including Instant chat) render on one page",
   );
+  assert.deepEqual(
+    [...document.querySelectorAll<HTMLElement>("[data-provider-jump]")].map((el) => el.getAttribute("data-provider-jump")),
+    ["claude", "codex", "acp", "chat"],
+    "sticky jump bar covers all four providers",
+  );
+  assert.ok($("[data-sheet]")?.parentElement?.className.includes("scroll-pt-9"), "scroll container reserves padding for sticky jump bar");
   assert.equal(document.querySelectorAll("[data-limit-log]").length, 1, "one shared CLI limit log");
+  assert.equal($("[data-limit-log] [data-label]")?.textContent?.trim(), "Claude Code & Codex", "shared limit log carries an explicit scope label");
+  assert.equal(
+    document.querySelector('[data-provider-section="claude"] [data-accounts-section] [data-label]')?.nextElementSibling,
+    null,
+    "embedded ACCOUNTS sub-label does not duplicate the section header count",
+  );
   assert.equal(scrolled.length, 0, "opening without a target stays at the top");
   assert.equal($('[data-provider-jump="claude"]')?.getAttribute("aria-current"), "location");
 
@@ -226,6 +247,50 @@ test("deep links with provider= and legacy tab= scroll and focus the target prov
   await until("legacy tab=codex scrolled", () => scrolled.some((s) => s.id === "provider-codex"));
   assert.equal(document.activeElement?.id, "provider-heading-codex", "legacy tab param still focuses the section heading");
   assert.equal($('[data-provider-jump="codex"]')?.getAttribute("aria-current"), "location");
+
+  await act(async () => root?.unmount());
+  root = null;
+  scrolled.length = 0;
+
+  await mount(sent, { agents: [] }, "/settings?section=accounts&provider=chat");
+  await until("provider=chat scrolled", () => scrolled.some((s) => s.id === "provider-chat"));
+  assert.equal(document.activeElement?.id, "provider-heading-chat", "provider=chat focuses Instant chat heading");
+  assert.equal($('[data-provider-jump="chat"]')?.getAttribute("aria-current"), "location");
+});
+
+test("cold-start deep link re-aligns target section after above-fold async data finishes loading", async () => {
+  let releaseAccounts!: () => void;
+  let releaseAcp!: () => void;
+  const waitAccounts = new Promise<void>((resolve) => {
+    releaseAccounts = resolve;
+  });
+  const waitAcp = new Promise<void>((resolve) => {
+    releaseAcp = resolve;
+  });
+  const sent: Sent[] = [];
+  await mount(
+    sent,
+    { agents: [agent("bub", "Bub", READY)], waitAccounts, waitAcp },
+    "/settings?section=accounts&provider=chat",
+  );
+  await until("initial scroll to chat", () => scrolled.some((s) => s.id === "provider-chat"));
+  assert.equal(document.activeElement?.id, "provider-heading-chat");
+
+  // Clear initial scroll calls and resolve above-fold accounts + ACP data.
+  scrolled.length = 0;
+  await act(async () => {
+    releaseAccounts();
+    await new Promise((r) => setTimeout(r, 40));
+  });
+  await until("re-aligned after accounts loaded", () => scrolled.some((s) => s.id === "provider-chat"));
+
+  scrolled.length = 0;
+  await act(async () => {
+    releaseAcp();
+    await new Promise((r) => setTimeout(r, 40));
+  });
+  await until("re-aligned after ACP loaded", () => scrolled.some((s) => s.id === "provider-chat"));
+  assert.equal(document.activeElement?.id, "provider-heading-chat", "focus remains on Instant chat heading");
 });
 
 test("clicking a jump-bar anchor scrolls and focuses the target section and updates the address", async () => {

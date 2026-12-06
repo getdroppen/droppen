@@ -835,9 +835,6 @@ async function auditNewChat(theme, view, context) {
 }
 
 /**
- * Settings › Agents & accounts (docs/ui-spec.md §3): text tabs, not a second
- * segmented strip; a card grid on the sheet's full width — three columns on a
-/*
  * Settings › Agents & accounts (`?fixture=agents`): the sticky quick-jump bar
  * and provider section headers (with explicit red/amber signals, no legacy tab
  * strip); the ACP card grid — three columns on a desktop sheet, one on a phone
@@ -928,8 +925,8 @@ async function auditAgents(theme, view, context) {
       const nav = before.nav;
       const activeJump = nav?.jumps.find((j) => j.current === "location");
       const idleJump = nav?.jumps.find((j) => j.current !== "location");
-      if (!nav || nav.position !== "sticky" || nav.borderTop !== "0px" || nav.borderBottom !== "1px" || nav.jumps.map((j) => j.id).join(",") !== "claude,codex,acp") {
-        fail("agents.nav-bar", nav, "sticky 1px-ruled directory nav bar with claude, codex, acp anchors");
+      if (!nav || nav.position !== "sticky" || nav.borderTop !== "0px" || nav.borderBottom !== "1px" || nav.jumps.map((j) => j.id).join(",") !== "claude,codex,acp,chat") {
+        fail("agents.nav-bar", nav, "sticky 1px-ruled directory nav bar with claude, codex, acp, chat anchors");
       }
       if (!activeJump || activeJump.bg !== "rgba(0, 0, 0, 0)" || !/0px -2px 0px 0px|inset 0px -2px/.test(activeJump.shadow)) {
         fail("agents.nav-active", activeJump, "active anchor uses 2px inset underline with transparent fill");
@@ -938,14 +935,14 @@ async function auditAgents(theme, view, context) {
         fail("agents.nav-ink", activeJump.color, "active anchor in ink, inactive anchors muted");
       }
       if (
-        before.headers.map((h) => h.id).join(",") !== "claude,codex,acp" ||
+        before.headers.map((h) => h.id).join(",") !== "claude,codex,acp,chat" ||
         before.headers.some((h) => h.borderBottom !== "1px" || h.bg !== "rgba(0, 0, 0, 0)" || (h.rect?.h ?? 0) < 40 || h.headingSize !== "14px" || (h.headingWeight ?? 0) < 600)
       ) {
-        fail("agents.section-headers", before.headers, "three transparent 1px-ruled provider headers (>= 40px) with 14px semibold h2 titles");
+        fail("agents.section-headers", before.headers, "four transparent 1px-ruled provider headers (>= 40px) with 14px semibold h2 titles");
       }
-      const [claudeH, codexH, acpH] = before.headers;
-      if (!claudeH?.dangerText || !claudeH?.warnText || codexH?.dangerText || codexH?.warnText || !acpH?.dangerText || acpH?.warnText) {
-        fail("agents.section-signals", before.headers, "Claude shows red + amber signals, Codex none, ACP red signal");
+      const [claudeH, codexH, acpH, chatH] = before.headers;
+      if (!claudeH?.dangerText || !claudeH?.warnText || codexH?.dangerText || codexH?.warnText || !acpH?.dangerText || acpH?.warnText || chatH?.dangerText || chatH?.warnText) {
+        fail("agents.section-signals", before.headers, "Claude shows red + amber signals, Codex/Chat none, ACP red signal");
       }
       const columns = before.grid?.columns.split(/\s+/).filter(Boolean).length ?? 0;
       if (desktop && columns < 3) fail("agents.columns", before.grid?.columns, ">= 3 card columns on a desktop sheet");
@@ -3088,8 +3085,12 @@ async function auditAccounts(theme, view, context) {
       const rows = [...root.querySelectorAll('[data-provider-section="claude"] [data-account-row]')].map(mapRow);
       const codexRows = [...root.querySelectorAll('[data-provider-section="codex"] [data-account-row]')].map(mapRow);
       const sections = [...root.querySelectorAll("[data-provider-section]")].map((el) => el.getAttribute("data-provider-section"));
+      const navJumps = [...root.querySelectorAll("[data-provider-jump]")].map((el) => el.getAttribute("data-provider-jump"));
+      const sheetScroll = root.querySelector("[data-sheet]")?.parentElement ?? null;
+      const scrollPaddingTop = sheetScroll ? getComputedStyle(sheetScroll).scrollPaddingTop : null;
       const legacyTabs = root.querySelectorAll('[role="tablist"], [role="tab"]').length;
       const limitLogs = root.querySelectorAll("[data-limit-log]").length;
+      const limitLogScope = root.querySelector("[data-limit-log] [data-label]")?.textContent?.trim() ?? null;
       const acpCards = root.querySelectorAll('[data-provider-section="acp"] [data-acp-card]').length;
       const sectionHeaders = [...root.querySelectorAll("[data-provider-header]")].map((h) => ({
         id: h.getAttribute("data-provider-header"),
@@ -3133,14 +3134,18 @@ async function auditAccounts(theme, view, context) {
           provider: addBtn.getAttribute("data-add-account"),
           sameRow: Math.abs(btnBox.top + btnBox.height / 2 - (labelBox.top + labelBox.height / 2)) <= 8,
           rightGap: +(secBox.right - btnBox.right).toFixed(1),
+          hasDuplicateCount: Boolean(label.nextElementSibling),
         };
       });
       return {
         overflow: { doc: document.documentElement.scrollWidth, win: window.innerWidth },
         primaries,
         sections,
+        navJumps,
+        scrollPaddingTop,
         legacyTabs,
         limitLogs,
+        limitLogScope,
         acpCards,
         sectionHeaders,
         rows,
@@ -3320,16 +3325,25 @@ async function auditAccounts(theme, view, context) {
     if (snapData.invalidColor.length) fail(`accounts.${label}.color`, snapData.invalidColor.slice(0, 5), "V4/V5: non-gray colour only inside signal markers");
     if (snapData.primaries > 1) fail(`accounts.${label}.primary-count`, snapData.primaries, "V10: at most 1 visible primary button");
   }
-  if (initial.sections.join(",") !== "claude,codex,acp" || initial.legacyTabs !== 0) {
-    fail("accounts.single-page", { sections: initial.sections, legacyTabs: initial.legacyTabs }, "claude, codex, acp sections on one page with 0 legacy tabs");
+  if (initial.sections.join(",") !== "claude,codex,acp,chat" || initial.navJumps.join(",") !== "claude,codex,acp,chat" || initial.legacyTabs !== 0) {
+    fail(
+      "accounts.single-page",
+      { sections: initial.sections, navJumps: initial.navJumps, legacyTabs: initial.legacyTabs },
+      "claude, codex, acp, chat sections & nav anchors on one page with 0 legacy tabs",
+    );
   }
-  if (initial.limitLogs !== 1) fail("accounts.single-limit-log", initial.limitLogs, "one shared CLI limit log");
+  if (initial.scrollPaddingTop !== "36px") {
+    fail("accounts.sticky-scroll-padding", initial.scrollPaddingTop, "36px scroll-padding-top matching the 36px sticky nav bar");
+  }
+  if (initial.limitLogs !== 1 || !initial.limitLogScope) {
+    fail("accounts.single-limit-log", { limitLogs: initial.limitLogs, scope: initial.limitLogScope }, "one shared CLI limit log with a scope title");
+  }
   if (initial.codexRows.length !== 2) fail("accounts.codex-row-count", initial.codexRows.length, "2 synthetic Codex accounts");
   if (initial.acpCards !== 3) fail("accounts.acp-card-count", initial.acpCards, "3 synthetic ACP cards");
   if (addFormPrimaries.afterClaudeAdd !== 1 || addFormPrimaries.afterCodexAdd !== 1) {
     fail("accounts.add-form-primary", addFormPrimaries, "V10: opening either add-account form keeps visible primary count at 1");
   }
-  const [claudeSecH, codexSecH, acpSecH] = initial.sectionHeaders;
+  const [claudeSecH, codexSecH, acpSecH, chatSecH] = initial.sectionHeaders;
   if (
     !claudeSecH?.warn ||
     claudeSecH?.failed ||
@@ -3337,9 +3351,11 @@ async function auditAccounts(theme, view, context) {
     codexSecH?.failed ||
     !acpSecH?.failed ||
     acpSecH?.warn ||
+    chatSecH?.warn ||
+    chatSecH?.failed ||
     initial.sectionHeaders.some((h) => h.headingSize !== "14px")
   ) {
-    fail("accounts.section-headers", initial.sectionHeaders, "14px provider headers with Claude warn, Codex clean, ACP failed");
+    fail("accounts.section-headers", initial.sectionHeaders, "four 14px provider headers with Claude warn, Codex/Chat clean, ACP failed");
   }
   if (initial.rows.length !== 6) fail("accounts.row-count", initial.rows.length, "6 synthetic Claude accounts");
   if (initial.rows.some((r) => r.hasRedundantProviderBadge)) fail("accounts.no-redundant-badge", initial.rows, "no CLAUDE CODE badge inside account rows");
@@ -3356,9 +3372,13 @@ async function auditAccounts(theme, view, context) {
   }
   if (
     initial.accountsHeaders.length !== 2 ||
-    initial.accountsHeaders.some((h) => !h || !h.sameRow || Math.abs(h.rightGap) > 2)
+    initial.accountsHeaders.some((h) => !h || !h.sameRow || Math.abs(h.rightGap) > 2 || h.hasDuplicateCount)
   ) {
-    fail("accounts.add-button-alignment", initial.accountsHeaders, "add account button stays flush right on both Claude and Codex ACCOUNTS headers");
+    fail(
+      "accounts.add-button-alignment",
+      initial.accountsHeaders,
+      "add account button stays flush right on both Claude and Codex ACCOUNTS headers without duplicating the section count",
+    );
   }
   if (view.name === "mobile" && initial.rows.some((r) => (r.toggleHeight ?? 0) < 36)) {
     fail("accounts.mobile-compact-touch", initial.rows.map((r) => r.toggleHeight), ">= 36px touch target on phones");

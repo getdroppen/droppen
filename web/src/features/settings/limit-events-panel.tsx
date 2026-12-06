@@ -103,7 +103,16 @@ function LimitEventRow({ event, accountName }: { event: AccountLimitEvent; accou
  * printed them. Collapsed by default; the count is read once so the header
  * says whether there is anything to open, and an open panel refreshes itself.
  */
-export function LimitEventsPanel({ accounts, className }: { accounts: Account[]; className?: string }) {
+export function LimitEventsPanel({
+  accounts,
+  scope,
+  className,
+}: {
+  accounts: Account[];
+  /** Optional scope label shown above the disclosure when rendered as a shared strip between CLI providers. */
+  scope?: string;
+  className?: string;
+}) {
   const machine = useMachine();
   const api = useApi();
   const { t } = useTranslation();
@@ -132,12 +141,19 @@ export function LimitEventsPanel({ accounts, className }: { accounts: Account[];
 
   return (
     <div data-limit-log="" className={cn("mt-6 border-t border-border pt-3", className)}>
+      {scope && (
+        <div className="mb-1">
+          <span data-label="" className="label-caps text-2xs text-muted">
+            {scope}
+          </span>
+        </div>
+      )}
       <div className="flex items-center justify-between gap-2">
         <Button
           variant="ghost"
           aria-expanded={open}
           onClick={() => setOpen((v) => !v)}
-          className="-ml-2 h-7 px-2 text-xs font-medium text-muted hover:text-fg"
+          className={cn("-ml-2 h-7 px-2 text-xs font-medium", scope ? "text-fg" : "text-muted hover:text-fg")}
         >
           <CaretRightIcon className={cn("size-3 shrink-0 transition-transform", open && "rotate-90")} />
           {t("limit log")}

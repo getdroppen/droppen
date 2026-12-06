@@ -160,17 +160,21 @@ test("the new-session draft keeps the ACP agent picked, and an address can name 
 
 test("deep links resolve provider, legacy tab, and ACP agent params without persisting a last tab", async () => {
   assert.equal(targetProvider({ provider: "acp" }), "acp");
+  assert.equal(targetProvider({ provider: "chat" }), "chat");
   assert.equal(targetProvider({ provider: "claude", tab: "codex" }), "claude", "provider wins over legacy tab");
   assert.equal(targetProvider({ tab: "codex" }), "codex", "legacy tab param still lands on codex");
+  assert.equal(targetProvider({ tab: "chat" }), null, "legacy tab only accepts historical CLI/ACP tabs");
   assert.equal(targetProvider({ agent: "bub" }), "acp", "an agent id targets ACP even without provider or tab");
   assert.equal(targetProvider({ tab: "acp", agent: "bub" }), "acp");
   assert.equal(targetProvider({ provider: "gemini", tab: "nonsense" }), null, "unknown params stay at the top");
   assert.equal(targetProvider({}), null);
   assert.deepEqual(agentsSearch("acp", "bub"), { section: "accounts", provider: "acp", agent: "bub" });
   assert.deepEqual(agentsSearch("codex"), { section: "accounts", provider: "codex" });
+  assert.deepEqual(agentsSearch("chat"), { section: "accounts", provider: "chat" });
   const mod = (await import("../src/features/settings/agents/agents-tabs.js")) as Record<string, unknown>;
   assert.equal("LAST_TAB_KEY" in mod, false, "last-tab storage key is removed");
   assert.equal("openingTab" in mod, false, "last-tab opener is removed");
+  assert.equal("AGENTS_TABS" in mod, false, "legacy AGENTS_TABS alias is removed");
 });
 
 const AT = Date.parse("2026-10-28T12:00:00Z");

@@ -981,6 +981,7 @@ function ProviderGroup({
   addAction,
   addForm,
   defaultError,
+  showCount = true,
 }: {
   provider: AccountProvider;
   accounts: Account[];
@@ -998,6 +999,8 @@ function ProviderGroup({
   addAction: ReactNode;
   addForm: ReactNode;
   defaultError: ReactNode;
+  /** Omit the redundant numeric count next to `ACCOUNTS` when the parent provider section header already shows it. */
+  showCount?: boolean;
 }) {
   const { t } = useTranslation();
   const radioName = `rh-default-account-${provider}`;
@@ -1136,7 +1139,7 @@ function ProviderGroup({
               <span data-label="" className="label-caps text-2xs text-muted">
                 {t("accounts")}
               </span>
-              <span className="font-mono text-2xs tabular-nums text-faint">{accounts.length}</span>
+              {showCount && <span className="font-mono text-2xs tabular-nums text-faint">{accounts.length}</span>}
             </div>
             {addAction}
           </div>
@@ -1297,6 +1300,7 @@ export function AccountsSection({
             onReauth={setReauthFor}
             addAction={addButton}
             addForm={addForm}
+            showCount={!embedded}
             defaultError={
               setDefault.isError ? (
                 <SettingsNote as="p" mono={false} tone="danger" className="mt-2 text-xs">

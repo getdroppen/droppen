@@ -229,7 +229,7 @@ const terminalsRoute = createRoute({
 export interface SettingsSearch {
   /** Which section to open (`plugins`, …). */
   section?: string;
-  /** Agents & accounts: which provider section to jump to (`claude`, `codex`, `acp`). */
+  /** Agents & accounts: which provider section to jump to (`claude`, `codex`, `acp`, `chat`). */
   provider?: string;
   /** Legacy alias for `provider`, kept so old tab deep links still land on the right section. */
   tab?: string;

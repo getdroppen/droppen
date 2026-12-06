@@ -1,19 +1,26 @@
 /*
  * Settings › Agents & accounts: what a new session can run on and under
  * which login, laid out on one sheet with a section per provider — Claude
- * Code, Codex, then the ACP agents, followed by the instant-chat API
- * provider. (The section's id stays `accounts`, so old links still land here.)
+ * Code, Codex (with the shared CLI limit log beneath), ACP agents, and
+ * Instant chat (API provider). (The section's id stays `accounts`, so old
+ * links still land here.)
  *
- * - A sticky directory bar at the top jumps to any provider section and shows
- *   compact attention counts so long pages (especially on phones) stay easy to
- *   navigate.
- * - Each provider section header carries its icon, title, count, and explicit
- *   status signals (red "cannot run", amber "need you") so problems are
- *   visible at a glance without hovering.
- * - Deep links (`?section=accounts&provider=claude|codex|acp`, legacy
- *   `&tab=…`, and `&agent=<id>`) scroll and focus the target section or ACP
- *   agent card (opening its details dialog when `agent` is named).
+ * - A sticky 36px directory bar at the top jumps to any provider section and
+ *   shows compact attention counts so long pages (especially on phones) stay
+ *   easy to navigate. The sheet's scroll container carries `scroll-pt-9` so
+ *   focused controls (Tab / Shift+Tab) and deep-linked headings are never
+ *   hidden behind the sticky bar.
+ * - Each provider section header carries its icon, title, count/subtitle, and
+ *   explicit status signals (red "cannot run", amber "need you") so problems
+ *   are visible at a glance without hovering.
+ * - Deep links (`?section=accounts&provider=claude|codex|acp|chat`, legacy
+ *   `&tab=claude|codex|acp`, and `&agent=<id>`) scroll and focus the target
+ *   section or ACP agent card (opening its details dialog when `agent` is
+ *   named), and re-align if above-fold async data finishes loading on a cold
+ *   start before the user scrolls.
  */
+import { RobotIcon } from "@phosphor-icons/react";
+import { useQuery } from "@tanstack/react-query";
 import { useSearch } from "@tanstack/react-router";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
@@ -28,12 +35,15 @@ import { AccountsSection } from "@/features/settings/accounts-section";
 import { ChatProviderSection } from "@/features/settings/chat-provider-section";
 import { LimitEventsPanel } from "@/features/settings/limit-events-panel";
 import { cn } from "@/lib/cn";
+import { useApi, useMachine } from "@/lib/machines/context";
+import { mq } from "@/lib/machines/query";
 import { AcpTab } from "./acp-tab";
 import {
   accountsSignal,
   acpSignal,
   AGENTS_PROVIDERS,
   agentsSearch,
+  NO_SIGNAL,
   TAB_NAME,
   targetProvider,
   type AgentsProvider,
@@ -41,7 +51,14 @@ import {
 } from "./agents-tabs";
 
 function ProviderIcon({ provider, className }: { provider: AgentsProvider; className?: string }) {
-  return provider === "acp" ? <GlyphIcon glyph={ACP_GLYPH} className={className} /> : <SourceIcon source={provider} className={className} />;
+  if (provider === "chat") return <RobotIcon className={className} />;
+  if (provider === "acp") return <GlyphIcon glyph={ACP_GLYPH} className={className} />;
+  return <SourceIcon source={provider} className={className} />;
+}
+
+function useProviderTitle() {
+  const { t } = useTranslation();
+  return (provider: AgentsProvider) => (provider === "chat" ? t("Instant chat") : TAB_NAME[provider]);
 }
 
 /** Compact square and count for the sticky directory bar; hidden when nothing needs attention. */
@@ -105,11 +122,12 @@ export function AgentsJumpBar({
   signals: Record<AgentsProvider, TabSignal>;
 }) {
   const { t } = useTranslation();
+  const titleOf = useProviderTitle();
   return (
     <nav
       data-provider-nav=""
       aria-label={t("agents & accounts")}
-      className="sticky top-0 z-10 flex h-9 items-stretch gap-5 overflow-x-auto border-b border-border bg-bg px-3"
+      className="sticky top-0 z-10 flex h-9 items-stretch gap-4 overflow-x-auto border-b border-border bg-bg px-3"
     >
       {AGENTS_PROVIDERS.map((provider) => {
         const current = active === provider;
@@ -129,7 +147,7 @@ export function AgentsJumpBar({
             )}
           >
             <ProviderIcon provider={provider} className="size-3.5" />
-            <span>{TAB_NAME[provider]}</span>
+            <span>{titleOf(provider)}</span>
             <SignalCount signal={signals[provider]} />
           </a>
         );
@@ -150,6 +168,7 @@ export function ProviderSectionHeader({
   signal: TabSignal;
   className?: string;
 }) {
+  const titleOf = useProviderTitle();
   return (
     <header
       data-provider-header={provider}
@@ -165,7 +184,7 @@ export function ProviderSectionHeader({
           tabIndex={-1}
           className="text-sm font-semibold leading-5 text-fg outline-offset-2"
         >
-          {TAB_NAME[provider]}
+          {titleOf(provider)}
         </h2>
         {countText && (
           <span data-provider-count="" className="font-mono text-2xs tabular-nums text-faint">
@@ -197,7 +216,7 @@ export function ProviderSection({
       id={`provider-${provider}`}
       data-provider-section={provider}
       aria-labelledby={`provider-heading-${provider}`}
-      className={cn("scroll-mt-9 border-b border-border", className)}
+      className={cn("border-b border-border", className)}
     >
       <ProviderSectionHeader provider={provider} countText={countText} signal={signal} />
       {children}
@@ -218,6 +237,8 @@ function prefersReducedMotion(): boolean {
 
 export function AgentsSection() {
   const { t } = useTranslation();
+  const api = useApi();
+  const machine = useMachine();
   const search = useSearch({ strict: false }) as { provider?: string; tab?: string; agent?: string };
   const navigate = useMachineNavigate();
   const target = targetProvider(search);
@@ -228,16 +249,31 @@ export function AgentsSection() {
   const handledTargetRef = useRef<string | null>(null);
   const scrolledAgentRef = useRef<string | null>(null);
   const returnFocusAgentRef = useRef<string | null>(null);
+  const pendingColdAlignRef = useRef<AgentsProvider | null>(null);
+  const alignedReadyRef = useRef({ accounts: false, settings: false, acp: false });
+  const userScrolledRef = useRef(false);
   const lockUntilRef = useRef(0);
 
-  const { data: accounts } = useAccounts();
+  const accountsQuery = useAccounts();
+  const { data: accounts } = accountsQuery;
+  const settingsQuery = useQuery({
+    queryKey: mq(machine, "settings"),
+    queryFn: async () => (await api.GET("/api/settings")).data,
+    staleTime: 5 * 60_000,
+  });
   const { data: quota } = useQuota();
-  const { data: acp } = useAcpAgents();
+  const acpQuery = useAcpAgents();
+  const { data: acp } = acpQuery;
   const signals: Record<AgentsProvider, TabSignal> = {
     claude: accountsSignal(accounts, quota, "claude"),
     codex: accountsSignal(accounts, quota, "codex"),
     acp: acpSignal(acp?.agents),
+    chat: NO_SIGNAL,
   };
+
+  const accountsReady = Boolean(accounts);
+  const settingsReady = Boolean(settingsQuery.data);
+  const acpReady = Boolean(acp);
 
   const scrollToProvider = useCallback((provider: AgentsProvider, { smooth, focusHeading }: { smooth: boolean; focusHeading: boolean }) => {
     const section = document.getElementById(`provider-${provider}`);
@@ -253,15 +289,54 @@ export function AgentsSection() {
   useEffect(() => {
     if (!target) {
       handledTargetRef.current = null;
+      pendingColdAlignRef.current = null;
       return;
     }
     const key = `${target}:${openAgent ?? ""}`;
     if (handledTargetRef.current === key) return;
     handledTargetRef.current = key;
     setActive(target);
+    userScrolledRef.current = false;
     lockUntilRef.current = Date.now() + 1000;
     scrollToProvider(target, { smooth: false, focusHeading: !(target === "acp" && openAgent) });
-  }, [target, openAgent, scrollToProvider]);
+
+    // On a cold start, queries above the target section (accounts, settings,
+    // and for Instant chat also ACP) may still be in flight and shift the
+    // target down once they paint. Re-align once those queries resolve unless
+    // the person starts scrolling manually.
+    const aboveStillLoading =
+      target !== "claude" &&
+      (accountsQuery.isPending || settingsQuery.isPending || (target === "chat" && acpQuery.isPending));
+    pendingColdAlignRef.current = aboveStillLoading ? target : null;
+    alignedReadyRef.current = { accounts: accountsReady, settings: settingsReady, acp: acpReady };
+  }, [target, openAgent, scrollToProvider, accountsQuery.isPending, settingsQuery.isPending, acpQuery.isPending, accountsReady, settingsReady, acpReady]);
+
+  // Re-align a cold-started deep link when above-fold async data finishes loading.
+  useEffect(() => {
+    const pending = pendingColdAlignRef.current;
+    if (!pending || userScrolledRef.current) return;
+    const prev = alignedReadyRef.current;
+    const changed =
+      (accountsReady && !prev.accounts) ||
+      (settingsReady && !prev.settings) ||
+      (pending === "chat" && acpReady && !prev.acp);
+    if (changed) {
+      alignedReadyRef.current = { accounts: accountsReady, settings: settingsReady, acp: acpReady };
+      lockUntilRef.current = Date.now() + 600;
+      if (pending === "acp" && openAgent) {
+        const card = findAcpCard(openAgent);
+        if (card) card.scrollIntoView?.({ block: "center" });
+        else scrollToProvider("acp", { smooth: false, focusHeading: false });
+      } else {
+        scrollToProvider(pending, { smooth: false, focusHeading: false });
+      }
+    }
+    const aboveSettled =
+      !accountsQuery.isPending && !settingsQuery.isPending && (pending !== "chat" || !acpQuery.isPending);
+    if (aboveSettled) {
+      pendingColdAlignRef.current = null;
+    }
+  }, [accountsReady, settingsReady, acpReady, accountsQuery.isPending, settingsQuery.isPending, acpQuery.isPending, openAgent, scrollToProvider]);
 
   // When an address names an ACP agent (`&agent=<id>`), scroll its card into
   // view once loaded; if the agent is missing, focus the ACP section heading.
@@ -290,7 +365,8 @@ export function AgentsSection() {
     findAcpCard(closing)?.querySelector<HTMLElement>("button")?.focus?.({ preventScroll: true });
   }, [openAgent]);
 
-  // Track which provider section is currently in view while scrolling the sheet.
+  // Track which provider section is currently in view while scrolling the sheet,
+  // and cancel cold-start re-alignment as soon as the person scrolls manually.
   useEffect(() => {
     const scrollRoot = containerRef.current?.closest("[data-sheet]")?.parentElement;
     if (!scrollRoot) return;
@@ -315,15 +391,24 @@ export function AgentsSection() {
     const onScroll = () => {
       if (!frame) frame = requestAnimationFrame(syncActive);
     };
+    const onUserScrollIntent = () => {
+      userScrolledRef.current = true;
+      pendingColdAlignRef.current = null;
+    };
     scrollRoot.addEventListener("scroll", onScroll, { passive: true });
+    scrollRoot.addEventListener("wheel", onUserScrollIntent, { passive: true });
+    scrollRoot.addEventListener("touchstart", onUserScrollIntent, { passive: true });
     return () => {
       scrollRoot.removeEventListener("scroll", onScroll);
+      scrollRoot.removeEventListener("wheel", onUserScrollIntent);
+      scrollRoot.removeEventListener("touchstart", onUserScrollIntent);
       if (frame) cancelAnimationFrame(frame);
     };
   }, []);
 
   const onJump = (next: AgentsProvider) => {
     setActive(next);
+    pendingColdAlignRef.current = null;
     lockUntilRef.current = Date.now() + 1000;
     handledTargetRef.current = `${next}:`;
     scrollToProvider(next, { smooth: true, focusHeading: true });
@@ -332,6 +417,7 @@ export function AgentsSection() {
 
   const onOpenAgent = (agent: string | null) => {
     returnFocusAgentRef.current = !agent ? openAgent : null;
+    pendingColdAlignRef.current = null;
     setActive("acp");
     handledTargetRef.current = `acp:${agent ?? ""}`;
     scrolledAgentRef.current = agent;
@@ -354,7 +440,7 @@ export function AgentsSection() {
         : t("{{n}} agents", { n: acp.agents.length });
 
   return (
-    <Sheet>
+    <Sheet scrollClassName="scroll-pt-9">
       <div ref={containerRef}>
         <AgentsJumpBar active={active} onJump={onJump} signals={signals} />
         <ProviderSection provider="claude" countText={countAccounts("claude")} signal={signals.claude}>
@@ -378,13 +464,16 @@ export function AgentsSection() {
         {accounts && (
           <LimitEventsPanel
             accounts={accounts.accounts}
-            className="mt-0 border-t-0 border-b border-border px-3 py-2.5"
+            scope={t("Claude Code & Codex")}
+            className="mt-0 border-t-0 border-b border-border px-3 py-3"
           />
         )}
-        <ProviderSection provider="acp" countText={acpCountText} signal={signals.acp} className="border-b-0">
+        <ProviderSection provider="acp" countText={acpCountText} signal={signals.acp}>
           <AcpTab openAgent={openAgent} onOpenAgent={onOpenAgent} embedded />
         </ProviderSection>
-        <ChatProviderSection />
+        <ProviderSection provider="chat" countText={t("API provider")} signal={signals.chat} className="border-b-0">
+          <ChatProviderSection embedded />
+        </ProviderSection>
       </div>
     </Sheet>
   );

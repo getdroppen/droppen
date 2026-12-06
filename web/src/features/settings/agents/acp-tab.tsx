@@ -106,7 +106,7 @@ export function AcpAgentCard({ agent, status, actions }: { agent: AcpAgentInfo; 
   ];
   const checkedAt = "check" in status ? status.check.checkedAt : null;
   return (
-    <li data-acp-card={agent.id} className="group/card scroll-mt-12 flex min-w-0 flex-col gap-3 border border-border p-3 hover:border-border-strong">
+    <li data-acp-card={agent.id} className="group/card scroll-mt-3 flex min-w-0 flex-col gap-3 border border-border p-3 hover:border-border-strong">
       <div className="flex min-w-0 items-start gap-2">
         <GlyphIcon glyph={glyph} className="mt-0.5 size-4 text-muted" />
         <div className="min-w-0 flex-1">

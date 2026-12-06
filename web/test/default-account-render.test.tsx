@@ -173,7 +173,17 @@ test("with no account to fall back on, an instant chat says the local login is s
   await until("the warning", () => !!notice());
   assert.match(notice()!.textContent, /claude login on this device is signed out: run `claude` in a terminal on this device, then `\/login`/);
   assert.match(notice()!.textContent, /or add an account · Settings/);
+  const settingsLink = first((n) => n.nodeName === "A" && /Settings/.test(n.textContent));
+  assert.equal(settingsLink?.getAttribute("href"), "/settings?section=accounts&provider=claude");
   assert.equal(accountChip(), undefined, "no picker with nothing to pick");
+
+  // Switching to the unconfigured API instant-chat tab links directly to the Instant chat section.
+  const apiTab = first((n) => n.nodeName === "BUTTON" && n.getAttribute("role") === "tab" && n.textContent.trim() === "api");
+  assert.ok(apiTab, "api backend tab exists");
+  propsOf(apiTab).onClick?.({});
+  await until("unconfigured api provider link", () => !!first((n) => n.nodeName === "A" && /set base URL and key in settings/.test(n.textContent)));
+  const apiLink = first((n) => n.nodeName === "A" && /set base URL and key in settings/.test(n.textContent));
+  assert.equal(apiLink?.getAttribute("href"), "/settings?section=accounts&provider=chat");
 });
 
 test("a local login nobody knows anything about stays the chat's default, as before", async (t) => {
