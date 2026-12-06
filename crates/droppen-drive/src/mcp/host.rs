@@ -7,9 +7,11 @@
 //! environment, so the credentials in it stay in this server's process tree:
 //! never in the agent's environment, its `session/new`, or a command line.
 //! They are in the process's own environment, though, which anything running
-//! as the same OS user can read (`/proc/<pid>/environ`, `ps eww`), an agent
-//! with a terminal among them; only an agent with the file tools alone is kept
-//! from it (the file guard refuses `/proc`).
+//! as the same OS user can read (`/proc/<pid>/environ`, `ps eww`). The file
+//! guard refuses `/proc` to the files an agent asks for through ACP
+//! (`fs/read_text_file`) and nothing more: an agent with file or shell tools
+//! of its own runs with the access of the user it runs as, outside that
+//! guard, and reads them like any local command's.
 //!
 //! # Lifecycle
 //!
