@@ -71,6 +71,7 @@ import type { CloudHostSpec, CloudScenarioPreset } from "./datasets/cloud-rich";
 import { createClock } from "./datasets/common";
 import { createAccounts, createQuota, createSettings } from "./datasets/settings";
 import {
+  chainActiveCounts,
   createMockHub,
   type MockHubHandle,
   type MockHubState,
@@ -266,13 +267,17 @@ function effectiveHubPlan(preset: CloudScenarioPreset): {
 function buildPlanView(
   preset: CloudScenarioPreset,
   nowMs: number,
-  chainEntryCount: number,
+  chainHex: readonly string[],
 ): hubComponents["schemas"]["PlanView"] {
   const { baseId, gracePlan, values } = effectiveHubPlan(preset);
-  const hostCount = preset.hosts.length;
-  const activeBrowsers =
-    1 + preset.browsers.filter((b) => !b.removed && !b.unjoined && !b.pendingRecovery).length;
-  const activeDevices = activeBrowsers + hostCount;
+  const counts = chainActiveCounts(chainHex);
+  const hostCount = counts ? counts.hosts : preset.hosts.length;
+  const activeDevices = counts
+    ? counts.devices
+    : 1 +
+      preset.browsers.filter((b) => !b.removed && !b.unjoined && !b.pendingRecovery).length +
+      hostCount;
+  const chainEntryCount = chainHex.length;
   const copyBytes = preset.hosts.reduce((sum, h) => sum + (h.copyBytes ?? 4_000_000), 0);
   const graceMs = preset.downgradeGraceDays ? preset.downgradeGraceDays * 86_400_000 : null;
   const periodStart = nowMs - 14 * 86_400_000;
@@ -280,7 +285,8 @@ function buildPlanView(
   const isProOrGrace = baseId === "pro" || gracePlan === "pro";
   return {
     id: baseId,
-    source: baseId === "pro" ? "stripe" : "default",
+    // Real hub (`rh-hub/src/plans.rs`): `admin` | `invite` | `default` (`stripe` is not written by hub).
+    source: baseId === "pro" ? "admin" : "default",
     status: "active",
     period_start_ms: periodStart,
     period_end_ms: periodEnd,
@@ -837,6 +843,10 @@ export async function createMockCloud(
 
   const meMachines: hubComponents["schemas"]["MeMachine"][] = preset.hosts.map((host) => {
     const mat = hostMaterials.get(host.id)!;
+    const via =
+      host.presence === "online" && host.relay && host.relaysSupported !== false
+        ? [{ relay: host.relay.id, rtt_ms: host.relay.rttMs }]
+        : [];
     return {
       id: host.id,
       in_chain: true,
@@ -851,10 +861,7 @@ export async function createMockCloud(
         state: host.presence,
         since_ms: nowMs - host.lastSeenAgoMs,
         relays: host.relaysSupported !== false,
-        via:
-          host.presence === "online" && host.relay && host.relaysSupported !== false
-            ? [{ relay: host.relay.id, rtt_ms: host.relay.rttMs }]
-            : [],
+        ...(via.length > 0 ? { via } : {}),
       },
       copy: {
         bytes: host.copyBytes ?? 4_000_000,
@@ -864,6 +871,7 @@ export async function createMockCloud(
     };
   });
 
+  const chainHex = entries.map((e) => hex(encodeEntry(e)));
   const mainHost = preset.hosts.find((h) => h.main) ?? preset.hosts[0] ?? null;
   const waitingHosts = preset.hosts.filter((h) => h.readsV3 === false).map((h) => h.id);
   const chainV3InUse = !useV2Chain;
@@ -887,14 +895,14 @@ export async function createMockCloud(
     },
     devices: meDevices,
     machines: meMachines,
-    chain: entries.map((e) => hex(encodeEntry(e))),
+    chain: chainHex,
     chainV3: {
       in_use: chainV3InUse,
       mode: chainV3Mode,
       waiting: waitingHosts,
       writable: chainV3Writable,
     },
-    plan: buildPlanView(preset, nowMs, entries.length),
+    plan: buildPlanView(preset, nowMs, chainHex),
     relayPrefs: { standby: preset.planId === "pro" },
     relays: buildRelays(preset, nowMs),
     rotations: {

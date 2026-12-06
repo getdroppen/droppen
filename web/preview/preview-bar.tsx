@@ -29,7 +29,7 @@ const PAIRING_ERRORS: readonly { id: MockPairingErrorPreset; label: string }[] =
   { id: "tooMany", label: "429 too_many_pairings" },
   { id: "windowClosed", label: "403 pairing_window_closed" },
   { id: "expired", label: "404 pairing expired" },
-  { id: "full", label: "429 pairing_full" },
+  { id: "full", label: "429 pairing_full (requires peer POST)" },
   { id: "rate", label: "429 rate limited" },
   { id: "offline", label: "Network error (offline)" },
   { id: "unavailable", label: "503 hub unavailable" },

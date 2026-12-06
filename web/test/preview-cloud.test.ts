@@ -73,9 +73,10 @@ test("MockCloud builds all 8 cloud scenarios with real CloudAccount, HubShell, p
         assert.equal(meRes.status, 200);
         const meJson = (await meRes.json()) as {
           chain_v3: { mode: string; in_use: boolean; waiting: string[]; writable: boolean };
-          machines: Array<{ id: string; presence: { state: string } }>;
+          machines: Array<{ id: string; presence: { state: string; via?: unknown[] } }>;
           plan: {
             id: string;
+            source: string;
             status: string;
             grace_plan: string | null;
             entitlements: Record<string, number | null>;
@@ -83,6 +84,8 @@ test("MockCloud builds all 8 cloud scenarios with real CloudAccount, HubShell, p
           };
         };
         assert.equal(meJson.plan.id, "pro");
+        assert.equal(meJson.plan.source, "admin", "hub never writes source='stripe'; pro uses 'admin'");
+        assert.notEqual(meJson.plan.source, "stripe");
         assert.equal(meJson.plan.status, "active");
         assert.equal(meJson.plan.grace_plan, null);
         assert.equal(meJson.plan.entitlements["storage.retention_days"], PLAN_TABLE.pro.retentionDays);
@@ -101,8 +104,12 @@ test("MockCloud builds all 8 cloud scenarios with real CloudAccount, HubShell, p
           meJson.chain_v3.writable,
           meJson.chain_v3.mode === "write" && (meJson.chain_v3.in_use || meJson.chain_v3.waiting.length === 0),
         );
-        assert.equal(meJson.machines.find((m) => m.id === CLOUD_STUDIO_HOST_ID)?.presence.state, "online");
-        assert.equal(meJson.machines.find((m) => m.id === CLOUD_MINI_HOST_ID)?.presence.state, "offline");
+        const studioMe = meJson.machines.find((m) => m.id === CLOUD_STUDIO_HOST_ID);
+        const miniMe = meJson.machines.find((m) => m.id === CLOUD_MINI_HOST_ID);
+        assert.equal(studioMe?.presence.state, "online");
+        assert.ok(Array.isArray(studioMe?.presence.via) && studioMe.presence.via.length > 0);
+        assert.equal(miniMe?.presence.state, "offline");
+        assert.equal("via" in (miniMe?.presence ?? {}), false, "offline presence must omit empty via");
 
         const passkeysRes = await cloud.hub.fetch(`${PREVIEW_HUB_HTTP_ORIGIN}/v1/passkeys`);
         assert.equal(passkeysRes.status, 200);
@@ -135,12 +142,14 @@ test("MockCloud builds all 8 cloud scenarios with real CloudAccount, HubShell, p
         const meJson = (await meRes.json()) as {
           plan: {
             id: string;
+            source: string;
             status: string;
             entitlements: Record<string, number | null>;
             usage: { devices: number; hosts: number };
           };
         };
         assert.equal(meJson.plan.id, "free");
+        assert.equal(meJson.plan.source, "default");
         assert.equal(meJson.plan.status, "active");
         assert.equal(meJson.plan.entitlements["storage.retention_days"], PLAN_TABLE.free.retentionDays);
         assert.equal(meJson.plan.entitlements["storage.bytes"], PLAN_TABLE.free.storageBytes);
@@ -202,21 +211,28 @@ test("MockCloud builds all 8 cloud scenarios with real CloudAccount, HubShell, p
           email: { verified: boolean };
           plan: {
             id: string;
+            source: string;
             status: string;
             grace_plan?: string | null;
             grace_until_ms?: number | null;
             entitlements: Record<string, number | null>;
+            usage: { devices: number; hosts: number; machines: number };
           };
           sign_in_changes: unknown[];
           devices: Array<{ id: string; in_chain: boolean }>;
         };
         assert.equal(meJson.email.verified, false);
         assert.equal(meJson.plan.id, "free");
+        assert.equal(meJson.plan.source, "default");
         assert.equal(meJson.plan.status, "active");
         assert.equal(meJson.plan.grace_plan, "pro");
         assert.ok((meJson.plan.grace_until_ms ?? 0) > Date.now());
         assert.equal(meJson.plan.entitlements["storage.retention_days"], PLAN_TABLE.pro.retentionDays);
         assert.equal(meJson.plan.entitlements["storage.bytes"], PLAN_TABLE.pro.storageBytes);
+        // L-r2-1: hub counts only Active chain members (3 active browsers + 2 active hosts = 5; pending recovery excluded).
+        assert.equal(meJson.plan.usage.devices, 5, "pending recovery device must not count toward usage.devices");
+        assert.equal(meJson.plan.usage.hosts, 2);
+        assert.equal(meJson.plan.usage.machines, 2);
         assert.equal(meJson.sign_in_changes.length, 2);
         assert.equal(meJson.devices.find((d) => d.id === "d-unjoined-edge")?.in_chain, false);
       } finally {
@@ -352,12 +368,17 @@ test("MockCloud builds all 8 cloud scenarios with real CloudAccount, HubShell, p
 });
 
 test("contract (M3 + L3): real HubLink stays open >=90s via binary PING/PONG under fake timers and receives complete WS frames", async (t) => {
-  // Build a real preset state then dispose its HubShell before enabling fake timers so no real timers leak.
-  const seedCloud = await createMockCloud(createCloudEmptyDevicesPreset(), makeClient());
+  // Build real preset states (online/offline hosts for `via` omission + empty devices for `main_device: null`)
+  // then dispose their HubShells before enabling fake timers so no real timers leak.
+  const seedCloud = await createMockCloud(createCloudDevicesPreset(), makeClient());
   const hubState = seedCloud.hub.state;
   const accountId = seedCloud.account.account;
   const deviceId = seedCloud.account.deviceId;
   seedCloud.dispose();
+
+  const emptySeed = await createMockCloud(createCloudEmptyDevicesPreset(), makeClient());
+  const emptyHubState = emptySeed.hub.state;
+  emptySeed.dispose();
 
   const hub = createMockHub(hubState);
   const keys = await generateDeviceKeys();
@@ -451,15 +472,43 @@ test("contract (M3 + L3): real HubLink stays open >=90s via binary PING/PONG und
   assert.deepEqual(welcome?.features, ["rotate/1"]);
 
   const planMsg = receivedText.find((m) => m.t === "plan");
-  assert.equal(planMsg?.plan, "free");
-  assert.equal(planMsg?.retention_days, PLAN_TABLE.free.retentionDays);
-  assert.equal(planMsg?.storage_bytes, PLAN_TABLE.free.storageBytes);
+  assert.equal(planMsg?.plan, "pro");
+  assert.equal(planMsg?.retention_days, PLAN_TABLE.pro.retentionDays);
+  assert.equal(planMsg?.storage_bytes, PLAN_TABLE.pro.storageBytes);
   assert.ok(planMsg?.detail && typeof planMsg.detail === "object");
 
+  const presenceMsg = receivedText.find((m) => m.t === "presence") as
+    | { machines?: Array<{ id: string; state: string; via?: unknown[] }> }
+    | undefined;
+  assert.ok(presenceMsg?.machines && presenceMsg.machines.length === 3);
+  const onlinePresence = presenceMsg.machines.find((m) => m.id === CLOUD_STUDIO_HOST_ID);
+  const offlinePresence = presenceMsg.machines.find((m) => m.id === CLOUD_MINI_HOST_ID);
+  assert.equal(onlinePresence?.state, "online");
+  assert.ok(Array.isArray(onlinePresence?.via) && onlinePresence.via.length > 0);
+  assert.equal(offlinePresence?.state, "offline");
+  assert.equal("via" in (offlinePresence ?? {}), false, "WS presence frame must omit empty via (control.rs skip_serializing_if)");
+
   const mainDev = receivedText.find((m) => m.t === "main_device");
-  assert.ok(mainDev, "main_device must always be sent (even when machine is null)");
-  assert.equal(mainDev.machine, null);
-  assert.equal(mainDev.set_ms, null);
+  assert.ok(mainDev, "main_device must always be sent");
+  assert.equal(mainDev.machine, CLOUD_STUDIO_HOST_ID);
+  assert.equal(typeof mainDev.set_ms, "number");
+
+  // Also confirm main_device is still emitted with explicit null when no main host exists
+  const emptyHub = createMockHub(emptyHubState);
+  const emptyText: Array<Record<string, unknown>> = [];
+  const emptySock = emptyHub.makeSocket(`${PREVIEW_HUB_ORIGIN}/v1/client`);
+  emptySock.onmessage = (ev) => {
+    if (typeof ev.data === "string") emptyText.push(JSON.parse(ev.data) as Record<string, unknown>);
+  };
+  await new Promise((r) => queueMicrotask(() => r(undefined)));
+  emptySock.send(JSON.stringify({ t: "login", id: "d-browser-mac" }));
+  await new Promise((r) => queueMicrotask(() => r(undefined)));
+  const emptyMainDev = emptyText.find((m) => m.t === "main_device");
+  assert.ok(emptyMainDev, "main_device must be sent even when machine is null");
+  assert.equal(emptyMainDev.machine, null);
+  assert.equal(emptyMainDev.set_ms, null);
+  emptySock.close();
+  emptyHub.dispose();
 
   // L3: binary `sub` yields `stream_synced` with `stream` and `next_seq`
   const fakeStream = new Uint8Array(32).fill(0xab);

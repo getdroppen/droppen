@@ -34,10 +34,27 @@ test("installNetworkGuard fails closed on fetch, WebSocket, EventSource, XMLHttp
   class FakeNativeXhr {
     onerror: ((ev: unknown) => void) | null = null;
     onloadend: ((ev: unknown) => void) | null = null;
+    opened = false;
     openedUrl = "";
+    headers: Array<[string, string]> = [];
     open(method: string, url: string | URL): void {
+      this.opened = true;
       this.openedUrl = `${method} ${String(url)}`;
       nativeCalls.push(`XHR.open:${this.openedUrl}`);
+    }
+    setRequestHeader(name: string, value: string): void {
+      if (!this.opened) {
+        throw new Error("InvalidStateError: XMLHttpRequest state must be OPENED");
+      }
+      this.headers.push([name, value]);
+      nativeCalls.push(`XHR.setRequestHeader:${name}=${value}`);
+    }
+    overrideMimeType(mime: string): void {
+      nativeCalls.push(`XHR.overrideMimeType:${mime}`);
+    }
+    abort(): void {
+      this.opened = false;
+      nativeCalls.push("XHR.abort");
     }
     send(): void {
       nativeCalls.push(`XHR.send:${this.openedUrl}`);
@@ -123,7 +140,7 @@ test("installNetworkGuard fails closed on fetch, WebSocket, EventSource, XMLHttp
   await new Promise((r) => queueMicrotask(() => r(undefined)));
   assert.equal(esErrored, true);
 
-  // 4. External XMLHttpRequest -> blocked on open/send, never hits native
+  // 4. External XMLHttpRequest -> blocked on open/send, setRequestHeader must not throw, never hits native
   const xhr = new FakeNativeXhr();
   let xhrErrored = false;
   let xhrEnded = false;
@@ -134,10 +151,23 @@ test("installNetworkGuard fails closed on fetch, WebSocket, EventSource, XMLHttp
     xhrEnded = true;
   };
   xhr.open("POST", "https://telemetry.external.invalid/collect");
+  assert.doesNotThrow(() => {
+    xhr.setRequestHeader("Content-Type", "application/json");
+    xhr.overrideMimeType("application/json");
+  }, "setRequestHeader/overrideMimeType after a blocked XHR.open must not throw");
   xhr.send();
   await new Promise((r) => queueMicrotask(() => r(undefined)));
   assert.equal(xhrErrored, true);
   assert.equal(xhrEnded, true);
+  assert.deepEqual(xhr.headers, []);
+
+  // Aborting a blocked XHR also stays silent and clears blocked state without native calls
+  const abortedXhr = new FakeNativeXhr();
+  abortedXhr.open("GET", "https://telemetry.external.invalid/abort-me");
+  assert.doesNotThrow(() => {
+    abortedXhr.setRequestHeader("X-Test", "1");
+    abortedXhr.abort();
+  });
 
   // 5. External navigator.sendBeacon -> returns false, never hits native
   const beaconOk = fakeTarget.navigator!.sendBeacon!("https://analytics.external.invalid/ping", "x");
@@ -157,8 +187,25 @@ test("installNetworkGuard fails closed on fetch, WebSocket, EventSource, XMLHttp
   );
   assert.equal(consoleErrors.length, 5, "every blocked channel must emit console.error");
 
-  // Dispose restores all native globals
+  // Allowed same-origin non-/api XHR forwards open + setRequestHeader + send cleanly to native
+  const sameOriginXhr = new FakeNativeXhr();
+  sameOriginXhr.open("GET", "http://127.0.0.1:5181/assets/app.js");
+  sameOriginXhr.setRequestHeader("Accept", "application/javascript");
+  sameOriginXhr.send();
+  assert.deepEqual(nativeCalls, [
+    "XHR.open:GET http://127.0.0.1:5181/assets/app.js",
+    "XHR.setRequestHeader:Accept=application/javascript",
+    "XHR.send:GET http://127.0.0.1:5181/assets/app.js",
+  ]);
+
+  // Dispose restores all native globals & XHR prototype methods
+  const prevOpen = FakeNativeXhr.prototype.open;
+  const prevSetRequestHeader = FakeNativeXhr.prototype.setRequestHeader;
   guard.dispose();
   assert.equal(fakeTarget.WebSocket, FakeNativeWebSocket);
   assert.equal(fakeTarget.EventSource, FakeNativeEventSource);
+  assert.notEqual(FakeNativeXhr.prototype.open, prevOpen);
+  assert.notEqual(FakeNativeXhr.prototype.setRequestHeader, prevSetRequestHeader);
+  // Restored native setRequestHeader enforces InvalidStateError again
+  assert.throws(() => new FakeNativeXhr().setRequestHeader("X-After-Dispose", "1"), /InvalidStateError/);
 });

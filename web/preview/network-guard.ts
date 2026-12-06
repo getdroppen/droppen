@@ -46,6 +46,9 @@ type SendBeaconFn = (url: string | URL, data?: BodyInit | null) => boolean;
 interface XhrLike {
   open(method: string, url: string | URL, async?: boolean, username?: string | null, password?: string | null): void;
   send(body?: Document | XMLHttpRequestBodyInit | null): void;
+  setRequestHeader?: (name: string, value: string) => void;
+  overrideMimeType?: (mime: string) => void;
+  abort?: () => void;
   dispatchEvent?: (event: Event) => boolean;
 }
 
@@ -319,6 +322,9 @@ export function installNetworkGuard(
     const proto = target.XMLHttpRequest.prototype;
     const nativeOpen = proto.open;
     const nativeSend = proto.send;
+    const nativeSetRequestHeader = proto.setRequestHeader;
+    const nativeOverrideMimeType = proto.overrideMimeType;
+    const nativeAbort = proto.abort;
     const blockedRequests = new WeakMap<XhrLike, { detail: string; message: string }>();
 
     proto.open = function open(
@@ -340,6 +346,30 @@ export function installNetworkGuard(
       blockedRequests.delete(this);
       nativeOpen.call(this, method, rawUrl, async, username ?? null, password ?? null);
     };
+
+    if (typeof nativeSetRequestHeader === "function") {
+      proto.setRequestHeader = function setRequestHeader(name: string, value: string): void {
+        if (blockedRequests.has(this)) return;
+        nativeSetRequestHeader.call(this, name, value);
+      };
+    }
+
+    if (typeof nativeOverrideMimeType === "function") {
+      proto.overrideMimeType = function overrideMimeType(mime: string): void {
+        if (blockedRequests.has(this)) return;
+        nativeOverrideMimeType.call(this, mime);
+      };
+    }
+
+    if (typeof nativeAbort === "function") {
+      proto.abort = function abort(): void {
+        if (blockedRequests.has(this)) {
+          blockedRequests.delete(this);
+          return;
+        }
+        nativeAbort.call(this);
+      };
+    }
 
     proto.send = function send(body?: Document | XMLHttpRequestBodyInit | null): void {
       const blocked = blockedRequests.get(this);
@@ -372,6 +402,9 @@ export function installNetworkGuard(
     cleanups.push(() => {
       proto.open = nativeOpen;
       proto.send = nativeSend;
+      if (nativeSetRequestHeader) proto.setRequestHeader = nativeSetRequestHeader;
+      if (nativeOverrideMimeType) proto.overrideMimeType = nativeOverrideMimeType;
+      if (nativeAbort) proto.abort = nativeAbort;
     });
   }
 

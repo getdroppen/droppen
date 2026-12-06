@@ -1,14 +1,22 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { QueryClient } from "@tanstack/react-query";
 import { createClock, FIXED_NOW_MS } from "../fixtures/datasets/common.js";
+import { createMockCloud } from "../fixtures/mock-cloud.js";
 import { createDesktopUpdateStatus, installMockDesktopBridge } from "../fixtures/mock-desktop.js";
-import { createMockServer } from "../fixtures/mock-transport.js";
+import { PREVIEW_HUB_HTTP_ORIGIN, PREVIEW_HUB_ORIGIN } from "../fixtures/mock-hub.js";
+import { createMockServer, type MockDiagnostic } from "../fixtures/mock-transport.js";
 import {
   DEFAULT_SCENARIO_ID,
   getScenario,
   isScenarioId,
   PREVIEW_SCENARIOS,
 } from "../fixtures/scenarios/index.js";
+import {
+  type BlockedNetworkEvent,
+  installNetworkGuard,
+  type NetworkGuardTarget,
+} from "../preview/network-guard.js";
 import { isPreviewToggleShortcut } from "../preview/preview-bar.js";
 import { installPreviewStorage, PreviewStorageIsolationError } from "../preview/storage-isolation.js";
 import {
@@ -341,4 +349,181 @@ test("Alt+P shortcut matches physical KeyP across layouts including macOS Option
     isPreviewToggleShortcut({ altKey: true, ctrlKey: false, metaKey: false, code: "KeyO" }),
     false,
   );
+});
+
+test("every registered scenario (local and cloud) loads cleanly with zero diagnostics (L-r2-2)", async (t) => {
+  const clock = createClock(FIXED_NOW_MS);
+  const consoleErrors: string[] = [];
+  const origConsoleError = console.error;
+  console.error = (...args: unknown[]) => {
+    const line = args.map(String).join(" ");
+    // Node 26 emits a one-time ExperimentalWarning on stderr when probing globalThis.localStorage.
+    if (line.includes("ExperimentalWarning:")) return;
+    consoleErrors.push(line);
+  };
+  t.after(() => {
+    console.error = origConsoleError;
+  });
+
+  const localScenarios = PREVIEW_SCENARIOS.filter((s) => !s.cloud);
+  const cloudScenarios = PREVIEW_SCENARIOS.filter((s) => s.cloud);
+  assert.equal(localScenarios.length, 21);
+  assert.equal(cloudScenarios.length, 8);
+  assert.equal(localScenarios.length + cloudScenarios.length, PREVIEW_SCENARIOS.length);
+
+  for (const scenario of PREVIEW_SCENARIOS) {
+    const blocked: BlockedNetworkEvent[] = [];
+    const serverDiagnostics: MockDiagnostic[] = [];
+    const errorsBefore = consoleErrors.length;
+
+    let activeLocal: ReturnType<typeof createMockServer> | null = null;
+    let activeCloud: Awaited<ReturnType<typeof createMockCloud>> | null = null;
+
+    class UnusedNativeWs {
+      constructor(url: string | URL) {
+        throw new Error(`unexpected native WebSocket for ${scenario.id}: ${String(url)}`);
+      }
+    }
+    const target: NetworkGuardTarget = {
+      fetch: async (input) => {
+        throw new Error(`unexpected native fetch for ${scenario.id}: ${String(input)}`);
+      },
+      WebSocket: UnusedNativeWs,
+    };
+
+    const guard = installNetworkGuard(target, {
+      baseOrigin: "http://127.0.0.1:5181",
+      syntheticHubHttpOrigin: PREVIEW_HUB_HTTP_ORIGIN,
+      syntheticHubWsOrigin: PREVIEW_HUB_ORIGIN,
+      isSyntheticRelayHost: (host) => host.endsWith(".relay.example.test"),
+      handleLocalFetch: (req) => (activeLocal ? activeLocal.transport.fetch(req) : null),
+      handleSyntheticHubFetch: (_url, req) =>
+        activeCloud
+          ? (async () => {
+              const body =
+                req.method !== "GET" && req.method !== "HEAD" ? await req.clone().text() : undefined;
+              return activeCloud!.hub.fetch(req.url, {
+                method: req.method,
+                headers: req.headers,
+                ...(body !== undefined ? { body } : {}),
+              });
+            })()
+          : null,
+      handleSyntheticRelayFetch: (url, req) => {
+        if (!activeCloud || url.pathname !== "/v1/ping" || req.method.toUpperCase() !== "GET") {
+          return null;
+        }
+        return activeCloud.isHubOnline()
+          ? Promise.resolve(new Response("ok", { status: 200 }))
+          : Promise.reject(new TypeError("Failed to fetch: preview relay is offline"));
+      },
+      openLocalSocket: (pathname, url) =>
+        activeLocal ? activeLocal.transport.openSocket(`${pathname}${url.search}`) : null,
+      openSyntheticHubSocket: (url) => (activeCloud ? activeCloud.hub.makeSocket(url) : null),
+      onBlocked: (evt) => blocked.push(evt),
+    });
+
+    try {
+      if (scenario.cloud && scenario.createCloudPreset) {
+        const queryClient = new QueryClient({
+          defaultOptions: { queries: { retry: false } },
+        });
+        activeCloud = await createMockCloud(scenario.createCloudPreset(), queryClient);
+        if (activeCloud.isHubOnline()) {
+          const meRes = await target.fetch!(`${PREVIEW_HUB_HTTP_ORIGIN}/v1/me`);
+          assert.equal(meRes.status, 200, `${scenario.id}: /v1/me failed`);
+          const relaysRes = await target.fetch!(`${PREVIEW_HUB_HTTP_ORIGIN}/v1/relays`);
+          assert.equal(relaysRes.status, 200, `${scenario.id}: /v1/relays failed`);
+          const latestRes = await target.fetch!(`${PREVIEW_HUB_HTTP_ORIGIN}/v1/releases/latest`);
+          assert.equal(latestRes.status, 200, `${scenario.id}: /v1/releases/latest failed`);
+          const relayPing = await target.fetch!("https://nrt-1.relay.example.test/v1/ping");
+          assert.equal(relayPing.status, 200, `${scenario.id}: relay /v1/ping failed`);
+          const sock = new target.WebSocket!(`${PREVIEW_HUB_ORIGIN}/v1/client`) as {
+            close: () => void;
+          };
+          await new Promise((r) => queueMicrotask(() => r(undefined)));
+          sock.close();
+        } else {
+          assert.ok(activeCloud.shell, `${scenario.id}: offline cloud scenario must still hydrate HubShell`);
+        }
+        await new Promise((r) => queueMicrotask(() => r(undefined)));
+      } else {
+        activeLocal = createMockServer(scenario.createState(clock), { replyDelayMs: 0 });
+        activeLocal.onDiagnostics(() => {
+          serverDiagnostics.length = 0;
+          serverDiagnostics.push(...activeLocal!.diagnostics());
+        });
+
+        for (const path of [
+          "/api/auth/status",
+          "/api/settings",
+          "/api/prefs",
+          "/api/sessions",
+          "/api/accounts",
+          "/api/stats/quota",
+          "/api/acp/agents",
+          "/api/plugins",
+          "/api/scheduled-tasks",
+          "/api/screens",
+          "/api/terminals",
+          "/api/chats",
+          "/api/setup/tools",
+          "/api/setup/progress",
+          "/api/cloud",
+        ]) {
+          const res = await target.fetch!(`http://127.0.0.1:5181${path}`);
+          assert.equal(res.status, 200, `${scenario.id} failed ${path}`);
+        }
+
+        // Open the real mux event socket and exercise ping + default-route session subscription
+        const muxSock = new target.WebSocket!("ws://127.0.0.1:5181/api/events") as {
+          send: (data: string) => void;
+          close: () => void;
+        };
+        await new Promise((r) => queueMicrotask(() => r(undefined)));
+        muxSock.send(JSON.stringify({ type: "ping" }));
+        const sessionMatch = /^\/sessions\/(claude|codex|acp)\/([^/?]+)/.exec(scenario.defaultRoute);
+        if (sessionMatch) {
+          const [, src, rawId] = sessionMatch;
+          const id = decodeURIComponent(rawId!);
+          muxSock.send(JSON.stringify({ type: "sub", feeds: [{ sub: 1, source: src, id }] }));
+        }
+        await new Promise((r) => queueMicrotask(() => r(undefined)));
+        muxSock.close();
+
+        // Also open first terminal socket when scenario has terminals
+        const firstTerminal = activeLocal.state.terminals.terminals[0];
+        if (firstTerminal) {
+          const termSock = new target.WebSocket!(
+            `ws://127.0.0.1:5181/api/terminals/${encodeURIComponent(firstTerminal.id)}/ws`,
+          ) as { close: () => void };
+          await new Promise((r) => queueMicrotask(() => r(undefined)));
+          termSock.close();
+        }
+        serverDiagnostics.length = 0;
+        serverDiagnostics.push(...activeLocal.diagnostics());
+      }
+
+      const newErrors = consoleErrors.slice(errorsBefore);
+      assert.equal(
+        serverDiagnostics.length,
+        0,
+        `${scenario.id} produced mock-transport diagnostics: ${JSON.stringify(serverDiagnostics)}`,
+      );
+      assert.equal(
+        blocked.length,
+        0,
+        `${scenario.id} triggered blocked-network diagnostics: ${JSON.stringify(blocked)}`,
+      );
+      assert.equal(
+        newErrors.length,
+        0,
+        `${scenario.id} emitted console.error during load: ${JSON.stringify(newErrors)}`,
+      );
+    } finally {
+      activeCloud?.dispose();
+      activeLocal?.dispose();
+      guard.dispose();
+    }
+  }
 });

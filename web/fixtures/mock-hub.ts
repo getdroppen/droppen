@@ -8,7 +8,7 @@
  * or remote relay connection is performed.
  */
 import type { components as hubComponents, paths as hubPaths } from "@/api/hub-schema";
-import { decodeFrame, encodeFrame, hex } from "@/lib/e2e";
+import { decodeEntry, decodeFrame, encodeFrame, fromHex, hex } from "@/lib/e2e";
 import { HUB_NO_CHANNELS } from "@/lib/hub/link";
 import type { SocketLike } from "@/lib/hub/socket-link";
 import { createTypedRouter, type TypedRouter } from "./typed-router";
@@ -186,17 +186,100 @@ function syntheticLatestRelease(version: string): Response {
   });
 }
 
+/**
+ * Count active chain members matching `rh-hub/src/usage.rs:chain_counts`:
+ * - `devices`: active devices (hosts included; pending recovery/passkey joins and removed devices excluded).
+ * - `hosts`: active devices with `host === true`.
+ */
+export function chainActiveCounts(
+  chainHex: readonly string[],
+): { devices: number; hosts: number } | null {
+  if (chainHex.length === 0) return null;
+  const records = new Map<
+    string,
+    { status: "active" | "pending" | "removed"; host: boolean; viaPasskey?: string }
+  >();
+  for (const entryHex of chainHex) {
+    const entry = decodeEntry(fromHex(entryHex));
+    const a = entry.draft.action;
+    switch (a.type) {
+      case "genesis":
+        records.set(a.device.id, { status: "active", host: false });
+        break;
+      case "genesis3":
+        records.set(a.device.id, { status: "active", host: a.device.flags.host });
+        break;
+      case "addDevice":
+        records.set(a.device.id, { status: "active", host: false });
+        break;
+      case "addMachine":
+        records.set(a.machine.id, { status: "active", host: true });
+        break;
+      case "recoveryJoin":
+        records.set(a.device.id, { status: "pending", host: false });
+        break;
+      case "recoveryJoin3":
+        records.set(a.device.id, { status: "pending", host: a.device.flags.host });
+        break;
+      case "addDevice3":
+        if (entry.draft.signer.type === "passkey") {
+          const slot = entry.draft.signer.slot;
+          for (const rec of records.values()) {
+            if (rec.viaPasskey === slot && rec.status === "pending") rec.status = "removed";
+          }
+          records.set(a.device.id, { status: "pending", host: false, viaPasskey: slot });
+        } else {
+          records.set(a.device.id, { status: "active", host: a.device.flags.host });
+        }
+        break;
+      case "approveDevice":
+      case "activateRecovered":
+      case "passkeyActivate": {
+        const rec = records.get(a.id);
+        if (rec && rec.status === "pending") rec.status = "active";
+        break;
+      }
+      case "setHost": {
+        const rec = records.get(a.id);
+        if (rec && rec.status === "active") rec.host = a.host;
+        break;
+      }
+      case "removeDevice":
+      case "removeMachine":
+      case "removeDevice3": {
+        const rec = records.get(a.id);
+        if (rec) rec.status = "removed";
+        break;
+      }
+      default:
+        break;
+    }
+  }
+  let devices = 0;
+  let hosts = 0;
+  for (const rec of records.values()) {
+    if (rec.status !== "active") continue;
+    devices += 1;
+    if (rec.host) hosts += 1;
+  }
+  return { devices, hosts };
+}
+
 function planViewWithCounts(state: MockHubState): hubComponents["schemas"]["PlanView"] {
-  const activeHosts = state.machines.filter((m) => m.in_chain).length;
-  const activeBrowsers = state.devices.filter((d) => d.in_chain && !d.removed_ms).length;
+  const fromChain = chainActiveCounts(state.chain);
+  const activeHosts = fromChain ? fromChain.hosts : state.machines.filter((m) => m.in_chain).length;
+  const activeDevices = fromChain
+    ? fromChain.devices
+    : state.devices.filter((d) => d.in_chain && !d.removed_ms).length + activeHosts;
   return {
     ...state.plan,
     usage: {
       ...state.plan.usage,
-      // Real hub (`usage.rs:chain_counts`): devices includes every active chain member (hosts included).
-      devices: activeBrowsers + activeHosts,
+      // Real hub (`usage.rs:chain_counts`): active chain members only (pending recovery/passkey joins excluded; hosts included).
+      devices: activeDevices,
       hosts: activeHosts,
       machines: activeHosts,
+      chain_entries: state.chain.length > 0 ? state.chain.length : state.plan.usage.chain_entries,
       transfer: { ...state.plan.usage.transfer },
     },
     warnings: [...state.plan.warnings],
@@ -224,16 +307,23 @@ function planControlFrameOf(state: MockHubState): string {
   });
 }
 
+function presenceEntryOf(
+  presence: hubComponents["schemas"]["MachinePresence"],
+): hubComponents["schemas"]["MachinePresence"] {
+  return {
+    id: presence.id,
+    state: presence.state,
+    since_ms: presence.since_ms,
+    // Real hub (`rh-hub/src/control.rs:MachinePresence`): `#[serde(default, skip_serializing_if = "Vec::is_empty")]`
+    ...(presence.via && presence.via.length > 0 ? { via: [...presence.via] } : {}),
+    ...(typeof presence.relays === "boolean" ? { relays: presence.relays } : {}),
+  };
+}
+
 function presenceFrameOf(state: MockHubState): string {
   return JSON.stringify({
     t: "presence",
-    machines: state.machines.map((m) => ({
-      id: m.presence.id,
-      state: m.presence.state,
-      since_ms: m.presence.since_ms,
-      via: m.presence.via ?? [],
-      ...(typeof m.presence.relays === "boolean" ? { relays: m.presence.relays } : {}),
-    })),
+    machines: state.machines.map((m) => presenceEntryOf(m.presence)),
   });
 }
 
@@ -413,7 +503,7 @@ export function createMockHub(state: MockHubState): MockHubHandle {
     machines: state.machines.map((m) => ({
       ...m,
       copy: { ...m.copy },
-      presence: { ...m.presence, via: m.presence.via ? [...m.presence.via] : [] },
+      presence: presenceEntryOf(m.presence),
     })),
     plan: planViewWithCounts(state),
     relay_prefs: { ...state.relayPrefs },
@@ -766,12 +856,16 @@ export function createMockHub(state: MockHubState): MockHubHandle {
     setHostPresence(hostId, next) {
       const found = state.machines.find((m) => m.id === hostId);
       if (!found) return;
-      found.presence = {
-        ...found.presence,
+      const nextPresence: hubComponents["schemas"]["MachinePresence"] = {
+        id: found.presence.id,
         state: next,
         since_ms: Date.now(),
-        via: next === "online" ? (found.presence.via?.length ? found.presence.via : [{ relay: "nrt-1", rtt_ms: 18 }]) : [],
+        ...(typeof found.presence.relays === "boolean" ? { relays: found.presence.relays } : {}),
       };
+      if (next === "online" && found.presence.relays !== false) {
+        nextPresence.via = found.presence.via?.length ? found.presence.via : [{ relay: "nrt-1", rtt_ms: 18 }];
+      }
+      found.presence = nextPresence;
       if (next === "offline") found.last_seen_ms = Date.now();
       broadcastText(presenceFrameOf(state));
     },
