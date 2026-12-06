@@ -292,6 +292,11 @@ impl Driver {
         } else {
             None
         };
+        #[cfg(any(test, feature = "test-support"))]
+        if let Some((entered, release)) = self.runs.take_turn_end_pause() {
+            let _ = entered.send(());
+            let _ = release.await;
+        }
         let Some(turn) = self.turn.take() else {
             // A result with no turn is a turn that already ended — the ladder
             // killed it, a replay gap swallowed the message that opened it, or

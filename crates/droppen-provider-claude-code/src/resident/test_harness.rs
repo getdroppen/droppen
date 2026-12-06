@@ -167,7 +167,7 @@ pub(super) fn registry_with_retire_opts(
         decoration: droppen_provider::testing::no_decoration(),
         mcp_configs_dir: dirs.mcp_configs(),
         reading_recheck: Mutex::new(None),
-        finish_pause: Mutex::new(None),
+        test_pauses: TestPauses::default(),
         host: host.clone(),
     });
     let injections = droppen_provider::testing::injection_registry_on(host, dirs, droppen_provider::testing::no_decoration());

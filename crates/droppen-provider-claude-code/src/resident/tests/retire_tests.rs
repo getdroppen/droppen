@@ -1512,3 +1512,241 @@ async fn t4_archived_replay_ending_in_other_line_between_turns_does_not_open_gho
     })
     .await;
 }
+
+#[tokio::test]
+async fn archive_during_turn_end_wrap_up_succeeds_and_preserves_busy_conflicts() {
+    // 1. Archive arriving while a turn is genuinely in flight must refuse
+    //    immediately; archive arriving once `result` has landed and `on_result`
+    //    is wrapping up (mirror still `Working`) must wait for turn close and
+    //    retire cleanly instead of failing with a spurious conflict.
+    let harness = Harness::build(
+        &preamble(),
+        hold_until_released(),
+        Duration::from_secs(3600),
+        Duration::from_secs(3600),
+        Duration::from_millis(120),
+        NEVER_SETTLES,
+        Adoption {
+            resident_idle: Some(Duration::from_secs(3600)),
+            ..Adoption::default()
+        },
+    )
+    .await;
+
+    harness.send("working turn");
+    until("turn working", || harness.state().phase == Phase::Working).await;
+
+    // Genuinely active turn must still refuse immediately without blocking.
+    let busy_err = tokio::time::timeout(
+        Duration::from_secs(2),
+        harness.providers.archive(Source::Claude, SESSION),
+    )
+    .await
+    .expect("archive of active turn must return promptly")
+    .expect_err("archive must refuse a genuinely running turn");
+    assert!(busy_err.contains("running"), "unexpected error: {busy_err}");
+    assert!(!crate::sessions::claude::archive::is_claude_archived(&harness.registry.host.paths, SESSION));
+    assert!(harness.registry.residents.lock().unwrap().contains_key(SESSION));
+
+    // Pause `Driver::on_result` right before `close_turn` so the published
+    // mirror still reports `Phase::Working` even though `result` has arrived.
+    let (entered_turn_end, release_turn_end) = harness.registry.install_turn_end_pause();
+    harness.release();
+    tokio::time::timeout(Duration::from_secs(10), entered_turn_end)
+        .await
+        .expect("timed out waiting for Driver::on_result")
+        .expect("turn_end pause sender dropped");
+    assert_eq!(
+        harness.state().phase,
+        Phase::Working,
+        "precondition: mirror still shows Working during on_result wrap-up"
+    );
+
+    let providers = harness.providers.clone();
+    let archive_task = tokio::spawn(async move { providers.archive(Source::Claude, SESSION).await });
+    tokio::time::sleep(Duration::from_millis(60)).await;
+    let _ = release_turn_end.send(());
+
+    archive_task
+        .await
+        .expect("archive task join")
+        .expect("archive during turn-end wrap-up must wait and succeed");
+    assert!(
+        !harness.registry.residents.lock().unwrap().contains_key(SESSION),
+        "archived resident must be removed before archive returns"
+    );
+    assert!(crate::sessions::claude::archive::is_claude_archived(
+        &harness.registry.host.paths,
+        SESSION
+    ));
+
+    // 2. Archive arriving during `on_result` when a follow-up message IS
+    //    queued must still refuse with conflict once `pump()` opens the next
+    //    turn, without dropping the queued work.
+    let queued_body = r#"
+while IFS= read -r line; do
+    printf '%s\n' "$line" >> "$LOG"
+    await_go
+    rm -f "$GO"
+    printf '{"type":"result","subtype":"success","is_error":false,"result":"ok"}\n'
+done
+"#;
+    let queued = Harness::build(
+        &preamble(),
+        queued_body,
+        Duration::from_secs(3600),
+        Duration::from_secs(3600),
+        Duration::from_millis(120),
+        NEVER_SETTLES,
+        Adoption {
+            resident_idle: Some(Duration::from_secs(3600)),
+            ..Adoption::default()
+        },
+    )
+    .await;
+
+    queued.send("turn 1");
+    until("turn 1 working", || queued.state().phase == Phase::Working).await;
+    queued.send("turn 2 queued");
+    until("turn 2 queued", || queued.state().queued == 1).await;
+
+    let (entered_turn_end, release_turn_end) = queued.registry.install_turn_end_pause();
+    queued.release();
+    tokio::time::timeout(Duration::from_secs(10), entered_turn_end)
+        .await
+        .expect("timed out waiting for queued Driver::on_result")
+        .expect("turn_end pause sender dropped");
+
+    let providers = queued.providers.clone();
+    let archive_task = tokio::spawn(async move { providers.archive(Source::Claude, SESSION).await });
+    tokio::time::sleep(Duration::from_millis(60)).await;
+    let _ = release_turn_end.send(());
+
+    let err = archive_task
+        .await
+        .expect("queued archive task join")
+        .expect_err("archive must refuse when a queued turn follows immediately");
+    assert!(err.contains("running") || err.contains("queued"), "unexpected error: {err}");
+    assert!(!crate::sessions::claude::archive::is_claude_archived(
+        &queued.registry.host.paths,
+        SESSION
+    ));
+    until("turn 2 started", || {
+        queued.state().phase == Phase::Working && log_lines(&queued).len() == 2
+    })
+    .await;
+    queued.release();
+    until("turn 2 finished", || queued.state().phase == Phase::Idle).await;
+}
+
+#[tokio::test]
+async fn archive_during_post_exit_finish_window_succeeds_even_with_stale_busy_state() {
+    // 1. Process exits after interrupt (no recovery -> enters `Driver::finish`)
+    //    while the mirror still reports `Phase::Working`. Archive arriving
+    //    before `close_turn` / `residents.remove` must wait for teardown and
+    //    succeed instead of returning a spurious 409 conflict.
+    let die_on_interrupt = r#"
+while IFS= read -r line; do
+    printf '%s\n' "$line" >> "$LOG"
+    case "$line" in
+        *'"subtype":"interrupt"'*) exit 0 ;;
+    esac
+done
+"#;
+    let harness = Harness::build(
+        &preamble(),
+        die_on_interrupt,
+        Duration::from_secs(3600),
+        Duration::from_secs(3600),
+        Duration::from_millis(120),
+        NEVER_SETTLES,
+        Adoption {
+            resident_idle: Some(Duration::from_secs(3600)),
+            ..Adoption::default()
+        },
+    )
+    .await;
+
+    harness.send("interrupted turn");
+    until("turn working", || harness.state().phase == Phase::Working).await;
+
+    let (entered_finish, release_finish) = harness.registry.install_finish_entry_pause();
+    assert!(harness.providers.interrupt(Source::Claude, SESSION));
+    tokio::time::timeout(Duration::from_secs(10), entered_finish)
+        .await
+        .expect("timed out waiting for Driver::finish entry")
+        .expect("finish_entry pause sender dropped");
+    assert_eq!(
+        harness.state().phase,
+        Phase::Working,
+        "precondition: mirror still shows Working at Driver::finish entry"
+    );
+
+    let providers = harness.providers.clone();
+    let archive_task = tokio::spawn(async move { providers.archive(Source::Claude, SESSION).await });
+    tokio::time::sleep(Duration::from_millis(60)).await;
+    let _ = release_finish.send(());
+
+    archive_task
+        .await
+        .expect("archive task join")
+        .expect("archive during post-exit finish window must wait and succeed");
+    assert!(!harness.registry.residents.lock().unwrap().contains_key(SESSION));
+    assert!(crate::sessions::claude::archive::is_claude_archived(
+        &harness.registry.host.paths,
+        SESSION
+    ));
+
+    // 2. Process exits after a turn that had a background task tracked; once
+    //    `Driver::finish` reaches `lease.release()` (before `residents.remove`),
+    //    stale background/queue flags must already be cleared and archiving
+    //    inside that window must succeed cleanly.
+    let exit_with_bg = r#"
+while IFS= read -r line; do
+    printf '%s\n' "$line" >> "$LOG"
+    printf '{"type":"system","subtype":"task_started","task_id":"bg-exit","task_type":"local_bash","description":"job"}\n'
+    printf '{"type":"result","subtype":"success","is_error":false,"result":"done"}\n'
+    exit 0
+done
+"#;
+    let bg = Harness::build(
+        &preamble(),
+        exit_with_bg,
+        Duration::from_secs(3600),
+        Duration::from_secs(3600),
+        Duration::from_millis(120),
+        NEVER_SETTLES,
+        Adoption {
+            resident_idle: Some(Duration::from_secs(3600)),
+            ..Adoption::default()
+        },
+    )
+    .await;
+
+    let (entered_finish, release_finish) = bg.registry.install_finish_pause();
+    bg.send("bg turn then exit");
+    tokio::time::timeout(Duration::from_secs(10), entered_finish)
+        .await
+        .expect("timed out waiting for Driver::finish pause")
+        .expect("finish pause sender dropped");
+    assert_eq!(
+        bg.state().background,
+        0,
+        "Driver::finish must clear stale background count before removing resident"
+    );
+
+    let providers = bg.providers.clone();
+    let archive_task = tokio::spawn(async move { providers.archive(Source::Claude, SESSION).await });
+    tokio::time::sleep(Duration::from_millis(60)).await;
+    let _ = release_finish.send(());
+
+    archive_task
+        .await
+        .expect("bg archive task join")
+        .expect("archive during post-exit finish window with exited background task must succeed");
+    assert!(!bg.registry.residents.lock().unwrap().contains_key(SESSION));
+    assert!(crate::sessions::claude::archive::is_claude_archived(
+        &bg.registry.host.paths,
+        SESSION
+    ));
+}

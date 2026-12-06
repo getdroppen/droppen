@@ -715,12 +715,45 @@ pub struct ClaudeCodeRuns {
     /// When a quota reading last woke the residents holding a queue; see
     /// [`ClaudeCodeRuns::recheck_holds`].
     reading_recheck: Mutex<Option<Instant>>,
-    /// Test-only pause hook inserted in [`Driver::finish`] right after
-    /// releasing `lease` and before removing `residents` / closing `rx` so
-    /// concurrency tests can deterministically land a send inside the finish
-    /// window (T1).
+    /// Test-only pause hooks for deterministic concurrency tests.
     #[cfg(any(test, feature = "test-support"))]
-    finish_pause: Mutex<Option<(tokio::sync::oneshot::Sender<()>, tokio::sync::oneshot::Receiver<()>)>>,
+    test_pauses: TestPauses,
+}
+
+/// One-shot synchronization pause slot used by deterministic concurrency tests.
+#[cfg(any(test, feature = "test-support"))]
+type PauseSlot = Mutex<Option<(tokio::sync::oneshot::Sender<()>, tokio::sync::oneshot::Receiver<()>)>>;
+
+/// Test-only pause hooks inside [`Driver`] so concurrency tests can land
+/// requests deterministically inside turn-end and exit-teardown windows.
+#[cfg(any(test, feature = "test-support"))]
+#[derive(Default)]
+struct TestPauses {
+    /// Pause in [`Driver::on_result`] right before `close_turn`, while the
+    /// published mirror still reports `Phase::Working`.
+    turn_end: PauseSlot,
+    /// Pause at the start of [`Driver::finish`] before `close_turn`, after the
+    /// process has exited without recovery and while the mirror may still
+    /// report busy state.
+    finish_entry: PauseSlot,
+    /// Pause in [`Driver::finish`] right after releasing `lease` and before
+    /// removing `residents` / closing `rx`.
+    finish: PauseSlot,
+}
+
+#[cfg(any(test, feature = "test-support"))]
+impl TestPauses {
+    #[cfg(test)]
+    fn install(slot: &PauseSlot) -> (tokio::sync::oneshot::Receiver<()>, tokio::sync::oneshot::Sender<()>) {
+        let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
+        let (release_tx, release_rx) = tokio::sync::oneshot::channel();
+        *slot.lock().expect("test pause poisoned") = Some((entered_tx, release_rx));
+        (entered_rx, release_tx)
+    }
+
+    fn take(slot: &PauseSlot) -> Option<(tokio::sync::oneshot::Sender<()>, tokio::sync::oneshot::Receiver<()>)> {
+        slot.lock().expect("test pause poisoned").take()
+    }
 }
 
 impl ClaudeCodeRuns {
@@ -775,25 +808,50 @@ impl ClaudeCodeRuns {
             mcp_configs_dir,
             reading_recheck: Mutex::new(None),
             #[cfg(any(test, feature = "test-support"))]
-            finish_pause: Mutex::new(None),
+            test_pauses: TestPauses::default(),
         })
+    }
+
+    #[cfg(test)]
+    pub(super) fn install_turn_end_pause(
+        &self,
+    ) -> (tokio::sync::oneshot::Receiver<()>, tokio::sync::oneshot::Sender<()>) {
+        TestPauses::install(&self.test_pauses.turn_end)
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub(super) fn take_turn_end_pause(
+        &self,
+    ) -> Option<(tokio::sync::oneshot::Sender<()>, tokio::sync::oneshot::Receiver<()>)> {
+        TestPauses::take(&self.test_pauses.turn_end)
+    }
+
+    #[cfg(test)]
+    pub(super) fn install_finish_entry_pause(
+        &self,
+    ) -> (tokio::sync::oneshot::Receiver<()>, tokio::sync::oneshot::Sender<()>) {
+        TestPauses::install(&self.test_pauses.finish_entry)
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub(super) fn take_finish_entry_pause(
+        &self,
+    ) -> Option<(tokio::sync::oneshot::Sender<()>, tokio::sync::oneshot::Receiver<()>)> {
+        TestPauses::take(&self.test_pauses.finish_entry)
     }
 
     #[cfg(test)]
     pub(super) fn install_finish_pause(
         &self,
     ) -> (tokio::sync::oneshot::Receiver<()>, tokio::sync::oneshot::Sender<()>) {
-        let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
-        let (release_tx, release_rx) = tokio::sync::oneshot::channel();
-        *self.finish_pause.lock().expect("finish_pause poisoned") = Some((entered_tx, release_rx));
-        (entered_rx, release_tx)
+        TestPauses::install(&self.test_pauses.finish)
     }
 
     #[cfg(any(test, feature = "test-support"))]
     pub(super) fn take_finish_pause(
         &self,
     ) -> Option<(tokio::sync::oneshot::Sender<()>, tokio::sync::oneshot::Receiver<()>)> {
-        self.finish_pause.lock().expect("finish_pause poisoned").take()
+        TestPauses::take(&self.test_pauses.finish)
     }
 }
 
@@ -1008,11 +1066,13 @@ impl Run for ClaudeCode {
     }
 
     // Onto this server's hidden list: claude keeps no archive of its own.
-    // Mirrors Codex and ACP archive semantics: take the spawn gate, refuse if
-    // a turn, queue, pending prompt, or background task is active, otherwise
-    // ask the live resident to retire gracefully immediately, release the gate
-    // while waiting for exit, then re-take the gate, verify no replacement
-    // started, and write the archive marker.
+    // Mirrors Codex and ACP archive semantics: take the spawn gate, hand
+    // `Cmd::Retire { reason: RetireReason::Archive }` to the live resident so
+    // the driver serializes the busy check after any already-buffered `result`
+    // or in-flight `finish()` teardown instead of rejecting on a stale mirror,
+    // release the gate while waiting for the driver's verdict and exit, then
+    // re-take the gate, verify no replacement started, and write the archive
+    // marker.
     fn archive<'a>(&'a self, gate: &'a SpawnGate, id: &'a str) -> BoxFuture<'a, Result<droppen_provider::ArchiveCleanup, String>> {
         Box::pin(async move {
             let busy_err = || {
@@ -1020,19 +1080,9 @@ impl Run for ClaudeCode {
             };
             let permit = gate.permit().await;
             let retiring = {
-                let residents = self.runs.residents.lock().expect("residents poisoned");
+                let mut residents = self.runs.residents.lock().expect("residents poisoned");
                 match residents.get(id) {
                     Some(handle) => {
-                        let state = handle.state();
-                        if state.phase != Phase::Idle
-                            || state.queued > 0
-                            || state.question.is_some()
-                            || state.permission.is_some()
-                            || state.background > 0
-                            || state.awaiting_background
-                        {
-                            return Err(busy_err());
-                        }
                         let (tx, rx) = tokio::sync::oneshot::channel();
                         if handle
                             .tx
@@ -1044,6 +1094,9 @@ impl Run for ClaudeCode {
                         {
                             Some(rx)
                         } else {
+                            // Driver receiver already closed/dropped; clear stale
+                            // debris entry (mirrors `post_to_existing`).
+                            residents.remove(id);
                             None
                         }
                     }
