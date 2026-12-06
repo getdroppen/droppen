@@ -253,12 +253,42 @@ pub trait Run: Send + Sync {
     /// meanwhile.
     fn archive<'a>(&'a self, gate: &'a SpawnGate, id: &'a str) -> BoxFuture<'a, Result<ArchiveCleanup, String>>;
 
+    /// Like [`Run::archive`], preserving whether a refusal was a busy conflict
+    /// ([`ArchiveRefusal::Busy`]) or another error ([`ArchiveRefusal::Other`])
+    /// so callers like the agent archive route do not match on error strings.
+    fn archive_checked<'a>(&'a self, gate: &'a SpawnGate, id: &'a str) -> BoxFuture<'a, Result<ArchiveCleanup, ArchiveRefusal>> {
+        Box::pin(async move { self.archive(gate, id).await.map_err(ArchiveRefusal::Other) })
+    }
+
     /// Restore an archived session so it returns to the session list, or explain
     /// why it could not be restored.
     fn unarchive<'a>(&'a self, _gate: &'a SpawnGate, _id: &'a str) -> BoxFuture<'a, Result<(), String>> {
         Box::pin(std::future::ready(Err(
             "unarchive is not supported for this provider".to_string(),
         )))
+    }
+}
+
+/// Structured refusal returned by [`Run::archive_checked`] and
+/// [`ProviderRegistry::archive_checked`], distinguishing a busy session from
+/// other archive failures (such as I/O errors or a `TimedOut` process refusing
+/// `SIGTERM`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ArchiveRefusal {
+    /// The session is still busy (active turn, queued messages, pending
+    /// prompts, tracked background tasks, or a driver blocked inside a
+    /// recovery/respawn step).
+    Busy(String),
+    /// Any non-busy refusal (I/O error, `TimedOut` pid message, etc.).
+    Other(String),
+}
+
+impl ArchiveRefusal {
+    /// Unwrap the human-readable error message.
+    pub fn into_message(self) -> String {
+        match self {
+            Self::Busy(msg) | Self::Other(msg) => msg,
+        }
     }
 }
 
@@ -617,23 +647,35 @@ impl ProviderRegistry {
         self.run(source).is_some_and(Run::archive_checks_busy)
     }
 
-    /// See [`Run::archive`]. A source no provider runs is refused: nothing
-    /// could put its session away.
+    /// Like [`ProviderRegistry::archive`], preserving whether a refusal was a
+    /// busy conflict ([`ArchiveRefusal::Busy`]) or another error
+    /// ([`ArchiveRefusal::Other`]).
     ///
     /// Clears any stored per-session permission pick once the archive succeeds
     /// so unarchiving never restores a previously chosen dangerous mode.
-    pub async fn archive(&self, source: Source, id: &str) -> Result<ArchiveCleanup, String> {
+    pub async fn archive_checked(&self, source: Source, id: &str) -> Result<ArchiveCleanup, ArchiveRefusal> {
         match self.run(source) {
             Some(run) => {
-                let cleanup = run.archive(&self.gate, id).await?;
+                let cleanup = run.archive_checked(&self.gate, id).await?;
                 if let Some(picks) = self.injections.host.picks.get() {
                     picks.clear_permission(source, id);
                 }
                 self.injections.host.clear_notices(source, id);
                 Ok(cleanup)
             }
-            None => Err(format!("no provider runs {source} sessions")),
+            None => Err(ArchiveRefusal::Other(format!("no provider runs {source} sessions"))),
         }
+    }
+
+    /// See [`Run::archive`]. A source no provider runs is refused: nothing
+    /// could put its session away.
+    ///
+    /// Clears any stored per-session permission pick once the archive succeeds
+    /// so unarchiving never restores a previously chosen dangerous mode.
+    pub async fn archive(&self, source: Source, id: &str) -> Result<ArchiveCleanup, String> {
+        self.archive_checked(source, id)
+            .await
+            .map_err(ArchiveRefusal::into_message)
     }
 
     /// See [`Run::unarchive`]. A source no provider runs is refused: nothing

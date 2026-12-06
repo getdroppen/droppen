@@ -1011,7 +1011,7 @@ impl Driver {
                     let _ = tx.send(LandOutcome::Rejected(msg.clone()));
                 }
                 for tx in self.retire_waiters.drain(..) {
-                    let _ = tx.send(Err(msg.clone()));
+                    let _ = tx.send(Err(droppen_provider::ArchiveRefusal::Other(msg.clone())));
                 }
             }
             RetireStage::None | RetireStage::TimedOut => {

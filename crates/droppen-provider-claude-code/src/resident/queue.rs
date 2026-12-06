@@ -219,13 +219,13 @@ impl Driver {
                 if self.retiring {
                     if self.retire_stage == RetireStage::TimedOut {
                         let pid = self.link.claude_pid();
-                        let msg = format!(
+                        let refusal = droppen_provider::ArchiveRefusal::Other(format!(
                             "Claude session (pid {pid}) did not stop after SIGTERM; end pid {pid} manually or retry once it exits"
-                        );
+                        ));
                         if let Some(tx) = ack {
-                            let _ = tx.send(Err(msg));
+                            let _ = tx.send(Err(refusal));
                         } else if let Some(tx) = done {
-                            let _ = tx.send(Err(msg));
+                            let _ = tx.send(Err(refusal));
                         }
                         return;
                     }
@@ -272,11 +272,11 @@ impl Driver {
                         || !self.background.is_empty()
                         || self.awaiting_background;
                     if busy {
-                        let msg = ARCHIVE_BUSY_ERR.to_string();
+                        let refusal = droppen_provider::ArchiveRefusal::Busy(ARCHIVE_BUSY_ERR.to_string());
                         if let Some(tx) = ack {
-                            let _ = tx.send(Err(msg));
+                            let _ = tx.send(Err(refusal));
                         } else if let Some(tx) = done {
-                            let _ = tx.send(Err(msg));
+                            let _ = tx.send(Err(refusal));
                         }
                         return;
                     }
