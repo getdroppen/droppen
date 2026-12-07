@@ -1,5 +1,3 @@
-import "@/index.css";
-import "./preview.css";
 import { IconContext } from "@phosphor-icons/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { RouterProvider } from "@tanstack/react-router";
@@ -30,7 +28,7 @@ import { ICON_CONTEXT } from "@/lib/icon";
 import { LOCAL, type MachineKey } from "@/lib/machines/key";
 import { closeMachine, openMachine, setShell } from "@/lib/machines/registry";
 import { constantStore, useStore } from "@/lib/machines/store";
-import { applyThemeMode, useDarkTheme } from "@/lib/theme";
+import { applyThemeMode, storedThemeMode, useDarkTheme } from "@/lib/theme";
 import { hostBlobs } from "@/lib/transport/blob";
 import { createMockCloud, type MockCloudHandle } from "../fixtures/mock-cloud";
 import { installMockDesktopBridge, type MockDesktopHandle } from "../fixtures/mock-desktop";
@@ -160,13 +158,12 @@ function isPreviewRelayHost(hostname: string): boolean {
  */
 function installPreviewNetworkGuard(): void {
   if (fetchGuardInstalled || typeof window === "undefined") return;
-  fetchGuardInstalled = true;
   installNetworkGuard(window, {
     baseOrigin: window.location.origin,
     syntheticHubHttpOrigin: PREVIEW_HUB_HTTP_ORIGIN,
     syntheticHubWsOrigin: PREVIEW_HUB_ORIGIN,
     isSyntheticRelayHost: isPreviewRelayHost,
-    allowSameOriginNonApiWs: import.meta.env.DEV,
+    allowSameOriginNonApiWs: Boolean(import.meta.env?.DEV),
     handleLocalFetch: (req) => (activeServer ? activeServer.transport.fetch(req) : null),
     handleSyntheticHubFetch: (_url, req) => {
       if (!activeCloud) return null;
@@ -197,6 +194,7 @@ function installPreviewNetworkGuard(): void {
       recordGuardDiagnostic("blocked-network", evt.detail, evt.message);
     },
   });
+  fetchGuardInstalled = true;
 }
 
 async function mountScenario(
@@ -272,7 +270,7 @@ function PreviewCloudApp({
 }: {
   cloud: MockCloudHandle;
   queryClient: QueryClient;
-  mountKey: number;
+  mountKey: string | number;
   onRouteChange: (route: string) => void;
 }) {
   const pathname = usePathname();
@@ -321,6 +319,7 @@ interface PreviewAppProps {
 function PreviewApp({ initialConfig, initialQueryClient, storage }: PreviewAppProps) {
   const [scenarioId, setScenarioId] = useState<PreviewScenarioId>(initialConfig.scenario);
   const [mountKey, setMountKey] = useState(0);
+  const [themeSyncKey, setThemeSyncKey] = useState(0);
   const [queryClient, setQueryClient] = useState<QueryClient>(initialQueryClient);
   const [cloudHandle, setCloudHandle] = useState<MockCloudHandle | null>(() => activeCloud);
   const [viewport, setViewport] = useState<PreviewViewport>(initialConfig.viewport);
@@ -464,7 +463,21 @@ function PreviewApp({ initialConfig, initialQueryClient, storage }: PreviewAppPr
   }, [activateScenario, scenarioId]);
 
   const handleChangeTheme = useCallback((next: PreviewTheme) => {
+    let stored: string | null = null;
+    try {
+      stored = storedThemeMode();
+    } catch {
+      stored = null;
+    }
+    const currentlyDark = document.documentElement.classList.contains("dark");
+    if (stored === next && currentlyDark === (next === "dark")) {
+      return;
+    }
     applyThemeMode(next);
+    // Remount the previewed app subtree (leaving PreviewBar, route, query
+    // cache, and mock backend intact) so the app's local theme toggle state
+    // re-reads `storedThemeMode()` without altering production code.
+    setThemeSyncKey((k) => k + 1);
   }, []);
 
   const handleChangeLang = useCallback((next: PreviewLang) => {
@@ -568,20 +581,22 @@ function PreviewApp({ initialConfig, initialQueryClient, storage }: PreviewAppPr
     }
   }, [scenarioId, currentRoute, dark, lang, viewport, initialConfig.chrome, initialConfig.reconnectHoldMs]);
 
+  const appMountKey = `${mountKey}:${themeSyncKey}`;
+
   const appTree = (
-    <AppErrorBoundary key={mountKey}>
+    <AppErrorBoundary key={appMountKey}>
       {activeScenarioMeta.crashMessage ? (
         <PreviewErrorTrigger message={activeScenarioMeta.crashMessage} />
       ) : cloudHandle ? (
         <PreviewCloudApp
           cloud={cloudHandle}
           queryClient={queryClient}
-          mountKey={mountKey}
+          mountKey={appMountKey}
           onRouteChange={setCurrentRoute}
         />
       ) : (
-        <QueryClientProvider key={mountKey} client={queryClient}>
-          <RouterProvider key={mountKey} router={router} />
+        <QueryClientProvider key={appMountKey} client={queryClient}>
+          <RouterProvider key={appMountKey} router={router} />
         </QueryClientProvider>
       )}
     </AppErrorBoundary>
@@ -652,7 +667,7 @@ function PreviewApp({ initialConfig, initialQueryClient, storage }: PreviewAppPr
 export async function bootPreview(
   initialConfig: PreviewUrlConfig,
   storage: PreviewStorageHandle,
-): Promise<void> {
+): Promise<() => void> {
   installPreviewNetworkGuard();
   installViewportEmulation();
   if (initialConfig.viewport !== "full") {
@@ -669,7 +684,8 @@ export async function bootPreview(
     reconnectHoldMs: initialConfig.reconnectHoldMs,
   });
 
-  const root = rootInLanguage(createRoot(document.getElementById("root")!), (children) => (
+  const reactRoot = createRoot(document.getElementById("root")!);
+  const root = rootInLanguage(reactRoot, (children) => (
     <IconContext.Provider value={ICON_CONTEXT}>{children}</IconContext.Provider>
   ));
 
@@ -682,4 +698,16 @@ export async function bootPreview(
       />
     </StrictMode>,
   );
+
+  return () => {
+    root.unmount();
+    activeCloud?.dispose();
+    activeCloud = null;
+    activeServer?.dispose();
+    activeServer = null;
+    activeDesktop?.dispose();
+    activeDesktop = null;
+    clearGuardDiagnostics();
+    closeMachine(LOCAL, { evenTheHome: true });
+  };
 }

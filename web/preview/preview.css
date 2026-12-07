@@ -2,7 +2,7 @@
  * Scoped styles for the floating preview switcher bar (`preview-bar.tsx`) and
  * framed viewport switcher (`bootstrap.tsx`).
  * Excluded from production CSS by `@source not "../preview"` in `web/src/index.css`
- * and imported only by `web/preview/bootstrap.tsx`.
+ * and imported only by `web/preview/styles.ts`.
  */
 
 .dp-preview-stage {
