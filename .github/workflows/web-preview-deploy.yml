@@ -10,7 +10,7 @@ name: web-preview-deploy
 #   only).
 # - Never checks out PR code, never runs `pnpm install`, and never executes
 #   scripts from the PR or artifact.
-# - Installs Wrangler 4.152.0 from the trusted default-branch lockfile
+# - Installs Wrangler 4.171.0 from the trusted default-branch lockfile
 #   (`.github/preview-wrangler/package-lock.json`) using `npm ci --ignore-scripts`
 #   (verified: assets-only `wrangler preview` / `preview delete` does not invoke
 #   `esbuild` or `workerd` postinstall scripts).
@@ -422,15 +422,15 @@ jobs:
           const dir = process.env.WRANGLER_DIR;
           const pkg = JSON.parse(fs.readFileSync(path.join(dir, "package.json"), "utf8"));
           const deps = pkg.dependencies ?? {};
-          if (Object.keys(deps).length !== 1 || deps.wrangler !== "4.152.0") {
-            throw new Error("preview-wrangler package.json must pin only wrangler@4.152.0");
+          if (Object.keys(deps).length !== 1 || deps.wrangler !== "4.171.0") {
+            throw new Error("preview-wrangler package.json must pin only wrangler@4.171.0");
           }
           if (pkg.scripts && Object.keys(pkg.scripts).length > 0) {
             throw new Error("preview-wrangler package.json must not define scripts");
           }
           const lock = JSON.parse(fs.readFileSync(path.join(dir, "package-lock.json"), "utf8"));
-          if (lock.lockfileVersion !== 3 || lock.packages?.["node_modules/wrangler"]?.version !== "4.152.0") {
-            throw new Error("preview-wrangler package-lock.json must lock wrangler@4.152.0");
+          if (lock.lockfileVersion !== 3 || lock.packages?.["node_modules/wrangler"]?.version !== "4.171.0") {
+            throw new Error("preview-wrangler package-lock.json must lock wrangler@4.171.0");
           }
           for (const [key, entry] of Object.entries(lock.packages ?? {})) {
             if (key && !entry.integrity) {
