@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createClock, FIXED_NOW_MS } from "../fixtures/datasets/common.js";
+import { createDesktopUpdateStatus, installMockDesktopBridge } from "../fixtures/mock-desktop.js";
 import { createMockServer } from "../fixtures/mock-transport.js";
 import {
   DEFAULT_SCENARIO_ID,
@@ -19,7 +20,7 @@ import {
 
 test("every registered preview scenario builds a working mock server", async () => {
   const clock = createClock(FIXED_NOW_MS);
-  assert.ok(PREVIEW_SCENARIOS.length >= 5);
+  assert.equal(PREVIEW_SCENARIOS.length, 21);
   assert.ok(isScenarioId(DEFAULT_SCENARIO_ID));
   assert.equal(isScenarioId("nonexistent-scenario"), false);
 
@@ -30,6 +31,7 @@ test("every registered preview scenario builds a working mock server", async () 
         const res = await mock.transport.fetch(new Request(`http://preview.invalid${path}`));
         assert.equal(res.status, 200, `${scenario.id} failed ${path}`);
       }
+      assert.ok(scenario.defaultRoute.startsWith("/"), `${scenario.id} defaultRoute must be relative`);
       if (scenario.id === "empty-fresh") {
         assert.equal(mock.state.sessions.size, 0);
       } else {
@@ -40,17 +42,137 @@ test("every registered preview scenario builds a working mock server", async () 
     }
   }
 
+  // Spot-check key PR 2 scenario invariants
+  const longHistory = getScenario("session-long-history").createState(clock);
+  const longRec = longHistory.sessions.get("claude/sess-long-history")!;
+  assert.ok(longRec.items.length >= 840, "long-history must exceed 800 items");
+  assert.ok(longRec.items.some((i) => i.kind === "compact"));
+  assert.ok(longRec.items.some((i) => i.kind === "command"));
+  assert.ok(longRec.items.some((i) => i.text.includes("needle-canary-42")));
+
+  const approvals = getScenario("session-approvals").createState(clock);
+  const appRec = approvals.sessions.get("claude/sess-approvals-live")!;
+  assert.equal(appRec.permissions.length, 2);
+  assert.equal(appRec.questions[0]?.questions.length, 2);
+  assert.equal(appRec.summary.resident?.queuedMessages.length, 2);
+  assert.ok(appRec.rotation);
+
+  const accountsFull = getScenario("settings-accounts").createState(clock);
+  assert.ok(accountsFull.accounts.accounts.length >= 7);
+  assert.ok(
+    accountsFull.accounts.accounts.some((a) => a.id === "acct-claude-team" && a.label === "Team Gateway"),
+    "Full accounts list must include rotation target acct-claude-team",
+  );
+  assert.equal(accountsFull.acpAgents.agents.length, 3);
+  assert.ok(accountsFull.accountLimitEvents.events.length >= 3);
+
+  const quotaAlerts = getScenario("accounts-quota-alerts").createState(clock);
+  assert.equal(quotaAlerts.accounts.local?.claude.state, "signed_out");
+  assert.ok(quotaAlerts.quota.accounts.some((a) => a.error === "not_logged_in"));
+
+  const splitState = getScenario("workspace-split").createState(clock);
+  assert.equal(splitState.screens.screens.length, 1);
+  assert.equal(splitState.terminals.terminals.length, 2);
+
   // Unknown id falls back to default scenario
   assert.equal(getScenario("unknown").id, DEFAULT_SCENARIO_ID);
 });
 
+test("MockDesktopBridge builds distinct UpdateStatus presets, mutates settings, and dispatches lifecycle events", () => {
+  const nowIso = new Date(FIXED_NOW_MS).toISOString();
+
+  const ready = createDesktopUpdateStatus("ready", nowIso);
+  assert.equal(ready.state, "ready");
+  assert.equal(ready.release?.version, "0.2.154");
+  assert.equal(ready.percent, 100);
+  assert.equal(ready.place, "updatable");
+  assert.ok(ready.notes?.english.includes("0.2.154"));
+  assert.ok(ready.notes?.chinese.includes("0.2.154"));
+
+  const downloading = createDesktopUpdateStatus("downloading", nowIso);
+  assert.equal(downloading.state, "downloading");
+  assert.equal(downloading.percent, 64);
+
+  const idle = createDesktopUpdateStatus("idle", nowIso);
+  assert.equal(idle.state, "idle");
+  assert.equal(idle.release, null);
+  assert.equal(idle.percent, null);
+
+  const translocated = createDesktopUpdateStatus("translocated", nowIso);
+  assert.equal(translocated.place, "translocated");
+  assert.equal(translocated.lastChecked, null);
+
+  const pkg = createDesktopUpdateStatus("package", nowIso);
+  assert.equal(pkg.place, "package");
+  assert.equal(pkg.lastChecked, null);
+
+  const problem = createDesktopUpdateStatus("problem-signature", nowIso);
+  assert.equal(problem.problem, "signature");
+  assert.equal(problem.state, "idle");
+
+  // Install onto an isolated EventTarget and verify live DOM bridge + events
+  const host = new EventTarget();
+  const events: string[] = [];
+  host.addEventListener("droppen:settings", () => events.push("settings"));
+  host.addEventListener("droppen:update", () => events.push("update"));
+
+  const handle = installMockDesktopBridge({
+    target: host,
+    updatePreset: "ready",
+    settingsState: { checked: true, enabled: true, note: "needsApproval" },
+  });
+  try {
+    assert.deepEqual(events, ["settings", "update"]);
+    const bridge = Reflect.get(host, "__droppenDesktop") as {
+      startAtLogin?: boolean;
+      trayHost?: boolean;
+      settingsState: () => { checked: boolean; enabled: boolean; note: string | null };
+      setStartAtLogin: (on: boolean) => void;
+      openLoginItems: () => void;
+      updateState: () => { state: string; percent: number | null; problem: string | null };
+      restartToUpdate: () => void;
+    };
+    assert.equal(bridge.startAtLogin, true);
+    assert.equal(bridge.trayHost, true);
+    assert.equal(bridge.settingsState().note, "needsApproval");
+    assert.equal(bridge.updateState().state, "ready");
+
+    // Mutate login-item setting via bridge and via handle
+    bridge.setStartAtLogin(false);
+    assert.deepEqual(bridge.settingsState(), { checked: false, enabled: true, note: null });
+    assert.equal(events.at(-1), "settings");
+
+    handle.setSettingsState({ checked: true, enabled: false, note: "needsApproval" });
+    assert.equal(bridge.settingsState().enabled, false);
+    bridge.openLoginItems();
+    assert.equal(bridge.settingsState().note, null);
+
+    // Switch update preset and trigger restart
+    handle.setUpdatePreset("downloading");
+    assert.equal(handle.preset(), "downloading");
+    assert.equal(bridge.updateState().state, "downloading");
+    assert.equal(bridge.updateState().percent, 64);
+    assert.equal(events.at(-1), "update");
+
+    bridge.restartToUpdate();
+    assert.equal(bridge.updateState().state, "restarting");
+  } finally {
+    handle.dispose();
+  }
+
+  // Dispose removes the bridge property and notifies listeners
+  assert.equal(Reflect.get(host, "__droppenDesktop"), undefined);
+  assert.deepEqual(events.slice(-2), ["settings", "update"]);
+});
+
 test("URL parsing, route resolution, sanitization, and share link round-trip", () => {
   const parsed = parsePreviewUrl(
-    "http://127.0.0.1:5181/?scenario=settings-accounts&theme=dark&lang=zh-CN&chrome=0",
+    "http://127.0.0.1:5181/?scenario=settings-accounts&theme=dark&lang=zh-CN&viewport=mobile&chrome=0",
   );
   assert.equal(parsed.scenario, "settings-accounts");
   assert.equal(parsed.theme, "dark");
   assert.equal(parsed.lang, "zh-CN");
+  assert.equal(parsed.viewport, "mobile");
   assert.equal(parsed.chrome, false);
 
   // Entry paths resolve to scenario defaultRoute
@@ -84,13 +206,14 @@ test("URL parsing, route resolution, sanitization, and share link round-trip", (
     "/settings?section=accounts&tab=claude",
   );
 
-  // Share link round-trips cleanly
+  // Share link round-trips cleanly (including viewport)
   const share = buildPreviewUrl({
     origin: "http://127.0.0.1:5181",
     scenario: "workspace-default",
     route: "/sessions/codex/sess-search-index",
     theme: "dark",
     lang: "ja",
+    viewport: "mobile",
     chrome: false,
   });
   const reparsed = parsePreviewUrl(share);
@@ -98,6 +221,7 @@ test("URL parsing, route resolution, sanitization, and share link round-trip", (
   assert.equal(reparsed.route, "/sessions/codex/sess-search-index");
   assert.equal(reparsed.theme, "dark");
   assert.equal(reparsed.lang, "ja");
+  assert.equal(reparsed.viewport, "mobile");
   assert.equal(reparsed.chrome, false);
 });
 

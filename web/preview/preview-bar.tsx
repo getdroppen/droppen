@@ -1,19 +1,22 @@
 import { useEffect, useState } from "react";
+import type { MockConnectionMode, WriteErrorPreset } from "../fixtures/mock-transport";
 import {
   getScenarioMeta,
   PREVIEW_SCENARIO_META,
+  type PreviewDesktopUpdatePreset,
   type PreviewScenarioGroup,
   type PreviewScenarioId,
 } from "../fixtures/scenarios/meta";
-import type { PreviewLang, PreviewTheme } from "./url-state";
+import type { PreviewLang, PreviewTheme, PreviewViewport } from "./url-state";
 
 const GROUP_LABELS: Record<PreviewScenarioGroup, string> = {
-  workspace: "Workspace",
-  settings: "Settings",
-  states: "States",
+  sessions: "Sessions",
+  workspace: "Chat & Workspace",
+  settings: "Settings & Accounts",
+  states: "Alerts & States",
 };
 
-const GROUPS: readonly PreviewScenarioGroup[] = ["workspace", "settings", "states"];
+const GROUPS: readonly PreviewScenarioGroup[] = ["sessions", "workspace", "settings", "states"];
 
 const LANGUAGES: readonly { id: PreviewLang; label: string }[] = [
   { id: "en", label: "English" },
@@ -22,15 +25,57 @@ const LANGUAGES: readonly { id: PreviewLang; label: string }[] = [
   { id: "ja", label: "日本語" },
 ];
 
+const VIEWPORTS: readonly { id: PreviewViewport; label: string }[] = [
+  { id: "full", label: "Full" },
+  { id: "desktop", label: "1440" },
+  { id: "mobile", label: "390" },
+];
+
+const CONNECTIONS: readonly { id: MockConnectionMode; label: string }[] = [
+  { id: "online", label: "Online" },
+  { id: "offline-copy", label: "Offline" },
+  { id: "reconnecting", label: "Reconn" },
+];
+
+const WRITE_ERRORS: readonly { id: WriteErrorPreset | ""; label: string }[] = [
+  { id: "", label: "Off (normal writes)" },
+  { id: "403-limited", label: "403 limited_device" },
+  { id: "412-stale", label: "412 stale revision" },
+  { id: "503-offline", label: "503 machine_offline" },
+  { id: "500-internal", label: "500 internal_error" },
+];
+
+const UPDATE_PRESETS: readonly { id: PreviewDesktopUpdatePreset; label: string }[] = [
+  { id: "ready", label: "Ready (0.2.154)" },
+  { id: "downloading", label: "Downloading (64%)" },
+  { id: "idle", label: "Up to date" },
+  { id: "translocated", label: "Translocated" },
+  { id: "package", label: "Package install" },
+  { id: "problem-signature", label: "Signature error" },
+];
+
 export interface PreviewBarProps {
   scenarioId: PreviewScenarioId;
   theme: PreviewTheme;
   lang: PreviewLang;
+  viewport: PreviewViewport;
+  connectionMode: MockConnectionMode;
+  armedWriteError: WriteErrorPreset | null;
+  desktopUpdatePreset: PreviewDesktopUpdatePreset | null;
   currentRoute: string;
   onSelectScenario: (id: PreviewScenarioId) => void;
   onResetScenario: () => void;
   onChangeTheme: (theme: PreviewTheme) => void;
   onChangeLang: (lang: PreviewLang) => void;
+  onChangeViewport: (viewport: PreviewViewport) => void;
+  onChangeConnection: (mode: MockConnectionMode) => void;
+  onChangeWriteError: (preset: WriteErrorPreset | null) => void;
+  onChangeDesktopUpdatePreset: (preset: PreviewDesktopUpdatePreset) => void;
+  onTriggerStream: () => void;
+  onTriggerPermission: (kind: "claude" | "acp") => void;
+  onTriggerQuestion: () => void;
+  onTriggerQueue: () => void;
+  onTriggerRotation: () => void;
   onCopyLink: () => Promise<boolean>;
 }
 
@@ -42,18 +87,32 @@ export function isPreviewToggleShortcut(
 }
 
 /**
- * Non-intrusive floating scenario switcher for `pnpm dev:preview`.
- * Collapsed by default to a 28px bottom-right pill (`Alt+P` toggles).
+ * Non-intrusive floating scenario switcher & live trigger panel for
+ * `pnpm dev:preview`. Collapsed by default to a 28px bottom-right pill
+ * (`Alt+P` toggles).
  */
 export function PreviewBar({
   scenarioId,
   theme,
   lang,
+  viewport,
+  connectionMode,
+  armedWriteError,
+  desktopUpdatePreset,
   currentRoute,
   onSelectScenario,
   onResetScenario,
   onChangeTheme,
   onChangeLang,
+  onChangeViewport,
+  onChangeConnection,
+  onChangeWriteError,
+  onChangeDesktopUpdatePreset,
+  onTriggerStream,
+  onTriggerPermission,
+  onTriggerQuestion,
+  onTriggerQueue,
+  onTriggerRotation,
   onCopyLink,
 }: PreviewBarProps) {
   const [open, setOpen] = useState(false);
@@ -78,9 +137,11 @@ export function PreviewBar({
     window.setTimeout(() => setCopied(false), 1500);
   };
 
+  const framed = viewport !== "full";
+
   if (!open) {
     return (
-      <div className="dp-preview-root" data-preview-bar="collapsed">
+      <div className="dp-preview-root" data-preview-bar="collapsed" data-framed={framed ? "true" : "false"}>
         <button
           type="button"
           className="dp-preview-pill"
@@ -88,8 +149,13 @@ export function PreviewBar({
           aria-label="Open preview scenario switcher"
           onClick={() => setOpen(true)}
         >
-          <span className="dp-preview-dot" aria-hidden="true" />
+          <span
+            className="dp-preview-dot"
+            data-state={armedWriteError ? "warn" : connectionMode}
+            aria-hidden="true"
+          />
           <span>{meta.label}</span>
+          {viewport !== "full" && <span className="dp-preview-kbd">{viewport === "mobile" ? "390" : "1440"}</span>}
           <span className="dp-preview-kbd">Alt+P</span>
         </button>
       </div>
@@ -97,11 +163,20 @@ export function PreviewBar({
   }
 
   return (
-    <aside className="dp-preview-root" data-preview-bar="open" aria-label="Preview controls">
+    <aside
+      className="dp-preview-root"
+      data-preview-bar="open"
+      data-framed={framed ? "true" : "false"}
+      aria-label="Preview controls"
+    >
       <div className="dp-preview-drawer">
         <div className="dp-preview-head">
           <span className="dp-preview-head-title">
-            <span className="dp-preview-dot" aria-hidden="true" />
+            <span
+              className="dp-preview-dot"
+              data-state={armedWriteError ? "warn" : connectionMode}
+              aria-hidden="true"
+            />
             <span>Preview</span>
           </span>
           <button
@@ -115,7 +190,7 @@ export function PreviewBar({
         </div>
         <div className="dp-preview-body">
           <label className="dp-preview-field">
-            <span className="dp-preview-label">Scenario</span>
+            <span className="dp-preview-label">Scenario ({PREVIEW_SCENARIO_META.length})</span>
             <select
               className="dp-preview-select"
               aria-label="Preview scenario"
@@ -169,6 +244,104 @@ export function PreviewBar({
                 {LANGUAGES.map((entry) => (
                   <option key={entry.id} value={entry.id}>
                     {entry.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+          </div>
+
+          <div className="dp-preview-row">
+            <div className="dp-preview-field">
+              <span className="dp-preview-label">Viewport</span>
+              <div className="dp-preview-seg dp-preview-seg-3" role="group" aria-label="Preview viewport">
+                {VIEWPORTS.map((vp) => (
+                  <button
+                    key={vp.id}
+                    type="button"
+                    className="dp-preview-seg-btn"
+                    data-active={viewport === vp.id ? "true" : "false"}
+                    onClick={() => onChangeViewport(vp.id)}
+                  >
+                    {vp.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="dp-preview-field">
+              <span className="dp-preview-label">Connection</span>
+              <div className="dp-preview-seg dp-preview-seg-3" role="group" aria-label="Mock connection mode">
+                {CONNECTIONS.map((conn) => (
+                  <button
+                    key={conn.id}
+                    type="button"
+                    className="dp-preview-seg-btn"
+                    data-active={connectionMode === conn.id ? "true" : "false"}
+                    onClick={() => onChangeConnection(conn.id)}
+                  >
+                    {conn.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+          </div>
+
+          {desktopUpdatePreset !== null && (
+            <label className="dp-preview-field">
+              <span className="dp-preview-label">Desktop update state</span>
+              <select
+                className="dp-preview-select"
+                aria-label="Desktop update state"
+                value={desktopUpdatePreset}
+                onChange={(e) => onChangeDesktopUpdatePreset(e.target.value as PreviewDesktopUpdatePreset)}
+              >
+                {UPDATE_PRESETS.map((preset) => (
+                  <option key={preset.id} value={preset.id}>
+                    {preset.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
+
+          <div className="dp-preview-section">
+            <span className="dp-preview-label">Live triggers</span>
+            <div className="dp-preview-trigger-grid">
+              <button type="button" className="dp-preview-chip" onClick={onTriggerStream}>
+                Stream reply
+              </button>
+              <button type="button" className="dp-preview-chip" onClick={() => onTriggerPermission("claude")}>
+                Permission
+              </button>
+              <button type="button" className="dp-preview-chip" onClick={() => onTriggerPermission("acp")}>
+                ACP perm
+              </button>
+              <button type="button" className="dp-preview-chip" onClick={onTriggerQuestion}>
+                Question
+              </button>
+              <button type="button" className="dp-preview-chip" onClick={onTriggerQueue}>
+                Queue msg
+              </button>
+              <button type="button" className="dp-preview-chip" onClick={onTriggerRotation}>
+                Quota rotate
+              </button>
+            </div>
+            <label className="dp-preview-field">
+              <span className="dp-preview-label">
+                Next write error{armedWriteError ? " (armed)" : ""}
+              </span>
+              <select
+                className="dp-preview-select"
+                aria-label="Inject next write error"
+                value={armedWriteError ?? ""}
+                onChange={(e) => {
+                  const raw = e.target.value;
+                  onChangeWriteError(raw ? (raw as WriteErrorPreset) : null);
+                }}
+              >
+                {WRITE_ERRORS.map((item) => (
+                  <option key={item.id || "off"} value={item.id}>
+                    {item.label}
                   </option>
                 ))}
               </select>

@@ -1,4 +1,5 @@
 import type { components } from "@/api/schema";
+import type { SessionDraftBlock } from "@/features/sessions/session-feed-state";
 import { createClock, SYNTHETIC_PROJECTS, type Clock } from "./common";
 
 export type Source = components["schemas"]["Source"];
@@ -34,6 +35,11 @@ export interface SessionRecord {
   checklist: Checklist;
   peek: SessionPeek;
   sigSeq: number;
+  fromCopy?: boolean;
+  initialDraft?: readonly SessionDraftBlock[];
+  openingProgress?: { stage: "copy" | "read"; done: number; total: number };
+  agentTranscripts?: Record<string, components["schemas"]["AgentTranscript"]>;
+  agentMeta?: components["schemas"]["SessionAgent"][];
 }
 
 export function createResident(over: Partial<ResidentInfo> = {}): ResidentInfo {
@@ -93,6 +99,10 @@ export function createSessionSummary(
 
 const ACCOUNT_LABELS: Record<string, string> = {
   "acct-claude-work": "Work Pro",
+  "acct-claude-default": "Personal Pro",
+  "acct-claude-capped": "Capped Gateway",
+  "acct-claude-env-override": "Env Compact",
+  "acct-claude-stale-saved": "Stale Compact",
   "acct-claude-team": "Team Gateway",
   "acct-codex-main": "Codex Workspace",
 };

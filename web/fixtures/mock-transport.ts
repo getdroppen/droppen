@@ -18,7 +18,9 @@ import {
 import type { MachineKey } from "@/lib/machines/key";
 import type { MachineDriver } from "@/lib/machines/registry";
 import type { MachineInfo } from "@/lib/machines/runtime";
-import { constantStore } from "@/lib/machines/store";
+import { createStore, shallowEqual } from "@/lib/machines/store";
+import { machineOffline, offlineState, restingRow } from "@/lib/transport/offline";
+import type { CloudMode, SwitchingTransport } from "@/lib/transport/switching";
 import type { SocketLike, Transport } from "@/lib/transport/types";
 import { createClock, SYNTHETIC_HOST, SYNTHETIC_PROJECTS, type Clock } from "./datasets/common";
 import {
@@ -27,10 +29,17 @@ import {
   createSessionRecord,
   createSessionSummary,
   createTranscriptItem,
+  type SessionPermission,
+  type SessionQuestion,
   type SessionRecord,
   type SessionSummary,
   type TranscriptItem,
 } from "./datasets/sessions";
+import {
+  decodeBase64Bytes,
+  SYNTHETIC_CHART_PNG_BASE64,
+  SYNTHETIC_CHART_PNG_PATH,
+} from "./datasets/sessions-rich";
 import {
   createAccountLimitEvents,
   createAccounts,
@@ -59,6 +68,11 @@ import {
   createUsageStats,
   type SyntheticFs,
 } from "./datasets/settings";
+import {
+  createAccountEnvBlocks,
+  createFullAuthSessions,
+  createUsageStatsForDays,
+} from "./datasets/settings-rich";
 import { createTypedRouter, type RequestInterceptor, type TypedRouter } from "./typed-router";
 
 const CONNECTING = 0;
@@ -67,6 +81,25 @@ const CLOSED = 3;
 const PAGE_SIZE = 200;
 const MIN_LIMIT = 20;
 
+export const OFFLINE_COPY_SEND_BLOCK_REASON = "the device is offline — this is a read-only copy";
+export const OFFLINE_UNAVAILABLE_HINT = "the device is offline — this needs it to be online";
+export const MAX_USAGE_STATS_DAYS = 365;
+export const DEFAULT_RECONNECT_HOLD_MS = 3_000;
+
+export type MockConnectionMode = "online" | "offline-copy" | "reconnecting";
+
+export type MockTransport = Transport & Pick<SwitchingTransport, "current" | "onMode">;
+
+export type WriteErrorPreset = "403-limited" | "412-stale" | "503-offline" | "500-internal";
+
+/** SSE wire frame emitted by `POST /api/api-chats/{id}/message` (`api-chat-view.tsx`). */
+export interface ApiChatStreamEvent {
+  readonly type: "delta" | "done" | "error";
+  readonly text?: string;
+  readonly content?: string;
+  readonly error?: string;
+}
+
 export interface MockBlobEntry {
   readonly contentType: string;
   readonly body: string | ArrayBuffer;
@@ -74,23 +107,28 @@ export interface MockBlobEntry {
 
 export interface MockServerState {
   authStatus: components["schemas"]["AuthStatus"];
+  authSessions: components["schemas"]["AuthSessionList"];
   settings: components["schemas"]["Settings"];
   serverInfo: ServerInfo;
   prefs: components["schemas"]["Prefs"];
   composerPrefs: components["schemas"]["ComposerPrefs"];
   modelsBySource: Record<string, components["schemas"]["ModelList"]>;
   accounts: components["schemas"]["AccountList"];
+  accountEnvBlocks: Map<string, string>;
   quota: components["schemas"]["Quota"];
   accountLimitEvents: components["schemas"]["AccountLimitEventList"];
   acpAgents: components["schemas"]["AcpAgentList"];
+  acpCheckDetails: Map<string, components["schemas"]["AcpCheck"]>;
   cloudStatus: components["schemas"]["CloudStatus"];
   plugins: components["schemas"]["PluginList"];
   scheduledTasks: components["schemas"]["ScheduledTaskList"];
   notifyConfig: components["schemas"]["NotifyConfigInfo"];
   usageStats: components["schemas"]["UsageStats"];
+  usageStatsByDays: Record<number, components["schemas"]["UsageStats"]>;
   fs: SyntheticFs;
   terminals: components["schemas"]["TerminalList"];
   chats: components["schemas"]["ChatList"];
+  apiChats: Map<string, components["schemas"]["ApiChat"]>;
   chatProvider: components["schemas"]["ChatProviderInfo"];
   chatModels: components["schemas"]["ChatModelList"];
   screens: components["schemas"]["ScreenList"];
@@ -103,6 +141,8 @@ export interface MockServerState {
   goneCwds: string[];
   sessions: Map<string, SessionRecord>;
   blobs: Map<string, MockBlobEntry>;
+  connectionMode: MockConnectionMode;
+  versionDriftTo: string | null;
 }
 
 export function sessionRecordKey(source: string, id: string): string {
@@ -121,32 +161,46 @@ export function createDefaultMockState(clock: Clock = createClock()): MockServer
     '<text x="160" y="95" text-anchor="middle" font-family="monospace" font-size="14" fill="#1a1e23">Preview Asset</text>',
     "</svg>",
   ].join("");
+  const chartPng = decodeBase64Bytes(SYNTHETIC_CHART_PNG_BASE64);
   const blobs = new Map<string, MockBlobEntry>([
     [
       `${SYNTHETIC_HOST.homeDir}/.droppen/uploads/preview-sample.svg`,
       { contentType: "image/svg+xml", body: previewSvg },
     ],
+    [SYNTHETIC_CHART_PNG_PATH, { contentType: "image/png", body: chartPng }],
+    [`${SYNTHETIC_PROJECTS.shopApi}/preview-chart.png`, { contentType: "image/png", body: chartPng }],
   ]);
+
+  const usage30 = createUsageStatsForDays(clock, 30);
 
   return {
     authStatus: createAuthStatus(),
+    authSessions: createFullAuthSessions(clock),
     settings,
     serverInfo: createServerInfo(settings),
     prefs: createPrefs(),
     composerPrefs: createComposerPrefs(),
     modelsBySource: createModelsBySource(),
     accounts: createAccounts(clock),
+    accountEnvBlocks: createAccountEnvBlocks(),
     quota: createQuota(clock),
     accountLimitEvents: createAccountLimitEvents(),
     acpAgents: createAcpAgents(clock),
+    acpCheckDetails: new Map<string, components["schemas"]["AcpCheck"]>(),
     cloudStatus: createCloudStatus(),
     plugins: createPlugins(),
     scheduledTasks: createScheduledTasks(),
     notifyConfig: createNotifyConfig(),
     usageStats: createUsageStats(clock),
+    usageStatsByDays: {
+      7: createUsageStatsForDays(clock, 7),
+      30: usage30,
+      90: createUsageStatsForDays(clock, 90),
+    },
     fs: createSyntheticFs(clock),
     terminals: createTerminals(clock),
     chats: createChats(),
+    apiChats: new Map<string, components["schemas"]["ApiChat"]>(),
     chatProvider: createChatProvider(),
     chatModels: { models: ["preview-fast", "preview-balanced"] },
     screens: createScreens(),
@@ -159,6 +213,8 @@ export function createDefaultMockState(clock: Clock = createClock()): MockServer
     goneCwds: [],
     sessions,
     blobs,
+    connectionMode: "online",
+    versionDriftTo: null,
   };
 }
 
@@ -192,6 +248,19 @@ function stateFieldsOf(record: SessionRecord): SessionStateFields {
     permissions: record.permissions,
     notices: record.notices,
   };
+}
+
+function stateFieldsForFrame(
+  record: SessionRecord,
+  fromCopy: boolean,
+): SessionStateFields & { fromCopy?: true } {
+  if (!fromCopy) return stateFieldsOf(record);
+  const reason = record.sendBlockReason ?? OFFLINE_COPY_SEND_BLOCK_REASON;
+  return offlineState(restingRow(record.summary), reason);
+}
+
+function summaryForMode(record: SessionRecord, mode: MockConnectionMode): SessionSummary {
+  return mode === "offline-copy" ? restingRow(record.summary) : record.summary;
 }
 
 function sessionPage(record: SessionRecord, before: number, limit: number) {
@@ -273,24 +342,57 @@ export class MockMuxSocket implements SocketLike {
   onclose: ((event: unknown) => void) | null = null;
 
   private readonly channels = new Map<number, SubscribedChannel>();
+  private readonly draftCursors = new Map<string, { turn: number; v: number; active: boolean }>();
   private highestSub = 0;
 
   constructor(
     private readonly state: MockServerState,
     private readonly onClosed: (socket: MockMuxSocket) => void,
+    private holdOpen = false,
   ) {
-    queueMicrotask(() => this.open());
+    if (!this.holdOpen) {
+      queueMicrotask(() => this.open());
+    }
+  }
+
+  /** Complete opening a socket that was held in `CONNECTING` during a simulated reconnect outage. */
+  releaseOpen(): void {
+    if (!this.holdOpen) return;
+    this.holdOpen = false;
+    if (this.readyState === CONNECTING) {
+      queueMicrotask(() => this.open());
+    }
+  }
+
+  private nextDraftCursor(source: string, id: string, blocks: readonly SessionDraftBlock[]): { turn: number; v: number } {
+    const key = sessionRecordKey(source, id);
+    const hasBlocks = blocks.length > 0;
+    const prev = this.draftCursors.get(key);
+    if (!prev) {
+      const next = { turn: 1, v: 1, active: hasBlocks };
+      this.draftCursors.set(key, next);
+      return { turn: next.turn, v: next.v };
+    }
+    const turn = !prev.active && hasBlocks ? prev.turn + 1 : prev.turn;
+    const v = prev.v + 1;
+    this.draftCursors.set(key, { turn, v, active: hasBlocks });
+    return { turn, v };
   }
 
   private open(): void {
-    if (this.readyState !== CONNECTING) return;
+    if (this.readyState !== CONNECTING || this.holdOpen) return;
     this.readyState = OPEN;
     this.onopen?.({});
     this.emit({ type: "hello", features: ["sub", "ping"], compress: null });
-    this.emit({ ...this.state.serverInfo, type: "settings" });
+    const offlineCopy = this.state.connectionMode === "offline-copy";
+    this.emit({
+      ...this.state.serverInfo,
+      ...(offlineCopy ? { fromCopy: true } : {}),
+      type: "settings",
+    });
     this.emit({
       type: "sessions:snapshot",
-      sessions: [...this.state.sessions.values()].map((r) => r.summary),
+      sessions: [...this.state.sessions.values()].map((r) => summaryForMode(r, this.state.connectionMode)),
     });
   }
 
@@ -327,23 +429,42 @@ export class MockMuxSocket implements SocketLike {
   pushSessionState(source: string, id: string): void {
     const record = this.state.sessions.get(sessionRecordKey(source, id));
     if (!record) return;
+    const fromCopy = record.fromCopy === true || this.state.connectionMode === "offline-copy";
+    const fields = stateFieldsForFrame(record, fromCopy);
     for (const ch of this.channels.values()) {
       if (ch.source !== source || ch.id !== id) continue;
       this.emit({
         sub: ch.sub,
         type: "state",
-        ...stateFieldsOf(record),
+        ...fields,
       });
     }
   }
 
   pushSessionDraft(source: string, id: string, blocks: readonly SessionDraftBlock[]): void {
+    let cursor: { turn: number; v: number } | null = null;
+    for (const ch of this.channels.values()) {
+      if (ch.source !== source || ch.id !== id) continue;
+      cursor ??= this.nextDraftCursor(source, id, blocks);
+      this.emit({
+        sub: ch.sub,
+        type: "draft",
+        turn: cursor.turn,
+        v: cursor.v,
+        blocks,
+      });
+    }
+  }
+
+  pushSessionProgress(source: string, id: string, stage: "copy" | "read", done?: number, total?: number): void {
     for (const ch of this.channels.values()) {
       if (ch.source !== source || ch.id !== id) continue;
       this.emit({
         sub: ch.sub,
-        type: "draft",
-        blocks,
+        type: "progress",
+        stage,
+        ...(done !== undefined ? { done } : {}),
+        ...(total !== undefined ? { total } : {}),
       });
     }
   }
@@ -392,7 +513,23 @@ export class MockMuxSocket implements SocketLike {
 
     queueMicrotask(() => {
       if (!this.channels.has(req.sub) || this.readyState !== OPEN) return;
+      if (record.openingProgress) {
+        const prog = record.openingProgress;
+        setTimeout(() => {
+          if (!this.channels.has(req.sub) || this.readyState !== OPEN) return;
+          this.emit({
+            sub: req.sub,
+            type: "progress",
+            stage: prog.stage,
+            done: prog.done,
+            total: prog.total,
+          });
+        }, 0);
+        return;
+      }
       const total = record.items.length;
+      const fromCopy = record.fromCopy === true || this.state.connectionMode === "offline-copy";
+      const fields = stateFieldsForFrame(record, fromCopy);
       if (
         typeof req.since === "number" &&
         typeof req.fp === "string" &&
@@ -413,7 +550,7 @@ export class MockMuxSocket implements SocketLike {
         this.emit({
           sub: req.sub,
           type: "state",
-          ...stateFieldsOf(record),
+          ...fields,
         });
         return;
       }
@@ -422,9 +559,19 @@ export class MockMuxSocket implements SocketLike {
         sub: req.sub,
         type: "snapshot",
         sig: sessionSig(record),
-        ...stateFieldsOf(record),
+        ...fields,
         ...page,
       });
+      if (!fromCopy && record.initialDraft && record.initialDraft.length > 0) {
+        const cursor = this.nextDraftCursor(req.source, req.id, record.initialDraft);
+        this.emit({
+          sub: req.sub,
+          type: "draft",
+          turn: cursor.turn,
+          v: cursor.v,
+          blocks: record.initialDraft,
+        });
+      }
     });
   }
 
@@ -461,6 +608,21 @@ export class MockMuxSocket implements SocketLike {
     });
   }
 
+  /**
+   * Simulate a server restart / disconnect: notify every subscribed feed with a
+   * `{ sub, type: "closed" }` frame (matching real server shutdown semantics so
+   * open transcripts show `"connection lost — reconnecting…"`), then close the
+   * mux socket.
+   */
+  closeForReconnect(): void {
+    if (this.readyState === OPEN) {
+      for (const ch of this.channels.values()) {
+        this.emit({ sub: ch.sub, type: "closed" });
+      }
+    }
+    this.close();
+  }
+
   close(): void {
     if (this.readyState === CLOSED) return;
     this.readyState = CLOSED;
@@ -470,7 +632,12 @@ export class MockMuxSocket implements SocketLike {
   }
 }
 
-/** Lightweight terminal socket for `/api/terminals/{id}/ws` preview playback. */
+/**
+ * Interactive terminal socket for `/api/terminals/{id}/ws` preview playback.
+ * Emits `[terminal not found]` as the first raw text frame when the terminal
+ * does not exist (`isTerminalGoneFrame`), otherwise plays synthetic ANSI output
+ * and handles `resize` + `input` frames (`help`, `ls`, `git status`, `clear`).
+ */
 export class MockTerminalSocket implements SocketLike {
   readyState = CONNECTING;
   binaryType = "blob";
@@ -478,15 +645,47 @@ export class MockTerminalSocket implements SocketLike {
   onmessage: ((event: { data: unknown }) => void) | null = null;
   onclose: ((event: unknown) => void) | null = null;
 
-  constructor(private readonly cwd: string) {
+  private lineBuffer = "";
+
+  constructor(
+    private readonly cwd: string,
+    private readonly title: string,
+    private readonly exists: boolean = true,
+  ) {
     queueMicrotask(() => {
       if (this.readyState !== CONNECTING) return;
       this.readyState = OPEN;
       this.onopen?.({});
-      this.onmessage?.({
-        data: `preview-shell (${SYNTHETIC_HOST.hostname}) ${this.cwd}\r\n$ `,
-      });
+      if (!this.exists) {
+        this.onmessage?.({ data: "[terminal not found]\r\n" });
+        this.close();
+        return;
+      }
+      const replay = [
+        `\x1b[36m${this.title}\x1b[0m (${SYNTHETIC_HOST.hostname}) ${this.cwd}`,
+        "\x1b[90m$ pnpm test src/retry.test.ts\x1b[0m",
+        "\x1b[32mPASS\x1b[0m src/retry.test.ts (4 passed · 118ms)",
+        "\x1b[90mType `help`, `ls`, `git status`, or `clear`.\x1b[0m",
+        "$ ",
+      ].join("\r\n");
+      this.onmessage?.({ data: replay });
     });
+  }
+
+  private runCommand(rawCmd: string): string {
+    const cmd = rawCmd.trim();
+    if (!cmd) return "";
+    if (cmd === "clear") return "\x1b[2J\x1b[H";
+    if (cmd === "help") {
+      return "\r\nAvailable preview commands: help, ls, git status, clear";
+    }
+    if (cmd === "ls") {
+      return "\r\nREADME.md  package.json  preview-chart.png  src/";
+    }
+    if (cmd === "git status") {
+      return "\r\nOn branch feat/webhook-retry\r\nnothing to commit, working tree clean";
+    }
+    return `\r\npreview-shell: echoed "${cmd}"`;
   }
 
   send(data: string): void {
@@ -500,8 +699,20 @@ export class MockTerminalSocket implements SocketLike {
       // plain terminal keystroke
     }
     if (payload === "\r" || payload === "\n") {
-      this.onmessage?.({ data: "\r\n$ " });
+      const out = this.runCommand(this.lineBuffer);
+      this.lineBuffer = "";
+      if (out === "\x1b[2J\x1b[H") {
+        this.onmessage?.({ data: `${out}$ ` });
+      } else {
+        this.onmessage?.({ data: `${out}\r\n$ ` });
+      }
+    } else if (payload === "\x7f" || payload === "\b") {
+      if (this.lineBuffer.length > 0) {
+        this.lineBuffer = this.lineBuffer.slice(0, -1);
+        this.onmessage?.({ data: "\b \b" });
+      }
     } else {
+      this.lineBuffer += payload;
       this.onmessage?.({ data: payload });
     }
   }
@@ -520,18 +731,33 @@ export interface MockServerOptions {
   machineName?: string;
   /** Simulated reply latency in ms when posting a message (`0` disables async reply). */
   replyDelayMs?: number;
+  /**
+   * How long `setConnectionMode("reconnecting")` holds `/api/events` sockets
+   * disconnected before resuming (`3000` ms by default; pass `Infinity` to stay
+   * disconnected until manually switched back).
+   */
+  reconnectHoldMs?: number;
 }
 
 export interface MockServerHandle {
   readonly state: MockServerState;
   readonly router: TypedRouter<paths>;
-  readonly transport: Transport;
+  readonly transport: MockTransport;
   readonly driver: MachineDriver;
   pushSessionsDelta(upserts: SessionSummary[], removed?: string[]): void;
   pushSessionDelta(source: string, id: string, fromIndex: number): void;
   pushSessionState(source: string, id: string): void;
   pushSessionDraft(source: string, id: string, blocks: readonly SessionDraftBlock[]): void;
+  pushSessionProgress(source: string, id: string, stage: "copy" | "read", done?: number, total?: number): void;
   pushSettings(info: ServerInfo): void;
+  triggerStreamingReply(source: string, id: string, prompt?: string): boolean;
+  triggerPermissionPrompt(source: string, id: string, kind?: "claude" | "acp"): SessionPermission | null;
+  triggerQuestionPrompt(source: string, id: string): SessionQuestion | null;
+  triggerQueuedMessage(source: string, id: string, text?: string): boolean;
+  triggerQuotaRotation(source: string, id: string): boolean;
+  setConnectionMode(mode: MockConnectionMode): void;
+  getConnectionMode(): MockConnectionMode;
+  injectNextWriteError(preset: WriteErrorPreset | null, onConsumed?: () => void): void;
   setErrorInterceptor(interceptor: RequestInterceptor | null): void;
   dispose(): void;
 }
@@ -545,6 +771,9 @@ export function createMockServer(
   const termSockets = new Set<MockTerminalSocket>();
   const timers = new Set<ReturnType<typeof setTimeout>>();
   const replyDelayMs = options.replyDelayMs ?? 320;
+  const reconnectHoldMs = options.reconnectHoldMs ?? DEFAULT_RECONNECT_HOLD_MS;
+  let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  let reconnectHoldActive = state.connectionMode === "reconnecting";
   let seq = 1;
   let disposed = false;
 
@@ -567,6 +796,9 @@ export function createMockServer(
   };
   const pushSessionDraft = (source: string, id: string, blocks: readonly SessionDraftBlock[]) => {
     for (const ws of sockets) ws.pushSessionDraft(source, id, blocks);
+  };
+  const pushSessionProgress = (source: string, id: string, stage: "copy" | "read", done?: number, total?: number) => {
+    for (const ws of sockets) ws.pushSessionProgress(source, id, stage, done, total);
   };
   const pushSettings = (info: ServerInfo) => {
     for (const ws of sockets) ws.pushSettings(info);
@@ -660,7 +892,7 @@ export function createMockServer(
     const limitRaw = query.limit;
     const limit = limitRaw ? Math.max(1, Math.min(1000, Number.parseInt(limitRaw, 10) || 200)) : 200;
     const rows = [...state.sessions.values()]
-      .map((r) => r.summary)
+      .map((r) => summaryForMode(r, state.connectionMode))
       .filter((row) => {
         if (sourceFilter && row.source !== sourceFilter) return false;
         if (scope !== "all" && row.scope !== scope) return false;
@@ -728,10 +960,12 @@ export function createMockServer(
     const record = resolveSession(params.source, params.id);
     if (!record) return reply(404, { error: "session_not_found" });
     const sig = sessionSig(record);
+    const fromCopy = record.fromCopy === true || state.connectionMode === "offline-copy";
+    const fields = stateFieldsForFrame(record, fromCopy);
     if (query.after !== undefined && query.sig === sig) {
       const at = Number.parseInt(query.after, 10) || 0;
       return {
-        ...stateFieldsOf(record),
+        ...fields,
         sig,
         items: [],
         startIndex: at,
@@ -745,7 +979,7 @@ export function createMockServer(
     }
     const page = sessionPage(record, record.items.length, PAGE_SIZE);
     return {
-      ...stateFieldsOf(record),
+      ...fields,
       sig,
       items: page.items,
       startIndex: page.startIndex,
@@ -994,6 +1228,21 @@ export function createMockServer(
     return { delivered: "none" as const, question: updated };
   });
 
+  const recomputeAsking = (record: SessionRecord, nowIso: string) => {
+    const stillAsking =
+      record.questions.some((entry) => entry.state === "pending") ||
+      record.permissions.some((entry) => entry.state === "pending");
+    const phase = record.summary.resident?.phase ?? "idle";
+    record.summary = {
+      ...record.summary,
+      asking: stillAsking,
+      status: stillAsking ? "waiting" : phase === "working" ? "running" : "idle",
+      attentionAt: stillAsking ? (record.summary.attentionAt ?? nowIso) : null,
+      resident: createResident({ ...record.summary.resident, asking: stillAsking }),
+      updatedAt: nowIso,
+    };
+  };
+
   router.on("post", "/api/sessions/{source}/{id}/permissions/{requestId}", ({ params, body, reply }) => {
     const record = resolveSession(params.source, params.id);
     if (!record) return reply(404, { error: "session_not_found" });
@@ -1011,19 +1260,213 @@ export function createMockServer(
     record.permissions = record.permissions.map((entry) =>
       entry.requestId === params.requestId ? updated : entry,
     );
+    recomputeAsking(record, nowIso);
     pushSessionState(params.source, params.id);
     pushSessionsDelta([record.summary]);
     return { permission: updated };
   });
 
+  router.on("get", "/api/sessions/{source}/{id}/permissions", ({ params }) => {
+    const record = resolveSession(params.source, params.id);
+    return { permissions: record?.permissions ?? [] };
+  });
+
+  router.on("get", "/api/sessions/{source}/{id}/questions", ({ params }) => {
+    const record = resolveSession(params.source, params.id);
+    return { questions: record?.questions ?? [] };
+  });
+
+  router.on("delete", "/api/sessions/{source}/{id}/queue/{qid}", ({ params, reply }) => {
+    const record = resolveSession(params.source, params.id);
+    if (!record) return reply(404, { error: "session_not_found" });
+    const current = record.summary.resident?.queuedMessages ?? [];
+    if (!current.some((q) => q.id === params.qid)) {
+      return reply(404, { error: "queued_message_not_found" });
+    }
+    const nextQueue = current.filter((q) => q.id !== params.qid);
+    record.summary = {
+      ...record.summary,
+      resident: createResident({
+        ...record.summary.resident,
+        queued: nextQueue.length,
+        queuedMessages: nextQueue,
+      }),
+      updatedAt: new Date().toISOString(),
+    };
+    pushSessionState(params.source, params.id);
+    pushSessionsDelta([record.summary]);
+    return { accepted: true };
+  });
+
+  router.on("post", "/api/sessions/{source}/{id}/queue/{qid}/steer", ({ params, reply }) => {
+    const record = resolveSession(params.source, params.id);
+    if (!record) return reply(404, { error: "session_not_found" });
+    const current = record.summary.resident?.queuedMessages ?? [];
+    const target = current.find((q) => q.id === params.qid);
+    if (!target) return reply(404, { error: "queued_message_not_found" });
+    const nextQueue = current.map((q) => (q.id === params.qid ? { ...q, steered: true } : q));
+    record.summary = {
+      ...record.summary,
+      resident: createResident({
+        ...record.summary.resident,
+        queued: nextQueue.length,
+        queuedMessages: nextQueue,
+      }),
+      updatedAt: new Date().toISOString(),
+    };
+    pushSessionState(params.source, params.id);
+    pushSessionsDelta([record.summary]);
+    return { accepted: true };
+  });
+
+  router.on("post", "/api/sessions/{source}/{id}/tasks/{taskId}/stop", ({ params }) => {
+    const record = resolveSession(params.source, params.id);
+    if (!record) return { accepted: false };
+    const tasks = (record.summary.resident?.tasks ?? []).filter((t) => t.id !== params.taskId);
+    const nowIso = new Date().toISOString();
+    const fromIndex = record.items.length;
+    record.items = [
+      ...record.items,
+      createTranscriptItem({
+        role: "system",
+        kind: "text",
+        background: true,
+        taskId: params.taskId,
+        taskStatus: "stopped",
+        text: `Background task ${params.taskId} stopped`,
+        timestamp: nowIso,
+      }),
+    ];
+    record.sigSeq += 1;
+    record.summary = {
+      ...record.summary,
+      resident: createResident({
+        ...record.summary.resident,
+        background: tasks.length,
+        tasks,
+      }),
+      updatedAt: nowIso,
+    };
+    pushSessionDelta(params.source, params.id, fromIndex);
+    pushSessionState(params.source, params.id);
+    pushSessionsDelta([record.summary]);
+    return { accepted: true };
+  });
+
+  router.on("get", "/api/sessions/{source}/{id}/agents", ({ params, reply }) => {
+    const record = resolveSession(params.source, params.id);
+    if (!record) return reply(404, { error: "session_not_found" });
+    return { agents: record.agentMeta ?? [] };
+  });
+
+  router.on("get", "/api/sessions/{source}/{id}/agents/{agentId}", ({ params, reply }) => {
+    const record = resolveSession(params.source, params.id);
+    if (!record) return reply(404, { error: "session_not_found" });
+    const transcript = record.agentTranscripts?.[params.agentId];
+    if (!transcript) return reply(404, { error: "agent_not_found" });
+    return transcript;
+  });
+
+  router.on("post", "/api/sessions/{source}/{id}/agents/{agentId}/seen", ({ params }) => {
+    const record = resolveSession(params.source, params.id);
+    if (!record) return { accepted: false, previousReadAt: null };
+    const nowIso = new Date().toISOString();
+    if (record.summary.children) {
+      record.summary = {
+        ...record.summary,
+        children: record.summary.children.map((child) =>
+          child.id === params.agentId ? { ...child, unread: false } : child,
+        ),
+      };
+      pushSessionsDelta([record.summary]);
+    }
+    return { accepted: true, previousReadAt: nowIso };
+  });
+
+  router.on("post", "/api/sessions/{source}/{id}/continue", ({ params, reply }) => {
+    const record = resolveSession(params.source, params.id);
+    if (!record) return reply(404, { error: "session_not_found" });
+    const nowIso = new Date().toISOString();
+    const newId = `sess-continued-${seq++}`;
+    const copySummary = createSessionSummary({
+      ...record.summary,
+      id: newId,
+      title: `${record.summary.title} (continued)`,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    });
+    const copyRecord = createSessionRecord(copySummary, [...record.items], {
+      cliChoice: record.cliChoice,
+      account: record.account,
+    });
+    state.sessions.set(sessionRecordKey(copySummary.source, newId), copyRecord);
+    pushSessionsDelta([copySummary]);
+    return { id: newId, source: copySummary.source };
+  });
+
+  router.on("put", "/api/sessions/{source}/{id}/account", ({ params, body, reply }) => {
+    const record = resolveSession(params.source, params.id);
+    if (!record) return reply(404, { error: "session_not_found" });
+    const nextId = body.accountId ?? null;
+    const found = nextId ? state.accounts.accounts.find((a) => a.id === nextId) : undefined;
+    record.account = found ? { id: found.id, label: found.label } : null;
+    record.summary = { ...record.summary, accountId: nextId, updatedAt: new Date().toISOString() };
+    pushSessionState(params.source, params.id);
+    pushSessionsDelta([record.summary]);
+    return { accountId: nextId };
+  });
+
   // --- Accounts, quota & ACP ---
 
+  const parseEnvKeys = (block: string): string[] =>
+    block
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter((line) => line && !line.startsWith("#") && line.includes("="))
+      .map((line) => line.slice(0, line.indexOf("=")).trim())
+      .filter(Boolean);
+
   router.on("get", "/api/accounts", () => state.accounts);
+
+  router.on("post", "/api/accounts", ({ body, reply }) => {
+    const nowIso = new Date().toISOString();
+    const provider = body.provider ?? "claude";
+    const id = `acct-${provider}-preview-${seq++}`;
+    const envKeys = body.kind === "env" && body.env ? parseEnvKeys(body.env) : undefined;
+    if (body.kind === "env" && body.env) {
+      state.accountEnvBlocks.set(id, body.env);
+    }
+    const created: components["schemas"]["Account"] = {
+      id,
+      label: body.label.trim() || "Preview Account",
+      provider,
+      kind: body.kind,
+      ...(envKeys ? { envKeys } : {}),
+      rotation: body.rotation ?? false,
+      usageEnabled: false,
+      rest: [],
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+    state.accounts = {
+      ...state.accounts,
+      accounts: [...state.accounts.accounts, created],
+    };
+    return reply(201, created);
+  });
 
   router.on("get", "/api/accounts/start", ({ query }) => {
     const provider = query.provider === "codex" ? "codex" : "claude";
     const accountId =
       provider === "codex" ? state.accounts.defaultCodexAccountId : state.accounts.defaultAccountId;
+    const localState = provider === "codex" ? state.accounts.local?.codex : state.accounts.local?.claude;
+    if (!accountId && localState?.state === "signed_out") {
+      const standIn = state.accounts.accounts.find((a) => a.provider === provider && a.rotation);
+      if (standIn) {
+        return { accountId: standIn.id, model: null, placed: false, reason: "fallback" as const };
+      }
+      return { accountId: null, model: null, placed: false, reason: "local_signed_out" as const };
+    }
     return {
       accountId,
       model: null,
@@ -1034,23 +1477,82 @@ export function createMockServer(
 
   router.on("put", "/api/accounts/default", ({ body }) => {
     const provider = body.provider ?? "claude";
+    const local = state.accounts.local;
     if (provider === "codex") {
-      state.accounts = { ...state.accounts, defaultCodexAccountId: body.accountId ?? null };
+      state.accounts = {
+        ...state.accounts,
+        defaultCodexAccountId: body.accountId ?? null,
+        ...(local
+          ? {
+              local: {
+                ...local,
+                codex: { ...local.codex, isDefault: body.accountId === null && body.automatic !== true },
+              },
+            }
+          : {}),
+      };
     } else {
-      state.accounts = { ...state.accounts, defaultAccountId: body.accountId ?? null };
+      state.accounts = {
+        ...state.accounts,
+        defaultAccountId: body.accountId ?? null,
+        ...(local
+          ? {
+              local: {
+                ...local,
+                claude: { ...local.claude, isDefault: body.accountId === null && body.automatic !== true },
+              },
+            }
+          : {}),
+      };
     }
     return state.accounts;
   });
 
   router.on("get", "/api/accounts/limit-events", () => state.accountLimitEvents);
 
+  router.on("get", "/api/accounts/{id}/limit-events", ({ params, reply }) => {
+    if (!state.accounts.accounts.some((a) => a.id === params.id)) {
+      return reply(404, { error: "account_not_found" });
+    }
+    return {
+      events: state.accountLimitEvents.events.filter((ev) => ev.accountId === params.id),
+    };
+  });
+
+  router.on("get", "/api/accounts/{id}/env", ({ params, reply }) => {
+    const existing = state.accounts.accounts.find((a) => a.id === params.id);
+    if (!existing) return reply(404, { error: "account_not_found" });
+    const env =
+      state.accountEnvBlocks.get(params.id) ??
+      (existing.envKeys ?? []).map((key) => `${key}=preview-value`).join("\n");
+    return { env };
+  });
+
+  router.on("delete", "/api/accounts/{id}/rest", ({ params, query, reply }) => {
+    const existing = state.accounts.accounts.find((a) => a.id === params.id);
+    if (!existing) return reply(404, { error: "account_not_found" });
+    const scope = query.scope;
+    const nextRest = scope ? existing.rest.filter((r) => r.scope !== scope) : [];
+    state.accounts = {
+      ...state.accounts,
+      accounts: state.accounts.accounts.map((a) => (a.id === params.id ? { ...a, rest: nextRest } : a)),
+    };
+    return state.accounts;
+  });
+
   router.on("patch", "/api/accounts/{id}", ({ params, body, reply }) => {
     const existing = state.accounts.accounts.find((a) => a.id === params.id);
     if (!existing) return reply(404, { error: "account_not_found" });
+    let nextEnvKeys = existing.envKeys;
+    if (body.env !== undefined) {
+      state.accountEnvBlocks.set(params.id, body.env);
+      nextEnvKeys = parseEnvKeys(body.env);
+    }
     const updated: components["schemas"]["Account"] = {
       ...existing,
       ...(body.label !== undefined ? { label: body.label } : {}),
       ...(body.rotation !== undefined ? { rotation: body.rotation } : {}),
+      ...(nextEnvKeys !== undefined ? { envKeys: nextEnvKeys } : {}),
       ...(body.autoCompactWindow === null
         ? { autoCompactWindow: undefined }
         : body.autoCompactWindow !== undefined
@@ -1069,6 +1571,7 @@ export function createMockServer(
     if (!state.accounts.accounts.some((a) => a.id === params.id)) {
       return reply(404, { error: "account_not_found" });
     }
+    state.accountEnvBlocks.delete(params.id);
     state.accounts = {
       ...state.accounts,
       accounts: state.accounts.accounts.filter((a) => a.id !== params.id),
@@ -1081,13 +1584,134 @@ export function createMockServer(
 
   router.on("get", "/api/stats/quota", () => state.quota);
 
-  router.on("get", "/api/stats/usage", () => state.usageStats);
+  router.on("get", "/api/stats/usage", ({ query }) => {
+    const rawDays = query.days ? Number.parseInt(query.days, 10) : 30;
+    const days = Number.isFinite(rawDays) && rawDays > 0 ? Math.min(MAX_USAGE_STATS_DAYS, rawDays) : 30;
+    if (state.usageStatsByDays[days]) {
+      return state.usageStatsByDays[days]!;
+    }
+    return createUsageStatsForDays(createClock(), days);
+  });
 
   router.on("get", "/api/acp/agents", () => state.acpAgents);
 
-  // --- Cloud, plugins, auxiliary tabs & setup ---
+  router.on("put", "/api/acp/agents/{id}", ({ params, body }) => {
+    const existing = state.acpAgents.agents.find((a) => a.id === params.id);
+    const preset = state.acpAgents.presets.find((p) => p.id === params.id);
+    const envNames =
+      body.env === ""
+        ? []
+        : body.env !== undefined
+          ? parseEnvKeys(body.env)
+          : (existing?.envNames ?? []);
+    const updated: components["schemas"]["AcpAgentInfo"] = {
+      id: params.id,
+      name: body.name !== undefined ? body.name || preset?.name || params.id : (existing?.name ?? preset?.name ?? params.id),
+      command: body.command ?? existing?.command ?? preset?.command ?? params.id,
+      args: body.args ?? existing?.args ?? preset?.args ?? [],
+      envNames,
+      ...(existing?.note ? { note: existing.note } : preset?.note ? { note: preset.note } : {}),
+      ...(existing?.lastCheck ? { lastCheck: existing.lastCheck } : {}),
+    };
+    const exists = state.acpAgents.agents.some((a) => a.id === params.id);
+    state.acpAgents = {
+      ...state.acpAgents,
+      agents: exists
+        ? state.acpAgents.agents.map((a) => (a.id === params.id ? updated : a))
+        : [...state.acpAgents.agents, updated],
+    };
+    return updated;
+  });
+
+  router.on("delete", "/api/acp/agents/{id}", ({ params, reply }) => {
+    if (!state.acpAgents.agents.some((a) => a.id === params.id)) {
+      return reply(404, { error: "acp_agent_not_found" });
+    }
+    state.acpCheckDetails.delete(params.id);
+    state.acpAgents = {
+      ...state.acpAgents,
+      agents: state.acpAgents.agents.filter((a) => a.id !== params.id),
+    };
+    return { accepted: true };
+  });
+
+  router.on("get", "/api/acp/agents/{id}/check", ({ params, reply }) => {
+    const agent = state.acpAgents.agents.find((a) => a.id === params.id);
+    if (!agent) return reply(404, { error: "acp_agent_not_found" });
+    const detail = state.acpCheckDetails.get(params.id) ?? agent.lastCheck;
+    if (!detail) return reply(404, { error: "no_check_recorded" });
+    return detail;
+  });
+
+  router.on("post", "/api/acp/agents/{id}/check", ({ params, reply }) => {
+    const agent = state.acpAgents.agents.find((a) => a.id === params.id);
+    if (!agent) return reply(404, { error: "acp_agent_not_found" });
+    const check: components["schemas"]["AcpCheck"] = {
+      state: "ready",
+      checkedAt: new Date().toISOString(),
+      resolvedPath: `/usr/local/bin/${agent.command}`,
+      protocolVersion: 1,
+      agentInfo: { name: agent.command, title: agent.name, version: "1.4.0" },
+      capabilities: {
+        audio: false,
+        embeddedContext: true,
+        image: true,
+        loadSession: true,
+        mcpHttp: true,
+        mcpSse: false,
+      },
+    };
+    state.acpCheckDetails.set(params.id, check);
+    state.acpAgents = {
+      ...state.acpAgents,
+      agents: state.acpAgents.agents.map((a) => (a.id === params.id ? { ...a, lastCheck: check } : a)),
+    };
+    return check;
+  });
+
+  // --- Auth sessions, cloud, plugins, auxiliary tabs & setup ---
+
+  router.on("get", "/api/auth/sessions", () => state.authSessions);
+
+  router.on("delete", "/api/auth/sessions/{id}", ({ params, reply }) => {
+    if (!state.authSessions.sessions.some((s) => s.id === params.id)) {
+      return reply(404, { error: "auth_session_not_found" });
+    }
+    state.authSessions = {
+      sessions: state.authSessions.sessions.filter((s) => s.id !== params.id),
+    };
+    return { accepted: true };
+  });
 
   router.on("get", "/api/cloud", () => state.cloudStatus);
+
+  router.on("post", "/api/cloud/aggregator", ({ body }) => {
+    state.cloudStatus = {
+      ...state.cloudStatus,
+      aggregator: {
+        ...state.cloudStatus.aggregator,
+        enabled: body.enabled,
+        state: body.enabled ? "running" : "off",
+      },
+    };
+    return state.cloudStatus;
+  });
+
+  router.on("put", "/api/cloud/access", ({ body, reply }) => {
+    if (!state.cloudStatus.accounts.some((a) => a.user === body.user)) {
+      return reply(404, { error: "user_not_found" });
+    }
+    state.cloudStatus = {
+      ...state.cloudStatus,
+      accounts: state.cloudStatus.accounts.map((a) =>
+        a.user === body.user ? { ...a, remote: body.remote } : a,
+      ),
+      remoteAccess: state.cloudStatus.remoteAccess.map((r) =>
+        r.user === body.user ? { ...r, remote: body.remote } : r,
+      ),
+    };
+    return state.cloudStatus;
+  });
 
   router.on("get", "/api/plugins", () => state.plugins);
 
@@ -1098,6 +1722,20 @@ export function createMockServer(
     state.plugins = {
       plugins: state.plugins.plugins.map((p) => (p.id === params.id ? updated : p)),
     };
+    state.serverInfo = { ...state.serverInfo, plugins: state.plugins.plugins };
+    pushSettings(state.serverInfo);
+    return updated;
+  });
+
+  router.on("put", "/api/plugins/{id}/cloud", ({ params, body, reply }) => {
+    const existing = state.plugins.plugins.find((p) => p.id === params.id);
+    if (!existing) return reply(404, { error: "plugin_not_found" });
+    const updated = { ...existing, cloud: body.cloud };
+    state.plugins = {
+      plugins: state.plugins.plugins.map((p) => (p.id === params.id ? updated : p)),
+    };
+    state.serverInfo = { ...state.serverInfo, plugins: state.plugins.plugins };
+    pushSettings(state.serverInfo);
     return updated;
   });
 
@@ -1121,6 +1759,56 @@ export function createMockServer(
     return screen;
   });
 
+  router.on("patch", "/api/screens/{id}", ({ params, body, reply }) => {
+    const existing = state.screens.screens.find((s) => s.id === params.id);
+    if (!existing) return reply(404, { error: "screen_not_found" });
+    if (body.baseRevision !== existing.revision) {
+      return reply(409, { error: "screen_conflict", screen: existing });
+    }
+    const updated: components["schemas"]["Screen"] = {
+      ...existing,
+      ...(body.title !== undefined ? { title: body.title } : {}),
+      ...(body.emoji !== undefined ? { emoji: body.emoji || undefined } : {}),
+      ...(body.layout !== undefined ? { layout: body.layout } : {}),
+      revision: existing.revision + 1,
+      updatedAt: new Date().toISOString(),
+    };
+    state.screens = {
+      ...state.screens,
+      screens: state.screens.screens.map((s) => (s.id === params.id ? updated : s)),
+    };
+    return updated;
+  });
+
+  router.on("delete", "/api/screens/{id}", ({ params, reply }) => {
+    if (!state.screens.screens.some((s) => s.id === params.id)) {
+      return reply(404, { error: "screen_not_found" });
+    }
+    state.screens = {
+      listRevision: state.screens.listRevision + 1,
+      screens: state.screens.screens.filter((s) => s.id !== params.id),
+    };
+    return { accepted: true };
+  });
+
+  router.on("put", "/api/screens/order", ({ body }) => {
+    const byId = new Map(state.screens.screens.map((s) => [s.id, s]));
+    const ordered: components["schemas"]["Screen"][] = [];
+    for (const id of body.ids) {
+      const hit = byId.get(id);
+      if (hit) {
+        ordered.push(hit);
+        byId.delete(id);
+      }
+    }
+    for (const rest of byId.values()) ordered.push(rest);
+    state.screens = {
+      listRevision: state.screens.listRevision + 1,
+      screens: ordered,
+    };
+    return state.screens;
+  });
+
   router.on("get", "/api/terminals", () => state.terminals);
 
   router.on("post", "/api/terminals", ({ body }) => {
@@ -1134,18 +1822,185 @@ export function createMockServer(
     return term;
   });
 
+  router.on("patch", "/api/terminals/{id}", ({ params, body, reply }) => {
+    const existing = state.terminals.terminals.find((t) => t.id === params.id);
+    if (!existing) return reply(404, { error: "terminal_not_found" });
+    const updated = { ...existing, title: body.title };
+    state.terminals = {
+      terminals: state.terminals.terminals.map((t) => (t.id === params.id ? updated : t)),
+    };
+    return updated;
+  });
+
+  router.on("delete", "/api/terminals/{id}", ({ params, reply }) => {
+    if (!state.terminals.terminals.some((t) => t.id === params.id)) {
+      return reply(404, { error: "terminal_not_found" });
+    }
+    state.terminals = {
+      terminals: state.terminals.terminals.filter((t) => t.id !== params.id),
+    };
+    return { accepted: true };
+  });
+
   router.on("get", "/api/chats", () => state.chats);
 
+  router.on("post", "/api/chats/new", ({ body }) => {
+    const nowIso = new Date().toISOString();
+    const id = `chat-${body.backend}-preview-${seq++}`;
+    if (body.backend === "api") {
+      const model = body.model ?? state.chatProvider.model ?? "preview-balanced";
+      const chat: components["schemas"]["ApiChat"] = {
+        id,
+        title: body.text?.trim().slice(0, 64) || "New instant chat",
+        model,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+        messages: [],
+      };
+      state.apiChats.set(id, chat);
+      state.chats = {
+        chats: [
+          { id, kind: "api", model, title: chat.title, updatedAt: nowIso },
+          ...state.chats.chats,
+        ],
+      };
+      return { id, kind: "api" as const };
+    }
+    const source = body.backend;
+    const summary = createSessionSummary({
+      id,
+      source,
+      title: body.text?.trim().slice(0, 64) || `New ${source} chat`,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    });
+    const items = body.text
+      ? [createTranscriptItem({ role: "user", kind: "text", text: body.text, timestamp: nowIso })]
+      : [];
+    const record = createSessionRecord(summary, items);
+    state.sessions.set(sessionRecordKey(source, id), record);
+    state.chats = {
+      chats: [
+        { id, kind: source, model: body.model ?? null, title: summary.title, updatedAt: nowIso },
+        ...state.chats.chats,
+      ],
+    };
+    pushSessionsDelta([summary]);
+    if (body.text) scheduleMockReply(record, body.text);
+    return { id, kind: source };
+  });
+
+  router.on("get", "/api/api-chats/{id}", ({ params, reply }) => {
+    const chat = state.apiChats.get(params.id);
+    if (!chat) return reply(404, { error: "chat_not_found" });
+    return chat;
+  });
+
+  router.on("delete", "/api/api-chats/{id}", ({ params, reply }) => {
+    if (!state.apiChats.has(params.id)) return reply(404, { error: "chat_not_found" });
+    state.apiChats.delete(params.id);
+    state.chats = { chats: state.chats.chats.filter((c) => c.id !== params.id) };
+    return { accepted: true };
+  });
+
   router.on("get", "/api/chat-provider", () => state.chatProvider);
+
+  router.on("put", "/api/chat-provider", ({ body }) => {
+    state.chatProvider = {
+      baseUrl: body.baseUrl !== undefined ? body.baseUrl : state.chatProvider.baseUrl,
+      model: body.model !== undefined ? body.model : state.chatProvider.model,
+      hasKey: body.apiKey !== undefined ? body.apiKey.length > 0 : state.chatProvider.hasKey,
+    };
+    return state.chatProvider;
+  });
 
   router.on("get", "/api/chat-provider/models", () => state.chatModels);
 
   router.on("get", "/api/scheduled-tasks", () => state.scheduledTasks);
 
+  router.on("post", "/api/scheduled-tasks", ({ body }) => {
+    const nowIso = new Date().toISOString();
+    const task: components["schemas"]["ScheduledTask"] = {
+      id: `sched-preview-${seq++}`,
+      name: body.name ?? body.prompt.slice(0, 48),
+      source: body.source,
+      cwd: body.cwd,
+      expr: body.expr,
+      prompt: body.prompt,
+      model: body.model ?? null,
+      effort: body.effort ?? null,
+      permission: body.permission ?? null,
+      enabled: body.enabled ?? true,
+      skipIfBusy: body.skipIfBusy ?? true,
+      lastRunAt: null,
+      lastStatus: null,
+      lastError: null,
+      lastSessionId: null,
+      nextRunAt: body.enabled === false ? null : createClock().hoursFromNow(1),
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+    state.scheduledTasks = { tasks: [...state.scheduledTasks.tasks, task] };
+    return task;
+  });
+
+  router.on("patch", "/api/scheduled-tasks/{id}", ({ params, body, reply }) => {
+    const existing = state.scheduledTasks.tasks.find((t) => t.id === params.id);
+    if (!existing) return reply(404, { error: "scheduled_task_not_found" });
+    const nextEnabled = body.enabled !== undefined ? body.enabled : existing.enabled;
+    const updated: components["schemas"]["ScheduledTask"] = {
+      ...existing,
+      ...(body.name !== undefined ? { name: body.name } : {}),
+      ...(body.cwd !== undefined ? { cwd: body.cwd } : {}),
+      ...(body.expr !== undefined ? { expr: body.expr } : {}),
+      ...(body.prompt !== undefined ? { prompt: body.prompt } : {}),
+      ...(body.model !== undefined ? { model: body.model || null } : {}),
+      ...(body.effort !== undefined ? { effort: body.effort || null } : {}),
+      ...(body.permission !== undefined ? { permission: body.permission || null } : {}),
+      ...(body.skipIfBusy !== undefined ? { skipIfBusy: body.skipIfBusy } : {}),
+      enabled: nextEnabled,
+      nextRunAt: nextEnabled ? (existing.nextRunAt ?? createClock().hoursFromNow(1)) : null,
+      updatedAt: new Date().toISOString(),
+    };
+    state.scheduledTasks = {
+      tasks: state.scheduledTasks.tasks.map((t) => (t.id === params.id ? updated : t)),
+    };
+    return updated;
+  });
+
+  router.on("delete", "/api/scheduled-tasks/{id}", ({ params, reply }) => {
+    if (!state.scheduledTasks.tasks.some((t) => t.id === params.id)) {
+      return reply(404, { error: "scheduled_task_not_found" });
+    }
+    state.scheduledTasks = {
+      tasks: state.scheduledTasks.tasks.filter((t) => t.id !== params.id),
+    };
+    return { accepted: true };
+  });
+
   router.on("get", "/api/notify/config", () => state.notifyConfig);
 
+  router.on("put", "/api/notify/config", ({ body }) => {
+    const endpointChanged = body.endpoint !== undefined;
+    const hasEndpoint = endpointChanged ? body.endpoint!.length > 0 : state.notifyConfig.hasEndpoint;
+    state.notifyConfig = {
+      baseUrl: body.baseUrl ?? state.notifyConfig.baseUrl,
+      enabled: body.enabled ?? state.notifyConfig.enabled,
+      hasEndpoint,
+      endpointMask: endpointChanged
+        ? hasEndpoint
+          ? `${body.baseUrl ?? state.notifyConfig.baseUrl}/•••••mock`
+          : ""
+        : state.notifyConfig.endpointMask,
+    };
+    return state.notifyConfig;
+  });
+
+  router.on("post", "/api/notify/test", () => ({ accepted: true }));
+
   router.on("get", "/api/fs/list", ({ query, reply }) => {
-    const requested = query.path || state.settings.homeDir;
+    const raw = query.path;
+    const requested = !raw || raw === "~" ? state.settings.homeDir : raw;
     const found = state.fs.dirs[requested];
     if (!found) return reply(400, { error: "not_found" });
     return found;
@@ -1158,6 +2013,51 @@ export function createMockServer(
     return found;
   });
 
+  router.on("post", "/api/fs/upload", async ({ query, request, reply }) => {
+    const dir = query.dir || state.settings.homeDir;
+    const targetDir = state.fs.dirs[dir];
+    if (!targetDir) return reply(400, { error: "dir_not_found" });
+    const ct = (request.headers.get("content-type") ?? "").toLowerCase();
+    let name = `upload-${seq++}.txt`;
+    let contentType = ct || "application/octet-stream";
+    let bytes: ArrayBuffer;
+    if (ct.includes("multipart/form-data")) {
+      const form = await request.formData();
+      const field = form.get("file");
+      if (field instanceof Blob) {
+        if ("name" in field && typeof field.name === "string" && field.name.trim()) {
+          name = field.name.trim();
+        }
+        contentType = field.type || "application/octet-stream";
+        bytes = await field.arrayBuffer();
+      } else {
+        bytes = new ArrayBuffer(0);
+      }
+    } else {
+      bytes = await request.arrayBuffer();
+    }
+    const fullPath = `${dir.replace(/\/$/, "")}/${name}`;
+    const nowIso = new Date().toISOString();
+    state.blobs.set(fullPath, { contentType, body: bytes });
+    if (!targetDir.entries.some((e) => e.name === name)) {
+      targetDir.entries = [
+        ...targetDir.entries,
+        { name, kind: "file", sizeBytes: bytes.byteLength, mtime: nowIso },
+      ];
+    }
+    if (contentType.startsWith("text/") || /\.(?:md|ts|tsx|js|json|txt)$/i.test(name)) {
+      state.fs.files[fullPath] = {
+        path: fullPath,
+        binary: false,
+        content: new TextDecoder().decode(bytes),
+        sizeBytes: bytes.byteLength,
+        mtime: nowIso,
+        truncated: false,
+      };
+    }
+    return { path: fullPath, sizeBytes: bytes.byteLength };
+  });
+
   router.on("get", "/api/setup/progress", () => state.setupProgress);
 
   router.on("put", "/api/setup/progress", ({ body }) => {
@@ -1166,6 +2066,8 @@ export function createMockServer(
   });
 
   router.on("get", "/api/setup/tools", () => state.toolsReport);
+
+  router.on("post", "/api/setup/tools/rescan", () => state.toolsReport);
 
   router.on("get", "/api/setup/projects/recent", () => state.recentFolders);
 
@@ -1234,19 +2136,581 @@ export function createMockServer(
     });
   });
 
-  const transport: Transport = {
+  // --- Instant Chat SSE (`POST /api/api-chats/{id}/message`) ---
+  // Note: this streaming SSE endpoint is intentionally not modeled in OpenAPI
+  // `schema.d.ts` (see `web/src/features/chat/api-chat-view.tsx`), so we handle
+  // it explicitly in `transport.fetch` with strongly typed `ApiChatStreamEvent`
+  // frames (`delta` -> `done`), persisting both user + assistant messages before
+  // closing the stream.
+  const handleApiChatMessageSse = async (chatId: string, request: Request): Promise<Response> => {
+    const chat = state.apiChats.get(chatId);
+    if (!chat) {
+      return new Response(JSON.stringify({ error: "chat_not_found" }), {
+        status: 404,
+        headers: { "content-type": "application/json" },
+      });
+    }
+    let prompt = "";
+    try {
+      const parsed: unknown = await request.json();
+      if (isObjectRecord(parsed) && typeof parsed.text === "string") {
+        prompt = parsed.text;
+      }
+    } catch {
+      return new Response(JSON.stringify({ error: "invalid_json" }), {
+        status: 400,
+        headers: { "content-type": "application/json" },
+      });
+    }
+    const nowIso = new Date().toISOString();
+    const snippet = prompt.length > 80 ? `${prompt.slice(0, 80)}…` : prompt;
+    const chunks = [
+      `Preview SSE reply for "${snippet}":\n\n`,
+      "1. Streamed in-memory via `text/event-stream` (`data: {\"type\":\"delta\",...}`).\n",
+      "2. Zero external API calls were made — both messages are persisted in mock state on stream close.",
+    ];
+    const fullReply = chunks.join("");
+    const encoder = new TextEncoder();
+    const cadenceMs = replyDelayMs > 0 ? Math.min(45, Math.max(15, Math.round(replyDelayMs / 6))) : 0;
+
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        const pushEvent = (evt: ApiChatStreamEvent) => {
+          controller.enqueue(encoder.encode(`data: ${JSON.stringify(evt)}\n\n`));
+        };
+        const finalize = () => {
+          const doneIso = new Date().toISOString();
+          chat.messages = [
+            ...chat.messages,
+            { role: "user", content: prompt, at: nowIso },
+            { role: "assistant", content: fullReply, at: doneIso },
+          ];
+          chat.updatedAt = doneIso;
+          if (chat.title === "New instant chat" && prompt.trim()) {
+            chat.title = prompt.trim().slice(0, 64);
+          }
+          state.chats = {
+            chats: state.chats.chats.map((c) =>
+              c.id === chatId ? { ...c, title: chat.title, updatedAt: doneIso } : c,
+            ),
+          };
+          pushEvent({ type: "done", content: fullReply });
+          controller.close();
+        };
+
+        if (cadenceMs === 0) {
+          for (const chunk of chunks) pushEvent({ type: "delta", text: chunk });
+          finalize();
+          return;
+        }
+
+        let idx = 0;
+        const step = () => {
+          if (disposed) {
+            try {
+              controller.close();
+            } catch {
+              // already closed
+            }
+            return;
+          }
+          if (idx < chunks.length) {
+            pushEvent({ type: "delta", text: chunks[idx]! });
+            idx += 1;
+            schedule(step, cadenceMs);
+          } else {
+            finalize();
+          }
+        };
+        schedule(step, cadenceMs);
+      },
+    });
+
+    return new Response(stream, {
+      status: 200,
+      headers: { "content-type": "text/event-stream; charset=utf-8" },
+    });
+  };
+
+  // --- Reactive MachineInfo store + one-shot write-error & offline-copy gate ---
+
+  const machineKey = options.machineKey ?? "local";
+  const machineName = options.machineName ?? state.settings.hostname;
+
+  const buildMachineInfo = (mode: MockConnectionMode): MachineInfo => {
+    if (mode === "offline-copy") {
+      return {
+        key: machineKey,
+        name: machineName,
+        state: "offline",
+        since: Date.now() - 120_000,
+        copyAsOf: Date.now() - 180_000,
+        canManage: false,
+        live: "copy",
+      };
+    }
+    if (mode === "reconnecting") {
+      return {
+        key: machineKey,
+        name: machineName,
+        state: "online",
+        since: Date.now(),
+        canManage: true,
+        live: "connecting",
+      };
+    }
+    return {
+      key: machineKey,
+      name: machineName,
+      state: "online",
+      since: 0,
+      canManage: true,
+      live: "live",
+    };
+  };
+
+  const infoStore = createStore<MachineInfo>(buildMachineInfo(state.connectionMode), shallowEqual);
+  const modeListeners = new Set<(mode: CloudMode) => void>();
+  let currentCloudMode: CloudMode = state.connectionMode === "offline-copy" ? "offline" : "live";
+
+  const syncCloudMode = (next: CloudMode): void => {
+    if (next === currentCloudMode) return;
+    currentCloudMode = next;
+    for (const listener of [...modeListeners]) listener(next);
+  };
+
+  let oneShotError: { preset: WriteErrorPreset; onConsumed?: () => void } | null = null;
+  let customInterceptor: RequestInterceptor | null = null;
+
+  const isWriteMethod = (method: string) =>
+    method === "POST" || method === "PUT" || method === "PATCH" || method === "DELETE";
+
+  const presetErrorResponse = (preset: WriteErrorPreset): Response => {
+    if (preset === "503-offline") {
+      return machineOffline(OFFLINE_UNAVAILABLE_HINT);
+    }
+    const map: Record<Exclude<WriteErrorPreset, "503-offline">, { status: number; error: string; message: string }> = {
+      "403-limited": {
+        status: 403,
+        error: "limited_device",
+        message: "Preview injected error: this device has limited access (403).",
+      },
+      "412-stale": {
+        status: 412,
+        error: "stale",
+        message: "Preview injected error: stale revision precondition failed (412).",
+      },
+      "500-internal": {
+        status: 500,
+        error: "internal_error",
+        message: "Preview injected error: synthetic internal server failure (500).",
+      },
+    };
+    const spec = map[preset];
+    return new Response(JSON.stringify({ error: spec.error, message: spec.message, hint: spec.message }), {
+      status: spec.status,
+      headers: { "content-type": "application/json" },
+    });
+  };
+
+  const checkWriteGuards = async (request: Request, url: URL): Promise<Response | null> => {
+    if (customInterceptor) {
+      const custom = await customInterceptor(request, url);
+      if (custom) return custom;
+    }
+    if (
+      oneShotError &&
+      isWriteMethod(request.method.toUpperCase()) &&
+      !url.pathname.endsWith("/seen")
+    ) {
+      const hit = oneShotError;
+      oneShotError = null;
+      hit.onConsumed?.();
+      return presetErrorResponse(hit.preset);
+    }
+    if (
+      state.connectionMode === "offline-copy" &&
+      isWriteMethod(request.method.toUpperCase()) &&
+      !url.pathname.endsWith("/seen")
+    ) {
+      return machineOffline(OFFLINE_UNAVAILABLE_HINT);
+    }
+    return null;
+  };
+
+  // --- Live interactive triggers (called from PreviewBar & unit tests) ---
+
+  const triggerStreamingReply = (
+    source: string,
+    id: string,
+    prompt = "Explain how retry jitter bounds behave under burst load",
+  ): boolean => {
+    const record = resolveSession(source, id);
+    if (!record) return false;
+    const nowIso = new Date().toISOString();
+    const userIdx = record.items.length;
+    record.items = [
+      ...record.items,
+      createTranscriptItem({ role: "user", kind: "text", text: prompt, timestamp: nowIso }),
+    ];
+    record.sigSeq += 1;
+    record.summary = {
+      ...record.summary,
+      activity: "working",
+      status: "running",
+      resident: createResident({ ...record.summary.resident, phase: "working", turnStartedAt: nowIso }),
+      updatedAt: nowIso,
+    };
+    pushSessionDelta(source, id, userIdx);
+    pushSessionState(source, id);
+    pushSessionsDelta([record.summary]);
+
+    const stepMs = replyDelayMs > 0 ? Math.max(40, Math.round(replyDelayMs * 0.45)) : 0;
+    const toolId = `tu-live-stream-${seq++}`;
+
+    const emitDraft = () => {
+      pushSessionDraft(source, id, [{ index: 0, kind: "thinking", thinkingTokens: 164 }]);
+    };
+    const emitTool = () => {
+      pushSessionDraft(source, id, [{ index: 0, kind: "thinking", thinkingTokens: 312 }]);
+      const from = record.items.length;
+      const t = new Date().toISOString();
+      record.items = [
+        ...record.items,
+        createTranscriptItem({
+          role: "assistant",
+          kind: "tool_use",
+          toolName: "Read",
+          toolUseId: toolId,
+          text: "src/retry.ts",
+          detail: JSON.stringify({ file_path: `${SYNTHETIC_PROJECTS.shopApi}/src/retry.ts` }, null, 2),
+          timestamp: t,
+        }),
+        createTranscriptItem({
+          role: "user",
+          kind: "tool_result",
+          toolName: "Read",
+          resultOf: toolId,
+          text: "Read 11 lines from src/retry.ts",
+          detail: "export function nextBackoffMs(attempt, policy, random = Math.random) { ... }",
+          timestamp: t,
+        }),
+      ];
+      record.sigSeq += 1;
+      pushSessionDelta(source, id, from);
+    };
+    const emitFinal = () => {
+      pushSessionDraft(source, id, []);
+      const from = record.items.length;
+      const t = new Date().toISOString();
+      record.items = [
+        ...record.items,
+        createTranscriptItem({
+          role: "assistant",
+          kind: "text",
+          text: "Live streamed reply complete: half-jitter spreads burst retries uniformly across `[50%, 100%]` of each capped backoff step.",
+          timestamp: t,
+        }),
+      ];
+      record.sigSeq += 1;
+      record.summary = {
+        ...record.summary,
+        activity: "idle",
+        status: "idle",
+        resident: createResident({ ...record.summary.resident, phase: "idle", turnStartedAt: null }),
+        updatedAt: t,
+      };
+      pushSessionDelta(source, id, from);
+      pushSessionState(source, id);
+      pushSessionsDelta([record.summary]);
+    };
+
+    if (stepMs === 0) {
+      emitDraft();
+      emitTool();
+      emitFinal();
+    } else {
+      emitDraft();
+      schedule(emitTool, stepMs);
+      schedule(emitFinal, stepMs * 2);
+    }
+    return true;
+  };
+
+  const triggerPermissionPrompt = (
+    source: string,
+    id: string,
+    kind: "claude" | "acp" = "claude",
+  ): SessionPermission | null => {
+    const record = resolveSession(source, id);
+    if (!record) return null;
+    const nowIso = new Date().toISOString();
+    const requestId = `req-perm-live-${seq++}`;
+    const perm: SessionPermission =
+      kind === "acp"
+        ? {
+            requestId,
+            state: "pending",
+            title: "ACP tool requests workspace write",
+            toolName: "acp:apply_patch",
+            toolCallId: `tu-acp-perm-${seq}`,
+            reason: "Triggered from preview bar (ACP permission card)",
+            input: JSON.stringify({ file: "src/retry.ts", mode: "patch" }, null, 2),
+            options: [
+              { id: "allow_once", kind: "allow_once", name: "Allow once" },
+              { id: "reject_once", kind: "reject_once", name: "Reject" },
+            ],
+            selectedOptionId: null,
+            createdAt: nowIso,
+            answeredAt: null,
+            answeredBy: null,
+          }
+        : {
+            requestId,
+            state: "pending",
+            title: "Run synthetic integration command",
+            toolName: "Bash",
+            toolCallId: `tu-claude-perm-${seq}`,
+            reason: "Triggered from preview bar (Claude permission card)",
+            input: JSON.stringify({ command: "pnpm --filter shop-api test:smoke" }, null, 2),
+            options: [
+              { id: "allow_once", kind: "allow_once", name: "Allow once" },
+              { id: "allow_always", kind: "allow_always", name: "Always allow" },
+              { id: "reject_once", kind: "reject_once", name: "Deny" },
+            ],
+            selectedOptionId: null,
+            createdAt: nowIso,
+            answeredAt: null,
+            answeredBy: null,
+          };
+    record.permissions = [...record.permissions, perm];
+    recomputeAsking(record, nowIso);
+    pushSessionState(source, id);
+    pushSessionsDelta([record.summary]);
+    return perm;
+  };
+
+  const triggerQuestionPrompt = (source: string, id: string): SessionQuestion | null => {
+    const record = resolveSession(source, id);
+    if (!record) return null;
+    const nowIso = new Date().toISOString();
+    const requestId = `req-q-live-${seq++}`;
+    const toolUseId = `tu-q-live-${seq}`;
+    const question: SessionQuestion = {
+      requestId,
+      toolUseId,
+      state: "pending",
+      createdAt: nowIso,
+      answeredAt: null,
+      answeredBy: null,
+      answers: null,
+      response: null,
+      questions: [
+        {
+          header: "Preview action",
+          question: "Which follow-up check should run next?",
+          multiSelect: false,
+          options: [
+            { label: "Run contract tests", description: "Verify OpenAPI + WS consumers" },
+            { label: "Capture screenshots", description: "Desktop 1440 + mobile 390" },
+          ],
+        },
+      ],
+    };
+    const fromIndex = record.items.length;
+    record.items = [
+      ...record.items,
+      createTranscriptItem({
+        role: "assistant",
+        kind: "tool_use",
+        toolName: "AskUserQuestion",
+        toolUseId,
+        text: "Which follow-up check should run next?",
+        question: question.questions,
+        timestamp: nowIso,
+      }),
+    ];
+    record.sigSeq += 1;
+    record.questions = [...record.questions, question];
+    recomputeAsking(record, nowIso);
+    pushSessionDelta(source, id, fromIndex);
+    pushSessionState(source, id);
+    pushSessionsDelta([record.summary]);
+    return question;
+  };
+
+  const triggerQueuedMessage = (
+    source: string,
+    id: string,
+    text = "Queued follow-up from preview bar — verify steer and cancel",
+  ): boolean => {
+    const record = resolveSession(source, id);
+    if (!record) return false;
+    const nowIso = new Date().toISOString();
+    const existing = record.summary.resident?.queuedMessages ?? [];
+    const nextQueue = [...existing, { id: `q-live-${seq++}`, text, steered: false }];
+    record.summary = {
+      ...record.summary,
+      activity: "working",
+      status: "running",
+      resident: createResident({
+        ...record.summary.resident,
+        phase: "working",
+        queued: nextQueue.length,
+        queuedMessages: nextQueue,
+        turnStartedAt: record.summary.resident?.turnStartedAt ?? nowIso,
+      }),
+      updatedAt: nowIso,
+    };
+    pushSessionState(source, id);
+    pushSessionsDelta([record.summary]);
+    return true;
+  };
+
+  const triggerQuotaRotation = (source: string, id: string): boolean => {
+    const record = resolveSession(source, id);
+    if (!record) return false;
+    const nowIso = new Date().toISOString();
+    const nextUntil = createClock().hoursFromNow(2);
+    const fromAccount =
+      state.accounts.accounts.find((a) => a.id === record.account?.id) ??
+      state.accounts.accounts.find((a) => a.id === "acct-claude-work") ??
+      { id: "acct-claude-work", label: "Work Pro" };
+    const toAccount =
+      state.accounts.accounts.find((a) => a.id === "acct-claude-team") ??
+      state.accounts.accounts.find((a) => a.provider === "claude" && a.id !== fromAccount.id) ??
+      state.accounts.accounts.find((a) => a.provider === "claude") ??
+      { id: "acct-claude-team", label: "Team Gateway" };
+    record.rotation = {
+      at: nowIso,
+      class: "session",
+      from: { id: fromAccount.id, label: fromAccount.label },
+      to: { id: toAccount.id, label: toAccount.label },
+      outcome: "switched",
+      trigger: "limit",
+      scope: "all",
+      untilAt: nextUntil,
+      interruptedTasks: 0,
+      usedPercent: 100,
+    };
+    record.account = { id: toAccount.id, label: toAccount.label };
+    record.summary = { ...record.summary, accountId: toAccount.id, updatedAt: nowIso };
+    state.accountLimitEvents = {
+      events: [
+        {
+          id: 200 + seq++,
+          accountId: fromAccount.id,
+          source,
+          model: record.cliChoice?.model ?? null,
+          class: "session",
+          scope: "all",
+          sessionId: id,
+          observedAt: nowIso,
+          untilAt: nextUntil,
+          raw: "Triggered preview quota rotation: 5h window reached 100%",
+        },
+        ...state.accountLimitEvents.events,
+      ],
+    };
+    pushSessionState(source, id);
+    pushSessionsDelta([record.summary]);
+    return true;
+  };
+
+  const clearReconnectTimer = (): void => {
+    if (reconnectTimer !== null) {
+      clearTimeout(reconnectTimer);
+      timers.delete(reconnectTimer);
+      reconnectTimer = null;
+    }
+  };
+
+  const releaseHeldSockets = (): void => {
+    reconnectHoldActive = false;
+    for (const ws of sockets) ws.releaseOpen();
+  };
+
+  const setConnectionMode = (mode: MockConnectionMode): void => {
+    clearReconnectTimer();
+    state.connectionMode = mode;
+    infoStore.set(buildMachineInfo(mode));
+    syncCloudMode(mode === "offline-copy" ? "offline" : "live");
+    if (mode === "reconnecting") {
+      reconnectHoldActive = reconnectHoldMs > 0;
+      for (const ws of [...sockets]) ws.closeForReconnect();
+      if (Number.isFinite(reconnectHoldMs) && reconnectHoldMs > 0) {
+        const timer = setTimeout(() => {
+          timers.delete(timer);
+          if (reconnectTimer === timer) reconnectTimer = null;
+          if (disposed || state.connectionMode !== "reconnecting") return;
+          state.connectionMode = "online";
+          infoStore.set(buildMachineInfo("online"));
+          releaseHeldSockets();
+        }, reconnectHoldMs);
+        timers.add(timer);
+        reconnectTimer = timer;
+      }
+      return;
+    }
+    releaseHeldSockets();
+    const offlineCopy = mode === "offline-copy";
+    pushSettings({
+      ...state.serverInfo,
+      ...(offlineCopy ? { fromCopy: true } : {}),
+    });
+    pushSessionsDelta([...state.sessions.values()].map((r) => summaryForMode(r, mode)));
+    for (const record of state.sessions.values()) {
+      pushSessionState(record.summary.source, record.summary.id);
+    }
+  };
+
+  const transport: MockTransport = {
     tunneled: true,
-    fetch: (request) => router.handle(request),
+    get current(): CloudMode {
+      return currentCloudMode;
+    },
+    onMode(fn: (mode: CloudMode) => void): () => void {
+      modeListeners.add(fn);
+      return () => modeListeners.delete(fn);
+    },
+    fetch: async (request) => {
+      const url = new URL(request.url, "http://preview.invalid");
+      const guarded = await checkWriteGuards(request, url);
+      if (guarded) return guarded;
+      const sseMatch =
+        request.method.toUpperCase() === "POST"
+          ? /^\/api\/api-chats\/([^/]+)\/message$/.exec(url.pathname)
+          : null;
+      if (sseMatch) {
+        return handleApiChatMessageSse(decodeURIComponent(sseMatch[1]!), request);
+      }
+      return router.handle(request);
+    },
     socketUrl: async (path) => path,
     openSocket: (url) => {
       const pathname = new URL(url, "http://preview.invalid").pathname;
       if (pathname === "/api/events") {
-        const ws = new MockMuxSocket(state, (closed) => sockets.delete(closed));
+        const ws = new MockMuxSocket(state, (closed) => sockets.delete(closed), reconnectHoldActive);
         sockets.add(ws);
+        if (state.versionDriftTo && state.connectionMode === "online") {
+          const driftVersion = state.versionDriftTo;
+          schedule(() => {
+            if (ws.readyState === OPEN) {
+              ws.pushSettings({ ...state.serverInfo, serverVersion: driftVersion });
+            }
+          }, 250);
+        }
         return ws;
       }
-      if (pathname.startsWith("/api/terminals/")) {
-        const term = new MockTerminalSocket(SYNTHETIC_PROJECTS.shopApi);
+      const termMatch = /^\/api\/terminals\/([^/]+)\/ws$/.exec(pathname);
+      if (termMatch) {
+        const termId = decodeURIComponent(termMatch[1]!);
+        const found = state.terminals.terminals.find((t) => t.id === termId);
+        const term = new MockTerminalSocket(
+          found?.cwd ?? SYNTHETIC_PROJECTS.shopApi,
+          found?.title ?? "preview-shell",
+          Boolean(found),
+        );
         termSockets.add(term);
         return term;
       }
@@ -1254,19 +2718,11 @@ export function createMockServer(
     },
   };
 
-  const machineKey = options.machineKey ?? "local";
-  const machineInfo: MachineInfo = {
-    key: machineKey,
-    name: options.machineName ?? state.settings.hostname,
-    state: "online",
-    since: 0,
-    canManage: true,
-    live: "live",
-  };
-
   const dispose = () => {
     if (disposed) return;
     disposed = true;
+    clearReconnectTimer();
+    modeListeners.clear();
     for (const timer of timers) clearTimeout(timer);
     timers.clear();
     for (const ws of [...sockets]) ws.close();
@@ -1276,7 +2732,7 @@ export function createMockServer(
   };
 
   const driver: MachineDriver = {
-    info: constantStore(machineInfo),
+    info: infoStore,
     ensureLive: () => undefined,
     dispose,
   };
@@ -1290,8 +2746,21 @@ export function createMockServer(
     pushSessionDelta,
     pushSessionState,
     pushSessionDraft,
+    pushSessionProgress,
     pushSettings,
-    setErrorInterceptor: (fn) => router.setInterceptor(fn),
+    triggerStreamingReply,
+    triggerPermissionPrompt,
+    triggerQuestionPrompt,
+    triggerQueuedMessage,
+    triggerQuotaRotation,
+    setConnectionMode,
+    getConnectionMode: () => state.connectionMode,
+    injectNextWriteError: (preset, onConsumed) => {
+      oneShotError = preset ? { preset, onConsumed } : null;
+    },
+    setErrorInterceptor: (fn) => {
+      customInterceptor = fn;
+    },
     dispose,
   };
 }
