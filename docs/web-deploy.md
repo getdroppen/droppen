@@ -50,5 +50,26 @@ Dashboard 的 Worker → Deployments 里用 Deploy Hook，或推一个空提交�
 
 ## 自定义域名
 
+生产只走自定义域名 `my.droppen.app` 和 `www.droppen.app`。两份配置都写了
+`workers_dev: false`，`droppen-my.<子域>.workers.dev` 和
+`droppen-www.<子域>.workers.dev` 不提供服务。
+
+原因是同站。同一个 Cloudflare 账号下的 Worker 都发布在同一个
+`<子域>.workers.dev` 下，其中也有跑未合并代码的预览：分支预览、PR 预览。
+`workers.dev` 在 Public Suffix List 上，所以 `*.<子域>.workers.dev` 全属于
+`<子域>.workers.dev` 这一个站点。预览页能向同站的生产主机发同站请求，也能给整个
+`<子域>.workers.dev` 写 cookie（cookie tossing）。自定义域名在 `droppen.app`
+下，和 `workers.dev` 不同站。
+
+`preview_urls: true` 是有意写明的。workers.dev 上的生产地址和 Preview URL 是
+两个开关：配置里省略 `preview_urls` 时，wrangler 不改现有设置；没有现有设置时，
+它跟着 `workers_dev` 走。写明 `true`，关掉 `workers_dev` 时 Preview URL 照旧：
+包括 Version URL（`<版本前缀>-<Worker 名>.<子域>.workers.dev`）和 `droppen-www`
+的分支预览（`<预览名>-droppen-www.<子域>.workers.dev`）。这些预览地址仍在
+`<子域>.workers.dev` 上。
+
+要恢复 workers.dev，把 `workers_dev` 改回 `true` 再合一个 PR，Workers Builds
+部署时会重新打开它。
+
 两个 Worker 的 `wrangler.my.jsonc` / `wrangler.www.jsonc` 里已经有
 `routes`（`custom_domain: true`）；连接 Git 时选**现有** Worker，域名不动。
