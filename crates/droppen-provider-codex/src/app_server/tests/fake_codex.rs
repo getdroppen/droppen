@@ -2258,6 +2258,10 @@ async fn codex_oversized_resume_above_ring_cap_fails_fast() {
     const OVERSIZED_BYTES: usize = 110 * 1024 * 1024;
     const HEAD_BYTES: usize = 34 * 1024 * 1024;
     const PAUSE_MS: u64 = 500;
+    // Pushing 110 MiB through the shim has taken over 6 s on a loaded CI
+    // runner, so allow 15 s. That is still half the 30 s `RPC_TIMEOUT` a lost
+    // head would wait out, so a fast failure can't be mistaken for a hang.
+    const FAST_FAIL_BOUND: Duration = Duration::from_secs(15);
     let (_home, _path, registry, providers, work) = unheld("codex-resume-above-ring");
     std::fs::write(work.join("resume-always-oversized-bytes.txt"), OVERSIZED_BYTES.to_string())
         .expect("always oversized 110 MiB");
@@ -2272,7 +2276,7 @@ async fn codex_oversized_resume_above_ring_cap_fails_fast() {
         .await
         .expect_err("110 MiB handshake response must fail fast");
     let elapsed = started.elapsed();
-    assert!(elapsed < Duration::from_secs(5), "expected fast failure, took {elapsed:?}: {err}");
+    assert!(elapsed < FAST_FAIL_BOUND, "expected fast failure, took {elapsed:?}: {err}");
     assert!(err.to_string().contains("32 MiB"), "{err}");
     assert!(runs.codex_handle(THREAD).is_none(), "failed start must release handle");
     assert!(!registry.host.claim_held(Source::Codex, THREAD), "failed start must release claim");
