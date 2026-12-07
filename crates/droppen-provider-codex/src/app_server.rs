@@ -39,9 +39,9 @@ mod tests;
 
 use driver::Driver;
 use protocol::{
-    prepare_message, reject_request, rpc, write, ApprovalPolicy, ClientInfo, InitializeParams, NoParams, Notification, Request,
-    StoredParams, ThreadArchiveParams, ThreadParams, ThreadSettings, TurnInterruptParams, TurnStartOnThread,
-    TurnSteerParams,
+    prepare_message, reject_request, rpc, rpc_raw, write, ApprovalPolicy, ClientInfo, InitializeParams, NoParams,
+    Notification, Request, StoredParams, ThreadArchiveParams, ThreadParams, ThreadSettings, TurnInterruptParams,
+    TurnStartOnThread, TurnSteerParams, OVERSIZED_MESSAGE_ERROR,
 };
 #[cfg(test)]
 use protocol::message;
@@ -1519,10 +1519,11 @@ impl CodexRuns {
                 },
             )
             .await?;
-            let params = ThreadParams {
+            let mut params = ThreadParams {
                 cwd: thread_cwd,
                 approval_policy: ApprovalPolicy::Never,
                 thread_id: id,
+                exclude_turns: id.is_some(),
                 // Belt and braces with `-c model_provider=…` on the command line:
                 // the flag is what a `codex exec` probe proves works, and naming it
                 // on the thread as well costs nothing if the flag already took.
@@ -1531,7 +1532,23 @@ impl CodexRuns {
                     .then_some(crate::login::CODEX_PROVIDER_ID),
                 base_instructions: options.chat.then_some(CHAT_SYSTEM_PROMPT),
             };
-            let result = rpc(self, &mut link, if id.is_some() { "thread/resume" } else { "thread/start" }, params).await?;
+            let result = if let Some(thread_id) = id {
+                match rpc_raw(self, &mut link, "thread/resume", &params).await {
+                    Ok(result) => result,
+                    Err(failure) if failure.is_exclude_turns_rejection() => {
+                        tracing::warn!(
+                            session = %thread_id,
+                            error = %failure.redacted_summary(),
+                            "Codex rejected excludeTurns on thread/resume; retrying once without excludeTurns"
+                        );
+                        params.exclude_turns = false;
+                        rpc(self, &mut link, "thread/resume", &params).await?
+                    }
+                    Err(failure) => return Err(failure.into_inject_error()),
+                }
+            } else {
+                rpc(self, &mut link, "thread/start", &params).await?
+            };
             let resolved = result["thread"]["id"]
                 .as_str()
                 .ok_or_else(|| InjectError::message("Codex returned no thread id"))?
@@ -1577,11 +1594,9 @@ impl CodexRuns {
             }
         }
         state.cursor = link.at();
-        state.active = result["thread"]["turns"]
-            .as_array()
-            .and_then(|turns| turns.iter().rev().find(|t| t["status"] == "inProgress"))
-            .and_then(|t| t["id"].as_str())
-            .map(str::to_owned);
+        // A freshly spawned app-server has no live in-progress turn on cold
+        // start/resume (and `thread/resume` omits `thread.turns` via `excludeTurns`).
+        state.active = None;
         state.settings = serde_json::to_value(ThreadSettings {
             model: &result["model"],
             effort: &result["reasoningEffort"],

@@ -65,6 +65,8 @@ pub(super) struct ThreadParams<'a> {
     pub(super) approval_policy: ApprovalPolicy,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) thread_id: Option<&'a str>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub(super) exclude_turns: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) model_provider: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -337,27 +339,111 @@ pub(super) async fn reject_request(link: &mut shim::Link, value: &Value) -> Resu
     write(link, &answer).await
 }
 
-pub(super) async fn rpc(runs: &CodexRuns, link: &mut shim::Link, method: &str, params: impl Serialize) -> Result<Value, InjectError> {
+/// User-facing error when a Codex handshake response or request exceeds the
+/// 32 MiB line cap.
+pub(super) const OVERSIZED_RESPONSE_ERROR: &str =
+    "Codex returned a response larger than the 32 MiB limit; update Codex or start a new session";
+
+/// User-facing error when a Codex runtime request or response exceeds the
+/// 32 MiB line cap.
+pub(super) const OVERSIZED_MESSAGE_ERROR: &str = "Codex sent a message larger than the 32 MiB limit";
+
+/// Structured outcome of a handshake JSON-RPC call so `thread/resume` can
+/// distinguish an older Codex CLI rejecting `excludeTurns` from unrelated
+/// errors or transport failures.
+pub(super) enum RpcFailure {
+    JsonRpc {
+        code: Option<i64>,
+        message: String,
+        redacted: String,
+    },
+    Other(InjectError),
+}
+
+impl RpcFailure {
+    pub(super) fn into_inject_error(self) -> InjectError {
+        match self {
+            Self::JsonRpc { redacted, .. } => InjectError::message(redacted),
+            Self::Other(error) => error,
+        }
+    }
+
+    pub(super) fn redacted_summary(&self) -> String {
+        match self {
+            Self::JsonRpc { redacted, .. } => redacted.clone(),
+            Self::Other(error) => error.to_string(),
+        }
+    }
+
+    /// Whether this failure indicates an older Codex CLI rejecting
+    /// `excludeTurns` on `thread/resume` (such as `-32600` requiring
+    /// `experimentalApi` in Codex `0.129.0..=0.150.x`, or `-32602` for an
+    /// unknown/invalid `excludeTurns` parameter).
+    pub(super) fn is_exclude_turns_rejection(&self) -> bool {
+        let Self::JsonRpc { code, message, .. } = self else {
+            return false;
+        };
+        if !matches!(code, Some(-32600 | -32602)) {
+            return false;
+        }
+        let lower = message.to_ascii_lowercase();
+        lower.contains("excludeturns") || lower.contains("exclude_turns")
+    }
+}
+
+pub(super) async fn rpc_raw(
+    runs: &CodexRuns,
+    link: &mut shim::Link,
+    method: &str,
+    params: impl Serialize,
+) -> Result<Value, RpcFailure> {
     let id = new_uuid();
-    write(link, &Request { id: &id, method, params }).await?;
+    write(link, &Request { id: &id, method, params })
+        .await
+        .map_err(RpcFailure::Other)?;
     tokio::time::timeout(RPC_TIMEOUT, async {
         while let Some(output) = link.recv().await {
-            let shim::Output::Line(line) = output else {
-                return Err(InjectError::message("Codex handshake output was lost"));
+            let line = match output {
+                shim::Output::Line(line) => line,
+                shim::Output::Gap { .. } => {
+                    return Err(RpcFailure::Other(InjectError::message("Codex handshake output was lost")));
+                }
+                shim::Output::Oversized { bytes, has_rpc_id: true } => {
+                    tracing::warn!(method, bytes, "Codex handshake RPC message exceeded line limit");
+                    return Err(RpcFailure::Other(InjectError::message(OVERSIZED_RESPONSE_ERROR)));
+                }
+                shim::Output::Oversized { bytes, has_rpc_id: false } => {
+                    tracing::warn!(method, bytes, "Codex handshake skipped oversized notification");
+                    continue;
+                }
             };
             let Ok(value) = serde_json::from_str::<Value>(&line) else { continue };
             if value.get("method").is_some() && value.get("id").is_some() {
-                reject_request(link, &value).await?;
+                reject_request(link, &value).await.map_err(RpcFailure::Other)?;
             }
             if value["id"] == id {
                 if let Some(error) = value.get("error") {
-                    return Err(InjectError::message(runs.host.redact(&error.to_string())));
+                    let code = error.get("code").and_then(Value::as_i64);
+                    let message = error
+                        .get("message")
+                        .and_then(Value::as_str)
+                        .or_else(|| error.as_str())
+                        .unwrap_or_default()
+                        .to_owned();
+                    let redacted = runs.host.redact(&error.to_string());
+                    return Err(RpcFailure::JsonRpc { code, message, redacted });
                 }
                 return Ok(value["result"].clone());
             }
         }
-        Err(InjectError::message("Codex App Server disconnected during handshake"))
+        Err(RpcFailure::Other(InjectError::message(
+            "Codex App Server disconnected during handshake",
+        )))
     })
     .await
-    .map_err(|_| InjectError::message("Codex App Server handshake timed out"))?
+    .map_err(|_| RpcFailure::Other(InjectError::message("Codex App Server handshake timed out")))?
+}
+
+pub(super) async fn rpc(runs: &CodexRuns, link: &mut shim::Link, method: &str, params: impl Serialize) -> Result<Value, InjectError> {
+    rpc_raw(runs, link, method, params).await.map_err(RpcFailure::into_inject_error)
 }

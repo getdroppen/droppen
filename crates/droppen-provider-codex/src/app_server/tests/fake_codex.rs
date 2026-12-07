@@ -583,9 +583,10 @@ async fn a_codex_session_is_in_its_turn_alert_s_snapshot() {
 }
 
 /// A thread request's optional members follow the two every thread gets,
-/// in this order: the thread being resumed, the provider an account with a
-/// key of its own injects, and the chat persona; a chat's turn is
-/// read-only. Byte for byte, because the order is on the wire too.
+/// in this order: the thread being resumed, `excludeTurns` (resume only), the
+/// provider an account with a key of its own injects, and the chat persona; a
+/// chat's turn is read-only. Byte for byte, because the order is on the wire
+/// too.
 #[tokio::test]
 async fn a_resumed_chat_under_an_account_names_its_thread_provider_and_persona_in_order() {
     const THREAD: &str = "0199c1a1-0000-4000-8000-000000000005";
@@ -636,7 +637,7 @@ async fn a_resumed_chat_under_an_account_names_its_thread_provider_and_persona_i
     assert_eq!(
         lines[2],
         wire(
-            r#"{"id":"UUID","method":"thread/resume","params":{"cwd":"WORK","approvalPolicy":"never","threadId":"THREAD","modelProvider":"remote_hand","baseInstructions":"PERSONA"}}"#,
+            r#"{"id":"UUID","method":"thread/resume","params":{"cwd":"WORK","approvalPolicy":"never","threadId":"THREAD","excludeTurns":true,"modelProvider":"remote_hand","baseInstructions":"PERSONA"}}"#,
             &[("UUID", &id_of(&lines[2])), ("WORK", &work), ("THREAD", THREAD), ("PERSONA", CHAT_SYSTEM_PROMPT)]
         )
     );
@@ -1965,4 +1966,302 @@ async fn codex_r3a_force_kill_strict_token_main_pid_only_and_reports_cleanup() {
             .any(|s| s.contains("unknown") && s.contains("process table")),
         "R4-2: ps failure must explicitly report unknown child status in surviving_children: {cleanup3:?}"
     );
+}
+
+/// Every JSON-RPC line the fake Codex app server read on stdin, in order.
+fn sent_requests(work: &std::path::Path) -> Vec<Value> {
+    std::fs::read_to_string(work.join("codex-stdin.jsonl"))
+        .unwrap_or_default()
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).expect("json"))
+        .collect()
+}
+
+/// Resuming a thread whose full history would exceed the 32 MiB shim line cap
+/// succeeds quickly because `thread/resume` asks Codex to omit `thread.turns`,
+/// allowing `turn/start` to proceed normally.
+#[tokio::test]
+async fn codex_resume_excludes_turns_for_oversized_history() {
+    const THREAD: &str = "0199c1a1-0000-4000-8000-000000000866";
+    const OVERSIZED_BYTES: usize = 34 * 1024 * 1024;
+    let (_home, _path, _registry, providers, work) = unheld("codex-resume-oversized");
+    std::fs::write(work.join("resume-oversized-bytes.txt"), OVERSIZED_BYTES.to_string()).expect("oversized fixture");
+    let work_str = work.to_string_lossy().into_owned();
+    let runs = codex(&providers).clone();
+
+    let started = Instant::now();
+    let result = runs
+        .codex_deliver(providers.gate(), Some(THREAD), Some(&work_str), "hello after big history", &SendOptions::default(), None)
+        .await;
+    let elapsed = started.elapsed();
+    let methods: Vec<String> = sent_requests(&work)
+        .into_iter()
+        .filter_map(|req| req["method"].as_str().map(str::to_owned))
+        .collect();
+    assert!(
+        result.is_ok(),
+        "resume should succeed without waiting out the RPC timeout (elapsed={elapsed:?}, stdin_methods={methods:?}): {result:?}"
+    );
+
+    for _ in 0..500 {
+        if sent_texts(&work) == ["hello after big history"] {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(sent_texts(&work), ["hello after big history"]);
+    let requests = sent_requests(&work);
+    let resume = requests
+        .iter()
+        .find(|req| req["method"] == "thread/resume")
+        .expect("thread/resume sent");
+    assert_eq!(resume["params"]["excludeTurns"], Value::Bool(true));
+
+    retire_all(&runs, &[THREAD]).await;
+}
+
+/// `excludeTurns: true` is sent on `thread/resume` and omitted on `thread/start`.
+#[tokio::test]
+async fn codex_start_omits_exclude_turns_while_resume_sends_it() {
+    const RESUMED: &str = "0199c1a1-0000-4000-8000-000000000867";
+    let (_home, _path, _registry, providers, work) = unheld("codex-exclude-turns-presence");
+    let work_str = work.to_string_lossy().into_owned();
+    let runs = codex(&providers).clone();
+
+    let (started_id, _) = runs
+        .codex_deliver(providers.gate(), None, Some(&work_str), "brand new", &SendOptions::default(), None)
+        .await
+        .expect("new thread succeeds");
+    runs.codex_deliver(providers.gate(), Some(RESUMED), Some(&work_str), "resumed", &SendOptions::default(), None)
+        .await
+        .expect("resumed thread succeeds");
+
+    let requests = sent_requests(&work);
+    let start_req = requests
+        .iter()
+        .find(|req| req["method"] == "thread/start")
+        .expect("thread/start recorded");
+    assert!(
+        start_req["params"].get("excludeTurns").is_none(),
+        "thread/start must not send excludeTurns: {start_req}"
+    );
+    let resume_req = requests
+        .iter()
+        .find(|req| req["method"] == "thread/resume")
+        .expect("thread/resume recorded");
+    assert_eq!(
+        resume_req["params"]["excludeTurns"],
+        Value::Bool(true),
+        "thread/resume must send excludeTurns: true: {resume_req}"
+    );
+
+    retire_all(&runs, &[&started_id, RESUMED]).await;
+}
+
+/// When an older Codex rejects `excludeTurns` (for example `-32600` requiring
+/// `experimentalApi`), Droppen retries `thread/resume` once without
+/// `excludeTurns`, never loops if the retry also fails, and never retries
+/// unrelated errors.
+#[tokio::test]
+async fn codex_resume_falls_back_once_when_legacy_codex_rejects_exclude_turns() {
+    const RECOVERED: &str = "0199c1a1-0000-4000-8000-000000000868";
+    const ALWAYS_FAILS: &str = "0199c1a1-0000-4000-8000-000000000869";
+    const UNRELATED: &str = "0199c1a1-0000-4000-8000-00000000086a";
+    let (home, _path, _registry, providers, work) = unheld("codex-resume-fallback");
+    let runs = codex(&providers).clone();
+
+    // 1. Legacy Codex rejects `excludeTurns: true`, then accepts the retry without it.
+    std::fs::write(work.join("resume-reject-exclude-turns.txt"), "once").expect("reject once");
+    let work_str = work.to_string_lossy().into_owned();
+    runs.codex_deliver(providers.gate(), Some(RECOVERED), Some(&work_str), "after fallback", &SendOptions::default(), None)
+        .await
+        .expect("fallback resume succeeds");
+    for _ in 0..500 {
+        if sent_texts(&work) == ["after fallback"] {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(sent_texts(&work), ["after fallback"]);
+    let resumes: Vec<Value> = sent_requests(&work)
+        .into_iter()
+        .filter(|req| req["method"] == "thread/resume")
+        .collect();
+    assert_eq!(resumes.len(), 2, "expected initial attempt + one fallback: {resumes:?}");
+    assert_eq!(resumes[0]["params"]["excludeTurns"], Value::Bool(true));
+    assert!(resumes[1]["params"].get("excludeTurns").is_none());
+    assert_eq!(
+        std::fs::read_to_string(work.join("codex-calls.txt")).unwrap_or_default().lines().count(),
+        1,
+        "fallback retries on the same app-server process without respawning"
+    );
+    retire_all(&runs, &[RECOVERED]).await;
+
+    // 2. If the retry also returns the same rejection, stop after exactly one retry.
+    let work_always = home.path().join("work-always");
+    std::fs::create_dir_all(&work_always).expect("work-always");
+    std::fs::write(work_always.join("resume-reject-exclude-turns.txt"), "always-experimental").expect("reject always");
+    let work_always_str = work_always.to_string_lossy().into_owned();
+    let err = runs
+        .codex_deliver(providers.gate(), Some(ALWAYS_FAILS), Some(&work_always_str), "still fails", &SendOptions::default(), None)
+        .await
+        .expect_err("persistent rejection must fail");
+    assert!(err.to_string().contains("experimentalApi"), "{err}");
+    let always_resumes: Vec<Value> = sent_requests(&work_always)
+        .into_iter()
+        .filter(|req| req["method"] == "thread/resume")
+        .collect();
+    assert_eq!(always_resumes.len(), 2, "must retry at most once: {always_resumes:?}");
+    assert_eq!(always_resumes[0]["params"]["excludeTurns"], Value::Bool(true));
+    assert!(always_resumes[1]["params"].get("excludeTurns").is_none());
+
+    // 3. Unrelated `-32600` error (e.g. thread not found) must not trigger a retry.
+    let work_unrelated = home.path().join("work-unrelated");
+    std::fs::create_dir_all(&work_unrelated).expect("work-unrelated");
+    std::fs::write(work_unrelated.join("resume-reject-exclude-turns.txt"), "unrelated").expect("reject unrelated");
+    let work_unrelated_str = work_unrelated.to_string_lossy().into_owned();
+    let err = runs
+        .codex_deliver(providers.gate(), Some(UNRELATED), Some(&work_unrelated_str), "missing", &SendOptions::default(), None)
+        .await
+        .expect_err("unrelated error must fail");
+    assert!(err.to_string().contains("thread not found"), "{err}");
+    let unrelated_resumes: Vec<Value> = sent_requests(&work_unrelated)
+        .into_iter()
+        .filter(|req| req["method"] == "thread/resume")
+        .collect();
+    assert_eq!(unrelated_resumes.len(), 1, "unrelated -32600 must not retry: {unrelated_resumes:?}");
+
+    // 4. Unrelated `-32600` experimental error naming a different field must not trigger a retry.
+    const UNRELATED_EXPERIMENTAL: &str = "0199c1a1-0000-4000-8000-00000000086f";
+    let work_unrelated_exp = home.path().join("work-unrelated-experimental");
+    std::fs::create_dir_all(&work_unrelated_exp).expect("work-unrelated-experimental");
+    std::fs::write(work_unrelated_exp.join("resume-reject-exclude-turns.txt"), "unrelated-experimental")
+        .expect("reject unrelated experimental");
+    let work_unrelated_exp_str = work_unrelated_exp.to_string_lossy().into_owned();
+    let err = runs
+        .codex_deliver(
+            providers.gate(),
+            Some(UNRELATED_EXPERIMENTAL),
+            Some(&work_unrelated_exp_str),
+            "other experimental",
+            &SendOptions::default(),
+            None,
+        )
+        .await
+        .expect_err("unrelated experimental error must fail");
+    assert!(err.to_string().contains("initialTurnsPage"), "{err}");
+    let unrelated_exp_resumes: Vec<Value> = sent_requests(&work_unrelated_exp)
+        .into_iter()
+        .filter(|req| req["method"] == "thread/resume")
+        .collect();
+    assert_eq!(
+        unrelated_exp_resumes.len(),
+        1,
+        "unrelated experimental -32600 must not retry: {unrelated_exp_resumes:?}"
+    );
+}
+
+/// Oversized JSON-RPC responses (carrying top-level `"id"`) fail fast within
+/// seconds with a user-readable error, while oversized streaming notifications
+/// (such as `item/completed` with nested `item.id` and no top-level `"id"`) are
+/// skipped without interrupting the active turn.
+#[tokio::test]
+async fn codex_oversized_rpc_fails_fast_and_oversized_notification_is_skipped() {
+    const HANDSHAKE_THREAD: &str = "0199c1a1-0000-4000-8000-00000000086b";
+    const NOTIF_THREAD: &str = "0199c1a1-0000-4000-8000-00000000086c";
+    const RUNTIME_RPC_THREAD: &str = "0199c1a1-0000-4000-8000-00000000086d";
+    const OVERSIZED_BYTES: usize = 33 * 1024 * 1024;
+    let (home, _path, registry, providers, work) = unheld("codex-oversized-handling");
+    let runs = codex(&providers).clone();
+
+    // 1. Handshake response > 32 MiB fails fast (< 5s, not 30s RPC_TIMEOUT).
+    std::fs::write(work.join("resume-always-oversized-bytes.txt"), OVERSIZED_BYTES.to_string()).expect("always oversized");
+    let work_str = work.to_string_lossy().into_owned();
+    let started = Instant::now();
+    let err = runs
+        .codex_deliver(providers.gate(), Some(HANDSHAKE_THREAD), Some(&work_str), "blocked", &SendOptions::default(), None)
+        .await
+        .expect_err("oversized handshake response must fail");
+    let elapsed = started.elapsed();
+    assert!(elapsed < Duration::from_secs(5), "expected fast failure, took {elapsed:?}: {err}");
+    let msg = err.to_string();
+    assert!(msg.contains("32 MiB"), "user-facing error should explain the 32 MiB limit: {msg}");
+    assert!(!msg.contains("shim") && !msg.contains("JSON-RPC"), "avoid internal jargon: {msg}");
+    assert!(runs.codex_handle(HANDSHAKE_THREAD).is_none(), "failed start must release handle");
+    assert!(!registry.host.claim_held(Source::Codex, HANDSHAKE_THREAD), "failed start must release claim");
+
+    // 2. Oversized `item/completed` notification (no top-level `"id"`) is skipped without interrupting the turn.
+    let work_notif = home.path().join("work-notif");
+    std::fs::create_dir_all(&work_notif).expect("work-notif");
+    std::fs::write(work_notif.join("turn-oversized-notification-bytes.txt"), OVERSIZED_BYTES.to_string()).expect("oversized notif");
+    let work_notif_str = work_notif.to_string_lossy().into_owned();
+    runs.codex_deliver(providers.gate(), Some(NOTIF_THREAD), Some(&work_notif_str), "big item", &SendOptions::default(), None)
+        .await
+        .expect("send accepted");
+    let mut completed = None;
+    for _ in 0..500 {
+        if let Some(inj) = providers.injection_for(Source::Codex, NOTIF_THREAD) {
+            if inj.state != InjectionRunState::Running {
+                completed = Some(inj);
+                break;
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let completed = completed.expect("turn completed after oversized notification");
+    assert_eq!(completed.state, InjectionRunState::Ok, "oversized notification must not fail turn: {completed:?}");
+    retire_all(&runs, &[NOTIF_THREAD]).await;
+
+    // 3. Oversized runtime `turn/start` response (with top-level `"id"`) marks the session Failed within seconds.
+    let work_rpc = home.path().join("work-runtime-rpc");
+    std::fs::create_dir_all(&work_rpc).expect("work-runtime-rpc");
+    std::fs::write(work_rpc.join("turn-oversized-response-bytes.txt"), OVERSIZED_BYTES.to_string()).expect("oversized turn response");
+    let work_rpc_str = work_rpc.to_string_lossy().into_owned();
+    let started = Instant::now();
+    runs.codex_deliver(providers.gate(), Some(RUNTIME_RPC_THREAD), Some(&work_rpc_str), "big response", &SendOptions::default(), None)
+        .await
+        .expect("message queued to live driver");
+    let mut failed = None;
+    for _ in 0..250 {
+        if let Some(inj) = providers.injection_for(Source::Codex, RUNTIME_RPC_THREAD) {
+            if inj.state == InjectionRunState::Failed {
+                failed = Some(inj);
+                break;
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let elapsed = started.elapsed();
+    let failed = failed.expect("oversized runtime RPC response must mark session Failed promptly");
+    assert!(elapsed < Duration::from_secs(5), "expected fast runtime failure, took {elapsed:?}: {failed:?}");
+    let detail = failed.error.0.as_deref().unwrap_or_default();
+    assert!(detail.contains("32 MiB"), "session error should explain the 32 MiB limit: {detail}");
+    assert!(!detail.contains("shim") && !detail.contains("JSON-RPC"), "avoid internal jargon: {detail}");
+    // Stop the lingering fake codex process so the driver cleans up cleanly.
+    let _ = providers.interrupt(Source::Codex, RUNTIME_RPC_THREAD);
+}
+
+/// A `thread/resume` response larger than both the 32 MiB line cap and the
+/// 100 MiB `session-shim` ring buffer still fails fast under the real shim
+/// process with a user-facing 32 MiB error.
+#[tokio::test]
+async fn codex_oversized_resume_above_ring_cap_fails_fast() {
+    const THREAD: &str = "0199c1a1-0000-4000-8000-00000000086e";
+    const OVERSIZED_BYTES: usize = 110 * 1024 * 1024;
+    let (_home, _path, registry, providers, work) = unheld("codex-resume-above-ring");
+    std::fs::write(work.join("resume-always-oversized-bytes.txt"), OVERSIZED_BYTES.to_string())
+        .expect("always oversized 110 MiB");
+    let work_str = work.to_string_lossy().into_owned();
+    let runs = codex(&providers).clone();
+
+    let started = Instant::now();
+    let err = runs
+        .codex_deliver(providers.gate(), Some(THREAD), Some(&work_str), "blocked", &SendOptions::default(), None)
+        .await
+        .expect_err("110 MiB handshake response must fail fast");
+    let elapsed = started.elapsed();
+    assert!(elapsed < Duration::from_secs(5), "expected fast failure, took {elapsed:?}: {err}");
+    assert!(err.to_string().contains("32 MiB"), "{err}");
+    assert!(runs.codex_handle(THREAD).is_none(), "failed start must release handle");
+    assert!(!registry.host.claim_held(Source::Codex, THREAD), "failed start must release claim");
 }

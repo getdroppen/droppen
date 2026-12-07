@@ -90,6 +90,13 @@ impl Driver {
                         self.settle_replay().await;
                     }
                 }
+                Wake::Output(Some(Output::Oversized { bytes, .. })) => {
+                    tracing::warn!(session = %self.id, bytes, "the session shim skipped an oversized stdout line");
+                    self.touch();
+                    if self.replaying {
+                        self.settle_replay().await;
+                    }
+                }
                 Wake::Output(None) => {
                     // A credential refused hard enough to end the process is
                     // written down first; the ladder below is unchanged by it.

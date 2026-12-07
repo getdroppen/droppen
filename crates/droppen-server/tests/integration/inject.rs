@@ -1198,7 +1198,7 @@ async fn a_resumed_codex_thread_is_sent_its_resume_turn_steer_and_interrupt_byte
     assert_eq!(
         lines[2],
         support::wire(
-            r#"{"id":"UUID","method":"thread/resume","params":{"cwd":"CWD","approvalPolicy":"never","threadId":"THREAD"}}"#,
+            r#"{"id":"UUID","method":"thread/resume","params":{"cwd":"CWD","approvalPolicy":"never","threadId":"THREAD","excludeTurns":true}}"#,
             &[("UUID", &support::id_of(&lines[2])), ("CWD", &workspace.to_string_lossy()), ("THREAD", THREAD)]
         )
     );

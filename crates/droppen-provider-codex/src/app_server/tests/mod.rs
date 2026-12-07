@@ -1621,3 +1621,98 @@ async fn codex_idle_policy_honors_override_prefs_and_pinned_exemption() {
     // No active subagent threads in an empty home.
     assert!(!crate::sessions::codex::has_active_subagent_threads(paths, "thread-a").await.expect("empty home ok"));
 }
+
+#[tokio::test]
+async fn driver_output_fails_on_oversized_rpc_and_skips_oversized_notification() {
+    let mut h = Harness::new().await;
+    h.driver.state.active = Some("turn-1".into());
+    h.driver.state.cursor = 0;
+
+    // Advance the link cursor past 0 by sending a real small line first so
+    // `Driver::output` does not ignore synthetic `Output::Oversized` as replay.
+    h.event(json!({"method": "turn/started", "params": {"threadId": "test-thread", "turn": {"id": "turn-1", "status": "inProgress"}}}))
+        .await;
+    h.driver.state.cursor = 0;
+
+    // Oversized notification (no top-level id) is skipped without error.
+    h.driver
+        .output(shim::Output::Oversized {
+            bytes: (shim::MAX_SHIM_LINE_BYTES + 1024) as u64,
+            has_rpc_id: false,
+        })
+        .await
+        .expect("oversized notification must be skipped");
+    assert_eq!(h.driver.state.active.as_deref(), Some("turn-1"));
+
+    // Oversized RPC response or server-initiated request (top-level id) fails immediately.
+    let err = h
+        .driver
+        .output(shim::Output::Oversized {
+            bytes: (shim::MAX_SHIM_LINE_BYTES + 1024) as u64,
+            has_rpc_id: true,
+        })
+        .await
+        .expect_err("oversized message with id must fail");
+    assert!(err.to_string().contains("32 MiB"), "{err}");
+}
+
+/// A fatal driver error (such as an oversized RPC response with top-level
+/// `"id"`) immediately drains any pending `turn/steer` reply as
+/// `QueueOutcome::Unreachable` while the driver still holds the live process
+/// claim, matching `Driver::tick`'s ack-timeout semantics.
+#[tokio::test]
+async fn fatal_oversized_rpc_drains_pending_steer_as_unreachable() {
+    let mut h = Harness::new().await;
+    let (tx, rx) = mpsc::unbounded_channel();
+    h.driver.rx = rx;
+    let driver = tokio::spawn(h.driver.run());
+
+    let (deliver_tx, deliver_rx) = oneshot::channel();
+    tx.send(Cmd::Deliver(message("first", &SendOptions::default()).unwrap(), Placement::default(), deliver_tx))
+        .unwrap();
+    deliver_rx.await.unwrap().unwrap();
+    let start_req = h.socket.request().await;
+    assert_eq!(start_req["method"], "turn/start");
+    h.socket
+        .send(json!({"method":"turn/started","params":{"threadId":"test-thread","turn":{"id":"turn-1","status":"inProgress"}}}))
+        .await;
+    h.socket
+        .send(json!({"id":start_req["id"],"result":{"turn":{"id":"turn-1","status":"inProgress"}}}))
+        .await;
+
+    let second = message("correction", &SendOptions::default()).unwrap();
+    let second_id = second.id.clone();
+    let (deliver2_tx, deliver2_rx) = oneshot::channel();
+    tx.send(Cmd::Deliver(second, Placement::default(), deliver2_tx)).unwrap();
+    deliver2_rx.await.unwrap().unwrap();
+
+    let (steer_tx, steer_rx) = oneshot::channel();
+    tx.send(Cmd::Queue {
+        id: second_id,
+        steer: true,
+        reply: steer_tx,
+    })
+    .unwrap();
+    let steer_req = h.socket.request().await;
+    assert_eq!(steer_req["method"], "turn/steer");
+
+    let oversized = format!(
+        "{{\"id\":{},\"result\":{{\"blob\":\"{}\"}}}}\n",
+        steer_req["id"],
+        "x".repeat(shim::MAX_SHIM_LINE_BYTES + 1024)
+    );
+    h.socket.output.write_all(oversized.as_bytes()).await.unwrap();
+    h.socket.output.flush().await.unwrap();
+
+    let outcome = tokio::time::timeout(Duration::from_secs(3), steer_rx)
+        .await
+        .expect("fatal error must drain pending steer reply promptly")
+        .expect("reply channel answered rather than dropped");
+    assert_eq!(outcome, QueueOutcome::Unreachable);
+
+    drop(tx);
+    tokio::time::timeout(Duration::from_secs(3), driver)
+        .await
+        .expect("driver exits when channel closes")
+        .expect("driver task joined");
+}
