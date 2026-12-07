@@ -1536,9 +1536,11 @@ impl CodexRuns {
                 match rpc_raw(self, &mut link, "thread/resume", &params).await {
                     Ok(result) => result,
                     Err(failure) if failure.is_exclude_turns_rejection() => {
+                        let (code, bytes) = failure.log_fields();
                         tracing::warn!(
                             session = %thread_id,
-                            error = %failure.redacted_summary(),
+                            code,
+                            bytes,
                             "Codex rejected excludeTurns on thread/resume; retrying once without excludeTurns"
                         );
                         params.exclude_turns = false;

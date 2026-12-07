@@ -1143,23 +1143,35 @@ async fn a_queued_message_can_be_withdrawn_until_it_is_steered() {
     assert!(!seen.iter().any(|line| line.contains("regretted")), "{seen:?}");
 }
 
-/// A `claude` that opens every turn by writing a line that is not JSON and
-/// answering a control request, both in words the log must not repeat, then
-/// holds the turn like [`hold_until_released`].
-const SAYS_STRAY_THINGS: &str = r#"
+/// The line that is not JSON [`says_stray_things`] writes, in words the log
+/// must not repeat.
+const STRAY_LINE: &str = "stray synthetic words from the cli";
+
+/// The control response [`says_stray_things`] writes, with a payload the log
+/// must not repeat.
+const STRAY_CONTROL_RESPONSE: &str =
+    r#"{"type":"control_response","response":{"subtype":"success","request_id":"req-7","response":{"note":"synthetic control payload"}}}"#;
+
+/// A `claude` that opens every turn by writing [`STRAY_LINE`] and
+/// [`STRAY_CONTROL_RESPONSE`], then holds the turn like [`hold_until_released`].
+fn says_stray_things() -> String {
+    format!(
+        r#"
 while IFS= read -r line; do
   printf '%s\n' "$line" >> "$LOG"
   case "$line" in
 *control_request*) : ;;
-*) printf '%s\n' 'stray synthetic words from the cli'
-   printf '%s\n' '{"type":"control_response","response":{"subtype":"success","request_id":"req-7","response":{"note":"synthetic control payload"}}}'
+*) printf '%s\n' '{STRAY_LINE}'
+   printf '%s\n' '{STRAY_CONTROL_RESPONSE}'
    await_go
    rm -f "$GO"
-   printf '%s\n' '{"type":"assistant","message":{}}'
-   printf '%s\n' '{"type":"result","subtype":"success","is_error":false}' ;;
+   printf '%s\n' '{{"type":"assistant","message":{{}}}}'
+   printf '%s\n' '{{"type":"result","subtype":"success","is_error":false}}' ;;
   esac
 done
-"#;
+"#
+    )
+}
 
 /// The server log says how long a message or a stray line of claude's was,
 /// never what it said: the log is a file people paste into bug reports, and
@@ -1168,22 +1180,17 @@ done
 async fn message_text_and_claude_output_stay_out_of_the_log() {
     const FIRST: &str = "a synthetic first message";
     const REGRETTED: &str = "a synthetic regretted message";
-    const STRAY: &str = "stray synthetic words from the cli";
 
-    let logs = Logs::default();
-    let writer = logs.clone();
-    // A second dispatcher, so a call site another test thread reached first
-    // still asks this thread's subscriber instead of caching "never".
-    let _second = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
-    let subscriber = tracing_subscriber::fmt()
-        .with_writer(move || writer.clone())
-        .with_ansi(false)
-        .with_max_level(tracing::Level::TRACE)
-        .finish();
-    let _guard = tracing::subscriber::set_default(subscriber);
-    tracing::callsite::rebuild_interest_cache();
+    // The capture reaches this thread only, which is where a current-thread
+    // runtime runs the driver; see [`Capture`].
+    assert_eq!(
+        tokio::runtime::Handle::current().runtime_flavor(),
+        tokio::runtime::RuntimeFlavor::CurrentThread
+    );
+    let capture = Capture::start();
+    let logs = &capture.logs;
 
-    let harness = Harness::ordinary_with(SAYS_STRAY_THINGS).await;
+    let harness = Harness::ordinary_with(&says_stray_things()).await;
     until("the init", || harness.state().phase == Phase::Idle).await;
     harness.send(FIRST);
     until("the turn", || harness.state().phase == Phase::Working).await;
@@ -1194,7 +1201,7 @@ async fn message_text_and_claude_output_stay_out_of_the_log() {
     assert_eq!(harness.withdraw(&qid).await, QueueOutcome::Done);
 
     let text = logs.text();
-    for words in [FIRST, REGRETTED, STRAY, "synthetic control payload"] {
+    for words in [FIRST, REGRETTED, STRAY_LINE, "synthetic control payload"] {
         assert!(!text.contains(words), "{words:?} reached the log:\n{text}");
     }
     let line = |needle: &str| {
@@ -1208,9 +1215,14 @@ async fn message_text_and_claude_output_stay_out_of_the_log() {
         "{withdrawn}"
     );
     let answered = line("claude answered a control request");
-    assert!(answered.contains("request=\"req-7\"") && answered.contains("subtype=\"success\""), "{answered}");
     assert!(
-        text.lines().any(|line| line.contains("not JSON") && line.contains(&format!("bytes={}", STRAY.len()))),
+        answered.contains("request=\"req-7\"")
+            && answered.contains("subtype=\"success\"")
+            && answered.contains(&format!("bytes={}", STRAY_CONTROL_RESPONSE.len())),
+        "{answered}"
+    );
+    assert!(
+        text.lines().any(|line| line.contains("not JSON") && line.contains(&format!("bytes={}", STRAY_LINE.len()))),
         "{text}"
     );
     harness.release();
