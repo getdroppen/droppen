@@ -655,9 +655,12 @@ impl FileRoots {
                 continue;
             }
             // Sent attachments stay with their sessions until session purge.
-            // Any entry of the marker's name counts, a symlink unfollowed.
-            if tokio::fs::symlink_metadata(target.join(SENT_UPLOAD_MARKER)).await.is_ok() {
-                continue;
+            // Any entry of the marker's name counts, a symlink unfollowed, and
+            // so does a lookup that fails: only a marker known to be absent
+            // lets the directory go.
+            match tokio::fs::symlink_metadata(target.join(SENT_UPLOAD_MARKER)).await {
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                _ => continue,
             }
             let Ok(modified) = metadata.modified() else { continue };
             if now.duration_since(modified).unwrap_or_default() > UNSENT_UPLOAD_TTL {
@@ -1412,7 +1415,12 @@ mod tests {
         let roots = FileRoots::of(&paths);
         let abandoned = abandoned_upload(&roots).await;
         let id = uuid::Uuid::new_v4();
-        let spellings = [id.hyphenated().to_string().to_uppercase(), id.simple().to_string(), id.braced().to_string()];
+        let spellings = [
+            id.hyphenated().to_string().to_uppercase(),
+            id.simple().to_string(),
+            id.braced().to_string(),
+            id.urn().to_string(),
+        ];
         let own = spellings.map(|name| own_directory(&paths, &name));
 
         roots.sweep_uploads().await;
@@ -1465,6 +1473,32 @@ mod tests {
 
         assert!(!abandoned.exists(), "stale unsent upload should be swept");
         assert!(Path::new(&marked.path).exists(), "a marker is never followed: one that dangles still marks");
+    }
+
+    #[tokio::test]
+    async fn sweep_uploads_keeps_an_upload_whose_marker_it_cannot_look_up() {
+        use std::os::unix::fs::PermissionsExt;
+        let home = tempfile::tempdir().expect("tempdir");
+        let paths = Paths::new(home.path().to_path_buf());
+        let roots = FileRoots::of(&paths);
+        let abandoned = abandoned_upload(&roots).await;
+        // An old, empty upload directory (removing it needs nothing of its
+        // own) with no search permission, so looking up its marker fails
+        // without saying the marker is absent. The tests do not run as root,
+        // which would be let through.
+        let dir = paths.uploads_dir().join(uuid::Uuid::new_v4().to_string());
+        std::fs::create_dir_all(&dir).expect("upload dir");
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o600)).expect("chmod");
+        age_past_ttl(&dir);
+        let lookup = std::fs::symlink_metadata(dir.join(SENT_UPLOAD_MARKER)).map(|_| ()).map_err(|error| error.kind());
+        assert_eq!(lookup, Err(std::io::ErrorKind::PermissionDenied), "the marker lookup must be refused");
+
+        roots.sweep_uploads().await;
+
+        let kept = dir.exists();
+        let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
+        assert!(!abandoned.exists(), "stale unsent upload should be swept");
+        assert!(kept, "a marker lookup that fails keeps the upload");
     }
 
     #[test]
