@@ -1948,6 +1948,20 @@ export function createMockServer(
 
   router.on("get", "/api/chats", () => state.chats);
 
+  const isPdfPath = (filePath: string): boolean => /\.pdf$/i.test(filePath);
+  const hasPdfMagic = (body: string | ArrayBuffer): boolean => {
+    if (typeof body === "string") return body.startsWith("%PDF-");
+    const bytes = new Uint8Array(body);
+    return (
+      bytes.length >= 5 &&
+      bytes[0] === 0x25 &&
+      bytes[1] === 0x50 &&
+      bytes[2] === 0x44 &&
+      bytes[3] === 0x46 &&
+      bytes[4] === 0x2d
+    );
+  };
+
   router.on("post", "/api/chats/new", ({ body, reply }) => {
     if (body.backend === "claude" && body.files?.length) {
       const utf8 = new TextDecoder("utf-8", { fatal: true });
@@ -1958,6 +1972,12 @@ export function createMockServer(
           ? blob.contentType.startsWith("image/")
           : /\.(?:png|jpe?g|gif|webp|svg|avif)$/i.test(name);
         if (isImg) continue;
+        if (isPdfPath(filePath)) {
+          if (blob && !hasPdfMagic(blob.body)) {
+            return reply(400, { error: `${name} is not a valid PDF document` });
+          }
+          continue;
+        }
         if (blob) {
           if (typeof blob.body !== "string") {
             try {

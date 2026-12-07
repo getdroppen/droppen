@@ -836,6 +836,8 @@ async function mountNewChat(): Promise<void> {
     untilAt: null,
     reason: "the fixture's login expired",
     observedAt: "2026-10-19T05:11:15Z",
+    sessionId: null,
+    source: "claude:result",
   };
   mountMockMachine(
     (state) => {
