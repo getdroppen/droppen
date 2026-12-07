@@ -4,6 +4,7 @@ import { useTranslation } from "react-i18next";
 import { Badge } from "@/components/ui/badge";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { QuotaGauges } from "@/features/accounts/quota-bits";
+import { useOrderedAccounts } from "@/features/accounts/account-order";
 import {
   accountKindLabel,
   accountUsageState,
@@ -238,6 +239,7 @@ export function AccountRows({
   const { data: list } = useAccounts();
   const login = localLoginOf(list, provider);
   const localLabel = localLoginLabel(login, t);
+  const orderedAccounts = useOrderedAccounts(accounts);
 
   return (
     <div className="flex flex-col gap-0.5">
@@ -256,7 +258,7 @@ export function AccountRows({
           updatedAt={local?.updatedAt ?? null}
         />
       )}
-      {accounts.map((a) => {
+      {orderedAccounts.map((a) => {
         const q = quotaById.get(a.id);
         return (
           <AccountRow

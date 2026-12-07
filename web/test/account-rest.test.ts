@@ -11,6 +11,7 @@ import {
   modelFamily,
   restAppliesToModel,
   restChipText,
+  restSignal,
   restTone,
   sessionRest,
   type AccountRest,
@@ -112,9 +113,15 @@ test("chip text per class", () => {
   assert.equal(restChipText(rest({ class: "other", untilAt: null }), t, NOW), "limit hit · until cleared");
 });
 
-test("chip tone per class", () => {
-  for (const klass of ["session", "weekly", "credit"] as const) assert.match(restTone(klass), /warn/);
+test("chip tone and signal marker per class", () => {
+  for (const klass of ["session", "weekly", "credit"] as const) {
+    assert.match(restTone(klass), /warn/);
+    assert.equal(restSignal(klass), "warn");
+  }
   assert.match(restTone("auth"), /danger/);
+  assert.equal(restSignal("auth"), "failed");
   assert.match(restTone("rate"), /muted/);
+  assert.equal(restSignal("rate"), undefined);
   assert.match(restTone("other"), /muted/);
+  assert.equal(restSignal("other"), undefined);
 });

@@ -5,11 +5,12 @@ import { useTranslation } from "react-i18next";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
-import { SettingsColumn, SettingsNote } from "@/features/settings/layout";
+import { SettingsColumn, SettingsHint, SettingsNote } from "@/features/settings/layout";
 import {
   formatRestUntil,
   limitEventsKey,
   restLabel,
+  restSignal,
   restTone,
   type AccountLimitEvent,
 } from "@/features/accounts/account-rest";
@@ -34,7 +35,7 @@ function CopyRaw({ text }: { text: string }) {
       title={copied ? t("copied") : t("copy")}
       aria-label={t("copy")}
       onClick={() => copy(text)}
-      className="ml-auto size-5 shrink-0 p-0"
+      className="size-6 shrink-0 p-0"
     >
       {copied ? <CheckIcon data-signal="ok" className="size-3 text-ok" /> : <CopyIcon className="size-3" />}
     </Button>
@@ -45,19 +46,22 @@ function LimitEventRow({ event, accountName }: { event: AccountLimitEvent; accou
   const { t } = useTranslation();
   const exact = formatExactTime(event.observedAt) || event.observedAt;
   return (
-    <li className="border-b border-border/40 py-1.5">
+    <li className="p-3">
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
         <span
-          className="shrink-0 font-mono text-2xs tabular-nums text-faint"
-          title={event.sessionId ? `${exact}\n${t("session: {{id}}", { id: event.sessionId })}` : exact}
-        >
-          {formatTime(event.observedAt) || event.observedAt}
-        </span>
-        <span
-          className="max-w-40 truncate font-mono text-2xs text-fg"
+          className="max-w-64 truncate text-xs font-semibold text-fg"
           title={event.accountId ?? t("local login")}
         >
           {accountName}
+        </span>
+        <span
+          data-signal={restSignal(event.class)}
+          className={cn(
+            "inline-flex items-center px-1.5 py-0.5 font-mono text-2xs leading-4 whitespace-nowrap",
+            restTone(event.class),
+          )}
+        >
+          {restLabel(event, t)}
         </span>
         <Badge variant={event.source.startsWith("codex") ? "codex" : "claude"}>{event.source}</Badge>
         {event.model && (
@@ -65,29 +69,29 @@ function LimitEventRow({ event, accountName }: { event: AccountLimitEvent; accou
             {event.model}
           </span>
         )}
-        <span
-          className={cn(
-            "inline-flex items-center rounded px-1.5 py-px font-mono text-2xs leading-4 whitespace-nowrap",
-            restTone(event.class),
+        <div className="ml-auto flex flex-wrap items-center gap-x-2 gap-y-1">
+          {event.untilAt && (
+            <span
+              className="font-mono text-2xs tabular-nums text-muted"
+              title={formatExactTime(event.untilAt) || event.untilAt}
+            >
+              {t("rest until {{at}}", { at: formatRestUntil(event.untilAt) })}
+            </span>
           )}
-        >
-          {restLabel(event, t)}
-        </span>
-        {event.untilAt && (
           <span
-            className="font-mono text-2xs tabular-nums text-faint"
-            title={formatExactTime(event.untilAt) || event.untilAt}
+            className="shrink-0 font-mono text-2xs tabular-nums text-faint"
+            title={event.sessionId ? `${exact}\n${t("session: {{id}}", { id: event.sessionId })}` : exact}
           >
-            {t("rest until {{at}}", { at: formatRestUntil(event.untilAt) })}
+            {formatTime(event.observedAt) || event.observedAt}
           </span>
-        )}
-        <CopyRaw text={event.raw} />
+          <CopyRaw text={event.raw} />
+        </div>
       </div>
       {/*
         The whole message, wrapped rather than clipped: collecting the CLIs'
         real wording is what this log is for.
       */}
-      <pre className="mt-1 rounded bg-raised px-2 py-1 font-mono text-2xs leading-4 break-words whitespace-pre-wrap text-fg select-text">
+      <pre className="mt-2 border border-border bg-raised px-2.5 py-1.5 font-mono text-2xs leading-4 break-words whitespace-pre-wrap text-fg select-text">
         {event.raw}
       </pre>
     </li>
@@ -99,7 +103,16 @@ function LimitEventRow({ event, accountName }: { event: AccountLimitEvent; accou
  * printed them. Collapsed by default; the count is read once so the header
  * says whether there is anything to open, and an open panel refreshes itself.
  */
-export function LimitEventsPanel({ accounts }: { accounts: Account[] }) {
+export function LimitEventsPanel({
+  accounts,
+  scope,
+  className,
+}: {
+  accounts: Account[];
+  /** Optional scope label shown above the disclosure when rendered as a shared strip between CLI providers. */
+  scope?: string;
+  className?: string;
+}) {
   const machine = useMachine();
   const api = useApi();
   const { t } = useTranslation();
@@ -127,17 +140,24 @@ export function LimitEventsPanel({ accounts }: { accounts: Account[] }) {
   const list = events.data?.events ?? [];
 
   return (
-    <SettingsColumn className="mt-4">
-      <div className="flex items-center gap-1.5 py-1">
+    <div data-limit-log="" className={cn("mt-6 border-t border-border pt-3", className)}>
+      {scope && (
+        <div className="mb-1">
+          <span data-label="" className="label-caps text-2xs text-muted">
+            {scope}
+          </span>
+        </div>
+      )}
+      <div className="flex items-center justify-between gap-2">
         <Button
           variant="ghost"
           aria-expanded={open}
           onClick={() => setOpen((v) => !v)}
-          className="h-7 px-2 text-xs"
+          className={cn("-ml-2 h-7 px-2 text-xs font-medium", scope ? "text-fg" : "text-muted hover:text-fg")}
         >
-          <CaretRightIcon className={cn("size-3 transition-transform", open && "rotate-90")} />
+          <CaretRightIcon className={cn("size-3 shrink-0 transition-transform", open && "rotate-90")} />
           {t("limit log")}
-          <span className="tabular-nums text-faint">
+          <span className="font-mono text-2xs tabular-nums text-faint">
             {events.isPending ? "…" : events.isError ? "?" : list.length}
           </span>
         </Button>
@@ -148,30 +168,32 @@ export function LimitEventsPanel({ accounts }: { accounts: Account[] }) {
             aria-label={t("refresh")}
             disabled={events.isFetching}
             onClick={() => void events.refetch()}
-            className="size-6 p-0"
+            className="size-7 p-0"
           >
-            <ArrowsClockwiseIcon className={cn("size-3", events.isFetching && "animate-spin")} />
+            <ArrowsClockwiseIcon className={cn("size-3.5", events.isFetching && "animate-spin")} />
           </Button>
         )}
       </div>
       {open && (
-        <div>
-          <p className="max-w-2xl text-2xs text-faint">
-            {t("The last {{n}} limit messages CLI turns produced, newest first, as the CLI printed them.", {
-              n: LIMIT_EVENTS_SHOWN,
-            })}
-          </p>
-          {events.isPending && <Spinner />}
+        <div className="mt-2">
+          <SettingsColumn>
+            <SettingsHint>
+              {t("The last {{n}} limit messages CLI turns produced, newest first, as the CLI printed them.", {
+                n: LIMIT_EVENTS_SHOWN,
+              })}
+            </SettingsHint>
+          </SettingsColumn>
+          {events.isPending && <Spinner className="mt-2" />}
           {events.isError && (
-            <SettingsNote as="p" tone="danger" className="mt-1">
+            <SettingsNote as="p" mono={false} tone="danger" className="mt-2 text-xs">
               {t("limit log unavailable: {{msg}}", { msg: events.error.message })}
             </SettingsNote>
           )}
           {events.isSuccess && list.length === 0 && (
-            <p className="py-2 font-mono text-2xs text-faint">{t("no limit messages recorded yet")}</p>
+            <p className="mt-2 border border-border px-3 py-3 text-xs text-muted">{t("no limit messages recorded yet")}</p>
           )}
           {list.length > 0 && (
-            <ul className="mt-1">
+            <ul className="mt-2 divide-y divide-border border border-border">
               {list.map((event) => (
                 <LimitEventRow key={event.id} event={event} accountName={nameOf(event.accountId)} />
               ))}
@@ -179,6 +201,6 @@ export function LimitEventsPanel({ accounts }: { accounts: Account[] }) {
           )}
         </div>
       )}
-    </SettingsColumn>
+    </div>
   );
 }

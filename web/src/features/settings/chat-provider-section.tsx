@@ -3,7 +3,7 @@ import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { SettingField, SettingsColumn, SettingsSection } from "@/features/settings/layout";
+import { SettingField, SettingsColumn } from "@/features/settings/layout";
 import { useApi, useMachine } from "@/lib/machines/context";
 import { mq } from "@/lib/machines/query";
 
@@ -42,9 +42,8 @@ export function ChatProviderSection() {
   });
 
   const dirty = baseUrl !== null || apiKey !== "" || model !== null;
-
   return (
-    <SettingsSection title={t("instant chat · api provider")} className="border-t border-border border-b-0">
+    <div data-provider-panel="chat" className="px-3 pt-3 pb-6">
       <SettingsColumn className="flex flex-col gap-2">
         <SettingField label={t("base url (openai-compatible)")}>
           <Input
@@ -83,6 +82,6 @@ export function ChatProviderSection() {
           {t("save")}
         </Button>
       </SettingsColumn>
-    </SettingsSection>
+    </div>
   );
 }

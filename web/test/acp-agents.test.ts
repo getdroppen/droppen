@@ -14,7 +14,8 @@ import {
   acpStatus,
   agentsSearch,
   agoKey,
-  openingTab,
+  combineSignals,
+  targetProvider,
 } from "../src/features/settings/agents/agents-tabs.js";
 import { LOCAL } from "../src/lib/machines/key.js";
 import { MemoryStorage } from "./storage.js";
@@ -158,13 +159,23 @@ test("the new-session draft keeps the ACP agent picked, and an address can name 
   assert.equal(prefillFromSearch({ agent: "acp:Not An Id" }), null);
 });
 
-test("the agents page opens on the address's tab, else the one this browser used last, else Claude Code", () => {
-  assert.equal(openingTab("acp", "codex"), "acp");
-  assert.equal(openingTab(undefined, "codex"), "codex");
-  assert.equal(openingTab("gemini", "nonsense"), "claude", "neither names a tab");
-  assert.equal(openingTab(undefined, null), "claude");
-  assert.deepEqual(agentsSearch("acp", "bub"), { section: "accounts", tab: "acp", agent: "bub" });
-  assert.deepEqual(agentsSearch("codex"), { section: "accounts", tab: "codex" });
+test("deep links resolve provider, legacy tab, and ACP agent params without persisting a last tab", async () => {
+  assert.equal(targetProvider({ provider: "acp" }), "acp");
+  assert.equal(targetProvider({ provider: "chat" }), "chat");
+  assert.equal(targetProvider({ provider: "claude", tab: "codex" }), "claude", "provider wins over legacy tab");
+  assert.equal(targetProvider({ tab: "codex" }), "codex", "legacy tab param still lands on codex");
+  assert.equal(targetProvider({ tab: "chat" }), null, "legacy tab only accepts historical CLI/ACP tabs");
+  assert.equal(targetProvider({ agent: "bub" }), "acp", "an agent id targets ACP even without provider or tab");
+  assert.equal(targetProvider({ tab: "acp", agent: "bub" }), "acp");
+  assert.equal(targetProvider({ provider: "gemini", tab: "nonsense" }), null, "unknown params stay at the top");
+  assert.equal(targetProvider({}), null);
+  assert.deepEqual(agentsSearch("acp", "bub"), { section: "accounts", provider: "acp", agent: "bub" });
+  assert.deepEqual(agentsSearch("codex"), { section: "accounts", provider: "codex" });
+  assert.deepEqual(agentsSearch("chat"), { section: "accounts", provider: "chat" });
+  const mod = (await import("../src/features/settings/agents/agents-tabs.js")) as Record<string, unknown>;
+  assert.equal("LAST_TAB_KEY" in mod, false, "last-tab storage key is removed");
+  assert.equal("openingTab" in mod, false, "last-tab opener is removed");
+  assert.equal("AGENTS_TABS" in mod, false, "legacy AGENTS_TABS alias is removed");
 });
 
 const AT = Date.parse("2026-10-28T12:00:00Z");
@@ -210,4 +221,8 @@ test("a CLI tab counts a signed-out local login and an expired usage login in am
   assert.deepEqual(accountsSignal(list, quota, "claude", AT), { warn: 2, danger: 1 });
   assert.deepEqual(accountsSignal(list, quota, "codex", AT), { warn: 0, danger: 0 });
   assert.deepEqual(accountsSignal(undefined, quota, "claude", AT), { warn: 0, danger: 0 });
+  assert.deepEqual(
+    combineSignals({ warn: 2, danger: 1 }, { warn: 1, danger: 0 }, { warn: 0, danger: 2 }),
+    { warn: 3, danger: 3 },
+  );
 });

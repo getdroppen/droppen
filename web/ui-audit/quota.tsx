@@ -177,7 +177,6 @@ function QuotaFixture() {
                   <AccountRow
                     account={toStoredAccount(a)}
                     provider="claude"
-                    radioName="quota-audit-claude"
                     isDefault={a.id === "acc-alpha"}
                     usage={usage}
                     notice={notice}

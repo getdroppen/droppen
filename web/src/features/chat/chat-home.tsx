@@ -3,6 +3,7 @@ import { RobotIcon, CaretLeftIcon, SparkleIcon, TerminalIcon } from "@phosphor-i
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { MachineLink } from "@/app/machine-route";
+import { agentsSearch } from "@/features/settings/agents/agents-tabs";
 import { Notice } from "@/components/notice";
 import { Tabs, TabsList, TabsTab } from "@/components/ui/tabs";
 import { AccountPicker, localLoginHint } from "@/features/accounts/account-picker";
@@ -274,7 +275,7 @@ export function ChatHome() {
                   {" — "}
                   {t("or add an account")}
                   {" · "}
-                  <MachineLink to="/settings" search={{ section: "accounts" }} className="underline hover:text-fg">
+                  <MachineLink to="/settings" search={agentsSearch(cliSource)} className="underline hover:text-fg">
                     {t("Settings")}
                   </MachineLink>
                 </>
@@ -285,7 +286,7 @@ export function ChatHome() {
           {backend === "api" && !providerReady && (
             <Notice signal="warn">
               {t("no API provider configured —")}{" "}
-              <MachineLink to="/settings" search={{ section: "accounts" }} className="text-accent hover:underline">
+              <MachineLink to="/settings" search={agentsSearch("chat")} className="text-accent hover:underline">
                 {t("set base URL and key in settings")}
               </MachineLink>
             </Notice>

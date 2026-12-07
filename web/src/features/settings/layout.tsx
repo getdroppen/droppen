@@ -44,6 +44,9 @@ export function SettingsSection({
   );
 }
 
+/** The settings page's shared 13/18/500 sans label style (docs/ui-spec.md §3). */
+export const SETTING_LABEL_CLASS = "text-[13px] leading-[18px] font-medium text-fg";
+
 /**
  * One preference row. Below 36rem the label sits above the control; from 36rem
  * the control is a fixed 14rem column, so the page reads as a form. `labelExtra`
@@ -79,7 +82,7 @@ export function SettingRow({
       {...props}
     >
       <div className={cn("min-w-0", labelClassName)}>
-        {label && <div className="text-[13px] leading-[18px] font-medium text-fg">{label}</div>}
+        {label && <div className={SETTING_LABEL_CLASS}>{label}</div>}
         {hint && <div className="text-xs leading-[18px] text-muted">{hint}</div>}
         {labelExtra}
       </div>

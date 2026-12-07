@@ -28,7 +28,7 @@ const { MachineProvider } = await import("../src/lib/machines/context.js");
 const { LOCAL } = await import("../src/lib/machines/key.js");
 const registry = await import("../src/lib/machines/registry.js");
 const { constantStore } = await import("../src/lib/machines/store.js");
-const { AccountsSection } = await import("../src/features/settings/accounts-section.js");
+const { AccountsSection, COMPACT_SAVED_SUMMARY_MS } = await import("../src/features/settings/accounts-section.js");
 const accounts = await import("../src/features/accounts/use-accounts.js");
 const { zhCN } = await import("../src/i18n/zh-CN.js");
 const { zhTW } = await import("../src/i18n/zh-TW.js");
@@ -157,7 +157,7 @@ function device(sent: Sent[], ignores = false, gate?: Promise<void>): Transport 
   };
 }
 
-async function mount(provider: "claude" | "codex", sent: Sent[], ignores = false, gate?: Promise<void>) {
+async function mount(_provider: "claude" | "codex", sent: Sent[], ignores = false, gate?: Promise<void>) {
   registry.setShell("local", LOCAL);
   registry.openMachine(LOCAL, device(sent, ignores, gate), {
     info: constantStore({ key: LOCAL, name: "studio", state: "online" as const, since: 0, canManage: true, live: "live" as const }),
@@ -172,7 +172,7 @@ async function mount(provider: "claude" | "codex", sent: Sent[], ignores = false
   });
   const queries = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const routes = router.createRouter({
-    routeTree: router.createRootRoute({ component: () => <AccountsSection provider={provider} /> }),
+    routeTree: router.createRootRoute({ component: () => <AccountsSection /> }),
     history: router.createMemoryHistory({ initialEntries: ["/settings"] }),
   });
   await routes.load();
@@ -187,13 +187,24 @@ async function mount(provider: "claude" | "codex", sent: Sent[], ignores = false
   return { root, errors };
 }
 
+const row = (id: string) => first((n) => n.getAttribute("data-account-row") === id);
+const compactToggle = (id: string) => row(id)?.querySelector("[data-compact-toggle]") as HTMLButtonElement | null | undefined;
 const field = (id: string) => first((n) => n.hasAttribute("data-compact-window") && !!n.querySelector(`#compact-window-${id}`));
 const input = (id: string) => first((n) => n.id === `compact-window-${id}`) as HTMLInputElement | undefined;
 /** The line beside the box, and the live region a warning or a failed save is said in. */
 const hint = (id: string) =>
   (first((n) => n.id === `compact-window-${id}-hint`)?.textContent ?? "") + (first((n) => n.id === `compact-window-${id}-problem`)?.textContent ?? "");
 const live = (id: string) => [...(field(id)?.querySelectorAll("[role=status]") ?? [])].map((n) => n.textContent ?? "").join("|");
+const compactStatus = (id: string) => row(id)?.querySelector("[data-compact-status]")?.textContent ?? "";
 const patches = (sent: Sent[]) => sent.filter((s) => s.method === "PATCH").map((s) => [s.path, s.body]);
+
+async function expandCompact(id: string) {
+  await until(`compact toggle for ${id}`, () => !!compactToggle(id));
+  if (compactToggle(id)?.getAttribute("aria-expanded") !== "true") {
+    propsOf(compactToggle(id) as never).onClick!({});
+    await until(`compact field for ${id}`, () => !!input(id));
+  }
+}
 
 async function type(id: string, value: string, key: "Enter" | "Escape" = "Enter") {
   propsOf(input(id)).onChange!({ target: { value } });
@@ -202,11 +213,25 @@ async function type(id: string, value: string, key: "Enter" | "Escape" = "Enter"
   await flush();
 }
 
-test("every Claude account row has the field: empty is the CLI's default, a window shows where the CLI compacts", async (t) => {
+test("every Claude account row summarizes auto-compact collapsed and reveals the full editor when expanded", async (t) => {
   const sent: Sent[] = [];
   const { root, errors } = await mount("claude", sent);
   t.after(() => root.unmount());
-  await until("the rows", () => all().filter((n) => n.hasAttribute("data-compact-window")).length === 5);
+  await until("the rows", () => all().filter((n) => n.hasAttribute("data-compact-toggle")).length === 5);
+
+  // Collapsed by default: concise summary per row, no repeated long explanations.
+  assert.equal(all().filter((n) => n.hasAttribute("data-compact-window")).length, 0, "collapsed initially");
+  assert.equal(compactToggle(PLAIN)?.getAttribute("aria-expanded"), "false");
+  assert.equal(compactToggle(PLAIN)?.getAttribute("aria-controls"), `compact-panel-${PLAIN}`);
+  assert.match(compactToggle(PLAIN)?.textContent ?? "", /auto-compact window.*CLI default/);
+  assert.match(compactToggle(SET)?.textContent ?? "", /auto-compact window.*500k/);
+  assert.match(compactToggle(OWN)?.textContent ?? "", /auto-compact window.*env block/);
+  assert.match(compactToggle(CAPPED)?.textContent ?? "", /auto-compact window.*800k.*may be capped/);
+  assert.match(compactToggle(OVERRIDDEN)?.textContent ?? "", /auto-compact window.*env block · 500k unused/);
+
+  for (const id of [PLAIN, SET, OWN, CAPPED, OVERRIDDEN]) await expandCompact(id);
+  assert.equal(all().filter((n) => n.hasAttribute("data-compact-window")).length, 5);
+  assert.equal(compactToggle(PLAIN)?.getAttribute("aria-expanded"), "true");
 
   assert.equal(field(PLAIN)?.getAttribute("data-compact-window"), "default");
   assert.equal(input(PLAIN)?.value, "");
@@ -244,7 +269,11 @@ test("every Claude account row has the field: empty is the CLI's default, a wind
   assert.equal(live(SET), "|", "both empty while nothing is wrong or saved");
   assert.equal(input(SET)?.getAttribute("aria-describedby"), `compact-window-${SET}-hint compact-window-${SET}-problem`);
   assert.equal(input(SET)?.getAttribute("aria-invalid"), null);
-  assert.deepEqual(patches(sent), [], "drawing the rows sends nothing");
+  // Collapsing hides the editor again cleanly.
+  propsOf(compactToggle(PLAIN) as never).onClick!({});
+  await until("collapsed", () => !input(PLAIN));
+  assert.equal(compactToggle(PLAIN)?.getAttribute("aria-expanded"), "false");
+  assert.deepEqual(patches(sent), [], "drawing and toggling the rows sends nothing");
   assert.deepEqual(errors, []);
 });
 
@@ -252,16 +281,19 @@ test("a Codex account has no field", async (t) => {
   const sent: Sent[] = [];
   const { root } = await mount("codex", sent);
   t.after(() => root.unmount());
-  await until("the codex row", () => /codex/.test(container.textContent ?? "") && !!first((n) => n.getAttribute("type") === "radio"));
+  await until("the codex row", () => !!row(CODEX));
   await flush(100);
-  assert.equal(first((n) => n.hasAttribute("data-compact-window")), undefined);
+  assert.equal(row(CODEX)?.getAttribute("data-provider"), "codex");
+  assert.equal(row(CODEX)?.querySelector("[data-compact-window]"), null);
+  assert.equal(row(CODEX)?.querySelector("[data-compact-toggle]"), null);
 });
 
 test("Enter saves the window in tokens, an empty box clears it, and the row says when it takes effect", async (t) => {
   const sent: Sent[] = [];
   const { root, errors } = await mount("claude", sent);
   t.after(() => root.unmount());
-  await until("the rows", () => !!input(PLAIN));
+  await expandCompact(PLAIN);
+  await expandCompact(SET);
 
   await type(PLAIN, "500k");
   await until("the save", () => patches(sent).length === 1);
@@ -290,7 +322,7 @@ test("a box that says nothing usable sends nothing and says why; Escape puts the
   const sent: Sent[] = [];
   const { root } = await mount("claude", sent);
   t.after(() => root.unmount());
-  await until("the rows", () => !!input(SET));
+  await expandCompact(SET);
 
   // Typing toward a window says nothing until what is typed changes from a
   // window to not one: the warning is in the live region, the estimate never.
@@ -326,7 +358,7 @@ test("the box stays focusable while a save is on its way, and a second Enter sen
   const gate = new Promise<void>((resolve) => (open = resolve));
   const { root } = await mount("claude", sent, false, gate);
   t.after(() => root.unmount());
-  await until("the rows", () => !!input(PLAIN));
+  await expandCompact(PLAIN);
   await type(PLAIN, "500k");
   await until("the save to go out", () => patches(sent).length === 1);
   assert.equal(input(PLAIN)?.disabled, false, "not disabled: focus would drop to the page");
@@ -345,7 +377,7 @@ test("a window the env block overrides can be cleared from its row", async (t) =
   const sent: Sent[] = [];
   const { root, errors } = await mount("claude", sent);
   t.after(() => root.unmount());
-  await until("the rows", () => !!input(OVERRIDDEN));
+  await expandCompact(OVERRIDDEN);
   const clear = first((n) => n.nodeName === "BUTTON" && n.textContent === "clear" && !!n.parentElement?.querySelector(`#compact-window-${OVERRIDDEN}`));
   assert.ok(clear, "a clear button beside the greyed box");
   propsOf(clear).onClick!({});
@@ -367,7 +399,7 @@ test("the clear button stays focusable while its save is on its way, and a secon
   const gate = new Promise<void>((resolve) => (open = resolve));
   const { root } = await mount("claude", sent, false, gate);
   t.after(() => root.unmount());
-  await until("the rows", () => !!input(OVERRIDDEN));
+  await expandCompact(OVERRIDDEN);
   const clear = () => first((n) => n.nodeName === "BUTTON" && n.textContent === "clear" && !!n.parentElement?.querySelector(`#compact-window-${OVERRIDDEN}`)) as HTMLButtonElement | undefined;
   propsOf(clear()).onClick!({});
   await until("the clear to go out", () => patches(sent).length === 1);
@@ -384,16 +416,181 @@ test("a device too old for the setting answers without it, and the row says so i
   const sent: Sent[] = [];
   const { root } = await mount("claude", sent, true);
   t.after(() => root.unmount());
-  await until("the rows", () => !!input(PLAIN));
+  await expandCompact(PLAIN);
   await type(PLAIN, "500k");
   await until("the refusal", () => /Droppen on this device is too old for this setting; update it first/.test(hint(PLAIN)));
   assert.doesNotMatch(field(PLAIN)?.textContent ?? "", /saved:/);
   assert.equal(input(PLAIN)?.value, "500k", "what was typed stays, to try again after the update");
 });
 
+test("collapsing right after typing or blurring never swallows the click and surfaces unsaved/saved status", async (t) => {
+  const sent: Sent[] = [];
+  const { root } = await mount("claude", sent);
+  t.after(() => root.unmount());
+  await expandCompact(PLAIN);
+
+  // Invalid draft: blur + immediate summary click collapses cleanly instead of ignoring
+  // the click, surfaces an unsaved warning with the reason, and keeps the draft on reopen.
+  propsOf(input(PLAIN)).onChange!({ target: { value: "50k" } });
+  await flush();
+  propsOf(input(PLAIN)).onBlur!({});
+  propsOf(compactToggle(PLAIN) as never).onClick!({});
+  await until("collapsed on invalid draft", () => !input(PLAIN));
+  assert.equal(compactToggle(PLAIN)?.getAttribute("aria-expanded"), "false");
+  assert.match(compactToggle(PLAIN)?.textContent ?? "", /unsaved/);
+  assert.ok(compactToggle(PLAIN)?.querySelector('[data-signal="warn"]'));
+  assert.match(compactStatus(PLAIN), /from 100k to 1M tokens/);
+  assert.deepEqual(patches(sent), [], "invalid draft is not sent");
+
+  // Reopening keeps the invalid draft and warning; Escape reverts and clears unsaved.
+  await expandCompact(PLAIN);
+  assert.equal(input(PLAIN)?.value, "50k");
+  assert.equal(input(PLAIN)?.getAttribute("aria-invalid"), "true");
+  assert.match(hint(PLAIN), /from 100k to 1M tokens/);
+  propsOf(input(PLAIN)).onKeyDown!({ key: "Escape", nativeEvent: { isComposing: false }, keyCode: 27, preventDefault() {} });
+  await flush();
+  propsOf(compactToggle(PLAIN) as never).onClick!({});
+  await until("collapsed cleanly after Escape", () => !input(PLAIN));
+  assert.doesNotMatch(compactToggle(PLAIN)?.textContent ?? "", /unsaved/);
+
+  // Valid changed draft: blur triggers save and immediate summary click collapses without
+  // swallowing the click; the save completes in the row and surfaces saved feedback.
+  await expandCompact(PLAIN);
+  propsOf(input(PLAIN)).onChange!({ target: { value: "600k" } });
+  await flush();
+  propsOf(input(PLAIN)).onBlur!({});
+  propsOf(compactToggle(PLAIN) as never).onClick!({});
+  await until("collapsed immediately after blur", () => !input(PLAIN));
+  assert.equal(compactToggle(PLAIN)?.getAttribute("aria-expanded"), "false");
+  await until("saved badge shown on collapsed summary", () => /600k/.test(compactToggle(PLAIN)?.textContent ?? "") && /saved/.test(compactToggle(PLAIN)?.textContent ?? ""));
+  assert.ok(compactToggle(PLAIN)?.querySelector('[data-signal="ok"]'));
+  assert.match(compactStatus(PLAIN), /saved: new sessions use it at once/);
+  assert.deepEqual(patches(sent), [[`/api/accounts/${PLAIN}`, { autoCompactWindow: 600_000 }]]);
+
+  // Reopening shows the saved value without replaying the stale saved note.
+  await expandCompact(PLAIN);
+  assert.equal(input(PLAIN)?.value, "600k");
+  assert.equal(live(PLAIN), "|", "reopening clears the stale saved note");
+});
+
+test("Escape during an in-flight save does not reset the mutation or drop saving/error feedback", async (t) => {
+  const sent: Sent[] = [];
+  let open!: () => void;
+  const gate = new Promise<void>((resolve) => (open = resolve));
+  const { root } = await mount("claude", sent, true, gate);
+  t.after(() => root.unmount());
+  await expandCompact(PLAIN);
+
+  await type(PLAIN, "500k");
+  await until("save in flight", () => patches(sent).length === 1);
+  assert.equal(input(PLAIN)?.readOnly, true);
+  assert.equal(input(PLAIN)?.getAttribute("aria-busy"), "true");
+
+  // Pressing Escape while saving must leave the mutation attached and keep the box read-only.
+  propsOf(input(PLAIN)).onKeyDown!({ key: "Escape", nativeEvent: { isComposing: false }, keyCode: 27, preventDefault() {} });
+  await flush();
+  assert.equal(input(PLAIN)?.readOnly, true, "still readOnly while save is in flight");
+  assert.equal(input(PLAIN)?.getAttribute("aria-busy"), "true");
+  assert.equal(input(PLAIN)?.value, "500k");
+
+  // Trying to edit or submit again while in flight sends nothing more.
+  propsOf(input(PLAIN)).onChange!({ target: { value: "600k" } });
+  propsOf(input(PLAIN)).onKeyDown!({ key: "Enter", nativeEvent: { isComposing: false }, keyCode: 13, preventDefault() {} });
+  await flush();
+  assert.equal(patches(sent).length, 1, "no duplicate save launched");
+
+  // Collapsing still displays saving…, and when the old-device refusal arrives, save failed appears.
+  propsOf(compactToggle(PLAIN) as never).onClick!({});
+  await until("collapsed while saving", () => !input(PLAIN));
+  assert.match(compactToggle(PLAIN)?.textContent ?? "", /saving…/);
+  open();
+  await until("save failed surfaced after in-flight refusal", () => /save failed/.test(compactToggle(PLAIN)?.textContent ?? ""));
+  assert.ok(compactToggle(PLAIN)?.querySelector('[data-signal="failed"]'));
+  assert.match(compactStatus(PLAIN), /Droppen on this device is too old for this setting; update it first/);
+});
+
+test("collapsed saved badge clears after a short delay while expanded saved note persists", async (t) => {
+  const sent: Sent[] = [];
+  const { root } = await mount("claude", sent);
+  t.after(() => {
+    t.mock.timers.reset();
+    root.unmount();
+  });
+  await expandCompact(PLAIN);
+  await type(PLAIN, "600k");
+  await until("expanded saved note", () => /saved: new sessions use it at once/.test(live(PLAIN)));
+
+  const drain = async () => {
+    for (let i = 0; i < 4; i++) {
+      t.mock.timers.tick(0);
+      await new Promise((r) => setImmediate(r));
+    }
+  };
+
+  // While expanded, the saved note does not auto-clear.
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  t.mock.timers.tick(COMPACT_SAVED_SUMMARY_MS + 1_000);
+  await drain();
+  assert.match(live(PLAIN), /saved: new sessions use it at once/, "expanded saved note persists");
+
+  // Collapsing shows the brief saved badge on the summary, then clears it after the delay.
+  propsOf(compactToggle(PLAIN) as never).onClick!({});
+  await drain();
+  assert.equal(input(PLAIN), undefined);
+  assert.match(compactToggle(PLAIN)?.textContent ?? "", /saved/);
+  assert.ok(compactToggle(PLAIN)?.querySelector('[data-signal="ok"]'));
+
+  t.mock.timers.tick(COMPACT_SAVED_SUMMARY_MS - 100);
+  await drain();
+  assert.match(compactToggle(PLAIN)?.textContent ?? "", /saved/, "still visible right before the delay expires");
+
+  t.mock.timers.tick(200);
+  await drain();
+  assert.doesNotMatch(compactToggle(PLAIN)?.textContent ?? "", /saved/, "cleared after the short delay");
+  assert.equal(compactStatus(PLAIN), "");
+});
+
+test("an old-device save refusal survives collapsing on blur+click and persists the draft on reopen", async (t) => {
+  const sent: Sent[] = [];
+  const { root } = await mount("claude", sent, true);
+  t.after(() => root.unmount());
+  await expandCompact(PLAIN);
+
+  propsOf(input(PLAIN)).onChange!({ target: { value: "500k" } });
+  await flush();
+  propsOf(input(PLAIN)).onBlur!({});
+  propsOf(compactToggle(PLAIN) as never).onClick!({});
+  await until("collapsed immediately on old-device save", () => !input(PLAIN));
+  await until("save failed surfaced on collapsed summary", () => /save failed/.test(compactToggle(PLAIN)?.textContent ?? ""));
+  assert.ok(compactToggle(PLAIN)?.querySelector('[data-signal="failed"]'));
+  assert.match(compactStatus(PLAIN), /Droppen on this device is too old for this setting; update it first/);
+
+  // Reopening preserves the typed value and full refusal text; Escape clears both.
+  await expandCompact(PLAIN);
+  assert.equal(input(PLAIN)?.value, "500k");
+  assert.match(hint(PLAIN), /Droppen on this device is too old for this setting; update it first/);
+  propsOf(input(PLAIN)).onKeyDown!({ key: "Escape", nativeEvent: { isComposing: false }, keyCode: 27, preventDefault() {} });
+  await flush();
+  propsOf(compactToggle(PLAIN) as never).onClick!({});
+  await until("collapsed cleanly after clearing refusal", () => !input(PLAIN));
+  assert.doesNotMatch(compactToggle(PLAIN)?.textContent ?? "", /save failed/);
+});
+
 test("every string the field shows is translated in all three languages", () => {
   const keys = [
     "auto-compact window",
+    "default for new sessions",
+    "{{provider}} accounts",
+    "select one as the default for new sessions",
+    "use {{label}} as default",
+    "signed out",
+    "may be capped",
+    "{{window}} unused",
+    "saving…",
+    "saved",
+    "unsaved",
+    "save failed",
+    "failed to load accounts",
     "the context size Claude Code measures automatic compaction against, for this account's sessions",
     "env block",
     "CLI default",

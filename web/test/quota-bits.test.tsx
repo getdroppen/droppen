@@ -105,7 +105,7 @@ test("an expired /usage login behind an aged reading keeps today's amber line", 
   const stale = draw(
     <QuotaBlock title="work" windows={[win()]} current={false} usage="login_expired" updatedAt={ago(120)} source="probe" />,
   );
-  assert.match(stale, /<div data-signal="warn" class="font-mono text-\[10px\] text-warn-fg">usage login expired · <a href="\/settings\?section=accounts&amp;tab=claude"/);
+  assert.match(stale, /<div data-signal="warn" class="font-mono text-\[10px\] text-warn-fg">usage login expired · <a href="\/settings\?section=accounts&amp;provider=claude"/);
   assert.doesNotMatch(stale, /idle-time fallback/);
   assert.match(stale, /60% left/, "the last good numbers are still drawn, dated");
 });
@@ -121,7 +121,7 @@ test("a never-enabled /usage login stays silent while session windows are fresh,
   const stale = draw(
     <QuotaBlock title="work" windows={[win()]} current={false} usage="login_needed" updatedAt={ago(120)} source="session" />,
   );
-  assert.match(stale, /<div class="font-mono text-\[10px\] text-faint">usage not enabled · only affects the idle-time fallback · <a href="\/settings\?section=accounts&amp;tab=claude"/);
+  assert.match(stale, /<div class="font-mono text-\[10px\] text-faint">usage not enabled · only affects the idle-time fallback · <a href="\/settings\?section=accounts&amp;provider=claude"/);
   assert.match(stale, /60% left/);
 });
 

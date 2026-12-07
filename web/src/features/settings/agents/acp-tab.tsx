@@ -20,7 +20,7 @@
  */
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { CaretRightIcon, ArrowSquareOutIcon, PlusIcon, ArrowsClockwiseIcon } from "@phosphor-icons/react";
-import { useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { ApiError, errorText } from "@/api/errors";
 import type { components } from "@/api/schema";
@@ -106,7 +106,7 @@ export function AcpAgentCard({ agent, status, actions }: { agent: AcpAgentInfo; 
   ];
   const checkedAt = "check" in status ? status.check.checkedAt : null;
   return (
-    <li data-acp-card={agent.id} className="group/card flex min-w-0 flex-col gap-3 border border-border p-3 hover:border-border-strong">
+    <li data-acp-card={agent.id} className="group/card scroll-mt-3 flex min-w-0 flex-col gap-3 border border-border p-3 hover:border-border-strong">
       <div className="flex min-w-0 items-start gap-2">
         <GlyphIcon glyph={glyph} className="mt-0.5 size-4 text-muted" />
         <div className="min-w-0 flex-1">
@@ -212,43 +212,50 @@ export function AcpEmpty({ presets, onPick }: { presets: readonly AcpAgentPreset
   );
 }
 
-/** The tab's whole view: the hint, the count, then the grid or the empty state. */
+/** The ACP section's body: the hint, optional standalone count line, then the grid or the empty state. */
 export function AcpTabView({
   agents,
   presets,
   statusOf,
   actions,
   onAdd,
+  embedded = false,
 }: {
   agents: readonly AcpAgentInfo[];
   presets: readonly AcpAgentPreset[];
   statusOf: (agent: AcpAgentInfo) => AcpStatus;
   actions: AcpCardActions;
   onAdd: (preset?: string) => void;
+  /** When embedded inside a provider section header, the header already carries count and failure signals. */
+  embedded?: boolean;
 }) {
   const { t } = useTranslation();
   const failing = agents.filter((agent) => checkFailed(agent.lastCheck)).length;
   return (
-    <div data-tab-panel="acp" className="p-3">
+    <div data-provider-panel="acp" className={embedded ? "px-3 pt-3 pb-6" : "p-3"}>
       <SettingsColumn>
         <SettingsHint>
           {t("Any program that speaks the Agent Client Protocol over stdio. It has no accounts: an API key goes in its own environment. New sessions offer each one beside Claude Code and Codex.")}
         </SettingsHint>
       </SettingsColumn>
-      <div className="mt-3 mb-2 border-t border-border pt-3 font-mono text-2xs text-faint">
-        {agents.length > 0 ? t("{{n}} agents", { n: agents.length }) : t("no ACP agents yet")}
-        {failing > 0 && <> · {t("{{n}} cannot run", { n: failing })}</>}
-      </div>
-      {agents.length > 0 ? (
-        <ul data-acp-grid="" className={CARD_GRID}>
-          {agents.map((agent) => (
-            <AcpAgentCard key={agent.id} agent={agent} status={statusOf(agent)} actions={actions} />
-          ))}
-          <AddCard label={t("add agent")} onClick={() => onAdd()} />
-        </ul>
-      ) : (
-        <AcpEmpty presets={presets} onPick={(preset) => onAdd(preset)} />
+      {!embedded && (
+        <div className="mt-3 mb-2 border-t border-border pt-3 font-mono text-2xs text-faint">
+          {agents.length > 0 ? t("{{n}} agents", { n: agents.length }) : t("no ACP agents yet")}
+          {failing > 0 && <> · {t("{{n}} cannot run", { n: failing })}</>}
+        </div>
       )}
+      <div className={embedded ? "mt-4" : undefined}>
+        {agents.length > 0 ? (
+          <ul data-acp-grid="" className={CARD_GRID}>
+            {agents.map((agent) => (
+              <AcpAgentCard key={agent.id} agent={agent} status={statusOf(agent)} actions={actions} />
+            ))}
+            <AddCard label={t("add agent")} onClick={() => onAdd()} />
+          </ul>
+        ) : (
+          <AcpEmpty presets={presets} onPick={(preset) => onAdd(preset)} />
+        )}
+      </div>
     </div>
   );
 }
@@ -423,10 +430,11 @@ export function PresetChoices({
     <div className="flex flex-col gap-2">
       <SettingsHint>{t("Start from a known agent or any command; every field stays editable.")}</SettingsHint>
       <div className="flex flex-col">
-        {[...presets, null].map((preset) => (
+        {[...presets, null].map((preset, idx) => (
           <button
             key={preset?.id ?? CUSTOM_PRESET}
             type="button"
+            autoFocus={idx === 0}
             data-acp-choice={preset?.id ?? CUSTOM_PRESET}
             onClick={() => onPick(preset?.id ?? CUSTOM_PRESET)}
             className="relative -mt-px flex min-h-12 w-full min-w-0 items-center gap-2.5 border border-border bg-bg px-2.5 py-2 text-left first:mt-0 hover:bg-hover"
@@ -567,12 +575,15 @@ function AgentDialog({
   presets,
   onClose,
   onStep,
+  returnToHeaderAdd = false,
 }: {
   editing: Editing;
   agents: readonly AcpAgentInfo[];
   presets: readonly AcpAgentPreset[];
   onClose: () => void;
   onStep: (next: Editing) => void;
+  /** When opened via the page-level `+ add` modal, return focus to `+ add` on close. */
+  returnToHeaderAdd?: boolean;
 }) {
   const { t } = useTranslation();
   const api = useApi();
@@ -646,7 +657,15 @@ function AgentDialog({
   const error = save.error ?? recheck.error ?? clearEnv.error;
   return (
     <Dialog open onOpenChange={(open) => !open && onClose()}>
-      <DialogContent title={title} className={DIALOG_WIDTH}>
+      <DialogContent
+        title={title}
+        className={DIALOG_WIDTH}
+        finalFocus={
+          returnToHeaderAdd
+            ? () => document.querySelector<HTMLElement>("[data-add-entry]") ?? true
+            : undefined
+        }
+      >
         {editing.mode === "add" && editing.step === "pick" ? (
           <PresetChoices presets={presets} added={taken} onPick={(next) => onStep({ mode: "add", step: "form", preset: next })} />
         ) : (
@@ -783,10 +802,21 @@ function DetailsDialog({
 }
 
 /**
- * The ACP tab, wired to the device. `openAgent` is the agent whose details the
- * address names (`&agent=<id>`); `onOpenAgent` keeps the address in step.
+ * The ACP section, wired to the device. `openAgent` is the agent whose details
+ * the address names (`&agent=<id>`); `onOpenAgent` keeps the address in step.
  */
-export function AcpTab({ openAgent, onOpenAgent }: { openAgent: string | null; onOpenAgent: (id: string | null) => void }) {
+export function AcpTab({
+  openAgent,
+  onOpenAgent,
+  embedded = false,
+  addRequest = 0,
+}: {
+  openAgent: string | null;
+  onOpenAgent: (id: string | null) => void;
+  embedded?: boolean;
+  /** Incrementing token from the page-level `+ add` modal to open ACP's add flow. */
+  addRequest?: number;
+}) {
   const api = useApi();
   const machine = useMachine();
   const queryClient = useQueryClient();
@@ -794,8 +824,17 @@ export function AcpTab({ openAgent, onOpenAgent }: { openAgent: string | null; o
   const agents = data?.agents ?? [];
   const presets = data?.presets ?? [];
   const [editing, setEditing] = useState<Editing | null>(null);
+  const [openedFromHeader, setOpenedFromHeader] = useState(false);
   const [confirmFirst, setConfirmFirst] = useState(false);
   const [checking, setChecking] = useState<ReadonlySet<string>>(new Set());
+  const lastAddRequestRef = useRef(addRequest);
+
+  useEffect(() => {
+    if (addRequest === lastAddRequestRef.current) return;
+    lastAddRequestRef.current = addRequest;
+    setOpenedFromHeader(true);
+    setEditing({ mode: "add", step: "pick" });
+  }, [addRequest]);
 
   const check = useMutation({
     mutationFn: (id: string) => runCheck(api, id),
@@ -818,7 +857,10 @@ export function AcpTab({ openAgent, onOpenAgent }: { openAgent: string | null; o
       onOpenAgent(id);
     },
     onCheck: (id) => check.mutate(id),
-    onEdit: (id) => setEditing({ mode: "edit", id }),
+    onEdit: (id) => {
+      setOpenedFromHeader(false);
+      setEditing({ mode: "edit", id });
+    },
     onRemove: (id) => {
       setConfirmFirst(true);
       onOpenAgent(id);
@@ -832,7 +874,11 @@ export function AcpTab({ openAgent, onOpenAgent }: { openAgent: string | null; o
         presets={presets}
         statusOf={statusOf}
         actions={actions}
-        onAdd={(preset) => setEditing(preset ? { mode: "add", step: "form", preset } : { mode: "add", step: "pick" })}
+        onAdd={(preset) => {
+          setOpenedFromHeader(false);
+          setEditing(preset ? { mode: "add", step: "form", preset } : { mode: "add", step: "pick" });
+        }}
+        embedded={embedded}
       />
       {open && !editing && (
         <DetailsDialog
@@ -856,8 +902,12 @@ export function AcpTab({ openAgent, onOpenAgent }: { openAgent: string | null; o
           editing={editing}
           agents={agents}
           presets={presets}
+          returnToHeaderAdd={openedFromHeader}
           onStep={setEditing}
-          onClose={() => setEditing(null)}
+          onClose={() => {
+            setOpenedFromHeader(false);
+            setEditing(null);
+          }}
         />
       )}
     </>

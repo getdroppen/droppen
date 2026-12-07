@@ -134,6 +134,24 @@ export function restTone(klass: RestClass): string {
   }
 }
 
+/**
+ * The UI spec signal marker for a rest class (docs/ui-spec.md §7 V4): warn
+ * for quota/credit waits, failed for invalid credentials, none for muted rate
+ * limits so neutral chips stay monochrome.
+ */
+export function restSignal(klass: RestClass): "warn" | "failed" | undefined {
+  switch (klass) {
+    case "session":
+    case "weekly":
+    case "credit":
+      return "warn";
+    case "auth":
+      return "failed";
+    default:
+      return undefined;
+  }
+}
+
 /** `opus weekly limit` — the class, prefixed with the scope unless it is `all`. */
 export function restLabel(rest: Pick<AccountRest, "class" | "scope">, t: Translate): string {
   const label = t(REST_CLASS_KEY[rest.class] ?? REST_CLASS_KEY.other);
