@@ -2,8 +2,8 @@
   "name": "droppen-www",
   "compatibility_date": "2026-10-01",
   // Production is served only on its custom domain (docs/web-deploy.md).
-  // preview_urls is explicit so that turning workers_dev off leaves the
-  // workers.dev Preview URLs as they were.
+  // preview_urls stays on: the branch previews Workers Builds publishes are
+  // served on workers.dev and need it.
   "workers_dev": false,
   "preview_urls": true,
   "assets": {

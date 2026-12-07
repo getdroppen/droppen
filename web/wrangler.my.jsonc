@@ -2,10 +2,11 @@
   "name": "droppen-my",
   "compatibility_date": "2026-10-01",
   // Production is served only on its custom domain (docs/web-deploy.md).
-  // preview_urls is explicit so that turning workers_dev off leaves the
-  // workers.dev Preview URLs as they were.
+  // No Preview or Version URLs either: nothing uses them (the hub's CORS
+  // allows only droppen.app origins), and on workers.dev they would share
+  // a site with the site's branch previews and the account's other Workers.
   "workers_dev": false,
-  "preview_urls": true,
+  "preview_urls": false,
   "assets": {
     "directory": "./dist",
     "not_found_handling": "single-page-application"
