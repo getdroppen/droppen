@@ -5,6 +5,8 @@ name: preview-checks
 #   (`desktop`, 1440x1000, light + dark) screenshot matrix across all scenarios,
 #   failing on any console error, page error, external request, or mock-transport
 #   diagnostic, and uploads the screenshots as an artifact.
+# - `preview-specs`: runs Playwright behavioral specs under `e2e/preview-tests/`
+#   (including `mobile-open-scroll.spec.ts` on WebKit mobile and Chromium desktop).
 #
 # Security boundaries:
 # - Triggered exclusively by `pull_request` (never `pull_request_target`).
@@ -24,6 +26,7 @@ on:
       - "pnpm-workspace.yaml"
       - ".nvmrc"
       - "e2e/package.json"
+      - "e2e/preview-tests/**"
       - "scripts/preview-shots.mjs"
       - "scripts/check-preview-boundary.mjs"
       - ".github/workflows/preview-checks.yml"
@@ -69,4 +72,39 @@ jobs:
           path: ${{ runner.temp }}/preview-shots
           include-hidden-files: false
           if-no-files-found: warn
+          retention-days: 7
+
+  preview-specs:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - name: Install workspace dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Cache Playwright browsers (Chromium + WebKit)
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-chromium-webkit-${{ runner.os }}-${{ hashFiles('e2e/package.json', 'pnpm-lock.yaml') }}
+      - name: Install Playwright Chromium and WebKit
+        run: pnpm --filter @droppen/e2e exec playwright install --with-deps chromium webkit
+      - name: Run preview Playwright specs
+        run: pnpm --filter @droppen/e2e exec playwright test --config preview-tests/playwright.config.ts
+      - name: Upload Playwright traces on failure
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: preview-specs-failure-artifacts
+          path: e2e/test-results
+          include-hidden-files: false
+          if-no-files-found: ignore
           retention-days: 7
