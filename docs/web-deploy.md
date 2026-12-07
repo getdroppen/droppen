@@ -33,7 +33,7 @@ Root 必须是仓库根：`web/package.json` 依赖 workspace 包
 
 - `pnpm deploy:web:my` — 清理 `web/dist`、`pnpm install --frozen-lockfile`、
   以 `DROPPEN_WEB_MODE=cloud DROPPEN_WEB_ROLE=app` 和 `SOURCE_DATE_EPOCH`
-  构建、用 `wrangler@4.152.0` 部署到 `droppen-my`；
+  构建、用 `wrangler@4.171.0` 部署到 `droppen-my`；
 - `pnpm deploy:web:www` — 同上，`DROPPEN_WEB_ROLE=site`，部署到 `droppen-www`；
 - `pnpm preview:web:my` / `pnpm preview:web:www` — 同样安装和构建，最后一步换成
   `wrangler preview`，发布到该分支自己的 Preview。`droppen-my` 关着 Preview URL
