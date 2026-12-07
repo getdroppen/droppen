@@ -173,7 +173,15 @@ impl Driver {
             // request was *sent* and the turn's own `result` is the only proof
             // an interrupt landed.
             Event::ControlResponse => {
-                tracing::debug!(session = %self.id, response = %clip(line), "claude answered a control request")
+                let response = value.as_ref().map(|value| &value["response"]);
+                let field = |name: &str| response.and_then(|response| response[name].as_str()).unwrap_or("-");
+                tracing::debug!(
+                    session = %self.id,
+                    request = field("request_id"),
+                    subtype = field("subtype"),
+                    bytes = line.len(),
+                    "claude answered a control request"
+                )
             }
             Event::BackgroundTasks { tasks } => {
                 let changed = self.background.snapshot(tasks);
@@ -238,7 +246,7 @@ impl Driver {
                 self.withdraw(&request_id, QuestionState::Cancelled, "claude withdrew it");
                 self.withdraw_permission(&request_id, "claude withdrew it");
             }
-            Event::Unparseable => tracing::debug!(session = %self.id, line = %clip(line), "claude wrote a line that is not JSON"),
+            Event::Unparseable => tracing::debug!(session = %self.id, bytes = line.len(), "claude wrote a line that is not JSON"),
             // Everything else — a subagent's forwarded stream, stream_event, the
             // other system subtypes, and whatever the next CLI release invents —
             // is in the transcript the feed renders, or will be. A think the

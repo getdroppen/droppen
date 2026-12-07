@@ -1143,6 +1143,79 @@ async fn a_queued_message_can_be_withdrawn_until_it_is_steered() {
     assert!(!seen.iter().any(|line| line.contains("regretted")), "{seen:?}");
 }
 
+/// A `claude` that opens every turn by writing a line that is not JSON and
+/// answering a control request, both in words the log must not repeat, then
+/// holds the turn like [`hold_until_released`].
+const SAYS_STRAY_THINGS: &str = r#"
+while IFS= read -r line; do
+  printf '%s\n' "$line" >> "$LOG"
+  case "$line" in
+*control_request*) : ;;
+*) printf '%s\n' 'stray synthetic words from the cli'
+   printf '%s\n' '{"type":"control_response","response":{"subtype":"success","request_id":"req-7","response":{"note":"synthetic control payload"}}}'
+   await_go
+   rm -f "$GO"
+   printf '%s\n' '{"type":"assistant","message":{}}'
+   printf '%s\n' '{"type":"result","subtype":"success","is_error":false}' ;;
+  esac
+done
+"#;
+
+/// The server log says how long a message or a stray line of claude's was,
+/// never what it said: the log is a file people paste into bug reports, and
+/// a debug level turned on to chase a bug must not change that.
+#[tokio::test]
+async fn message_text_and_claude_output_stay_out_of_the_log() {
+    const FIRST: &str = "a synthetic first message";
+    const REGRETTED: &str = "a synthetic regretted message";
+    const STRAY: &str = "stray synthetic words from the cli";
+
+    let logs = Logs::default();
+    let writer = logs.clone();
+    // A second dispatcher, so a call site another test thread reached first
+    // still asks this thread's subscriber instead of caching "never".
+    let _second = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer(move || writer.clone())
+        .with_ansi(false)
+        .with_max_level(tracing::Level::TRACE)
+        .finish();
+    let _guard = tracing::subscriber::set_default(subscriber);
+    tracing::callsite::rebuild_interest_cache();
+
+    let harness = Harness::ordinary_with(SAYS_STRAY_THINGS).await;
+    until("the init", || harness.state().phase == Phase::Idle).await;
+    harness.send(FIRST);
+    until("the turn", || harness.state().phase == Phase::Working).await;
+    until("claude's stray lines to be read", || logs.text().contains("claude answered a control request")).await;
+    harness.send(REGRETTED);
+    until("it to be queued", || harness.state().queued == 1).await;
+    let qid = harness.qid("regretted");
+    assert_eq!(harness.withdraw(&qid).await, QueueOutcome::Done);
+
+    let text = logs.text();
+    for words in [FIRST, REGRETTED, STRAY, "synthetic control payload"] {
+        assert!(!text.contains(words), "{words:?} reached the log:\n{text}");
+    }
+    let line = |needle: &str| {
+        text.lines()
+            .find(|line| line.contains(needle))
+            .unwrap_or_else(|| panic!("no line with {needle:?}:\n{text}"))
+    };
+    let withdrawn = line("withdrawn before it went in");
+    assert!(
+        withdrawn.contains(&format!("qid=\"{qid}\"")) && withdrawn.contains(&format!("bytes={}", REGRETTED.len())),
+        "{withdrawn}"
+    );
+    let answered = line("claude answered a control request");
+    assert!(answered.contains("request=\"req-7\"") && answered.contains("subtype=\"success\""), "{answered}");
+    assert!(
+        text.lines().any(|line| line.contains("not JSON") && line.contains(&format!("bytes={}", STRAY.len()))),
+        "{text}"
+    );
+    harness.release();
+}
+
 /// A steer writes into a pipe, and a pipe whose reader dies was never read.
 ///
 /// The same rule the queue follows and the turn in flight does not: a
