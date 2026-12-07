@@ -465,4 +465,66 @@ mod tests {
         let after_keys = listed_keys(&streams.sessions(true).await);
         assert_eq!(after_keys, before_keys, "archived sessions must never reappear in active listing");
     }
+
+    /// An archived Codex thread whose claim belongs to a sibling instance must
+    /// stay hidden (`CompactionTranscript::Missing`) for compaction lookup, even
+    /// when both `state_5.sqlite` and `archived_sessions/` hold the rollout.
+    #[tokio::test]
+    async fn codex_archived_thread_claimed_by_sibling_is_missing_for_compaction() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let paths = Arc::new(Paths::new(dir.path().to_path_buf()));
+        assert_ne!(paths.instance(), "sibling");
+        let transcripts = crate::app::transcript_sources();
+        let streams = SessionStreams::new(paths.clone(), transcripts, Arc::new(EmptyLive));
+
+        let id = "019a0000-0000-7000-8000-000000000099";
+        let archived_dir = paths.codex_dir().join("archived_sessions");
+        std::fs::create_dir_all(&archived_dir).expect("archived dir");
+        let rollout_file = archived_dir.join(format!("rollout-2026-12-01T00-00-00-{id}.jsonl"));
+        let content = [
+            serde_json::json!({"timestamp": "2026-12-01T00:00:00.000Z", "type": "session_meta", "payload": {"id": id, "cwd": "/tmp"}}).to_string(),
+            serde_json::json!({"timestamp": "2026-12-01T00:00:01.000Z", "type": "response_item", "payload": {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "sibling archived codex"}]}}).to_string(),
+        ]
+        .join("\n")
+            + "\n";
+        std::fs::write(&rollout_file, content).expect("rollout");
+
+        let db_path = paths.codex_dir().join("state_5.sqlite");
+        let conn = rusqlite::Connection::open(&db_path).expect("state db");
+        conn.execute_batch(
+            "CREATE TABLE threads (id TEXT PRIMARY KEY, title TEXT, first_user_message TEXT, cwd TEXT, git_branch TEXT, updated_at INTEGER, updated_at_ms INTEGER, rollout_path TEXT, created_at INTEGER, archived INTEGER, source TEXT);",
+        )
+        .expect("schema");
+        conn.execute(
+            "INSERT INTO threads (id, title, cwd, updated_at, updated_at_ms, rollout_path, created_at, archived, source) VALUES (?1, 't', '/tmp', 1700000000, 1700000000000, ?2, 1700000000, 1, 'cli')",
+            rusqlite::params![id, rollout_file.to_string_lossy().as_ref()],
+        )
+        .expect("insert");
+        drop(conn);
+
+        // Claim the thread for a sibling instance.
+        let claims_dir = paths.codex_claims_dir();
+        std::fs::create_dir_all(&claims_dir).expect("claims dir");
+        let claim_file = claims_dir.join(id);
+        std::fs::write(&claim_file, "sibling").expect("write sibling claim");
+
+        assert!(
+            matches!(
+                streams.transcript_for_compaction("codex", id).await,
+                CompactionTranscript::Missing
+            ),
+            "archived codex thread claimed by a sibling instance must return Missing"
+        );
+
+        // Removing the sibling claim makes the exact same archived rollout readable,
+        // proving the claim itself was what hid it.
+        std::fs::remove_file(&claim_file).expect("remove claim");
+        match streams.transcript_for_compaction("codex", id).await {
+            CompactionTranscript::Ready { transcript, archived, .. } => {
+                assert!(archived);
+                assert_eq!(transcript.len(), 1);
+            }
+            _ => panic!("expected archived codex transcript once sibling claim is gone"),
+        }
+    }
 }

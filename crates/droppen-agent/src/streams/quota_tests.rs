@@ -414,7 +414,7 @@ impl Rig {
     }
 
     /// The hub's `plan` message: `usage` of `storage` bytes used.
-    async fn plan(&mut self, usage: u64, storage: u64) {
+    pub(super) async fn plan(&mut self, usage: u64, storage: u64) {
         let plan = json!({"t": "plan", "plan": "free", "retention_days": 30, "storage_bytes": storage, "usage_bytes": usage});
         self.sync.on_event(Event::Control(plan)).await;
     }
@@ -446,7 +446,7 @@ impl Rig {
 
     /// The frames sent, each answered by the hub and the answer fed back,
     /// until nothing more is sent.
-    async fn settle(&mut self) -> Vec<Frame> {
+    pub(super) async fn settle(&mut self) -> Vec<Frame> {
         let mut sent = Vec::new();
         loop {
             let mut frames = Vec::new();
@@ -497,7 +497,7 @@ impl Rig {
     }
 
     /// The frames sent so far, not answered: the link takes them with it.
-    fn drain(&mut self) -> Vec<Frame> {
+    pub(super) fn drain(&mut self) -> Vec<Frame> {
         let mut frames = Vec::new();
         while let Ok(frame) = self.out.try_recv() {
             frames.push(frame);

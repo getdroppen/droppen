@@ -10,6 +10,7 @@ use droppen_proto::record::{self, StreamId};
 use zeroize::Zeroizing;
 
 use super::quota_tests::{appends, checkpoints, Rig, Source, MK};
+use super::retention::DAY_MS;
 use super::source::StreamSource;
 use super::store::{Kind, Pending};
 use super::{
@@ -436,4 +437,351 @@ async fn held_index_pending_recovers_and_retires_old_epoch_streams_after_tail_cl
     assert!(r.sync.writer.store.get(&index_new).is_some_and(|row| row.manifest_upto.is_some()), "epoch-1 index landed");
     assert!(r.sync.writer.store.get(&index_old).is_none(), "old epoch-0 index retired");
     assert!(r.sync.writer.store.get(&s1_old).is_none(), "old epoch-0 s1 retired automatically");
+}
+
+/// Compacting an older archived stream must not advance `updated_ms`, so it
+/// keeps its true age for both `space_round` eviction ordering (and 24h spare
+/// window) and `window_round` expiry.
+#[tokio::test]
+async fn archived_compaction_preserves_space_eviction_and_window_expiry() {
+    // Part A: `space_round` eviction order and 24h spare window.
+    let mut r = Rig::with(Source::many(2, 2)).await;
+    let s1 = r.stream_of(1);
+    let s2 = r.stream_of(2);
+    for _ in 0..3 {
+        r.round().await;
+    }
+    r.source.grow(3);
+    r.round().await;
+
+    let now = now_ms_u64();
+    let five_days_ago = now.saturating_sub(5 * DAY_MS);
+    let two_days_ago = now.saturating_sub(2 * DAY_MS);
+
+    // Archive s1 (5 days old); keep s2 listed (2 days old — newer than s1,
+    // still older than the 24h spare window).
+    r.source.archive("s1", PathBuf::from("/tmp/quota.jsonl"));
+    r.sync.writer.store.set_updated_ms(&s1, five_days_ago);
+    {
+        let mut sessions = r.source.sessions.lock().unwrap();
+        let s2_row = sessions.iter_mut().find(|(row, _)| row["id"].as_str() == Some("s2")).unwrap();
+        s2_row.0["updatedAt"] = serde_json::json!(ms_iso(two_days_ago));
+    }
+    r.sync.writer.store.set_updated_ms(&s2, two_days_ago);
+
+    // Compact archived s1: checkpoint_ms advances, updated_ms must stay at 5 days ago.
+    r.sync.compact_now.insert(s1);
+    let sent = r.round().await;
+    assert!(!checkpoints(&sent, s1).is_empty(), "archived s1 compacted");
+    let s1_after = r.sync.writer.store.get(&s1).unwrap();
+    assert!(s1_after.checkpoint_ms.is_some());
+    assert_eq!(
+        s1_after.updated_ms, five_days_ago,
+        "checkpointing an archived stream must not overwrite updated_ms"
+    );
+
+    // Push storage usage to 92% of quota so `space_round` needs to evict only
+    // the single least-recently-updated session copy.
+    let s1_bytes = s1_after.stream_bytes().max(1);
+    let limit = s1_bytes * 10;
+    let usage = (limit as f64 * 0.92) as u64;
+    r.plan(usage, limit).await;
+    r.round().await;
+
+    assert!(
+        r.sync.writer.store.get(&s1).is_none(),
+        "older archived s1 must still be evicted first after compaction"
+    );
+    assert!(
+        r.sync.writer.store.get(&s2).is_some(),
+        "newer listed s2 must not be evicted ahead of older archived s1"
+    );
+
+    // Part B: `window_round` expiry for an unlisted archived stream past the 30-day horizon.
+    let mut r = Rig::with(Source::new(2)).await;
+    let s1 = r.stream_of(1);
+    r.round().await;
+    r.source.grow(2);
+    r.round().await;
+
+    let past_window = now_ms_u64().saturating_sub(31 * DAY_MS);
+    r.source.archive("s1", PathBuf::from("/tmp/quota.jsonl"));
+    r.sync.writer.store.set_updated_ms(&s1, past_window);
+
+    // Compact directly before `window_round` runs.
+    r.sync.compact_now.insert(s1);
+    r.sync.compactions().await;
+    let sent = r.settle().await;
+    assert!(!checkpoints(&sent, s1).is_empty(), "archived s1 compacted");
+    assert_eq!(
+        r.sync.writer.store.get(&s1).unwrap().updated_ms,
+        past_window,
+        "compaction must not postpone window expiry"
+    );
+
+    // Next full round runs `window_round`, which must delete the 31-day-old unlisted stream.
+    r.round().await;
+    assert!(
+        r.sync.writer.store.get(&s1).is_none(),
+        "unlisted archived stream past retention window must still expire after compaction"
+    );
+}
+
+/// Pin all three `compact_retry` reset sites independently:
+/// 1. Successful compaction send (before `ACK` / `Committed`).
+/// 2. `Answer::Committed` (via an `APPEND` while compaction back-off is active).
+/// 3. `Sync::forget`.
+#[tokio::test]
+async fn compact_retry_resets_on_send_success_commit_and_forget() {
+    // 1. Successful compaction send clears `compact_retry` immediately (before ACK).
+    {
+        let mut r = Rig::with(Source::new(2)).await;
+        let s = r.stream_of(1);
+        r.round().await;
+        r.source.grow(2);
+        r.round().await;
+
+        // Hide the transcript so local compaction fails twice (failures == 2).
+        let saved = r.source.sessions.lock().unwrap().remove(0);
+        for expected in 1..=2u32 {
+            r.sync.compact_now.insert(s);
+            r.sync.compactions().await;
+            assert_eq!(r.sync.compact_retry[&s].failures, expected);
+            r.sync.compact_retry.get_mut(&s).unwrap().until = Instant::now();
+        }
+
+        // Restore the transcript and send one checkpoint WITHOUT settling the ACK.
+        r.source.sessions.lock().unwrap().push(saved.clone());
+        r.sync.compact_now.insert(s);
+        r.sync.compactions().await;
+        let sent = r.drain();
+        assert!(!checkpoints(&sent, s).is_empty(), "checkpoint sent");
+        assert!(
+            !r.sync.compact_retry.contains_key(&s),
+            "sending a checkpoint must clear compact_retry before ACK arrives"
+        );
+
+        // Drop the in-flight request without ever committing it, hide the file again,
+        // and confirm the next failure restarts at failures == 1 (~60s), not 3 (~240s).
+        r.sync.writer.disconnected();
+        r.source.sessions.lock().unwrap().clear();
+        r.sync.compact_now.insert(s);
+        r.sync.compactions().await;
+        let retry = r.sync.compact_retry.get(&s).copied().expect("re-entered backoff");
+        assert_eq!(retry.failures, 1, "failure count must restart at 1 after a successful send");
+        let remaining = retry.until.saturating_duration_since(Instant::now());
+        assert!(
+            remaining > COMPACT_RETRY_INITIAL - Duration::from_secs(5) && remaining <= COMPACT_RETRY_INITIAL,
+            "wait must reset to ~60s, got {remaining:?}"
+        );
+    }
+
+    // 2. `Answer::Committed` (from an `APPEND`) clears `compact_retry` even when
+    //    `compactions()` itself did not send anything (still in back-off).
+    {
+        let mut r = Rig::with(Source::new(2)).await;
+        let s = r.stream_of(1);
+        r.round().await;
+        r.source.grow(2);
+        r.round().await;
+
+        let saved = r.source.sessions.lock().unwrap().remove(0);
+        for expected in 1..=2u32 {
+            r.sync.compact_now.insert(s);
+            r.sync.compactions().await;
+            assert_eq!(r.sync.compact_retry[&s].failures, expected);
+            if expected == 1 {
+                r.sync.compact_retry.get_mut(&s).unwrap().until = Instant::now();
+            }
+        }
+        // Keep `until` in the future (~120s) so `compactions()` never runs for `s`.
+        assert!(r.sync.compact_backing_off(&s, false));
+
+        // Restore + grow session so `list_round` sends an `APPEND` and hub ACKs it.
+        r.source.sessions.lock().unwrap().push(saved);
+        r.source.grow(1);
+        r.sync.list_round().await;
+        let sent = r.settle().await;
+        assert!(!appends(&sent, s).is_empty(), "append committed");
+        assert!(
+            !r.sync.compact_retry.contains_key(&s),
+            "Answer::Committed must clear compact_retry"
+        );
+
+        // Fail compaction again and verify it starts fresh at failures == 1 (~60s).
+        r.source.sessions.lock().unwrap().clear();
+        r.sync.compact_now.insert(s);
+        r.sync.compactions().await;
+        let retry = r.sync.compact_retry.get(&s).copied().expect("re-entered backoff");
+        assert_eq!(retry.failures, 1, "failure count must restart at 1 after Answer::Committed");
+        let remaining = retry.until.saturating_duration_since(Instant::now());
+        assert!(
+            remaining > COMPACT_RETRY_INITIAL - Duration::from_secs(5) && remaining <= COMPACT_RETRY_INITIAL,
+            "wait must reset to ~60s, got {remaining:?}"
+        );
+    }
+
+    // 3. `Sync::forget` removes the stream's `compact_retry` entry.
+    {
+        let mut r = Rig::with(Source::many(0, 0)).await;
+        let idle_ms = now_ms_u64().saturating_sub(COMPACT_IDLE.as_millis() as u64 + 60_000);
+        let missing = seed_missing_head_streams(&r, 1, idle_ms)[0];
+        r.sync.compactions().await;
+        assert!(r.sync.compact_retry.contains_key(&missing));
+        r.sync.forget(&missing);
+        assert!(
+            !r.sync.compact_retry.contains_key(&missing),
+            "forget() must clear compact_retry"
+        );
+    }
+}
+
+/// Streams with prior failure history whose back-off just expired must sort
+/// behind healthy peers of the same `asked` priority so an expiring wave of
+/// missing/failing streams never jumps ahead of healthy streams.
+#[tokio::test]
+async fn previously_failed_streams_sort_behind_healthy_peers() {
+    let mut r = Rig::with(Source::many(MAX_IN_FLIGHT, 2)).await;
+    let idle_ms = now_ms_u64().saturating_sub(COMPACT_IDLE.as_millis() as u64 + 60_000);
+    // Insert 50 missing streams first (lowest rowids, `checkpoint_ms == None`).
+    let missing = seed_missing_head_streams(&r, 50, idle_ms);
+
+    // Sync MAX_IN_FLIGHT healthy streams with big tails and non-None `checkpoint_ms`
+    // (newer than the missing streams' `None`), so old code sorted missing first.
+    fill_big_tails(&mut r, MAX_IN_FLIGHT, 11).await;
+    for k in 1..=MAX_IN_FLIGHT {
+        r.sync.writer.store.touch_checkpoint(&r.stream_of(k), 1_000);
+    }
+
+    // Let all 50 missing streams record failure #1.
+    while r.sync.compact_retry.len() < missing.len() {
+        r.sync.budget = Budget::new(BACKFILL_BYTES_PER_SEC);
+        r.sync.compactions().await;
+        // Drain any healthy checkpoints from setup without letting them commit.
+        let _ = r.drain();
+        r.sync.writer.disconnected();
+    }
+    assert_eq!(r.sync.compact_retry.len(), missing.len());
+    assert!(missing.iter().all(|m| r.sync.compact_retry[m].failures == 1));
+
+    // Expire all 50 missing streams' back-off simultaneously and put healthy
+    // streams' checkpoint_ms at a newer non-None timestamp (1_000).
+    for m in &missing {
+        r.sync.compact_retry.get_mut(m).unwrap().until = Instant::now();
+    }
+    for k in 1..=MAX_IN_FLIGHT {
+        r.sync.writer.store.touch_checkpoint(&r.stream_of(k), 1_000);
+    }
+
+    // One `compactions()` pass must fill all `MAX_IN_FLIGHT` slots with healthy
+    // streams before retrying any of the 50 expired failing streams.
+    r.sync.budget = Budget::new(BACKFILL_BYTES_PER_SEC);
+    r.sync.compactions().await;
+    let sent = r.drain();
+    let healthy_sent: Vec<StreamId> = sent
+        .iter()
+        .filter_map(|f| match f {
+            Frame::Checkpoint { stream, .. } => Some(*stream),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        healthy_sent.len(),
+        MAX_IN_FLIGHT,
+        "all MAX_IN_FLIGHT slots must go to healthy streams ahead of expired failing streams"
+    );
+    assert!(
+        missing.iter().all(|m| r.sync.compact_retry[m].failures == 1),
+        "none of the expired failing streams should jump ahead of healthy peers"
+    );
+}
+
+/// When the account's plan storage quota is full (`storage_full()`), routine
+/// (`!asked`) archived full-transcript rebases are skipped to avoid futile page
+/// upload storms, while:
+/// - explicit `asked` (`compact_now`) compactions still proceed,
+/// - matched archived compactions (not full rebases) are unaffected by the gate,
+/// - once storage has room (`storage_full() == false`, including when only the
+///   Redis tail cap is hit), the deferred archived rebase runs immediately and
+///   drains the Redis tail.
+#[tokio::test]
+async fn storage_full_skips_non_asked_archived_rebase_but_allows_asked_and_tail_cap_recovery() {
+    let mut r = Rig::with(Source::many(2, 2)).await;
+    let s1 = r.stream_of(1); // moved archived session (requires full rebase)
+    let s2 = r.stream_of(2); // in-place archived session (matched, no rebase)
+    for _ in 0..3 {
+        r.round().await;
+    }
+    r.source.grow(2);
+    r.round().await;
+
+    let idle_ms = now_ms_u64().saturating_sub(COMPACT_IDLE.as_millis() as u64 + 60_000);
+    r.source.archive("s1", PathBuf::from("/tmp/archived/quota.jsonl"));
+    r.source.archive("s2", PathBuf::from("/tmp/quota.jsonl"));
+    r.sync.writer.store.set_updated_ms(&s1, idle_ms);
+    r.sync.writer.store.set_updated_ms(&s2, idle_ms);
+
+    // Account plan storage quota is full (`usage_bytes >= storage_bytes`).
+    // Both streams are < 24h old so `space_round` does not evict them.
+    r.plan(10_000, 10_000).await;
+    assert!(r.sync.storage_full());
+
+    // Routine compaction tick: matched archived `s2` is NOT skipped by the rebase gate,
+    // while non-asked moved archived `s1` IS skipped without sending frames.
+    r.sync.compactions().await;
+    let sent = r.settle().await;
+    assert!(
+        checkpoints(&sent, s1).is_empty(),
+        "non-asked moved archived rebase must be skipped while storage_full()"
+    );
+    assert!(
+        !checkpoints(&sent, s2).is_empty(),
+        "matched archived compaction must not be blocked by the rebase gate"
+    );
+    assert!(
+        r.sync.writer.store.get(&s1).unwrap().manifest_upto.is_none(),
+        "s1 remains un-rebased while storage is full"
+    );
+
+    // Subsequent ticks while storage remains full continue to skip `s1`.
+    for _ in 0..3 {
+        r.sync.compactions().await;
+        let sent = r.settle().await;
+        assert!(checkpoints(&sent, s1).is_empty(), "s1 stays skipped while storage_full()");
+    }
+
+    // Explicit `asked` (`compact_now`) overrides the routine skip even while `storage_full()`.
+    let s1_before_asked = r.sync.writer.store.get(&s1).unwrap();
+    r.sync.compact_now.insert(s1);
+    r.sync.compactions().await;
+    let asked_sent = r.drain();
+    assert_eq!(
+        checkpoints(&asked_sent, s1),
+        [s1_before_asked.next_seq],
+        "explicit asked compaction must not be skipped by storage_full()"
+    );
+    // Drop the unsent asked checkpoint so s1 is back in the deferred state for the
+    // recovery check below.
+    r.sync.writer.disconnected();
+    r.sync.writer.store.touch_checkpoint(&s1, 1);
+    r.sync.compactions().await;
+    assert!(r.settle().await.is_empty(), "routine s1 rebase deferred again while storage_full()");
+
+    // Now storage has room (`usage < storage_bytes`, `storage_full() == false`),
+    // while the hub's Redis tail cap is saturated at its limit.
+    r.hub.cap = r.hub.held();
+    r.plan(1_000, 10_000).await;
+    assert!(!r.sync.storage_full());
+
+    // Immediately on the next compaction pass, deferred s1 unblocks, rebases,
+    // and hub trims its Redis tail to 0.
+    r.sync.compactions().await;
+    let recovered = r.settle().await;
+    assert_eq!(
+        checkpoints(&recovered, s1),
+        [s1_before_asked.next_seq],
+        "archived rebase must recover immediately once storage_full() clears, even at Redis tail cap"
+    );
+    r.hub.trim();
+    assert_eq!(r.hub.tails[&s1].records.len(), 0, "hub trimmed s1 tail after recovery");
 }

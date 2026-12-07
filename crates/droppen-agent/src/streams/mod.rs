@@ -196,13 +196,19 @@ fn compact_retry_wait(failures: u32) -> Duration {
         .min(COMPACT_RETRY_MAX)
 }
 
-/// A stream whose local compaction failed, waiting in memory before trying again.
+/// A stream whose local compaction failed or was deferred for storage, waiting
+/// in memory before trying again. Kept in memory only: restarting the agent
+/// clears back-off state and restarts from [`COMPACT_RETRY_INITIAL`].
 #[derive(Debug, Clone, Copy)]
 struct CompactRetry {
     until: Instant,
     failures: u32,
     warned_capped: bool,
     warned_at: Instant,
+    /// True when skipped solely because `storage_full()` blocked a routine
+    /// archived rebase; cleared immediately once storage has room or on an
+    /// explicit `asked` compaction.
+    deferred_for_storage: bool,
 }
 
 /// Why local compaction of one session stream failed before sending frames.
@@ -214,6 +220,9 @@ enum CompactFailure {
     /// A transient or local-state failure (unreadable file, transcript moved on,
     /// or sealing error).
     Transient(String),
+    /// Routine archived full-transcript rebase deferred while account storage
+    /// quota is full (`storage_full()`).
+    StorageFull,
 }
 
 impl CompactFailure {
@@ -224,6 +233,7 @@ impl CompactFailure {
     fn reason(&self) -> &str {
         match self {
             Self::Missing(msg) | Self::Transient(msg) => msg,
+            Self::StorageFull => "account storage is full",
         }
     }
 }
@@ -427,9 +437,10 @@ struct Sync {
     /// append waits, while the records the hub has are checkpointed, so it
     /// can trim them and make the room.
     held: HashMap<StreamId, Held>,
-    /// Streams whose local compaction failed: exponential in-memory back-off so
-    /// failing or missing-file streams never starve healthy ones and never
-    /// hammer `streams.db` with `touch_checkpoint` writes.
+    /// Streams whose local compaction failed or was deferred for storage:
+    /// exponential in-memory back-off so failing or missing-file streams never
+    /// starve healthy ones and never hammer `streams.db` with `touch_checkpoint`
+    /// writes. Kept in memory only (resets on restart).
     compact_retry: HashMap<StreamId, CompactRetry>,
     /// `DROPPEN_AGENT_SYNC_DAYS`: the window when the plan keeps longer, or says nothing.
     env_days: u64,
@@ -575,18 +586,47 @@ impl Sync {
         self.retry_at.get(stream).is_some_and(|t| Instant::now() < *t)
     }
 
-    fn compact_backing_off(&self, stream: &StreamId) -> bool {
-        self.compact_retry.get(stream).is_some_and(|r| Instant::now() < r.until)
+    fn compact_backing_off(&self, stream: &StreamId, asked: bool) -> bool {
+        self.compact_retry
+            .get(stream)
+            .is_some_and(|r| !(asked && r.deferred_for_storage) && Instant::now() < r.until)
     }
 
-    /// Record a local compaction failure with exponential back-off up to
-    /// [`COMPACT_RETRY_MAX`] and rate-limited `WARN` logging. Never writes
+    /// Record a local compaction failure with exponential in-memory back-off up
+    /// to [`COMPACT_RETRY_MAX`] and rate-limited `WARN` logging. Back-off state
+    /// lives only in memory and resets on restart; this never writes
     /// `checkpoint_ms` to `streams.db` and never deletes the stream.
     fn note_compact_failure(&mut self, stream: StreamId, failure: CompactFailure) {
         let now = Instant::now();
         let prev = self.compact_retry.get(&stream).copied();
         let failures = prev.map_or(0, |r| r.failures).saturating_add(1);
         let wait = compact_retry_wait(failures);
+        if matches!(failure, CompactFailure::StorageFull) {
+            if failures == 1 {
+                tracing::info!(
+                    stream = %short(&stream),
+                    "skipping routine archived rebase while account storage is full"
+                );
+            } else {
+                tracing::debug!(
+                    stream = %short(&stream),
+                    failures,
+                    retry_in_secs = wait.as_secs(),
+                    "archived rebase still deferred while account storage is full"
+                );
+            }
+            self.compact_retry.insert(
+                stream,
+                CompactRetry {
+                    until: now + wait,
+                    failures,
+                    warned_capped: prev.is_some_and(|r| r.warned_capped),
+                    warned_at: prev.map_or(now, |r| r.warned_at),
+                    deferred_for_storage: true,
+                },
+            );
+            return;
+        }
         let capped = wait >= COMPACT_RETRY_MAX;
         let newly_capped = capped && !prev.is_some_and(|r| r.warned_capped);
         let due_warn = failures == 1
@@ -621,6 +661,7 @@ impl Sync {
                 failures,
                 warned_capped: capped || prev.is_some_and(|r| r.warned_capped),
                 warned_at,
+                deferred_for_storage: false,
             },
         );
     }
@@ -1880,6 +1921,12 @@ impl Sync {
     }
 
     async fn compactions(&mut self) {
+        // Once the account's storage quota is no longer full, immediately
+        // unblock routine archived rebases that were deferred for storage
+        // without touching real missing-file or transient back-offs.
+        if !self.storage_full() {
+            self.compact_retry.retain(|_, r| !r.deferred_for_storage);
+        }
         if self.writer.in_flight() >= MAX_IN_FLIGHT || (!self.budget.available() && self.compact_now.is_empty()) {
             return;
         }
@@ -1902,17 +1949,20 @@ impl Sync {
                 // is not tried again before the append is.
                 let open = self.ready(&row) || (asked && self.may_compact_held(&row));
                 let due = when.due(&row, now, asked) || retention::trim_due(&row, cutoff, self.retention_since, now);
-                (open && !retiring && due && !self.compact_backing_off(&row.stream)).then_some((asked, row))
+                (open && !retiring && due && !self.compact_backing_off(&row.stream, asked)).then_some((asked, row))
             })
             .collect();
         // Priority: explicit requests (`compact_now`: hub `compact` / `quota`)
-        // strictly first; then streams with an uncovered Redis tail ahead of
-        // page-trim-only checkpoints; then fair rotation by oldest
-        // `checkpoint_ms` (`None` first), breaking ties by largest `tail_bytes`
-        // so big tails drain quickly without starving smaller ones.
+        // strictly first; then healthy peers ahead of streams with prior
+        // failure history whose back-off just expired (so an expiring failure
+        // wave never blocks healthy peers); then streams with an uncovered
+        // Redis tail ahead of page-trim-only checkpoints; then fair rotation
+        // by oldest `checkpoint_ms` (`None` first), breaking ties by largest
+        // `tail_bytes` so big tails drain quickly without starving smaller ones.
         candidates.sort_by_key(|(asked, row)| {
             (
                 !*asked,
+                self.compact_retry.contains_key(&row.stream),
                 row.tail_bytes == 0,
                 row.checkpoint_ms.unwrap_or(0),
                 std::cmp::Reverse(row.tail_bytes),
@@ -1938,7 +1988,7 @@ impl Sync {
                 Kind::Status => self
                     .checkpoint(&row, status_plan(row.cursor.as_bytes(), row.next_seq, false))
                     .map_err(CompactFailure::Transient),
-                Kind::Session => self.compact_session(&row).await,
+                Kind::Session => self.compact_session(&row, asked).await,
             };
             match result {
                 Ok(()) => {
@@ -1956,7 +2006,7 @@ impl Sync {
         }
     }
 
-    async fn compact_session(&mut self, row: &Row) -> Result<(), CompactFailure> {
+    async fn compact_session(&mut self, row: &Row, asked: bool) -> Result<(), CompactFailure> {
         let source = self
             .source_of(row)
             .ok_or_else(|| CompactFailure::Missing("an unknown session stream".into()))?;
@@ -1980,6 +2030,14 @@ impl Sync {
         });
         if !matched {
             if archived && (row.pending.is_none() || self.held.contains_key(&row.stream)) {
+                // Archived rebases re-upload all pages from scratch (`reuse = false`).
+                // Skip routine (`!asked`) rebases while the account's plan storage
+                // quota is full (`storage_full()`), which is distinct from the
+                // hub's per-account Redis tail cap so tail-cap recovery is never
+                // blocked when storage still has room.
+                if !asked && self.storage_full() {
+                    return Err(CompactFailure::StorageFull);
+                }
                 // Archived sessions are excluded from `list_round` and moving a
                 // transcript into an archive directory changes its path-seeded
                 // fingerprint chain. Rebuild at `row.next_seq` with a fresh link
