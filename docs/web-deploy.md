@@ -103,7 +103,7 @@ Cloudflare 保留已有设置；没有设置时按 `workers_dev` 计算。写明
 2. 在该独立账号中创建 `CLOUDFLARE_PREVIEW_API_TOKEN`：**Individual Workers → 只勾 `droppen-preview`，角色 Workers Editor**（不要赋予任何生产账号权限或 Zone/DNS/KV/D1/R2 权限）。
 3. 在 GitHub 新建 Environment `web-preview`，部署分支策略设为**仅允许 `main`**（无需人工审批）；写入 environment secret `CLOUDFLARE_PREVIEW_API_TOKEN`，并**新建** environment 变量（或 secret）`CLOUDFLARE_ACCOUNT_ID`（指向该独立预览账号；如需改名可设变量 `WEB_PREVIEW_WORKER_NAME`）。
 
-最后设置仓库变量 `WEB_PREVIEW_DEPLOY=true` 即可生效。开启后请用测试 PR 走完“发布预览 → 关闭 PR → 验证 `web-preview-cleanup` 清理成功”全流程。**关闭开关前**，请先手动触发一次 `web-preview-cleanup`（勾选 `include_open=true`）清理所有线上预览，否则关闭 `WEB_PREVIEW_DEPLOY` 后自动清理会被跳过。
+最后设置仓库变量 `WEB_PREVIEW_DEPLOY=true` 即可生效。开启后请用测试 PR 走完“发布预览 → 关闭 PR → 验证 `web-preview-cleanup` 清理成功”全流程（缺权限时只按最小化原则补缺项，绝不升级到产品范围；删不掉时 cleanup 会大声失败）。**关闭开关前**，请先手动触发一次 `web-preview-cleanup`（勾选 `include_open=true`）清理所有线上预览，否则关闭 `WEB_PREVIEW_DEPLOY` 后自动清理会被跳过。
 
 ### 配额、公开性、竞态与隔离说明
 
@@ -111,4 +111,4 @@ Cloudflare 保留已有设置；没有设置时按 `workers_dev` 计算。写明
 - **公网可读与防索引**：Preview URL 公网可访问（无 Cloudflare Access 鉴权），仅包含 100% 合成数据，通过 Cloudflare 默认 `X-Robots-Tag: noindex` + 产物自带 `_headers`（严格 CSP 与 `X-Robots-Tag: noindex, nofollow`）+ `robots.txt`（`Disallow: /`）防止索引和外联。
 - **公开仓库 `pull_request_target` 策略**：本仓库为公开仓库，GitHub 自 2026-12-02 起默认拦截公开仓库的 `pull_request_target`（2026-12-06 实测本仓库未被拦截）。若后续启用或收紧该策略导致拦截，请在仓库 Actions 设置中放行 `web-preview-cleanup.yml`；否则关闭 PR 后的清理将退化为依赖每日 `schedule` 巡检。
 - **关闭 PR 与部署竞态**：`web-preview-deploy.yml` 与 `web-preview-cleanup.yml` 分属不同 concurrency 分组；若在推送新提交后极短时间内关闭 PR，进行中的部署可能在 cleanup 之后才完成发布并短暂留下孤儿预览，由每日巡检（扫描 Cloudflare 列表、GitHub Deployment 与 PR 评论）自动兜底清理。
-- **为什么不和生产共用账号**：`workers.dev` 在 PSL 上，同一账号下所有 `workers.dev` 主机（包括其他 Worker 及其 Preview / Version URL）都和 PR 预览同站，只关生产 Worker 的 `workers_dev` 不能消除这个风险。
+- **为什么不和生产共用账号**：`workers.dev` 在 PSL 上，同一账号下所有 `workers.dev` 主机（包括其他 Worker 及其 Preview / Version URL）都和 PR 预览同站，只关生产 Worker 的 `workers_dev` 不能消除这个风险（见「自定义域名」一节）。

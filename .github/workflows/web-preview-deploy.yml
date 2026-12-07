@@ -14,9 +14,9 @@ name: web-preview-deploy
 #   (`.github/preview-wrangler/package-lock.json`) using `npm ci --ignore-scripts`
 #   (verified: assets-only `wrangler preview` / `preview delete` does not invoke
 #   `esbuild` or `workerd` postinstall scripts).
-# - Supports both an independent Cloudflare account (recommended) and a
-#   same-account Individual Workers Editor token via `CLOUDFLARE_ACCOUNT_ID`
-#   and `WEB_PREVIEW_WORKER_NAME`. Production `CLOUDFLARE_API_TOKEN` is never
+# - Targets a dedicated Cloudflare account used only for PR previews;
+#   `CLOUDFLARE_ACCOUNT_ID` selects that account and `WEB_PREVIEW_WORKER_NAME`
+#   only renames the Worker. Production `CLOUDFLARE_API_TOKEN` is never
 #   referenced here.
 # - Rolls back the published preview automatically if post-deploy live CSP /
 #   `X-Robots-Tag` verification fails.
