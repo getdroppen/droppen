@@ -153,6 +153,8 @@ export interface SavedScroll {
   stickToBottom: boolean;
   startIndex: number;
   endIndex: number;
+  /** Total transcript item count when saved, so re-entry can detect new items even from a detached slice. */
+  totalItems?: number;
   /** Visible row anchor captured before leaving so restore survives tail growth or head trims. */
   anchor?: {
     kind: "item" | "group";

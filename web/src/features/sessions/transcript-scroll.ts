@@ -15,6 +15,14 @@ import { LIVE_WINDOW_CAP } from "./session-feed-state.js";
 export const BOTTOM_SLACK_PX = 80;
 
 /**
+ * Maximum upward pull, in px, that {@link rowStartAtTop} may apply to line up
+ * a clipped top row. Strictly below {@link BOTTOM_SLACK_PX} so lining up a
+ * tall message on a narrow mobile viewport can never pull the view out of
+ * {@link isAtBottom}.
+ */
+export const ROW_SNAP_MAX_CUT_PX = BOTTOM_SLACK_PX - 8;
+
+/**
  * Slack, in px, for a `scrollTop` comparison.
  *
  * Fractional device pixels and a clamp against a height that changed in the
@@ -173,6 +181,8 @@ export function lastContentBottom(scroller: RowSource, scrollTop: number, rows =
 /** The part of a scroller and of its rows that {@link rowStartAtTop} reads. */
 export interface SnapSource {
   scrollTop: number;
+  scrollHeight?: number;
+  clientHeight?: number;
   getBoundingClientRect(): { top: number };
   querySelectorAll(selector: string): ArrayLike<{
     getClientRects(): ArrayLike<unknown>;
@@ -182,13 +192,19 @@ export interface SnapSource {
 
 /**
  * The scroll position that brings the row cut by the top edge up to that edge,
- * or `null` when the edge already falls on a row's start.
+ * or `null` when the edge already falls on a row's start, or when pulling up
+ * would exceed the bounded cut cap or break {@link isAtBottom}.
  *
  * A view pinned by assigning `scrollHeight` lands wherever the last screenful
  * happens to begin, which is regularly mid-sentence: the first line on screen
- * is then a continuation whose head and timestamp are above the fold. Rows with
- * no box are passed over — a consumed tool result has nothing at the edge to
- * align to.
+ * is then a continuation whose head and timestamp are above the fold. On a
+ * narrow phone screen a single long message can exceed the whole viewport, so
+ * pulling unconditionally to its start would yank the reader hundreds of pixels
+ * away from the newest content and surrender the bottom pin. Bounding the pull
+ * to {@link ROW_SNAP_MAX_CUT_PX} (and 20% of the viewport when known) keeps
+ * small clips tidy while leaving tall messages anchored at the bottom. Rows
+ * with no box are passed over — a consumed tool result has nothing at the edge
+ * to align to.
  */
 export function rowStartAtTop(scroller: SnapSource, minCut = 1): number | null {
   const edge = scroller.getBoundingClientRect().top;
@@ -226,7 +242,52 @@ export function rowStartAtTop(scroller: SnapSource, minCut = 1): number | null {
   }
   if (bestRect === null) return null;
   const cut = edge - bestRect.top;
-  return cut >= minCut ? Math.max(0, scroller.scrollTop - cut) : null;
+  if (cut < minCut) return null;
+  const maxCut =
+    typeof scroller.clientHeight === "number" && scroller.clientHeight > 0
+      ? Math.min(ROW_SNAP_MAX_CUT_PX, scroller.clientHeight * 0.2)
+      : ROW_SNAP_MAX_CUT_PX;
+  if (cut > maxCut) return null;
+  const nextTop = Math.max(0, scroller.scrollTop - cut);
+  if (
+    typeof scroller.scrollHeight === "number" &&
+    typeof scroller.clientHeight === "number" &&
+    scroller.clientHeight > 0 &&
+    !isAtBottom({
+      scrollTop: nextTop,
+      scrollHeight: scroller.scrollHeight,
+      clientHeight: scroller.clientHeight,
+    })
+  ) {
+    return null;
+  }
+  return nextTop;
+}
+
+/**
+ * Whether an unpinned scroll position reflects a deliberate browse back into
+ * history rather than a minor touch jitter or bounce near the bottom. Used
+ * during the cached-copy wait so `cached -> live` re-pins unless the reader
+ * intentionally scrolled well away from the newest messages.
+ */
+export function isDeliberateHistoryBrowse(box: ScrollBox): boolean {
+  const threshold = Math.max(BOTTOM_SLACK_PX * 2, box.clientHeight * 0.5);
+  return bottomGap(box) > threshold;
+}
+
+/**
+ * Whether a previously saved unpinned scroll position should still be restored
+ * when re-entering a session. Any new items arriving since the reader left
+ * supersede the old offset so the session opens at its newest messages instead
+ * of piling newly arrived items below the fold.
+ */
+export function shouldRestoreSavedScroll(
+  saved: { stickToBottom: boolean; endIndex: number; totalItems?: number } | null,
+  currentTotalItems: number,
+): boolean {
+  if (!saved || saved.stickToBottom) return false;
+  const savedTotal = saved.totalItems ?? saved.endIndex;
+  return currentTotalItems <= savedTotal;
 }
 
 /**

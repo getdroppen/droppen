@@ -28,6 +28,14 @@ export interface SeenReporting {
   /** Its transcript is at the newest message. Defaults to true. */
   atBottom?: boolean;
   /**
+   * The transcript window has settled past a stale device-cached copy (or an
+   * initial loading spinner). While `false`, seen reports are withheld so a
+   * cached copy never marks newer server messages read prematurely; flipping
+   * from `false` to `true` counts as an arrival so `onArrival` still runs.
+   * Defaults to true.
+   */
+  ready?: boolean;
+  /**
    * Called when the report an arrival sent comes back, with the mark that
    * report replaced — when the reader had last looked before they got here,
    * or `null` if never. Where this arrival's unread messages begin.
@@ -68,10 +76,10 @@ export interface SeenReporting {
  */
 export function useReportSeen(session: SessionRef, reporting: SeenReporting = {}): void {
   const { machine, source, id } = session;
-  const { attentive = true, atBottom = true } = reporting;
+  const { attentive = true, atBottom = true, ready = true } = reporting;
   // The view's half of being read. The other half — somebody at the page — is
   // `present`, read live at report time and as state for the effects below.
-  const attending = attentive && atBottom;
+  const attending = attentive && atBottom && ready;
   const presence = browserPresence();
   const present = useSyncExternalStore(presence.subscribe, presence.snapshot, nobodyOnServer);
   const reading = attending && present;
@@ -173,17 +181,32 @@ export function useReportSeen(session: SessionRef, reporting: SeenReporting = {}
     };
   }, [machine, source, id, presence, arrive, report]);
 
-  // Being read again — the pane focused, the transcript scrolled down to the
-  // newest message — is itself a look at whatever arrived meanwhile. Only the
-  // focus is an arrival: scrolling down is reading, not coming back.
+  // Being read again — the pane focused, the live transcript arrived after a
+  // cached copy, or the transcript scrolled down to the newest message — is
+  // itself a look at whatever arrived meanwhile. Only focus and the first live
+  // arrival after `ready` was false count as an arrival: ordinary scrolling
+  // back down after already reading live is not coming back. Holding
+  // `pendingReadyArrival` until `reading` is true also survives the one-commit
+  // gap where `connection` flips from `"cached"` to `"live"` right before the
+  // layout effect re-pins `atBottom` to `true`.
   const wasAttentive = useRef(attentive);
+  const pendingReadyArrival = useRef(!ready);
+  useEffect(() => {
+    pendingReadyArrival.current = !ready;
+  }, [machine, source, id]);
   useEffect(() => {
     const focused = attentive && !wasAttentive.current;
     wasAttentive.current = attentive;
+    if (!ready) {
+      pendingReadyArrival.current = true;
+      return;
+    }
     if (!reading) return;
-    if (focused) arrive();
+    const becameReady = pendingReadyArrival.current;
+    pendingReadyArrival.current = false;
+    if (focused || becameReady) arrive();
     else schedule();
-  }, [reading, attentive, arrive, schedule]);
+  }, [reading, attentive, ready, arrive, schedule]);
 
   // The optimistic half: while it is being read, it reads as read.
   // `deferRelease` coalesces leaving one session and entering the next in the
