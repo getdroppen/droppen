@@ -95,6 +95,17 @@ pub trait Transcripts: Send + Sync {
         Box::pin(async move { self.find(paths, id).await.map(|summary| PathBuf::from(summary.file_path)) })
     }
 
+    /// Where one session's transcript is on disk, active or archived, or
+    /// `None` when no file exists for `id`.
+    ///
+    /// Unlike [`Self::find_file`], this does not hide archived sessions and
+    /// never lists, restores, or caches them. Callers that only need a
+    /// point-in-time read of an archived transcript (such as stream
+    /// compaction) use this without affecting active-session discovery.
+    fn find_file_including_archived<'a>(&'a self, paths: &'a Paths, id: &'a str) -> BoxFuture<'a, Option<PathBuf>> {
+        self.find_file(paths, id)
+    }
+
     /// Whether session `id`'s transcript file still exists on disk (active OR
     /// archived), or whether probing failed with an I/O error. Unlike
     /// [`Self::find_file`], this ignores archive-hide lists and distinguishes
@@ -371,6 +382,12 @@ impl TranscriptSources {
     /// [`Transcripts::find_file`].
     pub async fn find_file(&self, paths: &Paths, source: Source, id: &str) -> Option<PathBuf> {
         self.get(source)?.find_file(paths, id).await
+    }
+
+    /// Where the transcript of session `id` of `source` is on disk, active or
+    /// archived; see [`Transcripts::find_file_including_archived`].
+    pub async fn find_file_including_archived(&self, paths: &Paths, source: Source, id: &str) -> Option<PathBuf> {
+        self.get(source)?.find_file_including_archived(paths, id).await
     }
 
     /// Whether session `id` of `source` still has a transcript file on disk

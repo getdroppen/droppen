@@ -48,6 +48,8 @@ pub mod source;
 pub(crate) mod store;
 pub(crate) mod writer;
 #[cfg(test)]
+mod compaction_tests;
+#[cfg(test)]
 mod quota_tests;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_transcripts;
@@ -69,7 +71,7 @@ use crate::AgentFiles;
 use droppen_base::time::now_ms_u64;
 use content::{CliVersions, Delta, Scope, SessionCursor};
 use retention::HubPlan;
-use source::{Fingerprints, Items, ListedSession, SessionRow, StreamSource, Transcript};
+use source::{CompactionTranscript, Fingerprints, Items, ListedSession, SessionRow, StreamSource, Transcript};
 use store::{IndexDiff, Kind, PageRef, Row, Store};
 use writer::{Answer, PageSpec, Plan, Step, Writer};
 
@@ -115,6 +117,16 @@ pub const QUOTA_WAIT: Duration = Duration::from_secs(11 * 60);
 /// up to a tenth longer at random — the longest from a little under this —
 /// so streams refused together do not all go again together.
 pub const QUOTA_WAIT_MAX: Duration = Duration::from_secs(30 * 60);
+/// Initial in-memory back-off when local compaction of a stream fails.
+pub const COMPACT_RETRY_INITIAL: Duration = Duration::from_secs(60);
+/// Upper bound on in-memory exponential back-off for a stream whose compaction
+/// keeps failing (e.g. its local transcript file is gone).
+pub const COMPACT_RETRY_MAX: Duration = Duration::from_secs(6 * 60 * 60);
+/// At most one throttled warning per failing stream this often once at the cap.
+const COMPACT_WARN_EVERY: Duration = Duration::from_secs(24 * 60 * 60);
+/// Bound how many local compaction failures one 500 ms tick absorbs so a burst
+/// of missing files cannot stall the sync event loop.
+const MAX_COMPACT_FAILURES_PER_ROUND: usize = 32;
 
 /// When to compact, overridable for tests and the acceptance run.
 #[derive(Debug, Clone, Copy)]
@@ -173,6 +185,47 @@ struct Held {
     until: Instant,
     /// Refused this many times in a row.
     refusals: u32,
+}
+
+/// Exponential back-off for the `failures`th local compaction failure in a row:
+/// [`COMPACT_RETRY_INITIAL`], doubling up to [`COMPACT_RETRY_MAX`].
+fn compact_retry_wait(failures: u32) -> Duration {
+    let shift = failures.saturating_sub(1).min(16);
+    COMPACT_RETRY_INITIAL
+        .saturating_mul(1u32 << shift)
+        .min(COMPACT_RETRY_MAX)
+}
+
+/// A stream whose local compaction failed, waiting in memory before trying again.
+#[derive(Debug, Clone, Copy)]
+struct CompactRetry {
+    until: Instant,
+    failures: u32,
+    warned_capped: bool,
+    warned_at: Instant,
+}
+
+/// Why local compaction of one session stream failed before sending frames.
+#[derive(Debug)]
+enum CompactFailure {
+    /// No local transcript file was found (active or archived), or the source
+    /// is unknown to this build.
+    Missing(String),
+    /// A transient or local-state failure (unreadable file, transcript moved on,
+    /// or sealing error).
+    Transient(String),
+}
+
+impl CompactFailure {
+    fn is_missing(&self) -> bool {
+        matches!(self, Self::Missing(_))
+    }
+
+    fn reason(&self) -> &str {
+        match self {
+            Self::Missing(msg) | Self::Transient(msg) => msg,
+        }
+    }
 }
 
 /// A marked session the list does not name is tried again after this.
@@ -374,6 +427,10 @@ struct Sync {
     /// append waits, while the records the hub has are checkpointed, so it
     /// can trim them and make the room.
     held: HashMap<StreamId, Held>,
+    /// Streams whose local compaction failed: exponential in-memory back-off so
+    /// failing or missing-file streams never starve healthy ones and never
+    /// hammer `streams.db` with `touch_checkpoint` writes.
+    compact_retry: HashMap<StreamId, CompactRetry>,
     /// `DROPPEN_AGENT_SYNC_DAYS`: the window when the plan keeps longer, or says nothing.
     env_days: u64,
     /// The account's plan as the hub last told it (kept in `streams.db`).
@@ -486,6 +543,7 @@ impl Sync {
             text: None,
             compact_now: HashSet::new(),
             held: HashMap::new(),
+            compact_retry: HashMap::new(),
             resign,
         };
         sync.reencrypt = sync.writer.store.reencrypt_list().into_iter().collect();
@@ -515,6 +573,56 @@ impl Sync {
 
     fn backing_off(&self, stream: &StreamId) -> bool {
         self.retry_at.get(stream).is_some_and(|t| Instant::now() < *t)
+    }
+
+    fn compact_backing_off(&self, stream: &StreamId) -> bool {
+        self.compact_retry.get(stream).is_some_and(|r| Instant::now() < r.until)
+    }
+
+    /// Record a local compaction failure with exponential back-off up to
+    /// [`COMPACT_RETRY_MAX`] and rate-limited `WARN` logging. Never writes
+    /// `checkpoint_ms` to `streams.db` and never deletes the stream.
+    fn note_compact_failure(&mut self, stream: StreamId, failure: CompactFailure) {
+        let now = Instant::now();
+        let prev = self.compact_retry.get(&stream).copied();
+        let failures = prev.map_or(0, |r| r.failures).saturating_add(1);
+        let wait = compact_retry_wait(failures);
+        let capped = wait >= COMPACT_RETRY_MAX;
+        let newly_capped = capped && !prev.is_some_and(|r| r.warned_capped);
+        let due_warn = failures == 1
+            || newly_capped
+            || prev.is_some_and(|r| now.duration_since(r.warned_at) >= COMPACT_WARN_EVERY);
+        let warned_at = if due_warn {
+            tracing::warn!(
+                stream = %short(&stream),
+                failures,
+                retry_in_secs = wait.as_secs(),
+                missing = failure.is_missing(),
+                capped,
+                error = %failure.reason(),
+                "compaction failed; backing off"
+            );
+            now
+        } else {
+            tracing::debug!(
+                stream = %short(&stream),
+                failures,
+                retry_in_secs = wait.as_secs(),
+                missing = failure.is_missing(),
+                error = %failure.reason(),
+                "compaction still failing; backing off"
+            );
+            prev.map_or(now, |r| r.warned_at)
+        };
+        self.compact_retry.insert(
+            stream,
+            CompactRetry {
+                until: now + wait,
+                failures,
+                warned_capped: capped || prev.is_some_and(|r| r.warned_capped),
+                warned_at,
+            },
+        );
     }
 
     /// Whether `stream`'s append refused with `quota` is still waiting.
@@ -786,6 +894,7 @@ impl Sync {
         match answer {
             Answer::Committed { stream, checkpoint } => {
                 self.retry_at.remove(&stream);
+                self.compact_retry.remove(&stream);
                 // Its append went in (or a rebase went past it): nothing waits
                 // for `quota` any more. A compaction leaves a held one waiting —
                 // at least [`QUOTA_WAIT`] from now, after the trim it makes way for.
@@ -1577,14 +1686,11 @@ impl Sync {
             }
             Kind::Session => {
                 let source = self.source_of(&row).ok_or("an unknown session stream")?;
-                let summary = self
-                    .list()
-                    .await
-                    .into_iter()
-                    .find(|s| s.source() == source && s.id() == row.id)
-                    .ok_or("the session is gone")?;
-                let sig = summary.signature().await.ok_or("unreadable")?;
-                let transcript = summary.transcript(&sig).await.ok_or("unreadable")?;
+                let (transcript, sig) = match self.source.transcript_for_compaction(source, &row.id).await {
+                    CompactionTranscript::Ready { transcript, sig, .. } => (transcript, sig),
+                    CompactionTranscript::Missing => return Err("the session is gone".into()),
+                    CompactionTranscript::Unreadable => return Err("unreadable".into()),
+                };
                 self.rebuild_session(&row, &*transcript, &sig, upto, true)
             }
         }
@@ -1664,6 +1770,7 @@ impl Sync {
         self.retry_at.remove(stream);
         self.compact_now.remove(stream);
         self.held.remove(stream);
+        self.compact_retry.remove(stream);
         self.beats.remove(stream);
         if let Some(task) = self.drafts.remove(stream) {
             task.abort();
@@ -1773,60 +1880,126 @@ impl Sync {
     }
 
     async fn compactions(&mut self) {
-        if self.writer.in_flight() >= MAX_IN_FLIGHT {
+        if self.writer.in_flight() >= MAX_IN_FLIGHT || (!self.budget.available() && self.compact_now.is_empty()) {
             return;
         }
         let now = now_ms_u64();
         let when = compaction();
         let cutoff = self.trim_cutoff();
-        let due = self.writer.store.all().into_iter().find(|row| {
-            // An index under an old name takes no more appends and goes soon;
-            // checkpointing it would rewrite the acknowledged rows, which are
-            // the new one's now.
-            let retiring = self.streams2 && row.kind == Kind::Index && self.reencrypt.contains_key(&row.stream);
-            let asked = self.compact_now.contains(&row.stream);
-            // One whose append waits for `quota`: once per refusal, so a
-            // checkpoint that fails too (its pages over the storage quota)
-            // is not tried again before the append is.
-            let open = self.ready(row) || (asked && self.may_compact_held(row));
-            open && !retiring && (when.due(row, now, asked) || retention::trim_due(row, cutoff, self.retention_since, now))
+        let mut candidates: Vec<(bool, Row)> = self
+            .writer
+            .store
+            .all()
+            .into_iter()
+            .filter_map(|row| {
+                // An index under an old name takes no more appends and goes soon;
+                // checkpointing it would rewrite the acknowledged rows, which are
+                // the new one's now.
+                let retiring = self.streams2 && row.kind == Kind::Index && self.reencrypt.contains_key(&row.stream);
+                let asked = self.compact_now.contains(&row.stream);
+                // One whose append waits for `quota`: once per refusal, so a
+                // checkpoint that fails too (its pages over the storage quota)
+                // is not tried again before the append is.
+                let open = self.ready(&row) || (asked && self.may_compact_held(&row));
+                let due = when.due(&row, now, asked) || retention::trim_due(&row, cutoff, self.retention_since, now);
+                (open && !retiring && due && !self.compact_backing_off(&row.stream)).then_some((asked, row))
+            })
+            .collect();
+        // Priority: explicit requests (`compact_now`: hub `compact` / `quota`)
+        // strictly first; then streams with an uncovered Redis tail ahead of
+        // page-trim-only checkpoints; then fair rotation by oldest
+        // `checkpoint_ms` (`None` first), breaking ties by largest `tail_bytes`
+        // so big tails drain quickly without starving smaller ones.
+        candidates.sort_by_key(|(asked, row)| {
+            (
+                !*asked,
+                row.tail_bytes == 0,
+                row.checkpoint_ms.unwrap_or(0),
+                std::cmp::Reverse(row.tail_bytes),
+                row.stream.0,
+            )
         });
-        let Some(row) = due else { return };
-        self.compact_now.remove(&row.stream);
-        let result = match row.kind {
-            Kind::Index => {
-                let rows = self.writer.store.index_rows();
-                self.checkpoint(&row, index_plan(&rows, row.next_seq, false))
+        let mut sent = 0usize;
+        let mut failures = 0usize;
+        for (asked, row) in candidates {
+            if self.writer.in_flight() >= MAX_IN_FLIGHT {
+                break;
             }
-            Kind::Status => self.checkpoint(&row, status_plan(row.cursor.as_bytes(), row.next_seq, false)),
-            Kind::Session => self.compact_session(&row).await,
-        };
-        if let Err(error) = result {
-            tracing::debug!(stream = %short(&row.stream), %error, "no checkpoint this time");
-            self.writer.store.touch_checkpoint(&row.stream, now);
+            if (sent > 0 || !asked) && !self.budget.available() {
+                break;
+            }
+            self.compact_now.remove(&row.stream);
+            let result = match row.kind {
+                Kind::Index => {
+                    let rows = self.writer.store.index_rows();
+                    self.checkpoint(&row, index_plan(&rows, row.next_seq, false))
+                        .map_err(CompactFailure::Transient)
+                }
+                Kind::Status => self
+                    .checkpoint(&row, status_plan(row.cursor.as_bytes(), row.next_seq, false))
+                    .map_err(CompactFailure::Transient),
+                Kind::Session => self.compact_session(&row).await,
+            };
+            match result {
+                Ok(()) => {
+                    self.compact_retry.remove(&row.stream);
+                    sent += 1;
+                }
+                Err(failure) => {
+                    self.note_compact_failure(row.stream, failure);
+                    failures += 1;
+                    if failures >= MAX_COMPACT_FAILURES_PER_ROUND {
+                        break;
+                    }
+                }
+            }
         }
     }
 
-    async fn compact_session(&mut self, row: &Row) -> Result<(), String> {
-        let source = self.source_of(row).ok_or("an unknown session stream")?;
-        let summary = self
-            .list()
-            .await
-            .into_iter()
-            .find(|s| s.source() == source && s.id() == row.id)
-            .ok_or("the session is gone")?;
-        let sig = summary.signature().await.ok_or("unreadable")?;
-        let transcript = summary.transcript(&sig).await.ok_or("unreadable")?;
-        let cursor = SessionCursor::parse(&row.cursor).ok_or("no cursor")?;
+    async fn compact_session(&mut self, row: &Row) -> Result<(), CompactFailure> {
+        let source = self
+            .source_of(row)
+            .ok_or_else(|| CompactFailure::Missing("an unknown session stream".into()))?;
+        let (transcript, sig, archived) = match self.source.transcript_for_compaction(source, &row.id).await {
+            CompactionTranscript::Ready {
+                transcript,
+                sig,
+                archived,
+            } => (transcript, sig, archived),
+            CompactionTranscript::Missing => return Err(CompactFailure::Missing("the session is gone".into())),
+            CompactionTranscript::Unreadable => return Err(CompactFailure::Transient("unreadable".into())),
+        };
+        let cursor = SessionCursor::parse(&row.cursor);
         // The pages must be exactly what the records fold to: the transcript
         // still agrees with the copy through its end, and the pages stop there.
         let chain = transcript.chain();
-        if cursor
-            .end_fp()
-            .is_none_or(|fp| chain.at(cursor.end).is_none_or(|ours| ours != fp))
-        {
-            return Err("the transcript moved on; the next delta first".into());
+        let matched = cursor.as_ref().is_some_and(|cursor| {
+            cursor
+                .end_fp()
+                .is_some_and(|fp| chain.at(cursor.end).is_some_and(|ours| ours == fp))
+        });
+        if !matched {
+            if archived && (row.pending.is_none() || self.held.contains_key(&row.stream)) {
+                // Archived sessions are excluded from `list_round` and moving a
+                // transcript into an archive directory changes its path-seeded
+                // fingerprint chain. Rebuild at `row.next_seq` with a fresh link
+                // so the hub can trim the tail and (for a held append) clear the
+                // superseded pending write atomically on ACK.
+                return self
+                    .rebuild_session(row, &*transcript, &sig, row.next_seq, true)
+                    .map_err(CompactFailure::Transient);
+            }
+            if !archived {
+                self.seen_sig.remove(&row.stream);
+            }
+            let reason = if cursor.is_none() {
+                "no cursor"
+            } else {
+                "the transcript moved on; the next delta first"
+            };
+            return Err(CompactFailure::Transient(reason.into()));
         }
+        let cursor = cursor.expect("matched implies Some(cursor)");
         let truncated = transcript.prefix(cursor.end);
         let (mut plan, base) = session_plan(
             row,
@@ -1842,7 +2015,7 @@ impl Sync {
         // The same cursor, but for where the copy now starts (the retention
         // window may have moved it on).
         plan.cursor = SessionCursor { start: base, ..cursor }.encode();
-        self.checkpoint(row, plan)
+        self.checkpoint(row, plan).map_err(CompactFailure::Transient)
     }
 
     // ------------------------------------------------------------ drafts

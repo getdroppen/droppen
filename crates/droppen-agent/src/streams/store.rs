@@ -483,7 +483,9 @@ impl Store {
         })
     }
 
-    /// Note a checkpoint attempt (so a failing one is not retried every tick).
+    /// Note a sent checkpoint attempt (so a checkpoint refused by the hub is
+    /// not retried every tick). Local compaction failures use in-memory
+    /// exponential back-off instead of writing here.
     pub(crate) fn touch_checkpoint(&self, stream: &StreamId, now: u64) {
         self.db.commit("a checkpoint attempt", |tx| {
             tx.execute(

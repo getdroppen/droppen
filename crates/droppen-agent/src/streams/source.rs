@@ -9,6 +9,24 @@ use std::sync::Arc;
 use futures_util::future::BoxFuture;
 use serde_json::Value;
 
+/// Outcome of a direct transcript lookup for stream compaction or rebuild.
+pub enum CompactionTranscript {
+    /// The transcript was located and parsed. `archived` is `true` when it was
+    /// found only via archived-session lookup rather than the active list.
+    Ready {
+        /// Parsed transcript items and fingerprint chain.
+        transcript: Arc<dyn Transcript>,
+        /// File signature (`len:mtime`) when the transcript was read.
+        sig: String,
+        /// Whether this session is archived (excluded from active discovery).
+        archived: bool,
+    },
+    /// No active or archived transcript file exists on disk for this session.
+    Missing,
+    /// A transcript file exists, but could not be read or parsed right now.
+    Unreadable,
+}
+
 /// Where the sync task reads what it copies to the hub.
 pub trait StreamSource: Send + Sync {
     /// The session list's rows: this server's own sessions, and with
@@ -23,6 +41,36 @@ pub trait StreamSource: Send + Sync {
     /// The draft of session `id` of `source` as it changes, when that session
     /// publishes one.
     fn drafts(&self, source: &str, id: &str) -> Option<Box<dyn DraftFeed>>;
+
+    /// Look up one session's transcript directly for compaction or rebuild,
+    /// including archived sessions without restoring them or polluting live
+    /// caches.
+    ///
+    /// Default implementation falls back to [`Self::sessions`] so test mocks
+    /// that do not model archived sessions need no extra boilerplate.
+    fn transcript_for_compaction<'a>(&'a self, source: &'a str, id: &'a str) -> BoxFuture<'a, CompactionTranscript> {
+        Box::pin(async move {
+            let Some(summary) = self
+                .sessions(true)
+                .await
+                .into_iter()
+                .find(|s| s.source() == source && s.id() == id)
+            else {
+                return CompactionTranscript::Missing;
+            };
+            let Some(sig) = summary.signature().await else {
+                return CompactionTranscript::Unreadable;
+            };
+            match summary.transcript(&sig).await {
+                Some(transcript) => CompactionTranscript::Ready {
+                    transcript,
+                    sig,
+                    archived: false,
+                },
+                None => CompactionTranscript::Unreadable,
+            }
+        })
+    }
 }
 
 /// One row of the session list, as the index carries it.
