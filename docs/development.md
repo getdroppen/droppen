@@ -63,7 +63,19 @@ The desktop app (macOS only) is built with `desktop/build.sh`; see
 pnpm install
 pnpm dev:server   # cargo run -- serve on http://127.0.0.1:8700; needs no web build
 pnpm dev:web      # Vite on http://localhost:5180, proxying /api and /embed to the server
+pnpm dev:preview  # standalone frontend preview on http://localhost:5181 with typed in-memory mock data (no server needed)
 ```
+
+### Frontend preview
+
+`pnpm dev:preview` runs the full web app against OpenAPI-typed synthetic mock data (`web/fixtures/`) with isolated browser storage and no backend server:
+
+- **URL parameters**: `?scenario=<id>&route=<path>&theme=light|dark&lang=en|zh-CN|zh-TW|ja&chrome=1|0`
+- **Built-in scenarios**: `workspace-default`, `session-new`, `settings-general`, `settings-accounts`, `empty-fresh` (press `Alt+P` / `Option+P` to toggle the floating switcher)
+- **Clean PR screenshots**: pass `&chrome=0` and capture desktop (`1440×1000`) and mobile (`390×844`) in both `light` and `dark` themes
+- **Checks & static build**: `pnpm check:preview`, `pnpm build:preview`, `pnpm typecheck`, `pnpm lint:web`
+
+See [`web/preview/README.md`](../web/preview/README.md) for the full parameter table, screenshot recipe, and known differences from production builds.
 
 Tests and checks:
 

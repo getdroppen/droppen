@@ -62,6 +62,9 @@ jobs:
       # Everything the web app asks a machine for names the machine: no
       # page-wide api, transport or un-keyed query key/storage key in web/src.
       - run: pnpm check:machines
+      # Production web/src never imports preview or fixture code, and fixtures
+      # stay strictly typed and synthetic.
+      - run: pnpm check:preview
       # Every hub route and control message the open clients use is in
       # docs/hub-api/index.json, which agrees with the schemas.
       - run: pnpm check:hub-api
@@ -81,6 +84,7 @@ jobs:
       - run: pnpm --filter @droppen/plugin-sdk test
       # The web app's own tests run in the three `web-tests` shards below.
       - run: pnpm --filter @droppen/web build
+      - run: pnpm build:preview
 
   # The web app's tests (`pnpm --filter @droppen/web test`), split by test
   # file into three shards that run side by side: Node's `--test-shard=i/3`

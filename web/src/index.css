@@ -58,13 +58,16 @@
   src: url("./fonts/IBMPlexSansSC-SemiBold.woff2") format("woff2");
 }
 
-/* The UI audit fixture (`web/ui-audit`, run by `scripts/ui-audit`) and the
-   product tour's (`web/tour`, run by `scripts/landing-shots/cloud`) render the
-   real components outside the app. They are not a source of production CSS:
-   their classes are already used by `web/src`, and scanning them would change
-   the built stylesheet (and its hash) for no product reason. */
+/* The UI audit fixture (`web/ui-audit`, run by `scripts/ui-audit`), the
+   product tour's (`web/tour`, run by `scripts/landing-shots/cloud`), and the
+   standalone frontend preview (`web/fixtures`, `web/preview`) render the real
+   components outside the app. They are not a source of production CSS: their
+   classes are already used by `web/src`, and scanning them would change the
+   built stylesheet (and its hash) for no product reason. */
 @source not "../ui-audit";
 @source not "../tour";
+@source not "../fixtures";
+@source not "../preview";
 
 /* Pane width, not viewport width: three desktop panes need the same compact
    preview navigation as a phone. No second file-browser implementation. */

@@ -5,10 +5,12 @@ import { fileURLToPath } from "node:url";
 import { defineConfig, type Plugin, type Rollup } from "vite";
 import { cloudBuild, cloudConfig } from "./build/cloud-mode";
 import { devTools } from "./build/dev-tools";
+import { katexWoff2Only } from "./build/katex-woff2";
 import { hubPagesSet, localBoot } from "./build/local-boot";
 import { phosphorTrim } from "./build/phosphor-trim";
 import { pluginFrame } from "./build/plugin-frame";
 import { pluginShared } from "./build/plugin-shared";
+import { guardPreviewIsolation } from "./build/preview-isolation";
 import { fillServiceWorker, type LanguageFiles } from "./build/service-worker";
 import { BUILD_TARGET } from "./build/target";
 import { thirdPartyNotices } from "./build/third-party-notices.mjs";
@@ -132,25 +134,6 @@ const PREFETCH = {
 };
 
 /**
- * KaTeX's stylesheet offers each of its twenty fonts as woff2, woff and ttf.
- * Every browser the app runs in takes woff2, so the other forty would be
- * files the build emits, the server embeds and the worker hashes, and no page
- * ever fetches. Before `vite:css`, so the fonts it no longer names are never
- * emitted.
- */
-function katexWoff2Only(): Plugin {
-  return {
-    name: "rh-katex-woff2-only",
-    apply: "build",
-    enforce: "pre",
-    transform(code, id) {
-      if (!/\/katex\/dist\/katex(?:\.min)?\.css(?:\?|$)/.test(id)) return null;
-      return code.replace(/,\s*url\([^)]*\.(?:woff|ttf)\)\s*format\("(?:woff|truetype)"\)/g, "");
-    },
-  };
-}
-
-/**
  * Tell the service worker (`public/sw.js`) which assets this build boots from,
  * and the sha256 of every asset and of the shell (`build/service-worker.ts`).
  *
@@ -261,6 +244,8 @@ function languageChunks(bundle: Rollup.OutputBundle, boot: ReadonlySet<string>):
   return out;
 }
 
+const webRoot = fileURLToPath(new URL(".", import.meta.url));
+
 export default defineConfig({
   build: {
     target: BUILD_TARGET,
@@ -273,14 +258,16 @@ export default defineConfig({
   // `new Worker(…, { type: "module" })` matches the ES output. Its modules
   // are recorded for THIRD_PARTY_NOTICES.txt: the main bundle only sees the
   // worker as an asset (build/worker-notices.mjs).
-  worker: { format: "es", plugins: () => [recordWorkerModules()] },
+  worker: { format: "es", plugins: () => [recordWorkerModules(), guardPreviewIsolation({ webRoot })] },
   plugins: [
     // The host's React and plugin SDK as facade chunks, named by the shell's
     // import map: runtime plugins share this build's instances of them (§3).
-    pluginShared({ webRoot: fileURLToPath(new URL(".", import.meta.url)) }),
+    pluginShared({ webRoot }),
     // The sandboxed cloud plugin iframe (`/plugin-frame.html`) and its
     // self-contained runtime bundle (`assets/plugin-frame-runtime-<hash>.js`).
-    pluginFrame({ webRoot: fileURLToPath(new URL(".", import.meta.url)) }),
+    pluginFrame({ webRoot }),
+    // Fail production builds if any web/fixtures or web/preview file enters the bundle.
+    guardPreviewIsolation({ webRoot }),
     // Strip unused Phosphor icon weights and fail build if src/ uses a stripped weight.
     phosphorTrim(),
     react(),

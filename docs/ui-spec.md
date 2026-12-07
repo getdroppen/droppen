@@ -93,7 +93,7 @@ composer 的附加文件/拍照与 ghost 选项为 24px，主发送按钮为 26p
 
 ## 7. 视觉语言（可机检）
 
-以下规则以 computed style 为准，由仓库内的 `scripts/ui-audit`（`pnpm ui-audit --check`，配合 `.claude/skills/ui-consistency`）逐项检查；`[data-signal]`、`[data-edge]`、`[data-activity]`、`[data-unread]`、`[data-pane-state]` 标出合法使用状态色的元素。每次修改 `web/src` 里的 UI，合并前都要跑一次 before/after。
+以下规则以 computed style 为准，由仓库内的 `scripts/ui-audit`（`pnpm ui-audit --check`，配合 `.claude/skills/ui-consistency`）逐项检查；`[data-signal]`、`[data-edge]`、`[data-activity]`、`[data-unread]`、`[data-pane-state]` 标出合法使用状态色的元素。每次修改 `web/src` 里的 UI，合并前都要跑一次 before/after。需要交互调试或整页多状态对比截图时，也可使用独立纯前端预览环境（`pnpm dev:preview` + `?chrome=0`，详见 [`web/preview/README.md`](../web/preview/README.md)）。
 
 | # | 规则 | 检查方法 | 允许的例外 |
 | --- | --- | --- | --- |

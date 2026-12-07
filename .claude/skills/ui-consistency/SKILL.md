@@ -40,9 +40,12 @@ Tailwind scan (`@source not` in `web/src/index.css`), so every class must
 already occur in `web/src`.
 
 For a data-dependent page (long lists, many devices, empty/error states) that
-cannot be composed without the app context, run the audit against a **local**
-instance with `pnpm ui-audit --url http://127.0.0.1:<port>/<route>`; never
-against a production account.
+cannot be composed without the app context, either open the standalone mock
+preview (`pnpm dev:preview`, `?scenario=<id>&theme=light|dark&chrome=0` — see
+`web/preview/README.md` for scenarios and the 1440×1000 / 390×844 screenshot
+recipe) or run the audit against a **local** instance with
+`pnpm ui-audit --url http://127.0.0.1:<port>/<route>`; never against a
+production account.
 
 ## Rules
 
