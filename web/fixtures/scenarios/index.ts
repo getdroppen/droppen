@@ -1,3 +1,14 @@
+import {
+  createCloudAccountPreset,
+  createCloudDevicesPreset,
+  createCloudEmptyDevicesPreset,
+  createCloudHubOfflinePreset,
+  createCloudOutdatedPreset,
+  createCloudPairingFailedPreset,
+  createCloudPairingPreset,
+  createCloudSecurityAlertsPreset,
+  type CloudScenarioPreset,
+} from "../datasets/cloud-rich";
 import { createClock, type Clock } from "../datasets/common";
 import { type SessionRecord } from "../datasets/sessions";
 import {
@@ -50,6 +61,7 @@ export {
 
 export interface PreviewScenario extends PreviewScenarioMeta {
   createState(clock?: Clock): MockServerState;
+  createCloudPreset?(): CloudScenarioPreset;
 }
 
 function replaceSessions(state: MockServerState, records: readonly SessionRecord[]): MockServerState {
@@ -226,12 +238,36 @@ const BUILDERS: Record<PreviewScenarioId, (clock: Clock) => MockServerState> = {
   },
 
   "error-boundary": (clock) => createDefaultMockState(clock),
+
+  "cloud-devices": (clock) => createDefaultMockState(clock),
+  "cloud-empty-devices": (clock) => createDefaultMockState(clock),
+  "cloud-outdated": (clock) => createDefaultMockState(clock),
+  "cloud-security-alerts": (clock) => createDefaultMockState(clock),
+  "cloud-account": (clock) => createDefaultMockState(clock),
+  "cloud-pairing": (clock) => createDefaultMockState(clock),
+  "cloud-pairing-failed": (clock) => createDefaultMockState(clock),
+  "cloud-hub-offline": (clock) => createDefaultMockState(clock),
 };
 
-export const PREVIEW_SCENARIOS: readonly PreviewScenario[] = PREVIEW_SCENARIO_META.map((meta) => ({
-  ...meta,
-  createState: (clock: Clock = createClock()) => BUILDERS[meta.id](clock),
-}));
+const CLOUD_BUILDERS: Partial<Record<PreviewScenarioId, () => CloudScenarioPreset>> = {
+  "cloud-devices": createCloudDevicesPreset,
+  "cloud-empty-devices": createCloudEmptyDevicesPreset,
+  "cloud-outdated": createCloudOutdatedPreset,
+  "cloud-security-alerts": createCloudSecurityAlertsPreset,
+  "cloud-account": createCloudAccountPreset,
+  "cloud-pairing": createCloudPairingPreset,
+  "cloud-pairing-failed": createCloudPairingFailedPreset,
+  "cloud-hub-offline": createCloudHubOfflinePreset,
+};
+
+export const PREVIEW_SCENARIOS: readonly PreviewScenario[] = PREVIEW_SCENARIO_META.map((meta) => {
+  const cloudBuilder = CLOUD_BUILDERS[meta.id];
+  return {
+    ...meta,
+    createState: (clock: Clock = createClock()) => BUILDERS[meta.id](clock),
+    ...(cloudBuilder ? { createCloudPreset: cloudBuilder } : {}),
+  };
+});
 
 const SCENARIO_MAP = new Map<PreviewScenarioId, PreviewScenario>(
   PREVIEW_SCENARIOS.map((scenario) => [scenario.id, scenario]),

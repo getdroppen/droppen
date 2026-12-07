@@ -24,9 +24,17 @@ export type PreviewScenarioId =
   | "alerts-local"
   | "empty-fresh"
   | "error-offline"
-  | "error-boundary";
+  | "error-boundary"
+  | "cloud-devices"
+  | "cloud-empty-devices"
+  | "cloud-outdated"
+  | "cloud-security-alerts"
+  | "cloud-account"
+  | "cloud-pairing"
+  | "cloud-pairing-failed"
+  | "cloud-hub-offline";
 
-export type PreviewScenarioGroup = "sessions" | "workspace" | "settings" | "states";
+export type PreviewScenarioGroup = "sessions" | "workspace" | "settings" | "states" | "cloud";
 
 export type PreviewDesktopUpdatePreset =
   | "ready"
@@ -44,6 +52,7 @@ export interface PreviewScenarioMeta {
   readonly defaultRoute: string;
   readonly desktop?: boolean;
   readonly desktopUpdatePreset?: PreviewDesktopUpdatePreset;
+  readonly cloud?: true;
   readonly crashMessage?: string;
 }
 
@@ -208,6 +217,72 @@ export const PREVIEW_SCENARIO_META: readonly PreviewScenarioMeta[] = [
     description: "Renders AppErrorBoundary fallback while keeping the preview switcher interactive outside it",
     defaultRoute: "/sessions",
     crashMessage: "Preview simulated render exception (AppErrorBoundary recovery test).",
+  },
+
+  // --- Cloud & Devices ---
+  {
+    id: "cloud-devices",
+    label: "Cloud · My devices (multi-host)",
+    group: "cloud",
+    description: "Online Studio Mac & Linux Workstation, offline Office Mini, hostname/os/agentVersion, relays, and unread counts",
+    defaultRoute: "/devices",
+    cloud: true,
+  },
+  {
+    id: "cloud-empty-devices",
+    label: "Cloud · Empty devices",
+    group: "cloud",
+    description: "Cloud account with zero AI host devices enrolled and onboarding guidance",
+    defaultRoute: "/devices",
+    cloud: true,
+  },
+  {
+    id: "cloud-outdated",
+    label: "Cloud · Outdated agent version",
+    group: "cloud",
+    description: "Legacy 0.1.94 agent awaiting upgrade (chain_v3 waiting + relays unsupported) beside current Studio Mac",
+    defaultRoute: "/devices",
+    cloud: true,
+  },
+  {
+    id: "cloud-security-alerts",
+    label: "Cloud · Security alerts stack",
+    group: "cloud",
+    description: "Unverified email, downgrade grace, passkey/password changes, unjoined device, pending recovery, peer changes, key rotation & missing UK",
+    defaultRoute: "/devices",
+    cloud: true,
+  },
+  {
+    id: "cloud-account",
+    label: "Cloud · Account settings",
+    group: "cloud",
+    description: "Account email, password, passkeys, recovery words, plan/billing, and recent sign-in changes (/account)",
+    defaultRoute: "/account",
+    cloud: true,
+  },
+  {
+    id: "cloud-pairing",
+    label: "Cloud · Pairing in progress",
+    group: "cloud",
+    description: "Unjoined browser device showing live QR offer, 8-digit pairing code tab, and recovery words flow",
+    defaultRoute: "/devices",
+    cloud: true,
+  },
+  {
+    id: "cloud-pairing-failed",
+    label: "Cloud · Pairing failed (429)",
+    group: "cloud",
+    description: "Code pairing screen hitting 429 too_many_pairings error with recovery & QR fallback actions",
+    defaultRoute: "/devices",
+    cloud: true,
+  },
+  {
+    id: "cloud-hub-offline",
+    label: "Cloud · Hub offline (cached copy)",
+    group: "cloud",
+    description: "Hub unreachable after hydration: CloudBar reconnecting status, OfflineNotice, and read-only cached transcript",
+    defaultRoute: "/sessions/claude/sess-cloud-rate-limit",
+    cloud: true,
   },
 ];
 

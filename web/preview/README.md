@@ -8,6 +8,7 @@ Run the real Droppen web app against strongly typed, 100% synthetic in-memory mo
 |---|---|
 | `pnpm dev:preview` | Start the standalone Vite dev server on `http://localhost:5181` (override with `DROPPEN_PREVIEW_PORT`) |
 | `pnpm build:preview` | Build the static preview bundle into `web/dist-preview/` |
+| `pnpm preview:shots` | Capture clean Playwright screenshots across scenarios × `light`/`dark` × real `1440×1000`/`390×844` viewports into a directory outside the repo |
 | `pnpm check:preview` | Run static isolation, strict-typing, and synthetic-email checks (`scripts/check-preview-boundary.mjs`) |
 | `pnpm typecheck` | Typecheck `web/src`, `web/fixtures`, and `web/preview` in one pass (`web/tsconfig.json`) against OpenAPI `schema.d.ts` |
 | `pnpm lint:web` | Lint `web/src`, `web/fixtures`, and `web/preview` with Biome |
@@ -17,12 +18,13 @@ Run the real Droppen web app against strongly typed, 100% synthetic in-memory mo
 
 | Parameter | Values | Default | Effect |
 |---|---|---|---|
-| `scenario` | Any scenario ID from the table below (21 built-in scenarios) | `workspace-default` | Loads the named synthetic dataset and navigates to its default route |
+| `scenario` | Any scenario ID from the table below (29 built-in scenarios: 21 local + 8 cloud) | `workspace-default` | Loads the named synthetic dataset and navigates to its default route |
 | `route` | Any same-origin relative path (e.g. `/sessions/codex/sess-search-index`, `/files?path=/Users/alex/code/shop-api`) | Scenario default | Overrides the initial app route (protocol-relative `//` and external URLs are rejected) |
 | `theme` | `light` \| `dark` | Stored / system | Applies the color theme before mount |
 | `lang` | `en` \| `zh-CN` \| `zh-TW` \| `ja` | Stored / browser | Applies the UI language before mount |
 | `viewport` | `full` \| `desktop` \| `mobile` | `full` | Frames the preview in a `1440×1000` or `390×844` stage without losing live state |
 | `chrome` | `1` \| `0` (`false`) | `1` | Set `chrome=0` to hide the floating preview switcher bar for clean screenshots |
+| `reconnectHoldMs` | Non-negative integer (`0`..`600000`) or `infinity` | `3000` | Overrides how long **Reconn** holds `/api/events` disconnected before resuming; preserved by **Copy link** |
 
 Press **`Alt+P`** (or **`Option+P`** on macOS; matched by physical `KeyP`) or click the bottom-right pill to open the floating switcher drawer.
 
@@ -34,9 +36,11 @@ Press **`Alt+P`** (or **`Option+P`** on macOS; matched by physical `KeyP`) or cl
 - **Queue msg**: appends a queued message to `resident.queuedMessages` for testing Steer and Cancel.
 - **Quota rotate**: triggers a recent `RotationNotice` and appends an entry to the shared limit log.
 - **Next write error**: arms a one-shot error (`403 limited_device`, `412 stale`, `503 machine_offline`, `500 internal_error`) on the next `POST`/`PUT`/`PATCH`/`DELETE` request.
-- **Connection**: toggles `Online` / `Offline` (modeled on `web/src/lib/transport/offline.ts`: `fromCopy: true`, `canSend: false`, `sendBlockReason`, and `503 machine_offline` responses with `hint`) / `Reconn` (holds the mux socket disconnected for a configurable duration — default `3s` — so the reconnecting banner is visibly rendered before resuming).
+- **Connection**: toggles `Online` / `Offline` (modeled on `web/src/lib/transport/offline.ts`: `fromCopy: true`, `canSend: false`, localized `i18next` `sendBlockReason` / `noCopy` copy, `503 machine_offline` responses with localized `hint`, and `canManage` aligned to `isAdmin` semantics) / `Reconn` (holds the mux socket disconnected for `reconnectHoldMs` — default `3s`, configurable via `?reconnectHoldMs=...` — so the reconnecting banner is visibly rendered before resuming).
 - **Viewport**: toggles `Full` / `1440` / `390` framed preview in place without reloading, emulating width-based CSS `@media` breakpoints and `window.matchMedia` queries while keeping live state intact. Note: floating popovers/dialogs can overflow the framed `390px` emulation box; for mobile screenshots, use a real `390×844` browser/Playwright viewport instead of the framed emulation.
 - **Desktop update state** (on desktop scenarios): switches `window.__droppenDesktop` between `ready`, `downloading`, `idle`, `translocated`, `package`, and `problem-signature`.
+- **Cloud controls** (on cloud scenarios): toggles **Hub link** (`Online` / `Offline`), switches between **My devices** (`/devices`) and **Account** (`/account`), and selects injected pairing errors (`429 too_many_pairings`, `403 pairing_window_closed`, `404 expired` on message routes, `429 pairing_full` on `POST /v1/pairings/{id}/messages`, `429 rate`, network offline, `503 unavailable`) on pairing scenarios. Note on `429 pairing_full`: matching the real hub, `pairing_full` only triggers on `POST /v1/pairings/{id}/messages` once a peer device joins the exchange, so selecting `full` on the solo pairing screen without a peer keeps the screen waiting (use `too_many_pairings`, `pairing_window_closed`, `expired`, `rate`, `offline`, or `unavailable` to trigger an immediate solo-screen error). Note on opening hosts: because cloud preview deliberately omits real Noise XX handshakes and remote relay dials, clicking **open →** on an online host renders its pre-seeded cached copy while the top-bar channel indicator periodically retries connecting through relays/hub before falling back to the copy; use the local scenarios above for interactive live session and terminal editing.
+- **Mock diagnostics & fail-closed network guard**: preview wraps `fetch`, `WebSocket`, `EventSource`, `XMLHttpRequest`, and `navigator.sendBeacon` fail-closed against external origins. Any unregistered REST route (`404 mock_not_found`, distinct from intentional `404` responses returned by registered handlers), unsupported mock socket (e.g. `/api/agg/ws`), unrecognized mux client frame, or blocked external request calls `console.error`, exposes `data-preview-diagnostics` on `<html>`, renders an always-visible alert badge even when `chrome=0`, surfaces in the `PreviewBar` diagnostics drawer, and causes `pnpm preview:shots` to exit non-zero naming the diagnostic.
 - **Reset state / Copy link**: restores fresh scenario state or copies a shareable deep link.
 
 ## Built-in Scenarios
@@ -64,22 +68,34 @@ Press **`Alt+P`** (or **`Option+P`** on macOS; matched by physical `KeyP`) or cl
 | `empty-fresh` | Alerts & States | `/sessions` | First-run workspace with zero sessions, folders, chats, terminals, plugins, or scheduled tasks |
 | `error-offline` | Alerts & States | `/sessions/claude/sess-offline-copy` | Offline read-only copy state where write requests fail with `503 machine_offline` |
 | `error-boundary` | Alerts & States | `/sessions` | Triggers `AppErrorBoundary` crash recovery UI while keeping `<PreviewBar />` alive outside the boundary |
+| `cloud-devices` | Cloud & Devices | `/devices` | Multi-device `/devices` list (`Studio Mac` & `Linux Workstation` online, `Office Mini` offline) with `hostname`, `os`, `agentVersion`, relays, and unread counts |
+| `cloud-empty-devices` | Cloud & Devices | `/devices` | Cloud account with zero enrolled AI hosts and onboarding guidance |
+| `cloud-outdated` | Cloud & Devices | `/devices` | Pre-v3 account (`chain_v3.in_use: false`, `mode: "write"`, `writable: false`) blocked on outdated `0.1.94` host (`reads_v3: false`, `relays: false`) showing the chain v2 upgrade notice and update prompt beside current `Studio Mac` |
+| `cloud-security-alerts` | Cloud & Devices | `/devices` | Unverified email, plan downgrade grace, passkey/password sign-in changes, unjoined password device, pending recovery join, peer device changes, key rotation due, and missing user key |
+| `cloud-account` | Cloud & Devices | `/account` | Cloud account settings: email, password, passkeys, recovery words, plan/billing, and recent sign-in changes |
+| `cloud-pairing` | Cloud & Devices | `/devices` | Unjoined browser device pairing screen: live QR offer, 8-digit pairing code tab, and recovery tab |
+| `cloud-pairing-failed` | Cloud & Devices | `/devices` | Code pairing screen hitting `429 too_many_pairings` error with restart & QR fallback actions |
+| `cloud-hub-offline` | Cloud & Devices | `/sessions/claude/sess-cloud-rate-limit` | Hub unreachable after hydration: `CloudBar` reconnecting indicator, `OfflineNotice`, and read-only cached transcript |
 
 ## PR Screenshot Recipe
 
-Use `?chrome=0` so the floating preview bar is omitted, and capture desktop (`1440×1000`) and mobile (`390×844`) using real browser/Playwright viewports (do not rely on the framed `390` emulation for mobile screenshots) in both `light` and `dark` themes:
+Use `pnpm preview:shots` (run in CI or an isolated Playwright environment — outputs PNGs outside the repo tree and rejects `--out` paths inside the repo). It serves `web/dist-preview` under strict preview CSP and captures real `1440×1000` desktop and `390×844` mobile viewports (never framed CSS emulation) in both `light` and `dark` themes with `?chrome=0`:
 
 ```sh
-# 1. Start the preview server
-pnpm dev:preview
+# Full-scenario mounted-app smoke test after changing mocks or adding routes:
+pnpm preview:shots --viewport desktop --theme light
 
-# 2. Target URLs (pass ?chrome=0 for clean captures)
-# Desktop 1440x1000 & Mobile 390x844, light and dark:
-#   http://127.0.0.1:5181/?scenario=session-tools&theme=light&lang=en&chrome=0
-#   http://127.0.0.1:5181/?scenario=session-tools&theme=dark&lang=en&chrome=0
-#   http://127.0.0.1:5181/?scenario=accounts-quota-alerts&theme=light&lang=en&chrome=0
-#   http://127.0.0.1:5181/?scenario=accounts-quota-alerts&theme=dark&lang=en&chrome=0
+# Capture the default 2×2 matrix (desktop/mobile × light/dark) for specific scenarios:
+pnpm preview:shots --scenario session-tools,accounts-quota-alerts --out /tmp/pr-shots
+
+# Capture all cloud scenarios:
+pnpm preview:shots --group cloud --out /tmp/cloud-shots
+
+# Single theme or viewport, reusing an existing build:
+pnpm preview:shots --scenario cloud-devices --theme dark --viewport mobile --skip-build --out /tmp/single-shot
 ```
+
+For manual inspection during development, start `pnpm dev:preview` and open URLs such as `http://127.0.0.1:5181/?scenario=cloud-devices&theme=light&lang=en&chrome=0`.
 
 For UI PRs, capture identical scenario/route/theme/viewport pairs before and after your change, push the PNGs to a dedicated `assets/<topic>` branch, and embed SHA-pinned raw GitHub URLs in the PR's **Before / after** section (see [`docs/ui-spec.md`](../../docs/ui-spec.md) §6–§7 and `.claude/skills/ui-consistency/SKILL.md`).
 
@@ -89,8 +105,10 @@ For UI PRs, capture identical scenario/route/theme/viewport pairs before and aft
 - **Shared with production**: `react()`, `tailwindcss()`, `phosphorTrim()` (audits disallowed Phosphor icon weights and trims unused outlines), and `katexWoff2Only()` (drops unused `.woff`/`.ttf` KaTeX fonts).
 - **Intentionally omitted in preview**: `guardBootChunks`, `localBoot`, `viewPrefetch`, `precacheBootSet` (preview never registers or fills `sw.js`), `pluginShared` / `pluginFrame` (external runtime plugin import maps only run in production builds), `thirdPartyNotices`, `cloudBuild`, and `devTools`. Always run `pnpm --filter @droppen/web build` to verify production chunk budgets, boot-set guards, and service-worker integrity.
 
-### Mock transport & WebSocket / SSE protocol (`web/fixtures/mock-transport.ts`)
-- All REST routes run in memory via `createTypedRouter<paths>()` (any unintercepted `/api/*` HTTP request reaching Vite dev returns `404` JSON instead of HTML; unknown WebSocket URLs throw loudly until cloud gateway sockets are added in PR 3).
+### Mock transport, cloud hub mock & WebSocket / SSE protocol (`web/fixtures/`)
+- All local REST routes run in memory via `createTypedRouter<paths>()` (`@/api/schema`), and all cloud Hub REST routes run in memory via `createTypedRouter<hubPaths>()` (`@/api/hub-schema`); any unintercepted `/api/*` request reaching Vite dev returns `404` JSON, and the preview fetch guard fails closed (`503 preview_network_blocked`) on any external/production origin.
+- Cloud scenarios use a lightweight in-memory Hub mock (`web/fixtures/mock-hub.ts`) plus pre-seeded `MachineMirror` copies (`web/fixtures/mock-cloud.ts`): real `CloudAccount`, `HubLink`, `RelayPool`, and `HubShell` run end-to-end without real Noise XX tunnels, CPace handshakes, or remote relays.
+- **Unknown socket / frame handling**: `MockTransport.openSocket()` returns a non-throwing `UnsupportedMockSocket` (closes asynchronously with code `4404`) and `MockMuxSocket.send()` ignores unrecognized client frames while recording structured diagnostics displayed in `PreviewBar`, preventing white-screen crashes on unexpected endpoints or frames.
 - `POST /api/api-chats/{id}/message` (not in OpenAPI `schema.d.ts`) is handled explicitly in `transport.fetch` using typed `ApiChatStreamEvent` SSE frames matching `api-chat-view.tsx`.
 - `MockMuxSocket` negotiates `hello` with `compress: null` (raw deflate binary frames are not exercised in preview), does not enforce the server's `MAX_SUBSCRIPTIONS` (`limit`) fallback, and emits `draft` frames with monotonic `turn` and `v` counters matching `stream-draft.ts`.
 - Real consumer compatibility (`FeedHub` + `SessionFeedPool`, asserting zero `resync` fallbacks across live deltas, triggers, progress frames, and `fromCopy`) is verified by the contract tests in `web/test/preview-mock-transport.test.ts`.

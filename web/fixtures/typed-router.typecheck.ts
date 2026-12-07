@@ -3,12 +3,14 @@
  * WebSocket frame unions. Included by `web/tsconfig.json`, so every
  * `@ts-expect-error` below MUST remain a type error during `pnpm typecheck`.
  */
+import type { paths as hubPaths } from "@/api/hub-schema";
 import type { paths } from "@/api/schema";
 import type { GlobalFeedServerFrame } from "@/app/global-feed";
 import type { SessionFeedServerFrame } from "@/features/sessions/session-feed-state";
 import { createTypedRouter } from "./typed-router";
 
 const router = createTypedRouter<paths>();
+const hubRouter = createTypedRouter<hubPaths>();
 
 // 1. Unknown route path must fail typecheck.
 // @ts-expect-error — route does not exist in OpenAPI paths
@@ -66,3 +68,35 @@ export const badGlobalFrame: GlobalFeedServerFrame = { type: "sessions:snapshot"
 
 // @ts-expect-error — `delta` frame requires `sig`, `fromIndex`, `items`, `endIndex`, `totalItems`, `prefixFp`
 export const badSessionFrame: SessionFeedServerFrame = { type: "delta", items: [] };
+
+// 11. Hub OpenAPI router must reject unknown paths, wrong methods, bad params, and missing fields.
+// @ts-expect-error — route does not exist in Hub OpenAPI paths
+hubRouter.on("get", "/v1/not-a-hub-route", () => ({ ok: true }));
+
+// @ts-expect-error — `/v1/me` only allows GET
+hubRouter.on("post", "/v1/me", () => ({ account: "a-preview" }));
+
+// @ts-expect-error — `Me` response requires devices, machines, email, chain_v3, credentials, etc.
+hubRouter.on("get", "/v1/me", () => ({ account: "a-preview" }));
+
+hubRouter.on("patch", "/v1/passkeys/{id}", ({ params, body }) => {
+  // @ts-expect-error — path param is `id`, not `passkeyId`
+  const badParam: string = params.passkeyId;
+  // @ts-expect-error — Rename body has `label`, not `name`
+  const badBody: string = body.name;
+  void badParam;
+  void badBody;
+  return {
+    id: params.id,
+    label: body.label,
+    provider: "Passkey",
+    credential_id: "a",
+    cred_hash: "00",
+    backup_eligible: true,
+    backup_state: true,
+    prf: "yes",
+    created_ms: 1,
+    transports: [],
+    unlock: "off",
+  };
+});

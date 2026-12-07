@@ -4,7 +4,14 @@
  * paginated history with search jump, and error / opening / offline-copy states.
  */
 import type { components } from "@/api/schema";
-import { createClock, SYNTHETIC_HOST, SYNTHETIC_PROJECTS, type Clock } from "./common";
+import {
+  type Clock,
+  createClock,
+  OFFLINE_COPY_SEND_BLOCK_REASON,
+  OFFLINE_NO_COPY_SEND_BLOCK_REASON,
+  SYNTHETIC_HOST,
+  SYNTHETIC_PROJECTS,
+} from "./common";
 import {
   createCoreSessions,
   createResident,
@@ -1016,7 +1023,7 @@ export function createErrorSessions(clock: Clock = createClock()): SessionRecord
     {
       fromCopy: true,
       canSend: false,
-      sendBlockReason: "the device is offline — this is a read-only copy",
+      sendBlockReason: OFFLINE_COPY_SEND_BLOCK_REASON,
     },
   );
 
@@ -1053,7 +1060,7 @@ export function createErrorSessions(clock: Clock = createClock()): SessionRecord
   const noCopyRecord = createSessionRecord(noCopySummary, [], {
     fromCopy: true,
     canSend: false,
-    sendBlockReason: "No offline copy saved on this device yet.",
+    sendBlockReason: OFFLINE_NO_COPY_SEND_BLOCK_REASON,
   });
 
   return [cliErrorRecord, offlineRecord, openingRecord, noCopyRecord];

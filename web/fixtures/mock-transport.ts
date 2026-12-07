@@ -2,6 +2,7 @@
  * In-memory `Transport`, `MachineDriver`, and strongly typed `/api/events?v=2`
  * mux socket backed by OpenAPI-verified REST handlers.
  */
+import i18next from "i18next";
 import type { components, paths } from "@/api/schema";
 import type {
   GlobalFeedClientFrame,
@@ -22,7 +23,15 @@ import { createStore, shallowEqual } from "@/lib/machines/store";
 import { machineOffline, offlineState, restingRow } from "@/lib/transport/offline";
 import type { CloudMode, SwitchingTransport } from "@/lib/transport/switching";
 import type { SocketLike, Transport } from "@/lib/transport/types";
-import { createClock, SYNTHETIC_HOST, SYNTHETIC_PROJECTS, type Clock } from "./datasets/common";
+import {
+  type Clock,
+  createClock,
+  OFFLINE_COPY_SEND_BLOCK_REASON,
+  OFFLINE_NO_COPY_SEND_BLOCK_REASON,
+  OFFLINE_UNAVAILABLE_HINT,
+  SYNTHETIC_HOST,
+  SYNTHETIC_PROJECTS,
+} from "./datasets/common";
 import {
   createCoreSessions,
   createResident,
@@ -81,16 +90,37 @@ const CLOSED = 3;
 const PAGE_SIZE = 200;
 const MIN_LIMIT = 20;
 
-export const OFFLINE_COPY_SEND_BLOCK_REASON = "the device is offline — this is a read-only copy";
-export const OFFLINE_UNAVAILABLE_HINT = "the device is offline — this needs it to be online";
+export {
+  OFFLINE_COPY_SEND_BLOCK_REASON,
+  OFFLINE_NO_COPY_SEND_BLOCK_REASON,
+  OFFLINE_UNAVAILABLE_HINT,
+};
 export const MAX_USAGE_STATS_DAYS = 365;
 export const DEFAULT_RECONNECT_HOLD_MS = 3_000;
+
+function translateOfflineKey(key: string): string {
+  return i18next.isInitialized ? i18next.t(key) : key;
+}
 
 export type MockConnectionMode = "online" | "offline-copy" | "reconnecting";
 
 export type MockTransport = Transport & Pick<SwitchingTransport, "current" | "onMode">;
 
 export type WriteErrorPreset = "403-limited" | "412-stale" | "503-offline" | "500-internal";
+
+export type MockDiagnosticKind =
+  | "unsupported-socket"
+  | "unknown-frame"
+  | "unhandled-route"
+  | "blocked-network";
+
+export interface MockDiagnostic {
+  readonly id: number;
+  readonly kind: MockDiagnosticKind;
+  readonly detail: string;
+  readonly message: string;
+  readonly at: string;
+}
 
 /** SSE wire frame emitted by `POST /api/api-chats/{id}/message` (`api-chat-view.tsx`). */
 export interface ApiChatStreamEvent {
@@ -255,7 +285,7 @@ function stateFieldsForFrame(
   fromCopy: boolean,
 ): SessionStateFields & { fromCopy?: true } {
   if (!fromCopy) return stateFieldsOf(record);
-  const reason = record.sendBlockReason ?? OFFLINE_COPY_SEND_BLOCK_REASON;
+  const reason = translateOfflineKey(record.sendBlockReason ?? OFFLINE_COPY_SEND_BLOCK_REASON);
   return offlineState(restingRow(record.summary), reason);
 }
 
@@ -349,6 +379,7 @@ export class MockMuxSocket implements SocketLike {
     private readonly state: MockServerState,
     private readonly onClosed: (socket: MockMuxSocket) => void,
     private holdOpen = false,
+    private readonly onUnknownFrame?: (raw: string) => void,
   ) {
     if (!this.holdOpen) {
       queueMicrotask(() => this.open());
@@ -479,7 +510,10 @@ export class MockMuxSocket implements SocketLike {
     }
     if (this.readyState !== OPEN) return;
     const frame = parseClientFrame(data);
-    if (!frame) return;
+    if (!frame) {
+      this.onUnknownFrame?.(data);
+      return;
+    }
     switch (frame.type) {
       case "ping":
         queueMicrotask(() => this.emit({ type: "pong" }));
@@ -724,6 +758,38 @@ export class MockTerminalSocket implements SocketLike {
   }
 }
 
+/**
+ * Non-crashing socket returned when a view opens a WebSocket URL that the
+ * preview transport does not yet mock. Matches `Transport.openSocket`'s
+ * contract by closing asynchronously with code `4404` while surfacing a
+ * structured diagnostic in `PreviewBar` instead of white-screening the page.
+ */
+class UnsupportedMockSocket implements SocketLike {
+  readyState = CONNECTING;
+  binaryType = "blob";
+  onopen: ((event: unknown) => void) | null = null;
+  onmessage: ((event: { data: unknown }) => void) | null = null;
+  onclose: ((event: unknown) => void) | null = null;
+
+  constructor(private readonly reason: string) {
+    queueMicrotask(() => {
+      if (this.readyState === CLOSED) return;
+      this.readyState = CLOSED;
+      this.onclose?.({ code: 4404, reason: this.reason, wasClean: false });
+    });
+  }
+
+  send(_data: string): void {
+    // Socket never opens; ignore late frames.
+  }
+
+  close(): void {
+    if (this.readyState === CLOSED) return;
+    this.readyState = CLOSED;
+    queueMicrotask(() => this.onclose?.({ code: 1000, reason: "closed", wasClean: true }));
+  }
+}
+
 export interface MockServerOptions {
   /** Machine key used for the generated `MachineDriver` (defaults to `"local"`). */
   machineKey?: MachineKey;
@@ -737,6 +803,13 @@ export interface MockServerOptions {
    * disconnected until manually switched back).
    */
   reconnectHoldMs?: number;
+  /**
+   * Whether this viewer carries account management rights, matching
+   * `HubShell`'s `account.isAdmin !== false` and local `registry.ts`
+   * (`canManage: true`). Defaults to `state.cloudStatus.canManage` (`true`)
+   * and stays independent of online/offline state.
+   */
+  canManage?: boolean;
 }
 
 export interface MockServerHandle {
@@ -759,6 +832,9 @@ export interface MockServerHandle {
   getConnectionMode(): MockConnectionMode;
   injectNextWriteError(preset: WriteErrorPreset | null, onConsumed?: () => void): void;
   setErrorInterceptor(interceptor: RequestInterceptor | null): void;
+  diagnostics(): readonly MockDiagnostic[];
+  onDiagnostics(listener: (items: readonly MockDiagnostic[]) => void): () => void;
+  clearDiagnostics(): void;
   dispose(): void;
 }
 
@@ -766,7 +842,6 @@ export function createMockServer(
   state: MockServerState = createDefaultMockState(),
   options: MockServerOptions = {},
 ): MockServerHandle {
-  const router = createTypedRouter<paths>();
   const sockets = new Set<MockMuxSocket>();
   const termSockets = new Set<MockTerminalSocket>();
   const timers = new Set<ReturnType<typeof setTimeout>>();
@@ -774,8 +849,44 @@ export function createMockServer(
   const reconnectHoldMs = options.reconnectHoldMs ?? DEFAULT_RECONNECT_HOLD_MS;
   let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   let reconnectHoldActive = state.connectionMode === "reconnecting";
+  const diagnosticItems: MockDiagnostic[] = [];
+  const diagnosticListeners = new Set<(items: readonly MockDiagnostic[]) => void>();
+  let nextDiagnosticId = 1;
   let seq = 1;
   let disposed = false;
+
+  const MAX_DIAGNOSTICS = 12;
+
+  const emitDiagnostics = () => {
+    const snapshot = [...diagnosticItems];
+    for (const fn of [...diagnosticListeners]) fn(snapshot);
+  };
+
+  const recordDiagnostic = (kind: MockDiagnosticKind, detail: string, message: string) => {
+    console.error(`[droppen-preview][diagnostic:${kind}] ${message}`);
+    diagnosticItems.push({
+      id: nextDiagnosticId++,
+      kind,
+      detail,
+      message,
+      at: new Date().toISOString(),
+    });
+    if (diagnosticItems.length > MAX_DIAGNOSTICS) {
+      diagnosticItems.splice(0, diagnosticItems.length - MAX_DIAGNOSTICS);
+    }
+    emitDiagnostics();
+  };
+
+  const router = createTypedRouter<paths>({
+    onNotFound: ({ method, pathname }) => {
+      const detail = `${method} ${pathname}`;
+      recordDiagnostic(
+        "unhandled-route",
+        detail,
+        `MockTransport has no mock route registered for ${detail} (returned 404 mock_not_found)`,
+      );
+    },
+  });
 
   const schedule = (fn: () => void, ms: number) => {
     const timer = setTimeout(() => {
@@ -1073,7 +1184,10 @@ export function createMockServer(
     const record = resolveSession(params.source, params.id);
     if (!record) return reply(404, { error: "session_not_found" });
     if (!record.canSend) {
-      return reply(409, { error: record.sendBlockReason ?? "cannot_send" });
+      const reason = record.fromCopy
+        ? translateOfflineKey(record.sendBlockReason ?? OFFLINE_COPY_SEND_BLOCK_REASON)
+        : (record.sendBlockReason ?? "cannot_send");
+      return reply(409, { error: reason });
     }
     const nowIso = new Date().toISOString();
     const fromIndex = record.items.length;
@@ -2236,6 +2350,7 @@ export function createMockServer(
 
   const machineKey = options.machineKey ?? "local";
   const machineName = options.machineName ?? state.settings.hostname;
+  const canManage = options.canManage ?? state.cloudStatus.canManage;
 
   const buildMachineInfo = (mode: MockConnectionMode): MachineInfo => {
     if (mode === "offline-copy") {
@@ -2245,7 +2360,7 @@ export function createMockServer(
         state: "offline",
         since: Date.now() - 120_000,
         copyAsOf: Date.now() - 180_000,
-        canManage: false,
+        canManage,
         live: "copy",
       };
     }
@@ -2255,7 +2370,7 @@ export function createMockServer(
         name: machineName,
         state: "online",
         since: Date.now(),
-        canManage: true,
+        canManage,
         live: "connecting",
       };
     }
@@ -2264,7 +2379,7 @@ export function createMockServer(
       name: machineName,
       state: "online",
       since: 0,
-      canManage: true,
+      canManage,
       live: "live",
     };
   };
@@ -2287,7 +2402,7 @@ export function createMockServer(
 
   const presetErrorResponse = (preset: WriteErrorPreset): Response => {
     if (preset === "503-offline") {
-      return machineOffline(OFFLINE_UNAVAILABLE_HINT);
+      return machineOffline(translateOfflineKey(OFFLINE_UNAVAILABLE_HINT));
     }
     const map: Record<Exclude<WriteErrorPreset, "503-offline">, { status: number; error: string; message: string }> = {
       "403-limited": {
@@ -2333,7 +2448,7 @@ export function createMockServer(
       isWriteMethod(request.method.toUpperCase()) &&
       !url.pathname.endsWith("/seen")
     ) {
-      return machineOffline(OFFLINE_UNAVAILABLE_HINT);
+      return machineOffline(translateOfflineKey(OFFLINE_UNAVAILABLE_HINT));
     }
     return null;
   };
@@ -2690,7 +2805,19 @@ export function createMockServer(
     openSocket: (url) => {
       const pathname = new URL(url, "http://preview.invalid").pathname;
       if (pathname === "/api/events") {
-        const ws = new MockMuxSocket(state, (closed) => sockets.delete(closed), reconnectHoldActive);
+        const ws = new MockMuxSocket(
+          state,
+          (closed) => sockets.delete(closed),
+          reconnectHoldActive,
+          (raw) => {
+            const snippet = raw.length > 80 ? `${raw.slice(0, 77)}...` : raw;
+            recordDiagnostic(
+              "unknown-frame",
+              snippet,
+              `MockMuxSocket ignored unrecognized client frame: ${snippet}`,
+            );
+          },
+        );
         sockets.add(ws);
         if (state.versionDriftTo && state.connectionMode === "online") {
           const driftVersion = state.versionDriftTo;
@@ -2714,13 +2841,26 @@ export function createMockServer(
         termSockets.add(term);
         return term;
       }
-      throw new Error(`MockTransport: unsupported socket URL "${url}"`);
+      const message = `MockTransport does not mock socket "${pathname}" (closed with 4404)`;
+      recordDiagnostic("unsupported-socket", pathname, message);
+      return new UnsupportedMockSocket(message);
     },
   };
+
+  const handleLanguageChanged = (): void => {
+    if (disposed) return;
+    for (const record of state.sessions.values()) {
+      if (state.connectionMode === "offline-copy" || record.fromCopy === true) {
+        pushSessionState(record.summary.source, record.summary.id);
+      }
+    }
+  };
+  i18next.on("languageChanged", handleLanguageChanged);
 
   const dispose = () => {
     if (disposed) return;
     disposed = true;
+    i18next.off("languageChanged", handleLanguageChanged);
     clearReconnectTimer();
     modeListeners.clear();
     for (const timer of timers) clearTimeout(timer);
@@ -2760,6 +2900,17 @@ export function createMockServer(
     },
     setErrorInterceptor: (fn) => {
       customInterceptor = fn;
+    },
+    diagnostics: () => [...diagnosticItems],
+    onDiagnostics: (listener) => {
+      diagnosticListeners.add(listener);
+      return () => {
+        diagnosticListeners.delete(listener);
+      };
+    },
+    clearDiagnostics: () => {
+      diagnosticItems.length = 0;
+      emitDiagnostics();
     },
     dispose,
   };

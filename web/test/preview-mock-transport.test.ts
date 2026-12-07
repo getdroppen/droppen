@@ -1,15 +1,18 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import i18next from "i18next";
 import { ApiError, errorText } from "../src/api/errors.js";
 import { FeedHub } from "../src/app/feed-hub.js";
 import { createSessionFeedPool } from "../src/features/sessions/session-feed-pool.js";
 import { isTerminalGoneFrame } from "../src/features/terminals/reconnect.js";
+import { zhCN } from "../src/i18n/zh-CN.js";
 import { createClock, FIXED_NOW_MS } from "../fixtures/datasets/common.js";
 import {
   createDefaultMockState,
   createMockServer,
   MAX_USAGE_STATS_DAYS,
   OFFLINE_COPY_SEND_BLOCK_REASON,
+  OFFLINE_NO_COPY_SEND_BLOCK_REASON,
   OFFLINE_UNAVAILABLE_HINT,
 } from "../fixtures/mock-transport.js";
 import { getScenario } from "../fixtures/scenarios/index.js";
@@ -26,7 +29,7 @@ async function waitUntil(cond: () => boolean, label: string, timeoutMs = 5_000):
   }
 }
 
-test("MockTransport serves OpenAPI routes, typed attachments, and rejects unknown sockets", async () => {
+test("MockTransport serves OpenAPI routes, typed attachments, and records non-crashing diagnostics for unknown sockets and frames", async () => {
   const clock = createClock(FIXED_NOW_MS);
   const mock = createMockServer(createDefaultMockState(clock), { replyDelayMs: 0 });
   try {
@@ -174,12 +177,73 @@ test("MockTransport serves OpenAPI routes, typed attachments, and rejects unknow
     assert.equal(downloadRes.headers.get("content-disposition"), "inline");
     assert.equal(await downloadRes.text(), "synthetic image bytes");
 
-    // 9. Unknown socket URLs fail loudly instead of silently returning MockMuxSocket
-    assert.throws(() => mock.transport.openSocket("/api/agg/ws"), /unsupported socket URL/);
-    assert.throws(
-      () => mock.transport.openSocket("/api/sessions/claude/sess-checkout-retry/ws"),
-      /unsupported socket URL/,
-    );
+    // 9. Unknown socket URLs and unrecognized mux frames record diagnostics and emit console.error (M4)
+    const observedCounts: number[] = [];
+    const unsubDiag = mock.onDiagnostics((items) => observedCounts.push(items.length));
+    const loggedErrors: string[] = [];
+    const origConsoleError = console.error;
+    console.error = (...args: unknown[]) => {
+      loggedErrors.push(args.map(String).join(" "));
+    };
+
+    try {
+      let aggCloseCode: number | undefined;
+      const aggWs = mock.transport.openSocket("/api/agg/ws");
+      aggWs.onclose = (ev) => {
+        aggCloseCode = ev.code;
+      };
+      let legacyClosed = false;
+      const legacyWs = mock.transport.openSocket("/api/sessions/claude/sess-checkout-retry/ws");
+      legacyWs.onclose = () => {
+        legacyClosed = true;
+      };
+      ws.send(JSON.stringify({ type: "unsupported_future_op", value: 1 }));
+      ws.send("{not valid json");
+      await flushMicrotasks();
+
+      assert.equal(aggCloseCode, 4404, "unsupported socket must close asynchronously with 4404");
+      assert.equal(legacyClosed, true, "unsupported legacy session socket must close asynchronously");
+      const diags = mock.diagnostics();
+      assert.equal(diags.length, 4);
+      assert.equal(diags[0]?.kind, "unsupported-socket");
+      assert.equal(diags[0]?.detail, "/api/agg/ws");
+      assert.equal(diags[1]?.kind, "unsupported-socket");
+      assert.equal(diags[2]?.kind, "unknown-frame");
+      assert.equal(diags[3]?.kind, "unknown-frame");
+      assert.deepEqual(observedCounts, [1, 2, 3, 4]);
+      assert.equal(loggedErrors.length, 4, "every diagnostic must call console.error");
+      assert.ok(loggedErrors[0]?.includes("/api/agg/ws"));
+
+      // L-r3-1: unregistered REST route records an `unhandled-route` diagnostic & logs console.error,
+      // while a deliberate 404 from a registered route does NOT record any diagnostic.
+      mock.clearDiagnostics();
+      loggedErrors.length = 0;
+
+      const intentional404 = await mock.transport.fetch(
+        new Request("http://preview.invalid/api/sessions/claude/does-not-exist"),
+      );
+      assert.equal(intentional404.status, 404);
+      assert.equal(mock.diagnostics().length, 0, "deliberate 404 on a registered route must not record a diagnostic");
+      assert.equal(loggedErrors.length, 0, "deliberate 404 must not call console.error");
+
+      const unmockedRes = await mock.transport.fetch(
+        new Request("http://preview.invalid/api/unmocked-preview-gap"),
+      );
+      assert.equal(unmockedRes.status, 404);
+      const unmockedBody = (await unmockedRes.json()) as { error: string };
+      assert.equal(unmockedBody.error, "mock_not_found");
+      assert.equal(mock.diagnostics().length, 1, "unregistered REST route must record 1 diagnostic");
+      assert.equal(mock.diagnostics()[0]?.kind, "unhandled-route");
+      assert.equal(mock.diagnostics()[0]?.detail, "GET /api/unmocked-preview-gap");
+      assert.equal(loggedErrors.length, 1, "unregistered REST route must emit console.error");
+      assert.ok(loggedErrors[0]?.includes("GET /api/unmocked-preview-gap"));
+    } finally {
+      console.error = origConsoleError;
+    }
+
+    mock.clearDiagnostics();
+    assert.equal(mock.diagnostics().length, 0);
+    unsubDiag();
 
     ws.close();
   } finally {
@@ -856,11 +920,23 @@ test("contract: offline-copy models offline.ts without readOnly, delivers sendBl
     mock.dispose();
   });
 
-  // MachineInfo must never set `readOnly: true` (that flag means local gateway viewing another device)
+  // MachineInfo must never set `readOnly: true` (that flag means local gateway viewing another device),
+  // and `canManage` follows real `isAdmin` semantics rather than flipping to `false` when offline.
   assert.equal(mock.driver.info.get().readOnly, undefined);
+  assert.equal(mock.driver.info.get().canManage, true);
   assert.equal(mock.driver.info.get().state, "offline");
   assert.equal(mock.driver.info.get().live, "copy");
   assert.equal(mock.transport.current, "offline");
+
+  // Limited/non-admin viewer keeps `canManage: false` across online and offline modes.
+  const limitedMock = createMockServer(getScenario("error-offline").createState(clock), {
+    replyDelayMs: 0,
+    canManage: false,
+  });
+  t.after(() => limitedMock.dispose());
+  assert.equal(limitedMock.driver.info.get().canManage, false);
+  limitedMock.setConnectionMode("online");
+  assert.equal(limitedMock.driver.info.get().canManage, false);
 
   hub.start({
     onFrame: () => undefined,
@@ -929,6 +1005,20 @@ test("contract: offline-copy models offline.ts without readOnly, delivers sendBl
   assert.equal(body.hint, OFFLINE_UNAVAILABLE_HINT);
   assert.equal(errorText(new ApiError(body)), OFFLINE_UNAVAILABLE_HINT);
 
+  // sess-no-copy carries the exact real `noCopy` offline string
+  const noCopyRes = await mock.transport.fetch(
+    new Request("http://preview.invalid/api/sessions/codex/sess-no-copy"),
+  );
+  assert.equal(noCopyRes.status, 200);
+  const noCopyBody = (await noCopyRes.json()) as {
+    fromCopy?: boolean;
+    canSend: boolean;
+    sendBlockReason: string | null;
+  };
+  assert.equal(noCopyBody.fromCopy, true);
+  assert.equal(noCopyBody.canSend, false);
+  assert.equal(noCopyBody.sendBlockReason, OFFLINE_NO_COPY_SEND_BLOCK_REASON);
+
   // Zero resyncs across offline snapshot + live online/offline state frames
   assert.deepEqual(
     sentClientFrames.filter((f) => f.type === "resync"),
@@ -936,6 +1026,98 @@ test("contract: offline-copy models offline.ts without readOnly, delivers sendBl
     "offline-copy snapshot and state frames must never trigger resync",
   );
   assert.equal(sawResync, false, "SessionFeedPool must never enter isResyncing during offline transitions");
+});
+
+test("contract: offline sendBlockReason, noCopy, and 503 hint follow i18next language changes live", async (t) => {
+  if (!i18next.isInitialized) {
+    await i18next.init({
+      resources: {},
+      lng: "en",
+      fallbackLng: false,
+      keySeparator: false,
+      nsSeparator: false,
+      interpolation: { escapeValue: false },
+    });
+  }
+  const prevLang = i18next.language;
+  i18next.addResourceBundle("zh-CN", "translation", zhCN, true, true);
+
+  const clock = createClock(FIXED_NOW_MS);
+  const mock = createMockServer(getScenario("error-offline").createState(clock), { replyDelayMs: 0 });
+  const hub = new FeedHub({
+    socketUrl: (path) => mock.transport.socketUrl(path),
+    openSocket: (url) => mock.transport.openSocket(url),
+    noteFailure: () => undefined,
+    inflate: null,
+    compress: () => false,
+    random: () => 0,
+  });
+  const pool = createSessionFeedPool(
+    {
+      openFeed: (target) => hub.open(target),
+      socketUrl: async () => {
+        throw new Error("should stay multiplexed on FeedHub");
+      },
+      openSocket: () => {
+        throw new Error("should stay multiplexed on FeedHub");
+      },
+      noteFailure: () => undefined,
+      fetchHistory: async () => ({ status: 500 }),
+      fetchState: async () => null,
+    },
+    { cached: 8, idleSockets: 2, idleMs: 60_000 },
+  );
+
+  const cleanups: Array<() => void> = [];
+  t.after(async () => {
+    for (const fn of cleanups) fn();
+    for (const feed of pool.held()) feed.stop();
+    hub.shutdown();
+    mock.dispose();
+    await i18next.changeLanguage(prevLang || "en");
+  });
+
+  await i18next.changeLanguage("en");
+  hub.start({ onFrame: () => undefined, onOpen: () => undefined, onClose: () => undefined });
+  const offlineFeed = pool.feed("claude", "sess-offline-copy");
+  const noCopyFeed = pool.feed("codex", "sess-no-copy");
+  cleanups.push(pool.acquire(offlineFeed, { current: true }));
+  cleanups.push(pool.acquire(noCopyFeed, { current: false }));
+
+  await waitUntil(
+    () => offlineFeed.getView().data !== null && noCopyFeed.getView().data !== null,
+    "en offline snapshots",
+  );
+  assert.equal(offlineFeed.getView().data?.sendBlockReason, OFFLINE_COPY_SEND_BLOCK_REASON);
+  assert.equal(noCopyFeed.getView().data?.sendBlockReason, OFFLINE_NO_COPY_SEND_BLOCK_REASON);
+
+  // Switch live to zh-CN: frames re-emit localized offline copy & noCopy reasons
+  await i18next.changeLanguage("zh-CN");
+  await waitUntil(
+    () =>
+      offlineFeed.getView().data?.sendBlockReason === zhCN[OFFLINE_COPY_SEND_BLOCK_REASON] &&
+      noCopyFeed.getView().data?.sendBlockReason === zhCN[OFFLINE_NO_COPY_SEND_BLOCK_REASON],
+    "zh-CN live state frames",
+  );
+
+  // REST detail & 503 offline writes also return localized zh-CN text
+  const noCopyRes = await mock.transport.fetch(
+    new Request("http://preview.invalid/api/sessions/codex/sess-no-copy"),
+  );
+  const noCopyJson = (await noCopyRes.json()) as { sendBlockReason: string };
+  assert.equal(noCopyJson.sendBlockReason, zhCN[OFFLINE_NO_COPY_SEND_BLOCK_REASON]);
+
+  const writeRes = await mock.transport.fetch(
+    new Request("http://preview.invalid/api/sessions/claude/sess-offline-copy/message", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ text: "blocked offline zh" }),
+    }),
+  );
+  assert.equal(writeRes.status, 503);
+  const writeBody = (await writeRes.json()) as { error: string; message: string; hint: string };
+  assert.equal(writeBody.hint, zhCN[OFFLINE_UNAVAILABLE_HINT]);
+  assert.equal(errorText(new ApiError(writeBody)), zhCN[OFFLINE_UNAVAILABLE_HINT]);
 });
 
 test("contract: Reconn holds sockets disconnected for reconnectHoldMs so reconnecting state is observable, then resumes with zero resync", async (t) => {
