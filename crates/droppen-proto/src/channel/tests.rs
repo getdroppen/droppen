@@ -573,7 +573,10 @@ fn a_paced_session_stops_at_its_cap_and_its_markers_bring_the_room_back() {
     let mut p = Pair::new();
     let sid = bulk_from_b(&mut p, 1 << 20);
     p.send_all();
-    let sent: usize = p.relay[1].iter().map(|f| if let Frame::Data { payload, .. } = f { payload.len() } else { 0 }).sum();
+    let sent: usize = p.relay[1]
+        .iter()
+        .map(|f| if let Frame::Data { payload, .. } = f { payload.len() } else { 0 })
+        .sum();
     let pace = p.b.pace_stats().unwrap();
     assert!(sent <= crate::pace::FLOOR as usize + 1024, "the floor and its markers: {sent}");
     assert!(sent >= crate::pace::FLOOR as usize - 4096, "{sent}");
@@ -599,7 +602,10 @@ fn a_paced_session_stops_at_its_cap_and_its_markers_bring_the_room_back() {
     while q.deliver(0, Via::Relay) {}
     q.b.mux().send(sid, &vec![7; 1 << 20]).unwrap();
     q.send_all();
-    let sent: usize = q.relay[1].iter().map(|f| if let Frame::Data { payload, .. } = f { payload.len() } else { 0 }).sum();
+    let sent: usize = q.relay[1]
+        .iter()
+        .map(|f| if let Frame::Data { payload, .. } = f { payload.len() } else { 0 })
+        .sum();
     assert!(sent >= 256 * 1024, "the stream's whole window: {sent}");
     assert_eq!(q.b.pace_stats(), None);
 }
@@ -645,7 +651,10 @@ fn after_a_fallback_the_hub_paths_control_goes_ahead_of_the_resends() {
     assert_eq!(p.relay[0].len(), 4);
     p.deliver(0, Via::Relay);
     p.deliver(0, Via::Relay);
-    assert!(p.got[1].is_empty() && !p.b.paths.as_ref().unwrap().out_relay.is_empty(), "a probe's answer queued");
+    assert!(
+        p.got[1].is_empty() && !p.b.paths.as_ref().unwrap().out_relay.is_empty(),
+        "a probe's answer queued"
+    );
     while p.deliver(0, Via::Relay) {}
     assert_eq!(p.got[1], b"abcd", "the resend, then what is new");
 }
