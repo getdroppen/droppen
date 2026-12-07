@@ -163,8 +163,10 @@ async function mountCachedSession(options: {
   copyEnd: number;
   copyPrefixFp: string | null;
   liveTotal: number;
+  searchMatches?: Array<{ index: number; role: "assistant" | "user"; kind: "text"; field: "text"; snippet: string; ranges: number[][] }>;
+  onHistory?: (url: URL) => Promise<Response> | Response;
 }): Promise<MountedHarness> {
-  const { machine, sessionId, copyStart, copyEnd, copyPrefixFp, liveTotal } = options;
+  const { machine, sessionId, copyStart, copyEnd, copyPrefixFp, liveTotal, searchMatches, onHistory } = options;
   const sockets: FakeSocket[] = [];
   const seenCalls: number[] = [];
   const firstUnreadCalls: string[] = [];
@@ -200,8 +202,13 @@ async function mountCachedSession(options: {
         firstUnreadCalls.push(url.search);
         return Response.json({ index: liveTotal - 4, count: 4 });
       }
+      if (url.pathname === `/api/sessions/acp/${sessionId}/search`) {
+        const matches = searchMatches ?? [];
+        return Response.json({ matches, total: matches.length, truncated: false });
+      }
       if (url.pathname === `/api/sessions/acp/${sessionId}/history`) {
         historyCalls.push(url.search);
+        if (onHistory) return await onHistory(url);
         return Response.json({
           sig: `live:${liveTotal}`,
           items: Array.from({ length: 100 }, (_, i) => makeItem(Math.max(0, copyStart - 100) + i)),
@@ -895,4 +902,364 @@ test("cached copy suppresses short-window auto-top-up and near-top scroll loadEa
     scroller.dispatchEvent(new window.Event("scroll"));
   });
   await until("deliberate cached browse loads earlier history", () => h.historyCalls.length === 1, 2000);
+});
+
+test("cached -> reconnecting -> live keeps /seen and top-up suppressed until live, then re-pins and reports /seen once", async (t) => {
+  let trackedScrollTop = 0;
+  let trackedScrollHeight = 650;
+  const origScrollTopDesc = Object.getOwnPropertyDescriptor(window.Element.prototype, "scrollTop")!;
+  const origClientHeightDesc = Object.getOwnPropertyDescriptor(window.Element.prototype, "clientHeight")!;
+  const origScrollHeightDesc = Object.getOwnPropertyDescriptor(window.Element.prototype, "scrollHeight")!;
+  Object.defineProperty(window.Element.prototype, "clientHeight", {
+    configurable: true,
+    get() {
+      return this.classList?.contains("transcript-scroll") ? 600 : 0;
+    },
+  });
+  Object.defineProperty(window.Element.prototype, "scrollHeight", {
+    configurable: true,
+    get() {
+      return this.classList?.contains("transcript-scroll") ? trackedScrollHeight : 0;
+    },
+  });
+  Object.defineProperty(window.Element.prototype, "scrollTop", {
+    configurable: true,
+    get() {
+      return this.classList?.contains("transcript-scroll") ? trackedScrollTop : 0;
+    },
+    set(v: number) {
+      if (this.classList?.contains("transcript-scroll")) {
+        const maxTop = Math.max(0, trackedScrollHeight - 600);
+        trackedScrollTop = Math.max(0, Math.min(Number(v), maxTop));
+      }
+    },
+  });
+  t.after(() => {
+    Object.defineProperty(window.Element.prototype, "scrollTop", origScrollTopDesc);
+    Object.defineProperty(window.Element.prototype, "clientHeight", origClientHeightDesc);
+    Object.defineProperty(window.Element.prototype, "scrollHeight", origScrollHeightDesc);
+  });
+
+  // Short cached window (650 <= 680) so any dropped top-up guard fires /history immediately.
+  const h = await mountCachedSession({
+    machine: "m-cached-reconnect",
+    sessionId: "sess-cached-reconnect",
+    copyStart: 1187,
+    copyEnd: 1287,
+    copyPrefixFp: "fp-1284",
+    liveTotal: 1350,
+  });
+  t.after(() => h.unmount());
+
+  await until("cached transcript mounted", () => container.querySelector(".transcript-scroll") !== null);
+  const scroller = container.querySelector<HTMLElement>(".transcript-scroll")!;
+  const hub = h.sockets.find((s) => s.url.startsWith("/api/events"))!;
+  await React.act(async () => hub.open());
+  await until("initial sub sent", () => hub.sent.some((m) => m.type === "sub"));
+  const sub1 = (hub.sent.find((m) => m.type === "sub")!.feeds as { sub: number }[])[0]!.sub;
+
+  // Server sends `closed` while the device copy is still on screen: connection transitions
+  // from "cached" to "reconnecting", while the displayed transcript is still the stale copy.
+  await React.act(async () => {
+    hub.frame({ type: "hello" });
+    hub.frame({ sub: sub1, type: "closed" });
+  });
+
+  // Wait past useReportSeen's 300ms debounce while stuck in cached -> reconnecting.
+  await React.act(async () => void (await new Promise((r) => setTimeout(r, 400))));
+  assert.equal(h.seenCalls.length, 0, "must not POST /seen during cached -> reconnecting");
+  assert.equal(h.firstUnreadCalls.length, 0, "must not query /first-unread during cached -> reconnecting");
+  assert.equal(h.historyCalls.length, 0, "must not auto-top-up /history during cached -> reconnecting");
+
+  // Apply a minor 12px touch jitter during reconnecting (still openedForLatestRef=true).
+  trackedScrollHeight = 1200;
+  await React.act(async () => {
+    trackedScrollTop = 600;
+    scroller.dispatchEvent(new window.Event("scroll"));
+  });
+  await React.act(async () => {
+    trackedScrollTop = 588;
+    scroller.dispatchEvent(new window.Event("scroll"));
+  });
+
+  // Feed retries after backoff and receives live delta + state -> must re-pin to live bottom
+  // and send exactly 1 arrival POST /seen + 1 GET /first-unread.
+  await until("retry sub sent", () => hub.sent.filter((m) => m.type === "sub").length >= 2, 3000);
+  const subFrames = hub.sent.filter((m) => m.type === "sub");
+  const sub2 = (subFrames[subFrames.length - 1]!.feeds as { sub: number }[])[0]!.sub;
+
+  trackedScrollHeight = 7200;
+  await React.act(async () => {
+    hub.frame({
+      sub: sub2,
+      type: "delta",
+      sig: "live:1350",
+      fromIndex: 1284,
+      items: Array.from({ length: 66 }, (_, i) => makeItem(1284 + i, "2026-11-08T09:30:00Z")),
+      endIndex: 1350,
+      totalItems: 1350,
+      prefixFp: "fp-1347",
+    });
+    hub.frame({
+      sub: sub2,
+      type: "state",
+      summary: makeRow(h.sessionId, "2026-11-08T10:00:00Z", 4),
+      canSend: true,
+      sendBlockReason: null,
+      cliChoice: null,
+      injection: null,
+      contextTokens: null,
+      contextWindow: 200_000,
+      claudeRoot: null,
+      account: null,
+      rotation: null,
+      receipts: [],
+      questions: [],
+    });
+  });
+
+  assert.equal(trackedScrollTop, 6600, "cached -> reconnecting -> live must re-pin to live bottom");
+  await until("POST /seen fired after live sync", () => h.seenCalls.length >= 1, 2000);
+  await until("GET /first-unread triggered on live arrival", () => h.firstUnreadCalls.length >= 1, 2000);
+  await React.act(async () => void (await new Promise((r) => setTimeout(r, 350))));
+  assert.equal(h.seenCalls.length, 1, "POST /seen must fire exactly once after cached -> reconnecting -> live");
+});
+
+test("snapshot arriving during an active search jump does not fall back to bottom and lands on search target", async (t) => {
+  let trackedScrollTop = 0;
+  const trackedScrollHeight = 5000;
+  const scrollWrites: number[] = [];
+  let windowStartForLayout = 400;
+
+  const origScrollTopDesc = Object.getOwnPropertyDescriptor(window.Element.prototype, "scrollTop")!;
+  const origClientHeightDesc = Object.getOwnPropertyDescriptor(window.Element.prototype, "clientHeight")!;
+  const origScrollHeightDesc = Object.getOwnPropertyDescriptor(window.Element.prototype, "scrollHeight")!;
+  const origGetBCR = window.Element.prototype.getBoundingClientRect;
+  const origRangeGetBCR = window.Range.prototype.getBoundingClientRect;
+
+  Object.defineProperty(window.Element.prototype, "clientHeight", {
+    configurable: true,
+    get() {
+      return this.classList?.contains("transcript-scroll") ? 600 : 0;
+    },
+  });
+  Object.defineProperty(window.Element.prototype, "scrollHeight", {
+    configurable: true,
+    get() {
+      return this.classList?.contains("transcript-scroll") ? trackedScrollHeight : 0;
+    },
+  });
+  Object.defineProperty(window.Element.prototype, "scrollTop", {
+    configurable: true,
+    get() {
+      return this.classList?.contains("transcript-scroll") ? trackedScrollTop : 0;
+    },
+    set(v: number) {
+      if (this.classList?.contains("transcript-scroll")) {
+        const maxTop = Math.max(0, trackedScrollHeight - 600);
+        const clamped = Math.max(0, Math.min(Number(v), maxTop));
+        trackedScrollTop = clamped;
+        scrollWrites.push(clamped);
+      }
+    },
+  });
+  window.Element.prototype.getBoundingClientRect = function () {
+    if (this.classList?.contains("transcript-scroll")) {
+      return { top: 0, left: 0, right: 400, bottom: 600, width: 400, height: 600, x: 0, y: 0, toJSON: () => ({}) } as DOMRect;
+    }
+    const ti = this.getAttribute?.("data-ti");
+    if (ti !== null && ti !== undefined) {
+      const idx = Number(ti);
+      const top = (idx - windowStartForLayout) * 50 - trackedScrollTop;
+      return { top, left: 0, right: 400, bottom: top + 40, width: 400, height: 40, x: 0, y: top, toJSON: () => ({}) } as DOMRect;
+    }
+    return origGetBCR.call(this);
+  };
+  window.Range.prototype.getBoundingClientRect = () =>
+    ({ top: 0, left: 0, right: 0, bottom: 0, width: 0, height: 0, x: 0, y: 0, toJSON: () => ({}) }) as DOMRect;
+
+  t.after(() => {
+    Object.defineProperty(window.Element.prototype, "scrollTop", origScrollTopDesc);
+    Object.defineProperty(window.Element.prototype, "clientHeight", origClientHeightDesc);
+    Object.defineProperty(window.Element.prototype, "scrollHeight", origScrollHeightDesc);
+    window.Element.prototype.getBoundingClientRect = origGetBCR;
+    window.Range.prototype.getBoundingClientRect = origRangeGetBCR;
+  });
+
+  let releaseHistory!: () => void;
+  const historyGate = new Promise<void>((resolve) => {
+    releaseHistory = resolve;
+  });
+
+  const h = await mountCachedSession({
+    machine: "m-search-snap",
+    sessionId: "sess-search-snap",
+    copyStart: 1187,
+    copyEnd: 1287,
+    copyPrefixFp: "fp-1284",
+    liveTotal: 1350,
+    searchMatches: [
+      {
+        index: 1270,
+        role: "assistant",
+        kind: "text",
+        field: "text",
+        snippet: "Synthetic message #1270",
+        ranges: [[0, 9]],
+      },
+    ],
+    onHistory: async () => {
+      await historyGate;
+      return Response.json({
+        sig: "live:1350",
+        items: Array.from({ length: 100 }, (_, i) => makeItem(1250 + i)),
+        startIndex: 1250,
+        endIndex: 1350,
+        totalItems: 1350,
+        hasMoreBefore: true,
+      });
+    },
+  });
+  t.after(() => {
+    releaseHistory();
+    return h.unmount();
+  });
+
+  await until("transcript mounted", () => container.querySelector(".transcript-scroll") !== null);
+  const hub = h.sockets.find((s) => s.url.startsWith("/api/events"))!;
+  await React.act(async () => hub.open());
+  await until("sub sent", () => hub.sent.some((m) => m.type === "sub"));
+  const sub = (hub.sent.find((m) => m.type === "sub")!.feeds as { sub: number }[])[0]!.sub;
+
+  // Start on a detached older window [400..500) of 1350 (hasMoreAfter === true), scrolled to 1000.
+  windowStartForLayout = 400;
+  await React.act(async () => {
+    hub.frame({ type: "hello" });
+    hub.frame({
+      sub,
+      type: "snapshot",
+      sig: "live:1350",
+      summary: makeRow(h.sessionId),
+      canSend: true,
+      sendBlockReason: null,
+      cliChoice: null,
+      injection: null,
+      contextTokens: null,
+      contextWindow: 200_000,
+      claudeRoot: null,
+      account: null,
+      rotation: null,
+      receipts: [],
+      questions: [],
+      items: Array.from({ length: 100 }, (_, i) => makeItem(400 + i)),
+      startIndex: 400,
+      endIndex: 500,
+      totalItems: 1350,
+      hasMoreBefore: true,
+      omittedItems: 400,
+      prefixFp: null,
+    });
+  });
+
+  const scroller = container.querySelector<HTMLElement>(".transcript-scroll")!;
+  await React.act(async () => {
+    trackedScrollTop = 1000;
+    scroller.dispatchEvent(new window.Event("scroll"));
+  });
+
+  // Open search bar and jump to match at index 1270 (outside [400..500), triggers jumpToWindow).
+  const searchBtn = container.querySelector<HTMLButtonElement>('button[aria-label="search in this session"]')!;
+  await React.act(async () => {
+    searchBtn.click();
+  });
+  const input = container.querySelector<HTMLInputElement>("[data-session-search-input]")!;
+  const valueSetter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value")!.set!;
+  await React.act(async () => {
+    valueSetter.call(input, "Synthetic");
+    input.dispatchEvent(new window.Event("input", { bubbles: true }));
+  });
+  await React.act(async () => {
+    input.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+  });
+  await until("jumpToWindow history request started", () => h.historyCalls.length >= 1, 2000);
+
+  // While search.jumping === true, a live snapshot replaces [400..500) with [1250..1350)
+  // (windowStart moved forward and old anchor is gone). The fallback must NOT yank to bottom (4400).
+  scrollWrites.length = 0;
+  windowStartForLayout = 1250;
+  await React.act(async () => {
+    hub.frame({
+      sub,
+      type: "snapshot",
+      sig: "live:1350",
+      summary: makeRow(h.sessionId),
+      canSend: true,
+      sendBlockReason: null,
+      cliChoice: null,
+      injection: null,
+      contextTokens: null,
+      contextWindow: 200_000,
+      claudeRoot: null,
+      account: null,
+      rotation: null,
+      receipts: [],
+      questions: [],
+      items: Array.from({ length: 100 }, (_, i) => makeItem(1250 + i)),
+      startIndex: 1250,
+      endIndex: 1350,
+      totalItems: 1350,
+      hasMoreBefore: true,
+      omittedItems: 1250,
+      prefixFp: "fp-1347",
+    });
+  });
+
+  assert.equal(
+    scrollWrites.includes(4400),
+    false,
+    `snapshot during active search jump must not pull scrollTop to bottom (writes=${JSON.stringify(scrollWrites)})`,
+  );
+  assert.notEqual(trackedScrollTop, 4400, "scrollTop must not sit at bottom during active search jump");
+
+  // Once the jump request finishes, jumpToWindow sends a tail-catchup `resync`
+  // because the replacement slice reaches totalItems; answer it with `reset`
+  // so `isResyncing` clears and search lands centered on target row #1270:
+  // row offset = (1270 - 1250) * 50 = 1000, centered = 1000 - (600 - 40)/2 = 720.
+  const resyncBefore = hub.sent.filter((m) => m.type === "resync").length;
+  await React.act(async () => {
+    releaseHistory();
+    await new Promise((r) => setTimeout(r, 80));
+  });
+  if (hub.sent.filter((m) => m.type === "resync").length > resyncBefore) {
+    await React.act(async () => {
+      hub.frame({
+        sub,
+        type: "reset",
+        sig: "live:1350",
+        items: Array.from({ length: 100 }, (_, i) => makeItem(1250 + i)),
+        startIndex: 1250,
+        endIndex: 1350,
+        totalItems: 1350,
+        hasMoreBefore: true,
+        omittedItems: 1250,
+        prefixFp: "fp-1347",
+      });
+    });
+  }
+  await until("search jump landed on target #1270", () => trackedScrollTop === 720, 2000);
+
+  // Subsequent live delta must keep the view parked on search target #1270, not pull to bottom.
+  await React.act(async () => {
+    hub.frame({
+      sub,
+      type: "delta",
+      sig: "live:1352",
+      fromIndex: 1350,
+      items: [makeItem(1350), makeItem(1351)],
+      endIndex: 1352,
+      totalItems: 1352,
+      prefixFp: "fp-1349",
+    });
+  });
+  assert.equal(trackedScrollTop, 720, "view must remain parked on search target #1270 after live delta");
 });

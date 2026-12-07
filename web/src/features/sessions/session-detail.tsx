@@ -421,7 +421,17 @@ export function SessionDetailInner({
     endIndex: number;
     totalItems: number;
     connection: FeedConnection;
-  }>({ source, id, hasFeed: false, startIndex: 0, endIndex: 0, totalItems: 0, connection: "live" });
+    awaitingLiveFromCached: boolean;
+  }>({
+    source,
+    id,
+    hasFeed: false,
+    startIndex: 0,
+    endIndex: 0,
+    totalItems: 0,
+    connection: "live",
+    awaitingLiveFromCached: false,
+  });
   const windowBoundsRef = useRef({ startIndex: 0, endIndex: 0 });
   // Where the last scroll event left the view. `pinAfterScroll` compares
   // against it to tell a user scrolling up from the bottom growing downwards.
@@ -487,8 +497,26 @@ export function SessionDetailInner({
   windowHasMoreAfterRef.current = windowHasMoreAfter;
   const windowTotalRef = useRef(data?.totalItems ?? data?.endIndex ?? 0);
   windowTotalRef.current = data?.totalItems ?? data?.endIndex ?? 0;
-  const connectionRef = useRef(connection);
-  connectionRef.current = connection;
+  // Latch "waiting for the first live frame since rendering a cached device
+  // copy" per session so an intermediate `cached -> reconnecting` drop (e.g.
+  // server restart `closed` frame) does not prematurely mark `/seen`, run
+  // auto-top-up, or lose the `cached -> live` re-pin once live finally arrives.
+  // Offline read-only copies arrive with `connection === "live"` and stay
+  // unaffected.
+  const initialAwaitingLive = connection === "cached" || (connection !== "live" && data?.fromCopy === true);
+  const cachedLatchRef = useRef<{ source: string; id: string; awaitingLive: boolean }>({
+    source,
+    id,
+    awaitingLive: initialAwaitingLive,
+  });
+  if (cachedLatchRef.current.source !== source || cachedLatchRef.current.id !== id) {
+    cachedLatchRef.current = { source, id, awaitingLive: initialAwaitingLive };
+  } else if (connection === "cached") {
+    cachedLatchRef.current.awaitingLive = true;
+  } else if (connection === "live") {
+    cachedLatchRef.current.awaitingLive = false;
+  }
+  const awaitingLiveFromCached = cachedLatchRef.current.awaitingLive;
   // Whether the machine's own state is in, the test the composer's row reads
   // too (`useMachineStateIn`): until it is, the account the session runs on,
   // its last rotation and the model it last ran are not known. The badges
@@ -891,9 +919,9 @@ export function SessionDetailInner({
     attentive: paneVisible && (seat?.attentive ?? true),
     atBottom: !windowHasMoreAfter && atBottom,
     // Do not mark newer server messages read while rendering a stale cached
-    // device copy waiting for live sync; once live lands, `ready` flips true
-    // and triggers the arrival report (and first-unread lookup) cleanly.
-    ready: !!data && connection !== "cached",
+    // device copy waiting for live sync (including across `cached -> reconnecting`);
+    // once live lands, `ready` flips true and triggers the arrival report cleanly.
+    ready: !!data && !awaitingLiveFromCached,
     onArrival: firstUnread.onArrival,
   });
 
@@ -993,7 +1021,7 @@ export function SessionDetailInner({
         latestSessionPropsRef.current.source === sessionSource &&
         latestSessionPropsRef.current.id === sessionId;
       const effectivelyPinned =
-        stickToBottom.current || (committed.connection === "cached" && openedForLatestRef.current);
+        stickToBottom.current || (committed.awaitingLiveFromCached && openedForLatestRef.current);
       if (!effectivelyPinned && domStillMatches) {
         // Refresh the visible anchor synchronously while the departing session's
         // DOM is still mounted so switching within 150ms of scrolling (or during
@@ -1108,10 +1136,10 @@ export function SessionDetailInner({
     const topUpIfShort = (currentBox: ScrollBox) => {
       if (
         // Never auto-fetch `/history` against a stale device copy while live
-        // sync is still in flight: the live endpoint returns the newer
-        // `totalItems`, which would mark the cached slice `hasMoreAfter = true`
-        // and immediately unpin the view into older history.
-        connection !== "cached" &&
+        // sync is still in flight (including through `cached -> reconnecting`):
+        // the live endpoint returns the newer `totalItems`, which would mark
+        // the cached slice `hasMoreAfter = true` and immediately unpin the view.
+        !awaitingLiveFromCached &&
         !search.jumping &&
         !isResyncing &&
         !windowHasMoreAfter &&
@@ -1133,7 +1161,8 @@ export function SessionDetailInner({
 
     const prevCommitted = committedRef.current;
     const sameSession = prevCommitted.hasFeed && prevCommitted.source === source && prevCommitted.id === id;
-    const transitionedFromCached = sameSession && prevCommitted.connection === "cached" && connection === "live";
+    const transitionedFromCached =
+      sameSession && prevCommitted.awaitingLiveFromCached && !awaitingLiveFromCached && connection === "live";
 
     if (windowHasMoreAfter) {
       stickToBottom.current = false;
@@ -1257,7 +1286,7 @@ export function SessionDetailInner({
           : null;
       if (delta !== null) {
         if (Math.abs(delta) > 0.5) el.scrollTop = Math.max(0, el.scrollTop + delta);
-      } else if (!windowHasMoreAfter) {
+      } else if (!windowHasMoreAfter && !search.jumping) {
         stickToBottom.current = true;
         openedForLatestRef.current = true;
         el.scrollTop = el.scrollHeight;
@@ -1272,6 +1301,7 @@ export function SessionDetailInner({
       endIndex: windowEnd,
       totalItems: windowTotal,
       connection,
+      awaitingLiveFromCached,
     };
     windowBoundsRef.current = { startIndex: windowStart, endIndex: windowEnd };
     if (stickToBottom.current) {
@@ -1297,7 +1327,7 @@ export function SessionDetailInner({
     // A transcript too short to scroll never fires a scroll event, and its
     // first unread message may be on screen from the start.
     firstUnread.check();
-  }, [source, id, hasFeed, hasPanel, connection, windowItems, windowStart, windowEnd, windowTotal, windowHasMore, windowHasMoreAfter, isLoadingEarlier, isLoadingLater, isResyncing, historyError, search.jumping, beginLoadEarlier, cancelLoadEarlier, saveScroll, jumpToTail, publishPin, settlePin, firstUnread.check]);
+  }, [source, id, hasFeed, hasPanel, connection, awaitingLiveFromCached, windowItems, windowStart, windowEnd, windowTotal, windowHasMore, windowHasMoreAfter, isLoadingEarlier, isLoadingLater, isResyncing, historyError, search.jumping, beginLoadEarlier, cancelLoadEarlier, saveScroll, jumpToTail, publishPin, settlePin, firstUnread.check]);
 
   const wasVisible = useRef(paneVisible);
   useLayoutEffect(() => {
@@ -1597,7 +1627,7 @@ export function SessionDetailInner({
           // through the same coordinates — the jump button animating down from
           // the top of a short window, a stick that landed under 120px — is
           // going the other way, and used to load a page and unpin for it.
-          if (!pinned && !search.jumping && el.scrollTop < 120 && (connectionRef.current !== "cached" || !openedForLatestRef.current)) {
+          if (!pinned && !search.jumping && el.scrollTop < 120 && (!cachedLatchRef.current.awaitingLive || !openedForLatestRef.current)) {
             beginLoadEarlier();
           }
           if (!pinned && !search.jumping && windowHasMoreAfterRef.current && bottomGap(box) < 160) beginLoadLater();
