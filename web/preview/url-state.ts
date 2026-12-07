@@ -4,6 +4,7 @@
  * Pure module with no `@/` imports so `preview/main.tsx` can resolve the
  * target route, theme, language, viewport, and chrome visibility before
  * loading the app.
+ * Smoke check: comment-only change that exercises the PR preview pipeline.
  */
 import {
   DEFAULT_SCENARIO_ID,
