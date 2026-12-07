@@ -1237,6 +1237,16 @@ impl droppen_sessions::Transcripts for AcpSessions {
         Box::pin(async move { AcpTranscripts::of(paths).locate(id).await.map(|(_, path)| path) })
     }
 
+    fn find_file_including_archived<'a>(&'a self, paths: &'a Paths, id: &'a str) -> BoxFuture<'a, Option<PathBuf>> {
+        Box::pin(async move {
+            let transcripts = AcpTranscripts::of(paths);
+            if let Some((_, path)) = transcripts.locate(id).await {
+                return Some(path);
+            }
+            transcripts.locate_archived(id).await.map(|(_, path)| path)
+        })
+    }
+
     fn transcript_disk_presence<'a>(&'a self, paths: &'a Paths, id: &'a str) -> BoxFuture<'a, droppen_sessions::DiskPresence> {
         Box::pin(async move { AcpTranscripts::of(paths).disk_presence(id).await })
     }

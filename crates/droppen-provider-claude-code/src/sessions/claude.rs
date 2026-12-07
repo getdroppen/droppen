@@ -1106,6 +1106,10 @@ impl droppen_sessions::Transcripts for ClaudeCodeSessions {
         Box::pin(find_claude_session_file(paths, id))
     }
 
+    fn find_file_including_archived<'a>(&'a self, paths: &'a Paths, id: &'a str) -> BoxFuture<'a, Option<PathBuf>> {
+        Box::pin(find_claude_session_file_including_archived(paths, id))
+    }
+
     fn transcript_disk_presence<'a>(&'a self, paths: &'a Paths, id: &'a str) -> BoxFuture<'a, droppen_sessions::DiskPresence> {
         Box::pin(claude_disk_presence(paths, id))
     }

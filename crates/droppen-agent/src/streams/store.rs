@@ -194,7 +194,8 @@ pub(crate) struct Row {
     pub checkpoint_ms: Option<u64>,
     /// When the oldest record no checkpoint covers was acknowledged.
     pub tail_since_ms: Option<u64>,
-    /// When the stream last moved (an acknowledged append or checkpoint).
+    /// When the stream last received content (created or an acknowledged
+    /// append); checkpoints do not advance it.
     pub updated_ms: u64,
 }
 
@@ -475,7 +476,7 @@ impl Store {
             )?;
             tx.execute(
                 "UPDATE streams SET epoch = ?2, next_seq = ?3, link = ?4, cursor = ?5, pages = ?6, manifest_upto = ?3, tail_records = 0, tail_bytes = 0,
-                     tail_since_ms = NULL, state_bytes = ?7, checkpoint_ms = ?8, updated_ms = ?8
+                     tail_since_ms = NULL, state_bytes = ?7, checkpoint_ms = ?8
                  WHERE stream = ?1",
                 params![&stream.0[..], epoch, next_seq as i64, &link[..], cursor, pages, state_bytes, now as i64],
             )?;
@@ -483,12 +484,25 @@ impl Store {
         })
     }
 
-    /// Note a checkpoint attempt (so a failing one is not retried every tick).
+    /// Note a sent checkpoint attempt (so a checkpoint refused by the hub is
+    /// not retried every tick). Local compaction failures use in-memory
+    /// exponential back-off instead of writing here.
     pub(crate) fn touch_checkpoint(&self, stream: &StreamId, now: u64) {
         self.db.commit("a checkpoint attempt", |tx| {
             tx.execute(
                 "UPDATE streams SET checkpoint_ms = ?2 WHERE stream = ?1",
                 params![&stream.0[..], now as i64],
+            )?;
+            Ok(())
+        });
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_updated_ms(&self, stream: &StreamId, updated_ms: u64) {
+        self.db.commit("test updated_ms override", |tx| {
+            tx.execute(
+                "UPDATE streams SET updated_ms = ?2 WHERE stream = ?1",
+                params![&stream.0[..], updated_ms as i64],
             )?;
             Ok(())
         });
@@ -610,9 +624,9 @@ mod tests {
         again.commit_checkpoint(&stream, 0, 1, &row.link, &row.cursor, &[], 10, None, 4).unwrap();
         let row = again.get(&stream).unwrap();
         assert_eq!(
-            (row.tail_records, row.tail_since_ms, row.updated_ms),
-            (0, None, 4),
-            "a checkpoint covers the tail"
+            (row.tail_records, row.tail_since_ms, row.checkpoint_ms, row.updated_ms),
+            (0, None, Some(4), 2),
+            "a checkpoint covers the tail without advancing updated_ms"
         );
     }
 

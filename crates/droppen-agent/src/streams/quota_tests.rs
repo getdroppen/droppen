@@ -6,7 +6,7 @@
 //! counts what the account's tails hold, all together, as the hub does.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -19,14 +19,14 @@ use serde_json::{json, Value};
 use tokio::sync::mpsc;
 use zeroize::Zeroizing;
 
-use super::source::{DraftFeed, ListedSession, SessionRow, StreamSource, Transcript};
+use super::source::{CompactionTranscript, DraftFeed, ListedSession, SessionRow, StreamSource, Transcript};
 use super::store::Row;
 use super::test_transcripts::{TestItems, TestRow, TestTranscript};
 use super::{ms_iso, quota_wait, Budget, Event, Options, Sync, BACKFILL_BYTES_PER_SEC, MAX_IN_FLIGHT, QUOTA_WAIT, QUOTA_WAIT_MAX};
 use crate::bridge::Loopback;
 use droppen_base::time::now_ms_u64;
 
-const MK: [u8; 32] = [0x42; 32];
+pub(super) const MK: [u8; 32] = [0x42; 32];
 const MIN: Duration = Duration::from_secs(60);
 /// A hub with default settings trims what a checkpoint covers this long after it…
 const HUB_GRACE: Duration = Duration::from_secs(10 * 60);
@@ -34,18 +34,21 @@ const HUB_GRACE: Duration = Duration::from_secs(10 * 60);
 const HUB_SWEEP: Duration = Duration::from_secs(30);
 
 /// The sessions `s1`, `s2`, …: their rows, and the transcripts a test grows.
-struct Source {
-    sessions: Mutex<Vec<(Value, Vec<Value>)>>,
+pub(super) struct Source {
+    pub(super) sessions: Mutex<Vec<(Value, Vec<Value>)>>,
+    /// Archived sessions omitted from `sessions()` but still readable via
+    /// `transcript_for_compaction`: `id -> (transcript_path, items)`.
+    pub(super) archived: Mutex<HashMap<String, (PathBuf, Vec<Value>)>>,
 }
 
 impl Source {
     /// One session of `items` items.
-    fn new(items: usize) -> Self {
+    pub(super) fn new(items: usize) -> Self {
         Self::many(1, items)
     }
 
     /// `sessions` sessions of `items` items each.
-    fn many(sessions: usize, items: usize) -> Self {
+    pub(super) fn many(sessions: usize, items: usize) -> Self {
         let now = ms_iso(now_ms_u64());
         let rows = (1..=sessions)
             .map(|k| {
@@ -58,18 +61,34 @@ impl Source {
                 (row, Vec::new())
             })
             .collect();
-        let source = Self { sessions: Mutex::new(rows) };
+        let source = Self {
+            sessions: Mutex::new(rows),
+            archived: Mutex::new(HashMap::new()),
+        };
         source.grow(items);
         source
     }
 
+    /// Archive session `id`: remove it from `sessions()` while keeping its
+    /// transcript readable at `path` (same path as Claude, or a moved path as
+    /// ACP/Codex).
+    pub(super) fn archive(&self, id: &str, path: PathBuf) {
+        let mut sessions = self.sessions.lock().unwrap();
+        let idx = sessions
+            .iter()
+            .position(|(row, _)| row["id"].as_str() == Some(id))
+            .expect("session to archive");
+        let (_, items) = sessions.remove(idx);
+        self.archived.lock().unwrap().insert(id.to_string(), (path, items));
+    }
+
     /// `n` more items at the end of every transcript.
-    fn grow(&self, n: usize) {
+    pub(super) fn grow(&self, n: usize) {
         self.grow_by(n, 0);
     }
 
     /// `n` more items of `pad` bytes or so, in every transcript.
-    fn grow_by(&self, n: usize, pad: usize) {
+    pub(super) fn grow_by(&self, n: usize, pad: usize) {
         let at = ms_iso(now_ms_u64());
         for (_, items) in self.sessions.lock().unwrap().iter_mut() {
             for _ in 0..n {
@@ -158,30 +177,67 @@ impl StreamSource for Source {
     fn drafts(&self, _source: &str, _id: &str) -> Option<Box<dyn DraftFeed>> {
         None
     }
+    fn transcript_for_compaction<'a>(&'a self, source: &'a str, id: &'a str) -> BoxFuture<'a, CompactionTranscript> {
+        let active = self
+            .sessions
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|(row, _)| row["source"].as_str() == Some(source) && row["id"].as_str() == Some(id))
+            .map(|(_, items)| items.clone());
+        if let Some(items) = active {
+            let sig = format!("{}:0", items.len());
+            let transcript: Arc<dyn Transcript> = Arc::new(TestTranscript::new(Path::new("/tmp/quota.jsonl"), TestItems::of(items)));
+            return Box::pin(async move {
+                CompactionTranscript::Ready {
+                    transcript,
+                    sig,
+                    archived: false,
+                }
+            });
+        }
+        let archived = (source == "claude")
+            .then(|| self.archived.lock().unwrap().get(id).cloned())
+            .flatten();
+        Box::pin(async move {
+            match archived {
+                Some((path, items)) => {
+                    let sig = format!("{}:0", items.len());
+                    let transcript: Arc<dyn Transcript> = Arc::new(TestTranscript::new(&path, TestItems::of(items)));
+                    CompactionTranscript::Ready {
+                        transcript,
+                        sig,
+                        archived: true,
+                    }
+                }
+                None => CompactionTranscript::Missing,
+            }
+        })
+    }
 }
 
 /// A stream's tail on the hub: the records it holds, by seq.
 #[derive(Default)]
-struct Tail {
-    next: u64,
-    covered: u64,
-    records: BTreeMap<u64, Vec<u8>>,
+pub(super) struct Tail {
+    pub(super) next: u64,
+    pub(super) covered: u64,
+    pub(super) records: BTreeMap<u64, Vec<u8>>,
 }
 
 /// The hub's side of the streams: a CAS log per stream, an account-wide cap
 /// on what the tails hold together (`quota` past it), a checkpoint that
 /// covers whatever the account holds, and covered records that go when
 /// [`Hub::trim`] says the grace is over.
-struct Hub {
-    cap: usize,
-    tails: HashMap<StreamId, Tail>,
-    pages: HashSet<[u8; 32]>,
+pub(super) struct Hub {
+    pub(super) cap: usize,
+    pub(super) tails: HashMap<StreamId, Tail>,
+    pub(super) pages: HashSet<[u8; 32]>,
     /// Pages over the account's storage: refused, and so is a checkpoint naming them.
-    refuse_pages: bool,
+    pub(super) refuse_pages: bool,
     /// Every checkpoint refused with this code.
-    checkpoint_refusal: Option<&'static str>,
+    pub(super) checkpoint_refusal: Option<&'static str>,
     /// The next append refused with this code (once).
-    append_refusal: Option<&'static str>,
+    pub(super) append_refusal: Option<&'static str>,
 }
 
 fn ack(ch: u32, stream: StreamId, head: u64) -> Event {
@@ -194,7 +250,7 @@ fn refused(ch: u32, stream: &StreamId, code: &str) -> Event {
 
 impl Hub {
     /// What the account's tails hold.
-    fn held(&self) -> usize {
+    pub(super) fn held(&self) -> usize {
         self.tails.values().flat_map(|t| t.records.values()).map(Vec::len).sum()
     }
 
@@ -270,7 +326,7 @@ impl Hub {
     }
 
     /// The grace is over: the records a manifest covers go.
-    fn trim(&mut self) {
+    pub(super) fn trim(&mut self) {
         for tail in self.tails.values_mut() {
             let covered = tail.covered;
             tail.records.retain(|seq, _| *seq >= covered);
@@ -278,14 +334,14 @@ impl Hub {
     }
 }
 
-struct Rig {
-    sync: Sync,
-    hub: Hub,
-    source: Arc<Source>,
-    files: crate::AgentFiles,
-    out: mpsc::UnboundedReceiver<Frame>,
-    _text: mpsc::UnboundedReceiver<String>,
-    _dir: tempfile::TempDir,
+pub(super) struct Rig {
+    pub(super) sync: Sync,
+    pub(super) hub: Hub,
+    pub(super) source: Arc<Source>,
+    pub(super) files: crate::AgentFiles,
+    pub(super) out: mpsc::UnboundedReceiver<Frame>,
+    pub(super) _text: mpsc::UnboundedReceiver<String>,
+    pub(super) _dir: tempfile::TempDir,
 }
 
 /// A sync task over `files`, connected: what a start of the agent makes.
@@ -315,7 +371,7 @@ impl Rig {
     }
 
     /// A sync task copying `source`'s sessions, connected.
-    async fn with(source: Source) -> Rig {
+    pub(super) async fn with(source: Source) -> Rig {
         let dir = tempfile::tempdir().unwrap();
         let files = crate::AgentFiles(dir.path().join("agent"));
         std::fs::create_dir_all(&files.0).unwrap();
@@ -343,7 +399,7 @@ impl Rig {
         self.stream_of(1)
     }
 
-    fn stream_of(&self, session: usize) -> StreamId {
+    pub(super) fn stream_of(&self, session: usize) -> StreamId {
         record::stream_id(&MK, "claude", &format!("s{session}")).unwrap()
     }
 
@@ -358,7 +414,7 @@ impl Rig {
     }
 
     /// The hub's `plan` message: `usage` of `storage` bytes used.
-    async fn plan(&mut self, usage: u64, storage: u64) {
+    pub(super) async fn plan(&mut self, usage: u64, storage: u64) {
         let plan = json!({"t": "plan", "plan": "free", "retention_days": 30, "storage_bytes": storage, "usage_bytes": usage});
         self.sync.on_event(Event::Control(plan)).await;
     }
@@ -390,7 +446,7 @@ impl Rig {
 
     /// The frames sent, each answered by the hub and the answer fed back,
     /// until nothing more is sent.
-    async fn settle(&mut self) -> Vec<Frame> {
+    pub(super) async fn settle(&mut self) -> Vec<Frame> {
         let mut sent = Vec::new();
         loop {
             let mut frames = Vec::new();
@@ -410,7 +466,7 @@ impl Rig {
     }
 
     /// One round of the task (the list compared now), and what came of it.
-    async fn round(&mut self) -> Vec<Frame> {
+    pub(super) async fn round(&mut self) -> Vec<Frame> {
         self.sync.last_list = None;
         self.sync.round().await;
         self.settle().await
@@ -431,7 +487,7 @@ impl Rig {
         self.wait_over_of(self.stream());
     }
 
-    fn wait_over_of(&mut self, stream: StreamId) {
+    pub(super) fn wait_over_of(&mut self, stream: StreamId) {
         self.sync.held.get_mut(&stream).expect("held").until = Instant::now();
     }
 
@@ -441,7 +497,7 @@ impl Rig {
     }
 
     /// The frames sent so far, not answered: the link takes them with it.
-    fn drain(&mut self) -> Vec<Frame> {
+    pub(super) fn drain(&mut self) -> Vec<Frame> {
         let mut frames = Vec::new();
         while let Ok(frame) = self.out.try_recv() {
             frames.push(frame);
@@ -472,7 +528,7 @@ impl Rig {
 }
 
 /// The records of the appends sent for `stream`.
-fn appends(sent: &[Frame], stream: StreamId) -> Vec<Vec<SealedRecord>> {
+pub(super) fn appends(sent: &[Frame], stream: StreamId) -> Vec<Vec<SealedRecord>> {
     sent.iter()
         .filter_map(|f| match f {
             Frame::Append { stream: s, records, .. } if *s == stream => Some(records.clone()),
@@ -482,7 +538,7 @@ fn appends(sent: &[Frame], stream: StreamId) -> Vec<Vec<SealedRecord>> {
 }
 
 /// Where the checkpoints sent for `stream` stand.
-fn checkpoints(sent: &[Frame], stream: StreamId) -> Vec<u64> {
+pub(super) fn checkpoints(sent: &[Frame], stream: StreamId) -> Vec<u64> {
     sent.iter()
         .filter_map(|f| match f {
             Frame::Checkpoint { stream: s, upto_seq, .. } if *s == stream => Some(*upto_seq),

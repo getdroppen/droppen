@@ -1275,6 +1275,10 @@ impl droppen_sessions::Transcripts for CodexSessions {
         Box::pin(is_codex_archived(paths, id))
     }
 
+    fn find_file_including_archived<'a>(&'a self, paths: &'a Paths, id: &'a str) -> BoxFuture<'a, Option<PathBuf>> {
+        Box::pin(find_codex_session_file_including_archived(paths, id))
+    }
+
     fn transcript_disk_presence<'a>(&'a self, paths: &'a Paths, id: &'a str) -> BoxFuture<'a, droppen_sessions::DiskPresence> {
         Box::pin(codex_disk_presence(paths, id))
     }
@@ -1490,6 +1494,38 @@ impl UsageFold for CodexUsage {
             cache_write: 0.0,
         })
     }
+}
+
+/// Locate a Codex thread's rollout file (plain path, matching how every
+/// Codex reader names rollouts), whether active or archived, without exposing
+/// threads owned by a sibling instance or mutating summary caches.
+async fn find_codex_session_file_including_archived(paths: &Paths, id: &str) -> Option<PathBuf> {
+    if !droppen_sessions::reference::is_path_segment_id(id) {
+        return None;
+    }
+    let owned = owned_sessions::read(paths).await;
+    let claims = Claims::just(paths, id).await;
+    if claims.verdict(paths.instance(), id, owned.contains(Source::Codex, id)) == Verdict::Hidden {
+        return None;
+    }
+    let owned_id = id.to_string();
+    if let Some(Some(rollout_path)) = CodexHome::of(paths)
+        .on_state_db(move |db| query_thread_rollout_path(db, &owned_id))
+        .await
+        .flatten()
+    {
+        let plain = compressed::plain_path(Path::new(&rollout_path));
+        if compressed::locate(&plain).await.is_ok() {
+            return Some(plain);
+        }
+    }
+    for dir in [paths.codex_sessions(), paths.codex_dir().join("archived_sessions")] {
+        let files = collect_session_files(&dir).await;
+        if let Some((_, plain)) = files.into_iter().find(|(name, _)| id_from_file_name(name).as_deref() == Some(id)) {
+            return Some(plain);
+        }
+    }
+    None
 }
 
 /// Resolve one visible Codex session without listing the whole corpus.
