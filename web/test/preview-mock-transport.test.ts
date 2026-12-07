@@ -1208,3 +1208,130 @@ test("contract: Reconn holds sockets disconnected for reconnectHoldMs so reconne
   );
   assert.equal(sawResync, false);
 });
+
+test("MockTransport enforces real startAccountFor rules and rejects non-UTF-8 claude chat attachments", async () => {
+  const clock = createClock(FIXED_NOW_MS);
+  const state = createDefaultMockState(clock);
+  state.accounts = {
+    accounts: state.accounts.accounts,
+    defaultAccountId: null,
+    defaultCodexAccountId: null,
+    local: {
+      claude: { state: "signed_out", rest: [], isDefault: true },
+      codex: { state: "signed_in", rest: [], isDefault: false },
+    },
+  };
+  const mock = createMockServer(state, { replyDelayMs: 0 });
+  try {
+    // Explicit local default wins over signed-out pool fallback (`local_chosen`)
+    const chosenRes = await mock.transport.fetch(
+      new Request("http://preview.invalid/api/accounts/start?provider=claude"),
+    );
+    assert.equal(chosenRes.status, 200);
+    const chosen = (await chosenRes.json()) as { accountId: string | null; reason: string };
+    assert.equal(chosen.accountId, null);
+    assert.equal(chosen.reason, "local_chosen");
+
+    // Non-UTF-8 uploaded attachment is rejected by claude chat start with 400
+    const binForm = new FormData();
+    binForm.append(
+      "file",
+      new Blob([new Uint8Array([0xff, 0xfe, 0x00])], { type: "application/octet-stream" }),
+      "binary.bin",
+    );
+    const upRes = await mock.transport.fetch(
+      new Request("http://preview.invalid/api/uploads", { method: "POST", body: binForm }),
+    );
+    assert.equal(upRes.status, 200);
+    const uploaded = (await upRes.json()) as { path: string };
+
+    const refusedRes = await mock.transport.fetch(
+      new Request("http://preview.invalid/api/chats/new", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ backend: "claude", text: "take this", files: [uploaded.path] }),
+      }),
+    );
+    assert.equal(refusedRes.status, 400);
+    const refused = (await refusedRes.json()) as { error: string };
+    assert.equal(refused.error, "binary.bin is not a UTF-8 text file a claude chat can take");
+  } finally {
+    mock.dispose();
+  }
+});
+
+test("MockTransport accepts valid binary PDFs and rejects spoofed .pdf attachments on claude chat start", async () => {
+  const clock = createClock(FIXED_NOW_MS);
+  const mock = createMockServer(createDefaultMockState(clock), { replyDelayMs: 0 });
+  try {
+    // Valid PDF beginning with %PDF- magic plus arbitrary binary stream bytes
+    const validPdfBytes = new Uint8Array([
+      0x25, 0x50, 0x44, 0x46, 0x2d, 0x31, 0x2e, 0x37, 0x0a, 0xff, 0xfe, 0x00, 0x80,
+    ]);
+    const validForm = new FormData();
+    validForm.append("file", new Blob([validPdfBytes], { type: "application/pdf" }), "spec.pdf");
+    const validUp = await mock.transport.fetch(
+      new Request("http://preview.invalid/api/uploads", { method: "POST", body: validForm }),
+    );
+    assert.equal(validUp.status, 200);
+    const validUploaded = (await validUp.json()) as { path: string };
+
+    const acceptedRes = await mock.transport.fetch(
+      new Request("http://preview.invalid/api/chats/new", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ backend: "claude", text: "summarize pdf", files: [validUploaded.path] }),
+      }),
+    );
+    assert.equal(acceptedRes.status, 200);
+    const accepted = (await acceptedRes.json()) as { id: string; kind: string };
+    assert.equal(accepted.kind, "claude");
+    assert.ok(accepted.id.startsWith("chat-claude-preview-"));
+
+    // Binary file disguised with .pdf extension (no %PDF- header) is rejected with 400
+    const spoofedBinForm = new FormData();
+    spoofedBinForm.append(
+      "file",
+      new Blob([new Uint8Array([0xff, 0xfe, 0x00, 0x01, 0x02])], { type: "application/pdf" }),
+      "fake.pdf",
+    );
+    const spoofedBinUp = await mock.transport.fetch(
+      new Request("http://preview.invalid/api/uploads", { method: "POST", body: spoofedBinForm }),
+    );
+    assert.equal(spoofedBinUp.status, 200);
+    const spoofedBin = (await spoofedBinUp.json()) as { path: string };
+
+    const refusedBinRes = await mock.transport.fetch(
+      new Request("http://preview.invalid/api/chats/new", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ backend: "claude", text: "read fake pdf", files: [spoofedBin.path] }),
+      }),
+    );
+    assert.equal(refusedBinRes.status, 400);
+    const refusedBin = (await refusedBinRes.json()) as { error: string };
+    assert.equal(refusedBin.error, "fake.pdf is not a valid PDF document");
+
+    // Plain text file disguised with .pdf extension (no %PDF- header) is also rejected with 400
+    const spoofedTxtForm = new FormData();
+    spoofedTxtForm.append("file", new Blob(["not actually a pdf"], { type: "application/pdf" }), "notes.PDF");
+    const spoofedTxtUp = await mock.transport.fetch(
+      new Request("http://preview.invalid/api/uploads", { method: "POST", body: spoofedTxtForm }),
+    );
+    assert.equal(spoofedTxtUp.status, 200);
+    const spoofedTxt = (await spoofedTxtUp.json()) as { path: string };
+
+    const refusedTxtRes = await mock.transport.fetch(
+      new Request("http://preview.invalid/api/chats/new", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ backend: "claude", text: "read notes pdf", files: [spoofedTxt.path] }),
+      }),
+    );
+    assert.equal(refusedTxtRes.status, 400);
+    const refusedTxt = (await refusedTxtRes.json()) as { error: string };
+    assert.equal(refusedTxt.error, "notes.PDF is not a valid PDF document");
+  } finally {
+    mock.dispose();
+  }
+});

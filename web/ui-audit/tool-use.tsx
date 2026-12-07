@@ -22,25 +22,13 @@ import {
   type TranscriptItem,
 } from "@/features/sessions/transcript-context";
 import { pairToolResults } from "@/features/sessions/transcript-groups";
+import { createTranscriptItem } from "../fixtures/datasets/sessions";
 
 const BASE_MS = Date.UTC(2026, 10, 15, 10, 0, 0);
 const at = (offsetMs: number) => new Date(BASE_MS + offsetMs).toISOString();
 
-function item(over: Partial<TranscriptItem> = {}): TranscriptItem {
-  return {
-    role: "assistant",
-    kind: "tool_use",
-    text: "",
-    detail: null,
-    isError: false,
-    meta: null,
-    question: null,
-    timestamp: at(0),
-    toolName: null,
-    truncated: false,
-    ...over,
-  };
-}
+const item = (over: Partial<TranscriptItem> = {}): TranscriptItem =>
+  createTranscriptItem({ kind: "tool_use", timestamp: at(0), ...over });
 
 const LONG_OUTPUT = Array.from(
   { length: 35 },

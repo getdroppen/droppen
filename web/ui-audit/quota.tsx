@@ -16,56 +16,33 @@
  * 100% synthetic data.
  */
 import "@/index.css";
-import { IconContext } from "@phosphor-icons/react";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { createMemoryHistory, createRootRoute, createRouter, RouterContextProvider } from "@tanstack/react-router";
-import { createRoot } from "react-dom/client";
 import { useTranslation } from "react-i18next";
 import { ClaudeQuotaOverview, QuotaGauges } from "@/features/accounts/quota-bits";
 import {
   accountUsageState,
   activeWindows,
   usageNotice,
-  type Account,
   type AccountQuota,
   type ClaudeQuota,
-  type QuotaWindow,
 } from "@/features/accounts/use-accounts";
 import { AccountRow } from "@/features/settings/accounts-section";
 import { SettingsSection } from "@/features/settings/layout";
 import { applyLanguage, type LanguagePref } from "@/i18n";
-import { ICON_CONTEXT } from "@/lib/icon";
-import { MachineProvider } from "@/lib/machines/context";
-import { LOCAL } from "@/lib/machines/key";
+import { createClock } from "../fixtures/datasets/common";
+import { createAccount, createQuotaWindow } from "../fixtures/datasets/settings";
+import { noop, renderAuditApp } from "./harness";
 
-const ago = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString();
-const ahead = (minutes: number) => new Date(Date.now() + minutes * 60_000).toISOString();
-
-function win(
-  label: string,
-  windowMinutes: number,
-  usedPercent: number,
-  resetsAt: string | null,
-  updatedAt?: string,
-): QuotaWindow {
-  return {
-    label,
-    windowMinutes,
-    usedPercent,
-    remainingPercent: Math.max(0, 100 - usedPercent),
-    resetsAt,
-    ...(updatedAt ? { updatedAt } : {}),
-  };
-}
+const clock = createClock();
 
 const LOCAL_QUOTA: ClaudeQuota = {
   plan: "Max 20x",
   tier: "default_max_20x",
-  updatedAt: ago(7 * 24 * 60),
+  updatedAt: clock.daysAgo(7),
   source: "probe",
   windows: [
-    win("5h", 300, 28, ago(6 * 24 * 60), ago(7 * 24 * 60)),
-    win("weekly", 10080, 33, ahead(4 * 24 * 60), ago(7 * 24 * 60)),
+    createQuotaWindow("5h", 300, 28, clock.daysAgo(6), clock.daysAgo(7)),
+    createQuotaWindow("weekly", 10080, 33, clock.hoursFromNow(4 * 24), clock.daysAgo(7)),
   ],
 };
 
@@ -77,11 +54,11 @@ const ACCOUNTS: AccountQuota[] = [
     email: "alpha@example.com",
     usageEnabled: true,
     error: "not_logged_in",
-    updatedAt: ago(1),
+    updatedAt: clock.minutesAgo(1),
     source: "session",
     windows: [
-      win("5h", 300, 28, ahead(190), ago(1)),
-      win("weekly", 10080, 41, ahead(4 * 24 * 60), ago(1)),
+      createQuotaWindow("5h", 300, 28, clock.minutesFromNow(190), clock.minutesAgo(1)),
+      createQuotaWindow("weekly", 10080, 41, clock.hoursFromNow(4 * 24), clock.minutesAgo(1)),
     ],
   },
   {
@@ -90,11 +67,11 @@ const ACCOUNTS: AccountQuota[] = [
     kind: "oauth_token",
     email: "beta@example.com",
     usageEnabled: false,
-    updatedAt: ago(2),
+    updatedAt: clock.minutesAgo(2),
     source: "session",
     windows: [
-      win("weekly", 10080, 33, ahead(4 * 24 * 60), ago(2)),
-      win("weekly (Fable)", 10080, 15, ahead(4 * 24 * 60), ago(2)),
+      createQuotaWindow("weekly", 10080, 33, clock.hoursFromNow(4 * 24), clock.minutesAgo(2)),
+      createQuotaWindow("weekly (Fable)", 10080, 15, clock.hoursFromNow(4 * 24), clock.minutesAgo(2)),
     ],
   },
   {
@@ -113,29 +90,14 @@ const ACCOUNTS: AccountQuota[] = [
     email: "delta@example.com",
     usageEnabled: true,
     error: "not_logged_in",
-    updatedAt: ago(3 * 24 * 60),
+    updatedAt: clock.daysAgo(3),
     source: "probe",
     windows: [
-      win("5h", 300, 62, ago(2 * 24 * 60), ago(3 * 24 * 60)),
-      win("weekly", 10080, 54, ago(24 * 60), ago(3 * 24 * 60)),
+      createQuotaWindow("5h", 300, 62, clock.daysAgo(2), clock.daysAgo(3)),
+      createQuotaWindow("weekly", 10080, 54, clock.daysAgo(1), clock.daysAgo(3)),
     ],
   },
 ];
-
-function toStoredAccount(a: AccountQuota): Account {
-  return {
-    id: a.id,
-    label: a.label,
-    kind: a.kind,
-    provider: "claude",
-    email: a.email,
-    usageEnabled: a.usageEnabled,
-    rotation: true,
-    rest: [],
-    createdAt: "2026-10-01T00:00:00.000Z",
-    updatedAt: "2026-10-01T00:00:00.000Z",
-  };
-}
 
 function QuotaFixture() {
   const { t } = useTranslation();
@@ -175,14 +137,20 @@ function QuotaFixture() {
               return (
                 <div key={a.id} data-audit-account={a.id}>
                   <AccountRow
-                    account={toStoredAccount(a)}
+                    account={createAccount({
+                      id: a.id,
+                      label: a.label,
+                      kind: a.kind,
+                      email: a.email,
+                      usageEnabled: a.usageEnabled,
+                    })}
                     provider="claude"
                     isDefault={a.id === "acc-alpha"}
                     usage={usage}
                     notice={notice}
-                    onMakeDefault={() => {}}
-                    onEnableUsage={() => {}}
-                    onReauth={() => {}}
+                    onMakeDefault={noop}
+                    onEnableUsage={noop}
+                    onReauth={noop}
                   />
                 </div>
               );
@@ -208,16 +176,10 @@ export async function mountQuota(query: URLSearchParams): Promise<void> {
     history: createMemoryHistory({ initialEntries: ["/"] }),
   });
   await router.load();
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  createRoot(document.getElementById("root")!).render(
-    <QueryClientProvider client={queryClient}>
-      <IconContext.Provider value={ICON_CONTEXT}>
-        <RouterContextProvider router={router}>
-          <MachineProvider machine={LOCAL}>
-            <QuotaFixture />
-          </MachineProvider>
-        </RouterContextProvider>
-      </IconContext.Provider>
-    </QueryClientProvider>,
+  renderAuditApp(
+    <RouterContextProvider router={router}>
+      <QuotaFixture />
+    </RouterContextProvider>,
+    { icons: true },
   );
 }

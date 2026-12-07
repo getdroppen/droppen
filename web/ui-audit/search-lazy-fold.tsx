@@ -6,37 +6,24 @@
  * 3. Manual fold expansion while search bar is open on an idle session
  */
 import "@/index.css";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { useMemo, useRef } from "react";
-import { createRoot } from "react-dom/client";
 import { applyLanguage } from "@/i18n";
-import type { components } from "@/api/schema";
 import { SessionSearchBar, useSessionSearch } from "@/features/sessions/session-search-view";
 import { pairToolResults } from "@/features/sessions/transcript-groups";
 import { PairingContext } from "@/features/sessions/transcript-context";
 import { ItemBlock, StepGroup } from "@/features/sessions/transcript-rows";
-import { MachineProvider } from "@/lib/machines/context";
-import { LOCAL } from "@/lib/machines/key";
-import { openMachine } from "@/lib/machines/registry";
-import { constantStore } from "@/lib/machines/store";
+import {
+  createSessionRecord,
+  createSessionSummary,
+  createTranscriptItem,
+  type TranscriptItem,
+} from "../fixtures/datasets/sessions";
+import { sessionRecordKey } from "../fixtures/mock-transport";
+import { mountMockMachine, noop, renderAuditApp } from "./harness";
 
-type TranscriptItem = components["schemas"]["TranscriptItem"];
-
-function makeItem(over: Partial<TranscriptItem>): TranscriptItem {
-  return {
-    role: "assistant",
-    kind: "text",
-    text: "",
-    detail: null,
-    toolName: null,
-    toolUseId: null,
-    resultOf: null,
-    isError: false,
-    truncated: false,
-    timestamp: "2026-12-01T12:00:00.000Z",
-    ...over,
-  } as TranscriptItem;
-}
+const SESSION_ID = "audit-search-lazy-fold";
+const makeItem = (over: Partial<TranscriptItem>): TranscriptItem =>
+  createTranscriptItem({ timestamp: "2026-12-01T12:00:00.000Z", ...over });
 
 const LONG_INPUT = Array.from({ length: 14 }, (_, i) => `input command line ${i + 1}: build-step --flag=${i}`).join("\n");
 const LONG_OUTPUT_TOP = [
@@ -76,7 +63,6 @@ for (let i = 0; i < 4; i++) {
   ITEMS.push(makeItem({ role: "assistant", text: `Spacer paragraph ${i} after step group.` }));
 }
 // Indices 40..43: two collapsed ToolLines for manual-expand highlight check
-const MANUAL_INDEX = ITEMS.length;
 ITEMS.push(makeItem({ kind: "tool_use", toolName: "Bash", toolUseId: "audit-manual-1", text: "First manual check", detail: "echo AUDIT_MANUAL_NEEDLE first" }));
 ITEMS.push(makeItem({ role: "user", kind: "tool_result", resultOf: "audit-manual-1", text: "ok" }));
 ITEMS.push(makeItem({ kind: "tool_use", toolName: "Bash", toolUseId: "audit-manual-2", text: "Second manual check", detail: "echo AUDIT_MANUAL_NEEDLE second" }));
@@ -101,7 +87,7 @@ function SearchLazyFoldFixture() {
   );
   const search = useSessionSearch({
     source: "claude",
-    id: "audit-search-lazy-fold",
+    id: SESSION_ID,
     window: win,
     isLoadingEarlier: false,
     isResyncing: false,
@@ -109,7 +95,7 @@ function SearchLazyFoldFixture() {
     loadEarlier: () => null,
     scrollRef,
     rowsRef,
-    unpin: () => undefined,
+    unpin: noop,
   });
 
   const rows = [];
@@ -149,42 +135,15 @@ function SearchLazyFoldFixture() {
 
 export async function mountSearchLazyFold(): Promise<void> {
   await applyLanguage("en");
-  openMachine(
-    LOCAL,
-    {
-      fetch: async (req: Request) => {
-        const url = new URL(req.url);
-        if (url.pathname.endsWith("/search")) {
-          const q = (url.searchParams.get("q") ?? "").trim();
-          const matches: { index: number; role: string; kind: string; field: "text" | "detail"; snippet: string }[] = [];
-          if (q === "AUDIT_SINGLE_LAYER_NEEDLE") {
-            matches.push({ index: 26, role: "user", kind: "tool_result", field: "detail", snippet: "target match: AUDIT_SINGLE_LAYER_NEEDLE" });
-          } else if (q === "AUDIT_TWO_LAYER_NEEDLE") {
-            matches.push({ index: STEP_START + 3, role: "user", kind: "tool_result", field: "detail", snippet: "target match: AUDIT_TWO_LAYER_NEEDLE" });
-          } else if (q === "AUDIT_MANUAL_NEEDLE") {
-            matches.push({ index: MANUAL_INDEX, role: "assistant", kind: "tool_use", field: "detail", snippet: "echo AUDIT_MANUAL_NEEDLE first" });
-            matches.push({ index: MANUAL_INDEX + 2, role: "assistant", kind: "tool_use", field: "detail", snippet: "echo AUDIT_MANUAL_NEEDLE second" });
-          }
-          return Response.json({ matches, total: matches.length, truncated: false });
-        }
-        return Response.json({});
-      },
-      socketUrl: async (p: string) => p,
-      openSocket: () => ({ readyState: 0, binaryType: "blob", send() {}, close() {}, onopen: null, onmessage: null, onclose: null }),
-    } as never,
-    {
-      info: constantStore({ key: LOCAL, name: "local", state: "online" as const, since: 0, canManage: true, live: "live" as const }),
-      ensureLive: () => undefined,
-      hold: () => () => undefined,
-      dispose: () => undefined,
+  mountMockMachine(
+    (state, clock) => {
+      const record = createSessionRecord(
+        createSessionSummary({ id: SESSION_ID, source: "claude", title: "Search lazy fold audit" }, clock),
+        ITEMS,
+      );
+      state.sessions.set(sessionRecordKey("claude", SESSION_ID), record);
     },
+    { machineName: "local", shell: null, holdSockets: true },
   );
-  const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  createRoot(document.getElementById("root")!).render(
-    <QueryClientProvider client={qc}>
-      <MachineProvider machine={LOCAL}>
-        <SearchLazyFoldFixture />
-      </MachineProvider>
-    </QueryClientProvider>,
-  );
+  renderAuditApp(<SearchLazyFoldFixture />);
 }
