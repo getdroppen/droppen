@@ -64,14 +64,16 @@ fn a_missing_layout_becomes_one_empty_pane() {
 fn a_known_pane_kind_survives_and_an_unknown_one_does_not() {
     let tasks = (Some(&json!({
         "type": "leaf", "id": "tasks-1", "content": { "kind": "tasks", "id": "unused", "extra": "discard" },
-    }))).sanitize_layout();
+    })))
+    .sanitize_layout();
     assert_eq!(tasks["content"], json!({ "kind": "tasks" }));
 
     let layout = (Some(&json!({
         "type": "leaf",
         "id": "pane-1",
         "content": { "kind": "session", "source": "codex", "id": "abc" },
-    }))).sanitize_layout();
+    })))
+    .sanitize_layout();
     assert_eq!(layout["id"], "pane-1");
     assert_eq!(layout["content"], json!({ "kind": "session", "source": "codex", "id": "abc" }));
 
@@ -121,7 +123,8 @@ fn a_split_missing_two_children_collapses_to_a_leaf() {
         "type": "split",
         "id": "s",
         "children": [{ "type": "leaf", "id": "a" }],
-    }))).sanitize_layout();
+    })))
+    .sanitize_layout();
     assert_eq!(layout["type"], "leaf");
     assert_eq!(layout["id"], "s");
 }
@@ -135,7 +138,8 @@ fn the_ratio_is_clamped_and_the_direction_defaulted() {
             "ratio": ratio,
             "direction": direction,
             "children": [{ "type": "leaf" }, { "type": "leaf" }],
-        }))).sanitize_layout()
+        })))
+        .sanitize_layout()
     };
 
     assert_eq!(split(json!(0.0), json!("row"))["ratio"], 0.1);
@@ -220,9 +224,7 @@ async fn a_save_writes_only_the_table() {
         id: "screen-1".into(),
         title: "work".into(),
         emoji: Optional(None),
-        layout: AnyValue((Some(
-            &json!({ "type": "leaf", "id": "l1", "content": { "kind": "terminal", "id": "t1" } }),
-        )).sanitize_layout()),
+        layout: AnyValue((Some(&json!({ "type": "leaf", "id": "l1", "content": { "kind": "terminal", "id": "t1" } }))).sanitize_layout()),
         created_at: "2026-01-01T00:00:00.000Z".into(),
         updated_at: "2026-01-01T00:00:00.000Z".into(),
         revision: 1,
@@ -237,14 +239,17 @@ async fn a_save_writes_only_the_table() {
     assert_eq!(screens[0], screen);
 
     // And the next save leaves the table as the only place a layout lives.
-    store.update(&unheard(),
-        "screen-1",
-        ScreenUpdate {
-            title: Some("again".to_string()).into(),
-            ..patch(1)
-        },)
-    .await
-    .expect("save again");
+    store
+        .update(
+            &unheard(),
+            "screen-1",
+            ScreenUpdate {
+                title: Some("again".to_string()).into(),
+                ..patch(1)
+            },
+        )
+        .await
+        .expect("save again");
     assert_eq!(store.read().await[0].title, "again");
     assert!(!file.exists(), "a save never creates a file");
     assert!(
@@ -264,11 +269,8 @@ async fn an_instance_screens_file_seeds_nothing() {
     let store = ScreenStore::of(&paths);
     let file = paths.instance_dir().join("screens.json");
     std::fs::create_dir_all(paths.instance_dir()).expect("instance dir");
-    std::fs::write(
-        &file,
-        r#"{"version":1,"screens":[{"id":"from-the-file","title":"work"}]}"#,
-    )
-    .expect("what an install that booted 0.2.125 but never opened the SPA still has");
+    std::fs::write(&file, r#"{"version":1,"screens":[{"id":"from-the-file","title":"work"}]}"#)
+        .expect("what an install that booted 0.2.125 but never opened the SPA still has");
 
     assert!(store.read().await.is_empty(), "the file seeds nothing");
     assert_eq!(
@@ -326,12 +328,7 @@ async fn a_screen_missing_its_metadata_is_filled_in_by_position() {
     let paths = Paths::new(home.path().to_path_buf());
     let store = ScreenStore::of(&paths);
     seed_payload(&paths, "a", 0, r#"{"id":"a"}"#);
-    seed_payload(
-        &paths,
-        "b",
-        1,
-        r#"{"id":"b","title":"named","createdAt":"then","updatedAt":"then"}"#,
-    );
+    seed_payload(&paths, "b", 1, r#"{"id":"b","title":"named","createdAt":"then","updatedAt":"then"}"#);
 
     let screens = store.read().await;
     assert_eq!(screens.len(), 2);
@@ -395,14 +392,17 @@ async fn a_legacy_browser_leaf_round_trips_unchanged() {
     assert_eq!(screens.len(), 1);
     assert_eq!(screens[0].layout.0, layout, "the browser leaf must survive the sanitizer");
 
-    let saved = store.update(&unheard(),
-        "screen-1",
-        ScreenUpdate {
-            layout: Optional(Some(screens[0].layout.clone())),
-            ..patch(screens[0].revision)
-        },)
-    .await
-    .expect("save");
+    let saved = store
+        .update(
+            &unheard(),
+            "screen-1",
+            ScreenUpdate {
+                layout: Optional(Some(screens[0].layout.clone())),
+                ..patch(screens[0].revision)
+            },
+        )
+        .await
+        .expect("save");
     assert_eq!(saved.layout.0, layout);
     let round_tripped = store.read().await;
     assert_eq!(round_tripped[0].layout.0, layout, "and survive a save");
@@ -475,24 +475,30 @@ async fn a_save_bumps_the_revision_and_a_stale_base_is_refused_with_the_current_
     let created = store.create(&feed, ScreenCreate::default()).await.expect("create");
     assert_eq!(created.revision, 1);
 
-    let laptop = store.update(&feed,
-        &created.id,
-        ScreenUpdate {
-            layout: Optional(Some(terminal("laptop"))),
-            ..patch(1)
-        },)
-    .await
-    .expect("the first save lands");
+    let laptop = store
+        .update(
+            &feed,
+            &created.id,
+            ScreenUpdate {
+                layout: Optional(Some(terminal("laptop"))),
+                ..patch(1)
+            },
+        )
+        .await
+        .expect("the first save lands");
     assert_eq!(laptop.revision, 2, "a successful write moves the revision on");
 
-    let refused = store.update(&feed,
-        &created.id,
-        ScreenUpdate {
-            layout: Optional(Some(terminal("phone"))),
-            ..patch(1)
-        },)
-    .await
-    .expect_err("a save based on a replaced revision is refused");
+    let refused = store
+        .update(
+            &feed,
+            &created.id,
+            ScreenUpdate {
+                layout: Optional(Some(terminal("phone"))),
+                ..patch(1)
+            },
+        )
+        .await
+        .expect_err("a save based on a replaced revision is refused");
     assert_eq!(refused.status(), StatusCode::CONFLICT);
     assert_eq!(refused.body()["error"], "revision_conflict");
     let current: Screen = serde_json::from_value(refused.body()["screen"].clone()).expect("the current screen");
@@ -503,25 +509,31 @@ async fn a_save_bumps_the_revision_and_a_stale_base_is_refused_with_the_current_
     assert_eq!(stored[0].revision, 2);
 
     // Adopting what the 409 said and saving again is the way through.
-    let phone = store.update(&feed,
-        &created.id,
-        ScreenUpdate {
-            layout: Optional(Some(terminal("phone"))),
-            ..patch(current.revision)
-        },)
-    .await
-    .expect("a save based on the current revision lands");
+    let phone = store
+        .update(
+            &feed,
+            &created.id,
+            ScreenUpdate {
+                layout: Optional(Some(terminal("phone"))),
+                ..patch(current.revision)
+            },
+        )
+        .await
+        .expect("a save based on the current revision lands");
     assert_eq!(phone.revision, 3);
 
     // A rename or an icon change is a write too, and numbered as one.
-    let renamed = store.update(&feed,
-        &created.id,
-        ScreenUpdate {
-            title: Some("renamed".to_string()).into(),
-            ..patch(3)
-        },)
-    .await
-    .expect("rename");
+    let renamed = store
+        .update(
+            &feed,
+            &created.id,
+            ScreenUpdate {
+                title: Some("renamed".to_string()).into(),
+                ..patch(3)
+            },
+        )
+        .await
+        .expect("rename");
     assert_eq!((renamed.revision, renamed.title.as_str()), (4, "renamed"));
     assert_eq!(renamed.layout.0["content"]["id"], "phone", "an omitted layout is left alone");
 
@@ -544,11 +556,13 @@ async fn interleaved_creates_and_deletes_from_two_devices_keep_each_others_rows(
     // seen the other's change and neither names a list revision.
     let (deleted, created) = tokio::join!(
         store.delete(&feed, "a", None),
-        store.create(&feed,
+        store.create(
+            &feed,
             ScreenCreate {
                 title: Some("phone".to_string()).into(),
                 ..Default::default()
-            }),
+            }
+        ),
     );
     deleted.expect("delete");
     let created = created.expect("create");
@@ -582,11 +596,13 @@ async fn a_reorder_from_a_device_that_missed_a_create_keeps_the_new_screen() {
     seed(&paths, &[screen("a"), screen("b"), screen("c")]).await;
 
     let (reordered, created) = tokio::join!(
-        store.reorder(&feed,
+        store.reorder(
+            &feed,
             ScreenOrder {
                 ids: vec!["c".into(), "a".into(), "b".into()],
                 ..Default::default()
-            }),
+            }
+        ),
         store.create(&feed, ScreenCreate::default()),
     );
     reordered.expect("reorder");
@@ -597,13 +613,16 @@ async fn a_reorder_from_a_device_that_missed_a_create_keeps_the_new_screen() {
     assert_eq!(order, vec!["c", "a", "b"]);
 
     // Unknown and repeated ids are ignored; unnamed screens follow in order.
-    let list = store.reorder(&feed,
-        ScreenOrder {
-            ids: vec!["b".into(), "ghost".into(), "b".into()],
-            ..Default::default()
-        },)
-    .await
-    .expect("reorder");
+    let list = store
+        .reorder(
+            &feed,
+            ScreenOrder {
+                ids: vec!["b".into(), "ghost".into(), "b".into()],
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("reorder");
     let mut expected = vec!["b", "c", "a"];
     let tail: Vec<&str> = ids(&stored).into_iter().filter(|id| !["a", "b", "c"].contains(id)).collect();
     expected.extend(tail);
@@ -625,13 +644,16 @@ async fn a_stale_list_revision_refuses_create_delete_and_reorder_with_the_curren
     let feed = unheard();
     assert_eq!(store.read_list().await.list_revision, 1, "an untouched list is at revision 1");
 
-    let first = store.create(&feed,
-        ScreenCreate {
-            base_list_revision: Optional(Some(1)),
-            ..Default::default()
-        },)
-    .await
-    .expect("a current base is accepted");
+    let first = store
+        .create(
+            &feed,
+            ScreenCreate {
+                base_list_revision: Optional(Some(1)),
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("a current base is accepted");
     let list = store.read_list().await;
     assert_eq!(list.list_revision, 2);
 
@@ -643,38 +665,47 @@ async fn a_stale_list_revision_refuses_create_delete_and_reorder_with_the_curren
         assert_eq!(ids(&screens), vec![first.id.as_str()], "{what}");
     };
     check(
-        store.create(&feed,
-            ScreenCreate {
-                base_list_revision: Optional(Some(1)),
-                ..Default::default()
-            },)
-        .await
-        .expect_err("stale create"),
+        store
+            .create(
+                &feed,
+                ScreenCreate {
+                    base_list_revision: Optional(Some(1)),
+                    ..Default::default()
+                },
+            )
+            .await
+            .expect_err("stale create"),
         "create",
     );
     check(store.delete(&feed, &first.id, Some(1)).await.expect_err("stale delete"), "delete");
     check(
-        store.reorder(&feed,
-            ScreenOrder {
-                ids: vec![first.id.clone()],
-                base_list_revision: Optional(Some(1)),
-            },)
-        .await
-        .expect_err("stale reorder"),
+        store
+            .reorder(
+                &feed,
+                ScreenOrder {
+                    ids: vec![first.id.clone()],
+                    base_list_revision: Optional(Some(1)),
+                },
+            )
+            .await
+            .expect_err("stale reorder"),
         "reorder",
     );
     assert_eq!(store.read_list().await, list, "a refused list operation changes nothing");
 
     // A layout save does not move the list revision; only membership and
     // order do.
-    store.update(&feed,
-        &first.id,
-        ScreenUpdate {
-            layout: Optional(Some(terminal("t"))),
-            ..patch(1)
-        },)
-    .await
-    .expect("save");
+    store
+        .update(
+            &feed,
+            &first.id,
+            ScreenUpdate {
+                layout: Optional(Some(terminal("t"))),
+                ..patch(1)
+            },
+        )
+        .await
+        .expect("save");
     assert_eq!(store.read_list().await.list_revision, 2);
     store.delete(&feed, &first.id, Some(2)).await.expect("a current base is accepted");
     assert_eq!(store.read_list().await.list_revision, 3);
@@ -702,33 +733,42 @@ async fn every_write_is_announced_on_the_global_feed() {
     let b = store.create(&feed, ScreenCreate::default()).await.expect("create b");
     frames.drain();
 
-    store.update(&feed,
-        &a.id,
-        ScreenUpdate {
-            layout: Optional(Some(terminal("t"))),
-            ..patch(1)
-        },)
-    .await
-    .expect("save");
+    store
+        .update(
+            &feed,
+            &a.id,
+            ScreenUpdate {
+                layout: Optional(Some(terminal("t"))),
+                ..patch(1)
+            },
+        )
+        .await
+        .expect("save");
     assert_eq!(frames.drain(), vec![json!({ "type": "screens:changed", "id": a.id, "revision": 2 })]);
 
     store.update(&feed, &a.id, patch(1)).await.expect_err("stale");
-    store.reorder(&feed,
-        ScreenOrder {
-            ids: vec![a.id.clone(), b.id.clone()],
-            ..Default::default()
-        },)
-    .await
-    .expect("an order that is already so");
+    store
+        .reorder(
+            &feed,
+            ScreenOrder {
+                ids: vec![a.id.clone(), b.id.clone()],
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("an order that is already so");
     assert_eq!(frames.drain(), Vec::<Value>::new(), "a refusal or a no-op announces nothing");
 
-    store.reorder(&feed,
-        ScreenOrder {
-            ids: vec![b.id.clone(), a.id.clone()],
-            ..Default::default()
-        },)
-    .await
-    .expect("reorder");
+    store
+        .reorder(
+            &feed,
+            ScreenOrder {
+                ids: vec![b.id.clone(), a.id.clone()],
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("reorder");
     assert_eq!(frames.drain(), vec![json!({ "type": "screens:list", "listRevision": 4 })]);
 
     store.delete(&feed, &a.id, None).await.expect("delete");
@@ -770,14 +810,17 @@ async fn a_database_without_the_revision_column_reads_every_screen_at_revision_o
     assert!(list.screens.iter().all(|screen| screen.revision == 1));
     assert_eq!(list.list_revision, 1);
 
-    let saved = store.update(&unheard(),
-        "old-2",
-        ScreenUpdate {
-            layout: Optional(Some(terminal("t"))),
-            ..patch(1)
-        },)
-    .await
-    .expect("a save against revision 1");
+    let saved = store
+        .update(
+            &unheard(),
+            "old-2",
+            ScreenUpdate {
+                layout: Optional(Some(terminal("t"))),
+                ..patch(1)
+            },
+        )
+        .await
+        .expect("a save against revision 1");
     assert_eq!(saved.revision, 2);
 }
 
