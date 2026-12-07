@@ -56,4 +56,6 @@ if (initialConfig.lang) {
 const initialRoute = resolveInitialRoute(window.location, initialConfig);
 window.history.replaceState(null, "", initialRoute);
 
-void import("./bootstrap").then(({ bootPreview }) => bootPreview(initialConfig, storage));
+void Promise.all([import("./styles"), import("./bootstrap")]).then(([, { bootPreview }]) =>
+  bootPreview(initialConfig, storage),
+);
