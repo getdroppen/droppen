@@ -36,7 +36,8 @@ Root 必须是仓库根：`web/package.json` 依赖 workspace 包
   构建、用 `wrangler@4.152.0` 部署到 `droppen-my`；
 - `pnpm deploy:web:www` — 同上，`DROPPEN_WEB_ROLE=site`，部署到 `droppen-www`；
 - `pnpm preview:web:my` / `pnpm preview:web:www` — 同样安装和构建，最后一步换成
-  `wrangler preview`，发布到该分支自己的 Preview。
+  `wrangler preview`，发布到该分支自己的 Preview。`droppen-my` 关着 Preview URL
+  （见「自定义域名」），所以 `preview:web:my` 没有 workers.dev 地址。
 
 每个命令各自完整，Workers Builds 的 Deploy command / Preview command 填对应的一个。
 `.github/workflows/web-deploy.yml`（需要 `WEB_DEPLOY=true` 与 Cloudflare
@@ -49,6 +50,35 @@ Dashboard 的 Worker → Deployments 里用 Deploy Hook，或推一个空提交�
 不使用这两种做法，正常合并即可。
 
 ## 自定义域名
+
+生产只走自定义域名 `my.droppen.app` 和 `www.droppen.app`。两份配置都写了
+`workers_dev: false`，`droppen-my.<子域>.workers.dev` 和
+`droppen-www.<子域>.workers.dev` 不提供服务。
+
+原因是同站。同一个 Cloudflare 账号下的 Worker 都发布在同一个
+`<子域>.workers.dev` 下：其中有跑未合并代码的 `droppen-www` 分支预览，也有同账号
+下其他项目的 Worker。`workers.dev` 在 Public Suffix List 上，所以
+`*.<子域>.workers.dev` 全属于 `<子域>.workers.dev` 这一个站点。这些页面能向同站的
+生产主机发同站请求，也能给整个 `<子域>.workers.dev` 写 cookie（cookie tossing）。
+自定义域名在 `droppen.app` 下，和 `workers.dev` 不同站。
+
+workers.dev 上的生产地址和 Preview URL 是两个开关，所以两份配置都写明了
+`preview_urls`，值不同。省略 `preview_urls` 时，wrangler 不发这个字段，由
+Cloudflare 保留已有设置；没有设置时按 `workers_dev` 计算。写明以后，每次部署都
+强制设成这个值。
+
+- `droppen-my`：`preview_urls: false`。Version URL
+  （`<版本前缀>-droppen-my.<子域>.workers.dev`）和 Preview URL 都关。没有地方用
+  它们：app 的预览构建是关的，hub 的 CORS 只放行 `droppen.app` 下的源，
+  workers.dev 上的 app 调不通 API。以后要做 app 预览，要连同 hub 的 CORS 一起改。
+- `droppen-www`：`preview_urls: true`。Workers Builds 的分支预览
+  （`<预览名>-droppen-www.<子域>.workers.dev`）依赖它。它的 Version URL 和分支预览
+  仍在 `<子域>.workers.dev` 上，这部分同站风险另行评估。
+
+要恢复 workers.dev，把 `workers_dev` 改回 `true` 再合一个 PR，Workers Builds
+部署时会重新打开它。版本回滚（Dashboard 的 Deployments → Rollback，或
+`wrangler rollback`）不会恢复 workers.dev：这个开关不属于版本，要改配置再部署。
+在 Dashboard 里手动打开会立刻生效，但下一次部署又会按配置关掉。
 
 两个 Worker 的 `wrangler.my.jsonc` / `wrangler.www.jsonc` 里已经有
 `routes`（`custom_domain: true`）；连接 Git 时选**现有** Worker，域名不动。
