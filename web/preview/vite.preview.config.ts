@@ -1,16 +1,18 @@
 import tailwindcss from "@tailwindcss/vite";
 import react from "@vitejs/plugin-react";
-import { existsSync, renameSync, rmSync } from "node:fs";
+import { copyFileSync, existsSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { defineConfig, type Plugin } from "vite";
 import { katexWoff2Only } from "../build/katex-woff2";
 import { phosphorTrim } from "../build/phosphor-trim";
 import { BUILD_TARGET } from "../build/target";
+import { PREVIEW_HEADERS_FILE, PREVIEW_ROBOTS_TXT } from "./headers";
 
 const webRoot = fileURLToPath(new URL("..", import.meta.url));
 const previewEntry = fileURLToPath(new URL("./index.html", import.meta.url));
 const previewOutDir = fileURLToPath(new URL("../dist-preview", import.meta.url));
+const faviconSource = join(webRoot, "public/favicon.svg");
 
 const INTERNAL_PREFIXES = ["/@", "/src/", "/preview/", "/fixtures/", "/node_modules/", "/__vite"];
 const FILE_EXT = /\.[a-z0-9]+$/i;
@@ -18,8 +20,10 @@ const FILE_EXT = /\.[a-z0-9]+$/i;
 /**
  * Serve `web/preview/index.html` for all SPA routes during `vite dev` while
  * keeping Vite's root at `web/` so `@tailwindcss/vite` scans `web/src`
- * identically to production. In `vite build`, promote `preview/index.html` to
- * `dist-preview/index.html` and strip any copied production `sw.js`.
+ * identically to production. `publicDir` is disabled so production PWA/landing
+ * assets (`sw.js`, `manifest.webmanifest`, `.well-known`, `tour/`, `splash/`,
+ * `og.png`) can never leak into `web/dist-preview`; only `favicon.svg` is
+ * served in dev and copied into the built bundle.
  */
 function previewEntryPlugin(): Plugin {
   let outDir = previewOutDir;
@@ -50,6 +54,12 @@ function previewEntryPlugin(): Plugin {
           );
           return;
         }
+        if (pathname === "/favicon.svg" && existsSync(faviconSource)) {
+          res.statusCode = 200;
+          res.setHeader("content-type", "image/svg+xml");
+          res.end(readFileSync(faviconSource));
+          return;
+        }
         if (pathname === "/" || pathname === "/index.html" || pathname === "/preview" || pathname === "/preview/") {
           req.url = `/preview/index.html${parsed.search}`;
           next();
@@ -72,19 +82,35 @@ function previewEntryPlugin(): Plugin {
     },
     closeBundle() {
       const nestedHtml = join(outDir, "preview/index.html");
+      const indexPath = join(outDir, "index.html");
       if (existsSync(nestedHtml)) {
-        renameSync(nestedHtml, join(outDir, "index.html"));
+        renameSync(nestedHtml, indexPath);
         rmSync(join(outDir, "preview"), { recursive: true, force: true });
       }
-      // Never ship the production service worker in a static preview bundle.
-      rmSync(join(outDir, "sw.js"), { force: true });
+      if (existsSync(faviconSource)) {
+        copyFileSync(faviconSource, join(outDir, "favicon.svg"));
+      }
+
+      // Enforce locked-down static-host headers and block search engine indexing.
+      writeFileSync(join(outDir, "_headers"), PREVIEW_HEADERS_FILE);
+      writeFileSync(join(outDir, "robots.txt"), PREVIEW_ROBOTS_TXT);
+
+      if (existsSync(indexPath)) {
+        const html = readFileSync(indexPath, "utf8");
+        if (/name\s*=\s*["'](?:droppen-hub|rh-hub)["']/i.test(html)) {
+          throw new Error("preview index.html must not contain a hub meta tag");
+        }
+        if (!/<meta\s+name=["']robots["']\s+content=["']noindex,\s*nofollow["']/i.test(html)) {
+          throw new Error('preview index.html must include <meta name="robots" content="noindex, nofollow" />');
+        }
+      }
     },
   };
 }
 
 export default defineConfig({
   root: webRoot,
-  publicDir: join(webRoot, "public"),
+  publicDir: false,
   plugins: [phosphorTrim(), react(), tailwindcss(), katexWoff2Only(), previewEntryPlugin()],
   worker: { format: "es" },
   resolve: {

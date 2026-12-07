@@ -1,0 +1,74 @@
+name: web-preview
+
+# Build the standalone, mock-only frontend preview bundle (`web/dist-preview`)
+# for in-repo pull requests and upload it as a short-lived artifact.
+#
+# Security boundaries:
+# - Runs on `pull_request` with ZERO secrets and ZERO deployment environment.
+# - Publishing and cleanup live in separate default-branch workflows
+#   (`web-preview-deploy.yml` via `workflow_run`, `web-preview-cleanup.yml` via
+#   `pull_request_target: [closed]` and `schedule`) so PR branches can never
+#   tamper with deployment logic or reach `web-preview` environment secrets.
+# - Off by default until repository variable `WEB_PREVIEW_DEPLOY` is `'true'`;
+#   when unset, this job skips cleanly and CI remains green.
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+    paths:
+      - web/**
+      - packages/**
+      - openapi/**
+      - distribution.json
+      - package.json
+      - pnpm-lock.yaml
+      - pnpm-workspace.yaml
+      - .nvmrc
+      - scripts/check-preview-boundary.mjs
+      - .github/workflows/web-preview.yml
+
+# Least privilege: each job grants only what it needs.
+permissions: {}
+
+# Group per PR so a new push cancels an in-flight preview build.
+concurrency:
+  group: web-preview-build-pr-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  # Untrusted PR build job: no environment, no secrets.
+  preview-build:
+    if: >-
+      vars.WEB_PREVIEW_DEPLOY == 'true' &&
+      github.event.pull_request.head.repo != null &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.actor != 'dependabot[bot]' &&
+      github.event.pull_request.user.login != 'dependabot[bot]'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+      - name: Install web dependencies
+        run: pnpm install --frozen-lockfile --filter "@droppen/web..."
+      - name: Check preview isolation and Wrangler config
+        run: pnpm check:preview
+      - name: Build static preview bundle
+        run: pnpm build:preview
+      - name: Validate preview bundle before upload
+        run: pnpm check:preview:dist
+      - name: Upload preview bundle artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: web-preview-dist
+          path: web/dist-preview
+          include-hidden-files: false
+          if-no-files-found: error
+          retention-days: 1

@@ -23,6 +23,7 @@
     "check:plugins": "node scripts/check-plugin-boundary.mjs",
     "check:machines": "node scripts/check-machine-keys.mjs",
     "check:preview": "node scripts/check-preview-boundary.mjs",
+    "check:preview:dist": "node scripts/check-preview-boundary.mjs --dist web/dist-preview",
     "check:boundary": "node scripts/check-open-boundary.mjs",
     "test:boundary": "node --test scripts/check-open-boundary.test.mjs",
     "check:layers": "node scripts/check-layers.mjs",

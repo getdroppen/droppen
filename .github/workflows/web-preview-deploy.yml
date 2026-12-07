@@ -1,0 +1,643 @@
+name: web-preview-deploy
+
+# Publish the untrusted static preview artifact built by `web-preview.yml` to
+# an isolated Cloudflare Worker (`droppen-preview` by default).
+#
+# Security boundaries:
+# - Triggered via `workflow_run`, which always executes this workflow definition
+#   from the repository's default branch (`main`). PR branches cannot modify it
+#   or obtain `web-preview` environment secrets (deployment branch policy: `main`
+#   only).
+# - Never checks out PR code, never runs `pnpm install`, and never executes
+#   scripts from the PR or artifact.
+# - Installs Wrangler 4.152.0 from the trusted default-branch lockfile
+#   (`.github/preview-wrangler/package-lock.json`) using `npm ci --ignore-scripts`
+#   (verified: assets-only `wrangler preview` / `preview delete` does not invoke
+#   `esbuild` or `workerd` postinstall scripts).
+# - Targets a dedicated Cloudflare account used only for PR previews;
+#   `CLOUDFLARE_ACCOUNT_ID` selects that account and `WEB_PREVIEW_WORKER_NAME`
+#   only renames the Worker. Production `CLOUDFLARE_API_TOKEN` is never
+#   referenced here.
+# - Rolls back the published preview automatically if post-deploy live CSP /
+#   `X-Robots-Tag` verification fails.
+on:
+  workflow_run:
+    workflows: ["web-preview"]
+    types: [completed]
+
+permissions: {}
+
+concurrency:
+  group: web-preview-deploy-${{ github.event.workflow_run.pull_requests[0].number || github.event.workflow_run.head_branch }}
+  cancel-in-progress: true
+
+jobs:
+  preview-deploy:
+    if: >-
+      vars.WEB_PREVIEW_DEPLOY == 'true' &&
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.head_repository != null &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      github.event.workflow_run.actor.login != 'dependabot[bot]'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment:
+      name: web-preview
+      url: ${{ steps.publish.outputs.preview_url }}
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: write
+      deployments: write
+    steps:
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "22"
+          package-manager-cache: false
+      - name: Resolve and verify in-repo pull request
+        id: pr
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          WORKFLOW_RUN_PR: ${{ github.event.workflow_run.pull_requests[0].number }}
+          RAW_WORKER_NAME: ${{ vars.WEB_PREVIEW_WORKER_NAME }}
+        run: |
+          set -euo pipefail
+          case "$HEAD_SHA" in
+            ''|*[!0-9a-f]*)
+              echo "::error::Invalid workflow_run head_sha"
+              exit 1
+              ;;
+          esac
+
+          worker_name="${RAW_WORKER_NAME:-droppen-preview}"
+          case "$worker_name" in
+            droppen-my|droppen-www)
+              echo "::error::Refusing to target production Worker: ${worker_name}"
+              exit 1
+              ;;
+          esac
+          if ! printf '%s' "$worker_name" | grep -Eq '^[a-z0-9][a-z0-9-]{0,62}$'; then
+            echo "::error::Invalid WEB_PREVIEW_WORKER_NAME: ${worker_name}"
+            exit 1
+          fi
+          case "$worker_name" in
+            *preview*) ;;
+            *)
+              echo "::error::WEB_PREVIEW_WORKER_NAME must contain 'preview' (got ${worker_name})"
+              exit 1
+              ;;
+          esac
+
+          pr_number="${WORKFLOW_RUN_PR:-}"
+          if [ -z "$pr_number" ]; then
+            pr_number="$(gh api "repos/${GH_REPO}/commits/${HEAD_SHA}/pulls" \
+              --jq ".[] | select(.state == \"open\" and .head.sha == \"${HEAD_SHA}\" and .head.repo != null and .head.repo.full_name == \"${GH_REPO}\") | .number" \
+              | head -n 1 || true)"
+          fi
+          if [ -z "$pr_number" ]; then
+            echo "No matching open in-repo PR found for ${HEAD_SHA}; skipping deploy."
+            echo "should_deploy=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          case "$pr_number" in
+            ''|*[!0-9]*)
+              echo "::error::Invalid PR number resolved from workflow_run payload"
+              exit 1
+              ;;
+          esac
+
+          pr_json="$RUNNER_TEMP/pr.json"
+          gh api "repos/${GH_REPO}/pulls/${pr_number}" > "$pr_json"
+          verdict="$(PR_JSON="$pr_json" GH_REPO="$GH_REPO" HEAD_SHA="$HEAD_SHA" node <<'NODE'
+          const fs = require("node:fs");
+          const pr = JSON.parse(fs.readFileSync(process.env.PR_JSON, "utf8"));
+          if (pr.state !== "open") {
+            console.log("skip:PR is no longer open");
+            process.exit(0);
+          }
+          if (!pr.head?.repo || pr.head.repo.full_name !== process.env.GH_REPO) {
+            console.log("skip:PR is not from this repository");
+            process.exit(0);
+          }
+          if (pr.user?.login === "dependabot[bot]") {
+            console.log("skip:PR author is dependabot");
+            process.exit(0);
+          }
+          if (pr.head.sha !== process.env.HEAD_SHA) {
+            console.log("skip:PR head moved past this build run");
+            process.exit(0);
+          }
+          console.log("ok");
+          NODE
+          )"
+          if [ "$verdict" != "ok" ]; then
+            echo "Skipping deploy (${verdict#skip:})."
+            echo "should_deploy=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          {
+            echo "should_deploy=true"
+            echo "pr_number=${pr_number}"
+            echo "head_sha=${HEAD_SHA}"
+            echo "worker_name=${worker_name}"
+          } >> "$GITHUB_OUTPUT"
+          echo "Verified PR #${pr_number} (${HEAD_SHA:0:7}) -> Worker ${worker_name}"
+      - name: Download static preview artifact
+        if: steps.pr.outputs.should_deploy == 'true'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: web-preview-dist
+          run-id: ${{ github.event.workflow_run.id }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/preview/dist-preview
+      - name: Write trusted Wrangler config and verify config and artifact allowlist
+        if: steps.pr.outputs.should_deploy == 'true'
+        env:
+          PREVIEW_WORK_DIR: ${{ runner.temp }}/preview
+          WORKER_NAME: ${{ steps.pr.outputs.worker_name }}
+        run: |
+          set -euo pipefail
+          node <<'NODE'
+          const fs = require("node:fs");
+          const path = require("node:path");
+
+          const workDir = process.env.PREVIEW_WORK_DIR;
+          const workerName = process.env.WORKER_NAME;
+          const distDir = path.join(workDir, "dist-preview");
+          const configPath = path.join(workDir, "wrangler.preview.jsonc");
+
+          const fail = (msg) => {
+            console.error(`::error::${msg}`);
+            process.exit(1);
+          };
+
+          if (
+            !workerName ||
+            !/^[a-z0-9][a-z0-9-]{0,62}$/.test(workerName) ||
+            !workerName.includes("preview") ||
+            workerName === "droppen-my" ||
+            workerName === "droppen-www"
+          ) {
+            fail(`Disallowed preview Worker name: ${workerName}`);
+          }
+
+          const TRUSTED_WRANGLER_CONFIG = {
+            name: workerName,
+            compatibility_date: "2026-10-01",
+            workers_dev: true,
+            preview_urls: true,
+            assets: {
+              directory: "./dist-preview",
+              not_found_handling: "single-page-application",
+            },
+            previews: {},
+          };
+
+          const EXPECTED_CSP = [
+            "default-src 'self'",
+            "script-src 'self'",
+            "style-src 'self' 'unsafe-inline'",
+            "img-src 'self' data: blob:",
+            "font-src 'self' data:",
+            "connect-src 'self'",
+            "worker-src 'self' blob:",
+            "manifest-src 'none'",
+            "frame-src 'none'",
+            "frame-ancestors 'none'",
+            "base-uri 'self'",
+            "form-action 'self'",
+            "object-src 'none'",
+          ].join("; ");
+
+          const EXPECTED_HEADERS = [
+            "/*",
+            `  Content-Security-Policy: ${EXPECTED_CSP}`,
+            "  X-Robots-Tag: noindex, nofollow",
+            "  Permissions-Policy: publickey-credentials-get=(), publickey-credentials-create=()",
+            "  Referrer-Policy: no-referrer",
+            "  Strict-Transport-Security: max-age=31536000; includeSubDomains",
+            "  X-Content-Type-Options: nosniff",
+            "",
+          ].join("\n");
+
+          const EXPECTED_ROBOTS = "User-agent: *\nDisallow: /\n";
+
+          fs.mkdirSync(workDir, { recursive: true });
+          const rawConfig = `${JSON.stringify(TRUSTED_WRANGLER_CONFIG, null, 2)}\n`;
+          fs.writeFileSync(configPath, rawConfig);
+
+          // Pre-deploy strict config allowlist check: no routes, custom_domain,
+          // bindings, vars, secrets, scripts, or non-empty previews block.
+          const parsed = JSON.parse(fs.readFileSync(configPath, "utf8"));
+          const allowedTop = new Set(["name", "compatibility_date", "workers_dev", "preview_urls", "assets", "previews"]);
+          const allowedAssets = new Set(["directory", "not_found_handling"]);
+          for (const key of Object.keys(parsed)) {
+            if (!allowedTop.has(key)) fail(`Disallowed Wrangler config key: ${key}`);
+          }
+          if (parsed.name !== workerName) fail(`Wrangler name mismatch: ${parsed.name}`);
+          if (parsed.workers_dev !== true || parsed.preview_urls !== true) {
+            fail("Wrangler workers_dev and preview_urls must be true");
+          }
+          if (!parsed.assets || typeof parsed.assets !== "object") fail("Wrangler assets must be an object");
+          for (const key of Object.keys(parsed.assets)) {
+            if (!allowedAssets.has(key)) fail(`Disallowed Wrangler assets key: ${key}`);
+          }
+          if (parsed.assets.directory !== "./dist-preview") fail("Wrangler assets.directory must be ./dist-preview");
+          if (parsed.assets.not_found_handling !== "single-page-application") {
+            fail("Wrangler assets.not_found_handling must be single-page-application");
+          }
+          if (!parsed.previews || typeof parsed.previews !== "object" || Object.keys(parsed.previews).length !== 0) {
+            fail("Wrangler previews must be {}");
+          }
+
+          // Strict artifact allowlist: only known root files + assets/ with known
+          // static extensions; blocks _redirects, _routes.json, _worker.js,
+          // .assetsignore, any dotfile, symlinks, sw.js, manifest, tour, splash, og.png.
+          const allowedRootFiles = new Set(["index.html", "_headers", "robots.txt", "favicon.svg"]);
+          const allowedRootDirs = new Set(["assets"]);
+          const allowedAssetExts = new Set([
+            ".js",
+            ".mjs",
+            ".css",
+            ".woff2",
+            ".svg",
+            ".png",
+            ".webp",
+            ".jpg",
+            ".jpeg",
+            ".gif",
+            ".ico",
+          ]);
+          const forbiddenNames = new Set([
+            "sw.js",
+            "manifest.webmanifest",
+            ".well-known",
+            ".assetsignore",
+            "_redirects",
+            "_routes.json",
+            "_worker.js",
+            "tour",
+            "splash",
+            "og.png",
+            "wrangler.toml",
+            "wrangler.json",
+            "wrangler.jsonc",
+          ]);
+
+          const walkAssets = (dir) => {
+            for (const entry of fs.readdirSync(dir)) {
+              const full = path.join(dir, entry);
+              const rel = path.relative(distDir, full).replaceAll("\\", "/");
+              const st = fs.lstatSync(full);
+              if (st.isSymbolicLink()) fail(`Symlink forbidden in preview artifact: ${rel}`);
+              if (forbiddenNames.has(entry.toLowerCase())) fail(`Forbidden file in preview artifact: ${rel}`);
+              if (entry.startsWith(".")) fail(`Dotfile forbidden in preview artifact: ${rel}`);
+              if (entry.startsWith("_")) fail(`Underscore control file forbidden under assets/: ${rel}`);
+              if (st.isDirectory()) walkAssets(full);
+              else if (!st.isFile()) fail(`Non-regular file forbidden in preview artifact: ${rel}`);
+              else {
+                const dot = entry.lastIndexOf(".");
+                const ext = dot >= 0 ? entry.slice(dot).toLowerCase() : "";
+                if (!allowedAssetExts.has(ext)) fail(`Disallowed asset extension "${ext || "(none)"}" in preview artifact: ${rel}`);
+              }
+            }
+          };
+
+          for (const entry of fs.readdirSync(distDir)) {
+            const full = path.join(distDir, entry);
+            const st = fs.lstatSync(full);
+            if (st.isSymbolicLink()) fail(`Symlink forbidden in preview artifact: ${entry}`);
+            if (forbiddenNames.has(entry.toLowerCase())) fail(`Forbidden file in preview artifact: ${entry}`);
+            if (entry.startsWith(".")) fail(`Dotfile forbidden in preview artifact: ${entry}`);
+            if (st.isDirectory()) {
+              if (!allowedRootDirs.has(entry)) fail(`Disallowed top-level directory in preview artifact: ${entry}`);
+              walkAssets(full);
+            } else if (st.isFile()) {
+              if (!allowedRootFiles.has(entry)) fail(`Disallowed top-level file in preview artifact: ${entry}`);
+            } else {
+              fail(`Non-regular file forbidden in preview artifact: ${entry}`);
+            }
+          }
+
+          // Best-effort defense-in-depth HTML attribute scanner (distinguishes
+          // `data-src` from `src`). Entity encoding or comment tricks can bypass
+          // regex HTML scanning; the real security boundary is the byte-exact
+          // `_headers` CSP (`script-src 'self'`, `connect-src 'self'`,
+          // `base-uri 'self'`) enforced by Cloudflare and verified live via curl.
+          const parseAttrs = (rawAttrs) => {
+            const attrs = new Map();
+            const token = /(?:^|[\s/])([a-zA-Z_:][a-zA-Z0-9_.:-]*)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g;
+            for (const m of rawAttrs.matchAll(token)) {
+              const name = m[1].toLowerCase();
+              const value = m[2] ?? m[3] ?? m[4] ?? "";
+              if (!attrs.has(name)) attrs.set(name, value);
+            }
+            return attrs;
+          };
+
+          const indexHtml = fs.readFileSync(path.join(distDir, "index.html"), "utf8");
+          const htmlNoComments = indexHtml.replace(/<!--[\s\S]*?-->/g, "");
+
+          let hasNoindexMeta = false;
+          for (const match of htmlNoComments.matchAll(/<meta\b([^>]*)>/gi)) {
+            const attrs = parseAttrs(match[1] ?? "");
+            const name = (attrs.get("name") ?? "").trim().toLowerCase();
+            const httpEquiv = (attrs.get("http-equiv") ?? "").trim().toLowerCase();
+            const content = (attrs.get("content") ?? "").trim().toLowerCase();
+            if (name === "droppen-hub" || name === "rh-hub") {
+              fail("Preview index.html must not contain a hub meta tag");
+            }
+            if (httpEquiv === "refresh") {
+              fail('Preview index.html must not contain <meta http-equiv="refresh">');
+            }
+            if (name === "robots" && /^noindex\s*,\s*nofollow$/.test(content)) {
+              hasNoindexMeta = true;
+            }
+          }
+          if (!hasNoindexMeta) fail("Preview index.html missing noindex meta tag");
+          if (/<(?:base|iframe)\b/i.test(htmlNoComments)) {
+            fail("Preview index.html must not contain <base> or <iframe> tags");
+          }
+
+          let scriptPairCount = 0;
+          for (const match of htmlNoComments.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script\s*>/gi)) {
+            scriptPairCount += 1;
+            const attrs = parseAttrs(match[1] ?? "");
+            const body = (match[2] ?? "").trim();
+            const src = attrs.get("src")?.trim() ?? "";
+            if (!attrs.has("src") || !src) {
+              fail("Preview index.html must not contain inline <script> tags without a src attribute");
+            }
+            if (!/^(?:\.?\/)?assets\/[a-zA-Z0-9._/-]+$/.test(src) || src.includes("..")) {
+              fail(`Preview index.html <script> src must be a local assets/ path (got ${src})`);
+            }
+            if (body.length > 0) {
+              fail("Preview index.html <script> tags must not contain inline body content");
+            }
+          }
+          const openScriptCount = [...htmlNoComments.matchAll(/<script\b[^>]*>/gi)].length;
+          if (openScriptCount !== scriptPairCount) {
+            fail("Preview index.html contains an unclosed or malformed <script> tag");
+          }
+
+          const actualHeaders = fs.readFileSync(path.join(distDir, "_headers"), "utf8");
+          if (actualHeaders !== EXPECTED_HEADERS) {
+            fail("Preview artifact _headers does not match the trusted policy");
+          }
+          const actualRobots = fs.readFileSync(path.join(distDir, "robots.txt"), "utf8");
+          if (actualRobots !== EXPECTED_ROBOTS) {
+            fail("Preview artifact robots.txt does not match the trusted policy");
+          }
+
+          console.log("Verified trusted wrangler.preview.jsonc and strict preview artifact allowlist.");
+          NODE
+      - name: Install locked Wrangler CLI without install scripts
+        if: steps.pr.outputs.should_deploy == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TRUSTED_SHA: ${{ github.sha }}
+          WRANGLER_DIR: ${{ runner.temp }}/wrangler-cli
+          npm_config_userconfig: /dev/null
+          NPM_CONFIG_UPDATE_NOTIFIER: "false"
+          NPM_CONFIG_FUND: "false"
+          NPM_CONFIG_AUDIT: "false"
+        run: |
+          set -euo pipefail
+          mkdir -p "$WRANGLER_DIR"
+          gh api -H "Accept: application/vnd.github.raw+json" \
+            "repos/${GH_REPO}/contents/.github/preview-wrangler/package.json?ref=${TRUSTED_SHA}" \
+            > "${WRANGLER_DIR}/package.json"
+          gh api -H "Accept: application/vnd.github.raw+json" \
+            "repos/${GH_REPO}/contents/.github/preview-wrangler/package-lock.json?ref=${TRUSTED_SHA}" \
+            > "${WRANGLER_DIR}/package-lock.json"
+
+          WRANGLER_DIR="$WRANGLER_DIR" node <<'NODE'
+          const fs = require("node:fs");
+          const path = require("node:path");
+          const dir = process.env.WRANGLER_DIR;
+          const pkg = JSON.parse(fs.readFileSync(path.join(dir, "package.json"), "utf8"));
+          const deps = pkg.dependencies ?? {};
+          if (Object.keys(deps).length !== 1 || deps.wrangler !== "4.152.0") {
+            throw new Error("preview-wrangler package.json must pin only wrangler@4.152.0");
+          }
+          if (pkg.scripts && Object.keys(pkg.scripts).length > 0) {
+            throw new Error("preview-wrangler package.json must not define scripts");
+          }
+          const lock = JSON.parse(fs.readFileSync(path.join(dir, "package-lock.json"), "utf8"));
+          if (lock.lockfileVersion !== 3 || lock.packages?.["node_modules/wrangler"]?.version !== "4.152.0") {
+            throw new Error("preview-wrangler package-lock.json must lock wrangler@4.152.0");
+          }
+          for (const [key, entry] of Object.entries(lock.packages ?? {})) {
+            if (key && !entry.integrity) {
+              throw new Error(`Missing integrity hash in package-lock.json for ${key}`);
+            }
+          }
+          NODE
+
+          # Assets-only `wrangler preview` does not run esbuild/workerd, so
+          # `--ignore-scripts` prevents any third-party postinstall execution.
+          npm --prefix "$WRANGLER_DIR" ci --ignore-scripts --no-audit --no-fund
+      - name: Publish preview with locked Wrangler
+        id: publish
+        if: steps.pr.outputs.should_deploy == 'true'
+        working-directory: ${{ runner.temp }}/preview
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_PREVIEW_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID || secrets.CLOUDFLARE_ACCOUNT_ID }}
+          WORKER_NAME: ${{ steps.pr.outputs.worker_name }}
+          PR_NUMBER: ${{ steps.pr.outputs.pr_number }}
+          HEAD_SHA: ${{ steps.pr.outputs.head_sha }}
+          WRANGLER_BIN: ${{ runner.temp }}/wrangler-cli/node_modules/.bin/wrangler
+          WRANGLER_SEND_METRICS: "false"
+        run: |
+          set -euo pipefail
+          if [ -z "${CLOUDFLARE_API_TOKEN:-}" ]; then
+            echo "::error::Missing secret CLOUDFLARE_PREVIEW_API_TOKEN in environment web-preview"
+            exit 1
+          fi
+          if [ -z "${CLOUDFLARE_ACCOUNT_ID:-}" ]; then
+            echo "::error::Missing CLOUDFLARE_ACCOUNT_ID variable/secret in environment web-preview"
+            exit 1
+          fi
+          short_sha="${HEAD_SHA:0:7}"
+          out_file="$RUNNER_TEMP/wrangler-preview.json"
+
+          "$WRANGLER_BIN" preview \
+            -c "$RUNNER_TEMP/preview/wrangler.preview.jsonc" \
+            --name "pr-${PR_NUMBER}" \
+            --worker-name "${WORKER_NAME}" \
+            --ignore-base-config \
+            --tag "${short_sha}" \
+            --message "PR #${PR_NUMBER} (${short_sha})" \
+            --json \
+            > "$out_file"
+
+          preview_url="$(OUT_FILE="$out_file" node <<'NODE'
+          const fs = require("node:fs");
+          const raw = fs.readFileSync(process.env.OUT_FILE, "utf8").trim();
+          const start = raw.indexOf("{");
+          const end = raw.lastIndexOf("}");
+          if (start < 0 || end < start) {
+            console.error("Could not locate JSON in wrangler preview output");
+            process.exit(1);
+          }
+          const data = JSON.parse(raw.slice(start, end + 1));
+          const candidate = data?.preview?.urls?.[0] ?? data?.deployment?.urls?.[0] ?? "";
+          if (typeof candidate !== "string" || !candidate || /[\s\r\n]/.test(candidate)) {
+            console.error("Missing preview URL in wrangler preview JSON output");
+            process.exit(1);
+          }
+          const parsed = new URL(candidate);
+          if (parsed.protocol !== "https:" || !parsed.hostname.endsWith(".workers.dev")) {
+            console.error("Unexpected preview URL host:", candidate);
+            process.exit(1);
+          }
+          process.stdout.write(parsed.origin);
+          NODE
+          )"
+
+          echo "preview_url=${preview_url}" >> "$GITHUB_OUTPUT"
+          echo "Published preview: ${preview_url}"
+      - name: Verify live preview CSP and X-Robots-Tag headers
+        id: verify
+        if: steps.pr.outputs.should_deploy == 'true'
+        env:
+          PREVIEW_URL: ${{ steps.publish.outputs.preview_url }}
+        run: |
+          set -euo pipefail
+          headers_file="$RUNNER_TEMP/preview-live-headers.txt"
+          fetched=0
+          for attempt in 1 2 3 4 5; do
+            if curl -fsS --proto '=https' --max-time 15 -D "$headers_file" -o /dev/null "$PREVIEW_URL"; then
+              fetched=1
+              break
+            fi
+            echo "Attempt ${attempt} failed, retrying in 3s..."
+            sleep 3
+          done
+          if [ "$fetched" -ne 1 ]; then
+            echo "::error::Failed to fetch live preview URL: ${PREVIEW_URL}"
+            exit 1
+          fi
+
+          HEADERS_FILE="$headers_file" node <<'NODE'
+          const fs = require("node:fs");
+          const raw = fs.readFileSync(process.env.HEADERS_FILE, "utf8");
+          const headers = new Map();
+          for (const line of raw.split(/\r?\n/)) {
+            const sep = line.indexOf(":");
+            if (sep <= 0) continue;
+            const name = line.slice(0, sep).trim().toLowerCase();
+            const value = line.slice(sep + 1).trim();
+            headers.set(name, headers.has(name) ? `${headers.get(name)}; ${value}` : value);
+          }
+          const csp = headers.get("content-security-policy") ?? "";
+          const robots = headers.get("x-robots-tag") ?? "";
+          if (!/(?:^|;\s*)default-src\s+'self'\s*(?:;|$)/.test(csp)) {
+            console.error("Live preview missing CSP default-src 'self':", csp);
+            process.exit(1);
+          }
+          if (!/(?:^|;\s*)script-src\s+'self'\s*(?:;|$)/.test(csp)) {
+            console.error("Live preview missing CSP script-src 'self':", csp);
+            process.exit(1);
+          }
+          if (!/(?:^|;\s*)connect-src\s+'self'\s*(?:;|$)/.test(csp)) {
+            console.error("Live preview missing strict CSP connect-src 'self':", csp);
+            process.exit(1);
+          }
+          if (!/(?:^|;\s*)frame-ancestors\s+'none'\s*(?:;|$)/.test(csp)) {
+            console.error("Live preview missing CSP frame-ancestors 'none':", csp);
+            process.exit(1);
+          }
+          if (!/\bnoindex\b/i.test(robots)) {
+            console.error("Live preview missing X-Robots-Tag noindex:", robots);
+            process.exit(1);
+          }
+          console.log("Verified live preview headers:", { csp, robots });
+          NODE
+      - name: Rollback preview if publish or live verification failed
+        if: failure() && steps.publish.outcome != 'skipped' && steps.verify.outcome != 'success'
+        working-directory: ${{ runner.temp }}/preview
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_PREVIEW_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID || secrets.CLOUDFLARE_ACCOUNT_ID }}
+          WORKER_NAME: ${{ steps.pr.outputs.worker_name }}
+          PR_NUMBER: ${{ steps.pr.outputs.pr_number }}
+          WRANGLER_BIN: ${{ runner.temp }}/wrangler-cli/node_modules/.bin/wrangler
+          WRANGLER_SEND_METRICS: "false"
+        run: |
+          set -euo pipefail
+          if [ -z "${CLOUDFLARE_API_TOKEN:-}" ] || [ -z "${CLOUDFLARE_ACCOUNT_ID:-}" ]; then
+            echo "Skipping rollback: missing Cloudflare credentials."
+            exit 0
+          fi
+          echo "Publish or live preview verification failed; deleting pr-${PR_NUMBER} from ${WORKER_NAME}..."
+          for attempt in 1 2 3; do
+            log_file="$RUNNER_TEMP/wrangler-rollback-${attempt}.log"
+            set +e
+            "$WRANGLER_BIN" preview delete \
+              -c "$RUNNER_TEMP/preview/wrangler.preview.jsonc" \
+              --name "pr-${PR_NUMBER}" \
+              --worker-name "${WORKER_NAME}" \
+              -y \
+              > "$log_file" 2>&1
+            status=$?
+            set -e
+            cat "$log_file"
+            if [ "$status" -eq 0 ] || grep -qE '\[code:\s*10025\]' "$log_file"; then
+              echo "Rolled back preview pr-${PR_NUMBER}."
+              exit 0
+            fi
+            if [ "$attempt" -lt 3 ]; then
+              sleep $((attempt * 3))
+            fi
+          done
+          echo "::warning::Failed to roll back preview pr-${PR_NUMBER} after 3 attempts; daily sweep will retry."
+      - name: Upsert PR preview comment
+        if: steps.pr.outputs.should_deploy == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ steps.pr.outputs.pr_number }}
+          HEAD_SHA: ${{ steps.pr.outputs.head_sha }}
+          PREVIEW_URL: ${{ steps.publish.outputs.preview_url }}
+        run: |
+          set -euo pipefail
+          marker="<!-- droppen-web-preview -->"
+          existing_id="$(gh api --paginate "repos/${GH_REPO}/issues/${PR_NUMBER}/comments" \
+            --jq ".[] | select(.user.login == \"github-actions[bot]\" and ((.body // \"\") | contains(\"${marker}\"))) | .id" | head -n 1 || true)"
+
+          payload="$RUNNER_TEMP/preview-comment.json"
+          PAYLOAD_FILE="$payload" node <<'NODE'
+          const fs = require("node:fs");
+          const url = process.env.PREVIEW_URL;
+          const sha = (process.env.HEAD_SHA || "").slice(0, 7);
+          const scenarios = [
+            "workspace-default",
+            "session-new",
+            "settings-general",
+            "settings-accounts",
+            "empty-fresh",
+          ];
+          const links = scenarios.map((id) => `[\`${id}\`](${url}/?scenario=${id})`).join(" · ");
+          const body = [
+            "<!-- droppen-web-preview -->",
+            `### Frontend Preview (\`${sha}\`)`,
+            "",
+            `- **Preview URL**: ${url}`,
+            `- **Scenarios**: ${links}`,
+            "- **Isolation**: static mock-only bundle (`connect-src 'self'`, `X-Robots-Tag: noindex, nofollow`, no service worker, no hub connection).",
+          ].join("\n");
+          fs.writeFileSync(process.env.PAYLOAD_FILE, JSON.stringify({ body }));
+          NODE
+
+          if [ -n "$existing_id" ]; then
+            gh api --method PATCH "repos/${GH_REPO}/issues/comments/${existing_id}" --input "$payload" >/dev/null
+          else
+            gh api --method POST "repos/${GH_REPO}/issues/${PR_NUMBER}/comments" --input "$payload" >/dev/null
+          fi

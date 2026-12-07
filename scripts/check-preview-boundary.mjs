@@ -19,7 +19,7 @@
  *    (`.example`, `.example.com`, `.example.org`, `.example.net`,
  *    `.example.test`, or `.test`).
  */
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { existsSync, lstatSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
@@ -258,10 +258,399 @@ export function checkPreviewBoundary(root) {
     }
   }
 
+  // 4. Preview Wrangler config must stay strictly isolated (assets-only, no routes/bindings/vars).
+  const wranglerConfigPath = join(root, "web/wrangler.preview.jsonc");
+  if (existsSync(wranglerConfigPath)) {
+    for (const err of validatePreviewWranglerConfig(readFileSync(wranglerConfigPath, "utf8"))) {
+      problems.push(`web/wrangler.preview.jsonc: ${err}`);
+    }
+  } else if (existsSync(join(previewDir, "vite.preview.config.ts"))) {
+    problems.push("web/wrangler.preview.jsonc: missing isolated preview Worker configuration");
+  }
+
+  return problems;
+}
+
+const ALLOWED_WRANGLER_KEYS = new Set([
+  "name",
+  "compatibility_date",
+  "workers_dev",
+  "preview_urls",
+  "assets",
+  "previews",
+]);
+
+const ALLOWED_ASSETS_KEYS = new Set(["directory", "not_found_handling"]);
+
+function isPlainObject(value) {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/** Strip `//` and `/* *\/` comments from JSONC while preserving string literals. */
+function stripJsoncComments(text) {
+  let out = "";
+  let i = 0;
+  let inString = false;
+  while (i < text.length) {
+    const ch = text[i];
+    const next = text[i + 1];
+    if (inString) {
+      out += ch;
+      if (ch === "\\" && i + 1 < text.length) {
+        out += next;
+        i += 2;
+        continue;
+      }
+      if (ch === '"') inString = false;
+      i += 1;
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+      out += ch;
+      i += 1;
+      continue;
+    }
+    if (ch === "/" && next === "/") {
+      while (i < text.length && text[i] !== "\n") i += 1;
+      continue;
+    }
+    if (ch === "/" && next === "*") {
+      i += 2;
+      while (i < text.length && !(text[i] === "*" && text[i + 1] === "/")) i += 1;
+      i += 2;
+      continue;
+    }
+    out += ch;
+    i += 1;
+  }
+  return out;
+}
+
+/**
+ * Validate `wrangler.preview.jsonc` against a strict allowlist:
+ * - Worker `name` MUST be `"droppen-preview"`
+ * - NO `routes`, `route`, `custom_domain`, `main`, `env`, `vars`, secrets, or bindings
+ * - `assets` MUST be static-only (`directory: "./dist-preview"`, SPA fallback, no `binding`)
+ * - `previews` MUST be `{}` (no overrides or bindings)
+ */
+export function validatePreviewWranglerConfig(rawJsonc) {
+  const problems = [];
+  let config;
+  try {
+    config = JSON.parse(stripJsoncComments(rawJsonc));
+  } catch (err) {
+    return [`invalid JSONC: ${err instanceof Error ? err.message : String(err)}`];
+  }
+  if (!isPlainObject(config)) {
+    return ["root value must be a JSON object"];
+  }
+
+  for (const key of Object.keys(config)) {
+    if (!ALLOWED_WRANGLER_KEYS.has(key)) {
+      problems.push(`disallowed key "${key}" (preview Worker forbids routes, bindings, vars, secrets, and scripts)`);
+    }
+  }
+
+  if (config.name !== "droppen-preview") {
+    problems.push(`"name" must be "droppen-preview" (got ${JSON.stringify(config.name)})`);
+  }
+  if (typeof config.compatibility_date !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(config.compatibility_date)) {
+    problems.push(`"compatibility_date" must be a YYYY-MM-DD date string`);
+  }
+  if (config.workers_dev !== true) {
+    problems.push(`"workers_dev" must be true`);
+  }
+  if (config.preview_urls !== true) {
+    problems.push(`"preview_urls" must be true`);
+  }
+
+  if (!isPlainObject(config.assets)) {
+    problems.push(`"assets" must be an object`);
+  } else {
+    for (const key of Object.keys(config.assets)) {
+      if (!ALLOWED_ASSETS_KEYS.has(key)) {
+        problems.push(`disallowed "assets.${key}" (preview Worker forbids asset bindings and custom routing)`);
+      }
+    }
+    if (config.assets.directory !== "./dist-preview") {
+      problems.push(`"assets.directory" must be "./dist-preview" (got ${JSON.stringify(config.assets.directory)})`);
+    }
+    if (config.assets.not_found_handling !== "single-page-application") {
+      problems.push(
+        `"assets.not_found_handling" must be "single-page-application" (got ${JSON.stringify(config.assets.not_found_handling)})`,
+      );
+    }
+  }
+
+  if (!isPlainObject(config.previews) || Object.keys(config.previews).length !== 0) {
+    problems.push(`"previews" must be an empty object {}`);
+  }
+
+  return problems;
+}
+
+const ALLOWED_DIST_ROOT_FILES = new Set(["index.html", "_headers", "robots.txt", "favicon.svg"]);
+const ALLOWED_DIST_ROOT_DIRS = new Set(["assets"]);
+const ALLOWED_DIST_ASSET_EXTENSIONS = new Set([
+  ".js",
+  ".mjs",
+  ".css",
+  ".woff2",
+  ".svg",
+  ".png",
+  ".webp",
+  ".jpg",
+  ".jpeg",
+  ".gif",
+  ".ico",
+]);
+
+const FORBIDDEN_DIST_NAMES = new Set([
+  "sw.js",
+  "manifest.webmanifest",
+  ".well-known",
+  ".assetsignore",
+  "_redirects",
+  "_routes.json",
+  "_worker.js",
+  "tour",
+  "splash",
+  "og.png",
+  "wrangler.toml",
+  "wrangler.json",
+  "wrangler.jsonc",
+]);
+
+const EXPECTED_PREVIEW_CSP = [
+  "default-src 'self'",
+  "script-src 'self'",
+  "style-src 'self' 'unsafe-inline'",
+  "img-src 'self' data: blob:",
+  "font-src 'self' data:",
+  "connect-src 'self'",
+  "worker-src 'self' blob:",
+  "manifest-src 'none'",
+  "frame-src 'none'",
+  "frame-ancestors 'none'",
+  "base-uri 'self'",
+  "form-action 'self'",
+  "object-src 'none'",
+].join("; ");
+
+export const EXPECTED_PREVIEW_HEADERS = [
+  "/*",
+  `  Content-Security-Policy: ${EXPECTED_PREVIEW_CSP}`,
+  "  X-Robots-Tag: noindex, nofollow",
+  "  Permissions-Policy: publickey-credentials-get=(), publickey-credentials-create=()",
+  "  Referrer-Policy: no-referrer",
+  "  Strict-Transport-Security: max-age=31536000; includeSubDomains",
+  "  X-Content-Type-Options: nosniff",
+  "",
+].join("\n");
+
+export const EXPECTED_PREVIEW_ROBOTS = "User-agent: *\nDisallow: /\n";
+
+/**
+ * Best-effort HTML tag attribute tokenizer into a lowercase-keyed map. Only
+ * exact attribute names are recorded (so `data-src="x"` maps to `"data-src"`,
+ * never `"src"`). Used as defense-in-depth linting only; the actual security
+ * boundary is the byte-exact `_headers` CSP enforced by Cloudflare.
+ */
+export function parseHtmlAttributes(rawAttrs) {
+  const attrs = new Map();
+  const token = /(?:^|[\s/])([a-zA-Z_:][a-zA-Z0-9_.:-]*)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g;
+  for (const m of rawAttrs.matchAll(token)) {
+    const name = m[1].toLowerCase();
+    const value = m[2] ?? m[3] ?? m[4] ?? "";
+    if (!attrs.has(name)) attrs.set(name, value);
+  }
+  return attrs;
+}
+
+/**
+ * Validate a built `web/dist-preview` directory against a strict allowlist:
+ * - Only `index.html`, `_headers`, `robots.txt`, `favicon.svg`, and `assets/`
+ *   are permitted at the root (blocking `_redirects`, `_routes.json`,
+ *   `_worker.js`, `.assetsignore`, dotfiles, `sw.js`, `manifest.webmanifest`,
+ *   `tour/`, `splash/`, `og.png`, and any unexpected files/directories).
+ * - Inside `assets/`, only known static asset extensions are permitted;
+ *   symlinks, dotfiles (`.*`), underscore control files (`_*`), and forbidden
+ *   filenames are rejected anywhere in the tree.
+ * - `_headers` and `robots.txt` must match `EXPECTED_PREVIEW_HEADERS` and
+ *   `EXPECTED_PREVIEW_ROBOTS` byte-for-byte (same policy as the deploy gate).
+ * - `index.html` undergoes a best-effort defense-in-depth regex/attribute scan
+ *   for `<script>` `src`, `<meta http-equiv="refresh">`, hub meta, `<base>`,
+ *   `<iframe>`, and `noindex, nofollow`. Because regex HTML scanning can be
+ *   bypassed by HTML entities or comment tricks, the real enforcement boundary
+ *   is the byte-exact `_headers` CSP (`script-src 'self'`, `connect-src 'self'`,
+ *   `base-uri 'self'`) enforced by Cloudflare and verified live via curl.
+ */
+export function validatePreviewDist(distDir) {
+  const problems = [];
+  if (!existsSync(distDir) || !lstatSync(distDir).isDirectory()) {
+    return [`preview dist directory does not exist: ${distDir}`];
+  }
+
+  const walkAssets = (dir) => {
+    for (const entry of readdirSync(dir)) {
+      const full = join(dir, entry);
+      const rel = relative(distDir, full).replaceAll("\\", "/");
+      const st = lstatSync(full);
+      if (st.isSymbolicLink()) {
+        problems.push(`${rel}: symlinks are forbidden in preview dist`);
+        continue;
+      }
+      if (FORBIDDEN_DIST_NAMES.has(entry.toLowerCase())) {
+        problems.push(`${rel}: forbidden file or directory in preview dist`);
+        continue;
+      }
+      if (entry.startsWith(".")) {
+        problems.push(`${rel}: dotfiles are forbidden in preview dist`);
+        continue;
+      }
+      if (entry.startsWith("_")) {
+        problems.push(`${rel}: underscore control files are forbidden under assets/`);
+        continue;
+      }
+      if (st.isDirectory()) {
+        walkAssets(full);
+      } else if (!st.isFile()) {
+        problems.push(`${rel}: non-regular file is forbidden in preview dist`);
+      } else {
+        const dot = entry.lastIndexOf(".");
+        const ext = dot >= 0 ? entry.slice(dot).toLowerCase() : "";
+        if (!ALLOWED_DIST_ASSET_EXTENSIONS.has(ext)) {
+          problems.push(`${rel}: disallowed asset file extension "${ext || "(none)"}" in preview dist`);
+        }
+      }
+    }
+  };
+
+  for (const entry of readdirSync(distDir)) {
+    const full = join(distDir, entry);
+    const st = lstatSync(full);
+    if (st.isSymbolicLink()) {
+      problems.push(`${entry}: symlinks are forbidden in preview dist`);
+      continue;
+    }
+    if (FORBIDDEN_DIST_NAMES.has(entry.toLowerCase())) {
+      problems.push(`${entry}: forbidden file or directory in preview dist`);
+      continue;
+    }
+    if (entry.startsWith(".")) {
+      problems.push(`${entry}: dotfiles are forbidden in preview dist`);
+      continue;
+    }
+    if (st.isDirectory()) {
+      if (!ALLOWED_DIST_ROOT_DIRS.has(entry)) {
+        problems.push(`${entry}: disallowed top-level directory in preview dist (only assets/ is allowed)`);
+        continue;
+      }
+      walkAssets(full);
+    } else if (st.isFile()) {
+      if (!ALLOWED_DIST_ROOT_FILES.has(entry)) {
+        problems.push(`${entry}: disallowed top-level file in preview dist`);
+      }
+    } else {
+      problems.push(`${entry}: non-regular file is forbidden in preview dist`);
+    }
+  }
+
+  const indexPath = join(distDir, "index.html");
+  if (!existsSync(indexPath)) {
+    problems.push("missing index.html");
+  } else {
+    const html = readFileSync(indexPath, "utf8");
+    const htmlNoComments = html.replace(/<!--[\s\S]*?-->/g, "");
+
+    let hasNoindexMeta = false;
+    for (const match of htmlNoComments.matchAll(/<meta\b([^>]*)>/gi)) {
+      const attrs = parseHtmlAttributes(match[1] ?? "");
+      const name = (attrs.get("name") ?? "").trim().toLowerCase();
+      const httpEquiv = (attrs.get("http-equiv") ?? "").trim().toLowerCase();
+      const content = (attrs.get("content") ?? "").trim().toLowerCase();
+      if (name === "droppen-hub" || name === "rh-hub") {
+        problems.push("index.html must not contain a droppen-hub or rh-hub meta tag");
+      }
+      if (httpEquiv === "refresh") {
+        problems.push('index.html must not contain <meta http-equiv="refresh">');
+      }
+      if (name === "robots" && /^noindex\s*,\s*nofollow$/.test(content)) {
+        hasNoindexMeta = true;
+      }
+    }
+    if (!hasNoindexMeta) {
+      problems.push('index.html must include <meta name="robots" content="noindex, nofollow" />');
+    }
+
+    if (/<(?:base|iframe)\b/i.test(htmlNoComments)) {
+      problems.push("index.html must not contain <base> or <iframe> tags");
+    }
+
+    let scriptPairCount = 0;
+    for (const match of htmlNoComments.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script\s*>/gi)) {
+      scriptPairCount += 1;
+      const attrs = parseHtmlAttributes(match[1] ?? "");
+      const body = (match[2] ?? "").trim();
+      const src = attrs.get("src")?.trim() ?? "";
+      if (!attrs.has("src") || !src) {
+        problems.push("index.html must not contain inline <script> tags without a src attribute");
+      } else if (!/^(?:\.?\/)?assets\/[a-zA-Z0-9._/-]+$/.test(src) || src.includes("..")) {
+        problems.push(`index.html <script> src must be a local assets/ path (got "${src}")`);
+      }
+      if (body.length > 0) {
+        problems.push("index.html <script> tags must not contain inline body content");
+      }
+    }
+    const openScriptCount = [...htmlNoComments.matchAll(/<script\b[^>]*>/gi)].length;
+    if (openScriptCount !== scriptPairCount) {
+      problems.push("index.html contains an unclosed or malformed <script> tag");
+    }
+  }
+
+  const headersPath = join(distDir, "_headers");
+  if (!existsSync(headersPath)) {
+    problems.push("missing _headers");
+  } else {
+    const headers = readFileSync(headersPath, "utf8");
+    if (headers !== EXPECTED_PREVIEW_HEADERS) {
+      problems.push("_headers does not match the exact preview security policy");
+    }
+  }
+
+  const robotsPath = join(distDir, "robots.txt");
+  if (!existsSync(robotsPath)) {
+    problems.push("missing robots.txt");
+  } else {
+    const robots = readFileSync(robotsPath, "utf8");
+    if (robots !== EXPECTED_PREVIEW_ROBOTS) {
+      problems.push("robots.txt does not match the exact preview crawler policy");
+    }
+  }
+
   return problems;
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
+  const args = process.argv.slice(2);
+  const distIdx = args.indexOf("--dist");
+  if (distIdx !== -1) {
+    const targetDir = args[distIdx + 1];
+    if (!targetDir) {
+      console.error("usage: check-preview-boundary.mjs --dist <dir>");
+      process.exit(2);
+    }
+    const problems = validatePreviewDist(resolve(targetDir));
+    if (problems.length) {
+      console.error(problems.join("\n"));
+      console.error(`\n${problems.length} preview dist violation(s).`);
+      process.exit(1);
+    }
+    console.log("preview dist: ok");
+    process.exit(0);
+  }
+
   const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
   const problems = checkPreviewBoundary(root);
   if (problems.length) {
