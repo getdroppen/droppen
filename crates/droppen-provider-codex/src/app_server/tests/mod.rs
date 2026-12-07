@@ -1663,38 +1663,26 @@ async fn driver_output_fails_on_oversized_rpc_and_skips_oversized_notification()
 #[tokio::test]
 async fn fatal_oversized_rpc_drains_pending_steer_as_unreachable() {
     let mut h = Harness::new().await;
+    // Establish the active turn and pending `turn/steer` synchronously before
+    // spawning `Driver::run`, so `Cmd::Queue { steer: true }` cannot race ahead
+    // of `turn/started` / `turn/start` ack over the Unix socket.
+    h.start().await;
+    let second_id = h.enqueue("correction").await;
+    let (steer_tx, steer_rx) = oneshot::channel();
+    h.driver
+        .command(Cmd::Queue {
+            id: second_id,
+            steer: true,
+            reply: steer_tx,
+        })
+        .await
+        .unwrap();
+    let steer_req = h.request().await;
+    assert_eq!(steer_req["method"], "turn/steer");
+
     let (tx, rx) = mpsc::unbounded_channel();
     h.driver.rx = rx;
     let driver = tokio::spawn(h.driver.run());
-
-    let (deliver_tx, deliver_rx) = oneshot::channel();
-    tx.send(Cmd::Deliver(message("first", &SendOptions::default()).unwrap(), Placement::default(), deliver_tx))
-        .unwrap();
-    deliver_rx.await.unwrap().unwrap();
-    let start_req = h.socket.request().await;
-    assert_eq!(start_req["method"], "turn/start");
-    h.socket
-        .send(json!({"method":"turn/started","params":{"threadId":"test-thread","turn":{"id":"turn-1","status":"inProgress"}}}))
-        .await;
-    h.socket
-        .send(json!({"id":start_req["id"],"result":{"turn":{"id":"turn-1","status":"inProgress"}}}))
-        .await;
-
-    let second = message("correction", &SendOptions::default()).unwrap();
-    let second_id = second.id.clone();
-    let (deliver2_tx, deliver2_rx) = oneshot::channel();
-    tx.send(Cmd::Deliver(second, Placement::default(), deliver2_tx)).unwrap();
-    deliver2_rx.await.unwrap().unwrap();
-
-    let (steer_tx, steer_rx) = oneshot::channel();
-    tx.send(Cmd::Queue {
-        id: second_id,
-        steer: true,
-        reply: steer_tx,
-    })
-    .unwrap();
-    let steer_req = h.socket.request().await;
-    assert_eq!(steer_req["method"], "turn/steer");
 
     let oversized = format!(
         "{{\"id\":{},\"result\":{{\"blob\":\"{}\"}}}}\n",
