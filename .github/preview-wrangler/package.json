@@ -2,6 +2,6 @@
   "name": "droppen-preview-wrangler",
   "private": true,
   "dependencies": {
-    "wrangler": "4.152.0"
+    "wrangler": "4.171.0"
   }
 }

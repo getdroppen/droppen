@@ -1,0 +1,42 @@
+name: preview-wrangler-audit
+
+# Audit the locked preview Wrangler CLI manifest (`.github/preview-wrangler/`)
+# whenever it changes so high/critical vulnerabilities cannot merge silently.
+on:
+  pull_request:
+    paths:
+      - ".github/preview-wrangler/**"
+      - ".github/workflows/preview-wrangler-audit.yml"
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  npm-audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+      - name: Install locked preview Wrangler without scripts
+        working-directory: .github/preview-wrangler
+        env:
+          npm_config_userconfig: /dev/null
+          NPM_CONFIG_UPDATE_NOTIFIER: "false"
+          NPM_CONFIG_FUND: "false"
+          NPM_CONFIG_AUDIT: "false"
+        run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Audit preview Wrangler dependencies (high+)
+        working-directory: .github/preview-wrangler
+        env:
+          npm_config_userconfig: /dev/null
+          NPM_CONFIG_UPDATE_NOTIFIER: "false"
+          NPM_CONFIG_FUND: "false"
+        run: npm audit --omit=dev --audit-level=high
