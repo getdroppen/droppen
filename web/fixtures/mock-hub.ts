@@ -12,6 +12,7 @@ import { decodeEntry, decodeFrame, encodeFrame, fromHex, hex } from "@/lib/e2e";
 import { HUB_NO_CHANNELS } from "@/lib/hub/link";
 import type { SocketLike } from "@/lib/hub/socket-link";
 import { createTypedRouter, type TypedRouter } from "./typed-router";
+import type { MockDiagnostic } from "./mock-transport";
 
 export const PREVIEW_HUB_ORIGIN = "wss://hub.example.test";
 export const PREVIEW_HUB_HTTP_ORIGIN = "https://hub.example.test";
@@ -71,6 +72,9 @@ export interface MockHubHandle {
   setHostPresence(hostId: string, next: hubComponents["schemas"]["PresenceState"]): void;
   pushSignInChange(kind: string, label: string, device?: string | null): void;
   pushControl(message: Record<string, unknown>): void;
+  diagnostics(): readonly MockDiagnostic[];
+  onDiagnostics(listener: (items: readonly MockDiagnostic[]) => void): () => void;
+  clearDiagnostics(): void;
   dispose(): void;
 }
 
@@ -481,7 +485,41 @@ class MockHubLinkSocket implements SocketLike {
 }
 
 export function createMockHub(state: MockHubState): MockHubHandle {
-  const router = createTypedRouter<hubPaths>();
+  const diagnosticItems: MockDiagnostic[] = [];
+  const diagnosticListeners = new Set<(items: readonly MockDiagnostic[]) => void>();
+  let nextDiagnosticId = 20_000;
+  const MAX_DIAGNOSTICS = 12;
+
+  const emitDiagnostics = () => {
+    const snapshot = [...diagnosticItems];
+    for (const fn of [...diagnosticListeners]) fn(snapshot);
+  };
+
+  const recordDiagnostic = (kind: MockDiagnostic["kind"], detail: string, message: string) => {
+    console.error(`[droppen-preview][diagnostic:${kind}] ${message}`);
+    diagnosticItems.push({
+      id: nextDiagnosticId++,
+      kind,
+      detail,
+      message,
+      at: new Date().toISOString(),
+    });
+    if (diagnosticItems.length > MAX_DIAGNOSTICS) {
+      diagnosticItems.splice(0, diagnosticItems.length - MAX_DIAGNOSTICS);
+    }
+    emitDiagnostics();
+  };
+
+  const router = createTypedRouter<hubPaths>({
+    onNotFound: ({ method, pathname }) => {
+      const detail = `${method} ${pathname}`;
+      recordDiagnostic(
+        "unhandled-route",
+        detail,
+        `MockHub has no mock route registered for ${detail} (returned 404 mock_not_found)`,
+      );
+    },
+  });
   const sockets = new Set<MockHubLinkSocket>();
   let nextMailId = Math.max(0, ...state.mailbox.map((m) => m.id)) + 1;
   let nextPairingSeq = 1;
@@ -892,9 +930,20 @@ export function createMockHub(state: MockHubState): MockHubHandle {
     pushControl(message) {
       broadcastText(JSON.stringify(message));
     },
+    diagnostics: () => [...diagnosticItems],
+    onDiagnostics(listener) {
+      diagnosticListeners.add(listener);
+      return () => diagnosticListeners.delete(listener);
+    },
+    clearDiagnostics() {
+      if (diagnosticItems.length === 0) return;
+      diagnosticItems.length = 0;
+      emitDiagnostics();
+    },
     dispose() {
       if (disposed) return;
       disposed = true;
+      diagnosticListeners.clear();
       for (const sock of [...sockets]) sock.close(1000, "disposed");
       sockets.clear();
     },

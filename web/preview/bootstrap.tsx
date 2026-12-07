@@ -99,7 +99,11 @@ function recordGuardDiagnostic(
 }
 
 function allActiveDiagnostics(): readonly MockDiagnostic[] {
-  return [...(activeServer?.diagnostics() ?? []), ...extraDiagnostics];
+  return [
+    ...(activeServer?.diagnostics() ?? []),
+    ...(activeCloud?.diagnostics() ?? []),
+    ...extraDiagnostics,
+  ];
 }
 
 function syncDocumentDiagnostics(): void {
@@ -333,10 +337,9 @@ function PreviewApp({ initialConfig, initialQueryClient, storage }: PreviewAppPr
   const [desktopUpdatePreset, setDesktopUpdatePreset] = useState<PreviewDesktopUpdatePreset | null>(
     () => activeDesktop?.preset() ?? null,
   );
-  const [diagnostics, setDiagnostics] = useState<readonly MockDiagnostic[]>(() => [
-    ...(activeServer?.diagnostics() ?? []),
-    ...extraDiagnostics,
-  ]);
+  const [diagnostics, setDiagnostics] = useState<readonly MockDiagnostic[]>(() =>
+    allActiveDiagnostics(),
+  );
   const dark = useDarkTheme();
   const [lang, setLang] = useState<PreviewLang>(() => initialConfig.lang ?? resolveLanguage(storedLanguagePref()));
   const [currentRoute, setCurrentRoute] = useState<string>(
@@ -354,18 +357,21 @@ function PreviewApp({ initialConfig, initialQueryClient, storage }: PreviewAppPr
 
   useEffect(() => {
     const server = activeServer;
+    const cloud = activeCloud;
     const syncDiagnostics = () => {
       syncDocumentDiagnostics();
       setDiagnostics(allActiveDiagnostics());
     };
     syncDiagnostics();
     const unsubServer = server?.onDiagnostics(syncDiagnostics);
+    const unsubCloud = cloud?.onDiagnostics(syncDiagnostics);
     extraDiagnosticListeners.add(syncDiagnostics);
     const unsubInfo = server?.driver.info.subscribe(() => {
       setConnectionMode(server.getConnectionMode());
     });
     return () => {
       unsubServer?.();
+      unsubCloud?.();
       unsubInfo?.();
       extraDiagnosticListeners.delete(syncDiagnostics);
     };
@@ -496,6 +502,7 @@ function PreviewApp({ initialConfig, initialQueryClient, storage }: PreviewAppPr
 
   const handleClearDiagnostics = useCallback(() => {
     activeServer?.clearDiagnostics();
+    activeCloud?.clearDiagnostics();
     clearGuardDiagnostics();
   }, []);
 

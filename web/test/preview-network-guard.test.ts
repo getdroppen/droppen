@@ -140,15 +140,16 @@ test("installNetworkGuard fails closed on fetch, WebSocket, EventSource, XMLHttp
   await new Promise((r) => queueMicrotask(() => r(undefined)));
   assert.equal(esErrored, true);
 
-  // 4. External XMLHttpRequest -> blocked on open/send, setRequestHeader must not throw, never hits native
+  // 4. External XMLHttpRequest -> blocked on open/send, setRequestHeader must not throw,
+  //    onerror & onloadend each fire exactly once, never hits native
   const xhr = new FakeNativeXhr();
-  let xhrErrored = false;
-  let xhrEnded = false;
+  let xhrErrorCount = 0;
+  let xhrLoadEndCount = 0;
   xhr.onerror = () => {
-    xhrErrored = true;
+    xhrErrorCount += 1;
   };
   xhr.onloadend = () => {
-    xhrEnded = true;
+    xhrLoadEndCount += 1;
   };
   xhr.open("POST", "https://telemetry.external.invalid/collect");
   assert.doesNotThrow(() => {
@@ -157,8 +158,8 @@ test("installNetworkGuard fails closed on fetch, WebSocket, EventSource, XMLHttp
   }, "setRequestHeader/overrideMimeType after a blocked XHR.open must not throw");
   xhr.send();
   await new Promise((r) => queueMicrotask(() => r(undefined)));
-  assert.equal(xhrErrored, true);
-  assert.equal(xhrEnded, true);
+  assert.equal(xhrErrorCount, 1, "blocked plain XHR must fire onerror exactly once");
+  assert.equal(xhrLoadEndCount, 1, "blocked plain XHR must fire onloadend exactly once");
   assert.deepEqual(xhr.headers, []);
 
   // Aborting a blocked XHR also stays silent and clears blocked state without native calls
@@ -208,4 +209,85 @@ test("installNetworkGuard fails closed on fetch, WebSocket, EventSource, XMLHttp
   assert.notEqual(FakeNativeXhr.prototype.setRequestHeader, prevSetRequestHeader);
   // Restored native setRequestHeader enforces InvalidStateError again
   assert.throws(() => new FakeNativeXhr().setRequestHeader("X-After-Dispose", "1"), /InvalidStateError/);
+});
+
+test("blocked EventTarget XMLHttpRequest fires onerror and onloadend exactly once each (Chromium semantics)", async (t) => {
+  const origConsoleError = console.error;
+  console.error = () => {};
+  t.after(() => {
+    console.error = origConsoleError;
+  });
+
+  /** Models browser XMLHttpRequestEventTarget where `onerror`/`onloadend` IDL setters register EventTarget listeners. */
+  class BrowserLikeXhr extends EventTarget {
+    private _onerror: EventListener | null = null;
+    private _onloadend: EventListener | null = null;
+    opened = false;
+
+    get onerror(): EventListener | null {
+      return this._onerror;
+    }
+    set onerror(fn: EventListener | null) {
+      if (this._onerror) this.removeEventListener("error", this._onerror);
+      this._onerror = fn;
+      if (fn) this.addEventListener("error", fn);
+    }
+
+    get onloadend(): EventListener | null {
+      return this._onloadend;
+    }
+    set onloadend(fn: EventListener | null) {
+      if (this._onloadend) this.removeEventListener("loadend", this._onloadend);
+      this._onloadend = fn;
+      if (fn) this.addEventListener("loadend", fn);
+    }
+
+    open(_method: string, _url: string | URL): void {
+      this.opened = true;
+    }
+    setRequestHeader(_name: string, _value: string): void {
+      if (!this.opened) throw new Error("InvalidStateError");
+    }
+    send(): void {
+      throw new Error("native send must not be called for blocked XHR");
+    }
+  }
+
+  const target: NetworkGuardTarget = { XMLHttpRequest: BrowserLikeXhr };
+  const blocked: BlockedNetworkEvent[] = [];
+  const guard = installNetworkGuard(target, {
+    baseOrigin: "http://127.0.0.1:5181",
+    onBlocked: (evt) => blocked.push(evt),
+  });
+  t.after(() => guard.dispose());
+
+  const xhr = new BrowserLikeXhr();
+  let propErrorCount = 0;
+  let propLoadEndCount = 0;
+  let listenerErrorCount = 0;
+  let listenerLoadEndCount = 0;
+
+  xhr.onerror = () => {
+    propErrorCount += 1;
+  };
+  xhr.onloadend = () => {
+    propLoadEndCount += 1;
+  };
+  xhr.addEventListener("error", () => {
+    listenerErrorCount += 1;
+  });
+  xhr.addEventListener("loadend", () => {
+    listenerLoadEndCount += 1;
+  });
+
+  xhr.open("POST", "https://telemetry.external.invalid/once");
+  xhr.setRequestHeader("Content-Type", "application/json");
+  xhr.send();
+  await new Promise((r) => queueMicrotask(() => r(undefined)));
+
+  assert.equal(propErrorCount, 1, "onerror must fire once, not twice");
+  assert.equal(propLoadEndCount, 1, "onloadend must fire once, not twice");
+  assert.equal(listenerErrorCount, 1, "addEventListener('error') must fire once");
+  assert.equal(listenerLoadEndCount, 1, "addEventListener('loadend') must fire once");
+  assert.equal(blocked.length, 1);
 });

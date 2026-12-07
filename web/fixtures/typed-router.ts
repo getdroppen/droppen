@@ -197,11 +197,23 @@ export interface TypedRouter<Paths> {
   handle(request: Request): Promise<Response>;
 }
 
+export interface TypedRouterNotFound {
+  readonly method: string;
+  readonly pathname: string;
+  readonly request: Request;
+  readonly url: URL;
+}
+
+export interface TypedRouterOptions {
+  /** Called only when no registered route matches (never for deliberate 404s returned by a matched handler). */
+  readonly onNotFound?: (info: TypedRouterNotFound) => void;
+}
+
 /**
  * Create an in-memory HTTP router whose routes are statically verified against
  * an `openapi-typescript` `paths` map.
  */
-export function createTypedRouter<Paths>(): TypedRouter<Paths> {
+export function createTypedRouter<Paths>(options?: TypedRouterOptions): TypedRouter<Paths> {
   const routes: CompiledRoute[] = [];
   let interceptor: RequestInterceptor | null = null;
 
@@ -312,6 +324,7 @@ export function createTypedRouter<Paths>(): TypedRouter<Paths> {
           return route.invoke(request, url, params);
         }
       }
+      options?.onNotFound?.({ method, pathname: url.pathname, request, url });
       return jsonResponse(404, {
         error: "mock_not_found",
         message: `No mock route registered for ${method} ${url.pathname}`,

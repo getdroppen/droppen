@@ -377,22 +377,21 @@ export function installNetworkGuard(
         blockedRequests.delete(this);
         reportBlocked("XMLHttpRequest", blocked.detail, blocked.message);
         queueMicrotask(() => {
-          const invokeHandler = (name: "onerror" | "onloadend", ev: unknown): void => {
-            const handler: unknown = Reflect.get(this, name);
+          const dispatchOnce = (type: "error" | "loadend", handlerName: "onerror" | "onloadend"): void => {
+            if (typeof this.dispatchEvent === "function" && typeof Event === "function") {
+              // On browser XMLHttpRequest (an EventTarget), dispatching the Event invokes
+              // both the IDL `onerror`/`onloadend` handler and `addEventListener` listeners
+              // exactly once — avoid invoking the property directly on top of dispatchEvent.
+              this.dispatchEvent(new Event(type));
+              return;
+            }
+            const handler: unknown = Reflect.get(this, handlerName);
             if (typeof handler === "function") {
-              (handler as (event: unknown) => void).call(this, ev);
+              (handler as (event: unknown) => void).call(this, { type });
             }
           };
-          const errEv = typeof Event === "function" ? new Event("error") : { type: "error" };
-          invokeHandler("onerror", errEv);
-          if (typeof Event === "function" && errEv instanceof Event) {
-            this.dispatchEvent?.(errEv);
-          }
-          const endEv = typeof Event === "function" ? new Event("loadend") : { type: "loadend" };
-          invokeHandler("onloadend", endEv);
-          if (typeof Event === "function" && endEv instanceof Event) {
-            this.dispatchEvent?.(endEv);
-          }
+          dispatchOnce("error", "onerror");
+          dispatchOnce("loadend", "onloadend");
         });
         return;
       }

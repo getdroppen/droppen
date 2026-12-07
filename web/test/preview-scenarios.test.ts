@@ -447,6 +447,8 @@ test("every registered scenario (local and cloud) loads cleanly with zero diagno
           assert.ok(activeCloud.shell, `${scenario.id}: offline cloud scenario must still hydrate HubShell`);
         }
         await new Promise((r) => queueMicrotask(() => r(undefined)));
+        serverDiagnostics.length = 0;
+        serverDiagnostics.push(...activeCloud.diagnostics());
       } else {
         activeLocal = createMockServer(scenario.createState(clock), { replyDelayMs: 0 });
         activeLocal.onDiagnostics(() => {

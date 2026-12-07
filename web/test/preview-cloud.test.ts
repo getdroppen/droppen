@@ -123,9 +123,34 @@ test("MockCloud builds all 8 cloud scenarios with real CloudAccount, HubShell, p
         assert.ok(latestJson.releases_page.startsWith("https://github.com/getdroppen/droppen/releases/tag/v"));
         assert.ok(latestJson.fetched_ms > 0);
 
-        // Hub has no `/v1/ping` route (L6: `/v1/ping` exists only on relays)
-        const hubPingRes = await cloud.hub.fetch(`${PREVIEW_HUB_HTTP_ORIGIN}/v1/ping`);
-        assert.equal(hubPingRes.status, 404);
+        // Hub has no `/v1/ping` route (L6: `/v1/ping` exists only on relays);
+        // L-r3-1: unregistered hub routes record `unhandled-route` diagnostic & emit console.error,
+        // while intentional 404s (e.g. missing pairing) record 0 diagnostics.
+        const hubDiagLogs: string[] = [];
+        const origConsoleError = console.error;
+        console.error = (...args: unknown[]) => {
+          hubDiagLogs.push(args.map(String).join(" "));
+        };
+        try {
+          const missingPairingRes = await cloud.hub.fetch(
+            `${PREVIEW_HUB_HTTP_ORIGIN}/v1/pairings/no-such-pairing/messages?after=0`,
+          );
+          assert.equal(missingPairingRes.status, 404);
+          assert.equal(cloud.diagnostics().length, 0, "intentional pairing 404 must not record a diagnostic");
+          assert.equal(hubDiagLogs.length, 0);
+
+          const hubPingRes = await cloud.hub.fetch(`${PREVIEW_HUB_HTTP_ORIGIN}/v1/ping`);
+          assert.equal(hubPingRes.status, 404);
+          assert.equal(cloud.diagnostics().length, 1, "unregistered hub route must record 1 diagnostic");
+          assert.equal(cloud.diagnostics()[0]?.kind, "unhandled-route");
+          assert.equal(cloud.diagnostics()[0]?.detail, "GET /v1/ping");
+          assert.equal(hubDiagLogs.length, 1);
+          assert.ok(hubDiagLogs[0]?.includes("GET /v1/ping"));
+          cloud.clearDiagnostics();
+          assert.equal(cloud.diagnostics().length, 0);
+        } finally {
+          console.error = origConsoleError;
+        }
       } finally {
         cloud.dispose();
       }
@@ -311,6 +336,7 @@ test("MockCloud builds all 8 cloud scenarios with real CloudAccount, HubShell, p
           body: JSON.stringify({ from: "initiator", body: "aa" }),
         });
         assert.equal(expPost.status, 404);
+        assert.equal(cloud.diagnostics().length, 0, "simulated expired pairing 404 must not record a diagnostic");
 
         cloud.setPairingError("full");
         const fullCreate = await cloud.hub.fetch(`${PREVIEW_HUB_HTTP_ORIGIN}/v1/pairings`, {

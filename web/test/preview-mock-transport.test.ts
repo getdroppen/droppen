@@ -213,6 +213,30 @@ test("MockTransport serves OpenAPI routes, typed attachments, and records non-cr
       assert.deepEqual(observedCounts, [1, 2, 3, 4]);
       assert.equal(loggedErrors.length, 4, "every diagnostic must call console.error");
       assert.ok(loggedErrors[0]?.includes("/api/agg/ws"));
+
+      // L-r3-1: unregistered REST route records an `unhandled-route` diagnostic & logs console.error,
+      // while a deliberate 404 from a registered route does NOT record any diagnostic.
+      mock.clearDiagnostics();
+      loggedErrors.length = 0;
+
+      const intentional404 = await mock.transport.fetch(
+        new Request("http://preview.invalid/api/sessions/claude/does-not-exist"),
+      );
+      assert.equal(intentional404.status, 404);
+      assert.equal(mock.diagnostics().length, 0, "deliberate 404 on a registered route must not record a diagnostic");
+      assert.equal(loggedErrors.length, 0, "deliberate 404 must not call console.error");
+
+      const unmockedRes = await mock.transport.fetch(
+        new Request("http://preview.invalid/api/unmocked-preview-gap"),
+      );
+      assert.equal(unmockedRes.status, 404);
+      const unmockedBody = (await unmockedRes.json()) as { error: string };
+      assert.equal(unmockedBody.error, "mock_not_found");
+      assert.equal(mock.diagnostics().length, 1, "unregistered REST route must record 1 diagnostic");
+      assert.equal(mock.diagnostics()[0]?.kind, "unhandled-route");
+      assert.equal(mock.diagnostics()[0]?.detail, "GET /api/unmocked-preview-gap");
+      assert.equal(loggedErrors.length, 1, "unregistered REST route must emit console.error");
+      assert.ok(loggedErrors[0]?.includes("GET /api/unmocked-preview-gap"));
     } finally {
       console.error = origConsoleError;
     }

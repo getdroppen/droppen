@@ -842,7 +842,6 @@ export function createMockServer(
   state: MockServerState = createDefaultMockState(),
   options: MockServerOptions = {},
 ): MockServerHandle {
-  const router = createTypedRouter<paths>();
   const sockets = new Set<MockMuxSocket>();
   const termSockets = new Set<MockTerminalSocket>();
   const timers = new Set<ReturnType<typeof setTimeout>>();
@@ -877,6 +876,17 @@ export function createMockServer(
     }
     emitDiagnostics();
   };
+
+  const router = createTypedRouter<paths>({
+    onNotFound: ({ method, pathname }) => {
+      const detail = `${method} ${pathname}`;
+      recordDiagnostic(
+        "unhandled-route",
+        detail,
+        `MockTransport has no mock route registered for ${detail} (returned 404 mock_not_found)`,
+      );
+    },
+  });
 
   const schedule = (fn: () => void, ms: number) => {
     const timer = setTimeout(() => {

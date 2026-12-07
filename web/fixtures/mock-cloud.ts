@@ -70,6 +70,7 @@ import type { FeedCopy, IndexState, StatusState } from "@/lib/hub/streams";
 import type { CloudHostSpec, CloudScenarioPreset } from "./datasets/cloud-rich";
 import { createClock } from "./datasets/common";
 import { createAccounts, createQuota, createSettings } from "./datasets/settings";
+import type { MockDiagnostic } from "./mock-transport";
 import {
   chainActiveCounts,
   createMockHub,
@@ -95,6 +96,9 @@ export interface MockCloudHandle {
   getPairingError(): MockPairingErrorPreset;
   setHostPresence(hostId: string, state: hubComponents["schemas"]["PresenceState"]): void;
   pushSignInChange(kind: string, label: string, device?: string | null): void;
+  diagnostics(): readonly MockDiagnostic[];
+  onDiagnostics(listener: (items: readonly MockDiagnostic[]) => void): () => void;
+  clearDiagnostics(): void;
   dispose(): void;
 }
 
@@ -1088,6 +1092,9 @@ export async function createMockCloud(
     getPairingError: () => hub.getPairingError(),
     setHostPresence: (hostId, next) => hub.setHostPresence(hostId, next),
     pushSignInChange: (kind, label, device) => hub.pushSignInChange(kind, label, device),
+    diagnostics: () => hub.diagnostics(),
+    onDiagnostics: (listener) => hub.onDiagnostics(listener),
+    clearDiagnostics: () => hub.clearDiagnostics(),
     dispose,
   };
 }

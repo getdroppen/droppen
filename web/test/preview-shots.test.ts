@@ -143,4 +143,21 @@ test("preview-shots fails non-zero and names the diagnostic on unmocked socket o
       }),
     /blocked-network.*wss:\/\/api\.external\.invalid\/ws/,
   );
+
+  assert.throws(
+    () =>
+      assertCleanCapture({
+        errors: [],
+        externalRequests: [],
+        diagnostics: [
+          {
+            kind: "unhandled-route",
+            detail: "GET /api/unmocked-preview-gap",
+            message:
+              "MockTransport has no mock route registered for GET /api/unmocked-preview-gap (returned 404 mock_not_found)",
+          },
+        ],
+      }),
+    /Preview diagnostics detected \(1\):.*unhandled-route.*GET \/api\/unmocked-preview-gap/,
+  );
 });
