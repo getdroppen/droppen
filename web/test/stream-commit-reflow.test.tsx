@@ -1485,8 +1485,14 @@ test("switching between two instant-chat sessions without remounting preserves e
   await React.act(async () => setActiveId(idB));
   assert.equal(scrollTop, 5000, "cached session B opens pinned at bottom instead of inheriting A's scrollTop");
 
-  // While viewing B, deliver a new live message to A (growing A's endIndex) to verify
-  // restoring A does not break when new messages arrive at A's tail.
+  // Switching back to A while unchanged restores its saved unpinned scrollTop (320).
+  await React.act(async () => setActiveId(idA));
+  assert.equal(scrollTop, 320, "returning to unchanged A restores its own unpinned scrollTop");
+
+  // Leave A again, then deliver a new live message to A while viewing B:
+  // new items invalidate stale SavedScroll so returning to A opens at the newest bottom (5000).
+  await React.act(async () => setActiveId(idB));
+  assert.equal(scrollTop, 5000, "cached session B still opens pinned at bottom");
   await React.act(async () => {
     mux.frame({
       sub: subA,
@@ -1500,9 +1506,8 @@ test("switching between two instant-chat sessions without remounting preserves e
     });
   });
 
-  // Switch back to A: A must restore its saved unpinned scrollTop (320) despite tail growth!
   await React.act(async () => setActiveId(idA));
-  assert.equal(scrollTop, 320, "returning to A restores its own unpinned scrollTop even after tail deltas");
+  assert.equal(scrollTop, 5000, "returning to A after new items arrived discards stale SavedScroll and pins to bottom");
 });
 
 test("unpinned head-trim from live deltas compensates scrollTop so the anchored row stays at the same viewport offset", async (t) => {

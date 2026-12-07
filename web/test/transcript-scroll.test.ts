@@ -4,15 +4,18 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   BOTTOM_SLACK_PX,
+  ROW_SNAP_MAX_CUT_PX,
   bottomGap,
   holdBottomEdge,
   isAtBottom,
+  isDeliberateHistoryBrowse,
   lastContentBottom,
   NO_UNREAD,
   pinAfterScroll,
   pinOnSettle,
   rowStartAtTop,
   scrollTopForGap,
+  shouldRestoreSavedScroll,
   shouldTopUpHistory,
   showJumpToBottom,
   trackUnread,
@@ -409,4 +412,86 @@ test("rowStartAtTop matches linear scan across collapsed runs and boundary shape
       tc.name,
     );
   }
+});
+
+/** A scroller with explicit scrollHeight and clientHeight for bounded rowStartAtTop tests. */
+function sizedStack(
+  edge: number,
+  scrollTop: number,
+  scrollHeight: number,
+  clientHeight: number,
+  rows: { top: number; height: number }[],
+) {
+  return {
+    scrollTop,
+    scrollHeight,
+    clientHeight,
+    getBoundingClientRect: () => ({ top: edge }),
+    querySelectorAll: () =>
+      rows.map((row) => ({
+        getClientRects: () => (row.height > 0 ? [{}] : []),
+        getBoundingClientRect: () => ({ top: row.top, bottom: row.top + row.height, height: row.height }),
+      })),
+  };
+}
+
+test("rowStartAtTop bounds upward pull on mobile viewports so tall messages never break isAtBottom", () => {
+  // Mobile viewport (clientHeight = 450): collapsed StepGroups followed by a 700px tall
+  // concluding message cut by 250px at the top edge. Pulling to its start would leave
+  // bottomGap = 250px (far past BOTTOM_SLACK_PX = 80), so rowStartAtTop must decline.
+  const tallMobile = sizedStack(100, 650, 1100, 450, [
+    { top: 0, height: 0 },
+    { top: 0, height: 0 },
+    { top: -150, height: 700 },
+  ]);
+  assert.equal(rowStartAtTop(tallMobile), null, "tall message cut by 250px must not yank off bottom");
+
+  // Compact viewport (clientHeight = 240 -> 20% cap = 48px): cut=55px rejected, cut=40px accepted.
+  const compactTooBig = sizedStack(100, 560, 800, 240, [{ top: 45, height: 260 }]);
+  assert.equal(rowStartAtTop(compactTooBig), null, "cut above 20% of compact viewport is rejected");
+  const compactSmall = sizedStack(100, 560, 800, 240, [{ top: 60, height: 260 }]);
+  const snappedCompact = rowStartAtTop(compactSmall);
+  assert.equal(snappedCompact, 520);
+  assert.ok(isAtBottom(box(snappedCompact!, 800, 240)), "accepted snap still satisfies isAtBottom");
+
+  // Even a small cut (40px <= ROW_SNAP_MAX_CUT_PX) is declined if the scroller is already
+  // 50px off the bottom, because pulling another 40px would push bottomGap to 90 >= 80.
+  const alreadyOffBottom = sizedStack(100, 500, 1000, 450, [{ top: 60, height: 120 }]);
+  assert.equal(bottomGap(box(500, 1000, 450)), 50);
+  assert.equal(rowStartAtTop(alreadyOffBottom), null, "snap must never push bottomGap >= BOTTOM_SLACK_PX");
+
+  // Normal small clip right at the bottom (cut = 24px <= ROW_SNAP_MAX_CUT_PX) still snaps cleanly.
+  const smallClip = sizedStack(100, 550, 1000, 450, [{ top: 76, height: 120 }]);
+  const snappedSmall = rowStartAtTop(smallClip);
+  assert.equal(snappedSmall, 526);
+  assert.ok(bottomGap(box(snappedSmall!, 1000, 450)) < BOTTOM_SLACK_PX);
+  assert.ok(ROW_SNAP_MAX_CUT_PX < BOTTOM_SLACK_PX);
+});
+
+test("isDeliberateHistoryBrowse separates tiny touch jitter from intentional upward browsing", () => {
+  // 612px mobile viewport -> threshold = max(160, 306) = 306px.
+  assert.equal(isDeliberateHistoryBrowse(box(608, 1232, 612)), false, "12px touch jitter is not a history browse");
+  assert.equal(isDeliberateHistoryBrowse(box(470, 1232, 612)), false, "150px bounce stays below half-screen threshold");
+  assert.equal(isDeliberateHistoryBrowse(box(200, 1232, 612)), true, "420px upward scroll is a deliberate browse");
+  // Short viewport (240px) still enforces at least 2 * BOTTOM_SLACK_PX (160px).
+  assert.equal(isDeliberateHistoryBrowse(box(640, 1000, 240)), false, "120px gap is below 160px floor");
+  assert.equal(isDeliberateHistoryBrowse(box(580, 1000, 240)), true, "180px gap exceeds 160px floor");
+});
+
+test("shouldRestoreSavedScroll rejects stale offsets once new items arrive and keeps unchanged sessions", () => {
+  assert.equal(shouldRestoreSavedScroll(null, 1350), false);
+  assert.equal(shouldRestoreSavedScroll({ stickToBottom: true, endIndex: 1350, totalItems: 1350 }, 1350), false);
+  assert.equal(shouldRestoreSavedScroll({ stickToBottom: false, endIndex: 1350, totalItems: 1350 }, 1350), true);
+  assert.equal(
+    shouldRestoreSavedScroll({ stickToBottom: false, endIndex: 1350, totalItems: 1350 }, 1362),
+    false,
+    "new messages arrived while away -> discard stale SavedScroll",
+  );
+  // Detached window (endIndex=1000 < totalItems=2000): unchanged totalItems=2000 restores,
+  // growing to 2005 discards.
+  assert.equal(shouldRestoreSavedScroll({ stickToBottom: false, endIndex: 1000, totalItems: 2000 }, 2000), true);
+  assert.equal(shouldRestoreSavedScroll({ stickToBottom: false, endIndex: 1000, totalItems: 2000 }, 2005), false);
+  // Legacy SavedScroll without explicit totalItems falls back to endIndex.
+  assert.equal(shouldRestoreSavedScroll({ stickToBottom: false, endIndex: 1000 }, 1000), true);
+  assert.equal(shouldRestoreSavedScroll({ stickToBottom: false, endIndex: 1000 }, 1001), false);
 });
