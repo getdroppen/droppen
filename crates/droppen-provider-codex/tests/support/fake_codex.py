@@ -158,6 +158,12 @@ try:
                                 "message": "thread not found",
                             }})
                             continue
+                        if mode == "unrelated-experimental":
+                            emit({"id": request["id"], "error": {
+                                "code": -32600,
+                                "message": "thread/resume.initialTurnsPage requires experimentalApi capability",
+                            }})
+                            continue
                         if params.get("excludeTurns"):
                             emit({"id": request["id"], "error": {
                                 "code": -32600,

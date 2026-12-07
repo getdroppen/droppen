@@ -211,7 +211,7 @@ impl Driver {
                     let _ = reply.send(Err(InjectError::message(reported.clone())));
                 }
                 for (_, reply) in self.replies.drain() {
-                    let _ = reply.send(QueueOutcome::Refused { reason: reported.clone() });
+                    let _ = reply.send(QueueOutcome::Unreachable);
                 }
                 self.state.paused = true;
                 self.finish(Some(reported), self.state.interrupt_requested);

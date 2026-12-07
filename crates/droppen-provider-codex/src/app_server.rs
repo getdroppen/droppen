@@ -1594,11 +1594,9 @@ impl CodexRuns {
             }
         }
         state.cursor = link.at();
-        state.active = result["thread"]["turns"]
-            .as_array()
-            .and_then(|turns| turns.iter().rev().find(|t| t["status"] == "inProgress"))
-            .and_then(|t| t["id"].as_str())
-            .map(str::to_owned);
+        // A freshly spawned app-server has no live in-progress turn on cold
+        // start/resume (and `thread/resume` omits `thread.turns` via `excludeTurns`).
+        state.active = None;
         state.settings = serde_json::to_value(ThreadSettings {
             model: &result["model"],
             effort: &result["reasoningEffort"],

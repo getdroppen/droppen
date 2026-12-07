@@ -890,7 +890,12 @@ pub enum Output {
     /// One stdout line exceeded [`MAX_SHIM_LINE_BYTES`] and was drained without
     /// buffering the whole payload.
     Oversized {
-        /// Total wire bytes occupied by the oversized line, newline included.
+        /// Bytes read and drained from the shim stream for this oversized
+        /// segment, newline included. For lines within [`DEFAULT_BUFFER_BYTES`]
+        /// this equals the line's full wire size; if a single line also
+        /// overflowed the shim's ring buffer, the shim splices a gap marker
+        /// mid-line so this count covers only the drained segment up to that
+        /// marker (not bytes dropped by the ring).
         bytes: u64,
         /// Whether the line's JSON object carried a non-null top-level `"id"`
         /// member (a JSON-RPC response or server-initiated request rather than

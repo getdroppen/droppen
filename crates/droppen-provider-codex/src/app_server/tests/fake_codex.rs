@@ -2130,6 +2130,35 @@ async fn codex_resume_falls_back_once_when_legacy_codex_rejects_exclude_turns() 
         .filter(|req| req["method"] == "thread/resume")
         .collect();
     assert_eq!(unrelated_resumes.len(), 1, "unrelated -32600 must not retry: {unrelated_resumes:?}");
+
+    // 4. Unrelated `-32600` experimental error naming a different field must not trigger a retry.
+    const UNRELATED_EXPERIMENTAL: &str = "0199c1a1-0000-4000-8000-00000000086f";
+    let work_unrelated_exp = home.path().join("work-unrelated-experimental");
+    std::fs::create_dir_all(&work_unrelated_exp).expect("work-unrelated-experimental");
+    std::fs::write(work_unrelated_exp.join("resume-reject-exclude-turns.txt"), "unrelated-experimental")
+        .expect("reject unrelated experimental");
+    let work_unrelated_exp_str = work_unrelated_exp.to_string_lossy().into_owned();
+    let err = runs
+        .codex_deliver(
+            providers.gate(),
+            Some(UNRELATED_EXPERIMENTAL),
+            Some(&work_unrelated_exp_str),
+            "other experimental",
+            &SendOptions::default(),
+            None,
+        )
+        .await
+        .expect_err("unrelated experimental error must fail");
+    assert!(err.to_string().contains("initialTurnsPage"), "{err}");
+    let unrelated_exp_resumes: Vec<Value> = sent_requests(&work_unrelated_exp)
+        .into_iter()
+        .filter(|req| req["method"] == "thread/resume")
+        .collect();
+    assert_eq!(
+        unrelated_exp_resumes.len(),
+        1,
+        "unrelated experimental -32600 must not retry: {unrelated_exp_resumes:?}"
+    );
 }
 
 /// Oversized JSON-RPC responses (carrying top-level `"id"`) fail fast within
@@ -2210,4 +2239,29 @@ async fn codex_oversized_rpc_fails_fast_and_oversized_notification_is_skipped() 
     assert!(!detail.contains("shim") && !detail.contains("JSON-RPC"), "avoid internal jargon: {detail}");
     // Stop the lingering fake codex process so the driver cleans up cleanly.
     let _ = providers.interrupt(Source::Codex, RUNTIME_RPC_THREAD);
+}
+
+/// A `thread/resume` response larger than both the 32 MiB line cap and the
+/// 100 MiB `session-shim` ring buffer still fails fast under the real shim
+/// process with a user-facing 32 MiB error.
+#[tokio::test]
+async fn codex_oversized_resume_above_ring_cap_fails_fast() {
+    const THREAD: &str = "0199c1a1-0000-4000-8000-00000000086e";
+    const OVERSIZED_BYTES: usize = 110 * 1024 * 1024;
+    let (_home, _path, registry, providers, work) = unheld("codex-resume-above-ring");
+    std::fs::write(work.join("resume-always-oversized-bytes.txt"), OVERSIZED_BYTES.to_string())
+        .expect("always oversized 110 MiB");
+    let work_str = work.to_string_lossy().into_owned();
+    let runs = codex(&providers).clone();
+
+    let started = Instant::now();
+    let err = runs
+        .codex_deliver(providers.gate(), Some(THREAD), Some(&work_str), "blocked", &SendOptions::default(), None)
+        .await
+        .expect_err("110 MiB handshake response must fail fast");
+    let elapsed = started.elapsed();
+    assert!(elapsed < Duration::from_secs(5), "expected fast failure, took {elapsed:?}: {err}");
+    assert!(err.to_string().contains("32 MiB"), "{err}");
+    assert!(runs.codex_handle(THREAD).is_none(), "failed start must release handle");
+    assert!(!registry.host.claim_held(Source::Codex, THREAD), "failed start must release claim");
 }

@@ -377,16 +377,17 @@ impl RpcFailure {
 
     /// Whether this failure indicates an older Codex CLI rejecting
     /// `excludeTurns` on `thread/resume` (such as `-32600` requiring
-    /// `experimentalApi` in Codex `0.129.0..=0.150.x`).
+    /// `experimentalApi` in Codex `0.129.0..=0.150.x`, or `-32602` for an
+    /// unknown/invalid `excludeTurns` parameter).
     pub(super) fn is_exclude_turns_rejection(&self) -> bool {
         let Self::JsonRpc { code, message, .. } = self else {
             return false;
         };
-        let lower = message.to_ascii_lowercase();
-        if lower.contains("excludeturns") || lower.contains("exclude_turns") {
-            return true;
+        if !matches!(code, Some(-32600 | -32602)) {
+            return false;
         }
-        *code == Some(-32600) && lower.contains("experimental")
+        let lower = message.to_ascii_lowercase();
+        lower.contains("excludeturns") || lower.contains("exclude_turns")
     }
 }
 

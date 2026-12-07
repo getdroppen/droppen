@@ -1655,3 +1655,64 @@ async fn driver_output_fails_on_oversized_rpc_and_skips_oversized_notification()
         .expect_err("oversized message with id must fail");
     assert!(err.to_string().contains("32 MiB"), "{err}");
 }
+
+/// A fatal driver error (such as an oversized RPC response with top-level
+/// `"id"`) immediately drains any pending `turn/steer` reply as
+/// `QueueOutcome::Unreachable` while the driver still holds the live process
+/// claim, matching `Driver::tick`'s ack-timeout semantics.
+#[tokio::test]
+async fn fatal_oversized_rpc_drains_pending_steer_as_unreachable() {
+    let mut h = Harness::new().await;
+    let (tx, rx) = mpsc::unbounded_channel();
+    h.driver.rx = rx;
+    let driver = tokio::spawn(h.driver.run());
+
+    let (deliver_tx, deliver_rx) = oneshot::channel();
+    tx.send(Cmd::Deliver(message("first", &SendOptions::default()).unwrap(), Placement::default(), deliver_tx))
+        .unwrap();
+    deliver_rx.await.unwrap().unwrap();
+    let start_req = h.socket.request().await;
+    assert_eq!(start_req["method"], "turn/start");
+    h.socket
+        .send(json!({"method":"turn/started","params":{"threadId":"test-thread","turn":{"id":"turn-1","status":"inProgress"}}}))
+        .await;
+    h.socket
+        .send(json!({"id":start_req["id"],"result":{"turn":{"id":"turn-1","status":"inProgress"}}}))
+        .await;
+
+    let second = message("correction", &SendOptions::default()).unwrap();
+    let second_id = second.id.clone();
+    let (deliver2_tx, deliver2_rx) = oneshot::channel();
+    tx.send(Cmd::Deliver(second, Placement::default(), deliver2_tx)).unwrap();
+    deliver2_rx.await.unwrap().unwrap();
+
+    let (steer_tx, steer_rx) = oneshot::channel();
+    tx.send(Cmd::Queue {
+        id: second_id,
+        steer: true,
+        reply: steer_tx,
+    })
+    .unwrap();
+    let steer_req = h.socket.request().await;
+    assert_eq!(steer_req["method"], "turn/steer");
+
+    let oversized = format!(
+        "{{\"id\":{},\"result\":{{\"blob\":\"{}\"}}}}\n",
+        steer_req["id"],
+        "x".repeat(shim::MAX_SHIM_LINE_BYTES + 1024)
+    );
+    h.socket.output.write_all(oversized.as_bytes()).await.unwrap();
+    h.socket.output.flush().await.unwrap();
+
+    let outcome = tokio::time::timeout(Duration::from_secs(3), steer_rx)
+        .await
+        .expect("fatal error must drain pending steer reply promptly")
+        .expect("reply channel answered rather than dropped");
+    assert_eq!(outcome, QueueOutcome::Unreachable);
+
+    drop(tx);
+    tokio::time::timeout(Duration::from_secs(3), driver)
+        .await
+        .expect("driver exits when channel closes")
+        .expect("driver task joined");
+}

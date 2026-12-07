@@ -1818,3 +1818,44 @@ done
         assert_eq!(perm.as_deref(), Some("auto"));
     }
 }
+
+/// When replaying history from a session shim whose final line exceeds the
+/// 32 MiB line cap, the Claude resident driver settles replay cleanly to
+/// `Phase::Idle` and delivers subsequent live turns normally.
+#[tokio::test]
+async fn replay_ending_in_oversized_line_settles_to_idle() {
+    let history = format!(
+        "{}\n\
+         printf '{{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"done\"}}\\n'\n\
+         python3 -c 'import sys; sys.stdout.write(\"{{\\\"type\\\":\\\"assistant\\\",\\\"blob\\\":\\\"\" + \"x\" * (33 * 1024 * 1024) + \"\\\"}}\\n\"); sys.stdout.flush()'",
+        preamble(),
+    );
+    let body = r#"
+while IFS= read -r line; do
+  printf '%s\n' "$line" >> "$LOG"
+  printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"ok"}'
+done
+"#;
+    let harness = Harness::build(
+        &history,
+        body,
+        Duration::from_secs(3600),
+        Duration::from_secs(3600),
+        Duration::from_millis(120),
+        NEVER_SETTLES,
+        Adoption {
+            attach: Some(Witness::None),
+            ..Adoption::default()
+        },
+    )
+    .await;
+
+    until("replay ending in oversized line settled as Idle", || harness.state().phase == Phase::Idle).await;
+
+    let before = harness.seen().len();
+    harness.send("after oversized replay");
+    until("live turn after oversized replay", || {
+        harness.seen().len() > before && harness.state().phase == Phase::Idle
+    })
+    .await;
+}
