@@ -354,6 +354,11 @@ pub const ROUTES: &[(&str, &str, RouteClass)] = {
         ("POST", "/api/agents/status/receipts", Never),
         ("POST", "/api/agents/sessions/archive", Never),
         ("POST", "/api/agents/sessions/unarchive", Never),
+        // Loopback Streamable HTTP proxy for extra MCP servers: rhm1 capability
+        // tokens are accepted on direct loopback only, never over the cloud bridge.
+        ("POST", "/api/mcp-proxy/{id}", Never),
+        ("DELETE", "/api/mcp-proxy/{id}", Never),
+        ("GET", "/api/mcp-proxy/{id}", Never),
         ("GET", "/api/prefs", Use),
         ("PUT", "/api/prefs", Use),
         ("GET", "/api/push/vapid", Posture),
@@ -1057,6 +1062,9 @@ mod tests {
             ("POST", "/api/agents/status/subscribe"),
             ("POST", "/api/agents/status/receipts"),
             ("GET", "/api/agents/accounts"),
+            ("POST", "/api/mcp-proxy/example-memory"),
+            ("DELETE", "/api/mcp-proxy/example-memory"),
+            ("GET", "/api/mcp-proxy/example-memory"),
         ] {
             assert_eq!(refusal(method, path, ADMIN), Some(Refusal::NotFromCloud), "{method} {path}");
             assert_eq!(refusal(method, path, PLAIN), Some(Refusal::NotFromCloud), "{method} {path}");

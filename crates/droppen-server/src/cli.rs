@@ -66,6 +66,9 @@ pub enum Command {
     /// Stdio MCP bridge exposing Droppen's local cross-session agent bus.
     #[command(hide = true)]
     McpAgents(McpAgentsArgs),
+    /// Stdio-to-Streamable-HTTP bridge for extra MCP servers via `/api/mcp-proxy/{id}`.
+    #[command(hide = true)]
+    McpBridge(McpBridgeArgs),
 }
 
 /// `mcp-agents`'s command line: configuration travels in `DROPPEN_AGENTS_*`
@@ -77,6 +80,20 @@ impl McpAgentsArgs {
     /// Run the stdio MCP bridge until EOF on stdin.
     pub async fn run(self) -> Result<(), String> {
         droppen_drive::agents::mcp::run().await
+    }
+}
+
+/// `mcp-bridge`'s command line: configuration travels strictly in
+/// `DROPPEN_MCP_URL` and `DROPPEN_MCP_TOKEN` environment variables rather than
+/// flags so tokens never appear in `argv`/`ps`, and real upstream credentials
+/// stay inside the Droppen server process.
+#[derive(Debug, Default, PartialEq, Eq, Args)]
+pub struct McpBridgeArgs;
+
+impl McpBridgeArgs {
+    /// Run the stdio ↔ Streamable HTTP MCP bridge until EOF on stdin.
+    pub async fn run(self) -> Result<(), String> {
+        droppen_drive::mcp::bridge::run().await
     }
 }
 
@@ -278,6 +295,8 @@ impl Command {
             Command::Notify(args) => args.run().await.map_err(GotchaError::message),
             // Hidden: launched by ACP/Claude/Codex as their `droppen-agents` stdio MCP server.
             Command::McpAgents(args) => args.run().await.map_err(GotchaError::message),
+            // Hidden: launched by ACP agents as a stdio bridge to `/api/mcp-proxy/{id}`.
+            Command::McpBridge(args) => args.run().await.map_err(GotchaError::message),
             Command::Up(_) => unreachable!("`up` never reaches the async dispatcher"),
         }
     }

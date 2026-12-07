@@ -98,6 +98,11 @@ pub mod scope {
     /// `turn_end` by its subject (`held/<source>/<id>`), and a receipt being
     /// retried by its delivery (`send/<subject>|<state>`).
     pub const AGENT_STATUS_PENDING: &str = "agent-status-pending";
+    /// Sessions whose extra MCP proxy tokens (`rhm1`) are revoked
+    /// (`<source>/<id>` -> watermark, epoch milliseconds): a token of the
+    /// session issued at or before it is refused. Pruned once every token it
+    /// could refuse has expired.
+    pub const MCP_PROXY_REVOKED: &str = "mcp-proxy-revoked";
     /// Not a store: the record of which JSON files have already been drained.
     pub const IMPORTED: &str = "imported";
 }

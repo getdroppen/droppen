@@ -152,6 +152,7 @@ impl RemoteHandApp {
             false,
             Arc::new(NotifyTokens),
             Arc::new(AgentsTokens),
+            Arc::new(McpProxyTokens),
         );
         let logins = logins();
         let drive = droppen_drive::Drive::new(paths.clone(), &instance, auth, transcript_sources(), register_providers, logins.clone(), NotifyDecoration::new(paths.clone(), instance.as_ref().clone()));
@@ -909,6 +910,29 @@ impl droppen_auth::AgentsCredential for AgentsTokens {
             droppen_drive::agents::caller(paths, instance, headers)
                 .await
                 .map(droppen_http::identity::AgentsGrant::new)
+        })
+    }
+}
+
+/// `/api/mcp-proxy/{id}`'s loopback `rhm1` capability as [`droppen_drive::mcp`]
+/// checks it, carried to handlers inside [`droppen_http::identity::McpProxyGrant`].
+pub(crate) struct McpProxyTokens;
+
+impl droppen_auth::McpProxyCredential for McpProxyTokens {
+    fn is_mcp_proxy_request(&self, method: &gotcha::axum::http::Method, path: &str) -> bool {
+        droppen_drive::mcp::is_mcp_proxy_request(method, path)
+    }
+
+    fn caller<'a>(
+        &'a self,
+        paths: &'a Paths,
+        instance: &'a str,
+        headers: &'a gotcha::axum::http::HeaderMap,
+    ) -> futures_util::future::BoxFuture<'a, Result<droppen_http::identity::McpProxyGrant, droppen_http::identity::McpProxyRefusal>> {
+        Box::pin(async move {
+            droppen_drive::mcp::proxy_caller(paths, instance, headers)
+                .await
+                .map(droppen_http::identity::McpProxyGrant::new)
         })
     }
 }
