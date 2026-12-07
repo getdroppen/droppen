@@ -142,10 +142,42 @@ try:
                         sys.exit(97)
                     time.sleep(0.01)
             if method in ("thread/start", "thread/resume"):
+                if method == "thread/resume":
+                    reject_path = cwd / "resume-reject-exclude-turns.txt"
+                    if reject_path.exists():
+                        mode = reject_path.read_text().strip()
+                        if mode == "always-experimental":
+                            emit({"id": request["id"], "error": {
+                                "code": -32600,
+                                "message": "thread/resume.excludeTurns requires experimentalApi capability",
+                            }})
+                            continue
+                        if mode == "unrelated":
+                            emit({"id": request["id"], "error": {
+                                "code": -32600,
+                                "message": "thread not found",
+                            }})
+                            continue
+                        if params.get("excludeTurns"):
+                            emit({"id": request["id"], "error": {
+                                "code": -32600,
+                                "message": "thread/resume.excludeTurns requires experimentalApi capability",
+                            }})
+                            continue
                 thread = params.get("threadId", thread)
                 if method == "thread/resume" and (cwd / "resume-thread.txt").exists():
                     thread = (cwd / "resume-thread.txt").read_text().strip()
-                result ={"thread": {"id": thread, "turns": []}, "model": "test-model",
+                turns = []
+                if method == "thread/resume":
+                    always_oversized = cwd / "resume-always-oversized-bytes.txt"
+                    oversized = cwd / "resume-oversized-bytes.txt"
+                    if always_oversized.exists():
+                        size = int(always_oversized.read_text().strip())
+                        turns = [{"id": "turn-0", "status": "completed", "items": [{"type": "text", "text": "x" * size}]}]
+                    elif oversized.exists() and not params.get("excludeTurns"):
+                        size = int(oversized.read_text().strip())
+                        turns = [{"id": "turn-0", "status": "completed", "items": [{"type": "text", "text": "x" * size}]}]
+                result = {"thread": {"id": thread, "turns": turns}, "model": "test-model",
                           "reasoningEffort": "low", "sandbox": {"type": "readOnly"}}
                 # A planned answer replaces the settings: a key it leaves out is absent.
                 if (cwd / "thread-settings.json").exists():
@@ -165,6 +197,21 @@ try:
                 emit({"method": "turn/started", "params": {
                     "threadId": thread, "turn": {"id": turn, "status": "inProgress"}}})
                 result = {"turn": {"id": turn, "status": "inProgress"}}
+                oversized_resp = cwd / "turn-oversized-response-bytes.txt"
+                if oversized_resp.exists():
+                    size = int(oversized_resp.read_text().strip())
+                    result["payload"] = "x" * size
+                oversized_notif = cwd / "turn-oversized-notification-bytes.txt"
+                if oversized_notif.exists():
+                    size = int(oversized_notif.read_text().strip())
+                    emit({"id": request["id"], "result": result})
+                    emit({"method": "item/completed", "params": {
+                        "threadId": thread,
+                        "turnId": turn,
+                        "item": {"id": "item-big-1", "type": "agentMessage", "text": "x" * size},
+                    }})
+                    complete(turn)
+                    continue
                 delay = float((cwd / "sleep.txt").read_text()) if (cwd / "sleep.txt").exists() else 0.01
                 timer = threading.Timer(delay, complete, [turn])
                 timer.daemon = True

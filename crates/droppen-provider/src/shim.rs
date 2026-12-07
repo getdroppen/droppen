@@ -120,6 +120,13 @@ pub const CLOSE_STDIN: &str = "{\"shim_stdin\":\"close\"}";
 /// pays nothing for it.
 pub const DEFAULT_BUFFER_BYTES: usize = 100 * 1024 * 1024;
 
+/// Maximum bytes buffered for a single stdout line read from a session shim.
+///
+/// Lines larger than this cap are drained without buffering the full payload
+/// and reported as [`Output::Oversized`] so callers can fail fast on oversized
+/// RPC responses while skipping oversized streaming notifications.
+pub const MAX_SHIM_LINE_BYTES: usize = 32 * 1024 * 1024;
+
 /// How much of claude's stderr is kept for the tombstone.
 const STDERR_TAIL: usize = 64 * 1024;
 
@@ -880,6 +887,16 @@ pub enum Output {
         /// The first offset that was not.
         to: u64,
     },
+    /// One stdout line exceeded [`MAX_SHIM_LINE_BYTES`] and was drained without
+    /// buffering the whole payload.
+    Oversized {
+        /// Total wire bytes occupied by the oversized line, newline included.
+        bytes: u64,
+        /// Whether the line's JSON object carried a non-null top-level `"id"`
+        /// member (a JSON-RPC response or server-initiated request rather than
+        /// a notification).
+        has_rpc_id: bool,
+    },
 }
 
 /// A live link to one session shim.
@@ -1263,7 +1280,6 @@ async fn connect(socket: &Path, patience: Duration) -> Result<Link, LinkError> {
         // hides — still advances the position by what it really occupied. This
         // has to agree with the shim's own offsets exactly: it is what tells a
         // reattached client where the replay stops.
-        const MAX_SHIM_LINE_BYTES: usize = 32 * 1024 * 1024;
         let mut at = 0u64;
         let mut raw = Vec::new();
         loop {
@@ -1274,8 +1290,14 @@ async fn connect(socket: &Path, patience: Duration) -> Result<Link, LinkError> {
                 Ok(read) => read as u64,
             };
             // If a single line exceeded the safety cap, drain the rest of the
-            // oversized line so we advance `at` accurately without OOMing.
+            // oversized line so we advance `at` accurately without OOMing, and
+            // surface `Output::Oversized` so RPC callers can fail fast instead
+            // of waiting out a timeout.
             if raw.len() > MAX_SHIM_LINE_BYTES && !raw.ends_with(b"\n") {
+                let mut id_scanner = TopLevelIdScanner::default();
+                id_scanner.feed(&raw);
+                raw.clear();
+                raw.shrink_to(64 * 1024);
                 let mut total_oversized = read;
                 let mut discard = Vec::new();
                 loop {
@@ -1283,6 +1305,7 @@ async fn connect(socket: &Path, patience: Duration) -> Result<Link, LinkError> {
                     match (&mut reader).take(64 * 1024).read_until(b'\n', &mut discard).await {
                         Ok(0) | Err(_) => return,
                         Ok(n) => {
+                            id_scanner.feed(&discard);
                             total_oversized += n as u64;
                             if discard.ends_with(b"\n") {
                                 break;
@@ -1291,7 +1314,20 @@ async fn connect(socket: &Path, patience: Duration) -> Result<Link, LinkError> {
                     }
                 }
                 at += total_oversized;
-                tracing::warn!(bytes = total_oversized, "session shim skipped oversized stdout line");
+                let has_rpc_id = id_scanner.has_rpc_id();
+                tracing::warn!(bytes = total_oversized, has_rpc_id, "session shim skipped oversized stdout line");
+                if inbound_tx
+                    .send((
+                        Output::Oversized {
+                            bytes: total_oversized,
+                            has_rpc_id,
+                        },
+                        at,
+                    ))
+                    .is_err()
+                {
+                    return;
+                }
                 continue;
             }
             let decoded = String::from_utf8_lossy(&raw);
@@ -1302,7 +1338,7 @@ async fn connect(socket: &Path, patience: Duration) -> Result<Link, LinkError> {
             // claude's own bytes resume.
             at = match &output {
                 Output::Gap { to, .. } => *to,
-                Output::Line(_) => at + read,
+                Output::Line(_) | Output::Oversized { .. } => at + read,
             };
             if inbound_tx.send((output, at)).is_err() {
                 return;
@@ -1338,6 +1374,147 @@ fn classify(text: &str) -> Output {
         }
     }
     Output::Line(text.to_string())
+}
+
+/// Streaming, constant-memory scanner checking whether a JSON object line
+/// carries a non-null top-level `"id"` member (JSON-RPC response or
+/// server-initiated request), ignoring nested `"id"` members inside `params` or
+/// `result`.
+#[derive(Debug, Default)]
+struct TopLevelIdScanner {
+    done: bool,
+    has_rpc_id: bool,
+    started: bool,
+    depth: usize,
+    in_string: bool,
+    escape: bool,
+    expect_key: bool,
+    capturing_key: bool,
+    key_buf: [u8; 2],
+    key_len: usize,
+    awaiting_id_colon: bool,
+    awaiting_id_value: bool,
+}
+
+impl TopLevelIdScanner {
+    fn has_rpc_id(&self) -> bool {
+        self.has_rpc_id
+    }
+
+    fn feed(&mut self, bytes: &[u8]) {
+        if self.done {
+            return;
+        }
+        let mut i = 0;
+        while i < bytes.len() {
+            if !self.started {
+                let b = bytes[i];
+                if b.is_ascii_whitespace() {
+                    i += 1;
+                    continue;
+                }
+                if b == b'{' {
+                    self.started = true;
+                    self.depth = 1;
+                    self.expect_key = true;
+                    i += 1;
+                    continue;
+                }
+                self.done = true;
+                return;
+            }
+            if self.in_string {
+                i = self.feed_string(bytes, i);
+                continue;
+            }
+            let b = bytes[i];
+            if self.awaiting_id_value {
+                if b.is_ascii_whitespace() {
+                    i += 1;
+                    continue;
+                }
+                if !matches!(b, b'n' | b',' | b'}' | b']') {
+                    self.has_rpc_id = true;
+                    self.done = true;
+                    return;
+                }
+                self.awaiting_id_value = false;
+            }
+            if self.awaiting_id_colon {
+                if b.is_ascii_whitespace() {
+                    i += 1;
+                    continue;
+                }
+                self.awaiting_id_colon = false;
+                if b == b':' {
+                    self.awaiting_id_value = true;
+                    self.expect_key = false;
+                    i += 1;
+                    continue;
+                }
+            }
+            match b {
+                b'"' => {
+                    self.in_string = true;
+                    if self.depth == 1 && self.expect_key {
+                        self.capturing_key = true;
+                        self.key_len = 0;
+                    }
+                }
+                b'{' | b'[' => self.depth += 1,
+                b'}' | b']' => {
+                    self.depth = self.depth.saturating_sub(1);
+                    if self.depth == 0 {
+                        self.done = true;
+                        return;
+                    }
+                }
+                b':' if self.depth == 1 => self.expect_key = false,
+                b',' if self.depth == 1 => self.expect_key = true,
+                _ => {}
+            }
+            i += 1;
+        }
+    }
+
+    /// Consume bytes while inside a JSON string literal, returning the next index.
+    fn feed_string(&mut self, bytes: &[u8], mut i: usize) -> usize {
+        if self.escape {
+            self.escape = false;
+            return i + 1;
+        }
+        if !self.capturing_key {
+            return match bytes[i..].iter().position(|&b| b == b'"' || b == b'\\') {
+                Some(offset) => {
+                    i += offset;
+                    if bytes[i] == b'\\' {
+                        self.escape = true;
+                    } else {
+                        self.in_string = false;
+                    }
+                    i + 1
+                }
+                None => bytes.len(),
+            };
+        }
+        let b = bytes[i];
+        if b == b'\\' {
+            self.escape = true;
+            self.capturing_key = false;
+        } else if b == b'"' {
+            self.in_string = false;
+            self.capturing_key = false;
+            if self.key_len == 2 && &self.key_buf == b"id" {
+                self.awaiting_id_colon = true;
+            }
+        } else if self.key_len < 2 {
+            self.key_buf[self.key_len] = b;
+            self.key_len += 1;
+        } else {
+            self.capturing_key = false;
+        }
+        i + 1
+    }
 }
 
 #[cfg(test)]
@@ -1651,6 +1828,7 @@ mod tests {
                     }
                 }
                 Output::Gap { .. } => panic!("one gap, not a stutter of them"),
+                Output::Oversized { .. } => panic!("unexpected oversized line"),
             }
         }
         assert!(
@@ -1841,6 +2019,72 @@ mod tests {
         let quoted = "{\"type\":\"assistant\",\"text\":\"{\\\"shim_gap\\\":1}\"}";
         assert_eq!(classify(quoted), Output::Line(quoted.to_string()));
         assert_eq!(classify(""), Output::Line(String::new()));
+    }
+
+    #[test]
+    fn top_level_id_scanner_distinguishes_rpc_messages_from_notifications() {
+        let scan = |text: &str| {
+            let mut full = TopLevelIdScanner::default();
+            full.feed(text.as_bytes());
+            let mut chunked = TopLevelIdScanner::default();
+            for byte in text.as_bytes() {
+                chunked.feed(std::slice::from_ref(byte));
+            }
+            assert_eq!(full.has_rpc_id(), chunked.has_rpc_id(), "chunking mismatch for {text}");
+            full.has_rpc_id()
+        };
+
+        assert!(scan(r#"{"id":"req-1","result":{"turns":[]}}"#));
+        assert!(scan(r#"{"id":42,"method":"item/requestApproval","params":{}}"#));
+        assert!(scan(r#"{"result":{"nested":{"id":"inner"}},"id":"req-tail"}"#));
+        assert!(scan("  { \"id\" : \"spaced\" , \"result\" : {} }"));
+
+        // Notifications with nested `"id"` fields (such as `item/completed`) must not match.
+        assert!(!scan(r#"{"method":"item/completed","params":{"threadId":"t","item":{"id":"item-1","text":"abc"}}}"#));
+        assert!(!scan(r#"{"method":"item/completed","params":{"text":"{\"id\":\"fake\"}"}}"#));
+        assert!(!scan(r#"{"method":"item/completed","params":{"text":"\\\\\"id\":\"fake\""}}"#));
+        assert!(!scan(r#"{"method":"id","params":{}}"#));
+        assert!(!scan(r#"{"identity":"not-id","params":{}}"#));
+        assert!(!scan(r#"{"id":null,"method":"notice"}"#));
+        assert!(!scan("not json at all"));
+    }
+
+    #[tokio::test]
+    async fn oversized_lines_emit_oversized_output_and_preserve_following_lines() {
+        let script = r#"python3 -c '
+import sys
+n = 33 * 1024 * 1024
+sys.stdout.write("{\"id\":\"req-1\",\"result\":{\"blob\":\"" + ("a" * n) + "\"}}\n")
+sys.stdout.write("{\"method\":\"item/completed\",\"params\":{\"item\":{\"id\":\"item-1\",\"text\":\"" + ("b" * n) + "\"}}}\n")
+sys.stdout.write("{\"method\":\"turn/completed\",\"params\":{}}\n")
+sys.stdout.flush()
+' && exec /bin/cat"#;
+        let harness = Harness::start(script, DEFAULT_BUFFER_BYTES).await;
+        let mut link = harness.link().await;
+
+        let first = tokio::time::timeout(Duration::from_secs(10), link.recv())
+            .await
+            .expect("first oversized line arrives promptly")
+            .expect("stream open");
+        assert!(
+            matches!(first, Output::Oversized { bytes, has_rpc_id: true } if bytes > MAX_SHIM_LINE_BYTES as u64),
+            "expected oversized RPC response with id: {first:?}"
+        );
+
+        let second = tokio::time::timeout(Duration::from_secs(10), link.recv())
+            .await
+            .expect("second oversized line arrives promptly")
+            .expect("stream open");
+        assert!(
+            matches!(second, Output::Oversized { bytes, has_rpc_id: false } if bytes > MAX_SHIM_LINE_BYTES as u64),
+            "expected oversized notification without top-level id: {second:?}"
+        );
+
+        assert_eq!(
+            next(&mut link).await,
+            Output::Line(r#"{"method":"turn/completed","params":{}}"#.into()),
+            "subsequent normal line must be delivered intact"
+        );
     }
 
     #[test]

@@ -206,11 +206,14 @@ impl Driver {
                 // one a start was for included: that is answered as lost below,
                 // and the session no longer reads as starting.
                 *self.starting.lock().unwrap() = None;
+                let reported = self.runs.host.redact(&error.to_string());
                 if let Some(reply) = self.archive_reply.take() {
-                    let _ = reply.send(Err(InjectError::message(self.runs.host.redact(&error.to_string()))));
+                    let _ = reply.send(Err(InjectError::message(reported.clone())));
+                }
+                for (_, reply) in self.replies.drain() {
+                    let _ = reply.send(QueueOutcome::Refused { reason: reported.clone() });
                 }
                 self.state.paused = true;
-                let reported = self.runs.host.redact(&error.to_string());
                 self.finish(Some(reported), self.state.interrupt_requested);
                 self.checkpoint();
                 // Keep the claim while the process is alive, even if the socket
@@ -934,8 +937,27 @@ impl Driver {
         if self.link.at() <= self.state.cursor {
             return Ok(());
         }
-        let shim::Output::Line(line) = output else {
-            return Err(InjectError::message("Codex replay buffer overflowed; refusing to guess delivery state"));
+        let line = match output {
+            shim::Output::Line(line) => line,
+            shim::Output::Gap { .. } => {
+                return Err(InjectError::message("Codex replay buffer overflowed; refusing to guess delivery state"));
+            }
+            shim::Output::Oversized { bytes, has_rpc_id: true } => {
+                tracing::warn!(
+                    session = %self.record.session_id,
+                    bytes,
+                    "Codex stdout RPC message exceeded line limit"
+                );
+                return Err(InjectError::message(OVERSIZED_MESSAGE_ERROR));
+            }
+            shim::Output::Oversized { bytes, has_rpc_id: false } => {
+                tracing::warn!(
+                    session = %self.record.session_id,
+                    bytes,
+                    "Codex skipped oversized notification exceeding line limit"
+                );
+                return Ok(());
+            }
         };
         let Ok(value) = serde_json::from_str::<Value>(&line) else {
             return Ok(());

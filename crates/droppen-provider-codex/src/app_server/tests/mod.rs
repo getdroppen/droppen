@@ -1621,3 +1621,37 @@ async fn codex_idle_policy_honors_override_prefs_and_pinned_exemption() {
     // No active subagent threads in an empty home.
     assert!(!crate::sessions::codex::has_active_subagent_threads(paths, "thread-a").await.expect("empty home ok"));
 }
+
+#[tokio::test]
+async fn driver_output_fails_on_oversized_rpc_and_skips_oversized_notification() {
+    let mut h = Harness::new().await;
+    h.driver.state.active = Some("turn-1".into());
+    h.driver.state.cursor = 0;
+
+    // Advance the link cursor past 0 by sending a real small line first so
+    // `Driver::output` does not ignore synthetic `Output::Oversized` as replay.
+    h.event(json!({"method": "turn/started", "params": {"threadId": "test-thread", "turn": {"id": "turn-1", "status": "inProgress"}}}))
+        .await;
+    h.driver.state.cursor = 0;
+
+    // Oversized notification (no top-level id) is skipped without error.
+    h.driver
+        .output(shim::Output::Oversized {
+            bytes: (shim::MAX_SHIM_LINE_BYTES + 1024) as u64,
+            has_rpc_id: false,
+        })
+        .await
+        .expect("oversized notification must be skipped");
+    assert_eq!(h.driver.state.active.as_deref(), Some("turn-1"));
+
+    // Oversized RPC response or server-initiated request (top-level id) fails immediately.
+    let err = h
+        .driver
+        .output(shim::Output::Oversized {
+            bytes: (shim::MAX_SHIM_LINE_BYTES + 1024) as u64,
+            has_rpc_id: true,
+        })
+        .await
+        .expect_err("oversized message with id must fail");
+    assert!(err.to_string().contains("32 MiB"), "{err}");
+}
