@@ -419,6 +419,16 @@ pub const SCHEMA: &[&str] = &[
      ) STRICT;
      CREATE INDEX IF NOT EXISTS idx_agent_audit_created ON agent_audit_log (created_ms DESC);
      CREATE INDEX IF NOT EXISTS idx_agent_audit_target ON agent_audit_log (target_ref, created_ms DESC)",
+    // 14 — instance-scoped extra MCP server configurations for ACP sessions.
+    //
+    // Stored in `instance_db` so sibling instances stay isolated and inherit
+    // `0600` permissions, WAL durability, and the single-copy secret rule.
+    // The config database gets an empty table it never writes.
+    "CREATE TABLE IF NOT EXISTS mcp_servers (
+         id         TEXT    NOT NULL PRIMARY KEY,
+         payload    TEXT    NOT NULL,
+         updated_at INTEGER NOT NULL DEFAULT (unixepoch())
+     ) STRICT",
 ];
 
 /// Bring `conn` up to the newest step, and say nothing if it is already there.
@@ -755,6 +765,35 @@ mod tests {
             })
             .expect("both tables exist");
         assert_eq!((audits, perms), (0, 1));
+    }
+
+    /// Step 14 adds `mcp_servers` to a database left at step 13 without
+    /// disturbing existing audit log rows.
+    #[test]
+    fn a_database_at_step_thirteen_gains_the_mcp_servers_table() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("state.db");
+        {
+            let conn = database_at(&path, 13);
+            conn.execute(
+                "INSERT INTO agent_audit_log
+                     (created_ms, caller_ref, action, target_ref, request_id, summary, reason, content_sha256)
+                 VALUES (1, 'claude/a', 'send_message', 'claude/b', NULL, 'hi', NULL, '00')",
+                [],
+            )
+            .expect("an audit row from step 13");
+        }
+        let db = Db::open(&path);
+        assert_eq!(db.user_version(), SCHEMA.len() as i64);
+        let (servers, audits): (i64, i64) = db
+            .read(|conn| {
+                Ok((
+                    conn.query_row("SELECT count(*) FROM mcp_servers", [], |row| row.get(0))?,
+                    conn.query_row("SELECT count(*) FROM agent_audit_log", [], |row| row.get(0))?,
+                ))
+            })
+            .expect("both tables exist");
+        assert_eq!((servers, audits), (0, 1));
     }
 
     /// The release gate: the binary this one replaces must still work against

@@ -15,6 +15,7 @@
 pub mod agents;
 mod attachments;
 pub mod composer_prefs;
+pub mod mcp;
 /// A provider and a transcript reader of the tests' own, for the tests of the
 /// drive's own rules.
 #[cfg(test)]
@@ -87,6 +88,8 @@ pub struct Drive {
     /// What the agent bus's status receipts remember between events
     /// ([`agents::status`]).
     pub agent_status: agents::StatusReceipts,
+    /// Instance-scoped extra MCP servers for ACP sessions.
+    pub mcp: Arc<mcp::McpServers>,
 }
 
 impl Drive {
@@ -116,10 +119,13 @@ impl Drive {
         // A session whose picked mode would not run (an ACP session's Turbo)
         // has its pick put back by its driver.
         injections.host.attach_picks(Arc::new(composer.clone()));
+        let mcp = Arc::new(mcp::McpServers::new(paths.clone()));
+        injections.host.attach_extra_secrets(mcp.clone());
         Arc::new(Self {
             auth,
             agents: agents::AgentsBus::default(),
             agent_status: agents::StatusReceipts::default(),
+            mcp,
             providers: ProviderRegistry::new(injections.clone(), providers),
             injections,
             accounts,

@@ -33,6 +33,7 @@ mod global_feed;
 mod inject;
 mod inject_restart;
 mod loopback_proxy;
+mod mcp_servers;
 mod origin;
 mod ownership;
 mod probe;

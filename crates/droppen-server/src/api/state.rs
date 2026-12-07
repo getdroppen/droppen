@@ -21,6 +21,7 @@ use droppen_workbench::apps::AppsState;
 use droppen_sessions::attention::routes::AttentionState;
 use droppen_auth::AuthState;
 use droppen_drive::chats::ChatsState;
+use droppen_drive::mcp::McpState;
 use droppen_cloud::CloudState;
 use droppen_drive::DriveState;
 use droppen_drive::feed::global::{ClaudeDirs, EventsState};
@@ -240,6 +241,14 @@ impl FromRef<AppState> for ChatsState {
 impl FromRef<AppState> for AcpAgentState {
     fn from_ref(state: &AppState) -> Self {
         state.acp_agents.clone()
+    }
+}
+
+impl FromRef<AppState> for McpState {
+    fn from_ref(state: &AppState) -> Self {
+        Self {
+            drive: state.drive.clone(),
+        }
     }
 }
 

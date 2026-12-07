@@ -1163,6 +1163,101 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/mcp-servers": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List extra MCP servers
+         * @description List extra MCP servers configured for this instance. Returns header and
+         *     environment variable names and query-masked URLs only — never credential
+         *     values — and omits `lastCheck.error`. A device reaching this over the cloud
+         *     bridge (a `Use` route there) receives `argsCount` without the raw `args`.
+         */
+        get: operations["mcp_servers"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/mcp-servers/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Add or update an extra MCP server
+         * @description Create or patch an extra MCP server for this instance.
+         *
+         *     Header values, environment values, and URL query values are write-only and
+         *     never echoed back (URL query values are masked in responses). Explicit
+         *     `null` on `url`, `headers`, or `env` returns `400`. Configuring `stdio` or
+         *     `http` MCP servers requires a primary user credential (session and agent
+         *     tokens receive `403`). In open mode (`auth.enabled = false`) any
+         *     unauthenticated loopback caller passes, as on `/api/acp/agents`: a local
+         *     process can then set up a `stdio` server, which runs a command of its
+         *     choosing as this server's user. A plain `http://` URL to a host other than
+         *     loopback sends the configured headers in cleartext. Every mutation is
+         *     recorded in `agent_audit_log` without credentials (retention shared with
+         *     the agent bus audit: 10,000 rows or 30 days). A device reaching this over
+         *     the cloud bridge receives `argsCount` without the raw `args`, as from the list.
+         */
+        put: operations["put_mcp_server"];
+        post?: never;
+        /**
+         * Remove an extra MCP server
+         * @description Remove an extra MCP server from this instance.
+         */
+        delete: operations["delete_mcp_server"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/mcp-servers/{id}/check": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The last check of an extra MCP server
+         * @description Read the last connectivity check of a configured extra MCP server in full,
+         *     including its redacted diagnostic error when not ready.
+         */
+        get: operations["last_mcp_server_check"];
+        put?: never;
+        /**
+         * Check an extra MCP server
+         * @description Run an active read-only connectivity check (`initialize` + `tools/list`)
+         *     against a configured extra MCP server and record the redacted result.
+         *
+         *     A `stdio` check runs the configured command as this server's user, for at
+         *     most 30 seconds, and stops its whole process group afterwards. HTTP checks
+         *     reach loopback and private hosts too, so self-hosted servers work (only a
+         *     primary credential or a `Posture` device may call this route); plain
+         *     `http://` to a host other than loopback sends the configured headers in
+         *     cleartext. Records a secret-free `mcp_server_check` audit entry (id,
+         *     transport and state only; retention shared with the agent bus audit:
+         *     10,000 rows or 30 days).
+         */
+        post: operations["check_mcp_server"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/media/github": {
         parameters: {
             query?: never;
@@ -4412,6 +4507,122 @@ export interface components {
          * @enum {string}
          */
         MathStyle: "rendered" | "source";
+        /** @description One HTTP header in a `PUT /api/mcp-servers/{id}` request body. */
+        McpHeaderInput: {
+            /** @description HTTP header name (for example `Authorization` or `X-Api-Key`). */
+            name: string;
+            /** @description HTTP header value. Stored privately and never echoed back. */
+            value: string;
+        };
+        /** @description Outcome of `POST /api/mcp-servers/{id}/check`. */
+        McpServerCheck: {
+            /** @description When the check finished, ISO-8601. */
+            checkedAt: string;
+            /**
+             * @description Redacted diagnostic error when not ready. Omitted from `GET /api/mcp-servers`;
+             *     returned only by `POST` and `GET /api/mcp-servers/{id}/check`.
+             */
+            error?: string;
+            /** @description Negotiated MCP protocol version, when `initialize` succeeded. */
+            protocolVersion?: string;
+            /** @description Server name reported by `initialize.result.serverInfo.name`. */
+            serverName?: string;
+            /** @description Server version reported by `initialize.result.serverInfo.version`. */
+            serverVersion?: string;
+            /** @description Outcome classification. */
+            state: components["schemas"]["McpServerCheckState"];
+            /** @description Number of tools returned by `tools/list`. */
+            toolCount?: number;
+            /** @description First tool names returned by `tools/list` (bounded and redacted). */
+            toolNames?: string[];
+        };
+        /**
+         * @description How a connectivity check of an extra MCP server ended.
+         * @enum {string}
+         */
+        McpServerCheckState: "ready" | "auth_error" | "unreachable" | "protocol_error" | "failed";
+        /**
+         * @description Client-visible representation of one extra MCP server: only header and
+         *     environment variable names, never values.
+         */
+        McpServerInfo: {
+            /** @description ACP agent ids this server applies to; empty means all ACP agents. */
+            agents: string[];
+            /**
+             * @description Command-line arguments for `stdio` servers; omitted for a device that
+             *     reaches this over the cloud bridge, which sees `argsCount` only.
+             */
+            args?: string[];
+            /** @description Number of configured command-line arguments for `stdio` servers. */
+            argsCount?: number;
+            /** @description Executable path or command name for `stdio` servers. */
+            command?: string;
+            /** @description ISO-8601 creation timestamp. */
+            createdAt: string;
+            /** @description Whether this server is enabled for ACP sessions. */
+            enabled: boolean;
+            /** @description Configured environment variable names, in order. Values are never returned. */
+            envNames: string[];
+            /** @description Configured HTTP header names, in order. Values are never returned. */
+            headerNames: string[];
+            /** @description Unique slug within this instance (also the MCP server name sent to ACP). */
+            id: string;
+            /** @description Outcome of the last connectivity check, without its `error` detail. */
+            lastCheck?: components["schemas"]["McpServerCheck"];
+            /** @description Human-readable display name. */
+            name: string;
+            /** @description Per-request timeout override in seconds (`1..=300`), if set. */
+            timeoutSecs?: number;
+            /** @description Transport protocol (`http` or `stdio`). */
+            transport: components["schemas"]["McpTransport"];
+            /** @description ISO-8601 last-update timestamp. */
+            updatedAt: string;
+            /**
+             * @description Endpoint URL for `http` servers; any query parameter values are masked
+             *     (`?key=[redacted]`) and never echoed back.
+             */
+            url?: string;
+        };
+        /** @description Response of `GET /api/mcp-servers`. */
+        McpServerList: {
+            /** @description Configured extra MCP servers for this instance, sorted by id. */
+            servers: components["schemas"]["McpServerInfo"][];
+        };
+        /**
+         * @description Request body of `PUT /api/mcp-servers/{id}`; every field follows patch
+         *     semantics (absent leaves the stored value untouched). Explicit `null` on
+         *     credential fields (`url`, `headers`, `env`) is rejected with `400`.
+         */
+        McpServerUpdate: {
+            /** @description Restrict to specific ACP agent ids; `[]` applies to all ACP agents, absent leaves it alone. */
+            agents?: string[];
+            /** @description Command-line arguments for `stdio` servers; replaces all args, `[]` clears them, absent leaves them alone. */
+            args?: string[];
+            /** @description Executable path or command name for `stdio` servers; required when creating a `stdio` server, absent leaves it alone. */
+            command?: string;
+            /** @description Whether the server is enabled; defaults to `true` on create, absent leaves it alone. */
+            enabled?: boolean;
+            /** @description `KEY=VALUE`-per-line environment block for `stdio` servers; `""` clears them, absent leaves them alone (`null` returns 400). */
+            env?: string;
+            /** @description HTTP headers for `http` servers; replaces all stored headers, `[]` clears them, absent leaves them alone (`null` returns 400). */
+            headers?: components["schemas"]["McpHeaderInput"][];
+            /** @description Display name; `""` resets to the id, absent leaves it alone. */
+            name?: string;
+            /** @description Per-request timeout in seconds (`1..=300`); `null` resets to default (30s), absent leaves it alone. */
+            timeoutSecs?: number | null;
+            /** @description Transport (`http` or `stdio`); required when creating a new server, absent leaves it alone. */
+            transport?: components["schemas"]["McpTransport"];
+            /**
+             * @description Endpoint URL for `http` servers; required when creating an `http` server, absent leaves it alone (`null` returns 400).
+             *     A query value sent as the mask `[redacted]` keeps the value saved for that parameter; one with no saved value returns 400.
+             */
+            url?: string;
+        };
+        /**
+         * @description Transport used to reach an extra MCP server.
+         * @enum {string}
+         */
+        McpTransport: "http" | "stdio";
         /** @description One message's receipt. */
         MessageReceipt: {
             /** @description When the status last changed, ISO-8601. */
@@ -9071,6 +9282,213 @@ export interface operations {
             };
             /** @description Invalid upload */
             400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    mcp_servers: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Configured extra MCP servers for this instance (header/env names and query-masked URLs only, never values) */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["McpServerList"];
+                };
+            };
+            /** @description Scoped session or agent token refused */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    put_mcp_server: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        /**
+         * @description Request body of `PUT /api/mcp-servers/{id}`; every field follows patch
+         *     semantics (absent leaves the stored value untouched). Explicit `null` on
+         *     credential fields (`url`, `headers`, `env`) is rejected with `400`.
+         */
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["McpServerUpdate"];
+            };
+        };
+        responses: {
+            /** @description The MCP server as now configured (header/env names and query-masked URL only, never values) */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["McpServerInfo"];
+                };
+            };
+            /** @description Invalid id, transport, URL, headers, command, arguments, environment block, explicit null on credential fields, or timeout */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Primary user credential required (session and agent tokens are refused) */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Stored row uses an unrecognized format and cannot be safely overwritten */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    delete_mcp_server: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The MCP server is removed */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SendResult"];
+                };
+            };
+            /** @description Primary user credential required (session and agent tokens are refused) */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description No such MCP server */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    last_mcp_server_check: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The server's last check, redacted error included */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["McpServerCheck"];
+                };
+            };
+            /** @description Primary user credential required (session and agent tokens are refused) */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description No such MCP server, or it has not been checked */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    check_mcp_server: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Outcome of the check, with any diagnostic error redacted */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["McpServerCheck"];
+                };
+            };
+            /** @description Primary user credential required (session and agent tokens are refused) */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description No such MCP server */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };
