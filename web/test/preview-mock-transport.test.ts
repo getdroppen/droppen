@@ -1208,3 +1208,54 @@ test("contract: Reconn holds sockets disconnected for reconnectHoldMs so reconne
   );
   assert.equal(sawResync, false);
 });
+
+test("MockTransport enforces real startAccountFor rules and rejects non-UTF-8 claude chat attachments", async () => {
+  const clock = createClock(FIXED_NOW_MS);
+  const state = createDefaultMockState(clock);
+  state.accounts = {
+    accounts: state.accounts.accounts,
+    defaultAccountId: null,
+    defaultCodexAccountId: null,
+    local: {
+      claude: { state: "signed_out", rest: [], isDefault: true },
+      codex: { state: "signed_in", rest: [], isDefault: false },
+    },
+  };
+  const mock = createMockServer(state, { replyDelayMs: 0 });
+  try {
+    // Explicit local default wins over signed-out pool fallback (`local_chosen`)
+    const chosenRes = await mock.transport.fetch(
+      new Request("http://preview.invalid/api/accounts/start?provider=claude"),
+    );
+    assert.equal(chosenRes.status, 200);
+    const chosen = (await chosenRes.json()) as { accountId: string | null; reason: string };
+    assert.equal(chosen.accountId, null);
+    assert.equal(chosen.reason, "local_chosen");
+
+    // Non-UTF-8 uploaded attachment is rejected by claude chat start with 400
+    const binForm = new FormData();
+    binForm.append(
+      "file",
+      new Blob([new Uint8Array([0xff, 0xfe, 0x00])], { type: "application/octet-stream" }),
+      "binary.bin",
+    );
+    const upRes = await mock.transport.fetch(
+      new Request("http://preview.invalid/api/uploads", { method: "POST", body: binForm }),
+    );
+    assert.equal(upRes.status, 200);
+    const uploaded = (await upRes.json()) as { path: string };
+
+    const refusedRes = await mock.transport.fetch(
+      new Request("http://preview.invalid/api/chats/new", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ backend: "claude", text: "take this", files: [uploaded.path] }),
+      }),
+    );
+    assert.equal(refusedRes.status, 400);
+    const refused = (await refusedRes.json()) as { error: string };
+    assert.equal(refused.error, "binary.bin is not a UTF-8 text file a claude chat can take");
+  } finally {
+    mock.dispose();
+  }
+});

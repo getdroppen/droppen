@@ -223,6 +223,84 @@ async function runPool(tasks, limit) {
   await Promise.all(workers);
 }
 
+/**
+ * Measure V1–V5 visual invariants (square corners, no drop shadows, 1px borders,
+ * signal-gated non-neutral colour) on visible DOM nodes inside `rootSelector`
+ * plus any portalled `extraSelectors`.
+ */
+function inspectVisualInvariants(
+  page,
+  {
+    rootSelector = "[data-fixture-root]",
+    fallbackBody = true,
+    extraSelectors = [],
+    skipFormControls = false,
+    signalSelector = "[data-signal],[data-edge],[data-activity],[data-unread],[data-pane-state],[data-diff],[data-allow-color]",
+    checkLeftBorder = true,
+  } = {},
+) {
+  return page.evaluate(
+    ({ rootSelector, fallbackBody, extraSelectors, skipFormControls, signalSelector, checkLeftBorder }) => {
+      const root = document.querySelector(rootSelector) ?? (fallbackBody ? document.body : null);
+      const roots = [...(root ? [root] : []), ...extraSelectors.flatMap((sel) => [...document.querySelectorAll(sel)])];
+      const probe = document.body.appendChild(document.createElement("span"));
+      const tokens = new Set(
+        ["bg", "panel", "raised", "hover", "border", "border-strong", "fg", "muted", "faint", "mark"].map((name) => {
+          probe.style.color = `var(--color-${name})`;
+          return /rgba?\(([\d.]+), ([\d.]+), ([\d.]+)/.exec(getComputedStyle(probe).color)?.slice(1, 4).join(",") ?? "";
+        }),
+      );
+      probe.remove();
+      const gray = (c) => {
+        const m = /rgba?\(([\d.]+), ([\d.]+), ([\d.]+)(?:, ([\d.]+))?\)/.exec(c);
+        if (!m || (m[4] !== undefined && Number(m[4]) === 0)) return true;
+        const [r, g, b] = [Number(m[1]), Number(m[2]), Number(m[3])];
+        return Math.max(r, g, b) - Math.min(r, g, b) < 3 || tokens.has(`${m[1]},${m[2]},${m[3]}`);
+      };
+      const isFormControl = (e) => e.tagName === "INPUT" && (e.type === "radio" || e.type === "checkbox");
+      const all = roots
+        .flatMap((r) => [r, ...r.querySelectorAll("*")])
+        .filter((e) => {
+          const r = e.getBoundingClientRect();
+          return checkLeftBorder ? r.width > 0 && r.height > 0 : r.width > 0;
+        });
+      const invalidRadiusShadow = all
+        .filter((e) => !e.closest("[data-shape]") && !(skipFormControls && isFormControl(e)))
+        .map((e) => {
+          const st = getComputedStyle(e);
+          return {
+            tag: e.tagName,
+            id: e.getAttribute("data-testid") ?? e.getAttribute("data-event"),
+            text: (e.textContent ?? "").trim().slice(0, 32),
+            radius: st.borderRadius,
+            shadow: st.boxShadow,
+          };
+        })
+        .filter((x) => parseFloat(x.radius) > 0 || (x.shadow !== "none" && !/inset/.test(x.shadow) && !/0px 0px 0px 0px/.test(x.shadow)));
+      const invalidBorderW = all
+        .filter((e) => !(skipFormControls && isFormControl(e)))
+        .map((e) => {
+          const st = getComputedStyle(e);
+          const widths = [st.borderTopWidth, st.borderRightWidth, st.borderBottomWidth, st.borderLeftWidth].map((w) => parseFloat(w) || 0);
+          return { tag: e.tagName, maxW: Math.max(...widths), leftW: widths[3], signal: Boolean(e.closest("[data-signal],[data-edge]")) };
+        })
+        .filter((x) => x.maxW > 2 || (x.maxW === 2 && !x.signal));
+      const invalidColor = all
+        .filter((e) => !e.closest(signalSelector))
+        .filter((e) => {
+          const st = getComputedStyle(e);
+          return !gray(st.color) || !gray(st.backgroundColor) || !gray(st.borderTopColor) || (checkLeftBorder && !gray(st.borderLeftColor));
+        })
+        .map((e) => {
+          const st = getComputedStyle(e);
+          return { tag: e.tagName, text: (e.textContent ?? "").trim().slice(0, 32), color: st.color, bg: st.backgroundColor, borderL: st.borderLeftColor };
+        });
+      return { invalidRadiusShadow, invalidBorderW, invalidColor };
+    },
+    { rootSelector, fallbackBody, extraSelectors, skipFormControls, signalSelector, checkLeftBorder },
+  );
+}
+
 /** Everything measured on one page load. */
 async function measure(page) {
   return page.evaluate(() => {
@@ -1292,6 +1370,12 @@ async function auditConnectionLog(theme, view, context) {
     await page.waitForSelector("[data-testid='connection-log-list'] li[data-event]");
     // The list scrolls itself to the newest line after it is drawn.
     await page.waitForTimeout(50);
+    const visuals = await inspectVisualInvariants(page, {
+      rootSelector: "[role='dialog']",
+      fallbackBody: false,
+      signalSelector: "[data-signal]",
+      checkLeftBorder: false,
+    });
     const seen = await page.evaluate(() => {
       const rect = (e) => {
         if (!e) return null;
@@ -1302,23 +1386,6 @@ async function auditConnectionLog(theme, view, context) {
       const dialog = document.querySelector("[role='dialog']");
       const list = document.querySelector("[data-testid='connection-log-list']");
       const rows = [...document.querySelectorAll("[data-testid='connection-log-list'] li[data-event]")];
-      // The neutral tokens as this theme computes them (`index.css`: the ink is a near-black, not a pure grey):
-      // a colour is neutral when it is grey or one of them, at any opacity.
-      const probe = document.body.appendChild(document.createElement("span"));
-      const tokens = new Set(
-        ["bg", "panel", "raised", "hover", "border", "border-strong", "fg", "muted", "faint", "mark"].map((name) => {
-          probe.style.color = `var(--color-${name})`;
-          return /rgba?\(([\d.]+), ([\d.]+), ([\d.]+)/.exec(getComputedStyle(probe).color)?.slice(1, 4).join(",") ?? "";
-        }),
-      );
-      probe.remove();
-      const gray = (c) => {
-        const m = /rgba?\(([\d.]+), ([\d.]+), ([\d.]+)(?:, ([\d.]+))?\)/.exec(c);
-        if (!m || (m[4] !== undefined && Number(m[4]) === 0)) return true;
-        const [r, g, b] = [Number(m[1]), Number(m[2]), Number(m[3])];
-        return Math.max(r, g, b) - Math.min(r, g, b) < 3 || tokens.has(`${m[1]},${m[2]},${m[3]}`);
-      };
-      const all = dialog ? [dialog, ...dialog.querySelectorAll("*")] : [];
       return {
         dialog: rect(dialog),
         win: { w: window.innerWidth, h: window.innerHeight },
@@ -1332,20 +1399,11 @@ async function auditConnectionLog(theme, view, context) {
         rows: rows.length,
         rowStyle: rows.slice(0, 3).map((e) => ({ size: getComputedStyle(e).fontSize, mono: /mono|Menlo|Monaco|Consolas/i.test(getComputedStyle(e).fontFamily) })),
         pages: document.querySelectorAll("[data-testid='connection-log-page']").length,
-        invalid: all
-          .filter((e) => e.getBoundingClientRect().width > 0 && !e.closest("[data-shape]"))
-          .map((e) => ({ tag: e.tagName, id: e.getAttribute("data-testid") ?? e.getAttribute("data-event"), radius: getComputedStyle(e).borderRadius, shadow: getComputedStyle(e).boxShadow }))
-          .filter((x) => parseFloat(x.radius) > 0 || (x.shadow !== "none" && !/inset/.test(x.shadow) && !/0px 0px 0px 0px/.test(x.shadow))),
-        colour: all
-          .filter((e) => e.getBoundingClientRect().width > 0 && !e.closest("[data-signal]"))
-          .filter((e) => {
-            const s = getComputedStyle(e);
-            return !gray(s.color) || !gray(s.backgroundColor) || !gray(s.borderTopColor);
-          })
-          .map((e) => ({ tag: e.tagName, text: (e.textContent ?? "").slice(0, 40), color: getComputedStyle(e).color })),
         signals: [...document.querySelectorAll("[data-testid='connection-log-list'] [data-signal]")].map((e) => e.getAttribute("data-signal")),
       };
     });
+    seen.invalid = visuals.invalidRadiusShadow;
+    seen.colour = visuals.invalidColor;
     const tag = lang === "en" ? "" : `-${lang}`;
     await snap(page, { path: `${out}/connection-log${tag}-${theme}-${view.name}.png`, animations: "disabled" });
     results.push({ mode: "connection-log", lang, theme, viewport: view.name, ...seen });
@@ -2413,54 +2471,10 @@ async function auditToolUse(theme, view, context) {
   const page = await context.newPage();
   const fail = (id, actual, expected) => failures.push({ theme, viewport: view.name, fixture: "tool-use", id, actual, expected });
 
-  const inspect = () =>
-    page.evaluate(() => {
+  const inspect = async () => {
+    const visuals = await inspectVisualInvariants(page);
+    const details = await page.evaluate(() => {
       const root = document.querySelector("[data-fixture-root]") ?? document.body;
-      const probe = document.body.appendChild(document.createElement("span"));
-      const tokens = new Set(
-        ["bg", "panel", "raised", "hover", "border", "border-strong", "fg", "muted", "faint", "mark"].map((name) => {
-          probe.style.color = `var(--color-${name})`;
-          return /rgba?\(([\d.]+), ([\d.]+), ([\d.]+)/.exec(getComputedStyle(probe).color)?.slice(1, 4).join(",") ?? "";
-        }),
-      );
-      probe.remove();
-      const gray = (c) => {
-        const m = /rgba?\(([\d.]+), ([\d.]+), ([\d.]+)(?:, ([\d.]+))?\)/.exec(c);
-        if (!m || (m[4] !== undefined && Number(m[4]) === 0)) return true;
-        const [r, g, b] = [Number(m[1]), Number(m[2]), Number(m[3])];
-        return Math.max(r, g, b) - Math.min(r, g, b) < 3 || tokens.has(`${m[1]},${m[2]},${m[3]}`);
-      };
-      const allowedColor = (e) =>
-        Boolean(e.closest("[data-signal],[data-edge],[data-activity],[data-unread],[data-pane-state],[data-diff],[data-allow-color]"));
-      const all = [root, ...root.querySelectorAll("*")].filter((e) => {
-        const r = e.getBoundingClientRect();
-        return r.width > 0 && r.height > 0;
-      });
-      const invalidRadiusShadow = all
-        .filter((e) => !e.closest("[data-shape]"))
-        .map((e) => {
-          const s = getComputedStyle(e);
-          return { tag: e.tagName, text: (e.textContent ?? "").trim().slice(0, 32), radius: s.borderRadius, shadow: s.boxShadow };
-        })
-        .filter((x) => parseFloat(x.radius) > 0 || (x.shadow !== "none" && !/inset/.test(x.shadow) && !/0px 0px 0px 0px/.test(x.shadow)));
-      const invalidBorderW = all
-        .map((e) => {
-          const s = getComputedStyle(e);
-          const widths = [s.borderTopWidth, s.borderRightWidth, s.borderBottomWidth, s.borderLeftWidth].map((w) => parseFloat(w) || 0);
-          const maxW = Math.max(...widths);
-          return { tag: e.tagName, maxW, leftW: widths[3], signal: Boolean(e.closest("[data-signal],[data-edge]")) };
-        })
-        .filter((x) => x.maxW > 2 || (x.maxW === 2 && !x.signal));
-      const invalidColor = all
-        .filter((e) => !allowedColor(e))
-        .filter((e) => {
-          const s = getComputedStyle(e);
-          return !gray(s.color) || !gray(s.backgroundColor) || !gray(s.borderTopColor) || !gray(s.borderLeftColor);
-        })
-        .map((e) => {
-          const s = getComputedStyle(e);
-          return { tag: e.tagName, text: (e.textContent ?? "").trim().slice(0, 32), color: s.color, bg: s.backgroundColor, borderL: s.borderLeftColor };
-        });
       const wrappedRows = [...root.querySelectorAll('[data-step-row="tool"] > summary, [data-step-row="thinking"] > summary')]
         .map((summary) => {
           const r = summary.getBoundingClientRect();
@@ -2493,13 +2507,12 @@ async function auditToolUse(theme, view, context) {
       return {
         height: Math.ceil(root.getBoundingClientRect().height),
         overflow: { doc: document.documentElement.scrollWidth, win: window.innerWidth },
-        invalidRadiusShadow,
-        invalidBorderW,
-        invalidColor,
         wrappedRows,
         stepGroupGeom,
       };
     });
+    return { ...details, ...visuals };
+  };
 
   const fitViewport = async () => {
     const tall = await page.evaluate(() => Math.ceil(document.querySelector("[data-fixture-root]")?.getBoundingClientRect().height ?? 0));
@@ -2651,66 +2664,20 @@ async function auditCrossSession(theme, view, context) {
   const fail = (id, actual, expected) => failures.push({ theme, viewport: view.name, fixture: "cross-session", id, actual, expected });
   const desktop = view.name === "desktop";
 
-  const inspect = () =>
-    page.evaluate(() => {
+  const inspect = async () => {
+    const visuals = await inspectVisualInvariants(page, { extraSelectors: ["[data-session-card-popup]"] });
+    const details = await page.evaluate(() => {
       const root = document.querySelector("[data-fixture-root]") ?? document.body;
-      const probe = document.body.appendChild(document.createElement("span"));
-      const tokens = new Set(
-        ["bg", "panel", "raised", "hover", "border", "border-strong", "fg", "muted", "faint", "mark"].map((name) => {
-          probe.style.color = `var(--color-${name})`;
-          return /rgba?\(([\d.]+), ([\d.]+), ([\d.]+)/.exec(getComputedStyle(probe).color)?.slice(1, 4).join(",") ?? "";
-        }),
-      );
-      probe.remove();
-      const gray = (c) => {
-        const m = /rgba?\(([\d.]+), ([\d.]+), ([\d.]+)(?:, ([\d.]+))?\)/.exec(c);
-        if (!m || (m[4] !== undefined && Number(m[4]) === 0)) return true;
-        const [r, g, b] = [Number(m[1]), Number(m[2]), Number(m[3])];
-        return Math.max(r, g, b) - Math.min(r, g, b) < 3 || tokens.has(`${m[1]},${m[2]},${m[3]}`);
-      };
-      const scope = [root, ...document.querySelectorAll("[data-session-card-popup]")];
-      const all = scope
-        .flatMap((r) => [r, ...r.querySelectorAll("*")])
-        .filter((e) => {
-          const r = e.getBoundingClientRect();
-          return r.width > 0 && r.height > 0;
-        });
-      const signalled = (e) => Boolean(e.closest("[data-signal],[data-edge],[data-activity],[data-unread],[data-pane-state],[data-diff],[data-allow-color]"));
-      const invalidRadiusShadow = all
-        .filter((e) => !e.closest("[data-shape]"))
-        .map((e) => {
-          const st = getComputedStyle(e);
-          return { tag: e.tagName, text: (e.textContent ?? "").trim().slice(0, 32), radius: st.borderRadius, shadow: st.boxShadow };
-        })
-        .filter((x) => parseFloat(x.radius) > 0 || (x.shadow !== "none" && !/inset/.test(x.shadow) && !/0px 0px 0px 0px/.test(x.shadow)));
-      const invalidBorderW = all
-        .map((e) => {
-          const st = getComputedStyle(e);
-          const widths = [st.borderTopWidth, st.borderRightWidth, st.borderBottomWidth, st.borderLeftWidth].map((w) => parseFloat(w) || 0);
-          return { tag: e.tagName, maxW: Math.max(...widths), signal: Boolean(e.closest("[data-signal],[data-edge]")) };
-        })
-        .filter((x) => x.maxW > 2 || (x.maxW === 2 && !x.signal));
-      const invalidColor = all
-        .filter((e) => !signalled(e))
-        .filter((e) => {
-          const st = getComputedStyle(e);
-          return !gray(st.color) || !gray(st.backgroundColor) || !gray(st.borderTopColor) || !gray(st.borderLeftColor);
-        })
-        .map((e) => {
-          const st = getComputedStyle(e);
-          return { tag: e.tagName, text: (e.textContent ?? "").trim().slice(0, 32), color: st.color, bg: st.backgroundColor };
-        });
       return {
         overflow: { doc: document.documentElement.scrollWidth, win: window.innerWidth },
         userHeads: [...root.querySelectorAll("[data-peer-message]")].filter((m) => /\bUSER\b/.test(m.textContent ?? "")).length,
         peers: root.querySelectorAll("[data-peer-message]").length,
         peerBubbles: root.querySelectorAll("[data-peer-bubble]").length,
         links: root.querySelectorAll("a[data-session-name][href]").length,
-        invalidRadiusShadow,
-        invalidBorderW,
-        invalidColor,
       };
     });
+    return { ...details, ...visuals };
+  };
   const v = (where, x) => {
     if (x.overflow.doc > x.overflow.win + 1) fail("cross-session.overflow", { where, ...x.overflow }, "no horizontal overflow");
     if (x.invalidRadiusShadow.length) fail("cross-session.radius-shadow", { where, items: x.invalidRadiusShadow.slice(0, 5) }, "V1/V2: square corners, no drop shadows");
@@ -2864,68 +2831,23 @@ async function auditQuota(theme, view, context) {
     await page.setViewportSize({ width: view.width, height: Math.max(view.height, tall + 16) });
     await page.waitForTimeout(100);
 
-    const measured = await page.evaluate(() => {
-      const root = document.querySelector("[data-fixture-root]") ?? document.body;
-      const probe = document.body.appendChild(document.createElement("span"));
-      const tokens = new Set(
-        ["bg", "panel", "raised", "hover", "border", "border-strong", "fg", "muted", "faint", "mark"].map((name) => {
-          probe.style.color = `var(--color-${name})`;
-          return /rgba?\(([\d.]+), ([\d.]+), ([\d.]+)/.exec(getComputedStyle(probe).color)?.slice(1, 4).join(",") ?? "";
-        }),
-      );
-      probe.remove();
-      const gray = (c) => {
-        const m = /rgba?\(([\d.]+), ([\d.]+), ([\d.]+)(?:, ([\d.]+))?\)/.exec(c);
-        if (!m || (m[4] !== undefined && Number(m[4]) === 0)) return true;
-        const [r, g, b] = [Number(m[1]), Number(m[2]), Number(m[3])];
-        return Math.max(r, g, b) - Math.min(r, g, b) < 3 || tokens.has(`${m[1]},${m[2]},${m[3]}`);
-      };
-      const all = [root, ...root.querySelectorAll("*")].filter((e) => {
-        const r = e.getBoundingClientRect();
-        return r.width > 0 && r.height > 0;
-      });
-      const signalled = (e) => Boolean(e.closest("[data-signal],[data-edge],[data-activity],[data-unread],[data-pane-state],[data-diff],[data-allow-color]"));
-      const invalidRadiusShadow = all
-        .filter((e) => !e.closest("[data-shape]") && !(e.tagName === "INPUT" && (e.type === "radio" || e.type === "checkbox")))
-        .map((e) => {
-          const st = getComputedStyle(e);
-          return { tag: e.tagName, text: (e.textContent ?? "").trim().slice(0, 32), radius: st.borderRadius, shadow: st.boxShadow };
-        })
-        .filter((x) => parseFloat(x.radius) > 0 || (x.shadow !== "none" && !/inset/.test(x.shadow) && !/0px 0px 0px 0px/.test(x.shadow)));
-      const invalidBorderW = all
-        .filter((e) => !(e.tagName === "INPUT" && (e.type === "radio" || e.type === "checkbox")))
-        .map((e) => {
-          const st = getComputedStyle(e);
-          const widths = [st.borderTopWidth, st.borderRightWidth, st.borderBottomWidth, st.borderLeftWidth].map((w) => parseFloat(w) || 0);
-          return { tag: e.tagName, maxW: Math.max(...widths), signal: Boolean(e.closest("[data-signal],[data-edge]")) };
-        })
-        .filter((x) => x.maxW > 2 || (x.maxW === 2 && !x.signal));
-      const invalidColor = all
-        .filter((e) => !signalled(e))
-        .filter((e) => {
-          const st = getComputedStyle(e);
-          return !gray(st.color) || !gray(st.backgroundColor) || !gray(st.borderTopColor) || !gray(st.borderLeftColor);
-        })
-        .map((e) => {
-          const st = getComputedStyle(e);
-          return { tag: e.tagName, text: (e.textContent ?? "").trim().slice(0, 32), color: st.color, bg: st.backgroundColor };
-        });
-
-      const cards = [...document.querySelectorAll('[data-audit-row="composer-popover"] [data-quota-card]')].map((el) => ({
-        role: el.getAttribute("data-quota-card"),
-        text: el.textContent ?? "",
-        warnSignals: [...el.querySelectorAll('[data-signal="warn"]')].map((w) => (w.textContent ?? "").trim()),
-      }));
-      const settingsText = document.querySelector('[data-audit-row="settings-accounts"]')?.textContent ?? "";
-      return {
-        overflow: { doc: document.documentElement.scrollWidth, win: window.innerWidth },
-        cards,
-        settingsText,
-        invalidRadiusShadow,
-        invalidBorderW,
-        invalidColor,
-      };
-    });
+    const visuals = await inspectVisualInvariants(page, { skipFormControls: true });
+    const measured = {
+      ...(await page.evaluate(() => {
+        const cards = [...document.querySelectorAll('[data-audit-row="composer-popover"] [data-quota-card]')].map((el) => ({
+          role: el.getAttribute("data-quota-card"),
+          text: el.textContent ?? "",
+          warnSignals: [...el.querySelectorAll('[data-signal="warn"]')].map((w) => (w.textContent ?? "").trim()),
+        }));
+        const settingsText = document.querySelector('[data-audit-row="settings-accounts"]')?.textContent ?? "";
+        return {
+          overflow: { doc: document.documentElement.scrollWidth, win: window.innerWidth },
+          cards,
+          settingsText,
+        };
+      })),
+      ...visuals,
+    };
     const tag = lang === "en" ? "" : `-${lang}`;
     await snap(page, { path: `${out}/quota${tag}-${theme}-${view.name}.png`, animations: "disabled" });
     results.push({ mode: "quota", lang, theme, viewport: view.name, ...measured });
@@ -3031,53 +2953,10 @@ async function auditAccounts(theme, view, context) {
   };
   await fitHeight();
 
-  const measureVisuals = () =>
-    page.evaluate(() => {
+  const measureVisuals = async () => {
+    const visuals = await inspectVisualInvariants(page, { skipFormControls: true });
+    const details = await page.evaluate(() => {
       const root = document.querySelector("[data-fixture-root]") ?? document.body;
-      const probe = document.body.appendChild(document.createElement("span"));
-      const tokens = new Set(
-        ["bg", "panel", "raised", "hover", "border", "border-strong", "fg", "muted", "faint", "mark"].map((name) => {
-          probe.style.color = `var(--color-${name})`;
-          return /rgba?\(([\d.]+), ([\d.]+), ([\d.]+)/.exec(getComputedStyle(probe).color)?.slice(1, 4).join(",") ?? "";
-        }),
-      );
-      probe.remove();
-      const gray = (c) => {
-        const m = /rgba?\(([\d.]+), ([\d.]+), ([\d.]+)(?:, ([\d.]+))?\)/.exec(c);
-        if (!m || (m[4] !== undefined && Number(m[4]) === 0)) return true;
-        const [r, g, b] = [Number(m[1]), Number(m[2]), Number(m[3])];
-        return Math.max(r, g, b) - Math.min(r, g, b) < 3 || tokens.has(`${m[1]},${m[2]},${m[3]}`);
-      };
-      const all = [root, ...root.querySelectorAll("*")].filter((e) => {
-        const r = e.getBoundingClientRect();
-        return r.width > 0 && r.height > 0;
-      });
-      const signalled = (e) => Boolean(e.closest("[data-signal],[data-edge],[data-activity],[data-unread],[data-pane-state],[data-diff],[data-allow-color]"));
-      const invalidRadiusShadow = all
-        .filter((e) => !e.closest("[data-shape]") && !(e.tagName === "INPUT" && (e.type === "radio" || e.type === "checkbox")))
-        .map((e) => {
-          const st = getComputedStyle(e);
-          return { tag: e.tagName, text: (e.textContent ?? "").trim().slice(0, 32), radius: st.borderRadius, shadow: st.boxShadow };
-        })
-        .filter((x) => parseFloat(x.radius) > 0 || (x.shadow !== "none" && !/inset/.test(x.shadow) && !/0px 0px 0px 0px/.test(x.shadow)));
-      const invalidBorderW = all
-        .filter((e) => !(e.tagName === "INPUT" && (e.type === "radio" || e.type === "checkbox")))
-        .map((e) => {
-          const st = getComputedStyle(e);
-          const widths = [st.borderTopWidth, st.borderRightWidth, st.borderBottomWidth, st.borderLeftWidth].map((w) => parseFloat(w) || 0);
-          return { tag: e.tagName, maxW: Math.max(...widths), signal: Boolean(e.closest("[data-signal],[data-edge]")) };
-        })
-        .filter((x) => x.maxW > 2 || (x.maxW === 2 && !x.signal));
-      const invalidColor = all
-        .filter((e) => !signalled(e))
-        .filter((e) => {
-          const st = getComputedStyle(e);
-          return !gray(st.color) || !gray(st.backgroundColor) || !gray(st.borderTopColor) || !gray(st.borderLeftColor);
-        })
-        .map((e) => {
-          const st = getComputedStyle(e);
-          return { tag: e.tagName, text: (e.textContent ?? "").trim().slice(0, 32), color: st.color, bg: st.backgroundColor };
-        });
       const rootBox = (root.querySelector("[data-sheet]") ?? root).getBoundingClientRect();
       const primaries = [...root.querySelectorAll('[data-variant="primary"]')].filter((e) => e.getBoundingClientRect().width > 0).length;
       const mapRow = (el) => {
@@ -3185,11 +3064,10 @@ async function auditAccounts(theme, view, context) {
         fields,
         localSignedOut,
         quotaWarn,
-        invalidRadiusShadow,
-        invalidBorderW,
-        invalidColor,
       };
     });
+    return { ...details, ...visuals };
+  };
 
   const initial = await measureVisuals();
   await snap(page, { path: `${out}/accounts-${theme}-${view.name}.png`, animations: "disabled" });

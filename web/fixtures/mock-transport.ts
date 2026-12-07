@@ -10,6 +10,7 @@ import type {
   GlobalFeedSubRequest,
   ServerInfo,
 } from "@/app/global-feed";
+import { startAccountFor } from "@/features/accounts/use-accounts";
 import {
   MAX_HISTORY_ITEMS,
   RESUME_OVERLAP,
@@ -252,9 +253,13 @@ function sessionSig(record: SessionRecord): string {
   return `preview:${record.summary.source}:${record.summary.id}:${record.sigSeq}`;
 }
 
-function prefixFingerprint(record: SessionRecord, endIndex: number): string {
+export function sessionPrefixFingerprint(sigSeq: number, endIndex: number): string {
   const cut = Math.max(0, endIndex - RESUME_OVERLAP);
-  return `fp:${record.sigSeq}:${cut}`;
+  return `fp:${sigSeq}:${cut}`;
+}
+
+function prefixFingerprint(record: SessionRecord, endIndex: number): string {
+  return sessionPrefixFingerprint(record.sigSeq, endIndex);
 }
 
 function startFingerprint(record: SessionRecord, startIndex: number): string {
@@ -1571,22 +1576,7 @@ export function createMockServer(
 
   router.on("get", "/api/accounts/start", ({ query }) => {
     const provider = query.provider === "codex" ? "codex" : "claude";
-    const accountId =
-      provider === "codex" ? state.accounts.defaultCodexAccountId : state.accounts.defaultAccountId;
-    const localState = provider === "codex" ? state.accounts.local?.codex : state.accounts.local?.claude;
-    if (!accountId && localState?.state === "signed_out") {
-      const standIn = state.accounts.accounts.find((a) => a.provider === provider && a.rotation);
-      if (standIn) {
-        return { accountId: standIn.id, model: null, placed: false, reason: "fallback" as const };
-      }
-      return { accountId: null, model: null, placed: false, reason: "local_signed_out" as const };
-    }
-    return {
-      accountId,
-      model: null,
-      placed: false,
-      reason: accountId ? ("default" as const) : ("local" as const),
-    };
+    return startAccountFor(state.accounts, provider, query.model ?? null);
   });
 
   router.on("put", "/api/accounts/default", ({ body }) => {
@@ -1958,7 +1948,29 @@ export function createMockServer(
 
   router.on("get", "/api/chats", () => state.chats);
 
-  router.on("post", "/api/chats/new", ({ body }) => {
+  router.on("post", "/api/chats/new", ({ body, reply }) => {
+    if (body.backend === "claude" && body.files?.length) {
+      const utf8 = new TextDecoder("utf-8", { fatal: true });
+      for (const filePath of body.files) {
+        const blob = state.blobs.get(filePath);
+        const name = filePath.split("/").pop() ?? filePath;
+        const isImg = blob
+          ? blob.contentType.startsWith("image/")
+          : /\.(?:png|jpe?g|gif|webp|svg|avif)$/i.test(name);
+        if (isImg) continue;
+        if (blob) {
+          if (typeof blob.body !== "string") {
+            try {
+              utf8.decode(blob.body);
+            } catch {
+              return reply(400, { error: `${name} is not a UTF-8 text file a claude chat can take` });
+            }
+          }
+        } else if (name.endsWith(".bin")) {
+          return reply(400, { error: `${name} is not a UTF-8 text file a claude chat can take` });
+        }
+      }
+    }
     const nowIso = new Date().toISOString();
     const id = `chat-${body.backend}-preview-${seq++}`;
     if (body.backend === "api") {

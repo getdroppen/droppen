@@ -7,8 +7,10 @@ type Settings = components["schemas"]["Settings"];
 type Prefs = components["schemas"]["Prefs"];
 type ComposerPrefs = components["schemas"]["ComposerPrefs"];
 type ModelList = components["schemas"]["ModelList"];
+type Account = components["schemas"]["Account"];
 type AccountList = components["schemas"]["AccountList"];
 type Quota = components["schemas"]["Quota"];
+type QuotaWindow = components["schemas"]["QuotaWindow"];
 type AccountLimitEventList = components["schemas"]["AccountLimitEventList"];
 type AcpAgentList = components["schemas"]["AcpAgentList"];
 type CloudStatus = components["schemas"]["CloudStatus"];
@@ -147,6 +149,36 @@ export function createModelsBySource(): Record<string, ModelList> {
         { id: "plan", label: "Plan", description: "No file writes" },
       ],
     },
+  };
+}
+
+export function createAccount(over: Partial<Account> & Pick<Account, "id" | "label">): Account {
+  return {
+    kind: "oauth_token",
+    provider: "claude",
+    usageEnabled: false,
+    rotation: true,
+    rest: [],
+    createdAt: "2026-10-01T00:00:00Z",
+    updatedAt: "2026-10-01T00:00:00Z",
+    ...over,
+  };
+}
+
+export function createQuotaWindow(
+  label: string,
+  windowMinutes: number,
+  usedPercent: number,
+  resetsAt: string | null,
+  updatedAt?: string,
+): QuotaWindow {
+  return {
+    label,
+    windowMinutes,
+    usedPercent,
+    remainingPercent: Math.max(0, 100 - usedPercent),
+    resetsAt,
+    ...(updatedAt ? { updatedAt } : {}),
   };
 }
 

@@ -1,6 +1,6 @@
 # Synthetic Fixtures & Typed Mock Kernel (`web/fixtures/`)
 
-Single source of synthetic data and in-memory transport mocks used by the standalone frontend preview (`web/preview/`), unit tests (`web/test/`), and future visual audit fixtures.
+Single source of synthetic data and in-memory transport mocks used by the standalone frontend preview (`web/preview/`), visual audit fixtures (`web/ui-audit/`), and unit tests (`web/test/`).
 
 ## Rules
 

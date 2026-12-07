@@ -44,16 +44,12 @@
 import "@/index.css";
 import "react-isokit/styles.css";
 import { createRoot } from "react-dom/client";
-import { GlobalFeedProvider } from "@/app/global-feed";
+import type { components } from "@/api/schema";
 import { ChatHome } from "@/features/chat/chat-home";
 import { ChatLayout } from "@/features/chat/chat-layout";
-import { MachineProvider } from "@/lib/machines/context";
-import { LOCAL } from "@/lib/machines/key";
-import { openMachine, setShell } from "@/lib/machines/registry";
 import { constantStore } from "@/lib/machines/store";
 import { offlineTransport, type OfflineOptions, type OfflineSource } from "@/lib/transport/offline";
 import { SwitchingTransport } from "@/lib/transport/switching";
-import type { Transport } from "@/lib/transport/types";
 import i18next from "i18next";
 import { requestImage } from "@/components/image-lightbox";
 import { DiagramRendering, Markdown } from "@/components/markdown";
@@ -78,13 +74,11 @@ import type { AppShell, MachineInfo } from "@/lib/machines/runtime";
 import { DeviceRow, type DeviceRowView } from "@/features/cloud/device-row";
 import LandingPage from "@/features/landing/landing";
 import { SectionHead } from "@/features/cloud/ui";
-import type { AcpAgentInfo } from "@/features/sessions/acp-agent";
 import type { FeedOpening } from "@/features/sessions/session-feed-pool";
 import { SessionOpening } from "@/features/sessions/session-opening";
 import { SessionDetail } from "@/features/sessions/session-detail";
 import type { FeedCopy } from "@/lib/hub/streams";
-import type { AcpAgentPreset } from "@/features/sessions/acp-agent-presets";
-import { ComposerBox, type ComposerAttachments } from "@/features/sessions/composer-box";
+import { ComposerBox } from "@/features/sessions/composer-box";
 import { useTranslation } from "react-i18next";
 import { useState } from "react";
 import { ConnectionLog, maskId } from "@/lib/connection-log";
@@ -92,9 +86,21 @@ import { ConnectionLogButton, ConnectionLogDialog } from "@/features/cloud/conne
 import { ConnectionLogSetting, DirectConnectionSetting } from "@/features/cloud/this-device";
 import { AcpDetailsBody, AcpTabView } from "@/features/settings/agents/acp-tab";
 import { AgentsPageHeader, ProviderSection } from "@/features/settings/agents/agents-section";
-import { acpStatus, acpSignal, combineSignals, NO_SIGNAL, type AcpCheck } from "@/features/settings/agents/agents-tabs";
+import { acpStatus, acpSignal, combineSignals, NO_SIGNAL } from "@/features/settings/agents/agents-tabs";
 import { SettingRow, SettingsSection } from "@/features/settings/layout";
 import { applyLanguage, loadLanguageBundle, type LanguagePref } from "@/i18n";
+import { createClock } from "../fixtures/datasets/common";
+import {
+  createSessionRecord,
+  createSessionSummary,
+  createTranscriptItem,
+  type SessionRecord,
+  type SessionSummary,
+  type TranscriptItem,
+} from "../fixtures/datasets/sessions";
+import { createAccount, createQuotaWindow } from "../fixtures/datasets/settings";
+import { sessionPrefixFingerprint, sessionRecordKey } from "../fixtures/mock-transport";
+import { clearLocalStorageSafely, createAuditAcpData, mountMockMachine, NO_ATTACHMENTS, noop, renderAuditApp } from "./harness";
 import { mountAcpPermission } from "./acp-permission";
 import { mountDesktopApp } from "./desktop-app";
 import { mountQuota } from "./quota";
@@ -221,7 +227,6 @@ function SettingsFixture() {
   );
 }
 
-const noop = () => undefined;
 const device = (over: Partial<DeviceRowView>): DeviceRowView => ({
   id: "d-1",
   fingerprint: "ABCD-EFGH-IJKL-MNOP",
@@ -270,29 +275,8 @@ function DevicesFixture() {
   );
 }
 
-const minutesAgo = (n: number) => new Date(Date.now() - n * 60_000).toISOString();
-const readyCheck: AcpCheck = {
-  checkedAt: minutesAgo(2),
-  state: "ready",
-  resolvedPath: "/home/demo/.local/bin/bub",
-  protocolVersion: 1,
-  agentInfo: { name: "bub-acp-server", version: "0.1.0" },
-  capabilities: { loadSession: true, image: true, audio: false, embeddedContext: true, mcpHttp: false, mcpSse: false },
-};
-const failedCheck: AcpCheck = {
-  checkedAt: minutesAgo(5),
-  state: "not_found",
-  error: "lab-agent: no such executable\nPATH=/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/home/demo/.cargo/bin",
-};
-const agentsFixture: AcpAgentInfo[] = [
-  { id: "bub", name: "Bub", command: "bub", args: ["acp"], envNames: ["OPENROUTER_API_KEY"], lastCheck: readyCheck, homepage: "https://bub.build/" },
-  { id: "lab-agent", name: "Lab agent", command: "lab-agent", args: ["--acp", "--stdio"], envNames: ["LAB_API_TOKEN"], lastCheck: failedCheck },
-  { id: "opencode", name: "OpenCode", command: "opencode", args: ["acp"], envNames: [] },
-];
-const presetsFixture: AcpAgentPreset[] = [
-  { id: "bub", name: "Bub", command: "bub", args: ["acp"], onPath: false, note: "Needs Bub's ACP server: bub install bub-acp-server@main" },
-  { id: "opencode", name: "OpenCode", command: "opencode", args: ["acp"], onPath: true },
-];
+const auditClock = createClock();
+const { failedCheck, agents: agentsFixture, presets: presetsFixture } = createAuditAcpData(auditClock, "/home/demo", true);
 const acpActions = { onOpen: noop, onCheck: noop, onEdit: noop, onRemove: noop };
 
 /** Settings › Agents & accounts unified page frame: page header + ACP grid, details, empty state, and Instant chat header. */
@@ -824,105 +808,59 @@ function SessionOpeningFixture() {
 }
 
 const NEW_CHAT_ACCOUNT = "11111111-1111-4111-8111-111111111111";
-const newChatChats = [
-  { kind: "claude", id: "chat-1", title: "Release notes for 0.6", model: "claude-sonnet-5", updatedAt: minutesAgo(12) },
-  { kind: "codex", id: "chat-2", title: "Why the relay drops idle sockets", model: "gpt-5.5", updatedAt: minutesAgo(95) },
-  { kind: "api", id: "chat-3", title: "Draft the changelog", model: "openai/gpt-5.5", updatedAt: minutesAgo(60 * 26) },
-];
+const AUDIT_CLAUDE_MODELS: components["schemas"]["ModelList"] = {
+  models: [
+    { id: "fable", label: null, efforts: ["low", "medium", "high"], defaultEffort: "medium" },
+    { id: "sonnet", label: null, efforts: ["low", "medium", "high"], defaultEffort: "medium" },
+  ],
+  source: "cache",
+};
+const FLAT_EN_PREFS = { composerSend: "enter", sessionGrouping: "flat", transcriptStyle: "flat", fontSize: "default", language: "en" } as const;
 
-/** A device answering the new-chat form's routes with synthetic data only. */
-function newChatDevice(signedOut: boolean): Transport {
-  const authRest = {
-    scope: "all", class: "auth", untilAt: null, reason: "the fixture's login expired", observedAt: "2026-10-19T05:11:15Z",
-  };
-  const answers: Record<string, unknown> = {
-    "/api/accounts": {
-      accounts: signedOut
-        ? []
-        : [{
-            id: NEW_CHAT_ACCOUNT, label: "work", kind: "oauth_token", provider: "claude", usageEnabled: false,
-            rotation: true, rest: [], createdAt: "2026-10-01T00:00:00Z", updatedAt: "2026-10-01T00:00:00Z",
-          }],
-      defaultAccountId: null,
-      defaultCodexAccountId: null,
-      local: {
-        claude: { state: signedOut ? "signed_out" : "unknown", rest: signedOut ? [authRest] : [], isDefault: false },
-        codex: { state: "unknown", rest: [], isDefault: false },
-      },
-    },
-    ...(signedOut ? {} : { "/api/accounts/start": { accountId: NEW_CHAT_ACCOUNT, reason: "default", model: "fable", placed: true } }),
-    "/api/models": {
-      models: [
-        { id: "fable", label: null, efforts: ["low", "medium", "high"], defaultEffort: "medium" },
-        { id: "sonnet", label: null, efforts: ["low", "medium", "high"], defaultEffort: "medium" },
-      ],
-      source: "cache",
-    },
-    "/api/composer-prefs": { defaults: {}, sessions: {} },
-    "/api/prefs": { composerSend: "enter", sessionGrouping: "flat", transcriptStyle: "flat", fontSize: "default", language: "en" },
-    "/api/stats/quota": { accounts: [], claude: null, codex: null },
-    // Deliberately unconfigured: the api backend's warning is one of the states.
-    "/api/chat-provider": { baseUrl: "", hasKey: false, model: "" },
-    "/api/chats": { chats: newChatChats },
-  };
-  return {
-    fetch: async (request: Request) => {
-      // The chat form uploads through the real composer, so the fixture answers
-      // the same route the composer does — with a synthetic path under uploads.
-      if (new URL(request.url).pathname === "/api/uploads" && request.method === "POST") {
-        const file = (await request.formData()).get("file") as File;
-        return Response.json({
-          path: `/home/studio/.local/share/remote-hand/uploads/fixture/${file.name}`,
-          name: file.name,
-          sizeBytes: file.size,
-          isImage: file.type.startsWith("image/"),
-        });
-      }
-      // The chat start, answering as the server does for what a tool-less
-      // claude chat cannot carry: the refusal state's screenshot is that
-      // notice, not a mocked component.
-      if (new URL(request.url).pathname === "/api/chats/new" && request.method === "POST") {
-        const body = (await request.json()) as { backend?: string; files?: string[] };
-        const refused = (body.files ?? []).find((path) => path.endsWith(".bin"));
-        if (refused) {
-          return Response.json(
-            { error: `${refused.split("/").pop()} is not a UTF-8 text file a claude chat can take` },
-            { status: 400 },
-          );
-        }
-        return Response.json({ kind: body.backend ?? "claude", id: "chat-new" });
-      }
-      const answer = answers[new URL(request.url).pathname];
-      return answer === undefined ? Response.json({ error: "not here" }, { status: 404 }) : Response.json(answer);
-    },
-    socketUrl: async (path: string) => path,
-    openSocket: () => ({ readyState: 0, binaryType: "blob", send() {}, close() {}, onopen: null, onmessage: null, onclose: null }),
-  };
-}
+const newChatChats: components["schemas"]["ChatSummary"][] = [
+  { kind: "claude", id: "chat-1", title: "Release notes for 0.6", model: "claude-sonnet-5", updatedAt: auditClock.minutesAgo(12) },
+  { kind: "codex", id: "chat-2", title: "Why the relay drops idle sockets", model: "gpt-5.5", updatedAt: auditClock.minutesAgo(95) },
+  { kind: "api", id: "chat-3", title: "Draft the changelog", model: "openai/gpt-5.5", updatedAt: auditClock.minutesAgo(60 * 26) },
+];
 
 /**
  * The instant-chat home, in the real chat layout: the list beside it on a
- * desktop, the form alone on a phone (`/chat/new`), as the app routes it.
- * `state` picks the account situation; `&state=api` starts on claude and the
- * audit clicks the api tab, which no query can select.
+ * desktop, the form alone on a phone (`/chat/new`), backed by the shared
+ * `web/fixtures/` mock server.
  */
 async function mountNewChat(): Promise<void> {
-  const state = query.get("state") ?? "claude";
-  setShell("local", LOCAL);
-  openMachine(LOCAL, newChatDevice(state === "signed-out"), {
-    info: constantStore({ key: LOCAL, name: "studio", state: "online" as const, since: 0, canManage: true, live: "live" as const }),
-    ensureLive: () => undefined,
-    hold: () => () => undefined,
-    dispose: () => undefined,
-  });
-  try {
-    localStorage.clear();
-  } catch {
-    // storage unavailable: the fixture still draws
-  }
+  const signedOut = query.get("state") === "signed-out";
+  const authRest = {
+    scope: "all",
+    class: "auth" as const,
+    untilAt: null,
+    reason: "the fixture's login expired",
+    observedAt: "2026-10-19T05:11:15Z",
+  };
+  mountMockMachine(
+    (state) => {
+      state.accounts = {
+        accounts: signedOut ? [] : [createAccount({ id: NEW_CHAT_ACCOUNT, label: "work" })],
+        defaultAccountId: signedOut ? null : NEW_CHAT_ACCOUNT,
+        defaultCodexAccountId: null,
+        local: {
+          claude: { state: signedOut ? "signed_out" : "unknown", rest: signedOut ? [authRest] : [], isDefault: false },
+          codex: { state: "unknown", rest: [], isDefault: false },
+        },
+      };
+      state.modelsBySource = { ...state.modelsBySource, claude: AUDIT_CLAUDE_MODELS };
+      state.composerPrefs = { defaults: {}, sessions: {} };
+      state.prefs = { ...state.prefs, ...FLAT_EN_PREFS };
+      state.quota = { accounts: [], claude: null, codex: null };
+      // Deliberately unconfigured: the api backend's warning is one of the states.
+      state.chatProvider = { baseUrl: "", hasKey: false, model: "" };
+      state.chats = { chats: newChatChats };
+    },
+    { holdSockets: true },
+  );
+  clearLocalStorageSafely();
   await applyLanguage("en");
 
-  const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
   const router = await import("@tanstack/react-router");
   const rootRoute = router.createRootRoute({ component: () => <router.Outlet /> });
   const chatRoute = router.createRoute({ getParentRoute: () => rootRoute, path: "chat", component: ChatLayout });
@@ -941,21 +879,13 @@ async function mountNewChat(): Promise<void> {
   });
   await routes.load();
 
-  createRoot(document.getElementById("root")!).render(
-    <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
-      <MachineProvider machine={LOCAL}>
-        <GlobalFeedProvider>
-          <div className="flex h-full min-h-0 min-w-0 flex-1 flex-col md:flex-row">
-            <router.RouterProvider router={routes} />
-          </div>
-        </GlobalFeedProvider>
-      </MachineProvider>
-    </QueryClientProvider>,
+  renderAuditApp(
+    <div className="flex h-full min-h-0 min-w-0 flex-1 flex-col md:flex-row">
+      <router.RouterProvider router={routes} />
+    </div>,
+    { globalFeed: true },
   );
 }
-
-/** Nothing attached, and nothing can be: a read-only composer's attachments. */
-const NO_ATTACHMENTS = { attachments: [], addFiles: noop, remove: noop, clear: noop, take: () => [], putBack: noop, anyUploading: false, anyFailed: false } as unknown as ComposerAttachments;
 
 /**
  * The foot of a session with no copy on this device yet, as the session
@@ -987,60 +917,42 @@ function NoCopyFixture() {
   );
 }
 
-/** The no-copy fixture, in `&lang=`, over a device that answers the composer's preferences. */
+/** The no-copy fixture, in `&lang=`, over the shared mock machine. */
 async function mountNoCopy(): Promise<void> {
-  setShell("local", LOCAL);
-  openMachine(LOCAL, newChatDevice(false), {
-    info: constantStore({ key: LOCAL, name: "studio", state: "online" as const, since: 0, canManage: true, live: "live" as const }),
-    ensureLive: () => undefined,
-    hold: () => () => undefined,
-    dispose: () => undefined,
-  });
-  await applyLanguage((query.get("lang") as LanguagePref | null) ?? "en");
-  const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
-  createRoot(document.getElementById("root")!).render(
-    <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
-      <MachineProvider machine={LOCAL}>
-        <NoCopyFixture />
-      </MachineProvider>
-    </QueryClientProvider>,
+  mountMockMachine(
+    (state) => {
+      state.prefs = { ...state.prefs, ...FLAT_EN_PREFS };
+    },
+    { holdSockets: true },
   );
+  await applyLanguage((query.get("lang") as LanguagePref | null) ?? "en");
+  renderAuditApp(<NoCopyFixture />);
 }
 
 /**
  * droppen.app on the machine itself (`live`) opening a session its feed pool
  * does not hold, with a copy of it on this device: the real session view,
- * routed as the app routes it, drawn from the copy at once
- * (`features/sessions/feed-from-copy.ts`) under the banner that says so, its
- * composer waiting for the machine's state before it sends anything, and
- * neither it nor the header showing what only that state can say. The
- * machine never answers here, so both stay; with `&state=live` it does, and
- * the same session is drawn under the machine's own state. With
- * `&state=offline` the machine is away and the page is on its copy, as cloud
- * mode is then (`lib/transport/switching.ts`): every read and the session's
- * feed answered by the offline transport over the copy
- * (`lib/transport/offline.ts`), read-only, and again nothing shown that only
- * the machine's state can say. The copy is a stand-in for the machine's
- * offline copy (`MachineMirror`) holding one session, already verified; the
- * device answers the view's own reads with synthetic data only.
+ * backed by the shared `web/fixtures/` mock server + `MockMuxSocket` (or
+ * `SwitchingTransport` + `offlineTransport` for `&state=offline`).
  */
 const COPY_MACHINE = "studio-mac";
 const copyMode = query.get("state") === "offline" ? "offline" : "live";
 const COPY_SESSION = "7c1e2a90-5b3d-4f6e-9a21-0d8c4b7e3f15";
-const copyItem = (n: number, role: "user" | "assistant", kind: "text" | "tool_use" | "tool_result", text: string, more: Record<string, unknown> = {}) => ({
-  role,
-  kind,
-  text,
-  detail: null,
-  isError: false,
-  meta: null,
-  question: null,
-  timestamp: new Date(Date.UTC(2026, 10, 8, 9, 12 + n)).toISOString(),
-  toolName: null,
-  truncated: false,
-  ...more,
-});
-const COPY_ITEMS = [
+const copyItem = (
+  n: number,
+  role: TranscriptItem["role"],
+  kind: TranscriptItem["kind"],
+  text: string,
+  more: Partial<TranscriptItem> = {},
+): TranscriptItem =>
+  createTranscriptItem({
+    role,
+    kind,
+    text,
+    timestamp: new Date(Date.UTC(2026, 10, 8, 9, 12 + n)).toISOString(),
+    ...more,
+  });
+const COPY_ITEMS: TranscriptItem[] = [
   copyItem(0, "user", "text", "The relay drops idle sockets after a minute. Find where that timeout is set, and make it follow the heartbeat instead."),
   copyItem(1, "assistant", "tool_use", "idle_timeout", { toolName: "Grep", toolUseId: "t-1", detail: "rg -n idle_timeout crates/droppen-relay", model: "claude-sonnet-5" }),
   copyItem(2, "user", "tool_result", "3 matches", { resultOf: "t-1", detail: "crates/droppen-relay/src/conn.rs:42:const IDLE_TIMEOUT: Duration = Duration::from_secs(60);\ncrates/droppen-relay/src/conn.rs:118:        if last.elapsed() > IDLE_TIMEOUT {\ncrates/droppen-relay/src/conn.rs:131:    idle_timeout: IDLE_TIMEOUT," }),
@@ -1049,43 +961,51 @@ const COPY_ITEMS = [
   copyItem(5, "user", "tool_result", "The file crates/droppen-relay/src/conn.rs has been updated.", { resultOf: "t-2" }),
   copyItem(6, "assistant", "text", "Done. `IDLE_TIMEOUT` is now `3 * HEARTBEAT`, so a socket is let go only after three beats go unanswered, and the test that pinned 60 s now pins the multiple.", { model: "claude-sonnet-5" }),
 ];
-const COPY_ROW = {
-  source: "claude", id: COPY_SESSION, title: "Make the relay's idle timeout follow the heartbeat", cwd: "/home/studio/droppen", filePath: "/home/studio/.claude/projects/droppen/7c1e2a90.jsonl",
-  gitBranch: "main", repoKey: null, createdAt: "2026-11-08T09:12:00Z", updatedAt: "2026-11-08T09:19:00Z", sizeBytes: 48_213, scope: "owned",
-  status: "idle", activity: "idle", attentionAt: null, unread: false, unreadCount: 0, resident: null, claudeRoot: "managed",
+const COPY_ROW: SessionSummary = createSessionSummary({
+  source: "claude",
+  id: COPY_SESSION,
+  title: "Make the relay's idle timeout follow the heartbeat",
+  cwd: "/home/studio/droppen",
+  filePath: "/home/studio/.claude/projects/droppen/7c1e2a90.jsonl",
+  gitBranch: "main",
+  repoKey: null,
+  createdAt: "2026-11-08T09:12:00Z",
+  updatedAt: "2026-11-08T09:19:00Z",
+  sizeBytes: 48_213,
+  resident: null,
+  claudeRoot: "managed",
   // The name its CLI had when the copy was written: a process since gone,
   // which the header must not offer while it shows the copy.
   agentName: "droppen-gone",
-};
+});
 /** The name other agents message the session by, as its running CLI registered it: the machine's state says it. */
 const COPY_AGENT_NAME = "droppen-e1";
 /** The account the session runs on, which only the machine's state names. */
 const COPY_ACCOUNT = { id: "5d0c6f3e-8a41-4b7e-9f12-3c6e0a9b2d74", label: "work" };
 /** A login's two quota windows, by what is left of each. */
 const copyQuota = (fiveHours: number, week: number) => [
-  { label: "5h", windowMinutes: 300, usedPercent: 100 - fiveHours, remainingPercent: fiveHours, resetsAt: null },
-  { label: "weekly", windowMinutes: 10_080, usedPercent: 100 - week, remainingPercent: week, resetsAt: null },
+  createQuotaWindow("5h", 300, 100 - fiveHours, null),
+  createQuotaWindow("weekly", 10_080, 100 - week, null),
 ];
-/**
- * The machine's own state for the session (`&state=live`), not the defaults:
- * it last ran sonnet at low effort in plan mode, on the account, with its
- * context 42% full, its CLI running under the name other agents message it by.
- */
-const COPY_LIVE_STATE = {
-  summary: { ...COPY_ROW, agentName: COPY_AGENT_NAME },
-  canSend: true,
-  sendBlockReason: null,
-  cliChoice: { model: "sonnet", effort: "low", permission: "plan", at: "2026-11-08T09:18:00Z" },
-  injection: null,
-  contextTokens: 84_000,
-  contextWindow: 200_000,
-  claudeRoot: "managed",
-  account: COPY_ACCOUNT,
-  rotation: null,
-  receipts: [],
-  questions: [],
+const COPY_RECORD: SessionRecord = createSessionRecord(
+  { ...COPY_ROW, agentName: COPY_AGENT_NAME },
+  COPY_ITEMS,
+  {
+    cliChoice: { model: "sonnet", effort: "low", permission: "plan", at: "2026-11-08T09:18:00Z" },
+    contextTokens: 84_000,
+    contextWindow: 200_000,
+    claudeRoot: "managed",
+    account: COPY_ACCOUNT,
+  },
+);
+const COPY_STATE: FeedCopy = {
+  started: true,
+  startIndex: 0,
+  endIndex: COPY_ITEMS.length,
+  items: COPY_ITEMS,
+  fp: "fixture-fp",
+  prefixFp: sessionPrefixFingerprint(COPY_RECORD.sigSeq, COPY_ITEMS.length),
 };
-const COPY_STATE: FeedCopy = { started: true, startIndex: 0, endIndex: COPY_ITEMS.length, items: COPY_ITEMS as FeedCopy["items"], fp: "fixture-fp", prefixFp: "fixture-prefix" };
 const isCopied = (source: string, id: string) => source === "claude" && id === COPY_SESSION;
 /** What the feed reads of the machine's offline copy (`MachineMirror`): the list's row and the session's copy. */
 const SESSION_COPY = {
@@ -1157,143 +1077,87 @@ const OFFLINE_WORDS: OfflineOptions["messages"] = {
   },
 };
 
-/**
- * The machine answering at last (`&state=live`): its one socket, as a server
- * that carries session feeds on it answers (`app/feed-hub.ts`). The session is
- * resumed from the copy's own marker with nothing new, and its state follows,
- * as it does on the wire.
- */
-function machineSocket(session = COPY_SESSION, items = COPY_ITEMS, state = COPY_LIVE_STATE, prefixFp = COPY_STATE.prefixFp) {
-  const isIt = (source: string, id: string) => source === "claude" && id === session;
-  let greeted = false;
-  const socket = {
-    readyState: 0,
-    binaryType: "blob",
-    onopen: null as ((event: unknown) => void) | null,
-    onmessage: null as ((event: { data: unknown }) => void) | null,
-    onclose: null as ((event: unknown) => void) | null,
-    send(data: string) {
-      const m = JSON.parse(data) as { type?: string; feeds?: { sub: number; source: string; id: string }[] };
-      if (m.type === "ping") answer({ type: "pong" });
-      if (m.type !== "sub") return;
-      if (!greeted) {
-        greeted = true;
-        answer({ type: "hello" });
-      }
-      for (const feed of m.feeds ?? []) {
-        if (!isIt(feed.source, feed.id)) continue;
-        const end = items.length;
-        answer({ sub: feed.sub, type: "delta", sig: "live:1", fromIndex: end, items: [], endIndex: end, totalItems: end, prefixFp });
-        answer({ sub: feed.sub, type: "state", ...state });
-      }
+/** Populate the shared mock machine state for `session-from-copy` and `session-audit`. */
+function mountCopyMockMachine(
+  machine: string,
+  record: SessionRecord,
+  options: { live: boolean; info: MachineInfo; offline?: boolean },
+) {
+  return mountMockMachine(
+    (state, clock) => {
+      const now = clock.isoOffset(0);
+      state.sessions.clear();
+      state.sessions.set(sessionRecordKey(record.summary.source, record.summary.id), record);
+      state.prefs = { ...state.prefs, ...FLAT_EN_PREFS };
+      state.composerPrefs = { defaults: {}, sessions: {} };
+      state.modelsBySource = { ...state.modelsBySource, claude: AUDIT_CLAUDE_MODELS };
+      state.accounts = {
+        accounts: [createAccount({ ...COPY_ACCOUNT, usageEnabled: true, rotation: false })],
+        defaultAccountId: null,
+        defaultCodexAccountId: null,
+      };
+      state.quota = {
+        accounts: [{ ...COPY_ACCOUNT, kind: "oauth_token", usageEnabled: true, updatedAt: now, windows: copyQuota(37, 21) }],
+        claude: { plan: "Max 5x", tier: null, updatedAt: now, windows: copyQuota(88, 64) },
+        codex: null,
+      };
     },
-    close() {},
-  };
-  const answer = (frame: unknown) => setTimeout(() => socket.onmessage?.({ data: JSON.stringify(frame) }), 0);
-  setTimeout(() => {
-    socket.readyState = 1;
-    socket.onopen?.({});
-  }, 0);
-  return socket;
+    {
+      machineKey: machine,
+      machineName: machine,
+      shell: "hub",
+      holdSockets: !options.live,
+      info: options.info,
+      wrapTransport: options.offline
+        ? (liveTransport) =>
+            new SwitchingTransport(
+              {
+                live: liveTransport,
+                offline: offlineTransport(COPY_SOURCE, {
+                  user: "cloud:fixture-device",
+                  messages: OFFLINE_WORDS,
+                  machineOnline: () => false,
+                }),
+              },
+              "offline",
+            )
+        : undefined,
+    },
+  );
 }
 
-/**
- * The device behind the view: its reads answered with synthetic data, its
- * sockets never open (the machine is still being asked) unless `live`. The
- * model and effort the list leads with, the local login's quota and the
- * permission a CLI defaults to are all other than the session's own.
- */
-function copyDevice(
-  live: boolean,
-  session = COPY_SESSION,
-  items = COPY_ITEMS,
-  state = COPY_LIVE_STATE,
-  extraAnswers: Record<string, unknown> = {},
-): Transport {
-  const now = new Date().toISOString();
-  const answers: Record<string, unknown> = {
-    ...extraAnswers,
-    "/api/prefs": { composerSend: "enter", sessionGrouping: "flat", transcriptStyle: "flat", fontSize: "default", language: "en" },
-    "/api/composer-prefs": { defaults: {}, sessions: {} },
-    "/api/models": {
-      models: [
-        { id: "fable", label: null, efforts: ["low", "medium", "high"], defaultEffort: "medium" },
-        { id: "sonnet", label: null, efforts: ["low", "medium", "high"], defaultEffort: "medium" },
-      ],
-      source: "cache",
-    },
-    "/api/accounts": {
-      accounts: [{ ...COPY_ACCOUNT, kind: "oauth_token", provider: "claude", usageEnabled: true, rotation: false, rest: [], createdAt: "2026-10-01T00:00:00Z", updatedAt: "2026-10-01T00:00:00Z" }],
-      defaultAccountId: null,
-      defaultCodexAccountId: null,
-    },
-    "/api/stats/quota": {
-      accounts: [{ ...COPY_ACCOUNT, kind: "oauth_token", usageEnabled: true, updatedAt: now, windows: copyQuota(37, 21) }],
-      claude: { plan: "Max 5x", tier: null, updatedAt: now, windows: copyQuota(88, 64) },
-      codex: null,
-    },
-  };
-  return {
-    fetch: async (request: Request) => {
-      const path = new URL(request.url).pathname;
-      const answer = answers[path];
-      return answer === undefined ? Response.json({ error: "not here" }, { status: 404 }) : Response.json(answer);
-    },
-    socketUrl: async (path: string) => path,
-    openSocket: (url: string) =>
-      live && url.startsWith("/api/events")
-        ? machineSocket(session, items, state)
-        : { readyState: 0, binaryType: "blob", send() {}, close() {}, onopen: null, onmessage: null, onclose: null },
-  };
-}
-
-async function mountSessionFromCopy(): Promise<void> {
-  const device = copyDevice(query.get("state") === "live");
-  // On the copy: cloud mode's transport, switched to its offline side, as it
-  // stays while the machine is away.
-  const transport =
-    copyMode === "offline"
-      ? new SwitchingTransport({ live: device, offline: offlineTransport(COPY_SOURCE, { user: "cloud:fixture-device", messages: OFFLINE_WORDS, machineOnline: () => false }) }, "offline")
-      : device;
-  openMachine(COPY_MACHINE, transport, {
-    info: constantStore(COPY_INFO),
-    ensureLive: noop,
-    hold: () => noop,
-    dispose: noop,
-  });
-  setShell("hub", COPY_MACHINE);
-  setCurrentShell(COPY_SHELL as unknown as AppShell);
-  try {
-    localStorage.clear();
-  } catch {
-    // storage unavailable: the fixture still draws
-  }
+/** Shared routed `SessionDetail` mount for `session-from-copy` and `session-audit`. */
+async function renderRoutedSession(machine: string, sessionId: string, shell: unknown): Promise<void> {
+  setCurrentShell(shell as AppShell);
+  clearLocalStorageSafely();
   await applyLanguage((query.get("lang") as LanguagePref | null) ?? "en");
 
-  const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
   const router = await import("@tanstack/react-router");
   const rootRoute = router.createRootRoute({ component: () => <router.Outlet /> });
   const detailRoute = router.createRoute({ getParentRoute: () => rootRoute, path: "sessions/$source/$id", component: SessionDetail });
   const listRoute = router.createRoute({ getParentRoute: () => rootRoute, path: "sessions", component: () => null });
   const routes = router.createRouter({
     routeTree: rootRoute.addChildren([detailRoute, listRoute]),
-    history: router.createMemoryHistory({ initialEntries: [`/sessions/claude/${COPY_SESSION}`] }),
+    history: router.createMemoryHistory({ initialEntries: [`/sessions/claude/${sessionId}`] }),
   });
   await routes.load();
 
-  createRoot(document.getElementById("root")!).render(
-    <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
-      <MachineProvider machine={COPY_MACHINE}>
-        <GlobalFeedProvider>
-          <div data-fixture-root="" data-session-view="" className="flex h-full min-h-0 min-w-0 flex-col">
-            <router.RouterProvider router={routes} />
-          </div>
-        </GlobalFeedProvider>
-      </MachineProvider>
-    </QueryClientProvider>,
+  renderAuditApp(
+    <div data-fixture-root="" data-session-view="" className="flex h-full min-h-0 min-w-0 flex-col">
+      <router.RouterProvider router={routes} />
+    </div>,
+    { machine, globalFeed: true },
   );
 }
 
+async function mountSessionFromCopy(): Promise<void> {
+  mountCopyMockMachine(COPY_MACHINE, COPY_RECORD, {
+    live: query.get("state") === "live",
+    info: COPY_INFO,
+    offline: copyMode === "offline",
+  });
+  await renderRoutedSession(COPY_MACHINE, COPY_SESSION, COPY_SHELL);
+}
 
 /*
  * The display audit fixture (`?fixture=session-audit`): one synthetic session
@@ -1314,33 +1178,29 @@ const AUDIT_SESSION = "9f4c1d20-6a3b-4c7e-8d15-2b0a5e9f3c71";
 const AUDIT_ENVELOPE = `<cross-session-message from="uds:/tmp/droppen-ff.sock" from-name="droppen-ff" from-mode="prompting">`;
 /** What the server's `title_line` makes of that envelope: the sender's words. */
 const AUDIT_TITLE = "The cursor argument is agreed in #318; keep the blocked row until it lands.";
-const auditItem = (n: number, role: string, kind: string, text: string, more: Record<string, unknown> = {}) => ({
-  ...copyItem(n, role as never, kind as never, text, more),
-  ...more,
-});
-const AUDIT_BASE = [
-  auditItem(0, "user", "text", "[Droppen] This session switched from account a***@example.com to b***@example.com.\n\nThe weekly quota is used up; continue from the interruption."),
-  auditItem(1, "assistant", "thinking", "The status table is the widest thing on this page: three columns of prose, every cell a sentence. Read it before the release notes so the rows line up with what shipped."),
-  auditItem(2, "assistant", "text", "I will start from the release notes and then read the status table, without fetching it again."),
-  auditItem(3, "assistant", "tool_use", "List the release notes", {
+const AUDIT_BASE: TranscriptItem[] = [
+  copyItem(0, "user", "text", "[Droppen] This session switched from account a***@example.com to b***@example.com.\n\nThe weekly quota is used up; continue from the interruption."),
+  copyItem(1, "assistant", "thinking", "The status table is the widest thing on this page: three columns of prose, every cell a sentence. Read it before the release notes so the rows line up with what shipped."),
+  copyItem(2, "assistant", "text", "I will start from the release notes and then read the status table, without fetching it again."),
+  copyItem(3, "assistant", "tool_use", "List the release notes", {
     toolName: "Bash",
     toolUseId: "a-1",
     detail: "gh release list --repo example/service --limit 20 --json tagName,publishedAt,isDraft",
   }),
-  auditItem(4, "user", "tool_result", "v6.1.0 2026-11-24T09:10:00Z\nv6.0.3 2026-11-19T15:42:00Z\nv6.0.2 2026-11-12T08:03:00Z", { resultOf: "a-1" }),
-  auditItem(5, "assistant", "thinking", "The table will say which DCs still run 6.0.0; those are the rows that matter. Everything else is release housekeeping."),
-  auditItem(6, "assistant", "tool_use", "Open the status table", {
+  copyItem(4, "user", "tool_result", "v6.1.0 2026-11-24T09:10:00Z\nv6.0.3 2026-11-19T15:42:00Z\nv6.0.2 2026-11-12T08:03:00Z", { resultOf: "a-1" }),
+  copyItem(5, "assistant", "thinking", "The table will say which DCs still run 6.0.0; those are the rows that matter. Everything else is release housekeeping."),
+  copyItem(6, "assistant", "tool_use", "Open the status table", {
     toolName: "Bash",
     toolUseId: "a-2",
     detail: "curl -sS --fail-with-body https://status.example.com/api/rows?limit=50",
   }),
-  auditItem(7, "user", "tool_result", "Exit code: 1", { resultOf: "a-2", isError: true, detail: "curl: (22) the requested URL returned error: 502" }),
-  auditItem(8, "assistant", "text", "The endpoint answered 502, so I am reading the table from the previous answer instead of asking again."),
-  auditItem(9, "user", "text", "Use the rows from the last answer. Do not re-fetch the table."),
-  auditItem(10, "assistant", "text", "### 状态总览（发布、回滚、旁路）\n\n| Surface | What changed | State |\n| --- | --- | --- |\n| relay | the idle timeout follows the heartbeat; three missed beats instead of a fixed minute | merged into main, waiting for the release train |\n| control | the review state is recognised by its own name, and pausing a lane no longer drops the queue | in review; the reviewer asked for one more test |\n| dashboard | the status table is paged by the server, so a long history no longer loads every row | blocked on the API shape above |\n| ledger | the retry budget is derived from the RTT sample instead of a constant | merged; the nightly soak run is still green |"),
-  auditItem(11, "assistant", "text", "Run the audit before the table is regenerated:\n\n```sh\n./scripts/audit --check --with-a-very-long-flag=status-table --another-long-flag=every-row --output=/tmp/audit-report.jsonl\nssh deploy@host.example.com 'cd /srv/demo && ./scripts/audit --dry-run --with-a-very-long-flag=status-table --json'\n```\n"),
-  auditItem(12, "assistant", "text", "The same run inline: `./scripts/audit --check --with-a-very-long-flag=status-table --another-long-flag=every-row` is what CI calls."),
-  auditItem(13, "assistant", "tool_use", "How should the review state be recognised?", {
+  copyItem(7, "user", "tool_result", "Exit code: 1", { resultOf: "a-2", isError: true, detail: "curl: (22) the requested URL returned error: 502" }),
+  copyItem(8, "assistant", "text", "The endpoint answered 502, so I am reading the table from the previous answer instead of asking again."),
+  copyItem(9, "user", "text", "Use the rows from the last answer. Do not re-fetch the table."),
+  copyItem(10, "assistant", "text", "### 状态总览（发布、回滚、旁路）\n\n| Surface | What changed | State |\n| --- | --- | --- |\n| relay | the idle timeout follows the heartbeat; three missed beats instead of a fixed minute | merged into main, waiting for the release train |\n| control | the review state is recognised by its own name, and pausing a lane no longer drops the queue | in review; the reviewer asked for one more test |\n| dashboard | the status table is paged by the server, so a long history no longer loads every row | blocked on the API shape above |\n| ledger | the retry budget is derived from the RTT sample instead of a constant | merged; the nightly soak run is still green |"),
+  copyItem(11, "assistant", "text", "Run the audit before the table is regenerated:\n\n```sh\n./scripts/audit --check --with-a-very-long-flag=status-table --another-long-flag=every-row --output=/tmp/audit-report.jsonl\nssh deploy@host.example.com 'cd /srv/demo && ./scripts/audit --dry-run --with-a-very-long-flag=status-table --json'\n```\n"),
+  copyItem(12, "assistant", "text", "The same run inline: `./scripts/audit --check --with-a-very-long-flag=status-table --another-long-flag=every-row` is what CI calls."),
+  copyItem(13, "assistant", "tool_use", "How should the review state be recognised?", {
     toolName: "AskUserQuestion",
     toolUseId: "a-3",
     question: [
@@ -1355,80 +1215,80 @@ const AUDIT_BASE = [
       },
     ],
   }),
-  auditItem(14, "user", "tool_result", "Your questions have been answered: \"How should the review state be recognised?\"=\"By the state name, automatically (recommended)\". You can now continue with these answers in mind.", { resultOf: "a-3" }),
-  auditItem(15, "assistant", "text", "Confirmed: the state name carries it, and an unmapped name stays local.\n\n| Field | Value |\n| --- | --- |\n| review | open |\n| unmapped | local only |"),
-  auditItem(15.5, "system", "compact", "", { meta: "auto · 42,000 → 17,000 tokens" }),
-  auditItem(16, "system", "text", "Interrupted"),
-  auditItem(17, "assistant", "thinking", "Resuming after the interruption. The remaining rows are the ledger and the release train, in that order."),
-  auditItem(18, "assistant", "tool_use", "Read the release train config", {
+  copyItem(14, "user", "tool_result", "Your questions have been answered: \"How should the review state be recognised?\"=\"By the state name, automatically (recommended)\". You can now continue with these answers in mind.", { resultOf: "a-3" }),
+  copyItem(15, "assistant", "text", "Confirmed: the state name carries it, and an unmapped name stays local.\n\n| Field | Value |\n| --- | --- |\n| review | open |\n| unmapped | local only |"),
+  copyItem(15.5, "system", "compact", "", { meta: "auto · 42,000 → 17,000 tokens" }),
+  copyItem(16, "system", "text", "Interrupted"),
+  copyItem(17, "assistant", "thinking", "Resuming after the interruption. The remaining rows are the ledger and the release train, in that order."),
+  copyItem(18, "assistant", "tool_use", "Read the release train config", {
     toolName: "Read",
     toolUseId: "a-4",
     detail: "config/release-train.toml",
   }),
-  auditItem(19, "user", "tool_result", "1  [train]\n2  cadence = \"weekly\"\n3  freeze = [\"friday\"]\n4  lanes = [\"relay\", \"control\", \"dashboard\", \"ledger\"]\n5  soak = \"nightly\"", { resultOf: "a-4" }),
-  auditItem(20, "assistant", "tool_use", "Format the generated report", {
+  copyItem(19, "user", "tool_result", "1  [train]\n2  cadence = \"weekly\"\n3  freeze = [\"friday\"]\n4  lanes = [\"relay\", \"control\", \"dashboard\", \"ledger\"]\n5  soak = \"nightly\"", { resultOf: "a-4" }),
+  copyItem(20, "assistant", "tool_use", "Format the generated report", {
     toolName: "Bash",
     toolUseId: "a-5",
     detail: "jq -r '.rows[] | [.surface, .state] | @tsv' /tmp/audit-report.jsonl",
   }),
-  auditItem(21, "user", "tool_result", "relay\tmerged\ncontrol\tin review\ndashboard\tblocked\nledger\tmerged", { resultOf: "a-5" }),
-  auditItem(22, "assistant", "tool_use", "Re-run the soak for the ledger", {
+  copyItem(21, "user", "tool_result", "relay\tmerged\ncontrol\tin review\ndashboard\tblocked\nledger\tmerged", { resultOf: "a-5" }),
+  copyItem(22, "assistant", "tool_use", "Re-run the soak for the ledger", {
     toolName: "Bash",
     toolUseId: "a-6",
     background: true,
     detail: "scripts/soak --lane ledger --minutes 30",
   }),
-  auditItem(23, "assistant", "thinking", "The ledger soak is in the background; the rest can carry on. Nothing else is waiting on it."),
-  auditItem(24, "assistant", "tool_use", "Update the rollout notes", {
+  copyItem(23, "assistant", "thinking", "The ledger soak is in the background; the rest can carry on. Nothing else is waiting on it."),
+  copyItem(24, "assistant", "tool_use", "Update the rollout notes", {
     toolName: "Edit",
     toolUseId: "a-7",
     detail: "docs/rollout.md",
   }),
-  auditItem(25, "user", "tool_result", "The file docs/rollout.md has been updated.", { resultOf: "a-7" }),
-  auditItem(26, "assistant", "text", "The table is the last thing that needs a decision. The blocked row cannot move until the API shape is agreed, and the two merged rows are already on the train — everything else on this page is either waiting for the release window or done."),
-  auditItem(27, "user", "text", "Fine. Keep the blocked row visible and open the review when the API shape lands."),
-  auditItem(28, "assistant", "text", "Understood. The blocked row stays at the top of the table and the review opens the moment the shape is agreed.\n\nThe release train already holds the two merged rows. The soak is still running in the background; its receipt will land below when it ends, and the last table will be regenerated from that receipt."),
-  auditItem(28.5, "assistant", "thinking", "The table can wait for the soak; start the dashboard doc now."),
-  auditItem(28.6, "assistant", "tool_use", "Open the dashboard doc", {
+  copyItem(25, "user", "tool_result", "The file docs/rollout.md has been updated.", { resultOf: "a-7" }),
+  copyItem(26, "assistant", "text", "The table is the last thing that needs a decision. The blocked row cannot move until the API shape is agreed, and the two merged rows are already on the train — everything else on this page is either waiting for the release window or done."),
+  copyItem(27, "user", "text", "Fine. Keep the blocked row visible and open the review when the API shape lands."),
+  copyItem(28, "assistant", "text", "Understood. The blocked row stays at the top of the table and the review opens the moment the shape is agreed.\n\nThe release train already holds the two merged rows. The soak is still running in the background; its receipt will land below when it ends, and the last table will be regenerated from that receipt."),
+  copyItem(28.5, "assistant", "thinking", "The table can wait for the soak; start the dashboard doc now."),
+  copyItem(28.6, "assistant", "tool_use", "Open the dashboard doc", {
     toolName: "Read",
     toolUseId: "a-7b",
     detail: "docs/status.md",
   }),
-  auditItem(28.7, "user", "tool_result", "1  # Status\n2\n3  The table is generated from the soak.", { resultOf: "a-7b" }),
-  auditItem(29, "assistant", "thinking", "The soak receipt is still out; while it runs, check the blocked row for the shape the table needs."),
-  auditItem(30, "assistant", "tool_use", "Check the soak receipt", {
+  copyItem(28.7, "user", "tool_result", "1  # Status\n2\n3  The table is generated from the soak.", { resultOf: "a-7b" }),
+  copyItem(29, "assistant", "thinking", "The soak receipt is still out; while it runs, check the blocked row for the shape the table needs."),
+  copyItem(30, "assistant", "tool_use", "Check the soak receipt", {
     toolName: "Bash",
     toolUseId: "a-8",
     detail: "cat /tmp/soak-ledger.jsonl | tail -5",
   }),
-  auditItem(31, "assistant", "tool_use", "Rewrite the blocked row", {
+  copyItem(31, "assistant", "tool_use", "Rewrite the blocked row", {
     toolName: "Edit",
     toolUseId: "a-9",
     detail: "docs/status.md",
   }),
-  auditItem(32, "user", "tool_result", "The file docs/status.md has been updated.", { resultOf: "a-9" }),
+  copyItem(32, "user", "tool_result", "The file docs/status.md has been updated.", { resultOf: "a-9" }),
 ];
 /** `&phase=after`: more steps in the same trailing run, so its counter grows. */
-const AUDIT_MORE = [
-  auditItem(33, "assistant", "thinking", "The receipt is late; read the paging branch for the shape the row needs instead of waiting."),
-  auditItem(34, "assistant", "tool_use", "Read the paging branch", {
+const AUDIT_MORE: TranscriptItem[] = [
+  copyItem(33, "assistant", "thinking", "The receipt is late; read the paging branch for the shape the row needs instead of waiting."),
+  copyItem(34, "assistant", "tool_use", "Read the paging branch", {
     toolName: "Bash",
     toolUseId: "a-10",
     detail: "git show origin/status-table-paging --stat",
   }),
-  auditItem(35, "user", "tool_result", " docs/status.md | 12 +++++---\n 1 file changed, 7 insertions(+), 5 deletions(-)", { resultOf: "a-10" }),
-  auditItem(36, "assistant", "thinking", "The branch is small and only touches the doc; the shape itself is unchanged."),
-  auditItem(37, "assistant", "tool_use", "Compare the paging branch with main", {
+  copyItem(35, "user", "tool_result", " docs/status.md | 12 +++++---\n 1 file changed, 7 insertions(+), 5 deletions(-)", { resultOf: "a-10" }),
+  copyItem(36, "assistant", "thinking", "The branch is small and only touches the doc; the shape itself is unchanged."),
+  copyItem(37, "assistant", "tool_use", "Compare the paging branch with main", {
     toolName: "Bash",
     toolUseId: "a-11",
     detail: "git diff main...origin/status-table-paging -- docs/status.md",
   }),
-  auditItem(38, "user", "tool_result", "the branch adds the cursor argument and leaves every existing caller alone", { resultOf: "a-11" }),
-  auditItem(38.5, "user", "text", `${AUDIT_ENVELOPE}\n\nThe cursor argument is agreed in #318; keep the blocked row until it lands.\n</cross-session-message>`),
+  copyItem(38, "user", "tool_result", "the branch adds the cursor argument and leaves every existing caller alone", { resultOf: "a-11" }),
+  copyItem(38.5, "user", "text", `${AUDIT_ENVELOPE}\n\nThe cursor argument is agreed in #318; keep the blocked row until it lands.\n</cross-session-message>`),
 ];
 const auditPhase = query.get("phase") === "after" ? [...AUDIT_BASE, ...AUDIT_MORE] : AUDIT_BASE;
 const auditWorking = query.get("state") === "working";
-const AUDIT_ROW = {
+const AUDIT_ROW: SessionSummary = createSessionSummary({
   ...COPY_ROW,
   id: AUDIT_SESSION,
   title: AUDIT_TITLE,
@@ -1436,20 +1296,12 @@ const AUDIT_ROW = {
   filePath: `${auditPath}/.claude/projects/demo/${AUDIT_SESSION}.jsonl`,
   gitBranch: "main",
   sizeBytes: 61_004,
-  status: auditWorking ? "working" : "idle",
+  status: auditWorking ? "running" : "idle",
   activity: auditWorking ? "working" : "idle",
   agentName: "droppen-e1",
   updatedAt: "2026-11-08T09:31:00Z",
-};
-const AUDIT_STATE: FeedCopy = {
-  started: true,
-  startIndex: 0,
-  endIndex: auditPhase.length,
-  items: auditPhase as FeedCopy["items"],
-  fp: "audit-fp",
-  prefixFp: "audit-prefix",
-};
-const AUDIT_QUESTION = {
+});
+const AUDIT_QUESTION: components["schemas"]["SessionQuestion"] = {
   requestId: "q-1",
   toolUseId: "a-3",
   state: "answered",
@@ -1470,13 +1322,24 @@ const AUDIT_QUESTION = {
     },
   ],
 };
-const AUDIT_LIVE_STATE = {
-  ...COPY_LIVE_STATE,
-  summary: { ...AUDIT_ROW },
-  injection: auditWorking ? { state: "running" } : null,
+const AUDIT_RECORD: SessionRecord = createSessionRecord(AUDIT_ROW, auditPhase, {
+  cliChoice: COPY_RECORD.cliChoice,
+  injection: auditWorking
+    ? { state: "running", startedAt: "2026-11-08T09:30:00Z", finishedAt: null, interrupted: false, error: null }
+    : null,
   contextTokens: 42_000,
   contextWindow: 200_000,
+  claudeRoot: "managed",
+  account: COPY_ACCOUNT,
   questions: [AUDIT_QUESTION],
+});
+const AUDIT_STATE: FeedCopy = {
+  started: true,
+  startIndex: 0,
+  endIndex: auditPhase.length,
+  items: auditPhase,
+  fp: "audit-fp",
+  prefixFp: sessionPrefixFingerprint(AUDIT_RECORD.sigSeq, auditPhase.length),
 };
 const isAudit = (source: string, id: string) => source === "claude" && id === AUDIT_SESSION;
 const AUDIT_MIRROR = {
@@ -1491,47 +1354,20 @@ const AUDIT_SHELL = {
 };
 
 async function mountSessionAudit(): Promise<void> {
-  const device = copyDevice(true, AUDIT_SESSION, auditPhase, AUDIT_LIVE_STATE, {
-    [`/api/sessions/claude/${AUDIT_SESSION}/first-unread`]: { index: 41, count: 13 },
-    [`/api/sessions/claude/${AUDIT_SESSION}/seen`]: { previousReadAt: "2026-11-08T09:10:00.000Z" },
+  const server = mountCopyMockMachine(AUDIT_MACHINE, AUDIT_RECORD, {
+    live: true,
+    info: { key: AUDIT_MACHINE, name: AUDIT_MACHINE, state: "online", since: 0, canManage: true, live: "live" },
   });
-  openMachine(AUDIT_MACHINE, device, {
-    info: constantStore<readonly MachineInfo[]>([{ key: AUDIT_MACHINE, name: AUDIT_MACHINE, state: "online", since: 0, canManage: true, live: "live" }]),
-    ensureLive: noop,
-    hold: () => noop,
-    dispose: noop,
+  server.setErrorInterceptor((_request, url) => {
+    if (url.pathname === `/api/sessions/claude/${AUDIT_SESSION}/first-unread`) {
+      return Response.json({ index: 41, count: 13 });
+    }
+    if (url.pathname === `/api/sessions/claude/${AUDIT_SESSION}/seen`) {
+      return Response.json({ accepted: true, previousReadAt: "2026-11-08T09:10:00.000Z" });
+    }
+    return null;
   });
-  setShell("hub", AUDIT_MACHINE);
-  setCurrentShell(AUDIT_SHELL as unknown as AppShell);
-  try {
-    localStorage.clear();
-  } catch {
-    // storage unavailable: the fixture still draws
-  }
-  await applyLanguage((query.get("lang") as LanguagePref | null) ?? "en");
-
-  const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
-  const router = await import("@tanstack/react-router");
-  const rootRoute = router.createRootRoute({ component: () => <router.Outlet /> });
-  const detailRoute = router.createRoute({ getParentRoute: () => rootRoute, path: "sessions/$source/$id", component: SessionDetail });
-  const listRoute = router.createRoute({ getParentRoute: () => rootRoute, path: "sessions", component: () => null });
-  const routes = router.createRouter({
-    routeTree: rootRoute.addChildren([detailRoute, listRoute]),
-    history: router.createMemoryHistory({ initialEntries: [`/sessions/claude/${AUDIT_SESSION}`] }),
-  });
-  await routes.load();
-
-  createRoot(document.getElementById("root")!).render(
-    <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
-      <MachineProvider machine={AUDIT_MACHINE}>
-        <GlobalFeedProvider>
-          <div data-fixture-root="" data-session-view="" className="flex h-full min-h-0 min-w-0 flex-col">
-            <router.RouterProvider router={routes} />
-          </div>
-        </GlobalFeedProvider>
-      </MachineProvider>
-    </QueryClientProvider>,
-  );
+  await renderRoutedSession(AUDIT_MACHINE, AUDIT_SESSION, AUDIT_SHELL);
   // Open at the bottom so the visit's arrival report is made, then move to
   // the top: that is where the audit's rows (and the first-unread offer) are.
   setTimeout(() => {

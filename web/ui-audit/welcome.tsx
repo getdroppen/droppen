@@ -1,17 +1,12 @@
 /*
  * The Droppen app's first-run guide (`features/setup/`) and the setup page's
- * notice for the app's own server (`features/auth/setup-view.tsx`), as the app
- * on each system shows them, from fixed data and no server:
+ * notice for the app's own server (`features/auth/setup-view.tsx`), backed by
+ * the shared `web/fixtures/` mock server and desktop bridge:
  * `?fixture=welcome&screen=welcome|tools|where|first|wrap|setup`, with
- * `&platform=darwin|linux` (what `GET /api/auth/status` says the server runs
- * on), `&bridge=1|0` (`startAtLogin` in the app window's bridge, `init.js`;
- * left out, a browser on the device, with no bridge), `&tray=1|0` (`trayHost`
- * on the same bridge; left out, yes, as a browser on the device takes it) and
- * `&lang=`.
+ * `&platform=darwin|linux`, `&bridge=1|0`, `&tray=1|0`, and `&lang=`.
  */
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClient } from "@tanstack/react-query";
 import i18next from "i18next";
-import { createRoot } from "react-dom/client";
 import { useTranslation } from "react-i18next";
 import { SetupPage } from "@/features/auth/setup-view";
 import { FirstStepView } from "@/features/setup/first-step";
@@ -25,11 +20,13 @@ import type { RecentFolder, SetupCommand, SetupProgress, SetupTool, StepId, Tool
 import { GuideScreen, STEP_HEADERS, stepAction } from "@/features/setup/welcome-view";
 import { applyLanguage, type LanguagePref } from "@/i18n";
 import { authStatus } from "@/lib/auth";
-import { MachineProvider } from "@/lib/machines/context";
 import { LOCAL } from "@/lib/machines/key";
 import { mq } from "@/lib/machines/query";
-
-const noop = () => undefined;
+import { createClock } from "../fixtures/datasets/common";
+import { createAuthStatus } from "../fixtures/datasets/settings";
+import { installMockDesktopBridge } from "../fixtures/mock-desktop";
+import { createDefaultMockState, createMockServer } from "../fixtures/mock-transport";
+import { noop, renderAuditApp } from "./harness";
 
 /** One system's facts, as its server and its detection say them. */
 function system(platform: string) {
@@ -61,15 +58,15 @@ function tool(id: SetupTool["id"], ready: boolean, home: string): SetupTool {
 
 /** The whitelist as the server lists it on each system: no Homebrew either way; Apple's installer only on a Mac. */
 function commands(mac: boolean): SetupCommand[] {
-  const row = (tool: SetupCommand["tool"], kind: SetupCommand["kind"], method: string, command: string, over: Partial<SetupCommand> = {}): SetupCommand => ({
-    tool,
+  const row = (toolId: SetupCommand["tool"], kind: SetupCommand["kind"], method: string, command: string, over: Partial<SetupCommand> = {}): SetupCommand => ({
+    tool: toolId,
     kind,
     method,
     command,
     available: true,
     reason: null,
     recommended: method === "native",
-    docs: tool === "codex" ? "https://github.com/openai/codex" : "https://code.claude.com/docs/en/setup",
+    docs: toolId === "codex" ? "https://github.com/openai/codex" : "https://code.claude.com/docs/en/setup",
     ...over,
   });
   return [
@@ -108,10 +105,14 @@ export async function mountWelcome(query: URLSearchParams): Promise<void> {
   const lang = (query.get("lang") as LanguagePref | null) ?? "en";
   const bridge = query.get("bridge");
   const tray = query.get("tray");
-  if (bridge !== null) Object.defineProperty(window, "__droppenDesktop", { value: Object.freeze({ startAtLogin: bridge === "1", trayHost: tray !== "0" }) });
+  if (bridge !== null) {
+    installMockDesktopBridge({ startAtLogin: bridge === "1", trayHost: tray !== "0" });
+  }
 
-  // The app's own server: the status the page asks before anything is drawn.
-  const status = {
+  // Serve `/api/auth/status` from the shared `web/fixtures/` mock server.
+  const clock = createClock();
+  const mockState = createDefaultMockState(clock);
+  mockState.authStatus = createAuthStatus({
     authRequired: true,
     setupRequired: true,
     authOff: false,
@@ -120,12 +121,14 @@ export async function mountWelcome(query: URLSearchParams): Promise<void> {
     platform,
     droppenPath: droppen,
     droppenEnv: [],
-  };
+  });
+  const server = createMockServer(mockState, { replyDelayMs: 0 });
   const realFetch = globalThis.fetch.bind(globalThis);
   globalThis.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = new URL(input instanceof Request ? input.url : String(input), location.href);
-    if (url.pathname === "/api/auth/status") return new Response(JSON.stringify(status), { headers: { "content-type": "application/json" } });
-    if (url.pathname.startsWith("/api/")) return new Response(JSON.stringify({ error: "fixture" }), { status: 404 });
+    if (url.pathname.startsWith("/api/")) {
+      return server.transport.fetch(input instanceof Request ? input : new Request(url, init));
+    }
     return realFetch(input, init);
   };
   await authStatus();
@@ -142,8 +145,8 @@ export async function mountWelcome(query: URLSearchParams): Promise<void> {
   const base = { ...emptyProgress(), startedAt: started };
   const project = `${home}/Documents/acme-api`;
   const recent: RecentFolder[] = [
-    { path: project, name: "acme-api", tools: ["claude"], lastUsed: new Date(Date.now() - 2 * 86_400_000).toISOString(), sessions: 3 },
-    { path: `${home}/Projects/droppen-site`, name: "droppen-site", tools: ["claude"], lastUsed: new Date(Date.now() - 5 * 86_400_000).toISOString(), sessions: 1 },
+    { path: project, name: "acme-api", tools: ["claude"], lastUsed: clock.daysAgo(2), sessions: 3 },
+    { path: `${home}/Projects/droppen-site`, name: "droppen-site", tools: ["claude"], lastUsed: clock.daysAgo(5), sessions: 1 },
   ];
   const t = i18next.t.bind(i18next);
 
@@ -207,13 +210,10 @@ export async function mountWelcome(query: URLSearchParams): Promise<void> {
       page = <GuideScreen screen="welcome" progress={emptyProgress()} tools={report} online onLater={noop} />;
   }
 
-  createRoot(document.getElementById("root")!).render(
-    <QueryClientProvider client={client}>
-      <MachineProvider machine={LOCAL}>
-        <div data-fixture-root className="h-full">
-          {page}
-        </div>
-      </MachineProvider>
-    </QueryClientProvider>,
+  renderAuditApp(
+    <div data-fixture-root className="h-full">
+      {page}
+    </div>,
+    { queryClient: client },
   );
 }
