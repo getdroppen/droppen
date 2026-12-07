@@ -600,8 +600,11 @@ impl FileRoots {
     /// Mark uploaded attachment directories as referenced by a sent message so
     /// [`FileRoots::sweep_uploads`] preserves them with their session.
     ///
-    /// Paths outside the uploads root are ignored; marker write failures are
-    /// best-effort because the message itself has already been accepted.
+    /// The marker only matters in a directory [`FileRoots::save_attachment`]
+    /// created: the sweep leaves every other entry of the uploads directory
+    /// alone, marked or not. Paths outside the uploads root are ignored; marker
+    /// write failures are best-effort because the message itself has already
+    /// been accepted.
     pub async fn mark_uploads_sent(&self, paths: &[String]) {
         let uploads_root = self.0.uploads_dir();
         let canonical_root = std::fs::canonicalize(&uploads_root).unwrap_or(uploads_root);
@@ -620,12 +623,18 @@ impl FileRoots {
             let _ = tokio::fs::write(&marker, b"").await;
         }
     }
-    /// Delete unreferenced staging upload directories that have not been
-    /// touched for [`UNSENT_UPLOAD_TTL`] (24 hours).
+    /// Delete the unreferenced staging directories [`FileRoots::save_attachment`]
+    /// created that have not been touched for [`UNSENT_UPLOAD_TTL`] (24 hours).
     ///
     /// Attachments uploaded before a message is sent and never attached to an
     /// accepted message leave their staging directories behind; sent uploads
     /// carry [`SENT_UPLOAD_MARKER`] and are kept intact with their sessions.
+    ///
+    /// Nothing else in the uploads directory is touched, whatever its age. The
+    /// CLIs are pointed at it with `--add-dir`, so users and agents keep their
+    /// own entries there, and a directory whose files are edited in place keeps
+    /// an old modification time. Only a real directory (a symlink is never
+    /// followed) named as `save_attachment` names one is a staging directory.
     /// Failures are ignored throughout — a sweep that cannot run is not a reason
     /// to refuse to serve, and the next tick will try again.
     pub async fn sweep_uploads(&self) {
@@ -636,19 +645,33 @@ impl FileRoots {
 
         let now = SystemTime::now();
         while let Ok(Some(entry)) = reader.next_entry().await {
-            let target = entry.path();
-            // Sent attachments stay with their sessions until session purge.
-            if tokio::fs::try_exists(target.join(SENT_UPLOAD_MARKER)).await.unwrap_or(false) {
+            if !entry.file_name().to_str().is_some_and(is_upload_dir_name) {
                 continue;
             }
+            let target = entry.path();
             // An unreadable entry is skipped, not a reason to abandon the sweep.
-            let Ok(metadata) = tokio::fs::metadata(&target).await else { continue };
+            let Ok(metadata) = tokio::fs::symlink_metadata(&target).await else { continue };
+            if !metadata.file_type().is_dir() {
+                continue;
+            }
+            // Sent attachments stay with their sessions until session purge.
+            // Any entry of the marker's name counts, a symlink unfollowed.
+            if tokio::fs::symlink_metadata(target.join(SENT_UPLOAD_MARKER)).await.is_ok() {
+                continue;
+            }
             let Ok(modified) = metadata.modified() else { continue };
             if now.duration_since(modified).unwrap_or_default() > UNSENT_UPLOAD_TTL {
                 let _ = tokio::fs::remove_dir_all(&target).await;
             }
         }
     }
+}
+
+/// Whether `name` is one [`FileRoots::save_attachment`] gives an upload's
+/// directory: a UUID spelled as `Uuid::to_string` spells it, lower-case and
+/// hyphenated. Another spelling of a UUID is someone else's name.
+fn is_upload_dir_name(name: &str) -> bool {
+    uuid::Uuid::parse_str(name).is_ok_and(|id| id.to_string() == name)
 }
 
 /// How a path the fence let through got through ([`FileRoots::fence`]).
@@ -1324,6 +1347,124 @@ mod tests {
         assert!(!Path::new(&unsent_old.path).exists(), "stale unsent upload should be swept");
         assert!(Path::new(&sent_old.path).exists(), "sent upload must survive the sweep even when old");
         assert!(Path::new(&unsent_fresh.path).exists(), "fresh unsent upload must survive the sweep");
+    }
+
+    /// 25 hours ago, past [`UNSENT_UPLOAD_TTL`].
+    fn stale() -> SystemTime {
+        SystemTime::now() - Duration::from_secs(25 * 60 * 60)
+    }
+
+    /// Set the directory `dir`'s times to [`stale`].
+    fn age_past_ttl(dir: &Path) {
+        std::fs::File::open(dir)
+            .expect("open dir")
+            .set_times(std::fs::FileTimes::new().set_accessed(stale()).set_modified(stale()))
+            .expect("age dir");
+    }
+
+    /// Set the symlink `link`'s own times, not its target's, to [`stale`];
+    /// `std` has no call for that.
+    fn age_link_past_ttl(link: &Path) {
+        let stale = filetime::FileTime::from_system_time(stale());
+        filetime::set_symlink_file_times(link, stale, stale).expect("age link");
+    }
+
+    /// A stale unsent upload, which a sweep that ran has removed.
+    async fn abandoned_upload(roots: &FileRoots) -> PathBuf {
+        let upload = roots
+            .save_attachment(&UploadedFile { name: "abandoned.txt".into(), bytes: b"old".to_vec() })
+            .await
+            .expect("save abandoned");
+        let dir = Path::new(&upload.path).parent().expect("uuid dir").to_path_buf();
+        age_past_ttl(&dir);
+        dir
+    }
+
+    /// An old directory of the user's own in the uploads directory, with a file in it.
+    fn own_directory(paths: &Paths, name: &str) -> PathBuf {
+        let dir = paths.uploads_dir().join(name);
+        std::fs::create_dir_all(&dir).expect("own dir");
+        std::fs::write(dir.join("draft.md"), b"mine").expect("own file");
+        age_past_ttl(&dir);
+        dir
+    }
+
+    #[tokio::test]
+    async fn sweep_uploads_keeps_directories_it_did_not_create() {
+        let home = tempfile::tempdir().expect("tempdir");
+        let paths = Paths::new(home.path().to_path_buf());
+        let roots = FileRoots::of(&paths);
+        let abandoned = abandoned_upload(&roots).await;
+        let own = ["notes", "my-work"].map(|name| own_directory(&paths, name));
+
+        roots.sweep_uploads().await;
+
+        assert!(!abandoned.exists(), "stale unsent upload should be swept");
+        for dir in own {
+            assert!(dir.join("draft.md").exists(), "{} was not made by an upload and must survive", dir.display());
+        }
+    }
+
+    #[tokio::test]
+    async fn sweep_uploads_takes_only_the_uuid_spelling_uploads_get() {
+        let home = tempfile::tempdir().expect("tempdir");
+        let paths = Paths::new(home.path().to_path_buf());
+        let roots = FileRoots::of(&paths);
+        let abandoned = abandoned_upload(&roots).await;
+        let id = uuid::Uuid::new_v4();
+        let spellings = [id.hyphenated().to_string().to_uppercase(), id.simple().to_string(), id.braced().to_string()];
+        let own = spellings.map(|name| own_directory(&paths, &name));
+
+        roots.sweep_uploads().await;
+
+        assert!(!abandoned.exists(), "stale unsent upload should be swept");
+        for dir in own {
+            assert!(dir.join("draft.md").exists(), "{} is not an upload's spelling and must survive", dir.display());
+        }
+    }
+
+    #[tokio::test]
+    async fn sweep_uploads_never_follows_a_symlink() {
+        let home = tempfile::tempdir().expect("tempdir");
+        let paths = Paths::new(home.path().to_path_buf());
+        let roots = FileRoots::of(&paths);
+        let abandoned = abandoned_upload(&roots).await;
+        // A link named like an upload, to an old unmarked directory elsewhere;
+        // the link is as old.
+        let elsewhere = home.path().join("my-work");
+        std::fs::create_dir_all(&elsewhere).expect("elsewhere");
+        std::fs::write(elsewhere.join("draft.md"), b"mine").expect("own file");
+        age_past_ttl(&elsewhere);
+        let link = paths.uploads_dir().join(uuid::Uuid::new_v4().to_string());
+        std::os::unix::fs::symlink(&elsewhere, &link).expect("link");
+        age_link_past_ttl(&link);
+
+        roots.sweep_uploads().await;
+
+        assert!(!abandoned.exists(), "stale unsent upload should be swept");
+        let kept = std::fs::symlink_metadata(&link).is_ok_and(|meta| meta.file_type().is_symlink());
+        assert!(kept, "a symlink in the uploads directory must survive");
+        assert!(elsewhere.join("draft.md").exists(), "the symlink's target must survive");
+    }
+
+    #[tokio::test]
+    async fn sweep_uploads_counts_a_marker_that_is_a_symlink() {
+        let home = tempfile::tempdir().expect("tempdir");
+        let paths = Paths::new(home.path().to_path_buf());
+        let roots = FileRoots::of(&paths);
+        let abandoned = abandoned_upload(&roots).await;
+        let marked = roots
+            .save_attachment(&UploadedFile { name: "sent.png".into(), bytes: b"png".to_vec() })
+            .await
+            .expect("save marked");
+        let dir = Path::new(&marked.path).parent().expect("uuid dir");
+        std::os::unix::fs::symlink(home.path().join("missing"), dir.join(SENT_UPLOAD_MARKER)).expect("marker link");
+        age_past_ttl(dir);
+
+        roots.sweep_uploads().await;
+
+        assert!(!abandoned.exists(), "stale unsent upload should be swept");
+        assert!(Path::new(&marked.path).exists(), "a marker is never followed: one that dangles still marks");
     }
 
     #[test]

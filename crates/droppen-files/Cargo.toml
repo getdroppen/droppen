@@ -24,6 +24,8 @@ tracing = "0.1"
 uuid = { version = "1", features = ["v4"] }
 
 [dev-dependencies]
+# Ages a symlink itself, which `std` cannot, for the uploads sweep's tests.
+filetime = "0.2"
 tempfile = "3"
 tokio = { version = "1", features = ["macros", "rt"] }
 
