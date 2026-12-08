@@ -573,7 +573,20 @@ fn the_pty_shim_argument_table() {
         &["--socket", "/s", "--exit-file", "/e", "--cols", "80", "--rows", "24", "--", "/bin/sh"],
         &["--socket", "/s", "--exit-file", "/e", "--cols", "80", "--", "/bin/sh"],
         &["--socket", "/s", "--exit-file", "/e", "--cols", "x", "--rows", "y", "--", "/bin/sh"],
-        &["--socket", "/s", "--exit-file", "/e", "--cols", "5", "--cols", "x", "--rows", "2", "--", "/bin/sh"],
+        &[
+            "--socket",
+            "/s",
+            "--exit-file",
+            "/e",
+            "--cols",
+            "5",
+            "--cols",
+            "x",
+            "--rows",
+            "2",
+            "--",
+            "/bin/sh",
+        ],
         &["--socket", "/s", "--exit-file", "/e", "--", "/bin/sh", "--socket", "-c", "echo"],
         &["--socket=/s", "--exit-file", "/e", "--", "/bin/sh"],
     ]
@@ -588,7 +601,19 @@ fn the_pty_shim_argument_table() {
     let parsed = parse(&words(&["--socket", "--", "--exit-file", "/e", "--", "/bin/sh"])).expect("parsed");
     assert_eq!(parsed.socket, PathBuf::from("--"), "a `--` value");
     assert_eq!(parsed.size(), None);
-    let sized = parse(&words(&["--socket", "/s", "--exit-file", "/e", "--cols", "80", "--rows", "24", "--", "/bin/sh"])).expect("parsed");
+    let sized = parse(&words(&[
+        "--socket",
+        "/s",
+        "--exit-file",
+        "/e",
+        "--cols",
+        "80",
+        "--rows",
+        "24",
+        "--",
+        "/bin/sh",
+    ]))
+    .expect("parsed");
     assert_eq!(sized.size(), Some((80, 24)));
     let half = parse(&words(&["--socket", "/s", "--exit-file", "/e", "--cols", "80", "--", "/bin/sh"])).expect("parsed");
     assert_eq!(half.size(), None, "half a size is not a size");
@@ -606,4 +631,3 @@ fn the_pty_shim_argument_table() {
     }
     assert_eq!(parse(&words(&["--help"])).unwrap_err().kind(), ErrorKind::DisplayHelp);
 }
-

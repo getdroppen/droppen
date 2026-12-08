@@ -47,10 +47,17 @@ fn stagings_the_hub_took_stay_until_they_expire() {
     store.stage(&at(13, 4, now - ATTEMPT_MS - 1, None)).unwrap(); // never answered, its attempt over
     store.stage(&at(12, 3, now - 2 * STAGED_FOR_MS, Some(now - 2 * STAGED_FOR_MS))).unwrap(); // taken, expired
     make_room(&store, &files.staged_seeds(&current), now, now);
-    assert_eq!(nonces(&store), vec![1, 2], "the expired ones make room; the taken one and the young unanswered one stay");
+    assert_eq!(
+        nonces(&store),
+        vec![1, 2],
+        "the expired ones make room; the taken one and the young unanswered one stay"
+    );
     assert_eq!(aside(&store), vec![3, 4], "set aside, not deleted");
     assert!(store.expired_path(&[3; 16]).exists() && !store.staging_path(&[3; 16]).exists());
-    assert!(files.staged_seeds(&current).iter().all(|s| s.nonce[0] != 3), "never tried at sign-in again");
+    assert!(
+        files.staged_seeds(&current).iter().all(|s| s.nonce[0] != 3),
+        "never tried at sign-in again"
+    );
     // The unanswered one goes once its attempt is over.
     files.set_aside_expired_stagings(named_keys(&st), &current, now - 8 + ATTEMPT_MS + 1);
     assert_eq!(nonces(&store), vec![1]);
@@ -73,8 +80,18 @@ fn stagings_the_hub_took_stay_until_they_expire() {
     assert!(aside(&store).contains(&1), "set aside too");
     // A staging of the key in use, or of another instance, is not one.
     let in_use = store.load().unwrap().unwrap().seed;
-    store.stage(&StagedSeed { seed: in_use, ..at(0, 9, now, None) }).unwrap();
-    store.stage(&StagedSeed { uuid: "another".into(), ..at(30, 8, now, None) }).unwrap();
+    store
+        .stage(&StagedSeed {
+            seed: in_use,
+            ..at(0, 9, now, None)
+        })
+        .unwrap();
+    store
+        .stage(&StagedSeed {
+            uuid: "another".into(),
+            ..at(30, 8, now, None)
+        })
+        .unwrap();
     assert_eq!(files.staged_seeds(&current).len(), 3);
     assert_eq!(nonces(&store), vec![4, 5, 6]);
 }
@@ -93,11 +110,19 @@ fn re_enrolling_fresh_archives_the_retired_seed_and_forgets_the_enrollment() {
     FileSeedStore::for_instance(&files).stage(&staged(&paths, 8, Assurance::Auto, 5)).unwrap();
     let fresh = re_enroll_fresh(&paths, 1234).unwrap();
     assert_ne!(fresh.sign_public(), old.sign_public(), "a fresh seed");
-    assert_ne!(fresh.sign_public(), MachineIdentity::from_seed(&[8; 32]).sign_public(), "not the staged one");
+    assert_ne!(
+        fresh.sign_public(),
+        MachineIdentity::from_seed(&[8; 32]).sign_public(),
+        "not the staged one"
+    );
     let archived = files.archived_key(1234);
     assert!(archived.ends_with("agent/machine-key.retired-1234.json"));
     let kept = FileSeedStore::at(archived).load().unwrap().unwrap();
-    assert_eq!(MachineIdentity::from_seed(&kept.seed).sign_public(), old.sign_public(), "the old seed is kept, archived");
+    assert_eq!(
+        MachineIdentity::from_seed(&kept.seed).sign_public(),
+        old.sign_public(),
+        "the old seed is kept, archived"
+    );
     // Never used again: the seed in use is the fresh one, for good.
     let (now, created) = super::super::load_or_create(&paths).unwrap();
     assert!(!created);
@@ -148,7 +173,11 @@ fn a_retired_or_archived_seed_never_signs_up_again() {
     assert_ne!(fresh.sign_public(), current.sign_public());
     assert!(files.seed_archived(&current), "the retired seed is archived, kept");
     assert!(AgentState::load(&files).unwrap().is_none(), "the old enrollment is forgotten");
-    assert_eq!(identity_for_enrolling(&paths).unwrap().sign_public(), fresh.sign_public(), "and the fresh one stays");
+    assert_eq!(
+        identity_for_enrolling(&paths).unwrap().sign_public(),
+        fresh.sign_public(),
+        "and the fresh one stays"
+    );
 }
 
 /// m-1's state with a v3 chain that added it with `current`'s keys, then
@@ -172,14 +201,22 @@ fn renewed_to(current: &MachineIdentity, to: &MachineIdentity) -> AgentState {
     let mut hub = chain::ChainState::verify(std::slice::from_ref(&genesis), None, &mut chain::ChainClock::history()).unwrap();
     let mut entries = vec![genesis];
     let mut push = |hub: &mut chain::ChainState, action: chain::Action| {
-        let e = hub.draft(chain::Signer::Device("d-1".into()), action, 2_000 + hub.seq()).sign(d1.signing_key());
+        let e = hub
+            .draft(chain::Signer::Device("d-1".into()), action, 2_000 + hub.seq())
+            .sign(d1.signing_key());
         hub.apply(&e, &mut chain::ChainClock::history()).unwrap();
         entries.push(e);
     };
     let epoch = |e: u32| {
         chain::Action::KeyEpochs(chain::KeyCommits {
             user: None,
-            machines: vec![("m-1".into(), chain::KeyCommit { epoch: e, hash: [e as u8; 32] })],
+            machines: vec![(
+                "m-1".into(),
+                chain::KeyCommit {
+                    epoch: e,
+                    hash: [e as u8; 32],
+                },
+            )],
         })
     };
     push(
@@ -208,7 +245,13 @@ fn renewed_to(current: &MachineIdentity, to: &MachineIdentity) -> AgentState {
     r.new_sig = sig::sign(to.signing_key(), sig::HOST_ROTATE, &body);
     push(&mut hub, chain::Action::RotateHostKey(r));
     push(&mut hub, epoch(1));
-    let mut st = AgentState::enrolling("wss://hub.example", "a-1", "m-1", droppen_proto::identity::fingerprint(&ak.sign_public()), 5);
+    let mut st = AgentState::enrolling(
+        "wss://hub.example",
+        "a-1",
+        "m-1",
+        droppen_proto::identity::fingerprint(&ak.sign_public()),
+        5,
+    );
     assert!(st.absorb(&entries, now_ms_u64()).error.is_none());
     st
 }
@@ -332,7 +375,10 @@ fn adding_again_cut_short_by_a_crash_is_finished_at_the_next_start() {
     let again = identity_for_enrolling(&paths).unwrap();
     assert!(again.sign_public() != fresh.sign_public() && again.sign_public() != old.sign_public());
     assert!(!files.has_state() && !files.re_enroll_marker().exists());
-    assert!(files.seed_archived(&old) && files.seed_archived(&fresh), "both archived, neither written over");
+    assert!(
+        files.seed_archived(&old) && files.seed_archived(&fresh),
+        "both archived, neither written over"
+    );
 }
 
 /// A log line, kept for a test.
@@ -386,7 +432,11 @@ fn the_status_reads_what_the_files_say() {
     let store = FileSeedStore::for_instance(&files);
     store.stage(&staged(&paths, 8, Assurance::Auto, now - 1_000)).unwrap();
     let shown = files.rotation_status(Some(&st), now);
-    assert_eq!((shown.state.as_str(), shown.code.as_ref()), ("staged", None), "no code without high assurance");
+    assert_eq!(
+        (shown.state.as_str(), shown.code.as_ref()),
+        ("staged", None),
+        "no code without high assurance"
+    );
     let high = staged(&paths, 8, Assurance::OnDevice, now - 1_000);
     store.stage(&high).unwrap();
     let shown = files.rotation_status(Some(&st), now);
@@ -420,7 +470,10 @@ fn the_status_reads_what_the_files_say() {
     st.rotation.foreign_ms = Some(now);
     st.rotation.foreign_reason = Some(FOREIGN_RENEWED_ELSEWHERE.into());
     let shown = files.rotation_status(Some(&st), now + 1);
-    assert_eq!((shown.state.as_str(), shown.reason.as_deref()), ("foreign", Some(FOREIGN_RENEWED_ELSEWHERE)));
+    assert_eq!(
+        (shown.state.as_str(), shown.reason.as_deref()),
+        ("foreign", Some(FOREIGN_RENEWED_ELSEWHERE))
+    );
     // A staged seed of another instance is not this device's.
     let mut other = staged(&paths, 8, Assurance::Auto, now);
     other.uuid = "someone-else".into();

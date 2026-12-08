@@ -1,7 +1,7 @@
 use super::*;
 use axum::extract::ws::WebSocketUpgrade;
-use serde_json::json;
 use axum::routing::get;
+use serde_json::json;
 
 fn pair(id: &str, origin: &str) -> (String, String) {
     (id.to_string(), origin.to_string())
@@ -148,7 +148,10 @@ fn only_addresses_the_rules_allow_are_dialled() {
         assert!(vet(vec![a("127.0.0.1:443")], false, name).is_err());
         assert!(vet(vec![a("[::1]:443")], false, name).is_err());
         assert!(vet(vec![a("10.0.0.5:443")], false, name).is_err());
-        assert!(vet(vec![a("10.0.0.5:443")], true, name).is_err(), "local testing allows loopback, nothing else");
+        assert!(
+            vet(vec![a("10.0.0.5:443")], true, name).is_err(),
+            "local testing allows loopback, nothing else"
+        );
         assert!(vet(vec![a("169.254.169.254:80")], true, name).is_err());
         assert!(vet(vec![a("[::ffff:192.168.0.1]:443")], false, name).is_err());
         assert!(
@@ -184,7 +187,14 @@ fn a_name_behind_a_fake_ip_proxy_is_dialled() {
         assert!(!origin_ok(literal, false) && !origin_ok(literal, true), "{literal}");
     }
     // Fake and anything refused together: refused.
-    for other in ["10.0.0.5:443", "127.0.0.1:443", "169.254.169.254:443", "100.100.100.200:443", "[fd00::1]:443", "8.8.8.8:443"] {
+    for other in [
+        "10.0.0.5:443",
+        "127.0.0.1:443",
+        "169.254.169.254:443",
+        "100.100.100.200:443",
+        "[fd00::1]:443",
+        "8.8.8.8:443",
+    ] {
         assert!(vet(vec![a("198.18.0.92:443"), a(other)], false, name).is_err(), "{other}");
         assert!(vet(vec![a(other), a("198.18.0.92:443")], false, name).is_err(), "{other}");
     }
@@ -196,20 +206,33 @@ fn a_name_behind_a_fake_ip_proxy_is_dialled() {
     for internal in ["localhost", "redis", "hub.railway.internal", "printer.local"] {
         assert!(vet(vec![a("198.18.0.92:443")], true, Some(internal)).is_err(), "{internal}");
     }
-    assert!(!origin_ok("ws://sin-1-production.up.railway.app", true), "plain ws:// stays loopback only");
+    assert!(
+        !origin_ok("ws://sin-1-production.up.railway.app", true),
+        "plain ws:// stays loopback only"
+    );
 }
 
 /// Hosts are judged on their text before anything resolves: internal
 /// names and refused literals (the fake-ip range among them) go nowhere.
 #[tokio::test]
 async fn hosts_are_refused_before_they_resolve() {
-    for host in ["198.18.0.92", "[::ffff:198.18.0.92]", "hub.railway.internal", "metadata.google.internal", "redis", "box.local"] {
+    for host in [
+        "198.18.0.92",
+        "[::ffff:198.18.0.92]",
+        "hub.railway.internal",
+        "metadata.google.internal",
+        "redis",
+        "box.local",
+    ] {
         for insecure in [false, true] {
             let e = resolve(host, 443, insecure).await.unwrap_err();
             assert!(e.ends_with("not a host this agent dials"), "{host}: {e}");
         }
     }
-    assert!(resolve("localhost", 443, false).await.unwrap_err().ends_with("not a host this agent dials"));
+    assert!(resolve("localhost", 443, false)
+        .await
+        .unwrap_err()
+        .ends_with("not a host this agent dials"));
 }
 
 /// The addresses a name resolves to are what is checked: `localhost`
@@ -255,7 +278,10 @@ async fn a_ticket_refused_as_revoked_is_not_tried_again() {
                     if ticket == "revoked" {
                         let error = json!({"t": "error", "code": "denied", "message": "revoked"}).to_string();
                         let _ = socket.send(WsMessage::Text(error.into())).await;
-                        let close = CloseFrame { code: CLOSE_REVOKED, reason: "revoked".into() };
+                        let close = CloseFrame {
+                            code: CLOSE_REVOKED,
+                            reason: "revoked".into(),
+                        };
                         let _ = socket.send(WsMessage::Close(Some(close))).await;
                         return;
                     }
@@ -285,7 +311,16 @@ async fn a_ticket_refused_as_revoked_is_not_tried_again() {
         origin: format!("ws://{relay}"),
         insecure: true,
     };
-    tokio::spawn(run(shared, "r-1".into(), 1, target, rx, cancel.clone(), Arc::new(AtomicUsize::new(0)), events));
+    tokio::spawn(run(
+        shared,
+        "r-1".into(),
+        1,
+        target,
+        rx,
+        cancel.clone(),
+        Arc::new(AtomicUsize::new(0)),
+        events,
+    ));
     // Refused once, and not again with that ticket (with backoff alone it
     // would be tried again within a second or two).
     tokio::time::sleep(Duration::from_secs(4)).await;
@@ -320,8 +355,8 @@ async fn a_ticket_refused_as_revoked_is_not_tried_again() {
 /// hub's ticket, and a renewed ticket on the same connection.
 #[tokio::test]
 async fn a_machine_signs_in_and_renews_on_a_relay_in_the_documented_shape() {
-    use axum::extract::ws::Message as WsMessage;
     use crate::hub::BlankExt;
+    use axum::extract::ws::Message as WsMessage;
     let heard: Arc<Mutex<Vec<Value>>> = Arc::default();
     let kept = heard.clone();
     let relay = serve(axum::Router::new().route(
@@ -367,7 +402,16 @@ async fn a_machine_signs_in_and_renews_on_a_relay_in_the_documented_shape() {
         origin: format!("ws://{relay}"),
         insecure: true,
     };
-    tokio::spawn(run(shared, "r-1".into(), 1, target, rx, cancel.clone(), Arc::new(AtomicUsize::new(0)), events));
+    tokio::spawn(run(
+        shared,
+        "r-1".into(),
+        1,
+        target,
+        rx,
+        cancel.clone(),
+        Arc::new(AtomicUsize::new(0)),
+        events,
+    ));
     tokio::time::timeout(Duration::from_secs(10), async {
         loop {
             match said.recv().await {
@@ -454,7 +498,12 @@ async fn the_manager_asks_for_a_fresh_ticket_once_one_is_revoked() {
         shared,
         events: mpsc::unbounded_channel().0,
         next_gen: 1,
-        wanted: BTreeMap::from([("r-1".to_string(), Wanted { origin: "wss://r-1.relay.example".into() })]),
+        wanted: BTreeMap::from([(
+            "r-1".to_string(),
+            Wanted {
+                origin: "wss://r-1.relay.example".into(),
+            },
+        )]),
         directory: BTreeMap::new(),
         tickets: HashMap::from([("r-1".to_string(), ("old".to_string(), now_ms_u64() + 14 * 60 * 1000))]),
         conns: HashMap::new(),
@@ -495,7 +544,12 @@ async fn leaving_a_relay_clears_attached_and_ignores_stale_generation_events() {
         shared,
         events: mpsc::unbounded_channel().0,
         next_gen: 3,
-        wanted: BTreeMap::from([("r-1".to_string(), Wanted { origin: "wss://r-1.relay.example".into() })]),
+        wanted: BTreeMap::from([(
+            "r-1".to_string(),
+            Wanted {
+                origin: "wss://r-1.relay.example".into(),
+            },
+        )]),
         directory: BTreeMap::new(),
         tickets: HashMap::new(),
         conns: HashMap::from([(

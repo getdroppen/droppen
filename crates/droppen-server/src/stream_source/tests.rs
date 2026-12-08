@@ -1,6 +1,6 @@
 use super::*;
-use droppen_sessions::util::TranscriptItem;
 use droppen_agent::streams::test_transcripts::{TestItems, TestTranscript};
+use droppen_sessions::util::TranscriptItem;
 
 /// The agent's streams tests read transcripts made the way the loader
 /// makes them (`droppen_agent::streams::test_transcripts`). This holds a
@@ -127,9 +127,8 @@ async fn archived_sessions_compact_across_all_providers_without_listing_or_cachi
         .projects_dir(droppen_instance::paths::ClaudeRoot::Managed)
         .join("proj");
     std::fs::create_dir_all(&claude_proj).expect("claude proj");
-    let claude_line = |text: &str| {
-        serde_json::json!({"type": "assistant", "message": {"content": [{"type": "text", "text": text}]}}).to_string() + "\n"
-    };
+    let claude_line =
+        |text: &str| serde_json::json!({"type": "assistant", "message": {"content": [{"type": "text", "text": text}]}}).to_string() + "\n";
     let claude_active_id = "claude-active-1";
     let claude_active_file = claude_proj.join(format!("{claude_active_id}.jsonl"));
     std::fs::write(&claude_active_file, claude_line("active claude")).expect("claude active");
@@ -212,7 +211,10 @@ async fn archived_sessions_compact_across_all_providers_without_listing_or_cachi
         }
         _ => panic!("expected active claude transcript"),
     }
-    assert!(transcripts.newest_cached(&claude_active_file).is_some(), "active session uses live parse cache");
+    assert!(
+        transcripts.newest_cached(&claude_active_file).is_some(),
+        "active session uses live parse cache"
+    );
 
     // All archived sessions (including compressed Codex without a state DB row)
     // resolve with `archived = true` and leave the live parse cache untouched.
@@ -293,10 +295,7 @@ async fn codex_archived_thread_claimed_by_sibling_is_missing_for_compaction() {
     std::fs::write(&claim_file, "sibling").expect("write sibling claim");
 
     assert!(
-        matches!(
-            streams.transcript_for_compaction("codex", id).await,
-            CompactionTranscript::Missing
-        ),
+        matches!(streams.transcript_for_compaction("codex", id).await, CompactionTranscript::Missing),
         "archived codex thread claimed by a sibling instance must return Missing"
     );
 

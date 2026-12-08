@@ -277,7 +277,10 @@ fn a_manifest_is_signed_again_with_a_renewed_key_without_its_pages() {
     // Renewed: the writer starts again with the new key.
     let renewed = SigningKey::from_bytes(&[0x78; 32]);
     hub.renewed = Some(renewed.verifying_key().to_bytes());
-    assert!(!hub.manifest[&stream].verify(&renewed.verifying_key().to_bytes()), "the old key signed it");
+    assert!(
+        !hub.manifest[&stream].verify(&renewed.verifying_key().to_bytes()),
+        "the old key signed it"
+    );
     let mut w = Writer::new(Store::at(&dir.path().join("streams.db")), renewed.clone());
     w.add_key(0, Zeroizing::new(MK));
     let frame = w.resign(&before, 20).expect("a manifest to sign again");
@@ -287,7 +290,14 @@ fn a_manifest_is_signed_again_with_a_renewed_key_without_its_pages() {
     assert_eq!(hub.pages.len(), pages, "no page sent again");
     let m = &hub.manifest[&stream];
     assert!(m.verify(&renewed.verifying_key().to_bytes()));
-    assert_eq!(m.pages, before.pages.iter().map(|p| droppen_base::text::unhex32(&p.hash).unwrap()).collect::<Vec<_>>());
+    assert_eq!(
+        m.pages,
+        before
+            .pages
+            .iter()
+            .map(|p| droppen_base::text::unhex32(&p.hash).unwrap())
+            .collect::<Vec<_>>()
+    );
     let after = w.store.get(&stream).unwrap();
     assert_eq!(
         (after.next_seq, after.link, after.manifest_upto, after.pages.len(), after.updated_ms),
@@ -418,7 +428,11 @@ fn an_append_held_back_outlives_a_compaction_and_goes_after_it_unchanged() {
         (row.next_seq, row.cursor.as_str(), row.tail_records, row.pending.is_none()),
         (3, "c3", 1, true)
     );
-    assert_eq!(hub.records[&stream].iter().map(|r| r.seq).collect::<Vec<_>>(), [0, 1, 2], "each record sent once");
+    assert_eq!(
+        hub.records[&stream].iter().map(|r| r.seq).collect::<Vec<_>>(),
+        [0, 1, 2],
+        "each record sent once"
+    );
     assert_eq!(hub.read(stream), vec![b"one two".to_vec(), b"three".to_vec()]);
 
     // Held back again, then a rebase: the stream moved, the append goes.

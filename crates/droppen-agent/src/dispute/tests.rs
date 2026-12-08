@@ -4,9 +4,9 @@ use std::time::Instant;
 use droppen_proto::chain::{Action, Assurance, ChainClock, ChainState, DeviceInfo, DeviceV3, Flags, HostRotation, KeyCommit, KeyCommits, Signer};
 
 use super::*;
+use crate::{FileSeedStore, StoredSeed};
 use droppen_instance::paths::Paths;
 use serde_json::json;
-use crate::{FileSeedStore, StoredSeed};
 
 /// m-1's state: a chain that added it with `keys[0]` and renewed it to
 /// each of the others in turn (whoever held the key before signing).
@@ -34,14 +34,22 @@ fn renewed_in(account: &str, keys: &[&MachineIdentity], hub: &str) -> AgentState
     let mut chain = ChainState::verify(std::slice::from_ref(&genesis), None, &mut ChainClock::history()).unwrap();
     let mut entries = vec![genesis];
     let mut push = |chain: &mut ChainState, action: Action| {
-        let e = chain.draft(Signer::Device("d-1".into()), action, 2_000 + chain.seq()).sign(d1.signing_key());
+        let e = chain
+            .draft(Signer::Device("d-1".into()), action, 2_000 + chain.seq())
+            .sign(d1.signing_key());
         chain.apply(&e, &mut ChainClock::history()).unwrap();
         entries.push(e);
     };
     let epoch = |e: u32| {
         Action::KeyEpochs(KeyCommits {
             user: None,
-            machines: vec![("m-1".into(), KeyCommit { epoch: e, hash: [e as u8; 32] })],
+            machines: vec![(
+                "m-1".into(),
+                KeyCommit {
+                    epoch: e,
+                    hash: [e as u8; 32],
+                },
+            )],
         })
     };
     push(
@@ -137,7 +145,11 @@ async fn hub(answers: Vec<Answer>) -> (Arc<Mutex<Fake>>, String) {
                             200
                         }
                     };
-                    let body = if status == 200 { json!({"ok": true}) } else { json!({"error": "unavailable"}) };
+                    let body = if status == 200 {
+                        json!({"ok": true})
+                    } else {
+                        json!({"error": "unavailable"})
+                    };
                     (StatusCode::from_u16(status).unwrap(), Json(body))
                 },
             ),
@@ -160,7 +172,11 @@ async fn until(what: &str, f: impl Fn() -> bool) {
 /// key the chain did not retire.
 #[test]
 fn the_statement_disputes_the_renewal_that_retired_the_key_held() {
-    let (k0, k1, k2) = (MachineIdentity::from_seed(&[4; 32]), MachineIdentity::from_seed(&[5; 32]), MachineIdentity::from_seed(&[6; 32]));
+    let (k0, k1, k2) = (
+        MachineIdentity::from_seed(&[4; 32]),
+        MachineIdentity::from_seed(&[5; 32]),
+        MachineIdentity::from_seed(&[6; 32]),
+    );
     let st = renewed(&[&k0, &k1, &k2], "wss://hub.example");
     let chain = st.chain.as_ref().unwrap();
     let retired = &chain.device_record("m-1").unwrap().retired;
@@ -170,7 +186,10 @@ fn the_statement_disputes_the_renewal_that_retired_the_key_held() {
     assert_eq!(s.entry_hash, hex(&chain.hash_at(first).unwrap()));
     assert_eq!(s.new_sign, hex(&k1.sign_public()), "the key that renewal installed, not the latest");
     let sig: [u8; 64] = droppen_base::text::unhex(&s.sig).unwrap().try_into().unwrap();
-    assert!(chain.verify_rotate_dispute("m-1", first, &sig), "it verifies with droppen-proto on the chain");
+    assert!(
+        chain.verify_rotate_dispute("m-1", first, &sig),
+        "it verifies with droppen-proto on the chain"
+    );
     assert!(!chain.verify_rotate_dispute("m-1", later, &sig));
     // The holder of K1 disputes the second renewal.
     let second = statement(&st, &k1, 77).unwrap();
@@ -200,7 +219,10 @@ async fn statements_of_two_enrollments_with_the_same_seq_are_both_kept_and_deliv
     assert_ne!(a.entry_hash, b.entry_hash);
     assert!(files.keep_dispute(&a).unwrap());
     assert!(files.keep_dispute(&b).unwrap(), "another statement with the same seq: kept too");
-    assert!(!files.keep_dispute(&a).unwrap() && !files.keep_dispute(&b).unwrap(), "the very same ones again: duplicates");
+    assert!(
+        !files.keep_dispute(&a).unwrap() && !files.keep_dispute(&b).unwrap(),
+        "the very same ones again: duplicates"
+    );
     assert_eq!(files.kept_disputes().len(), 2);
     // Something in its place that is not it (damaged here) gives way.
     droppen_base::fsutil::write_private_reporting_path(&a.path(&files), b"{}").unwrap();
@@ -208,7 +230,13 @@ async fn statements_of_two_enrollments_with_the_same_seq_are_both_kept_and_deliv
     assert_eq!(files.kept_disputes().len(), 2);
     files.deliver_disputes();
     until("both delivered", || files.kept_disputes().is_empty()).await;
-    let sigs: Vec<String> = fake.lock().unwrap().posts.iter().map(|(_, b, _)| b["sig"].as_str().unwrap().to_string()).collect();
+    let sigs: Vec<String> = fake
+        .lock()
+        .unwrap()
+        .posts
+        .iter()
+        .map(|(_, b, _)| b["sig"].as_str().unwrap().to_string())
+        .collect();
     assert!(sigs.contains(&a.sig) && sigs.contains(&b.sig), "{sigs:?}");
 }
 

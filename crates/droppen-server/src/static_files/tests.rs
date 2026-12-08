@@ -90,12 +90,25 @@ async fn the_web_app_goes_out_in_the_coding_the_client_weighs_highest() {
         let response = fetch(Method::GET, "assets/index-abc123.js", script(), &headers).await;
         assert_eq!(response.status(), StatusCode::OK);
         let kind = content_type("assets/index-abc123.js");
-        assert_eq!(header_of(&response, header::CONTENT_TYPE), Some(kind.as_str()), "{accept:?}: the file's own type");
-        let vary: Vec<_> = response.headers().get_all(header::VARY).iter().map(|value| value.to_str().unwrap()).collect();
+        assert_eq!(
+            header_of(&response, header::CONTENT_TYPE),
+            Some(kind.as_str()),
+            "{accept:?}: the file's own type"
+        );
+        let vary: Vec<_> = response
+            .headers()
+            .get_all(header::VARY)
+            .iter()
+            .map(|value| value.to_str().unwrap())
+            .collect();
         assert_eq!(vary, ["accept-encoding"], "{accept:?}: every answer for the file, once");
         header_of(&response, header::CONTENT_ENCODING).map(str::to_string)
     };
-    assert_eq!(coding(Some("gzip, deflate, br, zstd")).await.as_deref(), Some("br"), "a browser over https, or on localhost");
+    assert_eq!(
+        coding(Some("gzip, deflate, br, zstd")).await.as_deref(),
+        Some("br"),
+        "a browser over https, or on localhost"
+    );
     assert_eq!(coding(Some("gzip, deflate")).await.as_deref(), Some("gzip"), "a browser over plain http");
     assert_eq!(coding(None).await, None, "no header: curl, a script");
     assert_eq!(coding(Some("")).await, None);
@@ -103,7 +116,11 @@ async fn the_web_app_goes_out_in_the_coding_the_client_weighs_highest() {
     assert_eq!(coding(Some("deflate, zstd")).await, None, "never deflate or zstd");
     assert_eq!(coding(Some("br;q=0, gzip")).await.as_deref(), Some("gzip"), "q=0 rules a coding out");
     assert_eq!(coding(Some("br;q=0, gzip;q=0")).await, None);
-    assert_eq!(coding(Some("gzip;q=1.0, br;q=0.5")).await.as_deref(), Some("gzip"), "the client's preference first");
+    assert_eq!(
+        coding(Some("gzip;q=1.0, br;q=0.5")).await.as_deref(),
+        Some("gzip"),
+        "the client's preference first"
+    );
     assert_eq!(coding(Some("gzip;q=0.5, br;q=0.5")).await.as_deref(), Some("br"), "brotli on a tie");
     assert_eq!(coding(Some("x-gzip")).await.as_deref(), Some("gzip"));
 
@@ -123,8 +140,15 @@ async fn accept_encoding_split_over_several_lines_is_one_list() {
         let response = fetch(Method::GET, "assets/index-abc123.js", script(), lines).await;
         header_of(&response, header::CONTENT_ENCODING).map(str::to_string)
     };
-    assert_eq!(coding(&[("accept-encoding", "gzip"), ("accept-encoding", "br")]).await.as_deref(), Some("br"), "not the first line alone");
-    assert_eq!(coding(&[("accept-encoding", "br;q=0"), ("accept-encoding", "gzip")]).await.as_deref(), Some("gzip"));
+    assert_eq!(
+        coding(&[("accept-encoding", "gzip"), ("accept-encoding", "br")]).await.as_deref(),
+        Some("br"),
+        "not the first line alone"
+    );
+    assert_eq!(
+        coding(&[("accept-encoding", "br;q=0"), ("accept-encoding", "gzip")]).await.as_deref(),
+        Some("gzip")
+    );
     assert_eq!(coding(&[("accept-encoding", "identity"), ("accept-encoding", "br;q=0")]).await, None);
 }
 
@@ -137,10 +161,20 @@ async fn a_compressed_files_tag_is_weak_and_the_same_for_every_coding_and_its_30
     for headers in codings {
         let response = shell(headers).await;
         assert_eq!(response.status(), StatusCode::OK);
-        assert_eq!(header_of(&response, header::ETAG), Some(weak.as_str()), "{headers:?}: never the strong tag of the bytes as they are");
+        assert_eq!(
+            header_of(&response, header::ETAG),
+            Some(weak.as_str()),
+            "{headers:?}: never the strong tag of the bytes as they are"
+        );
     }
 
-    let again = fetch(Method::GET, "index.html", script(), &[("accept-encoding", "br"), ("if-none-match", weak.as_str())]).await;
+    let again = fetch(
+        Method::GET,
+        "index.html",
+        script(),
+        &[("accept-encoding", "br"), ("if-none-match", weak.as_str())],
+    )
+    .await;
     assert_eq!(again.status(), StatusCode::NOT_MODIFIED);
     assert_eq!(header_of(&again, header::ETAG), Some(weak.as_str()));
     assert_eq!(header_of(&again, header::VARY), Some("accept-encoding"), "a 304 varies as its 200 does");
@@ -149,15 +183,31 @@ async fn a_compressed_files_tag_is_weak_and_the_same_for_every_coding_and_its_30
     assert!(body_of(again).await.is_empty());
     // An older server's strong tag, a list that names it, `*`.
     for sent in [strong.clone(), format!("\"other\", W/\"x\", {weak}"), "*".to_string()] {
-        let response = fetch(Method::GET, "index.html", script(), &[("accept-encoding", "gzip"), ("if-none-match", sent.as_str())]).await;
+        let response = fetch(
+            Method::GET,
+            "index.html",
+            script(),
+            &[("accept-encoding", "gzip"), ("if-none-match", sent.as_str())],
+        )
+        .await;
         assert_eq!(response.status(), StatusCode::NOT_MODIFIED, "{sent:?}");
     }
-    let stale = fetch(Method::GET, "index.html", script(), &[("accept-encoding", "br"), ("if-none-match", "W/\"stale\"")]).await;
+    let stale = fetch(
+        Method::GET,
+        "index.html",
+        script(),
+        &[("accept-encoding", "br"), ("if-none-match", "W/\"stale\"")],
+    )
+    .await;
     assert_eq!(stale.status(), StatusCode::OK, "a deploy is never a 304");
     assert_eq!(header_of(&stale, header::CONTENT_ENCODING), Some("br"));
 
     let tiny = fetch(Method::GET, "index.html", b"<!doctype html>".to_vec(), &[("accept-encoding", "br")]).await;
-    assert_eq!(header_of(&tiny, header::ETAG), Some(etag_of(b"<!doctype html>").as_str()), "sent as it is: the strong tag");
+    assert_eq!(
+        header_of(&tiny, header::ETAG),
+        Some(etag_of(b"<!doctype html>").as_str()),
+        "sent as it is: the strong tag"
+    );
     assert!(tiny.headers().get(header::VARY).is_none() && tiny.headers().get(header::CONTENT_ENCODING).is_none());
 }
 
@@ -177,11 +227,19 @@ async fn images_fonts_tiny_files_and_event_streams_are_sent_as_they_are() {
         assert!(response.headers().get(header::VARY).is_none(), "{path}: one answer for everyone");
         assert_eq!(body_of(response).await, body, "{path}");
     }
-    let svg = fetch(Method::GET, "logo.svg", "<svg><path d=\"M0 0h1v1z\"/></svg>\n".repeat(64).into_bytes(), &[("accept-encoding", "br")]).await;
+    let svg = fetch(
+        Method::GET,
+        "logo.svg",
+        "<svg><path d=\"M0 0h1v1z\"/></svg>\n".repeat(64).into_bytes(),
+        &[("accept-encoding", "br")],
+    )
+    .await;
     assert_eq!(header_of(&svg, header::CONTENT_ENCODING), Some("br"), "svg is text");
 
     let mut events = Response::new(Body::from("data: {}\n\n".repeat(1024)));
-    events.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static("text/event-stream"));
+    events
+        .headers_mut()
+        .insert(header::CONTENT_TYPE, HeaderValue::from_static("text/event-stream"));
     assert!(!Compressible.should_compress(&events));
     events.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static("text/plain"));
     assert!(Compressible.should_compress(&events), "the same answer as text");
@@ -193,13 +251,24 @@ async fn head_is_the_get_without_its_body_and_a_range_is_the_whole_file() {
     let get = fetch(Method::GET, "index.html", script(), &[("accept-encoding", "gzip, deflate, br")]).await;
     let head = fetch(Method::HEAD, "index.html", script(), &[("accept-encoding", "gzip, deflate, br")]).await;
     assert_eq!(head.status(), StatusCode::OK);
-    for name in [header::CONTENT_ENCODING, header::CONTENT_TYPE, header::CONTENT_LENGTH, header::VARY, header::ETAG, header::CACHE_CONTROL] {
+    for name in [
+        header::CONTENT_ENCODING,
+        header::CONTENT_TYPE,
+        header::CONTENT_LENGTH,
+        header::VARY,
+        header::ETAG,
+        header::CACHE_CONTROL,
+    ] {
         assert_eq!(head.headers().get(&name), get.headers().get(&name), "{name}");
     }
     assert_eq!(header_of(&head, header::CONTENT_ENCODING), Some("br"));
     assert!(body_of(head).await.is_empty());
     let plain = fetch(Method::HEAD, "index.html", script(), &[]).await;
-    assert_eq!(header_of(&plain, header::CONTENT_LENGTH), Some(script().len().to_string().as_str()), "as it is, its length");
+    assert_eq!(
+        header_of(&plain, header::CONTENT_LENGTH),
+        Some(script().len().to_string().as_str()),
+        "as it is, its length"
+    );
 
     let ranged = fetch(Method::GET, "index.html", script(), &[("accept-encoding", "br"), ("range", "bytes=0-0")]).await;
     assert_eq!(ranged.status(), StatusCode::OK, "ranges are not served: the whole file");
@@ -214,7 +283,11 @@ async fn head_is_the_get_without_its_body_and_a_range_is_the_whole_file() {
 async fn the_embedded_shell_goes_out_compressed_from_any_route() {
     let shell = assets::get("index.html").expect("the build's shell");
     let send = |path: &'static str, accept: &'static str| async move {
-        let request = gotcha::axum::http::Request::builder().uri(path).header("accept-encoding", accept).body(Body::empty()).unwrap();
+        let request = gotcha::axum::http::Request::builder()
+            .uri(path)
+            .header("accept-encoding", accept)
+            .body(Body::empty())
+            .unwrap();
         Service::call(&mut service(), request).await.unwrap()
     };
     for route in ["/", "/sessions", "/some/deep/route"] {
@@ -223,7 +296,11 @@ async fn the_embedded_shell_goes_out_compressed_from_any_route() {
         assert_eq!(header_of(&gzip, header::VARY), Some("accept-encoding"), "{route}");
         assert!(header_of(&gzip, header::ETAG).is_some_and(|etag| etag.starts_with("W/\"")), "{route}");
         assert_eq!(gunzip(&body_of(gzip).await), shell, "{route}: the shell");
-        assert_eq!(header_of(&send(route, "gzip, deflate, br, zstd").await, header::CONTENT_ENCODING), Some("br"), "{route}");
+        assert_eq!(
+            header_of(&send(route, "gzip, deflate, br, zstd").await, header::CONTENT_ENCODING),
+            Some("br"),
+            "{route}"
+        );
     }
     let missing = send("/assets/index-NoSuchHash.js", "br").await;
     assert_eq!(missing.status(), StatusCode::NOT_FOUND);
@@ -246,9 +323,16 @@ fn a_worker_fetched_from_another_address_is_one_that_unregisters_itself() {
     assert!(!foreign_worker(&asked, "/sw.js"));
     assert!(foreign_worker(&asked, "/x.js"));
     let plain = worker_fetch("/x.js", None);
-    assert_ne!(plain.headers().get(header::CACHE_CONTROL).map(|v| v.as_bytes()), Some(&b"no-store"[..]), "a plain fetch is not the retiring worker");
+    assert_ne!(
+        plain.headers().get(header::CACHE_CONTROL).map(|v| v.as_bytes()),
+        Some(&b"no-store"[..]),
+        "a plain fetch is not the retiring worker"
+    );
     let other = worker_fetch("/x.js", Some("other"));
-    assert_ne!(other.headers().get(header::CONTENT_TYPE).map(|v| v.as_bytes()), Some(&b"text/javascript; charset=utf-8"[..]));
+    assert_ne!(
+        other.headers().get(header::CONTENT_TYPE).map(|v| v.as_bytes()),
+        Some(&b"text/javascript; charset=utf-8"[..])
+    );
 }
 
 #[test]
@@ -357,7 +441,10 @@ fn no_page_cuts_its_opener() {
 #[test]
 fn the_local_page_names_no_hub_and_this_server_names_no_hosts() {
     let discovery = get("/.well-known/droppen-hub");
-    let kind = discovery.headers().get(header::CONTENT_TYPE).map(|v| v.to_str().unwrap_or_default().to_string());
+    let kind = discovery
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .map(|v| v.to_str().unwrap_or_default().to_string());
     assert_ne!(kind.as_deref(), Some("application/json"), "no discovery document here");
     if let Some(shell) = assets::get("index.html") {
         assert_eq!(kind.as_deref(), Some("text/html; charset=utf-8"), "the shell, as for any route");

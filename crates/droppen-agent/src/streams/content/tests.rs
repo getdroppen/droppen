@@ -1,5 +1,5 @@
-use super::*;
 use super::super::test_transcripts::{encode_fp, fingerprint_chain, TestItems, TestRow, RESUME_OVERLAP};
+use super::*;
 
 fn items(n: usize, text_len: usize) -> TestItems {
     TestItems::of(
@@ -128,10 +128,7 @@ fn the_sync_scope_is_own_sessions_of_the_last_thirty_days() {
     let scope = Scope::default();
     assert!(scope.admits(&summary("a", "owned", "2026-10-14T00:00:00Z"), now));
     assert!(scope.admits(&summary("a", "owned", "2026-09-16T00:00:00Z"), now));
-    assert!(
-        !scope.admits(&summary("a", "owned", "2026-09-01T00:00:00Z"), now),
-        "older than 30 days"
-    );
+    assert!(!scope.admits(&summary("a", "owned", "2026-09-01T00:00:00Z"), now), "older than 30 days");
     assert!(
         !scope.admits(&summary("a", "external", "2026-10-14T00:00:00Z"), now),
         "~/.claude is not synced by default"
@@ -233,8 +230,16 @@ fn the_status_keeps_no_credentials_and_its_fingerprint_ignores_the_time() {
     .encode();
     let text = String::from_utf8(a.clone()).unwrap();
     assert!(!text.contains("SECRET") && !text.contains("envKeys"));
-    assert_eq!(serde_json::from_slice::<Value>(&a).unwrap()["accounts"]["accounts"][0]["rotation"], Value::Null, "absent stays absent");
-    assert_eq!(serde_json::from_slice::<Value>(&a).unwrap()["accounts"]["local"], Value::Null, "a list without local logins");
+    assert_eq!(
+        serde_json::from_slice::<Value>(&a).unwrap()["accounts"]["accounts"][0]["rotation"],
+        Value::Null,
+        "absent stays absent"
+    );
+    assert_eq!(
+        serde_json::from_slice::<Value>(&a).unwrap()["accounts"]["local"],
+        Value::Null,
+        "a list without local logins"
+    );
     assert_eq!(status_fingerprint(&a), status_fingerprint(&b));
     let c = StatusBody::new(
         3,
@@ -282,7 +287,10 @@ fn the_status_carries_each_local_logins_state_and_choice_but_not_its_rests() {
         &serde_json::json!({"claude": {"state": "signed_out", "isDefault": true}, "codex": {"state": "unknown", "isDefault": false}})
     );
     let text = String::from_utf8(body).unwrap();
-    assert!(!text.contains("OAuth session expired") && !text.contains("weekly limit"), "no rests, the accounts' nor the logins'");
+    assert!(
+        !text.contains("OAuth session expired") && !text.contains("weekly limit"),
+        "no rests, the accounts' nor the logins'"
+    );
 }
 
 #[test]
@@ -352,7 +360,11 @@ fn the_devices_that_opened_a_channel_are_always_in_the_status_and_change_it() {
     let named: Value = serde_json::from_slice(&body.clone().with_controllers(Some(&one)).encode()).unwrap();
     assert_eq!(named["controllers"]["devices"], serde_json::json!([{"id": "d-1", "firstMs": 2_000}]));
     let with_one = body.clone().with_controllers(Some(&one)).encode();
-    assert_ne!(status_fingerprint(&with_one), status_fingerprint(&empty), "a device that opened a channel is a new record");
+    assert_ne!(
+        status_fingerprint(&with_one),
+        status_fingerprint(&empty),
+        "a device that opened a channel is a new record"
+    );
     let moved = Controllers { seq: 5, ..nobody };
     assert_ne!(
         status_fingerprint(&body.clone().with_controllers(Some(&moved)).encode()),

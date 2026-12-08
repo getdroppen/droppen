@@ -357,7 +357,15 @@ fn recording_a_device_saves_it_or_takes_it_back() {
     assert!(matches!(st.record_controller(&files, "d-1", 4_000), Recorded::KnownUnsaved(_)));
     std::fs::remove_dir_all(&path).unwrap();
     assert_eq!(st.record_controller(&files, "d-2", 5_000), Recorded::New, "saved this time");
-    let ids: Vec<String> = AgentState::load(&files).unwrap().unwrap().controllers().unwrap().devices.into_iter().map(|d| d.id).collect();
+    let ids: Vec<String> = AgentState::load(&files)
+        .unwrap()
+        .unwrap()
+        .controllers()
+        .unwrap()
+        .devices
+        .into_iter()
+        .map(|d| d.id)
+        .collect();
     assert_eq!(ids, vec!["d-1".to_string(), "d-2".to_string()]);
 }
 
@@ -443,7 +451,10 @@ fn stale_enrollment_cannot_overwrite_newer_enrollment_or_resurrect_deleted_state
     assert_eq!(loaded_legacy.enroll_nonce(), None);
     loaded_legacy.display_name = Some("legacy-host".into());
     loaded_legacy.save(&legacy_files).unwrap();
-    assert_eq!(AgentState::load(&legacy_files).unwrap().unwrap().display_name.as_deref(), Some("legacy-host"));
+    assert_eq!(
+        AgentState::load(&legacy_files).unwrap().unwrap().display_name.as_deref(),
+        Some("legacy-host")
+    );
     let st_new = AgentState::enrolling("wss://hub.example", "a-1", "m-new", fp, 2_000);
     st_new.save_new_enrollment(&legacy_files).unwrap();
     assert!(matches!(loaded_legacy.save_checked(&legacy_files), Err(SaveError::Stale(_))));
