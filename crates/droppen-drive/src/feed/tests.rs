@@ -125,7 +125,10 @@ fn a_range_stops_at_whichever_cap_it_meets_first() {
         assert!(page.items.len() <= MAX_HISTORY_ITEMS, "{size}");
         assert!(sent_len(&page.items) <= MAX_HISTORY_BYTES, "{size}");
         let at_item_cap = page.items.len() == MAX_HISTORY_ITEMS;
-        assert!(at_item_cap || sent_len(&all[page.start_index - 1..]) > MAX_HISTORY_BYTES, "{size}: stopped by one of the two");
+        assert!(
+            at_item_cap || sent_len(&all[page.start_index - 1..]) > MAX_HISTORY_BYTES,
+            "{size}: stopped by one of the two"
+        );
     }
 }
 
@@ -1008,7 +1011,17 @@ async fn a_session_read_on_from_its_last_parse_sends_the_frames_one_read_whole_s
                 append(&file, &crate::fake::turns(turn, 1));
                 frames.push(next_transcript_frame(&mut attached.attachment).await);
             }
-            let transcript = ["type", "items", "startIndex", "fromIndex", "endIndex", "totalItems", "hasMoreBefore", "startFp", "prefixFp"];
+            let transcript = [
+                "type",
+                "items",
+                "startIndex",
+                "fromIndex",
+                "endIndex",
+                "totalItems",
+                "hasMoreBefore",
+                "startFp",
+                "prefixFp",
+            ];
             let frames: Vec<Value> = frames
                 .iter()
                 .map(|frame| transcript.iter().map(|key| (key.to_string(), frame[*key].clone())).collect())
