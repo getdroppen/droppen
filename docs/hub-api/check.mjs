@@ -70,6 +70,7 @@ const SPEAKS = [
   ["crates/droppen-agent/src/", [["/v1/agent", "client"]]],
   ["crates/droppen-cloud/src/gateway.rs", [["/api/agg/ws", "server"]]],
   ["crates/droppen-aggregator/src/live.rs", [["/api/agg/ws", "server"]]],
+  ["crates/droppen-aggregator/src/live/tests.rs", [["/api/agg/ws", "server"]]],
   ["crates/droppen-aggregator/src/", [["/v1/client", "client"]]],
   ["crates/droppen-relay-core/src/uplink.rs", [["/v1/relay", "client"]]],
   ["crates/droppen-relay-core/src/meter.rs", [["/v1/relay", "client"]]],
