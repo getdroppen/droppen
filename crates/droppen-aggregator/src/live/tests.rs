@@ -219,7 +219,10 @@ async fn a_copy_verified_under_a_key_its_host_renewed_away_from_is_never_shown()
             &mine,
             &held,
             false,
-            &[(droppen_proto::record::FMT_FEED_V1, br#"{"fromIndex":1,"items":[{"text":"LATE"}],"endIndex":2}"#.to_vec())],
+            &[(
+                droppen_proto::record::FMT_FEED_V1,
+                br#"{"fromIndex":1,"items":[{"text":"LATE"}],"endIndex":2}"#.to_vec(),
+            )],
         );
     }
     assert!(!live.publish(&key, 0, &Arc::new(Mutex::new(Published::new(feed("STALE"), 2, 6).signed_by(old)))));
@@ -231,7 +234,10 @@ async fn a_copy_verified_under_a_key_its_host_renewed_away_from_is_never_shown()
     assert!(live.publish(&key, 0, &theirs));
     assert!(drain(&mut rx).iter().any(|m| m.to_string().contains("NEW")));
     // A copy read back from the store (no task's) is as before.
-    assert!(!live.preload(&key, 0, &Arc::new(Mutex::new(Published::new(feed("STORED"), 1, 1)))), "one is shown already");
+    assert!(
+        !live.preload(&key, 0, &Arc::new(Mutex::new(Published::new(feed("STORED"), 1, 1)))),
+        "one is shown already"
+    );
 }
 
 #[tokio::test]

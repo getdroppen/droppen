@@ -143,7 +143,11 @@ async fn the_stat_budget_spent_differently_moves_no_fingerprint() {
     }
     let left = annotated(home.path(), items(), cwd).await;
     assert_eq!(left[1].files.as_ref().map(Vec::len), Some(MAX_FILES_PER_ITEM));
-    assert_eq!(left[0].files.as_ref().map(Vec::len), Some(1), "six stats found six drafts; the older report got one too");
+    assert_eq!(
+        left[0].files.as_ref().map(Vec::len),
+        Some(1),
+        "six stats found six drafts; the older report got one too"
+    );
 
     assert_eq!(fingerprint_chain(file, &left), fingerprint_chain(file, &spent));
     assert_eq!(fingerprint_chain(file, &left), fingerprint_chain(file, &items()));
@@ -197,9 +201,17 @@ async fn annotating_on_from_where_the_last_walk_stopped_is_annotating_all_of_it(
         let mut whole: Vec<TranscriptItem> = log.items().iter().map(|item| item.as_transcribed().clone()).collect();
         annotate_mentioned_files(home.path(), &mut whole, None, no_citations).await;
         let served: Vec<&TranscriptItem> = log.items().iter().map(|item| &**item).collect();
-        assert_eq!(serde_json::to_value(served).expect("json"), serde_json::to_value(&whole).expect("json"), "after item {n}");
+        assert_eq!(
+            serde_json::to_value(served).expect("json"),
+            serde_json::to_value(&whole).expect("json"),
+            "after item {n}"
+        );
     }
-    assert_eq!(log.items()[0].files.as_ref().map(Vec::len), Some(2), "the file written later has its chip");
+    assert_eq!(
+        log.items()[0].files.as_ref().map(Vec::len),
+        Some(2),
+        "the file written later has its chip"
+    );
 }
 
 /// Items taken out or put in below where the last walk stopped: a tool
@@ -266,7 +278,11 @@ async fn a_message_put_in_ahead_of_the_one_that_spent_the_budget_is_walked_with_
     mentions.annotate(home.path(), &mut log, None, no_citations).await;
     let mut whole: Vec<TranscriptItem> = log.items().iter().map(|item| item.as_transcribed().clone()).collect();
     annotate_mentioned_files(home.path(), &mut whole, None, no_citations).await;
-    assert_eq!(whole[2].files.as_ref().map(Vec::len), Some(1), "a newest-first walk chips the latest item");
+    assert_eq!(
+        whole[2].files.as_ref().map(Vec::len),
+        Some(1),
+        "a newest-first walk chips the latest item"
+    );
     assert_eq!(log.items()[2].files, whole[2].files, "and so does incremental annotation");
     assert_eq!(log.items()[0].files, whole[0].files);
 }
@@ -291,7 +307,13 @@ async fn a_file_the_item_already_named_stays_in_its_fingerprint() {
     let chipped = annotated(home.path(), named("/u/draft.md"), None).await;
     let files: Vec<&str> = chipped[1].files.iter().flatten().map(|file| file.name.as_str()).collect();
     assert_eq!(files, ["draft.md", "report.md"]);
-    let kept: Vec<&str> = chipped[1].as_transcribed().files.iter().flatten().map(|file| file.name.as_str()).collect();
+    let kept: Vec<&str> = chipped[1]
+        .as_transcribed()
+        .files
+        .iter()
+        .flatten()
+        .map(|file| file.name.as_str())
+        .collect();
     assert_eq!(kept, ["draft.md"]);
     assert_eq!(fingerprint_chain(file, &chipped), fingerprint_chain(file, &named("/u/draft.md")));
     assert_ne!(

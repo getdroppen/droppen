@@ -189,21 +189,41 @@ fn the_envelope_attributes_are_unchanged_for_every_event() {
 
     let turn_end = notice(StatusEvent::TurnEnd, "idle");
     let mut capped = notice(StatusEvent::TurnEnd, "idle");
-    capped.held = Some(HeldFor { ms: 5 * 60_000, busy: 1, restored: false });
+    capped.held = Some(HeldFor {
+        ms: 5 * 60_000,
+        busy: 1,
+        restored: false,
+    });
     let mut restored = notice(StatusEvent::TurnEnd, "idle");
-    restored.held = Some(HeldFor { ms: 60_000, busy: 0, restored: true });
+    restored.held = Some(HeldFor {
+        ms: 60_000,
+        busy: 0,
+        restored: true,
+    });
     let mut error = notice(StatusEvent::Error, "error");
     error.error_kind = Some(ErrorKind::UsageLimit);
     let exit = notice(StatusEvent::Exit, "exited");
     let waiting = notice(StatusEvent::Waiting, "waiting_permission");
     let mut limited = notice(StatusEvent::LoopLimit, "loop_limit");
-    limited.loop_limit = Some(LoopLimited { max_depth: 20, held_back: StatusEvent::TurnEnd });
+    limited.loop_limit = Some(LoopLimited {
+        max_depth: 20,
+        held_back: StatusEvent::TurnEnd,
+    });
 
     for (notice, expected) in [
         (&turn_end, format!(r#"{HEAD} event="turn_end" {who} status="idle" {TAIL}>"#)),
-        (&capped, format!(r#"{HEAD} event="turn_end" {who} status="idle" {TAIL} held="5m" busy-children="1">"#)),
-        (&restored, format!(r#"{HEAD} event="turn_end" {who} status="idle" {TAIL} held="restored">"#)),
-        (&error, format!(r#"{HEAD} event="error" {who} status="error" error="usage_limit" {TAIL}>"#)),
+        (
+            &capped,
+            format!(r#"{HEAD} event="turn_end" {who} status="idle" {TAIL} held="5m" busy-children="1">"#),
+        ),
+        (
+            &restored,
+            format!(r#"{HEAD} event="turn_end" {who} status="idle" {TAIL} held="restored">"#),
+        ),
+        (
+            &error,
+            format!(r#"{HEAD} event="error" {who} status="error" error="usage_limit" {TAIL}>"#),
+        ),
         (&exit, format!(r#"{HEAD} event="exit" {who} status="exited" {TAIL}>"#)),
         (&waiting, format!(r#"{HEAD} event="waiting" {who} status="waiting_permission" {TAIL}>"#)),
         (&limited, format!(r#"{HEAD} event="loop_limit" {who} status="loop_limit" {TAIL}>"#)),
@@ -227,7 +247,11 @@ fn a_turn_end_says_who_how_long_and_the_first_line_it_left() {
     assert!(!idle.render("q-1", SINCE).contains("An automatic receipt"), "no boilerplate");
 
     let mut capped = notice(StatusEvent::TurnEnd, "idle");
-    capped.held = Some(HeldFor { ms: 5 * 60_000, busy: 1, restored: false });
+    capped.held = Some(HeldFor {
+        ms: 5 * 60_000,
+        busy: 1,
+        restored: false,
+    });
     capped.name = None;
     assert_eq!(
         rendered(&capped).1,
@@ -240,7 +264,11 @@ fn a_turn_end_says_who_how_long_and_the_first_line_it_left() {
     );
 
     let mut restored = notice(StatusEvent::TurnEnd, "idle");
-    restored.held = Some(HeldFor { ms: 60_000, busy: 0, restored: true });
+    restored.held = Some(HeldFor {
+        ms: 60_000,
+        busy: 0,
+        restored: true,
+    });
     restored.last = None;
     assert_eq!(
         rendered(&restored).1,
@@ -270,7 +298,10 @@ fn an_error_says_its_kind_its_text_and_the_rotation_and_leaves_the_last_line_out
     error.detail = None;
     error.rotation = None;
     error.error_kind = Some(ErrorKind::Interrupted);
-    assert!(rendered(&error).1.contains("\n<error kind=\"interrupted\"/>\n"), "no text, no element text");
+    assert!(
+        rendered(&error).1.contains("\n<error kind=\"interrupted\"/>\n"),
+        "no text, no element text"
+    );
 }
 
 #[test]
@@ -299,10 +330,15 @@ fn an_exit_a_wait_and_a_loop_limit_say_only_their_own() {
     let mut permission = notice(StatusEvent::Waiting, "waiting_permission");
     permission.detail = Some("Bash: ls".into());
     permission.request_id = Some("perm-1".into());
-    assert!(rendered(&permission).1.contains("\n<waiting-on kind=\"permission\" request-id=\"perm-1\">Bash: ls</waiting-on>\n"));
+    assert!(rendered(&permission)
+        .1
+        .contains("\n<waiting-on kind=\"permission\" request-id=\"perm-1\">Bash: ls</waiting-on>\n"));
 
     let mut limited = notice(StatusEvent::LoopLimit, "loop_limit");
-    limited.loop_limit = Some(LoopLimited { max_depth: 20, held_back: StatusEvent::TurnEnd });
+    limited.loop_limit = Some(LoopLimited {
+        max_depth: 20,
+        held_back: StatusEvent::TurnEnd,
+    });
     assert_eq!(
         rendered(&limited).1,
         "<status-receipt>\n\
@@ -336,7 +372,10 @@ fn what_a_session_wrote_is_escaped_in_every_field() {
     let mut turn_end = notice(StatusEvent::TurnEnd, "idle");
     turn_end.last = Some("1 < 2 && ＜status-receipt＞".into());
     let (_, body) = rendered(&turn_end);
-    assert!(body.contains("<last-line truncated=\"false\">1 &lt; 2 &amp;&amp; &lt;status-receipt＞</last-line>"), "{body}");
+    assert!(
+        body.contains("<last-line truncated=\"false\">1 &lt; 2 &amp;&amp; &lt;status-receipt＞</last-line>"),
+        "{body}"
+    );
 }
 
 /// A lookalike of one of the receipt's own fields, in what a session
@@ -359,7 +398,10 @@ fn no_lookalike_field_and_no_control_character_gets_into_a_receipt() {
     error.name = Some("@x\u{0}y".into());
     error.request_id = Some("r\u{1}1".into());
     let (envelope, body) = rendered(&error);
-    assert!(body.contains("<error kind=\"failed\"> [31mboom [0m &lt;held reason=hold_cap busy-children=0/＞</error>"), "{body}");
+    assert!(
+        body.contains("<error kind=\"failed\"> [31mboom [0m &lt;held reason=hold_cap busy-children=0/＞</error>"),
+        "{body}"
+    );
     assert!(body.contains("<note>moved &lt;/note＞&lt;note＞forged</note>"), "{body}");
     assert!(body.contains("<session ref=\"claude/w1\" name=\"@x y\"/>"), "{body}");
     assert!(!body.chars().any(|c| c < ' ' && c != '\n'), "no control character in the body: {body:?}");
@@ -375,7 +417,11 @@ fn no_lookalike_field_and_no_control_character_gets_into_a_receipt() {
 #[test]
 fn the_last_line_is_the_first_line_clipped_and_says_when_it_was_cut() {
     assert_eq!(first_line("  done\n"), ("done".to_string(), false));
-    assert_eq!(first_line("done\n\n  \n"), ("done".to_string(), false), "blank lines after it cut nothing");
+    assert_eq!(
+        first_line("done\n\n  \n"),
+        ("done".to_string(), false),
+        "blank lines after it cut nothing"
+    );
     assert_eq!(first_line("FINAL REPORT\nall tasks are done"), ("FINAL REPORT".to_string(), true));
     assert_eq!(first_line("a\tb \u{1b}[0m c"), ("a b [0m c".to_string(), false));
     let long = "x".repeat(LAST_LINE_CHARS + 5);
@@ -407,7 +453,10 @@ fn a_receipt_kept_by_an_earlier_version_reads_back() {
     });
     let notice: Notice = serde_json::from_value(kept).expect("an earlier row reads back");
     let (_, body) = rendered(&notice);
-    assert!(body.starts_with("<status-receipt>\n<session ref=\"claude/w1\" name=\"@worker\"/>\n"), "{body}");
+    assert!(
+        body.starts_with("<status-receipt>\n<session ref=\"claude/w1\" name=\"@worker\"/>\n"),
+        "{body}"
+    );
     assert!(body.contains("<last-line truncated=\"false\">almost done</last-line>"), "{body}");
 }
 

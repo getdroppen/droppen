@@ -212,12 +212,8 @@ async fn cloud_plugin_frames_are_filtered_to_cloud_enabled_plugins() {
         ]
     })
     .to_string();
-    let filtered: serde_json::Value = serde_json::from_str(
-        &filter_cloud_plugin_frame(plugins_frame, &host)
-            .await
-            .expect("plugins frame kept"),
-    )
-    .unwrap();
+    let filtered: serde_json::Value =
+        serde_json::from_str(&filter_cloud_plugin_frame(plugins_frame, &host).await.expect("plugins frame kept")).unwrap();
     assert_eq!(filtered["plugins"].as_array().unwrap().len(), 1);
     assert_eq!(filtered["plugins"][0]["id"], "tasks");
     assert!(filtered["plugins"][0]["entry"].is_null(), "capability key never leaks");
@@ -237,7 +233,10 @@ async fn cloud_plugin_frames_are_filtered_to_cloud_enabled_plugins() {
     );
     let screens = r#"{"type":"screens:changed","listRevision":1}"#;
     assert_eq!(filter_cloud_plugin_frame(screens.to_string(), &host).await.as_deref(), Some(screens));
-    assert_eq!(filter_cloud_plugin_frame("not json".to_string(), &host).await.as_deref(), Some("not json"));
+    assert_eq!(
+        filter_cloud_plugin_frame("not json".to_string(), &host).await.as_deref(),
+        Some("not json")
+    );
 }
 
 #[test]

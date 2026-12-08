@@ -128,9 +128,7 @@ async fn an_indexed_ledger_is_believed_without_reading_the_transcript() {
     };
     index.remember_unread_ledger(&summary.file_path, &summary.updated_at, summary.size_bytes, &stored);
 
-    let ledger = ledger_for(Some(&index), &TestReader::sources(), &summary, None)
-        .await
-        .expect("a ledger");
+    let ledger = ledger_for(Some(&index), &TestReader::sources(), &summary, None).await.expect("a ledger");
     assert_eq!(ledger, stored, "same watermark: no re-parse");
     assert_eq!(ledger.count(None), Some(3));
 }
@@ -162,9 +160,7 @@ async fn a_grown_transcript_resumes_from_its_indexed_ledger() {
     body.push('\n');
     std::fs::write(&file, body).expect("append");
     let after = row(&file, "2026-01-01T10:00:07.000Z", SessionStatus::Idle);
-    let ledger = ledger_for(Some(&index), &TestReader::sources(), &after, None)
-        .await
-        .expect("a ledger");
+    let ledger = ledger_for(Some(&index), &TestReader::sources(), &after, None).await.expect("a ledger");
     assert_eq!(ledger.stamps, vec![stamp(1), stamp(2), stamp(7)]);
 
     // …and the up-to-date ledger went back into the index, against the new row.
@@ -180,9 +176,7 @@ async fn a_row_carries_the_count_beside_the_flag() {
     std::fs::write(&file, format!("{}\n{}\n{}\n", said(1), said(2), said(3))).expect("write");
 
     let mut idle = row(&file, "2026-01-01T10:00:03.000Z", SessionStatus::Idle);
-    let ledger = ledger_for(None, &TestReader::sources(), &idle, Some(&stamp(1)))
-        .await
-        .expect("a ledger");
+    let ledger = ledger_for(None, &TestReader::sources(), &idle, Some(&stamp(1))).await.expect("a ledger");
     fill(&mut idle, Some(&ledger), Some(&stamp(1)));
     assert_eq!((idle.unread, idle.unread_count), (true, 2), "two answers since the last look");
     assert_eq!(idle.attention_at.0.as_deref(), Some(stamp(3).as_str()));

@@ -42,7 +42,10 @@ async fn a_session_pick_also_becomes_the_source_default() {
 #[tokio::test]
 async fn a_default_without_a_session_touches_only_the_default_bucket() {
     let (_dir, store) = store();
-    let prefs = store.update(Source::Codex, ModelRule::NAMED, None, &choice(Some("gpt-5"), None)).await.expect("update");
+    let prefs = store
+        .update(Source::Codex, ModelRule::NAMED, None, &choice(Some("gpt-5"), None))
+        .await
+        .expect("update");
     assert_eq!(prefs.defaults["codex"].model.as_deref(), Some("gpt-5"));
     assert!(prefs.sessions.is_empty());
 }
@@ -50,9 +53,15 @@ async fn a_default_without_a_session_touches_only_the_default_bucket() {
 #[tokio::test]
 async fn a_value_that_could_read_as_a_flag_is_refused() {
     let (_dir, store) = store();
-    assert!(store.update(Source::Claude, ModelRule::NAMED, None, &choice(Some("--dangerously"), None)).await.is_err());
+    assert!(store
+        .update(Source::Claude, ModelRule::NAMED, None, &choice(Some("--dangerously"), None))
+        .await
+        .is_err());
     assert!(
-        store.update(Source::Claude, ModelRule::NAMED, None, &choice(None, Some("HIGH"))).await.is_err(),
+        store
+            .update(Source::Claude, ModelRule::NAMED, None, &choice(None, Some("HIGH")))
+            .await
+            .is_err(),
         "effort is lowercase only"
     );
     assert!(store
@@ -87,10 +96,16 @@ async fn a_long_context_variant_tag_survives_the_round_trip() {
         .expect("update");
     assert_eq!(prefs.sessions["claude/abc"].model.as_deref(), Some("claude-opus-4-8[1m]"));
     assert!(
-        store.update(Source::Claude, ModelRule::NAMED, None, &choice(Some("opus[1m"), None)).await.is_err(),
+        store
+            .update(Source::Claude, ModelRule::NAMED, None, &choice(Some("opus[1m"), None))
+            .await
+            .is_err(),
         "an unbalanced bracket is not a variant tag"
     );
-    assert!(store.update(Source::Claude, ModelRule::NAMED, None, &choice(Some("opus[$(id)]"), None)).await.is_err());
+    assert!(store
+        .update(Source::Claude, ModelRule::NAMED, None, &choice(Some("opus[$(id)]"), None))
+        .await
+        .is_err());
 }
 
 /// One session's row reads as the whole document has it, and a session
@@ -99,14 +114,23 @@ async fn a_long_context_variant_tag_survives_the_round_trip() {
 async fn one_session_s_choice_reads_as_the_document_has_it() {
     let (_dir, store) = store();
     store
-        .update(Source::Claude, ModelRule::NAMED, Some("abc"), &choice(Some("deepseek-v4.1-flash[1m]"), Some("high")))
+        .update(
+            Source::Claude,
+            ModelRule::NAMED,
+            Some("abc"),
+            &choice(Some("deepseek-v4.1-flash[1m]"), Some("high")),
+        )
         .await
         .expect("update");
     let prefs = store.read().await;
     let row = store.session(Source::Claude, "abc").expect("the row");
     assert_eq!(row, prefs.sessions["claude/abc"]);
     assert_eq!(row.model.as_deref(), Some("deepseek-v4.1-flash[1m]"));
-    assert_eq!(store.session(Source::Claude, "nobody-picked"), None, "the default is not a session's choice");
+    assert_eq!(
+        store.session(Source::Claude, "nobody-picked"),
+        None,
+        "the default is not a session's choice"
+    );
     assert_eq!(store.session(Source::Codex, "abc"), None, "nor is another CLI's session of the same id");
 }
 
@@ -185,7 +209,10 @@ async fn a_send_never_changes_an_existing_permission_or_stores_a_dangerous_one()
         "a send must not put the stale bypass back over the pick"
     );
     // Nor does a safe value from a send replace the stored choice.
-    store.pin_permission(Source::Claude, ModelRule::NAMED, "abc", "acceptEdits").await.expect("pin");
+    store
+        .pin_permission(Source::Claude, ModelRule::NAMED, "abc", "acceptEdits")
+        .await
+        .expect("pin");
     assert_eq!(store.session(Source::Claude, "abc").unwrap().permission.as_deref(), Some("plan"));
     // The default is a pick's, not a send's.
     assert_eq!(store.read().await.defaults["claude"].permission.as_deref(), Some("plan"));
@@ -203,16 +230,15 @@ async fn a_send_fills_only_a_missing_permission_and_only_a_safe_mode() {
         .update(Source::Claude, ModelRule::NAMED, Some("abc"), &choice(Some("opus"), Some("high")))
         .await
         .expect("update");
-    store.pin_permission(Source::Claude, ModelRule::NAMED, "abc", "read-only").await.expect("pin");
+    store
+        .pin_permission(Source::Claude, ModelRule::NAMED, "abc", "read-only")
+        .await
+        .expect("pin");
     let row = store.session(Source::Claude, "abc").expect("row");
     assert_eq!(row.permission.as_deref(), Some("read-only"));
     assert_eq!(row.model.as_deref(), Some("opus"));
     assert_eq!(row.effort.as_deref(), Some("high"));
-    assert_eq!(
-        store.read().await.defaults["claude"].permission.0,
-        None,
-        "a send writes no default"
-    );
+    assert_eq!(store.read().await.defaults["claude"].permission.0, None, "a send writes no default");
 
     // A dangerous value from a send never creates a row for a session that
     // had none (the version-skew and stale-cache cases), including codex's
@@ -259,9 +285,20 @@ async fn a_start_records_its_permission_dangerous_included() {
 #[tokio::test]
 async fn turbo_is_only_ever_the_choice_of_whoever_picked_it() {
     let (_dir, store) = store();
-    store.update(Source::Acp, ModelRule::NAMED, None, &permission("auto")).await.expect("pick");
+    store
+        .update(Source::Acp, ModelRule::NAMED, None, &permission("auto"))
+        .await
+        .expect("pick");
     let prefs = store
-        .update(Source::Acp, ModelRule::NAMED, Some("abc"), &ComposerChoice { model: Optional(Some("m1".into())), ..permission("turbo") })
+        .update(
+            Source::Acp,
+            ModelRule::NAMED,
+            Some("abc"),
+            &ComposerChoice {
+                model: Optional(Some("m1".into())),
+                ..permission("turbo")
+            },
+        )
         .await
         .expect("pick");
     assert_eq!(prefs.sessions["acp/abc"].permission.as_deref(), Some("turbo"));
@@ -271,19 +308,32 @@ async fn turbo_is_only_ever_the_choice_of_whoever_picked_it() {
     store.pin_permission(Source::Acp, ModelRule::NAMED, "sent", "turbo").await.expect("pin");
     assert_eq!(store.session(Source::Acp, "sent"), None, "a send never stores Turbo");
 
-    store.record_start_permission(Source::Acp, ModelRule::NAMED, "started", "turbo").await.expect("record");
+    store
+        .record_start_permission(Source::Acp, ModelRule::NAMED, "started", "turbo")
+        .await
+        .expect("record");
     assert_eq!(store.session(Source::Acp, "started").unwrap().permission.as_deref(), Some("turbo"));
 
     // Turbo that would not run: the pick goes back to the mode the session
     // runs in, whichever of that and the start's record lands first.
     store.fall_back_permission(Source::Acp, "fell", "default").await.expect("fall back");
-    store.record_start_permission(Source::Acp, ModelRule::NAMED, "fell", "turbo").await.expect("record");
+    store
+        .record_start_permission(Source::Acp, ModelRule::NAMED, "fell", "turbo")
+        .await
+        .expect("record");
     assert_eq!(store.session(Source::Acp, "fell").unwrap().permission.as_deref(), Some("default"));
     store.fall_back_permission(Source::Acp, "started", "default").await.expect("fall back");
     assert_eq!(store.session(Source::Acp, "started").unwrap().permission.as_deref(), Some("default"));
 
-    let prefs = store.update(Source::Acp, ModelRule::NAMED, None, &permission("turbo")).await.expect("pick");
-    assert_eq!(prefs.defaults["acp"].permission.as_deref(), Some("auto"), "never a default, even picked as one");
+    let prefs = store
+        .update(Source::Acp, ModelRule::NAMED, None, &permission("turbo"))
+        .await
+        .expect("pick");
+    assert_eq!(
+        prefs.defaults["acp"].permission.as_deref(),
+        Some("auto"),
+        "never a default, even picked as one"
+    );
 }
 
 #[tokio::test]
@@ -380,14 +430,7 @@ async fn start_send_and_model_switch_persist_model_effort_and_permission() {
 
     // Sending a message updates explicit model/effort without replacing permission.
     store
-        .pin_sent_choice(
-            Source::Claude,
-            ModelRule::NAMED,
-            "s1",
-            Some("opus"),
-            Some("medium"),
-            Some("plan"),
-        )
+        .pin_sent_choice(Source::Claude, ModelRule::NAMED, "s1", Some("opus"), Some("medium"), Some("plan"))
         .await
         .expect("pin");
     let sent = store.session(Source::Claude, "s1").expect("row");
@@ -416,12 +459,10 @@ async fn pinning_does_not_restamp_the_row_it_writes_to() {
 async fn a_permission_that_could_read_as_a_flag_is_refused_by_a_pin() {
     let (_dir, store) = store();
     assert!(store.pin_permission(Source::Claude, ModelRule::NAMED, "abc", "--sandbox").await.is_err());
-    assert!(
-        store
-            .record_start_permission(Source::Claude, ModelRule::NAMED, "abc", "--sandbox")
-            .await
-            .is_err()
-    );
+    assert!(store
+        .record_start_permission(Source::Claude, ModelRule::NAMED, "abc", "--sandbox")
+        .await
+        .is_err());
     assert!(store.read().await.sessions.is_empty(), "and it leaves no row behind");
 }
 
@@ -453,14 +494,7 @@ async fn backfill_fills_missing_safe_fields_without_overwriting_or_storing_dange
     assert!(store.read().await.defaults.is_empty(), "backfill never touches defaults");
 
     // Second backfill with different model/effort must NOT overwrite already-stored values.
-    let unchanged = store.backfill_missing_sync(
-        Source::Claude,
-        ModelRule::NAMED,
-        "legacy",
-        Some("haiku"),
-        Some("low"),
-        Some("plan"),
-    );
+    let unchanged = store.backfill_missing_sync(Source::Claude, ModelRule::NAMED, "legacy", Some("haiku"), Some("low"), Some("plan"));
     assert_eq!(unchanged.model.as_deref(), Some("claude-opus-4-6"));
     assert_eq!(unchanged.effort.as_deref(), Some("high"));
 
@@ -525,14 +559,7 @@ async fn clear_permission_clears_only_dangerous_permission_and_preserves_safe_pi
         .await
         .expect("claude danger start");
     store
-        .record_start_choice(
-            Source::Claude,
-            ModelRule::NAMED,
-            "claude-safe",
-            Some("sonnet"),
-            None,
-            Some("plan"),
-        )
+        .record_start_choice(Source::Claude, ModelRule::NAMED, "claude-safe", Some("sonnet"), None, Some("plan"))
         .await
         .expect("claude safe start");
     store
@@ -576,8 +603,14 @@ async fn clear_permission_clears_only_dangerous_permission_and_preserves_safe_pi
 
     // Safe permissions preserved across all 3 engines (M5):
     assert_eq!(store.session(Source::Claude, "claude-safe").unwrap().permission.as_deref(), Some("plan"));
-    assert_eq!(store.session(Source::Codex, "codex-safe").unwrap().permission.as_deref(), Some("read-only"));
-    assert_eq!(store.session(Source::Acp, "acp-safe").unwrap().permission.as_deref(), Some("accept-edits"));
+    assert_eq!(
+        store.session(Source::Codex, "codex-safe").unwrap().permission.as_deref(),
+        Some("read-only")
+    );
+    assert_eq!(
+        store.session(Source::Acp, "acp-safe").unwrap().permission.as_deref(),
+        Some("accept-edits")
+    );
 
     assert_eq!(
         store.read().await.defaults["claude"].permission.as_deref(),

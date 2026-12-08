@@ -76,7 +76,11 @@ async fn only_the_newest_permission_reading_counts() {
                     return None;
                 }
                 Some((
-                    entry.get("message").and_then(|message| message.get("model")).and_then(serde_json::Value::as_str).map(str::to_owned),
+                    entry
+                        .get("message")
+                        .and_then(|message| message.get("model"))
+                        .and_then(serde_json::Value::as_str)
+                        .map(str::to_owned),
                     entry.get("effort").and_then(serde_json::Value::as_str).map(str::to_owned),
                 ))
             },

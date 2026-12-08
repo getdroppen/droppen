@@ -341,8 +341,16 @@ fn refresh_me_device_names_rebuilds_trusted_browsers_skips_untrusted_and_keeps_h
     assert_eq!(got.get("d-a").map(String::as_str), Some("Mac · Safari"));
     assert_eq!(got.get("d-2").map(String::as_str), Some("iPhone · Safari"));
     assert_eq!(got.get("d-3").map(String::as_str), Some("iPad · Safari"));
-    assert_eq!(got.get("m-2").map(String::as_str), Some("Studio Mac"), "cached host name preserved, never overwritten by ua_label");
-    assert_eq!(got.get("m-3").map(String::as_str), Some("Retired Studio"), "N1: stopped host (ran_ai=true) keeps its cached name across /v1/me polls");
+    assert_eq!(
+        got.get("m-2").map(String::as_str),
+        Some("Studio Mac"),
+        "cached host name preserved, never overwritten by ua_label"
+    );
+    assert_eq!(
+        got.get("m-3").map(String::as_str),
+        Some("Retired Studio"),
+        "N1: stopped host (ran_ai=true) keeps its cached name across /v1/me polls"
+    );
     assert!(!got.contains_key("d-stale"), "stale browser entry rebuilt out so cache cannot wedge");
     assert!(!got.contains_key("d-pending"), "pending device never cached");
     assert!(!got.contains_key("d-offchain"), "off-chain device never cached");

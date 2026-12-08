@@ -416,7 +416,10 @@ impl Live {
 
     /// A parse of the whole file as it is now, past the cache.
     async fn whole(&self) -> Transcript {
-        self.sources.read_uncached(&self.paths, Source::Claude, &self.path).await.expect("readable")
+        self.sources
+            .read_uncached(&self.paths, Source::Claude, &self.path)
+            .await
+            .expect("readable")
     }
 }
 
@@ -493,11 +496,21 @@ async fn a_version_asked_for_while_another_goes_on_goes_on_from_it() {
             gate.open();
         },
     );
-    assert_eq!((texts(&one), texts(&two)), (vec!["a".to_string(), "b".into(), "c".into()], vec!["a".to_string(), "b".into(), "c".into()]));
+    assert_eq!(
+        (texts(&one), texts(&two)),
+        (
+            vec!["a".to_string(), "b".into(), "c".into()],
+            vec!["a".to_string(), "b".into(), "c".into()]
+        )
+    );
     let (sig, kept) = live.sources.newest_cached(&live.path).expect("cached");
     assert_eq!(sig, newer, "the newer version, which started later");
     assert!(Arc::ptr_eq(&kept, &two));
-    assert_eq!((live.reads().full, live.reads().resumed, live.reads().fallback), (1, 2, 0), "neither read whole");
+    assert_eq!(
+        (live.reads().full, live.reads().resumed, live.reads().fallback),
+        (1, 2, 0),
+        "neither read whole"
+    );
 }
 
 /// A checkpoint taken by a parse whose read fails goes back on the parse
@@ -517,7 +530,10 @@ async fn a_checkpoint_goes_back_only_on_the_parse_it_was_taken_off() {
     let ((_, current), ()) = tokio::join!(live.sources.load_checked(&live.paths, Source::Claude, &live.path, &sig), async {
         gate.reached().await;
         live.append("c\n");
-        let newer = Transcript::parsed(&live.path, ["a", "b", "c"].map(|text| make_item(Role::User, ItemKind::Text, text, None)).into());
+        let newer = Transcript::parsed(
+            &live.path,
+            ["a", "b", "c"].map(|text| make_item(Role::User, ItemKind::Text, text, None)).into(),
+        );
         let started = PARSES_STARTED.fetch_add(1, Ordering::Relaxed);
         remember_transcript(&live.path, &live.sig().await, started, Arc::new(newer), None);
         std::fs::set_permissions(&live.path, std::fs::Permissions::from_mode(0o000)).expect("chmod");
@@ -566,7 +582,10 @@ async fn a_parse_going_on_whose_caller_went_away_is_run_again_from_the_same_chec
     let sig = live.sig().await;
     let gate = hold(&live.path, "reopen");
     let (abandoned, waiter, ()) = tokio::join!(
-        tokio::time::timeout(Duration::from_millis(100), live.sources.load(&live.paths, Source::Claude, &live.path, &sig)),
+        tokio::time::timeout(
+            Duration::from_millis(100),
+            live.sources.load(&live.paths, Source::Claude, &live.path, &sig)
+        ),
         async {
             tokio::time::sleep(Duration::from_millis(10)).await;
             live.sources.load(&live.paths, Source::Claude, &live.path, &sig).await
@@ -694,7 +713,11 @@ async fn a_parse_going_on_when_the_check_finds_wrong_is_not_gone_on_from() {
         live.until(|reads| reads.mismatched == 1).await;
         reopen.open();
     });
-    assert_eq!(texts(&going_on), ["a", "b (lied)", "c (lied)"], "it went on, and its checkpoint was remembered");
+    assert_eq!(
+        texts(&going_on),
+        ["a", "b (lied)", "c (lied)"],
+        "it went on, and its checkpoint was remembered"
+    );
     // Its own check is held, so only the first one's finding stands.
     live.append("d\n");
     assert_same(&*live.load().await, &live.whole().await);
@@ -723,7 +746,11 @@ async fn checks_run_one_at_a_time_and_say_nothing_when_other_inputs_moved() {
     move_inputs(&live.path);
     gate.open();
     live.until(|reads| reads.inconclusive == 1).await;
-    assert_eq!((live.reads().checked, live.reads().mismatched), (0, 0), "a lie it cannot tell from a moved input");
+    assert_eq!(
+        (live.reads().checked, live.reads().mismatched),
+        (0, 0),
+        "a lie it cannot tell from a moved input"
+    );
     live.append("d\n");
     live.load().await;
     assert_eq!(live.reads().resumed, 3, "the checkpoint stayed");
@@ -759,12 +786,19 @@ async fn a_read_that_fails_leaves_the_checkpoint_for_the_next_try() {
     live.append("b\n");
     std::fs::set_permissions(&live.path, std::fs::Permissions::from_mode(0o000)).expect("chmod");
     let (fallback, current) = live.load_checked().await;
-    assert!(!current && Arc::ptr_eq(&fallback, &first), "the last good parse, said not to be the version asked for");
+    assert!(
+        !current && Arc::ptr_eq(&fallback, &first),
+        "the last good parse, said not to be the version asked for"
+    );
     std::fs::set_permissions(&live.path, std::fs::Permissions::from_mode(0o644)).expect("chmod");
     let (read, current) = live.load_checked().await;
     assert!(current);
     assert_eq!(texts(&read), ["a", "b"]);
-    assert_eq!((live.reads().full, live.reads().resumed), (1, 1), "the retry went on from the first parse");
+    assert_eq!(
+        (live.reads().full, live.reads().resumed),
+        (1, 1),
+        "the retry went on from the first parse"
+    );
 }
 
 /// After [`RESUMES_BEFORE_WHOLE`] parses in a row that went on, the next
@@ -819,7 +853,11 @@ async fn a_rewritten_transcript_is_read_whole() {
     let file = std::fs::OpenOptions::new().write(true).open(&live.path).expect("open");
     file.set_modified(before - Duration::from_secs(60)).expect("an older mtime");
     assert_eq!(texts(&*live.load().await), ["head", "M", "b", "c", "d"]);
-    assert_eq!((live.reads().resumed, live.reads().fallback), (0, 1), "an older file is not the last one grown");
+    assert_eq!(
+        (live.reads().resumed, live.reads().fallback),
+        (0, 1),
+        "an older file is not the last one grown"
+    );
     live.append("e\n");
     assert_same(&*live.load().await, &live.whole().await);
     assert_eq!(live.reads().resumed, 1, "on from the parse that read it whole");

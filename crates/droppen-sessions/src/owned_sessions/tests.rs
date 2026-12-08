@@ -38,7 +38,10 @@ async fn no_change_writes_the_file_back() {
     let dir = tempfile::tempdir().expect("tempdir");
     let paths = paths(&dir);
     insert(&paths, Source::Codex, "thread-a").await.expect("record");
-    assert!(!paths.instance_dir().join("owned-sessions.json").exists(), "recording writes the table and nothing else");
+    assert!(
+        !paths.instance_dir().join("owned-sessions.json").exists(),
+        "recording writes the table and nothing else"
+    );
     assert!(!paths.instance_dir().join("owned-sessions.json").with_extension("json.tmp").exists());
 
     // A registry that appears afterwards is left exactly as found: nothing
@@ -176,10 +179,7 @@ async fn each_instance_stamps_itself() {
     insert(&b, Source::Codex, "thread-b").await.expect("record");
 
     assert_eq!(read(&a).await.server_of(Source::Codex, "thread-a").map(ServerId::as_str), Some("alice"));
-    assert_eq!(
-        read(&b).await.server_of(Source::Codex, "thread-b").map(ServerId::as_str),
-        Some("bob")
-    );
+    assert_eq!(read(&b).await.server_of(Source::Codex, "thread-b").map(ServerId::as_str), Some("bob"));
     assert_eq!(
         read(&b).await.server_of(Source::Codex, "thread-a"),
         None,
