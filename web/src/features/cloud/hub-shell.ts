@@ -122,9 +122,11 @@ export const IDLE_MS = 5 * 60_000;
 const RELEASE_RECHECK_MS = 15_000;
 
 /** A pipe that says when it is done, whichever end ends it. */
-class CountedPipe implements Pipe {
+export class CountedPipe implements Pipe {
   onmessage: ((message: PipeMessage) => void) | null = null;
   onclose: ((code: number) => void) | null = null;
+  declare drain?: () => Promise<void>;
+  declare ack?: (bytes: number) => void;
 
   constructor(
     private readonly inner: Pipe,
@@ -135,6 +137,9 @@ class CountedPipe implements Pipe {
       this.done();
       this.onclose?.(code);
     };
+    const { drain, ack } = inner;
+    if (drain) this.drain = () => drain.call(inner);
+    if (ack) this.ack = (bytes) => ack.call(inner, bytes);
   }
 
   send(message: PipeMessage): void {
