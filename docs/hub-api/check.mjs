@@ -67,6 +67,7 @@ const SPEAKS = [
   ["web/src/features/cloud/turnstile.tsx", [["/turnstile", "client"]]],
   ["web/src/features/cloud/", [["/v1/client", "client"]]],
   ["crates/droppen-agent/src/relays.rs", [["/v1/agent", "client"], ["/v1/connect", "client"]]],
+  ["crates/droppen-agent/src/relays/tests.rs", [["/v1/agent", "client"], ["/v1/connect", "client"]]],
   ["crates/droppen-agent/src/", [["/v1/agent", "client"]]],
   ["crates/droppen-cloud/src/gateway.rs", [["/api/agg/ws", "server"]]],
   ["crates/droppen-aggregator/src/live.rs", [["/api/agg/ws", "server"]]],
