@@ -156,6 +156,7 @@ test("a session's detail is the copy's last page, read-only, and its history pag
   assert.equal(detail.body.sig, "offline:7");
   assert.deepEqual([detail.body.startIndex, detail.body.endIndex, detail.body.totalItems, detail.body.items.length], [50, 250, 250, 200]);
   assert.equal(detail.body.hasMoreBefore, true);
+  assert.equal(detail.body.startFp, null, "offline detail omits empty-string startFp");
   assert.equal(detail.body.summary.id, "a");
   assert.deepEqual(source.touched, [], "a REST read is not an open");
   const same = await get(source, "/api/sessions/claude/a?after=250&sig=offline%3A7");
@@ -169,6 +170,7 @@ test("a session's detail is the copy's last page, read-only, and its history pag
   // History: the window cut from this copy proves itself with its resume marker.
   const page = await get(source, "/api/sessions/claude/a/history?before=50&fp=pre247&since=250");
   assert.equal(page.status, 200);
+  assert.equal(page.body.startFp, null, "offline history returns null startFp rather than empty string");
   assert.deepEqual([page.body.startIndex, page.body.endIndex, page.body.items.length, page.body.hasMoreBefore, page.body.sig], [0, 50, 50, false, "offline:7"]);
   assert.equal(page.body.items[0].text, "item 0");
   assert.equal((await get(source, "/api/sessions/claude/a/history?before=50&fp=other&since=250")).status, 409, "another window: transcript_changed");

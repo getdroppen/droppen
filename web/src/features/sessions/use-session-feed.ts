@@ -42,10 +42,10 @@ interface SessionFeedResult {
    * `null` once there is a window. Said under the spinner (`SessionOpening`).
    */
   opening: FeedOpening | null;
-  /** One page before the window, or with `from` everything back to that index ([`SessionFeed.loadEarlier`]). `null` when already loading or resyncing. */
-  loadEarlier: (from?: number) => Promise<void> | null;
-  /** One page after a tail-trimmed window ([`SessionFeed.loadLater`]). `null` when already loading or resyncing. */
-  loadLater: () => Promise<void> | null;
+  /** One page before the window, or with `from` everything back to that index ([`SessionFeed.loadEarlier`]). `null` when already loading, resyncing, or blocked on `historyError` for automatic triggers. */
+  loadEarlier: (from?: number, opts?: { auto?: boolean }) => Promise<void> | null;
+  /** One page after a tail-trimmed window ([`SessionFeed.loadLater`]). `null` when already loading, resyncing, or blocked on `laterHistoryError` for automatic triggers. */
+  loadLater: (opts?: { auto?: boolean }) => Promise<void> | null;
   /** Replace the window around an out-of-window item index ([`SessionFeed.jumpToWindow`]). */
   jumpToWindow: (target: number) => Promise<void> | null;
   /** Jump directly back to the newest live tail when `hasMoreAfter` is true. */
@@ -188,18 +188,23 @@ export function useSessionFeed(
     feed.getView,
   );
   const loadEarlier = useCallback(
-    (from?: number): Promise<void> | null => {
+    (from?: number, opts?: { auto?: boolean }): Promise<void> | null => {
       const view = feed.getView();
       if (view.isLoadingEarlier || view.isLoadingLater || view.isResyncing) return null;
+      if (opts?.auto && view.historyError !== null) return null;
       return feed.loadEarlier(from);
     },
     [feed],
   );
-  const loadLater = useCallback((): Promise<void> | null => {
-    const view = feed.getView();
-    if (view.isLoadingEarlier || view.isLoadingLater || view.isResyncing) return null;
-    return feed.loadLater();
-  }, [feed]);
+  const loadLater = useCallback(
+    (opts?: { auto?: boolean }): Promise<void> | null => {
+      const view = feed.getView();
+      if (view.isLoadingEarlier || view.isLoadingLater || view.isResyncing) return null;
+      if (opts?.auto && view.laterHistoryError !== null) return null;
+      return feed.loadLater();
+    },
+    [feed],
+  );
   const jumpToWindow = useCallback(
     (target: number): Promise<void> | null => {
       const view = feed.getView();

@@ -828,10 +828,11 @@ export function SessionDetailInner({
     //
     // `from` is the item a jump is after: everything back to it comes in one
     // request rather than a page at a time (`historyQueryFor`).
-    (keepPinned = false, from?: number): Promise<void> | null => {
+    (keepPinned = false, from?: number, auto = false): Promise<void> | null => {
       const el = scrollRef.current;
       if (!el || !data?.hasMoreBefore || isLoadingEarlier || isLoadingLater || isResyncing || isHistoryBusy()) return null;
-      const request = loadEarlier(from);
+      if (auto && historyError) return null;
+      const request = loadEarlier(from, { auto });
       if (!request) return null;
       if (!keepPinned) publishPin(false, boxOf(el));
       appendAnchor.current = null;
@@ -841,23 +842,27 @@ export function SessionDetailInner({
       });
       return request;
     },
-    [data?.hasMoreBefore, data?.startIndex, data?.endIndex, isLoadingEarlier, isLoadingLater, isResyncing, isHistoryBusy, loadEarlier, publishPin],
+    [data?.hasMoreBefore, data?.startIndex, data?.endIndex, isLoadingEarlier, isLoadingLater, isResyncing, historyError, isHistoryBusy, loadEarlier, publishPin],
   );
 
-  const beginLoadLater = useCallback((): Promise<void> | null => {
-    const el = scrollRef.current;
-    if (!el || !data || !windowHasMoreAfter || isLoadingLater || isLoadingEarlier || isResyncing || isHistoryBusy()) {
-      return null;
-    }
-    const request = loadLater();
-    if (!request) return null;
-    prependAnchor.current = null;
-    appendAnchor.current = captureViewportAnchor(el, rowsRef.current, "bottom", {
-      startIndex: data.startIndex,
-      endIndex: data.endIndex,
-    });
-    return request;
-  }, [data, windowHasMoreAfter, isLoadingLater, isLoadingEarlier, isResyncing, isHistoryBusy, loadLater]);
+  const beginLoadLater = useCallback(
+    (auto = false): Promise<void> | null => {
+      const el = scrollRef.current;
+      if (!el || !data || !windowHasMoreAfter || isLoadingLater || isLoadingEarlier || isResyncing || isHistoryBusy()) {
+        return null;
+      }
+      if (auto && laterHistoryError) return null;
+      const request = loadLater({ auto });
+      if (!request) return null;
+      prependAnchor.current = null;
+      appendAnchor.current = captureViewportAnchor(el, rowsRef.current, "bottom", {
+        startIndex: data.startIndex,
+        endIndex: data.endIndex,
+      });
+      return request;
+    },
+    [data, windowHasMoreAfter, isLoadingLater, isLoadingEarlier, isResyncing, laterHistoryError, isHistoryBusy, loadLater],
+  );
 
   const beginJumpToWindow = useCallback(
     (target: number): Promise<void> | null => {
@@ -1154,7 +1159,7 @@ export function SessionDetailInner({
         })
       ) {
         autoLoadedFrom.current = windowStart;
-        beginLoadEarlier(true);
+        beginLoadEarlier(true, undefined, true);
       }
     };
     topUpIfShortRef.current = topUpIfShort;
@@ -1627,10 +1632,10 @@ export function SessionDetailInner({
           // through the same coordinates — the jump button animating down from
           // the top of a short window, a stick that landed under 120px — is
           // going the other way, and used to load a page and unpin for it.
-          if (!pinned && !search.jumping && el.scrollTop < 120 && (!cachedLatchRef.current.awaitingLive || !openedForLatestRef.current)) {
-            beginLoadEarlier();
+          if (!pinned && !search.jumping && !historyError && el.scrollTop < 120 && (!cachedLatchRef.current.awaitingLive || !openedForLatestRef.current)) {
+            beginLoadEarlier(false, undefined, true);
           }
-          if (!pinned && !search.jumping && windowHasMoreAfterRef.current && bottomGap(box) < 160) beginLoadLater();
+          if (!pinned && !search.jumping && !laterHistoryError && windowHasMoreAfterRef.current && bottomGap(box) < 160) beginLoadLater(true);
           // Scrolling up to the first unread message by hand retires its button.
           firstUnread.check();
         }}

@@ -172,7 +172,7 @@ function windowFields(copy: FeedCopy, size: number) {
     hasMoreBefore: page.startIndex > copy.startIndex,
     omittedItems: page.startIndex,
     prefixFp: copy.prefixFp ?? "",
-    startFp: "",
+    startFp: null,
   };
 }
 
@@ -279,7 +279,7 @@ export async function offlineFetch(source: OfflineSource | null, opts: OfflineOp
       // Before where the copy starts: nothing here to serve.
       if (page.startIndex === page.endIndex && before > 0) return json(404, { error: "not in the offline copy" });
       // Nothing before where the copy starts (the agent's cap, or the plan's retention window).
-      return json(200, { sig, startFp: "", ...page, totalItems: state.endIndex, hasMoreBefore: page.startIndex > state.startIndex });
+      return json(200, { sig, startFp: null, ...page, totalItems: state.endIndex, hasMoreBefore: page.startIndex > state.startIndex });
     }
     const reason = copy ? opts.messages.readOnly : opts.messages.noCopy;
     const after = q.get("after");

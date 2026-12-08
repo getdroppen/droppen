@@ -913,3 +913,225 @@ test("409 during a pending delta-gap resync upgrades to a full reset request", a
     { type: "resync" },
   ]);
 });
+
+test("empty history page retries once automatically and sets historyError if still empty", async (t) => {
+  const session = longSession(500);
+  let calls = 0;
+  const { sockets, feed } = await opened(t, {
+    fetchHistory: async (_source, _id, query) => {
+      calls += 1;
+      return {
+        status: 200,
+        page: {
+          sig: "v1",
+          items: [],
+          startIndex: query.before,
+          endIndex: query.before,
+          totalItems: 500,
+          hasMoreBefore: true,
+          startFp: `start@${query.before}`,
+        },
+      };
+    },
+  });
+  sockets[0]!.open();
+  sockets[0]!.frame(session.frame);
+
+  await feed.loadEarlier();
+  assert.equal(calls, 2, "auto-retries at most once on empty page");
+  assert.equal(feed.getView().isLoadingEarlier, false);
+  assert.equal(feed.getView().historyError, "empty history response");
+  assert.equal(feed.getView().data?.startIndex, 300);
+});
+
+test("mismatched non-adjacent history page retries once automatically and sets historyError if still mismatched", async (t) => {
+  const session = longSession(500);
+  let calls = 0;
+  const { sockets, feed } = await opened(t, {
+    fetchHistory: async () => {
+      calls += 1;
+      return {
+        status: 200,
+        page: {
+          sig: "v1",
+          items: [transcriptItem({ text: "wrong-range" })],
+          startIndex: 10,
+          endIndex: 11,
+          totalItems: 500,
+          hasMoreBefore: true,
+          startFp: "start@10",
+        },
+      };
+    },
+  });
+  sockets[0]!.open();
+  sockets[0]!.frame(session.frame);
+
+  await feed.loadEarlier();
+  assert.equal(calls, 2, "auto-retries at most once on non-adjacent page");
+  assert.equal(feed.getView().isLoadingEarlier, false);
+  assert.equal(feed.getView().historyError, "history page did not match the current window");
+  assert.equal(feed.getView().data?.startIndex, 300);
+});
+
+test("cursor drift during in-flight history load retries once: recovers when next attempt aligns, errors if still drifting", async (t) => {
+  // Case 1: drift once -> automatic retry succeeds against the new window cursor.
+  const session1 = longSession(600);
+  let calls1 = 0;
+  const { sockets: s1, feed: f1 } = await opened(t, {
+    fetchHistory: async (_source, _id, query) => {
+      calls1 += 1;
+      if (calls1 === 1) {
+        // Window resets to startIndex=350 while the first fetch (before=400) is in flight.
+        s1[0]!.frame({
+          ...session1.frame,
+          type: "reset",
+          sig: "v2",
+          items: Array.from({ length: 250 }, (_, i) => transcriptItem({ text: `reset-${350 + i}` })),
+          startIndex: 350,
+          endIndex: 600,
+          totalItems: 600,
+          hasMoreBefore: true,
+          startFp: "start@350",
+        });
+      }
+      const startIndex = Math.max(0, query.before - 100);
+      return {
+        status: 200,
+        page: {
+          sig: calls1 === 1 ? "v1" : "v2",
+          items: Array.from({ length: query.before - startIndex }, (_, i) =>
+            transcriptItem({ text: `page-${startIndex + i}` }),
+          ),
+          startIndex,
+          endIndex: query.before,
+          totalItems: 600,
+          hasMoreBefore: startIndex > 0,
+          startFp: `start@${startIndex}`,
+        },
+      };
+    },
+  });
+  s1[0]!.open();
+  s1[0]!.frame(session1.frame);
+
+  await f1.loadEarlier();
+  assert.equal(calls1, 2, "retried once with the updated cursor");
+  assert.equal(f1.getView().historyError, null);
+  assert.equal(f1.getView().data?.startIndex, 250);
+
+  // Case 2: persistent cursor drift across both attempts -> stops and surfaces historyError.
+  const session2 = longSession(600);
+  let calls2 = 0;
+  const { sockets: s2, feed: f2 } = await opened(t, {
+    fetchHistory: async (_source, _id, query) => {
+      calls2 += 1;
+      const nextStart = query.before - 10;
+      s2[0]!.frame({
+        ...session2.frame,
+        type: "reset",
+        sig: `v${calls2 + 1}`,
+        items: Array.from({ length: 600 - nextStart }, (_, i) => transcriptItem({ text: `drift-${nextStart + i}` })),
+        startIndex: nextStart,
+        endIndex: 600,
+        totalItems: 600,
+        hasMoreBefore: true,
+        startFp: `start@${nextStart}`,
+      });
+      const startIndex = Math.max(0, query.before - 100);
+      return {
+        status: 200,
+        page: {
+          sig: `v${calls2}`,
+          items: Array.from({ length: query.before - startIndex }, (_, i) =>
+            transcriptItem({ text: `stale-${startIndex + i}` }),
+          ),
+          startIndex,
+          endIndex: query.before,
+          totalItems: 600,
+          hasMoreBefore: startIndex > 0,
+          startFp: `start@${startIndex}`,
+        },
+      };
+    },
+  });
+  s2[0]!.open();
+  s2[0]!.frame(session2.frame);
+
+  await f2.loadEarlier();
+  assert.equal(calls2, 2, "stops after at most 1 automatic retry");
+  assert.equal(f2.getView().isLoadingEarlier, false);
+  assert.equal(f2.getView().historyError, "session changed while loading history");
+});
+
+test("offline copy history with null startFp tolerates concurrent offline:<seq> sig advance without false mismatch", async (t) => {
+  let calls = 0;
+  const { sockets, feed } = await opened(t, {
+    fetchHistory: async (_source, _id, query) => {
+      calls += 1;
+      assert.ok(query.fp, "offline history request carries prefixFp proof");
+      if (calls === 1) {
+        // Server seq advanced from offline:7 to offline:8 while prefix stayed intact.
+        return {
+          status: 200,
+          page: {
+            sig: "offline:8",
+            items: Array.from({ length: 50 }, (_, i) => transcriptItem({ text: `off-${100 + i}` })),
+            startIndex: 100,
+            endIndex: 150,
+            totalItems: 250,
+            hasMoreBefore: true,
+            startFp: null,
+          },
+        };
+      }
+      // On the second load, a live offline delta bumps prev.sig while fetchHistory returns the older seq.
+      sockets[0]!.frame({
+        type: "delta",
+        sig: "offline:9",
+        fromIndex: 250,
+        items: [transcriptItem({ text: "off-tail-250" })],
+        endIndex: 251,
+        totalItems: 251,
+        prefixFp: "pre248",
+      });
+      return {
+        status: 200,
+        page: {
+          sig: "offline:8",
+          items: Array.from({ length: 100 }, (_, i) => transcriptItem({ text: `off-${i}` })),
+          startIndex: 0,
+          endIndex: 100,
+          totalItems: 250,
+          hasMoreBefore: false,
+          startFp: null,
+        },
+      };
+    },
+  });
+  sockets[0]!.open();
+  sockets[0]!.frame({
+    type: "snapshot",
+    sig: "offline:7",
+    summary: { id: "off-1", source: "claude", title: "Offline session", status: "idle" },
+    items: Array.from({ length: 100 }, (_, i) => transcriptItem({ text: `off-${150 + i}` })),
+    startIndex: 150,
+    endIndex: 250,
+    totalItems: 250,
+    hasMoreBefore: true,
+    prefixFp: "pre247",
+    startFp: null,
+  });
+
+  await feed.loadEarlier();
+  assert.equal(calls, 1);
+  assert.equal(feed.getView().historyError, null);
+  assert.equal(feed.getView().data?.startIndex, 100);
+  assert.equal(feed.getView().data?.startFp, null);
+
+  await feed.loadEarlier();
+  assert.equal(calls, 2);
+  assert.equal(feed.getView().historyError, null);
+  assert.equal(feed.getView().data?.startIndex, 0);
+  assert.equal(feed.getView().data?.endIndex, 251);
+});
