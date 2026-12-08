@@ -26,7 +26,10 @@ fn a_merge_replaces_the_windows_it_names_and_keeps_the_rest_with_their_own_insta
     );
     // A session event names two of the three.
     reading.merge(
-        vec![QuotaWindow::new("5h".into(), 300, 19.0, None), QuotaWindow::new("weekly".into(), 10080, 46.0, None)],
+        vec![
+            QuotaWindow::new("5h".into(), 300, 19.0, None),
+            QuotaWindow::new("weekly".into(), 10080, 46.0, None),
+        ],
         t0 + 20 * MINUTE,
         QuotaReadingSource::Session,
     );
@@ -46,7 +49,11 @@ fn a_merge_replaces_the_windows_it_names_and_keeps_the_rest_with_their_own_insta
     assert_eq!(newest.source, QuotaReadingSource::Session);
 
     // A reading older than what is held cannot wind a window back.
-    reading.merge(vec![QuotaWindow::new("5h".into(), 300, 99.0, None)], t0 + MINUTE, QuotaReadingSource::Probe);
+    reading.merge(
+        vec![QuotaWindow::new("5h".into(), 300, 99.0, None)],
+        t0 + MINUTE,
+        QuotaReadingSource::Probe,
+    );
     assert_eq!(by_label(&reading, "5h").used_percent, 19.0);
 
     // Stamped on the way out.
@@ -168,7 +175,11 @@ fn the_fallback_probes_only_a_stale_login_with_no_recent_failure() {
     assert_eq!(dead.probe_error, None);
     assert_eq!(dead.probe_error_at_ms, None);
     assert!(!dead.probe_rate_limited);
-    assert_eq!(dead.fallback(t0 + 50 * MINUTE, after), Fallback::Due, "clearing the error re-enables probing immediately");
+    assert_eq!(
+        dead.fallback(t0 + 50 * MINUTE, after),
+        Fallback::Due,
+        "clearing the error re-enables probing immediately"
+    );
 
     // A 429 keeps its own backoff.
     let mut limited = reading.clone();
@@ -186,7 +197,11 @@ fn the_fallback_probes_only_a_stale_login_with_no_recent_failure() {
 
     // A fresh session reading beats a stale failure: nothing to probe for.
     let mut revived = limited.clone();
-    revived.merge(vec![QuotaWindow::new("5h".into(), 300, 30.0, None)], t0 + 60 * MINUTE, QuotaReadingSource::Session);
+    revived.merge(
+        vec![QuotaWindow::new("5h".into(), 300, 30.0, None)],
+        t0 + 60 * MINUTE,
+        QuotaReadingSource::Session,
+    );
     assert_eq!(revived.fallback(t0 + 61 * MINUTE, after), Fallback::Fresh);
 }
 
@@ -269,7 +284,11 @@ fn concurrent_writers_serialize_on_the_file_lock() {
             let path = path.clone();
             std::thread::spawn(move || {
                 update(&path, |r| {
-                    r.merge(vec![QuotaWindow::new(format!("w{n}"), 60, n as f64, None)], 1, QuotaReadingSource::Session)
+                    r.merge(
+                        vec![QuotaWindow::new(format!("w{n}"), 60, n as f64, None)],
+                        1,
+                        QuotaReadingSource::Session,
+                    )
                 })
                 .expect("written");
             })
@@ -375,14 +394,17 @@ fn a_full_probe_snapshot_replaces_stored_windows_keeping_mid_probe_session_windo
     // an updated `weekly` (at `probe_started`), flushed before the probe
     // completes at `probe_started + 5 s`.
     reading.merge(
-        vec![
-            QuotaWindow::new("weekly".into(), 10080, 45.0, Some(iso_ms(t0 + 7 * 24 * 60 * MINUTE))),
-        ],
+        vec![QuotaWindow::new("weekly".into(), 10080, 45.0, Some(iso_ms(t0 + 7 * 24 * 60 * MINUTE)))],
         probe_started,
         QuotaReadingSource::Session,
     );
     reading.merge(
-        vec![QuotaWindow::new("weekly (Opus)".into(), 10080, 97.0, Some(iso_ms(t0 + 7 * 24 * 60 * MINUTE)))],
+        vec![QuotaWindow::new(
+            "weekly (Opus)".into(),
+            10080,
+            97.0,
+            Some(iso_ms(t0 + 7 * 24 * 60 * MINUTE)),
+        )],
         probe_started + 2_000,
         QuotaReadingSource::Session,
     );

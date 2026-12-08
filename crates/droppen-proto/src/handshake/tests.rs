@@ -130,7 +130,9 @@ fn the_largest_renewal_pauses_fit_every_transport() {
 
     // Past a u16 length: refused, never cut.
     let mut huge = largest.clone();
-    let Action::RenewalPause { removals, .. } = &mut huge.draft.action else { unreachable!() };
+    let Action::RenewalPause { removals, .. } = &mut huge.draft.action else {
+        unreachable!()
+    };
     removals[0].1 = (0..1100).map(|i| format!("{i:064}")).collect();
     assert!(huge.encode().len() > usize::from(u16::MAX));
     let hello = HelloBody {
@@ -138,13 +140,28 @@ fn the_largest_renewal_pauses_fit_every_transport() {
         ..hello
     };
     assert!(hello.encode().is_err());
-    assert!(ReplyBody { entries: vec![huge.clone()], ..reply }.encode().is_err());
-    assert!(Frame::Chain { ch: 0, entries: vec![huge.encode()] }.encode().is_err());
+    assert!(ReplyBody {
+        entries: vec![huge.clone()],
+        ..reply
+    }
+    .encode()
+    .is_err());
+    assert!(Frame::Chain {
+        ch: 0,
+        entries: vec![huge.encode()]
+    }
+    .encode()
+    .is_err());
     // No count is clamped: one past u16::MAX does not encode at all.
     let mut wide = largest.draft.clone();
-    let Action::RenewalPause { removals, .. } = &mut wide.action else { unreachable!() };
+    let Action::RenewalPause { removals, .. } = &mut wide.action else {
+        unreachable!()
+    };
     *removals = vec![("m-1".into(), vec!["d".into()]); 0x10000];
-    assert!(std::panic::catch_unwind(|| wide.encode()).is_err(), "a count past u16::MAX is refused, never cut");
+    assert!(
+        std::panic::catch_unwind(|| wide.encode()).is_err(),
+        "a count past u16::MAX is refused, never cut"
+    );
 }
 
 #[test]
@@ -259,8 +276,7 @@ fn a_lagging_agent_catches_up_from_the_device_or_asks_for_more() {
     let mut agent_view = ChainState::verify(&entries[..2], None, &mut h()).unwrap();
     let mut agent = Agent::new(vouch(&long, &f, 1_900), 8);
     let (initiator, hello) = start(&long, &f.devices[0].1, "dev-0", "m-1", 2_000, b"").unwrap();
-    let Accepted::NeedEntries { reply, from, applied } = accept(agent.side(&mut agent_view, &f.machine.1), "dev-0", &hello, 2_000).unwrap()
-    else {
+    let Accepted::NeedEntries { reply, from, applied } = accept(agent.side(&mut agent_view, &f.machine.1), "dev-0", &hello, 2_000).unwrap() else {
         panic!("needs entries")
     };
     assert_eq!((from, applied), (2, 0));
@@ -470,8 +486,7 @@ fn a_removed_or_pending_devices_conflicting_view_is_a_refusal_not_a_fork_alarm()
 fn relay_and_binding(f: &crate::chain::tests::Fixture, view: &ChainState, agent: &mut Agent) -> (Transport, Transport, DirectBinding) {
     let mut agent_view = view.clone();
     let (initiator, hello) = start(view, &f.devices[0].1, "dev-0", "m-1", 1_000, b"web/1 paths/1").unwrap();
-    let Accepted::Open { reply, transport, hello, .. } = accept(agent.side(&mut agent_view, &f.machine.1), "dev-0", &hello, 1_000).unwrap()
-    else {
+    let Accepted::Open { reply, transport, hello, .. } = accept(agent.side(&mut agent_view, &f.machine.1), "dev-0", &hello, 1_000).unwrap() else {
         panic!("accepted")
     };
     assert!(crate::path::client_wants_paths(&hello.client));
@@ -624,8 +639,7 @@ fn a_removed_or_stale_device_gets_no_direct_path() {
         let mut agent = Agent::new(attestations, 8);
         let (initiator, hello) = start_direct(&view, &f.devices[0].1, &bind0, now, b"").unwrap();
         let mut agent_view = view.clone();
-        let Accepted::Stale { reply, .. } = accept_direct(agent.side(&mut agent_view, &f.machine.1), "dev-0", &bind0, &hello, now).unwrap()
-        else {
+        let Accepted::Stale { reply, .. } = accept_direct(agent.side(&mut agent_view, &f.machine.1), "dev-0", &bind0, &hello, now).unwrap() else {
             panic!("stale")
         };
         assert!(matches!(

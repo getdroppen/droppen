@@ -682,19 +682,14 @@ fn weekly_only_accounts_participate_in_ranking_and_rotate_ahead() {
         plan_ahead(&pool, "from", None, AHEAD, AheadGuards::default(), NOW),
         AheadPlan::Switch("weekly-roomy".into(), near)
     );
-    assert_eq!(
-        default_for_new_session("from", &pool, None, Some(AHEAD), NOW),
-        "weekly-roomy"
-    );
+    assert_eq!(default_for_new_session("from", &pool, None, Some(AHEAD), NOW), "weekly-roomy");
 }
 
 /// A pool with both `5h` and `weekly` windows continues to rank by the
 /// tighter of its two windows and rotate ahead normally.
 #[test]
 fn five_hour_and_weekly_pool_ranks_and_rotates_ahead() {
-    let both = |id: &str, five: f64, weekly: f64| {
-        account(id, vec![timed("5h", five, 2, 120), timed("weekly", weekly, 2, 3000)])
-    };
+    let both = |id: &str, five: f64, weekly: f64| account(id, vec![timed("5h", five, 2, 120), timed("weekly", weekly, 2, 3000)]);
     let pool = vec![
         both("both-from", 96.0, 40.0),
         both("both-tight-5h", 80.0, 10.0),
@@ -718,17 +713,15 @@ fn five_hour_and_weekly_pool_ranks_and_rotates_ahead() {
 /// without hard-coding plan names.
 #[test]
 fn mixed_pool_ranks_and_rotates_ahead_between_five_hour_and_weekly_only_accounts() {
-    let both = |id: &str, five: f64, weekly: f64| {
-        account(id, vec![timed("5h", five, 2, 120), timed("weekly", weekly, 2, 3000)])
-    };
+    let both = |id: &str, five: f64, weekly: f64| account(id, vec![timed("5h", five, 2, 120), timed("weekly", weekly, 2, 3000)]);
     let weekly_only = |id: &str, weekly: f64| account(id, vec![timed("weekly", weekly, 2, 3000)]);
 
     // Account with 5h+weekly near its 5h limit rotates ahead onto the roomiest weekly-only candidate (80% left).
     let pool = vec![
         both("both-near", 96.0, 30.0),
-        both("both-mid", 35.0, 20.0),       // 65% left
-        weekly_only("weekly-roomy", 20.0),  // 80% left
-        weekly_only("weekly-tight", 55.0),  // 45% left
+        both("both-mid", 35.0, 20.0),      // 65% left
+        weekly_only("weekly-roomy", 20.0), // 80% left
+        weekly_only("weekly-tight", 55.0), // 45% left
         account("idle", Vec::new()),
     ];
     assert_eq!(
@@ -743,13 +736,10 @@ fn mixed_pool_ranks_and_rotates_ahead_between_five_hour_and_weekly_only_accounts
     // Weekly-only account near its weekly limit rotates ahead onto the roomiest 5h+weekly candidate (85% left).
     let reverse = vec![
         weekly_only("weekly-near", 96.0),
-        both("both-roomy", 15.0, 10.0),     // 85% left
-        weekly_only("weekly-mid", 40.0),    // 60% left
+        both("both-roomy", 15.0, 10.0),  // 85% left
+        weekly_only("weekly-mid", 40.0), // 60% left
     ];
-    assert_eq!(
-        candidates(&reverse, "weekly-near", None, NOW),
-        vec!["both-roomy", "weekly-mid"]
-    );
+    assert_eq!(candidates(&reverse, "weekly-near", None, NOW), vec!["both-roomy", "weekly-mid"]);
     assert!(matches!(
         plan_ahead(&reverse, "weekly-near", None, AHEAD, AheadGuards::default(), NOW),
         AheadPlan::Switch(ref to, ref near) if to == "both-roomy" && near.label == "weekly"

@@ -120,9 +120,7 @@ fn signals_round_trip_and_bounds_hold() {
 }
 
 fn sdp_with(fp_line: &str) -> String {
-    format!(
-        "v=0\r\no=- 1 2 IN IP4 0.0.0.0\r\ns=-\r\nt=0 0\r\nm=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\n{fp_line}\r\na=setup:actpass\r\n"
-    )
+    format!("v=0\r\no=- 1 2 IN IP4 0.0.0.0\r\ns=-\r\nt=0 0\r\nm=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\n{fp_line}\r\na=setup:actpass\r\n")
 }
 
 #[test]
