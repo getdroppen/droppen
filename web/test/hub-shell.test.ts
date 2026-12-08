@@ -10,7 +10,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { QueryClient } from "@tanstack/react-query";
-import { addressOn, endHubShell, HubShell, mainMachine, selectedMachine, switchPath } from "../src/features/cloud/hub-shell.js";
+import { addressOn, CountedPipe, endHubShell, HubShell, mainMachine, selectedMachine, switchPath } from "../src/features/cloud/hub-shell.js";
+import type { Pipe, PipeMessage } from "../src/lib/transport/tunnel.js";
 import { type AccountMain, HubApiError } from "../src/lib/hub/api.js";
 import { connLog } from "../src/lib/connection-log.js";
 import { MuxError } from "../src/lib/e2e/mux.js";
@@ -20,7 +21,25 @@ import { mq } from "../src/lib/machines/query.js";
 import { hubShell, setHubShell } from "../src/features/machines/shells.js";
 import { renewalRunner, setRenewalRunner } from "../src/lib/hub/renewal.js";
 import { homeMachine, homeMachineStore, isOpen, openMachines, perMachine, runtimeFor, shellKind, transportFor } from "../src/lib/machines/registry.js";
-import { FMT_INDEX_V1, hex, indexStream, MemoryKeyStore, streamId } from "../src/lib/e2e/index.js";
+import {
+  bridgeMessage,
+  ChannelDriver,
+  type ChannelStream,
+  DEFAULT_REKEY,
+  encodeResponseHead,
+  FMT_INDEX_V1,
+  type Frame,
+  generateDeviceKeys,
+  hex,
+  INITIAL_WINDOW,
+  indexStream,
+  Initiator,
+  MemoryKeyStore,
+  type NoiseKeyPair,
+  Responder,
+  streamId,
+  utf8,
+} from "../src/lib/e2e/index.js";
 import zhCN from "../src/i18n/lang-zh-CN.js";
 import i18next from "i18next";
 import { FakeKv, FakeStreamLink, flush, type Machine, makeMachine, StreamWriter, until } from "./stream-fixtures.js";
@@ -1276,4 +1295,249 @@ test("a session with no copy here says the device is offline only when the hub s
   assert.equal(await reason(), "这台设备上还没有这个会话的副本");
   link.presence.set("m-1", { state: "offline" });
   assert.equal(await reason(), "设备离线，这台设备上还没有这个会话的副本");
+});
+
+async function noiseKeyPair(): Promise<NoiseKeyPair> {
+  const keys = await generateDeviceKeys();
+  return { privateKey: keys.dh.privateKey, publicKey: keys.dhPublic };
+}
+
+/** A real device/agent ChannelDriver pair connected over an async loopback link. */
+async function wireDrivers() {
+  const binding = { account: "a-1", device: "d-1", machine: "m-a" };
+  const device = await noiseKeyPair();
+  const agent = await noiseKeyPair();
+  const i = await Initiator.create(device, agent.publicKey, binding);
+  const r = await Responder.create(agent, binding);
+  await r.readHello(await i.writeHello(1, utf8("")));
+  const { message, transport: rt } = await r.writeReply(utf8(""), DEFAULT_REKEY, 1);
+  const { transport: it } = await i.readReply(message, DEFAULT_REKEY, 1);
+  let agentDriver: ChannelDriver;
+  let deviceDriver: ChannelDriver;
+  const forward = (to: () => ChannelDriver) => (frame: Frame) => {
+    setTimeout(() => {
+      const target = to();
+      if (!target.isClosed) target.receive(frame);
+    }, 0);
+  };
+  deviceDriver = new ChannelDriver(7, it, "initiator", forward(() => agentDriver));
+  agentDriver = new ChannelDriver(7, rt, "responder", forward(() => deviceDriver));
+  return { deviceDriver, agentDriver };
+}
+
+test("HubMachine live transport forwards flow-control ack for responses larger than 2x INITIAL_WINDOW", async (t) => {
+  const { link, shell } = world([{ id: "m-a" }]);
+  link.set("m-a", "online");
+  shell.start();
+  t.after(() => shell.stop());
+
+  const { deviceDriver, agentDriver } = await wireDrivers();
+  t.after(() => {
+    deviceDriver.close();
+    agentDriver.close();
+  });
+
+  const machine = shell.machine("m-a")!;
+  const channel = machine.channel;
+  channel.ensure = () => {
+    (channel as unknown as { setStatus(s: MachineStatus): void }).setStatus("open");
+    return Promise.resolve(deviceDriver);
+  };
+
+  // Synthetic 600 KiB JSON payload (> 2 * INITIAL_WINDOW = 512 KiB).
+  const targetSize = 600 * 1024;
+  assert.ok(targetSize > 2 * INITIAL_WINDOW);
+  const syntheticPayload = JSON.stringify({
+    items: Array.from({ length: 300 }, (_, idx) => ({
+      index: idx,
+      body: `synthetic-entry-${idx}-${"x".repeat(2048)}`,
+    })),
+  });
+  const encodedBody = utf8(syntheticPayload);
+  assert.ok(encodedBody.byteLength > targetSize, `payload should exceed 600 KiB (got ${encodedBody.byteLength})`);
+
+  agentDriver.onincoming = (stream: ChannelStream) => {
+    stream.send(
+      bridgeMessage(
+        "head",
+        encodeResponseHead({
+          status: 200,
+          headers: [["content-type", "application/json"]],
+        }),
+      ),
+    );
+    const chunkSize = 32 * 1024;
+    for (let offset = 0; offset < encodedBody.byteLength; offset += chunkSize) {
+      stream.send(bridgeMessage("binary", encodedBody.subarray(offset, Math.min(offset + chunkSize, encodedBody.byteLength))));
+    }
+    stream.close(0);
+  };
+
+  shell.select("m-a");
+  await until(() => machine.transport.current === "live");
+
+  const res = await machine.transport.fetch(
+    new Request("http://machine.test/api/sessions/claude/s-1/history?before=300", {
+      signal: AbortSignal.timeout(2_000),
+    }),
+  );
+  assert.equal(res.status, 200);
+  const text = await res.text();
+  assert.equal(text.length, syntheticPayload.length);
+  assert.equal(text, syntheticPayload);
+
+  const openPipes = (machine as unknown as { pipes: Set<unknown> }).pipes;
+  assert.equal(openPipes.size, 0, "pipe count returns to zero after response completes");
+});
+
+test("HubMachine live transport forwards upload drain backpressure for large request bodies", async (t) => {
+  const { link, shell } = world([{ id: "m-a" }]);
+  link.set("m-a", "online");
+  shell.start();
+  t.after(() => shell.stop());
+
+  const { deviceDriver, agentDriver } = await wireDrivers();
+  t.after(() => {
+    deviceDriver.close();
+    agentDriver.close();
+  });
+
+  const machine = shell.machine("m-a")!;
+  const channel = machine.channel;
+  channel.ensure = () => {
+    (channel as unknown as { setStatus(s: MachineStatus): void }).setStatus("open");
+    return Promise.resolve(deviceDriver);
+  };
+
+  let incomingStream: ChannelStream | null = null;
+  const receivedChunks: Uint8Array[] = [];
+  agentDriver.onincoming = (stream: ChannelStream) => {
+    stream.manualCredit = true;
+    incomingStream = stream;
+    stream.ondata = (chunk) => {
+      receivedChunks.push(chunk);
+    };
+  };
+
+  shell.select("m-a");
+  await until(() => machine.transport.current === "live");
+
+  // 16 x 64 KiB = 1 MiB synthetic upload (> INITIAL_WINDOW + SEND_BUDGET).
+  const totalChunks = 16;
+  const chunkBytes = 64 * 1024;
+  let pulledChunks = 0;
+  const body = new ReadableStream<Uint8Array>({
+    pull(controller) {
+      if (pulledChunks >= totalChunks) {
+        controller.close();
+        return;
+      }
+      controller.enqueue(new Uint8Array(chunkBytes).fill(pulledChunks & 0xff));
+      pulledChunks += 1;
+    },
+  });
+
+  const pending = machine.transport.fetch(
+    new Request("http://machine.test/api/fs/upload?path=synthetic.bin", {
+      method: "POST",
+      body,
+      // Required by Undici/Node Request when passing a ReadableStream body.
+      ...({ duplex: "half" } as RequestInit),
+      signal: AbortSignal.timeout(3_000),
+    }),
+    { class: "blob" },
+  );
+
+  await until(() => incomingStream !== null && receivedChunks.length > 0);
+  await flush(40);
+  assert.ok(pulledChunks < totalChunks, `drain backpressure should pause upload before reading all chunks (pulled ${pulledChunks}/${totalChunks})`);
+
+  // Drain received chunks incrementally until the full 1 MiB + framing arrives.
+  const expectedMinBytes = totalChunks * chunkBytes;
+  let consumedBytes = 0;
+  while (consumedBytes < expectedMinBytes) {
+    const chunk = receivedChunks.shift();
+    if (chunk) {
+      consumedBytes += chunk.byteLength;
+      incomingStream!.consumed(chunk.byteLength);
+    } else {
+      await flush(5);
+    }
+  }
+  await until(() => pulledChunks === totalChunks);
+
+  incomingStream!.send(bridgeMessage("head", encodeResponseHead({ status: 200, headers: [["content-type", "application/json"]] })));
+  incomingStream!.send(bridgeMessage("binary", utf8('{"ok":true}')));
+  incomingStream!.close(0);
+
+  const res = await pending;
+  assert.equal(res.status, 200);
+  assert.deepEqual(await res.json(), { ok: true });
+  const openPipes = (machine as unknown as { pipes: Set<unknown> }).pipes;
+  assert.equal(openPipes.size, 0);
+});
+
+test("CountedPipe forwards optional ack and drain only when inner defines them, preserving close counting", async () => {
+  let plainDone = 0;
+  let plainClosed = 0;
+  const plainInner: Pipe = {
+    onmessage: null,
+    onclose: null,
+    send() {},
+    close() {
+      plainClosed += 1;
+    },
+  };
+  const plain = new CountedPipe(plainInner, () => {
+    plainDone += 1;
+  });
+  assert.equal(plain.ack, undefined);
+  assert.equal(plain.drain, undefined);
+  assert.equal("ack" in plain, false, "must not fabricate ack when inner omits it");
+  assert.equal("drain" in plain, false, "must not fabricate drain when inner omits it");
+  plain.close();
+  assert.equal(plainDone, 1);
+  assert.equal(plainClosed, 1);
+
+  let flowDone = 0;
+  const acked: number[] = [];
+  let drainCalls = 0;
+  let closeCode: number | null = null;
+  let lastMsg: PipeMessage | null = null;
+  class FlowPipe implements Pipe {
+    onmessage: ((message: PipeMessage) => void) | null = null;
+    onclose: ((code: number) => void) | null = null;
+    readonly tag = "inner";
+    send() {}
+    close() {}
+    ack(bytes: number): void {
+      assert.equal(this.tag, "inner");
+      acked.push(bytes);
+    }
+    async drain(): Promise<void> {
+      assert.equal(this.tag, "inner");
+      drainCalls += 1;
+    }
+  }
+  const flowInner = new FlowPipe();
+  const flow = new CountedPipe(flowInner, () => {
+    flowDone += 1;
+  });
+  flow.onmessage = (m) => {
+    lastMsg = m;
+  };
+  flow.onclose = (code) => {
+    closeCode = code;
+  };
+  assert.equal(typeof flow.ack, "function");
+  assert.equal(typeof flow.drain, "function");
+  flow.ack!(4096);
+  await flow.drain!();
+  assert.deepEqual(acked, [4096]);
+  assert.equal(drainCalls, 1);
+  flowInner.onmessage?.({ kind: "end" });
+  assert.deepEqual(lastMsg, { kind: "end" });
+  flowInner.onclose?.(0);
+  assert.equal(flowDone, 1);
+  assert.equal(closeCode, 0);
 });
