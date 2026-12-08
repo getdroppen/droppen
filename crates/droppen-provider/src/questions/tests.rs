@@ -50,8 +50,7 @@ fn an_answered_question_reads_as_the_same_bytes_every_time() {
         let again = serde_json::to_string(&serde_json::to_value(stored.wire()).expect("value")).expect("json");
         assert_eq!(again, first, "the same answers must serialise to the same bytes");
     }
-    let sorted =
-        r#""answers":{"Which colour do you prefer?":"Blue","Which crust?":"Thin","Which size?":"Large","Which toppings?":"Cheese, Olives"}"#;
+    let sorted = r#""answers":{"Which colour do you prefer?":"Blue","Which crust?":"Thin","Which size?":"Large","Which toppings?":"Cheese, Olives"}"#;
     assert!(first.contains(sorted), "{first}");
 }
 
@@ -79,8 +78,7 @@ fn a_can_use_tool_request_is_read_with_everything_the_answer_needs() {
     assert!(permission_denial(&other).contains("Permission to use Write was denied (outside the workspace)"));
     assert!(permission_denial(&other).contains("Droppen"));
 
-    let interrupt: Value =
-        serde_json::from_str(r#"{"type":"control_request","request_id":"x","request":{"subtype":"interrupt"}}"#).expect("json");
+    let interrupt: Value = serde_json::from_str(r#"{"type":"control_request","request_id":"x","request":{"subtype":"interrupt"}}"#).expect("json");
     assert_eq!(PermissionRequest::parse(&interrupt), None, "only can_use_tool is a permission request");
 }
 
@@ -527,9 +525,6 @@ fn all_pending_returns_every_pending_question_oldest_first() {
     store.close("q-settled", QuestionState::Dismissed, 600);
 
     let pending = store.all_pending();
-    let ids: Vec<(&str, &str)> = pending
-        .iter()
-        .map(|q| (q.request_id.as_str(), q.session_id.as_str()))
-        .collect();
+    let ids: Vec<(&str, &str)> = pending.iter().map(|q| (q.request_id.as_str(), q.session_id.as_str())).collect();
     assert_eq!(ids, vec![("q-earlier", "sess-a"), ("q-later", "sess-b")]);
 }

@@ -281,8 +281,8 @@ async fn the_installed_cli_publishes_concrete_ids() {
 /// the lock until the child finishes its graceful EOF exit.
 #[tokio::test]
 async fn local_model_probe_takes_probe_lock_and_exits_gracefully() {
-    use std::os::unix::fs::PermissionsExt;
     use droppen_accounts::quota::readings::{ProbeLock, UsageLogin};
+    use std::os::unix::fs::PermissionsExt;
 
     let home = tempfile::tempdir().expect("tempdir");
     let paths = Paths::new(home.path().to_path_buf());

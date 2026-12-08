@@ -519,7 +519,9 @@ fn top_level_id_scanner_distinguishes_rpc_messages_from_notifications() {
     assert!(scan("  { \"id\" : \"spaced\" , \"result\" : {} }"));
 
     // Notifications with nested `"id"` fields (such as `item/completed`) must not match.
-    assert!(!scan(r#"{"method":"item/completed","params":{"threadId":"t","item":{"id":"item-1","text":"abc"}}}"#));
+    assert!(!scan(
+        r#"{"method":"item/completed","params":{"threadId":"t","item":{"id":"item-1","text":"abc"}}}"#
+    ));
     assert!(!scan(r#"{"method":"item/completed","params":{"text":"{\"id\":\"fake\"}"}}"#));
     assert!(!scan(r#"{"method":"item/completed","params":{"text":"\\\\\"id\":\"fake\""}}"#));
     assert!(!scan(r#"{"method":"id","params":{}}"#));
@@ -583,7 +585,10 @@ fn the_sidecars_agree_on_a_directory_and_keep_the_socket_addressable() {
         moved.socket().display()
     );
     let [current, legacy] = moved.socket_candidates();
-    assert!(current.to_string_lossy().starts_with("/tmp/droppen-"), "a new shim binds under the new name");
+    assert!(
+        current.to_string_lossy().starts_with("/tmp/droppen-"),
+        "a new shim binds under the new name"
+    );
     assert!(
         legacy.to_string_lossy().starts_with("/tmp/remote-hand-"),
         "a shim that survived the rename is still looked for under the old one"
@@ -597,10 +602,32 @@ fn the_session_shim_argument_table() {
     use clap::error::ErrorKind;
     let words = |line: &[&str]| -> Vec<String> { line.iter().map(|word| (*word).to_string()).collect() };
     for (line, command) in [
-        (&["--socket", "/s", "--stderr-file", "/err", "--exit-file", "/e", "--", "/bin/claude"][..], &["/bin/claude"][..]),
-        (&["--exit-file", "/e", "--stderr-file", "/err", "--socket", "/s", "--", "/bin/claude", "--flag"], &["/bin/claude", "--flag"]),
-        (&["--socket=/s", "--stderr-file", "/err", "--exit-file", "/e", "--", "/bin/claude"], &["/bin/claude"]),
-        (&["--socket", "/s", "--stderr-file=/err", "--exit-file", "/e", "--", "/bin/claude"], &["/bin/claude"]),
+        (
+            &["--socket", "/s", "--stderr-file", "/err", "--exit-file", "/e", "--", "/bin/claude"][..],
+            &["/bin/claude"][..],
+        ),
+        (
+            &[
+                "--exit-file",
+                "/e",
+                "--stderr-file",
+                "/err",
+                "--socket",
+                "/s",
+                "--",
+                "/bin/claude",
+                "--flag",
+            ],
+            &["/bin/claude", "--flag"],
+        ),
+        (
+            &["--socket=/s", "--stderr-file", "/err", "--exit-file", "/e", "--", "/bin/claude"],
+            &["/bin/claude"],
+        ),
+        (
+            &["--socket", "/s", "--stderr-file=/err", "--exit-file", "/e", "--", "/bin/claude"],
+            &["/bin/claude"],
+        ),
     ] {
         let parsed = parse(&words(line)).expect("parsed");
         assert_eq!(parsed.socket, PathBuf::from("/s"), "{line:?}");
@@ -609,31 +636,96 @@ fn the_session_shim_argument_table() {
         assert_eq!(parsed.command, words(command), "{line:?}");
     }
     for (line, buffer_bytes) in [
-        (&["--socket", "/s", "--stderr-file", "/err", "--exit-file", "/e", "--buffer-bytes", "1024", "--", "/bin/claude"][..], 1024),
-        (&["--socket", "/s", "--stderr-file", "/err", "--exit-file", "/e", "--buffer-bytes", "x", "--", "/bin/claude"], DEFAULT_BUFFER_BYTES),
         (
-            &["--socket", "/s", "--stderr-file", "/err", "--exit-file", "/e", "--buffer-bytes", "1", "--buffer-bytes", "x", "--", "/bin/claude"],
+            &[
+                "--socket",
+                "/s",
+                "--stderr-file",
+                "/err",
+                "--exit-file",
+                "/e",
+                "--buffer-bytes",
+                "1024",
+                "--",
+                "/bin/claude",
+            ][..],
+            1024,
+        ),
+        (
+            &[
+                "--socket",
+                "/s",
+                "--stderr-file",
+                "/err",
+                "--exit-file",
+                "/e",
+                "--buffer-bytes",
+                "x",
+                "--",
+                "/bin/claude",
+            ],
+            DEFAULT_BUFFER_BYTES,
+        ),
+        (
+            &[
+                "--socket",
+                "/s",
+                "--stderr-file",
+                "/err",
+                "--exit-file",
+                "/e",
+                "--buffer-bytes",
+                "1",
+                "--buffer-bytes",
+                "x",
+                "--",
+                "/bin/claude",
+            ],
             DEFAULT_BUFFER_BYTES,
         ),
     ] {
         assert_eq!(parse(&words(line)).expect("parsed").buffer_bytes(), buffer_bytes, "{line:?}");
     }
-    let parsed = parse(&words(&["--socket", "--", "--stderr-file", "/err", "--exit-file", "/e", "--", "/bin/claude"])).expect("parsed");
+    let parsed = parse(&words(&[
+        "--socket",
+        "--",
+        "--stderr-file",
+        "/err",
+        "--exit-file",
+        "/e",
+        "--",
+        "/bin/claude",
+    ]))
+    .expect("parsed");
     assert_eq!(parsed.socket, PathBuf::from("--"), "a `--` value");
 
     for (line, expected) in [
         (&[][..], ErrorKind::MissingRequiredArgument),
         (&["--socket", "/s"], ErrorKind::MissingRequiredArgument),
         (&["--socket", "/s", "--stderr-file", "/err"], ErrorKind::MissingRequiredArgument),
-        (&["--socket", "/s", "--stderr-file", "/err", "--exit-file", "/e"], ErrorKind::MissingRequiredArgument),
-        (&["--socket", "/s", "--stderr-file", "/err", "--exit-file", "/e", "--"], ErrorKind::MissingRequiredArgument),
+        (
+            &["--socket", "/s", "--stderr-file", "/err", "--exit-file", "/e"],
+            ErrorKind::MissingRequiredArgument,
+        ),
+        (
+            &["--socket", "/s", "--stderr-file", "/err", "--exit-file", "/e", "--"],
+            ErrorKind::MissingRequiredArgument,
+        ),
         // The command is only ever after the `--`.
-        (&["--socket", "/s", "--stderr-file", "/err", "--exit-file", "/e", "/bin/claude"], ErrorKind::UnknownArgument),
-        (&["--exit-file", "/e", "--stderr-file", "/err", "--", "/bin/claude"], ErrorKind::MissingRequiredArgument),
-        (&["--socket", "/s", "--exit-file", "/e", "--", "/bin/claude"], ErrorKind::MissingRequiredArgument),
+        (
+            &["--socket", "/s", "--stderr-file", "/err", "--exit-file", "/e", "/bin/claude"],
+            ErrorKind::UnknownArgument,
+        ),
+        (
+            &["--exit-file", "/e", "--stderr-file", "/err", "--", "/bin/claude"],
+            ErrorKind::MissingRequiredArgument,
+        ),
+        (
+            &["--socket", "/s", "--exit-file", "/e", "--", "/bin/claude"],
+            ErrorKind::MissingRequiredArgument,
+        ),
         (&["--help"], ErrorKind::DisplayHelp),
     ] {
         assert_eq!(parse(&words(line)).unwrap_err().kind(), expected, "{line:?}");
     }
 }
-

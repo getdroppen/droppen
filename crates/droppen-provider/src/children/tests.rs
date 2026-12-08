@@ -214,14 +214,7 @@ async fn terminate_verified_children_checks_pgid_start_token_and_command() {
     );
 
     let mut signalled = Vec::new();
-    let outcome = terminate_verified_children(
-        &cache,
-        parent_pid,
-        &targets,
-        Duration::from_millis(120),
-        |pid| signalled.push(pid),
-    )
-    .await;
+    let outcome = terminate_verified_children(&cache, parent_pid, &targets, Duration::from_millis(120), |pid| signalled.push(pid)).await;
 
     assert_eq!(signalled, vec![1001, 1005, 1007]);
     assert_eq!(outcome.terminated, vec!["pid 10001: echo", "pid 1001: sleep"]);

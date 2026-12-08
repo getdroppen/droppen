@@ -120,11 +120,19 @@ fn a_replacement_takes_the_settings_its_message_left_open_from_the_running_proce
         "exactly the line a send naming all three would have built"
     );
     assert_eq!(
-        (settled.fingerprint.model.as_deref(), settled.fingerprint.effort.as_deref(), settled.fingerprint.permission.as_deref()),
+        (
+            settled.fingerprint.model.as_deref(),
+            settled.fingerprint.effort.as_deref(),
+            settled.fingerprint.permission.as_deref()
+        ),
         (Some("opus"), Some("xhigh"), Some("auto"))
     );
     assert_eq!(settled.fingerprint.resolved, None, "only the CLI can say what it calls the model");
-    assert_eq!(settled.fingerprint.account.as_deref(), Some("acct-b"), "the message's login, not the old process'");
+    assert_eq!(
+        settled.fingerprint.account.as_deref(),
+        Some("acct-b"),
+        "the message's login, not the old process'"
+    );
     assert_eq!(settled.fingerprint.credential.as_deref(), Some("hash-b"));
     assert_eq!(settled.fingerprint.compact_window, Some(500_000), "and the window it starts with");
     assert_eq!(settled.env, env);
@@ -157,7 +165,13 @@ fn a_replacement_takes_the_settings_its_message_left_open_from_the_running_proce
         permission: None,
         ..live.clone()
     };
-    let chat = claude_recipe(&paths(), None, &SendOptions { chat: true, ..options() }, Env::new(), ClaudeLogin::default());
+    let chat = claude_recipe(
+        &paths(),
+        None,
+        &SendOptions { chat: true, ..options() },
+        Env::new(),
+        ClaudeLogin::default(),
+    );
     let chat = with_open_settings_from(&chat, &chat_live);
     assert_eq!(chat.fingerprint.permission, None);
     assert!(!chat.args.contains(&"--permission-mode".to_string()), "{:?}", chat.args);
@@ -253,7 +267,14 @@ fn every_resident_can_ask_and_none_can_shut_itself_in_plan_mode() {
 /// Main's zero-tool chats and this build's chats fit.
 #[test]
 fn a_chat_from_the_read_enabled_build_is_replaced() {
-    let wants = claude_recipe(&paths(), None, &SendOptions { chat: true, ..options() }, Env::new(), ClaudeLogin::default()).fingerprint;
+    let wants = claude_recipe(
+        &paths(),
+        None,
+        &SendOptions { chat: true, ..options() },
+        Env::new(),
+        ClaudeLogin::default(),
+    )
+    .fingerprint;
     assert!(!wants.chat_reads, "this build never writes the tombstone");
     let intermediate = resident::Fingerprint {
         chat_reads: true,
@@ -279,7 +300,14 @@ fn a_chat_from_the_read_enabled_build_is_replaced() {
 /// started with one is replaced by a process that has none.
 #[test]
 fn a_chat_never_fits_a_process_with_a_permission_mode() {
-    let wants = claude_recipe(&paths(), None, &SendOptions { chat: true, ..options() }, Env::new(), ClaudeLogin::default()).fingerprint;
+    let wants = claude_recipe(
+        &paths(),
+        None,
+        &SendOptions { chat: true, ..options() },
+        Env::new(),
+        ClaudeLogin::default(),
+    )
+    .fingerprint;
     let escalated = resident::Fingerprint {
         permission: Some("bypassPermissions".into()),
         ..wants.clone()
@@ -291,10 +319,13 @@ fn a_chat_never_fits_a_process_with_a_permission_mode() {
         wants.differences(&escalated)
     );
     let session = claude_recipe(&paths(), None, &options(), Env::new(), ClaudeLogin::default()).fingerprint;
-    assert!(session.satisfied_by(&resident::Fingerprint {
-        permission: Some("acceptEdits".into()),
-        ..session.clone()
-    }), "sessions keep their permission modes exactly as they were");
+    assert!(
+        session.satisfied_by(&resident::Fingerprint {
+            permission: Some("acceptEdits".into()),
+            ..session.clone()
+        }),
+        "sessions keep their permission modes exactly as they were"
+    );
 }
 
 #[test]
@@ -329,10 +360,7 @@ fn uploads_are_a_startup_capability_not_a_per_message_setting() {
 }
 
 fn env_of(pairs: &[(&str, &str)]) -> Env {
-    pairs
-        .iter()
-        .map(|(key, value)| ((*key).to_string(), (*value).to_string()))
-        .collect()
+    pairs.iter().map(|(key, value)| ((*key).to_string(), (*value).to_string())).collect()
 }
 
 fn enforced(env: &mut Env, asked: Option<&str>) -> Option<String> {
@@ -386,7 +414,10 @@ fn an_auto_compact_window_the_account_named_is_kept() {
 async fn an_accounts_window_setting_wins_over_the_long_context_fill_in() {
     use droppen_accounts::store::{AccountPatch, AccountsStore, Credential};
     let home = tempfile::tempdir().expect("tempdir");
-    let store = AccountsStore::new(Arc::new(Paths::new(home.path().to_path_buf())), droppen_accounts::login::Logins::stand_ins());
+    let store = AccountsStore::new(
+        Arc::new(Paths::new(home.path().to_path_buf())),
+        droppen_accounts::login::Logins::stand_ins(),
+    );
     let account = store
         .create("Work", AccountProvider::Claude, Credential::Oauth("sk-ant-token-one".into()))
         .await

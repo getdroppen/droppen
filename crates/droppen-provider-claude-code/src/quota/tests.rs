@@ -299,8 +299,5 @@ async fn a_timed_out_usage_probe_exits_gracefully_with_sigterm() {
     let result = claude_usage_with(&roots, &fake, None, Duration::from_millis(250)).await;
     assert_eq!(result.error, Some(QuotaProbeError::ProbeFailed));
     assert!(result.windows.is_empty());
-    assert_eq!(
-        std::fs::read_to_string(&flushed).expect("SIGTERM flush marker").trim(),
-        "saved"
-    );
+    assert_eq!(std::fs::read_to_string(&flushed).expect("SIGTERM flush marker").trim(), "saved");
 }
