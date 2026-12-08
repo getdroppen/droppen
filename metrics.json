@@ -1,0 +1,114 @@
+[
+  {
+    "filename": "before-settings-light-desktop.png",
+    "width": 1440,
+    "height": 1000,
+    "overflow": false,
+    "scroll": 0
+  },
+  {
+    "filename": "before-settings-light-mobile.png",
+    "width": 390,
+    "height": 844,
+    "overflow": false,
+    "scroll": 0
+  },
+  {
+    "filename": "before-settings-dark-desktop.png",
+    "width": 1440,
+    "height": 1000,
+    "overflow": false,
+    "scroll": 0
+  },
+  {
+    "filename": "before-settings-dark-mobile.png",
+    "width": 390,
+    "height": 844,
+    "overflow": false,
+    "scroll": 0
+  },
+  {
+    "filename": "before-new-session-light-desktop.png",
+    "width": 1440,
+    "height": 1000,
+    "overflow": false,
+    "scroll": 0
+  },
+  {
+    "filename": "before-new-session-light-mobile.png",
+    "width": 390,
+    "height": 844,
+    "overflow": false,
+    "scroll": 0
+  },
+  {
+    "filename": "before-new-session-dark-desktop.png",
+    "width": 1440,
+    "height": 1000,
+    "overflow": false,
+    "scroll": 0
+  },
+  {
+    "filename": "before-new-session-dark-mobile.png",
+    "width": 390,
+    "height": 844,
+    "overflow": false,
+    "scroll": 0
+  },
+  {
+    "filename": "after-settings-light-desktop.png",
+    "width": 1440,
+    "height": 1000,
+    "overflow": false,
+    "scroll": 0
+  },
+  {
+    "filename": "after-settings-light-mobile.png",
+    "width": 390,
+    "height": 844,
+    "overflow": false,
+    "scroll": 0
+  },
+  {
+    "filename": "after-settings-dark-desktop.png",
+    "width": 1440,
+    "height": 1000,
+    "overflow": false,
+    "scroll": 0
+  },
+  {
+    "filename": "after-settings-dark-mobile.png",
+    "width": 390,
+    "height": 844,
+    "overflow": false,
+    "scroll": 0
+  },
+  {
+    "filename": "after-new-session-light-desktop.png",
+    "width": 1440,
+    "height": 1000,
+    "overflow": false,
+    "scroll": 0
+  },
+  {
+    "filename": "after-new-session-light-mobile.png",
+    "width": 390,
+    "height": 844,
+    "overflow": false,
+    "scroll": 0
+  },
+  {
+    "filename": "after-new-session-dark-desktop.png",
+    "width": 1440,
+    "height": 1000,
+    "overflow": false,
+    "scroll": 0
+  },
+  {
+    "filename": "after-new-session-dark-mobile.png",
+    "width": 390,
+    "height": 844,
+    "overflow": false,
+    "scroll": 0
+  }
+]

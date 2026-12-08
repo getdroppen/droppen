@@ -1,0 +1,210 @@
+[
+  {
+    "phase": "before",
+    "view": "settings",
+    "theme": "light",
+    "size": "desktop",
+    "invalidRadiusShadow": [],
+    "invalidBorderW": [],
+    "invalidColor": [
+      {
+        "tag": "BUTTON",
+        "text": "删除…",
+        "color": "rgb(212, 42, 31)",
+        "bg": "rgb(255, 255, 255)",
+        "borderL": "oklab(0.564622 0.180105 0.10068 / 0.55)"
+      }
+    ]
+  },
+  {
+    "phase": "before",
+    "view": "settings",
+    "theme": "light",
+    "size": "mobile",
+    "invalidRadiusShadow": [],
+    "invalidBorderW": [],
+    "invalidColor": [
+      {
+        "tag": "BUTTON",
+        "text": "删除…",
+        "color": "rgb(212, 42, 31)",
+        "bg": "rgb(255, 255, 255)",
+        "borderL": "oklab(0.564622 0.180105 0.10068 / 0.55)"
+      }
+    ]
+  },
+  {
+    "phase": "before",
+    "view": "settings",
+    "theme": "dark",
+    "size": "desktop",
+    "invalidRadiusShadow": [],
+    "invalidBorderW": [],
+    "invalidColor": [
+      {
+        "tag": "BUTTON",
+        "text": "删除…",
+        "color": "rgb(255, 102, 91)",
+        "bg": "rgb(26, 30, 35)",
+        "borderL": "oklab(0.70262 0.168053 0.0859932 / 0.55)"
+      }
+    ]
+  },
+  {
+    "phase": "before",
+    "view": "settings",
+    "theme": "dark",
+    "size": "mobile",
+    "invalidRadiusShadow": [],
+    "invalidBorderW": [],
+    "invalidColor": [
+      {
+        "tag": "BUTTON",
+        "text": "删除…",
+        "color": "rgb(255, 102, 91)",
+        "bg": "rgb(26, 30, 35)",
+        "borderL": "oklab(0.70262 0.168053 0.0859932 / 0.55)"
+      }
+    ]
+  },
+  {
+    "phase": "before",
+    "view": "new-session",
+    "theme": "light",
+    "size": "desktop",
+    "invalidRadiusShadow": [],
+    "invalidBorderW": [],
+    "invalidColor": []
+  },
+  {
+    "phase": "before",
+    "view": "new-session",
+    "theme": "light",
+    "size": "mobile",
+    "invalidRadiusShadow": [],
+    "invalidBorderW": [],
+    "invalidColor": []
+  },
+  {
+    "phase": "before",
+    "view": "new-session",
+    "theme": "dark",
+    "size": "desktop",
+    "invalidRadiusShadow": [],
+    "invalidBorderW": [],
+    "invalidColor": []
+  },
+  {
+    "phase": "before",
+    "view": "new-session",
+    "theme": "dark",
+    "size": "mobile",
+    "invalidRadiusShadow": [],
+    "invalidBorderW": [],
+    "invalidColor": []
+  },
+  {
+    "phase": "after",
+    "view": "settings",
+    "theme": "light",
+    "size": "desktop",
+    "invalidRadiusShadow": [],
+    "invalidBorderW": [],
+    "invalidColor": [
+      {
+        "tag": "BUTTON",
+        "text": "删除…",
+        "color": "rgb(212, 42, 31)",
+        "bg": "rgb(255, 255, 255)",
+        "borderL": "oklab(0.564622 0.180105 0.10068 / 0.55)"
+      }
+    ]
+  },
+  {
+    "phase": "after",
+    "view": "settings",
+    "theme": "light",
+    "size": "mobile",
+    "invalidRadiusShadow": [],
+    "invalidBorderW": [],
+    "invalidColor": [
+      {
+        "tag": "BUTTON",
+        "text": "删除…",
+        "color": "rgb(212, 42, 31)",
+        "bg": "rgb(255, 255, 255)",
+        "borderL": "oklab(0.564622 0.180105 0.10068 / 0.55)"
+      }
+    ]
+  },
+  {
+    "phase": "after",
+    "view": "settings",
+    "theme": "dark",
+    "size": "desktop",
+    "invalidRadiusShadow": [],
+    "invalidBorderW": [],
+    "invalidColor": [
+      {
+        "tag": "BUTTON",
+        "text": "删除…",
+        "color": "rgb(255, 102, 91)",
+        "bg": "rgb(26, 30, 35)",
+        "borderL": "oklab(0.70262 0.168053 0.0859932 / 0.55)"
+      }
+    ]
+  },
+  {
+    "phase": "after",
+    "view": "settings",
+    "theme": "dark",
+    "size": "mobile",
+    "invalidRadiusShadow": [],
+    "invalidBorderW": [],
+    "invalidColor": [
+      {
+        "tag": "BUTTON",
+        "text": "删除…",
+        "color": "rgb(255, 102, 91)",
+        "bg": "rgb(26, 30, 35)",
+        "borderL": "oklab(0.70262 0.168053 0.0859932 / 0.55)"
+      }
+    ]
+  },
+  {
+    "phase": "after",
+    "view": "new-session",
+    "theme": "light",
+    "size": "desktop",
+    "invalidRadiusShadow": [],
+    "invalidBorderW": [],
+    "invalidColor": []
+  },
+  {
+    "phase": "after",
+    "view": "new-session",
+    "theme": "light",
+    "size": "mobile",
+    "invalidRadiusShadow": [],
+    "invalidBorderW": [],
+    "invalidColor": []
+  },
+  {
+    "phase": "after",
+    "view": "new-session",
+    "theme": "dark",
+    "size": "desktop",
+    "invalidRadiusShadow": [],
+    "invalidBorderW": [],
+    "invalidColor": []
+  },
+  {
+    "phase": "after",
+    "view": "new-session",
+    "theme": "dark",
+    "size": "mobile",
+    "invalidRadiusShadow": [],
+    "invalidBorderW": [],
+    "invalidColor": []
+  }
+]
