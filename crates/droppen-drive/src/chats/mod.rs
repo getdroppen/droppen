@@ -121,6 +121,7 @@ pub struct Chats {
 impl Chats {
     /// Build the subsystem for one server instance.
     pub fn new(paths: Arc<Paths>) -> Arc<Self> {
+        droppen_base::outbound::ensure_tls_provider();
         Arc::new(Self {
             paths,
             http: reqwest::Client::builder()

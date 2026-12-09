@@ -118,6 +118,7 @@ impl Toxiproxy {
     /// Proxy `listen_port` (inside the container, published on the same
     /// port) to `upstream_port` on this machine, adding `latency_ms` each way.
     pub async fn proxy(&self, name: &str, listen_port: u16, upstream_port: u16, latency_ms: u64) -> Result<()> {
+        droppen_client::ensure_tls_provider();
         let http = reqwest::Client::builder().no_proxy().build().map_err(|e| e.to_string())?;
         let res = http
             .post(format!("{}/proxies", self.api))
@@ -155,6 +156,7 @@ pub fn http_of(origin: &str) -> String {
 /// What a device does to choose (§2.6): four `GET /v1/ping`, the first
 /// dropped, the median of the rest, in ms.
 pub async fn ping(origin: &str) -> Option<f64> {
+    droppen_client::ensure_tls_provider();
     let http = reqwest::Client::builder().no_proxy().timeout(Duration::from_secs(5)).build().ok()?;
     let url = format!("{}/v1/ping", http_of(origin));
     let mut samples = Vec::new();

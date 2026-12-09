@@ -844,6 +844,7 @@ pub async fn run() -> Result<(), String> {
 /// The bridge's HTTP client: no redirects, and never a proxy from the
 /// environment, since the only address it talks to is the loopback one.
 fn bridge_client() -> Result<reqwest::Client, String> {
+    droppen_base::outbound::ensure_tls_provider();
     reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .no_proxy()

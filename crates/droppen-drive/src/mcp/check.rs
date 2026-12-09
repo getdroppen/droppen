@@ -940,6 +940,7 @@ mod tests {
 
     /// A client for the tests' own servers on this computer: no proxy.
     fn local_client() -> reqwest::Client {
+        droppen_base::outbound::ensure_tls_provider();
         reqwest::Client::builder().no_proxy().build().expect("client")
     }
 
@@ -1035,6 +1036,7 @@ mod tests {
 
         let (url, task) = spawn_router(app).await;
         let server = http_server(url, vec![("Authorization", "Bearer example-chk-aaaaaaaa")]);
+        droppen_base::outbound::ensure_tls_provider();
         let client = reqwest::Client::builder()
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
@@ -1077,6 +1079,7 @@ mod tests {
         let (url, task) = spawn_router(app).await;
         let secret = "example-ref-bbbbbbbb";
         let server = http_server(url, vec![("Authorization", &format!("Bearer {secret}"))]);
+        droppen_base::outbound::ensure_tls_provider();
         let client = reqwest::Client::builder()
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
@@ -1228,6 +1231,7 @@ done
             let _ = gotcha::axum::serve(listener, app).await;
         });
 
+        droppen_base::outbound::ensure_tls_provider();
         let client = reqwest::Client::builder()
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
@@ -1308,6 +1312,7 @@ done
             tokio::time::sleep(Duration::from_secs(30)).await;
         });
 
+        droppen_base::outbound::ensure_tls_provider();
         let client = reqwest::Client::builder()
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none())

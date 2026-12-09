@@ -129,6 +129,7 @@ impl DeviceClient {
     /// A client for `device` of `account` at `origin` (no session yet).
     pub fn new(origin: &str, account: &str, device: &str) -> Result<Self, String> {
         // No proxy, as the agent's websocket to the same hub takes none.
+        droppen_base::outbound::ensure_tls_provider();
         let http = reqwest::Client::builder()
             .timeout(TIMEOUT)
             .no_proxy()

@@ -24,7 +24,8 @@ serde = { version = "1", features = ["derive"] }
 # Only the client builder and `Url` (`outbound`). `default-features = false`
 # keeps `default-tls` (native-tls, OpenSSL) out: the server links nothing but
 # rustls.
-reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-webpki-roots-no-provider"] }
+rustls = { workspace = true }
 sha2 = "0.10"
 tokio = { version = "1", features = ["process", "rt", "sync", "time"] }
 tracing = "0.1"

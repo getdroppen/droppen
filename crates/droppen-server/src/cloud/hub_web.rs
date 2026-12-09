@@ -190,6 +190,7 @@ async fn fetch(hub: &str) -> Found {
     // hub takes none; no redirects: the document is the hub's own, at its own address.
     static HTTP: std::sync::OnceLock<Option<reqwest::Client>> = std::sync::OnceLock::new();
     let Some(http) = HTTP.get_or_init(|| {
+        droppen_base::outbound::ensure_tls_provider();
         reqwest::Client::builder()
             .timeout(LOOKUP_TIMEOUT)
             .no_proxy()

@@ -424,7 +424,7 @@ impl Shell {
         }
 
         // The instance must be the app's own before anything touches it.
-        match instance::ownership(&self.instance_dir) {
+        let existing_instance = match instance::ownership(&self.instance_dir) {
             Ownership::NotOurs => {
                 return Err(format!(
                     "This device already has a Droppen server instance called \"{INSTANCE}\" that the Droppen app did not create ({}). \
@@ -432,19 +432,28 @@ impl Shell {
                     self.instance_dir.display()
                 ))
             }
-            Ownership::Ours => {}
+            Ownership::Ours => true,
             Ownership::New => {
                 instance::claim_new(&self.instance_dir).map_err(|error| format!("Droppen could not create its server folder: {error}"))?;
                 log::info!("created instance {INSTANCE} at {}", self.instance_dir.display());
+                false
             }
-        }
+        };
         match instance::lock_state(&self.instance_dir) {
             Ok(LockState::Free) => {}
             Ok(LockState::Held(holder)) => return Err(held_message(holder)),
             Err(error) => return Err(format!("Droppen could not check its server's lock: {error}")),
         }
 
-        // PATH, once per start: the login shell's is read here, not per session.
+        let state_file = self.dirs.state_file();
+        let saved_state = {
+            let _guard = self.state_lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            ShellState::load(&state_file)
+        };
+
+        // PATH, once per start: reuse the cached login-shell PATH immediately
+        // when available and refresh it in the background for the next start,
+        // avoiding blocking cold launch on slow interactive shell rc files.
         let shell = std::env::var("SHELL")
             .ok()
             .filter(|shell| shell.starts_with('/'))
@@ -452,11 +461,43 @@ impl Shell {
         // In an AppImage, in the environment the server gets: the login
         // shell's PATH starts from AppRun's otherwise, which puts the mount's
         // folders first.
-        let login_env = self.outside_appimage.then_some(self.inherited.as_slice());
-        let login_path = env_path::login_shell_path(std::path::Path::new(&shell), &self.dirs.home, login_env, Duration::from_secs(5));
-        if login_path.is_none() {
-            log::warn!("could not read the login shell's PATH ({shell}); using the standard directories only");
-        }
+        let cached_login_path = (!self.outside_appimage)
+            .then(|| {
+                (saved_state.shell_path_shell.as_deref() == Some(shell.as_str()))
+                    .then(|| saved_state.shell_path.clone())
+                    .flatten()
+            })
+            .flatten();
+        let login_path = if let Some(cached) = cached_login_path {
+            if let Some(me) = self.me.upgrade() {
+                let shell_bg = shell.clone();
+                let home_bg = self.dirs.home.clone();
+                let state_bg = state_file.clone();
+                let _ = std::thread::Builder::new().name("droppen-path-refresh".into()).spawn(move || {
+                    if let Some(fresh) = env_path::login_shell_path(std::path::Path::new(&shell_bg), &home_bg, None, Duration::from_secs(5)) {
+                        let _guard = me.state_lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+                        if let Err(error) = ShellState::remember_shell_path(&state_bg, &shell_bg, &fresh) {
+                            log::warn!("cannot save cached shell PATH: {error}");
+                        }
+                    }
+                });
+            }
+            Some(cached)
+        } else {
+            let login_env = self.outside_appimage.then_some(self.inherited.as_slice());
+            let probed = env_path::login_shell_path(std::path::Path::new(&shell), &self.dirs.home, login_env, Duration::from_secs(5));
+            if let Some(ref fresh) = probed {
+                if !self.outside_appimage {
+                    let _guard = self.state_lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+                    if let Err(error) = ShellState::remember_shell_path(&state_file, &shell, fresh) {
+                        log::warn!("cannot save cached shell PATH: {error}");
+                    }
+                }
+            } else {
+                log::warn!("could not read the login shell's PATH ({shell}); using the standard directories only");
+            }
+            probed
+        };
         let path = env_path::build(&self.dirs.home, login_path.as_deref());
         let clis = AiClis::on(&path);
         log::info!(
@@ -477,11 +518,7 @@ impl Shell {
         // loaded on it ([`Shell::loaded_on`]): until then the old port's origin
         // holds the login and the device keys, and a start that fails must go
         // back to it next time.
-        let state_file = self.dirs.state_file();
-        let saved = {
-            let _guard = self.state_lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-            ShellState::load(&state_file).port
-        };
+        let saved = saved_state.port;
         let port = port::pick(saved, &self.dirs.support).map_err(|error| format!("Droppen found no free port for its server: {error}"))?;
         if saved != Some(port) {
             log::info!("port {port} (was {saved:?}; kept once the window loads on it)");
@@ -494,24 +531,32 @@ impl Shell {
             return Err("Droppen is quitting.".into());
         }
 
-        // The account, before the server is ever up.
-        let cli = self.cli(&path, port);
+        // The account, before the server is ever up. When the instance already
+        // exists and the keychain already holds `APP_ACCOUNT`'s credential,
+        // skip spawning an extra `droppen-server user list --app` child process:
+        // `login_recovering` falls back to `cli.ensure` if the server refuses.
         let (stored, found) = self.store.load();
         match &stored {
             Some(credential) => log::info!("using the stored login for {} ({found:?})", credential.username),
             None => log::info!("no stored login ({found:?}): making the app's account"),
         }
-        let ready = accounts::ready_login(&cli, stored, |credential| {
-            self.store
-                .save(credential)
-                .map_err(|error| format!("Droppen could not keep its login: {error}"))
-        })?;
-        match ready.kept_in {
-            Some(kind) => log::info!("account {APP_ACCOUNT} {:?}, password kept in the {kind}", ready.ensured),
-            None if ready.ensured != Ensured::Existed => log::info!("account {APP_ACCOUNT}: {:?}", ready.ensured),
-            None => {}
-        }
-        let credential = ready.credential;
+        let credential = match stored {
+            Some(credential) if existing_instance && credential.username == APP_ACCOUNT => credential,
+            other => {
+                let cli = self.cli(&path, port);
+                let ready = accounts::ready_login(&cli, other, |credential| {
+                    self.store
+                        .save(credential)
+                        .map_err(|error| format!("Droppen could not keep its login: {error}"))
+                })?;
+                match ready.kept_in {
+                    Some(kind) => log::info!("account {APP_ACCOUNT} {:?}, password kept in the {kind}", ready.ensured),
+                    None if ready.ensured != Ensured::Existed => log::info!("account {APP_ACCOUNT}: {:?}", ready.ensured),
+                    None => {}
+                }
+                ready.credential
+            }
+        };
         if self.inner().quitting {
             return Err("Droppen is quitting.".into());
         }
@@ -854,7 +899,7 @@ impl Shell {
             if Instant::now() >= deadline {
                 return false;
             }
-            std::thread::sleep(Duration::from_millis(100));
+            std::thread::sleep(Duration::from_millis(25));
         }
     }
 

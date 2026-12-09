@@ -142,6 +142,7 @@ impl NotifyArgs {
         };
         // No proxy: the address is this server's loopback one, and a proxy
         // named by the agent's environment would be handed the token.
+        droppen_base::outbound::ensure_tls_provider();
         let client = reqwest::Client::builder()
             .timeout(TIMEOUT)
             .no_proxy()

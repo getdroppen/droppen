@@ -332,6 +332,7 @@ impl Session {
 
 #[tokio::main]
 async fn main() {
+    droppen_client::ensure_tls_provider();
     let args: Vec<String> = std::env::args().collect();
     let arg = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned();
     let (Some(hub), Some(email), Some(password_file)) = (arg("--hub"), arg("--email"), arg("--password-file")) else {

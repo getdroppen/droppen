@@ -266,7 +266,7 @@ export function render({ entries, helpers }, intro) {
   lines.push(
     rule,
     "Self-hosted fonts",
-    "IBM Plex Sans / IBM Plex Sans SC / IBM Plex Sans SC Text  SIL OFL 1.1",
+    "IBM Plex Sans / IBM Plex Sans SC  SIL OFL 1.1",
     "https://github.com/IBM/plex",
     "",
     "[OFL.txt]",

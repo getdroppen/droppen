@@ -6,8 +6,9 @@
 //! `Noise_IK_25519_AESGCM_SHA256`. Every primitive in it is native to WebCrypto
 //! (X25519, AES-256-GCM, HMAC-SHA-256), so the browser half needs no wasm and
 //! keeps its static key a non-extractable `CryptoKey` while in use (at rest
-//! it is sealed PKCS #8 that code in the page's origin can open); the agent
-//! uses `snow`.
+//! it is sealed PKCS #8 that code in the page's origin can open); this crate
+//! implements the same suite directly on `x25519-dalek`, `aes-gcm`, `hmac`,
+//! and `sha2`.
 //!
 //! # Handshake
 //!
@@ -48,8 +49,12 @@
 
 use std::collections::HashMap;
 
-use snow::{Builder, HandshakeState, TransportState};
+use aes_gcm::{AeadInPlace, Aes256Gcm, KeyInit};
+use hmac::{Hmac, Mac};
+use rand_core::OsRng;
+use sha2::{Digest, Sha256};
 use thiserror::Error;
+use zeroize::Zeroizing;
 
 use crate::codec::{put_str16, MAX_ID_LEN};
 use crate::frame::MAX_PAYLOAD_LEN;
@@ -98,12 +103,176 @@ pub enum ChannelError {
     RekeyOverdue,
 }
 
-impl From<snow::Error> for ChannelError {
-    fn from(error: snow::Error) -> Self {
-        match error {
-            snow::Error::Decrypt => ChannelError::Decrypt,
-            other => ChannelError::Noise(other.to_string()),
+type HmacSha256 = Hmac<Sha256>;
+
+fn hmac_sha256(key: &[u8], parts: &[&[u8]]) -> Zeroizing<[u8; 32]> {
+    let mut mac = <HmacSha256 as Mac>::new_from_slice(key).expect("HMAC takes any key size");
+    for part in parts {
+        mac.update(part);
+    }
+    let out = mac.finalize().into_bytes();
+    let mut bytes = Zeroizing::new([0u8; 32]);
+    bytes.copy_from_slice(&out);
+    bytes
+}
+
+/// Noise's HKDF with two outputs (§4.3).
+fn hkdf2(ck: &[u8; 32], ikm: &[u8]) -> (Zeroizing<[u8; 32]>, Zeroizing<[u8; 32]>) {
+    let temp = hmac_sha256(ck, &[ikm]);
+    let out1 = hmac_sha256(&*temp, &[&[0x01]]);
+    let out2 = hmac_sha256(&*temp, &[&*out1, &[0x02]]);
+    (out1, out2)
+}
+
+/// Noise's AESGCM nonce: 32 zero bits followed by the 64-bit big-endian counter.
+#[inline]
+fn noise_nonce(n: u64) -> [u8; 12] {
+    let mut iv = [0u8; 12];
+    iv[4..12].copy_from_slice(&n.to_be_bytes());
+    iv
+}
+
+struct CipherState {
+    cipher: Option<Aes256Gcm>,
+    n: u64,
+}
+
+impl CipherState {
+    fn empty() -> Self {
+        Self { cipher: None, n: 0 }
+    }
+
+    fn initialize_key(&mut self, key: Zeroizing<[u8; 32]>) {
+        self.cipher = Some(Aes256Gcm::new(key.as_slice().into()));
+        self.n = 0;
+    }
+
+    fn encrypt_with_ad(&mut self, ad: &[u8], plaintext: &[u8]) -> Result<Vec<u8>, ChannelError> {
+        let Some(cipher) = &self.cipher else {
+            return Ok(plaintext.to_vec());
+        };
+        if self.n == u64::MAX {
+            return Err(ChannelError::Noise("nonce exhausted".into()));
         }
+        let mut out = Vec::with_capacity(plaintext.len() + TAG_LEN);
+        out.extend_from_slice(plaintext);
+        let nonce = noise_nonce(self.n);
+        let tag = cipher
+            .encrypt_in_place_detached(&nonce.into(), ad, &mut out)
+            .map_err(|_| ChannelError::Noise("AES-GCM encrypt failed".into()))?;
+        out.extend_from_slice(&tag);
+        self.n += 1;
+        Ok(out)
+    }
+
+    fn encrypt_transport_in_place(&mut self, flag: u8, data: &[u8]) -> Result<Vec<u8>, ChannelError> {
+        let Some(cipher) = &self.cipher else {
+            return Err(ChannelError::Noise("transport cipher uninitialized".into()));
+        };
+        if self.n == u64::MAX {
+            return Err(ChannelError::Noise("nonce exhausted".into()));
+        }
+        let mut out = Vec::with_capacity(1 + data.len() + TAG_LEN);
+        out.push(flag);
+        out.extend_from_slice(data);
+        let nonce = noise_nonce(self.n);
+        let tag = cipher
+            .encrypt_in_place_detached(&nonce.into(), b"", &mut out)
+            .map_err(|_| ChannelError::Noise("AES-GCM encrypt failed".into()))?;
+        out.extend_from_slice(&tag);
+        self.n += 1;
+        Ok(out)
+    }
+
+    fn decrypt_with_ad(&mut self, ad: &[u8], ciphertext: &[u8]) -> Result<Vec<u8>, ChannelError> {
+        let Some(cipher) = &self.cipher else {
+            return Ok(ciphertext.to_vec());
+        };
+        if self.n == u64::MAX {
+            return Err(ChannelError::Noise("nonce exhausted".into()));
+        }
+        if ciphertext.len() < TAG_LEN {
+            return Err(ChannelError::Decrypt);
+        }
+        let (ct, tag) = ciphertext.split_at(ciphertext.len() - TAG_LEN);
+        let mut buf = Vec::with_capacity(ct.len());
+        buf.extend_from_slice(ct);
+        let nonce = noise_nonce(self.n);
+        cipher
+            .decrypt_in_place_detached(&nonce.into(), ad, &mut buf, tag.into())
+            .map_err(|_| ChannelError::Decrypt)?;
+        self.n += 1;
+        Ok(buf)
+    }
+
+    /// Noise §4.2: the new key is the first 32 bytes of `ENCRYPT(k, 2^64-1, "", zeros)`.
+    fn rekey(&mut self) {
+        let Some(cipher) = &self.cipher else {
+            return;
+        };
+        let mut zeros = Zeroizing::new([0u8; 32]);
+        let nonce = noise_nonce(u64::MAX);
+        cipher
+            .encrypt_in_place_detached(&nonce.into(), b"", zeros.as_mut())
+            .expect("AES-GCM rekey");
+        self.cipher = Some(Aes256Gcm::new(zeros.as_slice().into()));
+    }
+}
+
+struct SymmetricState {
+    ck: Zeroizing<[u8; 32]>,
+    h: [u8; 32],
+    cs: CipherState,
+}
+
+impl SymmetricState {
+    fn new(protocol_name: &str) -> Self {
+        let raw = protocol_name.as_bytes();
+        let mut h = [0u8; 32];
+        if raw.len() <= 32 {
+            h[..raw.len()].copy_from_slice(raw);
+        } else {
+            h.copy_from_slice(&Sha256::digest(raw));
+        }
+        Self {
+            ck: Zeroizing::new(h),
+            h,
+            cs: CipherState::empty(),
+        }
+    }
+
+    fn mix_key(&mut self, ikm: &[u8]) {
+        let (ck, k) = hkdf2(&self.ck, ikm);
+        self.ck = ck;
+        self.cs.initialize_key(k);
+    }
+
+    fn mix_hash(&mut self, data: &[u8]) {
+        let mut hasher = Sha256::new();
+        hasher.update(self.h);
+        hasher.update(data);
+        self.h.copy_from_slice(&hasher.finalize());
+    }
+
+    fn encrypt_and_hash(&mut self, plaintext: &[u8]) -> Result<Vec<u8>, ChannelError> {
+        let ct = self.cs.encrypt_with_ad(&self.h, plaintext)?;
+        self.mix_hash(&ct);
+        Ok(ct)
+    }
+
+    fn decrypt_and_hash(&mut self, ciphertext: &[u8]) -> Result<Vec<u8>, ChannelError> {
+        let pt = self.cs.decrypt_with_ad(&self.h, ciphertext)?;
+        self.mix_hash(ciphertext);
+        Ok(pt)
+    }
+
+    fn split(self) -> (CipherState, CipherState, [u8; 32]) {
+        let (k1, k2) = hkdf2(&self.ck, b"");
+        let mut c1 = CipherState::empty();
+        let mut c2 = CipherState::empty();
+        c1.initialize_key(k1);
+        c2.initialize_key(k2);
+        (c1, c2, self.h)
     }
 }
 
@@ -148,17 +317,13 @@ impl Default for RekeyPolicy {
     }
 }
 
-fn builder<'a>(params: &'a snow::params::NoiseParams, local: &'a DhKeypair, prologue: &'a [u8]) -> Result<Builder<'a>, ChannelError> {
-    Ok(Builder::new(params.clone()).local_private_key(local.secret())?.prologue(prologue)?)
-}
-
-fn params() -> snow::params::NoiseParams {
-    PATTERN.parse().expect("a valid noise pattern")
-}
-
 /// The device's half of the handshake.
 pub struct Initiator {
-    hs: HandshakeState,
+    ss: SymmetricState,
+    local_static: DhKeypair,
+    remote_static: [u8; 32],
+    local_ephemeral: Option<DhKeypair>,
+    fixed_e: Option<[u8; 32]>,
 }
 
 impl Initiator {
@@ -189,12 +354,16 @@ impl Initiator {
         if x25519_is_low_order(responder) {
             return Err(ChannelError::LowOrderKey);
         }
-        let params = params();
-        let mut b = builder(&params, local, prologue)?.remote_public_key(responder)?;
-        if let Some(e) = e {
-            b = b.fixed_ephemeral_key_for_testing_only(e);
-        }
-        Ok(Self { hs: b.build_initiator()? })
+        let mut ss = SymmetricState::new(PATTERN);
+        ss.mix_hash(prologue);
+        ss.mix_hash(responder);
+        Ok(Self {
+            ss,
+            local_static: DhKeypair::from_secret(*local.secret()),
+            remote_static: *responder,
+            local_ephemeral: None,
+            fixed_e: e.copied(),
+        })
     }
 
     /// The first message: `e, es, s, ss` and `timestamp_ms ‖ payload`.
@@ -202,22 +371,53 @@ impl Initiator {
         if payload.len() > MAX_HELLO_PAYLOAD {
             return Err(ChannelError::TooLarge(payload.len()));
         }
+        if self.local_ephemeral.is_some() {
+            return Err(ChannelError::Noise("hello already written".into()));
+        }
+        let e = match self.fixed_e {
+            Some(sec) => DhKeypair::from_secret(sec),
+            None => DhKeypair::generate(&mut OsRng),
+        };
+        let e_pub = e.public();
+        let mut out = Vec::with_capacity(32 + 32 + TAG_LEN + 8 + payload.len() + TAG_LEN);
+        out.extend_from_slice(&e_pub);
+        self.ss.mix_hash(&e_pub);
+
+        let es = e.agree(&self.remote_static).ok_or(ChannelError::LowOrderKey)?;
+        self.ss.mix_key(&*es);
+
+        let enc_s = self.ss.encrypt_and_hash(&self.local_static.public())?;
+        out.extend_from_slice(&enc_s);
+
+        let ss_shared = self.local_static.agree(&self.remote_static).ok_or(ChannelError::LowOrderKey)?;
+        self.ss.mix_key(&*ss_shared);
+
         let mut body = Vec::with_capacity(8 + payload.len());
         body.extend_from_slice(&timestamp_ms.to_be_bytes());
         body.extend_from_slice(payload);
-        let mut out = vec![0u8; MAX_PAYLOAD_LEN];
-        let n = self.hs.write_message(&body, &mut out)?;
-        out.truncate(n);
+        let enc_body = self.ss.encrypt_and_hash(&body)?;
+        out.extend_from_slice(&enc_body);
+
+        self.local_ephemeral = Some(e);
         Ok(out)
     }
 
     /// The agent's reply: `e, ee, se` and its payload. Completes the handshake.
     pub fn read_reply(mut self, message: &[u8], policy: RekeyPolicy, now_ms: u64) -> Result<(Transport, Vec<u8>), ChannelError> {
         check_ephemeral(message, 32 + TAG_LEN)?;
-        let mut payload = vec![0u8; message.len()];
-        let n = self.hs.read_message(message, &mut payload)?;
-        payload.truncate(n);
-        Ok((Transport::new(self.hs, policy, now_ms)?, payload))
+        let e = self.local_ephemeral.take().ok_or(ChannelError::Noise("hello not written".into()))?;
+        let re: [u8; 32] = message[..32].try_into().expect("32 bytes");
+        self.ss.mix_hash(&re);
+
+        let ee = e.agree(&re).ok_or(ChannelError::LowOrderKey)?;
+        self.ss.mix_key(&*ee);
+
+        let se = self.local_static.agree(&re).ok_or(ChannelError::LowOrderKey)?;
+        self.ss.mix_key(&*se);
+
+        let payload = self.ss.decrypt_and_hash(&message[32..])?;
+        let (send, recv, handshake_hash) = self.ss.split();
+        Ok((Transport::new(send, recv, handshake_hash, self.remote_static, policy, now_ms), payload))
     }
 }
 
@@ -235,7 +435,11 @@ pub struct Hello {
 
 /// The agent's half of the handshake.
 pub struct Responder {
-    hs: HandshakeState,
+    ss: SymmetricState,
+    local_static: DhKeypair,
+    remote_static: Option<[u8; 32]>,
+    remote_ephemeral: Option<[u8; 32]>,
+    fixed_e: Option<[u8; 32]>,
 }
 
 impl Responder {
@@ -260,36 +464,50 @@ impl Responder {
     }
 
     fn build(local: &DhKeypair, prologue: &[u8], e: Option<&[u8; 32]>) -> Result<Self, ChannelError> {
-        let params = params();
-        let mut b = builder(&params, local, prologue)?;
-        if let Some(e) = e {
-            b = b.fixed_ephemeral_key_for_testing_only(e);
-        }
-        Ok(Self { hs: b.build_responder()? })
+        let mut ss = SymmetricState::new(PATTERN);
+        ss.mix_hash(prologue);
+        ss.mix_hash(&local.public());
+        Ok(Self {
+            ss,
+            local_static: DhKeypair::from_secret(*local.secret()),
+            remote_static: None,
+            remote_ephemeral: None,
+            fixed_e: e.copied(),
+        })
     }
 
     pub fn read_hello(&mut self, message: &[u8]) -> Result<Hello, ChannelError> {
         check_ephemeral(message, 32 + 32 + TAG_LEN + 8 + TAG_LEN)?;
-        let mut body = vec![0u8; message.len()];
-        let n = self.hs.read_message(message, &mut body)?;
-        if n < 8 {
-            return Err(ChannelError::Malformed("first message without a timestamp"));
+        if self.remote_ephemeral.is_some() {
+            return Err(ChannelError::Noise("hello already read".into()));
         }
-        let initiator_static: [u8; 32] = self
-            .hs
-            .get_remote_static()
-            .and_then(|s| s.try_into().ok())
-            .ok_or(ChannelError::Malformed("no static key"))?;
+        let re: [u8; 32] = message[..32].try_into().expect("32 bytes");
+        self.ss.mix_hash(&re);
+
+        let es = self.local_static.agree(&re).ok_or(ChannelError::LowOrderKey)?;
+        self.ss.mix_key(&*es);
+
+        let rs_end = 32 + 32 + TAG_LEN;
+        let rs_bytes = self.ss.decrypt_and_hash(&message[32..rs_end])?;
+        let initiator_static: [u8; 32] = rs_bytes.try_into().map_err(|_| ChannelError::Malformed("no static key"))?;
         if x25519_is_low_order(&initiator_static) {
             return Err(ChannelError::LowOrderKey);
         }
-        let mut ephemeral = [0u8; 32];
-        ephemeral.copy_from_slice(&message[..32]);
+
+        let ss_shared = self.local_static.agree(&initiator_static).ok_or(ChannelError::LowOrderKey)?;
+        self.ss.mix_key(&*ss_shared);
+
+        let body = self.ss.decrypt_and_hash(&message[rs_end..])?;
+        if body.len() < 8 {
+            return Err(ChannelError::Malformed("first message without a timestamp"));
+        }
+        self.remote_static = Some(initiator_static);
+        self.remote_ephemeral = Some(re);
         Ok(Hello {
             initiator_static,
-            ephemeral,
+            ephemeral: re,
             timestamp_ms: u64::from_be_bytes(body[..8].try_into().expect("8 bytes")),
-            payload: body[8..n].to_vec(),
+            payload: body[8..].to_vec(),
         })
     }
 
@@ -297,10 +515,28 @@ impl Responder {
         if payload.len() > MAX_HELLO_PAYLOAD {
             return Err(ChannelError::TooLarge(payload.len()));
         }
-        let mut out = vec![0u8; MAX_PAYLOAD_LEN];
-        let n = self.hs.write_message(payload, &mut out)?;
-        out.truncate(n);
-        Ok((out, Transport::new(self.hs, policy, now_ms)?))
+        let re = self.remote_ephemeral.take().ok_or(ChannelError::Noise("hello not read".into()))?;
+        let rs = self.remote_static.take().ok_or(ChannelError::Malformed("no remote static"))?;
+        let e = match self.fixed_e {
+            Some(sec) => DhKeypair::from_secret(sec),
+            None => DhKeypair::generate(&mut OsRng),
+        };
+        let e_pub = e.public();
+        let mut out = Vec::with_capacity(32 + payload.len() + TAG_LEN);
+        out.extend_from_slice(&e_pub);
+        self.ss.mix_hash(&e_pub);
+
+        let ee = e.agree(&re).ok_or(ChannelError::LowOrderKey)?;
+        self.ss.mix_key(&*ee);
+
+        let se = e.agree(&rs).ok_or(ChannelError::LowOrderKey)?;
+        self.ss.mix_key(&*se);
+
+        let enc_payload = self.ss.encrypt_and_hash(payload)?;
+        out.extend_from_slice(&enc_payload);
+
+        let (recv, send, handshake_hash) = self.ss.split();
+        Ok((out, Transport::new(send, recv, handshake_hash, rs, policy, now_ms)))
     }
 }
 
@@ -400,7 +636,8 @@ impl ReplayGuard {
 
 /// An established channel.
 pub struct Transport {
-    state: TransportState,
+    send: CipherState,
+    recv: CipherState,
     policy: RekeyPolicy,
     sent: u64,
     received: u64,
@@ -411,17 +648,10 @@ pub struct Transport {
 }
 
 impl Transport {
-    fn new(hs: HandshakeState, policy: RekeyPolicy, now_ms: u64) -> Result<Self, ChannelError> {
-        let handshake_hash: [u8; 32] = hs
-            .get_handshake_hash()
-            .try_into()
-            .map_err(|_| ChannelError::Malformed("handshake hash"))?;
-        let remote_static: [u8; 32] = hs
-            .get_remote_static()
-            .and_then(|s| s.try_into().ok())
-            .ok_or(ChannelError::Malformed("no remote static"))?;
-        Ok(Self {
-            state: hs.into_transport_mode()?,
+    fn new(send: CipherState, recv: CipherState, handshake_hash: [u8; 32], remote_static: [u8; 32], policy: RekeyPolicy, now_ms: u64) -> Self {
+        Self {
+            send,
+            recv,
             policy,
             sent: 0,
             received: 0,
@@ -429,7 +659,7 @@ impl Transport {
             poisoned: false,
             handshake_hash,
             remote_static,
-        })
+        }
     }
 
     /// Unique to this handshake; what a later short-code comparison would bind to.
@@ -450,14 +680,10 @@ impl Transport {
             return Err(ChannelError::TooLarge(data.len()));
         }
         let rekey = self.sent + 1 >= self.policy.max_messages || now_ms.saturating_sub(self.last_rekey_ms) >= self.policy.max_age_ms;
-        let mut plaintext = Vec::with_capacity(1 + data.len());
-        plaintext.push(if rekey { FLAG_REKEY } else { 0 });
-        plaintext.extend_from_slice(data);
-        let mut out = vec![0u8; plaintext.len() + TAG_LEN];
-        let n = self.state.write_message(&plaintext, &mut out).inspect_err(|_| self.poisoned = true)?;
-        out.truncate(n);
+        let flag = if rekey { FLAG_REKEY } else { 0 };
+        let out = self.send.encrypt_transport_in_place(flag, data).inspect_err(|_| self.poisoned = true)?;
         if rekey {
-            self.state.rekey_outgoing();
+            self.send.rekey();
             self.sent = 0;
             self.last_rekey_ms = now_ms;
         } else {
@@ -482,15 +708,13 @@ impl Transport {
         if message.len() < 1 + TAG_LEN {
             return Err(ChannelError::Malformed("transport message too short"));
         }
-        let mut plaintext = vec![0u8; message.len()];
-        let n = self.state.read_message(message, &mut plaintext)?;
-        plaintext.truncate(n);
+        let mut plaintext = self.recv.decrypt_with_ad(b"", message)?;
         let flags = plaintext[0];
         if flags & !FLAG_REKEY != 0 {
             return Err(ChannelError::Malformed("unknown transport flags"));
         }
         if flags & FLAG_REKEY != 0 {
-            self.state.rekey_incoming();
+            self.recv.rekey();
             self.received = 0;
         } else {
             self.received += 1;
@@ -498,7 +722,8 @@ impl Transport {
                 return Err(ChannelError::RekeyOverdue);
             }
         }
-        plaintext.remove(0);
+        plaintext.copy_within(1.., 0);
+        plaintext.pop();
         Ok(plaintext)
     }
 

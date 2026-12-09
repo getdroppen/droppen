@@ -962,6 +962,7 @@ impl Copies {
             .http
             .get_or_insert_with(|| {
                 super::traffic::install_client_tap();
+                droppen_base::outbound::ensure_tls_provider();
                 reqwest::Client::builder()
                     .timeout(Duration::from_secs(15))
                     .no_proxy()

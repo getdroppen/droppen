@@ -142,6 +142,12 @@ pub fn endpoint_origin(endpoint: &str) -> String {
     }
 }
 
+/// Install the workspace's single `rustls` crypto provider (`aws-lc-rs`) once
+/// per process. Idempotent and lock-free after the first call.
+pub fn ensure_tls_provider() {
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+}
+
 /// A client for an outbound webhook that never follows a redirect.
 ///
 /// Both channels share the rule and differ only in the timeout: a push goes out
@@ -153,6 +159,7 @@ pub fn endpoint_origin(endpoint: &str) -> String {
 /// is made of read as `droppen_http::PACKAGE_VERSION`), which the user agent
 /// `remote-hand/<version>` carries: this crate's version is not the release's.
 pub fn no_redirect_client(timeout: Duration, version: &str) -> Option<reqwest::Client> {
+    ensure_tls_provider();
     reqwest::Client::builder()
         .user_agent(format!("remote-hand/{version}"))
         .timeout(timeout)

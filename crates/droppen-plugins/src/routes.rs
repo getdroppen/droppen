@@ -607,6 +607,7 @@ pub async fn plugin_fetch(
         .unwrap_or(DEFAULT_FETCH_TIMEOUT_MS)
         .clamp(1, MAX_FETCH_TIMEOUT_MS);
 
+    droppen_base::outbound::ensure_tls_provider();
     let client = reqwest::Client::builder()
         .timeout(Duration::from_millis(timeout_ms))
         .build()

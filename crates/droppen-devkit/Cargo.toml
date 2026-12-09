@@ -20,11 +20,12 @@ droppen-client = { path = "../droppen-client" }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "sync", "time", "process", "io-util", "fs", "signal"] }
 tokio-tungstenite = { version = "0.29", features = ["rustls-tls-webpki-roots"] }
 futures-util = "0.3"
-reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-webpki-roots-no-provider", "json"] }
+rustls = { workspace = true }
 ed25519-dalek = { version = "2", features = ["rand_core"] }
 # A software passkey for the hub's tests (`passkey`): ES256 and RS256 signing
-# by ring, which rustls already links; the hashes and base64url of WebAuthn.
-ring = "0.17"
+# by aws-lc-rs, which rustls already links; the hashes and base64url of WebAuthn.
+aws-lc-rs = "1"
 sha2 = "0.10"
 base64 = "0.22"
 rand = "0.8"

@@ -12,10 +12,11 @@ workspace = true
 
 [features]
 default = ["embed"]
-# Embed the built SPA (`web/dist`) into the binary. Kept default-on; when
-# `web/dist` is absent the build script downgrades it to a stub that answers
-# with a friendly "run pnpm build" page, so `cargo check` still works.
-embed = ["dep:rust-embed", "dep:mime_guess"]
+# Embed the built SPA (`web/dist`) into the binary, pre-compressed with Brotli
+# at build time into `OUT_DIR` (leaving `web/dist` untouched for reproducible
+# manifests). When `web/dist` is absent, `build.rs` downgrades it to a stub
+# page when `DROPPEN_ALLOW_MISSING_WEB_DIST=1` is set.
+embed = ["dep:mime_guess", "dep:brotli-decompressor"]
 
 [dependencies]
 # The cloud protocol (frames, the Noise channel, the device chain, records),
@@ -77,7 +78,7 @@ droppen-agent = { path = "../droppen-agent" }
 droppen-notify = { path = "../droppen-notify" }
 base64 = "0.22"
 rand = "0.8"
-reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "stream", "http2", "charset", "json"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-webpki-roots-no-provider", "stream", "http2", "charset", "json"] }
 subtle = "2"
 zeroize = "1"
 gotcha = { workspace = true }
@@ -110,8 +111,13 @@ uuid = { version = "1", features = ["v4"] }
 
 tracing = "0.1"
 
-rust-embed = { version = "8", optional = true }
+brotli-decompressor = { version = "6", optional = true }
 mime_guess = { version = "2", optional = true }
+
+[build-dependencies]
+brotli = "9"
+mime_guess = "2"
+sha2 = "0.10"
 
 [dev-dependencies]
 # What the tests reach that the server's own code does not name, each at the

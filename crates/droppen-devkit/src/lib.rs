@@ -88,6 +88,7 @@ pub async fn device_session(http: &reqwest::Client, hub: &HubUrl, account: &str,
 impl Device {
     /// Sign up with an invite and register a fresh device key pair.
     pub async fn sign_up(hub: &HubUrl, invite: &str, email: &str, password: &str) -> Result<Device> {
+        droppen_client::ensure_tls_provider();
         let http = reqwest::Client::builder().no_proxy().build().map_err(err("http client"))?;
         let v: Value = post(
             &http,
@@ -119,6 +120,7 @@ impl Device {
     /// way (a passkey's, say): signed in with its device session, no chain
     /// view yet.
     pub async fn from_login(hub: &HubUrl, account: &str, login_token: &str) -> Result<Device> {
+        droppen_client::ensure_tls_provider();
         let http = reqwest::Client::builder().no_proxy().build().map_err(err("http client"))?;
         let sign = SigningKey::generate(&mut OsRng);
         let dh = DhKeypair::generate(&mut OsRng);
@@ -145,6 +147,7 @@ impl Device {
     /// a host controls other hosts as a device): signed in with a device
     /// session, its chain view fetched.
     pub async fn from_keys(hub: &HubUrl, account: &str, id: &str, sign: SigningKey, dh: DhKeypair) -> Result<Device> {
+        droppen_client::ensure_tls_provider();
         let http = reqwest::Client::builder().no_proxy().build().map_err(err("http client"))?;
         let token = device_session(&http, hub, account, id, &sign).await?;
         let mut device = Device {

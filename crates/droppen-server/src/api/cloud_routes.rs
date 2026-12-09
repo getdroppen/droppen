@@ -402,6 +402,7 @@ async fn droppen_app_s_answer_comes_back_through_the_browser_bound_to_its_attemp
         aggregator_switch: state.cloud.aggregator_switch(),
     });
     let base = format!("http://{addr}");
+    droppen_base::outbound::ensure_tls_provider();
     let client = reqwest::Client::builder().no_proxy().build().expect("a client");
     let hub = dead_hub();
     let link = |token: Option<String>, origin: Option<String>| {

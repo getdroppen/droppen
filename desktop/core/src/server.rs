@@ -79,10 +79,9 @@ pub struct AuthStatus {
     pub user: Option<String>,
 }
 
-/// One status probe.
-pub fn status(port: u16, timeout: Duration) -> Result<AuthStatus, ApiError> {
-    let mut response = agent(timeout)
-        .get(format!("{}/api/auth/status", base_url(port)))
+fn status_with(client: &ureq::Agent, url: &str) -> Result<AuthStatus, ApiError> {
+    let mut response = client
+        .get(url)
         .call()
         .map_err(|error| ApiError::Unreachable(error.to_string()))?;
     if response.status() != 200 {
@@ -94,21 +93,31 @@ pub fn status(port: u16, timeout: Duration) -> Result<AuthStatus, ApiError> {
         .map_err(|error| ApiError::Unexpected(format!("status is not JSON: {error}")))
 }
 
+/// One status probe.
+pub fn status(port: u16, timeout: Duration) -> Result<AuthStatus, ApiError> {
+    let client = agent(timeout);
+    status_with(&client, &format!("{}/api/auth/status", base_url(port)))
+}
+
 /// Wait until the server on `port` answers its status route, giving up at
 /// `deadline` or as soon as `still_running` says the process is gone (a server
 /// that cannot bind its port exits at once, and waiting out the deadline for it
 /// would only delay the retry).
 pub fn wait_healthy(port: u16, deadline: Instant, still_running: impl Fn() -> bool) -> Result<AuthStatus, ApiError> {
+    let client = agent(Duration::from_secs(2));
+    let url = format!("{}/api/auth/status", base_url(port));
     let mut last = ApiError::Unreachable("not tried".into());
+    let mut sleep_ms = 25u64;
     while Instant::now() < deadline {
         if !still_running() {
             return Err(ApiError::Unreachable("the server process exited".into()));
         }
-        match status(port, Duration::from_secs(2)) {
+        match status_with(&client, &url) {
             Ok(status) => return Ok(status),
             Err(error) => last = error,
         }
-        std::thread::sleep(Duration::from_millis(100));
+        std::thread::sleep(Duration::from_millis(sleep_ms));
+        sleep_ms = (sleep_ms * 2).min(100);
     }
     Err(last)
 }

@@ -327,6 +327,7 @@ impl AgentFiles {
 impl AgentFiles {
     async fn deliver_disputes_loop(self, guard: Running) {
         crate::aggregator::traffic::install_client_tap();
+        droppen_base::outbound::ensure_tls_provider();
         let http = reqwest::Client::builder()
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none())

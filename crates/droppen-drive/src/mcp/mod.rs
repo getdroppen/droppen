@@ -127,6 +127,7 @@ pub(crate) fn is_loopback_url(url: &str) -> bool {
 impl McpServers {
     /// Build the instance-scoped MCP server service for `paths`.
     pub fn new(paths: Arc<Paths>) -> Self {
+        droppen_base::outbound::ensure_tls_provider();
         let http = reqwest::Client::builder()
             // Never follow redirects automatically: a 3xx redirect to another
             // host would risk forwarding configured Authorization headers.

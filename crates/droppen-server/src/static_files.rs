@@ -17,9 +17,9 @@
 use std::convert::Infallible;
 use std::task::{Context, Poll};
 
-use gotcha::axum::body::{Body, HttpBody};
+use gotcha::axum::body::{Body, Bytes, HttpBody};
 use gotcha::axum::extract::Request;
-use gotcha::axum::http::{header, HeaderValue, Response, StatusCode};
+use gotcha::axum::http::{header, HeaderMap, HeaderValue, Response, StatusCode};
 use tower_http::compression::predicate::{NotForContentType, SizeAbove};
 use tower_http::compression::{Compression, CompressionBody, CompressionLevel, Predicate};
 use tower_http::map_response_body::MapResponseBody;
@@ -103,8 +103,54 @@ impl<B> Service<Request<B>> for SpaService {
             return std::future::ready(Ok(retiring_worker()));
         }
         let if_none_match = request.headers().get(header::IF_NONE_MATCH).and_then(|value| value.to_str().ok());
-        std::future::ready(Ok(respond_to(request.uri().path(), request.uri().query(), if_none_match)))
+        let accept_br = prefers_precompressed_br(request.headers());
+        std::future::ready(Ok(respond_to(
+            request.uri().path(),
+            request.uri().query(),
+            if_none_match,
+            accept_br,
+        )))
     }
+}
+
+/// Whether `Accept-Encoding` (across all header lines) selects `br` under the
+/// same weighting rule as `tower_http::compression` (highest q-value > 0 wins;
+/// `br` wins a tie with `gzip`).
+fn prefers_precompressed_br(headers: &HeaderMap) -> bool {
+    let mut br: Option<u16> = None;
+    let mut gzip: Option<u16> = None;
+    let mut star: Option<u16> = None;
+    for value in headers.get_all(header::ACCEPT_ENCODING) {
+        let Ok(text) = value.to_str() else { continue };
+        for part in text.split(',') {
+            let mut segs = part.split(';');
+            let coding = segs.next().unwrap_or("").trim().to_ascii_lowercase();
+            if coding.is_empty() {
+                continue;
+            }
+            let mut q: u16 = 1000;
+            for param in segs {
+                if let Some((k, v)) = param.split_once('=') {
+                    if k.trim().eq_ignore_ascii_case("q") {
+                        if let Ok(parsed) = v.trim().parse::<f32>() {
+                            if (0.0..=1.0).contains(&parsed) {
+                                q = (parsed * 1000.0).round() as u16;
+                            }
+                        }
+                    }
+                }
+            }
+            match coding.as_str() {
+                "br" => br = Some(br.map_or(q, |prev| prev.max(q))),
+                "gzip" | "x-gzip" => gzip = Some(gzip.map_or(q, |prev| prev.max(q))),
+                "*" => star = Some(star.map_or(q, |prev| prev.max(q))),
+                _ => {}
+            }
+        }
+    }
+    let br_q = br.or(star).unwrap_or(0);
+    let gzip_q = gzip.or(star).unwrap_or(0);
+    br_q > 0 && br_q >= gzip_q
 }
 
 /// The page's own service worker: the one address a worker is registered from.
@@ -150,10 +196,10 @@ fn retiring_worker() -> Response<Body> {
 
 #[cfg(test)]
 fn respond(path: &str) -> Response<Body> {
-    respond_to(path, None, None)
+    respond_to(path, None, None, false)
 }
 
-fn respond_to(path: &str, query: Option<&str>, if_none_match: Option<&str>) -> Response<Body> {
+fn respond_to(path: &str, query: Option<&str>, if_none_match: Option<&str>, accept_br: bool) -> Response<Body> {
     // An unmatched `/api/*` is a genuine 404, not a mis-typed SPA route: serving
     // `index.html` there would turn a wrong URL into a confusing HTML body.
     if path.starts_with("/api/") {
@@ -161,10 +207,10 @@ fn respond_to(path: &str, query: Option<&str>, if_none_match: Option<&str>) -> R
     }
     let trimmed = path.trim_start_matches('/');
     let version = query.and_then(|query| query.split('&').find_map(|pair| pair.strip_prefix("v=")));
-    match assets::get(trimmed) {
+    match assets::lookup(trimmed) {
         Some(asset) => {
-            let versioned = version.is_some_and(|version| content_versioned(trimmed, &asset, version));
-            file_response(trimmed, asset, versioned, if_none_match)
+            let versioned = version.is_some_and(|version| content_versioned_hash(trimmed, asset.sha256, version));
+            embedded_response(trimmed, asset, versioned, if_none_match, accept_br)
         }
         // A hashed asset this build does not have belongs to another build — a
         // tab still running the previous one, asking for a lazy chunk. The
@@ -187,11 +233,19 @@ fn respond_to(path: &str, query: Option<&str>, if_none_match: Option<&str>) -> R
             response
         }
         // Any other path is a client-side route: hand back the shell.
-        None => match assets::get("index.html") {
-            Some(shell) => file_response("index.html", shell, false, if_none_match),
+        None => match assets::lookup("index.html") {
+            Some(shell) => embedded_response("index.html", shell, false, if_none_match, accept_br),
             None => assets::missing_response(),
         },
     }
+}
+
+fn content_versioned_hash(path: &str, sha256_hex: &str, version: &str) -> bool {
+    let image = [".png", ".ico", ".svg", ".webp", ".jpg"].iter().any(|ext| path.ends_with(ext));
+    if !image || version.len() < 8 || !version.chars().all(|c| c.is_ascii_hexdigit()) {
+        return false;
+    }
+    sha256_hex.starts_with(&version.to_ascii_lowercase())
 }
 
 /// Whether `version` (a `?v=`) is this file's own content hash, which makes the
@@ -201,6 +255,7 @@ fn respond_to(path: &str, query: Option<&str>, if_none_match: Option<&str>) -> R
 /// manifest link that way (`pnpm gen:pwa` writes the first twelve hex digits
 /// of their SHA-256 into the links). Never the shell: `/index.html?v=x` must
 /// not make the next deploy invisible for a year.
+#[cfg(test)]
 fn content_versioned(path: &str, body: &[u8], version: &str) -> bool {
     let image = [".png", ".ico", ".svg", ".webp", ".jpg"].iter().any(|ext| path.ends_with(ext));
     if !image || version.len() < 8 || !version.chars().all(|c| c.is_ascii_hexdigit()) {
@@ -210,6 +265,7 @@ fn content_versioned(path: &str, body: &[u8], version: &str) -> bool {
 }
 
 /// A strong validator for a file's bytes: 128 bits of SHA-256, quoted.
+#[cfg(test)]
 fn etag_of(body: &[u8]) -> String {
     let hex = droppen_base::text::sha256_hex(body);
     format!("\"{}\"", &hex[..32])
@@ -218,7 +274,7 @@ fn etag_of(body: &[u8]) -> String {
 /// Whether an `If-None-Match` names `etag`. Weakly: a proxy that compressed
 /// the body on its way out (the tunnel does) hands the browser `W/"…"`, and
 /// that is what comes back; and the tag of a file this server compresses is
-/// weak itself ([`file_response`]).
+/// weak itself ([`embedded_response`]).
 fn matches_etag(if_none_match: &str, etag: &str) -> bool {
     let etag = etag.trim_start_matches("W/");
     if_none_match
@@ -227,6 +283,69 @@ fn matches_etag(if_none_match: &str, etag: &str) -> bool {
         .any(|candidate| candidate == "*" || candidate == etag)
 }
 
+/// Zero-copy response for an embedded asset with precomputed `ETag` and
+/// optional build-time Brotli bytes.
+fn embedded_response(
+    path: &str,
+    asset: &assets::EmbeddedAsset,
+    versioned: bool,
+    if_none_match: Option<&str>,
+    accept_br: bool,
+) -> Response<Body> {
+    let immutable = path.starts_with("assets/") || versioned;
+    let compressible = asset.brotli || is_compressible_asset(asset.content_type, asset.raw_len);
+    let etag = (!immutable).then_some(if compressible { asset.weak_etag } else { asset.etag });
+
+    let cache = if immutable { "public, max-age=31536000, immutable" } else { "no-cache" };
+    if matches!((etag, if_none_match), (Some(etag), Some(sent)) if matches_etag(sent, etag)) {
+        let mut response = Response::new(Body::empty());
+        *response.status_mut() = StatusCode::NOT_MODIFIED;
+        response.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static(cache));
+        if compressible {
+            response.headers_mut().insert(header::VARY, HeaderValue::from_static("accept-encoding"));
+        }
+        if let Ok(value) = HeaderValue::from_str(etag.unwrap()) {
+            response.headers_mut().insert(header::ETAG, value);
+        }
+        return response;
+    }
+
+    let (body, already_brotli) = if asset.brotli && accept_br {
+        (Body::from(Bytes::from_static(asset.bytes)), true)
+    } else if asset.brotli {
+        (Body::from(assets::decompress(asset)), false)
+    } else {
+        (Body::from(Bytes::from_static(asset.bytes)), false)
+    };
+
+    let mut response = Response::new(body);
+    let headers = response.headers_mut();
+    headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(asset.content_type));
+    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static(cache));
+    if already_brotli {
+        headers.insert(header::CONTENT_ENCODING, HeaderValue::from_static("br"));
+    }
+    if compressible {
+        headers.insert(header::VARY, HeaderValue::from_static("accept-encoding"));
+    }
+    if let Some(etag) = etag {
+        headers.insert(header::ETAG, HeaderValue::from_static(etag));
+    }
+    response
+}
+
+fn is_compressible_asset(mime: &str, raw_len: usize) -> bool {
+    if raw_len < usize::from(COMPRESS_MIN) {
+        return false;
+    }
+    let base = mime.split(';').next().unwrap_or("").trim();
+    if base.starts_with("image/") && base != "image/svg+xml" {
+        return false;
+    }
+    !base.starts_with("font/") && base != "text/event-stream" && base != "application/grpc"
+}
+
+#[cfg(test)]
 fn file_response(path: &str, body: Vec<u8>, versioned: bool, if_none_match: Option<&str>) -> Response<Body> {
     // Vite writes a content hash into every filename under `assets/`, so those
     // are safe to pin forever, and so is a URL that carries its own content
@@ -272,12 +391,12 @@ fn json_error(status: StatusCode, message: &str) -> Response<Body> {
     response
 }
 
-#[cfg(feature = "embed")]
+#[cfg(all(test, feature = "embed"))]
 fn content_type(path: &str) -> String {
     mime_guess::from_path(path).first_or_octet_stream().to_string()
 }
 
-#[cfg(not(feature = "embed"))]
+#[cfg(all(test, not(feature = "embed")))]
 fn content_type(_path: &str) -> String {
     "text/html; charset=utf-8".to_string()
 }
@@ -285,14 +404,26 @@ fn content_type(_path: &str) -> String {
 /// The embedded asset store, or a stub explaining how to produce one.
 #[cfg(all(feature = "embed", not(web_dist_missing)))]
 mod assets {
+    use std::io::Read as _;
+
     use super::*;
 
-    #[derive(rust_embed::Embed)]
-    #[folder = "../../web/dist"]
-    struct Dist;
+    include!(concat!(env!("OUT_DIR"), "/embedded_dist.rs"));
 
+    pub fn lookup(path: &str) -> Option<&'static EmbeddedAsset> {
+        ASSETS.binary_search_by_key(&path, |a| a.path).ok().map(|idx| &ASSETS[idx])
+    }
+
+    pub fn decompress(asset: &EmbeddedAsset) -> Vec<u8> {
+        let mut out = Vec::with_capacity(asset.raw_len);
+        let mut decoder = brotli_decompressor::Decompressor::new(asset.bytes, 4096);
+        decoder.read_to_end(&mut out).expect("embedded brotli asset is valid");
+        out
+    }
+
+    #[cfg(test)]
     pub fn get(path: &str) -> Option<Vec<u8>> {
-        Dist::get(path).map(|file| file.data.into_owned())
+        lookup(path).map(|asset| if asset.brotli { decompress(asset) } else { asset.bytes.to_vec() })
     }
 
     pub fn missing_response() -> Response<Body> {
@@ -306,6 +437,26 @@ mod assets {
 mod assets {
     use super::*;
 
+    #[derive(Clone, Copy)]
+    pub struct EmbeddedAsset {
+        pub content_type: &'static str,
+        pub sha256: &'static str,
+        pub etag: &'static str,
+        pub weak_etag: &'static str,
+        pub raw_len: usize,
+        pub brotli: bool,
+        pub bytes: &'static [u8],
+    }
+
+    pub fn lookup(_path: &str) -> Option<&'static EmbeddedAsset> {
+        None
+    }
+
+    pub fn decompress(_asset: &EmbeddedAsset) -> Vec<u8> {
+        Vec::new()
+    }
+
+    #[cfg(test)]
     pub fn get(_path: &str) -> Option<Vec<u8>> {
         None
     }

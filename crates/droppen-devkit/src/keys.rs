@@ -29,6 +29,7 @@ impl Device {
     /// Sign in to an existing account as a new device (registered at the hub,
     /// not in the chain yet).
     pub async fn log_in(hub: &HubUrl, email: &str, password: &str) -> Result<Device> {
+        droppen_client::ensure_tls_provider();
         let http = reqwest::Client::builder().no_proxy().build().map_err(err("http client"))?;
         let v: Value = post(
             &http,

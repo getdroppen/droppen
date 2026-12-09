@@ -7,12 +7,8 @@ publish = false
 description = "Droppen's cloud wire protocol: hub frames, the Noise end-to-end channel, the device chain and encrypted log records"
 
 [dependencies]
-# Noise. `default-features = false` because snow's `std` feature switches on its
-# `ring` and BLAKE2 back ends, neither of which this suite uses. ChaChaPoly is
-# listed only because snow 0.10's AES-GCM resolver imports `KeyInit` from the
-# ChaCha module and does not compile without it.
-snow = { version = "0.10", default-features = false, features = ["use-aes-gcm", "use-chacha20poly1305", "use-sha2", "use-curve25519", "use-getrandom"] }
-# The same RustCrypto crates the server already links for Web Push and sessions.
+# The same RustCrypto crates the server already links for Web Push and sessions;
+# Noise_IK_25519_AESGCM_SHA256 in `src/noise.rs` is implemented directly on them.
 aes-gcm = "0.10"
 hkdf = "0.12"
 hmac = "0.12"

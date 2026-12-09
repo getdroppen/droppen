@@ -150,7 +150,10 @@ fn live(paths: &Paths, hosts: &[&str]) -> (Copies, Live) {
             .collect(),
         link: Arc::new(link),
         pages: PageSource {
-            http: reqwest::Client::builder().no_proxy().build().expect("a client"),
+            http: {
+                droppen_base::outbound::ensure_tls_provider();
+                reqwest::Client::builder().no_proxy().build().expect("a client")
+            },
             hub: HubUrl::parse("ws://127.0.0.1:1").unwrap(),
             token: Arc::default(),
         },
