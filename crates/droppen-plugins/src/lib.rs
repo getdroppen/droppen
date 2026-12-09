@@ -1091,7 +1091,7 @@ pub(crate) mod tests {
     impl Frames {
         /// The oldest frame not yet read.
         fn next(&self) -> String {
-            self.0.lock().unwrap().pop_front().expect("a frame")
+            self.0.lock().unwrap_or_else(|e| e.into_inner()).pop_front().expect("a frame")
         }
     }
 
@@ -1099,7 +1099,7 @@ pub(crate) mod tests {
         fn request_refresh(&self, _expected: Option<(&dyn std::fmt::Display, &str)>) {}
 
         fn publish(&self, frame: String) {
-            self.0.lock().unwrap().push_back(frame);
+            self.0.lock().unwrap_or_else(|e| e.into_inner()).push_back(frame);
         }
     }
 

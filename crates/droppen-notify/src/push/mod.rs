@@ -597,6 +597,38 @@ async fn deliver_dual(paths: &Paths, alert: DualAlert) {
 ///
 /// Both channels this server has: Web Push to every subscribed browser, and the
 /// Bark endpoint `rh-notify` uses when one is configured — a rotation is news
+/// Maximum concurrent outbound push/Bark delivery tasks.
+const MAX_CONCURRENT_PUSHES: usize = 16;
+/// Maximum queued + in-flight push tasks before dropping excess bursts to bound memory.
+const MAX_PENDING_PUSHES: usize = 128;
+
+static PUSH_CONCURRENCY: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(MAX_CONCURRENT_PUSHES);
+static PENDING_PUSHES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// Run a fire-and-forget notification task under bounded concurrency and queue depth.
+fn spawn_bounded_push(kind: &'static str, fut: impl std::future::Future<Output = ()> + Send + 'static) {
+    use std::sync::atomic::Ordering;
+    let prev = PENDING_PUSHES.fetch_add(1, Ordering::AcqRel);
+    if prev >= MAX_PENDING_PUSHES {
+        PENDING_PUSHES.fetch_sub(1, Ordering::AcqRel);
+        tracing::warn!(kind, limit = MAX_PENDING_PUSHES, "dropping push notification: outbound queue saturated");
+        return;
+    }
+    struct PendingGuard;
+    impl Drop for PendingGuard {
+        fn drop(&mut self) {
+            PENDING_PUSHES.fetch_sub(1, Ordering::AcqRel);
+        }
+    }
+    tokio::spawn(async move {
+        let _pending = PendingGuard;
+        let Ok(_permit) = PUSH_CONCURRENCY.acquire().await else {
+            return;
+        };
+        fut.await;
+    });
+}
+
 /// about a session the user walked away from, which is what that channel is
 /// for. Never throttled (see [`Notice::throttled`]), and fire-and-forget like
 /// [`notify_turn`]: a slow push service must not hold up the driver that is
@@ -611,7 +643,7 @@ pub fn notify_rotation(
     text: String,
 ) {
     use droppen_sessions::account::{RotationOutcome, RotationTrigger};
-    tokio::spawn(async move {
+    spawn_bounded_push("rotation", async move {
         let title = session_title(&paths, &transcripts, source, &id).await;
         let path = format!("/sessions/{source}/{id}");
         deliver_dual(
@@ -645,7 +677,7 @@ pub fn notify_rotation(
 /// of the chain, so even a hub that hides it from the devices cannot hide it
 /// from here. Both channels, never throttled, fire-and-forget.
 pub fn notify_account_change(paths: Arc<Paths>, title: String, body: String) {
-    tokio::spawn(async move {
+    spawn_bounded_push("account-change", async move {
         deliver_dual(
             &paths,
             DualAlert {
@@ -670,7 +702,7 @@ pub fn notify_account_change(paths: Arc<Paths>, title: String, body: String) {
 /// graceful retirement and needs manual intervention. Sent on its own alert
 /// channel rather than `notify_turn` so it never reads as "Run failed".
 pub fn notify_retire_timeout(paths: Arc<Paths>, transcripts: TranscriptSources, source: Source, id: String, message: String) {
-    tokio::spawn(async move {
+    spawn_bounded_push("retire-timeout", async move {
         let title = session_title(&paths, &transcripts, source, &id).await;
         let path = format!("/sessions/{source}/{id}");
         deliver_dual(
@@ -707,7 +739,7 @@ pub fn notify_retire_timeout(paths: Arc<Paths>, transcripts: TranscriptSources, 
 /// Nothing takes it back when the question is answered: a notification already
 /// delivered cannot be recalled, and the session it opens says it was answered.
 pub fn notify_question(paths: Arc<Paths>, transcripts: TranscriptSources, source: Source, id: String, question: String) {
-    tokio::spawn(async move {
+    spawn_bounded_push("question", async move {
         let title = session_title(&paths, &transcripts, source, &id).await;
         let body = question_body(&question);
         let path = format!("/sessions/{source}/{id}");
@@ -759,7 +791,7 @@ pub fn notify_turn(
     error: Option<String>,
     driver: DriverStates,
 ) {
-    tokio::spawn(notify_inner(paths, transcripts, source, id, outcome, error, driver));
+    spawn_bounded_push("turn", notify_inner(paths, transcripts, source, id, outcome, error, driver));
 }
 
 #[cfg(test)]

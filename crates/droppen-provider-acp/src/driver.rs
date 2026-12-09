@@ -177,7 +177,7 @@ impl Handle {
     /// turns too (a background task asking), and a restart or a removal would
     /// cut that work off.
     pub(super) fn busy(&self) -> bool {
-        let state = self.shared.lock().unwrap();
+        let state = self.shared.lock().unwrap_or_else(|e| e.into_inner());
         self.alive()
             && (self.in_flight.load(Ordering::Acquire) > 0
                 || state.active
@@ -243,30 +243,30 @@ impl Handle {
 
     /// The session's configuration options as they stand.
     pub(super) fn options(&self) -> Vec<ConfigOption> {
-        self.shared.lock().unwrap().options.clone()
+        self.shared.lock().unwrap_or_else(|e| e.into_inner()).options.clone()
     }
 
     /// The session's legacy `modes` block as it stands, if any.
     pub(super) fn modes(&self) -> Option<SessionModes> {
-        self.shared.lock().unwrap().modes.clone()
+        self.shared.lock().unwrap_or_else(|e| e.into_inner()).modes.clone()
     }
 
     /// The `models.availableModels` the agent opened the session with.
     pub(super) fn available_models(&self) -> Vec<String> {
-        self.shared.lock().unwrap().available_models.clone()
+        self.shared.lock().unwrap_or_else(|e| e.into_inner()).available_models.clone()
     }
 
     /// How many turns this handle's process has started, a message refused
     /// before its turn included: its own, never the last process's
     /// ([`Handle::new`] keeps only how that one's last turn ended).
     pub(super) fn turns(&self) -> u64 {
-        self.shared.lock().unwrap().turns
+        self.shared.lock().unwrap_or_else(|e| e.into_inner()).turns
     }
 
     /// Whether the agent said what the session offers: a process still
     /// starting has said nothing yet.
     pub(super) fn knows_options(&self) -> bool {
-        let state = self.shared.lock().unwrap();
+        let state = self.shared.lock().unwrap_or_else(|e| e.into_inner());
         !state.options.is_empty() || state.modes.is_some()
     }
 
@@ -286,7 +286,7 @@ impl Handle {
     }
 
     pub(crate) fn injection(&self) -> Option<Injection> {
-        self.shared.lock().unwrap().injection.clone()
+        self.shared.lock().unwrap_or_else(|e| e.into_inner()).injection.clone()
     }
 
     /// No turn running, and the next one on its way: the driver is preparing
@@ -299,7 +299,7 @@ impl Handle {
     }
 
     pub(crate) fn state(&self) -> ResidentState {
-        let state = self.shared.lock().unwrap();
+        let state = self.shared.lock().unwrap_or_else(|e| e.into_inner());
         ResidentState {
             phase: if state.active {
                 Phase::Working
@@ -343,7 +343,7 @@ impl Handle {
     /// Either way it names that turn, so it stops no other: not the next one,
     /// if the turn it meant ends before the driver reads it.
     pub(crate) fn interrupt(&self) -> bool {
-        let state = self.shared.lock().unwrap();
+        let state = self.shared.lock().unwrap_or_else(|e| e.into_inner());
         let turn = if state.active {
             state.turns
         } else if self.starting(&state) {
@@ -461,7 +461,7 @@ pub(super) struct Driver {
 
 impl Driver {
     fn publish(&mut self) {
-        *self.shared.lock().unwrap() = self.state.clone();
+        *self.shared.lock().unwrap_or_else(|e| e.into_inner()) = self.state.clone();
         self.runs.host.poke_feed(Source::Acp, &self.id);
     }
 
@@ -485,7 +485,7 @@ impl Driver {
         // and close `rx`. Never invoke `alerts.retired` while holding
         // `acp_servers` to avoid lock-order inversion with `agent_status.tracker()` (N1).
         let claimed = {
-            let servers = self.runs.acp_servers.lock().unwrap();
+            let servers = self.runs.acp_servers.lock().unwrap_or_else(|e| e.into_inner());
             if !self.idle()
                 || !self.rx.is_empty()
                 || !self.perm_rx.is_empty()
@@ -510,7 +510,7 @@ impl Driver {
         }
         // Step 3: Clear `leaving` and remove our handle from `acp_servers` if
         // no concurrent send has already replaced it with a fresh process.
-        let mut servers = self.runs.acp_servers.lock().unwrap();
+        let mut servers = self.runs.acp_servers.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(handle) = servers.get(&key).filter(|handle| handle.shares(&self.shared)) {
             handle.leaving.store(false, Ordering::Release);
             servers.remove(&key);
@@ -1184,7 +1184,7 @@ impl Driver {
             },
             |next| {
                 state.permission = next;
-                *shared.lock().unwrap() = state.clone();
+                *shared.lock().unwrap_or_else(|e| e.into_inner()) = state.clone();
             },
         );
     }
@@ -1201,7 +1201,7 @@ impl Driver {
             by,
             |next| {
                 state.permission = next;
-                *shared.lock().unwrap() = state.clone();
+                *shared.lock().unwrap_or_else(|e| e.into_inner()) = state.clone();
             },
         )
     }
@@ -1215,7 +1215,7 @@ impl Driver {
             &self.id,
             |next| {
                 state.permission = next;
-                *shared.lock().unwrap() = state.clone();
+                *shared.lock().unwrap_or_else(|e| e.into_inner()) = state.clone();
             },
         );
     }

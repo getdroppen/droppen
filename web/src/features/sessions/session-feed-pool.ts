@@ -1654,8 +1654,11 @@ export class SessionFeed {
       const res = await this.deps.fetchHistory(this.source, this.id, { before: data.totalItems, from });
       if (this.epoch !== epoch || this.historyGeneration !== gen || !res.page) return;
       this.setData((prev) => (prev ? updateFeedWindow(prev, trimLiveWindow(replaceWindowFromHistory(prev, res.page!))) : prev));
-    } catch {
+    } catch (error) {
       // Offline / error: leave the current window intact.
+      if (!(error instanceof DOMException && error.name === "AbortError")) {
+        console.warn("session feed history refresh failed", error);
+      }
     }
   }
 

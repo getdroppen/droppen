@@ -56,7 +56,7 @@ impl Driver {
         self.state.cursor = self.link.at().max(self.state.cursor);
         self.record.payload.codex = Some(self.state.clone());
         self.runs.host.journal.add(self.record.clone());
-        *self.shared.lock().unwrap() = self.state.clone();
+        *self.shared.lock().unwrap_or_else(|e| e.into_inner()) = self.state.clone();
     }
 
     fn running(&mut self) {
@@ -192,7 +192,7 @@ impl Driver {
                 // Its app server gone, this driver takes no more messages, the
                 // one a start was for included: that is answered as lost below,
                 // and the session no longer reads as starting.
-                *self.starting.lock().unwrap() = None;
+                *self.starting.lock().unwrap_or_else(|e| e.into_inner()) = None;
                 let reported = self.runs.host.redact(&error.to_string());
                 if let Some(reply) = self.archive_reply.take() {
                     let _ = reply.send(Err(InjectError::message(reported.clone())));
@@ -260,7 +260,7 @@ impl Driver {
             || !self.state.queue.is_empty()
             || !self.replies.is_empty()
             || self.link.at() < self.link.total()
-            || self.starting.lock().unwrap().is_some()
+            || self.starting.lock().unwrap_or_else(|e| e.into_inner()).is_some()
     }
 
     /// Keep `idle_since` aligned with the driver's synchronous busy state.
@@ -371,7 +371,7 @@ impl Driver {
         // Drop `codex_servers` BEFORE calling `alerts.retired` so we never nest
         // `codex_servers -> tracker` against status polling (N1).
         {
-            let _servers = self.runs.codex_servers.lock().unwrap();
+            let _servers = self.runs.codex_servers.lock().unwrap_or_else(|e| e.into_inner());
             if !self.rx.is_empty() || self.is_busy_for_idle() {
                 return;
             }
@@ -609,7 +609,7 @@ impl Driver {
         // waiting concurrent sends/archives see zero `ClaimError::Busy` window.
         self.lease.release();
         {
-            let mut servers = self.runs.codex_servers.lock().unwrap();
+            let mut servers = self.runs.codex_servers.lock().unwrap_or_else(|e| e.into_inner());
             if servers
                 .get(&self.record.session_id)
                 .is_some_and(|handle| Arc::ptr_eq(&handle.shared, &self.shared))
@@ -693,7 +693,7 @@ impl Driver {
                 }
                 // The message the start was for is in the queue, on view, or
                 // refused: a Stop finds it there from now on, not by the start.
-                let mut starting = self.starting.lock().unwrap();
+                let mut starting = self.starting.lock().unwrap_or_else(|e| e.into_inner());
                 if starting.as_deref() == Some(id.as_str()) {
                     *starting = None;
                 }
@@ -744,7 +744,7 @@ impl Driver {
                 // Only its own entry: the send that retires it has put the
                 // session's next app server, still starting, in its place.
                 {
-                    let mut servers = self.runs.codex_servers.lock().unwrap();
+                    let mut servers = self.runs.codex_servers.lock().unwrap_or_else(|e| e.into_inner());
                     if servers.get(&self.record.session_id).is_some_and(|handle| Arc::ptr_eq(&handle.shared, &self.shared)) {
                         servers.remove(&self.record.session_id);
                     }

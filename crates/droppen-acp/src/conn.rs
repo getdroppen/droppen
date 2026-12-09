@@ -45,6 +45,14 @@ const WRITE_TIMEOUT: std::time::Duration = if cfg!(any(test, feature = "test-sup
     std::time::Duration::from_secs(30)
 };
 
+/// Maximum concurrent agent-initiated JSON-RPC requests (`terminal/*`, `fs/*`,
+/// `session/request_permission`) handled in parallel per connection.
+const MAX_INFLIGHT_REQUESTS: usize = 64;
+
+/// Bounded capacity of the agent-to-driver event queue; applies backpressure on
+/// stdout reads when a driver falls behind instead of growing unboundedly.
+const EVENT_CHANNEL_CAPACITY: usize = 4096;
+
 /// Something the agent said, in the order it said it.
 #[allow(clippy::large_enum_variant)]
 pub enum Event {
@@ -136,7 +144,15 @@ pub struct Conn {
     /// Multimodal prompt capabilities advertised by the agent in `initialize`.
     prompt_capabilities: PromptCapabilities,
     /// What the agent says; see [`Event`].
-    pub events: mpsc::UnboundedReceiver<Event>,
+    pub events: mpsc::Receiver<Event>,
+    /// Background stdout reader task; aborted when the connection is dropped.
+    reader: tokio::task::JoinHandle<()>,
+}
+
+impl Drop for Conn {
+    fn drop(&mut self) {
+        self.reader.abort();
+    }
 }
 
 /// A line the agent wrote that is a JSON-RPC message.
@@ -157,8 +173,8 @@ impl Conn {
     pub async fn start(stdin: ChildStdin, stdout: ChildStdout, client: Arc<Client>) -> Result<Conn, InjectError> {
         let writer = Writer(Arc::new(tokio::sync::Mutex::new(Some(stdin))));
         let pending = Arc::new(Mutex::new(Pending::default()));
-        let (events_tx, events) = mpsc::unbounded_channel();
-        tokio::spawn(read(stdout, writer.clone(), pending.clone(), events_tx, client));
+        let (events_tx, events) = mpsc::channel(EVENT_CHANNEL_CAPACITY);
+        let reader = tokio::spawn(read(stdout, writer.clone(), pending.clone(), events_tx, client));
         Ok(Conn {
             writer,
             pending,
@@ -166,6 +182,7 @@ impl Conn {
             can_close: false,
             prompt_capabilities: PromptCapabilities::default(),
             events,
+            reader,
         })
     }
 
@@ -177,14 +194,22 @@ impl Conn {
     async fn call(&self, method: &str, params: impl Serialize) -> Result<Value, InjectError> {
         let id = self.next_id();
         let (reply, answer) = oneshot::channel();
-        self.pending.lock().unwrap().replies.insert(id.clone(), reply);
+        self.pending
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .replies
+            .insert(id.clone(), reply);
         let request = Request {
             id: RequestId::Str(id.clone()),
             method: method.into(),
             params: Some(params),
         };
         if let Err(unsent) = self.writer.send(&JsonRpcMessage::wrap(request)).await {
-            self.pending.lock().unwrap().replies.remove(&id);
+            self.pending
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .replies
+                .remove(&id);
             return Err(unsent.into());
         }
         match answer.await {
@@ -324,7 +349,7 @@ impl Conn {
     /// Start a turn. Its end arrives as [`Event::Prompted`], after its updates.
     pub async fn prompt(&self, id: &str, content: Vec<ContentBlock>) -> Result<(), InjectError> {
         let request = self.next_id();
-        self.pending.lock().unwrap().prompt = Some(request.clone());
+        self.pending.lock().unwrap_or_else(|e| e.into_inner()).prompt = Some(request.clone());
         let prompt = Request {
             id: RequestId::Str(request),
             method: AGENT_METHOD_NAMES.session_prompt.into(),
@@ -411,8 +436,9 @@ enum Reply {
 }
 
 /// Read everything the agent writes; see the module note.
-async fn read(stdout: ChildStdout, writer: Writer, pending: Arc<Mutex<Pending>>, events: mpsc::UnboundedSender<Event>, client: Arc<Client>) {
+async fn read(stdout: ChildStdout, writer: Writer, pending: Arc<Mutex<Pending>>, events: mpsc::Sender<Event>, client: Arc<Client>) {
     let mut lines = Lines::new(stdout, MAX_LINE);
+    let inflight = Arc::new(tokio::sync::Semaphore::new(MAX_INFLIGHT_REQUESTS));
     while let Some(line) = lines.next().await {
         let Some(message) = parse(&line) else { continue };
         match (message.get("method").and_then(Value::as_str), message.get("id")) {
@@ -420,7 +446,21 @@ async fn read(stdout: ChildStdout, writer: Writer, pending: Arc<Mutex<Pending>>,
             (Some(method), Some(id)) => {
                 let (method, id, params) = (method.to_string(), id.clone(), message.get("params").cloned().unwrap_or(Value::Null));
                 let (client, writer) = (client.clone(), writer.clone());
+                let Ok(permit) = inflight.clone().try_acquire_owned() else {
+                    tracing::warn!(%method, limit = MAX_INFLIGHT_REQUESTS, "rejecting ACP client request: concurrency limit reached");
+                    let reply = Reply::Error {
+                        id: if matches!(id, Value::String(_) | Value::Number(_) | Value::Null) {
+                            id
+                        } else {
+                            Value::Null
+                        },
+                        error: RpcError::new(-32000, "too many concurrent client requests"),
+                    };
+                    let _ = writer.send(&JsonRpcMessage::wrap(reply)).await;
+                    continue;
+                };
                 tokio::spawn(async move {
+                    let _permit = permit;
                     // JSON-RPC allows a string, a number or null as an id. A
                     // request with any other is not run, and is answered as an
                     // invalid request.
@@ -443,7 +483,9 @@ async fn read(stdout: ChildStdout, writer: Writer, pending: Arc<Mutex<Pending>>,
             }
             (Some("session/update"), None) => match serde_json::from_value(message.get("params").cloned().unwrap_or(Value::Null)) {
                 Ok(notification) => {
-                    let _ = events.send(Event::Update(notification));
+                    if events.send(Event::Update(notification)).await.is_err() {
+                        break;
+                    }
                 }
                 // Where it failed, not the message: serde quotes the values it saw.
                 Err(error) => tracing::debug!(
@@ -460,12 +502,21 @@ async fn read(stdout: ChildStdout, writer: Writer, pending: Arc<Mutex<Pending>>,
                     (Some(error), _) => Err(error_text(error)),
                     (None, result) => Ok(result.cloned().unwrap_or(Value::Null)),
                 };
-                let mut pending = pending.lock().unwrap();
-                if pending.prompt.as_deref() == Some(id.as_str()) {
-                    pending.prompt = None;
-                    let ended = outcome.and_then(|result| serde_json::from_value(result).map_err(|error| error.to_string()));
-                    let _ = events.send(Event::Prompted(ended));
-                } else if let Some(reply) = pending.replies.remove(&id) {
+                let (prompted, reply) = {
+                    let mut pending = pending.lock().unwrap_or_else(|e| e.into_inner());
+                    if pending.prompt.as_deref() == Some(id.as_str()) {
+                        pending.prompt = None;
+                        let ended = outcome.and_then(|result| serde_json::from_value(result).map_err(|error| error.to_string()));
+                        (Some(ended), None)
+                    } else {
+                        (None, pending.replies.remove(&id).map(|tx| (tx, outcome)))
+                    }
+                };
+                if let Some(ended) = prompted {
+                    if events.send(Event::Prompted(ended)).await.is_err() {
+                        break;
+                    }
+                } else if let Some((reply, outcome)) = reply {
                     let _ = reply.send(outcome);
                 }
             }
@@ -473,8 +524,8 @@ async fn read(stdout: ChildStdout, writer: Writer, pending: Arc<Mutex<Pending>>,
         }
     }
     // Whatever was still waiting will not be answered now.
-    pending.lock().unwrap().replies.clear();
-    let _ = events.send(Event::Closed);
+    pending.lock().unwrap_or_else(|e| e.into_inner()).replies.clear();
+    let _ = events.send(Event::Closed).await;
 }
 
 #[cfg(test)]

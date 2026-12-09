@@ -428,7 +428,7 @@ fn waiting_for_a_device(st: &AgentState) -> bool {
 #[cfg(test)]
 impl Control {
     pub(crate) fn running_link(&self) -> std::sync::MutexGuard<'_, Option<Running>> {
-        self.running.lock().unwrap()
+        self.running.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     pub(crate) fn link_restart_hook(&self) -> droppen_agent::rotation::Restart {

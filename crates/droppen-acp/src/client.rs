@@ -199,7 +199,7 @@ impl Client {
 
     /// Route incoming `session/request_permission` calls to `tx`.
     pub fn attach_permissions(&self, tx: mpsc::UnboundedSender<IncomingPermission>) {
-        *self.permissions.lock().unwrap() = Some(tx);
+        *self.permissions.lock().unwrap_or_else(|e| e.into_inner()) = Some(tx);
     }
 
     /// Whether any client-managed terminal spawned by the agent is still
@@ -207,7 +207,7 @@ impl Client {
     pub fn has_running_terminals(&self) -> bool {
         self.terminals
             .lock()
-            .unwrap()
+            .unwrap_or_else(|e| e.into_inner())
             .values()
             .any(|terminal| terminal.exit.borrow().is_none())
     }
@@ -217,7 +217,13 @@ impl Client {
     /// here; the signals after the first, for a child it missed, go on a task
     /// of their own.
     pub fn kill_all(&self) {
-        for terminal in self.terminals.lock().unwrap().drain().map(|(_, terminal)| terminal) {
+        for terminal in self
+            .terminals
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .drain()
+            .map(|(_, terminal)| terminal)
+        {
             tokio::spawn(terminal.kill());
         }
     }
@@ -236,7 +242,7 @@ impl Client {
             }
             "terminal/release" => {
                 let id = params::<TerminalParams>(request)?.terminal_id;
-                let terminal = self.terminals.lock().unwrap().remove(&id);
+                let terminal = self.terminals.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
                 if let Some(terminal) = terminal {
                     terminal.kill().await;
                 }
@@ -248,7 +254,7 @@ impl Client {
     }
 
     async fn request_permission(&self, request: Value) -> Result<Value, Error> {
-        let tx = self.permissions.lock().unwrap().clone();
+        let tx = self.permissions.lock().unwrap_or_else(|e| e.into_inner()).clone();
         let Some(tx) = tx else {
             return answer(RequestPermissionResponse::new(RequestPermissionOutcome::Cancelled));
         };
@@ -332,7 +338,7 @@ impl Client {
         if request.command.is_empty() {
             return Err(Error::new(INVALID_PARAMS, "no command"));
         }
-        if self.terminals.lock().unwrap().len() >= MAX_TERMINALS {
+        if self.terminals.lock().unwrap_or_else(|e| e.into_inner()).len() >= MAX_TERMINALS {
             return Err(Error::new(
                 INTERNAL_ERROR,
                 format!("more than {MAX_TERMINALS} terminals are open; release one first"),
@@ -380,14 +386,14 @@ impl Client {
         let id = format!("term-{}", self.next.fetch_add(1, Ordering::Relaxed) + 1);
         self.terminals
             .lock()
-            .unwrap()
+            .unwrap_or_else(|e| e.into_inner())
             .insert(id.clone(), Arc::new(Terminal { group, output, exit }));
         answer(CreateTerminalResponse::new(id))
     }
 
     fn terminal_output(&self, id: &str) -> Result<Value, Error> {
         let terminal = self.terminal(id)?;
-        let (bytes, truncated) = &*terminal.output.lock().unwrap();
+        let (bytes, truncated) = &*terminal.output.lock().unwrap_or_else(|e| e.into_inner());
         let status = terminal.exit.borrow().as_ref().map(Exit::status);
         answer(TerminalOutputResponse::new(String::from_utf8_lossy(bytes), *truncated).exit_status(status))
     }
@@ -404,7 +410,7 @@ impl Client {
     fn terminal(&self, id: &str) -> Result<Arc<Terminal>, Error> {
         self.terminals
             .lock()
-            .unwrap()
+            .unwrap_or_else(|e| e.into_inner())
             .get(id)
             .cloned()
             .ok_or_else(|| Error::new(INVALID_PARAMS, format!("no terminal {id}")))
@@ -418,7 +424,7 @@ async fn collect(mut pipe: impl AsyncRead + Unpin, output: &Mutex<(Vec<u8>, bool
         if read == 0 {
             return;
         }
-        let mut output = output.lock().unwrap();
+        let mut output = output.lock().unwrap_or_else(|e| e.into_inner());
         output.0.extend_from_slice(&buffer[..read]);
         if output.0.len() > limit {
             // Cut on a character boundary, so what is kept is still text.

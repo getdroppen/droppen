@@ -305,7 +305,7 @@ pub(crate) mod behind_a_proxy {
             for mut stream in listener.incoming().flatten() {
                 let mut buf = [0u8; 4096];
                 let read = stream.read(&mut buf).unwrap_or(0);
-                record.lock().unwrap().push(String::from_utf8_lossy(&buf[..read]).into_owned());
+                record.lock().unwrap_or_else(|e| e.into_inner()).push(String::from_utf8_lossy(&buf[..read]).into_owned());
                 let _ = stream.write_all(b"HTTP/1.1 502 Bad Gateway\r\ncontent-length: 0\r\nconnection: close\r\n\r\n");
             }
         });
@@ -322,7 +322,7 @@ pub(crate) mod behind_a_proxy {
             .status()
             .expect("ran");
         assert!(status.success() && done.exists(), "{test}, in a process of its own: {status}");
-        let seen = seen.lock().unwrap().clone();
+        let seen = seen.lock().unwrap_or_else(|e| e.into_inner()).clone();
         Some(seen)
     }
 

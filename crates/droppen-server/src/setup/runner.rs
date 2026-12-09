@@ -363,7 +363,7 @@ pub mod fixture {
 
         /// Answer `line` (`name arg arg…`) with `output`.
         pub fn answer(&self, line: &str, output: RunOutput) -> &Self {
-            self.answers.lock().unwrap().insert(line.to_string(), output);
+            self.answers.lock().unwrap_or_else(|e| e.into_inner()).insert(line.to_string(), output);
             self
         }
 
@@ -371,19 +371,19 @@ pub mod fixture {
         /// program that is still running.
         pub fn hold(&self, line: &str) -> Arc<tokio::sync::Notify> {
             let signal = Arc::new(tokio::sync::Notify::new());
-            self.held.lock().unwrap().insert(line.to_string(), signal.clone());
+            self.held.lock().unwrap_or_else(|e| e.into_inner()).insert(line.to_string(), signal.clone());
             signal
         }
 
         /// Answer an app-server `method` with `result`.
         pub fn answer_rpc(&self, method: &str, result: serde_json::Value) -> &Self {
-            self.rpc.lock().unwrap().insert(method.to_string(), result);
+            self.rpc.lock().unwrap_or_else(|e| e.into_inner()).insert(method.to_string(), result);
             self
         }
 
         /// Everything asked so far, in order.
         pub fn asked(&self) -> Vec<Asked> {
-            self.asked.lock().unwrap().clone()
+            self.asked.lock().unwrap_or_else(|e| e.into_inner()).clone()
         }
 
         /// Everything asked so far, as `name arg…` lines.
@@ -402,17 +402,17 @@ pub mod fixture {
                 path: invocation.env.get("PATH").cloned(),
             };
             let line = asked.line();
-            self.asked.lock().unwrap().push(asked);
+            self.asked.lock().unwrap_or_else(|e| e.into_inner()).push(asked);
             // The login shell's script is long and fixed; it is filed under the
             // shell's name and its first argument.
             let shell_key = format!("{} {}", invocation.name(), invocation.args.first().cloned().unwrap_or_default());
-            let answers = self.answers.lock().unwrap();
+            let answers = self.answers.lock().unwrap_or_else(|e| e.into_inner());
             let output = answers
                 .get(&line)
                 .or_else(|| answers.get(&shell_key))
                 .cloned()
                 .unwrap_or_else(RunOutput::failed_to_start);
-            let held = self.held.lock().unwrap().get(&line).cloned();
+            let held = self.held.lock().unwrap_or_else(|e| e.into_inner()).get(&line).cloned();
             Box::pin(async move {
                 if let Some(signal) = held {
                     signal.notified().await;
@@ -427,14 +427,14 @@ pub mod fixture {
                 .file_name()
                 .map(|name| name.to_string_lossy().into_owned())
                 .unwrap_or_default();
-            self.asked.lock().unwrap().push(Asked {
+            self.asked.lock().unwrap_or_else(|e| e.into_inner()).push(Asked {
                 name,
                 program: call.program.to_string_lossy().into_owned(),
                 args: vec!["app-server".to_string(), call.method.to_string()],
                 stdin: None,
                 path: call.env.get("PATH").cloned(),
             });
-            let answer = self.rpc.lock().unwrap().get(call.method).cloned();
+            let answer = self.rpc.lock().unwrap_or_else(|e| e.into_inner()).get(call.method).cloned();
             Box::pin(async move { answer })
         }
     }
