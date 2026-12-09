@@ -1,0 +1,1358 @@
+// New chat, session opening/copy, session list, search fold, ACP permissions, tool use, and cross-session UI audit checks.
+import { AUDIT_LANGS as CLOUD_BAR_LANGS, inspectVisualInvariants, measure } from "../lib/invariants.mjs";
+
+export function createSessionChecks(ctx) {
+  const { base, out, results, failures, snap } = ctx;
+
+/**
+ * The instant-chat home (`features/chat/chat-home.tsx`, docs/ui-spec.md §3):
+ * the new-session layout — the question about the middle on a desktop, the
+ * composer pinned to the bottom on a phone, one 48rem column — with the
+ * backend switch above the composer and the warnings beside it. Six states
+ * are captured: claude selected, the api backend with no provider, the
+ * signed-out local login, the desktop `/chat` beside the list, claude with
+ * one picture and one file attached (uploaded into the fixture through the
+ * composer's own file inputs), and the refusal of a binary file the fixture's
+ * chat start answers `400` for. The api tab is clicked, because no query
+ * selects a backend.
+ */
+async function auditNewChat(theme, view, context) {
+  const page = await context.newPage();
+  const fail = (id, actual, expected) => failures.push({ theme, viewport: view.name, fixture: "new-chat", id, actual, expected });
+  const snapshots = {};
+  for (const state of ["claude", "api", "signed-out", "list", "attached", "refused"]) {
+    await page.goto(`${base}ui-audit/index.html?fixture=new-chat&state=${state}&theme=${theme}`);
+    await page.evaluate(() => document.fonts.ready);
+    // The form is drawn once the accounts' and composer's answers are in; the
+    // list, once its chats are.
+    await page.waitForSelector("textarea", { timeout: 5_000 });
+    await page.waitForFunction(() => (document.body.textContent ?? "").includes("Release notes for 0.6"), undefined, { timeout: 5_000 }).catch(() => undefined);
+    await page.waitForTimeout(200);
+    if (state === "api") {
+      await page.getByRole("tab", { name: "api" }).click();
+      await page.waitForTimeout(200);
+    }
+    if (state === "attached") {
+      // The composer's own inputs, the way a picker would fill them: one text
+      // file and one picture drawn in the page (a synthetic photo, no asset).
+      await page.evaluate(async () => {
+        const attach = (input, file) => {
+          const transfer = new DataTransfer();
+          transfer.items.add(file);
+          input.files = transfer.files;
+          input.dispatchEvent(new Event("change", { bubbles: true }));
+        };
+        const inputs = [...document.querySelectorAll("[data-composer] input[type=file]")];
+        const canvas = document.createElement("canvas");
+        canvas.width = 96;
+        canvas.height = 96;
+        const ctx = canvas.getContext("2d");
+        const gradient = ctx.createLinearGradient(0, 0, 96, 96);
+        gradient.addColorStop(0, "#7aa7ff");
+        gradient.addColorStop(1, "#1b3a67");
+        ctx.fillStyle = gradient;
+        ctx.fillRect(0, 0, 96, 96);
+        ctx.fillStyle = "#fff";
+        ctx.font = "600 14px sans-serif";
+        ctx.fillText("chart", 24, 54);
+        const blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/png"));
+        attach(inputs[0], new File(["release notes\n"], "release-notes.txt", { type: "text/plain" }));
+        attach(inputs[1], new File([blob], "chart.png", { type: "image/png" }));
+      });
+      await page.waitForSelector('[data-attachment="image"]', { timeout: 5_000 });
+      await page.waitForSelector('[data-attachment="file"]', { timeout: 5_000 });
+      await page.waitForTimeout(250);
+    }
+    if (state === "refused") {
+      // A binary file: uploaded, then refused by the chat start, and the
+      // server's own sentence is the notice the state is about.
+      await page.evaluate(() => {
+        const input = document.querySelector("[data-composer] input[type=file]");
+        const transfer = new DataTransfer();
+        transfer.items.add(new File([new Uint8Array([0xff, 0xfe, 0x00])], "binary.bin", { type: "application/octet-stream" }));
+        input.files = transfer.files;
+        input.dispatchEvent(new Event("change", { bubbles: true }));
+      });
+      await page.waitForSelector('[data-attachment="file"]', { timeout: 5_000 });
+      await page.locator("[data-composer] textarea").fill("take this");
+      await page.waitForFunction(() => !document.querySelector('[data-variant="primary"]')?.hasAttribute("disabled"), undefined, {
+        timeout: 5_000,
+      });
+      await page.locator('[data-variant="primary"]').click();
+      await page.waitForSelector('[data-chat-new-column] [data-signal="failed"]', { timeout: 5_000 });
+      await page.waitForTimeout(250);
+    }
+    snapshots[state] = await page.evaluate(() => {
+      const rect = (e) => {
+        if (!e) return null;
+        const r = e.getBoundingClientRect();
+        return { x: +r.x.toFixed(1), y: +r.y.toFixed(1), w: +r.width.toFixed(1), h: +r.height.toFixed(1) };
+      };
+      const cs = (e) => (e ? getComputedStyle(e) : null);
+      const composer = document.querySelector("[data-composer]");
+      const region = document.querySelector("[data-chat-new-composer]");
+      const column = document.querySelector("[data-chat-new-column]");
+      const tabs = document.querySelector('[role="tablist"]');
+      const send = document.querySelector('[data-variant="primary"]');
+      const warnings = [...document.querySelectorAll('[data-signal="warn"]')].map((e) => (e.textContent ?? "").trim());
+      return {
+        composer: composer
+          ? { rect: rect(composer), borderW: cs(composer).borderTopWidth, radius: cs(composer).borderRadius, shadow: cs(composer).boxShadow }
+          : null,
+        region: region ? { rect: rect(region) } : null,
+        column: column ? { rect: rect(column) } : null,
+        tabs: tabs ? { rect: rect(tabs), radius: cs(tabs).borderTopLeftRadius } : null,
+        send: send ? { rect: rect(send), bg: cs(send).backgroundColor, radius: cs(send).borderRadius } : null,
+        textarea: rect(document.querySelector("[data-composer] textarea")),
+        attachments: [...document.querySelectorAll("[data-attachment]")].map((e) => e.getAttribute("data-attachment")),
+        failed: [...document.querySelectorAll('[data-chat-new-column] [data-signal="failed"]')].map((e) => (e.textContent ?? "").trim()),
+        hint: (document.querySelector("[data-attachment-hint]")?.textContent ?? "").trim(),
+        warnings,
+        overflow: { doc: document.documentElement.scrollWidth, win: window.innerWidth },
+      };
+    });
+    await snap(page, { path: `${out}/new-chat-${state}-${theme}-${view.name}.png` });
+  }
+  results.push({ mode: "new-chat", theme, viewport: view.name, snapshots });
+
+  const claude = snapshots.claude;
+  if (!claude.composer) fail("new-chat.composer", null, "the composer box");
+  else {
+    if (claude.composer.borderW !== "1px") fail("new-chat.composer-border", claude.composer.borderW, "1px");
+    if (parseFloat(claude.composer.radius) !== 0) fail("new-chat.composer-radius", claude.composer.radius, "0");
+    if (claude.composer.shadow !== "none") fail("new-chat.composer-shadow", claude.composer.shadow, "none");
+  }
+  if (!claude.textarea) fail("new-chat.textarea", null, "a textarea inside the composer");
+  if (!claude.tabs || Math.round(claude.tabs.rect.h) !== 32) fail("new-chat.segmented-height", claude.tabs?.rect.h, "32px");
+  if (parseFloat(claude.tabs?.radius ?? "1") !== 0) fail("new-chat.segmented-radius", claude.tabs?.radius, "0");
+  if (!claude.send || Math.round(claude.send.rect.w) !== 26 || Math.round(claude.send.rect.h) !== 26) {
+    fail("new-chat.send-size", claude.send?.rect, "26 x 26 px");
+  }
+  if (parseFloat(claude.send?.radius ?? "1") !== 0) fail("new-chat.send-radius", claude.send?.radius, "0");
+  if (claude.overflow.doc > claude.overflow.win + 1) fail("new-chat.overflow", claude.overflow, "no horizontal overflow");
+  if (view.name === "desktop") {
+    if (!claude.column || claude.column.rect.w > 768.5) fail("new-chat.column", claude.column?.rect, "<= 48rem");
+  } else {
+    // The composer region is the last thing in the view: its bottom is the viewport's.
+    if (!claude.region || Math.abs(claude.region.rect.y + claude.region.rect.h - view.height) > 1) {
+      fail("new-chat.pinned", claude.region?.rect, "the composer at the bottom of the view");
+    }
+  }
+  if (!snapshots.api.warnings.some((text) => /no API provider configured/.test(text))) {
+    fail("new-chat.api-warning", snapshots.api.warnings, "the no-provider warning on the api backend");
+  }
+  if (!snapshots["signed-out"].warnings.some((text) => /signed out/.test(text))) {
+    fail("new-chat.signed-out-warning", snapshots["signed-out"].warnings, "the signed-out local login warning");
+  }
+  // The attachments are the session composer's own chips, one of each kind,
+  // and the untouched states have none.
+  const attached = [...(snapshots.attached?.attachments ?? [])].sort().join(",");
+  if (attached !== "file,image") fail("new-chat.attachments", snapshots.attached?.attachments, "one file and one image chip");
+  if ((snapshots.claude.attachments ?? []).length !== 0) {
+    fail("new-chat.no-attachments", snapshots.claude.attachments, "no chips before anything is attached");
+  }
+  // A claude chat says what it takes before the picker is used; the api
+  // backend has no attachments at all and shows no hint.
+  if (!/PNG\/JPEG\/GIF\/WebP/.test(snapshots.claude.hint ?? "")) {
+    fail("new-chat.attachment-hint", snapshots.claude.hint, "the claude chat's accepted-file note");
+  }
+  if ((snapshots.api.hint ?? "") !== "") fail("new-chat.api-hint", snapshots.api.hint, "no attachment note on the api backend");
+  // And a refused file is the server's sentence, in the failed notice style.
+  if (!(snapshots.refused?.failed ?? []).some((text) => /not a UTF-8 text file/.test(text))) {
+    fail("new-chat.refused", snapshots.refused?.failed, "the refusal notice for a binary file");
+  }
+  await page.close();
+}
+
+/** The line under the spinner for each stage of the session-opening fixture, in every language the app ships. */
+const SESSION_OPENING_WORDS = {
+  en: { connecting: "connecting…", loading: "loading session…", "copy-pages": "from hub · 128/256", copy: "from hub…", retrying: "cannot open · retrying" },
+  "zh-CN": { connecting: "连接中…", loading: "读取会话…", "copy-pages": "从云端下载 · 128/256", copy: "从云端下载…", retrying: "打不开会话 · 重试中" },
+  "zh-TW": { connecting: "連線中…", loading: "讀取工作階段…", "copy-pages": "從雲端下載 · 128/256", copy: "從雲端下載…", retrying: "無法開啟工作階段 · 重試中" },
+  ja: { connecting: "接続中…", loading: "セッションを読み込み中…", "copy-pages": "ハブから取得 · 128/256", copy: "ハブから取得中…", retrying: "セッションを開けません · 再試行中" },
+};
+
+/**
+ * What the session-opening fixture draws, stage by stage (`[data-audit-row]`):
+ * the view, its spinner, the line under it — its words, type, and the room
+ * the view's padding leaves beside it — and the bar.
+ */
+function sessionOpeningSnapshot(page) {
+  return page.evaluate(() => {
+    const rect = (e) => {
+      if (!e) return null;
+      const r = e.getBoundingClientRect();
+      return { x: +r.x.toFixed(1), y: +r.y.toFixed(1), w: +r.width.toFixed(1), h: +r.height.toFixed(1), right: +r.right.toFixed(1) };
+    };
+    return {
+      states: [...document.querySelectorAll("[data-audit-row]")].map((section) => {
+        const opening = section.querySelector("[data-session-opening]");
+        const line = section.querySelector("[data-opening-line]");
+        const bar = section.querySelector("[data-opening-bar]");
+        // The room the line has: the view, inside its own padding.
+        const box = opening?.getBoundingClientRect();
+        const pad = opening ? parseFloat(getComputedStyle(opening).paddingLeft) : 0;
+        const room = box ? { left: box.left + pad, right: box.right - pad } : null;
+        let words = null;
+        if (line && room) {
+          const r = line.getBoundingClientRect();
+          const range = document.createRange();
+          range.selectNodeContents(line);
+          const natural = range.getBoundingClientRect().width;
+          const s = getComputedStyle(line);
+          words = {
+            text: (line.textContent ?? "").trim(),
+            rect: rect(line),
+            size: s.fontSize,
+            font: s.fontFamily,
+            // Cut short (an ellipsis or a clip) or out of the view's padded box.
+            cut: line.scrollWidth > line.clientWidth || natural > r.width + 0.5,
+            inside: r.left >= room.left - 0.5 && r.right <= room.right + 0.5,
+            free: +(room.right - room.left - r.width).toFixed(1),
+          };
+        }
+        return {
+          name: section.dataset.auditRow,
+          stage: opening?.getAttribute("data-session-opening") ?? null,
+          view: rect(section.querySelector("[data-session-view]")),
+          spinner: rect(opening?.querySelector("svg")),
+          words,
+          bar: bar ? { rect: rect(bar), radius: getComputedStyle(bar).borderRadius, fill: rect(bar.firstElementChild) } : null,
+        };
+      }),
+      overflow: { doc: document.documentElement.scrollWidth, win: window.innerWidth },
+    };
+  });
+}
+
+/**
+ * A session opening with nothing to show yet (`?fixture=session-opening`), in
+ * each stage of its wait, in every language the app ships: the spinner where
+ * it always was, in the middle of the view; under it, one line in mono at
+ * 11px saying the stage's words, whole (no ellipsis, no clip) inside the
+ * view's padding at a phone's width as on a desktop; and the thin bar, 2px
+ * tall and square, only where there is a total (the copy's pages), filled to
+ * its share. Captured: the whole fixture in each language, and in English
+ * and Chinese each stage's view on its own (the spinner held still). Each
+ * stage's free space beside its line is in measurements.json.
+ */
+async function auditSessionOpening(theme, view, context) {
+  const page = await context.newPage();
+  const fail = (id, actual, expected) => failures.push({ theme, viewport: view.name, fixture: "session-opening", id, actual, expected });
+  for (const lang of CLOUD_BAR_LANGS) {
+    await page.setViewportSize({ width: view.width, height: view.height });
+    await page.goto(`${base}ui-audit/index.html?fixture=session-opening&lang=${lang}&theme=${theme}`);
+    await page.evaluate(() => document.fonts.ready);
+    await page.waitForSelector("[data-fixture-root]");
+    // The line is said only once the wait has gone on for a moment (`OPENING_DELAY_MS`).
+    await page.waitForFunction(() => document.querySelectorAll("[data-opening-line]").length === document.querySelectorAll("[data-audit-row]").length);
+    const tall = await page.evaluate(() => Math.ceil(document.querySelector("[data-fixture-root]")?.getBoundingClientRect().height ?? 0));
+    if (tall > view.height) await page.setViewportSize({ width: view.width, height: tall });
+    await page.waitForTimeout(250);
+    const before = await sessionOpeningSnapshot(page);
+    const tag = lang === "en" ? "" : `-${lang}`;
+    await snap(page, { path: `${out}/session-opening${tag}-${theme}-${view.name}.png`, animations: "disabled" });
+    if (lang === "en" || lang === "zh-CN") {
+      for (const state of before.states) {
+        await snap(page.locator(`[data-audit-row="${state.name}"] [data-session-view]`), { path: `${out}/session-opening-${state.name}${tag}-${theme}-${view.name}.png`, animations: "disabled" });
+      }
+    }
+    results.push({ mode: "session-opening", lang, theme, viewport: view.name, before });
+    for (const state of before.states) {
+      const where = { lang, state: state.name };
+      const stage = state.name.startsWith("copy") ? "copy" : state.name;
+      if (state.stage !== stage) fail("session-opening.stage", { ...where, stage: state.stage }, stage);
+      // The spinner in the middle of the view, the line or none: it does not move when the words come.
+      const centred = state.spinner && state.view
+        && Math.abs(state.spinner.x + state.spinner.w / 2 - (state.view.x + state.view.w / 2)) <= 1
+        && Math.abs(state.spinner.y + state.spinner.h / 2 - (state.view.y + state.view.h / 2)) <= 1;
+      if (!centred) fail("session-opening.spinner", { ...where, spinner: state.spinner, view: state.view }, "the spinner in the middle of the view");
+      const w = state.words;
+      if (!w) {
+        fail("session-opening.line", where, "a line under the spinner");
+        continue;
+      }
+      if (w.text !== SESSION_OPENING_WORDS[lang][state.name]) fail("session-opening.words", { ...where, text: w.text }, SESSION_OPENING_WORDS[lang][state.name]);
+      if (w.size !== "11px" || !/mono/i.test(w.font)) fail("session-opening.type", { ...where, size: w.size, font: w.font }, "mono 11px (text-2xs)");
+      if (w.cut || !w.inside) fail("session-opening.truncated", { ...where, text: w.text, words: w.rect, free: w.free }, "the line whole, inside the view's padding");
+      const bottom = Math.max(w.rect.y + w.rect.h, state.bar ? state.bar.rect.y + state.bar.rect.h : 0);
+      if (state.view && bottom > state.view.y + state.view.h + 0.5) fail("session-opening.below", { ...where, bottom, view: state.view }, "the line and the bar inside the view");
+      if (state.name === "copy-pages") {
+        const b = state.bar;
+        if (!b || Math.round(b.rect.h) !== 2 || parseFloat(b.radius) > 0) fail("session-opening.bar", { ...where, bar: b }, "a 2px square bar");
+        else if (Math.abs(b.fill.w - b.rect.w / 2) > 0.5) fail("session-opening.bar-fill", { ...where, bar: b }, "filled to 128 of 256");
+      } else if (state.bar) {
+        fail("session-opening.no-bar", { ...where, bar: state.bar }, "no bar without a total");
+      }
+    }
+    if (before.overflow.doc > before.overflow.win + 1) fail("session-opening.overflow", { lang, ...before.overflow }, "no horizontal overflow");
+  }
+  await page.close();
+}
+
+/** The reason a session with no copy here gives, by state, in every language the app ships (`offlineMessages`). */
+const NO_COPY_WORDS = {
+  en: { offline: "the device is offline, and there is no copy of this session here yet", "no-copy": "there is no copy of this session on this device yet" },
+  "zh-CN": { offline: "设备离线，这台设备上还没有这个会话的副本", "no-copy": "这台设备上还没有这个会话的副本" },
+  "zh-TW": { offline: "裝置離線，本裝置上還沒有這個工作階段的副本", "no-copy": "這台裝置上還沒有這個工作階段的副本" },
+  ja: { offline: "デバイスはオフラインで、ここにはまだこのセッションのコピーがありません", "no-copy": "このデバイスにはまだこのセッションのコピーがありません" },
+};
+
+/**
+ * The foot of a session with no copy on this device yet
+ * (`?fixture=no-copy`): the session composer's box, read-only, the reason
+ * its placeholder — the device offline (the hub says so), or only the copy
+ * missing (online, or not said yet) — in every language the app ships.
+ * Checked: the words themselves, the box disabled, its 1px square frame, and
+ * the reason whole in the box at either width — on as many lines as it takes
+ * (a phone sets form text at 16px), none of them cut off: the words laid out
+ * in the textarea's font and width are no taller than the room inside its
+ * padding. Captured: `no-copy[-<lang>]-<theme>-<viewport>.png`, the fixture
+ * alone.
+ */
+async function auditNoCopy(theme, view, context) {
+  const page = await context.newPage();
+  const fail = (id, actual, expected) => failures.push({ theme, viewport: view.name, fixture: "no-copy", id, actual, expected });
+  for (const [lang, words] of Object.entries(NO_COPY_WORDS)) {
+    await page.goto(`${base}ui-audit/index.html?fixture=no-copy&lang=${lang}&theme=${theme}`);
+    await page.waitForSelector("[data-fixture-root] textarea");
+    await page.evaluate(() => document.fonts.ready);
+    await page.waitForTimeout(250);
+    const before = await page.evaluate(() => ({
+      rows: [...document.querySelectorAll("[data-audit-row]")].map((row) => {
+        const area = row.querySelector("textarea");
+        const box = row.querySelector("[data-composer]");
+        const cs = area ? getComputedStyle(area) : null;
+        const bs = box ? getComputedStyle(box) : null;
+        // The placeholder can be neither selected nor measured: the same words, laid out as the textarea lays them out.
+        let text = null;
+        if (area && cs) {
+          const probe = document.createElement("div");
+          const width = area.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight);
+          Object.assign(probe.style, { position: "absolute", visibility: "hidden", width: `${width}px`, font: cs.font, lineHeight: cs.lineHeight, letterSpacing: cs.letterSpacing, whiteSpace: "pre-wrap", overflowWrap: "break-word" });
+          probe.textContent = area.placeholder;
+          document.body.append(probe);
+          const height = probe.getBoundingClientRect().height;
+          probe.remove();
+          const lineHeight = parseFloat(cs.lineHeight);
+          text = { lines: Math.round(height / lineHeight), height: +height.toFixed(1), room: +(area.clientHeight - parseFloat(cs.paddingTop) - parseFloat(cs.paddingBottom)).toFixed(1), fontSize: cs.fontSize, width: +width.toFixed(1) };
+        }
+        return {
+          name: row.getAttribute("data-audit-row"),
+          placeholder: area?.placeholder ?? null,
+          disabled: area?.disabled ?? null,
+          text,
+          box: bs ? { borderW: bs.borderTopWidth, radius: bs.borderRadius, shadow: bs.boxShadow } : null,
+        };
+      }),
+      overflow: { doc: document.documentElement.scrollWidth, win: window.innerWidth },
+    }));
+    await snap(page.locator("[data-fixture-root]"), { path: `${out}/no-copy${lang === "en" ? "" : `-${lang}`}-${theme}-${view.name}.png` });
+    results.push({ mode: "no-copy", lang, theme, viewport: view.name, before });
+    for (const [name, text] of Object.entries(words)) {
+      const row = before.rows.find((r) => r.name === name);
+      const where = { lang, state: name };
+      if (row?.placeholder !== text) fail("no-copy.words", { ...where, text: row?.placeholder ?? null }, text);
+      if (row?.disabled !== true) fail("no-copy.read-only", where, "a disabled composer");
+      if (!row?.box || row.box.borderW !== "1px" || parseFloat(row.box.radius) !== 0 || row.box.shadow !== "none") fail("no-copy.box", { ...where, box: row?.box ?? null }, "a 1px square frame, no shadow");
+      if (!row?.text || row.text.height > row.text.room + 0.5) fail("no-copy.whole", { ...where, text: row?.text ?? null }, "the reason whole in the box, no line cut off");
+    }
+    if (before.overflow.doc > before.overflow.win + 1) fail("no-copy.overflow", { lang, ...before.overflow }, "no horizontal overflow");
+  }
+  await page.close();
+}
+
+/** The banner over a session drawn from the device's copy, in the two languages its screenshots are taken in. */
+const COPY_BANNER_WORDS = {
+  en: "showing the copy saved on this device — updating…",
+  "zh-CN": "正在显示这台设备上保存的副本 — 更新中…",
+};
+/** What the composer says while it waits for the machine's state, which it needs before it sends anything (#571's words). */
+const COPY_COMPOSER_WORDS = { en: "loading session…", "zh-CN": "读取会话…" };
+/** What the read-only composer says while the page is on the copy, the machine away: the copy's own reason. */
+const COPY_OFFLINE_WORDS = { en: "the device is offline — this is a read-only copy", "zh-CN": "设备离线 — 这是只读副本" };
+/** The session the fixture draws from its copy: its first and last items' words. */
+const COPY_FIRST_WORDS = "The relay drops idle sockets after a minute.";
+const COPY_LAST_WORDS = "three beats go unanswered";
+/**
+ * What the composer's pickers and gauges would say over the copy without the
+ * machine's state: the list's first model, its default effort, the CLI's
+ * default permission, the local login's quota. None of it is the session's.
+ * The same in every language: an effort and a permission are the CLI's own
+ * values, never translated.
+ */
+const COPY_DEFAULT_WORDS = ["fable", "medium", "acceptEdits", "88%", "64%"];
+/** What they say under the machine's own state: the session's model, effort and permission, its account's quota, its context. */
+const COPY_OWN_WORDS = ["sonnet", "low", "plan", "37%", "21%", "42%"];
+/** Han or kana: nothing in the composer's row is in the page's language, so none of it may be in Chinese or Japanese. */
+const CJK = /[\u3040-\u30ff\u3400-\u9fff\uf900-\ufaff]/;
+/** The account the session runs on, which only the machine's state names, and what the header's badge says of a session bound to none. */
+const COPY_ACCOUNT_WORDS = "work";
+const COPY_UNBOUND_WORDS = { en: "no account", "zh-CN": "无账号" };
+/** The name other agents message the session by, which only the machine's state says, and the chip's tooltip. */
+const COPY_AGENT_NAME = "droppen-e1";
+const COPY_AGENT_HINT = {
+  en: "other agent sessions can message this session by this name",
+  "zh-CN": "其他 agent 会话可以用这个名称给这个会话发消息",
+};
+
+/**
+ * droppen.app on the machine itself, opening a session from the device's copy
+ * (`?fixture=session-from-copy`): the real session view drawn at once, the
+ * transcript from its first item to its last, under the banner that says it
+ * is the copy saved on this device — its existing words, mono at 11px, whole
+ * (no ellipsis, no clip) at a phone's width as on a desktop — and no loading
+ * line anywhere. Under it the composer waits for the machine's state: the
+ * text editable, the send button disabled, and the box saying it is loading
+ * the session, not that the session is busy. Nothing the machine's state
+ * alone can say is shown in the meantime: no model, effort or permission
+ * picker, no quota and no context in the composer's row, and no account in
+ * the header — nor the agent name the copy's row still holds. Then the same
+ * session once the machine has answered (`&state=live`): the banner gone,
+ * and those showing the session's own values, the agent name its running CLI
+ * goes by on a 20px mono chip in the header's metadata row, whole, with the
+ * tooltip that says what it is for. How far the composer and the header's
+ * metadata moved between the two is in measurements.json (`shift`). And the same session with the
+ * machine away and the page on its copy (`&state=offline`): the transcript
+ * the copy serves, the composer read-only with the copy's reason, and again
+ * nothing only the machine's state can say — no model, effort or permission
+ * (which would be the static fallback list's), no quota (the local login's)
+ * and no context in the row, nothing there to press or open, and no account
+ * in the header. Captured in English and Chinese.
+ */
+async function auditSessionFromCopy(theme, view, context) {
+  const page = await context.newPage();
+  const fail = (id, actual, expected) => failures.push({ theme, viewport: view.name, fixture: "session-from-copy", id, actual, expected });
+  for (const lang of Object.keys(COPY_BANNER_WORDS)) {
+    const drawn = {};
+    for (const variant of ["copy", "live", "offline"]) {
+      await page.goto(`${base}ui-audit/index.html?fixture=session-from-copy&lang=${lang}&theme=${theme}${variant === "copy" ? "" : `&state=${variant}`}`);
+      await page.evaluate(() => document.fonts.ready);
+      if (variant === "live") {
+        await page.waitForFunction(
+          (waiting) => {
+            const box = document.querySelector("[data-session-view] textarea");
+            return !!box && box.getAttribute("placeholder") !== waiting && !document.querySelector('[data-session-view] [data-signal="reconnecting"]');
+          },
+          COPY_COMPOSER_WORDS[lang],
+        );
+      } else if (variant === "offline") {
+        await page.waitForFunction((reason) => document.querySelector("[data-session-view] textarea")?.getAttribute("placeholder") === reason, COPY_OFFLINE_WORDS[lang]);
+      } else {
+        await page.waitForSelector('[data-session-view] [data-signal="reconnecting"]');
+      }
+      await page.waitForFunction((words) => document.body.innerText.includes(words), COPY_LAST_WORDS);
+      await page.waitForTimeout(250);
+      drawn[variant] = await auditSessionFromCopyState(page, theme, view, lang, variant, fail);
+    }
+    const { copy, live } = drawn;
+    // Where the state coming in moved things: the composer's top edge (the
+    // transcript's bottom), its row of chips, and the header's metadata row
+    // and the first thing after the account in it (the git branch).
+    const shift = (a, b, key) => (a && b ? +(b[key] - a[key]).toFixed(1) : null);
+    results.push({
+      mode: "session-from-copy-shift",
+      lang,
+      theme,
+      viewport: view.name,
+      shift: {
+        composerTop: shift(copy.composerBox, live.composerBox, "y"),
+        chipsRowHeight: shift(copy.chips?.rect, live.chips?.rect, "h"),
+        metadataRowHeight: shift(copy.metadata?.rect, live.metadata?.rect, "h"),
+        branchX: shift(copy.metadata?.branch, live.metadata?.branch, "x"),
+      },
+    });
+  }
+  await page.close();
+}
+
+/**
+ * One state of the session-from-copy fixture, measured, captured and checked:
+ * drawn from the copy while the machine is asked (`copy`), once it has
+ * answered (`live`), or on the copy while the machine is away (`offline`).
+ * Returns the boxes the shift between the first two is read from.
+ */
+async function auditSessionFromCopyState(page, theme, view, lang, variant, fail) {
+  const live = variant === "live";
+  const state = await page.evaluate(() => {
+    const rect = (e) => {
+      if (!e) return null;
+      const r = e.getBoundingClientRect();
+      return { x: +r.x.toFixed(1), y: +r.y.toFixed(1), w: +r.width.toFixed(1), h: +r.height.toFixed(1) };
+    };
+    const banner = document.querySelector('[data-session-view] [data-signal="reconnecting"]');
+    let words = null;
+    if (banner) {
+      const s = getComputedStyle(banner);
+      const range = document.createRange();
+      range.selectNodeContents(banner);
+      const natural = range.getBoundingClientRect();
+      const box = banner.getBoundingClientRect();
+      words = {
+        text: (banner.textContent ?? "").trim(),
+        rect: rect(banner),
+        size: s.fontSize,
+        font: s.fontFamily,
+        cut: banner.scrollWidth > banner.clientWidth || natural.right > box.right - parseFloat(s.paddingRight) + 0.5,
+        lines: Math.round(natural.height / parseFloat(s.lineHeight)),
+      };
+    }
+    const box = document.querySelector("[data-session-view] textarea");
+    const send = document.querySelector('[data-session-view] button[data-variant="primary"]');
+    const composerBox = document.querySelector("[data-session-view] [data-composer]");
+    // The composer's one toolbar row: attach, the chips, send.
+    const chips = composerBox?.lastElementChild ?? null;
+    // The header's second row: the session's source, account, branch, model drift and size.
+    const metadata = document.querySelector("[data-session-view] header")?.children[1] ?? null;
+    // The chip that copies the name other agents message the session by.
+    const chip = document.querySelector("[data-session-view] header [data-agent-name]");
+    let agentName = null;
+    if (chip) {
+      const s = getComputedStyle(chip);
+      const name = chip.querySelector("span");
+      agentName = {
+        text: (chip.textContent ?? "").trim(),
+        title: chip.getAttribute("title"),
+        rect: rect(chip),
+        size: s.fontSize,
+        font: s.fontFamily,
+        radius: s.borderRadius,
+        inRow: !!metadata?.contains(chip),
+        cut: !name || name.scrollWidth > name.clientWidth,
+      };
+    }
+    return {
+      agentName,
+      banner: words,
+      composer: box ? { placeholder: box.getAttribute("placeholder"), editable: !box.disabled, send: send ? !send.disabled : null } : null,
+      composerBox: rect(composerBox),
+      chips: chips
+        ? {
+            rect: rect(chips),
+            text: chips.innerText.replace(/\s+/g, " ").trim(),
+            // Every control in the row that opens something: a picker, a gauge's overview.
+            openers: chips.querySelectorAll('[role="combobox"], [aria-haspopup], [aria-expanded]').length,
+            // What in the row can still be pressed, and any mark it carries (the model list's fallback warning).
+            enabled: [...chips.querySelectorAll("button")].filter((b) => !b.disabled).length,
+            marks: chips.querySelectorAll("[data-signal]").length,
+            // What the row holds, and where: a value arriving moves what comes after it.
+            items: [...chips.children].map((e) => ({ text: e.innerText.trim(), ...rect(e) })).filter((e) => e.w > 1),
+          }
+        : null,
+      metadata: metadata
+        ? { rect: rect(metadata), text: metadata.innerText.replace(/\s+/g, " ").trim(), branch: rect(metadata.querySelector('[title="main"]')) }
+        : null,
+      opening: document.querySelectorAll("[data-session-opening]").length,
+      text: document.body.innerText,
+      overflow: { doc: document.documentElement.scrollWidth, win: window.innerWidth },
+    };
+  });
+  const tag = `${variant === "copy" ? "" : `-${variant}`}${lang === "en" ? "" : `-${lang}`}`;
+  await snap(page, { path: `${out}/session-from-copy${tag}-${theme}-${view.name}.png`, animations: "disabled" });
+  const { text, ...measured } = state;
+  results.push({ mode: `session-from-copy${variant === "copy" ? "" : `-${variant}`}`, lang, theme, viewport: view.name, ...measured });
+  const where = { lang, state: variant };
+  if (!text.includes(COPY_FIRST_WORDS) || !text.includes(COPY_LAST_WORDS)) fail("session-from-copy.transcript", where, "the copy's transcript drawn, first item to last");
+  if (state.opening > 0) fail("session-from-copy.opening", { ...where, opening: state.opening }, "no loading line over a drawn transcript");
+  if (state.overflow.doc > state.overflow.win + 1) fail("session-from-copy.overflow", { ...where, ...state.overflow }, "no horizontal overflow");
+  const c = state.composer;
+  const chipWords = state.chips?.text ?? "";
+  const header = state.metadata?.text ?? "";
+  // The agent name: the live machine's, on a 20px mono 11px chip in the
+  // metadata row, whole, square, with its tooltip; never the copy's.
+  const name = state.agentName;
+  if (live) {
+    if (
+      !name ||
+      name.text !== COPY_AGENT_NAME ||
+      name.title !== COPY_AGENT_HINT[lang] ||
+      !name.inRow ||
+      name.size !== "11px" ||
+      !/mono/i.test(name.font) ||
+      Math.abs(name.rect.h - 20) > 0.5 ||
+      parseFloat(name.radius) !== 0 ||
+      name.cut
+    ) {
+      fail("session-from-copy.live-agent-name", { ...where, agentName: name }, `"${COPY_AGENT_NAME}" whole on a square 20px chip in the metadata row, mono 11px, titled "${COPY_AGENT_HINT[lang]}"`);
+    }
+  } else if (name) {
+    fail("session-from-copy.agent-name", { ...where, agentName: name }, "no agent name while the header shows the copy: its CLI may be long gone");
+  }
+  if (variant === "offline") {
+    if (!c || c.placeholder !== COPY_OFFLINE_WORDS[lang] || c.editable || c.send !== false) {
+      fail("session-from-copy.offline-composer", { ...where, composer: c }, `a read-only box saying "${COPY_OFFLINE_WORDS[lang]}", its send button disabled`);
+    }
+    // The row as it is while the machine's state is not in, with attach (and
+    // the camera, on a phone) and send disabled as the read-only box has them.
+    const shownWords = [...COPY_DEFAULT_WORDS, ...COPY_OWN_WORDS].filter((w) => chipWords.includes(w));
+    if (!state.chips || chipWords !== "" || state.chips.openers > 0 || state.chips.enabled > 0 || state.chips.marks > 0) {
+      fail("session-from-copy.offline-chips", { ...where, chips: state.chips, shown: shownWords }, "no model, effort, permission, quota or context in the composer's row, no mark, and nothing there to press or open");
+    }
+    if (header.includes(COPY_ACCOUNT_WORDS) || header.includes(COPY_UNBOUND_WORDS[lang])) {
+      fail("session-from-copy.offline-account", { ...where, header }, "no account in the header while the page is on the copy");
+    }
+    return state;
+  }
+  if (live) {
+    if (state.banner) fail("session-from-copy.live-banner", { ...where, banner: state.banner.text }, "no banner once the machine has answered");
+    if (!c || c.placeholder === COPY_COMPOSER_WORDS[lang] || !c.editable) {
+      fail("session-from-copy.live-composer", { ...where, composer: c }, "an editable box that no longer waits for the session");
+    }
+    const missing = COPY_OWN_WORDS.filter((w) => !chipWords.includes(w));
+    const defaults = COPY_DEFAULT_WORDS.filter((w) => chipWords.includes(w));
+    if (missing.length || defaults.length || CJK.test(chipWords) || (state.chips?.openers ?? 0) < 3) {
+      fail("session-from-copy.live-chips", { ...where, chips: state.chips, missing, defaults }, `the session's own ${COPY_OWN_WORDS.join(", ")}, untranslated, and its model, effort and permission pickers`);
+    }
+    if (!header.includes(COPY_ACCOUNT_WORDS)) fail("session-from-copy.live-account", { ...where, header }, `the account the session runs on, "${COPY_ACCOUNT_WORDS}"`);
+    return state;
+  }
+  if (!state.banner) {
+    fail("session-from-copy.banner", where, "the banner over a transcript drawn from the copy");
+  } else {
+    if (state.banner.text !== COPY_BANNER_WORDS[lang]) fail("session-from-copy.words", { ...where, text: state.banner.text }, COPY_BANNER_WORDS[lang]);
+    if (state.banner.size !== "11px" || !/mono/i.test(state.banner.font)) fail("session-from-copy.type", { ...where, size: state.banner.size, font: state.banner.font }, "mono 11px (text-2xs)");
+    if (state.banner.cut) fail("session-from-copy.truncated", { ...where, banner: state.banner }, "the banner's words whole");
+  }
+  if (!c || c.placeholder !== COPY_COMPOSER_WORDS[lang] || !c.editable || c.send !== false) {
+    fail("session-from-copy.composer", { ...where, composer: c }, `an editable box saying "${COPY_COMPOSER_WORDS[lang]}", its send button disabled`);
+  }
+  // Neither the defaults nor anything else: the row holds attach and send alone.
+  const shown = [...COPY_DEFAULT_WORDS, ...COPY_OWN_WORDS].filter((w) => chipWords.includes(w));
+  if (!state.chips || chipWords !== "" || state.chips.openers > 0) {
+    fail("session-from-copy.chips", { ...where, chips: state.chips, shown }, "no model, effort, permission, quota or context in the composer's row, and nothing there to pick");
+  }
+  if (header.includes(COPY_ACCOUNT_WORDS) || header.includes(COPY_UNBOUND_WORDS[lang])) {
+    fail("session-from-copy.account", { ...where, header }, "no account in the header before the machine has named it");
+  }
+  return state;
+}
+
+/**
+ * The session sidebar grouped by directory (`?fixture=session-list`): the
+ * headings keep the order work was started in while the quiet-but-newer
+ * projects sit above the loud-older one, and only rows move inside a group.
+ */
+async function auditSessionList(theme, view, context) {
+  const page = await context.newPage();
+  await page.goto(`${base}ui-audit/index.html?fixture=session-list&theme=${theme}`);
+  await page.evaluate(() => document.fonts.ready);
+  await page.waitForSelector("[data-audit-row='sidebar'] [data-label]");
+  const headings = await page.evaluate(() =>
+    [...document.querySelectorAll("[data-audit-row='sidebar'] [data-label]")].map((e) => e.textContent),
+  );
+  await snap(page.locator("[data-fixture-root]"), { path: `${out}/session-list-${theme}-${view.name}.png`, animations: "disabled" });
+  results.push({ mode: "session-list", theme, viewport: view.name, headings });
+  // beta started newest, then gamma; alpha is loudest but oldest.
+  const expected = ["beta", "gamma", "alpha"];
+  if (headings.join(",") !== expected.join(","))
+    failures.push({ theme, viewport: view.name, fixture: "session-list", id: "session-list.headings", actual: headings, expected });
+  await page.close();
+}
+
+/**
+ * Real-browser verification of in-session search over lazy-mounted `<details>`
+ * folds (1-level `ToolLine`, 2-level `StepGroup -> ToolLine`, and manual fold
+ * expansion on an idle session). Runs both normal scheduling and a deterministic
+ * rAF-before-commit race (rAF firing before React's MessageChannel commit) so
+ * any regression back to rAF-based settling fails this audit gate.
+ */
+async function auditSearchLazyFold(theme, view, context) {
+  const inspectHit = async (page, needle, rowTi) =>
+    page.evaluate(
+      ({ needle, rowTi }) => {
+        const scroller = document.querySelector("[data-audit-scroller]");
+        const row = document.querySelector(`[data-ti="${rowTi}"]`);
+        const sg = document.querySelector("details[data-step-group]");
+        const innerDetails = row?.querySelector("details");
+        const scrollerRect = scroller.getBoundingClientRect();
+        let hitRect = null;
+        let foundText = false;
+        if (row) {
+          const walker = document.createTreeWalker(row, NodeFilter.SHOW_TEXT);
+          for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+            const idx = n.data.indexOf(needle);
+            if (idx >= 0) {
+              foundText = true;
+              const range = document.createRange();
+              range.setStart(n, idx);
+              range.setEnd(n, idx + needle.length);
+              const r = range.getBoundingClientRect();
+              hitRect = { top: +r.top.toFixed(1), bottom: +r.bottom.toFixed(1), height: +r.height.toFixed(1) };
+              break;
+            }
+          }
+        }
+        const activeSet = CSS.highlights?.get("rh-search-active");
+        const activeTexts = activeSet ? [...activeSet].map((r) => r.toString()) : [];
+        const inViewport =
+          hitRect !== null &&
+          hitRect.height > 0 &&
+          hitRect.top >= scrollerRect.top - 2 &&
+          hitRect.bottom <= scrollerRect.bottom + 2;
+        const scrollerCenter = (scrollerRect.top + scrollerRect.bottom) / 2;
+        const hitCenter = hitRect ? (hitRect.top + hitRect.bottom) / 2 : null;
+        const centerOffsetPx = hitCenter !== null ? +Math.abs(hitCenter - scrollerCenter).toFixed(1) : null;
+        return {
+          stepGroupOpen: sg ? sg.open : null,
+          innerDetailsOpen: innerDetails ? innerDetails.open : null,
+          foundText,
+          inViewport,
+          centerOffsetPx,
+          activeHighlighted: activeTexts.some((t) => t.includes(needle)),
+        };
+      },
+      { needle, rowTi },
+    );
+
+  const runMode = async (mode, raceRaf) => {
+    const page = await context.newPage();
+    if (raceRaf) {
+      await page.addInitScript(() => {
+        const origRaf = window.requestAnimationFrame.bind(window);
+        const origCancel = window.cancelAnimationFrame.bind(window);
+        const cancelled = new Set();
+        const nativeIds = new Map();
+        let nextId = 1;
+        let burst = 0;
+        let resetScheduled = false;
+        window.requestAnimationFrame = (cb) => {
+          const id = nextId++;
+          if (burst >= 8) {
+            // Yield to real rAF if a loop schedules >8 frames in one macrotask
+            // so recursive rAF callers cannot starve the event loop.
+            const nativeId = origRaf((t) => {
+              nativeIds.delete(id);
+              if (!cancelled.delete(id)) cb(t);
+            });
+            nativeIds.set(id, nativeId);
+            return id;
+          }
+          burst++;
+          if (!resetScheduled) {
+            resetScheduled = true;
+            setTimeout(() => {
+              burst = 0;
+              resetScheduled = false;
+            }, 0);
+          }
+          queueMicrotask(() => {
+            if (cancelled.delete(id)) return;
+            cb(performance.now());
+          });
+          return id;
+        };
+        window.cancelAnimationFrame = (id) => {
+          cancelled.add(id);
+          const nativeId = nativeIds.get(id);
+          if (nativeId !== undefined) {
+            nativeIds.delete(id);
+            origCancel(nativeId);
+          }
+        };
+      });
+    }
+    await page.goto(`${base}ui-audit/index.html?fixture=search-lazy-fold&theme=${theme}`);
+    await page.evaluate(() => document.fonts.ready);
+    await page.waitForSelector("[data-audit-open-search]");
+
+    const searchFor = async (query) => {
+      await page.evaluate(() => {
+        const s = document.querySelector("[data-audit-scroller]");
+        s.scrollTop = s.scrollHeight;
+      });
+      const input = page.locator("input[data-session-search-input]");
+      if ((await input.count()) === 0) await page.click("[data-audit-open-search]");
+      await input.fill(query);
+      await input.press("Enter");
+    };
+
+    const waitForLanded = async (needle, rowTi, requireStepGroup) => {
+      await page
+        .waitForFunction(
+          ({ needle, rowTi, requireStepGroup }) => {
+            const scroller = document.querySelector("[data-audit-scroller]");
+            const row = document.querySelector(`[data-ti="${rowTi}"]`);
+            if (!scroller || !row) return false;
+            if (requireStepGroup) {
+              const sg = document.querySelector("details[data-step-group]");
+              if (!sg || !sg.open) return false;
+            }
+            const inner = row.querySelector("details");
+            if (!inner || !inner.open) return false;
+            const activeSet = CSS.highlights?.get("rh-search-active");
+            const highlighted = activeSet ? [...activeSet].some((r) => r.toString().includes(needle)) : false;
+            if (!highlighted) return false;
+            const scrollerRect = scroller.getBoundingClientRect();
+            const scrollerCenter = (scrollerRect.top + scrollerRect.bottom) / 2;
+            const walker = document.createTreeWalker(row, NodeFilter.SHOW_TEXT);
+            for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+              const idx = n.data.indexOf(needle);
+              if (idx >= 0) {
+                const range = document.createRange();
+                range.setStart(n, idx);
+                range.setEnd(n, idx + needle.length);
+                const r = range.getBoundingClientRect();
+                const inViewport = r.height > 0 && r.top >= scrollerRect.top - 2 && r.bottom <= scrollerRect.bottom + 2;
+                const centerOffset = Math.abs((r.top + r.bottom) / 2 - scrollerCenter);
+                return inViewport && centerOffset <= 60;
+              }
+            }
+            return false;
+          },
+          { needle, rowTi, requireStepGroup },
+          { polling: 50, timeout: 3000 },
+        )
+        .catch(() => undefined);
+    };
+
+    await searchFor("AUDIT_SINGLE_LAYER_NEEDLE");
+    await waitForLanded("AUDIT_SINGLE_LAYER_NEEDLE", 25, false);
+    const single = await inspectHit(page, "AUDIT_SINGLE_LAYER_NEEDLE", 25);
+    if (!single.innerDetailsOpen || !single.foundText || !single.inViewport || single.centerOffsetPx === null || single.centerOffsetPx > 60 || !single.activeHighlighted) {
+      failures.push({ theme, viewport: view.name, fixture: "search-lazy-fold", id: `search-lazy-fold.${mode}.single`, actual: single, expected: "expanded, centered <=60px in viewport, rh-search-active highlighted" });
+    }
+
+    await searchFor("AUDIT_TWO_LAYER_NEEDLE");
+    await waitForLanded("AUDIT_TWO_LAYER_NEEDLE", 32, true);
+    const nested = await inspectHit(page, "AUDIT_TWO_LAYER_NEEDLE", 32);
+    if (!nested.stepGroupOpen || !nested.innerDetailsOpen || !nested.foundText || !nested.inViewport || nested.centerOffsetPx === null || nested.centerOffsetPx > 60 || !nested.activeHighlighted) {
+      failures.push({ theme, viewport: view.name, fixture: "search-lazy-fold", id: `search-lazy-fold.${mode}.nested`, actual: nested, expected: "StepGroup + inner ToolLine expanded, centered <=60px in viewport, rh-search-active highlighted" });
+    }
+
+    await searchFor("AUDIT_MANUAL_NEEDLE");
+    await page
+      .waitForFunction(
+        () => [...(CSS.highlights?.get("rh-search-active") ?? [])].some((r) => r.toString().includes("AUDIT_MANUAL_NEEDLE")),
+        undefined,
+        { polling: 50, timeout: 3000 },
+      )
+      .catch(() => undefined);
+    const beforeManualHits = await page.evaluate(() => CSS.highlights?.get("rh-search-hit")?.size ?? 0);
+    await page.locator('[data-ti="40"] details > summary').click();
+    await page
+      .waitForFunction(() => (CSS.highlights?.get("rh-search-hit")?.size ?? 0) >= 1, undefined, { polling: 50, timeout: 3000 })
+      .catch(() => undefined);
+    const afterManualHits = await page.evaluate(() => CSS.highlights?.get("rh-search-hit")?.size ?? 0);
+    if (beforeManualHits !== 0 || afterManualHits < 1) {
+      failures.push({ theme, viewport: view.name, fixture: "search-lazy-fold", id: `search-lazy-fold.${mode}.manual-expand`, actual: { beforeManualHits, afterManualHits }, expected: { beforeManualHits: 0, afterManualHits: ">=1" } });
+    }
+    results.push({ mode: `search-lazy-fold-${mode}`, theme, viewport: view.name, single, nested, beforeManualHits, afterManualHits });
+    await page.close();
+  };
+
+  await runMode("normal", false);
+  await runMode("raf-race", true);
+}
+
+/** The languages the composer's pickers are drawn in, and each one's names for the two controls: words about the control, so translated. */
+const PICKER_NAMES = {
+  en: { effort: "effort", permission: "permission" },
+  "zh-CN": { effort: "推理强度", permission: "权限模式" },
+};
+/** What Turbo's row says it does, and how the transcript says it came on: Droppen's own words, in the page's language. */
+const TURBO_HINT_WORDS = { en: "restarts agent, skips all prompts", "zh-CN": "重启 agent，跳过所有确认" };
+const TURBO_ON_WORDS = { en: "Turbo on", "zh-CN": "Turbo 已开启" };
+/**
+ * What the pickers list, the same in every language: an effort rung and a
+ * CLI's permission mode are the identifiers the CLI takes, an ACP agent's
+ * modes the labels it published, and Turbo is "Turbo". None is translated:
+ * the owner's call after #724 ("权限和模型的推理等级应该是不需要i18n 的").
+ */
+const AGY_EFFORT = "high";
+const AGY_PERMISSION_LABELS = ["Default", "Accept edits", "Auto", "Plan", "Turbo"];
+const CLAUDE_EFFORT = "high";
+const CLAUDE_EFFORTS = ["low", "medium", "high", "xhigh", "max", "ultra"];
+const CLAUDE_PERMISSIONS = ["acceptEdits", "auto", "plan", "dontAsk", "bypassPermissions"];
+
+/**
+ * An ACP session's composer (`?fixture=acp-permission`), its permission picker
+ * opened: the session in the agent's default and in Turbo. The picker's rows
+ * keep the list's height and the list its width; Turbo is offered last, with
+ * what it does beside its name, and a session in it draws the picker in the
+ * danger colour, as a bypass does. In Turbo the transcript says the process
+ * runs with the skip-all flag, in the danger colour too.
+ *
+ * Then a Claude Code session's (`&source=claude`): its effort and permission
+ * pickers opened, and a bypass drawn in the danger colour. In English and in
+ * Chinese, every row and every closed chip says the identifier itself.
+ */
+async function auditAcpPermission(theme, view, context) {
+  const page = await context.newPage();
+  const fail = (id, actual, expected) => failures.push({ theme, viewport: view.name, fixture: "acp-permission", id, actual, expected });
+  const rowH = view.name === "desktop" ? 32 : 44;
+  // The foot of the page, where the composer is and its lists open upward.
+  const foot = { x: 0, y: view.height - 400, width: view.width, height: 400 };
+  const chip = (name) => page.locator(`[data-audit-row="composer"] [role="combobox"][aria-label="${name}"]`);
+  const closedOf = (trigger) => trigger.evaluate((el) => ({ text: el.textContent, signal: el.getAttribute("data-signal") }));
+  // The list a chip opens, read whole: each row's name apart from the hint after it.
+  const openList = async (trigger) => {
+    await trigger.click();
+    await page.waitForSelector('[role="listbox"] [role="option"]');
+    await page.waitForTimeout(250);
+    return page.evaluate(() => {
+      const list = [...document.querySelectorAll('[role="listbox"]')].at(-1);
+      const rows = [...(list?.querySelectorAll('[role="option"]') ?? [])];
+      const box = list?.getBoundingClientRect();
+      return {
+        options: rows.map((row) => {
+          const text = row.textContent ?? "";
+          const hint = row.querySelector("[data-option-hint]")?.textContent ?? null;
+          return { text, label: hint && text.endsWith(hint) ? text.slice(0, -hint.length) : text, h: row.getBoundingClientRect().height, hint };
+        }),
+        popup: box ? { w: box.width, h: box.height } : null,
+      };
+    });
+  };
+  const listShape = (open, where) => {
+    for (const o of open.options) if (Math.round(o.h) !== rowH) fail("acp-permission.row-height", { ...where, ...o }, `${rowH}px`);
+    if (!open.popup || open.popup.w > 320.5) fail("acp-permission.popup-width", { ...where, popup: open.popup }, "<= 20rem");
+  };
+  const sameList = (id, open, expected, where) => {
+    const labels = open.options.map((o) => o.label);
+    if (labels.join("\n") !== expected.join("\n")) fail(id, { ...where, labels }, expected.join(", "));
+  };
+  for (const lang of Object.keys(PICKER_NAMES)) {
+    const names = PICKER_NAMES[lang];
+    const tag = lang === "en" ? "" : `-${lang}`;
+    for (const permission of ["", "turbo"]) {
+      const state = permission || "default";
+      const where = { state, lang };
+      await page.goto(`${base}ui-audit/index.html?fixture=acp-permission${permission ? `&permission=${permission}` : ""}&lang=${lang}&theme=${theme}`);
+      await page.evaluate(() => document.fonts.ready);
+      const trigger = chip(names.permission);
+      await trigger.waitFor();
+      const closed = await closedOf(trigger);
+      const effort = await closedOf(chip(names.effort));
+      const trace = await page.evaluate(() => {
+        const line = document.querySelector("[data-turbo]");
+        return line ? { text: line.textContent, signal: line.getAttribute("data-signal"), color: getComputedStyle(line).color } : null;
+      });
+      await snap(page, { path: `${out}/acp-permission-${state}${tag}-${theme}-${view.name}.png`, clip: foot, animations: "disabled" });
+      const open = await openList(trigger);
+      await snap(page, { path: `${out}/acp-permission-${state}${tag}-open-${theme}-${view.name}.png`, clip: foot, animations: "disabled" });
+      await page.keyboard.press("Escape");
+      results.push({ mode: "acp-permission", state, lang, theme, viewport: view.name, closed, effort, open, trace });
+      if (permission === "turbo" && (trace?.signal !== "danger" || !trace.text?.startsWith(TURBO_ON_WORDS[lang])))
+        fail("acp-permission.trace", { ...where, trace }, `the "${TURBO_ON_WORDS[lang]}" line, in the danger colour`);
+      listShape(open, where);
+      sameList("acp-permission.agent-labels", open, AGY_PERMISSION_LABELS, where);
+      const last = open.options.at(-1);
+      if (last?.label !== "Turbo" || last.hint !== TURBO_HINT_WORDS[lang])
+        fail("acp-permission.turbo-last", { ...where, last }, `"Turbo" last, saying "${TURBO_HINT_WORDS[lang]}"`);
+      if (closed.text !== (permission === "turbo" ? "Turbo" : "Default"))
+        fail("acp-permission.closed-label", { ...where, closed }, permission === "turbo" ? "Turbo" : "Default");
+      if (effort.text !== AGY_EFFORT) fail("acp-permission.effort-label", { ...where, effort }, AGY_EFFORT);
+      if ((closed.signal === "danger") !== (permission === "turbo"))
+        fail("acp-permission.danger", { ...where, closed }, permission === "turbo" ? "the danger signal in Turbo" : "no danger signal");
+    }
+    for (const permission of ["plan", "bypassPermissions"]) {
+      const state = `claude-${permission}`;
+      const where = { state, lang };
+      // Drawn afresh for each list: a select keeps its list mounted, hidden, once it has opened.
+      const load = async () => {
+        await page.goto(`${base}ui-audit/index.html?fixture=acp-permission&source=claude&permission=${permission}&lang=${lang}&theme=${theme}`);
+        await page.evaluate(() => document.fonts.ready);
+        await chip(names.permission).waitFor();
+      };
+      await load();
+      const effortChip = chip(names.effort);
+      const permissionChip = chip(names.permission);
+      const effort = await closedOf(effortChip);
+      const closed = await closedOf(permissionChip);
+      await snap(page, { path: `${out}/acp-permission-${state}${tag}-${theme}-${view.name}.png`, clip: foot, animations: "disabled" });
+      if (effort.text !== CLAUDE_EFFORT) fail("acp-permission.claude-effort-label", { ...where, effort }, CLAUDE_EFFORT);
+      if (closed.text !== permission) fail("acp-permission.claude-permission-label", { ...where, closed }, permission);
+      if ((closed.signal === "danger") !== (permission === "bypassPermissions"))
+        fail("acp-permission.claude-danger", { ...where, closed }, permission === "bypassPermissions" ? "the danger signal for a bypass" : "no danger signal");
+      if (permission !== "plan") {
+        results.push({ mode: "acp-permission", state, lang, theme, viewport: view.name, closed, effort });
+        continue;
+      }
+      const efforts = await openList(effortChip);
+      await snap(page, { path: `${out}/acp-permission-${state}${tag}-effort-open-${theme}-${view.name}.png`, clip: foot, animations: "disabled" });
+      await load();
+      const permissions = await openList(permissionChip);
+      await snap(page, { path: `${out}/acp-permission-${state}${tag}-permission-open-${theme}-${view.name}.png`, clip: foot, animations: "disabled" });
+      await page.keyboard.press("Escape");
+      results.push({ mode: "acp-permission", state, lang, theme, viewport: view.name, closed, effort, efforts, permissions });
+      listShape(efforts, { ...where, picker: "effort" });
+      listShape(permissions, { ...where, picker: "permission" });
+      sameList("acp-permission.claude-efforts", efforts, CLAUDE_EFFORTS, where);
+      sameList("acp-permission.claude-permissions", permissions, CLAUDE_PERMISSIONS, where);
+      if ([...efforts.options, ...permissions.options].some((o) => o.hint !== null))
+        fail("acp-permission.claude-no-hints", where, "the CLI's identifiers alone, nothing after them");
+    }
+  }
+  await page.close();
+}
+
+/**
+ * Synthetic transcript tool-use rows (`?fixture=tool-use`): collapsed and
+ * expanded StepGroups, MCP/Claude/Codex/ACP tool shapes, diff stats, durations,
+ * failure/rejection/running/background states, and collapsible long output.
+ * Runs V1–V5 (square corners, no drop shadows, hairline borders, signal-gated
+ * colour) and overflow checks on both collapsed and expanded states.
+ */
+async function auditToolUse(theme, view, context) {
+  const page = await context.newPage();
+  const fail = (id, actual, expected) => failures.push({ theme, viewport: view.name, fixture: "tool-use", id, actual, expected });
+
+  const inspect = async () => {
+    const visuals = await inspectVisualInvariants(page);
+    const details = await page.evaluate(() => {
+      const root = document.querySelector("[data-fixture-root]") ?? document.body;
+      const wrappedRows = [...root.querySelectorAll('[data-step-row="tool"] > summary, [data-step-row="thinking"] > summary')]
+        .map((summary) => {
+          const r = summary.getBoundingClientRect();
+          return { text: (summary.textContent ?? "").trim().slice(0, 48), height: Math.round(r.height * 10) / 10 };
+        })
+        .filter((x) => x.height > 26);
+      const stepGroupGeom = [...root.querySelectorAll("details[data-step-group][open]")]
+        .map((group) => {
+          const groupCaret = group.querySelector(":scope > summary [data-group-caret]");
+          const groupLabel = group.querySelector(":scope > summary [data-group-label]");
+          const guide = group.querySelector(":scope > [data-step-guide]");
+          const rowCaret = group.querySelector("[data-step-row] [data-row-caret]");
+          if (!groupCaret || !groupLabel || !guide || !rowCaret) return null;
+          const gc = groupCaret.getBoundingClientRect();
+          const gl = groupLabel.getBoundingClientRect();
+          const gd = guide.getBoundingClientRect();
+          const rc = rowCaret.getBoundingClientRect();
+          const caretCenter = gc.left + gc.width / 2;
+          return {
+            caretCenter: Math.round(caretCenter * 10) / 10,
+            guideLeft: Math.round(gd.left * 10) / 10,
+            guideDelta: Math.round(Math.abs(gd.left - caretCenter) * 10) / 10,
+            labelLeft: Math.round(gl.left * 10) / 10,
+            rowCaretLeft: Math.round(rc.left * 10) / 10,
+            alignDelta: Math.round(Math.abs(rc.left - gl.left) * 10) / 10,
+            indent: Math.round((rc.left - gc.left) * 10) / 10,
+          };
+        })
+        .filter(Boolean);
+      return {
+        height: Math.ceil(root.getBoundingClientRect().height),
+        overflow: { doc: document.documentElement.scrollWidth, win: window.innerWidth },
+        wrappedRows,
+        stepGroupGeom,
+      };
+    });
+    return { ...details, ...visuals };
+  };
+
+  const fitViewport = async () => {
+    const tall = await page.evaluate(() => Math.ceil(document.querySelector("[data-fixture-root]")?.getBoundingClientRect().height ?? 0));
+    await page.setViewportSize({ width: view.width, height: Math.max(view.height, tall + 16) });
+    await page.waitForTimeout(150);
+  };
+
+  for (const lang of ["en", "zh-CN"]) {
+    await page.setViewportSize({ width: view.width, height: view.height });
+    await page.goto(`${base}ui-audit/index.html?fixture=tool-use&lang=${lang}&theme=${theme}`);
+    await page.evaluate(() => document.fonts.ready);
+    await page.waitForSelector("[data-fixture-root]");
+    await fitViewport();
+    const overview = await inspect();
+    const tag = lang === "en" ? "" : `-${lang}`;
+    await snap(page, { path: `${out}/tool-use${tag}-${theme}-${view.name}.png`, animations: "disabled" });
+    results.push({ mode: "tool-use", state: "overview", lang, theme, viewport: view.name, ...overview });
+
+    const where = { lang, state: "overview" };
+    if (overview.overflow.doc > overview.overflow.win + 1) fail("tool-use.overflow", { ...where, ...overview.overflow }, "no horizontal overflow");
+    if (overview.invalidRadiusShadow.length) fail("tool-use.radius-shadow", { ...where, items: overview.invalidRadiusShadow.slice(0, 5) }, "V1/V2: square corners, no drop shadows");
+    if (overview.invalidBorderW.length) fail("tool-use.border-width", { ...where, items: overview.invalidBorderW.slice(0, 5) }, "V3: 1px borders (2px only for signals)");
+    if (overview.invalidColor.length) fail("tool-use.color", { ...where, items: overview.invalidColor.slice(0, 5) }, "V4/V5: non-gray colour only inside signal/diff markers");
+    if (overview.wrappedRows.length) fail("tool-use.single-line-row", { ...where, items: overview.wrappedRows.slice(0, 5) }, "every tool and thinking row stays single-line (height <= 26px)");
+    for (const geom of overview.stepGroupGeom) {
+      if (geom.guideDelta > 2) fail("tool-use.guide-under-caret", { ...where, geom }, "step-group vertical guide centered under group chevron (<= 2px)");
+      if (geom.alignDelta > 2) fail("tool-use.row-caret-align", { ...where, geom }, "step row chevron left-aligned with group label (<= 2px)");
+      if (geom.indent < 15 || geom.indent > 22) fail("tool-use.group-indent", { ...where, geom }, "step-group total indent within 16-20px (tolerance 15-22px)");
+    }
+
+    if (lang === "en") {
+      // Open representative rows: MCP legacy fallback (data-ti=100), Edit diff (data-ti=112), Failed Bash (data-ti=120), Long output standalone.
+      for (const sel of [
+        '[data-ti="100"] details > summary',
+        '[data-ti="112"] details > summary',
+        '[data-ti="120"] details > summary',
+        '[data-tool-case="long-output"] details > summary',
+      ]) {
+        const loc = page.locator(sel).first();
+        if ((await loc.count()) > 0) await loc.click();
+      }
+      await page.waitForTimeout(150);
+      await fitViewport();
+      const expanded = await inspect();
+      await snap(page, { path: `${out}/tool-use-expanded-${theme}-${view.name}.png`, animations: "disabled" });
+      results.push({ mode: "tool-use", state: "expanded", lang, theme, viewport: view.name, ...expanded });
+      const whereExp = { lang, state: "expanded" };
+      if (expanded.overflow.doc > expanded.overflow.win + 1) fail("tool-use.expanded-overflow", { ...whereExp, ...expanded.overflow }, "no horizontal overflow");
+      if (expanded.invalidRadiusShadow.length) fail("tool-use.expanded-radius-shadow", { ...whereExp, items: expanded.invalidRadiusShadow.slice(0, 5) }, "V1/V2: square corners, no drop shadows");
+      if (expanded.invalidBorderW.length) fail("tool-use.expanded-border-width", { ...whereExp, items: expanded.invalidBorderW.slice(0, 5) }, "V3: 1px borders (2px only for signals)");
+      if (expanded.invalidColor.length) fail("tool-use.expanded-color", { ...whereExp, items: expanded.invalidColor.slice(0, 5) }, "V4/V5: non-gray colour only inside signal/diff markers");
+
+      // Interactive per-row hover & expand/collapse isolation on the mixed StepGroup (desktop fine pointer).
+      if (view.name === "desktop") {
+        const mixed = page.locator("[data-audit-mixed-steps]");
+        const groupDetails = mixed.locator("details").first();
+        const groupSummary = groupDetails.locator(":scope > summary");
+        if (!(await groupDetails.evaluate((el) => el.open))) {
+          await groupSummary.click();
+          await page.waitForTimeout(100);
+        }
+        await fitViewport();
+
+        const checkHoverOnly = async (targetKind, targetIndex, label) => {
+          const target = mixed.locator(`[data-step-row="${targetKind}"] > summary`).nth(targetIndex);
+          await target.hover();
+          await page.waitForTimeout(50);
+          const state = await page.evaluate(
+            ({ kind, idx }) => {
+              const root = document.querySelector("[data-audit-mixed-steps]");
+              const rows = [...root.querySelectorAll("[data-step-row]")].map((row) => {
+                const summary = row.querySelector(":scope > summary");
+                const bg = summary ? getComputedStyle(summary).backgroundColor : "";
+                const painted = bg !== "" && bg !== "rgba(0, 0, 0, 0)" && bg !== "transparent";
+                return {
+                  kind: row.getAttribute("data-step-row"),
+                  open: row.tagName === "DETAILS" ? row.open : false,
+                  cssHover: summary ? summary.matches(":hover") : false,
+                  bg,
+                  painted,
+                };
+              });
+              const matchingKind = rows.filter((r) => r.kind === kind);
+              const expected = matchingKind[idx] ?? null;
+              return { rows, expected };
+            },
+            { kind: targetKind, idx: targetIndex },
+          );
+          const bad = state.rows.filter((r) =>
+            r === state.expected
+              ? !r.cssHover || !r.painted
+              : r.cssHover || r.painted,
+          );
+          if (!state.expected || bad.length > 0) {
+            fail("tool-use.mixed-hover-isolation", { label, expected: state.expected, bad }, "only the hovered row has :hover and bg-hover");
+          }
+        };
+
+        await checkHoverOnly("thinking", 1, "thinking #2");
+        await checkHoverOnly("thinking", 2, "thinking #3");
+        await checkHoverOnly("tool", 1, "tool #2");
+
+        // Click thinking #2 to expand; verify ONLY thinking #2 is open, then hover thinking #1.
+        await mixed.locator('[data-step-row="thinking"] > summary').nth(1).click();
+        await page.waitForTimeout(100);
+        await fitViewport();
+        const openRows = await page.evaluate(() => {
+          const root = document.querySelector("[data-audit-mixed-steps]");
+          return [...root.querySelectorAll("[data-step-row]")].map((row, i) => ({
+            i,
+            kind: row.getAttribute("data-step-row"),
+            open: row.tagName === "DETAILS" ? row.open : false,
+          }));
+        });
+        const openThinking = openRows.filter((r) => r.kind === "thinking").map((r) => r.open);
+        const anyToolOpen = openRows.filter((r) => r.kind === "tool").some((r) => r.open);
+        if (JSON.stringify(openThinking) !== JSON.stringify([false, true, false]) || anyToolOpen) {
+          fail("tool-use.mixed-toggle-isolation", { openRows }, "only thinking #2 is open");
+        }
+        await checkHoverOnly("thinking", 0, "thinking #1 while #2 open");
+
+        // Collapse and re-expand StepGroup, then hover thinking #2.
+        await groupSummary.click();
+        await page.waitForTimeout(100);
+        await groupSummary.click();
+        await page.waitForTimeout(100);
+        await fitViewport();
+        await checkHoverOnly("thinking", 1, "thinking #2 after collapse/re-expand");
+      }
+    }
+  }
+  await page.close();
+}
+
+/**
+ * Messages from other sessions and Droppen's receipts (`?fixture=cross-session`),
+ * flat and in bubbles: V1–V5 and no horizontal overflow over the whole
+ * transcript, then a sender's card. On a desktop the name is a link, and
+ * hovering it or giving it keyboard focus opens its card, which is named by
+ * its title; a click follows the link. On a phone a tap on the name opens the
+ * card — a dialog named by its title, with the way into the session — and
+ * does not navigate. Escape closes it either way and gives focus back to the
+ * name, and the card stays inside the viewport. A sender the list does not
+ * have says so, and a list that is not live (`&stale=1`) says how current it
+ * is. Outputs `cross-session-<theme>-<viewport>.png` and `cross-session-card-…`.
+ */
+async function auditCrossSession(theme, view, context) {
+  const page = await context.newPage();
+  const fail = (id, actual, expected) => failures.push({ theme, viewport: view.name, fixture: "cross-session", id, actual, expected });
+  const desktop = view.name === "desktop";
+
+  const inspect = async () => {
+    const visuals = await inspectVisualInvariants(page, { extraSelectors: ["[data-session-card-popup]"] });
+    const details = await page.evaluate(() => {
+      const root = document.querySelector("[data-fixture-root]") ?? document.body;
+      return {
+        overflow: { doc: document.documentElement.scrollWidth, win: window.innerWidth },
+        userHeads: [...root.querySelectorAll("[data-peer-message]")].filter((m) => /\bUSER\b/.test(m.textContent ?? "")).length,
+        peers: root.querySelectorAll("[data-peer-message]").length,
+        peerBubbles: root.querySelectorAll("[data-peer-bubble]").length,
+        links: root.querySelectorAll("a[data-session-name][href]").length,
+      };
+    });
+    return { ...details, ...visuals };
+  };
+  const v = (where, x) => {
+    if (x.overflow.doc > x.overflow.win + 1) fail("cross-session.overflow", { where, ...x.overflow }, "no horizontal overflow");
+    if (x.invalidRadiusShadow.length) fail("cross-session.radius-shadow", { where, items: x.invalidRadiusShadow.slice(0, 5) }, "V1/V2: square corners, no drop shadows");
+    if (x.invalidBorderW.length) fail("cross-session.border-width", { where, items: x.invalidBorderW.slice(0, 5) }, "V3: 1px borders (2px only for signals)");
+    if (x.invalidColor.length) fail("cross-session.color", { where, items: x.invalidColor.slice(0, 5) }, "V4/V5: non-gray colour only inside signal markers");
+  };
+  const card = page.locator("[data-session-card-popup]");
+  const openedCard = async (what) => {
+    try {
+      await card.first().waitFor({ state: "visible", timeout: 3000 });
+      return true;
+    } catch {
+      fail(`cross-session.${what}-opens`, "no card", `${what} on a sender's name opens its card`);
+      return false;
+    }
+  };
+  const closedByEscape = async (what) => {
+    await page.keyboard.press("Escape");
+    try {
+      await card.first().waitFor({ state: "hidden", timeout: 3000 });
+    } catch {
+      fail("cross-session.escape-closes", what, "Escape closes the card");
+    }
+  };
+  // The card and the name it hangs from, with some of the transcript around them.
+  const cardShot = async () => {
+    const [a, b] = [await name.boundingBox(), await card.first().boundingBox()];
+    const size = page.viewportSize();
+    if (!a || !b || !size) return snap(page, { path: `${out}/cross-session-card-${theme}-${view.name}.png`, animations: "disabled" });
+    const pad = 32;
+    const x = Math.max(0, Math.min(a.x, b.x) - pad);
+    const y = Math.max(0, Math.min(a.y, b.y) - pad);
+    const right = Math.min(size.width, Math.max(a.x + a.width, b.x + b.width) + pad * 4);
+    const bottom = Math.min(size.height, Math.max(a.y + a.height, b.y + b.height) + pad);
+    return snap(page, { path: `${out}/cross-session-card-${theme}-${view.name}.png`, animations: "disabled", clip: { x, y, width: right - x, height: bottom - y } });
+  };
+  const inView = async (what) => {
+    const box = await card.first().boundingBox();
+    const size = page.viewportSize();
+    if (!box || !size || box.x < 0 || box.y < 0 || box.x + box.width > size.width + 0.5 || box.y + box.height > size.height + 0.5) {
+      fail("cross-session.card-in-view", { what, box, size }, "the card stays inside the viewport");
+    }
+  };
+
+  await page.setViewportSize({ width: view.width, height: view.height });
+  await page.goto(`${base}ui-audit/index.html?fixture=cross-session&theme=${theme}`);
+  await page.evaluate(() => document.fonts.ready);
+  await page.waitForSelector("[data-fixture-root] [data-peer-message]");
+  const tall = await page.evaluate(() => Math.ceil(document.querySelector("[data-fixture-root]")?.getBoundingClientRect().height ?? 0));
+  await page.setViewportSize({ width: view.width, height: Math.max(view.height, tall + 16) });
+  await page.waitForTimeout(150);
+  const overview = await inspect();
+  await snap(page, { path: `${out}/cross-session-${theme}-${view.name}.png`, animations: "disabled" });
+  results.push({ mode: "cross-session", state: "overview", theme, viewport: view.name, ...overview });
+  v("overview", overview);
+  if (overview.userHeads) fail("cross-session.no-user-head", overview.userHeads, "no message from another session is signed USER");
+  if (overview.peers < 6 || overview.peerBubbles < 3) fail("cross-session.rows", { peers: overview.peers, peerBubbles: overview.peerBubbles }, "every message from another session drawn, in its own bubble in the bubble style");
+
+  // The card is measured where a reader meets it: the first message, in a viewport of the device's own height.
+  await page.setViewportSize({ width: view.width, height: view.height });
+  const name = page.locator('[data-audit-row="peer-flat"] [data-peer-message] [data-session-name]').first();
+  const opened = () => page.evaluate(() => window.__opened ?? []);
+  const named = async (what) => {
+    const role = desktop ? "group" : "dialog";
+    if ((await page.getByRole(role, { name: "Fix the parser's escape handling" }).count()) !== 1) {
+      fail("cross-session.card-name", { what, role }, `the card is a ${role} named by its title`);
+    }
+  };
+  const focusBack = async (what, el) => {
+    if (!(await el.evaluate((e) => e === document.activeElement || e.contains(document.activeElement)))) {
+      fail("cross-session.focus-returns", what, "Escape gives focus back to the name");
+    }
+  };
+  await name.scrollIntoViewIfNeeded();
+  if (desktop) {
+    if ((await name.evaluate((e) => e.tagName)) !== "A" || !(await name.getAttribute("href"))) {
+      fail("cross-session.name-is-link", await name.evaluate((e) => e.outerHTML.slice(0, 120)), "a sender's name is a link on a desktop");
+    }
+    await name.hover();
+    if (await openedCard("hover")) {
+      const said = await card.first().innerText();
+      if (!/claude-opus-5/.test(said) || !/Fix the parser's escape handling/.test(said)) fail("cross-session.card-rows", said, "the card has the list's title and the peek's model");
+      await named("hover");
+      await inView("hover");
+      v("card", await inspect());
+      await cardShot();
+      await closedByEscape("hover");
+    }
+    // Keyboard focus opens it too, without a pointer anywhere near.
+    await page.mouse.move(view.width - 4, view.height - 4);
+    await page.waitForTimeout(400);
+    await page.keyboard.press("Shift");
+    await name.focus();
+    if (await openedCard("focus")) {
+      await named("focus");
+      await closedByEscape("focus");
+      await focusBack("focus", name);
+    }
+    // A click follows the link (the view's way of opening a session).
+    await name.click();
+    if (!(await opened()).includes("claude/7d1e")) fail("cross-session.click-opens", await opened(), "a click on the name opens the session");
+    await page.keyboard.press("Escape");
+    await page.mouse.move(view.width - 4, view.height - 4);
+    await page.waitForTimeout(400);
+  } else {
+    await name.tap();
+    if (await openedCard("tap")) {
+      if ((await page.locator("[data-session-card-popup] [data-session-open]").count()) === 0) fail("cross-session.tap-open-button", "none", "the tapped card offers the way into the session");
+      if ((await opened()).length) fail("cross-session.tap-stays", await opened(), "a tap opens the card, not the session");
+      await named("tap");
+      await inView("tap");
+      v("card", await inspect());
+      await cardShot();
+      await closedByEscape("tap");
+      await focusBack("tap", name);
+    }
+  }
+  // A sender the list does not have: shown by its envelope, and saying so.
+  const unlisted = page.locator('[data-audit-row="peer-flat"] [data-peer-message] [data-session-name]').nth(2);
+  await unlisted.scrollIntoViewIfNeeded();
+  if (desktop) await unlisted.hover();
+  else await unlisted.tap();
+  if (await openedCard("unlisted")) {
+    const said = await card.first().innerText();
+    if (!/not in this device's session list/.test(said) || !/uds:\/tmp\/peer-3\.sock/.test(said)) fail("cross-session.unlisted-card", said, "a sender the list does not have is shown by its envelope, and says so");
+    await closedByEscape("unlisted");
+  }
+  // A list that is not live says how current it is.
+  await page.goto(`${base}ui-audit/index.html?fixture=cross-session&style=flat&stale=1&theme=${theme}`);
+  await page.waitForSelector("[data-fixture-root] [data-peer-message]");
+  const staleName = page.locator("[data-peer-message] [data-session-name]").first();
+  if (desktop) await staleName.hover();
+  else await staleName.tap();
+  if (await openedCard("stale")) {
+    if (!/as of /.test(await card.first().innerText())) fail("cross-session.stale-card", await card.first().innerText(), "a card from a list that is not live says how current it is");
+    await closedByEscape("stale");
+  }
+  await page.close();
+}
+
+  return {
+    auditNewChat,
+    auditSessionOpening,
+    auditNoCopy,
+    auditSessionFromCopy,
+    auditSessionList,
+    auditSearchLazyFold,
+    auditAcpPermission,
+    auditToolUse,
+    auditCrossSession,
+  };
+}
