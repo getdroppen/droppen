@@ -1299,6 +1299,7 @@ dependencies = [
  "droppen-provider",
  "droppen-search-path",
  "droppen-sessions",
+ "futures-util",
  "libc",
  "serde",
  "serde_json",
@@ -1730,7 +1731,6 @@ name = "droppen-provider-claude-code"
 version = "0.1.0"
 dependencies = [
  "chrono",
- "clap",
  "droppen-accounts",
  "droppen-base",
  "droppen-http",

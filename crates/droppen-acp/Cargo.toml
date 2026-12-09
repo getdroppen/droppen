@@ -16,6 +16,7 @@ droppen-provider = { path = "../droppen-provider" }
 droppen-search-path = { path = "../droppen-search-path" }
 droppen-sessions = { path = "../droppen-sessions" }
 agent-client-protocol-schema = { version = "1.13", default-features = false }
+futures-util = "0.3"
 libc = "0.2"
 serde = { version = "1", features = ["derive"] }
 serde_json = { workspace = true }

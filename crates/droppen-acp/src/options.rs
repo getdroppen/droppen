@@ -196,3 +196,33 @@ pub fn build_permissions(
     }
     (permissions, default_permission)
 }
+
+/// Build an empty fallback [`droppen_provider::models::ModelList`] when an ACP
+/// agent or login cannot be probed.
+pub fn empty_model_list() -> droppen_provider::models::ModelList {
+    droppen_provider::models::ModelList {
+        models: Vec::new(),
+        source: droppen_provider::models::ModelListSource::Fallback,
+        hidden: Optional(None),
+        permissions: Optional(None),
+        default_permission: Optional(None),
+    }
+}
+
+/// Assemble a [`droppen_provider::models::ModelList`] from probed [`crate::option_cache::Offered`] options.
+pub fn build_model_list(
+    offered: &crate::option_cache::Offered,
+    turbo: bool,
+    shown: impl Fn(&str) -> String,
+    usable: impl Fn(&str) -> bool,
+) -> droppen_provider::models::ModelList {
+    let (models, hidden) = build_models(&offered.options, &offered.available_models, &shown, &usable);
+    let (permissions, default_permission) = build_permissions(&offered.options, offered.modes.as_ref(), turbo, &shown, &usable);
+    droppen_provider::models::ModelList {
+        models,
+        source: droppen_provider::models::ModelListSource::Cache,
+        hidden: Optional((hidden > 0).then_some(hidden)),
+        permissions: Optional((!permissions.is_empty()).then_some(permissions)),
+        default_permission: Optional(default_permission),
+    }
+}

@@ -1,0 +1,467 @@
+//! Shared filesystem store and [`Transcripts`] implementation for ACP-backed
+//! providers (`droppen-provider-acp` and `droppen-provider-agy`).
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::time::SystemTime;
+
+use droppen_instance::paths::Paths;
+use droppen_sessions::context::ContextUsage;
+use droppen_sessions::util::TranscriptItem;
+use droppen_sessions::{CliChoice, DiskPresence, Purged, SessionSummary, Source, Transcripts};
+use futures_util::future::BoxFuture;
+use serde_json::{Map, Value};
+
+use crate::transcript::{
+    parse_transcript, purge_archived_dir, read_acp_context, read_cli_choice, spoken_texts, summary_of_file, valid_id,
+};
+
+/// Maximum length of an ACP agent id slug.
+pub const MAX_AGENT_ID: usize = 64;
+
+/// Whether `id` is a valid ACP agent slug (ASCII lowercase letters, digits, and
+/// `-`, starting with a letter or digit).
+pub fn valid_agent_id(id: &str) -> bool {
+    id.len() <= MAX_AGENT_ID
+        && id.bytes().next().is_some_and(|first| first.is_ascii_lowercase() || first.is_ascii_digit())
+        && id.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+}
+
+/// Directory layout for an ACP transcript store.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Layout {
+    /// `<root>/<id>.jsonl` and `<root>/archived/<id>.jsonl` (used by `agy`).
+    Flat,
+    /// `<root>/<agent>/<id>.jsonl` and `<root>/<agent>/archived/<id>.jsonl` (used by generic `acp`).
+    PerAgent,
+}
+
+/// On-disk JSONL transcript store for one ACP-backed [`Source`].
+#[derive(Debug, Clone)]
+pub struct TranscriptStore {
+    root: PathBuf,
+    layout: Layout,
+}
+
+impl TranscriptStore {
+    /// Construct a store rooted at `<instance-dir>/<subdir>` with `layout`.
+    pub fn of(paths: &Paths, subdir: &str, layout: Layout) -> Self {
+        Self {
+            root: paths.instance_dir().join(subdir),
+            layout,
+        }
+    }
+
+    /// Root directory of this store.
+    pub fn dir(&self) -> PathBuf {
+        self.root.clone()
+    }
+
+    /// Per-agent subdirectory (only meaningful for [`Layout::PerAgent`]).
+    pub fn agent_dir(&self, agent: &str) -> Option<PathBuf> {
+        valid_agent_id(agent).then(|| self.root.join(agent))
+    }
+
+    /// Active transcript path for a flat store.
+    pub fn flat_file(&self, id: &str) -> Option<PathBuf> {
+        valid_id(id).then(|| self.root.join(format!("{id}.jsonl")))
+    }
+
+    /// Archived transcript path for a flat store.
+    pub fn flat_archived_file(&self, id: &str) -> Option<PathBuf> {
+        valid_id(id).then(|| self.root.join("archived").join(format!("{id}.jsonl")))
+    }
+
+    /// Every valid agent subdirectory in sorted order (empty for flat stores).
+    pub async fn agent_dirs(&self) -> Vec<String> {
+        let Ok(mut entries) = tokio::fs::read_dir(&self.root).await else {
+            return Vec::new();
+        };
+        let mut agents = Vec::new();
+        while let Ok(Some(entry)) = entries.next_entry().await {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if valid_agent_id(&name) && entry.file_type().await.is_ok_and(|kind| kind.is_dir()) {
+                agents.push(name);
+            }
+        }
+        agents.sort();
+        agents
+    }
+
+    /// Locate an active transcript, returning `(optional_agent_id, path)`.
+    pub async fn locate(&self, id: &str) -> Option<(Option<String>, PathBuf)> {
+        if !valid_id(id) {
+            return None;
+        }
+        match self.layout {
+            Layout::Flat => {
+                let path = self.root.join(format!("{id}.jsonl"));
+                tokio::fs::metadata(&path)
+                    .await
+                    .ok()
+                    .filter(|m| m.is_file())
+                    .map(|_| (None, path))
+            }
+            Layout::PerAgent => {
+                for agent in self.agent_dirs().await {
+                    let path = self.root.join(&agent).join(format!("{id}.jsonl"));
+                    if tokio::fs::metadata(&path).await.is_ok_and(|m| m.is_file()) {
+                        return Some((Some(agent), path));
+                    }
+                }
+                None
+            }
+        }
+    }
+
+    /// Locate an archived transcript, returning `(optional_agent_id, path)`.
+    pub async fn locate_archived(&self, id: &str) -> Option<(Option<String>, PathBuf)> {
+        if !valid_id(id) {
+            return None;
+        }
+        match self.layout {
+            Layout::Flat => {
+                let path = self.root.join("archived").join(format!("{id}.jsonl"));
+                tokio::fs::metadata(&path)
+                    .await
+                    .ok()
+                    .filter(|m| m.is_file())
+                    .map(|_| (None, path))
+            }
+            Layout::PerAgent => {
+                for agent in self.agent_dirs().await {
+                    let path = self.root.join(&agent).join("archived").join(format!("{id}.jsonl"));
+                    if tokio::fs::metadata(&path).await.is_ok_and(|m| m.is_file()) {
+                        return Some((Some(agent), path));
+                    }
+                }
+                None
+            }
+        }
+    }
+
+    /// Three-state disk presence probe across active and archived transcripts.
+    pub async fn disk_presence(&self, id: &str) -> DiskPresence {
+        if !valid_id(id) {
+            return DiskPresence::Missing;
+        }
+        match self.layout {
+            Layout::Flat => {
+                let candidates = [
+                    self.root.join(format!("{id}.jsonl")),
+                    self.root.join("archived").join(format!("{id}.jsonl")),
+                ];
+                probe_candidates(&candidates, id).await
+            }
+            Layout::PerAgent => {
+                let mut entries = match tokio::fs::read_dir(&self.root).await {
+                    Ok(entries) => entries,
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => return DiskPresence::Missing,
+                    Err(error) => {
+                        tracing::warn!(
+                            path = %self.root.display(),
+                            session = %id,
+                            %error,
+                            "failed to read ACP transcripts directory; treating transcript as present"
+                        );
+                        return DiskPresence::Error;
+                    }
+                };
+                let mut had_error = false;
+                loop {
+                    match entries.next_entry().await {
+                        Ok(Some(entry)) => {
+                            let name = entry.file_name().to_string_lossy().into_owned();
+                            if !valid_agent_id(&name) {
+                                continue;
+                            }
+                            match entry.file_type().await {
+                                Ok(kind) if !kind.is_dir() && !kind.is_symlink() => continue,
+                                Ok(_) => {}
+                                Err(error) => {
+                                    tracing::warn!(
+                                        path = %entry.path().display(),
+                                        session = %id,
+                                        %error,
+                                        "failed to inspect ACP agent directory; treating transcript as present"
+                                    );
+                                    had_error = true;
+                                    continue;
+                                }
+                            }
+                            let candidates = [
+                                self.root.join(&name).join(format!("{id}.jsonl")),
+                                self.root.join(&name).join("archived").join(format!("{id}.jsonl")),
+                            ];
+                            match probe_candidates(&candidates, id).await {
+                                DiskPresence::Present => return DiskPresence::Present,
+                                DiskPresence::Error => had_error = true,
+                                DiskPresence::Missing => {}
+                            }
+                        }
+                        Ok(None) => break,
+                        Err(error) => {
+                            tracing::warn!(
+                                path = %self.root.display(),
+                                session = %id,
+                                %error,
+                                "failed while iterating ACP transcripts directory; treating transcript as present"
+                            );
+                            had_error = true;
+                            break;
+                        }
+                    }
+                }
+                if had_error {
+                    DiskPresence::Error
+                } else {
+                    DiskPresence::Missing
+                }
+            }
+        }
+    }
+
+    /// Delete archived transcripts whose mtime is at or before `cutoff_ms`.
+    pub async fn purge_archived(&self, cutoff_ms: i64, skip: &(dyn Fn(&str) -> bool + Sync)) -> Purged {
+        let mut purged = Purged::default();
+        match self.layout {
+            Layout::Flat => {
+                purge_archived_dir(&self.root.join("archived"), cutoff_ms, skip, &mut purged).await;
+            }
+            Layout::PerAgent => {
+                for agent in self.agent_dirs().await {
+                    purge_archived_dir(&self.root.join(&agent).join("archived"), cutoff_ms, skip, &mut purged).await;
+                }
+            }
+        }
+        purged
+    }
+
+    /// List active or archived sessions in this store.
+    pub async fn list_sessions(
+        &self,
+        paths: &Paths,
+        source: Source,
+        archived: bool,
+        bindings: Option<&BTreeMap<String, String>>,
+    ) -> Vec<SessionSummary> {
+        let titles = droppen_sessions::custom_titles(paths, source).await;
+        let mut out = Vec::new();
+        match self.layout {
+            Layout::Flat => {
+                let dir = if archived { self.root.join("archived") } else { self.root.clone() };
+                list_dir(paths, source, None, bindings, &dir, &titles, &mut out).await;
+            }
+            Layout::PerAgent => {
+                for agent in self.agent_dirs().await {
+                    let dir = if archived {
+                        self.root.join(&agent).join("archived")
+                    } else {
+                        self.root.join(&agent)
+                    };
+                    list_dir(paths, source, Some(&agent), bindings, &dir, &titles, &mut out).await;
+                }
+            }
+        }
+        out
+    }
+
+    /// Find one active session summary by id.
+    pub async fn find_session(&self, paths: &Paths, source: Source, id: &str) -> Option<SessionSummary> {
+        let (agent, file_path) = self.locate(id).await?;
+        let titles = droppen_sessions::custom_titles(paths, source).await;
+        summary_of_file(paths, source, agent.as_deref(), None, &file_path, id, &titles).await
+    }
+
+    /// Whether the store contains at least one active transcript file.
+    pub async fn has_any_active(&self) -> bool {
+        let Ok(mut entries) = tokio::fs::read_dir(&self.root).await else {
+            return false;
+        };
+        while let Ok(Some(entry)) = entries.next_entry().await {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if name.strip_suffix(".jsonl").is_some_and(valid_id) {
+                return true;
+            }
+        }
+        false
+    }
+}
+
+/// Move `from` into `to` (creating `to`'s parent directory) and stamp `to`'s
+/// mtime to `SystemTime::now()` so `purge_archived` measures age from the
+/// archive instant rather than the session's last edit.
+pub async fn archive_file(from: &Path, to: &Path) -> std::io::Result<()> {
+    if let Some(parent) = to.parent() {
+        tokio::fs::create_dir_all(parent).await?;
+    }
+    tokio::fs::rename(from, to).await?;
+    let path = to.to_path_buf();
+    let _ = tokio::task::spawn_blocking(move || {
+        if let Ok(file) = std::fs::OpenOptions::new().write(true).open(&path) {
+            let _ = file.set_modified(SystemTime::now());
+        }
+    })
+    .await;
+    Ok(())
+}
+
+/// Move an archived transcript back to its active path.
+pub async fn unarchive_file(from: &Path, to: &Path) -> std::io::Result<()> {
+    tokio::fs::rename(from, to).await
+}
+
+async fn probe_candidates(candidates: &[PathBuf; 2], id: &str) -> DiskPresence {
+    let mut had_error = false;
+    for candidate in candidates {
+        match tokio::fs::metadata(candidate).await {
+            Ok(metadata) if metadata.is_file() => return DiskPresence::Present,
+            Ok(_) => {}
+            Err(error)
+                if error.kind() == std::io::ErrorKind::NotFound || error.kind() == std::io::ErrorKind::NotADirectory => {}
+            Err(error) => {
+                tracing::warn!(
+                    path = %candidate.display(),
+                    session = %id,
+                    %error,
+                    "failed to stat transcript candidate; treating transcript as present"
+                );
+                had_error = true;
+            }
+        }
+    }
+    if had_error {
+        DiskPresence::Error
+    } else {
+        DiskPresence::Missing
+    }
+}
+
+async fn list_dir(
+    paths: &Paths,
+    source: Source,
+    agent: Option<&str>,
+    bindings: Option<&BTreeMap<String, String>>,
+    dir: &Path,
+    titles: &std::collections::HashMap<String, String>,
+    out: &mut Vec<SessionSummary>,
+) {
+    let Ok(mut entries) = tokio::fs::read_dir(dir).await else {
+        return;
+    };
+    while let Ok(Some(entry)) = entries.next_entry().await {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let Some(id) = name.strip_suffix(".jsonl").filter(|id| valid_id(id)) else {
+            continue;
+        };
+        let account_id = bindings.and_then(|map| map.get(id).cloned());
+        if let Some(summary) = summary_of_file(paths, source, agent, account_id, &dir.join(&name), id, titles).await {
+            out.push(summary);
+        }
+    }
+}
+
+/// Reusable [`Transcripts`] implementation for an ACP-backed provider.
+pub struct AcpTranscriptSource {
+    /// Session source (`Source::Acp` or `Source::Agy`).
+    pub source: Source,
+    /// Instance subdirectory (`"acp-sessions"` or `"agy-sessions"`).
+    pub subdir: &'static str,
+    /// On-disk transcript layout.
+    pub layout: Layout,
+    /// Whether this source carries account bindings from `bindings`.
+    pub use_bindings: bool,
+    /// Whether sessions of this source count as "own sessions" for onboarding.
+    pub count_own_sessions: bool,
+    /// Error message when a session was not started by this server.
+    pub external_reason: &'static str,
+}
+
+impl AcpTranscriptSource {
+    fn store(&self, paths: &Paths) -> TranscriptStore {
+        TranscriptStore::of(paths, self.subdir, self.layout)
+    }
+}
+
+impl Transcripts for AcpTranscriptSource {
+    fn source(&self) -> Source {
+        self.source
+    }
+
+    fn has_own_sessions<'a>(&'a self, paths: &'a Paths) -> BoxFuture<'a, bool> {
+        Box::pin(async move {
+            if !self.count_own_sessions {
+                return false;
+            }
+            self.store(paths).has_any_active().await
+        })
+    }
+
+    fn list<'a>(&'a self, paths: &'a Paths, bindings: &'a BTreeMap<String, String>) -> BoxFuture<'a, Vec<SessionSummary>> {
+        Box::pin(async move {
+            let b = self.use_bindings.then_some(bindings);
+            self.store(paths).list_sessions(paths, self.source, false, b).await
+        })
+    }
+
+    fn list_archived<'a>(&'a self, paths: &'a Paths, bindings: &'a BTreeMap<String, String>) -> BoxFuture<'a, Vec<SessionSummary>> {
+        Box::pin(async move {
+            let b = self.use_bindings.then_some(bindings);
+            self.store(paths).list_sessions(paths, self.source, true, b).await
+        })
+    }
+
+    fn find<'a>(&'a self, paths: &'a Paths, id: &'a str) -> BoxFuture<'a, Option<SessionSummary>> {
+        Box::pin(async move { self.store(paths).find_session(paths, self.source, id).await })
+    }
+
+    fn find_file<'a>(&'a self, paths: &'a Paths, id: &'a str) -> BoxFuture<'a, Option<PathBuf>> {
+        Box::pin(async move { self.store(paths).locate(id).await.map(|(_, path)| path) })
+    }
+
+    fn find_file_including_archived<'a>(&'a self, paths: &'a Paths, id: &'a str) -> BoxFuture<'a, Option<PathBuf>> {
+        Box::pin(async move {
+            let store = self.store(paths);
+            if let Some((_, path)) = store.locate(id).await {
+                return Some(path);
+            }
+            store.locate_archived(id).await.map(|(_, path)| path)
+        })
+    }
+
+    fn transcript_disk_presence<'a>(&'a self, paths: &'a Paths, id: &'a str) -> BoxFuture<'a, DiskPresence> {
+        Box::pin(async move { self.store(paths).disk_presence(id).await })
+    }
+
+    fn is_archived<'a>(&'a self, paths: &'a Paths, id: &'a str) -> BoxFuture<'a, bool> {
+        Box::pin(async move { self.store(paths).locate_archived(id).await.is_some() })
+    }
+
+    fn parse<'a>(&'a self, _paths: &'a Paths, file_path: &'a Path) -> BoxFuture<'a, std::io::Result<Vec<TranscriptItem>>> {
+        Box::pin(parse_transcript(file_path))
+    }
+
+    fn cli_choice<'a>(&'a self, file_path: &'a Path) -> BoxFuture<'a, Option<CliChoice>> {
+        Box::pin(read_cli_choice(file_path))
+    }
+
+    fn context<'a>(&'a self, file_path: &'a Path) -> BoxFuture<'a, Option<ContextUsage>> {
+        Box::pin(read_acp_context(file_path))
+    }
+
+    fn spoken_texts(&self, entry: &Map<String, Value>) -> Vec<String> {
+        spoken_texts(entry)
+    }
+
+    fn external_reason(&self) -> String {
+        self.external_reason.to_string()
+    }
+
+    fn watch_dirs<'a>(&'a self, paths: &'a Paths) -> BoxFuture<'a, Vec<PathBuf>> {
+        Box::pin(async move {
+            let dir = self.store(paths).dir();
+            let _ = tokio::fs::create_dir_all(&dir).await;
+            vec![dir]
+        })
+    }
+}

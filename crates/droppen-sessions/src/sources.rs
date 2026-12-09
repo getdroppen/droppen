@@ -126,7 +126,9 @@ pub trait Transcripts: Send + Sync {
     /// The Claude root session `id`'s transcript is in, found as
     /// [`Self::find_file`] finds it, or `None` when there is no such session.
     /// A CLI whose sessions live in no Claude root answers `None`.
-    fn find_root<'a>(&'a self, paths: &'a Paths, id: &'a str) -> BoxFuture<'a, Option<ClaudeRoot>>;
+    fn find_root<'a>(&'a self, _paths: &'a Paths, _id: &'a str) -> BoxFuture<'a, Option<ClaudeRoot>> {
+        Box::pin(std::future::ready(None))
+    }
 
     /// The items the session view draws, read from the transcript at
     /// `file_path`.
@@ -170,7 +172,9 @@ pub trait Transcripts: Send + Sync {
     /// transcript reads `status`, or `None` when that blocks nothing: the
     /// live-process arm of [`TranscriptSources::sendability`]. Every reader
     /// answers, so a new one cannot let a send through by leaving it out.
-    fn live_block(&self, status: SessionStatus) -> Option<String>;
+    fn live_block(&self, _status: SessionStatus) -> Option<String> {
+        None
+    }
 
     /// The Claude root a session's detail reports, or `None` for a CLI whose
     /// sessions live in no Claude root.
@@ -183,15 +187,18 @@ pub trait Transcripts: Send + Sync {
     /// in the CLI itself, outside Droppen. A CLI only Droppen runs lists every
     /// session as owned, so it answers false and is never asked about an
     /// external one.
-    fn foreign_sessions(&self) -> bool;
+    fn foreign_sessions(&self) -> bool {
+        false
+    }
 
     /// What this CLI adds once this instance has recorded making session
     /// `id`, run by [`super::owned_sessions::OwnedSessions::record`] right
     /// after the row. Codex writes the thread's claim in the shared data
     /// directory, without which the sibling instances go on listing the
-    /// thread; a CLI the row alone settles adds nothing. Every reader answers,
-    /// so a new one cannot record a row without saying what it needs.
-    fn on_owned<'a>(&'a self, paths: &'a Paths, id: &'a str) -> BoxFuture<'a, ()>;
+    /// thread; a CLI the row alone settles adds nothing.
+    fn on_owned<'a>(&'a self, _paths: &'a Paths, _id: &'a str) -> BoxFuture<'a, ()> {
+        Box::pin(std::future::ready(()))
+    }
 
     /// The directories a new transcript of this CLI can appear in, for the
     /// session list's watcher. A watch on a missing directory fails, so a

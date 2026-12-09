@@ -262,39 +262,6 @@ fn every_resident_can_ask_and_none_can_shut_itself_in_plan_mode() {
 }
 
 /// A chat resident from the intermediate build that ran `--tools Read` is
-/// replaced, even though it carries the chat persona and the same account:
-/// Read there is bounded by the user's own CLI settings, not by uploads.
-/// Main's zero-tool chats and this build's chats fit.
-#[test]
-fn a_chat_from_the_read_enabled_build_is_replaced() {
-    let wants = claude_recipe(
-        &paths(),
-        None,
-        &SendOptions { chat: true, ..options() },
-        Env::new(),
-        ClaudeLogin::default(),
-    )
-    .fingerprint;
-    assert!(!wants.chat_reads, "this build never writes the tombstone");
-    let intermediate = resident::Fingerprint {
-        chat_reads: true,
-        ..wants.clone()
-    };
-    assert!(!wants.satisfied_by(&intermediate), "the Read tool must not survive the upgrade");
-    let main = resident::Fingerprint {
-        chat_reads: false,
-        ..wants.clone()
-    };
-    assert!(wants.satisfied_by(&main), "main's chats have no tools either");
-
-    // The tombstone is read and never written, so rows of this build stay
-    // the bytes they always were.
-    let row = serde_json::to_value(&wants).expect("encode");
-    assert!(row.get("chat_reads").is_none(), "the tombstone is not serialized");
-    let old = serde_json::from_str::<resident::Fingerprint>(r#"{"chat":true,"chat_reads":true}"#).expect("read an old row");
-    assert!(old.chat_reads, "an old row still says it had Read");
-}
-
 /// A chat never fits a process started with a permission mode, whatever
 /// the body asked for: the route drops it, and a resident an earlier build
 /// started with one is replaced by a process that has none.

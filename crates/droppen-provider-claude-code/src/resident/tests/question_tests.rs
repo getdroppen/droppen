@@ -661,12 +661,6 @@ async fn a_question_lost_in_a_replay_gap_is_still_held_open() {
     )
     .await;
     until("the question to be held open across the gap", || harness.state().question.is_some()).await;
-    // The recording is written by a task of its own, so the gap can reach
-    // the file after the driver has already acted on it.
-    until("the recording to show the history lost its start", || {
-        harness.recording().iter().any(|event| matches!(event, crate::record::Event::Gap { .. }))
-    })
-    .await;
     assert_eq!(harness.state().phase, Phase::Working, "the turn the question blocks is open");
     assert_eq!(
         harness.registry.host.questions().get("req-q1").map(|stored| stored.state),

@@ -4,6 +4,8 @@ use std::sync::Arc;
 
 use futures_util::future::BoxFuture;
 
+use droppen_acp::options::{build_model_list, empty_model_list};
+#[cfg(test)]
 use droppen_acp::options::{build_models, build_permissions};
 pub use droppen_acp::options::ACP_MODEL_PATTERN;
 pub(crate) use droppen_acp::options::Ladders;
@@ -11,7 +13,7 @@ pub(crate) use droppen_acp::options::Ladders;
 use droppen_http::openapi_ext::Optional;
 #[cfg(test)]
 use droppen_provider::models::PermissionModeInfo;
-use droppen_provider::models::{ModelList, ModelListSource, ModelRule, Models, ModelsQuery, StartedOn};
+use droppen_provider::models::{ModelList, ModelRule, Models, ModelsQuery, StartedOn};
 use crate::AcpRuns;
 use droppen_instance::paths::Paths;
 
@@ -41,21 +43,14 @@ impl AcpModels {
     ///
     /// With the models, how many were left out: see [`ModelList::hidden`].
     async fn agent_models(&self, agent: &str) -> ModelList {
-        let fallback = || ModelList {
-            models: Vec::new(),
-            source: ModelListSource::Fallback,
-            hidden: None.into(),
-            permissions: None.into(),
-            default_permission: None.into(),
-        };
         let Some(agent) = crate::agents::AcpAgentRegistry::of(&self.paths).get(agent) else {
-            return fallback();
+            return empty_model_list();
         };
         let options = match self.runs.acp_options(&agent).await {
             Ok(options) => options,
             Err(error) => {
                 tracing::info!(agent = %agent.id, %error, "cannot read the agent's models");
-                return fallback();
+                return empty_model_list();
             }
         };
         // The agent's words, shown to whoever can start a session: a label is
@@ -66,15 +61,7 @@ impl AcpModels {
         let runs = &self.runs;
         let shown = |text: &str| droppen_base::text::clip(&runs.redact_acp(&agent, text), crate::agents::MAX_AGENT_WORD);
         let usable = |id: &str| runs.acp_id_shown(id);
-        let (models, hidden) = build_models(&options.options, &options.available_models, shown, usable);
-        let (permissions, default_permission) = build_permissions(&options.options, options.modes.as_ref(), crate::turbo::skip(&agent).is_some(), shown, usable);
-        ModelList {
-            models,
-            source: ModelListSource::Cache,
-            hidden: (hidden > 0).then_some(hidden).into(),
-            permissions: (!permissions.is_empty()).then_some(permissions).into(),
-            default_permission: default_permission.into(),
-        }
+        build_model_list(&options, false, shown, usable)
     }
 }
 
@@ -93,27 +80,6 @@ impl Models for AcpModels {
                 .ok_or_else(|| "acpAgent names the ACP agent to list models for".to_string())?;
             Ok(self.agent_models(agent).await)
         })
-    }
-
-    // An ACP agent has no logins; its list is asked for by agent.
-    fn ids<'a>(&'a self, _account_id: Option<&'a str>) -> BoxFuture<'a, Vec<String>> {
-        Box::pin(std::future::ready(Vec::new()))
-    }
-
-    // The agent checks an effort against the model it runs when it is set.
-    fn accepted_efforts<'a>(&'a self, _model: Option<&'a str>) -> BoxFuture<'a, Option<Vec<String>>> {
-        Box::pin(std::future::ready(None))
-    }
-
-    // Scheduled tasks never run on ACP, and ACP modes are per-agent rather than
-    // a fixed CLI table; per-session mode checks use the agent's own options.
-    fn permission_is_known(&self, _permission: &str) -> bool {
-        false
-    }
-
-    // An ACP agent has no accounts: its model is the agent's to name.
-    fn account_model<'a>(&'a self, _account_id: &'a str) -> BoxFuture<'a, Option<String>> {
-        Box::pin(std::future::ready(None))
     }
 
     // What the session reports once its first message set its model and
@@ -362,7 +328,7 @@ mod tests {
         PermissionModeInfo {
             id: "turbo".into(),
             label: Optional(Some("Turbo".into())),
-            description: Optional(Some(crate::turbo::DESCRIPTION.into())),
+            description: Optional(Some(droppen_acp::options::TURBO_DESCRIPTION.into())),
             dangerous: Optional(Some(true)),
         }
     }
@@ -428,7 +394,7 @@ mod tests {
             json!([
                 {"id": "default", "label": "Default"},
                 {"id": "bypassPermissions", "label": "Bypass", "dangerous": true},
-                {"id": "turbo", "label": "Turbo", "description": crate::turbo::DESCRIPTION, "dangerous": true},
+                {"id": "turbo", "label": "Turbo", "description": droppen_acp::options::TURBO_DESCRIPTION, "dangerous": true},
             ]),
             "`dangerous` is said only where it is true"
         );

@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2021"
 license = "AGPL-3.0-only"
 publish = false
-description = "Claude Code's provider for the Droppen server: its resident driver, model list, session reader, config roots and recordings, and its login, usage probe and sign-in wizards"
+description = "Claude Code's provider for the Droppen server: its resident driver, model list, session reader, config roots, and its login, usage probe and sign-in wizards"
 
 # One CLI's provider, on the provider base: it implements the base's Provider
 # and Run ports, the accounts' Login port and the sessions' Transcripts port,
@@ -18,8 +18,6 @@ droppen-provider = { path = "../droppen-provider" }
 droppen-sessions = { path = "../droppen-sessions" }
 droppen-workbench = { path = "../droppen-workbench" }
 chrono = "0.4"
-# The replay command's own command line (`record::replay::ReplayArgs`).
-clap = { version = "4.5", default-features = false, features = ["std", "derive", "help", "usage", "error-context"] }
 futures-util = "0.3"
 gotcha = { workspace = true }
 libc = "0.2"

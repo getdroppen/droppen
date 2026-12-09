@@ -54,8 +54,37 @@ use crate::claude_roots;
 use droppen_instance::paths::{ClaudeRoot, Paths};
 
 /// Suffix the copy wears until it is complete; swept at boot by
-/// [`super::adoption_leftovers::sweep_partial_adoptions`].
+/// [`sweep_partial_continuations`].
 pub const PARTIAL_SUFFIX: &str = "jsonl.continuing";
+
+/// Delete half-copied continuation transcripts interrupted mid-copy.
+///
+/// Must only be called while holding the instance lock.
+pub fn sweep_partial_continuations(paths: &Paths) {
+    let projects = claude_roots::ClaudeRoots::of(paths).projects_dir(ClaudeRoot::Managed);
+    let Ok(entries) = std::fs::read_dir(&projects) else {
+        return;
+    };
+    let mut swept = 0usize;
+    for project in entries.flatten() {
+        let Ok(files) = std::fs::read_dir(project.path()) else {
+            continue;
+        };
+        for file in files.flatten() {
+            let name = file.file_name().to_string_lossy().into_owned();
+            if !name.ends_with(PARTIAL_SUFFIX) {
+                continue;
+            }
+            match std::fs::remove_file(file.path()) {
+                Ok(()) => swept += 1,
+                Err(error) => tracing::warn!(path = %file.path().display(), %error, "cannot remove a half-copied continuation"),
+            }
+        }
+    }
+    if swept > 0 {
+        tracing::info!(swept, "removed half-copied continuations from an earlier run");
+    }
+}
 
 /// Copy a local-root claude session into the managed root as `new_id`.
 ///

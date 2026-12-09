@@ -255,7 +255,9 @@ pub trait Models: Send + Sync {
     /// list a composer resolves its model against, so a model chosen from it on
     /// the server is one the composer shows (`GET /api/accounts/start`).
     /// `account_id` absent is the user's own login.
-    fn ids<'a>(&'a self, account_id: Option<&'a str>) -> BoxFuture<'a, Vec<String>>;
+    fn ids<'a>(&'a self, _account_id: Option<&'a str>) -> BoxFuture<'a, Vec<String>> {
+        Box::pin(std::future::ready(Vec::new()))
+    }
 
     /// The efforts a CLI would actually accept, or `None` when nothing on this
     /// machine can say.
@@ -272,16 +274,22 @@ pub trait Models: Send + Sync {
     /// the rung a new model was released for, and refusing to schedule a valid
     /// effort because this machine has never run a CLI would be the second kind
     /// of wrong.
-    fn accepted_efforts<'a>(&'a self, model: Option<&'a str>) -> BoxFuture<'a, Option<Vec<String>>>;
+    fn accepted_efforts<'a>(&'a self, _model: Option<&'a str>) -> BoxFuture<'a, Option<Vec<String>>> {
+        Box::pin(std::future::ready(None))
+    }
 
     /// Whether this CLI would take `permission` as the permission mode it is
     /// spawned with.
-    fn permission_is_known(&self, permission: &str) -> bool;
+    fn permission_is_known(&self, _permission: &str) -> bool {
+        false
+    }
 
     /// The model a stored account's own configuration names: what a session
     /// under it runs when nothing asks for another. `None` when the account
     /// names none, and for a CLI whose accounts cannot.
-    fn account_model<'a>(&'a self, account_id: &'a str) -> BoxFuture<'a, Option<String>>;
+    fn account_model<'a>(&'a self, _account_id: &'a str) -> BoxFuture<'a, Option<String>> {
+        Box::pin(std::future::ready(None))
+    }
 
     /// The model and effort the session `id`, which `query` describes and
     /// which was just started with `model` and `effort`, runs on: asked once

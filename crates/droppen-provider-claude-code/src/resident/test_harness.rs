@@ -161,11 +161,6 @@ pub(super) fn registry_with_retire_opts(
         recovery_backoff,
         steer_settle: settle,
         absorb_poll,
-        // Recording on, into this test's own instance directory, for the
-        // same reason the timings are set by hand: `Recorders::new` reads
-        // the environment, and `a_session_records_its_whole_life` needs the
-        // answer to be yes whatever the developer's shell says.
-        recorders: crate::record::Recorders::new_at(dirs.session_logs(), None, paths.clone()),
         decoration: droppen_provider::testing::no_decoration(),
         mcp_configs_dir: dirs.mcp_configs(),
         reading_recheck: Mutex::new(None),
@@ -774,7 +769,6 @@ impl Harness {
                 shared: shared.clone(),
             },
         );
-        let recorder = registry.recorders.open(SESSION);
         let driver = tokio::spawn(
             Driver {
                 runs: registry.clone(),
@@ -784,7 +778,6 @@ impl Harness {
                 sidecars: sidecars.clone(),
                 link,
                 record: "record-under-test".to_string(),
-                recorder,
                 live,
                 recipe: Some(recipe(&bin, &spawns, &after, recipe_fingerprint.unwrap_or_default())),
                 tx: tx.clone(),
@@ -1054,17 +1047,6 @@ impl Harness {
             .unwrap_or_default()
             .lines()
             .map(str::to_owned)
-            .collect()
-    }
-
-    /// This session's flight recording, in the order it was written.
-    pub(super) fn recording(&self) -> Vec<crate::record::Event> {
-        let paths = Paths::new(self._home.path().to_path_buf());
-        let dirs = InstanceDirs::new(&paths.data_dir(), droppen_instance::instance::DEFAULT_INSTANCE).expect("valid name");
-        crate::record::read_log(&dirs.session_logs().join(format!("{SESSION}.ndjson")))
-            .unwrap_or_default()
-            .into_iter()
-            .map(|line| line.event)
             .collect()
     }
 

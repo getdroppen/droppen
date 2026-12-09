@@ -1,78 +1,10 @@
 //! Rate-limit tracking, account rotation, hold management, and ahead-of-limit switching.
 
+use droppen_provider::rotation::{
+    evaluate_hold, plan_after_limit, plan_ahead_switch, Choice, Hold, HoldCheck, LimitHit,
+};
+
 use super::*;
-
-/// A queue held after a limit with nowhere to go.
-///
-/// The alternative, which is what every release before this one did, fed the
-/// rest of the queue to the account that had just refused — one real session
-/// shows five rejections inside a minute. While it holds, a further refusal
-/// from the same account is the same limit and decides nothing new, and the
-/// choice is asked again every watchdog tick and whenever an account frees up
-/// ([`Driver::recheck_hold`]). What lets it go:
-///
-/// * an account to move to appearing — the switch the first decision could
-///   not make;
-/// * the limit lifting — its rest ending or being cleared — which puts a
-///   continuation for the failed message at the head of the queue first;
-/// * a new message, which is somebody acting — and which, when it was sent
-///   under another account, takes the held messages with it;
-/// * a steer, which says "now";
-/// * a new process under another account, for whatever reason it started.
-///
-/// Journalled on the run record, so a server that restarts mid-hold keeps
-/// holding — see [`ClaudeRun::hold`].
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct Hold {
-    /// The account that refused.
-    pub(super) account: String,
-    /// Its display name, for the continuation that follows the lift.
-    pub(super) label: String,
-    /// The limit, as the rest and the decision name it.
-    pub(super) class: LimitClass,
-    pub(super) scope: String,
-    /// When it lifts, epoch milliseconds; `None` until somebody acts or the
-    /// rest is cleared.
-    pub(super) until_ms: Option<i64>,
-    /// How many switches the failed message's chain has had, for the cap.
-    pub(super) switches: u8,
-    /// Whether the failed message still needs a continuation — cleared once
-    /// one is queued, or when somebody's new message takes over.
-    pub(super) continue_failed: bool,
-}
-
-/// A limit that triggered a rotation, worded once for everything that reports
-/// it: the log, the notification and the continuation.
-#[derive(Debug, Clone)]
-pub(super) struct LimitHit {
-    pub(super) class: LimitClass,
-    pub(super) scope: String,
-    /// When it lifts, epoch milliseconds, when anything said.
-    pub(super) until_ms: Option<i64>,
-    /// [`rotation::reason`].
-    pub(super) reason: String,
-    /// [`rotation::until_text`], in this server's zone.
-    pub(super) until: Option<String>,
-}
-
-impl LimitHit {
-    pub(super) fn new(class: LimitClass, scope: &str, until_ms: Option<i64>) -> LimitHit {
-        LimitHit {
-            class,
-            scope: scope.to_string(),
-            until_ms,
-            reason: rotation::reason(class, scope),
-            until: rotation::until_text_local(until_ms),
-        }
-    }
-}
-
-/// [`rotation::Plan`] with the account it names resolved to a name.
-pub(super) enum Choice {
-    Switch(AccountRef),
-    Nowhere(RotationOutcome),
-}
 
 impl Driver {
     // ------------------------------------------------------------ limits
@@ -452,35 +384,25 @@ impl Driver {
         {
             return false;
         }
-        let accounts = self.runs.host.accounts.clone();
-        let from = accounts.get(&from_id).await;
-        let bound = accounts.session_account_id_for(&self.id, AccountProvider::Claude).await;
-        let rebound = bound.as_deref().is_some_and(|bound| bound != from_id);
-        if !rotation::triggers(accounts.logins(), verdict.class, from.as_ref(), rebound) {
+        let family = ClaudeCodeLogin.model_family(live.resolved.as_deref().or(live.model.as_deref()));
+        let Some((from, hit, choice)) = plan_after_limit(
+            &self.runs.host,
+            AccountProvider::Claude,
+            &self.id,
+            &from_id,
+            verdict,
+            family,
+            switches,
+            rest::now_ms(),
+        )
+        .await
+        else {
             return false;
-        }
-        let Some(from) = from else { return false };
-        // The rest phase 1 has just written knows the reset at least as well as
-        // this result does, and often better: the refused `rate_limit_event`
-        // before it carried the exact instant.
-        let until_ms = accounts
-            .limit_log()
-            .rest_until(&from_id, &verdict.scope, rest::now_ms())
-            .flatten()
-            .or(verdict.until_ms);
-        let hit = LimitHit::new(verdict.class, &verdict.scope, until_ms);
-        let from = AccountRef {
-            id: from.id,
-            label: from.label,
         };
-        let outcome = match self.decide(&live, &from.id, switches).await {
+        let outcome = match choice {
             Choice::Switch(to) => match self.switch_account(&live, &from, &to, &hit, switches).await {
                 Ok(()) => return true,
                 Err(error) => {
-                    // Known limitation: a switch that fails part-way — the
-                    // new account's recipe or the binding could not be written —
-                    // is recorded as `no_candidate`, which is what it leaves the
-                    // session as: held, on the account that refused.
                     tracing::warn!(
                         session = %self.id,
                         from = %from.id,
@@ -495,22 +417,6 @@ impl Driver {
         };
         self.hold_after_limit(from, &hit, switches, outcome).await;
         true
-    }
-
-    /// Where a session limited on `from` goes: [`rotation::choose`] over the
-    /// pool as it stands, the session's own binding and the family of the model
-    /// the process is running — the name `system:init` gave it first, the one
-    /// the spawn asked for second, and unknown after that.
-    async fn decide(&self, live: &Fingerprint, from: &str, switches: u8) -> Choice {
-        let accounts = &self.runs.host.accounts;
-        let bound = accounts.session_account_id_for(&self.id, AccountProvider::Claude).await;
-        let pool = rotation::pool_of(accounts, &self.runs.host.quota, AccountProvider::Claude).await;
-        let family = ClaudeCodeLogin.model_family(live.resolved.as_deref().or(live.model.as_deref()));
-        match rotation::choose(&pool, from, bound.as_deref(), family, switches, rest::now_ms()) {
-            Plan::Switch(id) => Choice::Switch(rotation::account_ref(&pool, &id)),
-            Plan::NoCandidate => Choice::Nowhere(RotationOutcome::NoCandidate),
-            Plan::CapReached => Choice::Nowhere(RotationOutcome::CapReached),
-        }
     }
 
     /// Move this session from `from` to `to` and continue it there.
@@ -573,22 +479,6 @@ impl Driver {
         };
         let notice = rotation::notice(RotationOutcome::Switched, &from.label, &to.label, &hit.reason, hit.until.as_deref());
         note.record = self.runs.record_rotation(&decision, &notice);
-        self.recorder.lifecycle(
-            Stage::Rotate,
-            Some(&format!(
-                "{} limit ({}) on {}: moving to {}, {}; attempt {} of {}",
-                hit.class.as_str(),
-                hit.scope,
-                from.id,
-                to.id,
-                match wait {
-                    Wait::Now => format!("now, interrupting {} background task(s)", interrupted.len()),
-                    Wait::ForBackground => format!("after {} background task(s)", self.background.len()),
-                },
-                switches.saturating_add(1),
-                rotation::ROTATION_CAP,
-            )),
-        );
         let continuation = Pending {
             id: new_uuid(),
             text,
@@ -648,17 +538,6 @@ impl Driver {
             used_percent: None,
         };
         self.runs.record_rotation(&decision, &notice);
-        self.recorder.lifecycle(
-            Stage::Rotate,
-            Some(&format!(
-                "{} limit ({}) on {}: {}; holding {} queued message(s)",
-                hit.class.as_str(),
-                hit.scope,
-                from.id,
-                outcome.as_str(),
-                self.queue.len()
-            )),
-        );
         self.set_hold(Some(Hold {
             account: from.id,
             label: from.label,
@@ -691,31 +570,37 @@ impl Driver {
             return;
         }
         let Some(live) = self.live.clone() else { return };
-        if live.account.as_deref() != Some(hold.account.as_str()) {
-            // The process is no longer the one the queue was held against.
-            self.set_hold(None);
-            self.pump().await;
-            return;
-        }
-        let now = rest::now_ms();
-        let lapsed = hold.until_ms.is_some_and(|until| now >= until);
-        let resting = self.runs.host.accounts.limit_log().rest_until(&hold.account, &hold.scope, now).is_some();
-        if lapsed || !resting {
-            self.lift_hold(hold).await;
-            return;
-        }
-        let Choice::Switch(to) = self.decide(&live, &hold.account, hold.switches).await else {
-            return;
-        };
-        let from = AccountRef {
-            id: hold.account.clone(),
-            label: hold.label.clone(),
-        };
-        let hit = LimitHit::new(hold.class, &hold.scope, hold.until_ms);
-        self.set_hold(None);
-        if let Err(error) = self.switch_account(&live, &from, &to, &hit, hold.switches).await {
-            tracing::warn!(session = %self.id, to = %to.id, %error, "cannot move a held session to the account that freed up");
-            self.set_hold(Some(hold));
+        let family = ClaudeCodeLogin.model_family(live.resolved.as_deref().or(live.model.as_deref()));
+        match evaluate_hold(
+            &self.runs.host,
+            AccountProvider::Claude,
+            &self.id,
+            live.account.as_deref(),
+            &hold,
+            family,
+            rest::now_ms(),
+        )
+        .await
+        {
+            HoldCheck::StillHolding => {}
+            HoldCheck::AccountChanged => {
+                self.set_hold(None);
+                self.pump().await;
+            }
+            HoldCheck::Lift => {
+                self.lift_hold(hold).await;
+            }
+            HoldCheck::Switch(to, hit) => {
+                let from = AccountRef {
+                    id: hold.account.clone(),
+                    label: hold.label.clone(),
+                };
+                self.set_hold(None);
+                if let Err(error) = self.switch_account(&live, &from, &to, &hit, hold.switches).await {
+                    tracing::warn!(session = %self.id, to = %to.id, %error, "cannot move a held session to the account that freed up");
+                    self.set_hold(Some(hold));
+                }
+            }
         }
     }
 
@@ -740,8 +625,6 @@ impl Driver {
             }
         }
         tracing::info!(session = %self.id, account = %hold.account, queued = self.queue.len(), "a held account's limit has lifted; continuing on it");
-        self.recorder
-            .lifecycle(Stage::Rotate, Some(&format!("{}'s limit has lifted: continuing there", hold.account)));
         self.publish();
         self.note_progress(self.turn.as_ref().map(|turn| turn.at));
         self.pump().await;
@@ -762,7 +645,6 @@ impl Driver {
             self.retarget_queue(&hold.account, &recipe);
         }
         tracing::info!(session = %self.id, account = %hold.account, queued = self.queue.len(), why, "released a queue held after a limit");
-        self.recorder.lifecycle(Stage::Rotate, Some(&format!("released the held queue: {why}")));
     }
 
     /// Change the hold, and the journal's copy of it.
@@ -814,80 +696,33 @@ impl Driver {
             return false;
         }
         let family = ClaudeCodeLogin.model_family(live.resolved.as_deref().or(live.model.as_deref()));
-        let now = rest::now_ms();
-        // The cheap question first, at every quiet point: this account's own
-        // reading. The binding, the log, the background work on disk and the
-        // whole pool only when it is near.
-        let own: Vec<rotation::Window> = self
-            .runs
-            .host.quota
-            .cached(&droppen_accounts::quota::UsageLogin::Account(from_id.clone()))
-            .windows
-            .iter()
-            .map(rotation::Window::from_quota)
-            .collect();
-        if rotation::near_window(&own, family, threshold, now).is_none() {
+        let background = self.minding_background().await;
+        let Some((from, to, near)) = plan_ahead_switch(
+            &self.runs.host,
+            AccountProvider::Claude,
+            &self.id,
+            &from_id,
+            family,
+            threshold,
+            background,
+            &mut self.ahead_noted,
+            rest::now_ms(),
+        )
+        .await
+        else {
             return false;
-        }
-        let accounts = self.runs.host.accounts.clone();
-        // A binding that names another account already is where the next
-        // message goes; there is nothing to decide.
-        let bound = accounts.session_account_id_for(&self.id, AccountProvider::Claude).await;
-        if bound.as_deref() != Some(from_id.as_str()) {
-            return false;
-        }
-        let log = accounts.rotation_log();
-        let guards = AheadGuards {
-            background: self.minding_background().await,
-            last_ahead_ms: log.last_ahead_ms(&self.id),
-            bound_by_hand_ms: log.bound_by_hand_ms(&self.id),
         };
-        let pool = rotation::pool_of(&accounts, &self.runs.host.quota, AccountProvider::Claude).await;
-        match rotation::plan_ahead(&pool, &from_id, family, threshold, guards, now) {
-            AheadPlan::Stay => false,
-            AheadPlan::Defer(near, why) => {
-                tracing::debug!(
+        match self.switch_ahead(&live, &from, &to, &near).await {
+            Ok(()) => true,
+            Err(error) => {
+                tracing::warn!(
                     session = %self.id,
-                    account = %from_id,
-                    window = %near.label,
-                    used = near.used_percent,
-                    ?why,
-                    "a window of this session's account is about to run out; not moving it yet"
+                    from = %from.id,
+                    to = %to.id,
+                    %error,
+                    "cannot move this session ahead of its account's limit; staying"
                 );
                 false
-            }
-            AheadPlan::NoCandidate(near) => {
-                // Once per crossing: the same window of the same account,
-                // until it resets, says the same thing at every quiet point.
-                let crossing = format!("{from_id} {} {}", near.label, near.resets_at_ms.unwrap_or_default());
-                if self.ahead_noted.as_deref() != Some(crossing.as_str()) {
-                    tracing::info!(
-                        session = %self.id,
-                        account = %from_id,
-                        window = %near.label,
-                        used = near.used_percent,
-                        threshold,
-                        "a window of this session's account is about to run out and no pool account is known to have room; staying"
-                    );
-                    self.ahead_noted = Some(crossing);
-                }
-                false
-            }
-            AheadPlan::Switch(to, near) => {
-                let (from, to) = (rotation::account_ref(&pool, &from_id), rotation::account_ref(&pool, &to));
-                match self.switch_ahead(&live, &from, &to, &near).await {
-                    Ok(()) => true,
-                    Err(error) => {
-                        tracing::warn!(
-                            session = %self.id,
-                            from = %from.id,
-                            to = %to.id,
-                            %error,
-                            "cannot move this session ahead of its account's limit; staying"
-                        );
-                        false
-                    }
-                }
             }
         }
     }
@@ -928,17 +763,6 @@ impl Driver {
         let notice = rotation::ahead_notice(&from.label, &to.label, near, until.as_deref());
         self.runs.record_rotation(&decision, &notice);
         self.ahead_noted = None;
-        self.recorder.lifecycle(
-            Stage::Rotate,
-            Some(&format!(
-                "{} window at {}% on {}: moving to {} ahead of the limit; {} queued message(s) follow, and the next one resumes there",
-                near.label,
-                rotation::percent_text(near.used_percent),
-                from.id,
-                to.id,
-                self.queue.len()
-            )),
-        );
         self.publish();
         Ok(())
     }
@@ -1145,8 +969,6 @@ impl Driver {
         // read for — why does this session say it is working — has a different
         // answer here than two lines above: there is no `stdin` line before this
         // `turn-open`, and there never will be.
-        self.recorder
-            .lifecycle(Stage::TurnOpen, Some("claude opened a turn of its own; nothing was written for it"));
         let turn = Turn {
             // The helper the replay's reconstruction uses, and for the same
             // reason: a run this session has already published is the one the

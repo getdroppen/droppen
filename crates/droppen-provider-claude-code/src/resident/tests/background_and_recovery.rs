@@ -283,11 +283,6 @@ async fn an_orphan_task_from_the_replay_does_not_hold_the_queue_for_ever() {
     until("the replay to settle", || harness.state().phase == Phase::Idle).await;
     assert!(harness.transcript().exists(), "the probe had a session to look under");
     assert_eq!(harness.state().background, 0, "an uncorroborated task is not believed");
-    // Waited for rather than sampled: a recording is written by a task of
-    // its own, so it is behind the mirror by however long that task takes to
-    // be scheduled — which on a loaded machine is longer than the mirror
-    // update this test just saw.
-    until("the recording to say so", || staged(&harness.recording(), crate::record::Stage::Settle)).await;
 
     // The proof it is not merely counted differently: a settings change goes
     // straight through instead of parking.
@@ -570,7 +565,6 @@ async fn a_task_whose_transcript_stopped_long_ago_is_still_dropped() {
     until("the replay to settle", || harness.state().phase == Phase::Idle).await;
     assert_eq!(harness.state().background, 0, "an old transcript is not a sign of life");
     assert!(harness.state().tasks.is_empty(), "and nothing is left to name");
-    until("the recording to say so", || staged(&harness.recording(), crate::record::Stage::Settle)).await;
 
     // The proof it is a drop and not merely a different count: a settings
     // change goes straight through instead of parking behind the ghost.
@@ -1002,25 +996,7 @@ async fn a_message_that_does_not_fit_the_running_process_gets_a_new_one() {
     assert!(records[0].resident);
     assert!(records[0].shim.is_some(), "a resident record names its shim");
     assert_ne!(records[0].run_id, "record-under-test", "the retired record went with the old process");
-
-    // The recording followed the process across: the restart is in it, and
-    // so is the spawn that answered it — with the settings that caused it
-    // and, emphatically, without the environment that carried the token.
-    let events = harness.recording();
-    assert!(staged(&events, crate::record::Stage::Respawn), "{events:?}");
-    let spawn = events
-        .iter()
-        .find_map(|event| match event {
-            crate::record::Event::Spawned { selector, model, cwd, .. } => Some((selector.clone(), model.clone(), cwd.clone())),
-            _ => None,
-        })
-        .expect("the replacement's spawn line");
-    assert_eq!(spawn.0, "resume", "a replacement always resumes the transcript it inherits");
-    assert_eq!(spawn.1.as_deref(), Some("opus"), "and says what it was started under");
-    assert!(
-        spawn.2.is_some(),
-        "and where it runs, which is what replay derives a project directory from"
-    );
+    assert_eq!(harness.recorded_fingerprint().and_then(|live| live.model), Some("opus".to_string()));
 }
 
 /// The production failure, at the level it happened.

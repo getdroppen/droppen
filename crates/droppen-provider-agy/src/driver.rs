@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
 use droppen_accounts::rest::{self, Observation};
-use droppen_accounts::rotation::{self, AheadGuards, AheadPlan, Decision, Plan};
+use droppen_accounts::rotation::{self, Decision, Near};
 use droppen_accounts::store::AccountProvider;
 use droppen_acp::client::{Client, IncomingPermission};
 use droppen_acp::conn::{Conn, Event};
@@ -20,10 +20,13 @@ use droppen_acp::transcript::{recent_handoff_context, Record, Translator};
 use droppen_base::time::iso8601;
 use droppen_http::openapi_ext::Nullable;
 use droppen_provider::models::TURBO_PERMISSION;
+use droppen_provider::rotation::{
+    evaluate_hold, plan_after_limit, plan_ahead_switch, record_decision_and_alert, Choice, Hold, HoldCheck, LimitHit,
+};
 use droppen_provider::{
     InjectError, PermissionOutcome, PermissionReply, Phase, Placement, QueueOutcome, ResidentState, RunHost, Sent,
 };
-use droppen_sessions::account::{AccountRef, LimitClass, RotationOutcome, RotationTrigger};
+use droppen_sessions::account::{AccountRef, RotationOutcome, RotationTrigger};
 use droppen_sessions::{Injection, InjectionRunState, Source, TurboLive};
 use serde_json::Value;
 use tokio::sync::{mpsc, oneshot};
@@ -50,15 +53,6 @@ pub(crate) struct Message {
     pub(crate) account: Option<String>,
     pub(crate) switches: u8,
     pub(crate) is_continuation: bool,
-}
-
-/// A queue held after a limit with no candidate account available.
-#[derive(Clone, Debug)]
-struct Hold {
-    account_id: String,
-    class: LimitClass,
-    scope: String,
-    switches: u8,
 }
 
 /// Snapshot of driver state readable without awaiting the driver task.
@@ -300,7 +294,7 @@ pub(crate) struct Driver {
     pending_permissions: PermissionQueue,
     in_flight: Option<Message>,
     hold: Option<Hold>,
-    last_ahead_ms: Option<i64>,
+    ahead_noted: Option<String>,
     idle_since: Instant,
 }
 
@@ -345,7 +339,7 @@ impl Driver {
             pending_permissions: PermissionQueue::default(),
             in_flight: None,
             hold: None,
-            last_ahead_ms: None,
+            ahead_noted: None,
             idle_since: Instant::now(),
         }
     }
@@ -446,7 +440,7 @@ impl Driver {
                 }
                 // A user sending a message on a different account lifts a hold.
                 if let Some(hold) = &self.hold {
-                    if message.account.as_deref().is_some_and(|acc| acc != hold.account_id) {
+                    if message.account.as_deref().is_some_and(|acc| acc != hold.account) {
                         self.hold = None;
                         self.set_holding(false);
                     }
@@ -608,13 +602,7 @@ impl Driver {
             guard.active = true;
             guard.turns += 1;
             guard.turn_started_at = Some(started_at.clone());
-            guard.injection = Some(Injection {
-                state: InjectionRunState::Running,
-                started_at,
-                finished_at: Nullable(None),
-                error: Nullable(None),
-                interrupted: false,
-            });
+            guard.injection = Some(Injection::running(started_at));
         }
 
         if let Err(error) = self.conn.prompt(&self.agent_session_id, content).await {
@@ -710,13 +698,7 @@ impl Driver {
                     guard.active = false;
                     guard.preparing = false;
                     let started_at = guard.turn_started_at.clone().unwrap_or_else(|| finished_at.clone());
-                    guard.injection = Some(Injection {
-                        state: InjectionRunState::Ok,
-                        started_at,
-                        finished_at: Nullable(Some(finished_at)),
-                        error: Nullable(None),
-                        interrupted,
-                    });
+                    guard.injection = Some(Injection::finished(started_at, finished_at, None, interrupted));
                 }
                 if let Some(account_id) = self.account_id.as_deref() {
                     self.host.credential_accepted(account_id, &self.session_id);
@@ -761,13 +743,7 @@ impl Driver {
                     guard.active = false;
                     guard.preparing = false;
                     let started_at = guard.turn_started_at.clone().unwrap_or_else(|| finished_at.clone());
-                    guard.injection = Some(Injection {
-                        state: InjectionRunState::Failed,
-                        started_at,
-                        finished_at: Nullable(Some(finished_at)),
-                        error: Nullable(Some(error.clone())),
-                        interrupted: false,
-                    });
+                    guard.injection = Some(Injection::finished(started_at, finished_at, Some(error.clone()), false));
                 }
                 self.notify_turn(InjectionRunState::Failed, Some(error), false);
                 self.pump().await;
@@ -785,86 +761,79 @@ impl Driver {
         let Some(from_id) = self.account_id.clone() else {
             return false;
         };
-        let accounts = &self.host.accounts;
-        let from = accounts.get(&from_id).await;
-        let bound = accounts.session_account_id_for(&self.session_id, AccountProvider::Agy).await;
-        let rebound = bound.as_deref().is_some_and(|b| b != from_id);
-        if !rotation::triggers(accounts.logins(), verdict.class, from.as_ref(), rebound) {
+        // Already holding against this account: suppress duplicate hold decisions,
+        // keeping only a later reset time if reported.
+        if let Some(hold) = self.hold.as_mut().filter(|hold| hold.account == from_id) {
+            if verdict.until_ms.is_some_and(|until| hold.until_ms.is_none_or(|held| until > held)) {
+                hold.until_ms = verdict.until_ms;
+            }
             return false;
         }
-        let Some(from) = from else { return false };
-        let now_ms = rest::now_ms();
-        let until_ms = accounts
-            .limit_log()
-            .rest_until(&from_id, &verdict.scope, now_ms)
-            .flatten()
-            .or(verdict.until_ms);
-        let from_ref = AccountRef {
-            id: from.id.clone(),
-            label: from.label.clone(),
-        };
-        let pool = rotation::pool_of(accounts, &self.host.quota, AccountProvider::Agy).await;
         let family = agy_model_family(current_model);
-        let plan = rotation::choose(&pool, &from_id, bound.as_deref(), family, switches, now_ms);
-
-        match plan {
-            Plan::Switch(to_id) => {
-                let to_ref = rotation::account_ref(&pool, &to_id);
-                if self.execute_account_switch(&from_ref, &to_ref, verdict, until_ms, RotationTrigger::Limit, None, switches, failed_msg).await {
+        let Some((from_ref, hit, choice)) = plan_after_limit(
+            &self.host,
+            AccountProvider::Agy,
+            &self.session_id,
+            &from_id,
+            verdict,
+            family,
+            switches,
+            rest::now_ms(),
+        )
+        .await
+        else {
+            return false;
+        };
+        let outcome = match choice {
+            Choice::Switch(to_ref) => {
+                if self
+                    .execute_account_switch(&from_ref, &to_ref, &hit, RotationTrigger::Limit, None, switches, failed_msg)
+                    .await
+                {
                     return true;
                 }
-                self.enter_hold(from_ref, verdict, until_ms, switches, RotationOutcome::NoCandidate).await;
-                true
+                RotationOutcome::NoCandidate
             }
-            Plan::NoCandidate => {
-                self.enter_hold(from_ref, verdict, until_ms, switches, RotationOutcome::NoCandidate).await;
-                true
-            }
-            Plan::CapReached => {
-                self.enter_hold(from_ref, verdict, until_ms, switches, RotationOutcome::CapReached).await;
-                true
-            }
-        }
+            Choice::Nowhere(outcome) => outcome,
+        };
+        self.enter_hold(from_ref, &hit, switches, outcome).await;
+        true
     }
 
     async fn maybe_rotate_ahead(&mut self, current_model: Option<&str>) {
         let Some(from_id) = self.account_id.clone() else { return };
         let Some(threshold) = rotation::ahead_threshold_from_env() else { return };
-        if self.client.has_running_terminals() {
+        if self.hold.is_some() || self.client.has_running_terminals() {
             return;
         }
-        let now_ms = rest::now_ms();
-        let pool = rotation::pool_of(&self.host.accounts, &self.host.quota, AccountProvider::Agy).await;
         let family = agy_model_family(current_model);
-        let guards = AheadGuards {
-            background: false,
-            last_ahead_ms: self.last_ahead_ms,
-            bound_by_hand_ms: None,
+        let Some((from_ref, to_ref, near)) = plan_ahead_switch(
+            &self.host,
+            AccountProvider::Agy,
+            &self.session_id,
+            &from_id,
+            family,
+            threshold,
+            false,
+            &mut self.ahead_noted,
+            rest::now_ms(),
+        )
+        .await
+        else {
+            return;
         };
-        if let AheadPlan::Switch(to_id, near) = rotation::plan_ahead(&pool, &from_id, family, threshold, guards, now_ms) {
-            let from_ref = rotation::account_ref(&pool, &from_id);
-            let to_ref = rotation::account_ref(&pool, &to_id);
-            let verdict = droppen_accounts::limits::Verdict {
-                class: near.class,
-                scope: near.scope.clone(),
-                until_ms: near.resets_at_ms,
-            };
-            if self
-                .execute_account_switch(
-                    &from_ref,
-                    &to_ref,
-                    &verdict,
-                    near.resets_at_ms,
-                    RotationTrigger::Ahead,
-                    Some(near.used_percent),
-                    0,
-                    None,
-                )
-                .await
-            {
-                self.last_ahead_ms = Some(now_ms);
-            }
-        }
+        let hit = LimitHit::new(near.class, &near.scope, near.resets_at_ms);
+        let _ = self
+            .execute_account_switch(
+                &from_ref,
+                &to_ref,
+                &hit,
+                RotationTrigger::Ahead,
+                Some(&near),
+                0,
+                None,
+            )
+            .await;
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -872,10 +841,9 @@ impl Driver {
         &mut self,
         from: &AccountRef,
         to: &AccountRef,
-        verdict: &droppen_accounts::limits::Verdict,
-        until_ms: Option<i64>,
+        hit: &LimitHit,
         trigger: RotationTrigger,
-        used_percent: Option<f64>,
+        ahead: Option<&Near>,
         switches: u8,
         failed_msg: Option<&Message>,
     ) -> bool {
@@ -898,39 +866,31 @@ impl Driver {
             return false;
         }
 
-        let now_ms = rest::now_ms();
         let decision = Decision {
             session_id: self.session_id.clone(),
-            at_ms: now_ms,
+            at_ms: rest::now_ms(),
             from: from.clone(),
             to: to.clone(),
-            class: verdict.class,
-            scope: verdict.scope.clone(),
-            until_ms,
+            class: hit.class,
+            scope: hit.scope.clone(),
+            until_ms: hit.until_ms,
             interrupted_tasks: 0,
             outcome: RotationOutcome::Switched,
             trigger,
-            used_percent,
+            used_percent: ahead.map(|near| near.used_percent),
         };
-        let _ = self.host.accounts.rotation_log().record(&decision);
-
-        let reason = rotation::reason(verdict.class, &verdict.scope);
-        let until_text = rotation::until_text_local(until_ms);
-        let notice_text = match trigger {
-            RotationTrigger::Ahead => format!("Switched Antigravity account from {} to {} ahead of {reason}", from.label, to.label),
-            RotationTrigger::Limit => format!("Switched Antigravity account from {} to {} after {reason}", from.label, to.label),
+        let notice_text = match ahead {
+            Some(near) => rotation::ahead_notice(&from.label, &to.label, near, hit.until.as_deref()),
+            None => rotation::notice(
+                RotationOutcome::Switched,
+                &from.label,
+                &to.label,
+                &hit.reason,
+                hit.until.as_deref(),
+            ),
         };
         self.append_records(&[Record::Notice { message: &notice_text }.stamped()]).await;
-        if let Some(alerts) = self.host.alerts.get() {
-            alerts.rotation(
-                self.host.paths.clone(),
-                Source::Agy,
-                self.session_id.clone(),
-                RotationOutcome::Switched,
-                trigger,
-                notice_text,
-            );
-        }
+        record_decision_and_alert(&self.host, Source::Agy, &decision, &notice_text);
 
         {
             let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
@@ -944,7 +904,7 @@ impl Driver {
         // For a limit hit, push a continuation carrying recent context so the
         // new account finishes the interrupted turn seamlessly.
         if trigger == RotationTrigger::Limit {
-            let mut prompt = rotation::continuation_prompt(&from.label, &to.label, &reason, until_text.as_deref(), &[]);
+            let mut prompt = rotation::continuation_prompt(&from.label, &to.label, &hit.reason, hit.until.as_deref(), &[]);
             if let Some(recap) = recent_handoff_context(self.transcript.path(), HANDOFF_CONTEXT_CHARS).await {
                 prompt.push_str("\n\nRecent conversation context before account switch:\n");
                 prompt.push_str(&recap);
@@ -976,16 +936,18 @@ impl Driver {
     async fn enter_hold(
         &mut self,
         from: AccountRef,
-        verdict: &droppen_accounts::limits::Verdict,
-        until_ms: Option<i64>,
+        hit: &LimitHit,
         switches: u8,
         outcome: RotationOutcome,
     ) {
         self.hold = Some(Hold {
-            account_id: from.id.clone(),
-            class: verdict.class,
-            scope: verdict.scope.clone(),
+            account: from.id.clone(),
+            label: from.label.clone(),
+            class: hit.class,
+            scope: hit.scope.clone(),
+            until_ms: hit.until_ms,
             switches,
+            continue_failed: true,
         });
         {
             let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
@@ -998,60 +960,75 @@ impl Driver {
             at_ms: rest::now_ms(),
             from: from.clone(),
             to: from.clone(),
-            class: verdict.class,
-            scope: verdict.scope.clone(),
-            until_ms,
+            class: hit.class,
+            scope: hit.scope.clone(),
+            until_ms: hit.until_ms,
             interrupted_tasks: 0,
             outcome,
             trigger: RotationTrigger::Limit,
             used_percent: None,
         };
-        let _ = self.host.accounts.rotation_log().record(&decision);
-        let reason = rotation::reason(verdict.class, &verdict.scope);
-        let notice = format!("Holding queue on {} ({reason}; waiting for an available Antigravity account)", from.label);
+        let notice = rotation::notice(outcome, &from.label, &from.label, &hit.reason, hit.until.as_deref());
         self.append_records(&[Record::Notice { message: &notice }.stamped()]).await;
+        record_decision_and_alert(&self.host, Source::Agy, &decision, &notice);
     }
 
     async fn try_release_hold(&mut self) {
         let Some(hold) = self.hold.clone() else { return };
-        let now_ms = rest::now_ms();
         let current_model = self.state.lock().unwrap_or_else(|e| e.into_inner()).current_model();
         let family = agy_model_family(current_model.as_deref());
-        let pool = rotation::pool_of(&self.host.accounts, &self.host.quota, AccountProvider::Agy).await;
-        let bound = self
-            .host
-            .accounts
-            .session_account_id_for(&self.session_id, AccountProvider::Agy)
-            .await;
-
-        // 1. Check if another account in the pool is now available.
-        if let Plan::Switch(to_id) = rotation::choose(&pool, &hold.account_id, bound.as_deref(), family, hold.switches, now_ms) {
-            self.hold = None;
-            self.set_holding(false);
-            let from_ref = rotation::account_ref(&pool, &hold.account_id);
-            let to_ref = rotation::account_ref(&pool, &to_id);
-            let verdict = droppen_accounts::limits::Verdict {
-                class: hold.class,
-                scope: hold.scope.clone(),
-                until_ms: None,
-            };
-            let _ = self
-                .execute_account_switch(&from_ref, &to_ref, &verdict, None, RotationTrigger::Limit, None, hold.switches, None)
-                .await;
-            return;
-        }
-
-        // 2. Check if the held account's own rest has lifted or been cleared.
-        let still_resting = self
-            .host
-            .accounts
-            .limit_log()
-            .rest_until(&hold.account_id, &hold.scope, now_ms)
-            .is_some();
-        if !still_resting {
-            self.hold = None;
-            self.set_holding(false);
-            self.pump().await;
+        match evaluate_hold(
+            &self.host,
+            AccountProvider::Agy,
+            &self.session_id,
+            self.account_id.as_deref(),
+            &hold,
+            family,
+            rest::now_ms(),
+        )
+        .await
+        {
+            HoldCheck::StillHolding => {}
+            HoldCheck::AccountChanged => {
+                self.hold = None;
+                self.set_holding(false);
+                self.pump().await;
+            }
+            HoldCheck::Lift => {
+                self.hold = None;
+                self.set_holding(false);
+                if hold.continue_failed {
+                    let cont = Message {
+                        id: droppen_provider::common::new_uuid(),
+                        text: rotation::resumed_prompt(&hold.label),
+                        images: Vec::new(),
+                        files: Vec::new(),
+                        model: None,
+                        effort: None,
+                        permission: None,
+                        account: Some(hold.account.clone()),
+                        switches: hold.switches,
+                        is_continuation: true,
+                    };
+                    self.state.lock().unwrap_or_else(|e| e.into_inner()).queue.push_front(cont);
+                }
+                self.pump().await;
+            }
+            HoldCheck::Switch(to_ref, hit) => {
+                let from_ref = AccountRef {
+                    id: hold.account.clone(),
+                    label: hold.label.clone(),
+                };
+                self.hold = None;
+                self.set_holding(false);
+                if !self
+                    .execute_account_switch(&from_ref, &to_ref, &hit, RotationTrigger::Limit, None, hold.switches, None)
+                    .await
+                {
+                    self.hold = Some(hold);
+                    self.set_holding(true);
+                }
+            }
         }
     }
 
@@ -1128,13 +1105,7 @@ impl Driver {
             let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
             guard.active = false;
             guard.preparing = false;
-            guard.injection = Some(Injection {
-                state: InjectionRunState::Failed,
-                started_at: finished_at.clone(),
-                finished_at: Nullable(Some(finished_at)),
-                error: Nullable(Some(error.clone())),
-                interrupted: false,
-            });
+            guard.injection = Some(Injection::finished(finished_at.clone(), finished_at, Some(error.clone()), false));
         }
         self.notify_turn(InjectionRunState::Failed, Some(error), false);
     }

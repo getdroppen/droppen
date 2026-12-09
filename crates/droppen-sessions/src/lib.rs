@@ -778,6 +778,35 @@ pub struct Injection {
     pub finished_at: Nullable<String>,
 }
 
+impl Injection {
+    /// Construct an in-flight injection record stamped at `started_at`.
+    pub fn running(started_at: String) -> Self {
+        Self {
+            state: InjectionRunState::Running,
+            error: Nullable(None),
+            interrupted: false,
+            started_at,
+            finished_at: Nullable(None),
+        }
+    }
+
+    /// Construct a completed injection record finished at `finished_at`.
+    pub fn finished(started_at: String, finished_at: String, error: Option<String>, interrupted: bool) -> Self {
+        let state = if error.is_some() || interrupted {
+            InjectionRunState::Failed
+        } else {
+            InjectionRunState::Ok
+        };
+        Self {
+            state,
+            error: Nullable(error),
+            interrupted,
+            started_at,
+            finished_at: Nullable(Some(finished_at)),
+        }
+    }
+}
+
 /// How an injected run ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Schematic)]
 #[serde(rename_all = "lowercase")]

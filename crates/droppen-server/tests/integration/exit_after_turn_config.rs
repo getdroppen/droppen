@@ -846,10 +846,10 @@ async fn real_server_codex_idle_exit_cold_resume_zero_exit_receipts_and_ui_idle(
     server.kill();
 }
 
-/// 3. ACP unified exit-after-turn + Turbo cold-resume consistency + offline
-///    manual Turbo-off + archive clearing Turbo + #770 N7 skipped-pick notice.
+/// 3. ACP unified exit-after-turn + cold-resume permission parity + offline
+///    manual permission change + archive/unarchive + #770 N7 skipped-pick notice.
 #[tokio::test]
-async fn real_server_acp_idle_exit_turbo_cold_resume_ui_parity_archive_and_n7_notice() {
+async fn real_server_acp_idle_exit_cold_resume_ui_parity_archive_and_n7_notice() {
     let home = tempfile::tempdir().expect("tempdir");
     let _cleanup = CleanupGuard::new(home.path());
     let probe = Probe::start_at(home.path()).await;
@@ -863,15 +863,15 @@ async fn real_server_acp_idle_exit_turbo_cold_resume_ui_parity_archive_and_n7_no
     probe.stop().await;
 
     let (path_env, fake_acp) = install_fake_bins(home.path());
-    let argv_log = ws.join("agy-spawns.jsonl");
-    let agy_bin = home.path().join("fake-bin/agy");
-    let agy_wrapper = format!(
+    let argv_log = ws.join("acp-spawns.jsonl");
+    let acp_bin = home.path().join("fake-bin/fake-acp-logged");
+    let acp_wrapper = format!(
         "#!/bin/sh\nprintf '%s\\t%s\\n' \"$$\" \"$*\" >> \"{}\"\nexec \"{}\" \"$@\"\n",
         argv_log.display(),
         fake_acp.display(),
     );
-    std::fs::write(&agy_bin, agy_wrapper).expect("write agy");
-    std::fs::set_permissions(&agy_bin, std::fs::Permissions::from_mode(0o755)).expect("chmod agy");
+    std::fs::write(&acp_bin, acp_wrapper).expect("write fake acp");
+    std::fs::set_permissions(&acp_bin, std::fs::Permissions::from_mode(0o755)).expect("chmod acp");
 
     let token = droppen_drive::agents::mint_token_with_secret(
         &secret,
@@ -891,24 +891,23 @@ async fn real_server_acp_idle_exit_turbo_cold_resume_ui_parity_archive_and_n7_no
     )
     .await;
 
-    // Register fake `agy`.
-
+    // Register generic ACP agent.
     let (st, _) = http_json(
         server.addr,
         "PUT",
-        "/api/acp/agents/agy",
+        "/api/acp/agents/fake",
         None,
         Some(&json!({
-            "name": "Antigravity",
-            "command": agy_bin.to_string_lossy(),
+            "name": "Fake ACP",
+            "command": acp_bin.to_string_lossy(),
             "args": ["--acp", "--stdio"],
             "env": "",
         })),
     )
     .await;
-    assert_eq!(st, 200, "register agy");
+    assert_eq!(st, 200, "register fake acp");
 
-    // 1. Start ACP session with Turbo ON.
+    // 1. Start ACP session with `auto` mode.
     let (st, started) = http_json(
         server.addr,
         "POST",
@@ -916,10 +915,10 @@ async fn real_server_acp_idle_exit_turbo_cold_resume_ui_parity_archive_and_n7_no
         Some(&token),
         Some(&json!({
             "source": "acp",
-            "acpAgent": "agy",
+            "acpAgent": "fake",
             "cwd": ws.to_string_lossy(),
-            "permission": "turbo",
-            "initialPrompt": "acp turbo turn 1",
+            "permission": "auto",
+            "initialPrompt": "acp auto turn 1",
             "reportTo": format!("claude/{LEADER_ID}"),
         })),
     )
@@ -938,8 +937,7 @@ async fn real_server_acp_idle_exit_turbo_cold_resume_ui_parity_archive_and_n7_no
             .collect()
     };
     common::wait_for("acp spawn 1", Duration::from_secs(10), || !read_spawns().is_empty()).await;
-    let (pid1, argv1) = read_spawns()[0].clone();
-    assert!(argv1.contains("--dangerously-skip-permissions"), "spawn 1 argv: {argv1}");
+    let (pid1, _) = read_spawns()[0].clone();
 
     // 2. Wait for idle exit after 1s grace.
     common::wait_for("acp idle exits", Duration::from_secs(12), || {
@@ -947,7 +945,7 @@ async fn real_server_acp_idle_exit_turbo_cold_resume_ui_parity_archive_and_n7_no
     })
     .await;
 
-    // Positive `turn_end` delivery + ZERO `exit` receipts + UI status idle + cliChoice STILL says Turbo ON!
+    // Positive `turn_end` delivery + ZERO `exit` receipts + UI status idle + cliChoice preserved.
     common::wait_for("leader received acp turn_end receipt", Duration::from_secs(10), || {
         read_prompt_texts(&leader_dir).contains("event=\"turn_end\"")
     })
@@ -968,13 +966,13 @@ async fn real_server_acp_idle_exit_turbo_cold_resume_ui_parity_archive_and_n7_no
     .await;
     assert_eq!(st, 200);
     assert_eq!(
-        detail_offline["cliChoice"]["permission"], "turbo",
-        "offline UI must keep Turbo ON after idle exit: {detail_offline}"
+        detail_offline["cliChoice"]["permission"], "auto",
+        "offline UI must keep mode after idle exit: {detail_offline}"
     );
     assert_eq!(detail_offline["summary"]["status"], "idle");
     assert_eq!(detail_offline["summary"]["activity"], "idle");
 
-    // 3. Cold resume via bus (NO explicit permission) -> restores Turbo WITHOUT duplicating banner!
+    // 3. Cold resume via bus spawns a fresh process.
     let (st, _) = http_json(
         server.addr,
         "POST",
@@ -988,34 +986,15 @@ async fn real_server_acp_idle_exit_turbo_cold_resume_ui_parity_archive_and_n7_no
     .await;
     assert_eq!(st, 200);
     common::wait_for("acp spawn 2", Duration::from_secs(10), || read_spawns().len() >= 2).await;
-    let (pid2, argv2) = read_spawns()[1].clone();
+    let (pid2, _) = read_spawns()[1].clone();
     assert_ne!(pid2, pid1);
-    assert!(
-        argv2.contains("--dangerously-skip-permissions"),
-        "cold resume must restore Turbo skip flag: {argv2}"
-    );
     common::wait_for("acp spawn 2 exits idle", Duration::from_secs(12), || {
         !droppen_base::procs::alive(pid2)
     })
     .await;
-    let (_, detail_after_resume) = http_json(
-        server.addr,
-        "GET",
-        &format!("/api/sessions/acp/{session_id}"),
-        None,
-        None,
-    )
-    .await;
-    let turbo_on_count = detail_after_resume["items"]
-        .as_array()
-        .expect("items")
-        .iter()
-        .filter(|i| i["turbo"]["on"] == true)
-        .count();
-    assert_eq!(turbo_on_count, 1, "seamless Turbo cold resume must not duplicate Turbo-on banner");
 
     // L2: invalid permission on PUT /api/composer-prefs/acp/{id} must return 400
-    // and MUST NOT mutate the offline ACP transcript (cliChoice stays `turbo`).
+    // and MUST NOT mutate the offline ACP transcript (cliChoice stays `auto`).
     let (bad_st, _) = http_json(
         server.addr,
         "PUT",
@@ -1034,11 +1013,11 @@ async fn real_server_acp_idle_exit_turbo_cold_resume_ui_parity_archive_and_n7_no
     )
     .await;
     assert_eq!(
-        detail_after_bad["cliChoice"]["permission"], "turbo",
+        detail_after_bad["cliChoice"]["permission"], "auto",
         "L2: rejected PUT must not mutate offline ACP transcript: {detail_after_bad}"
     );
 
-    // 4. Offline manual switch out of Turbo updates transcript immediately.
+    // 4. Offline manual switch updates transcript immediately.
     let (st, _) = http_json(
         server.addr,
         "PUT",
@@ -1048,8 +1027,8 @@ async fn real_server_acp_idle_exit_turbo_cold_resume_ui_parity_archive_and_n7_no
     )
     .await;
     assert_eq!(st, 200);
-    common::wait_for("offline turbo off recorded", Duration::from_secs(5), || {
-        let dir = home.path().join(".local/share/remote-hand/instances/default/acp-sessions/agy");
+    common::wait_for("offline permission change recorded", Duration::from_secs(5), || {
+        let dir = home.path().join(".local/share/remote-hand/instances/default/acp-sessions/fake");
         let file = dir.join(format!("{session_id}.jsonl"));
         std::fs::read_to_string(file)
             .unwrap_or_default()
@@ -1057,36 +1036,7 @@ async fn real_server_acp_idle_exit_turbo_cold_resume_ui_parity_archive_and_n7_no
     })
     .await;
 
-    // 5. Turn Turbo back on, run Turn 3, idle exit, then archive -> unarchive -> Turn 4 has Turbo OFF!
-    let (st, _) = http_json(
-        server.addr,
-        "PUT",
-        &format!("/api/composer-prefs/acp/{session_id}"),
-        None,
-        Some(&json!({ "permission": "turbo" })),
-    )
-    .await;
-    assert_eq!(st, 200);
-    let (st, _) = http_json(
-        server.addr,
-        "POST",
-        "/api/agents/send",
-        Some(&token),
-        Some(&json!({
-            "target": format!("acp/{session_id}"),
-            "message": "acp turn 3 before archive",
-        })),
-    )
-    .await;
-    assert_eq!(st, 200);
-    common::wait_for("acp spawn 3", Duration::from_secs(10), || read_spawns().len() >= 3).await;
-    let (pid3, argv3) = read_spawns()[2].clone();
-    assert!(argv3.contains("--dangerously-skip-permissions"));
-    common::wait_for("acp spawn 3 exits idle", Duration::from_secs(12), || {
-        !droppen_base::procs::alive(pid3)
-    })
-    .await;
-
+    // 5. Archive -> unarchive + seed a stale model pick to verify #770 N7 user-visible notice!
     let (st, _) = http_json(
         server.addr,
         "POST",
@@ -1106,7 +1056,6 @@ async fn real_server_acp_idle_exit_turbo_cold_resume_ui_parity_archive_and_n7_no
     .await;
     assert_eq!(st, 200, "unarchive acp: {unarch}");
 
-    // Also seed a stale model pick to verify #770 N7 user-visible notice on cold resume!
     let (st, _) = http_json(
         server.addr,
         "PUT",
@@ -1124,17 +1073,12 @@ async fn real_server_acp_idle_exit_turbo_cold_resume_ui_parity_archive_and_n7_no
         Some(&token),
         Some(&json!({
             "target": format!("acp/{session_id}"),
-            "message": "acp turn 4 after unarchive",
+            "message": "acp turn 3 after unarchive",
         })),
     )
     .await;
     assert_eq!(st, 200);
-    common::wait_for("acp spawn 4", Duration::from_secs(10), || read_spawns().len() >= 4).await;
-    let (_pid4, argv4) = read_spawns()[3].clone();
-    assert!(
-        !argv4.contains("--dangerously-skip-permissions"),
-        "archiving must clear Turbo so post-unarchive cold resume starts without skip flag: {argv4}"
-    );
+    common::wait_for("acp spawn 3", Duration::from_secs(10), || read_spawns().len() >= 3).await;
 
     let (_, detail_final) = http_json(
         server.addr,
