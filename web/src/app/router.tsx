@@ -59,7 +59,9 @@ const rootRoute = createRootRoute({
       // time, so this is an optimisation rather than the load-bearing thing it
       // used to be. After the first call the ticket is cached and it resolves
       // immediately.
-      await primeDownloadTicket();
+      // Fire-and-forget so initial route navigation does not stall on an extra
+      // HTTP round-trip; images repaint automatically once the ticket lands.
+      void primeDownloadTicket();
     } else if (status.authRequired) {
       // `user` is the server's verdict on the token this request just carried,
       // so a stored token it does not recognise is settled here rather than by

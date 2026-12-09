@@ -45,8 +45,9 @@ export function AppFrames() {
   const { data: apps } = useQuery({
     queryKey: mq(machine, "apps"),
     queryFn: async () => (await api.GET("/api/apps")).data?.apps ?? [],
-    // Converge on instances closed elsewhere (other tab, crashed process).
-    refetchInterval: 15_000,
+    // Poll only while viewing an app or when running app instances exist, so
+    // idle tabs/machines without embedded apps do not send 240 RPCs/hour.
+    refetchInterval: (query) => (activeId !== null || (query.state.data?.length ?? 0) > 0 ? 15_000 : false),
   });
 
   // Mount on visit, prune instances the server no longer lists. A freshly

@@ -842,12 +842,18 @@ test("bubble mode skips historical bubble re-renders, commits once per delta, an
   // Record every ISO timestamp passed through `formatTime` (`Date.prototype.toLocaleString`)
   // during 4 streaming deltas into the tail assistant bubble: none of the 5 earlier
   // bubbles' timestamps may be formatted (only the active tail bubble + header updatedAt).
-  const origToLocaleString = Date.prototype.toLocaleString;
+  const origFormatDesc = Object.getOwnPropertyDescriptor(Intl.DateTimeFormat.prototype, "format")!;
   const formattedIso: string[] = [];
-  Date.prototype.toLocaleString = function (...args: Parameters<typeof origToLocaleString>) {
-    formattedIso.push(this.toISOString());
-    return origToLocaleString.apply(this, args);
-  };
+  Object.defineProperty(Intl.DateTimeFormat.prototype, "format", {
+    configurable: true,
+    get() {
+      const bound = origFormatDesc.get!.call(this);
+      return (date?: Date | number) => {
+        if (date instanceof Date) formattedIso.push(date.toISOString());
+        return bound(date);
+      };
+    },
+  });
   view.commits.length = 0;
   let endIndex = initial.length;
   try {
@@ -868,7 +874,7 @@ test("bubble mode skips historical bubble re-renders, commits once per delta, an
       endIndex++;
     }
   } finally {
-    Date.prototype.toLocaleString = origToLocaleString;
+    Object.defineProperty(Intl.DateTimeFormat.prototype, "format", origFormatDesc);
   }
   assert.equal(view.commits.length, 4, "bubble mode commits once per streaming delta");
   assert.ok(view.host.textContent?.includes("Bubble stream 3"));
@@ -1163,12 +1169,18 @@ test(
     /earlier|load/i.test(b.textContent ?? ""),
   );
   assert.ok(earlierBtn, "load earlier button is mounted when hasMoreBefore is true");
-  const origToLocaleString = Date.prototype.toLocaleString;
+  const origFormatDesc = Object.getOwnPropertyDescriptor(Intl.DateTimeFormat.prototype, "format")!;
   const formattedIso: string[] = [];
-  Date.prototype.toLocaleString = function (...args: Parameters<typeof origToLocaleString>) {
-    formattedIso.push(this.toISOString());
-    return origToLocaleString.apply(this, args);
-  };
+  Object.defineProperty(Intl.DateTimeFormat.prototype, "format", {
+    configurable: true,
+    get() {
+      const bound = origFormatDesc.get!.call(this);
+      return (date?: Date | number) => {
+        if (date instanceof Date) formattedIso.push(date.toISOString());
+        return bound(date);
+      };
+    },
+  });
   try {
     scrollTop = 200;
     await React.act(async () => {
@@ -1176,7 +1188,7 @@ test(
       await new Promise((r) => setTimeout(r, 80));
     });
   } finally {
-    Date.prototype.toLocaleString = origToLocaleString;
+    Object.defineProperty(Intl.DateTimeFormat.prototype, "format", origFormatDesc);
   }
 
   // Verify the 100-item history page mounted cleanly.
@@ -1325,12 +1337,18 @@ test(
       /earlier|load/i.test(b.textContent ?? ""),
     );
     assert.ok(earlierBtn, "load earlier button is mounted when hasMoreBefore is true");
-    const origToLocaleString = Date.prototype.toLocaleString;
+    const origFormatDesc = Object.getOwnPropertyDescriptor(Intl.DateTimeFormat.prototype, "format")!;
     const formattedIso: string[] = [];
-    Date.prototype.toLocaleString = function (...args: Parameters<typeof origToLocaleString>) {
-      formattedIso.push(this.toISOString());
-      return origToLocaleString.apply(this, args);
-    };
+    Object.defineProperty(Intl.DateTimeFormat.prototype, "format", {
+      configurable: true,
+      get() {
+        const bound = origFormatDesc.get!.call(this);
+        return (date?: Date | number) => {
+          if (date instanceof Date) formattedIso.push(date.toISOString());
+          return bound(date);
+        };
+      },
+    });
     try {
       scrollTop = 200;
       await React.act(async () => {
@@ -1338,7 +1356,7 @@ test(
         await new Promise((r) => setTimeout(r, 80));
       });
     } finally {
-      Date.prototype.toLocaleString = origToLocaleString;
+      Object.defineProperty(Intl.DateTimeFormat.prototype, "format", origFormatDesc);
     }
 
     assert.ok(view.host.querySelector('[data-ti="0"]'), "prepended item 0 mounted");

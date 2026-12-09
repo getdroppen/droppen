@@ -324,16 +324,20 @@ export function turnProgress(
   const started = startedAt ? Date.parse(startedAt) : Number.NaN;
   let from = -1;
   if (!Number.isNaN(started)) {
-    for (let i = 0; i < items.length; i++) {
+    // Walk backwards from the newest item: the active turn sits at the tail,
+    // avoiding hundreds of `Date.parse` calls over earlier turns.
+    let firstAtOrAfter = items.length;
+    for (let i = items.length - 1; i >= 0; i--) {
       const at = items[i]!.timestamp;
-      if (at && Date.parse(at) >= started) {
-        from = i;
-        break;
-      }
+      if (!at) continue;
+      const ms = Date.parse(at);
+      if (Number.isNaN(ms)) continue;
+      if (ms < started) break;
+      firstAtOrAfter = i;
     }
     // Nothing has been written since the message went in: still a turn, and
     // "0 messages · 3s" is exactly the honest thing to say about it.
-    if (from < 0) from = items.length;
+    from = firstAtOrAfter;
   } else {
     for (let i = items.length - 1; i >= 0; i--) {
       const item = items[i]!;
