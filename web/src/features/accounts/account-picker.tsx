@@ -3,6 +3,7 @@ import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Badge } from "@/components/ui/badge";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { quotaDoubtLabel } from "@/features/accounts/providers";
 import { QuotaGauges } from "@/features/accounts/quota-bits";
 import { useOrderedAccounts } from "@/features/accounts/account-order";
 import {
@@ -349,16 +350,10 @@ export function AccountPicker({
         <span className="max-w-40 truncate">{label}</span>
         {summary && <QuotaGauges windows={[summary]} />}
         {summary && doubt && (
-          <span data-signal="warn" className="font-mono text-[9px] leading-none text-warn-fg"
-            title={
-              doubt === "login_expired"
-                ? t("usage login expired")
-                : doubt === "unavailable"
-                  ? t("usage unavailable")
-                  : doubt === "stale"
-                    ? t("stale")
-                    : t("age unknown")
-            }
+          <span
+            data-signal="warn"
+            className="font-mono text-[9px] leading-none text-warn-fg"
+            title={quotaDoubtLabel(doubt, t) ?? undefined}
           >
             ~
           </span>

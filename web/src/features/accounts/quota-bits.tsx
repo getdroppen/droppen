@@ -7,6 +7,7 @@ import {
   isWindowActive,
   quotaAge,
   usageNotice,
+  type AccountProvider,
   type AccountQuota,
   type AccountUsageState,
   type AgyQuota,
@@ -269,6 +270,7 @@ export function QuotaBlock({
   email,
   windows,
   current,
+  provider = "claude",
   usage = "ready",
   updatedAt,
   source,
@@ -280,6 +282,8 @@ export function QuotaBlock({
   email?: string;
   windows: QuotaWindow[];
   current: boolean;
+  /** Provider whose settings section the inline Settings link targets. */
+  provider?: AccountProvider;
   /**
    * When these numbers were read. Passed wherever the caller has it — a block
    * that draws percentages without saying how old they are is the whole defect
@@ -334,7 +338,7 @@ export function QuotaBlock({
             ? t("usage not enabled")
             : t("usage not enabled · only affects the idle-time fallback")}
           {" · "}
-          <MachineLink to="/settings" search={agentsSearch("claude")} className="text-accent hover:underline">
+          <MachineLink to="/settings" search={agentsSearch(provider)} className="text-accent hover:underline">
             {t("Settings")}
           </MachineLink>
         </div>
@@ -343,7 +347,7 @@ export function QuotaBlock({
         <div data-signal="warn" className="font-mono text-[10px] text-warn-fg">
           {t("usage login expired")}
           {" · "}
-          <MachineLink to="/settings" search={agentsSearch("claude")} className="text-accent hover:underline">
+          <MachineLink to="/settings" search={agentsSearch(provider)} className="text-accent hover:underline">
             {t("Settings")}
           </MachineLink>
         </div>
@@ -377,12 +381,15 @@ export function ClaudeQuotaOverview({
   local,
   accounts,
   accountId,
+  provider = "claude",
   activeNotice,
 }: {
   local: ClaudeQuota | AgyQuota | null;
   accounts: AccountQuota[];
   /** Bound account for the current session; null/undefined means local login. */
   accountId?: string | null;
+  /** Provider owning these quota cards (defaults to `"claude"`). */
+  provider?: AccountProvider;
   /** Optional notice rendered inside the current account's card (e.g. rest). */
   activeNotice?: React.ReactNode;
 }) {
@@ -394,6 +401,7 @@ export function ClaudeQuotaOverview({
   const localBlock = showLocal ? (
     <QuotaBlock
       key="local"
+      provider={provider}
       title={localPlan ? `${t("local login")} · ${localPlan}` : t("local login")}
       windows={local?.windows ?? []}
       current={!accountId}
@@ -404,6 +412,7 @@ export function ClaudeQuotaOverview({
   const renderAccount = (a: AccountQuota) => (
     <QuotaBlock
       key={a.id}
+      provider={provider}
       title={a.label}
       chip={accountKindLabel(a.kind)}
       email={a.email}

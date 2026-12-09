@@ -516,6 +516,7 @@ impl AgyRuns {
             workdir,
             transcript,
             self.host.clone(),
+            Arc::downgrade(self),
             state,
             cmds,
             perms_rx,
@@ -567,7 +568,7 @@ impl ProviderRuns for AgyRuns {
             .map(|(id, h)| (id.clone(), h.clone()))
             .collect();
         for (id, handle) in handles {
-            let key = droppen_sessions::reference::local_key(Source::Agy, &id);
+            let key = self.host.key_of(Source::Agy, &id);
             states.resident(key.clone(), handle.state().into());
             if let Some(inj) = handle.injection() {
                 states.run(key, inj);

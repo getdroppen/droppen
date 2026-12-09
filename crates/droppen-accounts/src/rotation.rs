@@ -791,6 +791,21 @@ pub async fn start_for(accounts: &AccountsStore, quota: &QuotaCache, provider: A
 /// membership, active rests, and the latest reading of each. An account of a
 /// CLI that keeps no reading per login carries no windows
 /// ([`Login::reads_per_login`]), so it ranks by the order the accounts are listed.
+/// Look up an account's [`AccountRef`] in `pool`, falling back to `id` as the label.
+pub fn account_ref(pool: &[PoolAccount], id: &str) -> AccountRef {
+    pool.iter()
+        .find(|account| account.id == id)
+        .map(|account| AccountRef {
+            id: account.id.clone(),
+            label: account.label.clone(),
+        })
+        .unwrap_or_else(|| AccountRef {
+            id: id.to_owned(),
+            label: id.to_owned(),
+        })
+}
+
+/// Build the rotation pool for `provider` from stored accounts and cached quota readings.
 pub async fn pool_of(accounts: &AccountsStore, quota: &QuotaCache, provider: AccountProvider) -> Vec<PoolAccount> {
     let reads = accounts.logins().of(provider).reads_per_login();
     accounts

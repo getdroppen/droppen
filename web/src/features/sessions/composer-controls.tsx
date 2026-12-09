@@ -7,6 +7,7 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { glyphValue, OptionLabel, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, useLatest, useStableOptions } from "@/components/ui/select";
 import type { Glyph } from "@/components/glyph";
 import { activeRests, restChipText, restTitle, restTone } from "@/features/accounts/account-rest";
+import { isDynamicCatalogSource, PROVIDER_SPEC, quotaDoubtLabel } from "@/features/accounts/providers";
 import { ClaudeQuotaOverview, QuotaBlock, QuotaGauges } from "@/features/accounts/quota-bits";
 import {
   accountUsageState,
@@ -335,7 +336,7 @@ export function modelOptions(
  * accepts none, which is exactly what the server-side ladder exists to prevent.
  */
 export function effortsOf(model: ModelInfo | undefined, source: Source): string[] {
-  if (source === "acp" || source === "agy") return model?.efforts ?? [];
+  if (isDynamicCatalogSource(source)) return model?.efforts ?? [];
   return model?.efforts ?? EFFORT_FALLBACK[source];
 }
 
@@ -504,8 +505,8 @@ export function useComposerChoice(
   // Hooks below that only apply to built-in CLIs still run, as hooks must,
   // against a stand-in `CliSource` that ACP branches ignore.
   const acp = source === "acp";
-  const dynamic = source === "acp" || source === "agy";
-  const cli: StaticCliSource = dynamic ? "codex" : source;
+  const dynamic = isDynamicCatalogSource(source);
+  const cli: StaticCliSource = isDynamicCatalogSource(source) ? "codex" : source;
 
   const { data: prefs, refetch: refetchPrefs } = useQuery({
     queryKey: mq(machine, "composer-prefs"),
@@ -677,33 +678,16 @@ export function useComposerChoice(
     ? storedEffort
     : defaultEffortOf(activeModel, effortOptions);
   // The one field an existing session never inherits from the source default:
-  // its own pick, what it last ran with, then the CLI's default (see
-  // `resolvePermission`).
-  const activePermission = resolvePermission({
-    existing: !!scope,
-    stored: entry?.permission,
-    observed: cliChoice?.permission,
-    sourceDefault: sourceDefault?.permission,
-    legacy: legacyScoped("permission"),
-    cli,
-  });
-
   const pickModel = (id: string) => {
     const next = models.find((m) => m.id === id);
     const opts = effortsOf(next, source);
     const patch: ComposerChoice = { model: id };
-    // Efforts do not carry across models: `xhigh` is a rung opus-4-6 never had,
-    // and sending it would be refused. Converge on what the new model names.
-    // A model with no ladder leaves the stored rung alone — nothing is sent for
-    // it either way, and switching back should restore what was picked before.
-    // Which is why the test is against the *stored* rung and not the active one:
-    // while a no-ladder model is selected the active rung is null, so reading it
-    // here would overwrite the stored `xhigh` with a default on the way back.
     const carried = activeEffort ?? storedEffort;
     const converged = opts.includes(carried) ? null : defaultEffortOf(next, opts);
     if (converged) patch.effort = converged;
     save.mutate(patch);
   };
+  const setEffort = (v: string) => save.mutate({ effort: v });
 
   if (dynamic) {
     const acpPermissionOptions = (modelData?.permissions ?? []).map((p) => ({
@@ -721,9 +705,6 @@ export function useComposerChoice(
       options: acpPermissionOptions,
       defaultPermission: modelData?.defaultPermission,
     });
-    // Turbo picked on the new-session screen is the session it starts, and
-    // nobody else's: held here rather than stored as the default every ACP
-    // agent's next session would start from.
     const acpActivePermission =
       !scope && turboHere && acpPermissionOptions.some((o) => o.value === TURBO_PERMISSION) ? TURBO_PERMISSION : resolvedPermission;
     const pickAcpPermission = (v: string) => {
@@ -733,9 +714,6 @@ export function useComposerChoice(
       }
       save.mutate({ permission: v });
     };
-    // Nothing to send while the agent's model or permission list is unknown or
-    // empty: an empty choice is "send none", which the composers leave out of
-    // the request.
     return {
       models,
       activeModel,
@@ -745,38 +723,37 @@ export function useComposerChoice(
       modelsAreFallback: false,
       modelsHidden: modelData?.hidden ?? 0,
       pickModel: models.length ? pickModel : () => {},
-      setEffort: (v: string) => save.mutate({ effort: v }),
+      setEffort,
       permissionOptions: acpPermissionOptions,
       activePermission: acpActivePermission,
       setPermission: acpPermissionOptions.length ? pickAcpPermission : () => {},
-      // A switch restarts the session's process with or without the flag
-      // once no turn is in flight: until it has, the pick and the process
-      // differ. Still running with the flag is still drawn in the danger colour.
       turboStillOn: !!scope && turboOn && acpActivePermission !== TURBO_PERMISSION,
       turboPending: !!scope && !turboOn && !turboFellBack && acpActivePermission === TURBO_PERMISSION && (liveTurbo ? true : !!cliChoice),
       turboUnavailable: turboFellBack,
     };
   }
+
+  const activePermission = resolvePermission({
+    existing: !!scope,
+    stored: entry?.permission,
+    observed: cliChoice?.permission,
+    sourceDefault: sourceDefault?.permission,
+    legacy: legacyScoped("permission"),
+    cli,
+  });
   return {
     models,
     activeModel,
-    /** The active id when it is typed-in rather than listed; null otherwise. */
     customModel: modelIsCustom ? activeModel.id : null,
-    /** Empty when the model takes no `--effort`; the picker hides itself then. */
     effortOptions,
-    /** Null when there is no rung to run at, and so no flag to send. */
     activeEffort,
-    /** The list is the static guess, not the CLI's own; say so beside it. */
     modelsAreFallback,
-    /** How many of an ACP agent's models the list leaves out; none for a CLI. */
     modelsHidden: 0,
     pickModel,
-    setEffort: (v: string) => save.mutate({ effort: v }),
-    /** Permission modes offered by this CLI or ACP agent; empty hides the picker. */
+    setEffort,
     permissionOptions: PERMISSION_OPTIONS[cli].map((p) => ({ value: p, label: p })),
     activePermission,
     setPermission: (v: string) => save.mutate({ permission: v }),
-    /** Only an ACP session runs in Turbo. */
     turboStillOn: false,
     turboPending: false,
     turboUnavailable: false,
@@ -917,9 +894,9 @@ export function ComposerChoiceChips({
   account?: ReactNode;
 }) {
   const { t } = useTranslation();
-  // An ACP agent offers whatever models, efforts and permission modes it
-  // publishes; with none of them available there is nothing to pick at all.
-  const acp = source === "acp";
+  // Dynamic-catalog providers (`acp`, `agy`) publish their own models, efforts
+  // and permission modes (including Turbo); static CLIs allow custom model ids.
+  const dynamic = isDynamicCatalogSource(source);
   const showPermission = permission && choice.permissionOptions.length > 0;
   // A mode that drops the guard rails, by name or as the agent's own list
   // marks it — or Turbo still on in the session's process after the pick left it.
@@ -928,7 +905,7 @@ export function ComposerChoiceChips({
   const turboUnavailable = choice.turboUnavailable === true;
   const permissionDanger =
     DANGER_PERMISSIONS.has(choice.activePermission) || (activeOption !== undefined && "danger" in activeOption && activeOption.danger === true) || turboStillOn;
-  if (acp && choice.models.length === 0 && !showPermission) {
+  if (dynamic && choice.models.length === 0 && !showPermission) {
     // Every model left out still says why there is no picker.
     return choice.modelsHidden > 0 ? <ModelSourceHint fallback={false} hidden={choice.modelsHidden} /> : null;
   }
@@ -936,17 +913,17 @@ export function ComposerChoiceChips({
   // identifier the CLI takes (`low`, `plan`, `bypassPermissions`), or an ACP
   // agent's mode as it published it. They are never translated; only what
   // Turbo does is said in this page's words.
-  const permissionOptions = acp ? choice.permissionOptions.map((option) => turboWords(option, t)) : choice.permissionOptions;
+  const permissionOptions = dynamic ? choice.permissionOptions.map((option) => turboWords(option, t)) : choice.permissionOptions;
   return (
     <>
-      {(!acp || choice.models.length > 0) && (
+      {(!dynamic || choice.models.length > 0) && (
         <ModelSelect
           ghost
           models={choice.models}
           value={choice.activeModel.id}
           customId={choice.customModel}
           onChange={choice.pickModel}
-          allowCustom={!acp}
+          allowCustom={!dynamic}
         />
       )}
       <ModelSourceHint fallback={choice.modelsAreFallback} hidden={choice.modelsHidden} />
@@ -1136,77 +1113,27 @@ export function ComposerQuota({
   // This server reads no quota for an ACP agent: its provider is the agent's to configure.
   if (source === "acp") return null;
 
-  if (source === "codex") {
-    const codex = data?.codex;
-    const codexWindows = activeWindows(codex?.windows);
-    if (!codex || codexWindows.length === 0) return null;
-    // The toolbar has room for gauges and nothing else, so the two things that
-    // would make those gauges a lie get one glyph each: a reading that is old
-    // (or undateable) and an account that is already blocked. The popover
-    // carries the full note.
-    const age = quotaAge(codex.updatedAt);
-    return (
-      <Popover>
-        <PopoverTrigger
-          openOnHover
-          delay={150}
-          className="flex h-6 shrink-0 items-center gap-1.5 rounded px-1.5 hover:bg-hover"
-        >
-          <QuotaGauges windows={codexWindows} />
-          {codex.blocked === true && (
-            <span data-signal="failed" className="font-mono text-[9px] leading-none text-danger" title={t("blocked")}>
-              !
-            </span>
-          )}
-          {age !== "fresh" && (
-            <span data-signal="warn" className="font-mono text-[9px] leading-none text-warn-fg"
-              title={age === "stale" ? t("stale") : t("age unknown")}
-            >
-              ~
-            </span>
-          )}
-        </PopoverTrigger>
-        <PopoverContent className="w-64 max-w-[calc(100vw-2rem)]">
-          <QuotaBlock
-            title={codex.plan ?? "codex"}
-            windows={codex.windows}
-            current
-            updatedAt={codex.updatedAt}
-            source={codex.source}
-            blocked={codex.blocked}
-            notice={<BoundAccountRest accountId={accountId} />}
-          />
-        </PopoverContent>
-      </Popover>
-    );
+  const codex = source === "codex" ? data?.codex : null;
+  const provider = source === "agy" ? "agy" : "claude";
+  const accounts: AccountQuota[] = source === "codex" ? [] : (data?.accounts ?? []).filter((a) => (a.provider ?? "claude") === provider);
+  const active = accountId ? (accounts.find((a) => a.id === accountId) ?? null) : null;
+  const local = source === "codex" ? null : PROVIDER_SPEC[provider].localQuota(data);
+  const gaugeWindows = activeWindows(codex ? codex.windows : active ? active.windows : local?.windows);
+
+  if (source === "codex" ? !codex || gaugeWindows.length === 0 : gaugeWindows.length === 0 && accounts.length === 0) {
+    return null;
   }
 
-  const provider = source === "agy" ? "agy" : "claude";
-  const accounts: AccountQuota[] = (data?.accounts ?? []).filter((a) => (a.provider ?? "claude") === provider);
-  const active = accountId ? (accounts.find((a) => a.id === accountId) ?? null) : null;
-  const local = source === "agy" ? (data?.agy ?? null) : (data?.claude ?? null);
-  const gaugeWindows = activeWindows(active ? active.windows : local?.windows);
-  // The server keeps an account's last good windows when its probe fails or its
-  // /usage login expires, so gauges can be drawing old numbers. Mark them the
-  // way the Codex gauges are marked, and say why in the tooltip — but only once
-  // they have aged: a fresh reading comes from the account's own sessions, and
-  // a broken probe behind it is only the idle-time fallback (`quotaDoubt`).
-  const gaugeUsage = active ? accountUsageState(active.kind, active.usageEnabled, active.error) : "ready";
-  const doubt = quotaDoubt(gaugeUsage, active ? active.updatedAt : (local?.updatedAt ?? null));
-  const gaugeDoubt =
-    doubt === "login_expired"
-      ? t("usage login expired")
-      : doubt === "unavailable"
-        ? t("usage unavailable")
-        : doubt === "stale"
-          ? t("stale")
-          : doubt === "unknown"
-            ? t("age unknown")
-            : null;
-  // Nothing to gauge and no accounts to overview: stay out of the toolbar,
-  // exactly as before accounts existed. A bound account with no usage login
-  // has no gauges of its own, but the overview is still worth reaching.
-  if (gaugeWindows.length === 0 && accounts.length === 0) return null;
+  const codexAge = codex ? quotaAge(codex.updatedAt) : null;
+  const gaugeDoubt = codex
+    ? quotaDoubtLabel(codexAge === "stale" || codexAge === "unknown" ? codexAge : null, t)
+    : quotaDoubtLabel(
+        quotaDoubt(
+          active ? accountUsageState(active.kind, active.usageEnabled, active.error) : "ready",
+          active ? active.updatedAt : (local?.updatedAt ?? null),
+        ),
+        t,
+      );
 
   return (
     <Popover>
@@ -1218,6 +1145,11 @@ export function ComposerQuota({
         {gaugeWindows.length > 0 ? (
           <>
             <QuotaGauges windows={gaugeWindows} />
+            {codex?.blocked === true && (
+              <span data-signal="failed" className="font-mono text-[9px] leading-none text-danger" title={t("blocked")}>
+                !
+              </span>
+            )}
             {gaugeDoubt && (
               <span data-signal="warn" className="font-mono text-[9px] leading-none text-warn-fg" title={gaugeDoubt}>
                 ~
@@ -1228,14 +1160,30 @@ export function ComposerQuota({
           <span className="font-mono text-[9px] leading-none text-faint">{t("no current data")}</span>
         )}
       </PopoverTrigger>
-      <PopoverContent className="max-h-[60vh] w-80 max-w-[calc(100vw-2rem)] overflow-y-auto p-2">
-        <ClaudeQuotaOverview
-          local={local}
-          accounts={accounts}
-          accountId={accountId}
-          activeNotice={accountId ? <BoundAccountRest accountId={accountId} /> : undefined}
-        />
-      </PopoverContent>
+      {codex ? (
+        <PopoverContent className="w-64 max-w-[calc(100vw-2rem)]">
+          <QuotaBlock
+            provider="codex"
+            title={codex.plan ?? "codex"}
+            windows={codex.windows}
+            current
+            updatedAt={codex.updatedAt}
+            source={codex.source}
+            blocked={codex.blocked}
+            notice={<BoundAccountRest accountId={accountId} />}
+          />
+        </PopoverContent>
+      ) : (
+        <PopoverContent className="max-h-[60vh] w-80 max-w-[calc(100vw-2rem)] overflow-y-auto p-2">
+          <ClaudeQuotaOverview
+            provider={provider}
+            local={local}
+            accounts={accounts}
+            accountId={accountId}
+            activeNotice={accountId ? <BoundAccountRest accountId={accountId} /> : undefined}
+          />
+        </PopoverContent>
+      )}
     </Popover>
   );
 }

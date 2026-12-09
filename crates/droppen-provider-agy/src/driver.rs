@@ -358,6 +358,7 @@ pub(crate) struct Driver {
     pub(crate) workdir: PathBuf,
     pub(crate) transcript: PathBuf,
     pub(crate) host: Arc<RunHost>,
+    pub(crate) runs: std::sync::Weak<crate::AgyRuns>,
     pub(crate) state: Arc<Mutex<State>>,
     pub(crate) cmds: mpsc::UnboundedReceiver<Cmd>,
     pub(crate) perms_rx: mpsc::UnboundedReceiver<IncomingPermission>,
@@ -384,6 +385,7 @@ impl Driver {
         workdir: PathBuf,
         transcript: PathBuf,
         host: Arc<RunHost>,
+        runs: std::sync::Weak<crate::AgyRuns>,
         state: Arc<Mutex<State>>,
         cmds: mpsc::UnboundedReceiver<Cmd>,
         perms_rx: mpsc::UnboundedReceiver<IncomingPermission>,
@@ -401,6 +403,7 @@ impl Driver {
             workdir,
             transcript,
             host,
+            runs,
             state,
             cmds,
             perms_rx,
@@ -866,17 +869,7 @@ impl Driver {
 
         match plan {
             Plan::Switch(to_id) => {
-                let to_ref = pool
-                    .iter()
-                    .find(|a| a.id == to_id)
-                    .map(|a| AccountRef {
-                        id: a.id.clone(),
-                        label: a.label.clone(),
-                    })
-                    .unwrap_or_else(|| AccountRef {
-                        label: to_id.clone(),
-                        id: to_id.clone(),
-                    });
+                let to_ref = rotation::account_ref(&pool, &to_id);
                 if self.execute_account_switch(&from_ref, &to_ref, verdict, until_ms, RotationTrigger::Limit, None, switches, failed_msg).await {
                     return true;
                 }
@@ -909,28 +902,8 @@ impl Driver {
             bound_by_hand_ms: None,
         };
         if let AheadPlan::Switch(to_id, near) = rotation::plan_ahead(&pool, &from_id, family, threshold, guards, now_ms) {
-            let from_ref = pool
-                .iter()
-                .find(|a| a.id == from_id)
-                .map(|a| AccountRef {
-                    id: a.id.clone(),
-                    label: a.label.clone(),
-                })
-                .unwrap_or_else(|| AccountRef {
-                    label: from_id.clone(),
-                    id: from_id.clone(),
-                });
-            let to_ref = pool
-                .iter()
-                .find(|a| a.id == to_id)
-                .map(|a| AccountRef {
-                    id: a.id.clone(),
-                    label: a.label.clone(),
-                })
-                .unwrap_or_else(|| AccountRef {
-                    label: to_id.clone(),
-                    id: to_id.clone(),
-                });
+            let from_ref = rotation::account_ref(&pool, &from_id);
+            let to_ref = rotation::account_ref(&pool, &to_id);
             let verdict = droppen_accounts::limits::Verdict {
                 class: near.class,
                 scope: near.scope.clone(),
@@ -1115,28 +1088,8 @@ impl Driver {
         if let Plan::Switch(to_id) = rotation::choose(&pool, &hold.account_id, bound.as_deref(), family, hold.switches, now_ms) {
             self.hold = None;
             self.set_holding(false);
-            let from_ref = pool
-                .iter()
-                .find(|a| a.id == hold.account_id)
-                .map(|a| AccountRef {
-                    id: a.id.clone(),
-                    label: a.label.clone(),
-                })
-                .unwrap_or_else(|| AccountRef {
-                    label: hold.account_id.clone(),
-                    id: hold.account_id.clone(),
-                });
-            let to_ref = pool
-                .iter()
-                .find(|a| a.id == to_id)
-                .map(|a| AccountRef {
-                    id: a.id.clone(),
-                    label: a.label.clone(),
-                })
-                .unwrap_or_else(|| AccountRef {
-                    label: to_id.clone(),
-                    id: to_id.clone(),
-                });
+            let from_ref = rotation::account_ref(&pool, &hold.account_id);
+            let to_ref = rotation::account_ref(&pool, &to_id);
             let verdict = droppen_accounts::limits::Verdict {
                 class: hold.class,
                 scope: hold.scope.clone(),
@@ -1277,13 +1230,7 @@ impl Driver {
             .map(|opt| PermissionOption {
                 id: opt.option_id.clone(),
                 name: opt.name.clone(),
-                kind: match opt.kind {
-                    PermissionOptionKindWire::AllowOnce => PermissionOptionKind::AllowOnce,
-                    PermissionOptionKindWire::AllowAlways => PermissionOptionKind::AllowAlways,
-                    PermissionOptionKindWire::RejectOnce => PermissionOptionKind::RejectOnce,
-                    PermissionOptionKindWire::RejectAlways => PermissionOptionKind::RejectAlways,
-                    PermissionOptionKindWire::Other => PermissionOptionKind::RejectOnce,
-                },
+                kind: PermissionOptionKind::from(opt.kind),
             })
             .collect();
         let wire_options: Vec<(String, PermissionOptionKindWire)> = incoming
@@ -1303,7 +1250,7 @@ impl Driver {
             request_id: request_id.clone(),
             session_id: self.session_id.clone(),
             tool_call_id: tool_call.map(|tc| tc.tool_call_id.clone()),
-            title,
+            title: title.clone(),
             tool_name: tool_call
                 .and_then(|tc| tc.kind)
                 .map(|k| format!("{k:?}").to_lowercase()),
@@ -1313,7 +1260,17 @@ impl Driver {
                 .and_then(|v| permissions::format_input_preview(v, |s| self.host.redact(s))),
             options: options.clone(),
         };
-        self.host.permissions().open(&spec, rest::now_ms());
+        let fresh = self.host.permissions().open(&spec, rest::now_ms());
+        if fresh {
+            if let Some(alerts) = self.host.alerts.get() {
+                alerts.question(
+                    self.host.paths.clone(),
+                    Source::Agy,
+                    self.session_id.clone(),
+                    permissions::headline(&title),
+                );
+            }
+        }
 
         self.pending_permissions.push_back(PendingPermission {
             request_id: request_id.clone(),
@@ -1321,19 +1278,16 @@ impl Driver {
             reply: incoming.reply,
         });
         self.sync_permission_state();
+        self.host.announce(Source::Agy, &self.session_id);
     }
 
     async fn resolve_permission(&mut self, request_id: &str, reply_action: PermissionReply, by: Option<String>) -> PermissionOutcome {
         let Some(pos) = self.pending_permissions.iter().position(|p| p.request_id == request_id) else {
             return PermissionOutcome::Unknown;
         };
-        let Some(pending) = self.pending_permissions.remove(pos) else {
-            return PermissionOutcome::Unknown;
-        };
         let (outcome, state, selected_id) = match &reply_action {
             PermissionReply::Select(option_id) => {
-                if !pending.wire_options.iter().any(|(id, _)| id == option_id) {
-                    self.pending_permissions.insert(pos, pending);
+                if !self.pending_permissions[pos].wire_options.iter().any(|(id, _)| id == option_id) {
                     return PermissionOutcome::Invalid("unknown permission option".to_string());
                 }
                 (
@@ -1343,9 +1297,11 @@ impl Driver {
                 )
             }
             PermissionReply::DenyWithReason { option_id: Some(id), .. } => {
-                if !pending.wire_options.iter().any(|(known, _)| known == id) {
-                    self.pending_permissions.insert(pos, pending);
+                let Some((_, kind)) = self.pending_permissions[pos].wire_options.iter().find(|(known, _)| known == id) else {
                     return PermissionOutcome::Invalid("unknown permission option".to_string());
+                };
+                if matches!(kind, PermissionOptionKindWire::AllowOnce | PermissionOptionKindWire::AllowAlways) {
+                    return PermissionOutcome::Invalid(format!("cannot deny with allow option: {id}"));
                 }
                 (
                     RequestPermissionOutcome::Selected(SelectedPermissionOutcome::new(id.clone())),
@@ -1357,7 +1313,6 @@ impl Driver {
                 (RequestPermissionOutcome::Cancelled, PermissionState::Cancelled, None)
             }
         };
-        let _ = pending.reply.send(outcome);
         let stored = self.host.permissions().resolve(
             request_id,
             state,
@@ -1366,14 +1321,31 @@ impl Driver {
             by.as_deref(),
             rest::now_ms(),
         );
-        self.sync_permission_state();
         match stored {
-            Ok(row) => PermissionOutcome::Delivered(row.wire()),
-            Err(_) => PermissionOutcome::Unknown,
+            Ok(row) => {
+                if let Some(pending) = self.pending_permissions.remove(pos) {
+                    let _ = pending.reply.send(outcome);
+                }
+                self.sync_permission_state();
+                self.host.announce(Source::Agy, &self.session_id);
+                PermissionOutcome::Delivered(row.wire())
+            }
+            Err(Some(current)) => {
+                if let Some(pending) = self.pending_permissions.remove(pos) {
+                    let _ = pending.reply.send(RequestPermissionOutcome::Cancelled);
+                }
+                self.sync_permission_state();
+                self.host.announce(Source::Agy, &self.session_id);
+                PermissionOutcome::Resolved(current.wire())
+            }
+            Err(None) => PermissionOutcome::Unknown,
         }
     }
 
     async fn cancel_all_permissions(&mut self) {
+        if self.pending_permissions.is_empty() {
+            return;
+        }
         while let Some(pending) = self.pending_permissions.pop_front() {
             let _ = pending.reply.send(RequestPermissionOutcome::Cancelled);
             self.host
@@ -1381,6 +1353,7 @@ impl Driver {
                 .close(&pending.request_id, PermissionState::Cancelled, rest::now_ms());
         }
         self.sync_permission_state();
+        self.host.announce(Source::Agy, &self.session_id);
     }
 
     fn sync_permission_state(&self) {
@@ -1409,7 +1382,11 @@ impl Driver {
 
     fn notify_turn(&self, outcome: InjectionRunState, error: Option<String>, interrupted: bool) {
         if let Some(alerts) = self.host.alerts.get() {
-            let driver = droppen_sessions::DriverStates::default();
+            let driver = self
+                .runs
+                .upgrade()
+                .map(|runs| self.host.driver_states_of(runs.as_ref()))
+                .unwrap_or_default();
             alerts.turn(
                 self.host.paths.clone(),
                 Source::Agy,
