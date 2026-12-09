@@ -28,6 +28,7 @@ import {
 import { SelectField } from "@/components/ui/select";
 import { Spinner } from "@/components/ui/spinner";
 import { DownloadLink, startDownload } from "@/components/host-file";
+import { safeLocalStorage } from "@/lib/storage";
 import {
   clearLastFilesDir,
   readLastFilesDir,
@@ -94,7 +95,7 @@ export function FilesBrowser({
   const listRef = useRef<HTMLDivElement>(null);
   const [history, setHistory] = useState({ entries: [location], index: 0 });
   const [initialRestore] = useState(() =>
-    file ? null : restoreFilesDir(path, readLastFilesDir(localStorage, machine)),
+    file ? null : restoreFilesDir(path, readLastFilesDir(safeLocalStorage(), machine)),
   );
   const restored = useRef(initialRestore);
 
@@ -138,7 +139,7 @@ export function FilesBrowser({
   useEffect(() => {
     if (!data?.path || (path === undefined && restored.current !== null))
       return;
-    writeLastFilesDir(localStorage, machine, data.path);
+    writeLastFilesDir(safeLocalStorage(), machine, data.path);
     // A newly picked pane must persist its own location, not restore whatever
     // a different file browser happened to visit before the next reload.
     if (path === undefined && restored.current === null)
@@ -154,7 +155,7 @@ export function FilesBrowser({
       })
     ) {
       restored.current = null;
-      clearLastFilesDir(localStorage, machine);
+      clearLastFilesDir(safeLocalStorage(), machine);
       onNavigate({ path: "~" }, true);
     }
   }, [isError, path, onNavigate, machine]);

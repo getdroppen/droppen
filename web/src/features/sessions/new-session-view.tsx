@@ -46,6 +46,7 @@ import {
 import { canStartOn, DevicePicker, deviceNote } from "@/features/machines/device-picker";
 import { errorText } from "@/api/errors";
 import { cn } from "@/lib/cn";
+import { safeLocalStorage } from "@/lib/storage";
 import { basename, formatRelative } from "@/lib/format";
 import { isImeKeydown } from "@/lib/ime";
 import { useApi, useEnsureLive, useHomeMachine, useInfoOf, useMachine, useOpenMachines } from "@/lib/machines/context";
@@ -145,7 +146,7 @@ export function NewSessionView({
   // Starting a session is using the device itself, not reading its copy.
   useEnsureLive();
 
-  const [draft] = useState(() => applyNewSessionPrefill(readNewSessionDraft(localStorage, machine), prefill));
+  const [draft] = useState(() => applyNewSessionPrefill(readNewSessionDraft(safeLocalStorage(), machine), prefill));
   const [text, setText] = useState(draft.text);
   const [pickedSource, setSourceState] = useState<SessionSource>(draft.source);
   const [pickedAcpAgent, setAcpAgent] = useState<string | null>(draft.source === "acp" ? (draft.acpAgent ?? null) : null);
@@ -268,7 +269,7 @@ export function NewSessionView({
   const readyKey = JSON.stringify(ready);
   useEffect(() => {
     if (starting) return;
-    writeNewSessionDraft(localStorage, machine, {
+    writeNewSessionDraft(safeLocalStorage(), machine, {
       text, attachments: ready, source, ...(acpAgent ? { acpAgent } : {}), cwd: cwdPick, account: accountChoice, attempt: attempt.current,
     });
     // `ready` is read through its key: a new array every render, the same list.
@@ -320,12 +321,13 @@ export function NewSessionView({
     // read as the composer is now, not as it was when the start was sent.
     const laterText = composerNow.current.text;
     const later = storedAttachments(composerNow.current.attachments);
+    const storage = safeLocalStorage();
     if (laterText.trim() || later.length) {
-      writeNewSessionDraft(localStorage, machine, { ...readNewSessionDraft(localStorage, machine), text: laterText, attachments: later, attempt: null });
+      writeNewSessionDraft(storage, machine, { ...readNewSessionDraft(storage, machine), text: laterText, attachments: later, attempt: null });
     } else {
-      clearNewSessionDraft(localStorage, machine);
+      clearNewSessionDraft(storage, machine);
     }
-    if (several) rememberDevice(localStorage, machine);
+    if (several) rememberDevice(storage, machine);
     // The session's own composer takes the message on as pending, thumbnails
     // and all, until its transcript has it.
     const images = submitted.images ?? [];
@@ -343,7 +345,8 @@ export function NewSessionView({
   const onAttempt = useCallback((next: CreationAttempt | null) => {
     attempt.current = next;
     // Written at once, not with the rest: the composer is empty right now.
-    writeNewSessionDraft(localStorage, machine, { ...readNewSessionDraft(localStorage, machine), attempt: next });
+    const storage = safeLocalStorage();
+    writeNewSessionDraft(storage, machine, { ...readNewSessionDraft(storage, machine), attempt: next });
   }, [machine]);
   const start = useCreateConversation(input(text.trim(), [], []), onAccepted, onCreated, { attempt: draft.attempt, onAttempt });
 
@@ -391,8 +394,9 @@ export function NewSessionView({
   const switchDevice = (next: MachineKey) => {
     // A start pressed for this device is not sent from here once it moves.
     dropPressed();
-    const there = readNewSessionDraft(localStorage, next);
-    if (text.trim() && !there.text.trim()) writeNewSessionDraft(localStorage, next, { ...there, text, source, ...(acpAgent ? { acpAgent } : {}) });
+    const storage = safeLocalStorage();
+    const there = readNewSessionDraft(storage, next);
+    if (text.trim() && !there.text.trim()) writeNewSessionDraft(storage, next, { ...there, text, source, ...(acpAgent ? { acpAgent } : {}) });
     onDevice?.(next);
   };
 

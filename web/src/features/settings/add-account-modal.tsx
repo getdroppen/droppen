@@ -178,7 +178,6 @@ export function AddAccountModal({
     setStep(initialStep);
     returningToPickRef.current = false;
     resetFormState();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, initialStep]);
 
   // Restore focus to the choice button when backing out from Step 2 to Step 1.

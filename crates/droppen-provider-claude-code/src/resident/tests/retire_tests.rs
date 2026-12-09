@@ -301,10 +301,11 @@ done
 #[tokio::test]
 async fn schedule_wakeup_blocks_until_expiry_then_starts_grace() {
     // L5: `delaySeconds: 10` is clamped up to Claude Code's 60 s minimum.
-    // Backdate the tool_result timestamp by 89 s so:
-    //   - without the 60 s clamp: ts + 10s + 30s = now - 49s (would expire immediately)
-    //   - with the 60 s clamp:    ts + 60s + 30s = now + ~1s (blocks past 200 ms grace, then expires)
-    let ts = iso8601(SystemTime::now() - Duration::from_secs(89));
+    // Backdate the tool_result timestamp by 87 s so:
+    //   - without the 60 s clamp: ts + 10s + 30s = now - 47s (would expire immediately)
+    //   - with the 60 s clamp:    ts + 60s + 30s = now + ~3s (blocks past 200 ms grace
+    //     even under CI CPU contention, then expires well inside `until`'s 10 s timeout)
+    let ts = iso8601(SystemTime::now() - Duration::from_secs(87));
     let body = format!(
         r#"
 while IFS= read -r line; do

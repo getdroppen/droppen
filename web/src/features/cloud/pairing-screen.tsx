@@ -550,12 +550,18 @@ export function NoKeysScreen({ account, onKeys, onRemoved, onSignOut }: { accoun
   done.current = { onRemoved };
   useEffect(() => {
     let stopped = false;
+    let inFlight = false;
     const poll = async () => {
+      if (stopped || inFlight || account.forked !== null || account.refusal) return;
+      inFlight = true;
       try {
         await account.sync();
         if (!stopped && account.standing === "removed") done.current.onRemoved();
-      } catch {
-        // the next round
+      } catch (error) {
+        if (account.forked !== null || account.refusal) return;
+        console.warn("pairing sync poll failed", error);
+      } finally {
+        inFlight = false;
       }
     };
     const timer = setInterval(() => void poll(), 5000);
@@ -582,12 +588,18 @@ export function PasskeyPendingScreen({ account, onActive, onRemoved, onSignOut }
   done.current = { onActive, onRemoved };
   useEffect(() => {
     let stopped = false;
+    let inFlight = false;
     let activeSince: number | null = null;
     const poll = async () => {
+      if (stopped || inFlight || account.forked !== null || account.refusal) return;
+      inFlight = true;
       try {
         await account.sync();
-      } catch {
-        // the next round
+      } catch (error) {
+        if (account.forked !== null || account.refusal) return;
+        console.warn("passkey pending sync poll failed", error);
+      } finally {
+        inFlight = false;
       }
       if (stopped) return;
       if (account.standing === "removed") return done.current.onRemoved();

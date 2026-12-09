@@ -3,7 +3,7 @@
 // reverse-import bypass form, type escape hatch, and non-synthetic email.
 import tailwindcss from "@tailwindcss/vite";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import test from "node:test";
@@ -13,7 +13,8 @@ import { checkPreviewBoundary } from "../../scripts/check-preview-boundary.mjs";
 import { guardPreviewIsolation } from "../build/preview-isolation";
 
 function makeTree(files: Record<string, string>): string {
-  const root = mkdtempSync(join(tmpdir(), "droppen-preview-boundary-"));
+  // Resolve macOS `/var` -> `/private/var` symlink so Vite/Rollup paths agree with `root`.
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "droppen-preview-boundary-")));
   for (const [relPath, content] of Object.entries(files)) {
     mkdirSync(dirname(join(root, relPath)), { recursive: true });
     writeFileSync(join(root, relPath), content);

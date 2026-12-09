@@ -2041,7 +2041,7 @@ mod tests {
             assert_eq!(refused.to_string(), said);
         }
         assert_eq!(probes(), 1, "asked once, and remembered");
-        tokio::time::sleep(EMPTY_OFFER_TTL).await;
+        tokio::time::sleep(EMPTY_OFFER_TTL + Duration::from_millis(50)).await;
         runs.acp_start(gate, "fake", &cwd, "hi", &model).await.expect_err("still refused");
         assert_eq!(probes(), 2, "asked again once that is old");
         assert!(runs.acp_servers.lock().unwrap().is_empty(), "nothing was started");

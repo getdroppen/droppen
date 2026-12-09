@@ -1,4 +1,4 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 import {
   ArrowsClockwiseIcon,
   DotsSixVerticalIcon,
@@ -59,7 +59,6 @@ import { useSortableList } from "@/features/settings/use-sortable-list";
 import { cn } from "@/lib/cn";
 import { useApi, useMachine } from "@/lib/machines/context";
 import { useMachineSettings } from "@/lib/machines/queries";
-import { mq } from "@/lib/machines/query";
 import { PROVIDER_NAME } from "@/lib/provider-name";
 
 const DEFAULT_AUTOMATIC = "__automatic__";

@@ -36,6 +36,28 @@ export function LazyChunk<P extends object>({
   );
 }
 
+/**
+ * Error boundary + `Suspense` wrapper for lazy-loaded screens so chunk load
+ * failures stay isolated with retry and reload controls instead of bubbling to
+ * the root app error boundary.
+ */
+export function LazyBoundary({
+  children,
+  fallback = null,
+  errorLabel,
+}: {
+  children: ReactNode;
+  fallback?: ReactNode;
+  errorLabel: string;
+}) {
+  const [attempt, setAttempt] = useState(0);
+  return (
+    <ChunkLoadBoundary key={attempt} errorLabel={errorLabel} onRetry={() => setAttempt((n) => n + 1)}>
+      <Suspense fallback={fallback}>{children}</Suspense>
+    </ChunkLoadBoundary>
+  );
+}
+
 class ChunkLoadBoundary extends Component<{ children: ReactNode; errorLabel: string; onRetry: () => void }, { failed: boolean }> {
   state = { failed: false };
 

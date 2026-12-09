@@ -2,6 +2,7 @@ import { lazy, Suspense, type ReactNode, useCallback, useEffect, useId, useMemo,
 import { useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import { CircleNotchIcon } from "@phosphor-icons/react";
+import { LazyBoundary } from "@/components/lazy-boundary";
 import { checkE2eSupport, compatCovers, E2eUnsupportedError, type E2eSupport, indexedDbKeyStore, keepStorage, type KeyStore, type UnreadableReason } from "@/lib/e2e";
 import { compatAgreedFor, compatModeActive, consentToCompat, e2eReadiness } from "@/lib/e2e/compat";
 import { AccountError, CloudAccount, KeysUnreadableError } from "@/lib/hub/account";
@@ -159,25 +160,32 @@ export function CloudApp({ children, store: givenStore, keyReadRetryMs }: { chil
     };
   }, [checkSupport]);
   const booted = useRef(false);
+  const mounted = useRef(true);
+  const proceedRun = useRef(0);
   const opened = useRef<CloudAccount | null>(null);
   const activeCleanups = useRef<(() => void)[]>([]);
   const teardownActive = useCallback(() => {
     for (const off of activeCleanups.current.splice(0)) off();
   }, []);
-  useEffect(
-    () => () => {
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      proceedRun.current += 1;
       teardownActive();
       opened.current?.stopSession();
       endHubShell();
-    },
-    [teardownActive],
-  );
+      delete (globalThis as { __rhCloud?: unknown }).__rhCloud;
+    };
+  }, [teardownActive]);
   const queryClient = useQueryClient();
   const pathname = usePathname();
   // droppen.app/link, opened by a computer's local settings: the handshake
   // with that page starts at once, whatever the sign-in still has to do.
   const onLink = isLinkPath(pathname);
-  if (onLink) startHandshake();
+  useEffect(() => {
+    if (onLink) startHandshake();
+  }, [onLink]);
   const noOpener = useNoOpener();
 
   /**
@@ -221,16 +229,23 @@ export function CloudApp({ children, store: givenStore, keyReadRetryMs }: { chil
   /** Where a signed-in session (a kept device session, or a password sign-in) goes next. */
   const proceed = useCallback(
     async (session: HubSession, { replaceUnreadableKeys = false }: { replaceUnreadableKeys?: boolean } = {}) => {
+      const run = ++proceedRun.current;
+      const stale = () => !mounted.current || proceedRun.current !== run;
       try {
         teardownActive();
         // Before any key is read or made: a browser that cannot run the
         // encryption says so (or, agreed to before, goes on in compatibility
         // mode), instead of failing at its keys as if its storage had.
         const ready = await e2eReadiness(await checkSupport());
+        if (stale()) return;
         if (ready.kind === "unsupported") {
           return setPhase({ kind: "unsupported", missing: ready.missing, compat: ready.compat, session, held: { api, token: session.token, account: session.account, store } });
         }
         const account = await CloudAccount.open(api, session, store, { origin, onSession: saveSession, replaceUnreadableKeys, keyReadRetryMs });
+        if (stale()) {
+          account.stopSession();
+          return;
+        }
         // The page's account from before (a screen moving on) renews nothing any more: this one does.
         if (opened.current && opened.current !== account) opened.current.stopSession();
         opened.current = account;
@@ -238,7 +253,7 @@ export function CloudApp({ children, store: givenStore, keyReadRetryMs }: { chil
         let link: HubLink | null = null;
         let stopped = false;
         const offAccount = account.onChange(() => {
-          if (stopped) return;
+          if (stopped || stale()) return;
           if (account.forked !== null) {
             stopped = true;
             return forked(account, link, account.forked);
@@ -250,7 +265,7 @@ export function CloudApp({ children, store: givenStore, keyReadRetryMs }: { chil
         activeCleanups.current.push(offAccount);
         // Listened for first: a fork the seen record's watch finds as it starts (in here) is heard.
         account.keepSessionFresh();
-        if (stopped) return;
+        if (stopped || stale()) return;
         if (account.forked !== null) {
           stopped = true;
           return forked(account, null, account.forked);
@@ -258,6 +273,7 @@ export function CloudApp({ children, store: givenStore, keyReadRetryMs }: { chil
         if (!account.chain) return setPhase({ kind: "genesis", account });
         if (account.standing === "removed") {
           const failures = await wipeRemoved(account, null, store);
+          if (stale()) return;
           return setPhase({ kind: "removed", failures });
         }
         if (account.standing === "pending") return setPhase({ kind: "pending", account });
@@ -266,9 +282,12 @@ export function CloudApp({ children, store: givenStore, keyReadRetryMs }: { chil
         keepDeviceStorage();
         // In the account, but nothing here can be read: its keys never
         // arrived, or this browser never confirmed the account. It pairs again.
-        if (await account.lacksKeys()) return setPhase({ kind: "noKeys", account });
+        if (await account.lacksKeys()) {
+          if (stale()) return;
+          return setPhase({ kind: "noKeys", account });
+        }
         // A fork latched while that was read stops here, before any link or shell starts.
-        if (stopped) return;
+        if (stopped || stale()) return;
         if (account.forked !== null) {
           stopped = true;
           return forked(account, null, account.forked);
@@ -282,18 +301,21 @@ export function CloudApp({ children, store: givenStore, keyReadRetryMs }: { chil
           link,
           account,
           onRemoved: () => {
+            if (stale()) return;
             stopped = true;
             teardownActive();
-            void wipeRemoved(account, live, store).then((failures) => setPhase({ kind: "removed", failures }));
+            void wipeRemoved(account, live, store).then((failures) => {
+              if (!stale()) setPhase({ kind: "removed", failures });
+            });
           },
           onRefused: () => {
-            if (stopped) return;
+            if (stopped || stale()) return;
             stopped = true;
             void refused(account, live);
           },
           onAlarm: (message) => {
             console.error(`ALARM: ${message}`);
-            if (stopped) return;
+            if (stopped || stale()) return;
             stopped = true;
             forked(account, live, message);
           },
@@ -324,6 +346,7 @@ export function CloudApp({ children, store: givenStore, keyReadRetryMs }: { chil
         Object.defineProperty(globalThis, "__rhCloud", { configurable: true, get: () => shell.diagnostics() });
         setPhase({ kind: "shell", account, link, shell });
       } catch (error) {
+        if (stale()) return;
         if ((error instanceof HubApiError && error.status === 401) || (error instanceof AccountError && error.kind === "refused")) {
           clearSession();
           // Someone who was signed in here: the sign-in form, not the landing page.
@@ -385,7 +408,11 @@ export function CloudApp({ children, store: givenStore, keyReadRetryMs }: { chil
   }, [signedIn]);
 
   if (onLink && noOpener) return <NoOpenerScreen />;
-  const wrapLazy = (node: ReactNode) => <Suspense fallback={LAZY_FALLBACK}>{node}</Suspense>;
+  const wrapLazy = (node: ReactNode) => (
+    <LazyBoundary fallback={LAZY_FALLBACK} errorLabel={errorText(new Error("Failed to load view"))}>
+      {node}
+    </LazyBoundary>
+  );
   switch (phase.kind) {
     case "boot":
       return LAZY_FALLBACK;

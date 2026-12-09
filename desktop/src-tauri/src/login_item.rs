@@ -280,14 +280,20 @@ struct MainApp;
 #[cfg(all(target_os = "macos", not(feature = "e2e")))]
 impl core::Service for MainApp {
     fn status(&self) -> Status {
+        // SAFETY: `SMAppService.mainAppService` returns a valid singleton `SMAppService`
+        // and `status` is a thread-safe getter returning the `SMAppServiceStatus` enum.
         Status::from_raw(unsafe { objc2_service_management::SMAppService::mainAppService().status() }.0)
     }
 
     fn register(&self) -> Result<(), String> {
+        // SAFETY: `SMAppService.mainAppService` returns the valid main-app service singleton;
+        // `registerAndReturnError` bridges Objective-C `NSError**` via `objc2`'s generated binding.
         unsafe { objc2_service_management::SMAppService::mainAppService().registerAndReturnError() }.map_err(|error| describe(&error))
     }
 
     fn unregister(&self) -> Result<(), String> {
+        // SAFETY: `SMAppService.mainAppService` returns the valid main-app service singleton;
+        // `unregisterAndReturnError` bridges Objective-C `NSError**` via `objc2`'s generated binding.
         unsafe { objc2_service_management::SMAppService::mainAppService().unregisterAndReturnError() }.map_err(|error| describe(&error))
     }
 }
@@ -319,6 +325,8 @@ pub fn open_login_items() {
     {
         log::info!("opening System Settings → Login Items");
         #[cfg(not(feature = "e2e"))]
+        // SAFETY: `SMAppService.openSystemSettingsLoginItems` is a parameterless class method
+        // on macOS 13+ that asks System Settings to display the Login Items pane.
         unsafe {
             objc2_service_management::SMAppService::openSystemSettingsLoginItems()
         };
@@ -367,10 +375,20 @@ impl AppleEvent {
         use objc2::rc::Retained;
         use objc2_foundation::NSAppleEventDescriptor;
 
+        // SAFETY: `event` is a valid `&NSAppleEventDescriptor` obtained on the main thread
+        // in `AppleEvent::current()`. In Foundation, `-[NSAppleEventDescriptor eventClass]`
+        // and `-[NSAppleEventDescriptor eventID]` take no arguments and return `AEEventClass`
+        // / `AEEventID` (`FourCharCode` = `u32`).
         let class: u32 = unsafe { msg_send![event, eventClass] };
+        // SAFETY: See `eventClass` invariant above (`eventID` returns `AEEventID` = `u32`).
         let id: u32 = unsafe { msg_send![event, eventID] };
+        // SAFETY: `-[NSAppleEventDescriptor paramDescriptorForKeyword:]` accepts `AEKeyword`
+        // (`u32`) and returns a nullable `NSAppleEventDescriptor *`, which `objc2` retains
+        // as `Option<Retained<NSAppleEventDescriptor>>`.
         let property: Option<Retained<NSAppleEventDescriptor>> = unsafe { msg_send![event, paramDescriptorForKeyword: PROPERTY_DATA] };
         let property = property.map(|property| {
+            // SAFETY: `property` is a valid `NSAppleEventDescriptor`; `enumCodeValue` takes
+            // no arguments and returns `OSType` (`FourCharCode` = `u32`).
             let code: u32 = unsafe { msg_send![&*property, enumCodeValue] };
             code
         });

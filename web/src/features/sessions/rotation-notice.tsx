@@ -92,7 +92,6 @@ export function RotationNotice({
   useEffect(() => {
     if (expired) dismiss();
     // `dismiss` is rebuilt every render; the countdown reaching zero is the only trigger.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [expired]);
 
   if (!notice) return null;

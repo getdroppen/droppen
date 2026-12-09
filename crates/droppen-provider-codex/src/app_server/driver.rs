@@ -892,7 +892,9 @@ impl Driver {
             .iter()
             .position(|q| q.request.as_deref() == value["id"].as_str() && q.request.is_some())
         {
-            let request = self.state.queue[index].request.take().unwrap();
+            let Some(request) = self.state.queue[index].request.take() else {
+                return Ok(());
+            };
             let qid = self.state.queue[index].id.clone();
             let outcome = if let Some(error) = value.get("error") {
                 self.state.paused = true;
@@ -1087,11 +1089,13 @@ impl Driver {
     }
 
     pub(super) async fn tick(&mut self) -> Result<(), InjectError> {
-        if self.archive_reply.is_some() && self.archive_since.elapsed() > RPC_TIMEOUT {
-            let _ = self.archive_reply.take().unwrap().send(Err(InjectError::message(
-                "Codex archive acknowledgement timed out; waiting for confirmation without retrying or accepting new messages",
-            )));
-            // Keep the persisted ID for a late reply or restart replay.
+        if self.archive_since.elapsed() > RPC_TIMEOUT {
+            if let Some(reply) = self.archive_reply.take() {
+                let _ = reply.send(Err(InjectError::message(
+                    "Codex archive acknowledgement timed out; waiting for confirmation without retrying or accepting new messages",
+                )));
+                // Keep the persisted ID for a late reply or restart replay.
+            }
         }
         if self.link.at() >= self.link.total() {
             self.send_interrupt().await?;

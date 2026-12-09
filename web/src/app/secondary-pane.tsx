@@ -586,7 +586,6 @@ function PaneLeafBody({
   /** The device's name in the header, when the pane says it. */
   device: ReactNode;
 }) {
-  const api = useApi();
   const machine = useMachine();
   const paneTreeVisible = usePaneTreeVisible();
   const { t: tr } = useTranslation();

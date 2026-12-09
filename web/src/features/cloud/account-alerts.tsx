@@ -480,7 +480,6 @@ export function ChainAlerts({ account, link, names: given }: { account: CloudAcc
       live = false;
     };
     // The renewals are the entries at these seqs: nothing else changes what they say.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [renewalSeqs]);
   if (!alerts.length) return null;
   return (

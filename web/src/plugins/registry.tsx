@@ -235,7 +235,6 @@ export function useMachinePlugins(machine: MachineKey): CloudPluginRegistry {
     setStatuses(feedPlugins);
     setResults({});
     // Only reset on machine switch; live updates are handled by the effects below.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [machine]);
 
   // Primary source: live `settings` frame (ignore offline copy frames).

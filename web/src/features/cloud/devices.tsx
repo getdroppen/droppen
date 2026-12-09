@@ -224,7 +224,6 @@ export function DevicesPanel({ account, link }: DevicesPanelProps) {
       { allowed: (id) => mayNameDevice(chain, id) },
     );
     // `hostEntriesKey` captures every `(id, name)` change so unrelated renders do not touch storage.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [account.account, chain, hostEntriesKey]);
   // What the page follows of each device that runs AI (its info, its session list off its copy): nothing here dials it.
   const machines = useShellMachines();
