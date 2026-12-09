@@ -95,6 +95,13 @@ impl Outbound {
         }
     }
 
+    /// Forward an already-encoded binary frame (used by the zero-copy `DATA`
+    /// fast path after rewriting the 4-byte channel ID in-place).
+    pub fn raw_binary(&self, bytes: Vec<u8>) -> bool {
+        let len = bytes.len();
+        self.push(Out::Binary(bytes), len)
+    }
+
     /// Send a control message: one JSON object, tagged by `t`.
     pub fn text<T: serde::Serialize>(&self, message: &T) -> bool {
         let text = serde_json::to_string(message).expect("control messages serialize");
@@ -125,6 +132,7 @@ impl Outbound {
 
 /// Drain `rx` into `sink` until a close is sent, every sender is gone, or
 /// `shutdown` fires (then the socket is closed with `shutdown_close`).
+/// Coalesces ready bursts with `sink.feed()` + a single `sink.flush()`.
 pub fn spawn_writer(
     mut sink: SplitSink<WebSocket, Message>,
     mut rx: mpsc::UnboundedReceiver<Out>,
@@ -133,45 +141,103 @@ pub fn spawn_writer(
     shutdown_close: (u16, &'static str),
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
+        const WRITE_TIMEOUT: Duration = Duration::from_secs(30);
+        const MAX_BATCH: usize = 64;
         loop {
-            let item = tokio::select! {
+            let first = tokio::select! {
                 biased;
                 item = rx.recv() => item,
                 () = shutdown.cancelled() => Some(Out::Close(shutdown_close.0, shutdown_close.1.into())),
             };
             // Every sender gone without a close: the reader ended; say so plainly.
-            let item = item.unwrap_or(Out::Close(1000, String::new()));
-            let (message, len, last) = match item {
-                Out::Binary(bytes) => {
-                    let len = bytes.len();
-                    (Message::Binary(bytes.into()), len, false)
+            let mut batch: Vec<Out> = Vec::with_capacity(8);
+            batch.push(first.unwrap_or(Out::Close(1000, String::new())));
+            if !matches!(batch[0], Out::Close(_, _)) {
+                while batch.len() < MAX_BATCH {
+                    match rx.try_recv() {
+                        Ok(item) => {
+                            let is_close = matches!(item, Out::Close(_, _));
+                            batch.push(item);
+                            if is_close {
+                                break;
+                            }
+                        }
+                        Err(_) => break,
+                    }
                 }
-                Out::Text(text) => {
-                    let len = text.len();
-                    (Message::Text(text.into()), len, false)
-                }
-                Out::Close(code, reason) => (Message::Close(Some(CloseFrame { code, reason: reason.into() })), 0, true),
-            };
-            const WRITE_TIMEOUT: Duration = Duration::from_secs(30);
-            let sent = tokio::select! {
-                res = tokio::time::timeout(WRITE_TIMEOUT, sink.send(message)) => match res {
-                    Ok(inner) => inner,
-                    Err(_) => break,
-                },
-                () = shutdown.cancelled(), if !last => {
-                    let _ = tokio::time::timeout(
-                        Duration::from_secs(2),
-                        sink.send(Message::Close(Some(CloseFrame {
-                            code: shutdown_close.0,
-                            reason: shutdown_close.1.into(),
-                        }))),
-                    )
-                    .await;
+            }
+
+            let mut last = false;
+            let mut total_len = 0usize;
+            let mut failed = false;
+            for item in batch {
+                let (message, len, is_last) = match item {
+                    Out::Binary(bytes) => {
+                        let len = bytes.len();
+                        (Message::Binary(bytes.into()), len, false)
+                    }
+                    Out::Text(text) => {
+                        let len = text.len();
+                        (Message::Text(text.into()), len, false)
+                    }
+                    Out::Close(code, reason) => (Message::Close(Some(CloseFrame { code, reason: reason.into() })), 0, true),
+                };
+                total_len += len;
+                last |= is_last;
+                let fed = tokio::select! {
+                    res = tokio::time::timeout(WRITE_TIMEOUT, sink.feed(message)) => match res {
+                        Ok(inner) => inner,
+                        Err(_) => {
+                            failed = true;
+                            break;
+                        }
+                    },
+                    () = shutdown.cancelled(), if !last => {
+                        let _ = tokio::time::timeout(
+                            Duration::from_secs(2),
+                            sink.send(Message::Close(Some(CloseFrame {
+                                code: shutdown_close.0,
+                                reason: shutdown_close.1.into(),
+                            }))),
+                        )
+                        .await;
+                        failed = true;
+                        break;
+                    }
+                };
+                if fed.is_err() {
+                    failed = true;
                     break;
                 }
-            };
-            let _ = queued.try_update(Ordering::AcqRel, Ordering::Acquire, |cur| Some(cur.saturating_sub(len)));
-            if sent.is_err() || last {
+            }
+            if !failed {
+                let flushed = tokio::select! {
+                    res = tokio::time::timeout(WRITE_TIMEOUT, sink.flush()) => match res {
+                        Ok(inner) => inner,
+                        Err(_) => {
+                            failed = true;
+                            Ok(())
+                        }
+                    },
+                    () = shutdown.cancelled(), if !last => {
+                        let _ = tokio::time::timeout(
+                            Duration::from_secs(2),
+                            sink.send(Message::Close(Some(CloseFrame {
+                                code: shutdown_close.0,
+                                reason: shutdown_close.1.into(),
+                            }))),
+                        )
+                        .await;
+                        failed = true;
+                        Ok(())
+                    }
+                };
+                if flushed.is_err() {
+                    failed = true;
+                }
+            }
+            let _ = queued.try_update(Ordering::AcqRel, Ordering::Acquire, |cur| Some(cur.saturating_sub(total_len)));
+            if failed || last {
                 break;
             }
         }

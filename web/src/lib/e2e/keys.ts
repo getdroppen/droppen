@@ -19,7 +19,7 @@
  * encodings `verify_strict` refuses — in front of WebCrypto's own `verify`,
  * whose edge cases differ between browsers.
  */
-import { type Bytes, concat, copy, fromHex, hex, utf8 } from "./bytes";
+import { asArrayBufferView, type Bytes, concat, copy, fromHex, hex, utf8 } from "./bytes";
 import { decodeLe, inv0, isSquare, P as FIELD_P } from "./field";
 
 export const ED25519_PKCS8_PREFIX = fromHex("302e020100300506032b657004220420");
@@ -169,14 +169,68 @@ export async function ed25519Sign(privateKey: CryptoKey, message: Uint8Array): P
   return new Uint8Array(await subtle().sign({ name: "Ed25519" }, privateKey, copy(message)));
 }
 
+/**
+ * Per-`SubtleCrypto.verify` cache of strictly validated Ed25519 public keys.
+ * Keyed by `WeakMap` on the active `subtle().verify` function so D3
+ * `soft25519` in-place method swaps never collide with native WebCrypto keys.
+ * Bounded per verify function.
+ */
+const ED25519_KEY_CACHE_MAX = 256;
+const ed25519KeyCache = new WeakMap<object, Map<string, Promise<CryptoKey | null>>>();
+
+function cacheFor(s: SubtleCrypto): Map<string, Promise<CryptoKey | null>> {
+  const token = s.verify as unknown as object;
+  let map = ed25519KeyCache.get(token);
+  if (!map) {
+    map = new Map();
+    ed25519KeyCache.set(token, map);
+  }
+  return map;
+}
+
+function verifiedEd25519Key(key: Uint8Array): Promise<CryptoKey | null> {
+  if (key.length !== 32) return Promise.resolve(null);
+  const s = subtle();
+  const map = cacheFor(s);
+  const k = hex(key);
+  const hit = map.get(k);
+  if (hit) return hit;
+  if (map.size >= ED25519_KEY_CACHE_MAX) map.clear();
+  if (!canonicalField(key) || isWeakEd25519(key) || !ed25519PointDecodes(key)) {
+    const failed = Promise.resolve(null);
+    map.set(k, failed);
+    return failed;
+  }
+  const pending = importEd25519Public(key).catch(() => null);
+  map.set(k, pending);
+  return pending;
+}
+
 /** Ed25519 verification as strict as `ed25519-dalek`'s `verify_strict`. */
 export async function ed25519VerifyStrict(key: Uint8Array, message: Uint8Array, signature: Uint8Array): Promise<boolean> {
-  if (signature.length !== 64 || !canonicalField(key) || isWeakEd25519(key) || !ed25519PointDecodes(key)) return false;
+  if (signature.length !== 64) return false;
   if (isWeakEd25519(signature.subarray(0, 32)) || !isCanonicalScalar(signature.subarray(32))) return false;
+  const cryptoKey = await verifiedEd25519Key(key);
+  if (!cryptoKey) return false;
+  const sigView = asArrayBufferView(signature);
+  const msgView = asArrayBufferView(message);
   try {
-    return await subtle().verify({ name: "Ed25519" }, await importEd25519Public(key), copy(signature), copy(message));
+    return await subtle().verify({ name: "Ed25519" }, cryptoKey, sigView, msgView);
   } catch {
-    return false;
+    // If curves were toggled incrementally on an already-wrapped SubtleCrypto
+    // (e.g. X25519 installed first, Ed25519 added later), refresh this entry once.
+    const s = subtle();
+    const map = cacheFor(s);
+    const k = hex(key);
+    const fresh = importEd25519Public(key).catch(() => null);
+    map.set(k, fresh);
+    const reimported = await fresh;
+    if (!reimported) return false;
+    try {
+      return await s.verify({ name: "Ed25519" }, reimported, sigView, msgView);
+    } catch {
+      return false;
+    }
   }
 }
 
@@ -197,13 +251,7 @@ function ed25519PointDecodes(key: Uint8Array): boolean {
 
 /** Whether `key` decodes as an Ed25519 point that is not of small order. */
 export async function isValidEd25519Key(key: Uint8Array): Promise<boolean> {
-  if (!canonicalField(key) || isWeakEd25519(key) || !ed25519PointDecodes(key)) return false;
-  try {
-    await importEd25519Public(key);
-    return true;
-  } catch {
-    return false;
-  }
+  return (await verifiedEd25519Key(key)) !== null;
 }
 
 export async function sha256(...parts: Uint8Array[]): Promise<Bytes> {

@@ -512,27 +512,35 @@ fn encoded_plugin_doc_route(route: &str) -> bool {
         })
 }
 
-/// What becomes of `method path` from a device standing as `standing`:
-/// `None` when it may go on. The route is judged as sent and as the server
-/// sees it once percent-decoded, the stricter answer winning; a route
-/// [`ROUTES`] does not classify is refused.
-pub fn refusal(method: &str, path: &str, standing: Standing) -> Option<Refusal> {
-    if !standing.controls {
-        return Some(Refusal::Lapsed);
-    }
+/// Classify `method path` once (judged both as sent and percent-decoded per
+/// segment, the stricter answer winning), before consulting device standing.
+fn classify_request(method: &str, path: &str) -> Result<RouteClass, Refusal> {
     let route = path.split(['?', '#']).next().unwrap_or_default();
     let decoded = percent_decoded(route);
     if [route, decoded.as_str()].iter().any(|r| never_from_cloud(r)) {
-        return Some(Refusal::NotFromCloud);
+        return Err(Refusal::NotFromCloud);
     }
-    let classes = [classify(method, route), classify(method, &decoded_by_segment(route))];
+    let seg_decoded = decoded_by_segment(route);
+    let c1 = classify(method, route);
+    let c2 = if seg_decoded == route { c1 } else { classify(method, &seg_decoded) };
+    let classes = [c1, c2];
     if classes.contains(&Some(RouteClass::Never)) {
-        return Some(Refusal::NotFromCloud);
+        return Err(Refusal::NotFromCloud);
     }
     if classes.contains(&None) {
-        return Some(Refusal::Unlisted);
+        return Err(Refusal::Unlisted);
     }
     if classes.contains(&Some(RouteClass::Posture)) {
+        return Ok(RouteClass::Posture);
+    }
+    Ok(RouteClass::Use)
+}
+
+fn check_standing(class: RouteClass, standing: Standing) -> Option<Refusal> {
+    if !standing.controls {
+        return Some(Refusal::Lapsed);
+    }
+    if class == RouteClass::Posture {
         if !standing.admin {
             return Some(Refusal::LimitedDevice);
         }
@@ -543,11 +551,32 @@ pub fn refusal(method: &str, path: &str, standing: Standing) -> Option<Refusal> 
     None
 }
 
+/// What becomes of `method path` from a device standing as `standing`:
+/// `None` when it may go on. The route is judged as sent and as the server
+/// sees it once percent-decoded, the stricter answer winning; a route
+/// [`ROUTES`] does not classify is refused.
+pub fn refusal(method: &str, path: &str, standing: Standing) -> Option<Refusal> {
+    if !standing.controls {
+        return Some(Refusal::Lapsed);
+    }
+    match classify_request(method, path) {
+        Ok(class) => check_standing(class, standing),
+        Err(refused) => Some(refused),
+    }
+}
+
 /// The agent's own routes ([`LOCAL_PREFIX`]), answered with a status and JSON.
 /// `device` is the device the channel was authorised for.
 pub trait Local: Send + Sync {
     /// Where `device` stands now for the admin-only routes ([`refusal`]).
     fn standing(&self, device: &str) -> Standing;
+
+    /// Where `device` stands now, optionally skipping Ed25519 attestation
+    /// freshness verification when `need_freshness` is `false` (ordinary
+    /// `RouteClass::Use` requests).
+    fn standing_for(&self, device: &str, _need_freshness: bool) -> Standing {
+        self.standing(device)
+    }
 
     /// Answer one request: a status and a JSON body.
     fn handle<'a>(
@@ -673,20 +702,32 @@ pub async fn serve(incoming: Incoming, device: String, loopback: Arc<Loopback>, 
         tracing::info!(%device, ?class, "a bridged stream asked for a path its class may not reach");
         return stream.close(CLOSE_FORBIDDEN);
     }
-    // The admin-only routes, judged on this agent's own chain now (a device
-    // demoted since the channel opened is held to what it is now). Answer
-    // immediately without buffering up to `MAX_BODY` (64 MiB) of discarded
-    // payload.
-    if let Some(refused) = refusal(&head.method, &head.path, local.standing(&device)) {
+    // Classify the route ONCE and check standing (skipping Ed25519 freshness
+    // verification for non-Posture routes) before buffering up to `MAX_BODY`.
+    let route_class = match classify_request(&head.method, &head.path) {
+        Ok(route_class) => route_class,
+        Err(refused) => {
+            // Preserve Lapsed precedence over route classification when controls lapsed.
+            let refused = if !local.standing_for(&device, false).controls {
+                Refusal::Lapsed
+            } else {
+                refused
+            };
+            let route = head.path.split(['?', '#']).next().unwrap_or_default().to_string();
+            tracing::warn!(%device, method = %head.method, %route, ?refused, "refused a request over a channel");
+            return answer(stream, refused.answer()).await;
+        }
+    };
+    if let Some(refused) = check_standing(route_class, local.standing_for(&device, route_class == RouteClass::Posture)) {
         let route = head.path.split(['?', '#']).next().unwrap_or_default().to_string();
         tracing::warn!(%device, method = %head.method, %route, ?refused, "refused a request over a channel");
         return answer(stream, refused.answer()).await;
     }
     match class {
-        StreamClass::Rpc if head.path.starts_with(LOCAL_PREFIX) => local_rpc(stream, head, &device, local.as_ref()).await,
+        StreamClass::Rpc if head.path.starts_with(LOCAL_PREFIX) => local_rpc(stream, head, route_class, &device, local.as_ref()).await,
         // A blob is an rpc at the lowest priority: the same request, a
         // streamed response, and terminals never wait behind it.
-        StreamClass::Rpc | StreamClass::Blob => rpc(stream, head, &device, &loopback, local.as_ref()).await,
+        StreamClass::Rpc | StreamClass::Blob => rpc(stream, head, route_class, &device, &loopback, local.as_ref()).await,
         StreamClass::Mux | StreamClass::Term => socket(stream, head, &device, &loopback).await,
     }
 }
@@ -746,8 +787,8 @@ async fn request_body(stream: &mut Stream, max: usize) -> Option<Vec<u8>> {
 /// Whether a request whose body has just arrived is still to be served: judged
 /// again on where its device stands now, since a device can open a stream and
 /// hold back its `End` for as long as it likes. `None`: it was answered.
-async fn still_served(stream: Stream, head: &RequestHead, device: &str, local: &dyn Local) -> Option<Stream> {
-    match refusal(&head.method, &head.path, local.standing(device)) {
+async fn still_served(stream: Stream, head: &RequestHead, route_class: RouteClass, device: &str, local: &dyn Local) -> Option<Stream> {
+    match check_standing(route_class, local.standing_for(device, route_class == RouteClass::Posture)) {
         None => Some(stream),
         Some(refused) => {
             let route = head.path.split(['?', '#']).next().unwrap_or_default();
@@ -759,15 +800,11 @@ async fn still_served(stream: Stream, head: &RequestHead, device: &str, local: &
 }
 
 /// One of the agent's own routes.
-async fn local_rpc(stream: Stream, head: RequestHead, device: &str, local: &dyn Local) {
-    // Refuse unauthorized callers before buffering the request body.
-    let Some(mut stream) = still_served(stream, &head, device, local).await else {
-        return;
-    };
+async fn local_rpc(mut stream: Stream, head: RequestHead, route_class: RouteClass, device: &str, local: &dyn Local) {
     let Some(body) = request_body(&mut stream, 64 * 1024).await else {
         return;
     };
-    let Some(stream) = still_served(stream, &head, device, local).await else {
+    let Some(stream) = still_served(stream, &head, route_class, device, local).await else {
         return;
     };
     let path = head.path.split(['?', '#']).next().unwrap_or_default().to_string();
@@ -775,15 +812,11 @@ async fn local_rpc(stream: Stream, head: RequestHead, device: &str, local: &dyn 
     answer(stream, (status, json)).await;
 }
 
-async fn rpc(stream: Stream, head: RequestHead, device: &str, loopback: &Loopback, local: &dyn Local) {
-    // Refuse unauthorized/revoked devices before buffering up to 64 MiB of body.
-    let Some(mut stream) = still_served(stream, &head, device, local).await else {
-        return;
-    };
+async fn rpc(mut stream: Stream, head: RequestHead, route_class: RouteClass, device: &str, loopback: &Loopback, local: &dyn Local) {
     let Some(body) = request_body(&mut stream, MAX_BODY).await else {
         return;
     };
-    let Some(stream) = still_served(stream, &head, device, local).await else {
+    let Some(stream) = still_served(stream, &head, route_class, device, local).await else {
         return;
     };
     if push_key_route(&head.method, &head.path) && local.push_renewing() {

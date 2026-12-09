@@ -188,13 +188,17 @@ pub fn bucket(len: usize) -> Option<usize> {
     BUCKETS.iter().copied().find(|&b| b >= len)
 }
 
-fn aad(stream: &StreamId, seq: u64, epoch: u32) -> Vec<u8> {
-    let mut aad = Vec::with_capacity(AAD_LABEL.len() + 32 + 12);
-    aad.extend_from_slice(AAD_LABEL);
-    aad.extend_from_slice(&stream.0);
-    aad.extend_from_slice(&seq.to_be_bytes());
-    aad.extend_from_slice(&epoch.to_be_bytes());
-    aad
+/// Fixed-size AAD (`"rh/v1 record\0"` 13B + stream 32B + seq 8B + epoch 4B = 57 bytes) on the stack.
+const AAD_LEN: usize = AAD_LABEL.len() + 32 + 8 + 4;
+
+fn aad(stream: &StreamId, seq: u64, epoch: u32) -> [u8; AAD_LEN] {
+    let mut out = [0u8; AAD_LEN];
+    let n = AAD_LABEL.len();
+    out[..n].copy_from_slice(AAD_LABEL);
+    out[n..n + 32].copy_from_slice(&stream.0);
+    out[n + 32..n + 40].copy_from_slice(&seq.to_be_bytes());
+    out[n + 40..n + 44].copy_from_slice(&epoch.to_be_bytes());
+    out
 }
 
 impl SealedRecord {
@@ -249,7 +253,11 @@ impl SealedRecord {
         h.update(LINK_LABEL);
         h.update(stream.0);
         h.update(prev_link);
-        h.update(self.encode());
+        h.update(self.seq.to_be_bytes());
+        h.update(self.epoch.to_be_bytes());
+        h.update(self.nonce);
+        h.update((self.ct.len() as u32).to_be_bytes());
+        h.update(&self.ct);
         h.finalize().into()
     }
 }
