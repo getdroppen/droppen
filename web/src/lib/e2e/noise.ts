@@ -24,7 +24,7 @@
  *   WebCrypto; it does not keep such a script from the stored device keys
  *   (`keystore.ts`), nor make the page's own code trustworthy.
  */
-import { type Bytes, bytes, concat, copy, Writer } from "./bytes";
+import { asArrayBufferView, type Bytes, bytes, concat, copy, Writer } from "./bytes";
 import { MAX_PAYLOAD_LEN } from "./frame";
 import { dh, exportPublic, importX25519Private, isLowOrderX25519, LowOrderKeyError, publicFromSecret } from "./keys";
 
@@ -106,7 +106,7 @@ async function hkdf2(ck: Uint8Array, ikm: Uint8Array): Promise<[Bytes, Bytes]> {
 }
 
 async function sha256(data: Uint8Array): Promise<Bytes> {
-  return new Uint8Array(await crypto.subtle.digest("SHA-256", copy(data)));
+  return new Uint8Array(await crypto.subtle.digest("SHA-256", asArrayBufferView(data)));
 }
 
 const MAX_NONCE = 2n ** 64n - 1n;
@@ -137,13 +137,13 @@ class CipherState {
   }
 
   private params(n: bigint, ad: Uint8Array): AesGcmParams {
-    return ad.length > 0 ? { name: "AES-GCM", iv: nonceBytes(n), additionalData: copy(ad) } : { name: "AES-GCM", iv: nonceBytes(n) };
+    return ad.length > 0 ? { name: "AES-GCM", iv: nonceBytes(n), additionalData: asArrayBufferView(ad) } : { name: "AES-GCM", iv: nonceBytes(n) };
   }
 
   async encryptWithAd(ad: Uint8Array, plaintext: Uint8Array): Promise<Bytes> {
     if (!this.key) return copy(plaintext);
     if (this.n >= MAX_NONCE) throw new ChannelError("poisoned", "nonce exhausted");
-    const out = new Uint8Array(await crypto.subtle.encrypt(this.params(this.n, ad), this.key, copy(plaintext)));
+    const out = new Uint8Array(await crypto.subtle.encrypt(this.params(this.n, ad), this.key, asArrayBufferView(plaintext)));
     this.n += 1n;
     return out;
   }
@@ -153,7 +153,7 @@ class CipherState {
     if (this.n >= MAX_NONCE) throw new ChannelError("poisoned", "nonce exhausted");
     let out: Bytes;
     try {
-      out = new Uint8Array(await crypto.subtle.decrypt(this.params(this.n, ad), this.key, copy(ciphertext)));
+      out = new Uint8Array(await crypto.subtle.decrypt(this.params(this.n, ad), this.key, asArrayBufferView(ciphertext)));
     } catch {
       throw new ChannelError("decrypt", "a message failed to decrypt (forged, replayed, reordered or dropped)");
     }

@@ -327,6 +327,11 @@ export class LogReader {
    */
   static async fromHead(machineKey: Uint8Array, head: SignedHead, storedKeys: readonly Uint8Array[] = []): Promise<LogReader> {
     if (!(await verifyStreamHeadUnder(head, [machineKey, ...storedKeys]))) throw new RecordError("badHead", "the stream head's signature is not the machine's");
+    return LogReader.fromVerifiedHead(machineKey, head);
+  }
+
+  /** Construct a reader from a head whose signature has already been verified under `machineKey`. */
+  static fromVerifiedHead(machineKey: Uint8Array, head: SignedHead): LogReader {
     const h = head.head;
     return new LogReader(copy(h.stream), copy(machineKey), { nextSeq: h.nextSeq, link: copy(h.link), epoch: h.epoch, timeMs: h.timeMs, anchor: head });
   }

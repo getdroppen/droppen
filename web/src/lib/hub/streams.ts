@@ -61,6 +61,7 @@ import {
   openEphemeral,
   openManifestPage,
   readerFromManifest,
+  sealedPageEpoch,
   RecordError,
   Serial,
   type SignedHead,
@@ -99,6 +100,8 @@ export interface StreamFold<S> {
   empty(): S;
   /** `state` with one more body applied; throws {@link FoldError}. */
   apply(state: S, body: unknown): S;
+  /** Optional O(N) batch application over a sequence of bodies (same semantics as folding `apply`). */
+  applyBatch?(state: S, bodies: readonly unknown[]): S;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -117,19 +120,27 @@ export const indexFold: StreamFold<IndexState> = {
   fmt: FMT_INDEX_V1,
   empty: () => ({ rows: {}, asOf: null }),
   apply(state, body) {
-    if (!isRecord(body)) throw new FoldError("malformed", "an index body is an object");
-    const rows: Record<string, SessionSummary> = body.reset === true ? {} : { ...state.rows };
-    if (Array.isArray(body.removed)) {
-      for (const key of body.removed) if (typeof key === "string") delete rows[key];
-    }
-    if (Array.isArray(body.upserts)) {
-      for (const row of body.upserts) {
-        if (isRecord(row) && typeof row.source === "string" && typeof row.id === "string") {
-          rows[indexKey(row as unknown as SessionSummary)] = row as unknown as SessionSummary;
+    return indexFold.applyBatch!(state, [body]);
+  },
+  applyBatch(state, bodies) {
+    let rows: Record<string, SessionSummary> = { ...state.rows };
+    let asOf = state.asOf;
+    for (const body of bodies) {
+      if (!isRecord(body)) throw new FoldError("malformed", "an index body is an object");
+      if (body.reset === true) rows = {};
+      if (Array.isArray(body.removed)) {
+        for (const key of body.removed) if (typeof key === "string") delete rows[key];
+      }
+      if (Array.isArray(body.upserts)) {
+        for (const row of body.upserts) {
+          if (isRecord(row) && typeof row.source === "string" && typeof row.id === "string") {
+            rows[indexKey(row as unknown as SessionSummary)] = row as unknown as SessionSummary;
+          }
         }
       }
+      if (typeof body.asOf === "number") asOf = body.asOf;
     }
-    return { rows, asOf: typeof body.asOf === "number" ? body.asOf : state.asOf };
+    return { rows, asOf };
   },
 };
 
@@ -352,38 +363,57 @@ export const feedFold: StreamFold<FeedCopy> = {
   fmt: FMT_FEED_V1,
   empty: () => ({ started: false, startIndex: 0, endIndex: 0, items: [], fp: null, prefixFp: null }),
   apply(state, body) {
-    if (!isRecord(body) || !Array.isArray(body.items) || !nonNegativeInt(body.fromIndex) || !nonNegativeInt(body.endIndex)) {
-      throw new FoldError("malformed", "a session body has fromIndex, items and endIndex");
+    return feedFold.applyBatch!(state, [body]);
+  },
+  applyBatch(state, bodies) {
+    let started = state.started;
+    let startIndex = state.startIndex;
+    let endIndex = state.endIndex;
+    let fp = state.fp;
+    let prefixFp = state.prefixFp;
+    let base = state.base;
+    let before = state.before;
+    let items: TranscriptItem[] = state.items.slice();
+    for (const body of bodies) {
+      if (!isRecord(body) || !Array.isArray(body.items) || !nonNegativeInt(body.fromIndex) || !nonNegativeInt(body.endIndex)) {
+        throw new FoldError("malformed", "a session body has fromIndex, items and endIndex");
+      }
+      const fromIndex = body.fromIndex;
+      const incoming = body.items as TranscriptItem[];
+      if (body.endIndex !== fromIndex + incoming.length) {
+        throw new FoldError("malformed", "a session body's items do not run from fromIndex to endIndex");
+      }
+      fp = typeof body.fp === "string" && body.fp ? body.fp : null;
+      prefixFp = typeof body.prefixFp === "string" && body.prefixFp ? body.prefixFp : null;
+      if (nonNegativeInt(body.base) && incoming.length === 0) {
+        started = true;
+        startIndex = fromIndex;
+        endIndex = fromIndex;
+        items = [];
+        base = body.base;
+        before = typeof body.before === "string" ? body.before.slice(0, 64) : null;
+        continue;
+      }
+      if (base !== undefined && fromIndex < base) {
+        base = undefined;
+        before = undefined;
+      }
+      if (!started || fromIndex <= startIndex) {
+        started = true;
+        startIndex = fromIndex;
+        endIndex = body.endIndex;
+        items = incoming.slice();
+        continue;
+      }
+      if (fromIndex > endIndex) {
+        throw new FoldError("gap", `a session body starts at ${fromIndex}, past the ${endIndex} items held`);
+      }
+      items.length = fromIndex - startIndex;
+      for (let i = 0; i < incoming.length; i++) items.push(incoming[i]!);
+      endIndex = body.endIndex;
     }
-    const fromIndex = body.fromIndex;
-    const items = body.items as TranscriptItem[];
-    if (body.endIndex !== fromIndex + items.length) throw new FoldError("malformed", "a session body's items do not run from fromIndex to endIndex");
-    const marks = {
-      fp: typeof body.fp === "string" && body.fp ? body.fp : null,
-      prefixFp: typeof body.prefixFp === "string" && body.prefixFp ? body.prefixFp : null,
-    };
-    if (nonNegativeInt(body.base) && items.length === 0) {
-      // A window-start page (first in a trimmed copy's manifest): the copy
-      // starts here, and the `base` entries before it stay on the machine.
-      const before = typeof body.before === "string" ? body.before.slice(0, 64) : null;
-      return { started: true, startIndex: fromIndex, endIndex: fromIndex, items: [], ...marks, base: body.base, before };
-    }
-    // What a window page said holds while the copy still starts past it.
-    const held = state.base !== undefined && fromIndex >= state.base ? { base: state.base, before: state.before ?? null } : {};
-    if (!state.started || fromIndex <= state.startIndex) {
-      // The first body says where the copy starts; one from before the start
-      // of what is held replaces all of it.
-      return { started: true, startIndex: fromIndex, endIndex: body.endIndex, items, ...marks, ...held };
-    }
-    if (fromIndex > state.endIndex) throw new FoldError("gap", `a session body starts at ${fromIndex}, past the ${state.endIndex} items held`);
-    return {
-      started: true,
-      startIndex: state.startIndex,
-      endIndex: body.endIndex,
-      items: [...state.items.slice(0, fromIndex - state.startIndex), ...items],
-      ...marks,
-      ...held,
-    };
+    const held = base !== undefined ? { base, before: before ?? null } : {};
+    return { started, startIndex, endIndex, items, fp, prefixFp, ...held };
   },
 };
 
@@ -1056,7 +1086,7 @@ export class StreamClient {
                   onHead: job.head,
                   onBytes: job.bytes,
                 });
-                const key = reader.keyFor(decodePage(encoded).epoch);
+                const key = reader.keyFor(sealedPageEpoch(encoded));
                 if (!key) throw new RecordError("noKey", `no key for page ${i}'s epoch`);
                 const page = await openManifestPage(key, m, i, encoded);
                 if (page.fmt !== fmt) throw new RecordError("malformed", `page ${i} is format ${page.fmt} on a stream of format ${fmt}`);
@@ -1488,12 +1518,15 @@ export class StreamSubscription<S> {
     const head = reader.confirmedHead;
     if (!head) return;
     if (released.length === 0 && !this.rebuilding && this.head === head) return;
-    let state: S = before;
     const bodies: unknown[] = [];
     for (const record of released) {
-      const body = parseBody(record.fmt, this.fold.fmt, record.body);
-      state = this.fold.apply(state, body);
-      bodies.push(body);
+      bodies.push(parseBody(record.fmt, this.fold.fmt, record.body));
+    }
+    let state: S = before;
+    if (this.fold.applyBatch) {
+      state = this.fold.applyBatch(state, bodies);
+    } else {
+      for (const body of bodies) state = this.fold.apply(state, body);
     }
     const reset = this.rebuilding;
     this.state = state;
@@ -1558,12 +1591,21 @@ export class StreamSubscription<S> {
     }
     // The machine renewed its key while the pages came: the manifest is held to the new one (refused, and asked for again).
     if (!equal(next.machineKey, this.client.machineSignKey)) throw new RecordError("badHead", "the machine renewed its key while its manifest was read");
-    let state = this.fold.empty();
     const bodies: unknown[] = [];
-    for (const page of pages) {
-      const body = parseBody(this.fold.fmt, this.fold.fmt, page);
-      state = this.fold.apply(state, body);
-      bodies.push(body);
+    let sliceStart = performance.now();
+    for (let i = 0; i < pages.length; i++) {
+      bodies.push(parseBody(this.fold.fmt, this.fold.fmt, pages[i]!));
+      if (i + 1 < pages.length && performance.now() - sliceStart >= 12) {
+        await new Promise((r) => setTimeout(r, 0));
+        if (this.closed) return;
+        sliceStart = performance.now();
+      }
+    }
+    let state = this.fold.empty();
+    if (this.fold.applyBatch) {
+      state = this.fold.applyBatch(state, bodies);
+    } else {
+      for (const body of bodies) state = this.fold.apply(state, body);
     }
     if (this.closed) return;
     this.install(next);

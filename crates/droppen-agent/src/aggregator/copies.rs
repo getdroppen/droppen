@@ -554,19 +554,28 @@ async fn follow_stream(task: Task, stop: CancellationToken) {
         };
         if let Step::Checkpoint(manifest) = step {
             // The manifest is the machine's (the follower checked its
-            // signature); each page is checked as it arrives, the fetches
-            // stop with the task, and a session's stop at its size limit.
+            // signature); fetch up to 8 pages concurrently in manifest order,
+            // verifying each page as it arrives and respecting `stop` and
+            // `MAX_SESSION_BYTES`.
+            use futures_util::stream::{self, StreamExt as _};
+            const PAGE_FETCH_CONCURRENCY: usize = 8;
             let mut data: Vec<Vec<u8>> = Vec::with_capacity(manifest.pages.len());
             let mut fetched = 0usize;
             let mut outcome = Ok(());
-            for (i, hash) in manifest.pages.iter().enumerate() {
-                let page = tokio::select! {
-                    page = pages.fetch(&want.stream, hash) => page,
-                    () = stop.cancelled() => {
-                        outcome = Err(None);
-                        break;
-                    }
-                };
+            let mut page_stream = stream::iter(manifest.pages.iter().copied().enumerate())
+                .map(|(i, hash)| {
+                    let pages = &pages;
+                    let stream_id = &want.stream;
+                    async move { (i, pages.fetch(stream_id, &hash).await) }
+                })
+                .buffered(PAGE_FETCH_CONCURRENCY);
+            while let Some((i, page)) = tokio::select! {
+                next = page_stream.next() => next,
+                () = stop.cancelled() => {
+                    outcome = Err(None);
+                    None
+                }
+            } {
                 match page
                     .map_err(Some)
                     .and_then(|page| check_page(&manifest, i, &page).map(|()| page).map_err(|e| Some(e.to_string())))

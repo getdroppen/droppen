@@ -53,16 +53,34 @@ pub(crate) fn standing_of(shared: &Shared, device: &str) -> bridge::Standing {
 
 /// [`standing_of`], with `controls` as judged by the caller.
 pub(crate) fn standing_with(shared: &Shared, device: &str, controls: bool) -> bridge::Standing {
-    let st = shared.state.lock().expect("agent state");
-    let Some(chain) = st.chain.as_ref() else {
-        return bridge::Standing {
-            admin: false,
-            view: bridge::View::Stale,
-            controls: false,
+    standing_with_freshness(shared, device, controls, true)
+}
+
+fn standing_with_freshness(shared: &Shared, device: &str, controls: bool, need_freshness: bool) -> bridge::Standing {
+    let snapshot = {
+        let st = shared.state.lock().expect("agent state");
+        let Some(chain) = st.chain.as_ref() else {
+            return bridge::Standing {
+                admin: false,
+                view: bridge::View::Stale,
+                controls: false,
+            };
         };
+        let admin = chain.admin(device).is_some();
+        if !need_freshness || !admin {
+            return bridge::Standing {
+                admin,
+                view: bridge::View::Fresh,
+                controls,
+            };
+        }
+        (chain.clone(), st.attestation_list())
     };
+    // Verify Ed25519 attestations outside `shared.state` mutex so Posture checks
+    // never stall concurrent bridged RPCs or sync ticks.
     use droppen_proto::chain::Freshness;
-    let view = match chain.freshness(device, &st.attestation_list(), shared.clock.now_ms(), droppen_proto::chain::MANAGE_FRESHNESS_MS) {
+    let (chain, attestations) = snapshot;
+    let view = match chain.freshness(device, &attestations, shared.clock.now_ms(), droppen_proto::chain::MANAGE_FRESHNESS_MS) {
         Ok(Freshness::Fresh) => bridge::View::Fresh,
         Ok(Freshness::Stale { .. }) => bridge::View::Stale,
         Ok(Freshness::Behind { .. }) => bridge::View::Behind,
@@ -70,7 +88,7 @@ pub(crate) fn standing_with(shared: &Shared, device: &str, controls: bool) -> br
         Err(_) => bridge::View::Stale,
     };
     bridge::Standing {
-        admin: chain.admin(device).is_some(),
+        admin: true,
         view,
         controls,
     }
@@ -78,9 +96,13 @@ pub(crate) fn standing_with(shared: &Shared, device: &str, controls: bool) -> br
 
 impl bridge::Local for AgentLocal {
     fn standing(&self, device: &str) -> bridge::Standing {
+        self.standing_for(device, true)
+    }
+
+    fn standing_for(&self, device: &str, need_freshness: bool) -> bridge::Standing {
         // The channel's own control lapse (local-aggregator §3.4).
         let controls = still_controls(&self.shared, &self.lapse, self.shared.clock.now_ms());
-        standing_with(&self.shared, device, controls)
+        standing_with_freshness(&self.shared, device, controls, need_freshness)
     }
 
     fn handle<'a>(&'a self, device: &'a str, method: &'a str, path: &'a str, body: &'a [u8]) -> futures_util::future::BoxFuture<'a, (u16, Value)> {

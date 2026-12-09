@@ -21,7 +21,7 @@
  *   `stream | epoch | nonce | ct`; accepted only under the reader's current
  *   epoch.
  */
-import { type Bytes, bytes, concat, copy, DecodeError, equal, Reader, utf8, Writer } from "./bytes";
+import { asArrayBufferView, type Bytes, bytes, concat, copy, DecodeError, equal, Reader, utf8, Writer } from "./bytes";
 import { sha256 } from "./keys";
 import {
   BUCKETS,
@@ -161,7 +161,7 @@ async function unpack(pt: Uint8Array): Promise<OpenedPage> {
 
 async function decrypt(key: CryptoKey, nonce: Uint8Array, aad: Uint8Array, ct: Uint8Array): Promise<Bytes> {
   try {
-    return new Uint8Array(await crypto.subtle.decrypt({ name: "AES-GCM", iv: copy(nonce), additionalData: copy(aad) }, key, copy(ct)));
+    return new Uint8Array(await crypto.subtle.decrypt({ name: "AES-GCM", iv: asArrayBufferView(nonce), additionalData: asArrayBufferView(aad) }, key, asArrayBufferView(ct)));
   } catch {
     throw new RecordError("decrypt", "does not decrypt under this stream's key (tampered, moved, or the wrong epoch)");
   }
@@ -249,7 +249,13 @@ export function manifestUpto(m: Manifest): number {
  */
 export async function readerFromManifest(machineKey: Uint8Array, m: Manifest): Promise<LogReader> {
   if (!(await verifyManifest(m, machineKey))) throw new RecordError("badHead", "the manifest is not signed by the machine");
-  return LogReader.fromHead(machineKey, m.head);
+  return LogReader.fromVerifiedHead(machineKey, m.head);
+}
+
+/** Read a sealed page's 4-byte epoch header without copying or decoding the ciphertext. */
+export function sealedPageEpoch(encoded: Uint8Array): number {
+  if (encoded.length < 4) throw new DecodeError("truncated input");
+  return new DataView(encoded.buffer, encoded.byteOffset, 4).getUint32(0);
 }
 
 /** Check that `encoded` is page `index` of `m`, and open it. */

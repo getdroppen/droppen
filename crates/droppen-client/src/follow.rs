@@ -387,7 +387,9 @@ impl Follower {
                 let head = SignedHead::decode(&head).map_err(broken)?;
                 let before = self.reader.confirmed_next();
                 // After the catch-up, a head is visible at once: not older than the copy.
-                if self.synced && head.verify(&self.machine_key) && self.rolls_back(&head.head) {
+                // Check `rolls_back` first so normal advancing heads don't verify Ed25519 twice
+                // (`self.reader.confirm` verifies `head` right below).
+                if self.synced && self.rolls_back(&head.head) && head.verify(&self.machine_key) {
                     return Err(broken("a head older than the copy: refused"));
                 }
                 match self.reader.confirm(&head) {
@@ -426,17 +428,24 @@ impl Follower {
         }
         let mut reader = reader_from_manifest(self.machine_key, manifest).map_err(broken)?;
         let mut bodies = Vec::with_capacity(pages.len());
+        let mut derived: Option<(u32, Zeroizing<[u8; 32]>)> = None;
         for (i, data) in pages.iter().enumerate() {
             check_page(manifest, i, data)?;
             let page = SealedPage::decode(data).map_err(broken)?;
-            let mk = self
-                .keys
-                .iter()
-                .find(|(e, _)| *e == page.epoch)
-                .map(|(_, k)| k)
-                .ok_or_else(|| broken(format!("no key for epoch {}", page.epoch)))?;
-            let key = droppen_proto::record::stream_key(mk, &self.stream);
-            let opened = open_page(&key, &self.stream, &page).map_err(broken)?;
+            let key = match &derived {
+                Some((epoch, k)) if *epoch == page.epoch => k,
+                _ => {
+                    let mk = self
+                        .keys
+                        .iter()
+                        .find(|(e, _)| *e == page.epoch)
+                        .map(|(_, k)| k)
+                        .ok_or_else(|| broken(format!("no key for epoch {}", page.epoch)))?;
+                    let k = droppen_proto::record::stream_key(mk, &self.stream);
+                    &derived.insert((page.epoch, k)).1
+                }
+            };
+            let opened = open_page(key, &self.stream, &page).map_err(broken)?;
             bodies.push((opened.fmt, opened.body));
         }
         for (epoch, mk) in &self.keys {

@@ -67,6 +67,9 @@ pub struct ConnInfo {
     pub peers: HashSet<String>,
     pub issued_ms: u64,
     pub expires_ms: u64,
+    /// Atomic mirror of `expires_ms` so the 500 ms connection tick validates
+    /// ticket expiry without acquiring `Server::inner`.
+    pub expires_atomic: Arc<AtomicU64>,
     /// The ticket's byte rate (or the Hub's throttle): the connection's
     /// reader re-reads it.
     pub rate: Arc<AtomicU64>,
@@ -88,6 +91,8 @@ pub struct ConnRate {
     pub rate: Arc<AtomicU64>,
     pub frames: Arc<AtomicU64>,
     pub throttled: Arc<AtomicBool>,
+    pub expires_ms: Arc<AtomicU64>,
+    pub account_meter: Arc<AtomicU64>,
 }
 
 struct Revocation {
@@ -364,6 +369,8 @@ impl Server {
         let rate = Arc::new(AtomicU64::new(hub_throttle.unwrap_or(ticket_rate)));
         let frames = Arc::new(AtomicU64::new(ticket_frames));
         let throttled = Arc::new(AtomicBool::new(hub_throttle.is_some() || ticket.throttled()));
+        let expires_atomic = Arc::new(AtomicU64::new(ticket.expires_ms));
+        let account_meter = self.meter.account_counter(&ticket.account);
         inner.conns.insert(
             conn,
             ConnInfo {
@@ -375,6 +382,7 @@ impl Server {
                 peers: ticket.peers.iter().cloned().collect(),
                 issued_ms: ticket.issued_ms,
                 expires_ms: ticket.expires_ms,
+                expires_atomic: expires_atomic.clone(),
                 rate: rate.clone(),
                 ticket_rate,
                 frames: frames.clone(),
@@ -390,7 +398,13 @@ impl Server {
         if ticket.role == TicketRole::Agent {
             presence_change(&inner, &ticket.account, &ticket.id, true);
         }
-        Ok(ConnRate { rate, frames, throttled })
+        Ok(ConnRate {
+            rate,
+            frames,
+            throttled,
+            expires_ms: expires_atomic,
+            account_meter,
+        })
     }
 
     /// Charge `len` bytes of a throttled account's connection to the bucket
@@ -440,6 +454,7 @@ impl Server {
             return Err((CLOSE_DENIED, "a ticket for someone else"));
         }
         info.expires_ms = ticket.expires_ms;
+        info.expires_atomic.store(ticket.expires_ms, Ordering::Relaxed);
         info.issued_ms = ticket.issued_ms;
         info.peers = ticket.peers.iter().cloned().collect();
         info.ticket_rate = u64::from(ticket.limits.bytes_per_sec.max(1));
@@ -472,18 +487,23 @@ impl Server {
         self.deliver(deliveries);
     }
 
-    /// Whether `conn`'s ticket (renewal included) still holds; `Err` with
-    /// the close when it ran out (unless the Hub's link is in an outage).
-    pub fn still_valid(&self, conn: ConnId) -> Result<(), Refusal> {
+    /// Lock-free check of a connection's cached `expires_ms` atomic.
+    pub fn still_valid_expires(&self, expires: u64) -> Result<(), Refusal> {
         let now = now_ms();
-        let Some(expires) = self.lock().conns.get(&conn).map(|i| i.expires_ms) else {
-            return Ok(());
-        };
         let timing = &self.config.timing;
         if now <= expires + timing.renew_grace_ms || (self.in_outage() && now <= expires + timing.outage_grace_ms) {
             return Ok(());
         }
         Err((CLOSE_EXPIRED, "the ticket expired"))
+    }
+
+    /// Whether `conn`'s ticket (renewal included) still holds; `Err` with
+    /// the close when it ran out (unless the Hub's link is in an outage).
+    pub fn still_valid(&self, conn: ConnId) -> Result<(), Refusal> {
+        let Some(expires) = self.lock().conns.get(&conn).map(|i| i.expires_ms) else {
+            return Ok(());
+        };
+        self.still_valid_expires(expires)
     }
 
     // ------------------------------------------------------------ frames
@@ -510,6 +530,32 @@ impl Server {
         };
         let deliveries = inner.route.open(conn, ch, machine, allowed);
         deliver_locked(&inner, deliveries);
+    }
+
+    /// Zero-copy fast path for a validated wire `DATA` frame (`raw_frame` starts
+    /// with `[FrameType::Data, ch (4B BE), len (2B BE), payload]`). Rewrites the
+    /// 4-byte channel ID in-place and pushes to the peer's `Outbound` **outside**
+    /// the global `Server::inner` mutex, with lock-free atomic byte metering.
+    pub fn data_raw(&self, conn: ConnId, ch: u32, mut raw_frame: Vec<u8>, account_meter: &AtomicU64) {
+        let payload_len = raw_frame.len().saturating_sub(droppen_proto::frame::HEADER_LEN);
+        let forward = {
+            let mut inner = self.lock();
+            match inner.route.route_data(conn, ch, payload_len) {
+                crate::route::DataRoute::Forward { to, peer_ch } => {
+                    inner.conns.get(&to).map(|info| (info.out.clone(), peer_ch))
+                }
+                crate::route::DataRoute::Drop => None,
+                crate::route::DataRoute::Fail(deliveries) => {
+                    deliver_locked(&inner, deliveries);
+                    None
+                }
+            }
+        };
+        if let Some((peer_out, peer_ch)) = forward {
+            raw_frame[1..5].copy_from_slice(&peer_ch.to_be_bytes());
+            peer_out.raw_binary(raw_frame);
+            self.meter.count_fast(account_meter, payload_len);
+        }
     }
 
     /// `DATA`: forwarded untouched and counted for the account.

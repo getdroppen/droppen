@@ -307,8 +307,8 @@ impl Writer {
                     window,
                 } => {
                     let page = seal_page(&key, &row.stream, epoch, plan.fmt, &body, Compression::None, &mut OsRng).map_err(|e| e.to_string())?;
-                    let hash = page.hash();
                     let data = page.encode();
+                    let hash = droppen_proto::stream::page_hash(&data);
                     let size = data.len() as u64;
                     frames.push(Frame::Page {
                         ch: 0,

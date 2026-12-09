@@ -76,6 +76,13 @@ pub struct Delivery {
     pub frame: Frame,
 }
 
+/// Zero-copy routing verdict for a `DATA` frame.
+pub enum DataRoute {
+    Forward { to: ConnId, peer_ch: u32 },
+    Drop,
+    Fail(Vec<Delivery>),
+}
+
 #[derive(Debug)]
 struct Link {
     peer: ConnId,
@@ -242,20 +249,33 @@ impl Relay {
         out
     }
 
+    /// Routing decision for a `DATA` frame of `payload_len` bytes on `(from, ch)`
+    /// without moving or cloning the payload.
+    pub fn route_data(&mut self, from: ConnId, ch: u32, payload_len: usize) -> DataRoute {
+        let Some(link) = self.conns.get_mut(&from).and_then(|c| c.links.get_mut(&ch)) else {
+            return DataRoute::Drop;
+        };
+        if link.window.consume(payload_len).is_err() {
+            return DataRoute::Fail(self.fail(from, ch, CLOSE_FLOW, "sent past the channel's credit"));
+        }
+        DataRoute::Forward {
+            to: link.peer,
+            peer_ch: link.peer_ch,
+        }
+    }
+
     /// `DATA` on `(from, ch)`: spend the sender's credit and forward the
     /// payload, untouched, to the other side. A frame for a channel that is
     /// not open (one that closed while it was in flight) is dropped.
     pub fn data(&mut self, from: ConnId, ch: u32, payload: Vec<u8>) -> Vec<Delivery> {
-        let Some(link) = self.conns.get_mut(&from).and_then(|c| c.links.get_mut(&ch)) else {
-            return Vec::new();
-        };
-        if link.window.consume(payload.len()).is_err() {
-            return self.fail(from, ch, CLOSE_FLOW, "sent past the channel's credit");
+        match self.route_data(from, ch, payload.len()) {
+            DataRoute::Drop => Vec::new(),
+            DataRoute::Fail(deliveries) => deliveries,
+            DataRoute::Forward { to, peer_ch } => vec![Delivery {
+                to,
+                frame: Frame::Data { ch: peer_ch, payload },
+            }],
         }
-        vec![Delivery {
-            to: link.peer,
-            frame: Frame::Data { ch: link.peer_ch, payload },
-        }]
     }
 
     /// `CREDIT` on `(from, ch)`: the other side may send `bytes` more.

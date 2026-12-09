@@ -10,7 +10,8 @@
 //! loses at most one interval's counts — the account's favour.
 
 use std::collections::{HashMap, VecDeque};
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 
 use droppen_proto::wire::relay::{UsageLine, UsageReport};
 
@@ -18,17 +19,17 @@ use droppen_proto::wire::relay::{UsageLine, UsageReport};
 pub const MAX_ACCOUNTS_PER_REPORT: usize = 500;
 
 struct Inner {
-    counts: HashMap<String, u64>,
+    counts: HashMap<String, Arc<AtomicU64>>,
     since_ms: u64,
     next_seq: u64,
     pending: VecDeque<UsageReport>,
-    /// Totals since start, for the health report's rates.
-    total: u64,
 }
 
 pub struct Meter {
     pub boot: String,
     max_pending: usize,
+    /// Totals since start, for the health report's rates (lock-free hot path).
+    total: AtomicU64,
     inner: Mutex<Inner>,
 }
 
@@ -40,30 +41,44 @@ impl Meter {
         Self {
             boot: crate::config::hex(&boot),
             max_pending: max_pending.max(1),
+            total: AtomicU64::new(0),
             inner: Mutex::new(Inner {
                 counts: HashMap::new(),
                 since_ms: now_ms,
                 next_seq: 1,
                 pending: VecDeque::new(),
-                total: 0,
             }),
         }
     }
 
+    /// Return (or create) the lock-free per-account byte counter for `account`.
+    pub fn account_counter(&self, account: &str) -> Arc<AtomicU64> {
+        let mut inner = self.inner.lock().expect("meter");
+        if let Some(counter) = inner.counts.get(account) {
+            return counter.clone();
+        }
+        let counter = Arc::new(AtomicU64::new(0));
+        inner.counts.insert(account.to_string(), counter.clone());
+        counter
+    }
+
+    /// Record `bytes` forwarded on the lock-free hot path using a cached
+    /// per-account counter from [`Self::account_counter`].
+    #[inline]
+    pub fn count_fast(&self, counter: &AtomicU64, bytes: usize) {
+        let n = bytes as u64;
+        self.total.fetch_add(n, Ordering::Relaxed);
+        counter.fetch_add(n, Ordering::Relaxed);
+    }
+
     /// `bytes` of `DATA` payload forwarded for `account`.
     pub fn count(&self, account: &str, bytes: usize) {
-        let mut inner = self.inner.lock().expect("meter");
-        inner.total += bytes as u64;
-        match inner.counts.get_mut(account) {
-            Some(n) => *n += bytes as u64,
-            None => {
-                inner.counts.insert(account.to_string(), bytes as u64);
-            }
-        }
+        let counter = self.account_counter(account);
+        self.count_fast(&counter, bytes);
     }
 
     pub fn total(&self) -> u64 {
-        self.inner.lock().expect("meter").total
+        self.total.load(Ordering::Relaxed)
     }
 
     /// Close the current interval into reports (none if nothing was relayed).
@@ -71,12 +86,18 @@ impl Meter {
         let mut inner = self.inner.lock().expect("meter");
         let from_ms = inner.since_ms;
         inner.since_ms = now_ms;
-        let mut lines: Vec<UsageLine> = inner
-            .counts
-            .drain()
-            .filter(|(_, b)| *b > 0)
-            .map(|(account, bytes)| UsageLine { account, bytes })
-            .collect();
+        let mut lines: Vec<UsageLine> = Vec::new();
+        inner.counts.retain(|account, counter| {
+            let bytes = counter.swap(0, Ordering::Relaxed);
+            if bytes > 0 {
+                lines.push(UsageLine {
+                    account: account.clone(),
+                    bytes,
+                });
+            }
+            // Keep the entry only while at least one connection still holds a clone.
+            Arc::strong_count(counter) > 1
+        });
         lines.sort_by(|a, b| a.account.cmp(&b.account));
         for chunk in lines.chunks(MAX_ACCOUNTS_PER_REPORT) {
             let seq = inner.next_seq;

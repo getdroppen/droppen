@@ -98,8 +98,8 @@ pub async fn connection(server: Arc<Server>, socket: WebSocket) {
                     out.close(crate::server::CLOSE_DENIED, "sign in first");
                     break;
                 }
-                if signed.is_some() {
-                    if let Err((code, reason)) = server.still_valid(id) {
+                if let Some((_, _, current)) = &signed {
+                    if let Err((code, reason)) = server.still_valid_expires(current.expires_ms.load(Ordering::Relaxed)) {
                         out.text(&RelayToPeer::Error {
                             code: "expired".into(),
                             message: reason.into(),
@@ -178,8 +178,8 @@ pub async fn connection(server: Arc<Server>, socket: WebSocket) {
                         } else if signed.is_none() && opened.elapsed() > timing.login_timeout {
                             out.close(crate::server::CLOSE_DENIED, "sign in first");
                             keep_waiting = false;
-                        } else if signed.is_some() {
-                            if let Err((code, reason)) = server.still_valid(id) {
+                        } else if let Some((_, _, current)) = &signed {
+                            if let Err((code, reason)) = server.still_valid_expires(current.expires_ms.load(Ordering::Relaxed)) {
                                 out.text(&RelayToPeer::Error {
                                     code: "expired".into(),
                                     message: reason.into(),
@@ -207,7 +207,7 @@ pub async fn connection(server: Arc<Server>, socket: WebSocket) {
         let keep = match message {
             Message::Text(text) => on_text(&server, id, &out, &nonce, &mut signed, &mut rate, &mut frames, &mut limiter, text.as_str()),
             Message::Binary(bytes) => match &signed {
-                Some((role, _, _)) => on_binary(&server, id, &out, *role, &bytes),
+                Some((role, _, current)) => on_binary(&server, id, &out, *role, bytes, &current.account_meter),
                 None => {
                     out.close(crate::server::CLOSE_DENIED, "sign in first");
                     false
@@ -306,12 +306,33 @@ fn on_text(
     }
 }
 
-fn on_binary(server: &Server, id: u64, out: &Outbound, role: TicketRole, bytes: &[u8]) -> bool {
+fn on_binary(
+    server: &Server,
+    id: u64,
+    out: &Outbound,
+    role: TicketRole,
+    bytes: axum::body::Bytes,
+    account_meter: &std::sync::atomic::AtomicU64,
+) -> bool {
     let fail = |code: u16, message: &str| {
         out.close(code, message);
         false
     };
-    let raw = match RawFrame::decode(bytes) {
+    // Zero-copy fast path for `TYPE_DATA` frames: validate the 7-byte header
+    // (`[type u8][ch u32][len u16]`) directly and forward with an in-place
+    // 4-byte channel rewrite outside `Server::inner`, avoiding decoding +
+    // re-encoding up to 64 KiB per frame.
+    if bytes.len() >= droppen_proto::frame::HEADER_LEN && bytes[0] == FrameType::Data as u8 {
+        let ch = u32::from_be_bytes([bytes[1], bytes[2], bytes[3], bytes[4]]);
+        let len = usize::from(u16::from_be_bytes([bytes[5], bytes[6]]));
+        if len > droppen_proto::frame::MAX_PAYLOAD_LEN || bytes.len() != droppen_proto::frame::HEADER_LEN + len {
+            return fail(4400, "one whole frame per binary message");
+        }
+        tracing::trace!(conn = id, ty = FrameType::Data as u8, ch, len, "frame in");
+        server.data_raw(id, ch, bytes.into(), account_meter);
+        return true;
+    }
+    let raw = match RawFrame::decode(&bytes) {
         Ok(raw) => raw,
         Err(_) => return fail(4400, "one whole frame per binary message"),
     };

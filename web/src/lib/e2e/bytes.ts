@@ -37,6 +37,14 @@ export function copy(data: Uint8Array): Bytes {
   return out;
 }
 
+/**
+ * Return `data` as an `ArrayBuffer`-backed view suitable for WebCrypto read-only
+ * inputs without copying, falling back to `copy(data)` only for `SharedArrayBuffer`.
+ */
+export function asArrayBufferView(data: Uint8Array): Bytes {
+  return data.buffer instanceof ArrayBuffer ? (data as Bytes) : copy(data);
+}
+
 export function equal(a: Uint8Array, b: Uint8Array): boolean {
   if (a.length !== b.length) return false;
   let diff = 0;
