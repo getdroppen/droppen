@@ -8,22 +8,10 @@
 import * as React from "react";
 import assert from "node:assert/strict";
 import test from "node:test";
-import { domTree, installLiveDom, propsOf, until } from "./live-dom.js";
+import { propsOf, until } from "./live-dom.js";
+import { bootLiveTest } from "./live-harness.js";
 
-const container = installLiveDom({ act: true });
-const { all, first } = domTree(container);
-
-const i18next = (await import("i18next")).default;
-const { initReactI18next } = await import("react-i18next");
-await i18next.use(initReactI18next).init({
-  lng: "en",
-  resources: {},
-  keySeparator: false,
-  nsSeparator: false,
-  interpolation: { escapeValue: false },
-});
-
-const { createRoot } = await import("react-dom/client");
+const { container, all, first, createRoot } = await bootLiveTest({ act: true });
 const { RecoveryWords } = await import("../src/features/cloud/recovery.js");
 
 const WORDS = ["abandon", "ability", "able", "about", "above", "absent", "absorb", "abstract", "absurd", "abuse", "access", "accident"];

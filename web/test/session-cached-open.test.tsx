@@ -19,68 +19,23 @@
 // so `tsx` compiles JSX here with the classic runtime.
 import * as React from "react";
 import assert from "node:assert/strict";
-import test, { after } from "node:test";
-import { installLiveDom, until } from "./live-dom.js";
+import test from "node:test";
+import { JsonFakeSocket as FakeSocket } from "./fake-socket.js";
+import { until } from "./live-dom.js";
+import { bootLiveTest } from "./live-harness.js";
 
-const container = installLiveDom({ act: true });
-(globalThis as Record<symbol, unknown>)[Symbol.for("undici.globalOrigin.1")] = new URL("http://device.test");
-Object.defineProperty(document, "visibilityState", { configurable: true, value: "visible" });
-document.hasFocus = () => true;
-(globalThis as Record<string, unknown>).ResizeObserver ??= class {
-  observe() {}
-  unobserve() {}
-  disconnect() {}
-};
-after(() => {
-  setTimeout(() => process.exit(), 50);
+const { container, createRoot, QueryClient, QueryClientProvider, router, MachineProvider, registry } = await bootLiveTest({
+  act: true,
+  visible: true,
+  resizeObserver: true,
 });
-
-const i18next = (await import("i18next")).default;
-const { initReactI18next } = await import("react-i18next");
-await i18next.use(initReactI18next).init({
-  lng: "en",
-  resources: {},
-  keySeparator: false,
-  nsSeparator: false,
-  interpolation: { escapeValue: false },
-});
-
-const { createRoot } = await import("react-dom/client");
-const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
-const router = await import("@tanstack/react-router");
 const { GlobalFeedProvider } = await import("../src/app/global-feed.js");
-const { MachineProvider } = await import("../src/lib/machines/context.js");
-const registry = await import("../src/lib/machines/registry.js");
 const { constantStore } = await import("../src/lib/machines/store.js");
 const { SessionDetail } = await import("../src/features/sessions/session-detail.js");
 const { createSessionFeedPool } = await import("../src/features/sessions/session-feed-pool.js");
 type Transport = import("../src/lib/transport/types.js").Transport;
 type AppShell = import("../src/lib/machines/runtime.js").AppShell;
 type MachineInfo = import("../src/lib/machines/runtime.js").MachineInfo;
-
-class FakeSocket {
-  readyState = 0;
-  binaryType = "blob";
-  sent: Record<string, unknown>[] = [];
-  onopen: ((event: unknown) => void) | null = null;
-  onmessage: ((event: { data: unknown }) => void) | null = null;
-  onclose: ((event: unknown) => void) | null = null;
-  constructor(readonly url: string) {}
-  send(data: string) {
-    this.sent.push(JSON.parse(data) as Record<string, unknown>);
-  }
-  close() {
-    this.readyState = 3;
-    this.onclose?.({});
-  }
-  open() {
-    this.readyState = 1;
-    this.onopen?.({});
-  }
-  frame(value: unknown) {
-    this.onmessage?.({ data: JSON.stringify(value) });
-  }
-}
 
 function makeItem(index: number, timestamp = "2026-11-08T08:00:00Z") {
   return {

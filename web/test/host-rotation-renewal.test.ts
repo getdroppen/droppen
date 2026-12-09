@@ -14,6 +14,7 @@
 // and 30 minutes and then asks, and waits for an offline host to come back;
 // The re-enroll warning stays only for hosts that cannot renew.
 import assert from "node:assert/strict";
+import { until } from "./stream-fixtures.js";
 import test from "node:test";
 import { ASSURANCE_AUTO, ASSURANCE_ON_DEVICE, type Attestation, type ChainState, encodeEntry, fromHex, hex, MANAGE_FRESHNESS_MS, MAX_PAUSE_ENTRY_LEN, signHubLogin, signRotateDispute } from "../src/lib/e2e/index.js";
 import { type AccountLocks, AccountError, CloudAccount, type CrossTab, hostsExposedBy, hostsToRotate, RenewalError, renewalHelps, renewalRefusal, splitPauseRemovals } from "../src/lib/hub/account.js";
@@ -92,14 +93,6 @@ const meOf = (rotates: Record<string, boolean>, chainSeq: number | null = null) 
   view: { chainSeq, machines: Object.entries(rotates).map(([id, r]) => ({ id, rotates: r })) } as unknown as AccountView,
   onChange: () => () => undefined,
 });
-
-async function until(what: () => boolean, ms = 4000): Promise<void> {
-  const deadline = Date.now() + ms;
-  while (!what()) {
-    if (Date.now() > deadline) throw new Error("timed out waiting");
-    await new Promise((resolve) => setTimeout(resolve, 2));
-  }
-}
 
 /**
  * The dispute statement of `host`'s renewal at `seq` (its latest when not given), as the hub hands it on (§3.8):

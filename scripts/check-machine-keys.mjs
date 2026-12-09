@@ -28,20 +28,12 @@
  * alias, a namespace or a dynamic import, or a query key builder its
  * first-definition heuristic misjudges (`buildsMq`).
  */
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { walkFiles } from "./lib.mjs";
 
-function files(dir) {
-  if (!existsSync(dir)) return [];
-  const out = [];
-  for (const name of readdirSync(dir)) {
-    const path = join(dir, name);
-    if (statSync(path).isDirectory()) out.push(...files(path));
-    else if (/\.(ts|tsx)$/.test(name) && !/\.d\.ts$/.test(name)) out.push(path);
-  }
-  return out;
-}
+const files = (dir) => walkFiles(dir, (name) => /\.(ts|tsx)$/.test(name) && !/\.d\.ts$/.test(name));
 
 /**
  * The text with comments blanked out, every offset and line kept. String and

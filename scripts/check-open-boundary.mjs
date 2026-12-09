@@ -515,7 +515,8 @@ export function metadataProblems(meta, root) {
   return problems;
 }
 
-function cargoMetadata(root) {
+/** Run `cargo metadata --format-version 1 --no-deps` against `root/Cargo.toml`. */
+export function cargoMetadata(root) {
   const cargo = process.env.CARGO || "cargo";
   const run = spawnSync(cargo, ["metadata", "--format-version", "1", "--no-deps", "--manifest-path", join(root, "Cargo.toml")], {
     encoding: "utf8",

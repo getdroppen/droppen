@@ -19,26 +19,10 @@ import { closeMachine, isOpen, openMachine, openMachines, openMachinesStore, run
 import { machineOfPath, machinePath, machinePrefix, machineTarget, plainHomeAddress, splitMachinePath } from "../src/lib/machines/routes.js";
 import type { MachineInfo } from "../src/lib/machines/runtime.js";
 import { constantStore } from "../src/lib/machines/store.js";
-import type { SocketLike, Transport } from "../src/lib/transport/index.js";
+import type { Transport } from "../src/lib/transport/index.js";
+import { FakeSocket } from "./fake-socket.js";
 
 const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
-
-class FakeSocket implements SocketLike {
-  readyState = 0;
-  binaryType = "blob";
-  onopen: ((event: unknown) => void) | null = null;
-  onmessage: ((event: { data: unknown }) => void) | null = null;
-  onclose: ((event: unknown) => void) | null = null;
-  constructor(
-    readonly url: string,
-    private readonly log: string[],
-  ) {}
-  send() {}
-  close() {
-    this.readyState = 3;
-    this.log.push(`closed ${this.url}`);
-  }
-}
 
 function recording(name: string, log: string[]): Transport {
   return {
@@ -46,7 +30,7 @@ function recording(name: string, log: string[]): Transport {
     socketUrl: async (path) => `${name}:${path}`,
     openSocket: (url) => {
       log.push(`${name} socket ${url}`);
-      return new FakeSocket(url, log);
+      return new FakeSocket(url, { onClose: (u) => void log.push(`closed ${u}`) });
     },
   };
 }

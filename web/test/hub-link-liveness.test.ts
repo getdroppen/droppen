@@ -13,20 +13,13 @@
 // beat the same way. Between tries, the link says when the next one is (the
 // bar's countdown).
 import assert from "node:assert/strict";
+import { until } from "./stream-fixtures.js";
 import test from "node:test";
 import { decodeFrame, encodeFrame, type Frame, generateDeviceKeys } from "../src/lib/e2e/index.js";
 import { HubLink, LINK_LOST } from "../src/lib/hub/link.js";
 import { RelayLink } from "../src/lib/hub/relay-link.js";
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
-
-async function until(what: () => boolean, label: string, timeoutMs = 5_000): Promise<void> {
-  const deadline = Date.now() + timeoutMs;
-  while (!what()) {
-    if (Date.now() > deadline) throw new Error(`timed out waiting for ${label}`);
-    await sleep(2);
-  }
-}
 
 /** A hub socket: signs the page in, answers pings while `answering`, and, half-open, says nothing at all. */
 class HubSocket {

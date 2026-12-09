@@ -8,7 +8,7 @@ import assert from "node:assert/strict";
 import test, { type TestContext } from "node:test";
 import { copyFeedState, copyFeedNow } from "../src/features/sessions/feed-from-copy.js";
 import { devicePersistFor } from "../src/features/sessions/feed-persist.js";
-import { createSessionFeedPool, HYDRATE_WAIT_MS, OPENING_ITEMS, type FeedPoolDeps, type FeedSocket } from "../src/features/sessions/session-feed-pool.js";
+import { createSessionFeedPool, HYDRATE_WAIT_MS, OPENING_ITEMS, type FeedPoolDeps } from "../src/features/sessions/session-feed-pool.js";
 import { setHubShell } from "../src/features/machines/shells.js";
 import type { HubShell } from "../src/features/cloud/hub-shell.js";
 import { HubCopySource } from "../src/lib/hub/copy-source.js";
@@ -16,35 +16,10 @@ import { FMT_FEED_V1, FMT_INDEX_V1, hex, indexStream, streamId } from "../src/li
 import { MachineMirror } from "../src/lib/hub/mirror.js";
 import { feedFold, type FeedCopy, StreamClient } from "../src/lib/hub/streams.js";
 import { LOCAL } from "../src/lib/machines/key.js";
+import { FakeSocket } from "./fake-socket.js";
 import { FakeKv, FakeStreamLink, flush, makeMachine, putCopy, StreamWriter, until } from "./stream-fixtures.js";
 
 type FeedState = import("../src/features/sessions/session-feed-pool.js").FeedState;
-
-class FakeSocket implements FeedSocket {
-  readyState = 0;
-  closed = false;
-  sent: string[] = [];
-  onopen: ((event: unknown) => void) | null = null;
-  onmessage: ((event: { data: unknown }) => void) | null = null;
-  onclose: ((event: unknown) => void) | null = null;
-  constructor(readonly url: string) {}
-  send(data: string) {
-    this.sent.push(data);
-  }
-  close() {
-    if (this.closed) return;
-    this.closed = true;
-    this.readyState = 3;
-    this.onclose?.({});
-  }
-  open() {
-    this.readyState = 1;
-    this.onopen?.({});
-  }
-  frame(value: unknown) {
-    this.onmessage?.({ data: JSON.stringify(value) });
-  }
-}
 
 function harness(extra: Partial<FeedPoolDeps> = {}) {
   const sockets: FakeSocket[] = [];

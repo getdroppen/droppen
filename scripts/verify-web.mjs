@@ -463,7 +463,7 @@ export function markerProblem(origin, accepted) {
 }
 
 /** The shell's inline scripts' CSP hashes, found as the hub finds them. */
-function inlineHashes(html) {
+export function inlineHashes(html) {
   const out = [];
   let rest = html.toString("utf8");
   for (;;) {
@@ -647,16 +647,16 @@ export function workerTable(text) {
  * shell, and (given the attested shell's bytes, `shellHtml`) its inline
  * scripts as the shell's own. `[]` when it agrees.
  */
-export function workerProblems(table, files, shellHtml) {
+export function workerProblems(table, files, shellHtml, { build = false } = {}) {
   const out = [];
   const assets = new Map(files.filter((f) => f.path.startsWith("assets/")).map((f) => [`/${f.path}`, f.sha256]));
   for (const [path, sha] of assets) {
     if (!Object.hasOwn(table.assets, path)) out.push(`sw.js does not list ${path}`);
-    else if (table.assets[path] !== sha) out.push(`sw.js lists ${path} as ${table.assets[path]}, the manifest has ${sha}`);
+    else if (table.assets[path] !== sha) out.push(`sw.js lists ${path} as ${table.assets[path]}, ${build ? "the file is" : "the manifest has"} ${sha}`);
   }
-  for (const path of Object.keys(table.assets)) if (!assets.has(path)) out.push(`sw.js lists ${path}, which the manifest does not`);
+  for (const path of Object.keys(table.assets)) if (!assets.has(path)) out.push(`sw.js lists ${path}, ${build ? "which is not in the build" : "which the manifest does not"}`);
   const shell = files.find((f) => f.path === "index.html")?.sha256 ?? null;
-  if (table.shell !== shell) out.push(`sw.js has the shell as ${table.shell || "(none)"}, the manifest's index.html is ${shell ?? "missing"}`);
+  if (table.shell !== shell) out.push(`sw.js has the shell as ${table.shell || "(none)"}, ${build ? "" : "the manifest's "}index.html is ${shell ?? "missing"}`);
   if (shellHtml !== undefined) {
     const want = inlineHashes(shellHtml);
     if (JSON.stringify(table.scripts) !== JSON.stringify(want)) out.push(`sw.js allows the shell's inline scripts ${table.scripts.join(" ") || "(none)"}, index.html has ${want.join(" ") || "none"}`);

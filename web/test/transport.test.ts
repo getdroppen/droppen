@@ -28,23 +28,12 @@ function stubGlobal(t: TestContext, name: string, value: unknown): void {
   });
 }
 
+import { FakeSocket } from "./fake-socket.js";
+
 /** Point the home machine at `next` for the length of one test. */
 function useTransport(t: TestContext, next: Transport): void {
   openMachine(homeMachine(), next);
   t.after(() => openMachine(homeMachine(), directTransport));
-}
-
-class FakeSocket implements SocketLike {
-  readyState = 0;
-  binaryType = "blob";
-  onopen: ((event: unknown) => void) | null = null;
-  onmessage: ((event: { data: unknown }) => void) | null = null;
-  onclose: ((event: unknown) => void) | null = null;
-  constructor(readonly url: string) {}
-  send() {}
-  close() {
-    this.readyState = 3;
-  }
 }
 
 test("the direct transport hands the request itself to the global fetch", async (t) => {

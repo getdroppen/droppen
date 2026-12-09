@@ -7,7 +7,7 @@ import type { components } from "@/api/schema";
 import type { PaneNode } from "@/app/pane-tree";
 import { createClock, SYNTHETIC_HOST, SYNTHETIC_PROJECTS, SYNTHETIC_USER, type Clock } from "./common";
 import { SYNTHETIC_CHART_PNG_PATH } from "./sessions-rich";
-import type { SyntheticFs } from "./settings";
+import { createSyntheticFs, createTerminals, createToolsReport, type SyntheticFs } from "./settings";
 
 type AccountList = components["schemas"]["AccountList"];
 type AccountLimitEventList = components["schemas"]["AccountLimitEventList"];
@@ -1023,20 +1023,13 @@ export function createInstantChatData(clock: Clock = createClock()): {
   };
 }
 
+function fsFile(path: string, content: string, mtime: string) {
+  return { path, binary: false, content, sizeBytes: content.length, mtime, truncated: false };
+}
+
 export function createRichSyntheticFs(clock: Clock = createClock()): SyntheticFs {
+  const base = createSyntheticFs(clock);
   const mtime = clock.hoursAgo(2);
-  const readme = [
-    "# shop-api",
-    "",
-    "Synthetic example service used by the standalone frontend preview.",
-    "",
-    "## Commands",
-    "",
-    "```bash",
-    "pnpm test",
-    "pnpm build",
-    "```",
-  ].join("\n");
   const retryTs = [
     "export interface RetryPolicy {",
     "  maxAttempts: number;",
@@ -1057,29 +1050,15 @@ export function createRichSyntheticFs(clock: Clock = createClock()): SyntheticFs
   );
   const webReadme = "# web-app\n\nSynthetic frontend workspace fixture.\n";
   const docsReadme = "# docs-site\n\nSynthetic documentation site fixture.\n";
+  const shopDir = base.dirs[SYNTHETIC_PROJECTS.shopApi]!;
 
   return {
     dirs: {
-      [SYNTHETIC_HOST.homeDir]: {
-        path: SYNTHETIC_HOST.homeDir,
-        parent: "/Users",
-        entries: [{ name: "code", kind: "dir", sizeBytes: null, mtime }],
-      },
-      [`${SYNTHETIC_HOST.homeDir}/code`]: {
-        path: `${SYNTHETIC_HOST.homeDir}/code`,
-        parent: SYNTHETIC_HOST.homeDir,
-        entries: [
-          { name: "shop-api", kind: "dir", sizeBytes: null, mtime },
-          { name: "web-app", kind: "dir", sizeBytes: null, mtime },
-          { name: "docs-site", kind: "dir", sizeBytes: null, mtime },
-        ],
-      },
+      ...base.dirs,
       [SYNTHETIC_PROJECTS.shopApi]: {
-        path: SYNTHETIC_PROJECTS.shopApi,
-        parent: `${SYNTHETIC_HOST.homeDir}/code`,
+        ...shopDir,
         entries: [
-          { name: "src", kind: "dir", sizeBytes: null, mtime },
-          { name: "README.md", kind: "file", sizeBytes: readme.length, mtime },
+          ...shopDir.entries,
           { name: "package.json", kind: "file", sizeBytes: pkgJson.length, mtime },
           { name: "preview-chart.png", kind: "file", sizeBytes: 155, mtime },
         ],
@@ -1101,46 +1080,11 @@ export function createRichSyntheticFs(clock: Clock = createClock()): SyntheticFs
       },
     },
     files: {
-      [`${SYNTHETIC_PROJECTS.shopApi}/README.md`]: {
-        path: `${SYNTHETIC_PROJECTS.shopApi}/README.md`,
-        binary: false,
-        content: readme,
-        sizeBytes: readme.length,
-        mtime,
-        truncated: false,
-      },
-      [`${SYNTHETIC_PROJECTS.shopApi}/package.json`]: {
-        path: `${SYNTHETIC_PROJECTS.shopApi}/package.json`,
-        binary: false,
-        content: pkgJson,
-        sizeBytes: pkgJson.length,
-        mtime,
-        truncated: false,
-      },
-      [`${SYNTHETIC_PROJECTS.shopApi}/src/retry.ts`]: {
-        path: `${SYNTHETIC_PROJECTS.shopApi}/src/retry.ts`,
-        binary: false,
-        content: retryTs,
-        sizeBytes: retryTs.length,
-        mtime,
-        truncated: false,
-      },
-      [`${SYNTHETIC_PROJECTS.webApp}/README.md`]: {
-        path: `${SYNTHETIC_PROJECTS.webApp}/README.md`,
-        binary: false,
-        content: webReadme,
-        sizeBytes: webReadme.length,
-        mtime,
-        truncated: false,
-      },
-      [`${SYNTHETIC_PROJECTS.docsSite}/README.md`]: {
-        path: `${SYNTHETIC_PROJECTS.docsSite}/README.md`,
-        binary: false,
-        content: docsReadme,
-        sizeBytes: docsReadme.length,
-        mtime,
-        truncated: false,
-      },
+      ...base.files,
+      [`${SYNTHETIC_PROJECTS.shopApi}/package.json`]: fsFile(`${SYNTHETIC_PROJECTS.shopApi}/package.json`, pkgJson, mtime),
+      [`${SYNTHETIC_PROJECTS.shopApi}/src/retry.ts`]: fsFile(`${SYNTHETIC_PROJECTS.shopApi}/src/retry.ts`, retryTs, mtime),
+      [`${SYNTHETIC_PROJECTS.webApp}/README.md`]: fsFile(`${SYNTHETIC_PROJECTS.webApp}/README.md`, webReadme, mtime),
+      [`${SYNTHETIC_PROJECTS.docsSite}/README.md`]: fsFile(`${SYNTHETIC_PROJECTS.docsSite}/README.md`, docsReadme, mtime),
     },
   };
 }
@@ -1204,12 +1148,7 @@ export function createSplitWorkspaceData(clock: Clock = createClock()): {
     },
     terminals: {
       terminals: [
-        {
-          id: "term-shop-api",
-          title: "shop-api · shell",
-          cwd: SYNTHETIC_PROJECTS.shopApi,
-          createdAt: clock.hoursAgo(2),
-        },
+        { ...createTerminals(clock).terminals[0]!, createdAt: clock.hoursAgo(2) },
         {
           id: "term-test-watch",
           title: "web-app · test watch",
@@ -1297,47 +1236,22 @@ export function createUsageStatsForDays(clock: Clock = createClock(), days = 30)
 }
 
 export function createOutdatedToolsReport(): ToolsReport {
+  const base = createToolsReport();
+  const [claude, codex] = base.tools;
   return {
+    ...base,
     canInstall: true,
-    helpers: { brew: true, git: "missing", node: SYNTHETIC_HOST.nodeVersion },
-    os: { arch: "arm64", macos: "15.4", platform: SYNTHETIC_HOST.platform },
-    pathRead: "ok",
+    helpers: { ...base.helpers, git: "missing" },
     tools: [
+      { ...claude!, version: "1.8.0", supported: false, ready: false, shellKey: true },
       {
-        id: "claude",
-        found: { method: "native", path: "/usr/local/bin/claude", via: "path" },
-        version: "1.8.0",
-        minVersion: "2.0.0",
-        supported: false,
-        ready: false,
-        shellKey: true,
-        login: {
-          state: "signed-in",
-          method: "claude.ai",
-          plan: "Pro",
-          email: SYNTHETIC_USER.primaryEmail,
-          usable: true,
-        },
-        droppenAccounts: { total: 2, defaultLabel: "Work Pro" },
-        task: null,
-      },
-      {
-        id: "codex",
+        ...codex!,
         found: null,
         version: null,
-        minVersion: "0.30.0",
         supported: false,
         ready: false,
-        shellKey: false,
-        login: {
-          state: "signed-out",
-          method: null,
-          plan: null,
-          email: null,
-          usable: null,
-        },
+        login: { state: "signed-out", method: null, plan: null, email: null, usable: null },
         droppenAccounts: { total: 0, defaultLabel: null },
-        task: null,
       },
     ],
   };

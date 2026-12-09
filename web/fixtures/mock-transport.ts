@@ -24,6 +24,7 @@ import { createStore, shallowEqual } from "@/lib/machines/store";
 import { machineOffline, offlineState, restingRow } from "@/lib/transport/offline";
 import type { CloudMode, SwitchingTransport } from "@/lib/transport/switching";
 import type { SocketLike, Transport } from "@/lib/transport/types";
+import { createDiagnosticLog } from "./diagnostics";
 import {
   type Clock,
   createClock,
@@ -854,33 +855,10 @@ export function createMockServer(
   const reconnectHoldMs = options.reconnectHoldMs ?? DEFAULT_RECONNECT_HOLD_MS;
   let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   let reconnectHoldActive = state.connectionMode === "reconnecting";
-  const diagnosticItems: MockDiagnostic[] = [];
-  const diagnosticListeners = new Set<(items: readonly MockDiagnostic[]) => void>();
-  let nextDiagnosticId = 1;
+  const diag = createDiagnosticLog(1);
+  const recordDiagnostic = diag.record;
   let seq = 1;
   let disposed = false;
-
-  const MAX_DIAGNOSTICS = 12;
-
-  const emitDiagnostics = () => {
-    const snapshot = [...diagnosticItems];
-    for (const fn of [...diagnosticListeners]) fn(snapshot);
-  };
-
-  const recordDiagnostic = (kind: MockDiagnosticKind, detail: string, message: string) => {
-    console.error(`[droppen-preview][diagnostic:${kind}] ${message}`);
-    diagnosticItems.push({
-      id: nextDiagnosticId++,
-      kind,
-      detail,
-      message,
-      at: new Date().toISOString(),
-    });
-    if (diagnosticItems.length > MAX_DIAGNOSTICS) {
-      diagnosticItems.splice(0, diagnosticItems.length - MAX_DIAGNOSTICS);
-    }
-    emitDiagnostics();
-  };
 
   const router = createTypedRouter<paths>({
     onNotFound: ({ method, pathname }) => {
@@ -1306,15 +1284,7 @@ export function createMockServer(
       response: body.response ?? null,
     };
     record.questions = record.questions.map((entry) => (entry.requestId === params.requestId ? updated : entry));
-    const stillAsking = record.questions.some((entry) => entry.state === "pending");
-    record.summary = {
-      ...record.summary,
-      asking: stillAsking,
-      status: stillAsking ? "waiting" : "idle",
-      attentionAt: stillAsking ? record.summary.attentionAt : null,
-      resident: createResident({ ...record.summary.resident, asking: stillAsking }),
-      updatedAt: nowIso,
-    };
+    recomputeAsking(record, nowIso);
     pushSessionState(params.source, params.id);
     pushSessionsDelta([record.summary]);
     return { delivered: "turn" as const, question: updated };
@@ -1333,21 +1303,13 @@ export function createMockServer(
       answeredBy: state.authStatus.user ?? "alex",
     };
     record.questions = record.questions.map((entry) => (entry.requestId === params.requestId ? updated : entry));
-    const stillAsking = record.questions.some((entry) => entry.state === "pending");
-    record.summary = {
-      ...record.summary,
-      asking: stillAsking,
-      status: stillAsking ? "waiting" : "idle",
-      attentionAt: stillAsking ? record.summary.attentionAt : null,
-      resident: createResident({ ...record.summary.resident, asking: stillAsking }),
-      updatedAt: nowIso,
-    };
+    recomputeAsking(record, nowIso);
     pushSessionState(params.source, params.id);
     pushSessionsDelta([record.summary]);
     return { delivered: "none" as const, question: updated };
   });
 
-  const recomputeAsking = (record: SessionRecord, nowIso: string) => {
+  function recomputeAsking(record: SessionRecord, nowIso: string) {
     const stillAsking =
       record.questions.some((entry) => entry.state === "pending") ||
       record.permissions.some((entry) => entry.state === "pending");
@@ -2967,17 +2929,9 @@ export function createMockServer(
     setErrorInterceptor: (fn) => {
       customInterceptor = fn;
     },
-    diagnostics: () => [...diagnosticItems],
-    onDiagnostics: (listener) => {
-      diagnosticListeners.add(listener);
-      return () => {
-        diagnosticListeners.delete(listener);
-      };
-    },
-    clearDiagnostics: () => {
-      diagnosticItems.length = 0;
-      emitDiagnostics();
-    },
+    diagnostics: diag.list,
+    onDiagnostics: diag.subscribe,
+    clearDiagnostics: diag.clear,
     dispose,
   };
 }

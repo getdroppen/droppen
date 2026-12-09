@@ -27,6 +27,9 @@ import { createHash } from "node:crypto";
 import { existsSync, readFileSync, readdirSync, realpathSync, writeFileSync } from "node:fs";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
+import { inlineHashes as inlineScriptSources, workerProblems as checkWorkerTable, workerTable } from "./verify-web.mjs";
+
+export { inlineScriptSources, workerTable };
 
 export const FORMAT = "droppen-web-manifest/1";
 const repo = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -58,46 +61,6 @@ export function digestOf(files) {
 }
 
 /**
- * The service worker's integrity table: `{assets: {"/assets/…": sha256},
- * shell, scripts}` as the build wrote it into `sw.js` — `scripts`, the CSP
- * sources of the shell's inline scripts it serves the offline shell's policy
- * with — or `null` when the text has none.
- */
-export function workerTable(text) {
-  const assets = /^const INTEGRITY = (\{.*\});$/m.exec(text);
-  const shell = /^const SHELL_SHA256 = "([0-9a-f]*)";$/m.exec(text);
-  const scripts = /^const SHELL_SCRIPTS = (\[.*\]);$/m.exec(text);
-  if (!assets || !shell || !scripts) return null;
-  let table, sources;
-  try {
-    table = JSON.parse(assets[1]);
-    sources = JSON.parse(scripts[1]);
-  } catch {
-    return null;
-  }
-  if (!table || typeof table !== "object" || Array.isArray(table) || Object.values(table).some((v) => typeof v !== "string")) return null;
-  if (!Array.isArray(sources) || sources.some((v) => typeof v !== "string")) return null;
-  return { assets: table, shell: shell[1], scripts: sources };
-}
-
-/** The CSP sources of `html`'s inline scripts, found as a hub finds them (web/build/service-worker.ts). */
-export function inlineScriptSources(html) {
-  const out = [];
-  let rest = html.toString("utf8");
-  for (;;) {
-    const start = rest.indexOf("<script");
-    if (start < 0) break;
-    const openEnd = rest.indexOf(">", start);
-    if (openEnd < 0) break;
-    const close = rest.indexOf("</script>", openEnd + 1);
-    if (close < 0) break;
-    if (!rest.slice(start, openEnd).includes("src=")) out.push(`'sha256-${createHash("sha256").update(rest.slice(openEnd + 1, close)).digest("base64")}'`);
-    rest = rest.slice(close + "</script>".length);
-  }
-  return out;
-}
-
-/**
  * What the service worker's table (`text`, the build's `sw.js`) gets wrong
  * about `files`: every file under `assets/` must be listed with its sha256,
  * nothing else, the shell must be `index.html`'s, and (given the shell's
@@ -107,20 +70,7 @@ export function inlineScriptSources(html) {
 export function workerProblems(files, text, shellHtml) {
   const table = workerTable(text);
   if (!table) return ["sw.js has no integrity table (`const INTEGRITY = {…};`, `const SHELL_SHA256 = \"…\";` and `const SHELL_SCRIPTS = […];`, written by the build)"];
-  const out = [];
-  const assets = new Map(files.filter((f) => f.path.startsWith("assets/")).map((f) => [`/${f.path}`, f.sha256]));
-  for (const [path, sha] of assets) {
-    if (!Object.hasOwn(table.assets, path)) out.push(`sw.js does not list ${path}`);
-    else if (table.assets[path] !== sha) out.push(`sw.js lists ${path} as ${table.assets[path]}, the file is ${sha}`);
-  }
-  for (const path of Object.keys(table.assets)) if (!assets.has(path)) out.push(`sw.js lists ${path}, which is not in the build`);
-  const shell = files.find((f) => f.path === "index.html")?.sha256 ?? null;
-  if (table.shell !== shell) out.push(`sw.js has the shell as ${table.shell || "(none)"}, index.html is ${shell ?? "missing"}`);
-  if (shellHtml !== undefined) {
-    const want = inlineScriptSources(shellHtml);
-    if (JSON.stringify(table.scripts) !== JSON.stringify(want)) out.push(`sw.js allows the shell's inline scripts ${table.scripts.join(" ") || "(none)"}, index.html has ${want.join(" ") || "none"}`);
-  }
-  return out;
+  return checkWorkerTable(table, files, shellHtml, { build: true });
 }
 
 /** {@link workerProblems} of the build in `dist` (none without a `sw.js`). */

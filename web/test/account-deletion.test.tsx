@@ -16,6 +16,7 @@
 // read in the reader's language.
 import * as React from "react";
 import assert from "node:assert/strict";
+import { until } from "./stream-fixtures.js";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import { I18nextProvider } from "react-i18next";
@@ -330,14 +331,6 @@ class FakeLink {
   }
   control(m: Record<string, unknown>) {
     for (const fn of this.controlFns) fn(m);
-  }
-}
-
-async function until(done: () => boolean, ms = 5000): Promise<void> {
-  const end = Date.now() + ms;
-  while (!done()) {
-    if (Date.now() > end) throw new Error("timed out waiting");
-    await new Promise((resolve) => setTimeout(resolve, 5));
   }
 }
 

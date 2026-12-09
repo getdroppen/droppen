@@ -3,6 +3,7 @@
 // of the browser; the `BroadcastChannel` the pages tell one another on; and
 // the `localStorage` fallback where IndexedDB is not to be had.
 import assert from "node:assert/strict";
+import { until } from "./stream-fixtures.js";
 import test from "node:test";
 import { indexedDbSeenStore, localStorageSeenStore, pageSeenStore, SEEN_IN_IDB, type SeenStore, SeenStoreError } from "../src/lib/hub/seen-store.js";
 import { MemoryStorage } from "./storage.js";
@@ -141,11 +142,6 @@ const pageOn = (factory: IDBFactory, channel: string | null = null): SeenStore =
 
 /** Keep the higher number: what a page that verified `to` writes. */
 const raiseTo = (to: number) => (stored: unknown) => (typeof stored === "number" && stored >= to ? undefined : to);
-
-async function until(done: () => boolean, what: string): Promise<void> {
-  for (let i = 0; i < 200 && !done(); i++) await new Promise((r) => setTimeout(r, 5));
-  assert.ok(done(), what);
-}
 
 test("IndexedDB: pages updating the record at once never leave it lower — each reads, compares and writes in one transaction", async () => {
   const { factory, state } = fakeIndexedDb();

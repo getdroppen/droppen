@@ -57,11 +57,10 @@
  *
  *   node scripts/check-layers.mjs [--json]     (pnpm check:layers)
  */
-import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { codeOnly } from "./check-open-boundary.mjs";
+import { cargoMetadata, codeOnly } from "./check-open-boundary.mjs";
 
 // ------------------------------------------------------------ reading a crate's code
 
@@ -488,25 +487,12 @@ export function checkCrates(meta, config, code = new Map()) {
   return { problems, stats };
 }
 
-function cargoMetadata(root) {
-  const cargo = process.env.CARGO || "cargo";
-  const run = spawnSync(cargo, ["metadata", "--format-version", "1", "--no-deps", "--manifest-path", join(root, "Cargo.toml")], {
-    encoding: "utf8",
-    maxBuffer: 256 * 1024 * 1024,
-  });
-  if (run.error) throw new Error(`cannot run ${cargo}: ${run.error.message}`);
-  if (run.status !== 0) throw new Error(run.stderr.trim() || `${cargo} metadata exited ${run.status}`);
-  return JSON.parse(run.stdout);
-}
-
 if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
   const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
   const config = JSON.parse(readFileSync(join(root, "layers.json"), "utf8"));
-  let meta;
-  try {
-    meta = cargoMetadata(root);
-  } catch (error) {
-    console.error(`layers: cargo metadata cannot read Cargo.toml:\n  ${error.message.split("\n").join("\n  ")}`);
+  const { meta, error } = cargoMetadata(root);
+  if (error) {
+    console.error(`layers: cargo metadata cannot read Cargo.toml:\n  ${error.split("\n").join("\n  ")}`);
     process.exit(1);
   }
   const { problems, stats } = checkCrates(meta, config, crateCode(meta));

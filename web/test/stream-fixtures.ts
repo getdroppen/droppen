@@ -42,11 +42,17 @@ import type { StreamLink } from "../src/lib/hub/streams.js";
 export const flush = (ms = 0) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /** Wait until `done()` holds (polling), or fail after `ms` — a guard against hanging, not a claim about how fast (WebCrypto takes as long as a loaded machine makes it). */
-export async function until(done: () => boolean, ms = 10_000): Promise<void> {
-  const end = Date.now() + ms;
-  while (!done()) {
-    if (Date.now() > end) throw new Error("timed out waiting");
-    await flush(1);
+export async function until(
+  done: () => boolean | Promise<boolean>,
+  labelOrMs: string | number = 10_000,
+  ms = 10_000,
+): Promise<void> {
+  const timeoutMs = typeof labelOrMs === "number" ? labelOrMs : ms;
+  const label = typeof labelOrMs === "string" ? labelOrMs : null;
+  const end = Date.now() + timeoutMs;
+  while (!(await done())) {
+    if (Date.now() > end) throw new Error(label ? `timed out: ${label}` : "timed out waiting");
+    await flush(2);
   }
 }
 

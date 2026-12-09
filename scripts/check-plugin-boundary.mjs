@@ -19,25 +19,17 @@
  * `scripts/check-sdk-crate-deps.sh`. In the page, a plugin's bare imports
  * resolve only through the shell's import map (`web/build/plugin-shared.ts`).
  */
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { walkFiles } from "./lib.mjs";
 
 // `import … from`, `export … from`, `import("…")`, `import "…"` and
 // `require("…")` (with `require.resolve`), in that order of capture groups.
 const IMPORT =
   /(?:^|[\s;])(?:import|export)\s[^'"`]*?from\s*["']([^"']+)["']|(?:^|[\s;(=,!])import\s*\(\s*["']([^"']+)["']\s*\)|(?:^|[\s;])import\s*["']([^"']+)["']|(?:^|[^\w$.])require(?:\.resolve)?\s*\(\s*["']([^"']+)["']\s*\)/gm;
 
-function files(dir) {
-  if (!existsSync(dir)) return [];
-  const out = [];
-  for (const name of readdirSync(dir)) {
-    const path = join(dir, name);
-    if (statSync(path).isDirectory()) out.push(...files(path));
-    else if (/\.(ts|tsx|mts|js|mjs)$/.test(name)) out.push(path);
-  }
-  return out;
-}
+const files = (dir) => walkFiles(dir, (name) => /\.(ts|tsx|mts|js|mjs)$/.test(name));
 
 function imports(file) {
   const text = readFileSync(file, "utf8")

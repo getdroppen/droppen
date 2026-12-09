@@ -23,6 +23,7 @@
 // one that died idle backs off as ever; closing the channel closes
 // everything.
 import assert from "node:assert/strict";
+import { until } from "./stream-fixtures.js";
 import test, { type TestContext } from "node:test";
 import {
   bridgeMessage,
@@ -77,13 +78,7 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 const binding = { account: "a-1", device: "d-1", machine: "m-1" };
 
 /** Wait for `what`; `timeoutMs` only keeps a broken test from hanging (it is no claim about how fast). */
-async function until(what: () => boolean, label: string, timeoutMs = 10_000): Promise<void> {
-  const deadline = Date.now() + timeoutMs;
-  while (!what()) {
-    if (Date.now() > deadline) throw new Error(`timed out waiting for ${label}`);
-    await sleep(2);
-  }
-}
+/** Wait for `what` to hold. */
 
 const randomFp = () => crypto.getRandomValues(new Uint8Array(32)) as Bytes;
 const sdpFor = (fp: Uint8Array) =>

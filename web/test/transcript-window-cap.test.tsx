@@ -7,6 +7,7 @@ import * as React from "react";
 import assert from "node:assert/strict";
 import test, { after, type TestContext } from "node:test";
 import { installJsdom } from "./jsdom.js";
+import { FakeSocket } from "./fake-socket.js";
 import { transcriptItem } from "./session-fixtures.js";
 
 const { window: domWindow, container } = installJsdom();
@@ -76,29 +77,6 @@ type SessionSearch = import("../src/features/sessions/session-search-view.js").S
 
 function makeItems(count: number): TranscriptItem[] {
   return Array.from({ length: count }, (_, i) => transcriptItem({ text: `msg-${i}` }));
-}
-
-class FakeSocket implements FeedSocket {
-  readyState = 0;
-  readonly sent: string[] = [];
-  onopen: ((event: unknown) => void) | null = null;
-  onmessage: ((event: { data: unknown }) => void) | null = null;
-  onclose: ((event: unknown) => void) | null = null;
-  send(data: string): void {
-    this.sent.push(data);
-  }
-  close(): void {
-    if (this.readyState === 3) return;
-    this.readyState = 3;
-    this.onclose?.({});
-  }
-  open(): void {
-    this.readyState = 1;
-    this.onopen?.({});
-  }
-  frame(data: Record<string, unknown>): void {
-    this.onmessage?.({ data: JSON.stringify(data) });
-  }
 }
 
 function makeServer(total: number, options?: { legacyIgnoreFrom?: boolean }) {

@@ -22,39 +22,8 @@ import { GatewayShell, startGatewayShell } from "../src/features/gateway/gateway
 import { gatewayShell, stopGatewayShell } from "../src/features/machines/shells.js";
 import { showsOtherDevices } from "../src/features/gateway/gateway-boot.js";
 import { canStartOn, deviceNote } from "../src/features/machines/device-picker.js";
-import type { SocketLike } from "../src/lib/transport/types.js";
+import { JsonFakeSocket as FakeSocket } from "./fake-socket.js";
 import { flush, until } from "./stream-fixtures.js";
-
-/** A socket the test plays the install's side of. */
-class FakeSocket implements SocketLike {
-  readyState = 0;
-  binaryType = "blob";
-  onopen: ((event: unknown) => void) | null = null;
-  onmessage: ((event: { data: unknown }) => void) | null = null;
-  onclose: ((event: unknown) => void) | null = null;
-  sent: Record<string, unknown>[] = [];
-  constructor(readonly url: string) {}
-  send(data: string): void {
-    this.sent.push(JSON.parse(data) as Record<string, unknown>);
-  }
-  close(): void {
-    this.readyState = 3;
-  }
-  open(): void {
-    this.readyState = 1;
-    this.onopen?.({});
-  }
-  push(frame: unknown): void {
-    this.onmessage?.({ data: JSON.stringify(frame) });
-  }
-  drop(): void {
-    this.readyState = 3;
-    this.onclose?.({});
-  }
-  subs(): Record<string, unknown>[] {
-    return this.sent.filter((m) => m.t === "sub");
-  }
-}
 
 function harness(opts: { onTrouble?: () => void; fail?: boolean } = {}) {
   const sockets: FakeSocket[] = [];
@@ -64,7 +33,7 @@ function harness(opts: { onTrouble?: () => void; fail?: boolean } = {}) {
       return "ws://127.0.0.1:1/api/agg/ws?ticket=t";
     },
     openSocket: (url) => {
-      const socket = new FakeSocket(url);
+      const socket = new FakeSocket(url, { silentClose: true });
       sockets.push(socket);
       return socket;
     },
@@ -347,7 +316,7 @@ test("GatewayLink ignores concurrent start() during socketUrl and drops silent s
   const link = new GatewayLink({
     socketUrl: () => new Promise<string>((resolve) => void resolvers.push(resolve)),
     openSocket: (url) => {
-      const socket = new FakeSocket(url);
+      const socket = new FakeSocket(url, { silentClose: true });
       sockets.push(socket);
       return socket;
     },
