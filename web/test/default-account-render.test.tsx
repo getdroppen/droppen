@@ -543,13 +543,13 @@ test("settings: unified row interactions — leading type column, rotation switc
   propsOf(clearRestBtn as never).onClick!();
   await until("rest clear", () => sent.some((s) => s.method === "DELETE" && s.path === `/api/accounts/${WORK}/rest`));
 
-  // RowMenu contains set-default, move-up, move-down, and delete account; choosing delete opens inline confirmation.
+  // RowMenu contains set-default, advanced settings (Claude), move-up, move-down, and delete account; choosing delete opens inline confirmation.
   const menuTrigger = workRow()!.querySelector(`[data-testid="actions-account-${WORK}"]`);
   assert.ok(menuTrigger, "row renders ⋯ menu trigger");
   const menuItems = (componentProps(menuTrigger as never, "RowMenu").items as Array<{ id: string; onSelect: () => void }>);
   assert.deepEqual(
     menuItems.map((i) => i.id),
-    [`set-default-${WORK}`, `move-up-${WORK}`, `move-down-${WORK}`, `remove-${WORK}`],
+    [`set-default-${WORK}`, `advanced-${WORK}`, `move-up-${WORK}`, `move-down-${WORK}`, `remove-${WORK}`],
   );
   menuItems.find((i) => i.id === `remove-${WORK}`)!.onSelect();
   await until("confirm prompt", () => /remove this account\?/.test(workRow()!.textContent));

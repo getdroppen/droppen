@@ -256,7 +256,7 @@ function AccountAdvancedBody({ account, onClose }: { account: Account; onClose: 
             placeholder={locked ? t("env block") : t("CLI default")}
             onChange={(e) => editor.onDraftChange(e.target.value)}
             onKeyDown={onKeyDown}
-            className="flex-1 font-mono text-xs"
+            className="flex-1 font-mono"
           />
           {locked && saved !== null && (
             <Button

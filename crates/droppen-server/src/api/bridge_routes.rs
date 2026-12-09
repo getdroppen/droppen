@@ -45,6 +45,7 @@ fn registered_in_source() -> std::collections::BTreeSet<(String, String)> {
         root.join("crates/droppen-notify/src"),
         root.join("crates/droppen-provider/src"),
         root.join("crates/droppen-provider-acp/src"),
+        root.join("crates/droppen-provider-agy/src"),
         root.join("crates/droppen-provider-claude-code/src"),
         root.join("crates/droppen-drive/src"),
     ];
