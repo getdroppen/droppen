@@ -123,8 +123,6 @@ const DEVICE_KEYS = "device-keys/v1";
  * while non-extractable AES-GCM keys and plain bytes come back intact.
  */
 const DEVICE_KEYS_V2 = "device-keys/v2";
-/** The device-key records, newest first: their names are all `device-here` reads. */
-export const DEVICE_KEY_RECORDS = [DEVICE_KEYS_V2, DEVICE_KEYS] as const;
 /**
  * The non-extractable AES-GCM key {@link DEVICE_KEYS_V2} is sealed under —
  * unless the record names another (`wrapName`): keys made over keys that

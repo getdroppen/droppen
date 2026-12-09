@@ -58,6 +58,7 @@ import { LimitEventsPanel } from "@/features/settings/limit-events-panel";
 import { useSortableList } from "@/features/settings/use-sortable-list";
 import { cn } from "@/lib/cn";
 import { useApi, useMachine } from "@/lib/machines/context";
+import { useMachineSettings } from "@/lib/machines/queries";
 import { mq } from "@/lib/machines/query";
 import { PROVIDER_NAME } from "@/lib/provider-name";
 
@@ -770,11 +771,7 @@ export function AccountsSection({
   const { t } = useTranslation();
   const queryClient = useQueryClient();
   const { data, isPending, isFetching, isError, error } = useAccounts();
-  const { data: settings } = useQuery({
-    queryKey: mq(machine, "settings"),
-    queryFn: async () => (await api.GET("/api/settings")).data,
-    staleTime: 5 * 60_000,
-  });
+  const { data: settings } = useMachineSettings();
   // Shares the composer's cache; it is the only place that knows whether an
   // account's /usage login actually works.
   const { data: quota } = useQuota();

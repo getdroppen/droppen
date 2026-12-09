@@ -12,13 +12,11 @@
  * (`canInstall`); elsewhere the cards show the command to copy.
  */
 
-import { useQuery } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useFeedSettings } from "@/app/global-feed";
-import { quotaKey, type Quota } from "@/features/accounts/use-accounts";
+import { useQuota, type Quota } from "@/features/accounts/use-accounts";
 import { desktopSystemOf } from "@/lib/desktop-app";
-import { useApi, useMachine } from "@/lib/machines/context";
 import { SetupActionError, useSetupActions, useSetupCommands, useSetupTools } from "./api";
 import { FootNote } from "./frame";
 import type { StepProps } from "./screens";
@@ -151,20 +149,13 @@ function useF6(active: boolean) {
  * toast when one lands, and the actions.
  */
 export function ToolsStep({ tools, online, toolsUi = IDLE_TOOLS_UI, onToolsUi }: StepProps & ToolsStepUi) {
-  const api = useApi();
-  const machine = useMachine();
   const actions = useSetupActions();
   // The report as the guide has it; polled here while a task runs.
   useSetupTools(true, toolsPoll(tools));
   const commands = useSetupCommands(tools != null).data?.commands ?? [];
   const anyReady = tools?.tools.some((tool) => tool.ready) ?? false;
   // The reading every composer shows: asked only once a card has bars to draw; never a probe of its own.
-  const quota = useQuery({
-    queryKey: quotaKey(machine),
-    queryFn: async () => (await api.GET("/api/stats/quota")).data ?? null,
-    enabled: anyReady,
-    staleTime: 60_000,
-  }).data;
+  const quota = useQuota({ enabled: anyReady }).data ?? null;
   const homeDir = useFeedSettings()?.homeDir ?? "";
   const visible = useVisible();
   const [localUi, setLocalUi] = useState<ToolsUi>(toolsUi);

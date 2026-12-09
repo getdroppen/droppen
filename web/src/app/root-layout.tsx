@@ -1,5 +1,5 @@
 import { Menu } from "@base-ui/react/menu";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Link, Outlet, useNavigate, useRouterState } from "@tanstack/react-router";
 import {
   ChartBarIcon,
@@ -59,6 +59,7 @@ import { PluginNav } from "@/plugins/plugin-nav";
 import { NewSessionHotkey, useNewSessionShortcut, useOpenNewSession } from "@/features/sessions/new-session-open";
 import { MachineProvider, useApi, useHomeMachine, useInfoOf, useMachine, useMachineInfo } from "@/lib/machines/context";
 import type { MachineKey } from "@/lib/machines/key";
+import { useApps, usePrefs } from "@/lib/machines/queries";
 import { mq } from "@/lib/machines/query";
 
 /** The shell's own sections. Plugins' entries follow them, then Settings. */
@@ -110,10 +111,7 @@ function AppsRail() {
   const queryClient = useQueryClient();
   const pathname = useRouterState({ select: (s) => s.location.pathname });
 
-  const { data: apps } = useQuery({
-    queryKey: mq(machine, "apps"),
-    queryFn: async () => (await api.GET("/api/apps")).data?.apps ?? [],
-  });
+  const { data: apps } = useApps();
 
   const close = useMutation({
     mutationFn: async (id: string) => {
@@ -273,11 +271,7 @@ function PrefsSync() {
   const api = useApi();
   const machine = useMachine();
   const prevServerLang = useRef<string | null>(null);
-  const { data: prefs } = useQuery({
-    queryKey: mq(machine, "prefs"),
-    queryFn: async () => (await api.GET("/api/prefs")).data,
-    staleTime: 5 * 60_000,
-  });
+  const { data: prefs } = usePrefs();
   useEffect(() => {
     if (!prefs) return;
     applyFontSize(prefs.fontSize);

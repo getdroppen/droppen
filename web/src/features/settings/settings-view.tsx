@@ -48,6 +48,7 @@ import { Sheet } from "@/components/sheet";
 import { PluginsSection } from "@/plugins/plugins-section";
 import { DevicePicker } from "@/features/machines/device-picker";
 import { useApi, useHomeMachine, useMachine, useOpenMachines } from "@/lib/machines/context";
+import { usePrefs as usePrefsQuery } from "@/lib/machines/queries";
 import { mq } from "@/lib/machines/query";
 
 type Prefs = components["schemas"]["Prefs"];
@@ -76,10 +77,7 @@ function usePrefs() {
   const api = useApi();
   const machine = useMachine();
   const queryClient = useQueryClient();
-  const { data: prefs } = useQuery({
-    queryKey: mq(machine, "prefs"),
-    queryFn: async () => (await api.GET("/api/prefs")).data,
-  });
+  const { data: prefs } = usePrefsQuery({ staleTime: 0 });
   const save = useMutation({
     mutationFn: async (next: Prefs) => {
       const res = await api.PUT("/api/prefs", { body: next });

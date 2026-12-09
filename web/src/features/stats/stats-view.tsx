@@ -6,10 +6,10 @@ import { Content } from "@/components/panel";
 import { Badge } from "@/components/ui/badge";
 import { Spinner } from "@/components/ui/spinner";
 import { Tabs, TabsList, TabsTab } from "@/components/ui/tabs";
-import { QuotaReadingNote } from "@/features/accounts/quota-bits";
-import { activeWindows } from "@/features/accounts/use-accounts";
+import { QuotaReadingNote, QuotaWindowRow } from "@/features/accounts/quota-bits";
+import { activeWindows, useQuota } from "@/features/accounts/use-accounts";
 import { cn } from "@/lib/cn";
-import { formatCompact, formatDay, formatInt, formatResetAt, formatUntil, formatUSD } from "@/lib/format";
+import { formatCompact, formatDay, formatInt, formatUSD } from "@/lib/format";
 import { useApi, useMachine } from "@/lib/machines/context";
 import { mq } from "@/lib/machines/query";
 
@@ -173,46 +173,15 @@ function ModelBars({ models }: { models: ModelUsage[] }) {
   );
 }
 
-function QuotaBar({ w, source }: { w: QuotaWindow; source: "claude" | "codex" }) {
-  const { t } = useTranslation();
-  const used = Math.min(100, Math.max(0, w.usedPercent));
-  const tone = used >= 90 ? "bg-danger" : used >= 70 ? "bg-warn" : source === "claude" ? "bg-claude" : "bg-codex";
-  const resetAt = formatResetAt(w.resetsAt);
-  return (
-    <div>
-      {/* Wraps the reset info to its own line rather than crushing the label;
-          see the matching header in `QuotaWindowRow`. */}
-      <div className="mb-1 flex flex-wrap items-baseline gap-x-2 font-mono text-2xs">
-        <span className="min-w-0 flex-auto truncate text-muted">{w.label}</span>
-        <span className="shrink-0 tabular-nums text-fg">
-          {w.remainingPercent}% {t("left")}
-        </span>
-        {w.resetsAt && (
-          <span
-            className="ml-auto shrink-0 whitespace-nowrap tabular-nums text-faint"
-            title={resetAt ? new Date(w.resetsAt).toLocaleString() : undefined}
-          >
-            {t("resets in")} {formatUntil(w.resetsAt)}
-            {resetAt && ` · ${resetAt}`}
-          </span>
-        )}
-      </div>
-      <div className="h-2 overflow-hidden rounded bg-raised">
-        <div className={cn("h-full rounded", tone)} style={{ width: `${used}%` }} />
-      </div>
-    </div>
-  );
-}
-
 /** Rolling-window usage for one CLI: Codex asks its app server, Claude via /usage. */
-function QuotaWindows({ windows, source }: { windows: QuotaWindow[]; source: "claude" | "codex" }) {
+function QuotaWindows({ windows }: { windows: QuotaWindow[] }) {
   const { t } = useTranslation();
   const live = activeWindows(windows);
   if (live.length === 0) return <p className="font-mono text-2xs text-faint">{t("no current data")}</p>;
   return (
     <div className="flex flex-col gap-2">
       {live.map((w) => (
-        <QuotaBar key={`${w.label} ${w.windowMinutes}`} w={w} source={source} />
+        <QuotaWindowRow key={`${w.label} ${w.windowMinutes}`} w={w} />
       ))}
     </div>
   );
@@ -220,14 +189,8 @@ function QuotaWindows({ windows, source }: { windows: QuotaWindow[]; source: "cl
 
 /** Subscription quota: rolling-window usage per CLI. */
 function QuotaSection() {
-  const api = useApi();
-  const machine = useMachine();
   const { t } = useTranslation();
-  const { data } = useQuery({
-    queryKey: mq(machine, "quota"),
-    queryFn: async () => (await api.GET("/api/stats/quota")).data,
-    staleTime: 60_000,
-  });
+  const { data } = useQuota();
   if (!data || (!data.claude && !data.codex)) return null;
   return (
     <Section title={t("subscription quota")}>
@@ -238,7 +201,7 @@ function QuotaSection() {
               <Badge variant="codex">codex</Badge>
               {data.codex.plan && <span className="font-mono text-2xs text-faint">{data.codex.plan}</span>}
             </div>
-            <QuotaWindows windows={data.codex.windows} source="codex" />
+            <QuotaWindows windows={data.codex.windows} />
             {/* The age, the source and the "you are out" flag belong beside the
                 bars, not in a tooltip: a panel that showed neither is how a
                 fully spent account read as having 30% of its week left. */}
@@ -258,7 +221,7 @@ function QuotaSection() {
               <Badge variant="claude">claude</Badge>
               {data.claude.plan && <span className="font-mono text-2xs text-faint">{data.claude.plan}</span>}
             </div>
-            <QuotaWindows windows={data.claude.windows} source="claude" />
+            <QuotaWindows windows={data.claude.windows} />
             {activeWindows(data.claude.windows).length > 0 && (
               <QuotaReadingNote className="mt-2" updatedAt={data.claude.updatedAt} source={data.claude.source} />
             )}

@@ -228,7 +228,7 @@ test("no module the page boots with imports a translation table: each language c
     for (const { spec, lazy } of imports(file)) {
       const to = resolve(at, spec);
       // index.ts reaches each language's chunk by `import()`, and nothing else does.
-      if (to && table(to) && !(at === "i18n/index.ts" && lazy && /^i18n\/lang-[\w-]+\.ts$/.test(to))) wrong.push(`${at}: ${spec}`);
+      if (to && table(to) && !(at === "i18n/index.ts" && lazy && /^i18n\/(?:lang-|welcome\.)[\w-]+\.ts$/.test(to))) wrong.push(`${at}: ${spec}`);
     }
   }
   assert.deepEqual(wrong, []);

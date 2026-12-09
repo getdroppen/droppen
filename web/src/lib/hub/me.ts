@@ -12,6 +12,7 @@
  * coalesced and spaced, so the many components that show a part of it ask
  * the hub once.
  */
+import { safeLocalStorage as defaultStorage } from "@/lib/storage";
 import type { AccountView, PlanView, SignInChange } from "./api";
 import { planView, signInChange } from "./api";
 import { atLimit, type LimitHit, REGISTRATION_TTL_MS, type Registration } from "./plan";
@@ -274,14 +275,6 @@ export class MeStore {
     this.attached = null;
     if (this.timer) clearTimeout(this.timer);
     this.timer = null;
-  }
-}
-
-function defaultStorage(): Pick<Storage, "getItem" | "setItem"> | null {
-  try {
-    return globalThis.localStorage ?? null;
-  } catch {
-    return null;
   }
 }
 

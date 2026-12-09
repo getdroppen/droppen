@@ -26,6 +26,28 @@ export const limitEventsKey = (machine: MachineKey) => mq(machine, "account-limi
 /** The scope a rest uses to cover every model. */
 export const REST_SCOPE_ALL = "all";
 
+/** The model families a Claude rest can be scoped to, as the server names them. */
+export const CLAUDE_FAMILIES = ["fable", "opus", "sonnet", "haiku"] as const;
+
+/** Antigravity model family (`"gemini"` / `"3p"`), or `null` when unrecognized. */
+export function agyModelFamily(lower: string): "gemini" | "3p" | null {
+  if (lower.includes("gemini")) return "gemini";
+  if (
+    lower.includes("claude") ||
+    lower.includes("opus") ||
+    lower.includes("sonnet") ||
+    lower.includes("haiku") ||
+    lower.includes("gpt") ||
+    lower.includes("3p") ||
+    lower.startsWith("o1") ||
+    lower.startsWith("o3") ||
+    lower.startsWith("o4")
+  ) {
+    return "3p";
+  }
+  return null;
+}
+
 /**
  * The family a model id belongs to, the way the server spells a rest's scope:
  * the first of `fable`, `opus`, `sonnet`, `haiku` the id contains, otherwise
@@ -34,10 +56,7 @@ export const REST_SCOPE_ALL = "all";
  */
 export function modelFamily(model: string): string {
   const lower = model.toLowerCase();
-  for (const family of ["fable", "opus", "sonnet", "haiku"]) {
-    if (lower.includes(family)) return family;
-  }
-  return model;
+  return CLAUDE_FAMILIES.find((family) => lower.includes(family)) ?? model;
 }
 
 /**
@@ -50,20 +69,7 @@ export function restAppliesToModel(rest: Pick<AccountRest, "scope">, model: stri
   if (!model) return false;
   const scope = rest.scope.toLowerCase();
   const lower = model.toLowerCase();
-  if (scope === "gemini") return lower.includes("gemini");
-  if (scope === "3p") {
-    return (
-      lower.includes("claude") ||
-      lower.includes("opus") ||
-      lower.includes("sonnet") ||
-      lower.includes("haiku") ||
-      lower.includes("gpt") ||
-      lower.includes("3p") ||
-      lower.startsWith("o1") ||
-      lower.startsWith("o3") ||
-      lower.startsWith("o4")
-    );
-  }
+  if (scope === "gemini" || scope === "3p") return agyModelFamily(lower) === scope;
   return scope === modelFamily(model).toLowerCase() || scope === lower;
 }
 

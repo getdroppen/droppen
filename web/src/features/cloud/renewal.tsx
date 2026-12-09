@@ -8,7 +8,7 @@ import { type CloudAccount, type PauseEnding, RenewalError } from "@/lib/hub/acc
 import { type QueuedWhy, renewalRunner, type RenewalRunner, type RenewalStatus } from "@/lib/hub/renewal";
 import { cn } from "@/lib/cn";
 import { enablePush, pushRenewalNeeded } from "@/lib/push";
-import { danger, ErrorLine, errorText, field, primary, quiet, renewalErrorText, secondary } from "./ui";
+import { ConfirmAlert, danger, ErrorLine, errorText, field, primary, quiet, renewalErrorText, secondary } from "./ui";
 
 /*
  * Renewing the identity key of a device that runs AI, as 「我的设备」 shows
@@ -478,20 +478,24 @@ export function AlwaysConfirmSetting({
         </div>
       )}
       {askingOff && (
-        <div role="alertdialog" data-testid="renewal-policy-off-confirm" data-signal="warn" className="flex flex-col gap-2 border border-border p-3 shadow-[inset_2px_0_0_var(--color-warn)]">
-          <span className="font-mono text-xs text-fg">{t("Let devices that run AI renew their identity key on their own?")}</span>
+        <ConfirmAlert
+          testId="renewal-policy-off-confirm"
+          signal="warn"
+          tinted={false}
+          compact
+          title={t("Let devices that run AI renew their identity key on their own?")}
+          confirmVariant="primary"
+          confirmTestId="renewal-policy-off-yes"
+          cancelTestId="renewal-policy-off-no"
+          confirmLabel={t("renew on their own")}
+          busy={busy}
+          onConfirm={() => void write(false)}
+          onCancel={() => setAskingOff(false)}
+        >
           <span className="text-xs leading-5 text-muted">
             {t("Each renewal then goes without the code its screen shows. Every device of the account is asked whether this was you.")}
           </span>
-          <span className="flex flex-wrap gap-2">
-            <button type="button" data-testid="renewal-policy-off-yes" className={cn(primary, "h-7 px-3 text-xs")} disabled={busy} onClick={() => void write(false)}>
-              {t("renew on their own")}
-            </button>
-            <button type="button" data-testid="renewal-policy-off-no" className={cn(quiet, "h-7 px-3 text-xs")} disabled={busy} onClick={() => setAskingOff(false)}>
-              {t("cancel")}
-            </button>
-          </span>
-        </div>
+        </ConfirmAlert>
       )}
       <CheckboxField
         data-testid="always-confirm"
@@ -578,8 +582,21 @@ export function EndPauseConfirm({
   const { t } = useTranslation();
   const blocked = ending.held.length > 0;
   return (
-    <div role="alertdialog" data-testid="end-pause-confirm" data-signal="warn" className="flex flex-col gap-2 border border-border p-3 shadow-[inset_2px_0_0_var(--color-warn)]">
-      <span className="font-mono text-xs text-fg">{t("End this pause of control?")}</span>
+    <ConfirmAlert
+      testId="end-pause-confirm"
+      signal="warn"
+      tinted={false}
+      compact
+      title={t("End this pause of control?")}
+      confirmTestId="end-pause-yes"
+      cancelTestId="end-pause-no"
+      confirmLabel={t("end pause")}
+      confirmDisabled={blocked}
+      busy={busy}
+      error={error ?? null}
+      onConfirm={onConfirm}
+      onCancel={onCancel}
+    >
       {ending.edges.length ? (
         <ul data-testid="end-pause-edges" className="flex list-disc flex-col gap-0.5 pl-4 text-xs leading-5 text-fg">
           {ending.edges.map((e) => (
@@ -602,17 +619,7 @@ export function EndPauseConfirm({
           ))}
         </span>
       )}
-      <span className="flex flex-wrap gap-2">
-        <button type="button" data-testid="end-pause-yes" className={cn(danger, "h-7 px-3 text-xs")} disabled={busy || blocked} onClick={onConfirm}>
-          {busy && <CircleNotchIcon className="size-3.5 animate-spin" />}
-          {t("end pause")}
-        </button>
-        <button type="button" data-testid="end-pause-no" className={cn(quiet, "h-7 px-3 text-xs")} disabled={busy} onClick={onCancel}>
-          {t("cancel")}
-        </button>
-      </span>
-      <ErrorLine message={error ?? null} />
-    </div>
+    </ConfirmAlert>
   );
 }
 

@@ -14,7 +14,7 @@
  * A stream's bytes are `[kind u8][len u32][payload]` messages, so boundaries
  * survive however the multiplexer chunks them (`MessageReader`).
  */
-import { type Bytes, bytes, concat, DecodeError, Reader, Writer } from "./bytes";
+import { ByteQueue, type Bytes, bytes, concat, DecodeError, Reader, Writer } from "./bytes";
 
 export const BRIDGE_MAX_MESSAGE = 32 * 1024 * 1024;
 export const BRIDGE_MAX_HEADERS = 64;
@@ -85,90 +85,22 @@ export function bridgeMessage(kind: BridgeKind, payload: Uint8Array = bytes(0)):
 
 /** Reassembles messages from a stream's data in O(N), however it was chunked. An error poisons the stream. */
 export class MessageReader {
-  private chunks: Uint8Array[] = [];
-  private head = 0;
-  private headOffset = 0;
-  private total = 0;
+  private readonly queue = new ByteQueue();
 
   push(data: Uint8Array): void {
-    if (data.length === 0) return;
-    this.chunks.push(data);
-    this.total += data.length;
-  }
-
-  private peekHeader(): [number, number] {
-    const first = this.chunks[this.head]!;
-    if (first.length - this.headOffset >= 5) {
-      const tag = first[this.headOffset]!;
-      const len = new DataView(first.buffer, first.byteOffset + this.headOffset + 1, 4).getUint32(0);
-      return [tag, len];
-    }
-    const hdr = new Uint8Array(5);
-    let copied = 0;
-    let ci = this.head;
-    let off = this.headOffset;
-    while (copied < 5) {
-      const c = this.chunks[ci]!;
-      const take = Math.min(5 - copied, c.length - off);
-      hdr.set(c.subarray(off, off + take), copied);
-      copied += take;
-      ci++;
-      off = 0;
-    }
-    return [hdr[0]!, new DataView(hdr.buffer).getUint32(1)];
-  }
-
-  private advance(n: number): void {
-    this.total -= n;
-    let rem = n;
-    while (rem > 0) {
-      const c = this.chunks[this.head]!;
-      const avail = c.length - this.headOffset;
-      if (rem < avail) {
-        this.headOffset += rem;
-        return;
-      }
-      rem -= avail;
-      this.head++;
-      this.headOffset = 0;
-    }
-    if (this.head > 0 && (this.head === this.chunks.length || this.head >= 32)) {
-      this.chunks = this.chunks.slice(this.head);
-      this.head = 0;
-    }
-  }
-
-  private readBytes(n: number): Bytes {
-    if (n === 0) return bytes(0);
-    const first = this.chunks[this.head]!;
-    if (first.length - this.headOffset >= n) {
-      const out = bytes(n);
-      out.set(first.subarray(this.headOffset, this.headOffset + n));
-      this.advance(n);
-      return out;
-    }
-    const out = bytes(n);
-    let written = 0;
-    while (written < n) {
-      const c = this.chunks[this.head]!;
-      const avail = c.length - this.headOffset;
-      const take = Math.min(n - written, avail);
-      out.set(c.subarray(this.headOffset, this.headOffset + take), written);
-      written += take;
-      this.advance(take);
-    }
-    return out;
+    this.queue.push(data);
   }
 
   next(): { kind: BridgeKind; payload: Bytes } | null {
-    if (this.total < 5) return null;
-    const [tag, len] = this.peekHeader();
+    if (this.queue.length < 5) return null;
+    const hdr = this.queue.peek(5);
+    const tag = hdr.getUint8(0);
+    const len = hdr.getUint32(1);
     const kind = KIND_NAME[tag];
     if (!kind) throw new DecodeError(`unknown bridge message kind ${tag}`);
     if (len > BRIDGE_MAX_MESSAGE) throw new DecodeError("bridge message too large");
-    if (this.total < 5 + len) return null;
-    this.advance(5);
-    const payload = this.readBytes(len);
-    return { kind, payload };
+    if (this.queue.length < 5 + len) return null;
+    this.queue.advance(5);
+    return { kind, payload: this.queue.read(len) };
   }
 }

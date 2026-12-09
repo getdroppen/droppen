@@ -99,6 +99,7 @@ import { cn } from "@/lib/cn";
 import { useApi, useEnsureLive, useInfoOf, useMachine, useSessionRef, useViewSession } from "@/lib/machines/context";
 import { DeviceChip } from "@/features/machines/device-picker";
 import { sessionKey } from "@/lib/machines/key";
+import { useArchiveSession, usePrefs } from "@/lib/machines/queries";
 import { mq } from "@/lib/machines/query";
 import { Composer } from "@/features/sessions/composer";
 import { AgentNameChip, SessionMetaChip, sessionMetaFacts } from "@/features/sessions/session-meta";
@@ -615,30 +616,9 @@ export function SessionDetailInner({
     },
   });
 
-  const queryClient = useQueryClient();
-  const archive = useMutation({
-    mutationFn: async (archiveSource: Source) => {
-      const res = await api.POST("/api/sessions/{source}/{id}/archive", {
-        params: { path: { source: archiveSource, id } },
-      });
-      if (res.error) throw new ApiError(res.error);
-      return res.data;
-    },
-    onSuccess: (_data, archiveSource) => {
-      // Archiving clears any persisted permission mode server-side so unarchiving
-      // never restores a dangerous mode; drop cached composer prefs immediately.
-      void queryClient.invalidateQueries({ queryKey: mq(machine, "composer-prefs") });
-      void queryClient.invalidateQueries({ queryKey: mq(machine, "composer-prefs-session", archiveSource, id) });
-    },
-  });
+  const archive = useArchiveSession();
   const [renameOpen, setRenameOpen] = useState(false);
-  const { data: prefs } = useQuery({
-    queryKey: mq(machine, "prefs"),
-    queryFn: async () => (await api.GET("/api/prefs")).data,
-    // The settings page writes through this cache; a refetch per mounted view
-    // was a request on every session switch for a value that had not moved.
-    staleTime: 5 * 60_000,
-  });
+  const { data: prefs } = usePrefs();
   const transcriptStyle: TranscriptStyle = prefs?.transcriptStyle ?? "flat";
   // Typeset unless asked not to: a server from before the pref sends none.
   const renderMath = prefs?.math !== "source";
@@ -1492,7 +1472,7 @@ export function SessionDetailInner({
             <SessionActionsMenu
               onRename={() => setRenameOpen(true)}
               archiving={archive.isPending}
-              onArchive={onArchived ? () => archive.mutate(summary.source, {
+              onArchive={onArchived ? () => archive.mutate({ source: summary.source, id, meta: undefined }, {
                 onSuccess: (result) => {
                   onArchived(formatArchiveCleanup(result, t));
                 },

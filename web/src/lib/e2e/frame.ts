@@ -6,7 +6,7 @@
  * payloads (Noise messages) without reading them. Types at or above 0x80 are
  * optional extensions a peer may skip; an unknown type below that is fatal.
  */
-import { type Bytes, concat, DecodeError, fromUtf8, Reader, Writer } from "./bytes";
+import { ByteQueue, type Bytes, concat, DecodeError, fromUtf8, Reader, Writer } from "./bytes";
 import { decodeSealedRecord, encodeSealedRecord, type SealedRecord } from "./record";
 
 export const HEADER_LEN = 7;
@@ -312,87 +312,22 @@ export function decodeFrame(buf: Uint8Array): Frame {
 
 /** Splits a byte stream (or several frames batched in one websocket message) into frames in O(N). */
 export class FrameDecoder {
-  private chunks: Uint8Array[] = [];
-  private head = 0;
-  private headOffset = 0;
-  private total = 0;
+  private readonly queue = new ByteQueue();
 
   push(data: Uint8Array): void {
-    if (data.length === 0) return;
-    this.chunks.push(data);
-    this.total += data.length;
-  }
-
-  private peekHeader(): [number, number, number] {
-    const first = this.chunks[this.head]!;
-    if (first.length - this.headOffset >= HEADER_LEN) {
-      const v = new DataView(first.buffer, first.byteOffset + this.headOffset, HEADER_LEN);
-      return [first[this.headOffset]!, v.getUint32(1), v.getUint16(5)];
-    }
-    const hdr = new Uint8Array(HEADER_LEN);
-    let copied = 0;
-    let ci = this.head;
-    let off = this.headOffset;
-    while (copied < HEADER_LEN) {
-      const c = this.chunks[ci]!;
-      const take = Math.min(HEADER_LEN - copied, c.length - off);
-      hdr.set(c.subarray(off, off + take), copied);
-      copied += take;
-      ci++;
-      off = 0;
-    }
-    const v = new DataView(hdr.buffer);
-    return [hdr[0]!, v.getUint32(1), v.getUint16(5)];
-  }
-
-  private advance(n: number): void {
-    this.total -= n;
-    let rem = n;
-    while (rem > 0) {
-      const c = this.chunks[this.head]!;
-      const avail = c.length - this.headOffset;
-      if (rem < avail) {
-        this.headOffset += rem;
-        return;
-      }
-      rem -= avail;
-      this.head++;
-      this.headOffset = 0;
-    }
-    if (this.head > 0 && (this.head === this.chunks.length || this.head >= 32)) {
-      this.chunks = this.chunks.slice(this.head);
-      this.head = 0;
-    }
+    this.queue.push(data);
   }
 
   /** The next whole frame, or `null`. Throws once framing is lost; the caller must close. */
   next(): RawFrame | null {
-    if (this.total < HEADER_LEN) return null;
-    const [ty, ch, len] = this.peekHeader();
+    if (this.queue.length < HEADER_LEN) return null;
+    const hdr = this.queue.peek(HEADER_LEN);
+    const ty = hdr.getUint8(0);
+    const ch = hdr.getUint32(1);
+    const len = hdr.getUint16(5);
     if (len > MAX_PAYLOAD_LEN) throw new DecodeError(`frame payload ${len} exceeds ${MAX_PAYLOAD_LEN}`);
-    if (this.total < HEADER_LEN + len) return null;
-    this.advance(HEADER_LEN);
-    let payload: Bytes;
-    if (len === 0) {
-      payload = new Uint8Array(new ArrayBuffer(0));
-    } else {
-      const first = this.chunks[this.head]!;
-      if (first.length - this.headOffset >= len) {
-        payload = new Uint8Array(new ArrayBuffer(len));
-        payload.set(first.subarray(this.headOffset, this.headOffset + len));
-        this.advance(len);
-      } else {
-        payload = new Uint8Array(new ArrayBuffer(len));
-        let written = 0;
-        while (written < len) {
-          const c = this.chunks[this.head]!;
-          const take = Math.min(len - written, c.length - this.headOffset);
-          payload.set(c.subarray(this.headOffset, this.headOffset + take), written);
-          written += take;
-          this.advance(take);
-        }
-      }
-    }
-    return { ty, ch, payload };
+    if (this.queue.length < HEADER_LEN + len) return null;
+    this.queue.advance(HEADER_LEN);
+    return { ty, ch, payload: this.queue.read(len) };
   }
 }

@@ -64,12 +64,15 @@ const MODAL_FORM_WIDTH = "w-[min(28rem,calc(100vw-2rem))]";
 export function AddAccountModal({
   open,
   onOpenChange,
+  initialStep = "pick",
   onSelectAcp,
   onAdded,
   onStartAgyLogin,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  /** Skip the type picker and open straight onto a single flow (e.g. `/welcome` setup-token). */
+  initialStep?: Step;
   /** Hand off to ACP's existing add-agent flow when the person picks "ACP agent". */
   onSelectAcp?: () => void;
   /** Called with the newly added account id (when known) so the list can highlight it. */
@@ -83,7 +86,7 @@ export function AddAccountModal({
   const queryClient = useQueryClient();
   const { data: accountList } = useAccounts();
 
-  const [step, setStep] = useState<Step>("pick");
+  const [step, setStep] = useState<Step>(initialStep);
   const [oauthMethod, setOauthMethod] = useState<OAuthMethod>("wizard");
   const [label, setLabel] = useState("");
   const [secret, setSecret] = useState("");
@@ -172,11 +175,11 @@ export function AddAccountModal({
   useEffect(() => {
     if (!open) return;
     handingOffRef.current = false;
-    setStep("pick");
+    setStep(initialStep);
     returningToPickRef.current = false;
     resetFormState();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open]);
+  }, [open, initialStep]);
 
   // Restore focus to the choice button when backing out from Step 2 to Step 1.
   useEffect(() => {
@@ -357,12 +360,14 @@ export function AddAccountModal({
           </div>
         ) : (
           <div data-add-modal-step={step} className="flex flex-col gap-3">
-            <div>
-              <Button variant="ghost" data-add-back="" onClick={goBack} className="-ml-1.5 px-1.5">
-                <ArrowLeftIcon className="size-3.5" />
-                {t("back")}
-              </Button>
-            </div>
+            {initialStep === "pick" && (
+              <div>
+                <Button variant="ghost" data-add-back="" onClick={goBack} className="-ml-1.5 px-1.5">
+                  <ArrowLeftIcon className="size-3.5" />
+                  {t("back")}
+                </Button>
+              </div>
+            )}
 
             {step === "claude-oauth" && !capture && (
               <div role="group" aria-label={t("how it authenticates")} className="flex items-stretch gap-4 border-b border-border">

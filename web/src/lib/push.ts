@@ -1,5 +1,6 @@
 import type { MachineKey } from "@/lib/machines/key";
 import { apiFor } from "@/lib/machines/registry";
+import { safeLocalStorage } from "@/lib/storage";
 
 /**
  * Web Push subscription for this browser (the server's `push` module is the peer).
@@ -71,20 +72,12 @@ async function readyOrNull(): Promise<ServiceWorkerRegistration | null> {
   ]);
 }
 
-function pageStorage(): Pick<Storage, "getItem" | "setItem" | "removeItem"> | null {
-  try {
-    return globalThis.localStorage ?? null;
-  } catch {
-    return null;
-  }
-}
-
 /** The page's own: its worker, `Notification.permission`, `localStorage` and `apiFor`. */
 export function browserPushEnv(): PushEnv {
   return {
     ready: readyOrNull,
     permission: () => (typeof Notification === "undefined" ? "unsupported" : Notification.permission),
-    storage: pageStorage(),
+    storage: safeLocalStorage(),
     api: (machine) => apiFor(machine) as unknown as PushApi,
   };
 }

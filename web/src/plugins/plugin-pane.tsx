@@ -45,45 +45,9 @@ export function usePluginPaneOptions(machine: MachineKey): PluginPaneOption[] {
   const cloud = isCloud();
 
   return useMemo(() => {
-    if (cloud) {
-      return cloudRegistry.active.flatMap((plugin): PluginPaneOption[] => {
-        const panes = plugin.contributions.panes ?? [];
-        if (panes.length > 0) {
-          return panes.map((pane) => ({
-            key: `${plugin.id}/${pane.id}`,
-            pluginId: plugin.id,
-            paneId: pane.id,
-            label: pane.label,
-            description: pane.description,
-          }));
-        }
-        const routes = plugin.contributions.routes ?? [];
-        if (routes.length === 0) return [];
-        const nav = plugin.contributions.nav ?? [];
-        if (nav.length > 0) {
-          return nav.map((item, idx) => {
-            const subpath = (item.path ?? "").replace(/^\/+/, "");
-            return {
-              key: `${plugin.id}/${PLUGIN_PAGE_PANE_ID}/${idx}`,
-              pluginId: plugin.id,
-              paneId: PLUGIN_PAGE_PANE_ID,
-              label: item.label,
-              state: subpath ? { subpath } : undefined,
-            };
-          });
-        }
-        return [
-          {
-            key: `${plugin.id}/${PLUGIN_PAGE_PANE_ID}`,
-            pluginId: plugin.id,
-            paneId: PLUGIN_PAGE_PANE_ID,
-            label: plugin.status.name,
-          },
-        ];
-      });
-    }
-
-    return localRegistry.active.flatMap((plugin): PluginPaneOption[] => {
+    const active = cloud ? cloudRegistry.active : localRegistry.active;
+    return active.flatMap((plugin): PluginPaneOption[] => {
+      const host = "host" in plugin ? plugin.host : undefined;
       const panes = plugin.contributions.panes ?? [];
       if (panes.length > 0) {
         return panes.map((pane) => ({
@@ -92,7 +56,7 @@ export function usePluginPaneOptions(machine: MachineKey): PluginPaneOption[] {
           paneId: pane.id,
           label: pane.label,
           description: pane.description,
-          local: { host: plugin.host, icon: pane.icon },
+          ...(host ? { local: { host, icon: "icon" in pane ? (pane.icon as ComponentType<{ className?: string }> | undefined) : undefined } } : {}),
         }));
       }
       const routes = plugin.contributions.routes ?? [];
@@ -107,7 +71,7 @@ export function usePluginPaneOptions(machine: MachineKey): PluginPaneOption[] {
             paneId: PLUGIN_PAGE_PANE_ID,
             label: item.label,
             state: subpath ? { subpath } : undefined,
-            local: { host: plugin.host, icon: item.icon },
+            ...(host ? { local: { host, icon: "icon" in item ? (item.icon as ComponentType<{ className?: string }> | undefined) : undefined } } : {}),
           };
         });
       }
@@ -117,7 +81,7 @@ export function usePluginPaneOptions(machine: MachineKey): PluginPaneOption[] {
           pluginId: plugin.id,
           paneId: PLUGIN_PAGE_PANE_ID,
           label: plugin.status.name,
-          local: { host: plugin.host },
+          ...(host ? { local: { host } } : {}),
         },
       ];
     });
@@ -130,22 +94,9 @@ export function usePluginPaneTitle(content: PluginPaneContent): string {
   const localRegistry = usePluginRegistry();
   const cloudRegistry = useMachinePlugins(machine);
   const locale = hostLocale();
+  const registry = isCloud() ? cloudRegistry : localRegistry;
 
-  if (isCloud()) {
-    const active = cloudRegistry.active.find((p) => p.id === content.plugin);
-    if (content.pane === PLUGIN_PAGE_PANE_ID) {
-      const subpath = typeof content.state?.subpath === "string" ? content.state.subpath.replace(/^\/+/, "") : "";
-      const nav = active?.contributions.nav?.find((n) => (n.path ?? "").replace(/^\/+/, "") === subpath);
-      if (nav) return localize(nav.label, locale);
-    } else {
-      const pane = active?.contributions.panes?.find((p) => p.id === content.pane);
-      if (pane) return localize(pane.label, locale);
-    }
-    const status = cloudRegistry.statuses?.find((s) => s.id === content.plugin);
-    return status ? localize(status.name, locale) : content.plugin;
-  }
-
-  const active = localRegistry.active.find((p) => p.id === content.plugin);
+  const active = registry.active.find((p) => p.id === content.plugin);
   if (content.pane === PLUGIN_PAGE_PANE_ID) {
     const subpath = typeof content.state?.subpath === "string" ? content.state.subpath.replace(/^\/+/, "") : "";
     const nav = active?.contributions.nav?.find((n) => (n.path ?? "").replace(/^\/+/, "") === subpath);
@@ -154,7 +105,7 @@ export function usePluginPaneTitle(content: PluginPaneContent): string {
     const pane = active?.contributions.panes?.find((p) => p.id === content.pane);
     if (pane) return localize(pane.label, locale);
   }
-  const status = localRegistry.statuses?.find((s) => s.id === content.plugin);
+  const status = registry.statuses?.find((s) => s.id === content.plugin);
   return status ? localize(status.name, locale) : content.plugin;
 }
 

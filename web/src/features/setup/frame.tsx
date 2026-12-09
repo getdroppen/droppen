@@ -8,7 +8,7 @@
  * the frame's lines and the rail's divider. Under 960px the rail is a row of
  * four cells across the top, and no marks are drawn.
  */
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQueryClient } from "@tanstack/react-query";
 import { CheckIcon, CaretDownIcon, GlobeIcon, InfoIcon } from "@phosphor-icons/react";
 import { forwardRef, useEffect, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
@@ -21,6 +21,7 @@ import { DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { applyLanguage, storedLanguagePref, type LanguagePref } from "@/i18n";
 import { cn } from "@/lib/cn";
 import { useApi, useMachine } from "@/lib/machines/context";
+import { usePrefs } from "@/lib/machines/queries";
 import { mq } from "@/lib/machines/query";
 import { STEP_LABEL, STEPS, stepNumber } from "./model";
 import type { SetupProgress, StepId } from "./types";
@@ -55,11 +56,7 @@ function LanguagePicker() {
   const api = useApi();
   const machine = useMachine();
   const queryClient = useQueryClient();
-  const { data: prefs } = useQuery({
-    queryKey: mq(machine, "prefs"),
-    queryFn: async () => (await api.GET("/api/prefs")).data,
-    staleTime: 30_000,
-  });
+  const { data: prefs } = usePrefs({ staleTime: 30_000 });
   const [chosen, setChosen] = useState<LanguagePref>(storedLanguagePref);
   const active = activeLanguage(i18n.language);
   const choose = (language: LanguagePref) => {

@@ -21,7 +21,7 @@ import { AuthScreen, ClearFailures } from "./auth-screen";
 import { isAccountPath } from "./devices-route";
 import { deletingAccount, type HeldSession, signInAgainToPair, signOut, wipeAccountHere } from "./sign-out";
 import { SignOutChoice, SignOutDialog } from "./sign-out-dialog";
-import { Centered, danger, ErrorLine, errorText, Note, Panel, primary, quiet } from "./ui";
+import { Centered, ConfirmAlert, ErrorLine, errorText, Note, Panel, primary, quiet } from "./ui";
 import { APP_PATH, bootRoute, frontPage, goPublic, isAuthPath, isFrontPath, publicPage, SIGN_IN_PATH, usePathname } from "@/features/landing/route";
 import { isLinkPath, LinkFlow, NoOpenerScreen, startHandshake, useNoOpener } from "@/features/link/link-popup";
 import { provideCloudParts } from "@/app/cloud-parts";
@@ -553,6 +553,46 @@ export function CloudApp({ children, store: givenStore, keyReadRetryMs }: { chil
   }
 }
 
+function StatusScreen({
+  title,
+  children,
+  primaryLabel,
+  onPrimary,
+  secondary,
+}: {
+  title: string;
+  children: ReactNode;
+  primaryLabel: string;
+  onPrimary: () => void;
+  secondary?: ReactNode;
+}) {
+  const action = (
+    <button type="button" data-variant="primary" className={primary} onClick={onPrimary}>
+      {primaryLabel}
+    </button>
+  );
+  return (
+    <Centered>
+      <Panel title={title}>
+        {children}
+        {secondary ? (
+          <div className="flex gap-2">
+            {action}
+            {secondary}
+          </div>
+        ) : (
+          action
+        )}
+      </Panel>
+    </Centered>
+  );
+}
+
+function goSignIn() {
+  clearSession();
+  location.replace(SIGN_IN_PATH);
+}
+
 /**
  * The account's chain, as the hub serves it, conflicts with one this browser
  * verified (a fork): the page stopped using the account. Exported so the
@@ -561,30 +601,29 @@ export function CloudApp({ children, store: givenStore, keyReadRetryMs }: { chil
 export function ForkScreen({ message, held }: { message: string; held?: HeldSession }) {
   const { t } = useTranslation();
   return (
-    <Centered>
-      <Panel title={t("the account does not match what this browser verified")}>
-        <Note tone="danger">
-          <p className="text-xs leading-5 text-danger">
-            {t(
-              "Droppen stopped using the account in this browser: the hub served a history of the account's devices that conflicts with the one this browser verified before. It may be holding a change back, or showing your devices different histories. Look at the account's devices from another device you trust before you use it here again.",
-            )}
-          </p>
-          <div data-signal="fork" className="font-mono text-2xs break-words text-danger">{message}</div>
-        </Note>
-        <div className="flex gap-2">
-          <button type="button" data-variant="primary" className={primary} onClick={() => location.reload()}>
-            {t("check again")}
-          </button>
-          <SignOutChoice held={held}>
-            {(ask) => (
-              <button type="button" className={quiet} onClick={ask}>
-                {t("sign out")}
-              </button>
-            )}
-          </SignOutChoice>
-        </div>
-      </Panel>
-    </Centered>
+    <StatusScreen
+      title={t("the account does not match what this browser verified")}
+      primaryLabel={t("check again")}
+      onPrimary={() => location.reload()}
+      secondary={
+        <SignOutChoice held={held}>
+          {(ask) => (
+            <button type="button" className={quiet} onClick={ask}>
+              {t("sign out")}
+            </button>
+          )}
+        </SignOutChoice>
+      }
+    >
+      <Note tone="danger">
+        <p className="text-xs leading-5 text-danger">
+          {t(
+            "Droppen stopped using the account in this browser: the hub served a history of the account's devices that conflicts with the one this browser verified before. It may be holding a change back, or showing your devices different histories. Look at the account's devices from another device you trust before you use it here again.",
+          )}
+        </p>
+        <div data-signal="fork" className="font-mono text-2xs break-words text-danger">{message}</div>
+      </Note>
+    </StatusScreen>
   );
 }
 
@@ -672,29 +711,25 @@ export function KeysUnreadableScreen({
           </SignOutChoice>
         </div>
         {confirming && (
-          <div
+          <ConfirmAlert
             ref={question}
-            role="alertdialog"
-            aria-label={t("use this browser as a new device")}
-            aria-describedby={warning}
+            ariaLabel={t("use this browser as a new device")}
+            ariaDescribedBy={warning}
             tabIndex={-1}
-            data-testid="keys-new-device-confirm"
-            className="flex flex-col gap-2 border border-border bg-danger/4 p-3 shadow-[inset_2px_0_0_var(--color-danger)] outline-none"
+            testId="keys-new-device-confirm"
+            tone="danger"
+            className="outline-none"
+            confirmTestId="keys-new-device-confirm-button"
+            confirmLabel={t("replace the keys and sign in as a new device")}
+            onConfirm={onNewDevice}
+            onCancel={() => setConfirming(false)}
           >
             <p id={warning} className="text-xs leading-5 text-danger">
               {t(
                 "Signing in as a new device replaces these keys for good: this browser then has to be paired again, and its old device must be removed in my devices on another device.",
               )}
             </p>
-            <div className="flex gap-2">
-              <button type="button" data-testid="keys-new-device-confirm-button" className={danger} onClick={onNewDevice}>
-                {t("replace the keys and sign in as a new device")}
-              </button>
-              <button type="button" className={quiet} onClick={() => setConfirming(false)}>
-                {t("cancel")}
-              </button>
-            </div>
-          </div>
+          </ConfirmAlert>
         )}
       </Panel>
     </Centered>
@@ -716,25 +751,24 @@ function keepDeviceStorage(): void {
 export function ErrorScreen({ message, held }: { message: string; held?: HeldSession }) {
   const { t } = useTranslation();
   return (
-    <Centered>
-      <Panel title={t("something went wrong")}>
-        <Note tone="danger">
-          <div data-signal="failed" className="font-mono text-2xs break-words text-danger">{message}</div>
-        </Note>
-        <div className="flex gap-2">
-          <button type="button" data-variant="primary" className={primary} onClick={() => location.reload()}>
-            {t("retry")}
-          </button>
-          <SignOutChoice held={held}>
-            {(ask) => (
-              <button type="button" className={quiet} onClick={ask}>
-                {t("sign out")}
-              </button>
-            )}
-          </SignOutChoice>
-        </div>
-      </Panel>
-    </Centered>
+    <StatusScreen
+      title={t("something went wrong")}
+      primaryLabel={t("retry")}
+      onPrimary={() => location.reload()}
+      secondary={
+        <SignOutChoice held={held}>
+          {(ask) => (
+            <button type="button" className={quiet} onClick={ask}>
+              {t("sign out")}
+            </button>
+          )}
+        </SignOutChoice>
+      }
+    >
+      <Note tone="danger">
+        <div data-signal="failed" className="font-mono text-2xs break-words text-danger">{message}</div>
+      </Note>
+    </StatusScreen>
   );
 }
 
@@ -754,33 +788,23 @@ async function wipeRemoved(account: CloudAccount, link: HubLink | null, store: K
   return failures;
 }
 
-
 /** Exported so the screen can be previewed on its own. */
 export function RemovedScreen({ failures }: { failures?: string[] }) {
   const { t } = useTranslation();
   return (
-    <Centered>
-      <Panel title={t("this device was removed from the account")}>
-        <p data-testid="device-removed" data-signal="removed" className="font-mono text-xs text-danger">
-          {t("this device was removed from the account")}
-        </p>
-        <p className="text-xs leading-5 text-muted">
-          {t("Its keys and its offline copies are gone from this browser. To use it again, sign in and add it as a new device from one that is still in the account.")}
-        </p>
-        <ClearFailures failures={failures} />
-        <button
-          type="button"
-          data-variant="primary"
-          className={primary}
-          onClick={() => {
-            clearSession();
-            location.replace(SIGN_IN_PATH);
-          }}
-        >
-          {t("sign in again")}
-        </button>
-      </Panel>
-    </Centered>
+    <StatusScreen
+      title={t("this device was removed from the account")}
+      primaryLabel={t("sign in again")}
+      onPrimary={goSignIn}
+    >
+      <p data-testid="device-removed" data-signal="removed" className="font-mono text-xs text-danger">
+        {t("this device was removed from the account")}
+      </p>
+      <p className="text-xs leading-5 text-muted">
+        {t("Its keys and its offline copies are gone from this browser. To use it again, sign in and add it as a new device from one that is still in the account.")}
+      </p>
+      <ClearFailures failures={failures} />
+    </StatusScreen>
   );
 }
 
@@ -792,28 +816,19 @@ export function RemovedScreen({ failures }: { failures?: string[] }) {
 export function AccountDeletedScreen({ failures }: { failures?: string[] }) {
   const { t } = useTranslation();
   return (
-    <Centered>
-      <Panel title={t("this account was deleted")}>
-        <p data-testid="account-gone" data-signal="removed" className="font-mono text-xs text-danger">
-          {t("this account was deleted")}
-        </p>
-        <p className="text-xs leading-5 text-muted">
-          {t("It no longer exists at Droppen, so this browser forgot its keys and its offline copies. To use Droppen again, sign in to another account or make a new one.")}
-        </p>
-        <ClearFailures failures={failures} />
-        <button
-          type="button"
-          data-variant="primary"
-          className={primary}
-          onClick={() => {
-            clearSession();
-            location.replace(SIGN_IN_PATH);
-          }}
-        >
-          {t("sign in")}
-        </button>
-      </Panel>
-    </Centered>
+    <StatusScreen
+      title={t("this account was deleted")}
+      primaryLabel={t("sign in")}
+      onPrimary={goSignIn}
+    >
+      <p data-testid="account-gone" data-signal="removed" className="font-mono text-xs text-danger">
+        {t("this account was deleted")}
+      </p>
+      <p className="text-xs leading-5 text-muted">
+        {t("It no longer exists at Droppen, so this browser forgot its keys and its offline copies. To use Droppen again, sign in to another account or make a new one.")}
+      </p>
+      <ClearFailures failures={failures} />
+    </StatusScreen>
   );
 }
 
@@ -826,32 +841,23 @@ export function AccountDeletedScreen({ failures }: { failures?: string[] }) {
 export function RefusedScreen({ reason }: { reason: "removed" | "denied" }) {
   const { t } = useTranslation();
   return (
-    <Centered>
-      <Panel title={reason === "removed" ? t("the hub says this device was removed") : t("the hub refuses this device")}>
-        <p data-testid="device-refused" data-signal="failed" className="font-mono text-xs text-danger">
-          {reason === "removed" ? t("refused: removed, says the hub") : t("refused: no session for this device")}
-        </p>
-        <p className="text-xs leading-5 text-muted">
-          {t("The account's device chain, as this browser could check it, does not show this device removed, so its keys stay here. Sign in again: the chain is read then, and decides. If it is removed there, its keys are wiped; if the hub keeps refusing it anyway, add it again from another device.")}
-        </p>
-        <div className="flex gap-2">
-          <button
-            type="button"
-            data-variant="primary"
-            className={primary}
-            onClick={() => {
-              clearSession();
-              location.replace(SIGN_IN_PATH);
-            }}
-          >
-            {t("sign in again")}
-          </button>
-          <button type="button" className={quiet} onClick={() => void signOut()}>
-            {t("sign out")}
-          </button>
-        </div>
-      </Panel>
-    </Centered>
+    <StatusScreen
+      title={reason === "removed" ? t("the hub says this device was removed") : t("the hub refuses this device")}
+      primaryLabel={t("sign in again")}
+      onPrimary={goSignIn}
+      secondary={
+        <button type="button" className={quiet} onClick={() => void signOut()}>
+          {t("sign out")}
+        </button>
+      }
+    >
+      <p data-testid="device-refused" data-signal="failed" className="font-mono text-xs text-danger">
+        {reason === "removed" ? t("refused: removed, says the hub") : t("refused: no session for this device")}
+      </p>
+      <p className="text-xs leading-5 text-muted">
+        {t("The account's device chain, as this browser could check it, does not show this device removed, so its keys stay here. Sign in again: the chain is read then, and decides. If it is removed there, its keys are wiped; if the hub keeps refusing it anyway, add it again from another device.")}
+      </p>
+    </StatusScreen>
   );
 }
 

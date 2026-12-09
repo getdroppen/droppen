@@ -228,93 +228,6 @@ export function useCaptureSettled(onDone: () => void) {
 }
 
 /**
- * `claude setup-token` in a terminal here: the CLI prints an authorization URL,
- * which is shown as text to copy — nothing opens a browser on the machine
- * running remote-hand, which for a phone on the other end of it would be a
- * window nobody is looking at. The code comes back through this dialog, and the
- * server lifts the token off the stream. The browser only ever sees the
- * capture's status.
- */
-export function SetupTokenDialog({
-  open,
-  onOpenChange,
-}: {
-  open: boolean;
-  onOpenChange: (open: boolean) => void;
-}) {
-  const api = useApi();
-  const { t } = useTranslation();
-  const [label, setLabel] = useState("");
-  const [capture, setCapture] = useState<SetupTokenStarted | null>(null);
-  // Refetched by the invalidation below, so a reused token can be named.
-  const { data: accountList } = useAccounts();
-  const settled = useCaptureSettled(() => onOpenChange(false));
-
-  useEffect(() => {
-    if (!open) return;
-    setLabel("");
-    setCapture(null);
-  }, [open]);
-
-  const start = useMutation({
-    mutationFn: async () => {
-      const res = await api.POST("/api/accounts/setup-token", { body: { label: label.trim() } });
-      if (res.error) throw new Error(res.error.error);
-      return res.data;
-    },
-    onSuccess: (data) => setCapture(data),
-  });
-
-  return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent title={t("run setup-token wizard")} className={capture ? WIDE : undefined}>
-        {!capture ? (
-          <div className="flex flex-col gap-2">
-            <p className="text-2xs text-faint">
-              {t(
-                "Runs `claude setup-token` in a terminal here. Nothing opens a browser: copy the URL it prints, authorize it yourself, and paste the code back — the token is then stored as a new account.",
-              )}
-            </p>
-            <SettingField label={t("label")} tone="faint">
-              <Input
-                autoFocus
-                value={label}
-                onChange={(e) => setLabel(e.target.value)}
-                placeholder={t("work account")}
-                className="font-mono"
-              />
-            </SettingField>
-            {start.isError && <SettingsNote tone="danger">{start.error.message}</SettingsNote>}
-            <Button
-              variant="primary"
-              disabled={label.trim() === "" || start.isPending}
-              onClick={() => start.mutate()}
-            >
-              {start.isPending && <CircleNotchIcon className="size-3 animate-spin" />}
-              {t("start wizard")}
-            </Button>
-          </div>
-        ) : (
-          <CapturePanel
-            capture={capture}
-            // A reused token minted nothing new: the CLI handed back a token an
-            // account already holds, so name that account instead of claiming an
-            // add. The list is refetched by the invalidation, so by the time this
-            // renders the label is there.
-            reusedLabel={(id) => accountList?.accounts.find((a) => a.id === id)?.label}
-            capturedText={t("token captured · account added")}
-            // A token nothing could vouch for is the one outcome worth reading,
-            // so the dialog stays open on it instead of closing on a tick.
-            onCaptured={(status) => settled(status.unverified ? null : 1500)}
-            onRestart={() => setCapture(null)}
-          />
-        )}
-      </DialogContent>
-    </Dialog>
-  );
-}
-
-/**
  * A new credential for an account that already exists.
  *
  * The account keeps its id, and with it every session bound to it — which is
@@ -645,23 +558,11 @@ export function UsageLoginDialog({
   // login terminal so `claude auth login` never holds `ProbeLock` behind a
   // dismissed dialog.
   useEffect(() => {
-    if (!account) {
-      clearRetryTimer();
-      killIfUnverified();
-      startedFor.current = null;
-      verifiedRef.current = false;
-      autoRetriesRef.current = 0;
-      setTerminalId(null);
-      setNotYet(false);
-      setBusyError(null);
-      start.reset();
-      verify.reset();
-      return;
-    }
-    if (startedFor.current === account.id) return;
+    const nextId = account?.id ?? null;
+    if (nextId !== null && startedFor.current === nextId) return;
     clearRetryTimer();
     killIfUnverified();
-    startedFor.current = account.id;
+    startedFor.current = nextId;
     verifiedRef.current = false;
     autoRetriesRef.current = 0;
     setTerminalId(null);
@@ -669,7 +570,7 @@ export function UsageLoginDialog({
     setBusyError(null);
     start.reset();
     verify.reset();
-    start.mutate(account.id);
+    if (nextId !== null) start.mutate(nextId);
   }, [account]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Also kill an unverified login terminal if the parent unmounts while open.

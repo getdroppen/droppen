@@ -33,6 +33,7 @@ import { ChatProviderSection } from "@/features/settings/chat-provider-section";
 import { LimitEventsPanel } from "@/features/settings/limit-events-panel";
 import { cn } from "@/lib/cn";
 import { useApi, useMachine } from "@/lib/machines/context";
+import { useMachineSettings } from "@/lib/machines/queries";
 import { mq } from "@/lib/machines/query";
 import { AcpTab } from "./acp-tab";
 import {
@@ -236,11 +237,7 @@ export function AgentsSection() {
 
   const accountsQuery = useAccounts();
   const { data: accounts } = accountsQuery;
-  const settingsQuery = useQuery({
-    queryKey: mq(machine, "settings"),
-    queryFn: async () => (await api.GET("/api/settings")).data,
-    staleTime: 5 * 60_000,
-  });
+  const settingsQuery = useMachineSettings();
   const { data: quota } = useQuota();
   const acpQuery = useAcpAgents();
   const { data: acp } = acpQuery;

@@ -12,6 +12,7 @@
  * a current full device of its own verified chain.
  */
 import { type Bytes, equal, fromHex, hex, machineKeyCommit, type NoiseKeyPair, sealTo } from "@/lib/e2e";
+import { safeLocalStorage as storage } from "@/lib/storage";
 import { type PipeOpener, tunnelTransport } from "@/lib/transport/tunnel";
 import type { CloudAccount } from "./account";
 import { type HubApi, MAIL_MACHINE_KEY } from "./api";
@@ -188,14 +189,6 @@ export interface PendingReencrypt {
 
 const pendingKey = (account: string) => `rh.hub.reencrypt.v2.${account}`;
 const pendingMemory = new Map<string, PendingReencrypt[]>();
-
-function storage(): Pick<Storage, "getItem" | "setItem" | "removeItem"> | null {
-  try {
-    return globalThis.localStorage ?? null;
-  } catch {
-    return null;
-  }
-}
 
 function isPending(p: unknown): p is PendingReencrypt {
   const x = p as Partial<PendingReencrypt> | null;

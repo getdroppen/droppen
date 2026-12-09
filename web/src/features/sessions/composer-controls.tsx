@@ -22,6 +22,7 @@ import {
 import { cn } from "@/lib/cn";
 import { formatInt } from "@/lib/format";
 import { useApi, useMachine } from "@/lib/machines/context";
+import { usePrefs } from "@/lib/machines/queries";
 import { mq } from "@/lib/machines/query";
 import { readMachineItem } from "@/lib/machines/storage";
 
@@ -190,13 +191,8 @@ export function resolveAcpPermission(input: {
  * devices. The pre-sync localStorage value bridges until the query resolves.
  */
 export function useEnterSendsModifier(): boolean {
-  const api = useApi();
   const machine = useMachine();
-  const { data } = useQuery({
-    queryKey: mq(machine, "prefs"),
-    queryFn: async () => (await api.GET("/api/prefs")).data,
-    staleTime: 5 * 60_000,
-  });
+  const { data } = usePrefs();
   const localFallback = useMemo(
     () => (data ? false : readMachineItem(localStorage, machine, "composer.enterToSend") === "modifier"),
     [data, machine],
