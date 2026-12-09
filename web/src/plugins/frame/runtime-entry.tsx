@@ -195,11 +195,11 @@ function FrameSpinner({ className }: { className?: string }) {
 // Error boundary inside frame
 
 class FrameErrorBoundary extends Component<{ children: ReactNode }, { error: Error | null }> {
-  state: { error: Error | null } = { error: null };
+  override state: { error: Error | null } = { error: null };
   static getDerivedStateFromError(error: Error) {
     return { error };
   }
-  render() {
+  override render() {
     if (this.state.error) {
       return (
         <div style={{ padding: "16px", fontFamily: "monospace", fontSize: "12px", color: "var(--color-danger, #c62828)" }}>

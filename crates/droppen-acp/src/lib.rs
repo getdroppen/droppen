@@ -5,6 +5,8 @@
 //! `droppen-provider-agy` (first-class Antigravity provider) build on this
 //! crate without depending on one another.
 
+#![deny(missing_docs, unreachable_pub)]
+
 pub mod client;
 pub mod conn;
 pub mod launch;

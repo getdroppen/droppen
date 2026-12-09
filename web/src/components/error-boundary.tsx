@@ -51,17 +51,17 @@ function ErrorFallbackView({ error, onRetry }: { error: unknown; onRetry?: () =>
  * CloudApp, or any view renders a recoverable fallback instead of a white page.
  */
 export class AppErrorBoundary extends Component<{ children: ReactNode }, BoundaryState> {
-  state: BoundaryState = { error: null };
+  override state: BoundaryState = { error: null };
 
   static getDerivedStateFromError(error: Error): BoundaryState {
     return { error };
   }
 
-  componentDidCatch(error: Error, info: ErrorInfo): void {
+  override componentDidCatch(error: Error, info: ErrorInfo): void {
     console.error("uncaught UI error:", error, info.componentStack);
   }
 
-  render(): ReactNode {
+  override render(): ReactNode {
     if (this.state.error) {
       return <ErrorFallbackView error={this.state.error} onRetry={() => this.setState({ error: null })} />;
     }

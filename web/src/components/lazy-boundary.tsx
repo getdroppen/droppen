@@ -59,13 +59,13 @@ export function LazyBoundary({
 }
 
 class ChunkLoadBoundary extends Component<{ children: ReactNode; errorLabel: string; onRetry: () => void }, { failed: boolean }> {
-  state = { failed: false };
+  override state = { failed: false };
 
   static getDerivedStateFromError(): { failed: boolean } {
     return { failed: true };
   }
 
-  render() {
+  override render() {
     if (!this.state.failed) return this.props.children;
     return <ChunkLoadError label={this.props.errorLabel} onRetry={this.props.onRetry} />;
   }

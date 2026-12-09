@@ -16,14 +16,14 @@ interface CatchProps {
 }
 
 class Catch extends Component<CatchProps, { error: Error | null }> {
-  state = { error: null as Error | null };
+  override state = { error: null as Error | null };
   static getDerivedStateFromError(error: Error) {
     return { error };
   }
-  componentDidCatch(error: Error, info: ErrorInfo) {
+  override componentDidCatch(error: Error, info: ErrorInfo) {
     console.error(`plugin ${this.props.pluginId} crashed:`, error, info.componentStack);
   }
-  render() {
+  override render() {
     if (this.state.error) return this.props.fallback(this.state.error, () => this.setState({ error: null }));
     return this.props.children;
   }

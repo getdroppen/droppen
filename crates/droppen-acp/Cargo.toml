@@ -30,10 +30,5 @@ test-support = []
 tempfile = "3"
 tokio = { version = "1", features = ["macros", "rt", "rt-multi-thread", "test-util"] }
 
-[lints.rust]
-missing_docs = "deny"
-unreachable_pub = "deny"
-
-[lints.clippy]
-significant_drop_in_scrutinee = "deny"
-await_holding_lock = "deny"
+[lints]
+workspace = true

@@ -236,7 +236,7 @@ export class PaneErrorBoundary extends Component<
   { resetKey: unknown; onReset: (() => void) | null; onClose: (() => void) | null; children: ReactNode },
   BoundaryState
 > {
-  state: BoundaryState = { error: null, failed: false, of: undefined, seen: false };
+  override state: BoundaryState = { error: null, failed: false, of: undefined, seen: false };
 
   static getDerivedStateFromError(error: unknown) {
     return { error, failed: true };
@@ -248,11 +248,11 @@ export class PaneErrorBoundary extends Component<
     return { error: null, failed: false, of: props.resetKey, seen: true };
   }
 
-  componentDidCatch(error: unknown, info: ErrorInfo): void {
+  override componentDidCatch(error: unknown, info: ErrorInfo): void {
     console.error("pane:", error, info.componentStack);
   }
 
-  render(): ReactNode {
+  override render(): ReactNode {
     if (this.state.failed) return <PaneFailed error={this.state.error} onReset={this.props.onReset} onClose={this.props.onClose} />;
     return this.props.children;
   }

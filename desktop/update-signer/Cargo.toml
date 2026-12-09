@@ -23,5 +23,15 @@ base64 = "0.22"
 # What the Tauri updater (tauri-plugin-updater 2.14) verifies with.
 minisign-verify = "0.3"
 
+[lints.clippy]
+correctness = { level = "deny", priority = -1 }
+significant_drop_in_scrutinee = "deny"
+await_holding_lock = "deny"
+suspicious_open_options = "deny"
+regex_creation_in_loops = "deny"
+dbg_macro = "deny"
+todo = "deny"
+unimplemented = "deny"
+
 [profile.release]
 strip = true

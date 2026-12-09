@@ -808,8 +808,8 @@ export class CloudAccount {
     return this.recoveryFlow.createGenesis(withRecovery, opts);
   }
 
-  /** Seal a `UK` epoch to the chain's current recovery key into the keyring. */
-  private sealForRecovery(epoch: number, raw: Uint8Array): Promise<boolean> {
+  /** Seal a `UK` epoch to the chain's current recovery key into the keyring (used by recovery test harnesses). */
+  sealForRecovery(epoch: number, raw: Uint8Array): Promise<boolean> {
     return this.recoveryFlow.sealForRecovery(epoch, raw);
   }
 
