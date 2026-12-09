@@ -370,7 +370,7 @@ async fn the_sweep_drops_stale_upload_directories_and_keeps_fresh_ones() {
         .expect("path")
         .to_string();
     let sent_dir = Path::new(&sent_path).parent().expect("uuid directory").to_path_buf();
-    let roots = droppen_files::FileRoots::of(&server.paths);
+    let roots = droppen_workbench::files::FileRoots::of(&server.paths);
     roots.mark_uploads_sent(&[sent_path]).await;
     std::fs::File::open(&sent_dir)
         .expect("open sent directory")

@@ -14,7 +14,6 @@ description = "The Droppen server's link to Droppen: the link routes, the browse
 # The hand-off's sealed answer, as the browser carries it.
 base64 = "0.22"
 droppen-agent = { path = "../droppen-agent" }
-droppen-aggregator = { path = "../droppen-aggregator" }
 droppen-auth = { path = "../droppen-auth" }
 droppen-base = { path = "../droppen-base" }
 droppen-http = { path = "../droppen-http" }
@@ -47,7 +46,7 @@ test-support = []
 [dev-dependencies]
 # A copy's slot made as the device role makes one (`live::index_slot`), for
 # the gateway's tests.
-droppen-aggregator = { path = "../droppen-aggregator", features = ["test-support"] }
+droppen-agent = { path = "../droppen-agent", features = ["test-support"] }
 droppen-client = { path = "../droppen-client" }
 tempfile = "3"
 tokio = { version = "1", features = ["macros", "rt", "rt-multi-thread", "test-util"] }

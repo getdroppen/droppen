@@ -1,12 +1,12 @@
-//! The device role's controller (`droppen_aggregator::controller`) run under
+//! The device role's controller (`crate::aggregator::controller`) run under
 //! the agent state it is enrolled with, which the aggregator crate cannot name.
 //! These tests stay here until the agent is a crate of its own.
 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use droppen_aggregator::controller::*;
-use droppen_aggregator::hub::{HubError, Mail};
+use crate::aggregator::controller::*;
+use crate::aggregator::hub::{HubError, Mail};
 use droppen_instance::paths::Paths;
 use droppen_proto::chain::{Accept, Action, ChainClock, ChainState, Flags, KeyCommit, KeyCommits, Signer};
 use droppen_proto::identity::MachineIdentity;
@@ -306,7 +306,7 @@ async fn the_device_role_takes_its_keys_asks_for_a_missing_one_and_stops_when_tu
     };
     let (keys_out, ring) = watch::channel(None);
     let device_names = Arc::new(Mutex::new(std::collections::BTreeMap::new()));
-    let switch = droppen_aggregator::TestSwitch::on();
+    let switch = crate::aggregator::TestSwitch::on();
     let task = tokio::spawn(run(Env {
         paths: paths.clone(),
         identity: Arc::new(MachineIdentity::from_seed(&[9; 32])),
@@ -340,7 +340,7 @@ async fn the_device_role_takes_its_keys_asks_for_a_missing_one_and_stops_when_tu
     }
     assert_eq!(hub.lock().unwrap().acked, vec![1, 2, 3]);
     assert_eq!(hub.lock().unwrap().sessions, 1);
-    let keys = droppen_aggregator::keys::HostKeys::load(&paths, "a-1", "m-me").unwrap();
+    let keys = crate::aggregator::keys::HostKeys::load(&paths, "a-1", "m-me").unwrap();
     assert_eq!(*keys.key("m-2", 0).unwrap(), [0x22; 32]);
     assert!(!keys.has("m-3", 0), "a host that does not accept it");
     assert!(hub.lock().unwrap().asked.is_empty(), "nothing missing: nothing asked");
@@ -376,20 +376,20 @@ async fn the_device_role_takes_its_keys_asks_for_a_missing_one_and_stops_when_tu
     until(Duration::from_secs(10), "m-2's epoch 1 held", || covers(&[0, 1])).await;
     // The gap closed: the next one starts its backoff again.
     until(Duration::from_secs(10), "the request record reset", || {
-        droppen_aggregator::keys::HostKeys::load(&paths, "a-1", "m-me").is_ok_and(|k| k.asked().1.is_empty() && k.asked().2 == 0)
+        crate::aggregator::keys::HostKeys::load(&paths, "a-1", "m-me").is_ok_and(|k| k.asked().1.is_empty() && k.asked().2 == 0)
     })
     .await;
 
     // Turned off: the directory goes, and nothing writes it again.
     switch.set(false);
-    droppen_aggregator::forget_all(&paths).unwrap();
+    crate::aggregator::forget_all(&paths).unwrap();
     until(Duration::from_secs(10), "idle", || !status.lock().unwrap().running).await;
     {
         let again = mail(&a, "d-a", &a.admin.1, "m-2", 1, &[0x23; 32]);
         hub.lock().unwrap().mail.push((5, again.sender, again.purpose, again.epoch, again.sealed));
     }
     tokio::time::sleep(Duration::from_millis(300)).await;
-    assert!(!droppen_aggregator::dir(&paths).exists(), "nothing written once off");
+    assert!(!crate::aggregator::dir(&paths).exists(), "nothing written once off");
     cancel.cancel();
     task.await.unwrap();
 }
@@ -404,7 +404,7 @@ struct Running {
     cancel: CancellationToken,
     task: tokio::task::JoinHandle<()>,
     /// The owner's switch it runs under.
-    switch: Arc<droppen_aggregator::TestSwitch>,
+    switch: Arc<crate::aggregator::TestSwitch>,
     /// Wakes it as pushed mail would.
     nudge: Arc<tokio::sync::Notify>,
     _dir: tempfile::TempDir,
@@ -420,7 +420,7 @@ fn start_as(a: &Account, origin: &str, identity: MachineIdentity) -> Running {
 }
 
 /// [`start_as`], its sign-ins gated by `may_sign_in`.
-fn start_gated(a: &Account, origin: &str, identity: MachineIdentity, may_sign_in: Option<droppen_aggregator::SignInGate>) -> Running {
+fn start_gated(a: &Account, origin: &str, identity: MachineIdentity, may_sign_in: Option<crate::aggregator::SignInGate>) -> Running {
     let dir = tempfile::tempdir().unwrap();
     let paths = Paths::for_instance(dir.path().to_path_buf(), "control");
     std::fs::create_dir_all(paths.instance_dir()).unwrap();
@@ -431,7 +431,7 @@ fn start_gated(a: &Account, origin: &str, identity: MachineIdentity, may_sign_in
     let status = Arc::new(Mutex::new(Status::default()));
     let cancel = CancellationToken::new();
     let nudge: Arc<tokio::sync::Notify> = Arc::default();
-    let switch = droppen_aggregator::TestSwitch::on();
+    let switch = crate::aggregator::TestSwitch::on();
     let task = tokio::spawn(run(Env {
         paths: paths.clone(),
         identity: Arc::new(identity),
@@ -485,7 +485,7 @@ fn sign_onto(r: &Running, a: &Account, actions: Vec<Action>) {
 }
 
 fn held(r: &Running) -> Vec<String> {
-    droppen_aggregator::keys::HostKeys::load(&r.paths, "a-1", "m-me")
+    crate::aggregator::keys::HostKeys::load(&r.paths, "a-1", "m-me")
         .map(|k| k.hosts())
         .unwrap_or_default()
 }
@@ -543,18 +543,18 @@ async fn turned_off_mid_round_the_deleted_keys_stay_deleted() {
     r.switch.set(false);
     push_mail(&hub, 2, mail(&a, "d-a", &a.admin.1, "m-2", 1, &[0x23; 32]));
     tokio::time::sleep(Duration::from_millis(1200)).await;
-    let disk = droppen_aggregator::keys::HostKeys::load(&r.paths, "a-1", "m-me").unwrap();
+    let disk = crate::aggregator::keys::HostKeys::load(&r.paths, "a-1", "m-me").unwrap();
     assert_eq!(disk.asked_ms(), None, "the request is not noted once it is off");
     assert_eq!(disk.epochs("m-2"), vec![0], "no key taken once it is off");
-    droppen_aggregator::forget_all(&r.paths).unwrap();
+    crate::aggregator::forget_all(&r.paths).unwrap();
     tokio::time::sleep(Duration::from_millis(500)).await;
-    assert!(!droppen_aggregator::dir(&r.paths).exists(), "nothing wrote the keys back");
+    assert!(!crate::aggregator::dir(&r.paths).exists(), "nothing wrote the keys back");
     assert!(!r.status.lock().unwrap().running);
     // On again: it starts from the disk (nothing), and takes what the mailbox holds.
     r.switch.set(true);
     r.bump.send_modify(|v| *v += 1);
     until(Duration::from_secs(10), "m-2's epoch 1 taken again", || {
-        droppen_aggregator::keys::HostKeys::load(&r.paths, "a-1", "m-me").is_ok_and(|k| k.epochs("m-2") == [1])
+        crate::aggregator::keys::HostKeys::load(&r.paths, "a-1", "m-me").is_ok_and(|k| k.epochs("m-2") == [1])
     })
     .await;
     r.cancel.cancel();
@@ -579,7 +579,7 @@ async fn stopped_mid_round_it_writes_nothing_after() {
     .await;
     r.cancel.cancel();
     tokio::time::sleep(Duration::from_millis(1200)).await;
-    let disk = droppen_aggregator::keys::HostKeys::load(&r.paths, "a-1", "m-me").unwrap();
+    let disk = crate::aggregator::keys::HostKeys::load(&r.paths, "a-1", "m-me").unwrap();
     assert_eq!(disk.asked_ms(), None, "nothing noted after the stop");
     r.task.await.unwrap();
 }
@@ -596,11 +596,11 @@ async fn the_hub_saying_removed_deletes_the_keys_and_stops_asking() {
     let r = {
         let r = start(&a, &origin);
         // What an earlier run kept.
-        let mut keys = droppen_aggregator::keys::HostKeys::load(&r.paths, "a-1", "m-me").unwrap();
+        let mut keys = crate::aggregator::keys::HostKeys::load(&r.paths, "a-1", "m-me").unwrap();
         keys.put("m-2", 0, &[0x22; 32]).unwrap();
         r
     };
-    until(Duration::from_secs(10), "keys deleted", || !droppen_aggregator::dir(&r.paths).exists()).await;
+    until(Duration::from_secs(10), "keys deleted", || !crate::aggregator::dir(&r.paths).exists()).await;
     let error = r.status.lock().unwrap().error.clone();
     assert_eq!(error.as_deref(), Some(HubError::Removed.to_string().as_str()));
     let tries = hub.lock().unwrap().sessions;
@@ -608,7 +608,7 @@ async fn the_hub_saying_removed_deletes_the_keys_and_stops_asking() {
     r.bump.send_modify(|v| *v += 1);
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert_eq!(hub.lock().unwrap().sessions, tries, "no more sign-ins (rounds every 50 ms otherwise)");
-    assert!(!droppen_aggregator::dir(&r.paths).exists());
+    assert!(!crate::aggregator::dir(&r.paths).exists());
     r.cancel.cancel();
     r.task.await.unwrap();
 }
@@ -694,7 +694,7 @@ async fn a_key_that_cannot_be_kept_does_not_stick_in_the_mailbox() {
     let (hub, origin) = fake_hub(a.me.sign_public()).await;
     let r = start(&a, &origin);
     // Another key for m-2's epoch 0 already in the file (not the committed one).
-    droppen_aggregator::keys::HostKeys::load(&r.paths, "a-1", "m-me")
+    crate::aggregator::keys::HostKeys::load(&r.paths, "a-1", "m-me")
         .unwrap()
         .put("m-2", 0, &[0x99; 32])
         .unwrap();
@@ -705,14 +705,14 @@ async fn a_key_that_cannot_be_kept_does_not_stick_in_the_mailbox() {
     .await;
     let at = hub.lock().unwrap().acked_at.iter().find(|(id, _)| *id == 1).map(|(_, read)| *read);
     assert_eq!(at, Some(1), "at the first read: a conflict is not tried again");
-    let kept = droppen_aggregator::keys::HostKeys::load(&r.paths, "a-1", "m-me").unwrap();
+    let kept = crate::aggregator::keys::HostKeys::load(&r.paths, "a-1", "m-me").unwrap();
     assert_eq!(*kept.key("m-2", 0).unwrap(), [0x99; 32], "the file is not changed by it");
     // The disk refuses writes: a few rounds, then acknowledged.
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         sign_onto(&r, &a, vec![commit("m-2", 1, &[0x23; 32])]);
-        let dir = droppen_aggregator::dir(&r.paths);
+        let dir = crate::aggregator::dir(&r.paths);
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o500)).unwrap();
         let first = hub.lock().unwrap().reads;
         push_mail(&hub, 2, mail(&a, "d-a", &a.admin.1, "m-2", 1, &[0x23; 32]));
@@ -734,7 +734,7 @@ async fn a_key_that_cannot_be_kept_does_not_stick_in_the_mailbox() {
             "tried {MAX_PUT_TRIES} rounds first ({} reads)",
             at - first
         );
-        assert!(!droppen_aggregator::keys::HostKeys::load(&r.paths, "a-1", "m-me").unwrap().has("m-2", 1));
+        assert!(!crate::aggregator::keys::HostKeys::load(&r.paths, "a-1", "m-me").unwrap().has("m-2", 1));
     }
     r.cancel.cancel();
     r.task.await.unwrap();

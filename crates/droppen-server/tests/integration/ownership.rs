@@ -227,40 +227,6 @@ async fn sorted_ids(probe: &Probe, query: &str) -> Vec<String> {
     found
 }
 
-/// The Claude root every earlier build shared is claimed by `default`, once,
-/// and left strictly alone by anybody else.
-#[tokio::test]
-async fn the_pre_instance_claude_root_is_claimed_by_default_and_only_once() {
-    let home = tempfile::tempdir().expect("tempdir");
-    let legacy = home.path().join(".local/share/remote-hand/claude/projects/-workspace");
-    std::fs::create_dir_all(&legacy).expect("legacy tree");
-    std::fs::write(
-        legacy.join(format!("{OURS}.jsonl")),
-        format!(
-            "{}\n",
-            json!({"type": "user", "cwd": "/workspace", "timestamp": "2024-05-01T10:00:00.000Z"})
-        ),
-    )
-    .expect("legacy session");
-
-    // A named instance boots first and must not touch it.
-    let named = Probe::start_named_at(home.path(), "second").await;
-    assert!(ids(&named, "?scope=all").await.is_empty(), "a named instance takes nothing");
-    assert!(legacy.is_dir(), "and leaves the directory where it found it");
-    named.stop().await;
-
-    // `default` claims it, and the sessions come with it.
-    let first = Probe::start_at(home.path()).await;
-    assert_eq!(ids(&first, "").await, vec![OURS], "the moved sessions are this instance's own");
-    assert!(!home.path().join(".local/share/remote-hand/claude").exists(), "the old name is gone");
-    first.stop().await;
-
-    // Every later boot finds nothing to do and changes nothing.
-    let second = Probe::start_at(home.path()).await;
-    assert_eq!(ids(&second, "").await, vec![OURS], "the claim is idempotent");
-    second.stop().await;
-}
-
 // ---------------------------------------------------- earlier adoptions
 
 /// What an adoption by an earlier build left: a copy in this server's own root

@@ -477,7 +477,7 @@ impl std::fmt::Debug for Setup {
 impl Setup {
     /// The runner this guide asks its questions through, for the server's tests
     /// of the guide on its own logins.
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(test)]
     pub fn runner(&self) -> &Arc<dyn Runner> {
         &self.runner
     }
@@ -966,7 +966,7 @@ pub(crate) mod tests {
     use runner::fixture::Fixture;
     use runner::RunOutput;
     use std::os::unix::fs::PermissionsExt;
-    use crate::testing::*;
+    use crate::setup::testing::*;
 
     /// The scratch folder a trust test works in, as the top of the walk
     /// (`tasks::TRUST_ROOT`): the folders above it are the machine's, not the
@@ -1164,7 +1164,7 @@ pub(crate) mod tests {
 /// The guide's test helpers: a stand-in login for each CLI, the guide's state
 /// without a server, and a guide on a scratch home. For the crate's tests and,
 /// with `test-support`, the server's tests of the guide on its own logins.
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(test)]
 pub mod testing {
     use super::*;
     use droppen_base::process_env::Env;

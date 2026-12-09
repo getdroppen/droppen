@@ -10,11 +10,11 @@ mod detect {
     use std::sync::Arc;
 
     use droppen_base::process_env::Env;
-    use droppen_setup::detect::*;
-    use droppen_setup::runner::fixture::Fixture;
-    use droppen_setup::runner::{RunOutput, Runner};
-    use droppen_setup::testing::marker;
-    use droppen_setup::{GitState, InstallMethod, LoginState};
+    use crate::setup::detect::*;
+    use crate::setup::runner::fixture::Fixture;
+    use crate::setup::runner::{RunOutput, Runner};
+    use crate::setup::testing::marker;
+    use crate::setup::{GitState, InstallMethod, LoginState};
 
     /// A temp home with a native claude and an npm codex, and a fixture that
     /// answers every question detection is allowed to ask.
@@ -164,10 +164,10 @@ mod guide {
     use droppen_http::app_window::Caller;
     use droppen_http::identity::AuthIdentity;
     use droppen_instance::paths::Paths;
-    use droppen_setup::runner::fixture::Fixture;
-    use droppen_setup::runner::{self, RunOutput};
-    use droppen_setup::testing::{guide_with_logins, marker};
-    use droppen_setup::{Setup, ToolId};
+    use crate::setup::runner::fixture::Fixture;
+    use crate::setup::runner::{self, RunOutput};
+    use crate::setup::testing::{guide_with_logins, marker};
+    use crate::setup::{Setup, ToolId};
     use gotcha::axum::http::StatusCode;
 
     /// What the app's own window sends: from loopback, signed in, to and from
@@ -407,7 +407,7 @@ mod folders {
 
     use droppen_http::openapi_ext::Nullable;
     use droppen_sessions::{SessionScope, SessionSummary, Source};
-    use droppen_setup::folders::*;
+    use crate::setup::folders::*;
 
     fn session(cwd: &str, source: Source, scope: SessionScope, updated_at: &str) -> SessionSummary {
         let mut row: SessionSummary = serde_json::from_value(serde_json::json!({
@@ -479,8 +479,8 @@ mod progress {
 
     use droppen_http::openapi_ext::Nullable;
     use droppen_instance::paths::ClaudeRoot;
-    use droppen_setup::progress::*;
-    use droppen_setup::SetupState;
+    use crate::setup::progress::*;
+    use crate::setup::SetupState;
     use gotcha::axum::extract::FromRef;
 
     use droppen_provider_claude_code::claude_roots;

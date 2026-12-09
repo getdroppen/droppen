@@ -7,8 +7,8 @@ use gotcha::axum::extract::FromRef;
 use gotcha::State;
 use serde_json::{json, Value};
 
-use droppen_aggregator::live::Key;
-use droppen_aggregator::store::Kind;
+use droppen_agent::aggregator::live::Key;
+use droppen_agent::aggregator::store::Kind;
 use droppen_auth::MaybeIdentity;
 use droppen_cloud::CloudState;
 
@@ -103,7 +103,7 @@ async fn the_gateway_serves_only_the_local_accounts_that_may_see_other_devices()
     index
         .rows
         .insert("claude/q".into(), json!({"source": "claude", "id": "q", "asking": true}));
-    let slot = droppen_aggregator::live::index_slot(index, 4, 1_700_000_000_000);
+    let slot = droppen_agent::aggregator::live::index_slot(index, 4, 1_700_000_000_000);
     live.publish(&Key::new("m-2", Kind::Index, ""), 0, &slot);
     let dir = next(&mut a).await;
     assert_eq!(dir["machines"][0]["copyAsOfMs"], 1_700_000_000_000u64);

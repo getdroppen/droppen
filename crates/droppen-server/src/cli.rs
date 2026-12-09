@@ -161,7 +161,7 @@ impl UpArgs {
         // `up -- serve`, a person types `up`, and each must supervise exactly
         // `serve`. clap gives that: it takes the leading `--` itself, and
         // `child` defaults to `serve`.
-        droppen_supervisor::supervisor::run(self.child)
+        crate::supervisor::run(self.child)
     }
 }
 

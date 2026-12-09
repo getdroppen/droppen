@@ -57,7 +57,7 @@ use std::time::{Duration, Instant};
 
 use gotcha::axum::extract::{FromRef, FromRequestParts};
 use gotcha::axum::http::request::Parts;
-use gotcha::axum::http::{header, HeaderMap, Method, StatusCode};
+use gotcha::axum::http::{HeaderMap, Method, StatusCode};
 use gotcha::{api, GotchaRouter, Json, Schematic, State};
 use serde::{Deserialize, Serialize};
 
@@ -274,7 +274,7 @@ pub fn is_notify_request(method: &Method, path: &str) -> bool {
 /// never been minted, a MAC that does not match — because there is exactly one
 /// thing the caller may learn from a refusal, and that is that it was refused.
 pub async fn caller(paths: &Paths, instance: &str, headers: &HeaderMap) -> Option<NotifyCaller> {
-    let offered = bearer(headers)?;
+    let offered = droppen_http::bearer(headers)?;
     // Read rather than minted: `store::secret` creates one on first use, and a
     // request must never be the thing that writes a file. A machine that has
     // never configured notifications has no secret and therefore no valid token.
@@ -286,25 +286,7 @@ pub async fn caller(paths: &Paths, instance: &str, headers: &HeaderMap) -> Optio
         use base64::Engine;
         base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(stored).ok()?
     };
-    NotifyCaller::parse(&token::verify(&secret, instance, &offered)?)
-}
-
-/// The token out of `Authorization: Bearer <token>`.
-///
-/// Copied from `droppen_auth::RequestCredentialsExt::bearer` rather than
-/// shared with it, because that one is private to a module whose job is
-/// accounts and this one's job is not.
-/// The rule is what matters: a long-lived credential is read from this header
-/// and from nowhere else — never a query parameter, which ends up in proxy logs,
-/// and never a cookie, which would make the route forgeable cross-site.
-fn bearer(headers: &HeaderMap) -> Option<String> {
-    let value = headers.get(header::AUTHORIZATION)?.to_str().ok()?;
-    let (scheme, token) = value.split_once(' ')?;
-    if !scheme.eq_ignore_ascii_case("bearer") {
-        return None;
-    }
-    let token = token.trim();
-    (!token.is_empty()).then(|| token.to_string())
+    NotifyCaller::parse(&token::verify(&secret, instance, offered)?)
 }
 
 /* ── the rate limit ──────────────────────────────────────────────────── */
@@ -600,14 +582,14 @@ mod tests {
     fn a_bearer_token_is_read_out_of_the_one_header_that_carries_one() {
         let header_map = |value: &str| {
             let mut map = HeaderMap::new();
-            map.insert(header::AUTHORIZATION, value.parse().expect("header value"));
+            map.insert(gotcha::axum::http::header::AUTHORIZATION, value.parse().expect("header value"));
             map
         };
-        assert_eq!(bearer(&header_map("Bearer rhn1.a.b")).as_deref(), Some("rhn1.a.b"));
-        assert_eq!(bearer(&header_map("bearer rhn1.a.b")).as_deref(), Some("rhn1.a.b"));
-        assert_eq!(bearer(&header_map("Basic rhn1.a.b")), None);
-        assert_eq!(bearer(&header_map("Bearer  ")), None);
-        assert_eq!(bearer(&HeaderMap::new()), None);
+        assert_eq!(droppen_http::bearer(&header_map("Bearer rhn1.a.b")), Some("rhn1.a.b"));
+        assert_eq!(droppen_http::bearer(&header_map("bearer rhn1.a.b")), Some("rhn1.a.b"));
+        assert_eq!(droppen_http::bearer(&header_map("Basic rhn1.a.b")), None);
+        assert_eq!(droppen_http::bearer(&header_map("Bearer  ")), None);
+        assert_eq!(droppen_http::bearer(&HeaderMap::new()), None);
     }
 
     #[test]

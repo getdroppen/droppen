@@ -8,26 +8,28 @@
 //! Stdout carries nothing but line-delimited JSON-RPC 2.0 frames; no logs or
 //! diagnostics are ever written there.
 
-use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::path::PathBuf;
 use std::time::Duration;
 
-use serde::{Deserialize, Serialize};
+use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use serde_json::{json, Value};
 use tokio::sync::mpsc;
 
 use droppen_base::process_env::{AGENTS_CONFIG_ENV, AGENTS_TOKEN_ENV, AGENTS_URL_ENV};
-use droppen_http::openapi_ext::double_option;
 
 use crate::mcp_io::{read_bounded_line, StdinLine};
 
 use super::routes::{
-    AGENTS_ACCOUNTS_PATH, AGENTS_LIST_PATH, AGENTS_PENDING_PATH, AGENTS_PERMISSIONS_ANSWER_PATH,
-    AGENTS_QUESTIONS_ANSWER_PATH, AGENTS_QUEUE_CANCEL_PATH, AGENTS_SEND_PATH, AGENTS_SESSIONS_ARCHIVE_PATH,
-    AGENTS_SESSIONS_PATH, AGENTS_SESSIONS_UNARCHIVE_PATH, AGENTS_TRANSCRIPT_QUERY_PATH,
+    AnswerAgentPermissionBody, AnswerAgentQuestionBody, ArchiveAgentSessionBody, CancelQueuedMessageBody,
+    SendAgentMessageBody, StartAgentSessionBody, UnarchiveAgentSessionBody, AGENTS_ACCOUNTS_PATH, AGENTS_LIST_PATH,
+    AGENTS_PENDING_PATH, AGENTS_PERMISSIONS_ANSWER_PATH, AGENTS_QUESTIONS_ANSWER_PATH, AGENTS_QUEUE_CANCEL_PATH,
+    AGENTS_SEND_PATH, AGENTS_SESSIONS_ARCHIVE_PATH, AGENTS_SESSIONS_PATH, AGENTS_SESSIONS_UNARCHIVE_PATH,
+    AGENTS_TRANSCRIPT_QUERY_PATH,
 };
-use super::status::{AGENTS_STATUS_RECEIPTS_PATH, AGENTS_STATUS_SUBSCRIBE_PATH};
+use super::status::{
+    StatusReceiptsBody, SubscribeStatusBody, AGENTS_STATUS_RECEIPTS_PATH, AGENTS_STATUS_SUBSCRIBE_PATH,
+};
 use super::token::MCP_SERVER_NAME;
 
 const HTTP_TIMEOUT: Duration = Duration::from_secs(30);
@@ -192,28 +194,6 @@ struct ListAgentsArgs {
     limit: Option<u64>,
 }
 
-#[derive(Debug, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct SendMessageArgs {
-    target: String,
-    message: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    delivery: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    queue_position: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    reason: Option<String>,
-}
-
-#[derive(Debug, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct CancelQueuedMessageArgs {
-    target: String,
-    qid: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    reason: Option<String>,
-}
-
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ReadSessionArgs {
@@ -222,100 +202,11 @@ struct ReadSessionArgs {
     include_tools: Option<bool>,
 }
 
-#[derive(Debug, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct StartSessionArgs {
-    cwd: String,
-    initial_prompt: String,
-    #[serde(default, alias = "provider", skip_serializing_if = "Option::is_none")]
-    source: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    acp_agent: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    title: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    model: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    effort: Option<String>,
-    #[serde(default, alias = "permissionMode", skip_serializing_if = "Option::is_none")]
-    permission: Option<String>,
-    /// Three states, forwarded as they came: absent, `null` (the local login), or a name/id.
-    #[serde(
-        default,
-        alias = "profile",
-        deserialize_with = "double_option",
-        skip_serializing_if = "Option::is_none"
-    )]
-    account: Option<Option<String>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    report_to: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    idempotency_key: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    status_receipts: Option<bool>,
-}
-
-#[derive(Debug, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct ArchiveSessionArgs {
-    target: String,
-    reason: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    force: Option<bool>,
-}
-
-#[derive(Debug, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct UnarchiveSessionArgs {
-    target: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    reason: Option<String>,
-}
-
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ListPendingArgs {
     target: Option<String>,
     cwd: Option<String>,
-}
-
-#[derive(Debug, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct AnswerPermissionArgs {
-    target: String,
-    request_id: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    decision: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    option_id: Option<String>,
-    reason: String,
-}
-
-#[derive(Debug, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct AnswerQuestionArgs {
-    target: String,
-    request_id: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    answers: Option<HashMap<String, Value>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    notes: Option<HashMap<String, String>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    response: Option<String>,
-    reason: String,
-}
-
-#[derive(Debug, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct SubscribeStatusArgs {
-    target: String,
-    events: Vec<String>,
-}
-
-#[derive(Debug, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct StatusReceiptsArgs {
-    enabled: bool,
 }
 
 
@@ -817,22 +708,8 @@ async fn call_tool(
             let url = format!("{base_url}{AGENTS_LIST_PATH}");
             execute_request(client.get(&url).bearer_auth(token).query(&params)).await
         }
-        "send_message" => {
-            let args: SendMessageArgs = match serde_json::from_value(args) {
-                Ok(parsed) => parsed,
-                Err(error) => return ToolCallResult::text(format!("invalid arguments: {error}"), true),
-            };
-            let url = format!("{base_url}{AGENTS_SEND_PATH}");
-            execute_request(client.post(&url).bearer_auth(token).json(&args)).await
-        }
-        "cancel_queued_message" => {
-            let args: CancelQueuedMessageArgs = match serde_json::from_value(args) {
-                Ok(parsed) => parsed,
-                Err(error) => return ToolCallResult::text(format!("invalid arguments: {error}"), true),
-            };
-            let url = format!("{base_url}{AGENTS_QUEUE_CANCEL_PATH}");
-            execute_request(client.post(&url).bearer_auth(token).json(&args)).await
-        }
+        "send_message" => post_json_tool::<SendAgentMessageBody>(client, base_url, AGENTS_SEND_PATH, token, args).await,
+        "cancel_queued_message" => post_json_tool::<CancelQueuedMessageBody>(client, base_url, AGENTS_QUEUE_CANCEL_PATH, token, args).await,
         "read_session" => {
             let args: ReadSessionArgs = match serde_json::from_value(args) {
                 Ok(parsed) => parsed,
@@ -852,30 +729,9 @@ async fn call_tool(
             let url = format!("{base_url}{AGENTS_TRANSCRIPT_QUERY_PATH}");
             execute_request(client.get(&url).bearer_auth(token).query(&params)).await
         }
-        "start_session" => {
-            let args: StartSessionArgs = match serde_json::from_value(args) {
-                Ok(parsed) => parsed,
-                Err(error) => return ToolCallResult::text(format!("invalid arguments: {error}"), true),
-            };
-            let url = format!("{base_url}{AGENTS_SESSIONS_PATH}");
-            execute_request(client.post(&url).bearer_auth(token).json(&args)).await
-        }
-        "archive_session" => {
-            let args: ArchiveSessionArgs = match serde_json::from_value(args) {
-                Ok(parsed) => parsed,
-                Err(error) => return ToolCallResult::text(format!("invalid arguments: {error}"), true),
-            };
-            let url = format!("{base_url}{AGENTS_SESSIONS_ARCHIVE_PATH}");
-            execute_request(client.post(&url).bearer_auth(token).json(&args)).await
-        }
-        "unarchive_session" => {
-            let args: UnarchiveSessionArgs = match serde_json::from_value(args) {
-                Ok(parsed) => parsed,
-                Err(error) => return ToolCallResult::text(format!("invalid arguments: {error}"), true),
-            };
-            let url = format!("{base_url}{AGENTS_SESSIONS_UNARCHIVE_PATH}");
-            execute_request(client.post(&url).bearer_auth(token).json(&args)).await
-        }
+        "start_session" => post_json_tool::<StartAgentSessionBody>(client, base_url, AGENTS_SESSIONS_PATH, token, args).await,
+        "archive_session" => post_json_tool::<ArchiveAgentSessionBody>(client, base_url, AGENTS_SESSIONS_ARCHIVE_PATH, token, args).await,
+        "unarchive_session" => post_json_tool::<UnarchiveAgentSessionBody>(client, base_url, AGENTS_SESSIONS_UNARCHIVE_PATH, token, args).await,
         "list_pending" => {
             let args: ListPendingArgs = if args.is_null() {
                 ListPendingArgs::default()
@@ -895,44 +751,31 @@ async fn call_tool(
             let url = format!("{base_url}{AGENTS_PENDING_PATH}");
             execute_request(client.get(&url).bearer_auth(token).query(&params)).await
         }
-        "answer_permission" => {
-            let args: AnswerPermissionArgs = match serde_json::from_value(args) {
-                Ok(parsed) => parsed,
-                Err(error) => return ToolCallResult::text(format!("invalid arguments: {error}"), true),
-            };
-            let url = format!("{base_url}{AGENTS_PERMISSIONS_ANSWER_PATH}");
-            execute_request(client.post(&url).bearer_auth(token).json(&args)).await
-        }
-        "answer_question" => {
-            let args: AnswerQuestionArgs = match serde_json::from_value(args) {
-                Ok(parsed) => parsed,
-                Err(error) => return ToolCallResult::text(format!("invalid arguments: {error}"), true),
-            };
-            let url = format!("{base_url}{AGENTS_QUESTIONS_ANSWER_PATH}");
-            execute_request(client.post(&url).bearer_auth(token).json(&args)).await
-        }
+        "answer_permission" => post_json_tool::<AnswerAgentPermissionBody>(client, base_url, AGENTS_PERMISSIONS_ANSWER_PATH, token, args).await,
+        "answer_question" => post_json_tool::<AnswerAgentQuestionBody>(client, base_url, AGENTS_QUESTIONS_ANSWER_PATH, token, args).await,
         "list_accounts" => {
             let url = format!("{base_url}{AGENTS_ACCOUNTS_PATH}");
             execute_request(client.get(&url).bearer_auth(token)).await
         }
-        "subscribe_status" => {
-            let args: SubscribeStatusArgs = match serde_json::from_value(args) {
-                Ok(parsed) => parsed,
-                Err(error) => return ToolCallResult::text(format!("invalid arguments: {error}"), true),
-            };
-            let url = format!("{base_url}{AGENTS_STATUS_SUBSCRIBE_PATH}");
-            execute_request(client.post(&url).bearer_auth(token).json(&args)).await
-        }
-        "set_status_receipts" => {
-            let args: StatusReceiptsArgs = match serde_json::from_value(args) {
-                Ok(parsed) => parsed,
-                Err(error) => return ToolCallResult::text(format!("invalid arguments: {error}"), true),
-            };
-            let url = format!("{base_url}{AGENTS_STATUS_RECEIPTS_PATH}");
-            execute_request(client.post(&url).bearer_auth(token).json(&args)).await
-        }
+        "subscribe_status" => post_json_tool::<SubscribeStatusBody>(client, base_url, AGENTS_STATUS_SUBSCRIBE_PATH, token, args).await,
+        "set_status_receipts" => post_json_tool::<StatusReceiptsBody>(client, base_url, AGENTS_STATUS_RECEIPTS_PATH, token, args).await,
         other => ToolCallResult::text(format!("unknown tool: {other}"), true),
     }
+}
+
+async fn post_json_tool<T: DeserializeOwned + Serialize>(
+    client: &reqwest::Client,
+    base_url: &str,
+    path: &str,
+    token: &str,
+    args: Value,
+) -> ToolCallResult {
+    let parsed: T = match serde_json::from_value(args) {
+        Ok(parsed) => parsed,
+        Err(error) => return ToolCallResult::text(format!("invalid arguments: {error}"), true),
+    };
+    let url = format!("{base_url}{path}");
+    execute_request(client.post(&url).bearer_auth(token).json(&parsed)).await
 }
 
 async fn execute_request(req: reqwest::RequestBuilder) -> ToolCallResult {
@@ -963,6 +806,7 @@ async fn execute_request(req: reqwest::RequestBuilder) -> ToolCallResult {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::HashMap;
     use gotcha::axum::{
         extract::Query,
         routing::{get, post},

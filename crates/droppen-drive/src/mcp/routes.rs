@@ -499,71 +499,16 @@ impl McpState {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use droppen_auth::{AgentsCredential, Auth, McpProxyCredential, NotifyCredential};
-    use droppen_http::identity::McpProxyRefusal;
+    use droppen_auth::{Auth, LoopbackCredentials};
     use droppen_http::config::AuthSettings;
     use droppen_instance::instance::InstanceDirs;
     use droppen_instance::paths::Paths;
-    use gotcha::axum::http::{HeaderMap, Method};
-
-    struct NoNotify;
-    impl NotifyCredential for NoNotify {
-        fn is_notify_request(&self, _: &Method, _: &str) -> bool {
-            false
-        }
-        fn caller<'a>(
-            &'a self,
-            _: &'a Paths,
-            _: &'a str,
-            _: &'a HeaderMap,
-        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<NotifyGrant>> + Send + 'a>> {
-            Box::pin(async { None })
-        }
-    }
-
-    struct NoAgents;
-    impl AgentsCredential for NoAgents {
-        fn is_agents_request(&self, _: &Method, _: &str) -> bool {
-            false
-        }
-        fn caller<'a>(
-            &'a self,
-            _: &'a Paths,
-            _: &'a str,
-            _: &'a HeaderMap,
-        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<AgentsGrant>> + Send + 'a>> {
-            Box::pin(async { None })
-        }
-    }
-
-    struct NoMcpProxy;
-    impl McpProxyCredential for NoMcpProxy {
-        fn is_mcp_proxy_request(&self, _: &Method, _: &str) -> bool {
-            false
-        }
-        fn caller<'a>(
-            &'a self,
-            _: &'a Paths,
-            _: &'a str,
-            _: &'a HeaderMap,
-        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<McpProxyGrant, McpProxyRefusal>> + Send + 'a>> {
-            Box::pin(async { Err(McpProxyRefusal::Invalid) })
-        }
-    }
 
     fn auth(disabled: bool) -> (tempfile::TempDir, Arc<Auth>) {
         let dir = tempfile::tempdir().expect("tempdir");
         let paths = Paths::for_instance(dir.path().to_path_buf(), "unittest");
         let instance = InstanceDirs::new(&paths.data_dir(), "unittest").expect("instance");
-        let auth = Auth::new(
-            &paths,
-            &instance,
-            &AuthSettings::default(),
-            disabled,
-            Arc::new(NoNotify),
-            Arc::new(NoAgents),
-            Arc::new(NoMcpProxy),
-        );
+        let auth = Auth::new(&paths, &instance, &AuthSettings::default(), disabled, LoopbackCredentials::none());
         (dir, auth)
     }
 

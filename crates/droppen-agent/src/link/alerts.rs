@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use droppen_aggregator::controller::device_may_be_named;
+use crate::aggregator::controller::device_may_be_named;
 use droppen_proto::chain::{Action, ChainState, Entry, Signer};
 use droppen_proto::wire::agent::AgentToHub;
 use tokio::sync::mpsc;

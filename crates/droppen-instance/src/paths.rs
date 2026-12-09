@@ -201,15 +201,6 @@ impl Paths {
         self.instance_dir().join("index.db")
     }
 
-    /// `<data>/claude` — the managed root as it was before it became per-instance.
-    ///
-    /// Only the server's `claude_roots::migrate_legacy_root` reads this: it is where
-    /// every account-backed session of every earlier build lives, and the default
-    /// instance claims it once at boot.
-    pub fn legacy_claude_managed(&self) -> PathBuf {
-        self.data_dir.join("claude")
-    }
-
     /// The directory of one Claude config root.
     pub fn claude_root(&self, root: ClaudeRoot) -> PathBuf {
         match root {

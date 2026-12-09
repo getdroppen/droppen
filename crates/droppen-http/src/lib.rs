@@ -13,9 +13,25 @@
 
 use futures_util::SinkExt;
 use gotcha::axum::extract::ws::{Message, WebSocket};
+use gotcha::axum::http::{header, HeaderMap};
 use gotcha::Schematic;
 use serde::{Deserialize, Serialize};
 use tokio_util::sync::CancellationToken;
+
+/// Extract the non-empty bearer token from an `Authorization: Bearer <token>` header.
+///
+/// Long-lived and scoped credentials are read from this header and nowhere else:
+/// never from a query parameter (which leaks into proxy logs) and never from a
+/// cookie (which would make routes forgeable cross-site).
+pub fn bearer(headers: &HeaderMap) -> Option<&str> {
+    let value = headers.get(header::AUTHORIZATION)?.to_str().ok()?;
+    let (scheme, token) = value.split_once(' ')?;
+    if !scheme.eq_ignore_ascii_case("bearer") {
+        return None;
+    }
+    let token = token.trim();
+    (!token.is_empty()).then_some(token)
+}
 
 // `substate!` and `inline_string_enum!` name everything they expand to through
 // `$crate`, so a crate that calls the macros needs no dependency of its own on

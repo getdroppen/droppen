@@ -137,7 +137,7 @@
 //! rather than an [`AuthIdentity`], so no handler can mistake one for the
 //! other, and the notify handler requires it — which is what keeps the route
 //! closed on a server where authentication is off entirely. The guard asks for
-//! it through [`NotifyCredential`], which the entry answers from notify.
+//! it through [`CapabilityCredential`], which the entry answers from notify.
 
 pub mod cli;
 pub mod local_open;
@@ -224,61 +224,79 @@ pub trait LinkHandOver: Send + Sync {
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'a>>;
 }
 
-/// The capability `POST /api/notify` is called with (see the module docs),
-/// which [`guard`] asks for on that one route. Notify owns the token format,
-/// its secret and the caller a token proves, and sits above auth, so the entry
-/// answers this from notify and hands it to [`Auth::new`].
-pub trait NotifyCredential: Send + Sync {
-    /// Whether this request is the one an agent's `rh-notify` makes. Asked
-    /// before any work, so the extra file read is paid on one route and not on
-    /// every request.
-    fn is_notify_request(&self, method: &Method, path: &str) -> bool;
+/// A route-scoped capability verified by [`guard`] (notify, loopback agent
+/// bus, or loopback MCP proxy).
+///
+/// Each subsystem owns its token format, secret, and caller type and sits above
+/// auth, so the entry wires one [`CapabilityCredential`] per surface into
+/// [`LoopbackCredentials`] and hands that bundle to [`Auth::new`].
+pub trait CapabilityCredential<Out>: Send + Sync {
+    /// Whether this request targets a route authenticated by this capability.
+    /// Checked before any secret read so non-matching routes pay nothing.
+    fn matches(&self, method: &Method, path: &str) -> bool;
 
-    /// The session this request's `Authorization: Bearer` proves it is, as the
-    /// grant that carries it to the notify handler, or `None` for any miss.
-    /// `paths` is where the token secret is stored, and `instance` the instance
-    /// a token must have been minted for.
-    fn caller<'a>(
+    /// Verify the request's headers against `paths` and `instance`.
+    fn verify<'a>(
         &'a self,
         paths: &'a Paths,
         instance: &'a str,
         headers: &'a HeaderMap,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<NotifyGrant>> + Send + 'a>>;
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Out> + Send + 'a>>;
 }
 
-/// The capability `/api/agents/*` (the local session-to-session MCP agent bus)
-/// is called with, checked by [`guard`] only on loopback requests that did not
-/// arrive through the cloud bridge.
-pub trait AgentsCredential: Send + Sync {
-    /// Whether this request targets an `/api/agents/*` peer-messaging route.
-    fn is_agents_request(&self, method: &Method, path: &str) -> bool;
+/// A [`CapabilityCredential`] that matches no route and proves nothing.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct NoCredential;
 
-    /// The calling session proved by `Authorization: Bearer`, as an opaque
-    /// [`AgentsGrant`], or `None` on any miss.
-    fn caller<'a>(
+impl<T: Send + 'static> CapabilityCredential<Option<T>> for NoCredential {
+    fn matches(&self, _method: &Method, _path: &str) -> bool {
+        false
+    }
+
+    fn verify<'a>(
         &'a self,
-        paths: &'a Paths,
-        instance: &'a str,
-        headers: &'a HeaderMap,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<AgentsGrant>> + Send + 'a>>;
+        _paths: &'a Paths,
+        _instance: &'a str,
+        _headers: &'a HeaderMap,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<T>> + Send + 'a>> {
+        Box::pin(std::future::ready(None))
+    }
 }
 
-/// The capability `/api/mcp-proxy/{id}` (the local loopback proxy for extra
-/// HTTP MCP servers) is called with, checked by [`guard`] only on direct
-/// loopback requests that did not arrive through the cloud bridge.
-pub trait McpProxyCredential: Send + Sync {
-    /// Whether this request targets `/api/mcp-proxy/{id}`.
-    fn is_mcp_proxy_request(&self, method: &Method, path: &str) -> bool;
+impl CapabilityCredential<Result<McpProxyGrant, McpProxyRefusal>> for NoCredential {
+    fn matches(&self, _method: &Method, _path: &str) -> bool {
+        false
+    }
 
-    /// The `(session, server_id)` proved by `Authorization: Bearer rhm1.*`, as
-    /// an opaque [`McpProxyGrant`], or why it proves nothing: a missing,
-    /// invalid or forged token, or an expired one.
-    fn caller<'a>(
+    fn verify<'a>(
         &'a self,
-        paths: &'a Paths,
-        instance: &'a str,
-        headers: &'a HeaderMap,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<McpProxyGrant, McpProxyRefusal>> + Send + 'a>>;
+        _paths: &'a Paths,
+        _instance: &'a str,
+        _headers: &'a HeaderMap,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<McpProxyGrant, McpProxyRefusal>> + Send + 'a>> {
+        Box::pin(std::future::ready(Err(McpProxyRefusal::Invalid)))
+    }
+}
+
+/// The three route-scoped loopback capabilities wired into [`Auth::new`].
+pub struct LoopbackCredentials {
+    /// `POST /api/notify` (`rhn1`).
+    pub notify: Arc<dyn CapabilityCredential<Option<NotifyGrant>>>,
+    /// `/api/agents/*` (`rha1`), loopback-only.
+    pub agents: Arc<dyn CapabilityCredential<Option<AgentsGrant>>>,
+    /// `/api/mcp-proxy/{id}` (`rhm1`), direct-loopback-only.
+    pub mcp_proxy: Arc<dyn CapabilityCredential<Result<McpProxyGrant, McpProxyRefusal>>>,
+}
+
+impl LoopbackCredentials {
+    /// A bundle that accepts no scoped capability on any route.
+    pub fn none() -> Self {
+        Self {
+            notify: Arc::new(NoCredential),
+            agents: Arc::new(NoCredential),
+            mcp_proxy: Arc::new(NoCredential),
+        }
+    }
 }
 
 /// Everything the guard and the `/api/auth/*` routes need.
@@ -315,12 +333,8 @@ pub struct Auth {
     /// router and only ever sees this struct.
     paths: Paths,
     instance: String,
-    /// How [`guard`] checks the notify capability on its one route.
-    notify: Arc<dyn NotifyCredential>,
-    /// How [`guard`] checks the loopback agent-bus capability on `/api/agents/*`.
-    agents: Arc<dyn AgentsCredential>,
-    /// How [`guard`] checks the loopback MCP proxy capability on `/api/mcp-proxy/{id}`.
-    mcp_proxy: Arc<dyn McpProxyCredential>,
+    /// Route-scoped loopback capabilities checked by [`guard`].
+    capabilities: LoopbackCredentials,
     /// The cloud agent's per-boot loopback credential (hex), see the module docs.
     internal: String,
 }
@@ -346,9 +360,7 @@ impl Auth {
         instance: &InstanceDirs,
         settings: &AuthSettings,
         disabled: bool,
-        notify: Arc<dyn NotifyCredential>,
-        agents: Arc<dyn AgentsCredential>,
-        mcp_proxy: Arc<dyn McpProxyCredential>,
+        capabilities: LoopbackCredentials,
     ) -> Arc<Self> {
         let mode = match (disabled, settings.enabled()) {
             (true, _) | (_, Some(false)) => Mode::Off,
@@ -369,9 +381,7 @@ impl Auth {
             mode,
             paths: paths.clone(),
             instance: instance.name().to_string(),
-            notify,
-            agents,
-            mcp_proxy,
+            capabilities,
             internal: {
                 use rand::RngCore;
                 let mut bytes = [0u8; 32];
@@ -457,23 +467,18 @@ impl Auth {
 
     /// The session a `POST /api/notify` proves it is, if any, as the grant that
     /// carries it.
-    ///
-    /// Delegated to notify ([`NotifyCredential`]) rather than implemented here:
-    /// the secret, the MAC and the token format are that module's, and this one
-    /// has no business knowing any of them. What belongs here is *where* the
-    /// question is asked, which is the guard and nowhere else.
     async fn notify_caller(&self, headers: &HeaderMap) -> Option<NotifyGrant> {
-        self.notify.caller(&self.paths, &self.instance, headers).await
+        self.capabilities.notify.verify(&self.paths, &self.instance, headers).await
     }
 
     async fn agents_caller(&self, method: &Method, path: &str, headers: &HeaderMap, peer: Option<std::net::SocketAddr>) -> Option<AgentsGrant> {
         if !peer.is_some_and(|p| p.ip().is_loopback()) {
             return None;
         }
-        if !self.agents.is_agents_request(method, path) {
+        if !self.capabilities.agents.matches(method, path) {
             return None;
         }
-        self.agents.caller(&self.paths, &self.instance, headers).await
+        self.capabilities.agents.verify(&self.paths, &self.instance, headers).await
     }
 
     /// The MCP proxy capability of a direct loopback request to the proxy, or
@@ -488,10 +493,10 @@ impl Auth {
         if !peer.is_some_and(|p| p.ip().is_loopback()) {
             return None;
         }
-        if !self.mcp_proxy.is_mcp_proxy_request(method, path) {
+        if !self.capabilities.mcp_proxy.matches(method, path) {
             return None;
         }
-        Some(self.mcp_proxy.caller(&self.paths, &self.instance, headers).await)
+        Some(self.capabilities.mcp_proxy.verify(&self.paths, &self.instance, headers).await)
     }
 }
 
@@ -596,13 +601,7 @@ impl RequestCredentialsExt for HeaderMap {
     }
 
     fn bearer(&self) -> Option<String> {
-        let value = self.get(header::AUTHORIZATION)?.to_str().ok()?;
-        let (scheme, token) = value.split_once(' ')?;
-        if !scheme.eq_ignore_ascii_case("bearer") {
-            return None;
-        }
-        let token = token.trim();
-        (!token.is_empty()).then(|| token.to_string())
+        droppen_http::bearer(self).map(str::to_owned)
     }
 }
 
@@ -698,7 +697,7 @@ pub async fn guard(auth: Arc<Auth>, mut request: Request, next: Next) -> Respons
     // The third credential, and only ever on its own route. Asked after the two
     // above so a logged-in browser calling the same path is simply itself, and
     // gated on the path so no other request pays for the file read.
-    let caller = if auth.notify.is_notify_request(&method, &path) {
+    let caller = if auth.capabilities.notify.matches(&method, &path) {
         auth.notify_caller(request.headers()).await
     } else {
         None
@@ -745,8 +744,8 @@ pub async fn guard(auth: Arc<Auth>, mut request: Request, next: Next) -> Respons
     // as anonymous.
     if is_mcp_servers_path(&path) && identity.is_none() && !is_bridged {
         let scoped = auth.notify_caller(request.headers()).await.is_some()
-            || auth.agents.caller(&auth.paths, &auth.instance, request.headers()).await.is_some()
-            || auth.mcp_proxy.caller(&auth.paths, &auth.instance, request.headers()).await.is_ok()
+            || auth.capabilities.agents.verify(&auth.paths, &auth.instance, request.headers()).await.is_some()
+            || auth.capabilities.mcp_proxy.verify(&auth.paths, &auth.instance, request.headers()).await.is_ok()
             || (auth.is_off() && request.headers().bearer().is_some_and(|token| is_scoped_capability_token(&token)));
         if scoped {
             return ApiError::refusal(
@@ -962,72 +961,12 @@ fn write_json_private(path: &Path, value: &serde_json::Value) -> std::io::Result
 mod tests {
     use super::*;
 
-    /// A notify capability no request carries: these tests never call its route.
-    struct NoNotify;
-
-    impl NotifyCredential for NoNotify {
-        fn is_notify_request(&self, _method: &Method, _path: &str) -> bool {
-            false
-        }
-
-        fn caller<'a>(
-            &'a self,
-            _paths: &'a Paths,
-            _instance: &'a str,
-            _headers: &'a HeaderMap,
-        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<NotifyGrant>> + Send + 'a>> {
-            Box::pin(async { None })
-        }
-    }
-
-    struct NoAgents;
-
-    impl AgentsCredential for NoAgents {
-        fn is_agents_request(&self, _method: &Method, _path: &str) -> bool {
-            false
-        }
-
-        fn caller<'a>(
-            &'a self,
-            _paths: &'a Paths,
-            _instance: &'a str,
-            _headers: &'a HeaderMap,
-        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<AgentsGrant>> + Send + 'a>> {
-            Box::pin(async { None })
-        }
-    }
-
-    struct NoMcpProxy;
-
-    impl McpProxyCredential for NoMcpProxy {
-        fn is_mcp_proxy_request(&self, _method: &Method, _path: &str) -> bool {
-            false
-        }
-
-        fn caller<'a>(
-            &'a self,
-            _paths: &'a Paths,
-            _instance: &'a str,
-            _headers: &'a HeaderMap,
-        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<McpProxyGrant, McpProxyRefusal>> + Send + 'a>> {
-            Box::pin(async { Err(McpProxyRefusal::Invalid) })
-        }
-    }
-
     /// The subsystem a server with the default settings builds for its
     /// instance `unittest` under `home`, and that instance's paths.
     pub(crate) fn auth_at(home: &Path) -> (Paths, Arc<Auth>) {
         let paths = Paths::for_instance(home.to_path_buf(), "unittest");
         let instance = InstanceDirs::new(&paths.data_dir(), "unittest").expect("instance");
-        let auth = Auth::new(
-            &paths,
-            &instance,
-            &AuthSettings::default(),
-            false,
-            Arc::new(NoNotify),
-            Arc::new(NoAgents),
-            Arc::new(NoMcpProxy),
-        );
+        let auth = Auth::new(&paths, &instance, &AuthSettings::default(), false, LoopbackCredentials::none());
         (paths, auth)
     }
 
@@ -1234,12 +1173,12 @@ mod tests {
     /// `POST /api/notify` route only.
     struct Proves(fn() -> Option<NotifyGrant>);
 
-    impl NotifyCredential for Proves {
-        fn is_notify_request(&self, method: &Method, path: &str) -> bool {
+    impl CapabilityCredential<Option<NotifyGrant>> for Proves {
+        fn matches(&self, method: &Method, path: &str) -> bool {
             method == Method::POST && path == "/api/notify"
         }
 
-        fn caller<'a>(
+        fn verify<'a>(
             &'a self,
             _paths: &'a Paths,
             _instance: &'a str,
@@ -1281,9 +1220,10 @@ mod tests {
                 &instance,
                 &AuthSettings::default(),
                 false,
-                Arc::new(proves),
-                Arc::new(NoAgents),
-                Arc::new(NoMcpProxy),
+                LoopbackCredentials {
+                    notify: Arc::new(proves),
+                    ..LoopbackCredentials::none()
+                },
             );
             let mut router = gotcha::axum::Router::new()
                 .route("/api/notify", gotcha::axum::routing::post(found))
@@ -1322,12 +1262,12 @@ mod tests {
         use tower_service::Service;
 
         struct Proves(fn() -> Option<AgentsGrant>);
-        impl AgentsCredential for Proves {
-            fn is_agents_request(&self, method: &Method, path: &str) -> bool {
+        impl CapabilityCredential<Option<AgentsGrant>> for Proves {
+            fn matches(&self, method: &Method, path: &str) -> bool {
                 method == Method::GET && path == "/api/agents"
             }
 
-            fn caller<'a>(
+            fn verify<'a>(
                 &'a self,
                 _paths: &'a Paths,
                 _instance: &'a str,
@@ -1357,9 +1297,10 @@ mod tests {
                 &instance,
                 &AuthSettings::default(),
                 false,
-                Arc::new(NoNotify),
-                Arc::new(proves),
-                Arc::new(NoMcpProxy),
+                LoopbackCredentials {
+                    agents: Arc::new(proves),
+                    ..LoopbackCredentials::none()
+                },
             );
             let mut router = gotcha::axum::Router::new()
                 .route("/api/agents", gotcha::axum::routing::get(found))
@@ -1404,12 +1345,12 @@ mod tests {
         use tower_service::Service;
 
         struct VerifiedNotify;
-        impl NotifyCredential for VerifiedNotify {
-            fn is_notify_request(&self, method: &Method, path: &str) -> bool {
+        impl CapabilityCredential<Option<NotifyGrant>> for VerifiedNotify {
+            fn matches(&self, method: &Method, path: &str) -> bool {
                 method == Method::POST && path == "/api/notify"
             }
 
-            fn caller<'a>(
+            fn verify<'a>(
                 &'a self,
                 _paths: &'a Paths,
                 _instance: &'a str,
@@ -1421,12 +1362,12 @@ mod tests {
         }
 
         struct VerifiedAgents;
-        impl AgentsCredential for VerifiedAgents {
-            fn is_agents_request(&self, method: &Method, path: &str) -> bool {
+        impl CapabilityCredential<Option<AgentsGrant>> for VerifiedAgents {
+            fn matches(&self, method: &Method, path: &str) -> bool {
                 method == Method::GET && path == "/api/agents"
             }
 
-            fn caller<'a>(
+            fn verify<'a>(
                 &'a self,
                 _paths: &'a Paths,
                 _instance: &'a str,
@@ -1438,12 +1379,12 @@ mod tests {
         }
 
         struct VerifiedMcpProxy;
-        impl McpProxyCredential for VerifiedMcpProxy {
-            fn is_mcp_proxy_request(&self, method: &Method, path: &str) -> bool {
+        impl CapabilityCredential<Result<McpProxyGrant, McpProxyRefusal>> for VerifiedMcpProxy {
+            fn matches(&self, method: &Method, path: &str) -> bool {
                 method == Method::POST && path.starts_with("/api/mcp-proxy/")
             }
 
-            fn caller<'a>(
+            fn verify<'a>(
                 &'a self,
                 _paths: &'a Paths,
                 _instance: &'a str,
@@ -1463,9 +1404,11 @@ mod tests {
                 &instance,
                 &AuthSettings::default(),
                 auth_off,
-                Arc::new(VerifiedNotify),
-                Arc::new(VerifiedAgents),
-                Arc::new(VerifiedMcpProxy),
+                LoopbackCredentials {
+                    notify: Arc::new(VerifiedNotify),
+                    agents: Arc::new(VerifiedAgents),
+                    mcp_proxy: Arc::new(VerifiedMcpProxy),
+                },
             );
             let mut router = gotcha::axum::Router::new()
                 .route("/api/mcp-servers/{id}", gotcha::axum::routing::put(|| async { "ok" }))
@@ -1508,12 +1451,12 @@ mod tests {
         use tower_service::Service;
 
         struct Proves(fn() -> Result<McpProxyGrant, McpProxyRefusal>);
-        impl McpProxyCredential for Proves {
-            fn is_mcp_proxy_request(&self, method: &Method, path: &str) -> bool {
+        impl CapabilityCredential<Result<McpProxyGrant, McpProxyRefusal>> for Proves {
+            fn matches(&self, method: &Method, path: &str) -> bool {
                 method == Method::POST && path == "/api/mcp-proxy/example"
             }
 
-            fn caller<'a>(
+            fn verify<'a>(
                 &'a self,
                 _paths: &'a Paths,
                 _instance: &'a str,
@@ -1543,9 +1486,10 @@ mod tests {
                 &instance,
                 &AuthSettings::default(),
                 false,
-                Arc::new(NoNotify),
-                Arc::new(NoAgents),
-                Arc::new(proves),
+                LoopbackCredentials {
+                    mcp_proxy: Arc::new(proves),
+                    ..LoopbackCredentials::none()
+                },
             );
             let internal = auth.internal_credential().to_string();
             let mut router = gotcha::axum::Router::new()

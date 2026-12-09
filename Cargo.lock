@@ -1314,7 +1314,6 @@ version = "0.1.0"
 dependencies = [
  "axum",
  "base64 0.22.1",
- "droppen-aggregator",
  "droppen-base",
  "droppen-client",
  "droppen-http",
@@ -1322,6 +1321,8 @@ dependencies = [
  "droppen-proto",
  "ed25519-dalek",
  "futures-util",
+ "gotcha_core",
+ "libc",
  "rand 0.8.7",
  "regex",
  "reqwest",
@@ -1335,32 +1336,6 @@ dependencies = [
  "tokio-util",
  "tracing",
  "tracing-subscriber",
- "zeroize",
-]
-
-[[package]]
-name = "droppen-aggregator"
-version = "0.1.0"
-dependencies = [
- "axum",
- "droppen-base",
- "droppen-client",
- "droppen-instance",
- "droppen-proto",
- "ed25519-dalek",
- "futures-util",
- "gotcha_core",
- "libc",
- "rand 0.8.7",
- "reqwest",
- "rusqlite",
- "serde",
- "serde_json",
- "tempfile",
- "tokio",
- "tokio-tungstenite",
- "tokio-util",
- "tracing",
  "zeroize",
 ]
 
@@ -1431,7 +1406,6 @@ version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
  "droppen-agent",
- "droppen-aggregator",
  "droppen-auth",
  "droppen-base",
  "droppen-client",
@@ -1483,7 +1457,6 @@ dependencies = [
  "droppen-accounts",
  "droppen-auth",
  "droppen-base",
- "droppen-files",
  "droppen-http",
  "droppen-instance",
  "droppen-notify",
@@ -1491,6 +1464,7 @@ dependencies = [
  "droppen-plugins",
  "droppen-provider",
  "droppen-sessions",
+ "droppen-workbench",
  "flate2",
  "futures-util",
  "gotcha",
@@ -1504,25 +1478,6 @@ dependencies = [
  "thiserror 1.0.69",
  "tokio",
  "tokio-util",
- "tracing",
- "uuid",
-]
-
-[[package]]
-name = "droppen-files"
-version = "0.1.0"
-dependencies = [
- "droppen-auth",
- "droppen-base",
- "droppen-http",
- "droppen-instance",
- "filetime",
- "futures-util",
- "gotcha",
- "serde",
- "serde_json",
- "tempfile",
- "tokio",
  "tracing",
  "uuid",
 ]
@@ -1842,13 +1797,11 @@ dependencies = [
  "clap",
  "droppen-accounts",
  "droppen-agent",
- "droppen-aggregator",
  "droppen-auth",
  "droppen-base",
  "droppen-client",
  "droppen-cloud",
  "droppen-drive",
- "droppen-files",
  "droppen-http",
  "droppen-instance",
  "droppen-notify",
@@ -1861,9 +1814,8 @@ dependencies = [
  "droppen-provider-claude-code",
  "droppen-provider-codex",
  "droppen-pty",
+ "droppen-search-path",
  "droppen-sessions",
- "droppen-setup",
- "droppen-supervisor",
  "droppen-workbench",
  "flate2",
  "futures-util",
@@ -1880,6 +1832,7 @@ dependencies = [
  "rust-embed",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "syn 2.0.119",
  "tempfile",
  "tokio",
@@ -1889,6 +1842,7 @@ dependencies = [
  "tower-http",
  "tower-service",
  "tracing",
+ "uuid",
 ]
 
 [[package]]
@@ -1919,59 +1873,16 @@ dependencies = [
 ]
 
 [[package]]
-name = "droppen-setup"
-version = "0.1.0"
-dependencies = [
- "droppen-accounts",
- "droppen-base",
- "droppen-http",
- "droppen-instance",
- "droppen-pty",
- "droppen-search-path",
- "droppen-sessions",
- "droppen-workbench",
- "futures-util",
- "gotcha",
- "libc",
- "regex",
- "serde",
- "serde_json",
- "tempfile",
- "tokio",
- "tracing",
- "uuid",
-]
-
-[[package]]
-name = "droppen-supervisor"
-version = "0.1.0"
-dependencies = [
- "droppen-base",
- "droppen-http",
- "droppen-instance",
- "gotcha",
- "libc",
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "tempfile",
- "tokio",
- "tokio-util",
- "tracing",
- "uuid",
-]
-
-[[package]]
 name = "droppen-workbench"
 version = "0.1.0"
 dependencies = [
  "droppen-auth",
  "droppen-base",
- "droppen-files",
  "droppen-http",
  "droppen-instance",
  "droppen-plugin-sdk",
  "droppen-pty",
+ "filetime",
  "futures-util",
  "gotcha",
  "hyper",

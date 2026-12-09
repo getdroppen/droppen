@@ -39,16 +39,13 @@ droppen-instance = { path = "../droppen-instance" }
 # types, the websocket helpers, the OpenAPI helpers, the origin guard, the
 # configuration and the build's identity.
 droppen-http = { path = "../droppen-http" }
-# The supervising process (`up`) and self-update (`POST /api/server/self-upgrade`).
-droppen-supervisor = { path = "../droppen-supervisor" }
+droppen-search-path = { path = "../droppen-search-path" }
 # The pseudo-terminals that outlive the server: the shim this binary runs as
 # (`pty-shim`), and the server's end of the link to it.
 droppen-pty = { path = "../droppen-pty" }
 # Local accounts: users, logins, tickets, the login guard and its routes.
 droppen-auth = { path = "../droppen-auth" }
-# Files under the home directory behind the path fence, and the media proxy.
-droppen-files = { path = "../droppen-files" }
-# The panes and the layout around sessions: terminals, apps, screens, prefs.
+# The panes, layout, and home-directory files around sessions: terminals, apps, screens, prefs, files.
 droppen-workbench = { path = "../droppen-workbench" }
 # The plugin host: installed packages, their switches, store, routes and assets.
 droppen-plugins = { path = "../droppen-plugins" }
@@ -74,11 +71,7 @@ droppen-provider-claude-code = { path = "../droppen-provider-claude-code" }
 # The drive: starting, sending to and answering sessions, the feeds, the
 # instant chats and the scheduled tasks. The entry builds it.
 droppen-drive = { path = "../droppen-drive" }
-# The first-run guide: detection, installs and sign-ins, folders and progress.
-droppen-setup = { path = "../droppen-setup" }
-# The device role: verified copies of the account's other machines.
-droppen-aggregator = { path = "../droppen-aggregator" }
-# The machine role: identity, enrollment, the hub link, chain, relays, streams.
+# The machine and device roles: identity, enrollment, hub link, aggregator, chain, relays, streams.
 droppen-agent = { path = "../droppen-agent" }
 # The alert channels: Bark, Web Push and the alert fan-out.
 droppen-notify = { path = "../droppen-notify" }
@@ -106,8 +99,12 @@ tower-http = { version = "0.6", features = ["compression-br", "compression-gzip"
 # derive tree per binary; parsing only, so the subcommands' own argument checks
 # (a required --hub, a validated instance name) stay where they are.
 clap = { version = "4.5", default-features = false, features = ["std", "derive", "help", "usage", "error-context"] }
+libc = "0.2"
+regex = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = { workspace = true }
+sha2 = "0.10"
+uuid = { version = "1", features = ["v4"] }
 
 tracing = "0.1"
 
@@ -121,9 +118,7 @@ mime_guess = { version = "2", optional = true }
 # scans of the sources for registered routes and credential mentions
 # (`regex`); a device's push key and an enrollment code (`p256`, `rand`); the
 # device's copy of a machine's index in the gateway's tests (`droppen-client`).
-libc = "0.2"
 rusqlite = { version = "0.41", features = ["bundled"] }
-regex = "1"
 p256 = { version = "0.13", features = ["ecdh"] }
 rand = "0.8"
 droppen-client = { path = "../droppen-client" }
@@ -156,9 +151,6 @@ tokio-tungstenite = { version = "0.29", features = ["rustls-tls-webpki-roots"] }
 # The child-PATH override per test thread, which the unit tests that set it
 # rely on (`setup::tests::ChildPathGuard`): see the feature's own comment.
 droppen-base = { path = "../droppen-base", features = ["test-support"] }
-# The device role's test switch and a published index slot, for the tests of
-# the controller under a real agent state and of the gateway.
-droppen-aggregator = { path = "../droppen-aggregator", features = ["test-support"] }
 # What the tests of `cloud::control`, the `agent` command line and the bridge's
 # route classification reach of the agent's files (`droppen_agent::testing`), and
 # transcripts made the way the loader makes them (`streams::test_transcripts`).
@@ -195,10 +187,6 @@ droppen-provider-claude-code = { path = "../droppen-provider-claude-code", featu
 # A Codex row added to a run journal as Codex reads it
 # (`app_server::CodexRowsExt`), for the tests of each CLI's journal rows.
 droppen-provider-codex = { path = "../droppen-provider-codex", features = ["test-support"] }
-# The guide's stand-in logins, its state without a server and its runner
-# fixture (`droppen_setup::{testing, runner::fixture}`), for the server's tests
-# of the guide on its own logins (`src/setup_tests.rs`).
-droppen-setup = { path = "../droppen-setup", features = ["test-support"] }
 # The options a parsed `notify` command line asks for, for its tests through
 # this binary's command tree (`cli::tests::notify`, `droppen_notify::testing`).
 droppen-notify = { path = "../droppen-notify", features = ["test-support"] }

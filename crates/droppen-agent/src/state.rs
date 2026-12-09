@@ -1080,16 +1080,16 @@ impl AgentFiles {
 }
 
 /// The link's agent state as the device role reads it: what fills the
-/// aggregator's [`droppen_aggregator::Enrollment`] port.
+/// aggregator's [`crate::aggregator::Enrollment`] port.
 pub(crate) struct LinkEnrollment(pub(crate) std::sync::Arc<std::sync::Mutex<AgentState>>);
 
-impl droppen_aggregator::Enrollment for LinkEnrollment {
-    fn view(&self) -> Option<droppen_aggregator::View> {
+impl crate::aggregator::Enrollment for LinkEnrollment {
+    fn view(&self) -> Option<crate::aggregator::View> {
         let st = self.0.lock().expect("agent state");
         if !st.enrolled() || st.removed() {
             return None;
         }
-        Some(droppen_aggregator::View {
+        Some(crate::aggregator::View {
             hub: st.hub.clone(),
             account: st.account.clone(),
             me: st.machine.clone(),

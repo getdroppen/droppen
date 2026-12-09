@@ -154,7 +154,7 @@ pub struct AppState {
     /// see [`crate::desktop_app`]): no self-upgrade, and the app owns the login.
     pub desktop_app: bool,
     /// The first-run guide: tool detection and the children's `PATH`.
-    pub setup: Arc<droppen_setup::Setup>,
+    pub setup: Arc<crate::setup::Setup>,
     /// The port this server listens on, once it does: what a request from the
     /// app's own window names as its `Host` and `Origin`. Filled once, by the
     /// entry when its listener is bound; read by the desktop-window gate
@@ -455,8 +455,8 @@ pub fn routes(router: ApiRouter) -> ApiRouter {
     let router = droppen_drive::DriveState::routes(router);
     let router = droppen_provider_agy::auth_login::AgyLoginState::routes(router);
     let router = droppen_drive::feed::global::EventsState::routes(router);
-    let router = droppen_files::FilesState::routes(router);
-    let router = droppen_files::media::routes(router);
+    let router = droppen_workbench::files::FilesState::routes(router);
+    let router = droppen_workbench::files::media::routes(router);
     let router = droppen_provider::models::ModelsState::routes(router);
     let router = droppen_notify::notify::NotifyState::routes(router);
     let router = droppen_plugins::routes::PluginsState::routes(router);
@@ -465,8 +465,8 @@ pub fn routes(router: ApiRouter) -> ApiRouter {
     let router = droppen_accounts::quota::QuotaState::routes(router);
     let router = droppen_drive::schedule::ScheduleState::routes(router);
     let router = droppen_workbench::screens::ScreensState::routes(router);
-    let router = droppen_supervisor::selfupdate::SelfUpdateState::routes(router);
-    let router = droppen_setup::SetupState::routes(router);
+    let router = crate::selfupdate::SelfUpdateState::routes(router);
+    let router = crate::setup::SetupState::routes(router);
     let router = droppen_sessions::stats::StatsState::routes(router);
     let router = droppen_workbench::terminals::TerminalsState::routes(router);
     router

@@ -122,7 +122,7 @@ impl AgentArgs {
                     // (code unused) from a hub rejection.
                     let name = droppen_base::program::Name::invoked();
                     eprintln!("{}: {}", name.error_prefix(), name.rewrite(&message));
-                    std::process::exit(i32::from(droppen_supervisor::supervisor::INSTANCE_HELD_EXIT));
+                    std::process::exit(i32::from(crate::supervisor::INSTANCE_HELD_EXIT));
                 }
                 Err(EnrollLockError::Other(message)) => return Err(message),
             }
@@ -225,7 +225,7 @@ pub(crate) fn unenroll_instance(paths: &Paths) -> Result<Option<state::AgentStat
     let files = AgentFiles::of(paths);
     let before = state::AgentState::load(&files).ok().flatten();
     files.unenroll()?;
-    droppen_aggregator::forget_all(paths)?;
+    droppen_agent::aggregator::forget_all(paths)?;
     let cloud = droppen_cloud::LinkFile::of(paths).path();
     match std::fs::remove_file(&cloud) {
         Ok(()) => {}

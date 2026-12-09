@@ -132,7 +132,7 @@ pub(super) struct Shared {
     /// Restarts the link in this process once a renewed key is in place.
     pub(super) restart: super::rotation::Restart,
     /// Other hosts' live copies (when the aggregator runs), read for their display names.
-    pub(super) live: Option<Arc<droppen_aggregator::live::LiveCopies>>,
+    pub(super) live: Option<Arc<crate::aggregator::live::LiveCopies>>,
     /// Known device names (`d-…` UA labels from `/v1/me` and `m-…` names from `live`), kept so removed devices stay named.
     pub(super) device_names: Arc<Mutex<std::collections::BTreeMap<String, String>>>,
 }

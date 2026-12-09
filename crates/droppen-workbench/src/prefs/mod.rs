@@ -362,60 +362,24 @@ impl PrefsValueExt for Value {
     }
 }
 
-/// The UI preferences: rows in the machine-wide state database, and the
-/// `prefs.json` they were imported from once.
+/// The UI preferences stored in the machine-wide state database.
 ///
 /// Its own type rather than methods on [`Paths`], so that reading and
 /// writing the preferences goes through this module.
 #[derive(Debug, Clone)]
 pub struct PrefsStore {
     db: PathBuf,
-    file: PathBuf,
 }
 
 impl PrefsStore {
     /// The preferences of the machine `paths` names.
     pub fn of(paths: &Paths) -> Self {
-        Self {
-            db: paths.config_db(),
-            file: paths.config_dir().join("prefs.json"),
-        }
+        Self { db: paths.config_db() }
     }
 
-    /// `prefs.json`, the file the first read imports, if it is there.
-    pub fn file(&self) -> PathBuf {
-        self.file.clone()
-    }
-}
-
-impl PrefsStore {
-    /// The database, with `prefs.json` drained into it if nobody has yet.
+    /// The machine-wide database backing these preferences.
     fn store(&self) -> std::sync::Arc<droppen_instance::db::Db> {
-        let db = droppen_instance::db::at(&self.db);
-        db.import_once(scope::PREFS, || {
-            // Only string and integer values cross: a field of the wrong JSON
-            // type would read as its default anyway, and importing it would put
-            // a value in the table that nothing can ever parse.
-            let Value::Object(map) = self.parse_file() else {
-                return Vec::new();
-            };
-            map.into_iter()
-                .filter_map(|(key, value)| match value {
-                    Value::String(s) => Some((key, s)),
-                    Value::Number(n) => Some((key, n.to_string())),
-                    _ => None,
-                })
-                .collect()
-        });
-        db
-    }
-
-    /// The file, parsed. Read exactly once per install, by the import.
-    fn parse_file(&self) -> Value {
-        std::fs::read_to_string(&self.file)
-            .ok()
-            .and_then(|text| serde_json::from_str(&text).ok())
-            .unwrap_or(Value::Null)
+        droppen_instance::db::at(&self.db)
     }
 }
 
@@ -536,7 +500,7 @@ mod tests {
         assert_ne!(a.instance_dir().join("scheduled-tasks.json"), b.instance_dir().join("scheduled-tasks.json"));
 
         // And the sidecars that are shared by design did not move with them.
-        assert_eq!(crate::prefs::PrefsStore::of(&a).file(), crate::prefs::PrefsStore::of(&b).file());
+        assert_eq!(a.config_db(), b.config_db());
         assert_eq!(a.config_dir().join("titles.json"), b.config_dir().join("titles.json"));
         assert_eq!(a.config_dir().join("seen.json"), b.config_dir().join("seen.json"));
         assert_eq!(a.config_dir().join("archived.json"), b.config_dir().join("archived.json"));
@@ -716,9 +680,6 @@ mod tests {
         }
     }
 
-    /// The file is an input, once, and never an output. A save that wrote it
-    /// back would be a save that a hand-restored `prefs.json` could not survive
-    /// being imported from.
     #[tokio::test]
     async fn a_save_round_trips_and_writes_no_file() {
         let (_dir, paths) = paths();
@@ -727,47 +688,7 @@ mod tests {
 
         store.write(&saved()).await.expect("write");
         assert_eq!(store.read().await, saved());
-        assert!(!store.file().exists(), "no file is created where there was none");
-    }
-
-    #[tokio::test]
-    async fn a_pre_existing_file_is_read_and_then_left_untouched() {
-        let (_dir, paths) = paths();
-        let store = PrefsStore::of(&paths);
-        std::fs::create_dir_all(paths.config_dir()).expect("config dir");
-        let before = "{\n  \"language\": \"ja\"\n}\n";
-        std::fs::write(store.file(), before).expect("seed");
-
-        assert_eq!(store.read().await.language, Language::Ja, "the import read it");
-        store.write(&Prefs::default()).await.expect("write");
-        assert_eq!(store.read().await.language, Language::Auto, "and the save took");
-        assert_eq!(
-            std::fs::read_to_string(store.file()).expect("read"),
-            before,
-            "byte for byte as it was found, import and save notwithstanding"
-        );
-    }
-
-    /// The file is drained on the first look and never consulted again, so a
-    /// setting the user has since changed is not undone by the file that still
-    /// remembers the old one.
-    #[tokio::test]
-    async fn the_file_is_imported_once_and_then_stops_being_the_truth() {
-        let (_dir, paths) = paths();
-        let store = PrefsStore::of(&paths);
-        std::fs::create_dir_all(paths.config_dir()).expect("config dir");
-        std::fs::write(store.file(), r#"{"language":"ja","fontSize":42}"#).expect("seed");
-
-        let prefs = store.read().await;
-        assert_eq!(prefs.language, Language::Ja, "what was in the file is in the store");
-        assert_eq!(
-            prefs.font_size,
-            FontSize::Default,
-            "and a field of the wrong type still costs only itself"
-        );
-
-        std::fs::write(store.file(), r#"{"language":"en"}"#).expect("re-seed");
-        assert_eq!(store.read().await.language, Language::Ja, "the import does not run a second time");
+        assert!(!paths.config_dir().join("prefs.json").exists(), "no prefs.json file is created");
     }
 
     #[test]

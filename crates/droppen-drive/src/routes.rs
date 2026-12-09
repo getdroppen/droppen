@@ -193,7 +193,7 @@ async fn start_session(state: DriveState, body: NewSession, qid: Option<String>)
     // ([`deliver_message`]): every one proven to come from `/api/uploads`, and
     // the resolved path — what was checked — is what reaches the CLI.
     let (images, attachments) = resolve_attachments(&drive.paths, body.images.0.unwrap_or_default(), body.files.0.unwrap_or_default())?;
-    let resolved = droppen_files::resolve_safe(&drive.paths, Some(&body.cwd)).map_err(|error| error.into_api("invalid working directory"))?;
+    let resolved = droppen_workbench::files::resolve_safe(&drive.paths, Some(&body.cwd)).map_err(|error| error.into_api("invalid working directory"))?;
     // Catch a bad path here: a spawn in a missing cwd only fails asynchronously.
     if !tokio::fs::metadata(&resolved).await.map(|m| m.is_dir()).unwrap_or(false) {
         return Err(ApiError::bad_request(format!("not a directory: {}", resolved.display())));
@@ -216,7 +216,7 @@ async fn start_session(state: DriveState, body: NewSession, qid: Option<String>)
         .map_err(|error| spawn_refusal(error, "cannot start session"))?;
     let sent_uploads: Vec<String> = options.images.iter().chain(options.files.iter()).cloned().collect();
     if !sent_uploads.is_empty() {
-        droppen_files::FileRoots::of(&drive.paths).mark_uploads_sent(&sent_uploads).await;
+        droppen_workbench::files::FileRoots::of(&drive.paths).mark_uploads_sent(&sent_uploads).await;
     }
     // Record the model, effort and permission this session started under so a
     // subsequent cold `--resume` reproduces the exact settings (#563). This is
@@ -424,7 +424,7 @@ async fn deliver_message(
                 }
                 let sent_uploads: Vec<String> = images.iter().chain(attachments.iter()).cloned().collect();
                 if !sent_uploads.is_empty() {
-                    droppen_files::FileRoots::of(&drive.paths).mark_uploads_sent(&sent_uploads).await;
+                    droppen_workbench::files::FileRoots::of(&drive.paths).mark_uploads_sent(&sent_uploads).await;
                 }
                 if let Some(qid) = &qid {
                     drive.injections.host.note_receipt(source, &id, qid, ReceiptStatus::Sent);
@@ -480,7 +480,7 @@ async fn deliver_message(
     drive.agents.reset_hops(source, &id);
     let sent_uploads: Vec<String> = options.images.iter().chain(options.files.iter()).cloned().collect();
     if !sent_uploads.is_empty() {
-        droppen_files::FileRoots::of(&drive.paths).mark_uploads_sent(&sent_uploads).await;
+        droppen_workbench::files::FileRoots::of(&drive.paths).mark_uploads_sent(&sent_uploads).await;
     }
     // Remember the model, effort and (safe, missing) permission this message
     // ran under so a later cold `--resume` reproduces the session's settings.

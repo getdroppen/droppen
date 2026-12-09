@@ -85,26 +85,17 @@ pub(crate) fn db(paths: &Paths) -> Arc<Db> {
 
 /// Persist lineage metadata for `(source, id)`.
 pub fn save_meta(paths: &Paths, source: Source, id: &str, meta: &AgentSessionMeta) {
-    let key = key_of(source, id);
-    match serde_json::to_string(meta) {
-        Ok(encoded) => db(paths).kv_set(AGENT_META, &key, &encoded),
-        Err(error) => tracing::warn!(session = %key, %error, "agents: cannot encode session lineage metadata"),
-    }
+    db(paths).kv_set_json(AGENT_META, &key_of(source, id), meta);
 }
 
 /// Read persisted lineage metadata for `(source, id)`.
 pub fn get_meta(paths: &Paths, source: Source, id: &str) -> Option<AgentSessionMeta> {
-    let encoded = db(paths).kv_get(AGENT_META, &key_of(source, id))?;
-    serde_json::from_str(&encoded).ok()
+    db(paths).kv_get_json(AGENT_META, &key_of(source, id))
 }
 
 /// Read all persisted agent lineage rows, keyed by `<source>/<id>`.
 pub fn all_meta(paths: &Paths) -> HashMap<String, AgentSessionMeta> {
-    db(paths)
-        .kv_scope(AGENT_META)
-        .into_iter()
-        .filter_map(|(key, encoded)| serde_json::from_str(&encoded).ok().map(|meta| (key, meta)))
-        .collect()
+    db(paths).kv_scope_json(AGENT_META).into_iter().collect()
 }
 
 /// Record one agent-bus write action in `agent_audit_log` and emit a structured trace.

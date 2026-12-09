@@ -107,14 +107,14 @@ fn unenroll_on_the_command_line_leaves_nothing_of_droppen() {
         .save(&AgentFiles::of(&paths))
         .unwrap();
     // A pending key an older release left behind.
-    std::fs::create_dir_all(droppen_aggregator::dir(&paths)).unwrap();
-    std::fs::write(droppen_aggregator::key_path(&paths), b"{}").unwrap();
+    std::fs::create_dir_all(droppen_agent::aggregator::dir(&paths)).unwrap();
+    std::fs::write(droppen_agent::aggregator::key_path(&paths), b"{}").unwrap();
     let cloud = droppen_cloud::LinkFile::of(&paths).path();
     std::fs::write(&cloud, br#"{"owner":"alice"}"#).unwrap();
     let before = unenroll_instance(&paths).unwrap();
     assert_eq!(before.map(|st| st.machine).as_deref(), Some("m-1"));
     assert!(!paths.instance_dir().join("agent").exists());
-    assert!(!droppen_aggregator::dir(&paths).exists(), "the aggregator's key is gone");
+    assert!(!droppen_agent::aggregator::dir(&paths).exists(), "the aggregator's key is gone");
     assert!(!cloud.exists(), "cloud.json is gone");
 }
 

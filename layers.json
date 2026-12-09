@@ -49,14 +49,6 @@
           ]
         },
         {
-          "name": "droppen-supervisor",
-          "about": "The supervising process and self-update.",
-          "mayUse": [
-            "droppen-instance",
-            "droppen-http"
-          ]
-        },
-        {
           "name": "droppen-client",
           "about": "A device's side of the hub API.",
           "mayUse": []
@@ -77,18 +69,10 @@
           ]
         },
         {
-          "name": "droppen-files",
-          "about": "Home-directory access behind the path guard, and the media proxy.",
+          "name": "droppen-workbench",
+          "about": "Terminal and app panes, saved screens, UI preferences, and home-directory file access behind the path guard.",
           "mayUse": [
             "droppen-auth"
-          ]
-        },
-        {
-          "name": "droppen-workbench",
-          "about": "Terminal and app panes, saved screens, UI preferences.",
-          "mayUse": [
-            "droppen-auth",
-            "droppen-files"
           ]
         },
         {
@@ -126,33 +110,15 @@
           ]
         },
         {
-          "name": "droppen-setup",
-          "about": "The first-run guide, CLI detection and installs.",
-          "mayUse": [
-            "droppen-sessions",
-            "droppen-accounts",
-            "droppen-workbench",
-            "droppen-auth"
-          ]
-        },
-        {
-          "name": "droppen-aggregator",
-          "about": "The device role: copies of other machines; owns the Enrollment port.",
-          "mayUse": []
-        },
-        {
           "name": "droppen-agent",
-          "about": "The machine role: link, chain, relays, direct path, streams, rotation; owns the StreamSource and LinkHost ports.",
-          "mayUse": [
-            "droppen-aggregator"
-          ]
+          "about": "The machine and device roles: link, aggregator, chain, relays, direct path, streams, rotation; owns the StreamSource and LinkHost ports.",
+          "mayUse": []
         },
         {
           "name": "droppen-cloud",
           "about": "The Droppen-link routes, the remote-view gate and link control. The StreamSource the link copies sessions from is the entry's (stream_source), so cloud names no sessions code.",
           "mayUse": [
             "droppen-agent",
-            "droppen-aggregator",
             "droppen-auth"
           ]
         }
@@ -229,7 +195,7 @@
             "droppen-provider",
             "droppen-sessions",
             "droppen-accounts",
-            "droppen-files",
+            "droppen-workbench",
             "droppen-notify",
             "droppen-auth"
           ]
@@ -322,16 +288,12 @@
     },
     {
       "name": "the transport carries no app",
-      "why": "The machine's transport carries no app: the agent and the aggregator use no other domain crate, only the agent the aggregator below it.",
+      "why": "The machine's transport (agent + aggregator) carries no app and uses no other domain crate.",
       "from": [
-        "droppen-agent",
-        "droppen-aggregator"
+        "droppen-agent"
       ],
       "to": [
         "@domain"
-      ],
-      "except": [
-        "droppen-agent -> droppen-aggregator"
       ]
     }
   ],

@@ -15,10 +15,12 @@ description = "The Droppen server's machine role: its identity, enrollment, the 
 # How the transcript stand-ins of `streams::test_transcripts` spell a
 # fingerprint, as the session loader does; only with `test-support`.
 base64 = { version = "0.22", optional = true }
-droppen-aggregator = { path = "../droppen-aggregator" }
 droppen-base = { path = "../droppen-base" }
+droppen-client = { path = "../droppen-client" }
 droppen-http = { path = "../droppen-http" }
 droppen-instance = { path = "../droppen-instance" }
+gotcha_core = { workspace = true }
+libc = "0.2"
 # Machine-signed stream heads and manifests.
 ed25519-dalek = "2"
 futures-util = "0.3"
@@ -56,11 +58,7 @@ test-support = ["dep:base64"]
 # The fake hubs and loopback servers the link tests talk to.
 axum = { version = "0.8", features = ["ws"] }
 base64 = "0.22"
-# The device role's test switch, for its controller under a real agent state
-# (`aggregator_controller_tests`).
-droppen-aggregator = { path = "../droppen-aggregator", features = ["test-support"] }
 regex = "1"
-droppen-client = { path = "../droppen-client" }
 tempfile = "3"
 tokio = { version = "1", features = ["macros", "rt", "rt-multi-thread", "test-util"] }
 # What a log line says, for the test that the confirmation code is never

@@ -15,8 +15,6 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use droppen_accounts::login::Logins;
-use droppen_auth::NotifyCredential;
-use droppen_http::identity::NotifyGrant;
 use droppen_http::openapi_ext::Nullable;
 use droppen_instance::instance::InstanceDirs;
 use droppen_instance::paths::{ClaudeRoot, Paths};
@@ -88,9 +86,7 @@ fn drive_reading(dir: &Path, reader: FakeReader) -> (Arc<Paths>, Arc<Drive>) {
         &instance,
         &droppen_http::config::AuthSettings::default(),
         false,
-        Arc::new(NoNotify),
-        Arc::new(NoAgents),
-        Arc::new(NoMcpProxy),
+        droppen_auth::LoopbackCredentials::none(),
     );
     let mut sources = TranscriptSources::default();
     sources.register(Arc::new(reader));
@@ -154,58 +150,6 @@ fn item_of(line: &str) -> TranscriptItem {
     match line.strip_prefix("agent@").and_then(|rest| rest.split_once(' ')) {
         Some((at, text)) => droppen_sessions::util::make_item(Role::Assistant, ItemKind::Text, text, Some(at)),
         None => TranscriptItem::user_text(line, None),
-    }
-}
-
-/// The notify channel's credential, for a server that has none.
-struct NoNotify;
-
-impl NotifyCredential for NoNotify {
-    fn is_notify_request(&self, _method: &gotcha::axum::http::Method, _path: &str) -> bool {
-        false
-    }
-
-    fn caller<'a>(
-        &'a self,
-        _paths: &'a Paths,
-        _instance: &'a str,
-        _headers: &'a gotcha::axum::http::HeaderMap,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<NotifyGrant>> + Send + 'a>> {
-        Box::pin(std::future::ready(None))
-    }
-}
-
-struct NoAgents;
-
-impl droppen_auth::AgentsCredential for NoAgents {
-    fn is_agents_request(&self, _method: &gotcha::axum::http::Method, _path: &str) -> bool {
-        false
-    }
-
-    fn caller<'a>(
-        &'a self,
-        _paths: &'a Paths,
-        _instance: &'a str,
-        _headers: &'a gotcha::axum::http::HeaderMap,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<droppen_http::identity::AgentsGrant>> + Send + 'a>> {
-        Box::pin(std::future::ready(None))
-    }
-}
-
-struct NoMcpProxy;
-
-impl droppen_auth::McpProxyCredential for NoMcpProxy {
-    fn is_mcp_proxy_request(&self, _method: &gotcha::axum::http::Method, _path: &str) -> bool {
-        false
-    }
-
-    fn caller<'a>(
-        &'a self,
-        _paths: &'a Paths,
-        _instance: &'a str,
-        _headers: &'a gotcha::axum::http::HeaderMap,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<droppen_http::identity::McpProxyGrant, droppen_http::identity::McpProxyRefusal>> + Send + 'a>> {
-        Box::pin(std::future::ready(Err(droppen_http::identity::McpProxyRefusal::Invalid)))
     }
 }
 

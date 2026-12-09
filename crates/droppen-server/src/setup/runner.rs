@@ -314,7 +314,7 @@ fn keep(buffer: &mut Vec<u8>, chunk: &[u8]) {
 }
 
 /// A runner that answers from canned text and records every question.
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(test)]
 pub mod fixture {
     use std::collections::HashMap;
     use std::sync::{Arc, Mutex};

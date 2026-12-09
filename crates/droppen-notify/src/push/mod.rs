@@ -546,6 +546,53 @@ async fn notify_inner(
     deliver(&paths, title, body, tag, url).await;
 }
 
+async fn session_title(paths: &Paths, transcripts: &TranscriptSources, source: Source, id: &str) -> String {
+    transcripts
+        .find_summary(paths, source, id)
+        .await
+        .map(|summary| summary.title)
+        .unwrap_or_else(|| format!("{source} session {id}"))
+}
+
+struct DualAlert {
+    web_title: String,
+    web_body: String,
+    web_tag: String,
+    web_url: String,
+    bark_title: String,
+    bark_body: String,
+    bark_subtitle: Option<String>,
+    bark_group: Option<String>,
+    bark_path: Option<String>,
+    bark_level: crate::notify::Level,
+    log_kind: &'static str,
+}
+
+async fn deliver_dual(paths: &Paths, alert: DualAlert) {
+    if !store::subscriptions(paths).await.is_empty() {
+        deliver(paths, alert.web_title, alert.web_body, alert.web_tag, alert.web_url).await;
+    }
+    let stored = crate::notify::store::read(paths).await;
+    if !stored.is_live() {
+        return;
+    }
+    let url = (!stored.base_url.is_empty()).then(|| match alert.bark_path {
+        Some(path) => format!("{}{path}", stored.base_url.trim_end_matches('/')),
+        None => stored.base_url.clone(),
+    });
+    let nudge = crate::notify::Nudge {
+        title: alert.bark_title,
+        body: alert.bark_body,
+        subtitle: alert.bark_subtitle,
+        group: alert.bark_group,
+        url,
+        level: alert.bark_level,
+    };
+    if let Err(error) = crate::notify::bark::send(&stored.endpoint, &nudge).await {
+        tracing::warn!(%error, kind = alert.log_kind, "push: notice did not reach the notification channel");
+    }
+}
+
 /// Tell the phone a session was moved to another account, or could not be.
 ///
 /// Both channels this server has: Web Push to every subscribed browser, and the
@@ -565,36 +612,30 @@ pub fn notify_rotation(
 ) {
     use droppen_sessions::account::{RotationOutcome, RotationTrigger};
     tokio::spawn(async move {
-        let notice = Notice::Rotated(text.clone());
-        let summary = transcripts.find_summary(&paths, source, &id).await;
-        let title = summary
-            .as_ref()
-            .map(|summary| summary.title.clone())
-            .unwrap_or_else(|| format!("{source} session {id}"));
-        if !store::subscriptions(&paths).await.is_empty() {
-            let tag = attention::seen::key_of(source, &id);
-            let url = format!("/sessions/{source}/{id}");
-            deliver(&paths, title.clone(), notice.body(), tag, url).await;
-        }
-        let stored = crate::notify::store::read(&paths).await;
-        if !stored.is_live() {
-            return;
-        }
-        let nudge = crate::notify::Nudge {
-            title: match (outcome, trigger) {
-                (RotationOutcome::Switched, RotationTrigger::Ahead) => "已提前切换账号".to_string(),
-                (RotationOutcome::Switched, RotationTrigger::Limit) => "已自动切换账号".to_string(),
-                _ => "账号额度用完".to_string(),
+        let title = session_title(&paths, &transcripts, source, &id).await;
+        let path = format!("/sessions/{source}/{id}");
+        deliver_dual(
+            &paths,
+            DualAlert {
+                web_title: title.clone(),
+                web_body: Notice::Rotated(text.clone()).body(),
+                web_tag: attention::seen::key_of(source, &id),
+                web_url: path.clone(),
+                bark_title: match (outcome, trigger) {
+                    (RotationOutcome::Switched, RotationTrigger::Ahead) => "已提前切换账号",
+                    (RotationOutcome::Switched, RotationTrigger::Limit) => "已自动切换账号",
+                    _ => "账号额度用完",
+                }
+                .to_string(),
+                bark_body: text,
+                bark_subtitle: Some(title.clone()),
+                bark_group: Some(title),
+                bark_path: Some(path),
+                bark_level: crate::notify::Level::Active,
+                log_kind: "rotation",
             },
-            body: text,
-            subtitle: Some(title.clone()),
-            group: Some(title),
-            url: (!stored.base_url.is_empty()).then(|| format!("{}/sessions/{source}/{id}", stored.base_url)),
-            level: crate::notify::Level::Active,
-        };
-        if let Err(error) = crate::notify::bark::send(&stored.endpoint, &nudge).await {
-            tracing::warn!(session = %id, %error, "push: the rotation notice did not reach the notification channel");
-        }
+        )
+        .await;
     });
 }
 
@@ -605,24 +646,23 @@ pub fn notify_rotation(
 /// from here. Both channels, never throttled, fire-and-forget.
 pub fn notify_account_change(paths: Arc<Paths>, title: String, body: String) {
     tokio::spawn(async move {
-        if !store::subscriptions(&paths).await.is_empty() {
-            deliver(&paths, title.clone(), body.clone(), "rh-account-change".into(), "/".into()).await;
-        }
-        let stored = crate::notify::store::read(&paths).await;
-        if !stored.is_live() {
-            return;
-        }
-        let nudge = crate::notify::Nudge {
-            title,
-            body,
-            subtitle: None,
-            group: Some("account".into()),
-            url: (!stored.base_url.is_empty()).then(|| stored.base_url.clone()),
-            level: crate::notify::Level::Active,
-        };
-        if let Err(error) = crate::notify::bark::send(&stored.endpoint, &nudge).await {
-            tracing::warn!(%error, "push: the account-change notice did not reach the notification channel");
-        }
+        deliver_dual(
+            &paths,
+            DualAlert {
+                web_title: title.clone(),
+                web_body: body.clone(),
+                web_tag: "rh-account-change".into(),
+                web_url: "/".into(),
+                bark_title: title,
+                bark_body: body,
+                bark_subtitle: None,
+                bark_group: Some("account".into()),
+                bark_path: None,
+                bark_level: crate::notify::Level::Active,
+                log_kind: "account-change",
+            },
+        )
+        .await;
     });
 }
 
@@ -631,31 +671,25 @@ pub fn notify_account_change(paths: Arc<Paths>, title: String, body: String) {
 /// channel rather than `notify_turn` so it never reads as "Run failed".
 pub fn notify_retire_timeout(paths: Arc<Paths>, transcripts: TranscriptSources, source: Source, id: String, message: String) {
     tokio::spawn(async move {
-        let summary = transcripts.find_summary(&paths, source, &id).await;
-        let title = summary
-            .as_ref()
-            .map(|summary| summary.title.clone())
-            .unwrap_or_else(|| format!("{source} session {id}"));
-        if !store::subscriptions(&paths).await.is_empty() {
-            let tag = attention::seen::key_of(source, &id);
-            let url = format!("/sessions/{source}/{id}");
-            deliver(&paths, title.clone(), message.clone(), tag, url).await;
-        }
-        let stored = crate::notify::store::read(&paths).await;
-        if !stored.is_live() {
-            return;
-        }
-        let nudge = crate::notify::Nudge {
-            title: "进程未退出".to_string(),
-            body: message,
-            subtitle: Some(title.clone()),
-            group: Some(title),
-            url: (!stored.base_url.is_empty()).then(|| format!("{}/sessions/{source}/{id}", stored.base_url.trim_end_matches('/'))),
-            level: crate::notify::Level::TimeSensitive,
-        };
-        if let Err(error) = crate::notify::bark::send(&stored.endpoint, &nudge).await {
-            tracing::warn!(%error, "push: the retire-timeout notice did not reach the notification channel");
-        }
+        let title = session_title(&paths, &transcripts, source, &id).await;
+        let path = format!("/sessions/{source}/{id}");
+        deliver_dual(
+            &paths,
+            DualAlert {
+                web_title: title.clone(),
+                web_body: message.clone(),
+                web_tag: attention::seen::key_of(source, &id),
+                web_url: path.clone(),
+                bark_title: "进程未退出".to_string(),
+                bark_body: message,
+                bark_subtitle: Some(title.clone()),
+                bark_group: Some(title),
+                bark_path: Some(path),
+                bark_level: crate::notify::Level::TimeSensitive,
+                log_kind: "retire-timeout",
+            },
+        )
+        .await;
     });
 }
 
@@ -674,32 +708,26 @@ pub fn notify_retire_timeout(paths: Arc<Paths>, transcripts: TranscriptSources, 
 /// delivered cannot be recalled, and the session it opens says it was answered.
 pub fn notify_question(paths: Arc<Paths>, transcripts: TranscriptSources, source: Source, id: String, question: String) {
     tokio::spawn(async move {
-        let summary = transcripts.find_summary(&paths, source, &id).await;
-        let title = summary
-            .as_ref()
-            .map(|summary| summary.title.clone())
-            .unwrap_or_else(|| format!("{source} session {id}"));
+        let title = session_title(&paths, &transcripts, source, &id).await;
         let body = question_body(&question);
-        if !store::subscriptions(&paths).await.is_empty() {
-            let tag = attention::seen::key_of(source, &id);
-            let url = format!("/sessions/{source}/{id}");
-            deliver(&paths, title.clone(), body.clone(), tag, url).await;
-        }
-        let stored = crate::notify::store::read(&paths).await;
-        if !stored.is_live() {
-            return;
-        }
-        let nudge = crate::notify::Nudge {
-            title: "在问你".to_string(),
-            body,
-            subtitle: Some(title.clone()),
-            group: Some(title),
-            url: (!stored.base_url.is_empty()).then(|| format!("{}/sessions/{source}/{id}", stored.base_url)),
-            level: crate::notify::Level::TimeSensitive,
-        };
-        if let Err(error) = crate::notify::bark::send(&stored.endpoint, &nudge).await {
-            tracing::warn!(session = %id, %error, "push: the question did not reach the notification channel");
-        }
+        let path = format!("/sessions/{source}/{id}");
+        deliver_dual(
+            &paths,
+            DualAlert {
+                web_title: title.clone(),
+                web_body: body.clone(),
+                web_tag: attention::seen::key_of(source, &id),
+                web_url: path.clone(),
+                bark_title: "在问你".to_string(),
+                bark_body: body,
+                bark_subtitle: Some(title.clone()),
+                bark_group: Some(title),
+                bark_path: Some(path),
+                bark_level: crate::notify::Level::TimeSensitive,
+                log_kind: "question",
+            },
+        )
+        .await;
     });
 }
 

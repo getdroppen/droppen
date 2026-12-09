@@ -447,7 +447,7 @@ pub async fn new_chat(State(state): State<ChatsState>, ApiJson(body): ApiJson<Ch
     }
     let sent_uploads: Vec<String> = options.images.iter().chain(options.files.iter()).cloned().collect();
     if !sent_uploads.is_empty() {
-        droppen_files::FileRoots::of(&state.paths).mark_uploads_sent(&sent_uploads).await;
+        droppen_workbench::files::FileRoots::of(&state.paths).mark_uploads_sent(&sent_uploads).await;
     }
     // The chat list has to show the new session before its first transcript
     // line lands.

@@ -56,7 +56,7 @@ use std::time::Duration;
 
 use gotcha::axum::extract::FromRequestParts;
 use gotcha::axum::http::request::Parts;
-use gotcha::axum::http::{header, HeaderMap, Method, StatusCode};
+use gotcha::axum::http::{HeaderMap, Method, StatusCode};
 use serde::{Deserialize, Serialize};
 
 use droppen_base::time::now_ms;
@@ -314,21 +314,11 @@ pub fn verify_token_with_secret(secret: &[u8], instance: &str, token: &str) -> R
     verify_token_with_secret_at(secret, instance, token, u64::try_from(now_ms()).unwrap_or(0))
 }
 
-fn bearer(headers: &HeaderMap) -> Option<&str> {
-    let value = headers.get(header::AUTHORIZATION)?.to_str().ok()?;
-    let (scheme, token) = value.split_once(' ')?;
-    if !scheme.eq_ignore_ascii_case("bearer") {
-        return None;
-    }
-    let token = token.trim();
-    (!token.is_empty()).then_some(token)
-}
-
 /// Verify `Authorization: Bearer rhm1...` without creating a signing secret if
 /// none exists yet. No bearer, or no secret to check it with, is
 /// [`McpProxyRefusal::Invalid`].
 pub async fn caller(paths: &Paths, instance: &str, headers: &HeaderMap) -> Result<McpProxyCaller, McpProxyRefusal> {
-    let offered = bearer(headers).ok_or(McpProxyRefusal::Invalid)?;
+    let offered = droppen_http::bearer(headers).ok_or(McpProxyRefusal::Invalid)?;
     let secret = droppen_notify::notify::store::read_secret(paths)
         .await
         .ok_or(McpProxyRefusal::Invalid)?;

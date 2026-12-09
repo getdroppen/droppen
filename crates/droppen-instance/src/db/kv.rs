@@ -141,6 +141,27 @@ impl Db {
         });
     }
 
+    /// Read one JSON-encoded value, returning `None` if absent or malformed.
+    pub fn kv_get_json<T: serde::de::DeserializeOwned>(&self, scope: &str, key: &str) -> Option<T> {
+        let raw = self.kv_get(scope, key)?;
+        serde_json::from_str(&raw).ok()
+    }
+
+    /// Write one JSON-encoded value, replacing whatever was there.
+    pub fn kv_set_json<T: serde::Serialize>(&self, scope: &str, key: &str, value: &T) {
+        if let Ok(encoded) = serde_json::to_string(value) {
+            self.kv_set(scope, key, &encoded);
+        }
+    }
+
+    /// Every valid JSON-encoded value in `scope`, skipping malformed rows.
+    pub fn kv_scope_json<T: serde::de::DeserializeOwned>(&self, scope: &str) -> BTreeMap<String, T> {
+        self.kv_scope(scope)
+            .into_iter()
+            .filter_map(|(k, v)| serde_json::from_str::<T>(&v).ok().map(|parsed| (k, parsed)))
+            .collect()
+    }
+
     /// Write one value only if its key is not there yet, leaving whatever is
     /// there untouched.
     ///

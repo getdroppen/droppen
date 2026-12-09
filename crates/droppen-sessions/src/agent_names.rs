@@ -248,16 +248,14 @@ pub fn observe_with_seed(paths: &Paths, source: Source, id: &str, name: &str, le
 
 /// Read persisted canonical agent name for `(source, id)`.
 pub fn get(paths: &Paths, source: Source, id: &str) -> Option<StoredAgentNames> {
-    let raw = db(paths).kv_get(scope::SESSION_AGENT_NAMES, &local_key(source, id))?;
-    serde_json::from_str(&raw).ok()
+    db(paths).kv_get_json(scope::SESSION_AGENT_NAMES, &local_key(source, id))
 }
 
 /// Read all persisted session agent names for this instance, keyed by `<source>/<id>`.
 pub fn all(paths: &Paths) -> HashMap<String, StoredAgentNames> {
     db(paths)
-        .kv_scope(scope::SESSION_AGENT_NAMES)
+        .kv_scope_json(scope::SESSION_AGENT_NAMES)
         .into_iter()
-        .filter_map(|(key, raw)| serde_json::from_str(&raw).ok().map(|names| (key, names)))
         .collect()
 }
 
