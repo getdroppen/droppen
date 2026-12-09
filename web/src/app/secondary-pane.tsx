@@ -1,4 +1,4 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { SourceIcon } from "@/components/source-icon";
 import { RobotIcon, CaretLeftIcon, FolderIcon, SquaresFourIcon, ChatsCircleIcon, PlusIcon, PuzzlePieceIcon, SparkleIcon, TerminalWindowIcon, TerminalIcon, XIcon, LightningIcon } from "@phosphor-icons/react";
 import { Suspense, useCallback, useMemo, useState, type ReactNode } from "react";
@@ -27,6 +27,7 @@ import { DeviceChip, DevicePicker, readOnlyHere } from "@/features/machines/devi
 import { useApi, useHoldMachine, useHomeMachine, useMachine, useOpenMachines } from "@/lib/machines/context";
 import { isOpen, shellKind } from "@/lib/machines/registry";
 import { sessionKey, type MachineKey } from "@/lib/machines/key";
+import { useTerminals } from "@/lib/machines/queries";
 import { mq } from "@/lib/machines/query";
 
 /** What a picker panel hands back: the content, and the device it is on when that is not the panel's own (a session started on another). */
@@ -165,10 +166,7 @@ function TerminalPickerPanel({
   useHoldMachine(machine);
   const { t: tr } = useTranslation();
   const queryClient = useQueryClient();
-  const { data, isPending } = useQuery({
-    queryKey: mq(machine, "terminals"),
-    queryFn: async () => (await api.GET("/api/terminals")).data,
-  });
+  const { data, isPending } = useTerminals();
 
   const create = useMutation({
     mutationFn: async () => {
@@ -593,11 +591,7 @@ function PaneLeafBody({
   const paneTreeVisible = usePaneTreeVisible();
   const { t: tr } = useTranslation();
 
-  const { data: terminals } = useQuery({
-    queryKey: mq(machine, "terminals"),
-    queryFn: async () => (await api.GET("/api/terminals")).data,
-    enabled: content.kind === "terminal",
-  });
+  const { data: terminals } = useTerminals({ enabled: content.kind === "terminal" });
   const terminalTitle =
     content.kind === "terminal"
       ? (terminals?.terminals.find((t) => t.id === content.id)?.title ?? "terminal")

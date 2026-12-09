@@ -26,7 +26,7 @@
  */
 import { asArrayBufferView, type Bytes, bytes, concat, copy, Writer } from "./bytes";
 import { MAX_PAYLOAD_LEN } from "./frame";
-import { dh, exportPublic, importX25519Private, isLowOrderX25519, LowOrderKeyError, publicFromSecret } from "./keys";
+import { dh, exportPublic, importX25519Private, isLowOrderX25519, LowOrderKeyError, publicFromSecret, sha256 } from "./keys";
 
 export const PATTERN = "Noise_IK_25519_AESGCM_SHA256";
 export const TAG_LEN = 16;
@@ -103,10 +103,6 @@ async function hkdf2(ck: Uint8Array, ikm: Uint8Array): Promise<[Bytes, Bytes]> {
   const one = await hmac(temp, Uint8Array.of(1));
   const two = await hmac(temp, concat(one, Uint8Array.of(2)));
   return [one, two];
-}
-
-async function sha256(data: Uint8Array): Promise<Bytes> {
-  return new Uint8Array(await crypto.subtle.digest("SHA-256", asArrayBufferView(data)));
 }
 
 const MAX_NONCE = 2n ** 64n - 1n;

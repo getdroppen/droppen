@@ -30,8 +30,6 @@ export const welcomeZhTW: Record<string, string> = {
   "Found: {{list}}": "已找到：{{list}}", // welcome.found
   "Get started": "開始", // welcome.start
   "Skip setup and open Droppen": "略過設定，直接打開", // welcome.skipAll
-  "Droppen is running from a temporary copy. Move it to Applications so it can start at login.": "Droppen 正在從一份暫時副本執行。移到「應用程式」檔案夾後，登入時啟動才能使用。", // welcome.moved
-  "Move to Applications and reopen": "移到「應用程式」並重新打開", // welcome.move
   // Step 01 · AI tools (A.3)
   "01 · AI tools": "01 · AI 工具", // tools.kicker
   "Get Claude Code or Codex ready": "準備好 Claude Code 或 Codex", // tools.title
@@ -76,7 +74,6 @@ export const welcomeZhTW: Record<string, string> = {
   "Stop": "停止", // tools.stop
   "Terminal · on this device": "終端機 · 在這台裝置上", // tools.terminal
   "F6 moves between the terminal and the buttons": "按 F6 在終端機和按鈕之間切換", // tools.f6
-  "The install didn't finish (exit code 1): couldn't reach claude.ai. Check the connection and try again, or run the command in your own Terminal.": "安裝沒有完成（結束代碼 1）：連不上 claude.ai。檢查網路後重試，或在你自己的終端機裡執行這個指令。", // tools.failed.claude
   "Installed. Sign in once and Droppen can start Claude Code sessions. Your browser opens; sign in with your Claude account.": "已經裝好。登入一次，Droppen 就能啟動 Claude Code 工作階段。會打開瀏覽器，用你的 Claude 帳號登入。", // tools.signedOut.claude
   "Installed. Sign in once and Droppen can start Codex sessions. Your browser opens; sign in with ChatGPT.": "已經裝好。登入一次，Droppen 就能啟動 Codex 工作階段。會打開瀏覽器，用 ChatGPT 登入。", // tools.signedOut.codex
   "Use an Anthropic Console account instead": "改用 Anthropic Console 帳號", // tools.signIn.console
@@ -131,43 +128,22 @@ export const welcomeZhTW: Record<string, string> = {
   "Everything works without an account. Nothing leaves this device except what Claude Code and Codex send to their own services.": "不需要帳號，一切照常。除了 Claude Code 和 Codex 傳給它們自己服務的內容，什麼都不離開這台裝置。", // where.local.body
   "Also": "另外", // where.also
   "Let browsers on my local network in too": "讓區域網路裡的瀏覽器也能存取", // where.lan.title
-  "Set a password for this device (advanced)": "設定這台裝置的密碼（進階）", // where.lan.action
-  "An iPad or another device on the same Wi‑Fi opens this Mac's address in a browser and signs in with the password. Doesn't go through droppen.app, and works alongside either choice above.": "同一個 Wi‑Fi 下的 iPad 或其他裝置，用瀏覽器打開這台 Mac 的位址，輸入密碼進入。不經過 droppen.app，可以和上面任一選項同時使用。", // where.lan.body
   "The Droppen app on this device never asks for a password. For a browser on this device, choose Open in Browser in the app's menu-bar menu or in Settings → Desktop app: it opens signed in. Once this device has a password, a browser asks for it.": "這台裝置上的 Droppen 應用程式永遠不用密碼。這台裝置上的瀏覽器，在應用程式的選單列選單或 設定 → 桌面應用程式 裡選擇「在瀏覽器中打開」，打開時已經登入。替這台裝置設定密碼以後，瀏覽器會要這個密碼。", // where.browserNote, Mac
   "The Droppen app on this device never asks for a password. For a browser on this device, choose Open in Browser in Settings → Desktop app: it opens signed in. Once this device has a password, a browser asks for it.": "這台裝置上的 Droppen 應用程式永遠不用密碼。這台裝置上的瀏覽器，在 設定 → 桌面應用程式 裡選擇「在瀏覽器中打開」，打開時已經登入。替這台裝置設定密碼以後，瀏覽器會要這個密碼。", // where.browserNote, Linux
   "Sign in in the browser": "在瀏覽器中登入", // where.go.droppen
-  "Set the password": "設定密碼", // where.go.lan
   "Change it later in Settings → Access.": "之後在 設定 → 存取 裡修改。", // where.changeLater
   "droppen.app needs the internet. Choose “Only on this device” for now; sign in later from Settings → Access → Droppen.": "登入 droppen.app 需要網路。先選「只在這台裝置上用」，之後在 設定 → 存取 → Droppen 裡登入。", // where.offline
-  "Check that the fingerprint there matches this one, then choose Allow.": "核對那邊顯示的指紋和這裡一致，然後按「同意」。", // where.wait.2
-  "Come back here. This Mac joins your account by itself.": "回到這裡，這台 Mac 會自己加入你的帳號。", // where.wait.3
   "Fingerprint": "指紋", // where.fingerprint
-  "Open the browser again": "重新打開瀏覽器", // where.reopen
-  "Copy link": "複製連結", // where.copyLink
-  "The link works for 10 minutes ({{left}} left).": "連結 10 分鐘內有效（還剩 {{left}}）。", // where.expires
   "Waiting for droppen.app…": "等待 droppen.app…", // where.waiting
   "Keep going; I'll finish in the browser": "先繼續，瀏覽器裡登入好了會提示我", // where.keepGoing
   "This device is in your Droppen account": "這台裝置已加入你的 Droppen 帳號", // where.linked.title
   "Open droppen.app on your phone and sign in as {{email}}. “{{device}}” is there.": "在手機上打開 droppen.app，用 {{email}} 登入，就能看到「{{device}}」。", // where.linked.body
   "Device name": "裝置名稱", // where.deviceName
-  "Scan with your phone": "用手機掃描", // where.scan
   "Can't reach droppen.app": "連不上 droppen.app", // where.err.title
   "Use Droppen on this device for now. When you're online, sign in from Settings → Access → Droppen; nothing done here is lost.": "先只在這台裝置上用。連網後在 設定 → 存取 → Droppen 裡登入，這裡做的都不會遺失。", // where.err.body
-  "Your plan's devices that run AI are all in use. Remove one at droppen.app or change plan; until then this Mac works on its own.": "你的方案中可執行 AI 的裝置已經用滿。到 droppen.app 移除一台或更換方案；在那之前這台 Mac 照常單獨使用。", // where.err.limit
   "Only on this device for now": "先只在這台裝置上用", // where.localNow
-  "A password for browsers on your network": "給區域網路裡的瀏覽器設一個密碼", // where.lan.formTitle
-  "Browsers on other devices sign in with this name and password. The Droppen app on this Mac doesn't need it.": "其他裝置上的瀏覽器用這個名稱和密碼登入。這台 Mac 上的 Droppen 應用程式不需要它。", // where.lan.formBody
   "Password": "密碼", // where.lan.pw
-  "Password again": "再輸入一次", // where.lan.pw2
-  "At least 12 characters.": "至少 12 個字元。", // where.lan.rule
-  "Open to my local network now": "現在就開放給區域網路", // where.lan.open
-  "Connections on the local network aren't encrypted (http). Only turn this on at home, at work or on other networks you trust.": "區域網路裡的連線不加密（http）。只在家裡、公司等你信任的網路裡打開。", // where.lan.warn
-  "macOS may ask whether Droppen can accept incoming connections. Choose Allow.": "macOS 可能會詢問是否允許 Droppen 接受傳入的連線——選「允許」。", // where.lan.firewall
-  "Open on your local network": "已開放給區域網路", // where.lan.onTitle
   "Address": "位址", // where.lan.addr
-  "Open this in a browser on the same network. If the name doesn't work, use the number.": "在同一網路裡的瀏覽器打開這個位址。名稱打不開就用數字位址。", // where.lan.addrBody
-  "The port stays {{port}} while this is on.": "開放期間連接埠固定為 {{port}}。", // where.lan.port
-  "Copy address": "複製位址", // where.lan.copy
   // Step 03 · First session (A.5)
   "03 · First session": "03 · 第一個工作階段", // first.kicker
   "Pick a folder for the AI to work in": "選一個資料夾，讓 AI 在裡面工作", // first.title
@@ -192,16 +168,11 @@ export const welcomeZhTW: Record<string, string> = {
   "So sessions, your phone and scheduled tasks can reach this device after a restart. Droppen lives in the system tray; closing the window doesn't stop it.": "這樣重新開機之後，工作階段、手機和排程任務也能連到這台裝置。Droppen 待在系統匣裡，關掉視窗不會停止它。",
   "So sessions, your phone and scheduled tasks can reach this device after a restart. Closing the window quits Droppen; start it again from the app launcher.": "這樣重新開機之後，工作階段、手機和排程任務也能連到這台裝置。關掉視窗會結束 Droppen；需要時從應用程式啟動器重新開啟。", // wrap.login.body, no tray host
   "Notifications": "通知", // wrap.notif
-  "A macOS notification when a session finishes or asks you something.": "工作階段完成或在問你時，發一則 macOS 通知。", // wrap.notif.body
-  "Allow notifications": "允許通知", // wrap.notif.allow
-  "Turned off in System Settings → Notifications → Droppen.": "已在 系統設定 → 通知 → Droppen 裡關閉。", // wrap.notif.denied
-  "Open System Settings": "打開系統設定", // wrap.notif.open
   "On your phone": "在手機上", // wrap.phone
   "Open droppen.app and sign in as {{email}}.": "打開 droppen.app，用 {{email}} 登入。", // wrap.phone.linked
   "Want it on your phone too? Sign in to Droppen any time in Settings → Access → Droppen.": "也想在手機上用？隨時在 設定 → 存取 → Droppen 裡登入。", // wrap.phone.not
   "What's set": "設定結果", // wrap.summary
   "Droppen · {{email}}": "Droppen · {{email}}", // wrap.sum.linked
-  "Local network · {{addr}}": "區域網路 · {{addr}}", // wrap.sum.lan
   "Finish and open my first session": "完成，打開第一個工作階段", // wrap.finish
   "Finish": "完成", // wrap.finishPlain
   "Run this again from Settings → General → Setup.": "可以從 設定 → 一般 → 設定引導 再執行一次。", // wrap.rerun
@@ -266,3 +237,5 @@ export const welcomeZhTW: Record<string, string> = {
   // Step 03 · First session, as built
   "Back to step 1": "回到第 1 步",
 };
+
+export default welcomeZhTW;

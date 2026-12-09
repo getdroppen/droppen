@@ -1,8 +1,6 @@
-import { useQuery } from "@tanstack/react-query";
 import { Link, useParams } from "@tanstack/react-router";
 import { useTranslation } from "react-i18next";
-import { useApi, useMachine } from "@/lib/machines/context";
-import { mq } from "@/lib/machines/query";
+import { useApps } from "@/lib/machines/queries";
 
 /**
  * Routed placeholder for an embedded app. The actual iframe lives in the
@@ -10,15 +8,10 @@ import { mq } from "@/lib/machines/query";
  * switches; this component only shows through when the instance is closed.
  */
 export function AppView() {
-  const api = useApi();
-  const machine = useMachine();
   const { t } = useTranslation();
   const { id } = useParams({ from: "/apps/$id" });
 
-  const { data: apps } = useQuery({
-    queryKey: mq(machine, "apps"),
-    queryFn: async () => (await api.GET("/api/apps")).data?.apps ?? [],
-  });
+  const { data: apps } = useApps();
   const app = apps?.find((a) => a.id === id);
 
   if (apps && !app) {

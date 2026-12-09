@@ -21,6 +21,7 @@ import { createHubClient, type HubClient } from "@/api/hub";
 import type { components } from "@/api/hub-schema";
 import { type Bytes, fromHex, hex, MAX_PAGE_LEN, RecordError, sha256, utf8 } from "@/lib/e2e";
 import { connLog, errorFields, routeTemplate } from "@/lib/connection-log";
+import { safeLocalStorage } from "@/lib/storage";
 import { hubHttpOrigin } from "./config";
 import type { PageFetch } from "./streams";
 import type { AuthenticationResponseJSON, CreationOptionsJSON, PasskeyChallenge, RegistrationResponseJSON, RequestOptionsJSON } from "./passkey";
@@ -179,13 +180,7 @@ export async function knownClientKey(email: string): Promise<string | null> {
 }
 
 /** This page's `localStorage`, where it may be had. */
-function pageStorage(): Storage | undefined {
-  try {
-    return globalThis.localStorage;
-  } catch {
-    return undefined;
-  }
-}
+const pageStorage = (): Storage | undefined => safeLocalStorage() ?? undefined;
 
 /**
  * The device session kept in this browser — even an expired one: it names the

@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useSearch } from "@tanstack/react-router";
 import { useMachineNavigate } from "@/app/machine-route";
 import { CaretLeftIcon, PlusIcon, TerminalWindowIcon } from "@phosphor-icons/react";
@@ -17,6 +17,7 @@ import { Content, Panel, PanelHeader } from "@/components/panel";
 import { XtermPane } from "@/features/terminals/lazy-xterm-pane";
 import { basename, formatRelative } from "@/lib/format";
 import { useApi, useMachine } from "@/lib/machines/context";
+import { useTerminals } from "@/lib/machines/queries";
 import { mq } from "@/lib/machines/query";
 import { useVisited } from "@/lib/use-visited";
 
@@ -35,17 +36,7 @@ export function TerminalsView() {
   const navigate = useMachineNavigate();
   const queryClient = useQueryClient();
 
-  const { data, isPending, error } = useQuery({
-    queryKey: mq(machine, "terminals"),
-    queryFn: async () => {
-      const res = await api.GET("/api/terminals");
-      // Thrown, so the list can say why it is empty (in cloud mode: the
-      // machine is offline, and terminals need it).
-      if (!res.data) throw new ApiError((res as { error?: unknown }).error ?? { error: `HTTP ${res.response.status}` });
-      return res.data;
-    },
-    refetchInterval: 15_000,
-  });
+  const { data, isPending, error } = useTerminals({ strict: true, refetchInterval: 15_000 });
   const terminals = data?.terminals ?? [];
 
   const [createError, setCreateError] = useState<string | null>(null);

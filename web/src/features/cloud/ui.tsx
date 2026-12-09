@@ -1,6 +1,6 @@
-import { type ReactNode } from "react";
+import { type ReactNode, type Ref } from "react";
 import { useTranslation } from "react-i18next";
-import { CheckIcon, CopyIcon } from "@phosphor-icons/react";
+import { CheckIcon, CircleNotchIcon, CopyIcon } from "@phosphor-icons/react";
 import { CapsLabel } from "@/components/ui/caps-label";
 import { useCopy } from "@/lib/clipboard";
 import { cn } from "@/lib/cn";
@@ -357,5 +357,121 @@ export function Field({ label, children }: { label: string; children: ReactNode 
       <CapsLabel>{label}</CapsLabel>
       {children}
     </label>
+  );
+}
+
+/**
+ * An inline `alertdialog` confirmation card (boxed inside a panel/form, or
+ * full-bleed band under a device row) with consistent accent bar, error line,
+ * and confirm/cancel buttons.
+ */
+export function ConfirmAlert({
+  ref,
+  testId,
+  signal,
+  ariaLabel,
+  ariaDescribedBy,
+  tabIndex,
+  title,
+  children,
+  confirmLabel,
+  confirmTestId,
+  confirmVariant = "danger",
+  confirmDisabled = false,
+  busy = false,
+  cancelLabel,
+  cancelTestId,
+  onConfirm,
+  onCancel,
+  error,
+  layout = "box",
+  tone = "warn",
+  tinted = true,
+  compact = false,
+  className,
+}: {
+  ref?: Ref<HTMLDivElement>;
+  testId?: string;
+  signal?: string;
+  ariaLabel?: string;
+  ariaDescribedBy?: string;
+  tabIndex?: number;
+  title?: ReactNode;
+  children: ReactNode;
+  confirmLabel: ReactNode;
+  confirmTestId?: string;
+  confirmVariant?: "danger" | "primary";
+  confirmDisabled?: boolean;
+  busy?: boolean;
+  cancelLabel?: string;
+  cancelTestId?: string;
+  onConfirm: () => void;
+  onCancel: () => void;
+  error?: string | null;
+  layout?: "box" | "band";
+  tone?: "warn" | "danger";
+  tinted?: boolean;
+  compact?: boolean;
+  className?: string;
+}) {
+  const { t } = useTranslation();
+  const accent = tone === "danger" ? "shadow-[inset_2px_0_0_var(--color-danger)]" : "shadow-[inset_2px_0_0_var(--color-warn)]";
+  const bg = tinted ? (tone === "danger" ? "bg-danger/4" : "bg-warn/7") : undefined;
+  const baseBtn = confirmVariant === "primary" ? primary : danger;
+  const btnCls = compact ? cn(baseBtn, "h-7 px-3 text-xs") : baseBtn;
+  const cancelCls = compact ? cn(quiet, "h-7 px-3 text-xs") : quiet;
+  const body = (
+    <>
+      {title && <span className="font-mono text-xs text-fg">{title}</span>}
+      {children}
+      {!compact && <ErrorLine message={error} />}
+      <div className={compact ? "flex flex-wrap gap-2" : "flex gap-2"}>
+        <button
+          type="button"
+          data-variant={confirmVariant === "primary" ? "primary" : undefined}
+          data-testid={confirmTestId}
+          className={btnCls}
+          disabled={busy || confirmDisabled}
+          onClick={onConfirm}
+        >
+          {busy && <CircleNotchIcon className="size-3.5 animate-spin" />}
+          {confirmLabel}
+        </button>
+        <button type="button" data-testid={cancelTestId} className={cancelCls} disabled={busy} onClick={onCancel}>
+          {cancelLabel ?? t("cancel")}
+        </button>
+      </div>
+      {compact && <ErrorLine message={error} />}
+    </>
+  );
+  if (layout === "band") {
+    return (
+      <div
+        ref={ref}
+        role="alertdialog"
+        aria-label={ariaLabel}
+        aria-describedby={ariaDescribedBy}
+        tabIndex={tabIndex}
+        data-testid={testId}
+        data-signal={signal}
+        className={cn("border-b border-border px-6 py-4 max-md:px-4", bg, accent, className)}
+      >
+        <div className="flex max-w-xl flex-col gap-2">{body}</div>
+      </div>
+    );
+  }
+  return (
+    <div
+      ref={ref}
+      role="alertdialog"
+      aria-label={ariaLabel}
+      aria-describedby={ariaDescribedBy}
+      tabIndex={tabIndex}
+      data-testid={testId}
+      data-signal={signal}
+      className={cn("flex flex-col gap-2 border border-border p-3", bg, accent, className)}
+    >
+      {body}
+    </div>
   );
 }

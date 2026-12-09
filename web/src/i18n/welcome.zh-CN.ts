@@ -30,8 +30,6 @@ export const welcomeZhCN: Record<string, string> = {
   "Found: {{list}}": "已找到：{{list}}", // welcome.found
   "Get started": "开始", // welcome.start
   "Skip setup and open Droppen": "跳过设置，直接打开", // welcome.skipAll
-  "Droppen is running from a temporary copy. Move it to Applications so it can start at login.": "Droppen 正在从一份临时副本运行。移到「应用程序」文件夹后，登录时启动才能用。", // welcome.moved
-  "Move to Applications and reopen": "移到「应用程序」并重新打开", // welcome.move
   // Step 01 · AI tools (A.3)
   "01 · AI tools": "01 · AI 工具", // tools.kicker
   "Get Claude Code or Codex ready": "准备好 Claude Code 或 Codex", // tools.title
@@ -76,7 +74,6 @@ export const welcomeZhCN: Record<string, string> = {
   "Stop": "停止", // tools.stop
   "Terminal · on this device": "终端 · 在这台设备上", // tools.terminal
   "F6 moves between the terminal and the buttons": "按 F6 在终端和按钮之间切换", // tools.f6
-  "The install didn't finish (exit code 1): couldn't reach claude.ai. Check the connection and try again, or run the command in your own Terminal.": "安装没有完成（退出码 1）：连不上 claude.ai。检查网络后重试，或者在你自己的终端里运行这条命令。", // tools.failed.claude
   "Installed. Sign in once and Droppen can start Claude Code sessions. Your browser opens; sign in with your Claude account.": "已经装好。登录一次，Droppen 就能启动 Claude Code 会话。会打开浏览器，用你的 Claude 账号登录。", // tools.signedOut.claude
   "Installed. Sign in once and Droppen can start Codex sessions. Your browser opens; sign in with ChatGPT.": "已经装好。登录一次，Droppen 就能启动 Codex 会话。会打开浏览器，用 ChatGPT 登录。", // tools.signedOut.codex
   "Use an Anthropic Console account instead": "改用 Anthropic Console 账号", // tools.signIn.console
@@ -131,43 +128,22 @@ export const welcomeZhCN: Record<string, string> = {
   "Everything works without an account. Nothing leaves this device except what Claude Code and Codex send to their own services.": "不需要账号，一切照常。除了 Claude Code 和 Codex 发给它们自己服务的内容，什么都不离开这台设备。", // where.local.body
   "Also": "另外", // where.also
   "Let browsers on my local network in too": "让局域网里的浏览器也能访问", // where.lan.title
-  "Set a password for this device (advanced)": "设置这台设备的密码（高级）", // where.lan.action
-  "An iPad or another device on the same Wi‑Fi opens this Mac's address in a browser and signs in with the password. Doesn't go through droppen.app, and works alongside either choice above.": "同一个 Wi‑Fi 下的 iPad 或其他设备，用浏览器打开这台 Mac 的地址，输入密码进入。不经过 droppen.app，可以和上面任一选项同时用。", // where.lan.body
   "The Droppen app on this device never asks for a password. For a browser on this device, choose Open in Browser in the app's menu-bar menu or in Settings → Desktop app: it opens signed in. Once this device has a password, a browser asks for it.": "这台设备上的 Droppen 应用永远不用密码。这台设备上的浏览器，在应用的菜单栏菜单或 设置 → 桌面 App 里选「在浏览器中打开」，打开时已经登录。给这台设备设了密码以后，浏览器会要这个密码。", // where.browserNote, Mac
   "The Droppen app on this device never asks for a password. For a browser on this device, choose Open in Browser in Settings → Desktop app: it opens signed in. Once this device has a password, a browser asks for it.": "这台设备上的 Droppen 应用永远不用密码。这台设备上的浏览器，在 设置 → 桌面 App 里选「在浏览器中打开」，打开时已经登录。给这台设备设了密码以后，浏览器会要这个密码。", // where.browserNote, Linux
   "Sign in in the browser": "在浏览器中登录", // where.go.droppen
-  "Set the password": "设置密码", // where.go.lan
   "Change it later in Settings → Access.": "之后在 设置 → 访问 里改。", // where.changeLater
   "droppen.app needs the internet. Choose “Only on this device” for now; sign in later from Settings → Access → Droppen.": "登录 droppen.app 需要联网。先选「只在这台设备上用」，之后在 设置 → 访问 → Droppen 里登录。", // where.offline
-  "Check that the fingerprint there matches this one, then choose Allow.": "核对那边显示的指纹和这里一致，然后点「同意」。", // where.wait.2
-  "Come back here. This Mac joins your account by itself.": "回到这里，这台 Mac 会自己加入你的账号。", // where.wait.3
   "Fingerprint": "指纹", // where.fingerprint
-  "Open the browser again": "重新打开浏览器", // where.reopen
-  "Copy link": "复制链接", // where.copyLink
-  "The link works for 10 minutes ({{left}} left).": "链接 10 分钟内有效（还剩 {{left}}）。", // where.expires
   "Waiting for droppen.app…": "等待 droppen.app…", // where.waiting
   "Keep going; I'll finish in the browser": "先继续，浏览器里登录好了会提示我", // where.keepGoing
   "This device is in your Droppen account": "这台设备已加入你的 Droppen 账号", // where.linked.title
   "Open droppen.app on your phone and sign in as {{email}}. “{{device}}” is there.": "在手机上打开 droppen.app，用 {{email}} 登录，就能看到「{{device}}」。", // where.linked.body
   "Device name": "设备名称", // where.deviceName
-  "Scan with your phone": "用手机扫一扫", // where.scan
   "Can't reach droppen.app": "连不上 droppen.app", // where.err.title
   "Use Droppen on this device for now. When you're online, sign in from Settings → Access → Droppen; nothing done here is lost.": "先只在这台设备上用。联网后在 设置 → 访问 → Droppen 里登录，这里做的都不会丢。", // where.err.body
-  "Your plan's devices that run AI are all in use. Remove one at droppen.app or change plan; until then this Mac works on its own.": "你的套餐里可运行 AI 的设备已经用满。到 droppen.app 移除一台或换套餐；在那之前这台 Mac 照常单独使用。", // where.err.limit
   "Only on this device for now": "先只在这台设备上用", // where.localNow
-  "A password for browsers on your network": "给局域网里的浏览器设一个密码", // where.lan.formTitle
-  "Browsers on other devices sign in with this name and password. The Droppen app on this Mac doesn't need it.": "其他设备上的浏览器用这个名字和密码登录。这台 Mac 上的 Droppen 应用不需要它。", // where.lan.formBody
   "Password": "密码", // where.lan.pw
-  "Password again": "再输一次", // where.lan.pw2
-  "At least 12 characters.": "至少 12 个字符。", // where.lan.rule
-  "Open to my local network now": "现在就开放给局域网", // where.lan.open
-  "Connections on the local network aren't encrypted (http). Only turn this on at home, at work or on other networks you trust.": "局域网里的连接不加密（http）。只在家里、公司等你信任的网络里打开。", // where.lan.warn
-  "macOS may ask whether Droppen can accept incoming connections. Choose Allow.": "macOS 可能会问是否允许 Droppen 接受传入的连接——选「允许」。", // where.lan.firewall
-  "Open on your local network": "已开放给局域网", // where.lan.onTitle
   "Address": "地址", // where.lan.addr
-  "Open this in a browser on the same network. If the name doesn't work, use the number.": "在同一网络里的浏览器打开这个地址。名字打不开就用数字地址。", // where.lan.addrBody
-  "The port stays {{port}} while this is on.": "开放期间端口固定为 {{port}}。", // where.lan.port
-  "Copy address": "复制地址", // where.lan.copy
   // Step 03 · First session (A.5)
   "03 · First session": "03 · 第一个会话", // first.kicker
   "Pick a folder for the AI to work in": "选一个文件夹，让 AI 在里面工作", // first.title
@@ -192,16 +168,11 @@ export const welcomeZhCN: Record<string, string> = {
   "So sessions, your phone and scheduled tasks can reach this device after a restart. Droppen lives in the system tray; closing the window doesn't stop it.": "这样重启之后，会话、手机和定时任务也能连到这台设备。Droppen 待在系统托盘里，关掉窗口不会停止它。",
   "So sessions, your phone and scheduled tasks can reach this device after a restart. Closing the window quits Droppen; start it again from the app launcher.": "这样重启之后，会话、手机和定时任务也能连到这台设备。关掉窗口会退出 Droppen；需要时从应用启动器重新打开。", // wrap.login.body, no tray host
   "Notifications": "通知", // wrap.notif
-  "A macOS notification when a session finishes or asks you something.": "会话做完或在问你时，发一条 macOS 通知。", // wrap.notif.body
-  "Allow notifications": "允许通知", // wrap.notif.allow
-  "Turned off in System Settings → Notifications → Droppen.": "已在 系统设置 → 通知 → Droppen 里关闭。", // wrap.notif.denied
-  "Open System Settings": "打开系统设置", // wrap.notif.open
   "On your phone": "在手机上", // wrap.phone
   "Open droppen.app and sign in as {{email}}.": "打开 droppen.app，用 {{email}} 登录。", // wrap.phone.linked
   "Want it on your phone too? Sign in to Droppen any time in Settings → Access → Droppen.": "也想在手机上用？随时在 设置 → 访问 → Droppen 里登录。", // wrap.phone.not
   "What's set": "设置结果", // wrap.summary
   "Droppen · {{email}}": "Droppen · {{email}}", // wrap.sum.linked
-  "Local network · {{addr}}": "局域网 · {{addr}}", // wrap.sum.lan
   "Finish and open my first session": "完成，打开第一个会话", // wrap.finish
   "Finish": "完成", // wrap.finishPlain
   "Run this again from Settings → General → Setup.": "可以从 设置 → 通用 → 设置引导 再运行一次。", // wrap.rerun
@@ -266,3 +237,5 @@ export const welcomeZhCN: Record<string, string> = {
   // Step 03 · First session, as built
   "Back to step 1": "回到第 1 步",
 };
+
+export default welcomeZhCN;

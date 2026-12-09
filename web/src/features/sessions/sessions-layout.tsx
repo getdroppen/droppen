@@ -53,6 +53,7 @@ import { useApi, useHomeMachine, useMachine } from "@/lib/machines/context";
 import { LOCAL, type MachineKey } from "@/lib/machines/key";
 import type { MachineInfo } from "@/lib/machines/runtime";
 import { useStore } from "@/lib/machines/store";
+import { useArchiveSession, usePrefs } from "@/lib/machines/queries";
 import { mq } from "@/lib/machines/query";
 import { readMachineItem, writeMachineItem } from "@/lib/machines/storage";
 import { MachineLink, MachineView, useMachineNavigate, useSectionPath } from "@/app/machine-route";
@@ -994,24 +995,19 @@ function SessionsPanel({ detailOpen, unified, devices }: { detailOpen: boolean; 
   const pin = useSessionPin((err) => setNotice(t("pin failed: {{msg}}", { msg: errorText(err) })));
 
   const queryClient = useQueryClient();
-  const archive = useMutation({
-    mutationFn: async (s: SessionSummary) => {
-      const res = await api.POST("/api/sessions/{source}/{id}/archive", {
-        params: { path: { source: s.source, id: s.id } },
-      });
-      if (res.error) throw new ApiError(res.error);
-      return { session: s, result: res.data };
-    },
-    onSuccess: ({ session: s, result }) => {
-      void queryClient.invalidateQueries({ queryKey: mq(machine, "composer-prefs") });
-      void queryClient.invalidateQueries({ queryKey: mq(machine, "composer-prefs-session", s.source, s.id) });
+  const archiveSession = useArchiveSession<SessionSummary>({
+    onSuccess: (result, { meta: s }) => {
       const cleanup = formatArchiveCleanup(result, t);
       if (cleanup) setNotice(cleanup, "warn");
       // The global feed pushes the list change; just leave a dead detail view.
       if (location.pathname.includes(s.id)) void navigate({ to: "/sessions" });
     },
-    onError: (err: Error) => setNotice(t("archive failed: {{msg}}", { msg: errorText(err) })),
+    onError: (err) => setNotice(t("archive failed: {{msg}}", { msg: errorText(err) })),
   });
+  const archive = {
+    isPending: archiveSession.isPending,
+    mutate: (s: SessionSummary) => archiveSession.mutate({ source: s.source, id: s.id, meta: s }),
+  };
 
   const [renameTarget, setRenameTarget] = useState<RenameTarget | null>(null);
   // Stable so memoized rows don't re-render on every keystroke in the filter.
@@ -1073,13 +1069,7 @@ function SessionsPanel({ detailOpen, unified, devices }: { detailOpen: boolean; 
     [startNewSession, machine],
   );
 
-  const { data: prefs } = useQuery({
-    queryKey: mq(machine, "prefs"),
-    queryFn: async () => (await api.GET("/api/prefs")).data,
-    // The settings page writes through this cache; a refetch per mounted view
-    // was a request on every session switch for a value that had not moved.
-    staleTime: 5 * 60_000,
-  });
+  const { data: prefs } = usePrefs();
   const grouped = prefs?.sessionGrouping === "directory";
 
   // Folding state lives here so the flattened row model can honor it. The keys

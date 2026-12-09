@@ -24,9 +24,6 @@ import langCloudJa from "../src/i18n/lang-cloud-ja.js";
 import langCloudZhCN from "../src/i18n/lang-cloud-zh-CN.js";
 import langCloudZhTW from "../src/i18n/lang-cloud-zh-TW.js";
 import langJa from "../src/i18n/lang-ja.js";
-import langWelcomeJa from "../src/i18n/lang-welcome-ja.js";
-import langWelcomeZhCN from "../src/i18n/lang-welcome-zh-CN.js";
-import langWelcomeZhTW from "../src/i18n/lang-welcome-zh-TW.js";
 import langZhCN from "../src/i18n/lang-zh-CN.js";
 import langZhTW from "../src/i18n/lang-zh-TW.js";
 import { linkJa, linkZhCN, linkZhTW } from "../src/i18n/link.js";
@@ -78,9 +75,9 @@ const TABLES: Record<"zh-CN" | "zh-TW" | "ja", Record<string, Table>> = {
 };
 
 const CHUNKS = {
-  "zh-CN": [langZhCN, langCloudZhCN, langWelcomeZhCN],
-  "zh-TW": [langZhTW, langCloudZhTW, langWelcomeZhTW],
-  ja: [langJa, langCloudJa, langWelcomeJa],
+  "zh-CN": [langZhCN, langCloudZhCN, welcomeZhCN],
+  "zh-TW": [langZhTW, langCloudZhTW, welcomeZhTW],
+  ja: [langJa, langCloudJa, welcomeJa],
 } as const;
 
 test("no key is defined by two translation tables", () => {
@@ -129,7 +126,7 @@ test("on-demand cloud and welcome translation keys are not referenced via t() by
   // constant tables such as `STEP_LABEL` are verified by table-partition tests).
   const srcRoot = fileURLToPath(new URL("../src", import.meta.url));
   const cloudOnlyKeys = new Set(Object.keys(langCloudZhCN));
-  const welcomeOnlyKeys = new Set(Object.keys(langWelcomeZhCN));
+  const welcomeOnlyKeys = new Set(Object.keys(welcomeZhCN));
 
   // Public landing/site pages do not load `lang-cloud-*`, so exclude `features/landing/`.
   const isCloudFile = (rel: string) => cloudCode(`/src/${rel}`) !== null && !rel.startsWith("features/landing/");

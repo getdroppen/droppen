@@ -12,9 +12,6 @@ import langCloudJa from "../src/i18n/lang-cloud-ja.js";
 import langCloudZhCN from "../src/i18n/lang-cloud-zh-CN.js";
 import langCloudZhTW from "../src/i18n/lang-cloud-zh-TW.js";
 import langJa from "../src/i18n/lang-ja.js";
-import langWelcomeJa from "../src/i18n/lang-welcome-ja.js";
-import langWelcomeZhCN from "../src/i18n/lang-welcome-zh-CN.js";
-import langWelcomeZhTW from "../src/i18n/lang-welcome-zh-TW.js";
 import langZhCN from "../src/i18n/lang-zh-CN.js";
 import langZhTW from "../src/i18n/lang-zh-TW.js";
 import { linkJa, linkZhCN, linkZhTW } from "../src/i18n/link.js";
@@ -225,9 +222,9 @@ const MODE_WORDS = ["Low effort", "Medium effort", "High effort", "Extra high", 
 
 test("no language translates an effort rung or a permission mode", () => {
   for (const [lang, table] of Object.entries({
-    "zh-CN": { ...langZhCN, ...langCloudZhCN, ...langWelcomeZhCN },
-    "zh-TW": { ...langZhTW, ...langCloudZhTW, ...langWelcomeZhTW },
-    ja: { ...langJa, ...langCloudJa, ...langWelcomeJa },
+    "zh-CN": { ...langZhCN, ...langCloudZhCN, ...welcomeZhCN },
+    "zh-TW": { ...langZhTW, ...langCloudZhTW, ...welcomeZhTW },
+    ja: { ...langJa, ...langCloudJa, ...welcomeJa },
   })) {
     const named = [...MODE_IDENTIFIERS, ...MODE_WORDS].filter((key) => Object.hasOwn(table, key));
     assert.deepEqual(named, [], `${lang} names them`);

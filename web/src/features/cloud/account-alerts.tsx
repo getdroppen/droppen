@@ -21,7 +21,7 @@ import { V3Pending, v3Blocker, type V3Blocker } from "./add-computer";
 import { formatAlertDevice, useAccountDeviceNames, useMe } from "./device-names";
 import { shellCourier } from "./hub-shell";
 import { PushRenewNotice, RenewalNotice, useRenewals } from "./renewal";
-import { danger, ErrorLine, errorText, primary, quiet, secondary } from "./ui";
+import { ConfirmAlert, danger, ErrorLine, errorText, primary, quiet, secondary } from "./ui";
 import { Button } from "@/components/ui/button";
 import { CapsLabel } from "@/components/ui/caps-label";
 import { CheckboxField } from "@/components/ui/checkbox-field";
@@ -209,8 +209,18 @@ export function UpgradeAccount({
 export function UpgradeConfirm({ ukEpoch, busy, error, onConfirm, onCancel }: { ukEpoch: number; busy: boolean; error: string | null; onConfirm: () => void; onCancel: () => void }) {
   const { t } = useTranslation();
   return (
-    <div role="alertdialog" data-testid="upgrade-confirm" data-signal="warn" className="flex max-w-xl flex-col gap-2 border border-border bg-warn/7 p-3 shadow-[inset_2px_0_0_var(--color-warn)]">
-      <span className="font-mono text-xs text-fg">{t("upgrade this account to chain v3?")}</span>
+    <ConfirmAlert
+      testId="upgrade-confirm"
+      signal="warn"
+      className="max-w-xl"
+      title={t("upgrade this account to chain v3?")}
+      confirmTestId="upgrade-confirm-button"
+      confirmLabel={t("upgrade the account")}
+      busy={busy}
+      error={error}
+      onConfirm={onConfirm}
+      onCancel={onCancel}
+    >
       <ul className="flex list-disc flex-col gap-1 pl-4 text-xs leading-5 text-muted">
         <li>{t("Older Droppen apps, and older Droppen on your devices that run AI, cannot follow the account afterwards: update them first.")}</li>
         <li className="text-fg">{t("This cannot be undone.")}</li>
@@ -218,17 +228,7 @@ export function UpgradeConfirm({ ukEpoch, busy, error, onConfirm, onCancel }: { 
       <p data-testid="upgrade-writes" className="text-2xs leading-4 text-muted">
         {t("What is written: one entry, a new user key (epoch {{n}}), as chain v3. Every full device of the account gets the new key; the recovery words keep working.", { n: ukEpoch })}
       </p>
-      <ErrorLine message={error} />
-      <div className="flex gap-2">
-        <button type="button" data-testid="upgrade-confirm-button" className={danger} disabled={busy} onClick={onConfirm}>
-          {busy && <CircleNotchIcon className="size-3.5 animate-spin" />}
-          {t("upgrade the account")}
-        </button>
-        <button type="button" className={quiet} disabled={busy} onClick={onCancel}>
-          {t("cancel")}
-        </button>
-      </div>
-    </div>
+    </ConfirmAlert>
   );
 }
 

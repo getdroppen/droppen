@@ -50,6 +50,7 @@ import { UploadButton } from "./files-operations";
 import { useCopy } from "@/lib/clipboard";
 import { formatBytes, formatTime } from "@/lib/format";
 import { useApi, useMachine } from "@/lib/machines/context";
+import { useMachineSettings } from "@/lib/machines/queries";
 import { mq } from "@/lib/machines/query";
 
 export type FilesSearch = FilesLocation;
@@ -97,11 +98,7 @@ export function FilesBrowser({
   );
   const restored = useRef(initialRestore);
 
-  const { data: settings } = useQuery({
-    queryKey: mq(machine, "settings"),
-    queryFn: async () => (await api.GET("/api/settings")).data,
-    staleTime: 60_000,
-  });
+  const { data: settings } = useMachineSettings({ staleTime: 60_000 });
   const home = settings?.homeDir ?? "";
   const { data, isPending, isError, error, isFetching, refetch } = useQuery({
     queryKey: mq(machine, "fs-list", path ?? "~"),

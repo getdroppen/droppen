@@ -13,6 +13,7 @@ import { cn } from "@/lib/cn";
 import { isSendKeydown } from "@/lib/ime";
 import { useApi, useMachine } from "@/lib/machines/context";
 import type { MachineKey } from "@/lib/machines/key";
+import { usePrefs } from "@/lib/machines/queries";
 import { mq } from "@/lib/machines/query";
 import { transportFor } from "@/lib/machines/registry";
 import { MachineLink } from "@/app/machine-route";
@@ -228,10 +229,7 @@ export function ApiChatViewInner({ id }: { id: string }) {
     },
   });
   chatLenRef.current = chat?.messages.length ?? 0;
-  const { data: prefs } = useQuery({
-    queryKey: mq(machine, "prefs"),
-    queryFn: async () => (await api.GET("/api/prefs")).data,
-  });
+  const { data: prefs } = usePrefs();
   const bubble = prefs?.transcriptStyle === "bubble";
   const renderMath = prefs?.math !== "source";
   const renderDiagrams = drawsDiagrams(prefs);

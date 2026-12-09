@@ -25,8 +25,8 @@ import {
   type PaneState,
   type PluginContributions,
   type PluginHost,
-  type RouteContribution,
 } from "@droppen/plugin-sdk";
+import { matchRoute, openFile } from "../routing";
 import { loadPluginPackage } from "./module-loader";
 import {
   PLUGIN_PAGE_PANE_ID,
@@ -209,47 +209,6 @@ class FrameErrorBoundary extends Component<{ children: ReactNode }, { error: Err
     }
     return this.props.children;
   }
-}
-
-// ---------------------------------------------------------------------------
-// Route matching (same longest-prefix rule as web/src/plugins/routing.ts)
-
-function matchRoute(routes: RouteContribution[], subpath: string): RouteContribution | null {
-  const clean = subpath.replace(/^\/+|\/+$/g, "");
-  let best: RouteContribution | null = null;
-  let bestLen = -1;
-  for (const route of routes) {
-    const prefix = route.path.replace(/^\/+|\/+$/g, "");
-    const matches = prefix === "" || clean === prefix || clean.startsWith(`${prefix}/`);
-    if (matches && prefix.length > bestLen) {
-      best = route;
-      bestLen = prefix.length;
-    }
-  }
-  return best;
-}
-
-// ---------------------------------------------------------------------------
-// File open inside frame (works without allow-forms)
-
-function openFileInFrame(accept: string[]): Promise<File | null> {
-  return new Promise((resolve) => {
-    const input = document.createElement("input");
-    input.type = "file";
-    input.accept = accept.join(",");
-    input.style.display = "none";
-    let settled = false;
-    const finish = (file: File | null) => {
-      if (settled) return;
-      settled = true;
-      input.remove();
-      resolve(file);
-    };
-    input.addEventListener("change", () => finish(input.files?.[0] ?? null));
-    input.addEventListener("cancel", () => finish(null));
-    document.body.appendChild(input);
-    input.click();
-  });
 }
 
 // ---------------------------------------------------------------------------
@@ -531,7 +490,7 @@ export async function bootFrame(port: MessagePort, boot: Extract<ParentToFrameMe
         const bytes = await data.arrayBuffer();
         await rpc<void>("files:save", { bytes, mimeType: data.type || "application/octet-stream", suggestedName }, [bytes]);
       },
-      open: openFileInFrame,
+      open: openFile,
     },
     clipboard: {
       writeText: (text: string) => rpc<void>("clipboard:write", { text }),

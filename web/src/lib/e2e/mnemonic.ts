@@ -4,6 +4,7 @@
  * in 11-bit indices into the English list. No PBKDF2: the words are `RK`.
  */
 import { type Bytes, bytes } from "./bytes";
+import { sha256 } from "./keys";
 import { BIP39_ENGLISH } from "./wordlist";
 
 export class MnemonicError extends Error {
@@ -18,10 +19,6 @@ export class MnemonicError extends Error {
 }
 
 const INDEX = new Map(BIP39_ENGLISH.map((w, i) => [w, i]));
-
-async function sha256(data: Uint8Array): Promise<Bytes> {
-  return new Uint8Array(await crypto.subtle.digest("SHA-256", Uint8Array.from(data)));
-}
 
 /** `entropy` (16–32 bytes, a multiple of 4) as words. */
 export async function mnemonicFromEntropy(entropy: Uint8Array): Promise<string[]> {

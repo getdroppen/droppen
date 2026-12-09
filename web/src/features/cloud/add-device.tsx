@@ -20,7 +20,7 @@ import { shellCourier } from "./hub-shell";
 import { freshLimit } from "@/lib/hub/me";
 import { LimitNote, useMe } from "./plan";
 import { QrScanner } from "./qr";
-import { danger, ErrorLine, errorText, field, Fingerprint, Note, primary, quiet, Tabs } from "./ui";
+import { ConfirmAlert, ErrorLine, errorText, field, Fingerprint, Note, primary, quiet, Tabs } from "./ui";
 import { ReportLines } from "./rotation-report";
 import { useAccountVersion } from "./context";
 
@@ -123,7 +123,25 @@ export function RetireReplacedPrompt({
     offer.lastSeenMs !== null ? t("seen {{when}}", { when: formatRelative(new Date(offer.lastSeenMs).toISOString()) }) : null,
   ].filter((x): x is string => !!x);
   return (
-    <div role="alertdialog" data-testid="retire-replaced" className="flex flex-col gap-2 border border-border bg-warn/7 p-3 shadow-[inset_2px_0_0_var(--color-warn)]">
+    <ConfirmAlert
+      testId="retire-replaced"
+      confirmTestId="retire-replaced-remove"
+      confirmLabel={state === "busy" ? t("removing and rotating keys…") : t("remove {{id}}", { id: device })}
+      cancelLabel={t("not now")}
+      busy={state === "busy"}
+      error={error}
+      onConfirm={async () => {
+        setState("busy");
+        setError(null);
+        try {
+          setReport(await onRemove());
+        } catch (err) {
+          setError(errorText(err));
+          setState("ask");
+        }
+      }}
+      onCancel={() => setState("kept")}
+    >
       <span className="text-xs leading-5 text-fg">
         {t("The new device {{new}} says it replaces {{old}}. Confirm that {{old}} can no longer be used, and remove it?", { new: added, old: device })}
       </span>
@@ -131,32 +149,7 @@ export function RetireReplacedPrompt({
         {facts.join(" · ")}
       </span>
       {fingerprint && <Fingerprint value={fingerprint} />}
-      <ErrorLine message={error} />
-      <div className="flex gap-2">
-        <button
-          type="button"
-          data-testid="retire-replaced-remove"
-          className={danger}
-          disabled={state === "busy"}
-          onClick={async () => {
-            setState("busy");
-            setError(null);
-            try {
-              setReport(await onRemove());
-            } catch (err) {
-              setError(errorText(err));
-              setState("ask");
-            }
-          }}
-        >
-          {state === "busy" && <CircleNotchIcon className="size-3.5 animate-spin" />}
-          {state === "busy" ? t("removing and rotating keys…") : t("remove {{id}}", { id: device })}
-        </button>
-        <button type="button" className={quiet} disabled={state === "busy"} onClick={() => setState("kept")}>
-          {t("not now")}
-        </button>
-      </div>
-    </div>
+    </ConfirmAlert>
   );
 }
 

@@ -49,6 +49,7 @@
  * machine and to the STUN providers. Turning it on lets a direct path go at
  * once; turning it off starts trying again.
  */
+import { safeLocalStorage as storage } from "@/lib/storage";
 import {
   type Binding,
   bridgeMessage,
@@ -144,15 +145,6 @@ const settingListeners = new Set<() => void>();
 /** Where the setting lives when this browser has no usable storage. */
 let hubOnlyMemory = false;
 let watchingStorage = false;
-
-function storage(): Storage | null {
-  try {
-    const s = globalThis.localStorage;
-    return s && typeof s.getItem === "function" ? s : null;
-  } catch {
-    return null;
-  }
-}
 
 /** Whether this device keeps to the hub (no direct paths). Off by default. */
 export function hubOnly(): boolean {

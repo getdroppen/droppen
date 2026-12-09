@@ -10,7 +10,7 @@ import { CircleNotchIcon } from "@phosphor-icons/react";
 import { type Accept } from "@/lib/e2e";
 import { cn } from "@/lib/cn";
 import { RenewalsAhead } from "./renewal";
-import { danger, primary, quiet } from "./ui";
+import { ConfirmAlert, primary, quiet } from "./ui";
 import { CapsLabel } from "@/components/ui/caps-label";
 import { CheckboxField } from "@/components/ui/checkbox-field";
 
@@ -53,7 +53,15 @@ export function ControlConfirm({
 }) {
   const { t } = useTranslation();
   return (
-    <div role="alertdialog" data-testid="control-confirm" data-signal="warn" className="flex flex-col gap-2 border border-border bg-warn/7 p-3 shadow-[inset_2px_0_0_var(--color-warn)]">
+    <ConfirmAlert
+      testId="control-confirm"
+      signal="warn"
+      confirmTestId="control-confirm-button"
+      confirmLabel={admitted.length > 0 ? t("allow full access") : t("save and rotate its key")}
+      busy={busy}
+      onConfirm={onConfirm}
+      onCancel={onCancel}
+    >
       {admitted.length > 0 && (
         <span className="text-xs leading-5 text-fg">{t("Let {{ids}} control {{host}}? Each gets full access to it, its identity key included.", { ids: admitted.join(", "), host })}</span>
       )}
@@ -70,16 +78,7 @@ export function ControlConfirm({
           <RenewalsAhead ids={renews} />
         </>
       )}
-      <div className="flex gap-2">
-        <button type="button" className={danger} disabled={busy} onClick={onConfirm} data-testid="control-confirm-button">
-          {busy && <CircleNotchIcon className="size-3.5 animate-spin" />}
-          {admitted.length > 0 ? t("allow full access") : t("save and rotate its key")}
-        </button>
-        <button type="button" className={quiet} disabled={busy} onClick={onCancel}>
-          {t("cancel")}
-        </button>
-      </div>
-    </div>
+    </ConfirmAlert>
   );
 }
 

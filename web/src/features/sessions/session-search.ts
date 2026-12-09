@@ -93,23 +93,11 @@ export function searchTermsOf(query: string): string[] {
   return terms;
 }
 
+import { mergeRanges } from "@/lib/transport/offline-search";
+export { mergeRanges };
+
 /** `[start, end)` in UTF-16 code units. */
 export type HitRange = [number, number];
-
-/** Sorted, with ranges that overlap or touch merged into one. */
-export function mergeRanges(ranges: readonly (readonly number[])[]): HitRange[] {
-  const sorted = ranges
-    .filter((range) => range.length >= 2 && range[0]! < range[1]!)
-    .map((range) => [range[0]!, range[1]!] as HitRange)
-    .sort((a, b) => a[0] - b[0] || a[1] - b[1]);
-  const merged: HitRange[] = [];
-  for (const range of sorted) {
-    const last = merged[merged.length - 1];
-    if (last && range[0] <= last[1]) last[1] = Math.max(last[1], range[1]);
-    else merged.push(range);
-  }
-  return merged;
-}
 
 /**
  * Every hit of every term in `text`, merged: two terms that overlap

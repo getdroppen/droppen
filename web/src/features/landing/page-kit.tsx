@@ -261,7 +261,6 @@ export function usePageMeta(title: string, description?: string) {
  * (`useEventListener` re-attaches whenever its options object changes identity).
  */
 export const PASSIVE = { passive: true } as const;
-export const CAPTURE = { capture: true } as const;
 
 /**
  * Arrive at the fragment in the address (`/pricing#waitlist` from the landing

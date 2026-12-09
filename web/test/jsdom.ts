@@ -14,6 +14,8 @@ const OVERRIDE = [
   "document",
   "navigator",
   "location",
+  "localStorage",
+  "sessionStorage",
   "Event",
   "EventTarget",
   "CustomEvent",

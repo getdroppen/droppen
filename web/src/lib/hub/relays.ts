@@ -44,6 +44,7 @@
  * the connections (a dead idle one is let go).
  */
 import { connLog, errorFields } from "@/lib/connection-log";
+import { safeLocalStorage as defaultStorage } from "@/lib/storage";
 import type { HubApi } from "./api";
 import { RelayLink } from "./relay-link";
 
@@ -132,15 +133,6 @@ export interface RelayPoolOptions {
   now?: () => number;
   storage?: Pick<Storage, "getItem" | "setItem" | "removeItem"> | null;
   makeLink?: (relay: RelayEntry, ticket: () => Promise<string>) => RelayLink;
-}
-
-function defaultStorage(): RelayPoolOptions["storage"] {
-  try {
-    const s = globalThis.localStorage;
-    return s && typeof s.getItem === "function" ? s : null;
-  } catch {
-    return null;
-  }
 }
 
 /** `wss://x` → `https://x`. */

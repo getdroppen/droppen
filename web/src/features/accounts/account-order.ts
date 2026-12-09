@@ -16,6 +16,7 @@ import {
   writeMachineItem,
   type KeyValueStorage,
 } from "@/lib/machines/storage";
+import { safeLocalStorage } from "@/lib/storage";
 import type { Account } from "./use-accounts";
 
 /** Per-machine storage suffix (expanded via `machineStorageKey`). */
@@ -29,14 +30,7 @@ function notifyMachine(machine: MachineKey): void {
   for (const fn of set) fn();
 }
 
-function defaultStorage(): KeyValueStorage | null {
-  if (typeof window === "undefined") return null;
-  try {
-    return window.localStorage ?? null;
-  } catch {
-    return null;
-  }
-}
+const defaultStorage = (): KeyValueStorage | null => (typeof window === "undefined" ? null : safeLocalStorage());
 
 /** Parse a stored JSON array of account ids, falling back to `[]` if corrupted. */
 export function parseAccountOrder(raw: string | null): string[] {

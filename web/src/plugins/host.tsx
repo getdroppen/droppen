@@ -129,26 +129,8 @@ export async function saveFile(data: Blob, suggestedName: string): Promise<void>
   setTimeout(() => URL.revokeObjectURL(url), 60_000);
 }
 
-/** `<input type=file>`; resolves `null` when the picker is dismissed. */
-export function openFile(accept: string[]): Promise<File | null> {
-  return new Promise((resolve) => {
-    const input = document.createElement("input");
-    input.type = "file";
-    input.accept = accept.join(",");
-    input.style.display = "none";
-    let settled = false;
-    const finish = (file: File | null) => {
-      if (settled) return;
-      settled = true;
-      input.remove();
-      resolve(file);
-    };
-    input.addEventListener("change", () => finish(input.files?.[0] ?? null));
-    input.addEventListener("cancel", () => finish(null));
-    document.body.append(input);
-    input.click();
-  });
-}
+import { openFile } from "./routing";
+export { openFile };
 
 const escapeHtml = (text: string) => text.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]!);
 

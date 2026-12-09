@@ -3,6 +3,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { ApiError } from "@/api/errors";
 import type { components } from "@/api/schema";
 import { PROVIDER_SPEC } from "@/features/accounts/providers";
+import { agyModelFamily, CLAUDE_FAMILIES } from "./account-rest";
 import { useApi, useMachine } from "@/lib/machines/context";
 import type { MachineKey, SessionRef } from "@/lib/machines/key";
 import { apiFor } from "@/lib/machines/registry";
@@ -293,31 +294,12 @@ export function localLoginLabel(login: LocalLogin | null | undefined, t: (key: s
   return localLoginSignedOut(login) ? t("local login (not signed in)") : t("local login");
 }
 
-/** The model families a claude rest can be scoped to, as the server names them. */
-const FAMILIES = ["fable", "opus", "sonnet", "haiku"] as const;
-
 /** The family a model id or alias belongs to (`claude-opus-4-1`, `gemini-2.5-pro`), or `null`. */
 export function modelFamily(model: string | null | undefined, provider?: AccountProvider): string | null {
   const lower = model?.toLowerCase();
   if (!lower) return null;
-  if (provider === "agy") {
-    if (lower.includes("gemini")) return "gemini";
-    if (
-      lower.includes("claude") ||
-      lower.includes("opus") ||
-      lower.includes("sonnet") ||
-      lower.includes("haiku") ||
-      lower.includes("gpt") ||
-      lower.includes("3p") ||
-      lower.startsWith("o1") ||
-      lower.startsWith("o3") ||
-      lower.startsWith("o4")
-    ) {
-      return "3p";
-    }
-    return null;
-  }
-  return FAMILIES.find((family) => lower.includes(family)) ?? null;
+  if (provider === "agy") return agyModelFamily(lower);
+  return CLAUDE_FAMILIES.find((family) => lower.includes(family)) ?? null;
 }
 
 /**
@@ -682,14 +664,16 @@ function quotaIsWarmingUp(data: Quota | undefined): boolean {
  * with empty accounts and fills them in the background, so polling stays fast
  * until each enabled account has reported once.
  */
-export function useQuota() {
+export function useQuota(options?: { enabled?: boolean }) {
   const machine = useMachine();
   const api = useApi();
   const visible = usePaneVisible();
+  const enabled = options?.enabled ?? true;
   return useQuery({
     queryKey: quotaKey(machine),
     queryFn: async () => (await api.GET("/api/stats/quota")).data,
+    enabled,
     staleTime: 60_000,
-    refetchInterval: visible ? (query) => (quotaIsWarmingUp(query.state.data) ? 5_000 : 120_000) : false,
+    refetchInterval: enabled && visible ? (query) => (quotaIsWarmingUp(query.state.data) ? 5_000 : 120_000) : false,
   });
 }

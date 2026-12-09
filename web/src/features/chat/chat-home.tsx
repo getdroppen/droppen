@@ -1,6 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { RobotIcon, CaretLeftIcon, SparkleIcon, TerminalIcon } from "@phosphor-icons/react";
-import { useEffect, useRef, useState } from "react";
+import { useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { MachineLink } from "@/app/machine-route";
 import { agentsSearch } from "@/features/settings/agents/agents-tabs";
@@ -17,12 +17,11 @@ import {
   withoutAccount,
 } from "@/features/accounts/use-accounts";
 import {
-  attachmentPaths,
   ComposerBox,
-  MAX_ATTACHMENTS,
   useComposerAttachments,
   type ComposerAttachment,
 } from "@/features/sessions/composer-box";
+import { AttachmentNotices, usePressedStart } from "@/features/sessions/use-pressed-start";
 import {
   ComposerChoiceChips,
   ComposerSelect,
@@ -99,9 +98,6 @@ export function ChatHome() {
   // The api backend's provider call takes text parts only, so it has no attach
   // control at all; a switch to it clears what is in the box and says so.
   const [apiCleared, setApiCleared] = useState<string[]>([]);
-  // Attachments put back after a refused start that did not fit beside the
-  // ones added since, named until the next press (as a session's are).
-  const [noRoom, setNoRoom] = useState<string[]>([]);
   // A message with attachments and no words sends the same sentence a
   // session's composer sends, rather than refusing an empty prompt.
   const attachedMessage = t("Please look at the attached file(s).");
@@ -120,21 +116,47 @@ export function ChatHome() {
             : {}) });
   // What went out leaves the box; what was typed after the press stays.
   const start = useCreateConversation(chatInput, ({ submitted }) => setText((now) => (now === submitted.text ? "" : now)));
-  // The message as it was when send was pressed — its words and the keys of
-  // the attachments it carries: what goes out once it can, whatever is typed
-  // or added meanwhile. Emptying the box calls it off.
-  const [pressed, setPressed] = useState<{ text: string; keys: string[] } | null>(null);
   // What a refused start put back, kept until it is no longer needed.
   const heldBack = useRef<ComposerAttachment[]>([]);
-  const sendQueued = pressed !== null;
   const recheck = useStartRecheck(startQuery);
+  // Left to the server, a chat waits for its answer to what is asked now: the
+  // login and model shown are that answer's.
+  const leftToServer = backend !== "api" && accountChoice === null;
+  const canStart = start.canStart && (!leftToServer || startReady);
+  const { sendQueued, noRoom, press: send, drop: dropPressed, putBack } = usePressedStart({
+    text,
+    attachments,
+    recheck,
+    needsRecheck: leftToServer,
+    canPress: canStart,
+    canProceed: start.canStart,
+    onSend: ({ text: pressedText, keys, held, images, files, unplaced }) => {
+      const request = {
+        ...chatInput,
+        text: pressedText.trim() || attachedMessage,
+        ...(images.length ? { images } : {}),
+        ...(files.length ? { files } : {}),
+      };
+      // What went out leaves the composer; what was typed or added after the
+      // press stays.
+      heldBack.current = held;
+      attachments.take(keys);
+      start.mutate(unplaced ? withoutAccount(request) : request, {
+        // Refused: nothing started, so the attachments go back where they were,
+        // in front of anything added since.
+        onError: () => {
+          putBack(heldBack.current);
+          heldBack.current = [];
+        },
+      });
+    },
+  });
   const setBackend = (next: Backend) => {
     setBackendState(next);
     // A pick made for one CLI names an account the other cannot use.
     setAccountChoice(null);
     // And a chat pressed for one CLI is not sent to another once its answer lands.
-    setPressed(null);
-    recheck.cancel();
+    dropPressed();
     // The api backend takes text only: nothing can be attached to it, so what
     // is attached is taken out, visibly rather than silently.
     if (next === "api") {
@@ -147,68 +169,6 @@ export function ChatHome() {
       setApiCleared([]);
     }
   };
-  // Left to the server, a chat waits for its answer to what is asked now: the
-  // login and model shown are that answer's.
-  const leftToServer = backend !== "api" && accountChoice === null;
-  const canStart = start.canStart && (!leftToServer || startReady);
-  // And it goes out on that answer asked again at the press, not as it sat on
-  // screen: the rule may have moved on since. A different answer is shown
-  // first, and the chat goes out on it — within a few re-asks and a few
-  // seconds; past those, with no account, for the server to place
-  // (`useStartRecheck`). A pick made meanwhile is sent as the pick.
-  //
-  // Attachments are the session composer's contract: the press takes the keys
-  // it carried, waits for their uploads, and goes out with their paths. A
-  // refusal puts them back; a failed upload stops the send until it is removed.
-  const send = () => {
-    setNoRoom([]);
-    if (canStart && !attachments.anyFailed) setPressed({ text, keys: attachments.attachments.map((a) => a.key) });
-  };
-  useEffect(() => {
-    if (pressed === null) return;
-    const keys = pressed.keys;
-    const held = attachments.attachments.filter((a) => keys.includes(a.key));
-    // Anything that would not let it start now — the box emptied of the words
-    // it was pressed with, an attachment taken out or failed, no answer yet —
-    // calls it off.
-    const textCleared = !!pressed.text.trim() && !text.trim();
-    if (!start.canStart || textCleared || held.length < keys.length || held.some((a) => a.status === "error")) {
-      setPressed(null);
-      recheck.cancel();
-      return;
-    }
-    // Uploads are already racing; it goes out the moment they land.
-    if (held.some((a) => a.status === "uploading")) return;
-    let unplaced = false;
-    if (leftToServer) {
-      const verdict = recheck.check();
-      if (verdict === "wait") return;
-      unplaced = verdict === "unplaced";
-    } else {
-      recheck.cancel();
-    }
-    setPressed(null);
-    const { images, files } = attachmentPaths(held);
-    const request = {
-      ...chatInput,
-      text: pressed.text.trim() || attachedMessage,
-      ...(images.length ? { images } : {}),
-      ...(files.length ? { files } : {}),
-    };
-    // What went out leaves the composer; what was typed or added after the
-    // press stays.
-    heldBack.current = held;
-    attachments.take(keys);
-    start.mutate(unplaced ? withoutAccount(request) : request, {
-      // Refused: nothing started, so the attachments go back where they were,
-      // in front of anything added since.
-      onError: () => {
-        const dropped = attachments.putBack(heldBack.current);
-        heldBack.current = [];
-        if (dropped.length) setNoRoom(dropped.map((a) => a.name));
-      },
-    });
-  });
 
   // The explanation belongs to the backend switch, so it sits right beside it
   // rather than apart as a stray line.
@@ -249,21 +209,7 @@ export function ChatHome() {
         <div data-chat-new-column="" className={cn(COLUMN, "pb-3 max-md:pb-2")}>
           <div className="mb-2 md:hidden">{title}</div>
           {start.isError && <Notice signal="failed">{start.error.message}</Notice>}
-          {noRoom.length > 0 && (
-            <Notice signal="warn">
-              <span data-attachments-dropped="">
-                {t("no room beside the returned message's attachments (at most {{max}}), so these were taken out: {{names}}", {
-                  max: MAX_ATTACHMENTS,
-                  names: noRoom.join(", "),
-                })}
-              </span>
-            </Notice>
-          )}
-          {attachments.anyFailed && (
-            <Notice signal="failed">
-              {attachments.attachments.find((a) => a.error)?.error ?? t("upload failed")} — {t("remove the failed attachment to send")}
-            </Notice>
-          )}
+          <AttachmentNotices noRoom={noRoom} attachments={attachments} />
           {apiCleared.length > 0 && (
             <Notice signal="warn">{t("api chats take text only — the attachments were removed")}</Notice>
           )}

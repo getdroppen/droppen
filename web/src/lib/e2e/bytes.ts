@@ -259,3 +259,78 @@ export function fromBase32(text: string): Bytes | null {
   if (bits >= 5 || buffer !== 0) return null;
   return copy(Uint8Array.from(out));
 }
+
+/** O(N) chunked byte queue shared by framing decoders (`MessageReader`, `FrameDecoder`). */
+export class ByteQueue {
+  private chunks: Uint8Array[] = [];
+  private head = 0;
+  private headOffset = 0;
+  private total = 0;
+
+  get length(): number {
+    return this.total;
+  }
+
+  push(data: Uint8Array): void {
+    if (data.length === 0) return;
+    this.chunks.push(data);
+    this.total += data.length;
+  }
+
+  /** View the first `n` bytes (`n <= length`) without consuming them. */
+  peek(n: number): DataView {
+    const first = this.chunks[this.head]!;
+    if (first.length - this.headOffset >= n) {
+      return new DataView(first.buffer, first.byteOffset + this.headOffset, n);
+    }
+    const buf = new Uint8Array(n);
+    let copied = 0;
+    let ci = this.head;
+    let off = this.headOffset;
+    while (copied < n) {
+      const c = this.chunks[ci]!;
+      const take = Math.min(n - copied, c.length - off);
+      buf.set(c.subarray(off, off + take), copied);
+      copied += take;
+      ci++;
+      off = 0;
+    }
+    return new DataView(buf.buffer);
+  }
+
+  /** Drop the first `n` bytes (`n <= length`). */
+  advance(n: number): void {
+    this.total -= n;
+    let rem = n;
+    while (rem > 0) {
+      const c = this.chunks[this.head]!;
+      const avail = c.length - this.headOffset;
+      if (rem < avail) {
+        this.headOffset += rem;
+        return;
+      }
+      rem -= avail;
+      this.head++;
+      this.headOffset = 0;
+    }
+    if (this.head > 0 && (this.head === this.chunks.length || this.head >= 32)) {
+      this.chunks = this.chunks.slice(this.head);
+      this.head = 0;
+    }
+  }
+
+  /** Consume and return a fresh copy of the first `n` bytes (`n <= length`). */
+  read(n: number): Bytes {
+    if (n === 0) return bytes(0);
+    const out = bytes(n);
+    let written = 0;
+    while (written < n) {
+      const c = this.chunks[this.head]!;
+      const take = Math.min(n - written, c.length - this.headOffset);
+      out.set(c.subarray(this.headOffset, this.headOffset + take), written);
+      written += take;
+      this.advance(take);
+    }
+    return out;
+  }
+}

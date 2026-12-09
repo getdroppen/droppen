@@ -34,7 +34,7 @@ import { RelaySection } from "./relays";
 import { AlwaysConfirmSetting, EndPauseConfirm, RenewalsAhead, RenewPanel, useRenewals } from "./renewal";
 import { UsageSummary, useMe } from "./plan";
 import { RecoveryWords } from "./recovery";
-import { danger, ErrorLine, errorText, Fingerprint, Note, primary, quiet, secondary, SectionHead } from "./ui";
+import { ConfirmAlert, danger, ErrorLine, errorText, Fingerprint, Note, primary, quiet, secondary, SectionHead } from "./ui";
 import { Button } from "@/components/ui/button";
 import { CheckboxField } from "@/components/ui/checkbox-field";
 import { useAccountVersion } from "./context";
@@ -830,24 +830,22 @@ export function MoreSettings({ children }: { children: ReactNode }) {
 export function DismissReEnroll({ host, device, onConfirm, onCancel }: { host: string; device: string; onConfirm: () => void; onCancel: () => void }) {
   const { t } = useTranslation();
   return (
-    <div role="alertdialog" data-testid="re-enroll-dismiss" data-signal="warn" className="border-b border-border bg-warn/7 px-6 py-4 shadow-[inset_2px_0_0_var(--color-warn)] max-md:px-4">
-      <div className="flex max-w-xl flex-col gap-2">
-        <span className="font-mono text-xs text-fg">{t("stop warning that {{device}} may have copied the identity of {{host}}?", { device, host })}</span>
-        <ul className="flex list-disc flex-col gap-1 pl-4 text-xs leading-5 text-muted">
-          <li>{t("Only if you are sure {{device}} never connected to {{host}}. If it did, it may still hold the identity key of {{host}}: it can sign in as {{host}} and receive each new content key, and nothing here will warn you about it again.", { device, host })}</li>
-          <li>{t("If {{host}} reports that {{device}} connected to it, the warning comes back.", { device, host })}</li>
-          <li>{t("Remembered in this browser only: other devices still warn. It stays listed here, with a way to warn about it again.")}</li>
-        </ul>
-        <div className="flex gap-2">
-          <button type="button" className={danger} onClick={onConfirm} data-testid="re-enroll-dismiss-confirm">
-            {t("don't warn about it")}
-          </button>
-          <button type="button" className={quiet} onClick={onCancel}>
-            {t("cancel")}
-          </button>
-        </div>
-      </div>
-    </div>
+    <ConfirmAlert
+      layout="band"
+      testId="re-enroll-dismiss"
+      signal="warn"
+      title={t("stop warning that {{device}} may have copied the identity of {{host}}?", { device, host })}
+      confirmTestId="re-enroll-dismiss-confirm"
+      confirmLabel={t("don't warn about it")}
+      onConfirm={onConfirm}
+      onCancel={onCancel}
+    >
+      <ul className="flex list-disc flex-col gap-1 pl-4 text-xs leading-5 text-muted">
+        <li>{t("Only if you are sure {{device}} never connected to {{host}}. If it did, it may still hold the identity key of {{host}}: it can sign in as {{host}} and receive each new content key, and nothing here will warn you about it again.", { device, host })}</li>
+        <li>{t("If {{host}} reports that {{device}} connected to it, the warning comes back.", { device, host })}</li>
+        <li>{t("Remembered in this browser only: other devices still warn. It stays listed here, with a way to warn about it again.")}</li>
+      </ul>
+    </ConfirmAlert>
   );
 }
 
@@ -943,24 +941,23 @@ export function RowConfirm({
 export function PromoteDevice({ device, busy, onConfirm, onCancel }: { device: string; busy: boolean; onConfirm: () => void; onCancel: () => void }) {
   const { t } = useTranslation();
   return (
-    <div role="alertdialog" data-testid="promote-device" data-signal="warn" className="border-b border-border bg-warn/7 px-6 py-4 shadow-[inset_2px_0_0_var(--color-warn)] max-md:px-4">
-      <div className="flex max-w-xl flex-col gap-2">
-        <span className="font-mono text-xs text-fg">{t("make {{id}} a full device?", { id: device })}</span>
-        <ul className="flex list-disc flex-col gap-1 pl-4 text-xs leading-5 text-muted">
-          <li>{t("It gets the account's keys and can add or remove devices, like this one.")}</li>
-          <li>{t("It need not be online: its keys wait for it at the hub.")}</li>
-        </ul>
-        <div className="flex gap-2">
-          <button type="button" data-variant="primary" className={primary} disabled={busy} onClick={onConfirm} data-testid="promote-device-confirm">
-            {busy && <CircleNotchIcon className="size-3.5 animate-spin" />}
-            {t("make it a full device")}
-          </button>
-          <button type="button" className={quiet} disabled={busy} onClick={onCancel}>
-            {t("cancel")}
-          </button>
-        </div>
-      </div>
-    </div>
+    <ConfirmAlert
+      layout="band"
+      testId="promote-device"
+      signal="warn"
+      title={t("make {{id}} a full device?", { id: device })}
+      confirmVariant="primary"
+      confirmTestId="promote-device-confirm"
+      confirmLabel={t("make it a full device")}
+      busy={busy}
+      onConfirm={onConfirm}
+      onCancel={onCancel}
+    >
+      <ul className="flex list-disc flex-col gap-1 pl-4 text-xs leading-5 text-muted">
+        <li>{t("It gets the account's keys and can add or remove devices, like this one.")}</li>
+        <li>{t("It need not be online: its keys wait for it at the hub.")}</li>
+      </ul>
+    </ConfirmAlert>
   );
 }
 
@@ -995,24 +992,22 @@ export function KeysNotSent({ device, why, resend, onClose }: { device: string; 
 export function StopHost({ device, busy, onConfirm, onCancel }: { device: string; busy: boolean; onConfirm: () => void; onCancel: () => void }) {
   const { t } = useTranslation();
   return (
-    <div role="alertdialog" data-testid="stop-host" data-signal="warn" className="border-b border-border bg-warn/7 px-6 py-4 shadow-[inset_2px_0_0_var(--color-warn)] max-md:px-4">
-      <div className="flex max-w-xl flex-col gap-2">
-        <span className="font-mono text-xs text-fg">{t("stop running AI on {{id}}?", { id: device })}</span>
-        <ul className="flex list-disc flex-col gap-1 pl-4 text-xs leading-5 text-muted">
-          <li>{t("Its agent stops: nobody can control it or read new sessions from it until it runs AI again.")}</li>
-          <li>{t("It stays a device of the account. Running AI again gives it a new content key, once Droppen is updated on every device that runs AI.")}</li>
-        </ul>
-        <div className="flex gap-2">
-          <button type="button" className={danger} disabled={busy} onClick={onConfirm} data-testid="stop-host-confirm">
-            {busy && <CircleNotchIcon className="size-3.5 animate-spin" />}
-            {t("stop running AI")}
-          </button>
-          <button type="button" className={quiet} disabled={busy} onClick={onCancel}>
-            {t("cancel")}
-          </button>
-        </div>
-      </div>
-    </div>
+    <ConfirmAlert
+      layout="band"
+      testId="stop-host"
+      signal="warn"
+      title={t("stop running AI on {{id}}?", { id: device })}
+      confirmTestId="stop-host-confirm"
+      confirmLabel={t("stop running AI")}
+      busy={busy}
+      onConfirm={onConfirm}
+      onCancel={onCancel}
+    >
+      <ul className="flex list-disc flex-col gap-1 pl-4 text-xs leading-5 text-muted">
+        <li>{t("Its agent stops: nobody can control it or read new sessions from it until it runs AI again.")}</li>
+        <li>{t("It stays a device of the account. Running AI again gives it a new content key, once Droppen is updated on every device that runs AI.")}</li>
+      </ul>
+    </ConfirmAlert>
   );
 }
 

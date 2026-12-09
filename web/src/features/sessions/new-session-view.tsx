@@ -42,7 +42,6 @@ import {
   useAccounts,
   useStartRecheck,
   withoutAccount,
-  type StartVerdict,
 } from "@/features/accounts/use-accounts";
 import { canStartOn, DevicePicker, deviceNote } from "@/features/machines/device-picker";
 import { errorText } from "@/api/errors";
@@ -53,9 +52,7 @@ import { useApi, useEnsureLive, useHomeMachine, useInfoOf, useMachine, useOpenMa
 import { mq } from "@/lib/machines/query";
 import { sessionKey, type MachineKey } from "@/lib/machines/key";
 import {
-  attachmentPaths,
   ComposerBox,
-  MAX_ATTACHMENTS,
   restoredAttachments,
   storedAttachments,
   useComposerAttachments,
@@ -66,6 +63,7 @@ import {
 import { ComposerChoiceChips, useComposerChoice, useComposerStart } from "./composer-controls";
 import { DeliveryPreviews, seedDeliveryPreview } from "./delivery-preview-view";
 import { nextDeliveryId, type DeliveryPreview } from "./delivery-preview";
+import { AttachmentNotices, usePressedStart } from "./use-pressed-start";
 import { DirBrowser } from "./dir-browser";
 import { SessionHeader } from "./session-header";
 import { IS_MAC, type NewSessionSearch } from "./new-session-open";
@@ -163,12 +161,6 @@ export function NewSessionView({
   composerNow.current = { text, attachments: attachments.attachments };
   const attempt = useRef<CreationAttempt | null>(draft.attempt);
   const [starting, setStarting] = useState<Starting | null>(null);
-  // Send pressed, and held — for an upload still in flight, or for the start
-  // answer — with what was pressed: the message as it was and the attachments
-  // it carried (by key). That is what goes out once it can, whatever is typed
-  // meanwhile; emptying the composer cancels it.
-  const [pressed, setPressed] = useState<{ text: string; keys: string[] } | null>(null);
-  const sendQueued = pressed !== null;
   const [browsing, setBrowsing] = useState(false);
   const [expanded, setExpanded] = useState(false);
   const composerRegion = useRef<HTMLDivElement>(null);
@@ -359,77 +351,40 @@ export function NewSessionView({
   const canStart = canStartOn(info);
   const empty = !text.trim() && attachments.attachments.length === 0;
 
-  // A held send dropped: nothing goes out, and the next press asks afresh.
-  const dropPressed = () => {
-    setPressed(null);
-    startCheck.cancel();
-  };
-
-  // Attachments added after a press that did not fit back in beside a refused
-  // message's own: named until the next press.
-  const [noRoom, setNoRoom] = useState<string[]>([]);
-
-  const submit = () => {
-    setNoRoom([]);
-    if (busy || empty || !cwd.trim() || !canStart || attachments.anyFailed) return;
-    setPressed({ text, keys: attachments.attachments.map((a) => a.key) });
-  };
-
-  // The pressed send, each render until it goes out or is dropped. Uploads are
-  // already racing: it starts the moment they land. Left to the server, it goes
-  // out on the answer to what is asked now — none yet (a draft restored at load
-  // can be sent before it is in), or one not asked again since the press: the
-  // rule may have moved on while it sat on screen. A different answer is shown
-  // first, and the send goes out on it — within a few re-asks and a few
-  // seconds; past those, with no account, for the server to place
-  // (`useStartRecheck`). A pick made meanwhile is sent as one.
-  useEffect(() => {
-    if (!pressed || busy) return;
-    const held = attachments.attachments.filter((a) => pressed.keys.includes(a.key));
-    // Anything that would not let it start is a cancel: the composer emptied
-    // (the obvious way to call it off) — or just its text, when the press had
-    // some — an attachment it carries failed or was taken out, no directory,
-    // a device that cannot start it.
-    const textCleared = !!pressed.text.trim() && !text.trim();
-    if (empty || textCleared || !cwd.trim() || !canStart || held.length < pressed.keys.length || held.some((a) => a.status === "error")) {
-      dropPressed();
-      return;
-    }
-    if (held.some((a) => a.status === "uploading")) return;
-    let verdict: StartVerdict = "send";
-    if (picked === null) {
-      verdict = startCheck.check();
-      if (verdict === "wait") return;
-    } else {
-      startCheck.cancel();
-    }
-    setPressed(null);
-    const { images, files } = attachmentPaths(held);
-    const message = pressed.text.trim() || t("Please look at the attached file(s).");
-    const composer = { text: pressed.text, attachments: held };
-    setStarting({ text: message, images, files, composer, accepted: false });
-    // What went out leaves the composer; what was typed or added after the
-    // press stays: the text only clears if it is still what was pressed, and
-    // only the attachments the message carries are taken.
-    setText((now) => (now === pressed.text ? "" : now));
-    attachments.take(pressed.keys);
-    // As the composer stands once these land — an answer can beat the render.
-    composerNow.current = {
-      text: text === pressed.text ? "" : text,
-      attachments: attachments.attachments.filter((a) => !pressed.keys.includes(a.key)),
-    };
-    const request = input(message, images, files);
-    start.mutate(verdict === "unplaced" ? withoutAccount(request) : request, {
-      // Refused: nothing started, so the message goes back where it was typed,
-      // in front of anything written since.
-      onError: () => {
-        setStarting(null);
-        setText((now) => (!now.trim() ? composer.text : now.includes(composer.text) ? now : `${composer.text}\n${now}`));
-        const dropped = attachments.putBack(composer.attachments);
-        setNoRoom(dropped.map((a) => a.name));
-      },
-    });
-  }); // runs each render; guarded by `pressed`
+  const { sendQueued, noRoom, press: submit, drop: dropPressed, putBack } = usePressedStart({
+    text,
+    attachments,
+    recheck: startCheck,
+    needsRecheck: picked === null,
+    canPress: !busy && !empty && !!cwd.trim() && canStart,
+    canProceed: !empty && !!cwd.trim() && canStart,
+    paused: busy,
+    onSend: ({ text: pressedText, keys, held, images, files, unplaced }) => {
+      const message = pressedText.trim() || t("Please look at the attached file(s).");
+      const composer = { text: pressedText, attachments: held };
+      setStarting({ text: message, images, files, composer, accepted: false });
+      // What went out leaves the composer; what was typed or added after the
+      // press stays: the text only clears if it is still what was pressed, and
+      // only the attachments the message carries are taken.
+      setText((now) => (now === pressedText ? "" : now));
+      attachments.take(keys);
+      // As the composer stands once these land — an answer can beat the render.
+      composerNow.current = {
+        text: text === pressedText ? "" : text,
+        attachments: attachments.attachments.filter((a) => !keys.includes(a.key)),
+      };
+      const request = input(message, images, files);
+      start.mutate(unplaced ? withoutAccount(request) : request, {
+        // Refused: nothing started, so the message goes back where it was typed,
+        // in front of anything written since.
+        onError: () => {
+          setStarting(null);
+          setText((now) => (!now.trim() ? composer.text : now.includes(composer.text) ? now : `${composer.text}\n${now}`));
+          putBack(composer.attachments);
+        },
+      });
+    },
+  });
 
   // What was typed goes along to the other device, unless something is
   // already typed there; the attachments stay, uploaded where they are.
@@ -548,21 +503,7 @@ export function NewSessionView({
           {start.isError && !starting && (
             <Notice signal="failed">{t("could not start the session:")} {errorText(start.error)}</Notice>
           )}
-          {noRoom.length > 0 && (
-            <Notice signal="warn">
-              <span data-attachments-dropped="">
-                {t("no room beside the returned message's attachments (at most {{max}}), so these were taken out: {{names}}", {
-                  max: MAX_ATTACHMENTS,
-                  names: noRoom.join(", "),
-                })}
-              </span>
-            </Notice>
-          )}
-          {attachments.anyFailed && (
-            <Notice signal="failed">
-              {attachments.attachments.find((a) => a.error)?.error ?? t("upload failed")} — {t("remove the failed attachment to send")}
-            </Notice>
-          )}
+          <AttachmentNotices noRoom={noRoom} attachments={attachments} />
           {sendQueued && picked === null && !attachments.anyUploading && (
             <div data-choosing-account="" className="mb-1.5 px-2.5 py-1 font-mono text-2xs text-faint">
               {t("choosing account…")}

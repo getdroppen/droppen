@@ -130,13 +130,17 @@ function haystacks(item: TranscriptItem): [SearchField, string][] {
   return candidates.filter((c): c is [SearchField, string] => c !== null && !isBlank(c[1]));
 }
 
-function mergeRanges(ranges: [number, number][]): [number, number][] {
-  const sorted = ranges.filter(([s, e]) => s < e).sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+/** Sorted, with ranges that overlap or touch merged into one. */
+export function mergeRanges(ranges: readonly (readonly number[])[]): [number, number][] {
+  const sorted = ranges
+    .filter((range) => range.length >= 2 && range[0]! < range[1]!)
+    .map((range) => [range[0]!, range[1]!] as [number, number])
+    .sort((a, b) => a[0] - b[0] || a[1] - b[1]);
   const merged: [number, number][] = [];
-  for (const [s, e] of sorted) {
+  for (const range of sorted) {
     const last = merged[merged.length - 1];
-    if (last && s <= last[1]) last[1] = Math.max(last[1], e);
-    else merged.push([s, e]);
+    if (last && range[0] <= last[1]) last[1] = Math.max(last[1], range[1]);
+    else merged.push(range);
   }
   return merged;
 }

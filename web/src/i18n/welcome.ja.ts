@@ -30,8 +30,6 @@ export const welcomeJa: Record<string, string> = {
   "Found: {{list}}": "見つかりました：{{list}}", // welcome.found
   "Get started": "始める", // welcome.start
   "Skip setup and open Droppen": "セットアップをスキップして開く", // welcome.skipAll
-  "Droppen is running from a temporary copy. Move it to Applications so it can start at login.": "Droppen は一時的なコピーから実行されています。ログイン時に起動するには「アプリケーション」フォルダに移動してください。", // welcome.moved
-  "Move to Applications and reopen": "「アプリケーション」に移動して開き直す", // welcome.move
   // Step 01 · AI tools (A.3)
   "01 · AI tools": "01 · AI ツール", // tools.kicker
   "Get Claude Code or Codex ready": "Claude Code か Codex を準備する", // tools.title
@@ -76,7 +74,6 @@ export const welcomeJa: Record<string, string> = {
   "Stop": "停止", // tools.stop
   "Terminal · on this device": "ターミナル · このデバイス", // tools.terminal
   "F6 moves between the terminal and the buttons": "F6 でターミナルとボタンを切り替え", // tools.f6
-  "The install didn't finish (exit code 1): couldn't reach claude.ai. Check the connection and try again, or run the command in your own Terminal.": "インストールが完了しませんでした（終了コード 1）：claude.ai に接続できません。接続を確認して再試行するか、ご自分のターミナルでコマンドを実行してください。", // tools.failed.claude
   "Installed. Sign in once and Droppen can start Claude Code sessions. Your browser opens; sign in with your Claude account.": "インストール済みです。一度ログインすれば Droppen から Claude Code のセッションを始められます。ブラウザが開くので、Claude アカウントでログインしてください。", // tools.signedOut.claude
   "Installed. Sign in once and Droppen can start Codex sessions. Your browser opens; sign in with ChatGPT.": "インストール済みです。一度ログインすれば Droppen から Codex のセッションを始められます。ブラウザが開くので、ChatGPT でログインしてください。", // tools.signedOut.codex
   "Use an Anthropic Console account instead": "Anthropic Console アカウントを使う", // tools.signIn.console
@@ -131,43 +128,22 @@ export const welcomeJa: Record<string, string> = {
   "Everything works without an account. Nothing leaves this device except what Claude Code and Codex send to their own services.": "アカウントなしですべて使えます。Claude Code と Codex がそれぞれのサービスに送る内容以外、このデバイスから何も出ていきません。", // where.local.body
   "Also": "追加で", // where.also
   "Let browsers on my local network in too": "同じネットワークのブラウザからも使う", // where.lan.title
-  "Set a password for this device (advanced)": "このデバイスのパスワードを設定（上級）", // where.lan.action
-  "An iPad or another device on the same Wi‑Fi opens this Mac's address in a browser and signs in with the password. Doesn't go through droppen.app, and works alongside either choice above.": "同じ Wi‑Fi の iPad やほかのデバイスのブラウザでこの Mac のアドレスを開き、パスワードで入ります。droppen.app は経由せず、上のどちらとも併用できます。", // where.lan.body
   "The Droppen app on this device never asks for a password. For a browser on this device, choose Open in Browser in the app's menu-bar menu or in Settings → Desktop app: it opens signed in. Once this device has a password, a browser asks for it.": "このデバイスの Droppen アプリはパスワードを求めません。このデバイスのブラウザでは、アプリのメニューバーのメニューまたは 設定 → デスクトップアプリ で「ブラウザで開く」を選ぶと、ログインした状態で開きます。このデバイスにパスワードを設定したあとは、ブラウザでそのパスワードが必要になります。", // where.browserNote, Mac
   "The Droppen app on this device never asks for a password. For a browser on this device, choose Open in Browser in Settings → Desktop app: it opens signed in. Once this device has a password, a browser asks for it.": "このデバイスの Droppen アプリはパスワードを求めません。このデバイスのブラウザでは、設定 → デスクトップアプリ で「ブラウザで開く」を選ぶと、ログインした状態で開きます。このデバイスにパスワードを設定したあとは、ブラウザでそのパスワードが必要になります。", // where.browserNote, Linux
   "Sign in in the browser": "ブラウザでログイン", // where.go.droppen
-  "Set the password": "パスワードを設定", // where.go.lan
   "Change it later in Settings → Access.": "あとから 設定 → アクセス で変更できます。", // where.changeLater
   "droppen.app needs the internet. Choose “Only on this device” for now; sign in later from Settings → Access → Droppen.": "droppen.app にはインターネットが必要です。いまは「このデバイスだけで使う」を選び、あとで 設定 → アクセス → Droppen からログインしてください。", // where.offline
-  "Check that the fingerprint there matches this one, then choose Allow.": "表示されたフィンガープリントがこれと一致することを確認して「許可」を選びます。", // where.wait.2
-  "Come back here. This Mac joins your account by itself.": "ここに戻ると、この Mac が自動でアカウントに加わります。", // where.wait.3
   "Fingerprint": "フィンガープリント", // where.fingerprint
-  "Open the browser again": "ブラウザをもう一度開く", // where.reopen
-  "Copy link": "リンクをコピー", // where.copyLink
-  "The link works for 10 minutes ({{left}} left).": "リンクの有効期限は 10 分です（残り {{left}}）。", // where.expires
   "Waiting for droppen.app…": "droppen.app を待っています…", // where.waiting
   "Keep going; I'll finish in the browser": "先に進む（ブラウザで続ける）", // where.keepGoing
   "This device is in your Droppen account": "このデバイスは Droppen アカウントに追加されました", // where.linked.title
   "Open droppen.app on your phone and sign in as {{email}}. “{{device}}” is there.": "スマートフォンで droppen.app を開き、{{email}} でログインすると「{{device}}」があります。", // where.linked.body
   "Device name": "デバイス名", // where.deviceName
-  "Scan with your phone": "スマートフォンで読み取る", // where.scan
   "Can't reach droppen.app": "droppen.app に接続できません", // where.err.title
   "Use Droppen on this device for now. When you're online, sign in from Settings → Access → Droppen; nothing done here is lost.": "いまはこのデバイスだけで使ってください。オンラインになったら 設定 → アクセス → Droppen からログインできます。ここでの設定は失われません。", // where.err.body
-  "Your plan's devices that run AI are all in use. Remove one at droppen.app or change plan; until then this Mac works on its own.": "プランで AI を動かせるデバイスが上限に達しています。droppen.app で 1 台外すかプランを変更してください。それまではこの Mac 単体で使えます。", // where.err.limit
   "Only on this device for now": "今はこのデバイスだけで使う", // where.localNow
-  "A password for browsers on your network": "ネットワーク上のブラウザ用のパスワード", // where.lan.formTitle
-  "Browsers on other devices sign in with this name and password. The Droppen app on this Mac doesn't need it.": "ほかのデバイスのブラウザはこの名前とパスワードでログインします。この Mac の Droppen アプリには不要です。", // where.lan.formBody
   "Password": "パスワード", // where.lan.pw
-  "Password again": "パスワード（確認）", // where.lan.pw2
-  "At least 12 characters.": "12 文字以上。", // where.lan.rule
-  "Open to my local network now": "今すぐネットワークに公開する", // where.lan.open
-  "Connections on the local network aren't encrypted (http). Only turn this on at home, at work or on other networks you trust.": "ローカルネットワーク内の通信は暗号化されません（http）。自宅や職場など信頼できるネットワークでだけオンにしてください。", // where.lan.warn
-  "macOS may ask whether Droppen can accept incoming connections. Choose Allow.": "macOS が Droppen への接続を許可するか尋ねたら「許可」を選んでください。", // where.lan.firewall
-  "Open on your local network": "ネットワークに公開中", // where.lan.onTitle
   "Address": "アドレス", // where.lan.addr
-  "Open this in a browser on the same network. If the name doesn't work, use the number.": "同じネットワークのブラウザでこのアドレスを開きます。名前で開けない場合は数字のアドレスを使ってください。", // where.lan.addrBody
-  "The port stays {{port}} while this is on.": "公開中はポート {{port}} のままです。", // where.lan.port
-  "Copy address": "アドレスをコピー", // where.lan.copy
   // Step 03 · First session (A.5)
   "03 · First session": "03 · 最初のセッション", // first.kicker
   "Pick a folder for the AI to work in": "AI が作業するフォルダを選ぶ", // first.title
@@ -192,16 +168,11 @@ export const welcomeJa: Record<string, string> = {
   "So sessions, your phone and scheduled tasks can reach this device after a restart. Droppen lives in the system tray; closing the window doesn't stop it.": "再起動後も、セッション・スマートフォン・定期タスクがこのデバイスに接続できます。Droppen はシステムトレイに常駐し、ウインドウを閉じても止まりません。",
   "So sessions, your phone and scheduled tasks can reach this device after a restart. Closing the window quits Droppen; start it again from the app launcher.": "再起動後も、セッション・スマートフォン・定期タスクがこのデバイスに接続できます。ウインドウを閉じると Droppen が終了します。アプリケーションランチャーからもう一度起動してください。", // wrap.login.body, no tray host
   "Notifications": "通知", // wrap.notif
-  "A macOS notification when a session finishes or asks you something.": "セッションが終わったときや質問があるときに macOS の通知でお知らせします。", // wrap.notif.body
-  "Allow notifications": "通知を許可", // wrap.notif.allow
-  "Turned off in System Settings → Notifications → Droppen.": "システム設定 → 通知 → Droppen でオフになっています。", // wrap.notif.denied
-  "Open System Settings": "システム設定を開く", // wrap.notif.open
   "On your phone": "スマートフォンで", // wrap.phone
   "Open droppen.app and sign in as {{email}}.": "droppen.app を開いて {{email}} でログインします。", // wrap.phone.linked
   "Want it on your phone too? Sign in to Droppen any time in Settings → Access → Droppen.": "スマートフォンでも使いたいときは、いつでも 設定 → アクセス → Droppen からログインできます。", // wrap.phone.not
   "What's set": "設定内容", // wrap.summary
   "Droppen · {{email}}": "Droppen · {{email}}", // wrap.sum.linked
-  "Local network · {{addr}}": "ローカルネットワーク · {{addr}}", // wrap.sum.lan
   "Finish and open my first session": "完了して最初のセッションを開く", // wrap.finish
   "Finish": "完了", // wrap.finishPlain
   "Run this again from Settings → General → Setup.": "設定 → 一般 → セットアップ からもう一度実行できます。", // wrap.rerun
@@ -266,3 +237,5 @@ export const welcomeJa: Record<string, string> = {
   // Step 03 · First session, as built
   "Back to step 1": "ステップ 1 に戻る",
 };
+
+export default welcomeJa;

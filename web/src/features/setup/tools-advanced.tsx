@@ -18,7 +18,7 @@ import { Input } from "@/components/ui/input";
 import { EnvBlockField } from "@/features/accounts/env-block-field";
 import { parseEnvBlock } from "@/features/accounts/env-block";
 import { accountsKey, quotaKey } from "@/features/accounts/use-accounts";
-import { SetupTokenDialog } from "@/features/settings/account-wizards";
+import { AddAccountModal } from "@/features/settings/add-account-modal";
 import { cn } from "@/lib/cn";
 import type { DesktopSystem } from "@/lib/desktop-app";
 import { useApi, useMachine } from "@/lib/machines/context";
@@ -282,7 +282,7 @@ export function AdvancedAccounts({
           </a>
         </div>
       )}
-      <SetupTokenDialog open={wizard} onOpenChange={setWizard} />
+      <AddAccountModal open={wizard} onOpenChange={setWizard} initialStep="claude-oauth" />
     </div>
   );
 }

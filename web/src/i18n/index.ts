@@ -12,7 +12,7 @@ export { matchLanguage, pickLanguage, type Language } from "./match";
  * resource file and a missing translation falls back to readable English.
  * Every other language has a slim boot chunk (`lang-*.ts`) fetched when the
  * page first shows it, plus on-demand feature bundles (`lang-cloud-*.ts`,
- * `lang-welcome-*.ts`) fetched only when cloud mode or `/welcome` runs: an
+ * `welcome.*.ts`) fetched only when cloud mode or `/welcome` runs: an
  * English page downloads none of them, and a local page downloads only its
  * own boot chunk. Every table is a file of one language (`cloud-devices.ja.ts`;
  * a file two languages share would be a chunk both download), and
@@ -84,9 +84,9 @@ const loader = languageLoader<LanguageBundle>(
       ja: () => import("./lang-cloud-ja"),
     },
     welcome: {
-      "zh-CN": () => import("./lang-welcome-zh-CN"),
-      "zh-TW": () => import("./lang-welcome-zh-TW"),
-      ja: () => import("./lang-welcome-ja"),
+      "zh-CN": () => import("./welcome.zh-CN"),
+      "zh-TW": () => import("./welcome.zh-TW"),
+      ja: () => import("./welcome.ja"),
     },
   },
 );

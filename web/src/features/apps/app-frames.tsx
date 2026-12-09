@@ -1,11 +1,9 @@
-import { useQuery } from "@tanstack/react-query";
 import { useRouterState } from "@tanstack/react-router";
 import { CircleNotchIcon } from "@phosphor-icons/react";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { cn } from "@/lib/cn";
-import { useApi, useMachine } from "@/lib/machines/context";
-import { mq } from "@/lib/machines/query";
+import { useApps } from "@/lib/machines/queries";
 import { useVisited } from "@/lib/use-visited";
 
 function AppFrame({ id, title }: { id: string; title: string }) {
@@ -37,14 +35,10 @@ function AppFrame({ id, title }: { id: string; title: string }) {
  * Frames unmount only when their instance is closed.
  */
 export function AppFrames() {
-  const api = useApi();
-  const machine = useMachine();
   const activeId = useRouterState({
     select: (s) => /^\/apps\/([\w-]+)/.exec(s.location.pathname)?.[1] ?? null,
   });
-  const { data: apps } = useQuery({
-    queryKey: mq(machine, "apps"),
-    queryFn: async () => (await api.GET("/api/apps")).data?.apps ?? [],
+  const { data: apps } = useApps({
     // Poll only while viewing an app or when running app instances exist, so
     // idle tabs/machines without embedded apps do not send 240 RPCs/hour.
     refetchInterval: (query) => (activeId !== null || (query.state.data?.length ?? 0) > 0 ? 15_000 : false),

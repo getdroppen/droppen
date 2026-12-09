@@ -287,7 +287,7 @@ test("turning confirming on the device off is asked before it is written; with n
       const box = tree.find((e) => e.type === CheckboxField)!;
       void (box.props.onCheckedChange as (checked: boolean) => Promise<void>)(false);
     },
-    (tree) => (tree.find((e) => e.props["data-testid"] === "renewal-policy-off-yes")!.props.onClick as () => void)(),
+    (tree) => (tree.find((e) => e.props.confirmTestId === "renewal-policy-off-yes")!.props.onConfirm as () => void)(),
   ]);
   assert.match(confirming.html, /data-testid="renewal-policy-off-confirm"/);
   assert.ok(confirming.html.includes("Let devices that run AI renew their identity key on their own?"));
@@ -539,7 +539,7 @@ test("§4.1 overlay UI: the list (base) and what a pause holds apart; 「结束�
   assert.ok(ask.includes("m-3 lets every device of the account control it: ending the pause gives back only the control listed above."), "N1");
   assert.doesNotMatch(ask, /data-testid="end-pause-yes"[^>]*disabled=""/);
   drive(EndPauseConfirm, { ending: free, busy: false, onConfirm: () => confirmed++, onCancel: () => undefined }, [
-    (tree) => (tree.find((e) => e.props["data-testid"] === "end-pause-yes")!.props.onClick as () => void)(),
+    (tree) => (tree.find((e) => e.props.confirmTestId === "end-pause-yes")!.props.onConfirm as () => void)(),
   ]);
   assert.equal(confirmed, 1);
   const refused = draw(<EndPauseConfirm ending={ending} busy={false} onConfirm={() => confirmed++} onCancel={() => undefined} />);
