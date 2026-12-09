@@ -1,3 +1,4 @@
+use super::reader::{parse_trailing_gap, read_loop_with_limits, TopLevelIdScanner, TrailingGap, MAX_GAP_MARKER_LEN};
 use super::*;
 
 /// A shim running in this process over a fake claude, and its files.
@@ -449,11 +450,33 @@ async fn non_utf8_bytes_on_stdout_do_not_sever_the_link() {
 
 #[test]
 fn a_gap_line_is_recognised_and_everything_else_is_claude_s() {
-    assert_eq!(classify("{\"shim_gap\":{\"from\":1,\"to\":9}}"), Output::Gap { from: 1, to: 9 });
+    let standalone = b"{\"shim_gap\":{\"from\":1,\"to\":9}}\n";
+    assert_eq!(
+        parse_trailing_gap(standalone, 1, standalone.len() as u64),
+        Some(TrailingGap {
+            from: 1,
+            to: 9,
+            prefix_bytes: 0,
+            marker_len: standalone.len(),
+        })
+    );
+    // Wrong stream offset, non-monotonic range, CRLF, leading zeros, or whitespace must be rejected.
+    assert_eq!(parse_trailing_gap(standalone, 0, standalone.len() as u64), None);
+    let equal = b"{\"shim_gap\":{\"from\":9,\"to\":9}}\n";
+    assert_eq!(parse_trailing_gap(equal, 9, equal.len() as u64), None);
+    let backwards = b"{\"shim_gap\":{\"from\":9,\"to\":8}}\n";
+    assert_eq!(parse_trailing_gap(backwards, 9, backwards.len() as u64), None);
+    let crlf = b"{\"shim_gap\":{\"from\":1,\"to\":9}}\r\n";
+    assert_eq!(parse_trailing_gap(crlf, 1, crlf.len() as u64), None);
+    let leading_zero = b"{\"shim_gap\":{\"from\":01,\"to\":9}}\n";
+    assert_eq!(parse_trailing_gap(leading_zero, 1, leading_zero.len() as u64), None);
+    let spaced = b"{\"shim_gap\":{\"from\": 1,\"to\":9}}\n";
+    assert_eq!(parse_trailing_gap(spaced, 1, spaced.len() as u64), None);
+
     // A line of claude's that merely mentions the key is still claude's.
-    let quoted = "{\"type\":\"assistant\",\"text\":\"{\\\"shim_gap\\\":1}\"}";
-    assert_eq!(classify(quoted), Output::Line(quoted.to_string()));
-    assert_eq!(classify(""), Output::Line(String::new()));
+    let quoted = b"{\"type\":\"assistant\",\"text\":\"{\\\"shim_gap\\\":1}\"}\n";
+    assert_eq!(parse_trailing_gap(quoted, 0, quoted.len() as u64), None);
+    assert_eq!(parse_trailing_gap(b"", 0, 0), None);
 }
 
 #[test]
@@ -674,5 +697,557 @@ fn the_session_shim_argument_table() {
         (&["--help"], ErrorKind::DisplayHelp),
     ] {
         assert_eq!(parse(&words(line)).unwrap_err().kind(), expected, "{line:?}");
+    }
+}
+
+// ---------------------------------------------------- mid-line gap & reader
+
+fn gap_marker(from: u64, to: u64) -> Vec<u8> {
+    format!("{{\"{GAP}\":{{\"from\":{from},\"to\":{to}}}}}\n").into_bytes()
+}
+
+async fn run_reader(wire: &[u8], max_line_bytes: usize, discard_chunk: usize) -> Vec<(Output, u64)> {
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let cursor = std::io::Cursor::new(wire.to_vec());
+    read_loop_with_limits(cursor, tx, max_line_bytes, discard_chunk).await;
+    let mut out = Vec::new();
+    while let Some(item) = rx.recv().await {
+        out.push(item);
+    }
+    out
+}
+
+#[tokio::test]
+async fn phase1_midline_gap_emits_oversized_then_gap_and_keeps_offsets_exact() {
+    for (prefix, expect_rpc_id) in [
+        (&b"{\"id\":\"req-1\",\"blob\":\"aaaaaaaaaa"[..], true),
+        (&b"{\"method\":\"notice\",\"item\":{\"id\":\"nested\"},\"blob\":\"aaa"[..], false),
+    ] {
+        let mut wire = Vec::new();
+        let line1 = b"{\"type\":\"hello\"}\n";
+        wire.extend_from_slice(line1);
+        let line1_len = line1.len() as u64;
+
+        let from = line1_len + prefix.len() as u64;
+        let to = from + 10_000;
+        wire.extend_from_slice(prefix);
+        wire.extend_from_slice(&gap_marker(from, to));
+
+        let tail = b"bbbbbb\"}\n";
+        wire.extend_from_slice(tail);
+
+        let next_line = b"{\"method\":\"turn/completed\"}\n";
+        wire.extend_from_slice(next_line);
+
+        let events = run_reader(&wire, 256, 64).await;
+        assert_eq!(
+            events,
+            vec![
+                (Output::Line("{\"type\":\"hello\"}".into()), line1_len),
+                (
+                    Output::Oversized {
+                        bytes: prefix.len() as u64,
+                        has_rpc_id: expect_rpc_id,
+                    },
+                    from,
+                ),
+                (Output::Gap { from, to }, to),
+                (
+                    Output::Oversized {
+                        bytes: tail.len() as u64,
+                        has_rpc_id: false,
+                    },
+                    to + tail.len() as u64,
+                ),
+                (
+                    Output::Line("{\"method\":\"turn/completed\"}".into()),
+                    to + tail.len() as u64 + next_line.len() as u64,
+                ),
+            ]
+        );
+    }
+}
+
+#[tokio::test]
+async fn phase1_exact_max_line_bytes_plus_one_with_newline_still_detects_gap() {
+    const MAX_LINE: usize = 128;
+    let marker = gap_marker(0, 5000);
+    // Construct a prefix whose length plus the marker equals exactly `MAX_LINE + 1`.
+    let head = b"{\"id\":7,\"x\":\"";
+    let pad_len = (MAX_LINE + 1) - marker.len() - head.len();
+    let mut prefix = Vec::with_capacity(head.len() + pad_len);
+    prefix.extend_from_slice(head);
+    prefix.resize(head.len() + pad_len, b'a');
+
+    let from = prefix.len() as u64;
+    let to = from + 5000;
+    let real_marker = gap_marker(from, to);
+    // Adjust padding once we know the exact decimal width of `from` and `to`.
+    let adjusted_pad = (MAX_LINE + 1) - real_marker.len() - head.len();
+    prefix.truncate(head.len());
+    prefix.resize(head.len() + adjusted_pad, b'a');
+    let from = prefix.len() as u64;
+    let to = from + 5000;
+    let real_marker = gap_marker(from, to);
+    assert_eq!(prefix.len() + real_marker.len(), MAX_LINE + 1);
+
+    let mut wire = Vec::new();
+    wire.extend_from_slice(&prefix);
+    wire.extend_from_slice(&real_marker);
+    let tail = b"rest\"}\n";
+    wire.extend_from_slice(tail);
+    let after = b"{\"ok\":true}\n";
+    wire.extend_from_slice(after);
+
+    let events = run_reader(&wire, MAX_LINE, 64).await;
+    assert_eq!(
+        events,
+        vec![
+            (
+                Output::Oversized {
+                    bytes: from,
+                    has_rpc_id: true,
+                },
+                from,
+            ),
+            (Output::Gap { from, to }, to),
+            (
+                Output::Oversized {
+                    bytes: tail.len() as u64,
+                    has_rpc_id: false,
+                },
+                to + tail.len() as u64,
+            ),
+            (
+                Output::Line("{\"ok\":true}".into()),
+                to + tail.len() as u64 + after.len() as u64,
+            ),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn phase2_midline_gap_handles_every_byte_split_across_raw_and_discard_chunks() {
+    // Sweep every single split offset across both `raw -> discard[0]` and
+    // `discard[0] -> discard[1]` boundaries, including 1-byte trailing `\n`
+    // chunks, and also exercise `max_line_bytes < MAX_GAP_MARKER_LEN` so
+    // `TailWindow::push` cannot underflow when `raw.len() < 69`.
+    for (max_line, discard_chunk) in [(128usize, 64usize), (32usize, 16usize)] {
+        let sample_marker = gap_marker(1000, 9000);
+        let marker_len = sample_marker.len();
+        let seam_positions = [max_line + 1, max_line + 1 + discard_chunk];
+
+        for seam in seam_positions {
+            for marker_before_seam in 0..=marker_len {
+                if seam < marker_before_seam + 20 {
+                    continue;
+                }
+                for (head, expect_rpc_id) in [
+                    (&b"{\"id\":\"r\",\"d\":\""[..], true),
+                    (&b"{\"m\":\"n\",\"d\":\""[..], false),
+                ] {
+                    let prefix_len = seam - marker_before_seam;
+                    let mut prefix = Vec::with_capacity(prefix_len);
+                    prefix.extend_from_slice(head);
+                    prefix.resize(prefix_len, b'x');
+
+                    let from = prefix.len() as u64;
+                    let to = from + 50_000;
+                    let marker = gap_marker(from, to);
+
+                    let mut wire = Vec::new();
+                    wire.extend_from_slice(&prefix);
+                    wire.extend_from_slice(&marker);
+                    let tail = b"tail\"}\n";
+                    wire.extend_from_slice(tail);
+                    let next_line = b"{\"after\":1}\n";
+                    wire.extend_from_slice(next_line);
+
+                    let events = run_reader(&wire, max_line, discard_chunk).await;
+                    assert_eq!(
+                        events,
+                        vec![
+                            (
+                                Output::Oversized {
+                                    bytes: from,
+                                    has_rpc_id: expect_rpc_id,
+                                },
+                                from,
+                            ),
+                            (Output::Gap { from, to }, to),
+                            (
+                                Output::Oversized {
+                                    bytes: tail.len() as u64,
+                                    has_rpc_id: false,
+                                },
+                                to + tail.len() as u64,
+                            ),
+                            (
+                                Output::Line("{\"after\":1}".into()),
+                                to + tail.len() as u64 + next_line.len() as u64,
+                            ),
+                        ],
+                        "failed at max_line={max_line} discard_chunk={discard_chunk} seam={seam} marker_before_seam={marker_before_seam}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn phase2_tail_window_flushes_on_normal_newline_and_excludes_gap_marker_from_scanner() {
+    // 1. Normal oversized RPC response where `,"id":42}\n` lives strictly inside
+    //    the final 69-byte `TailWindow`: normal `\n` must flush all remaining bytes
+    //    into `TopLevelIdScanner`.
+    let mut normal = Vec::new();
+    normal.extend_from_slice(b"{\"result\":\"");
+    normal.extend(std::iter::repeat_n(b'a', 256));
+    normal.extend_from_slice(b"\",\"id\":42}\n");
+    let normal_len = normal.len() as u64;
+    assert!(normal_len > 128);
+    assert!(b"\",\"id\":42}\n".len() < MAX_GAP_MARKER_LEN);
+
+    let events = run_reader(&normal, 128, 64).await;
+    assert_eq!(
+        events,
+        vec![(
+            Output::Oversized {
+                bytes: normal_len,
+                has_rpc_id: true,
+            },
+            normal_len,
+        )]
+    );
+
+    // 2. Oversized line whose prefix ends right at `,"id":` immediately before
+    //    a mid-line gap marker: the marker's opening `{` must NEVER be fed to
+    //    `TopLevelIdScanner`, otherwise `awaiting_id_value` would falsely see `{`.
+    let mut cut_at_id_colon = Vec::new();
+    cut_at_id_colon.extend_from_slice(b"{\"result\":\"");
+    cut_at_id_colon.extend(std::iter::repeat_n(b'b', 200));
+    cut_at_id_colon.extend_from_slice(b"\",\"id\":");
+    let from = cut_at_id_colon.len() as u64;
+    let to = from + 10_000;
+    cut_at_id_colon.extend_from_slice(&gap_marker(from, to));
+
+    let events = run_reader(&cut_at_id_colon, 128, 64).await;
+    assert_eq!(
+        events,
+        vec![
+            (
+                Output::Oversized {
+                    bytes: from,
+                    has_rpc_id: false,
+                },
+                from,
+            ),
+            (Output::Gap { from, to }, to),
+        ]
+    );
+
+    // 3. Oversized line whose `,"id":42` sits inside the 69-byte window just
+    //    before a mid-line gap marker: `flush_prefix` must feed `,"id":42`
+    //    (without feeding the marker) so `has_rpc_id` is still `true`.
+    let mut id_before_gap = Vec::new();
+    id_before_gap.extend_from_slice(b"{\"result\":\"");
+    id_before_gap.extend(std::iter::repeat_n(b'c', 200));
+    id_before_gap.extend_from_slice(b"\",\"id\":42");
+    let from = id_before_gap.len() as u64;
+    let to = from + 10_000;
+    id_before_gap.extend_from_slice(&gap_marker(from, to));
+
+    let events = run_reader(&id_before_gap, 128, 64).await;
+    assert_eq!(
+        events,
+        vec![
+            (
+                Output::Oversized {
+                    bytes: from,
+                    has_rpc_id: true,
+                },
+                from,
+            ),
+            (Output::Gap { from, to }, to),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn rfind_finds_real_trailing_gap_after_fake_prefix_inside_69b_window() {
+    let fake = b"{\"shim_gap\":{\"from\":1,\"to\":2}";
+    // Test both Phase 1 (`prefix < max_line`) and Phase 2 (`prefix > max_line`).
+    for (pad_len, max_line) in [(10usize, 256usize), (160usize, 128usize)] {
+        let mut wire = Vec::new();
+        wire.extend_from_slice(b"{\"id\":9,\"d\":\"");
+        wire.extend(std::iter::repeat_n(b'z', pad_len));
+        wire.extend_from_slice(fake);
+        let from = wire.len() as u64;
+        let to = from + 500;
+        let real = gap_marker(from, to);
+        // Ensure both the fake prefix and real marker sit together within the 69-byte tail window.
+        assert!(
+            fake.len() + real.len() <= MAX_GAP_MARKER_LEN,
+            "fake ({}) + real ({}) must fit in 69 B",
+            fake.len(),
+            real.len()
+        );
+        wire.extend_from_slice(&real);
+
+        let events = run_reader(&wire, max_line, 64).await;
+        assert_eq!(
+            events,
+            vec![
+                (
+                    Output::Oversized {
+                        bytes: from,
+                        has_rpc_id: true,
+                    },
+                    from,
+                ),
+                (Output::Gap { from, to }, to),
+            ],
+            "failed for pad_len={pad_len}, max_line={max_line}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn consecutive_gaps_keep_after_midline_gap_and_force_tail_has_rpc_id_false() {
+    let mut wire = Vec::new();
+
+    // Segment 1: head of an oversized RPC response hits first mid-line gap.
+    let seg1 = b"{\"id\":\"req-big\",\"payload\":\"aaaa";
+    let gap1_from = seg1.len() as u64;
+    let gap1_to = 100_000u64;
+    wire.extend_from_slice(seg1);
+    wire.extend_from_slice(&gap_marker(gap1_from, gap1_to));
+
+    // Segment 2: consecutive standalone gap (prefix == 0) must preserve `after_midline_gap = true`.
+    let gap2_from = gap1_to;
+    let gap2_to = 200_000u64;
+    wire.extend_from_slice(&gap_marker(gap2_from, gap2_to));
+
+    // Segment 3: middle fragment happens to start with `{"id":"nested"` and hits another mid-line gap.
+    // Because we are already in `after_midline_gap`, `has_rpc_id` MUST be forced to `false`.
+    let seg3 = b"{\"id\":\"nested\",\"more\":\"bbbb";
+    let gap3_from = gap2_to + seg3.len() as u64;
+    let gap3_to = 300_000u64;
+    wire.extend_from_slice(seg3);
+    wire.extend_from_slice(&gap_marker(gap3_from, gap3_to));
+
+    // Segment 4: oversized (> max_line_bytes) headless tail that ALSO starts with `{"id":"tail-nested"`!
+    // Must still force `has_rpc_id = false` and clear `after_midline_gap` once `\n` lands.
+    let mut seg4 = Vec::new();
+    seg4.extend_from_slice(b"{\"id\":\"tail-nested\",\"blob\":\"");
+    seg4.extend(std::iter::repeat_n(b'q', 160));
+    seg4.extend_from_slice(b"\"}\n");
+    let seg4_end = gap3_to + seg4.len() as u64;
+    wire.extend_from_slice(&seg4);
+
+    // Segment 5: subsequent normal line must be delivered intact with exact offset.
+    let next_line = b"{\"id\":\"req-next\",\"result\":{}}\n";
+    wire.extend_from_slice(next_line);
+
+    let events = run_reader(&wire, 128, 64).await;
+    assert_eq!(
+        events,
+        vec![
+            (
+                Output::Oversized {
+                    bytes: seg1.len() as u64,
+                    has_rpc_id: true,
+                },
+                gap1_from,
+            ),
+            (Output::Gap { from: gap1_from, to: gap1_to }, gap1_to),
+            (Output::Gap { from: gap2_from, to: gap2_to }, gap2_to),
+            (
+                Output::Oversized {
+                    bytes: seg3.len() as u64,
+                    has_rpc_id: false,
+                },
+                gap3_from,
+            ),
+            (Output::Gap { from: gap3_from, to: gap3_to }, gap3_to),
+            (
+                Output::Oversized {
+                    bytes: seg4.len() as u64,
+                    has_rpc_id: false,
+                },
+                seg4_end,
+            ),
+            (
+                Output::Line("{\"id\":\"req-next\",\"result\":{}}".into()),
+                seg4_end + next_line.len() as u64,
+            ),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn truncated_utf8_before_midline_gap_preserves_exact_byte_offsets() {
+    // 0xE4 0xB8 is the first two bytes of U+4E2D ('中'), missing the final 0xAD byte.
+    // Lossy UTF-8 decoding would turn it into a 3-byte U+FFFD and shift offsets if run before gap detection.
+    for (pad_len, max_line) in [(8usize, 256usize), (150usize, 128usize)] {
+        let mut wire = Vec::new();
+        wire.extend_from_slice(b"{\"id\":3,\"s\":\"");
+        wire.extend(std::iter::repeat_n(b'a', pad_len));
+        wire.extend_from_slice("中".as_bytes());
+        wire.extend_from_slice(&[0xE4, 0xB8]);
+        let from = wire.len() as u64;
+        let to = from + 4096;
+        wire.extend_from_slice(&gap_marker(from, to));
+
+        let events = run_reader(&wire, max_line, 64).await;
+        assert_eq!(
+            events,
+            vec![
+                (
+                    Output::Oversized {
+                        bytes: from,
+                        has_rpc_id: true,
+                    },
+                    from,
+                ),
+                (Output::Gap { from, to }, to),
+            ],
+            "failed for pad_len={pad_len}, max_line={max_line}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn false_positive_gap_like_payloads_are_not_misclassified() {
+    let mut wire = Vec::new();
+    let mut offset = 0u64;
+
+    // 1. Escaped gap marker inside a JSON string.
+    let escaped = b"{\"text\":\"{\\\"shim_gap\\\":{\\\"from\\\":0,\\\"to\\\":99}}\"}\n";
+    wire.extend_from_slice(escaped);
+    let o1 = offset + escaped.len() as u64;
+    offset = o1;
+
+    // 2. Nested JSON object ending with `}}}\n`.
+    let nested = format!("{{\"outer\":{{\"shim_gap\":{{\"from\":{offset},\"to\":99999}}}}}}\n").into_bytes();
+    wire.extend_from_slice(&nested);
+    let o2 = offset + nested.len() as u64;
+    offset = o2;
+
+    // 3. Exact marker text with wrong `from` offset.
+    let wrong_offset = format!("prefix{{\"shim_gap\":{{\"from\":{},\"to\":99999}}}}\n", offset + 1).into_bytes();
+    wire.extend_from_slice(&wrong_offset);
+    let o3 = offset + wrong_offset.len() as u64;
+    offset = o3;
+
+    // 4. Exact marker text with `\r\n` instead of `\n`.
+    let crlf_from = offset + 6;
+    let crlf = format!("prefix{{\"shim_gap\":{{\"from\":{crlf_from},\"to\":99999}}}}\r\n").into_bytes();
+    wire.extend_from_slice(&crlf);
+    let o4 = offset + crlf.len() as u64;
+    offset = o4;
+
+    // 5. Phase 2 oversized line with exact marker text but wrong `from` offset.
+    let mut oversized_wrong = Vec::new();
+    oversized_wrong.extend_from_slice(b"{\"id\":5,\"d\":\"");
+    oversized_wrong.extend(std::iter::repeat_n(b'p', 150));
+    let bogus_from = offset + oversized_wrong.len() as u64 + 7;
+    oversized_wrong.extend_from_slice(&gap_marker(bogus_from, bogus_from + 100));
+    wire.extend_from_slice(&oversized_wrong);
+    let o5 = offset + oversized_wrong.len() as u64;
+
+    let events = run_reader(&wire, 128, 64).await;
+    assert_eq!(
+        events,
+        vec![
+            (Output::Line(String::from_utf8_lossy(escaped).trim_end().to_string()), o1),
+            (Output::Line(String::from_utf8_lossy(&nested).trim_end().to_string()), o2),
+            (Output::Line(String::from_utf8_lossy(&wrong_offset).trim_end().to_string()), o3),
+            (Output::Line(String::from_utf8_lossy(&crlf).trim_end_matches(['\r', '\n']).to_string()), o4),
+            (
+                Output::Oversized {
+                    bytes: oversized_wrong.len() as u64,
+                    has_rpc_id: true,
+                },
+                o5,
+            ),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn after_midline_gap_preserves_complete_json_object_lines_and_skips_non_json_tails() {
+    // Case A: valid JSON object line immediately after a mid-line gap (e.g.
+    // `cap < L <= cap + 64 KiB` where the ring cleared right at the end of the
+    // oversized line) must NOT be swallowed.
+    for valid_next in [
+        &b"{\"type\":\"result\",\"ok\":true}\n"[..],
+        &b"{\"type\":\"result\",\"ok\":true}\r\n"[..],
+        &b"  {\"type\":\"result\",\"ok\":true}  \n"[..],
+    ] {
+        let mut wire = Vec::new();
+        let prefix = b"{\"id\":1,\"blob\":\"aaa";
+        let from = prefix.len() as u64;
+        let to = 5000u64;
+        wire.extend_from_slice(prefix);
+        wire.extend_from_slice(&gap_marker(from, to));
+        wire.extend_from_slice(valid_next);
+
+        let events = run_reader(&wire, 256, 64).await;
+        let expected_line = String::from_utf8_lossy(valid_next)
+            .trim_end_matches('\n')
+            .trim_end_matches('\r')
+            .to_string();
+        assert_eq!(
+            events,
+            vec![
+                (Output::Oversized { bytes: from, has_rpc_id: true }, from),
+                (Output::Gap { from, to }, to),
+                (Output::Line(expected_line), to + valid_next.len() as u64),
+            ]
+        );
+    }
+
+    // Case B: non-JSON plain text, JSON array, truncated JSON suffix, or two
+    // concatenated JSON objects after a mid-line gap are treated as headless
+    // tails (`Output::Oversized { has_rpc_id: false }`), and the following
+    // plain-text line is delivered normally once `after_midline_gap` resets.
+    for tail in [
+        &b"plain text tail\n"[..],
+        &b"[1,2,3]\n"[..],
+        &b"\"id\":\"nested\"}\n"[..],
+        &b"{\"a\":1}{\"b\":2}\n"[..],
+    ] {
+        let mut wire = Vec::new();
+        let prefix = b"{\"id\":1,\"blob\":\"aaa";
+        let from = prefix.len() as u64;
+        let to = 5000u64;
+        let after_tail = b"normal plain line after reset\n";
+        wire.extend_from_slice(prefix);
+        wire.extend_from_slice(&gap_marker(from, to));
+        wire.extend_from_slice(tail);
+        wire.extend_from_slice(after_tail);
+
+        let events = run_reader(&wire, 256, 64).await;
+        assert_eq!(
+            events,
+            vec![
+                (Output::Oversized { bytes: from, has_rpc_id: true }, from),
+                (Output::Gap { from, to }, to),
+                (
+                    Output::Oversized {
+                        bytes: tail.len() as u64,
+                        has_rpc_id: false,
+                    },
+                    to + tail.len() as u64,
+                ),
+                (
+                    Output::Line("normal plain line after reset".into()),
+                    to + tail.len() as u64 + after_tail.len() as u64,
+                ),
+            ],
+            "failed for tail {:?}",
+            String::from_utf8_lossy(tail)
+        );
     }
 }

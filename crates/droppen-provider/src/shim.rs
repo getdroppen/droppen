@@ -865,30 +865,40 @@ pub enum LinkError {
 pub enum Output {
     /// One line of claude's stdout, newline stripped.
     Line(String),
-    /// Output was lost while nothing was attached.
+    /// Output was lost while nothing was attached or while a client fell
+    /// behind the ring.
     ///
-    /// The bytes between these two offsets overflowed the shim's ring. Whole
-    /// lines, always — see [`Ring::push`] — so what follows is parseable even
-    /// though it is not complete.
+    /// The bytes between these two offsets overflowed the shim's ring. For
+    /// normal lines the ring drops whole lines — see [`Ring::push`] — so what
+    /// follows is parseable even though it is not complete. When a single line
+    /// itself exceeds the ring capacity, the shim splices a gap marker
+    /// mid-line; the client emits [`Output::Oversized`] for the drained prefix
+    /// up to `from`, then this [`Output::Gap`] advancing [`Link::at`] to `to`,
+    /// and drains any headless tail segment as `Output::Oversized { has_rpc_id: false }`.
     Gap {
         /// The first offset that was lost.
         from: u64,
         /// The first offset that was not.
         to: u64,
     },
-    /// One stdout line exceeded [`MAX_SHIM_LINE_BYTES`] and was drained without
-    /// buffering the whole payload.
+    /// One stdout line exceeded [`MAX_SHIM_LINE_BYTES`] (or was cut short by a
+    /// mid-line ring overflow gap) and was drained without buffering the full
+    /// payload.
     Oversized {
         /// Bytes read and drained from the shim stream for this oversized
-        /// segment, newline included. For lines within [`DEFAULT_BUFFER_BYTES`]
-        /// this equals the line's full wire size; if a single line also
-        /// overflowed the shim's ring buffer, the shim splices a gap marker
-        /// mid-line so this count covers only the drained segment up to that
-        /// marker (not bytes dropped by the ring).
+        /// segment, newline included (or prefix bytes up to `from` when a
+        /// mid-line gap marker ended the segment). For lines within
+        /// [`DEFAULT_BUFFER_BYTES`] this equals the line's full wire size; if
+        /// a single line also overflowed the shim's ring buffer, the shim
+        /// splices a gap marker mid-line so this count covers only the drained
+        /// segment up to that marker (not bytes dropped by the ring), and any
+        /// non-JSON headless tail after the gap is reported separately with
+        /// `has_rpc_id: false`.
         bytes: u64,
         /// Whether the line's JSON object carried a non-null top-level `"id"`
         /// member (a JSON-RPC response or server-initiated request rather than
-        /// a notification).
+        /// a notification). Always `false` for headless tail segments after a
+        /// mid-line gap.
         has_rpc_id: bool,
     },
 }
@@ -1252,77 +1262,7 @@ async fn connect(socket: &Path, patience: Duration) -> Result<Link, LinkError> {
     // backlog is very often already sitting in that buffer. Rebuilding the
     // reader would drop it, and what it drops is the head of a line.
     let (inbound_tx, inbound) = mpsc::unbounded_channel();
-    let task = tokio::spawn(async move {
-        // Counted off the bytes actually read rather than off the string handed
-        // on, so a line that ended `\r\n` — or anything else the trimming below
-        // hides — still advances the position by what it really occupied. This
-        // has to agree with the shim's own offsets exactly: it is what tells a
-        // reattached client where the replay stops.
-        let mut at = 0u64;
-        let mut raw = Vec::new();
-        loop {
-            raw.clear();
-            let mut limited = (&mut reader).take((MAX_SHIM_LINE_BYTES + 1) as u64);
-            let read = match limited.read_until(b'\n', &mut raw).await {
-                Ok(0) | Err(_) => return,
-                Ok(read) => read as u64,
-            };
-            // If a single line exceeded the safety cap, drain the rest of the
-            // oversized line so we advance `at` accurately without OOMing, and
-            // surface `Output::Oversized` so RPC callers can fail fast instead
-            // of waiting out a timeout.
-            if raw.len() > MAX_SHIM_LINE_BYTES && !raw.ends_with(b"\n") {
-                let mut id_scanner = TopLevelIdScanner::default();
-                id_scanner.feed(&raw);
-                raw.clear();
-                raw.shrink_to(64 * 1024);
-                let mut total_oversized = read;
-                let mut discard = Vec::new();
-                loop {
-                    discard.clear();
-                    match (&mut reader).take(64 * 1024).read_until(b'\n', &mut discard).await {
-                        Ok(0) | Err(_) => return,
-                        Ok(n) => {
-                            id_scanner.feed(&discard);
-                            total_oversized += n as u64;
-                            if discard.ends_with(b"\n") {
-                                break;
-                            }
-                        }
-                    }
-                }
-                at += total_oversized;
-                let has_rpc_id = id_scanner.has_rpc_id();
-                tracing::warn!(bytes = total_oversized, has_rpc_id, "session shim skipped oversized stdout line");
-                if inbound_tx
-                    .send((
-                        Output::Oversized {
-                            bytes: total_oversized,
-                            has_rpc_id,
-                        },
-                        at,
-                    ))
-                    .is_err()
-                {
-                    return;
-                }
-                continue;
-            }
-            let decoded = String::from_utf8_lossy(&raw);
-            let text = decoded.trim_end_matches('\n').trim_end_matches('\r');
-            let output = classify(text);
-            // A gap line is the shim's own, not claude's: it occupies no space
-            // in the stream it describes, and the offset it carries is where
-            // claude's own bytes resume.
-            at = match &output {
-                Output::Gap { to, .. } => *to,
-                Output::Line(_) | Output::Oversized { .. } => at + read,
-            };
-            if inbound_tx.send((output, at)).is_err() {
-                return;
-            }
-        }
-    });
+    let task = tokio::spawn(reader::read_loop(reader, inbound_tx));
 
     Ok(Link {
         claude_pid,
@@ -1336,164 +1276,7 @@ async fn connect(socket: &Path, patience: Duration) -> Result<Link, LinkError> {
     })
 }
 
-/// Tell the shim's own gap line apart from a line claude wrote.
-///
-/// A cheap prefix test before the parse, because every other line on this stream
-/// is claude's and the caller is about to parse it properly anyway.
-fn classify(text: &str) -> Output {
-    if text.starts_with("{\"shim_gap\"") {
-        if let Some(gap) = serde_json::from_str::<serde_json::Value>(text).ok().and_then(|value| {
-            let gap = value.get(GAP)?;
-            let from = gap.get("from").and_then(serde_json::Value::as_u64)?;
-            let to = gap.get("to").and_then(serde_json::Value::as_u64)?;
-            Some(Output::Gap { from, to })
-        }) {
-            return gap;
-        }
-    }
-    Output::Line(text.to_string())
-}
-
-/// Streaming, constant-memory scanner checking whether a JSON object line
-/// carries a non-null top-level `"id"` member (JSON-RPC response or
-/// server-initiated request), ignoring nested `"id"` members inside `params` or
-/// `result`.
-#[derive(Debug, Default)]
-struct TopLevelIdScanner {
-    done: bool,
-    has_rpc_id: bool,
-    started: bool,
-    depth: usize,
-    in_string: bool,
-    escape: bool,
-    expect_key: bool,
-    capturing_key: bool,
-    key_buf: [u8; 2],
-    key_len: usize,
-    awaiting_id_colon: bool,
-    awaiting_id_value: bool,
-}
-
-impl TopLevelIdScanner {
-    fn has_rpc_id(&self) -> bool {
-        self.has_rpc_id
-    }
-
-    fn feed(&mut self, bytes: &[u8]) {
-        if self.done {
-            return;
-        }
-        let mut i = 0;
-        while i < bytes.len() {
-            if !self.started {
-                let b = bytes[i];
-                if b.is_ascii_whitespace() {
-                    i += 1;
-                    continue;
-                }
-                if b == b'{' {
-                    self.started = true;
-                    self.depth = 1;
-                    self.expect_key = true;
-                    i += 1;
-                    continue;
-                }
-                self.done = true;
-                return;
-            }
-            if self.in_string {
-                i = self.feed_string(bytes, i);
-                continue;
-            }
-            let b = bytes[i];
-            if self.awaiting_id_value {
-                if b.is_ascii_whitespace() {
-                    i += 1;
-                    continue;
-                }
-                if !matches!(b, b'n' | b',' | b'}' | b']') {
-                    self.has_rpc_id = true;
-                    self.done = true;
-                    return;
-                }
-                self.awaiting_id_value = false;
-            }
-            if self.awaiting_id_colon {
-                if b.is_ascii_whitespace() {
-                    i += 1;
-                    continue;
-                }
-                self.awaiting_id_colon = false;
-                if b == b':' {
-                    self.awaiting_id_value = true;
-                    self.expect_key = false;
-                    i += 1;
-                    continue;
-                }
-            }
-            match b {
-                b'"' => {
-                    self.in_string = true;
-                    if self.depth == 1 && self.expect_key {
-                        self.capturing_key = true;
-                        self.key_len = 0;
-                    }
-                }
-                b'{' | b'[' => self.depth += 1,
-                b'}' | b']' => {
-                    self.depth = self.depth.saturating_sub(1);
-                    if self.depth == 0 {
-                        self.done = true;
-                        return;
-                    }
-                }
-                b':' if self.depth == 1 => self.expect_key = false,
-                b',' if self.depth == 1 => self.expect_key = true,
-                _ => {}
-            }
-            i += 1;
-        }
-    }
-
-    /// Consume bytes while inside a JSON string literal, returning the next index.
-    fn feed_string(&mut self, bytes: &[u8], mut i: usize) -> usize {
-        if self.escape {
-            self.escape = false;
-            return i + 1;
-        }
-        if !self.capturing_key {
-            return match bytes[i..].iter().position(|&b| b == b'"' || b == b'\\') {
-                Some(offset) => {
-                    i += offset;
-                    if bytes[i] == b'\\' {
-                        self.escape = true;
-                    } else {
-                        self.in_string = false;
-                    }
-                    i + 1
-                }
-                None => bytes.len(),
-            };
-        }
-        let b = bytes[i];
-        if b == b'\\' {
-            self.escape = true;
-            self.capturing_key = false;
-        } else if b == b'"' {
-            self.in_string = false;
-            self.capturing_key = false;
-            if self.key_len == 2 && &self.key_buf == b"id" {
-                self.awaiting_id_colon = true;
-            }
-        } else if self.key_len < 2 {
-            self.key_buf[self.key_len] = b;
-            self.key_len += 1;
-        } else {
-            self.capturing_key = false;
-        }
-        i + 1
-    }
-}
+mod reader;
 
 #[cfg(test)]
 mod tests;
