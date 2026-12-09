@@ -85,6 +85,26 @@ impl ApiError {
         }
     }
 
+    /// `{ "error": code, "hint": hint }` at the given status.
+    pub fn hinted(status: StatusCode, code: &str, hint: &str) -> Self {
+        Self::refusal(status, Hinted { error: code, hint })
+    }
+
+    /// `{ "error": code, "message": message }` at the given status.
+    pub fn coded(status: StatusCode, code: &str, message: &str) -> Self {
+        Self::refusal(status, Coded { error: code, message })
+    }
+
+    /// `{ "error": code, "detail": detail }` at the given status.
+    pub fn detailed(status: StatusCode, code: &str, detail: &str) -> Self {
+        Self::refusal(status, Detailed { error: code, detail })
+    }
+
+    /// `{ "error": code, "reason": reason }` at the given status.
+    pub fn reasoned(status: StatusCode, code: &str, reason: &str) -> Self {
+        Self::refusal(status, Reasoned { error: code, reason })
+    }
+
     /// A body that carries more than `error`, at the given status.
     pub fn with_body(status: StatusCode, body: serde_json::Value) -> Self {
         Self { status, body }

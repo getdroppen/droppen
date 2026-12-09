@@ -47,28 +47,13 @@ pub(super) const STABLE: Duration = Duration::from_secs(60);
 /// user typed (`https://`, `wss://…/v1/agent`, …). Plain `ws://`/`http://`
 /// only to loopback, for local testing.
 pub fn origin(url: &str) -> Result<String, String> {
-    let (scheme, rest) = url
-        .trim()
-        .split_once("://")
-        .ok_or_else(|| format!("{url:?}: a hub URL looks like wss://hub.example"))?;
-    let secure = match scheme.to_ascii_lowercase().as_str() {
-        "wss" | "https" => true,
-        "ws" | "http" => false,
-        _ => return Err(format!("{url:?}: a hub is reached over wss:// (or https://)")),
-    };
-    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default().to_ascii_lowercase();
-    if authority.is_empty() || authority.contains('@') {
-        return Err(format!("{url:?}: no host"));
-    }
-    let host = authority.rsplit_once(':').map_or(authority.as_str(), |(h, _)| h);
-    if !secure && !matches!(host, "127.0.0.1" | "localhost" | "[::1]") {
-        return Err(format!("{url:?}: plain ws:// is only for a hub on this device; use wss://"));
-    }
-    let authority = match (secure, authority.rsplit_once(':')) {
-        (true, Some((h, "443"))) | (false, Some((h, "80"))) => h.to_string(),
-        _ => authority,
-    };
-    Ok(format!("{}://{authority}", if secure { "wss" } else { "ws" }))
+    use droppen_proto::netpolicy::OriginError;
+    droppen_proto::netpolicy::ws_origin(url).map_err(|err| match err {
+        OriginError::MissingScheme => format!("{url:?}: a hub URL looks like wss://hub.example"),
+        OriginError::UnsupportedScheme => format!("{url:?}: a hub is reached over wss:// (or https://)"),
+        OriginError::NoHost => format!("{url:?}: no host"),
+        OriginError::PlainNotLoopback => format!("{url:?}: plain ws:// is only for a hub on this device; use wss://"),
+    })
 }
 
 /// Connect to `origin`'s agent socket (Nagle off: terminals) and read the challenge nonce.

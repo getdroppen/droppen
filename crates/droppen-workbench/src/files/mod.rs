@@ -33,7 +33,7 @@ use serde::{Deserialize, Serialize};
 use tokio::io::AsyncReadExt;
 
 use droppen_auth::MaybeIdentity;
-use droppen_http::error::{ApiError, Coded};
+use droppen_http::error::ApiError;
 use droppen_http::extract::ApiQuery;
 use droppen_http::openapi_ext::Nullable;
 use droppen_instance::paths::Paths;
@@ -254,13 +254,7 @@ impl FsError {
     pub fn into_api(self, fallback: &'static str) -> ApiError {
         match self {
             FsError::Access(message) => ApiError::bad_request(message),
-            FsError::Private => ApiError::refusal(
-                StatusCode::FORBIDDEN,
-                Coded {
-                    error: "not_from_cloud",
-                    message: PRIVATE_TO_THIS_COMPUTER,
-                },
-            ),
+            FsError::Private => ApiError::coded(StatusCode::FORBIDDEN, "not_from_cloud", PRIVATE_TO_THIS_COMPUTER),
             FsError::Other => ApiError::bad_request(fallback),
         }
     }

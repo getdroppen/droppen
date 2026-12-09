@@ -723,12 +723,10 @@ pub async fn guard(auth: Arc<Auth>, mut request: Request, next: Next) -> Respons
         match auth.mcp_proxy_caller(&method, &path, request.headers(), peer).await {
             Some(Ok(grant)) => Some(grant),
             Some(Err(refusal)) => {
-                return ApiError::refusal(
+                return ApiError::hinted(
                     StatusCode::UNAUTHORIZED,
-                    droppen_http::error::Hinted {
-                        error: refusal.code(),
-                        hint: "the MCP proxy needs a valid, unexpired rhm1 token for this session",
-                    },
+                    refusal.code(),
+                    "the MCP proxy needs a valid, unexpired rhm1 token for this session",
                 )
                 .into_response()
                 .with_guard_headers(&path);
@@ -748,12 +746,10 @@ pub async fn guard(auth: Arc<Auth>, mut request: Request, next: Next) -> Respons
             || auth.capabilities.mcp_proxy.verify(&auth.paths, &auth.instance, request.headers()).await.is_ok()
             || (auth.is_off() && request.headers().bearer().is_some_and(|token| is_scoped_capability_token(&token)));
         if scoped {
-            return ApiError::refusal(
+            return ApiError::hinted(
                 StatusCode::FORBIDDEN,
-                droppen_http::error::Hinted {
-                    error: "primary_credential_required",
-                    hint: "MCP server configuration requires a primary user credential, not a session or agent token",
-                },
+                "primary_credential_required",
+                "MCP server configuration requires a primary user credential, not a session or agent token",
             )
             .into_response()
             .with_guard_headers(&path);

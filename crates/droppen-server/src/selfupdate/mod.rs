@@ -65,7 +65,7 @@ use sha2::{Digest, Sha256};
 use droppen_base::text::hex;
 use tokio::io::AsyncWriteExt;
 
-use droppen_http::error::{ApiError, Detailed};
+use droppen_http::error::ApiError;
 use droppen_instance::paths::Paths;
 
 use store::BinStore;
@@ -220,12 +220,10 @@ impl SelfUpdateState {
             return Ok(());
         }
         tracing::warn!("self-upgrade refused: this server is run by the Droppen desktop app, which updates it with the app");
-        Err(ApiError::refusal(
+        Err(ApiError::detailed(
             gotcha::axum::http::StatusCode::FORBIDDEN,
-            Detailed {
-                error: "self_upgrade_disabled",
-                detail: "this server is run by the Droppen desktop app, which updates it with the app; update the app instead",
-            },
+            "self_upgrade_disabled",
+            "this server is run by the Droppen desktop app, which updates it with the app; update the app instead",
         ))
     }
 }
@@ -268,22 +266,18 @@ pub async fn self_upgrade(State(state): State<SelfUpdateState>, multipart: Multi
     // serving, which is no owner either.
     match state.lock.get().and_then(std::sync::Weak::upgrade) {
         None => {
-            return Err(ApiError::refusal(
+            return Err(ApiError::detailed(
                 gotcha::axum::http::StatusCode::CONFLICT,
-                Detailed {
-                    error: "instance_lock_lost",
-                    detail: "this server holds no instance lock; refusing to replace the shared binary",
-                },
+                "instance_lock_lost",
+                "this server holds no instance lock; refusing to replace the shared binary",
             ));
         }
         Some(held) => {
             if let Err(lost) = held.verify_still_held() {
-                return Err(ApiError::refusal(
+                return Err(ApiError::detailed(
                     gotcha::axum::http::StatusCode::CONFLICT,
-                    Detailed {
-                        error: "instance_lock_lost",
-                        detail: &lost.to_string(),
-                    },
+                    "instance_lock_lost",
+                    &lost.to_string(),
                 ));
             }
         }

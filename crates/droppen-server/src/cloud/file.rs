@@ -11,36 +11,36 @@ use super::*;
 /// `<instance>/cloud.json`: who owns the link, and who may see other machines.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub(super) struct CloudFile {
+pub(crate) struct CloudFile {
     /// The hub's web origin it was linked through.
     #[serde(default)]
-    pub(super) hub: Option<String>,
+    pub(crate) hub: Option<String>,
     /// The local account that signed this computer in.
     #[serde(default)]
-    pub(super) owner: Option<String>,
+    pub(crate) owner: Option<String>,
     /// Whether the sign-in asked for the aggregator (S1-4: this computer
     /// controls the account's other devices with its one identity).
     #[serde(default)]
-    pub(super) aggregate: bool,
+    pub(crate) aggregate: bool,
     /// The owner turned the aggregator off ([`LinkFile::wants_aggregator`]).
     /// A field of its own: an install enrolled from the command line has no
     /// sign-in here, and controls by default.
     #[serde(default)]
-    pub(super) aggregator_off: bool,
+    pub(crate) aggregator_off: bool,
     /// When (ms) the sign-in finished.
     #[serde(default)]
-    pub(super) linked_at: Option<u64>,
+    pub(crate) linked_at: Option<u64>,
     /// The account's e-mail address as the popup said it (display only).
     #[serde(default)]
-    pub(super) email: Option<String>,
+    pub(crate) email: Option<String>,
     /// Local account → may see and use other machines.
     #[serde(default)]
-    pub(super) remote_access: BTreeMap<String, bool>,
+    pub(crate) remote_access: BTreeMap<String, bool>,
     /// Local account → its `createdAt` when it was made the owner or allowed:
     /// what is said of a name holds for that account only — one removed and
     /// made again under the same name inherits nothing ([`same_account`]).
     #[serde(default)]
-    pub(super) accounts_since: BTreeMap<String, String>,
+    pub(crate) accounts_since: BTreeMap<String, String>,
 }
 
 impl Cloud {
@@ -48,7 +48,7 @@ impl Cloud {
         LinkFile::of(&self.paths).path()
     }
 
-    pub(super) fn read_file(&self) -> CloudFile {
+    pub(crate) fn read_file(&self) -> CloudFile {
         std::fs::read(self.file_path())
             .ok()
             .and_then(|bytes| serde_json::from_slice(&bytes).ok())
@@ -58,7 +58,7 @@ impl Cloud {
     /// `cloud.json` as it is — no file: the defaults; a file that does not
     /// read or parse: `None`. Who may see other devices is never guessed
     /// from a file that may say otherwise.
-    pub(super) fn read_file_strict(&self) -> Option<CloudFile> {
+    pub(crate) fn read_file_strict(&self) -> Option<CloudFile> {
         match std::fs::read(self.file_path()) {
             Ok(bytes) => serde_json::from_slice(&bytes).ok(),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(CloudFile::default()),
@@ -92,7 +92,7 @@ impl Cloud {
         Ok(file)
     }
 
-    pub(super) fn update_file(&self, f: impl FnOnce(&mut CloudFile)) -> Result<CloudFile, ApiError> {
+    pub(crate) fn update_file(&self, f: impl FnOnce(&mut CloudFile)) -> Result<CloudFile, ApiError> {
         let _guard = self.file.lock().expect("cloud file");
         let mut file = self.read_file();
         f(&mut file);

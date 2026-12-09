@@ -51,13 +51,7 @@ pub fn hex(data: &[u8]) -> String {
 
 /// Bytes from hex.
 pub fn unhex(text: &str) -> Result<Vec<u8>> {
-    if !text.len().is_multiple_of(2) {
-        return Err("odd-length hex".into());
-    }
-    (0..text.len())
-        .step_by(2)
-        .map(|i| u8::from_str_radix(text.get(i..i + 2).ok_or("not hex")?, 16).map_err(|e| e.to_string()))
-        .collect()
+    ::hex::decode(text).map_err(|e| e.to_string())
 }
 
 /// 32 bytes from 64 hex digits.

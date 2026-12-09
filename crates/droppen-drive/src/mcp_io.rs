@@ -78,6 +78,69 @@ pub(crate) fn is_event_stream(content_type: &str) -> bool {
         .is_some_and(|media| media.trim().eq_ignore_ascii_case("text/event-stream"))
 }
 
+/// How [`read_bounded_body`] handles a response longer than `max_bytes`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum BodyLimit {
+    /// Fail with [`BoundedBodyError::TooLarge`] as soon as a chunk would exceed `max_bytes`.
+    Reject,
+    /// Stop at `max_bytes` and return `(bytes, true)`.
+    Truncate,
+}
+
+/// Failure while reading a bounded HTTP response body.
+pub(crate) enum BoundedBodyError {
+    /// The response exceeded `max_bytes` in [`BodyLimit::Reject`] mode.
+    TooLarge,
+    /// Reading did not finish before the deadline; `partial` holds bytes read so far.
+    Timeout { partial: Vec<u8> },
+    /// Underlying transport error; `partial` holds bytes read so far.
+    Transport { error: reqwest::Error, partial: Vec<u8> },
+}
+
+/// Read up to `max_bytes` from `response` before `deadline`.
+/// Returns `(bytes, truncated)` where `truncated` is only `true` in [`BodyLimit::Truncate`] mode
+/// when the upstream sent at least `max_bytes + 1` bytes.
+pub(crate) async fn read_bounded_body(
+    mut response: reqwest::Response,
+    deadline: tokio::time::Instant,
+    max_bytes: usize,
+    mode: BodyLimit,
+) -> Result<(Vec<u8>, bool), BoundedBodyError> {
+    let mut buf = Vec::new();
+    let mut truncated = false;
+    loop {
+        let Some(remaining) = deadline.checked_duration_since(tokio::time::Instant::now()) else {
+            return Err(BoundedBodyError::Timeout { partial: buf });
+        };
+        if remaining.is_zero() {
+            return Err(BoundedBodyError::Timeout { partial: buf });
+        }
+        match tokio::time::timeout(remaining, response.chunk()).await {
+            Ok(Ok(Some(chunk))) => match mode {
+                BodyLimit::Reject => {
+                    if buf.len().saturating_add(chunk.len()) > max_bytes {
+                        return Err(BoundedBodyError::TooLarge);
+                    }
+                    buf.extend_from_slice(&chunk);
+                }
+                BodyLimit::Truncate => {
+                    let space = max_bytes.saturating_sub(buf.len());
+                    if chunk.len() > space {
+                        buf.extend_from_slice(&chunk[..space]);
+                        truncated = true;
+                        break;
+                    }
+                    buf.extend_from_slice(&chunk);
+                }
+            },
+            Ok(Ok(None)) => break,
+            Ok(Err(error)) => return Err(BoundedBodyError::Transport { error, partial: buf }),
+            Err(_) => return Err(BoundedBodyError::Timeout { partial: buf }),
+        }
+    }
+    Ok((buf, truncated))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -1212,6 +1212,7 @@ name = "droppen-base"
 version = "0.1.0"
 dependencies = [
  "chrono",
+ "droppen-proto",
  "hex",
  "libc",
  "notify",

@@ -7,7 +7,10 @@
       "crates": [
         {
           "name": "droppen-base",
-          "about": "The clock, text codecs, private files, process guards, outbound webhooks, the environment, the program's name."
+          "about": "The clock, text codecs, private files, process guards, outbound webhooks, the environment, the program's name.",
+          "mayUse": [
+            "droppen-proto"
+          ]
         },
         {
           "name": "droppen-search-path",

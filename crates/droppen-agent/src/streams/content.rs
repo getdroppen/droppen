@@ -616,13 +616,11 @@ impl<'a> StatusBody<'a> {
 
 /// The part of a status body that changing means a new record (not `asOf`).
 pub(crate) fn status_fingerprint(body: &[u8]) -> String {
-    use sha2::{Digest, Sha256};
     let mut v: Value = serde_json::from_slice(body).unwrap_or(Value::Null);
     if let Value::Object(map) = &mut v {
         map.remove("asOf");
     }
-    let digest = Sha256::digest(serde_json::to_vec(&v).unwrap_or_default());
-    digest[..16].iter().map(|b| format!("{b:02x}")).collect()
+    droppen_base::text::sha256_hex(serde_json::to_vec(&v).unwrap_or_default())[..32].to_string()
 }
 
 #[cfg(test)]
@@ -636,7 +634,6 @@ mod status_pins {
     use super::*;
     use crate::state::{Alarm, Controller, Controllers};
     use serde_json::json;
-    use sha2::{Digest, Sha256};
 
     const AGENT: &str = "0.2.134";
     const OS_RELEASE: &str = "NAME=\"Ubuntu\"\nVERSION_ID=\"24.04\"\nID=ubuntu\n";
@@ -649,7 +646,7 @@ mod status_pins {
     }
 
     fn sha(bytes: &[u8]) -> String {
-        Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
+        droppen_base::text::sha256_hex(bytes)
     }
 
     fn text(bytes: &[u8]) -> &str {

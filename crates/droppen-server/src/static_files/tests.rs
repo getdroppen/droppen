@@ -55,8 +55,7 @@ async fn fetch(method: Method, path: &'static str, body: Vec<u8>, headers: &[(&'
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     tokio::spawn(async move { gotcha::axum::serve(listener, router).await });
-    droppen_base::outbound::ensure_tls_provider();
-    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let client = droppen_base::outbound::plain_client(None).unwrap();
     let mut request = client.request(method, format!("http://{addr}/{path}"));
     for (name, value) in headers {
         request = request.header(*name, *value);

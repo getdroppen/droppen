@@ -117,7 +117,7 @@ fn live(paths: &Paths, hosts: &[&str]) -> (Copies, Live) {
         store: Some(CopyStore::open(paths, "a-1", "m-me", Box::new(|| true)).unwrap()),
         interest: env.live.interest(),
         env,
-        backoff: BACKOFF_MIN,
+        backoff: Backoff::new(BACKOFF_MIN, BACKOFF_MAX, STABLE_AFTER),
         quiet_until: None,
         parked: None,
         session: None,
@@ -151,8 +151,7 @@ fn live(paths: &Paths, hosts: &[&str]) -> (Copies, Live) {
         link: Arc::new(link),
         pages: PageSource {
             http: {
-                droppen_base::outbound::ensure_tls_provider();
-                reqwest::Client::builder().no_proxy().build().expect("a client")
+                droppen_base::outbound::plain_client(None).expect("a client")
             },
             hub: HubUrl::parse("ws://127.0.0.1:1").unwrap(),
             token: Arc::default(),

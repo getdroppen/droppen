@@ -84,13 +84,8 @@ struct Inner {
 /// server, in [`super::Cloud`].
 pub struct HubWebs {
     inner: Arc<Inner>,
-    /// Off in tests (cloud's own, and the server's through `test-support`)
-    /// unless a test turns it on: they never reach the network. Off as well in
-    /// a server binary built in the same run as the server's tests (`cargo
-    /// test`, `--tests`, nextest), which builds it with the dev-dependencies'
-    /// features: a `target/debug/droppen-server` built that way does not
-    /// look hubs up. A normal or release build (`cargo build`, `cargo build
-    /// --release`, the release tooling) has no `test-support`, and does.
+    /// Off in unit tests (`cfg!(test)`) unless a test turns it on, so tests
+    /// never reach the network. Normal and release builds always look hubs up.
     discover: AtomicBool,
 }
 
@@ -104,8 +99,8 @@ impl Default for HubWebs {
 }
 
 #[cfg(test)]
-impl crate::cloud::testing::HubWebsTesting for HubWebs {
-    fn set_discover(&self, on: bool) {
+impl HubWebs {
+    pub(crate) fn set_discover(&self, on: bool) {
         self.discover.store(on, Ordering::SeqCst);
     }
 }
@@ -369,7 +364,6 @@ pub fn port(hub: &str) -> &str {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::cloud::testing::HubWebsTesting;
     use serde_json::json;
 
     #[test]

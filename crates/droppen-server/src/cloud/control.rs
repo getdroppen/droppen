@@ -426,16 +426,16 @@ fn waiting_for_a_device(st: &AgentState) -> bool {
 /// the link this control runs, the restart hook it hands the link, and the
 /// expiry of an enrollment's code.
 #[cfg(test)]
-impl crate::cloud::testing::ControlTesting for Control {
-    fn running_link(&self) -> std::sync::MutexGuard<'_, Option<Running>> {
+impl Control {
+    pub(crate) fn running_link(&self) -> std::sync::MutexGuard<'_, Option<Running>> {
         self.running.lock().unwrap()
     }
 
-    fn link_restart_hook(&self) -> droppen_agent::rotation::Restart {
+    pub(crate) fn link_restart_hook(&self) -> droppen_agent::rotation::Restart {
         self.restart_hook()
     }
 
-    async fn expire_enrollment_now(&self, generation: u64) {
+    pub(crate) async fn expire_enrollment_now(&self, generation: u64) {
         self.expire_enrollment(generation, None).await
     }
 }

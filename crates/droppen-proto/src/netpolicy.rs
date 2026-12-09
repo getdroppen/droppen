@@ -124,6 +124,56 @@ pub fn host_allowed(host: &str, allow_loopback: bool) -> bool {
     !internal_name(bare)
 }
 
+/// Why [`ws_origin`] rejected a URL.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OriginError {
+    /// No `://` scheme delimiter.
+    MissingScheme,
+    /// Scheme is not one of `wss`, `https`, `ws`, `http`.
+    UnsupportedScheme,
+    /// Authority is empty or contains userinfo (`@`).
+    NoHost,
+    /// Plain `ws://` or `http://` targeting a non-loopback host.
+    PlainNotLoopback,
+}
+
+/// Normalize a hub or relay URL (`https://Host:443/path` → `wss://host`).
+/// Plain `ws://` / `http://` is accepted only for loopback hosts (`127.0.0.1`,
+/// `localhost`, `[::1]`).
+pub fn ws_origin(url: &str) -> Result<String, OriginError> {
+    let (scheme, rest) = url.trim().split_once("://").ok_or(OriginError::MissingScheme)?;
+    let secure = match scheme.to_ascii_lowercase().as_str() {
+        "wss" | "https" => true,
+        "ws" | "http" => false,
+        _ => return Err(OriginError::UnsupportedScheme),
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default().to_ascii_lowercase();
+    if authority.is_empty() || authority.contains('@') {
+        return Err(OriginError::NoHost);
+    }
+    let host = authority.rsplit_once(':').map_or(authority.as_str(), |(h, _)| h);
+    if !secure && !matches!(host, "127.0.0.1" | "localhost" | "[::1]") {
+        return Err(OriginError::PlainNotLoopback);
+    }
+    let authority = match (secure, authority.rsplit_once(':')) {
+        (true, Some((h, "443"))) | (false, Some((h, "80"))) => h.to_string(),
+        _ => authority,
+    };
+    Ok(format!("{}://{authority}", if secure { "wss" } else { "ws" }))
+}
+
+/// Convert a websocket origin to its HTTP base (`wss://x` → `https://x`,
+/// `ws://x` → `http://x`). Other strings pass through unchanged.
+pub fn ws_to_http(origin: &str) -> String {
+    if let Some(rest) = origin.strip_prefix("wss://") {
+        format!("https://{rest}")
+    } else if let Some(rest) = origin.strip_prefix("ws://") {
+        format!("http://{rest}")
+    } else {
+        origin.to_string()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

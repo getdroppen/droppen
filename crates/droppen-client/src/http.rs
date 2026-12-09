@@ -3,10 +3,55 @@
 //! Every JSON body sent and every answer goes past [`crate::tap`]; binary
 //! answers (a snapshot page) never do.
 
+use std::time::Duration;
+
 use reqwest::{Method, StatusCode};
 use serde_json::Value;
 
 use crate::tap;
+
+/// Build a proxy-free `reqwest::Client` with the workspace's TLS provider installed.
+pub fn plain_client(timeout: Option<Duration>) -> std::result::Result<reqwest::Client, reqwest::Error> {
+    crate::ensure_tls_provider();
+    let builder = reqwest::Client::builder().no_proxy();
+    match timeout {
+        Some(timeout) => builder.timeout(timeout).build(),
+        None => builder.build(),
+    }
+}
+
+/// One message from `GET /v1/mailbox`.
+#[derive(Debug, Clone)]
+pub struct Mail {
+    /// Its id in the mailbox.
+    pub id: i64,
+    /// The device that sent it.
+    pub sender: String,
+    /// What it is (`droppen_proto::wrap::MAIL_*`).
+    pub purpose: u8,
+    /// The key epoch it names.
+    pub epoch: u32,
+    /// What it carries.
+    pub sealed: Vec<u8>,
+}
+
+/// Parse the `mail` array of a `GET /v1/mailbox` response body.
+pub fn parse_mailbox_page(body: &Value) -> Vec<Mail> {
+    body["mail"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|m| {
+            Some(Mail {
+                id: m["id"].as_i64()?,
+                sender: m["sender"].as_str()?.to_string(),
+                purpose: u8::try_from(m["purpose"].as_u64()?).ok()?,
+                epoch: u32::try_from(m["epoch"].as_u64()?).ok()?,
+                sealed: crate::unhex(m["sealed"].as_str()?).ok()?,
+            })
+        })
+        .collect()
+}
 
 /// Why a request to the hub failed.
 #[derive(Debug)]

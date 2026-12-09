@@ -42,7 +42,7 @@ use super::wire::{
 use super::{CloudIdentityExt, DecisionReason, PluginError, Plugins};
 use droppen_auth::MaybeIdentity;
 use droppen_http::bridge::PluginCaller;
-use droppen_http::error::{ApiError, Coded};
+use droppen_http::error::ApiError;
 use droppen_http::extract::{ApiJson, ApiPath, ApiQuery};
 use droppen_plugin_sdk::codes;
 
@@ -96,8 +96,7 @@ const STRIPPED_FETCH_RESPONSE_HEADERS: &[&str] = &[
 ];
 
 fn coded(status: StatusCode, code: &str, message: impl Into<String>) -> ApiError {
-    let message = message.into();
-    ApiError::refusal(status, Coded { error: code, message: &message })
+    ApiError::coded(status, code, &message.into())
 }
 
 impl From<PluginError> for ApiError {

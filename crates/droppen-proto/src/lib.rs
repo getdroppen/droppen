@@ -75,6 +75,7 @@ pub mod record;
 pub mod rtc;
 pub mod sig;
 pub mod stream;
+pub mod tap;
 pub mod ticket;
 pub mod wire;
 pub mod wrap;

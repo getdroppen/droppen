@@ -31,7 +31,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use futures_util::{SinkExt, StreamExt};
+use futures_util::StreamExt;
 use serde_json::Value;
 use droppen_base::procs::alive;
 use droppen_instance::instance::DEFAULT_INSTANCE;
@@ -398,7 +398,7 @@ impl Supervisor {
         let deadline = std::time::Instant::now() + BUDGET;
         loop {
             match tokio_tungstenite::connect_async(&url).await {
-                Ok((socket, _)) => return Socket(socket),
+                Ok((socket, _)) => return Socket(common::AttachSocket(socket)),
                 Err(error) => {
                     assert!(std::time::Instant::now() < deadline, "cannot attach to {id}: {error}");
                     tokio::time::sleep(Duration::from_millis(50)).await;
@@ -427,13 +427,12 @@ impl Supervisor {
 }
 
 /// A connected attach socket that counts ticks.
-struct Socket(tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>);
+struct Socket(common::AttachSocket);
 
 impl Socket {
     /// Type into the terminal.
     async fn send_input(&mut self, text: &str) {
-        let frame = serde_json::json!({"type": "input", "data": text}).to_string();
-        self.0.send(Message::Text(frame.into())).await.expect("send input");
+        self.0.send_input(text).await;
     }
 
     /// Read frames until a tick numbered at least `target` arrives, and return
@@ -445,7 +444,7 @@ impl Socket {
         while highest < target {
             let remaining = deadline.saturating_duration_since(std::time::Instant::now());
             assert!(!remaining.is_zero(), "no tick reached {target}; highest was {highest}");
-            let message = match tokio::time::timeout(remaining, self.0.next()).await {
+            let message = match tokio::time::timeout(remaining, self.0 .0.next()).await {
                 Ok(Some(Ok(message))) => message,
                 Ok(Some(Err(error))) => panic!("websocket error waiting for tick {target}: {error}"),
                 Ok(None) => panic!("the socket closed before tick {target}; highest was {highest}"),

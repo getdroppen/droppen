@@ -60,7 +60,7 @@ use gotcha::axum::http::{HeaderMap, Method, StatusCode};
 use serde::{Deserialize, Serialize};
 
 use droppen_base::time::now_ms;
-use droppen_http::error::{ApiError, Hinted};
+use droppen_http::error::ApiError;
 use droppen_http::identity::{McpProxyGrant, McpProxyRefusal};
 use droppen_instance::paths::Paths;
 use droppen_sessions::attention::seen::key_of;
@@ -181,12 +181,10 @@ impl<S: Send + Sync> FromRequestParts<S> for McpProxyCaller {
             .and_then(|grant| grant.get::<McpProxyCaller>())
             .cloned()
             .ok_or_else(|| {
-                ApiError::refusal(
+                ApiError::hinted(
                     StatusCode::UNAUTHORIZED,
-                    Hinted {
-                        error: McpProxyRefusal::Invalid.code(),
-                        hint: "an MCP proxy route needs a valid rhm1 token",
-                    },
+                    McpProxyRefusal::Invalid.code(),
+                    "an MCP proxy route needs a valid rhm1 token",
                 )
             })
     }

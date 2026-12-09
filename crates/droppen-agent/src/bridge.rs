@@ -79,8 +79,7 @@ impl Loopback {
             addr: SocketAddr::new(ip, addr.port()),
             credential,
             http: {
-                droppen_base::outbound::ensure_tls_provider();
-                reqwest::Client::builder().no_proxy().build().expect("a plain HTTP client")
+                droppen_base::outbound::plain_client(None).expect("a plain HTTP client")
             },
         }
     }

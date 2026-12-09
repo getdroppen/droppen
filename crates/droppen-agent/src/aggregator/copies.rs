@@ -36,7 +36,7 @@ use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
 use gotcha_core::Schematic;
-use rand::Rng;
+use droppen_base::backoff::Backoff;
 use droppen_client::follow::{check_page, Floor, FollowError, Follower, Step};
 use droppen_client::http::HttpError;
 use droppen_client::link::{ConnectError, Link};
@@ -755,7 +755,7 @@ enum Ended {
 struct Copies {
     env: Env,
     store: Option<CopyStore>,
-    backoff: Duration,
+    backoff: Backoff,
     /// No connection before this (ms): `device_removed`, `host_devices_off`,
     /// `rotation_pending`.
     quiet_until: Option<u64>,
@@ -773,18 +773,13 @@ struct Copies {
     interest: watch::Receiver<u64>,
 }
 
-fn jitter(d: Duration) -> Duration {
-    let ms = d.as_millis() as u64;
-    Duration::from_millis(ms / 2 + rand::thread_rng().gen_range(0..=ms / 2))
-}
-
 /// Run the copies task until `env.cancel`.
 pub async fn run(env: Env) {
     let env_interest = env.live.interest();
     let mut c = Copies {
         env,
         store: None,
-        backoff: BACKOFF_MIN,
+        backoff: Backoff::new(BACKOFF_MIN, BACKOFF_MAX, STABLE_AFTER),
         quiet_until: None,
         parked: None,
         session: None,
@@ -962,12 +957,7 @@ impl Copies {
             .http
             .get_or_insert_with(|| {
                 super::traffic::install_client_tap();
-                droppen_base::outbound::ensure_tls_provider();
-                reqwest::Client::builder()
-                    .timeout(Duration::from_secs(15))
-                    .no_proxy()
-                    .build()
-                    .unwrap_or_default()
+                droppen_base::outbound::plain_client(Some(Duration::from_secs(15))).expect("http client")
             })
             .clone();
         let token = match self.signed_in(&http, &hub, &view).await {
@@ -991,7 +981,7 @@ impl Copies {
         let ended = self.live(&view, hosts, link.clone(), pages).await;
         self.set_status(|s| s.connected = false);
         if started.elapsed() >= STABLE_AFTER {
-            self.backoff = BACKOFF_MIN;
+            self.backoff.reset();
         }
         match ended {
             Ended::Cancelled => Duration::ZERO,
@@ -1012,8 +1002,7 @@ impl Copies {
 
     /// A connection that failed: back off.
     fn failed(&mut self, why: String) -> Duration {
-        let wait = jitter(self.backoff);
-        self.backoff = (self.backoff * 2).min(BACKOFF_MAX);
+        let wait = self.backoff.after(Duration::ZERO);
         tracing::debug!(error = %why, "the copies' connection to the hub failed; trying again in {wait:?}");
         self.set_status(|s| s.error = Some(why));
         wait

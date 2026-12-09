@@ -15,7 +15,6 @@ use std::net::SocketAddr;
 use std::path::Path;
 use std::time::Duration;
 
-use futures_util::{SinkExt, StreamExt};
 use droppen_server::app::RemoteHandApp;
 use droppen_base::procs::alive;
 use droppen_instance::instance::{InstanceDirs, InstanceLock, DEFAULT_INSTANCE};
@@ -25,7 +24,6 @@ use droppen_pty::sidecar::Sidecars;
 use droppen_server::shutdown::Cleanups;
 use droppen_workbench::terminals::{Chunk, Registry};
 use serde_json::Value;
-use tokio_tungstenite::tungstenite::Message;
 use tokio_util::sync::CancellationToken;
 
 use crate::common;
@@ -149,7 +147,7 @@ impl Boot {
     async fn attach_ws(&self, id: &str) -> Socket {
         let url = format!("ws://{}/api/terminals/{id}/ws", self.addr);
         let (socket, _) = tokio_tungstenite::connect_async(&url).await.expect("websocket connect");
-        Socket(socket)
+        Socket(common::AttachSocket(socket))
     }
 }
 
@@ -198,43 +196,20 @@ impl Watcher {
 }
 
 /// A connected attach socket.
-struct Socket(tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>);
+struct Socket(common::AttachSocket);
 
 impl Socket {
     async fn send(&mut self, frame: &str) {
-        self.0.send(Message::Text(frame.into())).await.expect("send control frame");
+        self.0.send(frame).await;
     }
 
-    // `result_large_err` fires on newer clippy: tungstenite's Error is large
-    // on Linux, and a test helper unwrapping it is not worth restructuring.
-    #[allow(clippy::result_large_err)]
     async fn read_until(&mut self, needles: &[&str], what: &str) -> String {
-        let mut seen = String::new();
-        while !needles.iter().all(|needle| seen.contains(needle)) {
-            let message = tokio::time::timeout(Duration::from_secs(20), self.0.next())
-                .await
-                .unwrap_or_else(|_| panic!("timed out waiting for {what}; saw {seen:?}"))
-                .unwrap_or_else(|| panic!("the socket closed before {what}; saw {seen:?}"))
-                .expect("websocket error");
-            if let Message::Text(text) = message {
-                seen.push_str(&text);
-            }
-        }
-        seen
+        self.0.read_until(needles, Duration::from_secs(20), what).await
     }
 }
 
-/// Ask a shim who it is minding, without disturbing anyone else's link.
-///
-/// `u64::MAX` as the cursor is the "peek" idiom: the ring clamps it to the head,
-/// so this connection is told the shell's pid and handed no output at all. It is
-/// also told, quite correctly, that a cursor that far out cannot be true; the
-/// gap frame that says so is dropped with the link a line later.
 async fn peek_shell_pid(shims: &Path, id: &str) -> u32 {
-    let link = droppen_pty::client::connect(&Sidecars::new(shims, id).socket(), u64::MAX)
-        .await
-        .expect("connect to the shim");
-    link.shell_pid
+    common::peek_shell_pid(shims, id).await
 }
 
 /// Whether a shim is ready for whoever dials it next: it accepts a connection,
@@ -751,7 +726,7 @@ async fn a_shim_survives_its_server_being_sigkilled_and_is_adopted_by_the_next_o
     // Still a working terminal, not just a row in a list.
     let url = format!("ws://{}/api/terminals/{id}/ws", second.addr);
     let (socket, _) = tokio_tungstenite::connect_async(&url).await.expect("websocket connect");
-    let mut socket = Socket(socket);
+    let mut socket = Socket(common::AttachSocket(socket));
     socket.send(r#"{"type":"input","data":"echo across-$((6*7))\r"}"#).await;
     socket.read_until(&["across-42"], "the adopted shell to answer").await;
 

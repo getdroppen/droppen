@@ -10,6 +10,7 @@ description = "The Droppen server's base helpers: the clock, text codecs, privat
 # server may use them and they use nothing of it.
 [dependencies]
 chrono = "0.4"
+droppen-proto = { path = "../droppen-proto" }
 # `text::hex`: lower-case, the spelling of every binary field in the hub's
 # control messages. A test in the server holds it to `droppen_client::hex`, so
 # the server and the wire keep spelling hex the same; this crate does not

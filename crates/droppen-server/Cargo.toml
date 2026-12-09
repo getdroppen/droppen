@@ -147,7 +147,7 @@ tempfile = "3"
 tokio = { version = "1", features = ["test-util"] }
 # A websocket client for the tests of this server's own websocket routes: the
 # feeds, the terminals, the cloud gateway. The version axum already links;
-# rustls with the ring provider and webpki roots, as droppen-agent has it.
+# rustls with the aws-lc-rs provider and webpki roots, as droppen-agent has it.
 tokio-tungstenite = { version = "0.29", features = ["rustls-tls-webpki-roots"] }
 # The child-PATH override per test thread, which the unit tests that set it
 # rely on (`setup::tests::ChildPathGuard`): see the feature's own comment.

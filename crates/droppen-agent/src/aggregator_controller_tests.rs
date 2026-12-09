@@ -261,13 +261,7 @@ async fn fake_hub(sign_key: [u8; 32]) -> (Hub, String) {
     (hub, origin)
 }
 
-async fn until(within: Duration, what: &str, f: impl Fn() -> bool) {
-    let deadline = std::time::Instant::now() + within;
-    while !f() {
-        assert!(std::time::Instant::now() < deadline, "never: {what}");
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-}
+use crate::test_hub::until_within as until;
 
 /// The controller's rounds against a hub: it signs in as a device with
 /// its machine key, keeps the host key an admin sealed it, drops (and

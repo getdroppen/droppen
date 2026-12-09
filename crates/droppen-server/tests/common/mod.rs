@@ -1089,3 +1089,91 @@ impl Drop for KillGroupOnDrop {
 pub fn sh(script: &str) -> droppen_workbench::terminals::CreateSpec {
     droppen_workbench::terminals::CreateSpec::new("/bin/sh", vec!["-c".to_string(), script.to_string()])
 }
+
+/// The read half of a connected feed websocket.
+pub type FeedStream = futures_util::stream::SplitStream<
+    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>,
+>;
+
+/// Read the next JSON frame from a feed websocket within `timeout`.
+pub async fn next_feed_frame(stream: &mut FeedStream, timeout: Duration) -> Value {
+    use futures_util::StreamExt;
+    let message = tokio::time::timeout(timeout, stream.next())
+        .await
+        .expect("timed out waiting for a frame")
+        .expect("stream ended")
+        .expect("websocket error");
+    serde_json::from_str::<Value>(&message.into_text().expect("text frame")).expect("json frame")
+}
+
+/// A connected terminal attach websocket shared by integration tests.
+pub struct AttachSocket(pub tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>);
+
+impl AttachSocket {
+    /// Send a raw control frame text payload.
+    pub async fn send(&mut self, frame: &str) {
+        use futures_util::SinkExt;
+        use tokio_tungstenite::tungstenite::Message;
+        self.0.send(Message::Text(frame.into())).await.expect("send control frame");
+    }
+
+    /// Type text into the attached terminal.
+    pub async fn send_input(&mut self, text: &str) {
+        let frame = serde_json::json!({"type": "input", "data": text}).to_string();
+        self.send(&frame).await;
+    }
+
+    /// The next text frame, or `None` once the server closed the socket.
+    pub async fn next_text(&mut self) -> Option<String> {
+        use futures_util::StreamExt;
+        use tokio_tungstenite::tungstenite::Message;
+        loop {
+            let message = tokio::time::timeout(Duration::from_secs(10), self.0.next())
+                .await
+                .expect("timed out waiting for a frame")?
+                .expect("websocket error");
+            match message {
+                Message::Text(text) => return Some(text.to_string()),
+                Message::Close(_) => return None,
+                _ => continue,
+            }
+        }
+    }
+
+    /// The next frame whatever it is, for tests that assert a close code.
+    pub async fn next_frame(&mut self) -> Option<tokio_tungstenite::tungstenite::Message> {
+        use futures_util::StreamExt;
+        tokio::time::timeout(Duration::from_secs(10), self.0.next())
+            .await
+            .expect("timed out waiting for a frame")?
+            .ok()
+    }
+
+    /// Read text frames until every needle in `needles` appears in the stream.
+    #[allow(clippy::result_large_err)]
+    pub async fn read_until(&mut self, needles: &[&str], timeout: Duration, what: &str) -> String {
+        use futures_util::StreamExt;
+        use tokio_tungstenite::tungstenite::Message;
+        let mut seen = String::new();
+        while !needles.iter().all(|needle| seen.contains(needle)) {
+            let message = tokio::time::timeout(timeout, self.0.next())
+                .await
+                .unwrap_or_else(|_| panic!("timed out waiting for {what}; saw {seen:?}"))
+                .unwrap_or_else(|| panic!("the socket closed before {what}; saw {seen:?}"))
+                .expect("websocket error");
+            if let Message::Text(text) = message {
+                seen.push_str(&text);
+            }
+        }
+        seen
+    }
+}
+
+/// Ask a PTY shim for the shell PID it is minding without disturbing the
+/// server's own link (`u64::MAX` cursor clamps to the ring head).
+pub async fn peek_shell_pid(shims: &Path, id: &str) -> u32 {
+    let link = droppen_pty::client::connect(&droppen_pty::sidecar::Sidecars::new(shims, id).socket(), u64::MAX)
+        .await
+        .expect("connect to the shim");
+    link.shell_pid
+}

@@ -159,13 +159,7 @@ async fn hub(answers: Vec<Answer>) -> (Arc<Mutex<Fake>>, String) {
     (fake, origin)
 }
 
-async fn until(what: &str, f: impl Fn() -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(15);
-    while !f() {
-        assert!(Instant::now() < deadline, "never: {what}");
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-}
+use crate::test_hub::until;
 
 /// The statement disputes the renewal that retired the key held — however
 /// many came after — and verifies with droppen-proto on the chain; none for a

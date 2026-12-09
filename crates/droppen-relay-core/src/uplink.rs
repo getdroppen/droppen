@@ -194,7 +194,7 @@ fn login_sig(key: &ed25519_dalek::SigningKey, id: &str, hub: &str, nonce: [u8; 3
     hex(&sig)
 }
 
-/// The TLS provider for the link to the Hub (ring). Idempotent.
+/// The TLS provider for the link to the Hub (aws-lc-rs). Idempotent.
 pub fn tls_provider() {
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 }

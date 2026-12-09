@@ -49,126 +49,129 @@ impl AppState {
     }
 }
 
-impl FromRef<AppState> for PluginsState {
-    fn from_ref(state: &AppState) -> Self {
-        Self {
-            plugins: state.plugins.clone(),
-        }
-    }
+macro_rules! from_app_state {
+    ($state:ident => $($ty:ty { $($field:ident : $expr:expr),+ $(,)? }),+ $(,)?) => {
+        $(
+            impl FromRef<AppState> for $ty {
+                fn from_ref($state: &AppState) -> Self {
+                    Self {
+                        $($field: $expr),+
+                    }
+                }
+            }
+        )+
+    };
 }
 
-impl FromRef<AppState> for StatsState {
-    fn from_ref(state: &AppState) -> Self {
-        Self {
-            paths: state.paths.clone(),
-            transcripts: state.drive.transcripts.clone(),
-        }
-    }
-}
-
-impl FromRef<AppState> for PushState {
-    fn from_ref(state: &AppState) -> Self {
-        Self {
-            paths: state.paths.clone(),
-        }
-    }
-}
-
-impl FromRef<AppState> for NotifyState {
-    fn from_ref(state: &AppState) -> Self {
-        Self {
-            paths: state.paths.clone(),
-            instance: state.instance.clone(),
-            transcripts: state.drive.transcripts.clone(),
-        }
-    }
-}
-
-impl FromRef<AppState> for AppsState {
-    fn from_ref(state: &AppState) -> Self {
-        Self {
-            apps: state.apps.clone(),
-        }
-    }
-}
-
-impl FromRef<AppState> for FilesState {
-    fn from_ref(state: &AppState) -> Self {
-        Self {
-            paths: state.paths.clone(),
-        }
-    }
-}
-
-impl FromRef<AppState> for SelfUpdateState {
-    fn from_ref(state: &AppState) -> Self {
-        Self {
-            desktop_app: state.desktop_app,
-            lock: state.lock.clone(),
-            paths: state.paths.clone(),
-            cancel: state.cancel.clone(),
-        }
-    }
-}
-
-impl FromRef<AppState> for PrefsState {
-    fn from_ref(state: &AppState) -> Self {
-        Self {
-            paths: state.paths.clone(),
-            refresh: state.refresh.clone(),
-        }
-    }
-}
-
-impl FromRef<AppState> for ScreensState {
-    fn from_ref(state: &AppState) -> Self {
-        Self {
-            paths: state.paths.clone(),
-            refresh: state.refresh.clone(),
-        }
-    }
-}
-
-impl FromRef<AppState> for AttentionState {
-    fn from_ref(state: &AppState) -> Self {
-        Self {
-            paths: state.paths.clone(),
-            refresh: state.refresh.clone(),
-        }
-    }
-}
-
-impl FromRef<AppState> for ScheduleState {
-    fn from_ref(state: &AppState) -> Self {
-        Self {
-            paths: state.paths.clone(),
-            drive: state.drive.clone(),
-            global: state.global.clone(),
-            cancel: state.cancel.clone(),
-        }
-    }
-}
-
-impl FromRef<AppState> for SetupState {
-    fn from_ref(state: &AppState) -> Self {
-        Self {
-            setup: state.setup.clone(),
-            terminals: state.terminals.clone(),
-            accounts: state.drive.accounts.clone(),
-            paths: state.drive.paths.clone(),
-            transcripts: state.drive.transcripts.clone(),
-            desktop_app: state.desktop_app,
-            app_window: state.window(),
-        }
-    }
-}
-
-impl FromRef<AppState> for ModelsState {
-    fn from_ref(state: &AppState) -> Self {
-        Self {
-            providers: state.drive.providers.clone(),
-        }
-    }
+from_app_state! {
+    state =>
+    PluginsState {
+        plugins: state.plugins.clone(),
+    },
+    StatsState {
+        paths: state.paths.clone(),
+        transcripts: state.drive.transcripts.clone(),
+    },
+    PushState {
+        paths: state.paths.clone(),
+    },
+    NotifyState {
+        paths: state.paths.clone(),
+        instance: state.instance.clone(),
+        transcripts: state.drive.transcripts.clone(),
+    },
+    AppsState {
+        apps: state.apps.clone(),
+    },
+    FilesState {
+        paths: state.paths.clone(),
+    },
+    SelfUpdateState {
+        desktop_app: state.desktop_app,
+        lock: state.lock.clone(),
+        paths: state.paths.clone(),
+        cancel: state.cancel.clone(),
+    },
+    PrefsState {
+        paths: state.paths.clone(),
+        refresh: state.refresh.clone(),
+    },
+    ScreensState {
+        paths: state.paths.clone(),
+        refresh: state.refresh.clone(),
+    },
+    AttentionState {
+        paths: state.paths.clone(),
+        refresh: state.refresh.clone(),
+    },
+    ScheduleState {
+        paths: state.paths.clone(),
+        drive: state.drive.clone(),
+        global: state.global.clone(),
+        cancel: state.cancel.clone(),
+    },
+    SetupState {
+        setup: state.setup.clone(),
+        terminals: state.terminals.clone(),
+        accounts: state.drive.accounts.clone(),
+        paths: state.drive.paths.clone(),
+        transcripts: state.drive.transcripts.clone(),
+        desktop_app: state.desktop_app,
+        app_window: state.window(),
+    },
+    ModelsState {
+        providers: state.drive.providers.clone(),
+    },
+    QuotaState {
+        quota: state.drive.quota.clone(),
+        accounts: state.drive.accounts.clone(),
+    },
+    TokenWizardState {
+        paths: state.drive.paths.clone(),
+        accounts: state.drive.accounts.clone(),
+        wizards: state.wizards.clone(),
+        terminals: state.terminals.clone(),
+        app_window: state.window(),
+    },
+    UsageLoginState {
+        accounts: state.drive.accounts.clone(),
+        quota: state.drive.quota.clone(),
+        terminals: state.terminals.clone(),
+        logins: state.usage_logins.clone(),
+    },
+    DriveState {
+        drive: state.drive.clone(),
+        paths: state.paths.clone(),
+        global: state.global.clone(),
+        refresh: state.refresh.clone(),
+    },
+    ChatsState {
+        chats: state.chats.clone(),
+        paths: state.paths.clone(),
+        drive: state.drive.clone(),
+        global: state.global.clone(),
+    },
+    McpState {
+        drive: state.drive.clone(),
+    },
+    AuthState {
+        auth: state.drive.auth.clone(),
+        paths: state.paths.clone(),
+        desktop_app: state.desktop_app,
+        link: state.cloud.clone(),
+    },
+    TerminalsState {
+        terminals: state.terminals.clone(),
+        auth: state.drive.auth.clone(),
+        send_limit: state.send_limit,
+        cancel: state.cancel.clone(),
+    },
+    CloudState {
+        cloud: state.cloud.clone(),
+        auth: state.drive.auth.clone(),
+        desktop_app: state.desktop_app,
+        cancel: state.cancel.clone(),
+    },
 }
 
 impl FromRef<AppState> for AccountsState {
@@ -180,38 +183,6 @@ impl FromRef<AppState> for AccountsState {
             paths: state.drive.paths.clone(),
             model_ids: providers.clone(),
             recheck_holds: Arc::new(move || providers.recheck_holds()),
-        }
-    }
-}
-
-impl FromRef<AppState> for QuotaState {
-    fn from_ref(state: &AppState) -> Self {
-        Self {
-            quota: state.drive.quota.clone(),
-            accounts: state.drive.accounts.clone(),
-        }
-    }
-}
-
-impl FromRef<AppState> for TokenWizardState {
-    fn from_ref(state: &AppState) -> Self {
-        Self {
-            paths: state.drive.paths.clone(),
-            accounts: state.drive.accounts.clone(),
-            wizards: state.wizards.clone(),
-            terminals: state.terminals.clone(),
-            app_window: state.window(),
-        }
-    }
-}
-
-impl FromRef<AppState> for UsageLoginState {
-    fn from_ref(state: &AppState) -> Self {
-        Self {
-            accounts: state.drive.accounts.clone(),
-            quota: state.drive.quota.clone(),
-            terminals: state.terminals.clone(),
-            logins: state.usage_logins.clone(),
         }
     }
 }
@@ -229,50 +200,9 @@ impl FromRef<AppState> for droppen_provider_agy::auth_login::AgyLoginState {
     }
 }
 
-impl FromRef<AppState> for DriveState {
-    fn from_ref(state: &AppState) -> Self {
-        Self {
-            drive: state.drive.clone(),
-            paths: state.paths.clone(),
-            global: state.global.clone(),
-            refresh: state.refresh.clone(),
-        }
-    }
-}
-
-impl FromRef<AppState> for ChatsState {
-    fn from_ref(state: &AppState) -> Self {
-        Self {
-            chats: state.chats.clone(),
-            paths: state.paths.clone(),
-            drive: state.drive.clone(),
-            global: state.global.clone(),
-        }
-    }
-}
-
 impl FromRef<AppState> for AcpAgentState {
     fn from_ref(state: &AppState) -> Self {
         state.acp_agents.clone()
-    }
-}
-
-impl FromRef<AppState> for McpState {
-    fn from_ref(state: &AppState) -> Self {
-        Self {
-            drive: state.drive.clone(),
-        }
-    }
-}
-
-impl FromRef<AppState> for AuthState {
-    fn from_ref(state: &AppState) -> Self {
-        Self {
-            auth: state.drive.auth.clone(),
-            paths: state.paths.clone(),
-            desktop_app: state.desktop_app,
-            link: state.cloud.clone(),
-        }
     }
 }
 
@@ -293,28 +223,6 @@ impl FromRef<AppState> for EventsState {
                 managed: roots.managed_projects().to_string_lossy().into_owned(),
             },
             feeds: state.feeds.clone(),
-        }
-    }
-}
-
-impl FromRef<AppState> for TerminalsState {
-    fn from_ref(state: &AppState) -> Self {
-        Self {
-            terminals: state.terminals.clone(),
-            auth: state.drive.auth.clone(),
-            send_limit: state.send_limit,
-            cancel: state.cancel.clone(),
-        }
-    }
-}
-
-impl FromRef<AppState> for CloudState {
-    fn from_ref(state: &AppState) -> Self {
-        Self {
-            cloud: state.cloud.clone(),
-            auth: state.drive.auth.clone(),
-            desktop_app: state.desktop_app,
-            cancel: state.cancel.clone(),
         }
     }
 }

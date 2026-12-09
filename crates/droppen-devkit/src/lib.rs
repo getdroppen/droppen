@@ -86,23 +86,16 @@ pub async fn device_session(http: &reqwest::Client, hub: &HubUrl, account: &str,
 }
 
 impl Device {
-    /// Sign up with an invite and register a fresh device key pair.
-    pub async fn sign_up(hub: &HubUrl, invite: &str, email: &str, password: &str) -> Result<Device> {
-        droppen_client::ensure_tls_provider();
-        let http = reqwest::Client::builder().no_proxy().build().map_err(err("http client"))?;
-        let v: Value = post(
-            &http,
-            &format!("{}/v1/signup", hub.http),
-            None,
-            &json!({"invite": invite, "email": email, "password": password}),
-        )
-        .await?;
-        let account = v["account"].as_str().ok_or("no account")?.to_string();
-        let login = v["token"].as_str().ok_or("no token")?.to_string();
-        let sign = SigningKey::generate(&mut OsRng);
-        let dh = DhKeypair::generate(&mut OsRng);
-        let (id, token) = register_device(&http, hub, &account, &login, &sign, &dh).await?;
-        Ok(Device {
+    pub(crate) fn new(
+        hub: &HubUrl,
+        http: reqwest::Client,
+        account: String,
+        token: String,
+        id: String,
+        sign: SigningKey,
+        dh: DhKeypair,
+    ) -> Device {
+        Device {
             hub: hub.clone(),
             http,
             account,
@@ -113,30 +106,42 @@ impl Device {
             chain: None,
             clock: ChainClock::live(now_ms(), 0),
             user_keys: Default::default(),
-        })
+        }
+    }
+
+    pub(crate) async fn register_with_login(
+        hub: &HubUrl,
+        http: reqwest::Client,
+        account: String,
+        login_token: &str,
+    ) -> Result<Device> {
+        let sign = SigningKey::generate(&mut OsRng);
+        let dh = DhKeypair::generate(&mut OsRng);
+        let (id, token) = register_device(&http, hub, &account, login_token, &sign, &dh).await?;
+        Ok(Self::new(hub, http, account, token, id, sign, dh))
+    }
+
+    /// Sign up with an invite and register a fresh device key pair.
+    pub async fn sign_up(hub: &HubUrl, invite: &str, email: &str, password: &str) -> Result<Device> {
+        let http = droppen_client::http::plain_client(None).map_err(err("http client"))?;
+        let v: Value = post(
+            &http,
+            &format!("{}/v1/signup", hub.http),
+            None,
+            &json!({"invite": invite, "email": email, "password": password}),
+        )
+        .await?;
+        let account = v["account"].as_str().ok_or("no account")?.to_string();
+        let login = v["token"].as_str().ok_or("no token")?.to_string();
+        Self::register_with_login(hub, http, account, &login).await
     }
 
     /// Register a fresh device key pair with a login session had some other
     /// way (a passkey's, say): signed in with its device session, no chain
     /// view yet.
     pub async fn from_login(hub: &HubUrl, account: &str, login_token: &str) -> Result<Device> {
-        droppen_client::ensure_tls_provider();
-        let http = reqwest::Client::builder().no_proxy().build().map_err(err("http client"))?;
-        let sign = SigningKey::generate(&mut OsRng);
-        let dh = DhKeypair::generate(&mut OsRng);
-        let (id, token) = register_device(&http, hub, account, login_token, &sign, &dh).await?;
-        Ok(Device {
-            hub: hub.clone(),
-            http,
-            account: account.into(),
-            token,
-            id,
-            sign,
-            dh,
-            chain: None,
-            clock: ChainClock::live(now_ms(), 0),
-            user_keys: Default::default(),
-        })
+        let http = droppen_client::http::plain_client(None).map_err(err("http client"))?;
+        Self::register_with_login(hub, http, account.into(), login_token).await
     }
 
     pub fn chain(&self) -> Option<&ChainState> {
@@ -147,21 +152,9 @@ impl Device {
     /// a host controls other hosts as a device): signed in with a device
     /// session, its chain view fetched.
     pub async fn from_keys(hub: &HubUrl, account: &str, id: &str, sign: SigningKey, dh: DhKeypair) -> Result<Device> {
-        droppen_client::ensure_tls_provider();
-        let http = reqwest::Client::builder().no_proxy().build().map_err(err("http client"))?;
+        let http = droppen_client::http::plain_client(None).map_err(err("http client"))?;
         let token = device_session(&http, hub, account, id, &sign).await?;
-        let mut device = Device {
-            hub: hub.clone(),
-            http,
-            account: account.into(),
-            token,
-            id: id.into(),
-            sign,
-            dh,
-            chain: None,
-            clock: ChainClock::live(now_ms(), 0),
-            user_keys: Default::default(),
-        };
+        let mut device = Self::new(hub, http, account.into(), token, id.into(), sign, dh);
         device.sync_chain().await?;
         Ok(device)
     }
