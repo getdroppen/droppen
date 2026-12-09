@@ -251,6 +251,17 @@ pub enum McpNoticeReason {
 }
 
 impl McpNotice {
+    /// The notice an ACP transcript's `mcp_notice` line `entry` records, as a
+    /// system item at `timestamp`: none for a line that names no server.
+    pub fn item(entry: &serde_json::Map<String, serde_json::Value>, timestamp: Option<&str>) -> Option<TranscriptItem> {
+        let notice = serde_json::from_value::<McpNotice>(serde_json::Value::Object(entry.clone()))
+            .ok()
+            .filter(|notice| !notice.servers.is_empty())?;
+        let mut item = make_item(Role::System, ItemKind::Text, &notice.english(), timestamp);
+        item.mcp_notice = Some(notice);
+        Some(item)
+    }
+
     /// The notice in English, as a transcript's `text`.
     pub fn english(&self) -> String {
         let names = self.servers.join(", ");

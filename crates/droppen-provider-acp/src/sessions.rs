@@ -461,14 +461,14 @@ pub(crate) mod tests {
     #[test]
     fn extra_mcp_servers_left_out_are_said() {
         let servers = ["example-broken".to_string()];
-        let refused = Record::McpNotice { reason: McpNoticeReason::AgentRefused, servers: &servers }.stamped();
+        let refused = Record::McpNotice(&McpNotice { reason: McpNoticeReason::AgentRefused, servers: servers.to_vec() }).stamped();
         assert_eq!(
             unstamped(&refused.to_string()),
             r#"{"reason":"agent_refused","servers":["example-broken"],"type":"mcp_notice","timestamp":"<timestamp>"}"#
         );
         let locals = ["example-local".to_string(), "example-other".to_string()];
-        let local = Record::McpNotice { reason: McpNoticeReason::StdioUnsupported, servers: &locals }.stamped();
-        let empty = Record::McpNotice { reason: McpNoticeReason::StdioUnsupported, servers: &[] }.stamped();
+        let local = Record::McpNotice(&McpNotice { reason: McpNoticeReason::StdioUnsupported, servers: locals.to_vec() }).stamped();
+        let empty = Record::McpNotice(&McpNotice { reason: McpNoticeReason::StdioUnsupported, servers: Vec::new() }).stamped();
         let items = parse(&[refused, local, empty]);
         assert_eq!(items.len(), 2, "one that names no server says nothing");
         assert!(items.iter().all(|item| item.role == Role::System && item.kind == ItemKind::Text));

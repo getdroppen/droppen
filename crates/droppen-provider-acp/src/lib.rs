@@ -48,13 +48,15 @@
 
 pub mod agents;
 mod driver;
+mod mcp;
 pub mod models;
 pub use droppen_acp::protocol;
 pub mod sessions;
+mod spawn;
 #[cfg(any(test, feature = "test-support"))]
 pub mod testing;
 
-use droppen_acp::launch::{launch_acp, LaunchSpec, StartedAcp};
+use droppen_acp::launch::StartedAcp;
 use droppen_acp::option_cache::{Offered, OptionCache};
 use droppen_acp::store::{archive_file, unarchive_file};
 use droppen_acp::{acp_base_env, conn};
@@ -72,11 +74,8 @@ use crate::agents::{AcpAgent, AcpAgentRegistry, AcpCheck, AcpCheckState};
 use crate::sessions::{read_header, store as acp_store, Record};
 use droppen_sessions::{Injection, SessionSummary, Source};
 use droppen_http::error::ApiError;
-use droppen_base::process_env::clean_env_bare;
-use droppen_acp::client::FsGuard;
 use droppen_acp::runtime::Transcript;
-use droppen_instance::paths::Paths;
-use droppen_sessions::util::{McpNotice, McpNoticeReason};
+use droppen_sessions::util::McpNoticeReason;
 pub(crate) use driver::Handle;
 use driver::{Cmd, Delivery, Driver, Message, State};
 use crate::sessions::Translator;
@@ -88,22 +87,6 @@ use tokio::sync::mpsc;
 /// agent may be a Python program), and `session/load` reads and replays the
 /// whole history.
 const START_TIMEOUT: Duration = Duration::from_secs(120);
-
-/// How long opening a session with extra MCP servers may take in all: each of
-/// its at most three tries has [`START_TIMEOUT`] ([`conn::Conn::open`]).
-const OPEN_TIMEOUT: Duration = Duration::from_secs(4 * 120);
-
-/// How long opening a session given the `extra` MCP servers may take.
-fn open_timeout<T>(extra: &[T]) -> Duration {
-    if extra.is_empty() {
-        START_TIMEOUT
-    } else {
-        OPEN_TIMEOUT
-    }
-}
-
-/// What to do when an agent cannot be started, said after the reason.
-const INSTALL_HINT: &str = "Check its executable and arguments in Settings";
 
 /// How long a check waits for `initialize` to be answered.
 const CHECK_TIMEOUT: Duration = Duration::from_secs(30);
@@ -463,36 +446,6 @@ fn apply_cold_picks(
     }
     outcome
 }
-/// Start `agent` in `workdir` for a session, and connect to it: only under a
-/// permit, which a start takes under the spawn gate.
-async fn start(agent: &AcpAgent, workdir: &Path, paths: &Paths, _permit: &SpawnPermit<'_>) -> Result<StartedAcp, InjectError> {
-    launch(agent, workdir, paths).await
-}
-
-/// Start `agent` in a scratch directory, to ask it something: no session, so
-/// no permit and no gate.
-async fn start_scratch(agent: &AcpAgent, scratch: &ScratchDir, paths: &Paths) -> Result<StartedAcp, InjectError> {
-    launch(agent, scratch.path(), paths).await
-}
-
-/// Start `agent` in `workdir` and connect to it: its command line, over stdio,
-/// with its variables laid over the server's clean environment, in a process
-/// group of its own ([`droppen_acp::runtime::Process`]).
-async fn launch(agent: &AcpAgent, workdir: &Path, paths: &Paths) -> Result<StartedAcp, InjectError> {
-    launch_acp(LaunchSpec {
-        label: &agent.name,
-        program: &agent.command,
-        args: &agent.args,
-        workdir,
-        base_env: agent.environment(clean_env_bare()),
-        fallback_env: Some(agent.environment(acp_base_env(&paths.home))),
-        not_found_error: None,
-        install_hint: Some(INSTALL_HINT),
-        guard: FsGuard::of(paths),
-    })
-    .await
-}
-
 /// A session whose agent is being started, outside the spawn gate. Its handle
 /// is in the map already, with the first message on its way, so the session
 /// is busy — it is not removed, archived or started twice — and a message
@@ -633,80 +586,6 @@ impl AcpRuns {
             #[cfg(test)]
             open_try_override: Mutex::new(None),
         })
-    }
-
-    /// How long one try at opening a session with its extra MCP servers may
-    /// take ([`conn::Conn::open`]).
-    fn open_try(&self) -> Duration {
-        #[cfg(test)]
-        {
-            let limit = *self.open_try_override.lock().unwrap();
-            if let Some(limit) = limit {
-                return limit;
-            }
-        }
-        START_TIMEOUT
-    }
-
-    /// Open the session in `started` (`reopen`, or a new one in `workdir`),
-    /// given the host's `mcp_servers` and the `extra` ones. A try with the
-    /// extra ones that ran out of time ends `started`, which may still be on
-    /// it, and the session is opened without them in the process `restart`
-    /// starts, the servers said to be left out.
-    #[allow(clippy::too_many_arguments)]
-    async fn open_in<F, Fut>(
-        &self,
-        mut started: StartedAcp,
-        agent: &AcpAgent,
-        workdir: &Path,
-        reopen: Option<&str>,
-        mcp_servers: Vec<droppen_provider::StdioMcpServer>,
-        extra: droppen_provider::ExtraMcp,
-        restart: F,
-    ) -> Result<(StartedAcp, conn::Opened), InjectError>
-    where
-        F: FnOnce() -> Fut,
-        Fut: std::future::Future<Output = Result<StartedAcp, InjectError>>,
-    {
-        let late = || {
-            let doing = if reopen.is_some() { "reopen" } else { "open" };
-            format!("{} did not {doing} the session in time", agent.name)
-        };
-        let names: Vec<String> = extra.servers.iter().map(|server| server.name.clone()).collect();
-        let opening = started.conn.open(reopen, workdir, mcp_servers.clone(), extra.servers, self.open_try());
-        match tokio::time::timeout(open_timeout(&names), opening).await {
-            Ok(Ok(mut opened)) => {
-                opened.unsupported = extra.unsupported;
-                opened.lease = extra.lease;
-                Ok((started, opened))
-            }
-            Ok(Err(error)) if conn::timed_out(&error) => {
-                tracing::warn!(agent = %agent.id, servers = %names.join(","), "acp: the agent took too long to open the session with its extra MCP servers; starting it again without them");
-                started.end().await;
-                let mut started = restart().await?;
-                match tokio::time::timeout(START_TIMEOUT, started.conn.open(reopen, workdir, mcp_servers, Vec::new(), START_TIMEOUT)).await {
-                    Ok(Ok(mut opened)) => {
-                        opened.dropped = names;
-                        opened.unsupported = extra.unsupported;
-                        Ok((started, opened))
-                    }
-                    failed => {
-                        let reason = match failed {
-                            Ok(Err(error)) => error.to_string(),
-                            _ => late(),
-                        };
-                        Err(started.fail(&agent.name, reason, |s| self.redact_acp(agent, s)).await)
-                    }
-                }
-            }
-            failed => {
-                let reason = match failed {
-                    Ok(Err(error)) => error.to_string(),
-                    _ => late(),
-                };
-                Err(started.fail(&agent.name, reason, |s| self.redact_acp(agent, s)).await)
-            }
-        }
     }
 
     /// Current effective post-turn idle grace for ACP session `id`.
@@ -922,9 +801,7 @@ impl Run for Acp {
     }
 
     // The sessions of the agents whose extra MCP servers changed get them
-    // anew: an idle one's process ends now, and its next message starts one;
-    // a busy one's is started anew between turns, its session reloaded. No
-    // message is refused for it.
+    // anew ([`AcpRuns::refresh_mcp_of`]); no message is refused for it.
     fn renew_extra_mcp<'a>(&'a self, gate: &'a SpawnGate, agents: &'a [String]) -> BoxFuture<'a, ()> {
         Box::pin(async move {
             let _permit = gate.permit().await;
@@ -973,7 +850,7 @@ impl AcpRuns {
     }
 
     async fn probe(&self, agent: &AcpAgent, scratch: &ScratchDir) -> Result<Offered, InjectError> {
-        let started = start_scratch(agent, scratch, &self.host.paths).await?;
+        let started = spawn::start_scratch(agent, scratch, &self.host.paths).await?;
         #[cfg(test)]
         self.host.step("agent probed", Source::Acp, None);
         started
@@ -1237,43 +1114,6 @@ impl AcpRuns {
         Ok(after)
     }
 
-    /// The instance's extra MCP servers session `id` of `agent` is given, as
-    /// bridges ([`droppen_provider::SpawnDecoration::extra_mcp_servers`]). How
-    /// many and which goes to the log; nothing of what they reach does.
-    pub(crate) async fn extra_mcp_servers(&self, id: &str, agent: &AcpAgent) -> droppen_provider::ExtraMcp {
-        let extra = self.decoration.extra_mcp_servers(Source::Acp, id, &agent.id).await;
-        if !extra.servers.is_empty() {
-            let names: Vec<&str> = extra.servers.iter().map(|server| server.name.as_str()).collect();
-            tracing::info!(session = %id, agent = %agent.id, count = names.len(), servers = %names.join(","), "acp: attaching extra MCP servers");
-        }
-        extra
-    }
-
-    /// What session `id` is to be told about the extra MCP servers it runs
-    /// without: the agent refused `dropped`, and `unsupported` run a local
-    /// command, which sessions are not given yet. Each reason is said once
-    /// for as long as its servers stay the same, so a session reopened as it
-    /// was is not told again; the `stdio` ones also go to the log, by name.
-    pub(crate) fn mcp_notices(&self, id: &str, dropped: &[String], unsupported: &[String]) -> Vec<McpNotice> {
-        let mut noticed = self.mcp_noticed.lock().unwrap();
-        let mut notices = Vec::new();
-        for (reason, servers) in [(McpNoticeReason::AgentRefused, dropped), (McpNoticeReason::StdioUnsupported, unsupported)] {
-            let said = noticed.entry((id.to_string(), reason)).or_default();
-            if said.as_slice() == servers {
-                continue;
-            }
-            *said = servers.to_vec();
-            if servers.is_empty() {
-                continue;
-            }
-            if reason == McpNoticeReason::StdioUnsupported {
-                tracing::info!(session = %id, servers = %servers.join(","), reason = "stdio extra MCP servers are not given to sessions yet", "acp: extra MCP servers left out");
-            }
-            notices.push(McpNotice { reason, servers: servers.to_vec() });
-        }
-        notices
-    }
-
     /// End the processes `agent`'s sessions run in, so each one's next message
     /// starts the agent as it is configured now. One with nothing to do is
     /// stopped now; one with a turn running, or messages waiting, ends when
@@ -1281,18 +1121,6 @@ impl AcpRuns {
     /// process in between ([`Handle::takes_messages`]).
     fn renew_acp_processes(&self, agent: &str) {
         self.renew_processes_of(|handle| handle.runs_on(agent));
-    }
-
-    /// Give the sessions `which` picks their extra MCP servers anew
-    /// ([`Handle::refresh_mcp`]): one with nothing to do, and no terminal
-    /// running, ends now; any other is started anew before its next turn.
-    /// Under the spawn gate, so a process starting meanwhile is among them.
-    fn refresh_mcp_of(&self, which: impl Fn(&Handle) -> bool) {
-        for handle in self.acp_servers.lock().unwrap().values() {
-            if which(handle) && handle.alive() {
-                handle.refresh_mcp();
-            }
-        }
     }
 
     /// [`AcpRuns::renew_acp_processes`], for the sessions `which` picks.
@@ -1334,7 +1162,7 @@ impl AcpRuns {
                 return AcpCheck::ended(AcpCheckState::Failed, Some(redact(&format!("cannot make a scratch directory: {error}"))));
             }
         };
-        let mut started = match start_scratch(agent, &scratch, &self.host.paths).await {
+        let mut started = match spawn::start_scratch(agent, &scratch, &self.host.paths).await {
             Ok(started) => started,
             Err(error) => return AcpCheck::ended(AcpCheckState::Failed, Some(redact(&format!("{error}\n{searched}")))),
         };
@@ -1757,7 +1585,7 @@ impl AcpRuns {
             said.push(Record::Notice { message: &clean }.stamped());
         }
         for notice in self.mcp_notices(id, &opened.dropped, &opened.unsupported) {
-            said.push(Record::McpNotice { reason: notice.reason, servers: &notice.servers }.stamped());
+            said.push(Record::McpNotice(&notice).stamped());
         }
         transcript.append(&said).await;
         Ok(Open {
@@ -1782,12 +1610,12 @@ impl AcpRuns {
         workdir: &Path,
         reopen: Option<&str>,
     ) -> Result<(StartedAcp, conn::Opened), InjectError> {
-        let started = start(agent, workdir, &self.host.paths, permit).await?;
+        let started = spawn::start(agent, workdir, &self.host.paths, permit).await?;
         #[cfg(test)]
         self.host.step("agent started", Source::Acp, Some(id));
         let mcp_servers = self.decoration.mcp_servers(Source::Acp, id).await;
         let extra = self.extra_mcp_servers(id, agent).await;
-        let restart = || start(agent, workdir, &self.host.paths, permit);
+        let restart = || spawn::start(agent, workdir, &self.host.paths, permit);
         self.open_in(started, agent, workdir, reopen, mcp_servers, extra, restart).await
     }
 

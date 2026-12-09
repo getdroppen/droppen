@@ -3551,9 +3551,7 @@ pub async fn archive_agent_session(
         droppen_sessions::chat_delivery::prune_session(&drive.paths, target_source, &target_id);
         super::status::archived(drive, &target_ref).await;
 
-        let mut audit_payload = format!(
-            "target={target_ref}\nforce={force}\ninterrupted={interrupted}\nreason={reason}"
-        );
+        let mut audit_payload = format!("target={target_ref}\nforce={force}\ninterrupted={interrupted}\nreason={reason}");
         if !cleanup.cancelled_scheduled_tasks.is_empty() {
             audit_payload.push_str(&format!(
                 "\ncancelled_scheduled_tasks={}",

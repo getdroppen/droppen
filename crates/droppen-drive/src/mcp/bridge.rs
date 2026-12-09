@@ -36,24 +36,8 @@
 //!
 //! # Token renewal
 //!
-//! An `rhm1` token lives 24 hours and a session can live longer. Once half
-//! of its token's lifetime is gone by the wall clock, the bridge trades it on
-//! `POST <url>/token` for a new one with the same scope and uses that from
-//! then on. It sleeps a minute at most at a time and looks at the clock
-//! again, so a machine that slept through the time is noticed as it wakes.
-//! A failed trade is tried again after a backoff (30 s, doubling, at most
-//! 10 min); a refused one (the process ended, the server gone, the token
-//! expired) is not. A call refused because its token expired all the same
-//! (the machine slept past the renewal, and the bridge has not looked at the
-//! clock since it woke) renews the token at once, one renewal for all the
-//! calls refused meanwhile, and is made once more with the new one, only
-//! once. Droppen renews a token up to [`RENEWAL_GRACE`] past its expiry; one
-//! older than that is replaced by Droppen, which starts the session's agent
-//! anew before its next turn. A call whose renewal did not help says why: too
-//! old (the next turn starts it anew), revoked, refused otherwise, or failed
-//! (the next call tries again). The background renewal says so on stderr
-//! too, without the token. Every token it has held is scrubbed from what it
-//! writes.
+//! The bridge renews its token before it expires, and once more for a call
+//! refused because it expired all the same ([`renewal`]).
 //!
 //! # Errors on `stdout`
 //!
@@ -78,9 +62,11 @@ use droppen_base::text::clip;
 
 use crate::mcp_io::{is_event_stream, read_bounded_line, StdinLine};
 
-use super::lease::RENEWAL_GRACE;
 use super::proxy::UPSTREAM_STATUS_HEADER;
-use super::token::{token_lifetime, MCP_PROXY_TOKEN_SUFFIX};
+
+mod renewal;
+mod sse;
+use renewal::{keep_token_fresh, wall_clock, CLOCK_STEP, RENEW_RETRY};
 
 /// Maximum JSON-RPC line length accepted on `stdin` (16 MiB).
 pub const MAX_LINE_BYTES: usize = 16 * 1024 * 1024;
@@ -109,16 +95,6 @@ const MAX_ERROR_DETAIL_BYTES: usize = 512;
 const RECOVERY_BACKOFF: Duration = Duration::from_millis(500);
 /// The longest wait between session recovery attempts.
 const MAX_RECOVERY_BACKOFF: Duration = Duration::from_secs(30);
-/// The wait after a first failed token renewal; it doubles per failure.
-const RENEW_RETRY: Duration = Duration::from_secs(30);
-/// The longest wait between token renewal attempts.
-const MAX_RENEW_RETRY: Duration = Duration::from_secs(600);
-/// The longest the bridge sleeps before it looks at the wall clock again.
-const CLOCK_STEP: Duration = Duration::from_secs(60);
-/// How long one token renewal may take.
-const RENEW_TIMEOUT: Duration = Duration::from_secs(30);
-/// The most of a renewal's answer read.
-const MAX_RENEW_RESPONSE_BYTES: usize = 64 * 1024;
 
 const HEADER_MCP_SESSION_ID: &str = "mcp-session-id";
 const HEADER_MCP_PROTOCOL_VERSION: &str = "mcp-protocol-version";
@@ -187,7 +163,6 @@ impl BridgeConfig {
             clock_step: CLOCK_STEP,
         })
     }
-
 }
 
 /// Verify `raw` is a loopback `http://` URL targeting `/api/mcp-proxy/<id>` and
@@ -224,34 +199,6 @@ struct Recovery {
     failures: u32,
     /// After a failure, no attempt before this.
     next_attempt: Option<tokio::time::Instant>,
-}
-
-/// Why a token renewal gave no new token.
-#[derive(Debug)]
-struct RenewalFailure {
-    /// Refused, rather than failed: asking again gets the same answer.
-    refused: bool,
-    /// Droppen's `error` code, when it gave one.
-    code: Option<String>,
-    /// The status and code, or what went wrong.
-    reason: String,
-}
-
-impl RenewalFailure {
-    /// What a call refused for its expired token says after this.
-    fn hint(&self) -> String {
-        match self.code.as_deref() {
-            Some("mcp_proxy_token_expired") if self.refused => format!(
-                "its token expired more than {} hours ago, too long ago to be renewed; the session's next turn starts it anew with a new one",
-                RENEWAL_GRACE.as_secs() / 3600
-            ),
-            Some("mcp_proxy_token_revoked") if self.refused => "its token has expired and cannot be renewed: Droppen revoked it, as it does once \
-                 the session ends or the server is removed or added again"
-                .to_string(),
-            _ if self.refused => format!("its token has expired, and renewing it was refused ({})", self.reason),
-            _ => format!("its token has expired, and renewing it failed ({}); the next call tries again", self.reason),
-        }
-    }
 }
 
 /// Shared runtime state across concurrent requests in one bridge process.
@@ -349,27 +296,10 @@ impl<W: Write + Send + 'static> BridgeSession<W> {
         // A token the machine slept past, which the bridge did not renew in
         // time: renewed now, and the call made once more with the new one.
         if response.status() == reqwest::StatusCode::UNAUTHORIZED {
-            let detail = self.read_error_body(response).await;
-            if !refuses_as_expired(&detail) {
-                self.handle_http_error(reqwest::StatusCode::UNAUTHORIZED, None, &detail, &request_ids);
+            let Some(renewed) = self.retry_after_renewal(response, &token, &body, sent_sid.as_deref(), patience, &request_ids).await else {
                 return;
-            }
-            if let Err(failure) = self.renew(&token).await {
-                let message = format!(
-                    "Droppen refused this request for MCP server \"{}\" (mcp_proxy_token_expired): {}",
-                    self.config.server_name,
-                    failure.hint()
-                );
-                self.emit_errors(&request_ids, -32005, &message);
-                return;
-            }
-            response = match self.post(&body, sent_sid.as_deref(), patience).await {
-                Ok(response) => response,
-                Err(message) => {
-                    self.emit_errors(&request_ids, -32004, &message);
-                    return;
-                }
             };
+            response = renewed;
         }
         if response.status() == reqwest::StatusCode::NOT_FOUND {
             if let Some(stale) = sent_sid.as_deref() {
@@ -569,59 +499,6 @@ impl<W: Write + Send + 'static> BridgeSession<W> {
         Ok(sid)
     }
 
-    /// Renew the token `held`, unless a renewal replaced it already: one
-    /// renewal at a time, and the calls that wait for it take its token.
-    async fn renew(&self, held: &str) -> Result<(), RenewalFailure> {
-        let _renewing = self.renewing.lock().await;
-        if self.token() != held {
-            return Ok(());
-        }
-        self.renew_token().await
-    }
-
-    /// Trade the current token for a new one at `<url>/token`.
-    async fn renew_token(&self) -> Result<(), RenewalFailure> {
-        let failed = |reason: String| RenewalFailure {
-            refused: false,
-            code: None,
-            reason,
-        };
-        let url = format!("{}{MCP_PROXY_TOKEN_SUFFIX}", self.config.url);
-        let request = self.client.post(&url).header(AUTHORIZATION, format!("Bearer {}", self.token())).send();
-        let response = match tokio::time::timeout(RENEW_TIMEOUT, request).await {
-            Ok(Ok(response)) => response,
-            Ok(Err(error)) => {
-                let safe = self.scrub(&error.without_url().to_string());
-                return Err(failed(format!("unreachable: {}", clip(&safe, MAX_ERROR_DETAIL_BYTES))));
-            }
-            Err(_) => return Err(failed("timed out".to_string())),
-        };
-        let status = response.status();
-        let body = read_bounded_response(response, RENEW_TIMEOUT, MAX_RENEW_RESPONSE_BYTES)
-            .await
-            .ok()
-            .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok());
-        let field = |name: &str| body.as_ref().and_then(|body| body.get(name)).and_then(Value::as_str).map(str::to_string);
-        if status.is_success() {
-            let Some(token) = field("token").filter(|token| token.starts_with("rhm1.") && !token.bytes().any(|b| b.is_ascii_control())) else {
-                return Err(failed("the answer holds no token".to_string()));
-            };
-            if let Ok(mut tokens) = self.tokens.lock() {
-                tokens.push(token);
-            }
-            return Ok(());
-        }
-        let code = field("error");
-        let reason = code
-            .as_deref()
-            .map_or_else(|| format!("HTTP {}", status.as_u16()), |code| format!("HTTP {} {code}", status.as_u16()));
-        Err(RenewalFailure {
-            refused: status.is_client_error() && status != reqwest::StatusCode::TOO_MANY_REQUESTS,
-            code,
-            reason,
-        })
-    }
-
     /// Whether the answer to the bridge's own `initialize` is a result, read
     /// as JSON or as an event stream, and never written to `stdout`.
     async fn initialize_answered(&self, mut response: reqwest::Response) -> bool {
@@ -670,124 +547,6 @@ impl<W: Write + Send + 'static> BridgeSession<W> {
             }
         }
         false
-    }
-
-    async fn handle_sse_response(
-        &self,
-        mut response: reqwest::Response,
-        request_ids: &[Value],
-        is_initialize: bool,
-    ) {
-        let mut total_bytes: usize = 0;
-        let mut line_buf: Vec<u8> = Vec::new();
-        let mut event_data: Vec<String> = Vec::new();
-        let mut answered_ids: Vec<Value> = Vec::new();
-
-        loop {
-            let chunk = match tokio::time::timeout(self.config.idle_timeout, response.chunk()).await {
-                Ok(Ok(Some(chunk))) => chunk,
-                Ok(Ok(None)) => {
-                    if !line_buf.is_empty() {
-                        let line = String::from_utf8_lossy(&line_buf).into_owned();
-                        self.process_sse_line(&line, &mut event_data, &mut answered_ids, is_initialize).await;
-                    }
-                    self.flush_sse_event(&mut event_data, &mut answered_ids, is_initialize).await;
-                    break;
-                }
-                Ok(Err(error)) => {
-                    let safe = self.scrub(&error.without_url().to_string());
-                    self.emit_missing_errors(
-                        request_ids,
-                        &answered_ids,
-                        -32003,
-                        &format!("MCP server \"{}\" SSE stream error: {safe}", self.config.server_name),
-                    );
-                    return;
-                }
-                Err(_) => {
-                    self.emit_missing_errors(
-                        request_ids,
-                        &answered_ids,
-                        -32004,
-                        &format!("MCP server \"{}\" SSE stream timed out", self.config.server_name),
-                    );
-                    return;
-                }
-            };
-
-            total_bytes = total_bytes.saturating_add(chunk.len());
-            if total_bytes > MAX_BRIDGE_RESPONSE_BYTES {
-                self.emit_missing_errors(
-                    request_ids,
-                    &answered_ids,
-                    -32003,
-                    &format!("MCP server \"{}\" SSE stream exceeded size limit", self.config.server_name),
-                );
-                return;
-            }
-
-            line_buf.extend_from_slice(&chunk);
-            while let Some(pos) = line_buf.iter().position(|&b| b == b'\n') {
-                let mut raw_line: Vec<u8> = line_buf.drain(..=pos).collect();
-                raw_line.pop(); // strip '\n'
-                if raw_line.last() == Some(&b'\r') {
-                    raw_line.pop();
-                }
-                let line = String::from_utf8_lossy(&raw_line).into_owned();
-                self.process_sse_line(&line, &mut event_data, &mut answered_ids, is_initialize).await;
-            }
-        }
-
-        // If the stream closed cleanly without answering one or more requests,
-        // emit a JSON-RPC error so the caller does not hang.
-        self.emit_missing_errors(
-            request_ids,
-            &answered_ids,
-            -32003,
-            &format!("MCP server \"{}\" closed SSE stream before answering", self.config.server_name),
-        );
-    }
-
-    async fn process_sse_line(
-        &self,
-        line: &str,
-        event_data: &mut Vec<String>,
-        answered_ids: &mut Vec<Value>,
-        is_initialize: bool,
-    ) {
-        if line.is_empty() {
-            self.flush_sse_event(event_data, answered_ids, is_initialize).await;
-            return;
-        }
-        if line.starts_with(':') {
-            return; // SSE comment / keepalive
-        }
-        if let Some(rest) = line.strip_prefix("data:") {
-            let data = rest.strip_prefix(' ').unwrap_or(rest);
-            event_data.push(data.to_string());
-        }
-    }
-
-    async fn flush_sse_event(
-        &self,
-        event_data: &mut Vec<String>,
-        answered_ids: &mut Vec<Value>,
-        is_initialize: bool,
-    ) {
-        if event_data.is_empty() {
-            return;
-        }
-        let payload = event_data.join("\n");
-        event_data.clear();
-        let trimmed = payload.trim();
-        if trimmed.is_empty() {
-            return;
-        }
-        if let Ok(value) = serde_json::from_str::<Value>(trimmed) {
-            self.capture_protocol_version(&value, is_initialize).await;
-            collect_answered_ids(&value, answered_ids);
-            self.emit_value(value);
-        }
     }
 
     async fn capture_protocol_version(&self, value: &Value, is_initialize: bool) {
@@ -944,11 +703,6 @@ impl<W: Write + Send + 'static> BridgeSession<W> {
 
 /// Extract JSON-RPC request `"id"` values (single object or batch array).
 /// Notifications (messages without `"id"`) return an empty list.
-/// Whether `detail`, what a `401` said, is the proxy refusing an expired token.
-fn refuses_as_expired(detail: &str) -> bool {
-    serde_json::from_str::<Value>(detail).is_ok_and(|answer| answer.get("error").and_then(Value::as_str) == Some("mcp_proxy_token_expired"))
-}
-
 fn extract_request_ids(message: &Value) -> Vec<Value> {
     match message {
         Value::Object(map) => map.get("id").cloned().into_iter().collect(),
@@ -957,25 +711,6 @@ fn extract_request_ids(message: &Value) -> Vec<Value> {
             .filter_map(|item| item.as_object()?.get("id").cloned())
             .collect(),
         _ => Vec::new(),
-    }
-}
-
-/// Record any JSON-RPC response `"id"` values observed in an SSE event.
-fn collect_answered_ids(value: &Value, out: &mut Vec<Value>) {
-    match value {
-        Value::Object(map) => {
-            if (map.contains_key("result") || map.contains_key("error")) && map.contains_key("id") {
-                if let Some(id) = map.get("id") {
-                    out.push(id.clone());
-                }
-            }
-        }
-        Value::Array(items) => {
-            for item in items {
-                collect_answered_ids(item, out);
-            }
-        }
-        _ => {}
     }
 }
 
@@ -1021,50 +756,6 @@ pub async fn run() -> Result<(), String> {
     });
 
     serve_lines(rx, std::io::stdout(), config, MAX_CONCURRENT_REQUESTS).await
-}
-
-/// The wall clock, Unix milliseconds.
-fn wall_clock() -> u64 {
-    u64::try_from(droppen_base::time::now_ms()).unwrap_or(0)
-}
-
-/// Renew `session`'s token whenever half its lifetime is gone by the wall
-/// clock, until a renewal is refused. A token whose lifetime cannot be read
-/// is never renewed.
-async fn keep_token_fresh<W: Write + Send + 'static>(session: Arc<BridgeSession<W>>) {
-    let mut failures: u32 = 0;
-    loop {
-        let held = session.token();
-        let Some((issued, expires)) = token_lifetime(&held) else {
-            return;
-        };
-        let renew_at = issued.saturating_add((expires - issued) / 2);
-        // A sleep does not count the time the machine slept; the clock does.
-        loop {
-            let now = (session.config.clock)();
-            if now >= renew_at {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(renew_at - now).min(session.config.clock_step)).await;
-        }
-        match session.renew(&held).await {
-            Ok(()) => failures = 0,
-            Err(failure) => {
-                let name = &session.config.server_name;
-                let next = if failure.refused { "not trying again" } else { "trying again" };
-                eprintln!(
-                    "droppen mcp-bridge: MCP server \"{name}\": renewing the proxy token failed ({}); {next}",
-                    failure.reason
-                );
-                if failure.refused {
-                    return;
-                }
-                failures = failures.saturating_add(1);
-                let doublings = (failures - 1).min(16);
-                tokio::time::sleep(session.config.renew_retry.saturating_mul(1 << doublings).min(MAX_RENEW_RETRY)).await;
-            }
-        }
-    }
 }
 
 /// The bridge's HTTP client: no redirects, and never a proxy from the
