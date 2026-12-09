@@ -95,8 +95,21 @@ pub async fn respond_permission(
         return Err(permission_already_settled(stored.wire()));
     }
     let by = identity.map(|identity| identity.username);
-    let result = match state.drive.providers.respond_permission(source, &id, &request_id, reply, by).await {
-        PermissionOutcome::Delivered(permission) => Ok(PermissionRespondResult { permission }),
+    let outcome = state.drive.providers.respond_permission(source, &id, &request_id, reply, by).await;
+    let permission = map_permission_outcome(outcome, &store, &request_id)?;
+    state.drive.injections.host.announce(source, &id);
+    Ok(Json(PermissionRespondResult { permission }))
+}
+
+/// Map a provider's [`PermissionOutcome`] to a settled [`SessionPermission`] or HTTP error,
+/// closing orphaned pending rows when no resident holds them.
+pub(crate) fn map_permission_outcome(
+    outcome: PermissionOutcome,
+    store: &permissions::Permissions,
+    request_id: &str,
+) -> Result<SessionPermission, ApiError> {
+    match outcome {
+        PermissionOutcome::Delivered(permission) => Ok(permission),
         PermissionOutcome::Resolved(permission) => Err(permission_already_settled(permission)),
         PermissionOutcome::Invalid(why) => Err(ApiError::bad_request(why)),
         PermissionOutcome::NotReady => Err(ApiError::conflict(
@@ -106,17 +119,62 @@ pub async fn respond_permission(
             "the permission response could not be written to the agent; the prompt is still open",
         )),
         PermissionOutcome::Unknown | PermissionOutcome::NoResident => {
-            store.close(&request_id, PermissionState::Cancelled, permissions::now_ms());
-            match store.get(&request_id) {
+            store.close(request_id, PermissionState::Cancelled, permissions::now_ms());
+            match store.get(request_id) {
                 Some(current) => Err(permission_already_settled(current.wire())),
                 None => Err(ApiError::not_found("no such permission prompt")),
             }
         }
-    };
-    if result.is_ok() {
-        state.drive.injections.host.announce(source, &id);
     }
-    result.map(Json)
+}
+
+/// Build a normalized [`Answer`] from raw answer/note/response maps shared by user and agent routes.
+pub(crate) fn build_answer(
+    answers: impl IntoIterator<Item = (String, AnswerValue)>,
+    notes: impl IntoIterator<Item = (String, String)>,
+    response: Option<String>,
+) -> Answer {
+    Answer {
+        answers: answers
+            .into_iter()
+            .map(|(question, value)| (question, value.joined()))
+            .filter(|(_, value)| !value.is_empty())
+            .collect(),
+        notes: notes
+            .into_iter()
+            .map(|(question, note)| (question, note.trim().to_string()))
+            .filter(|(_, note)| !note.is_empty())
+            .collect(),
+        response: response
+            .map(|response| response.trim().to_string())
+            .filter(|response| !response.is_empty()),
+    }
+}
+
+/// Map a provider's [`AnswerOutcome`] for a live pending question to a settled [`SessionQuestion`] or HTTP error.
+///
+/// Returns `Ok(None)` when the resident is gone (`Unknown` / `NoResident`), after closing the row as `Expired`,
+/// so human callers can fall back to sending a new message while agent callers return `409`.
+pub(crate) fn map_live_question_outcome(
+    outcome: AnswerOutcome,
+    store: &questions::Questions,
+    request_id: &str,
+) -> Result<Option<SessionQuestion>, ApiError> {
+    match outcome {
+        AnswerOutcome::Delivered(question) => Ok(Some(question)),
+        AnswerOutcome::Resolved(question) => Err(already_settled(question)),
+        AnswerOutcome::Invalid(why) => Err(ApiError::bad_request(why)),
+        AnswerOutcome::NotReady => Err(ApiError::conflict(
+            "the session is still reconnecting after a server restart; try again in a moment",
+        )),
+        AnswerOutcome::Unreachable => Err(ApiError::conflict(
+            "the answer could not be written to the CLI; the question is still open",
+        )),
+        AnswerOutcome::Unknown | AnswerOutcome::NoResident => {
+            store.close(request_id, QuestionState::Expired, questions::now_ms());
+            Ok(None)
+        }
+    }
 }
 
 #[derive(Serialize)]
@@ -168,27 +226,7 @@ pub async fn answer_question(
     ApiPath(QuestionPath { source, id, request_id }): ApiPath<QuestionPath>,
     ApiJson(body): ApiJson<AnswerQuestion>,
 ) -> Result<Json<QuestionAnswerResult>, ApiError> {
-    let answer = Answer {
-        answers: body
-            .answers
-            .iter()
-            .map(|(question, value)| (question.clone(), value.joined()))
-            .filter(|(_, value)| !value.is_empty())
-            .collect(),
-        notes: body
-            .notes
-            .0
-            .unwrap_or_default()
-            .into_iter()
-            .map(|(question, note)| (question, note.trim().to_string()))
-            .filter(|(_, note)| !note.is_empty())
-            .collect::<BTreeMap<_, _>>(),
-        response: body
-            .response
-            .0
-            .map(|response| response.trim().to_string())
-            .filter(|response| !response.is_empty()),
-    };
+    let answer = build_answer(body.answers, body.notes.0.unwrap_or_default(), body.response.0);
     settle_question(
         &state.drive,
         source,
@@ -285,30 +323,21 @@ pub(super) async fn settle_question(
         questions::check_answer(&stored.questions, answer).map_err(ApiError::bad_request)?;
     }
     let settled = match stored.state {
-        QuestionState::Pending => match drive.providers.answer_question(source, id, request_id, reply.clone(), by.clone()).await {
-            AnswerOutcome::Delivered(question) => Ok(QuestionAnswerResult {
+        QuestionState::Pending => match map_live_question_outcome(
+            drive.providers.answer_question(source, id, request_id, reply.clone(), by.clone()).await,
+            &store,
+            request_id,
+        ) {
+            Ok(Some(question)) => Ok(QuestionAnswerResult {
                 question,
                 delivered: QuestionDelivery::Turn,
             }),
-            AnswerOutcome::Resolved(question) => Err(already_settled(question)),
-            AnswerOutcome::Invalid(why) => Err(ApiError::bad_request(why)),
-            AnswerOutcome::NotReady => Err(ApiError::conflict(
-                "the session is still reconnecting after a server restart; try again in a moment",
-            )),
-            AnswerOutcome::Unreachable => Err(ApiError::conflict(
-                "the answer could not be written to the CLI; the question is still open",
-            )),
-            // On record as pending, and no process is holding it: whatever
-            // asked it is gone, or closed it a moment ago. Read again, so a
-            // close that just landed is reported rather than overridden.
-            AnswerOutcome::Unknown | AnswerOutcome::NoResident => {
-                store.close(request_id, QuestionState::Expired, questions::now_ms());
-                match store.get(request_id) {
-                    Some(current) if current.state == QuestionState::Expired => settle_expired(drive, &summary, &current, reply, by).await,
-                    Some(current) => Err(already_settled(current.wire())),
-                    None => Err(ApiError::not_found("no such question")),
-                }
-            }
+            Ok(None) => match store.get(request_id) {
+                Some(current) if current.state == QuestionState::Expired => settle_expired(drive, &summary, &current, reply, by).await,
+                Some(current) => Err(already_settled(current.wire())),
+                None => Err(ApiError::not_found("no such question")),
+            },
+            Err(error) => Err(error),
         },
         QuestionState::Expired => settle_expired(drive, &summary, &stored, reply, by).await,
         _ => Err(already_settled(stored.wire())),

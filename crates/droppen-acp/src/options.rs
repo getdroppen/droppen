@@ -226,3 +226,58 @@ pub fn build_model_list(
         default_permission: Optional(default_permission),
     }
 }
+
+/// The session's current permission mode as reported by `options` or legacy `modes`.
+pub fn current_mode(options: &[ConfigOption], modes: Option<&SessionModes>) -> Option<String> {
+    option_for(options, category::MODE)
+        .and_then(|option| option.current_value.clone())
+        .or_else(|| modes.map(|modes| modes.current_mode_id.clone()))
+        .filter(|mode| !mode.is_empty())
+}
+
+/// Keep legacy `modes.current_mode_id` aligned with `options`'s `category::MODE` select.
+pub fn sync_modes_from_options(options: &[ConfigOption], modes: &mut Option<SessionModes>) {
+    if let Some(current) = option_for(options, category::MODE).and_then(|option| option.current_value.as_deref()) {
+        if let Some(modes) = modes.as_mut() {
+            modes.current_mode_id = current.to_string();
+        }
+    }
+}
+
+/// Apply a `current_mode_update` notification to both legacy `modes` and `options`.
+pub fn apply_current_mode_change(options: &mut [ConfigOption], modes: &mut Option<SessionModes>, mode_id: &str) {
+    if let Some(modes) = modes.as_mut() {
+        modes.current_mode_id = mode_id.to_string();
+    }
+    if let Some(option) = options
+        .iter_mut()
+        .find(|option| option.kind == "select" && option.is(category::MODE))
+    {
+        option.current_value = Some(mode_id.to_string());
+    }
+}
+
+/// Apply a `ConfigOptionUpdate` or `CurrentModeUpdate` session notification to `(options, modes)`.
+pub fn apply_config_session_update(
+    options: &mut Vec<ConfigOption>,
+    modes: &mut Option<SessionModes>,
+    update: &crate::protocol::SessionUpdate,
+) {
+    match update {
+        crate::protocol::SessionUpdate::ConfigOptionUpdate(cfg) => {
+            let parsed: Vec<ConfigOption> = cfg
+                .config_options
+                .iter()
+                .filter_map(|v| serde_json::from_value(v.clone()).ok())
+                .collect();
+            if !parsed.is_empty() {
+                *options = parsed;
+                sync_modes_from_options(options, modes);
+            }
+        }
+        crate::protocol::SessionUpdate::CurrentModeUpdate(mode) => {
+            apply_current_mode_change(options, modes, &mode.current_mode_id);
+        }
+        _ => {}
+    }
+}

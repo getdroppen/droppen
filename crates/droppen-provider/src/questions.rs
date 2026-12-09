@@ -53,7 +53,6 @@
 use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 
-use rusqlite::OptionalExtension;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
@@ -62,12 +61,12 @@ use droppen_http::openapi_ext::Nullable;
 use droppen_sessions::delivery::{QuestionState, SessionQuestion};
 use droppen_sessions::util::QuestionEntry;
 
+use crate::prompt_store::{PromptStore, PromptTable};
+
 /// How long a question is remembered once it is no longer waiting.
-pub const KEEP_FOR_MS: i64 = 7 * 24 * 60 * 60 * 1000;
+pub use crate::prompt_store::KEEP_FOR_MS;
 /// The most questions a session's state carries.
-pub const RECENT_CAP: usize = 20;
-/// How often the prune runs, at most.
-const PRUNE_EVERY_MS: i64 = 10 * 60 * 1000;
+pub use crate::prompt_store::RECENT_CAP;
 
 /// What a dismissed question tells the agent.
 pub const DISMISSED: &str = "The user chose not to answer this question. Use your own judgement and carry on.";
@@ -150,12 +149,18 @@ fn entries(questions: &Value) -> Vec<QuestionEntry> {
 /// The question store, over the instance database.
 #[derive(Debug)]
 pub struct Questions {
-    db: Arc<Db>,
-    /// When the last prune ran.
-    prune_gate: droppen_instance::db::PruneGate,
+    store: PromptStore<Stored>,
 }
 
-const COLUMNS: &str = "request_id, session_id, tool_use_id, questions, state, answer, delivery, answered_by, answered_ms, created_ms";
+const TABLE: PromptTable<Stored> = PromptTable {
+    table: "session_questions",
+    columns: "request_id, session_id, tool_use_id, questions, state, answer, delivery, answered_by, answered_ms, created_ms",
+    decision_col: "answer",
+    kind_singular: "question",
+    kind_plural: "questions",
+    prune_label: "the question prune",
+    row: stored_row,
+};
 
 fn stored_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Stored> {
     let json = |text: Option<String>| text.and_then(|text| serde_json::from_str::<Value>(&text).ok());
@@ -177,8 +182,7 @@ impl Questions {
     /// The store over an open instance database.
     pub fn new(db: Arc<Db>) -> Self {
         Self {
-            db,
-            prune_gate: droppen_instance::db::PruneGate::new(PRUNE_EVERY_MS),
+            store: PromptStore::new(db, TABLE),
         }
     }
 
@@ -186,8 +190,8 @@ impl Questions {
     /// the one time it is worth telling a phone about — and `false` for one
     /// already on file, which is what a replay after a restart finds.
     pub fn open(&self, request_id: &str, session: &str, tool_use_id: Option<&str>, questions: &Value, now: i64) -> bool {
-        self.prune_now_and_then(now);
-        let inserted = self.db.write(|tx| {
+        self.store.prune_now_and_then(now);
+        let inserted = self.store.db().write(|tx| {
             tx.execute(
                 "INSERT OR IGNORE INTO session_questions
                      (request_id, session_id, tool_use_id, questions, state, created_ms, updated_ms)
@@ -198,7 +202,7 @@ impl Questions {
         match inserted {
             Ok(changed) => changed > 0,
             Err(error) => {
-                tracing::warn!(path = %self.db.path().display(), request_id, %error, "cannot record a question");
+                tracing::warn!(path = %self.store.db().path().display(), request_id, %error, "cannot record a question");
                 false
             }
         }
@@ -206,27 +210,11 @@ impl Questions {
 
     /// One question, by the CLI's id for it.
     pub fn get(&self, request_id: &str) -> Option<Stored> {
-        self.db
-            .read(|conn| {
-                conn.query_row(
-                    &format!("SELECT {COLUMNS} FROM session_questions WHERE request_id = ?1"),
-                    [request_id],
-                    stored_row,
-                )
-                .optional()
-            })
-            .ok()
-            .flatten()
+        self.store.get(request_id)
     }
 
     /// Move a question out of one of `from` into `to`, and only if nobody has
     /// moved it first.
-    ///
-    /// The whole of "a second device is told it was already answered": one
-    /// `UPDATE … WHERE state IN (…)` on the one connection, so of two answers
-    /// racing for one question exactly one changes a row. `Ok` carries the row
-    /// as it now stands; `Err` carries it as somebody else left it — boxed, it
-    /// is the rare arm — or `None` when there is no such question at all.
     #[allow(clippy::too_many_arguments)]
     pub fn resolve(
         &self,
@@ -238,36 +226,11 @@ impl Questions {
         by: Option<&str>,
         now: i64,
     ) -> Result<Stored, Option<Box<Stored>>> {
-        // The states are this module's own words, never a caller's, so they are
-        // spelled into the statement rather than bound: SQLite has no way to
-        // bind a list.
-        let from = from.iter().map(|state| format!("'{}'", state.as_str())).collect::<Vec<_>>().join(", ");
-        // A person's decision is stamped with who and when; a question that
-        // merely ran out (cancelled, expired) keeps whatever it had.
+        let from_states: Vec<&str> = from.iter().map(|state| state.as_str()).collect();
         let decided = matches!(to, QuestionState::Answered | QuestionState::Dismissed);
-        let sql = format!(
-            "UPDATE session_questions
-                SET state = ?2,
-                    answer = COALESCE(?3, answer),
-                    delivery = COALESCE(?4, delivery),
-                    answered_by = CASE WHEN ?6 THEN ?5 ELSE answered_by END,
-                    answered_ms = CASE WHEN ?6 THEN ?7 ELSE answered_ms END,
-                    updated_ms = ?7
-              WHERE request_id = ?1 AND state IN ({from})"
-        );
         let answer = answer.and_then(|answer| serde_json::to_string(answer).ok());
-        let delivery = delivery.map(Value::to_string);
-        let changed = self
-            .db
-            .write(|tx| tx.execute(&sql, rusqlite::params![request_id, to.as_str(), answer, delivery, by, decided, now]));
-        match changed {
-            Ok(1) => self.get(request_id).ok_or(None),
-            Ok(_) => Err(self.get(request_id).map(Box::new)),
-            Err(error) => {
-                tracing::warn!(path = %self.db.path().display(), request_id, %error, "cannot record what became of a question");
-                Err(self.get(request_id).map(Box::new))
-            }
-        }
+        self.store
+            .resolve(request_id, &from_states, to.as_str(), answer.as_deref(), delivery, by, decided, now)
     }
 
     /// Close a question nobody answered: the turn was stopped, claude withdrew
@@ -276,106 +239,36 @@ impl Questions {
         self.resolve(request_id, &[QuestionState::Pending], to, None, None, None, now).is_ok()
     }
 
-    /// Take a question back from `from` to `to`, forgetting any answer: an
-    /// answer that could not be delivered, or an expired question a re-attached
-    /// process turns out to be waiting on after all. `true` when it moved.
+    /// Take a question back from `from` to `to`, forgetting any answer.
     pub fn rewind(&self, request_id: &str, from: QuestionState, to: QuestionState, now: i64) -> bool {
-        let rewound = self.db.write(|tx| {
-            tx.execute(
-                "UPDATE session_questions
-                    SET state = ?3, answer = NULL, delivery = NULL, answered_by = NULL, answered_ms = NULL, updated_ms = ?4
-                  WHERE request_id = ?1 AND state = ?2",
-                rusqlite::params![request_id, from.as_str(), to.as_str(), now],
-            )
-        });
-        matches!(rewound, Ok(1))
+        self.store.rewind(request_id, from.as_str(), to.as_str(), now)
     }
 
     /// The questions still pending for one session, oldest first.
     pub fn pending_for(&self, session: &str) -> Vec<Stored> {
-        self.db
-            .read(|conn| {
-                let mut stmt = conn.prepare_cached(&format!(
-                    "SELECT {COLUMNS} FROM session_questions
-                      WHERE session_id = ?1 AND state = 'pending' ORDER BY created_ms, request_id"
-                ))?;
-                let rows = stmt.query_map([session], stored_row)?;
-                rows.collect::<rusqlite::Result<Vec<_>>>()
-            })
-            .unwrap_or_default()
+        self.store.pending_for(session)
     }
 
     /// All currently pending questions across all sessions, oldest first.
     pub fn all_pending(&self) -> Vec<Stored> {
-        self.db
-            .read(|conn| {
-                let mut stmt = conn.prepare_cached(&format!(
-                    "SELECT {COLUMNS} FROM session_questions
-                      WHERE state = 'pending' ORDER BY created_ms ASC, request_id ASC"
-                ))?;
-                let rows = stmt.query_map([], stored_row)?;
-                rows.collect::<rusqlite::Result<Vec<_>>>()
-            })
-            .unwrap_or_default()
+        self.store.all_pending()
     }
 
     /// Expire every pending question whose session has no process behind it in
-    /// `held`. Run once a boot has re-attached to what survived it: a question
-    /// whose process did not survive can no longer be answered in its turn.
+    /// `held`.
     pub fn expire_unheld(&self, held: &HashSet<String>, now: i64) -> usize {
-        let pending: Vec<(String, String)> = self
-            .db
-            .read(|conn| {
-                let mut stmt = conn.prepare("SELECT request_id, session_id FROM session_questions WHERE state = 'pending'")?;
-                let rows = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
-                rows.collect::<rusqlite::Result<Vec<_>>>()
-            })
-            .unwrap_or_default();
-        pending
-            .into_iter()
-            .filter(|(_, session)| !held.contains(session))
-            .filter(|(request_id, _)| self.close(request_id, QuestionState::Expired, now))
-            .count()
+        self.store.close_unheld(held, QuestionState::Expired.as_str(), now)
     }
 
     /// The questions a session's state carries: the newest [`RECENT_CAP`] of
     /// the last [`KEEP_FOR_MS`], oldest first.
     pub fn for_session(&self, session: &str, now: i64) -> Vec<SessionQuestion> {
-        let read = self.db.read(|conn| {
-            let mut stmt = conn.prepare_cached(&format!(
-                "SELECT {COLUMNS} FROM session_questions
-                  WHERE session_id = ?1 AND (state = 'pending' OR created_ms >= ?2)
-                  ORDER BY created_ms DESC, request_id DESC
-                  LIMIT ?3"
-            ))?;
-            let rows = stmt.query_map(rusqlite::params![session, now - KEEP_FOR_MS, RECENT_CAP as i64], stored_row)?;
-            rows.collect::<rusqlite::Result<Vec<_>>>()
-        });
-        match read {
-            Ok(rows) => rows.iter().rev().map(Stored::wire).collect(),
-            Err(error) => {
-                tracing::warn!(path = %self.db.path().display(), %error, "cannot read a session's questions");
-                Vec::new()
-            }
-        }
+        self.store.recent_for_session(session, now).iter().map(Stored::wire).collect()
     }
 
-    /// Forget every settled question older than [`KEEP_FOR_MS`]. A pending one
-    /// is kept however old it is: something is still waiting on it.
+    /// Forget every settled question older than [`KEEP_FOR_MS`].
     pub fn prune(&self, now: i64) {
-        self.db.commit("the question prune", |tx| {
-            tx.execute(
-                "DELETE FROM session_questions WHERE created_ms < ?1 AND state != 'pending'",
-                [now - KEEP_FOR_MS],
-            )?;
-            Ok(())
-        });
-    }
-
-    fn prune_now_and_then(&self, now: i64) {
-        if self.prune_gate.due(now) {
-            self.prune(now);
-        }
+        self.store.prune(now);
     }
 }
 

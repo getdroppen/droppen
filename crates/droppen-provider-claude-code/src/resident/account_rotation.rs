@@ -1,7 +1,8 @@
 //! Rate-limit tracking, account rotation, hold management, and ahead-of-limit switching.
 
 use droppen_provider::rotation::{
-    evaluate_hold, plan_after_limit, plan_ahead_switch, Choice, Hold, HoldCheck, LimitHit,
+    build_hold_decision, build_switch_decision, evaluate_hold, plan_after_limit, plan_ahead_switch, Choice, Hold,
+    HoldCheck, LimitHit,
 };
 
 use super::*;
@@ -464,20 +465,15 @@ impl Driver {
             until: hit.until.clone(),
         };
         let text = rotation::continuation_prompt(&note.from, &note.to, &note.reason, note.until.as_deref(), &interrupted);
-        let decision = rotation::Decision {
-            session_id: self.id.clone(),
-            at_ms: rest::now_ms(),
-            from: from.clone(),
-            to: to.clone(),
-            class: hit.class,
-            scope: hit.scope.clone(),
-            until_ms: hit.until_ms,
-            interrupted_tasks: u32::try_from(interrupted.len()).unwrap_or(u32::MAX),
-            outcome: RotationOutcome::Switched,
-            trigger: RotationTrigger::Limit,
-            used_percent: None,
-        };
-        let notice = rotation::notice(RotationOutcome::Switched, &from.label, &to.label, &hit.reason, hit.until.as_deref());
+        let (decision, notice) = build_switch_decision(
+            &self.id,
+            from,
+            to,
+            hit,
+            u32::try_from(interrupted.len()).unwrap_or(u32::MAX),
+            RotationTrigger::Limit,
+            None,
+        );
         note.record = self.runs.record_rotation(&decision, &notice);
         let continuation = Pending {
             id: new_uuid(),
@@ -523,30 +519,9 @@ impl Driver {
 
     /// Nowhere to move the session: say so, and hold the queue.
     async fn hold_after_limit(&mut self, from: AccountRef, hit: &LimitHit, switches: u8, outcome: RotationOutcome) {
-        let notice = rotation::notice(outcome, &from.label, &from.label, &hit.reason, hit.until.as_deref());
-        let decision = rotation::Decision {
-            session_id: self.id.clone(),
-            at_ms: rest::now_ms(),
-            from: from.clone(),
-            to: from.clone(),
-            class: hit.class,
-            scope: hit.scope.clone(),
-            until_ms: hit.until_ms,
-            interrupted_tasks: 0,
-            outcome,
-            trigger: RotationTrigger::Limit,
-            used_percent: None,
-        };
+        let (decision, notice) = build_hold_decision(&self.id, &from, hit, outcome);
         self.runs.record_rotation(&decision, &notice);
-        self.set_hold(Some(Hold {
-            account: from.id,
-            label: from.label,
-            class: hit.class,
-            scope: hit.scope.clone(),
-            until_ms: hit.until_ms,
-            switches,
-            continue_failed: true,
-        }));
+        self.set_hold(Some(Hold::from_limit(&from, hit, switches)));
         // Steered messages are in the old process' stdin and run whatever this
         // driver decides (the known limitation above); the pump opens their turns and then stops
         // at the hold.
@@ -746,21 +721,8 @@ impl Driver {
             .bind_session_account(&self.id, Some(&to.id), AccountProvider::Claude)
             .await?;
         self.retarget_queue(&from.id, &recipe);
-        let until = rotation::until_text_local(near.resets_at_ms);
-        let decision = rotation::Decision {
-            session_id: self.id.clone(),
-            at_ms: rest::now_ms(),
-            from: from.clone(),
-            to: to.clone(),
-            class: near.class,
-            scope: near.scope.clone(),
-            until_ms: near.resets_at_ms,
-            interrupted_tasks: 0,
-            outcome: RotationOutcome::Switched,
-            trigger: RotationTrigger::Ahead,
-            used_percent: Some(near.used_percent),
-        };
-        let notice = rotation::ahead_notice(&from.label, &to.label, near, until.as_deref());
+        let hit = LimitHit::new(near.class, &near.scope, near.resets_at_ms);
+        let (decision, notice) = build_switch_decision(&self.id, from, to, &hit, 0, RotationTrigger::Ahead, Some(near));
         self.runs.record_rotation(&decision, &notice);
         self.ahead_noted = None;
         self.publish();

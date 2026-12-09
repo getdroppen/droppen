@@ -13,8 +13,6 @@
 
 use crate::support;
 
-use std::path::Path;
-
 use serde_json::{json, Value};
 use support::{common, Probe};
 
@@ -342,23 +340,7 @@ async fn nothing_that_changes_an_external_session_is_allowed() {
 
 // ----------------------------------------------------------- codex ownership
 
-/// One rollout file, in the `sessions/YYYY/MM/DD` tree Codex writes.
-fn seed_rollout(home: &Path, id: &str, cwd: &Path) {
-    let dir = home.join(".codex/sessions/2026/05/09");
-    std::fs::create_dir_all(&dir).expect("rollout dir");
-    let body = [
-        json!({"type": "session_meta", "timestamp": "2026-05-09T16:39:49.000Z", "payload": {"id": id, "cwd": cwd.to_string_lossy()}}),
-        json!({
-            "type": "response_item",
-            "timestamp": "2026-05-09T16:39:52.000Z",
-            "payload": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "hello"}]},
-        }),
-    ]
-    .iter()
-    .map(|line| format!("{line}\n"))
-    .collect::<String>();
-    std::fs::write(dir.join(format!("rollout-2026-05-09T16-39-49-{id}.jsonl")), body).expect("seed rollout");
-}
+use crate::common::seed_codex_rollout as seed_rollout;
 
 /// Codex ownership is a record rather than a path, so it has to be written by
 /// the thing that creates the thread — and read back by the list.

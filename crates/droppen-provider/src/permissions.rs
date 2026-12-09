@@ -8,21 +8,19 @@
 use std::collections::HashSet;
 use std::sync::Arc;
 
-use rusqlite::OptionalExtension;
 use serde_json::Value;
 
 use droppen_http::openapi_ext::Nullable;
 use droppen_instance::db::Db;
 use droppen_sessions::delivery::{PermissionOption, PermissionOptionKind, PermissionState, SessionPermission};
 
+use crate::prompt_store::{PromptStore, PromptTable};
 use crate::questions::PermissionRequest;
 
 /// How long a settled permission row is kept.
-pub const KEEP_FOR_MS: i64 = 7 * 24 * 60 * 60 * 1000;
+pub use crate::prompt_store::KEEP_FOR_MS;
 /// Most permission rows carried in one session's state.
-pub const RECENT_CAP: usize = 20;
-/// How often the prune runs, at most.
-const PRUNE_EVERY_MS: i64 = 10 * 60 * 1000;
+pub use crate::prompt_store::RECENT_CAP;
 /// Maximum preview length stored for a permission prompt's tool input.
 const MAX_INPUT_PREVIEW: usize = 4096;
 /// Maximum length stored for a permission prompt's title or reason.
@@ -113,11 +111,18 @@ impl Stored {
 /// The permission store, over the instance database.
 #[derive(Debug)]
 pub struct Permissions {
-    db: Arc<Db>,
-    prune_gate: droppen_instance::db::PruneGate,
+    store: PromptStore<Stored>,
 }
 
-const COLUMNS: &str = "request_id, session_id, tool_call_id, title, tool_name, reason, input, options, state, selected_option_id, delivery, answered_by, answered_ms, created_ms";
+const TABLE: PromptTable<Stored> = PromptTable {
+    table: "session_permissions",
+    columns: "request_id, session_id, tool_call_id, title, tool_name, reason, input, options, state, selected_option_id, delivery, answered_by, answered_ms, created_ms",
+    decision_col: "selected_option_id",
+    kind_singular: "permission",
+    kind_plural: "permissions",
+    prune_label: "the permission prune",
+    row: stored_row,
+};
 
 fn stored_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Stored> {
     let options_raw: String = row.get(7)?;
@@ -144,16 +149,15 @@ impl Permissions {
     /// The store over an open instance database.
     pub fn new(db: Arc<Db>) -> Self {
         Self {
-            db,
-            prune_gate: droppen_instance::db::PruneGate::new(PRUNE_EVERY_MS),
+            store: PromptStore::new(db, TABLE),
         }
     }
 
     /// Write down a pending permission prompt. `true` when it is new.
     pub fn open(&self, spec: &PermissionSpec, now: i64) -> bool {
-        self.prune_now_and_then(now);
+        self.store.prune_now_and_then(now);
         let options = serde_json::to_string(&spec.options).unwrap_or_else(|_| "[]".to_string());
-        let inserted = self.db.write(|tx| {
+        let inserted = self.store.db().write(|tx| {
             tx.execute(
                 "INSERT OR IGNORE INTO session_permissions
                      (request_id, session_id, tool_call_id, title, tool_name, reason, input, options, state, created_ms, updated_ms)
@@ -174,7 +178,7 @@ impl Permissions {
         match inserted {
             Ok(changed) => changed > 0,
             Err(error) => {
-                tracing::warn!(path = %self.db.path().display(), request_id = %spec.request_id, %error, "cannot record a permission prompt");
+                tracing::warn!(path = %self.store.db().path().display(), request_id = %spec.request_id, %error, "cannot record a permission prompt");
                 false
             }
         }
@@ -182,17 +186,7 @@ impl Permissions {
 
     /// One permission prompt, by request id.
     pub fn get(&self, request_id: &str) -> Option<Stored> {
-        self.db
-            .read(|conn| {
-                conn.query_row(
-                    &format!("SELECT {COLUMNS} FROM session_permissions WHERE request_id = ?1"),
-                    [request_id],
-                    stored_row,
-                )
-                .optional()
-            })
-            .ok()
-            .flatten()
+        self.store.get(request_id)
     }
 
     /// Compare-and-set a permission prompt out of `pending` into `to`.
@@ -207,28 +201,8 @@ impl Permissions {
         now: i64,
     ) -> Result<Stored, Option<Box<Stored>>> {
         let decided = to == PermissionState::Resolved || by.is_some();
-        let delivery = delivery.map(Value::to_string);
-        let changed = self.db.write(|tx| {
-            tx.execute(
-                "UPDATE session_permissions
-                    SET state = ?2,
-                        selected_option_id = COALESCE(?3, selected_option_id),
-                        delivery = COALESCE(?4, delivery),
-                        answered_by = CASE WHEN ?6 THEN ?5 ELSE answered_by END,
-                        answered_ms = CASE WHEN ?6 THEN ?7 ELSE answered_ms END,
-                        updated_ms = ?7
-                  WHERE request_id = ?1 AND state = 'pending'",
-                rusqlite::params![request_id, to.as_str(), selected_option_id, delivery, by, decided, now],
-            )
-        });
-        match changed {
-            Ok(1) => self.get(request_id).ok_or(None),
-            Ok(_) => Err(self.get(request_id).map(Box::new)),
-            Err(error) => {
-                tracing::warn!(path = %self.db.path().display(), request_id, %error, "cannot record a permission decision");
-                Err(self.get(request_id).map(Box::new))
-            }
-        }
+        self.store
+            .resolve(request_id, &["pending"], to.as_str(), selected_option_id, delivery, by, decided, now)
     }
 
     /// Close a pending permission prompt without a user choice (turn stopped,
@@ -240,99 +214,33 @@ impl Permissions {
     /// Move a row back from `from` to `pending`, forgetting its decision (for a
     /// write failure to the CLI).
     pub fn rewind(&self, request_id: &str, from: PermissionState, now: i64) -> bool {
-        let rewound = self.db.write(|tx| {
-            tx.execute(
-                "UPDATE session_permissions
-                    SET state = 'pending', selected_option_id = NULL, delivery = NULL, answered_by = NULL, answered_ms = NULL, updated_ms = ?3
-                  WHERE request_id = ?1 AND state = ?2",
-                rusqlite::params![request_id, from.as_str(), now],
-            )
-        });
-        matches!(rewound, Ok(1))
+        self.store.rewind(request_id, from.as_str(), "pending", now)
     }
 
     /// Pending permission prompts for one session, oldest first.
     pub fn pending_for(&self, session: &str) -> Vec<Stored> {
-        self.db
-            .read(|conn| {
-                let mut stmt = conn.prepare_cached(&format!(
-                    "SELECT {COLUMNS} FROM session_permissions
-                      WHERE session_id = ?1 AND state = 'pending' ORDER BY created_ms, request_id"
-                ))?;
-                let rows = stmt.query_map([session], stored_row)?;
-                rows.collect::<rusqlite::Result<Vec<_>>>()
-            })
-            .unwrap_or_default()
+        self.store.pending_for(session)
     }
 
     /// All currently pending permission prompts across all sessions, oldest first.
     pub fn all_pending(&self) -> Vec<Stored> {
-        self.db
-            .read(|conn| {
-                let mut stmt = conn.prepare_cached(&format!(
-                    "SELECT {COLUMNS} FROM session_permissions
-                      WHERE state = 'pending' ORDER BY created_ms ASC, request_id ASC"
-                ))?;
-                let rows = stmt.query_map([], stored_row)?;
-                rows.collect::<rusqlite::Result<Vec<_>>>()
-            })
-            .unwrap_or_default()
+        self.store.all_pending()
     }
 
     /// Cancel every pending permission prompt whose session has no surviving
     /// process in `held`.
     pub fn cancel_unheld(&self, held: &HashSet<String>, now: i64) -> usize {
-        let pending: Vec<(String, String)> = self
-            .db
-            .read(|conn| {
-                let mut stmt = conn.prepare("SELECT request_id, session_id FROM session_permissions WHERE state = 'pending'")?;
-                let rows = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
-                rows.collect::<rusqlite::Result<Vec<_>>>()
-            })
-            .unwrap_or_default();
-        pending
-            .into_iter()
-            .filter(|(_, session)| !held.contains(session))
-            .filter(|(request_id, _)| self.close(request_id, PermissionState::Cancelled, now))
-            .count()
+        self.store.close_unheld(held, PermissionState::Cancelled.as_str(), now)
     }
 
     /// Recent permission prompts for one session, oldest first.
     pub fn for_session(&self, session: &str, now: i64) -> Vec<SessionPermission> {
-        let read = self.db.read(|conn| {
-            let mut stmt = conn.prepare_cached(&format!(
-                "SELECT {COLUMNS} FROM session_permissions
-                  WHERE session_id = ?1 AND (state = 'pending' OR created_ms >= ?2)
-                  ORDER BY created_ms DESC, request_id DESC
-                  LIMIT ?3"
-            ))?;
-            let rows = stmt.query_map(rusqlite::params![session, now - KEEP_FOR_MS, RECENT_CAP as i64], stored_row)?;
-            rows.collect::<rusqlite::Result<Vec<_>>>()
-        });
-        match read {
-            Ok(rows) => rows.iter().rev().map(Stored::wire).collect(),
-            Err(error) => {
-                tracing::warn!(path = %self.db.path().display(), %error, "cannot read a session's permissions");
-                Vec::new()
-            }
-        }
+        self.store.recent_for_session(session, now).iter().map(Stored::wire).collect()
     }
 
     /// Forget settled permission rows older than [`KEEP_FOR_MS`].
     pub fn prune(&self, now: i64) {
-        self.db.commit("the permission prune", |tx| {
-            tx.execute(
-                "DELETE FROM session_permissions WHERE created_ms < ?1 AND state != 'pending'",
-                [now - KEEP_FOR_MS],
-            )?;
-            Ok(())
-        });
-    }
-
-    fn prune_now_and_then(&self, now: i64) {
-        if self.prune_gate.due(now) {
-            self.prune(now);
-        }
+        self.store.prune(now);
     }
 }
 

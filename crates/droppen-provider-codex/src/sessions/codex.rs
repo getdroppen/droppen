@@ -666,34 +666,32 @@ struct SpawnedThread {
     updated_ms: i64,
 }
 
+const SPAWNED_THREADS_SQL: &str = "SELECT t.id, e.parent_thread_id, t.agent_nickname, t.agent_role, t.title, t.rollout_path, t.updated_at, t.updated_at_ms \
+     FROM thread_spawn_edges e JOIN threads t ON t.id = e.child_thread_id WHERE t.archived = 0";
+
+fn spawned_thread_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<SpawnedThread> {
+    let nickname: Option<String> = row.get(2)?;
+    let title: Option<String> = row.get(4)?;
+    let updated_at: i64 = row.get::<_, Option<i64>>(6)?.unwrap_or(0);
+    Ok(SpawnedThread {
+        id: row.get::<_, Option<String>>(0)?.unwrap_or_default(),
+        parent_id: row.get(1)?,
+        name: nickname
+            .filter(|name| !name.trim().is_empty())
+            .or_else(|| title.map(|title| title_line(&title)))
+            .unwrap_or_else(|| "subagent".to_string()),
+        role: row.get(3)?,
+        rollout_path: row.get::<_, Option<String>>(5)?.unwrap_or_default(),
+        updated_ms: row.get::<_, Option<i64>>(7)?.unwrap_or(updated_at * 1000),
+    })
+}
+
 /// The parent of every delegated subagent thread, or nothing without the
 /// tables: an older Codex, or no Codex at all.
 fn spawned_threads_from_state_db(db: &Path) -> Option<Vec<SpawnedThread>> {
     let connection = open_state_db(db)?;
-    let mut statement = connection
-        .prepare(
-            "SELECT t.id, e.parent_thread_id, t.agent_nickname, t.agent_role, t.title, t.rollout_path, t.updated_at, t.updated_at_ms \
-             FROM thread_spawn_edges e JOIN threads t ON t.id = e.child_thread_id WHERE t.archived = 0",
-        )
-        .ok()?;
-    let rows = statement
-        .query_map([], |row| {
-            let nickname: Option<String> = row.get(2)?;
-            let title: Option<String> = row.get(4)?;
-            let updated_at: i64 = row.get::<_, Option<i64>>(6)?.unwrap_or(0);
-            Ok(SpawnedThread {
-                id: row.get::<_, Option<String>>(0)?.unwrap_or_default(),
-                parent_id: row.get(1)?,
-                name: nickname
-                    .filter(|name| !name.trim().is_empty())
-                    .or_else(|| title.map(|title| title_line(&title)))
-                    .unwrap_or_else(|| "subagent".to_string()),
-                role: row.get(3)?,
-                rollout_path: row.get::<_, Option<String>>(5)?.unwrap_or_default(),
-                updated_ms: row.get::<_, Option<i64>>(7)?.unwrap_or(updated_at * 1000),
-            })
-        })
-        .ok()?;
+    let mut statement = connection.prepare(SPAWNED_THREADS_SQL).ok()?;
+    let rows = statement.query_map([], spawned_thread_row).ok()?;
     Some(rows.filter_map(Result::ok).filter(|thread| !thread.id.is_empty()).collect())
 }
 
@@ -780,10 +778,7 @@ fn spawned_threads_strict_from_home(home: &CodexHome) -> Result<Vec<SpawnedThrea
         return Ok(Vec::new());
     };
     let connection = open_state_db_strict(&db)?;
-    let mut statement = match connection.prepare(
-        "SELECT t.id, e.parent_thread_id, t.agent_nickname, t.agent_role, t.title, t.rollout_path, t.updated_at, t.updated_at_ms \
-         FROM thread_spawn_edges e JOIN threads t ON t.id = e.child_thread_id WHERE t.archived = 0",
-    ) {
+    let mut statement = match connection.prepare(SPAWNED_THREADS_SQL) {
         Ok(stmt) => stmt,
         Err(error) => {
             let msg = error.to_string();
@@ -794,22 +789,7 @@ fn spawned_threads_strict_from_home(home: &CodexHome) -> Result<Vec<SpawnedThrea
         }
     };
     let rows = statement
-        .query_map([], |row| {
-            let nickname: Option<String> = row.get(2)?;
-            let title: Option<String> = row.get(4)?;
-            let updated_at: i64 = row.get::<_, Option<i64>>(6)?.unwrap_or(0);
-            Ok(SpawnedThread {
-                id: row.get::<_, Option<String>>(0)?.unwrap_or_default(),
-                parent_id: row.get(1)?,
-                name: nickname
-                    .filter(|name| !name.trim().is_empty())
-                    .or_else(|| title.map(|title| title_line(&title)))
-                    .unwrap_or_else(|| "subagent".to_string()),
-                role: row.get(3)?,
-                rollout_path: row.get::<_, Option<String>>(5)?.unwrap_or_default(),
-                updated_ms: row.get::<_, Option<i64>>(7)?.unwrap_or(updated_at * 1000),
-            })
-        })
+        .query_map([], spawned_thread_row)
         .map_err(|error| format!("codex subagent query failed on {}: {error}", db.display()))?;
     let mut out = Vec::new();
     for row in rows {

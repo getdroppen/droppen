@@ -645,24 +645,7 @@ async fn a_codex_block_with_only_the_fallback_key_gets_it_and_the_default_endpoi
     );
 }
 
-/// The rollout codex keeps of a thread, which is how the server finds the
-/// thread again and the directory it runs in; the fake App Server writes none.
-fn seed_rollout(home: &Path, id: &str, cwd: &Path) {
-    let dir = home.join(".codex/sessions/2026/05/09");
-    std::fs::create_dir_all(&dir).expect("rollout dir");
-    let body = [
-        json!({"type": "session_meta", "timestamp": "2026-05-09T16:39:49.000Z", "payload": {"id": id, "cwd": cwd.to_string_lossy()}}),
-        json!({
-            "type": "response_item",
-            "timestamp": "2026-05-09T16:39:52.000Z",
-            "payload": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "hello"}]},
-        }),
-    ]
-    .iter()
-    .map(|line| format!("{line}\n"))
-    .collect::<String>();
-    std::fs::write(dir.join(format!("rollout-2026-05-09T16-39-49-{id}.jsonl")), body).expect("seed rollout");
-}
+use crate::common::seed_codex_rollout as seed_rollout;
 
 /// A message naming an account on a thread whose App Server runs without one
 /// retires that process and resumes the thread under the account.

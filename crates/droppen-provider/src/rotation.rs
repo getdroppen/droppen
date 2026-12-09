@@ -7,7 +7,7 @@ use droppen_accounts::quota::UsageLogin;
 use droppen_accounts::rest;
 use droppen_accounts::rotation::{self, AheadGuards, AheadPlan, Decision, Near, Plan};
 use droppen_accounts::store::AccountProvider;
-use droppen_sessions::account::{AccountRef, LimitClass, RotationOutcome};
+use droppen_sessions::account::{AccountRef, LimitClass, RotationOutcome, RotationTrigger};
 use droppen_sessions::Source;
 
 use crate::RunHost;
@@ -34,6 +34,82 @@ pub struct Hold {
     pub switches: u8,
     /// Whether the failed message still needs a continuation prompt on lift.
     pub continue_failed: bool,
+}
+
+impl Hold {
+    /// Construct a new hold entry after a limit hit with no available switch target.
+    pub fn from_limit(from: &AccountRef, hit: &LimitHit, switches: u8) -> Self {
+        Self {
+            account: from.id.clone(),
+            label: from.label.clone(),
+            class: hit.class,
+            scope: hit.scope.clone(),
+            until_ms: hit.until_ms,
+            switches,
+            continue_failed: true,
+        }
+    }
+}
+
+/// Build a [`Decision`] and user-visible notice for an account switch (reactive or ahead-of-limit).
+#[allow(clippy::too_many_arguments)]
+pub fn build_switch_decision(
+    session_id: &str,
+    from: &AccountRef,
+    to: &AccountRef,
+    hit: &LimitHit,
+    interrupted_tasks: u32,
+    trigger: RotationTrigger,
+    ahead: Option<&Near>,
+) -> (Decision, String) {
+    let decision = Decision {
+        session_id: session_id.to_string(),
+        at_ms: rest::now_ms(),
+        from: from.clone(),
+        to: to.clone(),
+        class: hit.class,
+        scope: hit.scope.clone(),
+        until_ms: hit.until_ms,
+        interrupted_tasks,
+        outcome: RotationOutcome::Switched,
+        trigger,
+        used_percent: ahead.map(|near| near.used_percent),
+    };
+    let notice = match ahead {
+        Some(near) => rotation::ahead_notice(&from.label, &to.label, near, hit.until.as_deref()),
+        None => rotation::notice(
+            RotationOutcome::Switched,
+            &from.label,
+            &to.label,
+            &hit.reason,
+            hit.until.as_deref(),
+        ),
+    };
+    (decision, notice)
+}
+
+/// Build a [`Decision`] and user-visible notice for holding a queue after a limit hit.
+pub fn build_hold_decision(
+    session_id: &str,
+    from: &AccountRef,
+    hit: &LimitHit,
+    outcome: RotationOutcome,
+) -> (Decision, String) {
+    let decision = Decision {
+        session_id: session_id.to_string(),
+        at_ms: rest::now_ms(),
+        from: from.clone(),
+        to: from.clone(),
+        class: hit.class,
+        scope: hit.scope.clone(),
+        until_ms: hit.until_ms,
+        interrupted_tasks: 0,
+        outcome,
+        trigger: RotationTrigger::Limit,
+        used_percent: None,
+    };
+    let notice = rotation::notice(outcome, &from.label, &from.label, &hit.reason, hit.until.as_deref());
+    (decision, notice)
 }
 
 /// A limit that triggered a rotation, worded once for logs, alerts, and
