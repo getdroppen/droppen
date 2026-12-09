@@ -48,11 +48,27 @@ function SplitDivider({
         } catch {
           // synthetic or stale pointer: dragging still works via listeners
         }
+        let rafId: number | null = null;
+        let pendingRatio: number | null = null;
+        const flush = () => {
+          rafId = null;
+          if (pendingRatio !== null) {
+            const r = pendingRatio;
+            pendingRatio = null;
+            onResize(split.id, r);
+          }
+        };
         const onMove = (ev: PointerEvent) => {
           const pos = direction === "row" ? ev.clientX : ev.clientY;
-          if (total > 0) onResize(split.id, (pos - origin) / total);
+          if (total <= 0) return;
+          pendingRatio = (pos - origin) / total;
+          if (rafId === null) rafId = requestAnimationFrame(flush);
         };
         const onUp = () => {
+          if (rafId !== null) {
+            cancelAnimationFrame(rafId);
+            flush();
+          }
           target.removeEventListener("pointermove", onMove);
           target.removeEventListener("pointerup", onUp);
         };

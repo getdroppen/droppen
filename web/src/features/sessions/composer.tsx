@@ -4,7 +4,7 @@
  */
 import { useMutation } from "@tanstack/react-query";
 import { useAcpAgentLook } from "@/features/sessions/acp-agent-icons";
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { ApiError, errorText, EXTERNAL_SESSION } from "@/api/errors";
 import { useMachineStateIn, useShowingCopy } from "@/features/machines/copy-mode";
@@ -268,7 +268,7 @@ function ComposerDraftBox({
   );
 }
 
-export function Composer({
+export const Composer = memo(function Composer({
   source,
   id,
   detail,
@@ -936,4 +936,4 @@ export function Composer({
       </div>
     </div>
   );
-}
+});

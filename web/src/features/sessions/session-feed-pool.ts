@@ -533,11 +533,21 @@ export class SessionFeed {
       return;
     }
     const dataChanged = merged.data !== this.view.data;
+    const prevData = this.view.data;
+    const persistWorthy =
+      dataChanged &&
+      (prevData === null ||
+        merged.data === null ||
+        merged.data.items !== prevData.items ||
+        merged.data.endIndex !== prevData.endIndex ||
+        merged.data.sig !== prevData.sig ||
+        merged.data.summary.title !== prevData.summary.title ||
+        merged.data.summary.updatedAt !== prevData.summary.updatedAt);
     this.view = merged;
     // Only a window somebody is reading: a pooled feed in the background moves
     // too, and saving it would push out of the kept few a session that was
     // actually read. Its copy is the one it had when it was last shown.
-    if (dataChanged && this.viewers.size > 0) this.schedulePersist();
+    if (persistWorthy && this.viewers.size > 0) this.schedulePersist();
     for (const listener of [...this.listeners]) listener();
   }
 

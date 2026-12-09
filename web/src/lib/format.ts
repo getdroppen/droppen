@@ -97,28 +97,52 @@ export function durationBetween(from: string | null, to: string | null): number 
   return b - a;
 }
 
+const EXACT_TIME_FMT = new Intl.DateTimeFormat(undefined, {
+  year: "numeric",
+  month: "short",
+  day: "numeric",
+  hour: "2-digit",
+  minute: "2-digit",
+  second: "2-digit",
+});
+const AS_OF_TIME_FMT = new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit" });
+const SHORT_DATE_TIME_FMT = new Intl.DateTimeFormat(undefined, {
+  month: "short",
+  day: "numeric",
+  hour: "2-digit",
+  minute: "2-digit",
+});
+const MOMENT_FMT_CACHE = new Map<string, Intl.DateTimeFormat>();
+
+function momentFormatter(locale: string, shortToday: boolean): Intl.DateTimeFormat {
+  const key = `${locale}|${shortToday ? "t" : "d"}`;
+  let fmt = MOMENT_FMT_CACHE.get(key);
+  if (fmt) return fmt;
+  const opts: Intl.DateTimeFormatOptions = shortToday
+    ? { hour: "2-digit", minute: "2-digit", hourCycle: "h23" }
+    : { month: locale.startsWith("en") ? "short" : "long", day: "numeric", hour: "2-digit", minute: "2-digit", hourCycle: "h23" };
+  try {
+    fmt = new Intl.DateTimeFormat(locale, opts);
+  } catch {
+    fmt = new Intl.DateTimeFormat("en", opts);
+  }
+  MOMENT_FMT_CACHE.set(key, fmt);
+  return fmt;
+}
+
 /** Full local timestamp for a hover: the anchor a long tool run has none of. */
 export function formatExactTime(iso: string | null): string {
   if (!iso) return "";
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return "";
-  return d.toLocaleString(undefined, {
-    year: "numeric",
-    month: "short",
-    day: "numeric",
-    hour: "2-digit",
-    minute: "2-digit",
-    second: "2-digit",
-  });
+  return EXACT_TIME_FMT.format(d);
 }
 
 /** A time of day ("14:02") — with the date when it is not today: how current an offline copy is. */
 export function formatAsOf(ms: number, now = Date.now()): string {
   const d = new Date(ms);
   const sameDay = new Date(now).toDateString() === d.toDateString();
-  return sameDay
-    ? d.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" })
-    : d.toLocaleString(undefined, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
+  return sameDay ? AS_OF_TIME_FMT.format(d) : SHORT_DATE_TIME_FMT.format(d);
 }
 
 /**
@@ -130,27 +154,14 @@ export function formatMoment(ms: number, lang: string, short = false, now = Date
   const at = new Date(ms);
   const locale = lang && lang !== "auto" ? lang : "en";
   const today = new Date(now).toDateString() === at.toDateString();
-  const opts: Intl.DateTimeFormatOptions =
-    short && today
-      ? { hour: "2-digit", minute: "2-digit", hourCycle: "h23" }
-      : { month: locale.startsWith("en") ? "short" : "long", day: "numeric", hour: "2-digit", minute: "2-digit", hourCycle: "h23" };
-  try {
-    return new Intl.DateTimeFormat(locale, opts).format(at);
-  } catch {
-    return new Intl.DateTimeFormat("en", opts).format(at);
-  }
+  return momentFormatter(locale, short && today).format(at);
 }
 
 export function formatTime(iso: string | null): string {
   if (!iso) return "";
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return "";
-  return d.toLocaleString(undefined, {
-    month: "short",
-    day: "numeric",
-    hour: "2-digit",
-    minute: "2-digit",
-  });
+  return SHORT_DATE_TIME_FMT.format(d);
 }
 
 /** Compact token/count formatting: 942 · 1.2K · 34K · 8.4M · 1.3B. */

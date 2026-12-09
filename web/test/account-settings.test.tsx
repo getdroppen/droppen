@@ -429,7 +429,7 @@ test("/account is the shell's other page with no device in view; the bar and 「
   assert.match(frame, /data-testid="my-devices-account"/);
   assert.equal(frame.match(/<AccountAlerts [^>]*where="devices"/g)?.length, 1);
   const app = readFileSync(new URL("../src/features/cloud/cloud-app.tsx", import.meta.url), "utf8");
-  assert.match(app, /isAccountPath\(pathname\)\) return <AccountScreen /);
+  assert.match(app, /if \(isAccountPath\(pathname\)\) \{[\s\S]*?<AccountScreen /);
 });
 
 // ------------------------------------------------------------ joining with a passkey
