@@ -254,6 +254,9 @@ test("configured/env-locked Claude rows show a quiet badge, default rows stay cl
 
   // No inline compact editor exists in the list.
   assert.equal(all().filter((n) => n.hasAttribute("data-compact-window")).length, 0, "no inline editor in rows");
+  // Env accounts do not print their raw env variable names on the row.
+  assert.doesNotMatch(row(OWN)?.textContent ?? "", /ANTHROPIC_AUTH_TOKEN|ANTHROPIC_BASE_URL|CLAUDE_CODE_AUTO_COMPACT_WINDOW/);
+  assert.doesNotMatch(row(CODEX)?.textContent ?? "", /OPENAI_API_KEY/);
   // Default Claude account stays uncluttered (no row badge).
   assert.equal(compactTrigger(PLAIN), null, "default account has no inline compact badge");
   // Configured and env-locked accounts surface concise clickable badges.

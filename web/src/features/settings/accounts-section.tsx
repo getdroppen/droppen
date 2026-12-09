@@ -25,7 +25,6 @@ import { RestChip } from "@/features/accounts/rest-chip";
 import {
   accountsForProvider,
   accountsKey,
-  accountEnvKeys,
   accountKindLabel,
   accountProvider,
   accountRotationToggleShown,
@@ -230,7 +229,6 @@ export function AccountRow({
   const { t } = useTranslation();
   const queryClient = useQueryClient();
   const [confirming, setConfirming] = useState(false);
-  const envKeys = accountEnvKeys(account);
   const rests = activeRests(account);
   const hasCompact = compactWindowShown(account);
   const compactSaved = account.autoCompactWindow ?? null;
@@ -436,7 +434,7 @@ export function AccountRow({
           </div>
         </div>
 
-        {/* Main info column: editable label, default badge, email/env keys, usage & compact, rest chips. */}
+        {/* Main info column: editable label, default badge, email, quota bars, compact badge, rest chips. */}
         <div
           className={cn(
             "row-start-2 min-w-0 @min-[44rem]/account:col-span-1 @min-[44rem]/account:row-start-1",
@@ -454,11 +452,6 @@ export function AccountRow({
           {account.email && (
             <div className="mt-0.5 truncate font-mono text-2xs leading-4 text-muted" title={account.email}>
               {account.email}
-            </div>
-          )}
-          {envKeys.length > 0 && (
-            <div className="mt-0.5 truncate font-mono text-2xs leading-4 text-faint" title={envKeys.join(", ")}>
-              {envKeys.join(", ")}
             </div>
           )}
           {hasQuotaBars && (
