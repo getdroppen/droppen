@@ -10,7 +10,7 @@ use droppen_provider::common::{new_uuid, session_workdir, CHAT_SYSTEM_PROMPT};
 use crate::resident;
 use droppen_provider::{require_provider, AccountChoice, InjectError, Placement, SendOptions, SendTo, Sent, SpawnGate, StartAt, StdioMcpServer};
 use crate::sessions::claude;
-use droppen_sessions::context::{context_window, LARGE_CONTEXT_WINDOW};
+use droppen_sessions::context::{context_window, ModelIdExt, LARGE_CONTEXT_WINDOW};
 use droppen_sessions::Source;
 use droppen_base::process_env::{claude_env, claude_env_bare, clean_env_bare, Env};
 use droppen_instance::paths::{ClaudeRoot, Paths};
@@ -201,6 +201,9 @@ const AUTO_COMPACT_WINDOW_ENV: &str = droppen_accounts::store::CLAUDE_AUTO_COMPA
 /// The variable an account declares the gateway's real window with.
 const MAX_CONTEXT_TOKENS_ENV: &str = droppen_accounts::store::CLAUDE_MAX_CONTEXT_TOKENS_ENV;
 
+/// The variable an account uses to pin the default Claude model directly.
+const MODEL_ENV: &str = "ANTHROPIC_MODEL";
+
 /// The model variables an account maps the aliases to. The alias maps the CLI
 /// asked for never appear here — `--model opus` names whatever this says.
 const MAPPED_MODEL_ENV: [&str; 3] = [
@@ -209,46 +212,151 @@ const MAPPED_MODEL_ENV: [&str; 3] = [
     "ANTHROPIC_DEFAULT_HAIKU_MODEL",
 ];
 
-/// Give the CLI a window to compact against when the model is a `[1m]` opt-in.
+/// Anthropic's official API host. An `ANTHROPIC_BASE_URL` pointing directly at
+/// this host is not a third-party gateway and never triggers gateway fallback
+/// compaction injection.
+const OFFICIAL_ANTHROPIC_HOST: &str = "api.anthropic.com";
+
+/// Official Claude Code tier aliases and generation prefixes.
+///
+/// Matched only as an exact identifier or `<tier>-*` prefix after stripping
+/// trailing `[1m]` opt-in markers, so third-party gateway models whose names
+/// merely embed a tier word (for example `glm-haiku-fast[1m]`) are not
+/// misclassified as official Claude models.
+const OFFICIAL_CLAUDE_TIERS: [&str; 5] = ["opus", "sonnet", "haiku", "fable", "mythos"];
+
+/// Parse a positive integer `CLAUDE_CODE_MAX_CONTEXT_TOKENS` declaration from `env`.
+fn declared_max_context_tokens(env: &Env) -> Option<u64> {
+    env.get(MAX_CONTEXT_TOKENS_ENV)
+        .and_then(|declared| declared.trim().parse::<u64>().ok())
+        .filter(|declared| *declared > 0)
+}
+
+/// Whether `raw` points directly at Anthropic's official API host
+/// (`api.anthropic.com`), ignoring scheme, userinfo, port, trailing DNS root
+/// dot, path, query, fragment, and ASCII case.
+fn is_official_anthropic_base_url(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let without_scheme = match trimmed.split_once("://") {
+        Some((_, rest)) => rest,
+        None => trimmed,
+    };
+    let authority = without_scheme.split(['/', '?', '#']).next().unwrap_or("");
+    let host_port = authority.rsplit_once('@').map_or(authority, |(_, hp)| hp);
+    let host = if host_port.starts_with('[') {
+        host_port
+    } else {
+        host_port.split_once(':').map_or(host_port, |(h, _)| h)
+    };
+    host.trim_end_matches('.').eq_ignore_ascii_case(OFFICIAL_ANTHROPIC_HOST)
+}
+
+/// Whether `env` targets a third-party endpoint through `ANTHROPIC_BASE_URL`.
+///
+/// Unset, empty/whitespace-only, and direct `api.anthropic.com` URLs all return
+/// `false`.
+fn has_third_party_base_url(env: &Env) -> bool {
+    env.get(crate::login::CLAUDE_BASE_URL_ENV)
+        .map(|url| url.trim())
+        .filter(|url| !url.is_empty())
+        .is_some_and(|url| !is_official_anthropic_base_url(url))
+}
+
+/// Whether `model` identifies an official Claude model or built-in CLI alias.
+///
+/// Exact rules (case-insensitive, after trimming whitespace and stripping any
+/// trailing `[1m]` suffixes):
+///
+/// 1. Direct Anthropic ids: exact `"claude"` or prefix `"claude-"` (e.g.
+///    `claude-opus-4-8[1m]`, `claude-sonnet-4-6[1m]`, `claude-opus-5`,
+///    `claude-fable-5`, `claude-mythos-5`, `claude-opus-4-8@20260401`).
+/// 2. Router / proxy / Vertex paths whose final `/`-separated segment is
+///    `"claude"` or starts with `"claude-"` (e.g.
+///    `anthropic/claude-opus-4-8[1m]`,
+///    `publishers/anthropic/models/claude-sonnet-4-6[1m]`).
+/// 3. AWS Bedrock ids starting with `"anthropic.claude-"` or containing
+///    `".anthropic.claude-"` (e.g. `anthropic.claude-opus-4-6-v1`,
+///    `us.anthropic.claude-sonnet-4-6-v1:0[1m]`).
+/// 4. Built-in Claude Code aliases and generation shorthands: `"opusplan"`, or
+///    `opus`, `sonnet`, `haiku`, `fable`, `mythos` as an exact name or
+///    `<tier>-*` prefix (e.g. `opus[1m]`, `fable`, `mythos`, `opus-5`).
+///
+/// Any other identifier (such as `deepseek-v4.1-flash[1m]`,
+/// `synthetic-gateway-model[1m]`, or `glm-haiku-fast[1m]`) is treated as a
+/// non-official model.
+fn is_official_claude_model(model: &str) -> bool {
+    let bare = model.trim().without_long_context_marker().trim().to_ascii_lowercase();
+    if bare.is_empty() {
+        return false;
+    }
+    if bare == "claude" || bare.starts_with("claude-") {
+        return true;
+    }
+    if let Some((_, tail)) = bare.rsplit_once('/') {
+        if tail == "claude" || tail.starts_with("claude-") {
+            return true;
+        }
+    }
+    if bare.starts_with("anthropic.claude-") || bare.contains(".anthropic.claude-") {
+        return true;
+    }
+    if bare == "opusplan" {
+        return true;
+    }
+    OFFICIAL_CLAUDE_TIERS
+        .iter()
+        .any(|tier| bare == *tier || bare.strip_prefix(tier).is_some_and(|rest| rest.starts_with('-')))
+}
+
+/// Whether `asked`, `ANTHROPIC_MODEL`, or any `ANTHROPIC_DEFAULT_*_MODEL`
+/// mapping names a non-official 1M long-context model.
+fn has_third_party_long_context_model(env: &Env, asked: Option<&str>) -> bool {
+    std::iter::once(asked)
+        .chain(std::iter::once(env.get(MODEL_ENV).map(String::as_str)))
+        .chain(MAPPED_MODEL_ENV.iter().map(|key| env.get(*key).map(String::as_str)))
+        .flatten()
+        .any(|model| context_window(Some(model)) == LARGE_CONTEXT_WINDOW && !is_official_claude_model(model))
+}
+
+/// Give the CLI an explicit compaction window only for third-party gateways
+/// that need it, leaving official Claude sessions on the CLI's own defaults.
 ///
 /// Claude Code survives a full window two ways: compact before the request, or
 /// let the API refuse it as "Prompt is too long" and compact reactively. It
 /// only does the first for a model it trusts. For an unknown model asked for
-/// its long-context variant — a gateway's `deepseek-v4.1-flash[1m]` is the case
-/// that failed — the window it resolved counts as its own guess (`source:
-/// "auto"`), so the threshold check is skipped and the session is supposed to
-/// wait for the refusal.
+/// its long-context variant on a third-party gateway — `deepseek-v4.1-flash[1m]`
+/// is the case that failed — the window it resolved counts as its own guess
+/// (`source: "auto"`), so the threshold check is skipped and the session waits
+/// for a refusal whose wording a non-Anthropic gateway never matches.
 ///
-/// That refusal is only read when its text *starts with* "Prompt is too long".
-/// A gateway that words it like DeepSeek does — "API Error: 400 This model's
-/// maximum context length is …" — never matches, so nothing reacts: the
-/// conversation runs past the window, one token over the limit fails a turn,
-/// and the compaction that follows fails with it because the summarising
-/// request carries the same oversized conversation.
+/// Setting `CLAUDE_CODE_AUTO_COMPACT_WINDOW` in the environment outranks
+/// `/autocompact`, `settings.json`, and the CLI's built-in 400K default, so it
+/// must **not** be injected for OAuth accounts, local logins, direct official
+/// API-key accounts, or reverse proxies serving official Claude models.
 ///
-/// Naming the window turns the source into `env`, which *is* enforced. The
-/// value is the window the account already declared for the gateway, falling
-/// back to the long-context size; the CLI clamps it to the model's own window,
-/// so overstating it costs nothing. A value the account set itself is kept:
-/// one in its block, and the auto-compact window of its settings, which the
-/// account's launch puts in the environment under the same name.
+/// Injection happens only when `CLAUDE_CODE_AUTO_COMPACT_WINDOW` is not already
+/// present (from the account's `autoCompactWindow` setting or its env block)
+/// and either:
+///
+/// 1. `env` explicitly declares a positive integer
+///    `CLAUDE_CODE_MAX_CONTEXT_TOKENS` (injected verbatim); or
+/// 2. `env` sets a non-official `ANTHROPIC_BASE_URL` **and** a candidate model
+///    (`asked`, `ANTHROPIC_MODEL`, or `ANTHROPIC_DEFAULT_{OPUS,SONNET,HAIKU}_MODEL`)
+///    is a non-official 1M model (injected as `1000000`).
 pub(super) fn enforce_auto_compaction(env: &mut Env, asked: Option<&str>) {
     if env.contains_key(AUTO_COMPACT_WINDOW_ENV) {
         return;
     }
-    let asked_long_context = std::iter::once(asked)
-        .chain(MAPPED_MODEL_ENV.iter().map(|key| env.get(*key).map(String::as_str)))
-        .flatten()
-        .any(|model| context_window(Some(model)) == LARGE_CONTEXT_WINDOW);
-    if !asked_long_context {
+    if let Some(declared) = declared_max_context_tokens(env) {
+        env.insert(AUTO_COMPACT_WINDOW_ENV.to_string(), declared.to_string());
         return;
     }
-    let window = env
-        .get(MAX_CONTEXT_TOKENS_ENV)
-        .and_then(|declared| declared.trim().parse::<u64>().ok())
-        .filter(|declared| *declared > 0)
-        .unwrap_or(LARGE_CONTEXT_WINDOW);
-    env.insert(AUTO_COMPACT_WINDOW_ENV.to_string(), window.to_string());
+    if has_third_party_base_url(env) && has_third_party_long_context_model(env, asked) {
+        env.insert(AUTO_COMPACT_WINDOW_ENV.to_string(), LARGE_CONTEXT_WINDOW.to_string());
+    }
 }
 
 /// Everything a resident spawn needs, resolved against one send.
