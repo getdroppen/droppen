@@ -31,6 +31,7 @@ pub mod permissions;
 pub mod questions;
 pub mod receipts;
 mod registry;
+pub mod rotation;
 pub mod runs;
 pub mod shim;
 #[cfg(any(test, feature = "test-support"))]

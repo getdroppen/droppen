@@ -369,7 +369,6 @@ fn a_message_that_cannot_be_delivered_names_what_differs() {
             credential: None,
             compact_window: None,
             chat: true,
-            chat_reads: false,
             uploads: true,
             questions: true,
         }),
@@ -852,13 +851,6 @@ done
     )
 }
 
-/// Whether a recording holds a lifecycle line for this stage.
-fn staged(events: &[crate::record::Event], stage: crate::record::Stage) -> bool {
-    events
-        .iter()
-        .any(|event| matches!(event, crate::record::Event::Lifecycle { event, .. } if *event == stage))
-}
-
 /// A control request this driver wrote, with the uuid in its
 /// `request_id` replaced by `<uuid>`: the one part of it that is fresh
 /// every time. Checked to be a lowercase, hyphenated v4 uuid right after
@@ -993,104 +985,6 @@ async fn a_named_message_left_in_a_dropped_queue_is_failed() {
     assert_eq!(harness.receipt(&left), Some(ReceiptStatus::Failed));
     let error = harness.injection().expect("a run").error.0.expect("a reason");
     assert!(error.contains("were not delivered"), "{error}");
-}
-
-// ------------------------------------------------------ the recording
-
-/// One ordinary turn, as [`crate::record`] writes it down.
-///
-/// The sequence is the contract replay depends on: what went in, what came
-/// back, where the turn opened and closed, and — the part no stdio stream
-/// carries — what the CLI appended to its transcript files while it worked,
-/// a subagent that appeared mid-turn included.
-#[tokio::test]
-async fn a_session_records_everything_the_replay_will_need() {
-    use crate::record::Event;
-
-    let harness = Harness::ordinary().await;
-    until("the init", || harness.state().phase == Phase::Idle).await;
-
-    // A transcript, as a real claude would be writing one. The fake cannot:
-    // it is a shell script that speaks stream-json, and the two halves of a
-    // session are written by the CLI independently.
-    let transcript = harness.transcript();
-    std::fs::write(&transcript, "{\"type\":\"user\",\"n\":1}\n").expect("transcript");
-
-    harness.send("first");
-    until("the turn", || harness.state().phase == Phase::Working).await;
-    // Appended, as the CLI does: rewritten in place, the file would be empty
-    // for a moment, and a tailer that saw that would read it from the start.
-    std::fs::OpenOptions::new()
-        .append(true)
-        .open(&transcript)
-        .and_then(|mut file| std::io::Write::write_all(&mut file, b"{\"type\":\"assistant\",\"n\":2}\n"))
-        .expect("transcript");
-    // …and a subagent that only exists because this turn started one.
-    let agent = crate::sessions::transcript::subagent_path(&transcript, "a1");
-    std::fs::create_dir_all(agent.parent().expect("subagents")).expect("mkdir");
-    std::fs::write(&agent, "{\"type\":\"assistant\",\"isSidechain\":true}\n").expect("agent transcript");
-
-    harness.release();
-    until("the result", || harness.state().phase == Phase::Idle).await;
-    // Wait on the recording file's own completion signals rather than the
-    // driver's phase: the recorder writes asynchronously on a background task,
-    // and the transcript tailer can flush both files before `release()` while
-    // `Stdout(result)` and `Stage::Result` are still queued for the writer.
-    until("the recording to include the result and transcripts", || {
-        let events = harness.recording();
-        staged(&events, crate::record::Stage::Result)
-            && events
-                .iter()
-                .any(|event| matches!(event, Event::Transcript { file, .. } if file == "agent:a1"))
-            && events
-                .iter()
-                .filter(|event| matches!(event, Event::Transcript { file, .. } if file == "main"))
-                .count()
-                == 2
-    })
-    .await;
-
-    let events = harness.recording();
-    // The prompt, exactly as claude read it.
-    assert!(
-        events
-            .iter()
-            .any(|event| matches!(event, Event::Stdin { line } if line.contains("\"first\""))),
-        "the message that opened the turn is in the recording: {events:?}"
-    );
-    // And what came back, including the preamble junk a tolerant parser
-    // steps over — a recording is what was *said*, not what was understood.
-    let stdout: Vec<&String> = events
-        .iter()
-        .filter_map(|event| match event {
-            Event::Stdout { line, replayed: false } => Some(line),
-            _ => None,
-        })
-        .collect();
-    assert!(stdout.iter().any(|line| line.contains("\"subtype\":\"init\"")), "{stdout:?}");
-    assert!(stdout.iter().any(|line| line.contains("this line is not json")), "{stdout:?}");
-    assert!(stdout.iter().any(|line| line.contains("\"type\":\"result\"")), "{stdout:?}");
-
-    assert!(staged(&events, crate::record::Stage::TurnOpen));
-    assert!(staged(&events, crate::record::Stage::Result));
-    // Order, not just presence: a turn opens before it ends, and the prompt
-    // goes in before the answer comes back.
-    let position = |wanted: fn(&Event) -> bool| events.iter().position(wanted).expect("an expected event");
-    let opened = position(|event| matches!(event, Event::Lifecycle { event, .. } if *event == crate::record::Stage::TurnOpen));
-    let ended = position(|event| matches!(event, Event::Lifecycle { event, .. } if *event == crate::record::Stage::Result));
-    let prompt = position(|event| matches!(event, Event::Stdin { line } if line.contains("\"first\"")));
-    assert!(prompt < opened || opened < ended, "the turn's line order is wrong: {events:?}");
-    assert!(opened < ended, "a turn ends after it opens: {events:?}");
-
-    // The transcript lines are the CLI's own, verbatim and in order.
-    let main: Vec<&String> = events
-        .iter()
-        .filter_map(|event| match event {
-            Event::Transcript { file, line, .. } if file == "main" => Some(line),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(main, ["{\"type\":\"user\",\"n\":1}", "{\"type\":\"assistant\",\"n\":2}"], "{main:?}");
 }
 
 // -------------------------------------------------------------- drafts

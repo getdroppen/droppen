@@ -317,7 +317,6 @@ fn subcommand_help_is_claps() {
         vec!["user", "-h"],
         vec!["plugin", "--help"],
         vec!["notify", "--help"],
-        vec!["replay", "--help"],
         vec!["agent", "--help"],
         vec!["agent", "-h"],
         vec!["open", "--help"],
@@ -698,35 +697,11 @@ fn plugin_and_notify_argv_keep_their_shape() {
     }
 }
 
-/// `replay` takes clap spellings now; the shims keep the mandatory separator and the values that look
-/// like flags (they are spawned by the server).
+/// The shims keep the mandatory separator and the values that look like flags (they are spawned by
+/// the server).
 #[test]
-fn replay_and_the_shims_keep_their_grammar() {
+fn the_shims_keep_their_grammar() {
     let invocation = Invocation::new();
-
-    // These parse and reach the file/spawn work (which fails in this empty home).
-    for argv in [
-        vec!["replay", "--log", "/nonexistent/a.ndjson", "--home", "/tmp/probe-replay-home"],
-        vec!["replay", "--home", "/tmp/probe-replay-home", "--log", "--"],
-        vec!["replay", "--log", "/nonexistent/a.ndjson", "--home", "/tmp/probe-replay-home", "--speed", "4", "--instant"],
-        vec!["replay", "--log=/nonexistent/a.ndjson", "--home", "/tmp/probe-replay-home"],
-        vec!["replay", "--log", "/nonexistent/a.ndjson", "--home", "/tmp/probe-replay-home", "--"],
-    ] {
-        let output = invocation.run(&argv);
-        assert_eq!(code(&output), 1, "{argv:?}");
-        assert!(!stderr(&output).to_lowercase().contains("usage"), "{argv:?} was parsed: {}", stderr(&output));
-    }
-    for argv in [
-        vec!["replay", "--log", "a", "--home", "b", "--nope"],
-        vec!["replay", "--log", "a", "--home", "b", "extra"],
-        vec!["replay", "--log", "a", "--home", "b", "--speed", "0"],
-        vec!["replay", "--log"],
-    ] {
-        let output = invocation.run(&argv);
-        assert_eq!(code(&output), 2, "{argv:?}");
-        assert!(stdout(&output).is_empty(), "{argv:?}");
-        assert!(!stderr(&output).is_empty(), "{argv:?}");
-    }
 
     // A value may be `--`, and the command after the separator is never parsed as a flag.
     for argv in [
@@ -782,7 +757,6 @@ fn run_as_droppen_the_text_names_droppen() {
         vec!["open", "--print", "--print"],
         vec!["plugin", "--help"],
         vec!["plugin"],
-        vec!["replay", "--help"],
         vec!["export-openapi", "--help"],
     ] {
         let said = text(&invocation.run_as("droppen", &argv));
@@ -847,7 +821,7 @@ fn the_legacy_tails_are_untouched() {
     }
 
     // A bare `--` before a root's positional words is still not a command here.
-    for argv in [vec!["user", "--", "list"], vec!["plugin", "--", "list"], vec!["replay", "--", "--log", "x"]] {
+    for argv in [vec!["user", "--", "list"], vec!["plugin", "--", "list"]] {
         let output = invocation.run(&argv);
         assert_eq!(code(&output), 2, "{argv:?}");
         assert!(stdout(&output).is_empty(), "{argv:?}");

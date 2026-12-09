@@ -83,8 +83,6 @@ impl Driver {
             questions::now_ms(),
         );
         let headline = questions::headline(&question.questions);
-        self.recorder
-            .lifecycle(Stage::Question, Some(&format!("{} asked: {headline}", question.request_id)));
         if fresh {
             if let Some(alerts) = self.runs.host.alerts.get() {
                 alerts.question(self.runs.host.paths.clone(), Source::Claude, self.id.clone(), headline);
@@ -108,8 +106,6 @@ impl Driver {
         // the record, and claude echoing it back must not rewrite it.
         if self.runs.host.questions().close(request_id, to, questions::now_ms()) {
             tracing::info!(session = %self.id, request = %request_id, state = to.as_str(), why, "a question closed without an answer");
-            self.recorder
-                .lifecycle(Stage::Question, Some(&format!("{request_id} {}: {why}", to.as_str())));
         }
         self.publish();
         self.announce();
@@ -169,8 +165,6 @@ impl Driver {
         let spec = self.permission_spec(&perm);
         let fresh = self.runs.host.permissions().open(&spec, permissions::now_ms());
         let headline = permissions::headline(&spec.title);
-        self.recorder
-            .lifecycle(Stage::Permission, Some(&format!("{} asked: {}", perm.request_id, spec.title)));
         if fresh {
             if let Some(alerts) = self.runs.host.alerts.get() {
                 alerts.question(self.runs.host.paths.clone(), Source::Claude, self.id.clone(), headline);
@@ -190,8 +184,6 @@ impl Driver {
         self.pending_permissions.remove(at);
         if self.runs.host.permissions().close(request_id, PermissionState::Cancelled, permissions::now_ms()) {
             tracing::info!(session = %self.id, request = %request_id, why, "a permission prompt closed without a decision");
-            self.recorder
-                .lifecycle(Stage::Permission, Some(&format!("{request_id} cancelled: {why}")));
         }
         self.publish();
         self.announce();
@@ -277,16 +269,6 @@ impl Driver {
             }
         };
         let line = questions::control_response(request_id, &response);
-        self.recorder.lifecycle(
-            Stage::Permission,
-            Some(&format!(
-                "{request_id} {} ({}) by {}",
-                to.as_str(),
-                selected.as_deref().unwrap_or("cancel"),
-                by.as_deref().unwrap_or("someone")
-            )),
-        );
-        self.recorder.stdin(&line);
         if let Err(error) = self.link.send_line(&line).await {
             tracing::warn!(session = %self.id, request = %request_id, %error, "cannot write a permission response to claude");
             store.rewind(request_id, to, now);
@@ -306,7 +288,6 @@ impl Driver {
         let Some(request_id) = request_id else { return };
         tracing::info!(session = %self.id, request = %request_id, "claude made a control request this server does not handle; declining it");
         let line = questions::control_error(&request_id, "Droppen does not handle this request");
-        self.recorder.stdin(&line);
         if let Err(error) = self.link.send_line(&line).await {
             tracing::warn!(session = %self.id, %error, "cannot decline a control request");
         }
@@ -385,11 +366,6 @@ impl Driver {
             }
         };
         let line = questions::control_response(request_id, &response);
-        self.recorder.lifecycle(
-            Stage::Question,
-            Some(&format!("{request_id} {} by {}", to.as_str(), by.as_deref().unwrap_or("someone"))),
-        );
-        self.recorder.stdin(&line);
         if let Err(error) = self.link.send_line(&line).await {
             tracing::warn!(session = %self.id, request = %request_id, %error, "cannot write an answer to claude");
             store.rewind(request_id, to, QuestionState::Pending, now);

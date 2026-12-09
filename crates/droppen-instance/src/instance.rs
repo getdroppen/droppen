@@ -193,7 +193,7 @@ impl InstanceDirs {
 
     /// Create the instance root and every subdirectory that is always present.
     pub fn create(&self) -> Result<(), InstanceError> {
-        for dir in [self.root.clone(), self.pty_shims(), self.session_shims(), self.session_logs()] {
+        for dir in [self.root.clone(), self.pty_shims(), self.session_shims()] {
             std::fs::create_dir_all(&dir).map_err(|source| InstanceError::io(&dir, source))?;
         }
         self.ensure_mcp_configs()?;
@@ -228,16 +228,6 @@ impl InstanceDirs {
     /// make ambiguous.
     pub fn session_shims(&self) -> PathBuf {
         self.root.join("session-shims")
-    }
-
-    /// One append-only NDJSON recording per claude session this server drives.
-    ///
-    /// Instance-scoped like the shims above, and for the same reason: the file
-    /// is appended to by whichever server owns the session, and two servers
-    /// interleaving lines into one recording would produce a file that replays
-    /// as neither session. See the server's `record`.
-    pub fn session_logs(&self) -> PathBuf {
-        self.root.join("session-logs")
     }
 
     /// Private (`0700`) per-session MCP configuration files holding loopback
@@ -540,7 +530,6 @@ mod tests {
         let dirs = InstanceDirs::new(data.path(), "ci-1").expect("valid name");
         assert_eq!(dirs.root(), data.path().join("instances").join("ci-1"));
         assert_eq!(dirs.pty_shims(), dirs.root().join("pty-shims"));
-        assert_eq!(dirs.session_logs(), dirs.root().join("session-logs"));
         assert_eq!(dirs.lock_file(), dirs.root().join("lock"));
         assert_eq!(dirs.port_file(), dirs.root().join("server.port"));
         assert_eq!(dirs.apps_file(), dirs.root().join("apps.json"));
@@ -553,7 +542,6 @@ mod tests {
 
         let held = InstanceLock::acquire(&dirs).expect("first acquire");
         assert!(dirs.pty_shims().is_dir(), "the instance tree is created with the lock");
-        assert!(dirs.session_logs().is_dir(), "recordings included");
 
         // `flock` is per open file description, so a second `open` in this very
         // process contends exactly as another process would.

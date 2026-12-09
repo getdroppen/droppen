@@ -2,9 +2,8 @@
 
 use std::sync::Arc;
 
-use droppen_acp::options::{build_models, build_permissions, ACP_MODEL_PATTERN};
-use droppen_http::openapi_ext::Optional;
-use droppen_provider::models::{ModelList, ModelListSource, ModelRule, Models, ModelsQuery, StartedOn, TURBO_PERMISSION};
+use droppen_acp::options::{build_model_list, empty_model_list, ACP_MODEL_PATTERN};
+use droppen_provider::models::{ModelList, ModelRule, Models, ModelsQuery, StartedOn, TURBO_PERMISSION};
 use futures_util::future::BoxFuture;
 
 use crate::AgyRuns;
@@ -24,31 +23,16 @@ impl AgyModels {
     }
 
     async fn login_models(&self, account_id: Option<&str>) -> ModelList {
-        let fallback = || ModelList {
-            models: Vec::new(),
-            source: ModelListSource::Fallback,
-            hidden: Optional(None),
-            permissions: Optional(None),
-            default_permission: Optional(None),
-        };
         let offered = match self.runs.options_for(account_id).await {
             Ok(offered) => offered,
             Err(error) => {
                 tracing::info!(account = ?account_id, %error, "cannot read Antigravity models");
-                return fallback();
+                return empty_model_list();
             }
         };
         let shown = |text: &str| droppen_base::text::clip(text, 64);
         let usable = |id: &str| !id.is_empty() && id.len() <= 128 && !id.chars().any(char::is_whitespace);
-        let (models, hidden) = build_models(&offered.options, &offered.available_models, shown, usable);
-        let (permissions, default_permission) = build_permissions(&offered.options, offered.modes.as_ref(), true, shown, usable);
-        ModelList {
-            models,
-            source: ModelListSource::Cache,
-            hidden: Optional((hidden > 0).then_some(hidden)),
-            permissions: Optional((!permissions.is_empty()).then_some(permissions)),
-            default_permission: Optional(default_permission),
-        }
+        build_model_list(&offered, true, shown, usable)
     }
 }
 
@@ -68,16 +52,8 @@ impl Models for AgyModels {
         })
     }
 
-    fn accepted_efforts<'a>(&'a self, _model: Option<&'a str>) -> BoxFuture<'a, Option<Vec<String>>> {
-        Box::pin(std::future::ready(None))
-    }
-
     fn permission_is_known(&self, permission: &str) -> bool {
         KNOWN_PERMISSIONS.contains(&permission)
-    }
-
-    fn account_model<'a>(&'a self, _account_id: &'a str) -> BoxFuture<'a, Option<String>> {
-        Box::pin(std::future::ready(None))
     }
 
     fn started_on<'a>(

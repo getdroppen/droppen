@@ -60,7 +60,6 @@ impl Driver {
                     // history: a recording is what claude *said*, in order, and
                     // the replay flag is the one thing a reader cannot work out
                     // for itself afterwards.
-                    self.recorder.stdout(&line, self.replaying);
                     if self.replaying {
                         self.replay(&line).await;
                         self.settle_replay().await;
@@ -74,7 +73,6 @@ impl Driver {
                     // a `result` may have been in the gap, so the turn is left
                     // for the process' own exit or the user's Stop to end.
                     tracing::warn!(session = %self.id, from, to, "the session shim's replay buffer overflowed");
-                    self.recorder.gap(from, to);
                     self.touch();
                     if self.replaying {
                         // A gap in the *history* is the one thing that can leave
@@ -459,8 +457,6 @@ impl Driver {
             turn.provisional = false;
             let at = turn.at;
             tracing::debug!(session = %self.id, "claude opened a turn of its own for the steered message");
-            self.recorder
-                .lifecycle(Stage::Absorb, Some("claude opened a turn of its own for the steered message"));
             // Only now is there a turn a restart could reconstruct: see
             // [`Driver::start_delivered_turn`] for why a provisional one is
             // kept out of the journal.
@@ -502,9 +498,6 @@ impl Driver {
         // session, whatever the CLI renames it to — so this line is the only
         // thing that says the transcript being followed from here on is a
         // different file.
-        self.recorder
-            .lifecycle(Stage::Adopt, Some(&format!("claude answered as {id} instead of {}", self.id)));
-        self.recorder.follow(id);
         let claim = match self.lease.claim_other(Source::Claude, id) {
             Ok(claim) => Some(claim),
             Err(error) => {
@@ -645,8 +638,6 @@ impl Driver {
         if !shared.stalled {
             shared.stalled = true;
             drop(shared);
-            self.recorder
-                .lifecycle(Stage::Stalled, Some(&format!("nothing heard for {:?}", self.heard.elapsed())));
             tracing::warn!(
                 session = %self.id,
                 quiet_for = ?self.heard.elapsed(),
@@ -939,7 +930,6 @@ impl Driver {
                     pid,
                     "claude has not exited after SIGTERM during graceful retirement; releasing boot permit and failing parked sends without SIGKILL"
                 );
-                self.recorder.lifecycle(Stage::Escalate, Some(&msg));
                 self.retire_stage = RetireStage::TimedOut;
                 self.retire_deadline = None;
                 // Release the boot semaphore slot so a wedged process never
@@ -1209,8 +1199,6 @@ impl Driver {
         // The death's own reason, which is what makes a recording of a crash
         // loop readable: three `recover` lines all saying "exited with code 91"
         // is a different bug from three saying different things.
-        self.recorder
-            .lifecycle_with(Stage::Recover, None, Some(selector.name()), Some(&self.death_reason()));
         #[cfg(any(test, feature = "test-support"))]
         self.runs.note_recover_entered();
         tokio::time::sleep(backoff).await;
@@ -1326,7 +1314,6 @@ impl Driver {
         // recording and the only one that can say why a session stopped. The
         // recorder itself lives until the end of this function, so the transcript
         // tailer gets a final sweep after it.
-        self.recorder.lifecycle(Stage::Exit, Some(&detailed));
 
         if let Some(turn) = self.turn.take() {
             let interrupted = turn.ladder.is_some();
@@ -1573,13 +1560,6 @@ impl Driver {
         self.pending_slash_model = None;
         self.note_progress(None);
         self.draft.end();
-        self.recorder.lifecycle(
-            Stage::Result,
-            Some(&match (&error, outcome) {
-                (Some(error), _) => format!("{outcome:?}: {error}"),
-                (None, outcome) => format!("{outcome:?}"),
-            }),
-        );
         let interrupted = {
             let mut state = turn.run.state.lock().expect("run state poisoned");
             state.state = outcome;
@@ -1685,14 +1665,6 @@ impl Driver {
             tasks = self.background.len(),
             waited = ?since.elapsed(),
             "a settings change has waited for background work past the limit; restarting claude anyway"
-        );
-        self.recorder.lifecycle(
-            Stage::Respawn,
-            Some(&format!(
-                "a settings change waited {:?} for {} background task(s) and gave up",
-                since.elapsed(),
-                self.background.len()
-            )),
         );
         self.awaiting_since = None;
         true

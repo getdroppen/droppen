@@ -201,10 +201,6 @@ impl Driver {
                 session = %self.id,
                 "the replay ended mid-turn but the transcript says the session is between turns; not opening one"
             );
-            self.recorder.lifecycle(
-                Stage::Settle,
-                Some("the replay read as mid-turn and the transcript disagreed; no turn opened"),
-            );
             open = false;
         }
         if open {
@@ -288,13 +284,6 @@ impl Driver {
             questions = recalled.len(),
             "the history lost a stretch to the shim's ring; holding the questions still pending on record open"
         );
-        self.recorder.lifecycle(
-            Stage::Settle,
-            Some(&format!(
-                "{} question(s) pending on record, unseen across a replay gap: held open",
-                recalled.len()
-            )),
-        );
         recalled.append(&mut self.replay_asked);
         self.replay_asked = recalled;
     }
@@ -375,11 +364,6 @@ impl Driver {
                     };
                     tracing::info!(session = %self.id, request = %question.request_id, "writing a question's settled answer again after the restart");
                     let line = questions::control_response(&question.request_id, &response);
-                    self.recorder.lifecycle(
-                        Stage::Question,
-                        Some(&format!("{} was settled before the restart; telling claude again", question.request_id)),
-                    );
-                    self.recorder.stdin(&line);
                     if let Err(error) = self.link.send_line(&line).await {
                         tracing::warn!(session = %self.id, %error, "cannot write a settled answer to claude");
                     }
@@ -407,7 +391,6 @@ impl Driver {
                         .and_then(|s| s.delivery.clone())
                         .unwrap_or_else(|| permissions::claude_deny(&perm.tool_name, true));
                     let line = questions::control_response(&perm.request_id, &response);
-                    self.recorder.stdin(&line);
                     if let Err(error) = self.link.send_line(&line).await {
                         tracing::warn!(session = %self.id, %error, "cannot write a cancelled permission response to claude");
                     }
@@ -420,7 +403,6 @@ impl Driver {
                         _ => permissions::claude_deny(&perm.tool_name, true),
                     };
                     let line = questions::control_response(&perm.request_id, &response);
-                    self.recorder.stdin(&line);
                     if let Err(error) = self.link.send_line(&line).await {
                         tracing::warn!(session = %self.id, %error, "cannot write a settled permission response to claude");
                     }
@@ -428,10 +410,6 @@ impl Driver {
             }
         }
         if stop_again {
-            self.recorder.lifecycle(
-                Stage::Interrupt,
-                Some("a question was stopped before the restart and claude is still waiting on it"),
-            );
             self.interrupt().await;
         }
         self.announce();
@@ -497,10 +475,6 @@ impl Driver {
             quiet_for = ?self.heard.elapsed(),
             "nothing has been heard for a long time and the transcript says this session is between turns; \
              letting go of a turn that is not happening"
-        );
-        self.recorder.lifecycle(
-            Stage::Settle,
-            Some("no output and a transcript between turns; the reconstructed turn was let go"),
         );
         // Only if it is still the run this turn was published for: `pump` below
         // may want it back, and a run some other path has since put there is not

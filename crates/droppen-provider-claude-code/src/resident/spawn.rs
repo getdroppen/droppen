@@ -273,9 +273,6 @@ pub(super) fn claude_recipe(paths: &Paths, cwd: Option<&str>, options: &SendOpti
             credential: login.credential,
             compact_window: login.compact_window,
             chat: options.chat,
-            // Never written by this build; read only to replace a resident the
-            // intermediate Read-enabled build left behind.
-            chat_reads: false,
             uploads: !options.chat,
             questions: true,
         },

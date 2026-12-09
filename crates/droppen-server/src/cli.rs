@@ -50,8 +50,6 @@ pub enum Command {
     /// Send a push notification from a session.
     #[command(hide = true, override_usage = droppen_notify::notify::cli::USAGE_LINE)]
     Notify(droppen_notify::notify::cli::NotifyArgs),
-    /// Rebuild a recorded session's transcript files under a scratch home.
-    Replay(droppen_provider_claude_code::record::replay::ReplayArgs),
     /// Write the served OpenAPI spec to a file.
     ExportOpenapi(crate::export::ExportOpenapiArgs),
     /// Check that this build loads its configuration, then print its version.
@@ -193,7 +191,6 @@ impl Cli {
             .mut_subcommand("open", |command| command.after_long_help(long(droppen_auth::cli::OPEN_USAGE)))
             .mut_subcommand("plugin", |command| command.after_long_help(long(droppen_plugins::cli::USAGE)))
             .mut_subcommand("agent", |command| command.after_long_help(long(agent::USAGE)))
-            .mut_subcommand("replay", |command| command.after_long_help(long(droppen_provider_claude_code::record::replay::USAGE)))
     }
 
     /// This process' command line. clap prints help and usage errors and exits
@@ -278,12 +275,6 @@ impl Command {
             // this, and it is documented where it is spawned rather than in a usage
             // string a user might act on.
             Command::PtyShim(args) => args.run().await.map_err(GotchaError::message),
-            // The other half of `droppen_provider_claude_code::record`, and the one a person runs: it
-            // rebuilds a recorded session's transcript files under a scratch $HOME,
-            // at the pace they were written, so a server pointed at that home
-            // renders a real session through the real pipeline. Not hidden — it is
-            // for developers to use, which is why it is in the usage string.
-            Command::Replay(args) => args.run().await.map_err(GotchaError::message),
             // Hidden for the same reason, and the same shape: the shim that holds a
             // resident claude's pipes so a server upgrade does not kill the session.
             Command::SessionShim(args) => args.run().await.map_err(GotchaError::message),
@@ -317,9 +308,6 @@ USAGE:
                               | import <id> [<file>] [--replace]
                               | purge <id> --yes          [--instance <name>]
     remote-hand-server export-openapi [--out <path>]
-    remote-hand-server replay --log <recording> --home <scratch-home>
-                              [--instance <name>] [--speed <n>]
-                              [--max-gap <seconds>] [--instant]
     remote-hand-server --version
 
 `user` manages the local accounts of **one instance**, in
@@ -361,14 +349,6 @@ back a binary that will not stay up, and reaps orphaned processes — so it is w
 should be pid 1 in a container. A server that exits 75 (EX_TEMPFAIL) because
 another one already owns its instance is not a bad binary: `up` keeps retrying
 until that one is gone, and rolls nothing back.
-
-`replay` rebuilds the transcript files of a recorded session under a scratch
-$HOME, at the pace they were originally written. Recordings are made for every
-claude session this server drives and live in
-<data>/instances/<name>/session-logs/<session-id>.ndjson (DROPPEN_SESSION_LOG=0
-turns them off, DROPPEN_SESSION_LOG_MAX_MB moves the per-session ceiling). Then serve that
-home — APP_HOME_DIR=<scratch-home> remote-hand-server serve — to watch the
-session happen again through the real rendering pipeline.
 
 Configuration comes from configurations/application.toml and the APP_ prefix,
 e.g. APP_SERVER__PORT=9000, APP_HOME_DIR=/tmp/fake-home.";
@@ -473,7 +453,6 @@ pub(crate) mod tests {
             (vec!["plugin", "list"], "plugin"),
             (vec!["agent", "status"], "agent"),
             (vec!["notify", "title"], "notify"),
-            (vec!["replay", "--log", "x", "--home", "y"], "replay"),
             (vec!["export-openapi", "--out", "x"], "export-openapi"),
             (vec!["pty-shim", "--socket", "s", "--exit-file", "e", "--", "sh"], "pty-shim"),
             (vec!["session-shim", "--socket", "s", "--stderr-file", "r", "--exit-file", "e", "--", "claude"], "session-shim"),
@@ -486,7 +465,6 @@ pub(crate) mod tests {
                 | (Command::Plugin(_), "plugin")
                 | (Command::Agent(_), "agent")
                 | (Command::Notify(_), "notify")
-                | (Command::Replay(_), "replay")
                 | (Command::ExportOpenapi(_), "export-openapi")
                 | (Command::PtyShim(_), "pty-shim")
                 | (Command::SessionShim(_), "session-shim") => true,
@@ -829,120 +807,6 @@ pub(crate) mod tests {
                 .collect();
             let parsed = parse(&after).expect("parse");
             assert_eq!(&parsed.command[1..], ["--socket", "-c", "echo"]);
-        }
-    }
-
-    /// The `replay` subcommand's command line, read by the server's own parser.
-    mod replay {
-        use droppen_provider_claude_code::record::replay::ReplayArgs;
-        use clap::error::ErrorKind;
-        use droppen_instance::instance::DEFAULT_INSTANCE;
-        use std::path::PathBuf;
-
-    fn parse_args(argv: &[String]) -> Result<ReplayArgs, clap::Error> {
-            match crate::cli::tests::parse_words("replay", argv)? {
-                crate::cli::Command::Replay(parsed) => Ok(parsed),
-                other => panic!("{argv:?} parsed as {other:?}"),
-            }
-        }
-
-    #[test]
-        fn the_command_line_is_read_or_refused_with_a_reason() {
-            let argv: Vec<String> = [
-                "--log",
-                "/tmp/a.ndjson",
-                "--home",
-                "/tmp/home",
-                "--speed",
-                "4",
-                "--max-gap",
-                "0.5",
-                "--instant",
-            ]
-            .iter()
-            .map(|s| s.to_string())
-            .collect();
-            let options = parse_args(&argv).expect("a valid command line");
-            assert_eq!(options.log, PathBuf::from("/tmp/a.ndjson"));
-            assert_eq!(options.home, PathBuf::from("/tmp/home"));
-            assert_eq!(options.speed, 4.0);
-            assert_eq!(options.max_gap, 0.5);
-            assert_eq!(options.instant, 1);
-            assert_eq!(options.instance, DEFAULT_INSTANCE, "the default matches the server's own");
-
-            let bare = |args: &[&str]| parse_args(&args.iter().map(|s| s.to_string()).collect::<Vec<_>>()).expect_err("must be refused").to_string();
-            assert!(bare(&["--home", "/tmp"]).contains("--log"));
-            assert!(bare(&["--log", "/tmp/a"]).contains("--home"));
-            assert!(bare(&["--log", "/tmp/a", "--home", "/tmp", "--speed", "0"]).contains("greater than zero"));
-            assert!(bare(&["--log", "/tmp/a", "--home", "/tmp", "--speed", "fast"]).contains("wants a number"));
-            assert!(
-                bare(&["--log", "/tmp/a", "--home", "/tmp", "--nope"]).contains("unexpected argument '--nope'"),
-                "unknown option"
-            );
-            assert!(bare(&["--log"]).contains("a value is required for '--log <LOG>'"), "needs a value");
-        }
-
-    /// The replay command lines. A value-taking option consumes the next token
-        /// whatever it looks like, `--flag=value` is now a clap spelling, a bare
-        /// `--` is clap's terminator, and repeats take the last. Help is clap's.
-        #[test]
-        fn the_replay_argument_table() {
-            let words = |line: &[&str]| -> Vec<String> { line.iter().map(|word| (*word).to_string()).collect() };
-            let accepted: Vec<Vec<String>> = [
-                &["--log", "a", "--home", "b"][..],
-                &["--home", "b", "--log", "a"],
-                &["--log", "a", "--home", "b", "--instance", "i", "--speed", "4", "--max-gap", "0.5", "--instant"],
-                &["--log", "a", "--log", "c", "--home", "b"],
-                &["--log", "--", "--home", "b"],
-                &["--log", "a", "--home", "--"],
-                &["--log", "a", "--home", "b", "--instant", "--instant"],
-                &["--log=a", "--home", "b"],
-                &["--log", "a", "--home", "b", "--"],
-            ]
-            .into_iter()
-            .map(words)
-            .collect();
-            for argv in &accepted {
-                assert!(parse_args(argv).is_ok(), "{argv:?} must parse: {:?}", parse_args(argv).err());
-            }
-            let parsed = parse_args(&words(&["--log", "a", "--log", "c", "--home", "b"])).expect("parsed");
-            assert_eq!(parsed.log, PathBuf::from("c"), "the last --log wins");
-            assert_eq!(parsed.home, PathBuf::from("b"));
-            assert_eq!(parse_args(&words(&["--log", "--", "--home", "b"])).expect("parsed").log, PathBuf::from("--"));
-            assert_eq!(parse_args(&words(&["--log=a", "--home", "b"])).expect("parsed").log, PathBuf::from("a"));
-
-            for (argv, expected) in [
-                (&[][..], ErrorKind::MissingRequiredArgument),
-                (&["--log", "a"], ErrorKind::MissingRequiredArgument),
-                (&["--home", "b"], ErrorKind::MissingRequiredArgument),
-                (&["--log"], ErrorKind::InvalidValue),
-                (&["--log", "a", "--home", "b", "--nope"], ErrorKind::UnknownArgument),
-                (&["--instant"], ErrorKind::MissingRequiredArgument),
-                (&["--log", "a", "--home", "b", "--speed"], ErrorKind::InvalidValue),
-                (&["--log", "a", "--home", "b", "--speed", "fast"], ErrorKind::ValueValidation),
-                (&["--log", "a", "--home", "b", "--speed", "0"], ErrorKind::ValueValidation),
-                (&["--log", "a", "--home", "b", "--speed", "-1"], ErrorKind::ValueValidation),
-                (&["--log", "a", "--home", "b", "--speed", "inf"], ErrorKind::ValueValidation),
-                (&["--log", "a", "--home", "b", "--speed", "infinity"], ErrorKind::ValueValidation),
-                (&["--log", "a", "--home", "b", "--max-gap", "x"], ErrorKind::ValueValidation),
-                (&["--log", "a", "--home", "b", "--max-gap", "-2"], ErrorKind::ValueValidation),
-                (&["--log", "a", "--home", "b", "--max-gap", "NaN"], ErrorKind::ValueValidation),
-                (&["--log", "a", "--home", "b", "extra"], ErrorKind::UnknownArgument),
-                (&["--log", "a", "--home", "b", "--", "x"], ErrorKind::UnknownArgument),
-                // A value-taking option before --instance takes it as its value;
-                // the word after it is then an unknown argument.
-                (&["--log", "--instance", "x", "--home", "y"], ErrorKind::UnknownArgument),
-            ] {
-                assert_eq!(parse_args(&words(argv)).unwrap_err().kind(), expected, "{argv:?}");
-            }
-        }
-
-    #[test]
-        fn help_is_claps() {
-            for argv in [vec!["--help"], vec!["-h"], vec!["--log", "a", "--help"], vec!["--help", "junk"]] {
-                let argv: Vec<String> = argv.iter().map(|word| (*word).to_string()).collect();
-                assert_eq!(parse_args(&argv).unwrap_err().kind(), clap::error::ErrorKind::DisplayHelp, "{argv:?}");
-            }
         }
     }
 }

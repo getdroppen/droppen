@@ -41,9 +41,6 @@
 //! * `config` — the `model` and `effort` the session runs on from here, written
 //!   when they change.
 //! * `turn_end` — `stopReason`, as ACP spells it; `error` — `message`.
-//! * `turbo` — the session's agent process went into Turbo (`on`: it runs
-//!   with the agent's skip-all-permissions `flag`, and the agent is set to
-//!   `mode`) or out of it ([`crate::turbo`]).
 //!
 //! Every session in an agent's directory was started by this server instance,
 //! so every one is owned: there is no external ACP session to browse yet.
@@ -52,14 +49,11 @@
 //! removed stays listed under the id it recorded ([`crate::agents`] says what
 //! that means for sending to it).
 
-use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
-use futures_util::future::BoxFuture;
-use serde_json::{Map, Value};
-
+pub use droppen_acp::store::{valid_agent_id, AcpTranscriptSource, Layout, TranscriptStore, MAX_AGENT_ID};
 pub use droppen_acp::transcript::{
-    has_conversation, parse_lines, parse_transcript, read_acp_context, read_cli_choice, read_header, spoken_texts, summary_of_file,
+    has_conversation, parse_lines, parse_transcript, read_acp_context, read_cli_choice, read_header, spoken_texts,
     valid_id, Header, Record, Translator,
 };
 #[cfg(test)]
@@ -67,363 +61,93 @@ use droppen_acp::transcript::cli_choice_through;
 #[cfg(test)]
 use droppen_base::time::iso8601;
 use droppen_instance::paths::Paths;
-use droppen_sessions::util::TranscriptItem;
 #[cfg(test)]
-use droppen_sessions::util::{ItemKind, Role, TurboChange};
+use droppen_sessions::util::{ItemKind, Role, TranscriptItem, TurboChange};
 #[cfg(test)]
 use droppen_sessions::SessionScope;
-use droppen_sessions::{Purged, SessionStatus, SessionSummary, Source};
+use droppen_sessions::{Purged, SessionSummary, Source};
+#[cfg(test)]
+use serde_json::Value;
 #[cfg(test)]
 use crate::protocol::SessionUpdate;
 
+const SUBDIR: &str = "acp-sessions";
+
 /// The transcripts this instance keeps for ACP sessions:
 /// `<instance dir>/acp-sessions/`, one directory per agent.
-///
-/// Its own type rather than a method of [`Paths`], so that where they live is
-/// this module's to say.
 #[derive(Debug, Clone)]
-pub struct AcpTranscripts(PathBuf);
+pub struct AcpTranscripts(TranscriptStore);
 
 impl AcpTranscripts {
     /// The ACP transcripts of the instance `paths` names.
     pub fn of(paths: &Paths) -> Self {
-        Self(paths.instance_dir().join("acp-sessions"))
+        Self(TranscriptStore::of(paths, SUBDIR, Layout::PerAgent))
     }
 
     /// The directory, one subdirectory per agent.
     pub fn dir(&self) -> PathBuf {
-        self.0.clone()
+        self.0.dir()
     }
-}
 
-
-/// The longest agent id.
-pub const MAX_AGENT_ID: usize = 64;
-
-/// Whether `id` can name an agent: ASCII lowercase letters, digits and `-`,
-/// starting with a letter or digit. It is a directory name and a key, so
-/// nothing else is let near either.
-pub fn valid_agent_id(id: &str) -> bool {
-    id.len() <= MAX_AGENT_ID
-        && id.bytes().next().is_some_and(|first| first.is_ascii_lowercase() || first.is_ascii_digit())
-        && id.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
-}
-
-impl AcpTranscripts {
     /// The directory one agent's transcripts are kept in, or `None` for an id
     /// that cannot name one ([`valid_agent_id`]).
     pub fn agent_dir(&self, agent: &str) -> Option<PathBuf> {
-        valid_agent_id(agent).then(|| self.dir().join(agent))
+        self.0.agent_dir(agent)
     }
 
     /// Where the transcript of session `id` is, and which agent's directory it
     /// is in; `None` when there is no such session.
     pub async fn locate(&self, id: &str) -> Option<(String, PathBuf)> {
-        if !valid_id(id) {
-            return None;
-        }
-        for agent in self.agent_dirs().await {
-            let file = self.dir().join(&agent).join(format!("{id}.jsonl"));
-            if tokio::fs::metadata(&file).await.is_ok_and(|metadata| metadata.is_file()) {
-                return Some((agent, file));
-            }
-        }
-        None
+        self.0.locate(id).await.and_then(|(agent, path)| Some((agent?, path)))
     }
 
     /// Where an archived transcript of session `id` lives, and which agent's
     /// directory it belongs to; `None` when no archived transcript exists.
     pub async fn locate_archived(&self, id: &str) -> Option<(String, PathBuf)> {
-        if !valid_id(id) {
-            return None;
-        }
-        for agent in self.agent_dirs().await {
-            let file = self.dir().join(&agent).join("archived").join(format!("{id}.jsonl"));
-            if tokio::fs::metadata(&file).await.is_ok_and(|metadata| metadata.is_file()) {
-                return Some((agent, file));
-            }
-        }
-        None
+        self.0.locate_archived(id).await.and_then(|(agent, path)| Some((agent?, path)))
     }
 
-    /// Three-state disk presence probe across active and archived ACP
-    /// transcripts for session `id`.
-    ///
-    /// Distinguishes confirmed absence ([`droppen_sessions::DiskPresence::Missing`])
-    /// from filesystem errors ([`droppen_sessions::DiskPresence::Error`]) so
-    /// boot-time orphan pruning never drops metadata on a read error.
+    /// Three-state disk presence probe across active and archived ACP transcripts.
     pub async fn disk_presence(&self, id: &str) -> droppen_sessions::DiskPresence {
-        if !valid_id(id) {
-            return droppen_sessions::DiskPresence::Missing;
-        }
-        let root = self.dir();
-        let mut entries = match tokio::fs::read_dir(&root).await {
-            Ok(entries) => entries,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                return droppen_sessions::DiskPresence::Missing;
-            }
-            Err(error) => {
-                tracing::warn!(
-                    path = %root.display(),
-                    session = %id,
-                    %error,
-                    "failed to read ACP transcripts directory; treating transcript as present"
-                );
-                return droppen_sessions::DiskPresence::Error;
-            }
-        };
-        let mut had_error = false;
-        loop {
-            match entries.next_entry().await {
-                Ok(Some(entry)) => {
-                    let name = entry.file_name().to_string_lossy().into_owned();
-                    if !valid_agent_id(&name) {
-                        continue;
-                    }
-                    match entry.file_type().await {
-                        Ok(kind) if !kind.is_dir() && !kind.is_symlink() => continue,
-                        Ok(_) => {}
-                        Err(error) => {
-                            tracing::warn!(
-                                path = %entry.path().display(),
-                                session = %id,
-                                %error,
-                                "failed to inspect ACP agent directory; treating transcript as present"
-                            );
-                            had_error = true;
-                            continue;
-                        }
-                    }
-                    let active = root.join(&name).join(format!("{id}.jsonl"));
-                    let archived = root.join(&name).join("archived").join(format!("{id}.jsonl"));
-                    for candidate in [active, archived] {
-                        match tokio::fs::metadata(&candidate).await {
-                            Ok(metadata) if metadata.is_file() => return droppen_sessions::DiskPresence::Present,
-                            Ok(_) => {}
-                            Err(error)
-                                if error.kind() == std::io::ErrorKind::NotFound
-                                    || error.kind() == std::io::ErrorKind::NotADirectory => {}
-                            Err(error) => {
-                                tracing::warn!(
-                                    path = %candidate.display(),
-                                    session = %id,
-                                    %error,
-                                    "failed to stat ACP transcript candidate; treating transcript as present"
-                                );
-                                had_error = true;
-                            }
-                        }
-                    }
-                }
-                Ok(None) => break,
-                Err(error) => {
-                    tracing::warn!(
-                        path = %root.display(),
-                        session = %id,
-                        %error,
-                        "failed while iterating ACP transcripts directory; treating transcript as present"
-                    );
-                    had_error = true;
-                    break;
-                }
-            }
-        }
-        if had_error {
-            droppen_sessions::DiskPresence::Error
-        } else {
-            droppen_sessions::DiskPresence::Missing
-        }
-    }
-
-    /// Every agent directory there is, by agent id, in id order.
-    async fn agent_dirs(&self) -> Vec<String> {
-        let Ok(mut entries) = tokio::fs::read_dir(self.dir()).await else {
-            return Vec::new();
-        };
-        let mut agents = Vec::new();
-        while let Ok(Some(entry)) = entries.next_entry().await {
-            let name = entry.file_name().to_string_lossy().into_owned();
-            if valid_agent_id(&name) && entry.file_type().await.is_ok_and(|kind| kind.is_dir()) {
-                agents.push(name);
-            }
-        }
-        agents.sort();
-        agents
+        self.0.disk_presence(id).await
     }
 }
 
-/// Delete archived ACP transcripts whose file mtime is at or before
-/// `cutoff_ms`.
-///
-/// The archive move stamps the file with the archive instant, so mtime is the
-/// age there is. `skip` is asked for each id that would otherwise go, so a
-/// session some server is still driving keeps its transcript.
+/// Delete archived ACP transcripts whose file mtime is at or before `cutoff_ms`.
 pub async fn purge_archived(paths: &Paths, cutoff_ms: i64, skip: &(dyn Fn(&str) -> bool + Sync)) -> Purged {
-    let mut purged = Purged::default();
-    let transcripts = AcpTranscripts::of(paths);
-    for agent in transcripts.agent_dirs().await {
-        droppen_acp::transcript::purge_archived_dir(
-            &transcripts.dir().join(&agent).join("archived"),
-            cutoff_ms,
-            skip,
-            &mut purged,
-        )
-        .await;
-    }
-    purged
+    TranscriptStore::of(paths, SUBDIR, Layout::PerAgent).purge_archived(cutoff_ms, skip).await
 }
-
 
 /// Every archived ACP session still on disk across all agent directories.
 pub async fn list_archived_sessions(paths: &Paths) -> Vec<SessionSummary> {
-    let titles = droppen_sessions::custom_titles(paths, Source::Acp).await;
-    let transcripts = AcpTranscripts::of(paths);
-    let mut out = Vec::new();
-    for agent in transcripts.agent_dirs().await {
-        let dir = transcripts.dir().join(&agent).join("archived");
-        let Ok(mut entries) = tokio::fs::read_dir(&dir).await else { continue };
-        while let Ok(Some(entry)) = entries.next_entry().await {
-            let name = entry.file_name().to_string_lossy().into_owned();
-            let Some(id) = name.strip_suffix(".jsonl").filter(|id| valid_id(id)) else { continue };
-            if let Some(summary) = summary_of_file(paths, Source::Acp, Some(&agent), None, &dir.join(&name), id, &titles).await {
-                out.push(summary);
-            }
-        }
-    }
-    out
+    TranscriptStore::of(paths, SUBDIR, Layout::PerAgent)
+        .list_sessions(paths, Source::Acp, true, None)
+        .await
 }
 
-/// Every ACP session this server made, on every agent, configured or not; the
-/// order is the caller's.
+/// Every ACP session this server made, on every agent, configured or not.
 pub async fn list_sessions(paths: &Paths) -> Vec<SessionSummary> {
-    let titles = droppen_sessions::custom_titles(paths, Source::Acp).await;
-    let transcripts = AcpTranscripts::of(paths);
-    let mut out = Vec::new();
-    for agent in transcripts.agent_dirs().await {
-        let dir = transcripts.dir().join(&agent);
-        let Ok(mut entries) = tokio::fs::read_dir(&dir).await else { continue };
-        while let Ok(Some(entry)) = entries.next_entry().await {
-            let name = entry.file_name().to_string_lossy().into_owned();
-            let Some(id) = name.strip_suffix(".jsonl").filter(|id| valid_id(id)) else { continue };
-            if let Some(summary) = summary_of_file(paths, Source::Acp, Some(&agent), None, &dir.join(&name), id, &titles).await {
-                out.push(summary);
-            }
-        }
-    }
-    out
+    TranscriptStore::of(paths, SUBDIR, Layout::PerAgent)
+        .list_sessions(paths, Source::Acp, false, None)
+        .await
 }
 
 /// One session's list row, or `None` when there is no such session.
 pub async fn find_session(paths: &Paths, id: &str) -> Option<SessionSummary> {
-    let (agent, file_path) = AcpTranscripts::of(paths).locate(id).await?;
-    let titles = droppen_sessions::custom_titles(paths, Source::Acp).await;
-    summary_of_file(paths, Source::Acp, Some(&agent), None, &file_path, id, &titles).await
+    TranscriptStore::of(paths, SUBDIR, Layout::PerAgent)
+        .find_session(paths, Source::Acp, id)
+        .await
 }
 
-/// The ACP transcripts this server keeps, for [`droppen_sessions::TranscriptSources`]:
-/// one directory per agent under [`AcpTranscripts::dir`].
-pub struct AcpSessions;
-
-impl droppen_sessions::Transcripts for AcpSessions {
-    fn source(&self) -> Source {
-        Source::Acp
-    }
-
-    /// False: for the first-run guide an install has been used once it has
-    /// run a Claude Code or Codex session, and an ACP session alone does not
-    /// count.
-    fn has_own_sessions<'a>(&'a self, _paths: &'a Paths) -> BoxFuture<'a, bool> {
-        Box::pin(async { false })
-    }
-
-    // The account store holds no ACP accounts, so no binding names an ACP
-    // session.
-    fn list<'a>(&'a self, paths: &'a Paths, _bindings: &'a BTreeMap<String, String>) -> BoxFuture<'a, Vec<SessionSummary>> {
-        Box::pin(list_sessions(paths))
-    }
-
-    fn list_archived<'a>(&'a self, paths: &'a Paths, _bindings: &'a BTreeMap<String, String>) -> BoxFuture<'a, Vec<SessionSummary>> {
-        Box::pin(list_archived_sessions(paths))
-    }
-
-    fn find<'a>(&'a self, paths: &'a Paths, id: &'a str) -> BoxFuture<'a, Option<SessionSummary>> {
-        Box::pin(find_session(paths, id))
-    }
-
-    fn find_file<'a>(&'a self, paths: &'a Paths, id: &'a str) -> BoxFuture<'a, Option<PathBuf>> {
-        Box::pin(async move { AcpTranscripts::of(paths).locate(id).await.map(|(_, path)| path) })
-    }
-
-    fn find_file_including_archived<'a>(&'a self, paths: &'a Paths, id: &'a str) -> BoxFuture<'a, Option<PathBuf>> {
-        Box::pin(async move {
-            let transcripts = AcpTranscripts::of(paths);
-            if let Some((_, path)) = transcripts.locate(id).await {
-                return Some(path);
-            }
-            transcripts.locate_archived(id).await.map(|(_, path)| path)
-        })
-    }
-
-    fn transcript_disk_presence<'a>(&'a self, paths: &'a Paths, id: &'a str) -> BoxFuture<'a, droppen_sessions::DiskPresence> {
-        Box::pin(async move { AcpTranscripts::of(paths).disk_presence(id).await })
-    }
-
-    fn is_archived<'a>(&'a self, paths: &'a Paths, id: &'a str) -> BoxFuture<'a, bool> {
-        Box::pin(async move { AcpTranscripts::of(paths).locate_archived(id).await.is_some() })
-    }
-
-    // An ACP session's transcript is this server's own, in no Claude root.
-    fn find_root<'a>(&'a self, _paths: &'a Paths, _id: &'a str) -> BoxFuture<'a, Option<droppen_instance::paths::ClaudeRoot>> {
-        Box::pin(std::future::ready(None))
-    }
-
-    fn parse<'a>(&'a self, _paths: &'a Paths, file_path: &'a Path) -> BoxFuture<'a, std::io::Result<Vec<TranscriptItem>>> {
-        Box::pin(parse_transcript(file_path))
-    }
-
-    // The `config` record the driver writes when the choice changes.
-    fn cli_choice<'a>(&'a self, file_path: &'a Path) -> BoxFuture<'a, Option<droppen_sessions::CliChoice>> {
-        Box::pin(read_cli_choice(file_path))
-    }
-
-    // The `usage` record the driver writes from the agent's own `usage_update`.
-    fn context<'a>(&'a self, file_path: &'a Path) -> BoxFuture<'a, Option<droppen_sessions::context::ContextUsage>> {
-        Box::pin(read_acp_context(file_path))
-    }
-
-    fn spoken_texts(&self, entry: &Map<String, Value>) -> Vec<String> {
-        spoken_texts(entry)
-    }
-
-    fn external_reason(&self) -> String {
-        "this ACP session was started elsewhere; continue it where it was started".to_string()
-    }
-
-    // An agent runs only under this server, so no live process of its own
-    // stands between the composer and a session.
-    fn live_block(&self, _status: SessionStatus) -> Option<String> {
-        None
-    }
-
-    // Every row is `SessionScope::Owned`: only this server runs an ACP agent.
-    fn foreign_sessions(&self) -> bool {
-        false
-    }
-
-    // Owned by where its transcript is kept, so nothing records an ACP session
-    // and a row naming one would be dropped on read.
-    fn on_owned<'a>(&'a self, _paths: &'a Paths, _id: &'a str) -> BoxFuture<'a, ()> {
-        Box::pin(std::future::ready(()))
-    }
-
-    // Made first, or the first ACP session would only reach the list on the
-    // poll. One recursive watch covers every agent.
-    fn watch_dirs<'a>(&'a self, paths: &'a Paths) -> BoxFuture<'a, Vec<PathBuf>> {
-        Box::pin(async move {
-            let dir = AcpTranscripts::of(paths).dir();
-            let _ = tokio::fs::create_dir_all(&dir).await;
-            vec![dir]
-        })
+/// The ACP transcripts implementation for [`droppen_sessions::TranscriptSources`].
+pub const fn sessions() -> AcpTranscriptSource {
+    AcpTranscriptSource {
+        source: Source::Acp,
+        subdir: SUBDIR,
+        layout: Layout::PerAgent,
+        use_bindings: false,
+        count_own_sessions: false,
+        external_reason: "this ACP session was started elsewhere; continue it where it was started",
     }
 }
 

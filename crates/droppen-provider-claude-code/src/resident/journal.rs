@@ -143,12 +143,6 @@ fn is_zero(value: &u8) -> bool {
     *value == 0
 }
 
-/// Whether a flag is off, so a row that never had it is written exactly as it
-/// always was — while a `true` survives every patch of the row.
-pub(super) fn is_false(value: &bool) -> bool {
-    !*value
-}
-
 /// What a Claude Code resident's driver writes into its run's row as it goes:
 /// each a change to the one row, in one transaction ([`runs::RunsFile`]).
 pub(crate) trait ClaudeJournal {

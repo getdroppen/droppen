@@ -181,10 +181,6 @@ async fn a_session_limit_moves_the_session_to_the_next_pool_account_and_carries_
         "the reset the refused event named"
     );
     assert_eq!(rotation.interrupted_tasks, 0);
-    assert!(
-        staged(&harness.recording(), crate::record::Stage::Rotate),
-        "and the flight recording says so"
-    );
 }
 
 /// A session started under `a` with a 500k auto-compact window, and a
@@ -967,10 +963,6 @@ async fn a_normal_turn_end_with_a_near_window_moves_the_session_ahead_and_the_ne
     assert_eq!(rotation.used_percent, Some(96.0));
     assert_eq!(rotation.until_at.0, Some(rest::iso_ms(resets * 1000)), "when that window resets");
     assert_eq!(rotation.interrupted_tasks, 0);
-    assert!(
-        staged(&harness.recording(), crate::record::Stage::Rotate),
-        "and the flight recording says so"
-    );
 
     // On the new account nothing is near, and nothing moves again. The
     // next message is built for the binding, as the send route builds it.

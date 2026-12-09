@@ -140,7 +140,6 @@ fn a_server_with_the_new_names_uses_them() {
             ("DROPPEN_DATA_DIR", &data_s),
             ("DROPPEN_CONFIG_DIR", &config_s),
             ("DROPPEN_DESKTOP_APP", "1"),
-            ("DROPPEN_SESSION_LOG", "0"),
             // Moved over as v0.2.134 asked: both names, one value.
             ("REMOTE_HAND_DATA_DIR", &data_s),
         ],

@@ -22,7 +22,6 @@ use droppen_http::openapi_ext::Nullable;
 use droppen_instance::paths::{ClaudeRoot, Paths};
 use droppen_base::time::{iso8601, mtime_ms};
 
-pub mod adoption_leftovers;
 pub mod archive;
 pub mod continuation;
 pub mod tool_display;

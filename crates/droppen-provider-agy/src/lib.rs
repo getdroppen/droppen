@@ -17,24 +17,24 @@ mod tests;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use droppen_accounts::store::AccountProvider;
-use droppen_acp::client::Client;
-use droppen_acp::conn::Conn;
-use droppen_acp::protocol::{ConfigOption, SessionModes};
-use droppen_acp::runtime::{Process, StderrTail, Transcript};
-use droppen_acp::transcript::{has_conversation, read_latest_header, Record, Translator};
 use droppen_acp::acp_base_env;
-use droppen_base::process_env::{apply_env, clean_env_bare, resolve_on_path, Env};
+use droppen_acp::launch::{launch_acp, LaunchSpec, StartedAcp};
+use droppen_acp::option_cache::{Offered, OptionCache};
+use droppen_acp::protocol::{ConfigOption, SessionModes};
+use droppen_acp::runtime::Transcript;
+use droppen_acp::store::{archive_file, unarchive_file};
+use droppen_acp::transcript::{has_conversation, read_latest_header, Record, Translator};
+use droppen_base::process_env::{clean_env_bare, Env};
 use droppen_provider::common::{new_uuid, session_workdir, QueueOutcome, ResidentState};
 use droppen_provider::models::{StartedOn, TURBO_PERMISSION};
 use droppen_provider::{
     require_provider, AccountChoice, ArchiveCleanup, Capabilities, DriverStatesBuilder, InjectError,
     InjectionRegistry, PermissionOutcome, PermissionReply, Provider, ProviderRuns, Run, RunHost, SendOptions, SendTo,
-    Sent, SpawnGate, StartAt, WrittenAt,
+    Sent, SpawnGate, StartAt,
 };
 use droppen_sessions::{Injection, Source};
 use futures_util::future::BoxFuture;
@@ -45,22 +45,6 @@ use crate::models::AgyModels;
 use crate::sessions::AgyTranscripts;
 
 const START_TIMEOUT: Duration = Duration::from_secs(120);
-const EMPTY_OFFER_TTL: Duration = Duration::from_secs(60);
-
-/// Cached model/effort/mode options probed from `agy acp` for one login.
-#[derive(Clone, Default)]
-pub(crate) struct AgyOffered {
-    pub(crate) options: Vec<ConfigOption>,
-    pub(crate) available_models: Vec<String>,
-    pub(crate) modes: Option<SessionModes>,
-    pub(crate) found_nothing: Option<Instant>,
-}
-
-impl AgyOffered {
-    fn is_empty(&self) -> bool {
-        self.options.is_empty() && self.modes.is_none()
-    }
-}
 
 /// Launch configuration for one `agy acp` child process.
 pub(crate) struct AgyLaunchSpec {
@@ -87,66 +71,25 @@ impl AgyLaunchSpec {
     }
 }
 
-/// A started `agy acp` process with its JSON-RPC connection ready.
-pub(crate) struct StartedAgy {
-    pub(crate) process: Process,
-    pub(crate) stderr: StderrTail,
-    pub(crate) client: Arc<Client>,
-    pub(crate) conn: Conn,
-}
-
 /// Spawn `agy` with `spec` in `workdir`.
-pub(crate) async fn launch_agy(spec: &AgyLaunchSpec, workdir: &Path, home: &Path) -> Result<StartedAgy, InjectError> {
+pub(crate) async fn launch_agy(spec: &AgyLaunchSpec, workdir: &Path, home: &Path) -> Result<StartedAcp, InjectError> {
     let mut base_env: Env = clean_env_bare();
+    let mut fallback: Env = acp_base_env(home);
     for (k, v) in &spec.env {
         base_env.insert(k.clone(), v.clone());
+        fallback.insert(k.clone(), v.clone());
     }
-    let (resolved, env) = match resolve_on_path("agy", &base_env) {
-        Some(path) => (path, base_env),
-        None => {
-            let mut fallback = acp_base_env(home);
-            for (k, v) in &spec.env {
-                fallback.insert(k.clone(), v.clone());
-            }
-            match resolve_on_path("agy", &fallback) {
-                Some(path) => (path, fallback),
-                None => {
-                    return Err(InjectError::message(
-                        "the `agy` CLI is not on PATH; install Antigravity CLI 1.5.26+ first",
-                    ));
-                }
-            }
-        }
-    };
-
-    let mut command = tokio::process::Command::new(&resolved);
-    command
-        .args(&spec.args)
-        .current_dir(workdir)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true);
-    #[cfg(unix)]
-    command.process_group(0);
-    apply_env(&mut command, &env);
-
-    let mut child = command
-        .spawn()
-        .map_err(|e| InjectError::message(format!("cannot start `agy`: {e}")))?;
-    let stdin = child.stdin.take().ok_or_else(|| InjectError::Internal("agy stdin missing".into()))?;
-    let stdout = child.stdout.take().ok_or_else(|| InjectError::Internal("agy stdout missing".into()))?;
-    let stderr = child.stderr.take().ok_or_else(|| InjectError::Internal("agy stderr missing".into()))?;
-
-    let stderr = StderrTail::follow(stderr);
-    let client = Client::new(workdir.to_path_buf(), env);
-    let conn = Conn::start(stdin, stdout, client.clone()).await?;
-    Ok(StartedAgy {
-        process: Process::new(child),
-        stderr,
-        client,
-        conn,
+    launch_acp(LaunchSpec {
+        label: "`agy`",
+        program: "agy",
+        args: &spec.args,
+        workdir,
+        base_env,
+        fallback_env: Some(fallback),
+        not_found_error: Some("the `agy` CLI is not on PATH; install Antigravity CLI 1.5.26+ first"),
+        install_hint: None,
     })
+    .await
 }
 
 /// Live Antigravity sessions and per-login option cache.
@@ -154,8 +97,7 @@ pub struct AgyRuns {
     /// Shared provider host (accounts, quota, alerts, paths).
     pub host: Arc<RunHost>,
     handles: Mutex<HashMap<String, Handle>>,
-    options_cache: Mutex<HashMap<String, AgyOffered>>,
-    probe_gates: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    options_cache: OptionCache,
 }
 
 impl AgyRuns {
@@ -164,71 +106,38 @@ impl AgyRuns {
         Arc::new(Self {
             host,
             handles: Mutex::new(HashMap::new()),
-            options_cache: Mutex::new(HashMap::new()),
-            probe_gates: Mutex::new(HashMap::new()),
+            options_cache: OptionCache::new(),
         })
     }
 
-    fn cache_key(account_id: Option<&str>) -> String {
-        account_id.unwrap_or("local").to_string()
-    }
-
-    fn remembered(&self, key: &str) -> Option<AgyOffered> {
-        let guard = self.options_cache.lock().unwrap_or_else(|e| e.into_inner());
-        let cached = guard.get(key)?;
-        if let Some(at) = cached.found_nothing {
-            if at.elapsed() >= EMPTY_OFFER_TTL {
-                return None;
-            }
-        }
-        Some(cached.clone())
+    fn cache_key(account_id: Option<&str>) -> &str {
+        account_id.unwrap_or("local")
     }
 
     /// Probe (or return cached) model, effort, and mode options for `account_id`.
-    pub(crate) async fn options_for(self: &Arc<Self>, account_id: Option<&str>) -> Result<AgyOffered, InjectError> {
+    pub(crate) async fn options_for(self: &Arc<Self>, account_id: Option<&str>) -> Result<Offered, InjectError> {
         let key = Self::cache_key(account_id);
-        if let Some(offered) = self.remembered(&key) {
-            return Ok(offered);
-        }
-        let gate = self
-            .probe_gates
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .entry(key.clone())
-            .or_default()
-            .clone();
-        let _probing = gate.lock().await;
-        if let Some(offered) = self.remembered(&key) {
-            return Ok(offered);
-        }
-        let scratch = tempfile::Builder::new()
-            .prefix("droppen-agy-probe-")
-            .tempdir()
-            .map_err(|e| InjectError::Internal(e.to_string()))?;
-        let spec = AgyLaunchSpec::resolve(&self.host, account_id, false).await?;
-        let mut started = launch_agy(&spec, scratch.path(), &self.host.paths.home).await?;
-        let opened = tokio::time::timeout(START_TIMEOUT, started.conn.open(None, scratch.path(), Vec::new()))
-            .await
-            .map_err(|_| InjectError::message("timed out probing Antigravity options"))??;
-        started.conn.close_session(&opened.id).await;
-        started.client.kill_all();
-        started.conn.close().await;
-        started.process.kill().await;
-
-        let mut offered = AgyOffered {
-            options: opened.options,
-            available_models: opened.available_models,
-            modes: opened.modes,
-            found_nothing: None,
-        };
-        if offered.is_empty() {
-            offered.found_nothing = Some(Instant::now());
-        }
         self.options_cache
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert(key, offered.clone());
-        Ok(offered)
+            .get_or_probe(key, || async {
+                let scratch = tempfile::Builder::new()
+                    .prefix("droppen-agy-probe-")
+                    .tempdir()
+                    .map_err(|e| InjectError::Internal(e.to_string()))?;
+                let spec = AgyLaunchSpec::resolve(&self.host, account_id, false).await?;
+                let mut started = launch_agy(&spec, scratch.path(), &self.host.paths.home).await?;
+                let opened = tokio::time::timeout(START_TIMEOUT, started.conn.open(None, scratch.path(), Vec::new()))
+                    .await
+                    .map_err(|_| InjectError::message("timed out probing Antigravity options"))??;
+                let _ = started.conn.close_session(&opened.id).await;
+                started.shutdown(Duration::from_secs(5)).await;
+                Ok(Offered {
+                    options: opened.options,
+                    available_models: opened.available_models,
+                    modes: opened.modes,
+                    found_nothing: None,
+                })
+            })
+            .await
     }
 
     /// Report the model and effort a session started on.
@@ -451,7 +360,7 @@ impl AgyRuns {
         agent_session_id: String,
         workdir: PathBuf,
         transcript: Transcript,
-        started: StartedAgy,
+        started: StartedAcp,
         perms_rx: mpsc::UnboundedReceiver<droppen_acp::client::IncomingPermission>,
         options: Vec<ConfigOption>,
         modes: Option<SessionModes>,
@@ -543,10 +452,6 @@ impl ProviderRuns for AgyRuns {
 
     fn cli_name(&self) -> &'static str {
         "agy"
-    }
-
-    fn last_write<'a>(&'a self, id: &'a str) -> BoxFuture<'a, Option<Instant>> {
-        Box::pin(async move { AgyTranscripts::of(&self.host.paths).locate(id).await?.written_at().await })
     }
 
     fn permission_holders(&self) -> Vec<String> {
@@ -718,12 +623,7 @@ impl Run for Agy {
             let dst = transcripts
                 .archived_file(id)
                 .ok_or_else(|| "invalid session id".to_string())?;
-            if let Some(parent) = dst.parent() {
-                tokio::fs::create_dir_all(parent)
-                    .await
-                    .map_err(|e| format!("cannot prepare archive directory: {e}"))?;
-            }
-            tokio::fs::rename(&src, &dst)
+            archive_file(&src, &dst)
                 .await
                 .map_err(|e| format!("cannot archive Antigravity session: {e}"))?;
             Ok(ArchiveCleanup::default())
@@ -740,7 +640,7 @@ impl Run for Agy {
             let dst = transcripts
                 .file(id)
                 .ok_or_else(|| "invalid session id".to_string())?;
-            tokio::fs::rename(&src, &dst)
+            unarchive_file(&src, &dst)
                 .await
                 .map_err(|e| format!("cannot restore Antigravity session: {e}"))?;
             Ok(())

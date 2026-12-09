@@ -74,11 +74,10 @@ use crate::login::ClaudeCodeLogin;
 use droppen_accounts::login::Login;
 use crate::quota::RateLimitWindows;
 use droppen_accounts::rest::{self, Observation};
-use droppen_accounts::rotation::{self, AheadGuards, AheadPlan, Plan, Wait};
+use droppen_accounts::rotation::{self, Wait};
 use droppen_accounts::store::AccountProvider;
 use droppen_http::openapi_ext::Optional;
 use droppen_base::procs;
-use crate::record::{Recorder, SpawnSummary, Stage};
 use droppen_sessions::account::{AccountRef, LimitClass, RotationOutcome, RotationTrigger};
 use droppen_sessions::delivery::{PermissionOption, PermissionState, QuestionState, ReceiptStatus};
 use droppen_sessions::{Injection, InjectionRunState, SessionStatus, Source};
@@ -110,13 +109,12 @@ mod journal_tests;
 #[cfg(test)]
 mod tests;
 
-pub(crate) use account_rotation::Hold;
+pub(crate) use droppen_provider::rotation::Hold;
 pub use background::TASKS_ON_THE_WIRE;
 use background::{BackgroundTasks, TaskProgress, TaskSeen};
 pub(crate) use fingerprint::{Fingerprint, Recipe};
 use interactive::{OpenPermission, OpenQuestion};
 pub(crate) use journal::{ClaudeJournal, ClaudeRun, Queued};
-use journal::is_false;
 #[cfg(any(test, feature = "test-support"))]
 pub use journal::ClaudeRowsExt;
 use queue::AbsorbWatch;
@@ -718,12 +716,6 @@ pub struct ClaudeCodeRuns {
     /// moment its transcript grows — see [`droppen_provider::ProviderRegistry::transcript_grew`].
     /// Production runs [`ABSORB_POLL`], or `DROPPEN_ABSORB_POLL_MS`.
     absorb_poll: Duration,
-    /// Where a session's flight recording goes, if it is being made at all.
-    ///
-    /// A factory rather than a recorder: one is opened per *resident*, lives on
-    /// its driver, and is what carries the session's life into
-    /// [`crate::record`]. See [`Driver::recorder`].
-    recorders: crate::record::Recorders,
     /// What a claude spawn's environment gains before it starts: on the send
     /// path, and for the process an automatic rotation moves a session to,
     /// which a driver builds by itself.
@@ -795,11 +787,10 @@ impl TestPauses {
 }
 
 impl ClaudeCodeRuns {
-    /// None yet, on `host`, timed as the environment asks. `instance` says
-    /// where the flight recordings go; `decoration` is what a claude spawn's
+    /// None yet, on `host`, timed as the environment asks. `instance` provides
+    /// per-session MCP config storage; `decoration` is what a claude spawn's
     /// environment gains before it starts.
     pub(crate) fn new(host: Arc<RunHost>, instance: &droppen_instance::instance::InstanceDirs, decoration: Arc<dyn droppen_provider::SpawnDecoration>) -> Arc<Self> {
-        let recorders = crate::record::Recorders::new(host.paths.clone(), instance);
         let mcp_configs_dir = instance.mcp_configs();
         Arc::new(Self {
             host,
@@ -841,7 +832,6 @@ impl ClaudeCodeRuns {
             recovery_backoff: RECOVERY_BACKOFF,
             steer_settle: droppen_provider::env_ms("DROPPEN_STEER_SETTLE_MS", STEER_SETTLE),
             absorb_poll: droppen_provider::env_ms("DROPPEN_ABSORB_POLL_MS", ABSORB_POLL),
-            recorders,
             decoration,
             mcp_configs_dir,
             reading_recheck: Mutex::new(None),
@@ -1417,51 +1407,7 @@ impl ClaudeCodeRuns {
     /// a switch, nowhere to go, the cap — is logged the same way. Returns the
     /// record's id, for a switch that learns later how much it interrupted.
     fn record_rotation(&self, decision: &droppen_accounts::rotation::Decision, notice: &str) -> Option<i64> {
-        let id = match self.host.accounts.rotation_log().record(decision) {
-            Ok(id) => Some(id),
-            Err(error) => {
-                tracing::warn!(session = %decision.session_id, %error, "cannot record an account rotation");
-                None
-            }
-        };
-        tracing::info!(
-            session = %decision.session_id,
-            from = %decision.from.id,
-            to = %decision.to.id,
-            class = decision.class.as_str(),
-            scope = %decision.scope,
-            until = decision.until_ms.map(droppen_accounts::rest::iso_ms).as_deref().unwrap_or("-"),
-            interrupted = decision.interrupted_tasks,
-            outcome = decision.outcome.as_str(),
-            trigger = decision.trigger.as_str(),
-            used = ?decision.used_percent,
-            "decided an account rotation"
-        );
-        // Known limitation: the failed turn behind this decision has
-        // already sent its own "Run failed" notification a moment earlier, so
-        // a limit reaches the phone twice — the failure, then what was done
-        // about it. The second is the one that bypasses the throttle. A move
-        // ahead of a limit has no failure before it, and reaches it once.
-        // Every session on one account crosses the threshold together, so a
-        // move ahead tends to come in a burst: N sessions from A to B within a
-        // few minutes. One push per account pair per window says it; the rest
-        // would only bury it. A limit-driven rotation always pushes.
-        let ahead_burst = decision.trigger == droppen_sessions::account::RotationTrigger::Ahead
-            && !droppen_provider::first_ahead_push(&decision.from.id, &decision.to.id, std::time::Instant::now());
-        if !ahead_burst {
-            if let Some(alerts) = self.host.alerts.get() {
-                alerts.rotation(
-                    self.host.paths.clone(),
-                    Source::Claude,
-                    decision.session_id.clone(),
-                    decision.outcome,
-                    decision.trigger,
-                    notice.to_string(),
-                );
-            }
-        }
-        self.host.announce(Source::Claude, &decision.session_id);
-        id
+        droppen_provider::rotation::record_decision_and_alert(&self.host, Source::Claude, decision, notice)
     }
 
     /// Claude's part of the session list's snapshot ([`ProviderRuns::add_to`]): every resident.
@@ -1644,14 +1590,10 @@ impl ClaudeCodeRuns {
         let Some(recipe) = first.recipe.clone() else {
             return Err(InjectError::Internal("a message with no recipe cannot start a resident".to_string()));
         };
-        // Opened before the spawn, so the very first thing in a session's
-        // recording is the process that started it. A recorder that cannot be
-        // opened is one that does nothing, so there is no failure to handle.
-        let recorder = self.recorders.open(id);
         // The record is born holding this message, so the window in which a send
         // has been accepted and nothing on disk knows about it is the spawn
         // itself rather than the whole of the CLI's start-up.
-        let spawned = self.spawn_link(permit, id, &recipe, selector, None, &[first.recorded(false)], &recorder).await?;
+        let spawned = self.spawn_link(permit, id, &recipe, selector, None, &[first.recorded(false)]).await?;
 
         let shared = Arc::new(Mutex::new(ResidentState {
             phase: Phase::Starting,
@@ -1695,7 +1637,6 @@ impl ClaudeCodeRuns {
             sidecars: spawned.sidecars,
             link: spawned.link,
             record: spawned.record,
-            recorder,
             live: Some(recipe.fingerprint.clone()),
             recipe: Some(recipe),
             tx,
@@ -1775,7 +1716,6 @@ impl ClaudeCodeRuns {
         selector: Selector,
         retiring: Option<&str>,
         queued: &[Queued],
-        recorder: &Recorder,
     ) -> Result<Spawned, InjectError> {
         // On a fresh install no attachment has created this directory yet.
         // Do not claim the capability in the journal if preparing it failed.
@@ -1863,18 +1803,6 @@ impl ClaudeCodeRuns {
             },
         });
         tracing::info!(session = %id, pid = link.claude_pid(), shim = %sidecars.id(), ?selector, "started a resident claude");
-        // The recording gets the *summary*, never the recipe: `recipe.env`
-        // holds the account's token, and the type this takes has nowhere to put
-        // one. See [`crate::record`].
-        recorder.spawned(SpawnSummary {
-            selector: selector.name(),
-            pid: link.claude_pid(),
-            shim: sidecars.id(),
-            cwd: recipe.workdir.as_deref(),
-            model: recipe.fingerprint.model.as_deref(),
-            effort: recipe.fingerprint.effort.as_deref(),
-            permission: recipe.fingerprint.permission.as_deref(),
-        });
         Ok(Spawned { link, sidecars, record })
     }
 
@@ -2071,17 +1999,6 @@ enum Selector {
     Fork,
 }
 
-impl Selector {
-    /// The name a recording calls this by.
-    fn name(self) -> &'static str {
-        match self {
-            Selector::Fresh => "fresh",
-            Selector::Resume => "resume",
-            Selector::Fork => "fork",
-        }
-    }
-}
-
 impl ClaudeCodeRuns {
     /// Take over a resident this server did not start.
     ///
@@ -2153,11 +2070,6 @@ impl ClaudeCodeRuns {
         // everyday shape of a resident spawned and restarted-past before it said
         // a word. Such a driver starts live, exactly like a fresh spawn.
         let replaying = link.total() > 0;
-        // The recording this session already has, re-opened and appended to:
-        // one file per session for its whole life, however many servers and
-        // however many processes that life spans.
-        let recorder = self.recorders.open(&record.session_id);
-        recorder.attached(record.cli_pid, record.shim.as_deref(), record.payload.turn_at, outstanding, link.total());
         let archived_at_attach = crate::sessions::claude::archive::is_claude_archived(&self.host.paths, &record.session_id);
         let driver = Driver {
             runs: self.clone(),
@@ -2167,7 +2079,6 @@ impl ClaudeCodeRuns {
             sidecars,
             link,
             record: record.run_id.clone(),
-            recorder,
             live,
             recipe: None,
             tx,
@@ -2389,13 +2300,6 @@ struct Driver {
     link: Link,
     /// This process' `runs.json` entry.
     record: String,
-    /// The session's flight recording, or a handle that does nothing.
-    ///
-    /// Held by the driver rather than the registry because its lifetime *is*
-    /// the resident's: opening it starts the task that follows the session's
-    /// transcript files, and dropping it — which happens when this driver ends
-    /// — is what stops that task after one last sweep. See [`crate::record`].
-    recorder: Recorder,
     /// The settings the live process was started with, and what every message
     /// is compared against.
     ///

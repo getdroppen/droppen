@@ -412,11 +412,6 @@ impl Driver {
                 return QueueOutcome::Done;
             }
         };
-        self.recorder.lifecycle(
-            Stage::Steer,
-            Some(&format!("{qid} was handed to claude ahead of the queue: {}", clip(&pending.text))),
-        );
-        self.recorder.stdin(&message);
         if let Err(error) = self.link.send_line(&message).await {
             // Nothing was written, so nothing was delivered: the message goes
             // back exactly where it was and the caller is told to try again.
@@ -514,14 +509,6 @@ impl Driver {
             %differences,
             "a queued message that needs a different process was steered; restarting for it now"
         );
-        self.recorder.lifecycle(
-            Stage::Steer,
-            Some(&format!(
-                "{} was steered and needs {differences}: restarting this session for it now, ahead of {} background task(s)",
-                pending.id,
-                self.background.len()
-            )),
-        );
         if !self.respawn_for(pending, &wanted).await {
             // Nothing started. `fatal` is set, the link is closed, and the
             // driver's own loop is winding the session up — the message is at
@@ -559,8 +546,6 @@ impl Driver {
                 return; // idle between turns: there is nothing to stop
             }
             tracing::info!(session = %self.id, "stop pressed before claude said it was listening; arming the signal ladder");
-            self.recorder
-                .lifecycle(Stage::Interrupt, Some("stop pressed before claude said it was listening"));
             let run = self.launching_turn();
             let seq = self.seq;
             run.state.lock().expect("run state poisoned").interrupted = true;
@@ -595,8 +580,6 @@ impl Driver {
             request: ControlRequest::Interrupt,
         }
         .line();
-        self.recorder.lifecycle(Stage::Interrupt, Some("asking claude to end the turn"));
-        self.recorder.stdin(&request);
         // Arm the signal ladder before awaiting the stdin write so a wedged
         // process whose pipe is full still escalates on schedule.
         self.arm(seq, 1, provisional);
@@ -636,9 +619,6 @@ impl Driver {
             request: ControlRequest::StopTask { task_id },
         }
         .line();
-        self.recorder
-            .lifecycle(Stage::Interrupt, Some("asking claude to stop one background task"));
-        self.recorder.stdin(&request);
         if let Err(error) = self.link.send_line(&request).await {
             tracing::warn!(session = %self.id, task = %task_id, %error, "cannot ask claude to stop that task");
         }
@@ -661,7 +641,6 @@ impl Driver {
             _ => ("SIGKILL", libc::SIGKILL),
         };
         tracing::warn!(session = %self.id, rung, signal = name, "claude did not stop when asked; escalating");
-        self.recorder.lifecycle_with(Stage::Escalate, Some(rung), None, Some(name));
         if let Some(turn) = &mut self.turn {
             turn.ladder = Some(rung);
         }
@@ -887,10 +866,6 @@ impl Driver {
         // `Settle` because this is the attach still working out what it
         // inherited, a message later than the replay: the record named no
         // settings, and this is the line that says which ones it now has.
-        self.recorder.lifecycle(
-            Stage::Settle,
-            Some("the record of this resident named no settings; taking the ones of the message going into it"),
-        );
         self.live = Some(pending.fingerprint.clone());
         self.note_fingerprint();
     }
@@ -1018,12 +993,6 @@ impl Driver {
             session = %self.id,
             ghosts,
             "the replay left background tasks with no sign of life on disk; dropping them rather than holding the queue for ever"
-        );
-        self.recorder.lifecycle(
-            Stage::Settle,
-            Some(&format!(
-                "dropped {ghosts} background task(s) the replay reconstructed: nothing has been written to a subagent transcript or a task output file in {SUBAGENT_QUIET:?}"
-            )),
         );
         self.publish();
     }
@@ -1212,8 +1181,6 @@ impl Driver {
         // process' own silence never contradicts — recoverable with Stop. The
         // other order sends the same message twice.
         self.note_progress(Some(turn.at));
-        self.recorder.stdin(&message);
-        self.recorder.lifecycle(Stage::TurnOpen, None);
         if let Err(error) = self.link.send_line(&message).await {
             // The socket is gone, which means the shim is: the recv loop is
             // about to see the same thing, so the turn is failed here and the
@@ -1288,7 +1255,6 @@ impl Driver {
         // Deliberately `None`: the queue moved and has to be written down, but
         // the turn is not yet one a restart should believe in.
         self.note_progress(None);
-        self.recorder.lifecycle(Stage::TurnOpen, Some("a steered message claude already had"));
         self.set_phase(Phase::Working);
         // Never set `pending_slash_model` for a steered message: Claude may
         // fold steered text into the running turn as plain text rather than
@@ -1354,12 +1320,6 @@ impl Driver {
             session = %self.id,
             ?window,
             "claude never opened a turn for the steered message; it was answered inside the turn it was handed to"
-        );
-        self.recorder.lifecycle(
-            Stage::Absorb,
-            Some(&format!(
-                "no turn of its own after {window:?}: the steered message was folded into the turn it was handed to"
-            )),
         );
         self.close_turn(&turn, InjectionRunState::Ok, None);
         self.pump().await;
@@ -1441,14 +1401,6 @@ impl Driver {
         }
         for pending in &taken {
             tracing::info!(session = %self.id, qid = %pending.id, "claude folded a steered message into the turn in flight");
-            self.recorder.lifecycle(
-                Stage::Absorb,
-                Some(&format!(
-                    "{} was folded into the turn in flight; the transcript holds it: {}",
-                    pending.id,
-                    clip(&pending.text)
-                )),
-            );
         }
         self.absorb.unannounced = true;
         self.publish();
@@ -1550,12 +1502,6 @@ impl Driver {
     /// winds the session up through the one path that does that properly.
     pub(super) async fn respawn(&mut self, recipe: &Recipe) {
         tracing::info!(session = %self.id, "the session's settings changed; restarting claude");
-        self.recorder.lifecycle_with(
-            Stage::Respawn,
-            None,
-            Some(Selector::Resume.name()),
-            Some("the settings this session's next message needs differ from the ones it is running"),
-        );
         if self.link.close_stdin().await.is_err() {
             self.link.kill_claude(libc::SIGTERM);
         }
@@ -1620,7 +1566,7 @@ impl Driver {
         let queued = self.backlog(Pending::recorded);
         let spawned = self
             .runs
-            .spawn_link(&self.lease.respawn_permit(), &self.id, recipe, selector, Some(&self.record), &queued, &self.recorder)
+            .spawn_link(&self.lease.respawn_permit(), &self.id, recipe, selector, Some(&self.record), &queued)
             .await?;
         let _ = std::fs::remove_file(self.sidecars.exit());
         let _ = std::fs::remove_file(self.sidecars.stderr());

@@ -51,22 +51,6 @@ async fn a_turn_claude_opens_for_itself_takes_the_session_out_of_idle() {
         "nothing was written to claude for a turn it started itself: {:?}",
         harness.seen()
     );
-    // The recording says which kind of turn it was, so the next person
-    // reading a flight log can tell a turn with no `stdin` line above it
-    // from a bug.
-    until("the recording to name the implicit turn", || {
-        harness.recording().iter().any(|event| {
-            matches!(
-                event,
-                crate::record::Event::Lifecycle {
-                    event: crate::record::Stage::TurnOpen,
-                    detail: Some(detail),
-                    ..
-                } if detail.contains("a turn of its own")
-            )
-        })
-    })
-    .await;
 }
 
 /// The other half of the same bug, and the reason it was worth fixing.
@@ -222,9 +206,8 @@ async fn uploads_directory_failure_prevents_spawning_a_misconfigured_process() {
     let paths = &harness.registry.host.paths;
     std::fs::write(paths.uploads_dir(), b"not a directory").unwrap();
     let recipe = super::spawn::claude_recipe(paths, harness.bin.to_str(), &Default::default(), Env::new(), Default::default());
-    let recorder = harness.registry.recorders.open(SESSION);
     let permit = harness.providers.gate().empty_lease().respawn_permit();
-    let result = harness.registry.spawn_link(&permit, SESSION, &recipe, Selector::Fresh, None, &[], &recorder).await;
+    let result = harness.registry.spawn_link(&permit, SESSION, &recipe, Selector::Fresh, None, &[]).await;
     assert!(matches!(result, Err(InjectError::Message(ref message)) if message.contains("cannot prepare the uploads directory")));
     assert!(harness.spawns().is_empty());
 }
@@ -498,7 +481,6 @@ async fn a_steered_message_runs_before_the_queue_it_jumped() {
         InjectionRunState::Ok,
         "every turn ended normally"
     );
-    assert!(staged(&harness.recording(), crate::record::Stage::Steer), "the recording says why");
 }
 
 /// A claude whose turn on a message containing "hold" ends only when it is
@@ -647,11 +629,6 @@ async fn a_steered_message_the_turn_swallowed_does_not_wedge_the_queue() {
         "no turn was left running and none was failed"
     );
     assert_eq!(harness.seen().len(), 3, "and nothing was written twice: {:?}", harness.seen());
-    assert!(
-        staged(&harness.recording(), crate::record::Stage::Absorb),
-        "the recording says which of the two things the CLI did: {:?}",
-        harness.recording()
-    );
 
     // The ghost, stated as the assertion it is: `Working` outlives nothing.
     tokio::time::sleep(settle * 3).await;
@@ -869,11 +846,6 @@ async fn a_steer_folded_into_the_running_turn_leaves_the_queue_while_that_turn_r
     until("the session to go quiet", || harness.state().phase == Phase::Idle).await;
     assert_eq!(harness.seen().len(), 3, "nothing was written twice: {:?}", harness.seen());
     assert_eq!(harness.injection().expect("a run").state, InjectionRunState::Ok);
-    assert!(
-        staged(&harness.recording(), crate::record::Stage::Absorb),
-        "the recording says the message was folded: {:?}",
-        harness.recording()
-    );
 }
 
 /// A watched session does not wait for the poll: its feed, having just sent
@@ -1048,16 +1020,7 @@ async fn stop_inside_the_settle_window_neither_panics_nor_signals() {
         "and no run was left in flight: {:?}",
         harness.injection()
     );
-    assert!(
-        !staged(&harness.recording(), crate::record::Stage::Escalate),
-        "a turn claude had already answered was not signalled: {:?}",
-        harness.recording()
-    );
-    assert!(
-        !staged(&harness.recording(), crate::record::Stage::Exit),
-        "and the process outlived the stop: {:?}",
-        harness.recording()
-    );
+    assert!(!harness.driver.is_finished(), "and the process outlived the stop");
 }
 
 /// A message that needs a *different process* cannot jump the queue while a

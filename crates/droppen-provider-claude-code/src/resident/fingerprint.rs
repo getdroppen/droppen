@@ -3,7 +3,6 @@
 use std::path::PathBuf;
 
 use droppen_base::process_env::Env;
-use super::is_false;
 
 // ------------------------------------------------------------ the fingerprint
 
@@ -101,20 +100,6 @@ pub(crate) struct Fingerprint {
     pub compact_window: Option<u64>,
     /// The instant-chat persona and `--disallowedTools *`.
     pub chat: bool,
-    /// A tombstone for the intermediate build of the chat-attachment PR that
-    /// ran chats with `--tools Read`.
-    ///
-    /// Only an intermediate build of the chat-attachment work wrote this, and
-    /// only when true. It is kept serialised when true so a journal patch
-    /// (which round-trips the typed row) cannot erase it before adoption has
-    /// read it: `--tools Read` is bounded by the user's own CLI settings
-    /// rather than this server's uploads directory (an allow rule for `Read`,
-    /// or `bypassPermissions`, makes it unbounded), so a resident inherited
-    /// from that build must be replaced, never kept. A record from main or
-    /// from this build has it absent and is accepted; one with `true` is not.
-    /// False is not written, so every ordinary row stays the bytes it was.
-    #[serde(default, skip_serializing_if = "is_false")]
-    pub chat_reads: bool,
     /// Whether `--add-dir <uploads>` is on the command line.
     pub uploads: bool,
     /// Whether `--permission-prompt-tool stdio` and the plan-mode
@@ -176,8 +161,6 @@ impl Fingerprint {
             // in the body, and a process started with one by an earlier build
             // is replaced rather than used.
             && (!self.chat || live.permission.is_none())
-            // See the field: a chat from the intermediate build has Read.
-            && !live.chat_reads
             && (!self.uploads || live.uploads)
         // `questions` deliberately absent: see the field.
     }
@@ -292,9 +275,6 @@ impl Fingerprint {
         }
         if self.chat != live.chat {
             parts.push(if self.chat { "the chat persona" } else { "no chat persona" }.to_string());
-        }
-        if live.chat_reads {
-            parts.push("a chat with no tools rather than one with Read".to_string());
         }
         if self.chat && live.permission.is_some() {
             parts.push("a chat with no permission mode".to_string());

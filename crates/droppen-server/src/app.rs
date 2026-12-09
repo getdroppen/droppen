@@ -407,7 +407,7 @@ impl RemoteHandApp {
                 // an adoption by an earlier build, interrupted between its copy
                 // and its rename, leaves a full transcript nothing will ever
                 // list.
-                droppen_provider_claude_code::sessions::claude::adoption_leftovers::sweep_partial_adoptions(&paths);
+                droppen_provider_claude_code::sessions::claude::continuation::sweep_partial_continuations(&paths);
                 // Who this server is, minted once and kept for ever after.
                 // Under the lock like everything else here: it writes to the
                 // instance's database, and a throwaway in-process server must
@@ -788,8 +788,8 @@ pub fn transcript_sources() -> TranscriptSources {
     let mut sources = TranscriptSources::default();
     sources.register(Arc::new(droppen_provider_claude_code::sessions::claude::ClaudeCodeSessions));
     sources.register(Arc::new(droppen_provider_codex::sessions::codex::CodexSessions));
-    sources.register(Arc::new(droppen_provider_agy::sessions::AgySessions));
-    sources.register(Arc::new(droppen_provider_acp::sessions::AcpSessions));
+    sources.register(Arc::new(droppen_provider_agy::sessions::sessions()));
+    sources.register(Arc::new(droppen_provider_acp::sessions::sessions()));
     sources
 }
 

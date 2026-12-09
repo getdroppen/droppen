@@ -7,10 +7,13 @@
 
 pub mod client;
 pub mod conn;
+pub mod launch;
+pub mod option_cache;
 pub mod options;
 pub mod permissions;
 pub mod protocol;
 pub mod runtime;
+pub mod store;
 pub mod transcript;
 
 use std::path::{Path, PathBuf};

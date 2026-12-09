@@ -69,8 +69,7 @@ droppen-provider-agy = { path = "../droppen-provider-agy" }
 # model list, quota reading and login. The entry registers it.
 droppen-provider-codex = { path = "../droppen-provider-codex" }
 # Claude Code's provider: its resident driver, its transcripts and their
-# roots, its model list, quota reading and logins, and the flight recorder.
-# The entry registers it.
+# roots, its model list, quota reading and logins. The entry registers it.
 droppen-provider-claude-code = { path = "../droppen-provider-claude-code" }
 # The drive: starting, sending to and answering sessions, the feeds, the
 # instant chats and the scheduled tasks. The entry builds it.
