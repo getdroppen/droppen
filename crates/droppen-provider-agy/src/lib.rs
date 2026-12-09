@@ -5,6 +5,8 @@
 //! storage, interactive PTY login (`agy acp --login`), quota probing
 //! (`agy usage --json`), rate-limit resting, and automatic account rotation.
 
+#![deny(missing_docs, unreachable_pub)]
+
 pub mod auth_login;
 mod driver;
 pub mod limits;

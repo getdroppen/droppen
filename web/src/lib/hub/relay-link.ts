@@ -170,7 +170,7 @@ export class RelayLink extends SocketLink<RelayLinkState> {
   }
 
   /** Tell the state listeners over a copy: one may unsubscribe as it hears. */
-  protected notifyState(next: RelayLinkState): void {
+  protected override notifyState(next: RelayLinkState): void {
     for (const fn of [...this.stateListeners]) fn(next);
   }
 

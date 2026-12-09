@@ -76,6 +76,10 @@ jobs:
       # The open-source boundary check's own tests (the check itself runs in
       # the server job, which has cargo).
       - run: pnpm test:boundary
+      # Module-size ratchet: no new >1,000-LOC production files and no growth
+      # past recorded ceilings in scripts/module-size-baseline.json.
+      - run: pnpm test:sizes
+      - run: pnpm check:sizes
       - run: pnpm lint:web
       - run: pnpm typecheck
       - run: pnpm --filter @droppen/plugin-sdk test
@@ -283,13 +287,14 @@ jobs:
       # shrink, are counted by the server's source scans, in its tests.)
       - run: node --test scripts/check-layers.test.mjs
       - run: node scripts/check-layers.mjs
-      # No `cargo fmt --check`, and of clippy only the two deadlock lints
-      # the root `Cargo.toml`'s `[workspace.lints.clippy]` denies gate CI:
-      # a guard made in a match/if-let scrutinee lives through the whole
-      # block, and a std guard held across an `.await` blocks the thread —
-      # either can wait on itself forever (the class behind the updater
-      # deadlock). The rest of clippy stays advisory while the product is
-      # young; `-A warnings` keeps this step's log to the denied lints.
+      - run: node --test scripts/check-module-size.test.mjs
+      - run: node scripts/check-module-size.mjs
+      # High-signal correctness, deadlock, and hygiene lints denied by the root
+      # `Cargo.toml`'s `[workspace.lints.clippy]` gate CI (`correctness`,
+      # `significant_drop_in_scrutinee`, `await_holding_lock`,
+      # `suspicious_open_options`, `regex_creation_in_loops`, `dbg_macro`,
+      # `todo`, `unimplemented`). The rest of clippy stays advisory;
+      # `-A warnings` keeps this step's log to the denied lints.
       - run: cargo clippy --locked --workspace --all-targets -- -A warnings
         timeout-minutes: 20
       # The tests run under cargo-nextest, which runs every test in its own

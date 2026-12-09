@@ -32,14 +32,19 @@ gotcha_core = { version = "0.5.3", default-features = false }
 # by str0m/dimpl DTLS), avoiding linking a second C/asm stack (`ring`).
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12", "logging"] }
 
-# Two causes of a program that waits on itself forever. In edition 2021 a
-# guard made in a match/if-let/while-let scrutinee lives until the end of the
-# whole block, so code reached there (a hook, a callback) can take the same
-# lock again; and a std guard held across an `.await` blocks the thread. Both
-# are denied for every member, each opted in with `[lints] workspace = true`.
+# High-signal correctness, deadlock, and hygiene lints denied for every member
+# (each opted in with `[lints] workspace = true`). Keeping `correctness` plus
+# targeted bug/perf lints denied ensures CI's `cargo clippy ... -- -A warnings`
+# blocks real hazards while keeping noisy stylistic lints out of the way.
 [workspace.lints.clippy]
+correctness = { level = "deny", priority = -1 }
 significant_drop_in_scrutinee = "deny"
 await_holding_lock = "deny"
+suspicious_open_options = "deny"
+regex_creation_in_loops = "deny"
+dbg_macro = "deny"
+todo = "deny"
+unimplemented = "deny"
 
 # An unoptimized argon2 at 64 MiB and three passes takes seconds rather than
 # milliseconds, which would put minutes on every `cargo test` run that touches a

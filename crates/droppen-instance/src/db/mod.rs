@@ -261,7 +261,13 @@ fn open_prepared(path: &Path, durability: Durability) -> rusqlite::Result<Connec
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        if let Err(error) = std::fs::OpenOptions::new().create(true).write(true).mode(0o600).open(path) {
+        if let Err(error) = std::fs::OpenOptions::new()
+            .create(true)
+            .write(true)
+            .truncate(false)
+            .mode(0o600)
+            .open(path)
+        {
             tracing::warn!(path = %path.display(), %error, "cannot pre-create state database with 0600");
         }
     }

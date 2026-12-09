@@ -12,13 +12,17 @@ edition = "2021"
 publish = false
 license = "AGPL-3.0-only"
 
-# As in the root `Cargo.toml`: a guard made in a match/if-let/while-let
-# scrutinee lives until the end of the whole block in edition 2021, and a std
-# guard held across an `.await` blocks the thread. Each member opts in with
-# `[lints] workspace = true`.
+# As in the root `Cargo.toml`: high-signal correctness, deadlock, and hygiene
+# lints denied for every desktop member (`[lints] workspace = true`).
 [workspace.lints.clippy]
+correctness = { level = "deny", priority = -1 }
 significant_drop_in_scrutinee = "deny"
 await_holding_lock = "deny"
+suspicious_open_options = "deny"
+regex_creation_in_loops = "deny"
+dbg_macro = "deny"
+todo = "deny"
+unimplemented = "deny"
 
 # Release builds only (dev/test stays untouched).
 [profile.release]
