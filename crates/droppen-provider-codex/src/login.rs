@@ -8,8 +8,8 @@ use crate::quota::{app_server_call, CodexReadingExt};
 use droppen_accounts::quota::{CliTextExt, CodexQuota, ProbeRoots};
 use droppen_accounts::store::{AccountError, AccountKind, AccountLaunch, AccountProvider, CODEX_BASE_URL_VAR, CODEX_KEY_CANDIDATES};
 use droppen_base::env_block::EnvVar;
-use droppen_accounts::verify::{CliOutput, Scratch, Verdict, PROBE_PROMPT, PROBE_TIMEOUT};
-use droppen_base::process_env::{apply_env, clean_env, clean_env_bare, resolve_on_path, Env};
+use droppen_accounts::verify::{CliOutput, Scratch, Verdict, PROBE_PROMPT};
+use droppen_base::process_env::{clean_env, clean_env_bare, resolve_on_path, Env};
 use droppen_instance::paths::Paths;
 use serde_json::Value;
 use std::path::Path;
@@ -145,35 +145,20 @@ impl CodexLogin {
             Err(error) => return Verdict::Unverifiable(format!("cannot prepare the check's config directory: {error}")),
         };
 
-        let mut command = tokio::process::Command::new("codex");
-        command
-            .args(
-                CODEX_PROBE_ARGS
-                    .iter()
-                    .map(|arg| arg.to_string())
-                    .chain(launch.extra_args.iter().cloned()),
-            )
-            .arg(PROBE_PROMPT)
-            .current_dir(scratch.cwd())
-            .stdin(std::process::Stdio::null())
-            .kill_on_drop(true);
-        apply_env(
-            &mut command,
-            &clean_env(
-                [("CODEX_HOME".to_string(), scratch.codex_home().to_string_lossy().into_owned())]
-                    .into_iter()
-                    .chain(launch.env.iter().cloned()),
-            ),
+        let args = CODEX_PROBE_ARGS
+            .iter()
+            .map(|arg| arg.to_string())
+            .chain(launch.extra_args.iter().cloned())
+            .chain(std::iter::once(PROBE_PROMPT.to_string()));
+        let env = clean_env(
+            [("CODEX_HOME".to_string(), scratch.codex_home().to_string_lossy().into_owned())]
+                .into_iter()
+                .chain(launch.env.iter().cloned()),
         );
-
-        let output = match tokio::time::timeout(PROBE_TIMEOUT, command.output()).await {
-            Ok(Ok(output)) => output,
-            Ok(Err(error)) => return Verdict::Unverifiable(format!("the `codex` CLI could not be started: {error}")),
-            Err(_) => return Verdict::Unverifiable("the check timed out before the CLI answered".to_string()),
-        };
-        let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
-        let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
-        self.verdict(output.status.success(), &stdout, &stderr, secrets)
+        match droppen_accounts::verify::run_cli_probe("codex", args, &scratch.cwd(), &env).await {
+            Ok((success, stdout, stderr)) => self.verdict(success, &stdout, &stderr, secrets),
+            Err(verdict) => verdict,
+        }
     }
 
     /// What one finished `codex exec ping` says about the key it ran with:

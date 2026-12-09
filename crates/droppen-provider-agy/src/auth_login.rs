@@ -8,7 +8,8 @@
 
 use std::sync::Arc;
 
-use droppen_accounts::quota::readings::UsageLogin;
+use droppen_accounts::login_terminal::{SpawnLoginError, UsageLogins, LOGIN_LOCK_WAIT};
+use droppen_accounts::quota::readings::{probe_lock_path, UsageLogin};
 use droppen_accounts::quota::{ProbeRoots, QuotaCache, QuotaProbeError};
 use droppen_accounts::store::{agy_gemini_dir_in, agy_home_dir_in, Account, AccountKind, AccountPatch, AccountProvider, AccountsStore};
 use droppen_accounts::{account_not_found, AccountInputExt};
@@ -56,6 +57,8 @@ pub struct AgyLoginState {
     pub terminals: Arc<Registry>,
     /// Machine & instance paths.
     pub paths: Arc<Paths>,
+    /// Shared tracker for interactive login terminals (reaps dangling PTYs & holds ProbeLock).
+    pub logins: Arc<UsageLogins>,
     /// Re-checks held queues after a login becomes usable again.
     pub recheck_holds: Arc<dyn Fn() + Send + Sync>,
 }
@@ -104,6 +107,7 @@ pub async fn start_agy_login(
         ));
     };
 
+    let account_home = agy_home_dir_in(&state.paths, &id).map_err(|e| ApiError::bad_request(e.to_string()))?;
     let gemini_dir = agy_gemini_dir_in(&state.paths, &id).map_err(|e| ApiError::bad_request(e.to_string()))?;
     let cwd = state.accounts.usage_cwd(&id).map_err(|e| ApiError::bad_request(e.to_string()))?;
     tokio::fs::create_dir_all(&gemini_dir)
@@ -131,15 +135,26 @@ pub async fn start_agy_login(
     spec.env = Some(term_env);
     spec.title = Some(format!("agy acp --login — {}", account.label));
 
-    let created = state
-        .terminals
-        .create_terminal_with(spec)
+    let terminal_id = state
+        .logins
+        .spawn_locked(
+            &state.terminals,
+            &id,
+            &probe_lock_path(&account_home),
+            LOGIN_LOCK_WAIT,
+            state.logins.login_timeout(),
+            spec,
+        )
         .await
-        .map_err(|e| ApiError::internal(format!("cannot start Antigravity login terminal: {e}")))?;
+        .map_err(|err| match err {
+            SpawnLoginError::Busy => ApiError::conflict(
+                "a background usage probe is currently running for this account — wait a few seconds and try again",
+            ),
+            SpawnLoginError::LockIo(e) => ApiError::internal(format!("cannot prepare account lock: {e}")),
+            SpawnLoginError::Terminal(e) => ApiError::internal(format!("cannot start Antigravity login terminal: {e}")),
+        })?;
 
-    Ok(Json(AgyLoginStarted {
-        terminal_id: created.id,
-    }))
+    Ok(Json(AgyLoginStarted { terminal_id }))
 }
 
 /// Verify an Antigravity native-login account by running `agy usage --json`

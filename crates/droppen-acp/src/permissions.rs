@@ -203,4 +203,56 @@ impl PermissionQueue {
         }
         true
     }
+
+    /// Open a permission prompt, syncing mirror state and announcing to the
+    /// feed when queued.
+    pub fn open_and_announce(
+        &mut self,
+        host: &RunHost,
+        source: Source,
+        session_id: &str,
+        incoming: IncomingPermission,
+        redact: impl Fn(&str) -> String,
+        sync: impl FnOnce(Option<String>),
+    ) {
+        if self.open(host, source, session_id, incoming, redact) {
+            sync(self.front_id());
+            host.announce(source, session_id);
+        }
+    }
+
+    /// Resolve a permission prompt, syncing mirror state and announcing when
+    /// the queue changed.
+    pub fn resolve_and_announce(
+        &mut self,
+        host: &RunHost,
+        source: Source,
+        session_id: &str,
+        request_id: &str,
+        reply: PermissionReply,
+        by: Option<String>,
+        sync: impl FnOnce(Option<String>),
+    ) -> PermissionOutcome {
+        let (outcome, changed) = self.resolve(host, request_id, reply, by);
+        if changed {
+            sync(self.front_id());
+            host.announce(source, session_id);
+        }
+        outcome
+    }
+
+    /// Cancel every open permission prompt, syncing mirror state and announcing
+    /// when any prompt was cancelled.
+    pub fn cancel_all_and_announce(
+        &mut self,
+        host: &RunHost,
+        source: Source,
+        session_id: &str,
+        sync: impl FnOnce(Option<String>),
+    ) {
+        if self.cancel_all(host) {
+            sync(self.front_id());
+            host.announce(source, session_id);
+        }
+    }
 }

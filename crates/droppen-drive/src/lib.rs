@@ -3,9 +3,9 @@
 //!
 //! The routes are ports of the session-driving half of the former TypeScript
 //! server's `app.ts`; the composer preferences are a port of its
-//! `composer-prefs.ts`. The title and archive stores the routes write live in
-//! [`droppen_sessions::titles`] and [`droppen_sessions::archive`], which the
-//! session list is built from.
+//! `composer-prefs.ts`. The title store the routes write lives in
+//! [`droppen_sessions::titles`], which the session list is built from;
+//! archiving is handled directly by each provider.
 //!
 //! [`Drive`] is the one field this subsystem adds to `AppState`. It owns the
 //! account store, the setup-token captures, the injection registry, the quota

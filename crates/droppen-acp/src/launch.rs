@@ -41,6 +41,35 @@ impl StartedAcp {
         self.conn.close().await;
         self.process.end(grace).await;
     }
+
+    /// Open a throwaway session in `workdir` to read what options, models, and
+    /// modes the agent advertises, then close the session and shut the child
+    /// down cleanly. On timeout or open failure, kills the child and returns
+    /// an error including its redacted stderr tail.
+    pub async fn probe_options(
+        mut self,
+        workdir: &Path,
+        open_timeout: Duration,
+        close_grace: Duration,
+        label: &str,
+        redact: impl Fn(&str) -> String,
+    ) -> Result<crate::option_cache::Offered, InjectError> {
+        // Only answers are read: discard unsolicited session updates.
+        self.conn.events.close();
+        let opened = match tokio::time::timeout(open_timeout, self.conn.open(None, workdir, Vec::new())).await {
+            Ok(Ok(opened)) => opened,
+            Ok(Err(error)) => return Err(self.fail(label, error.to_string(), redact).await),
+            Err(_) => return Err(self.fail(label, format!("{label} did not open a session in time"), redact).await),
+        };
+        let _ = tokio::time::timeout(close_grace, self.conn.close_session(&opened.id)).await;
+        self.shutdown(close_grace).await;
+        Ok(crate::option_cache::Offered {
+            options: opened.options,
+            available_models: opened.available_models,
+            modes: opened.modes,
+            found_nothing: None,
+        })
+    }
 }
 
 /// Parameters for launching one ACP agent process over stdio.

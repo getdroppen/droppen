@@ -89,6 +89,26 @@ impl TranscriptStore {
         agents
     }
 
+    /// Locate an active transcript for a [`Layout::PerAgent`] store.
+    pub async fn locate_agent(&self, id: &str) -> Option<(String, PathBuf)> {
+        self.locate(id).await.and_then(|(agent, path)| Some((agent?, path)))
+    }
+
+    /// Locate an archived transcript for a [`Layout::PerAgent`] store.
+    pub async fn locate_agent_archived(&self, id: &str) -> Option<(String, PathBuf)> {
+        self.locate_archived(id).await.and_then(|(agent, path)| Some((agent?, path)))
+    }
+
+    /// Locate an active transcript for a [`Layout::Flat`] store.
+    pub async fn locate_flat(&self, id: &str) -> Option<PathBuf> {
+        self.locate(id).await.map(|(_, path)| path)
+    }
+
+    /// Locate an archived transcript for a [`Layout::Flat`] store.
+    pub async fn locate_flat_archived(&self, id: &str) -> Option<PathBuf> {
+        self.locate_archived(id).await.map(|(_, path)| path)
+    }
+
     /// Locate an active transcript, returning `(optional_agent_id, path)`.
     pub async fn locate(&self, id: &str) -> Option<(Option<String>, PathBuf)> {
         if !valid_id(id) {
@@ -379,7 +399,8 @@ pub struct AcpTranscriptSource {
 }
 
 impl AcpTranscriptSource {
-    fn store(&self, paths: &Paths) -> TranscriptStore {
+    /// Open this source's on-disk [`TranscriptStore`] for `paths`.
+    pub fn store(&self, paths: &Paths) -> TranscriptStore {
         TranscriptStore::of(paths, self.subdir, self.layout)
     }
 }

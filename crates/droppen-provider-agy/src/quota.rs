@@ -3,7 +3,7 @@
 use std::path::Path;
 use std::time::Duration;
 
-use droppen_accounts::quota::{CliTextExt, ProbeRoots, QuotaProbeError, QuotaWindow, UsageProbe};
+use droppen_accounts::quota::{CliTextExt, ProbeRoots, QuotaWindow, UsageProbe};
 use droppen_acp::acp_base_env;
 use droppen_base::process_env::{apply_env, resolve_on_path};
 use serde::Deserialize;
@@ -100,15 +100,9 @@ pub fn parse_usage_json(stdout: &str) -> Option<Vec<QuotaWindow>> {
 /// Whether `agy` output says nobody is signed in.
 pub fn is_not_logged_in(text: &str) -> bool {
     let lower = text.to_ascii_lowercase();
-    const MARKERS: [&str; 6] = [
-        "please sign in",
-        "not logged in",
-        "not signed in",
-        "unauthenticated",
-        "unauthorized",
-        "login required",
-    ];
-    MARKERS.iter().any(|m| lower.contains(m)) || lower.mentions_status("401", None)
+    crate::limits::AUTH_MARKERS.iter().any(|m| lower.contains(m))
+        || lower.contains("unauthorized")
+        || lower.mentions_status("401", None)
 }
 
 /// Run `agy usage --json` against the user's own home (`account_home = None`)
@@ -116,26 +110,15 @@ pub fn is_not_logged_in(text: &str) -> bool {
 pub async fn probe_agy_usage(roots: &ProbeRoots, account_home: Option<&Path>) -> UsageProbe {
     let mut env = acp_base_env(roots.home());
     let Some(program) = resolve_on_path("agy", &env) else {
-        return UsageProbe {
-            windows: Vec::new(),
-            error: Some(QuotaProbeError::ProbeFailed),
-            rate_limited: false,
-        };
+        return UsageProbe::failed(false);
     };
     if let Some(home) = account_home {
         env.insert("HOME".to_string(), home.to_string_lossy().into_owned());
         env.insert(AGY_FILE_TOKEN_ENV.to_string(), "1".to_string());
     }
 
-    let scratch = match tempfile::Builder::new().prefix("droppen-agy-usage-").tempdir() {
-        Ok(dir) => dir,
-        Err(_) => {
-            return UsageProbe {
-                windows: Vec::new(),
-                error: Some(QuotaProbeError::ProbeFailed),
-                rate_limited: false,
-            };
-        }
+    let Ok(scratch) = tempfile::Builder::new().prefix("droppen-agy-usage-").tempdir() else {
+        return UsageProbe::failed(false);
     };
 
     let mut command = tokio::process::Command::new(program);
@@ -146,15 +129,8 @@ pub async fn probe_agy_usage(roots: &ProbeRoots, account_home: Option<&Path>) ->
         .kill_on_drop(true);
     apply_env(&mut command, &env);
 
-    let output = match tokio::time::timeout(USAGE_TIMEOUT, command.output()).await {
-        Ok(Ok(output)) => output,
-        Ok(Err(_)) | Err(_) => {
-            return UsageProbe {
-                windows: Vec::new(),
-                error: Some(QuotaProbeError::ProbeFailed),
-                rate_limited: false,
-            };
-        }
+    let Ok(Ok(output)) = tokio::time::timeout(USAGE_TIMEOUT, command.output()).await else {
+        return UsageProbe::failed(false);
     };
 
     let stdout = String::from_utf8_lossy(&output.stdout);
@@ -163,35 +139,19 @@ pub async fn probe_agy_usage(roots: &ProbeRoots, account_home: Option<&Path>) ->
 
     if output.status.success() {
         if let Some(windows) = parse_usage_json(&stdout) {
-            return UsageProbe {
-                windows,
-                error: None,
-                rate_limited: false,
-            };
+            return UsageProbe::ok(windows);
         }
     }
 
     if combined.is_rate_limited() {
-        return UsageProbe {
-            windows: Vec::new(),
-            error: Some(QuotaProbeError::ProbeFailed),
-            rate_limited: true,
-        };
+        return UsageProbe::failed(true);
     }
 
     if is_not_logged_in(&combined) {
-        return UsageProbe {
-            windows: Vec::new(),
-            error: Some(QuotaProbeError::NotLoggedIn),
-            rate_limited: false,
-        };
+        return UsageProbe::not_logged_in();
     }
 
-    UsageProbe {
-        windows: Vec::new(),
-        error: Some(QuotaProbeError::ProbeFailed),
-        rate_limited: false,
-    }
+    UsageProbe::failed(false)
 }
 
 #[cfg(test)]

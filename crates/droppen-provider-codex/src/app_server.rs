@@ -19,13 +19,12 @@ use tokio::sync::{mpsc, oneshot};
 
 use droppen_accounts::store::AccountProvider;
 use droppen_sessions::{Injection, InjectionRunState, Source};
-use droppen_base::process_env::{apply_env, clean_env, clean_env_bare, AGENTS_CONFIG_ENV, AGENTS_TOKEN_ENV, AGENTS_URL_ENV};
+use droppen_base::process_env::{clean_env, clean_env_bare, AGENTS_CONFIG_ENV, AGENTS_TOKEN_ENV, AGENTS_URL_ENV};
 use droppen_base::procs;
 use droppen_base::time::iso8601;
 
 use droppen_provider::common::{busy_message, new_uuid, session_workdir, Phase, QueueOutcome, ResidentState, CHAT_SYSTEM_PROMPT};
 use droppen_provider::gate::{ClaimError, SessionLease, SpawnGate};
-use droppen_sessions::archive::ArchiveError;
 use droppen_provider::{
     require_provider, runs, shim, Capabilities, DriverStatesBuilder, InjectError, InjectionRegistry,
     Placement, Provider, ProviderRuns, Run, RunHost, SendOptions, SendTo, Sent, SpawnDecoration, SpawnPermit, StartAt,
@@ -536,7 +535,7 @@ pub(crate) struct CodexRuns {
     codex_servers: Mutex<HashMap<String, Handle>>,
     /// Explicit override for post-turn idle grace (`None` reads live
     /// `scope::PREFS`; `Some(None)` disables; `Some(Some(d))` overrides base grace).
-    idle_exit_override: Mutex<Option<Option<Duration>>>,
+    idle_exit_override: droppen_provider::idle_exit::IdlePolicyOverride,
     /// Shared process snapshot + MCP config cache for fail-closed non-MCP
     /// descendant detection.
     process_cache: std::sync::RwLock<Arc<droppen_provider::children::ProcessTableCache>>,
@@ -556,9 +555,7 @@ impl CodexRuns {
             decoration,
             mcp_configs_dir,
             codex_servers: Mutex::new(HashMap::new()),
-            idle_exit_override: Mutex::new(droppen_provider::idle_exit::parse_env_idle_ms(
-                droppen_base::env::var(droppen_provider::idle_exit::ENV_VAR).as_deref(),
-            )),
+            idle_exit_override: droppen_provider::idle_exit::IdlePolicyOverride::from_env(),
             process_cache: std::sync::RwLock::new(Arc::new(
                 droppen_provider::children::ProcessTableCache::default(),
             )),
@@ -590,19 +587,17 @@ impl CodexRuns {
 
     /// Current effective post-turn idle grace for Codex session `id`.
     pub(crate) fn effective_idle_grace(&self, id: &str) -> Option<Duration> {
-        let env_override = *self.idle_exit_override.lock().expect("idle_exit_override poisoned");
-        droppen_provider::idle_exit::effective_grace(&self.host.paths, env_override, Source::Codex, id)
+        self.idle_exit_override.effective_grace(&self.host.paths, Source::Codex, id)
     }
 
     /// Process-level `DROPPEN_RESIDENT_IDLE_MS` override, if any.
     pub(crate) fn idle_env_override(&self) -> Option<Option<Duration>> {
-        *self.idle_exit_override.lock().expect("idle_exit_override poisoned")
+        self.idle_exit_override.get()
     }
 
     #[cfg(test)]
     pub(crate) fn set_idle_override(&self, value: Option<Option<Duration>>) {
-        *self.idle_exit_override.lock().expect("idle_exit_override poisoned") = value;
-        droppen_provider::idle_exit::notify_changed();
+        self.idle_exit_override.set(value);
     }
 
     pub(crate) fn process_cache(&self) -> Arc<droppen_provider::children::ProcessTableCache> {
@@ -853,13 +848,18 @@ impl Run for Codex {
             self.runs
                 .archive_codex(gate, id)
                 .await
-                .map_err(|error| error.to_string())
+                .map_err(|error| format!("codex archive failed: {error}"))
         })
     }
 
     // Restore an archived thread through `codex unarchive`.
     fn unarchive<'a>(&'a self, gate: &'a SpawnGate, id: &'a str) -> BoxFuture<'a, Result<(), String>> {
-        Box::pin(async move { self.runs.unarchive_codex(gate, id).await.map_err(|error| error.to_string()) })
+        Box::pin(async move {
+            self.runs
+                .unarchive_codex(gate, id)
+                .await
+                .map_err(|error| format!("codex archive failed: {error}"))
+        })
     }
 }
 
@@ -1016,7 +1016,7 @@ impl CodexRuns {
         self: &Arc<Self>,
         gate: &SpawnGate,
         id: &str,
-    ) -> Result<droppen_provider::ArchiveCleanup, droppen_sessions::archive::ArchiveError> {
+    ) -> Result<droppen_provider::ArchiveCleanup, String> {
         let mut cleanup = droppen_provider::ArchiveCleanup::default();
         for attempt in 0..4 {
             // Match delivery's gate: no new resident or accepted message can slip
@@ -1030,14 +1030,14 @@ impl CodexRuns {
                         // strictly verify process identity, SIGKILL ONLY the
                         // main PID, and clean up children via triple-verified
                         // SIGTERM (N2 + R3-A).
-                        cleanup = handle.force_kill_timed_out().await.map_err(ArchiveError)?;
+                        cleanup = handle.force_kill_timed_out().await?;
                     }
                     continue;
                 }
                 // Refused at once rather than waited for: the start goes on outside
                 // the gate, and waiting for it here would hold the gate as long.
                 if handle.starting() {
-                    return Err(ArchiveError("Codex is still starting this session; archive it once it has answered".into()));
+                    return Err("Codex is still starting this session; archive it once it has answered".into());
                 }
                 {
                     let state = handle.shared.lock().unwrap();
@@ -1045,7 +1045,7 @@ impl CodexRuns {
                         return Ok(cleanup);
                     }
                     if !state.queue.is_empty() {
-                        return Err(ArchiveError("Codex has queued messages; send or remove them before archiving".into()));
+                        return Err("Codex has queued messages; send or remove them before archiving".into());
                     }
                 }
                 if handle.alive() {
@@ -1054,25 +1054,25 @@ impl CodexRuns {
                         drop(permit);
                         if attempt < 3 && handle.is_retiring() {
                             if handle.wait_retired().await == RetirePhase::TimedOut {
-                                cleanup = handle.force_kill_timed_out().await.map_err(ArchiveError)?;
+                                cleanup = handle.force_kill_timed_out().await?;
                             }
                             continue;
                         }
-                        return Err(ArchiveError("Codex App Server disconnected".into()));
+                        return Err("Codex App Server disconnected".into());
                     }
                     // The live driver owns the session now; release the global
                     // SpawnGate before waiting up to RPC_TIMEOUT on the reply.
                     drop(permit);
                     match rx.await {
-                        Ok(result) => return result.map(|()| cleanup).map_err(|error| ArchiveError(error.to_string())),
+                        Ok(result) => return result.map(|()| cleanup).map_err(|error| error.to_string()),
                         Err(_) if attempt < 3 && handle.is_retiring() => {
                             if handle.wait_retired().await == RetirePhase::TimedOut {
-                                cleanup = handle.force_kill_timed_out().await.map_err(ArchiveError)?;
+                                cleanup = handle.force_kill_timed_out().await?;
                             }
                             continue;
                         }
                         Err(_) => {
-                            return Err(ArchiveError("Codex App Server disconnected before confirming archive".into()));
+                            return Err("Codex App Server disconnected before confirming archive".into());
                         }
                     }
                 }
@@ -1080,7 +1080,7 @@ impl CodexRuns {
             // Includes legacy or unreachable residents and other server instances.
             permit
                 .claim(Source::Codex, id)
-                .map_err(|error| ArchiveError(claim_refusal(error).to_string()))?;
+                .map_err(|error| claim_refusal(error).to_string())?;
             // Reserve the session slot while the gate is still held so concurrent
             // `codex_deliver` calls see `archive_request` immediately rather than
             // starting a new handle after we release the global gate.
@@ -1147,21 +1147,21 @@ impl CodexRuns {
             }
             return Ok(cleanup);
         }
-        Err(ArchiveError("Codex App Server retired before confirming archive".into()))
+        Err("Codex App Server retired before confirming archive".into())
     }
 
     /// Restore an archived Codex thread through `codex unarchive` and clear any
     /// archived placeholder handle so subsequent sends can attach cleanly.
-    pub(crate) async fn unarchive_codex(self: &Arc<Self>, gate: &SpawnGate, id: &str) -> Result<(), droppen_sessions::archive::ArchiveError> {
+    pub(crate) async fn unarchive_codex(self: &Arc<Self>, gate: &SpawnGate, id: &str) -> Result<(), String> {
         let mut permit = gate.permit().await;
         if let Some(handle) = self.codex_handle(id) {
             if handle.alive() {
-                return Err(ArchiveError("Codex session is already active".into()));
+                return Err("Codex session is already active".into());
             }
         }
         permit
             .claim(Source::Codex, id)
-            .map_err(|error| ArchiveError(claim_refusal(error).to_string()))?;
+            .map_err(|error| claim_refusal(error).to_string())?;
         permit.ungate();
         unarchive_codex_session(&permit, &self.host.paths, id).await?;
         self.codex_servers.lock().unwrap().remove(id);
@@ -1760,36 +1760,16 @@ const CODEX_ARCHIVE_TIMEOUT: Duration = Duration::from_secs(15);
 ///
 /// `codex archive` writes the session, so it is started only under a permit
 /// that holds the gate and the session's claim.
-async fn archive_codex_session(_permit: &SpawnPermit<'_>, paths: &Arc<droppen_instance::paths::Paths>, id: &str) -> Result<(), ArchiveError> {
+async fn archive_codex_session(_permit: &SpawnPermit<'_>, paths: &Arc<droppen_instance::paths::Paths>, id: &str) -> Result<(), String> {
     run_codex_archive_cli(paths, "archive", id).await
 }
 
-async fn unarchive_codex_session(_permit: &SpawnPermit<'_>, paths: &Arc<droppen_instance::paths::Paths>, id: &str) -> Result<(), ArchiveError> {
+async fn unarchive_codex_session(_permit: &SpawnPermit<'_>, paths: &Arc<droppen_instance::paths::Paths>, id: &str) -> Result<(), String> {
     run_codex_archive_cli(paths, "unarchive", id).await
 }
 
-async fn run_codex_archive_cli(paths: &Arc<droppen_instance::paths::Paths>, subcommand: &str, id: &str) -> Result<(), ArchiveError> {
-    let mut command = tokio::process::Command::new("codex");
-    command.args([subcommand, id]).current_dir(&paths.home).kill_on_drop(true);
-    apply_env(&mut command, &clean_env_bare());
-
-    let output: Result<std::io::Result<std::process::Output>, _> = tokio::time::timeout(CODEX_ARCHIVE_TIMEOUT, command.output()).await;
-    match output {
-        Ok(Ok(output)) if output.status.success() => Ok(()),
-        Ok(Ok(output)) => {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            let trimmed = stderr.trim();
-            let message = if trimmed.is_empty() {
-                format!("codex exited with {}", output.status)
-            } else {
-                let lines: Vec<&str> = trimmed.split('\n').collect();
-                lines[lines.len().saturating_sub(2)..].join(" ")
-            };
-            Err(ArchiveError(message))
-        }
-        Ok(Err(error)) => Err(ArchiveError(error.to_string())),
-        Err(_) => Err(ArchiveError("the CLI did not answer within 15 seconds".to_string())),
-    }
+async fn run_codex_archive_cli(paths: &Arc<droppen_instance::paths::Paths>, subcommand: &str, id: &str) -> Result<(), String> {
+    crate::sessions::purge::run_codex_cli(paths, &[subcommand, id], CODEX_ARCHIVE_TIMEOUT, 2).await
 }
 
 /// What a send or an archive is told when its codex session cannot be claimed.

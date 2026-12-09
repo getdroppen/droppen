@@ -622,6 +622,16 @@ pub fn collect_mcp_specs_from_codex_toml(path: &Path) -> Vec<McpSpec> {
     collect_mcp_specs_from_codex_toml_str(&raw)
 }
 
+/// Async wrapper over [`collect_mcp_specs_from_codex_toml`] using `spawn_blocking`.
+pub async fn collect_codex_toml_mcp_specs(path: PathBuf) -> Vec<McpSpec> {
+    if !path.is_file() {
+        return Vec::new();
+    }
+    tokio::task::spawn_blocking(move || collect_mcp_specs_from_codex_toml(&path))
+        .await
+        .unwrap_or_default()
+}
+
 /// Parse Codex's `mcp_servers` table from a TOML string.
 pub fn collect_mcp_specs_from_codex_toml_str(raw: &str) -> Vec<McpSpec> {
     let Ok(parsed) = toml::from_str::<toml::Value>(raw) else {

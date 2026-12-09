@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use serde_json::Value;
 
-use droppen_accounts::quota::{CliTextExt, ProbeRoots, QuotaProbeError, QuotaWindow, UsageLogin, UsageProbe};
+use droppen_accounts::quota::{CliTextExt, ProbeRoots, QuotaWindow, UsageLogin, UsageProbe};
 use droppen_accounts::rest::iso_ms;
 use droppen_sessions::util::try_parse;
 use droppen_base::process_env::{apply_env, claude_env};
@@ -271,11 +271,7 @@ async fn claude_usage_with(roots: &ProbeRoots, program: &Path, config_dir: Optio
     // SIGTERM → grace → SIGKILL so a CLI that was mid-refresh can finish
     // writing back its credentials before exiting.
     let Ok(Some(output)) = crate::probe_proc::run_output_graceful(&mut command, timeout, MAX_PROBE_OUTPUT).await else {
-        return UsageProbe {
-            windows: vec![],
-            error: Some(QuotaProbeError::ProbeFailed),
-            rate_limited: false,
-        };
+        return UsageProbe::failed(false);
     };
 
     let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
@@ -283,11 +279,7 @@ async fn claude_usage_with(roots: &ProbeRoots, program: &Path, config_dir: Optio
     let rate_limited = stdout.is_rate_limited() || stderr.is_rate_limited();
 
     if !output.status.success() {
-        return UsageProbe {
-            windows: vec![],
-            error: Some(QuotaProbeError::ProbeFailed),
-            rate_limited,
-        };
+        return UsageProbe::failed(rate_limited);
     }
 
     // Fall back to raw stdout if the CLI ever stops wrapping the reply in JSON.
@@ -299,24 +291,15 @@ async fn claude_usage_with(roots: &ProbeRoots, program: &Path, config_dir: Optio
     if !windows.is_empty() {
         // A reading is a reading: whatever else was printed alongside it, this
         // config dir answered, so there is nothing to back off from.
-        return UsageProbe {
-            windows,
-            error: None,
-            rate_limited: false,
-        };
+        return UsageProbe::ok(windows);
     }
-    UsageProbe {
-        windows,
-        // A 429 says the reading did not happen; only silence with no such
-        // marker says there is nobody logged in. Getting this the wrong way
-        // round would send a perfectly good account back through `auth
-        // login`.
-        error: Some(if rate_limited {
-            QuotaProbeError::ProbeFailed
-        } else {
-            QuotaProbeError::NotLoggedIn
-        }),
-        rate_limited,
+    // A 429 says the reading did not happen; only silence with no such
+    // marker says there is nobody logged in. Getting this the wrong way
+    // round would send a perfectly good account back through `auth login`.
+    if rate_limited {
+        UsageProbe::failed(true)
+    } else {
+        UsageProbe::not_logged_in()
     }
 }
 

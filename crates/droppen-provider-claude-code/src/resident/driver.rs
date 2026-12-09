@@ -703,30 +703,35 @@ impl Driver {
             .map(|at| (at, DeadlineKind::IdleCheck))
     }
 
+    /// Claude's MCP config file locations checked when excluding MCP children.
+    fn mcp_config_files(&self) -> Vec<std::path::PathBuf> {
+        let mut files = vec![
+            self.runs.mcp_configs_dir.join(format!("claude-{}.json", self.sidecars.id())),
+            self.runs.host.paths.home.join(".claude.json"),
+        ];
+        let roots = crate::claude_roots::ClaudeRoots::of(&self.runs.host.paths);
+        files.push(roots.dir(droppen_instance::paths::ClaudeRoot::Managed).join(".claude.json"));
+        files.push(roots.dir(droppen_instance::paths::ClaudeRoot::Local).join(".claude.json"));
+        if let Some(cwd) = self.cwd.as_deref() {
+            files.push(cwd.join(".mcp.json"));
+        }
+        files
+    }
+
     /// List live non-MCP descendant processes under Claude's PID, or `Err(())`
     /// when the process table cannot be read.
     pub(super) async fn non_mcp_children(&self) -> Result<Vec<children::ChildProcess>, ()> {
-        let mcp_cfg = self.runs.mcp_configs_dir.join(format!("claude-{}.json", self.sidecars.id()));
-        children::list_non_mcp_descendants(
-            &self.runs.process_cache,
-            self.link.claude_pid(),
-            Some(&mcp_cfg),
-            &self.runs.host.paths,
-            self.cwd.as_deref(),
-        )
-        .await
+        children::list_non_mcp_descendants(&self.runs.process_cache, self.link.claude_pid(), self.mcp_config_files(), &[]).await
     }
 
     /// List live non-MCP descendant processes under Claude's PID using a
     /// snapshot captured at or after `min_at`.
     pub(super) async fn non_mcp_children_since(&self, min_at: Instant) -> Result<Vec<children::ChildProcess>, ()> {
-        let mcp_cfg = self.runs.mcp_configs_dir.join(format!("claude-{}.json", self.sidecars.id()));
         children::list_non_mcp_descendants_since(
             &self.runs.process_cache,
             self.link.claude_pid(),
-            Some(&mcp_cfg),
-            &self.runs.host.paths,
-            self.cwd.as_deref(),
+            self.mcp_config_files(),
+            &[],
             min_at,
         )
         .await
@@ -777,40 +782,15 @@ impl Driver {
             return;
         }
         let descendants = self.non_mcp_children_since(since).await;
-        match self
-            .idle_guard
-            .evaluate_children(descendants, droppen_provider::idle_exit::child_block_max_hold())
-        {
-            droppen_provider::idle_exit::ChildGuardOutcome::Clear => {}
-            droppen_provider::idle_exit::ChildGuardOutcome::ResetGrace => {
-                self.idle_since = Some(Instant::now());
-                return;
-            }
-            droppen_provider::idle_exit::ChildGuardOutcome::Blocked { newly_logged_summary } => {
-                if let Some(summary) = newly_logged_summary {
-                    tracing::info!(
-                        session = %self.id,
-                        children = %summary,
-                        "keeping idle resident claude alive because non-MCP child processes are running"
-                    );
-                }
-                self.idle_since = Some(Instant::now());
-                return;
-            }
-            droppen_provider::idle_exit::ChildGuardOutcome::CeilingReached {
-                blocked_for,
-                summary,
-                notice,
-                ..
-            } => {
-                tracing::warn!(
-                    session = %self.id,
-                    ?blocked_for,
-                    children = %summary,
-                    "idle startup child-block ceiling reached; retiring idle resident claude"
-                );
-                self.runs.host.record_notice(Source::Claude, &self.id, notice);
-            }
+        if !self.idle_guard.check_children(
+            descendants,
+            droppen_provider::idle_exit::child_block_max_hold(),
+            "resident claude",
+            &self.id,
+            |notice| self.runs.host.record_notice(Source::Claude, &self.id, notice),
+        ) {
+            self.idle_since = Some(Instant::now());
+            return;
         }
         // If a command arrived while awaiting the filesystem/process probes,
         // let the hot resident handle it instead of forcing a cold resume.

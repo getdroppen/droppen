@@ -474,7 +474,7 @@ impl Driver {
             RotationTrigger::Limit,
             None,
         );
-        note.record = self.runs.record_rotation(&decision, &notice);
+        note.record = droppen_provider::rotation::record_decision_and_alert(&self.runs.host, Source::Claude, &decision, &notice);
         let continuation = Pending {
             id: new_uuid(),
             text,
@@ -520,7 +520,7 @@ impl Driver {
     /// Nowhere to move the session: say so, and hold the queue.
     async fn hold_after_limit(&mut self, from: AccountRef, hit: &LimitHit, switches: u8, outcome: RotationOutcome) {
         let (decision, notice) = build_hold_decision(&self.id, &from, hit, outcome);
-        self.runs.record_rotation(&decision, &notice);
+        droppen_provider::rotation::record_decision_and_alert(&self.runs.host, Source::Claude, &decision, &notice);
         self.set_hold(Some(Hold::from_limit(&from, hit, switches)));
         // Steered messages are in the old process' stdin and run whatever this
         // driver decides (the known limitation above); the pump opens their turns and then stops
@@ -723,7 +723,7 @@ impl Driver {
         self.retarget_queue(&from.id, &recipe);
         let hit = LimitHit::new(near.class, &near.scope, near.resets_at_ms);
         let (decision, notice) = build_switch_decision(&self.id, from, to, &hit, 0, RotationTrigger::Ahead, Some(near));
-        self.runs.record_rotation(&decision, &notice);
+        droppen_provider::rotation::record_decision_and_alert(&self.runs.host, Source::Claude, &decision, &notice);
         self.ahead_noted = None;
         self.publish();
         Ok(())

@@ -13,7 +13,7 @@ use droppen_acp::client::{Client, IncomingPermission};
 use droppen_acp::conn::{Conn, Event};
 use droppen_acp::permissions::PermissionQueue;
 use droppen_acp::runtime::{build_prompt_blocks, Process, StderrTail, Transcript};
-use crate::protocol::{category, option_for, ConfigOption, SessionModes, SessionUpdate};
+use crate::protocol::{category, option_for, ConfigOption, SessionModes};
 use crate::agents::AcpAgent;
 use droppen_provider::{InjectError, PermissionOutcome, PermissionReply, Phase, Placement, QueueOutcome, ResidentState, Sent};
 use crate::sessions::{Record, Translator};
@@ -581,14 +581,7 @@ impl Driver {
             .map(droppen_provider::children::McpSpec::from_stdio_server)
             .collect();
         let codex_toml = home.join(".codex").join("config.toml");
-        if codex_toml.is_file() {
-            let codex_specs = tokio::task::spawn_blocking(move || {
-                droppen_provider::children::collect_mcp_specs_from_codex_toml(&codex_toml)
-            })
-            .await
-            .unwrap_or_default();
-            extra_specs.extend(codex_specs);
-        }
+        extra_specs.extend(droppen_provider::children::collect_codex_toml_mcp_specs(codex_toml).await);
         let descendants = droppen_provider::children::list_non_mcp_descendants_since(
             &self.runs.process_cache,
             pid,
@@ -597,40 +590,20 @@ impl Driver {
             *idle_since,
         )
         .await;
-        match self.idle_guard.evaluate_children(descendants, self.runs.child_block_max_hold()) {
-            droppen_provider::idle_exit::ChildGuardOutcome::Clear => {}
-            droppen_provider::idle_exit::ChildGuardOutcome::ResetGrace => {
-                *idle_since = Instant::now();
-                return false;
-            }
-            droppen_provider::idle_exit::ChildGuardOutcome::Blocked { newly_logged_summary } => {
-                if let Some(summary) = newly_logged_summary {
-                    tracing::info!(
-                        session = %self.id,
-                        agent = %self.agent.id,
-                        children = %summary,
-                        "keeping idle ACP agent alive because non-MCP child processes are running"
-                    );
-                }
-                *idle_since = Instant::now();
-                return false;
-            }
-            droppen_provider::idle_exit::ChildGuardOutcome::CeilingReached {
-                blocked_for,
-                summary,
-                notice,
-                ..
-            } => {
-                tracing::warn!(
-                    session = %self.id,
-                    agent = %self.agent.id,
-                    ?blocked_for,
-                    children = %summary,
-                    "idle startup child-block ceiling reached; retiring idle ACP agent"
-                );
-                self.transcript.append(&[Record::Notice { message: &notice }.stamped()]).await;
-                self.runs.host.record_notice(Source::Acp, &self.id, notice);
-            }
+        let mut ceiling_notice = None;
+        if !self.idle_guard.check_children(
+            descendants,
+            self.runs.child_block_max_hold(),
+            "ACP agent",
+            &self.id,
+            |notice| ceiling_notice = Some(notice),
+        ) {
+            *idle_since = Instant::now();
+            return false;
+        }
+        if let Some(notice) = ceiling_notice {
+            self.transcript.append(&[Record::Notice { message: &notice }.stamped()]).await;
+            self.runs.host.record_notice(Source::Acp, &self.id, notice);
         }
         if !self.leave_if_idle() {
             return false;
@@ -678,16 +651,9 @@ impl Driver {
                 event = self.conn.events.recv() => match event {
                     Some(Event::Update(notification)) => {
                         if notification.session_id == self.agent_session {
-                            match &notification.update {
-                                SessionUpdate::ConfigOptionUpdate(update) => {
-                                    self.options_changed(update.options());
-                                    self.publish();
-                                }
-                                SessionUpdate::CurrentModeUpdate(update) => {
-                                    self.state.current_mode_changed(&update.current_mode_id);
-                                    self.publish();
-                                }
-                                _ => {}
+                            let State { options, modes, .. } = &mut self.state;
+                            if droppen_acp::options::apply_config_session_update(options, modes, &notification.update) {
+                                self.publish();
                             }
                             let records = self.translator.update(&notification.update);
                             if !records.is_empty() {
@@ -1205,41 +1171,53 @@ impl Driver {
     fn open_permission(&mut self, incoming: IncomingPermission) {
         let env = self.agent.env.clone();
         let runs = self.runs.clone();
-        if self
-            .pending_permissions
-            .open(&self.runs.host, Source::Acp, &self.id, incoming, move |s| {
+        let state = &mut self.state;
+        let shared = &self.shared;
+        self.pending_permissions.open_and_announce(
+            &self.runs.host,
+            Source::Acp,
+            &self.id,
+            incoming,
+            move |s| {
                 let redacted = runs.host.redact(s);
                 droppen_base::process_env::redact_values(&redacted, env.iter().map(|v| v.value.as_str()))
-            })
-        {
-            self.sync_permission_state();
-            self.publish();
-            self.runs.host.announce(Source::Acp, &self.id);
-        }
+            },
+            |next| {
+                state.permission = next;
+                *shared.lock().unwrap() = state.clone();
+            },
+        );
     }
 
     fn respond_permission(&mut self, request_id: &str, reply: PermissionReply, by: Option<String>) -> PermissionOutcome {
-        let (outcome, changed) = self
-            .pending_permissions
-            .resolve(&self.runs.host, request_id, reply, by);
-        if changed {
-            self.sync_permission_state();
-            self.publish();
-            self.runs.host.announce(Source::Acp, &self.id);
-        }
-        outcome
+        let state = &mut self.state;
+        let shared = &self.shared;
+        self.pending_permissions.resolve_and_announce(
+            &self.runs.host,
+            Source::Acp,
+            &self.id,
+            request_id,
+            reply,
+            by,
+            |next| {
+                state.permission = next;
+                *shared.lock().unwrap() = state.clone();
+            },
+        )
     }
 
     fn cancel_permissions(&mut self) {
-        if self.pending_permissions.cancel_all(&self.runs.host) {
-            self.sync_permission_state();
-            self.publish();
-            self.runs.host.announce(Source::Acp, &self.id);
-        }
-    }
-
-    fn sync_permission_state(&mut self) {
-        self.state.permission = self.pending_permissions.front_id();
+        let state = &mut self.state;
+        let shared = &self.shared;
+        self.pending_permissions.cancel_all_and_announce(
+            &self.runs.host,
+            Source::Acp,
+            &self.id,
+            |next| {
+                state.permission = next;
+                *shared.lock().unwrap() = state.clone();
+            },
+        );
     }
 }
 

@@ -92,7 +92,7 @@ use droppen_provider::gate::{ClaimError, SessionLease, SpawnGate};
 use droppen_provider::{runs, Capabilities, DriverStatesBuilder, InjectError, InjectionRegistry, Placement, Provider, ProviderRuns, Run, RunEntry, RunHost, SendTo, Sent, SpawnPermit, StartAt, WrittenAt};
 mod account_rotation;
 mod background;
-mod children;
+use droppen_provider::children;
 mod driver;
 mod fingerprint;
 mod interactive;
@@ -1398,16 +1398,6 @@ impl ClaudeCodeRuns {
     /// The writer a driver for session `id` publishes its draft through.
     fn draft_writer(&self, id: &str) -> droppen_provider::drafts::DraftWriter {
         droppen_provider::drafts::DraftWriter::new(self.draft_channel(id))
-    }
-
-    /// Write a rotation decision down and tell everyone who should hear of it:
-    /// the log line, the phone, the session's feed and the list.
-    ///
-    /// The one `info` line per decision is here, so every path that decides —
-    /// a switch, nowhere to go, the cap — is logged the same way. Returns the
-    /// record's id, for a switch that learns later how much it interrupted.
-    fn record_rotation(&self, decision: &droppen_accounts::rotation::Decision, notice: &str) -> Option<i64> {
-        droppen_provider::rotation::record_decision_and_alert(&self.host, Source::Claude, decision, notice)
     }
 
     /// Claude's part of the session list's snapshot ([`ProviderRuns::add_to`]): every resident.

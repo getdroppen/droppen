@@ -339,11 +339,7 @@ impl Driver {
             Ok(false) => {}
         }
         let codex_toml = crate::sessions::codex::CodexHome::of(&self.runs.host.paths).config();
-        let extra_specs = tokio::task::spawn_blocking(move || {
-            droppen_provider::children::collect_mcp_specs_from_codex_toml(&codex_toml)
-        })
-        .await
-        .unwrap_or_default();
+        let extra_specs = droppen_provider::children::collect_codex_toml_mcp_specs(codex_toml).await;
         let mut json_files = Vec::new();
         if let Some(cwd) = self.record.cwd.as_deref() {
             json_files.push(Path::new(cwd).join(".mcp.json"));
@@ -357,40 +353,16 @@ impl Driver {
             since,
         )
         .await;
-        match self
-            .idle_guard
-            .evaluate_children(descendants, droppen_provider::idle_exit::child_block_max_hold())
-        {
-            droppen_provider::idle_exit::ChildGuardOutcome::Clear => {}
-            droppen_provider::idle_exit::ChildGuardOutcome::ResetGrace => {
-                self.idle_since = Some(Instant::now());
-                return;
-            }
-            droppen_provider::idle_exit::ChildGuardOutcome::Blocked { newly_logged_summary } => {
-                if let Some(summary) = newly_logged_summary {
-                    tracing::info!(
-                        session = %self.record.session_id,
-                        children = %summary,
-                        "keeping idle codex app-server alive because non-MCP child processes are running"
-                    );
-                }
-                self.idle_since = Some(Instant::now());
-                return;
-            }
-            droppen_provider::idle_exit::ChildGuardOutcome::CeilingReached {
-                blocked_for,
-                summary,
-                notice,
-                ..
-            } => {
-                tracing::warn!(
-                    session = %self.record.session_id,
-                    ?blocked_for,
-                    children = %summary,
-                    "idle startup child-block ceiling reached; retiring idle codex app-server"
-                );
-                self.runs.host.record_notice(Source::Codex, &self.record.session_id, notice);
-            }
+        let session_id = self.record.session_id.clone();
+        if !self.idle_guard.check_children(
+            descendants,
+            droppen_provider::idle_exit::child_block_max_hold(),
+            "codex app-server",
+            &session_id,
+            |notice| self.runs.host.record_notice(Source::Codex, &session_id, notice),
+        ) {
+            self.idle_since = Some(Instant::now());
+            return;
         }
         // Atomically claim retirement BEFORE closing stdin (M1 + L10): if any
         // command arrived while awaiting probes, keep the warm process; else

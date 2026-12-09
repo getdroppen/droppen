@@ -6,7 +6,7 @@
 //! can read back later except by `session/load`, which means starting the
 //! agent. Its own history is its format, not this server's
 //! contract. So the session view reads a transcript *this server* writes, one
-//! per session, under [`AcpTranscripts::dir`]`/<agent id>/<session id>.jsonl`:
+//! per session, under `<instance dir>/acp-sessions/<agent id>/<session id>.jsonl`:
 //! every update the driver hears is translated by [`Translator`] into the
 //! small, stable record set below and appended. The feed watches that file the
 //! way it watches a claude or codex transcript, which is what makes streamed
@@ -49,8 +49,6 @@
 //! removed stays listed under the id it recorded ([`crate::agents`] says what
 //! that means for sending to it).
 
-use std::path::PathBuf;
-
 pub use droppen_acp::store::{valid_agent_id, AcpTranscriptSource, Layout, TranscriptStore, MAX_AGENT_ID};
 pub use droppen_acp::transcript::{
     has_conversation, parse_lines, parse_transcript, read_acp_context, read_cli_choice, read_header, spoken_texts,
@@ -73,70 +71,29 @@ use crate::protocol::SessionUpdate;
 
 const SUBDIR: &str = "acp-sessions";
 
-/// The transcripts this instance keeps for ACP sessions:
-/// `<instance dir>/acp-sessions/`, one directory per agent.
-#[derive(Debug, Clone)]
-pub struct AcpTranscripts(TranscriptStore);
-
-impl AcpTranscripts {
-    /// The ACP transcripts of the instance `paths` names.
-    pub fn of(paths: &Paths) -> Self {
-        Self(TranscriptStore::of(paths, SUBDIR, Layout::PerAgent))
-    }
-
-    /// The directory, one subdirectory per agent.
-    pub fn dir(&self) -> PathBuf {
-        self.0.dir()
-    }
-
-    /// The directory one agent's transcripts are kept in, or `None` for an id
-    /// that cannot name one ([`valid_agent_id`]).
-    pub fn agent_dir(&self, agent: &str) -> Option<PathBuf> {
-        self.0.agent_dir(agent)
-    }
-
-    /// Where the transcript of session `id` is, and which agent's directory it
-    /// is in; `None` when there is no such session.
-    pub async fn locate(&self, id: &str) -> Option<(String, PathBuf)> {
-        self.0.locate(id).await.and_then(|(agent, path)| Some((agent?, path)))
-    }
-
-    /// Where an archived transcript of session `id` lives, and which agent's
-    /// directory it belongs to; `None` when no archived transcript exists.
-    pub async fn locate_archived(&self, id: &str) -> Option<(String, PathBuf)> {
-        self.0.locate_archived(id).await.and_then(|(agent, path)| Some((agent?, path)))
-    }
-
-    /// Three-state disk presence probe across active and archived ACP transcripts.
-    pub async fn disk_presence(&self, id: &str) -> droppen_sessions::DiskPresence {
-        self.0.disk_presence(id).await
-    }
+/// On-disk transcript store for ACP sessions under `paths`.
+pub fn store(paths: &Paths) -> TranscriptStore {
+    sessions().store(paths)
 }
 
 /// Delete archived ACP transcripts whose file mtime is at or before `cutoff_ms`.
 pub async fn purge_archived(paths: &Paths, cutoff_ms: i64, skip: &(dyn Fn(&str) -> bool + Sync)) -> Purged {
-    TranscriptStore::of(paths, SUBDIR, Layout::PerAgent).purge_archived(cutoff_ms, skip).await
+    store(paths).purge_archived(cutoff_ms, skip).await
 }
 
 /// Every archived ACP session still on disk across all agent directories.
 pub async fn list_archived_sessions(paths: &Paths) -> Vec<SessionSummary> {
-    TranscriptStore::of(paths, SUBDIR, Layout::PerAgent)
-        .list_sessions(paths, Source::Acp, true, None)
-        .await
+    store(paths).list_sessions(paths, Source::Acp, true, None).await
 }
 
 /// Every ACP session this server made, on every agent, configured or not.
 pub async fn list_sessions(paths: &Paths) -> Vec<SessionSummary> {
-    TranscriptStore::of(paths, SUBDIR, Layout::PerAgent)
-        .list_sessions(paths, Source::Acp, false, None)
-        .await
+    store(paths).list_sessions(paths, Source::Acp, false, None).await
 }
 
 /// One session's list row, or `None` when there is no such session.
 pub async fn find_session(paths: &Paths, id: &str) -> Option<SessionSummary> {
-    TranscriptStore::of(paths, SUBDIR, Layout::PerAgent)
-        .find_session(paths, Source::Acp, id)
-        .await
+    store(paths).find_session(paths, Source::Acp, id).await
 }
 
 /// The ACP transcripts implementation for [`droppen_sessions::TranscriptSources`].
@@ -183,7 +140,7 @@ pub(crate) mod tests {
     async fn purging_deletes_only_old_archived_transcripts() {
         let dir = tempfile::tempdir().expect("tempdir");
         let paths = Paths::new(dir.path().to_path_buf());
-        let archived = AcpTranscripts::of(&paths).dir().join("agent").join("archived");
+        let archived = store(&paths).dir().join("agent").join("archived");
         std::fs::create_dir_all(&archived).expect("archive dir");
         let old = archived.join("old.jsonl");
         let fresh = archived.join("fresh.jsonl");
@@ -531,7 +488,7 @@ pub(crate) mod tests {
     async fn a_transcript_lists_as_an_owned_session_of_its_agent() {
         let home = tempfile::tempdir().expect("tempdir");
         let paths = Paths::new(home.path().to_path_buf());
-        let dir = AcpTranscripts::of(&paths).agent_dir("mine").expect("a slug");
+        let dir = store(&paths).agent_dir("mine").expect("a slug");
         tokio::fs::create_dir_all(&dir).await.unwrap();
         let file = dir.join("abc123.jsonl");
         let body = lines(&[
@@ -542,9 +499,9 @@ pub(crate) mod tests {
         tokio::fs::write(&file, body + "\n").await.unwrap();
         tokio::fs::write(dir.join("not an id!.jsonl"), "").await.unwrap();
         // Neither a directory an agent id cannot name, nor a stray file, is an agent.
-        tokio::fs::create_dir_all(AcpTranscripts::of(&paths).dir().join("Not An Agent")).await.unwrap();
-        tokio::fs::write(AcpTranscripts::of(&paths).dir().join("Not An Agent").join("zzz.jsonl"), "").await.unwrap();
-        tokio::fs::write(AcpTranscripts::of(&paths).dir().join("stray.jsonl"), "").await.unwrap();
+        tokio::fs::create_dir_all(store(&paths).dir().join("Not An Agent")).await.unwrap();
+        tokio::fs::write(store(&paths).dir().join("Not An Agent").join("zzz.jsonl"), "").await.unwrap();
+        tokio::fs::write(store(&paths).dir().join("stray.jsonl"), "").await.unwrap();
 
         let listed = list_sessions(&paths).await;
         assert_eq!(listed.len(), 1, "{listed:?}");
@@ -560,7 +517,7 @@ pub(crate) mod tests {
         let header = read_header(&file).await.expect("a header");
         assert_eq!(header.agent_session_id.as_deref(), Some("agent-1"));
         assert_eq!(header.cwd.as_deref(), Some("/work"));
-        assert!(AcpTranscripts::of(&paths).agent_dir("../x").is_none());
+        assert!(store(&paths).agent_dir("../x").is_none());
     }
 
     #[tokio::test]
@@ -568,7 +525,7 @@ pub(crate) mod tests {
         let home = tempfile::tempdir().expect("tempdir");
         let paths = Paths::new(home.path().to_path_buf());
         for (agent, id) in [("one", "s-1"), ("two", "s-2")] {
-            let dir = AcpTranscripts::of(&paths).agent_dir(agent).unwrap();
+            let dir = store(&paths).agent_dir(agent).unwrap();
             tokio::fs::create_dir_all(&dir).await.unwrap();
             // Both agents gave their session the same id; this server's ids differ.
             let header = record("session", json!({"id": id, "agent": agent, "agentSessionId": "same", "cwd": "/w"}));
@@ -577,7 +534,7 @@ pub(crate) mod tests {
         let mut listed: Vec<(String, Option<String>)> = list_sessions(&paths).await.into_iter().map(|row| (row.id, row.acp_agent)).collect();
         listed.sort();
         assert_eq!(listed, vec![("s-1".into(), Some("one".into())), ("s-2".into(), Some("two".into()))]);
-        assert_eq!(AcpTranscripts::of(&paths).locate("s-2").await.map(|(agent, _)| agent).as_deref(), Some("two"));
+        assert_eq!(store(&paths).locate_agent("s-2").await.map(|(agent, _)| agent).as_deref(), Some("two"));
     }
 
     #[test]
@@ -958,7 +915,7 @@ pub(crate) mod tests {
 
         let dir = tempfile::tempdir().expect("tempdir");
         let paths = Paths::new(dir.path().to_path_buf());
-        let transcripts = AcpTranscripts::of(&paths);
+        let transcripts = store(&paths);
 
         // Missing root -> confirmed Missing.
         assert_eq!(transcripts.disk_presence("sess-1").await, DiskPresence::Missing);

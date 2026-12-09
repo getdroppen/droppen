@@ -153,6 +153,41 @@ impl Scratch {
     }
 }
 
+/// Run a short-lived CLI verification probe with a clean stdin, `kill_on_drop`,
+/// and [`PROBE_TIMEOUT`]. Returns `(success, stdout, stderr)` or an
+/// [`Verdict::Unverifiable`] if the process could not be started or timed out.
+pub async fn run_cli_probe<I, S>(
+    program: &str,
+    args: I,
+    cwd: &std::path::Path,
+    env: &droppen_base::process_env::Env,
+) -> Result<(bool, String, String), Verdict>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<std::ffi::OsStr>,
+{
+    let mut command = tokio::process::Command::new(program);
+    command
+        .args(args)
+        .current_dir(cwd)
+        .stdin(std::process::Stdio::null())
+        // Dropping the future on timeout must take the CLI with it, or a probe
+        // outlives the request that started it.
+        .kill_on_drop(true);
+    droppen_base::process_env::apply_env(&mut command, env);
+
+    let output = match tokio::time::timeout(PROBE_TIMEOUT, command.output()).await {
+        Ok(Ok(output)) => output,
+        Ok(Err(error)) => return Err(Verdict::Unverifiable(format!("the `{program}` CLI could not be started: {error}"))),
+        Err(_) => return Err(Verdict::Unverifiable("the check timed out before the CLI answered".to_string())),
+    };
+    Ok((
+        output.status.success(),
+        String::from_utf8_lossy(&output.stdout).into_owned(),
+        String::from_utf8_lossy(&output.stderr).into_owned(),
+    ))
+}
+
 /// The cleanup is a `Drop` rather than a call at the end of the happy path,
 /// because there is no happy path to put it on: every early return in a login's
 /// check after the scratch is made is a probe that failed, and those are exactly

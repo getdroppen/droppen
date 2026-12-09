@@ -20,12 +20,9 @@ pub fn set(paths: &Paths, source: Source, id: &str, pinned: bool) -> rusqlite::R
     droppen_instance::db::at(paths.instance_db()).write(|tx| {
         let key = key(source, id);
         if pinned {
-            tx.execute(
-                "INSERT OR REPLACE INTO kv (scope, key, value) VALUES (?1, ?2, '1')",
-                (scope::SESSION_PINS, key),
-            )?;
+            droppen_instance::db::kv_set_in(tx, scope::SESSION_PINS, &key, "1")?;
         } else {
-            tx.execute("DELETE FROM kv WHERE scope = ?1 AND key = ?2", (scope::SESSION_PINS, key))?;
+            droppen_instance::db::kv_remove_in(tx, scope::SESSION_PINS, &key)?;
         }
         Ok(())
     })?;

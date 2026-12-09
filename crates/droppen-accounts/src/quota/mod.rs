@@ -234,7 +234,7 @@ pub struct Quota {
     pub accounts: Vec<AccountQuota>,
 }
 
-/// What one `claude -p /usage` run produced.
+/// What one CLI usage probe produced.
 #[derive(Debug, Clone, Default)]
 pub struct UsageProbe {
     /// The windows it reported.
@@ -243,6 +243,35 @@ pub struct UsageProbe {
     pub error: Option<QuotaProbeError>,
     /// The account is over its request limit; back it off rather than retry.
     pub rate_limited: bool,
+}
+
+impl UsageProbe {
+    /// A successful probe that returned one or more windows.
+    pub fn ok(windows: Vec<QuotaWindow>) -> Self {
+        Self {
+            windows,
+            error: None,
+            rate_limited: false,
+        }
+    }
+
+    /// A probe that failed to obtain windows (timeout, non-zero exit, missing CLI).
+    pub fn failed(rate_limited: bool) -> Self {
+        Self {
+            windows: Vec::new(),
+            error: Some(QuotaProbeError::ProbeFailed),
+            rate_limited,
+        }
+    }
+
+    /// The CLI ran and reported that no account is logged in.
+    pub fn not_logged_in() -> Self {
+        Self {
+            windows: Vec::new(),
+            error: Some(QuotaProbeError::NotLoggedIn),
+            rate_limited: false,
+        }
+    }
 }
 
 // ------------------------------------------------------------ claude: parsing

@@ -141,7 +141,7 @@ async fn archived_sessions_compact_across_all_providers_without_listing_or_cachi
 
     // 2. ACP: archived transcript moved under `acp-sessions/<agent>/archived/`.
     let acp_archived_id = "acp-archived-1";
-    let acp_archived_dir = droppen_provider_acp::sessions::AcpTranscripts::of(&paths)
+    let acp_archived_dir = droppen_provider_acp::sessions::store(&paths)
         .dir()
         .join("agent-a")
         .join("archived");

@@ -13,9 +13,9 @@ use droppen_accounts::quota::{CliTextExt, ProbeRoots, UsageProbe};
 use droppen_accounts::quota::QuotaProbeError;
 use droppen_accounts::store::{AccountError, AccountKind, AccountLaunch, AccountProvider};
 use droppen_base::env_block::EnvVar;
-use droppen_accounts::verify::{CliOutput, Scratch, Verdict, PROBE_PROMPT, PROBE_TIMEOUT};
+use droppen_accounts::verify::{CliOutput, Scratch, Verdict, PROBE_PROMPT};
 use crate::claude_roots::ClaudeRoots;
-use droppen_base::process_env::{apply_env, claude_env, clean_env_bare, resolve_on_path};
+use droppen_base::process_env::{claude_env, clean_env_bare, resolve_on_path};
 use droppen_instance::paths::Paths;
 use serde_json::Value;
 use std::path::Path;
@@ -123,31 +123,15 @@ impl ClaudeCodeLogin {
             Err(error) => return Verdict::Unverifiable(format!("cannot prepare the check's config directory: {error}")),
         };
 
-        let mut command = tokio::process::Command::new("claude");
-        command
-            .args(PROBE_ARGS)
-            .current_dir(scratch.cwd())
-            .stdin(std::process::Stdio::null())
-            // Dropping the future on timeout must take the CLI with it, or a probe
-            // outlives the request that started it.
-            .kill_on_drop(true);
-        apply_env(
-            &mut command,
-            &claude_env(
-                [("CLAUDE_CONFIG_DIR".to_string(), scratch.config_dir().to_string_lossy().into_owned())]
-                    .into_iter()
-                    .chain(launch.env.iter().cloned()),
-            ),
+        let env = claude_env(
+            [("CLAUDE_CONFIG_DIR".to_string(), scratch.config_dir().to_string_lossy().into_owned())]
+                .into_iter()
+                .chain(launch.env.iter().cloned()),
         );
-
-        let output = match tokio::time::timeout(PROBE_TIMEOUT, command.output()).await {
-            Ok(Ok(output)) => output,
-            Ok(Err(error)) => return Verdict::Unverifiable(format!("the `claude` CLI could not be started: {error}")),
-            Err(_) => return Verdict::Unverifiable("the check timed out before the CLI answered".to_string()),
-        };
-        let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
-        let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
-        self.verdict(output.status.success(), &stdout, &stderr, secrets)
+        match droppen_accounts::verify::run_cli_probe("claude", PROBE_ARGS, &scratch.cwd(), &env).await {
+            Ok((success, stdout, stderr)) => self.verdict(success, &stdout, &stderr, secrets),
+            Err(verdict) => verdict,
+        }
     }
 
     /// What one finished `claude -p ping` says about the credential it ran
