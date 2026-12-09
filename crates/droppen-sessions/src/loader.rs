@@ -196,15 +196,13 @@ impl Transcript {
     }
 }
 
-/// How many transcripts are remembered; `TRANSCRIPT_CACHE_MAX` in
-/// the former TypeScript server's `session-feed.ts`.
-const TRANSCRIPT_CACHE_MAX: usize = 8;
+/// How many transcripts are remembered; matches `MAX_SUBSCRIPTIONS` (32) so a
+/// single client watching many sessions does not thrash the transcript LRU.
+const TRANSCRIPT_CACHE_MAX: usize = 32;
 
 /// How long a transcript's text has to be before its parse keeps what the
-/// next one needs to go on from it ([`Checkpoint`]). A shorter one is read
-/// whole in a few milliseconds, and what a parse keeps (every tool call's id,
-/// among others) is not worth holding for it.
-pub const RESUME_MIN_BYTES: u64 = 8 * 1024 * 1024;
+/// next one needs to go on from it ([`Checkpoint`]).
+pub const RESUME_MIN_BYTES: u64 = 128 * 1024;
 
 /// How many parses in a row may go on from the one before before a parse
 /// reads the file whole again, whatever it could go on from. A backstop for

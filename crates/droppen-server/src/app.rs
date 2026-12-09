@@ -389,16 +389,18 @@ impl RemoteHandApp {
                 // registry entry and no claim, which is exactly a thread the
                 // sibling instances still list. Mirroring the registry out here
                 // means each instance's own boot is what withdraws its threads
-                // from everybody else's list. Pruning follows, so the shared
-                // directory does not keep a file per thread the user deleted;
-                // only this instance's own claims are ever dropped.
+                // from everybody else's list; pruning then runs concurrently
+                // with adoption so boot completes with stale claims already dropped.
                 droppen_provider_codex::sessions::codex_claims::migrate(&paths).await;
-                droppen_provider_codex::sessions::codex_claims::prune(&paths).await;
-                let adopted = state.terminals.readopt_all().await;
-                if adopted > 0 {
-                    tracing::info!(adopted, "re-adopted surviving terminals");
+                let (adopted_terminals, runs, adopted_apps, _) = tokio::join!(
+                    state.terminals.readopt_all(),
+                    state.drive.providers.adopt_all(),
+                    state.apps.readopt_all(),
+                    droppen_provider_codex::sessions::codex_claims::prune(&paths),
+                );
+                if adopted_terminals > 0 {
+                    tracing::info!(adopted = adopted_terminals, "re-adopted surviving terminals");
                 }
-                let runs = state.drive.providers.adopt_all().await;
                 if !runs.is_empty() {
                     tracing::info!(
                         recovered = runs.recovered,
@@ -406,6 +408,9 @@ impl RemoteHandApp {
                         deferred = runs.deferred,
                         "re-adopted surviving agent runs"
                     );
+                }
+                if adopted_apps > 0 {
+                    tracing::info!(adopted = adopted_apps, "re-adopted surviving apps");
                 }
                 // Snapshot pre-boot owned Claude ids BEFORE the server starts
                 // accepting requests so the background boot prune below can
@@ -448,10 +453,6 @@ impl RemoteHandApp {
                             } => {}
                         }
                     });
-                }
-                let adopted = state.apps.readopt_all().await;
-                if adopted > 0 {
-                    tracing::info!(adopted, "re-adopted surviving apps");
                 }
                 // Inside the lock for the same reason every adoption above is,
                 // and it is the sharpest case of the rule: this loop *starts

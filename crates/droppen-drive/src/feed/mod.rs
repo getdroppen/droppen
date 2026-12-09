@@ -648,6 +648,58 @@ impl StateAndTranscript {
 
 /// Load a session's state plus a full first page of its transcript.
 pub async fn load_session_detail(drive: &Arc<Drive>, source: Source, id: &str) -> Option<SessionDetail> {
+    load_session_detail_if_changed(drive, source, id, None, None).await
+}
+
+/// [`load_session_detail`], skipping transcript parsing and page cloning when
+/// the client already holds the current file signature (`after` + `sig`).
+pub async fn load_session_detail_if_changed(
+    drive: &Arc<Drive>,
+    source: Source,
+    id: &str,
+    after: Option<u32>,
+    client_sig: Option<&str>,
+) -> Option<SessionDetail> {
+    if let (Some(after), Some(client_sig)) = (after, client_sig) {
+        if !client_sig.is_empty() {
+            let file_path = drive.transcripts.find_file(&drive.paths, source, id).await?;
+            let sig = file_signature(&file_path).await?;
+            if sig == client_sig {
+                let state = load_session_state(drive, source, id).await?;
+                if Path::new(&state.summary.file_path) == file_path
+                    && file_signature(&file_path).await.as_deref() == Some(client_sig)
+                {
+                    let after = after as usize;
+                    return Some(SessionDetail {
+                        summary: state.summary,
+                        injection: droppen_http::openapi_ext::Nullable(state.injection),
+                        can_send: state.can_send,
+                        send_block_reason: droppen_http::openapi_ext::Nullable(state.send_block_reason),
+                        cli_choice: droppen_http::openapi_ext::Nullable(state.cli_choice),
+                        context_tokens: state.context_tokens,
+                        context_window: state.context_window,
+                        claude_root: state.claude_root,
+                        account: state.account,
+                        rotation: state.rotation,
+                        receipts: state.receipts,
+                        questions: state.questions,
+                        permissions: state.permissions,
+                        notices: state.notices,
+                        sig,
+                        items_changed: false,
+                        reset: false,
+                        items: vec![],
+                        start_index: after,
+                        end_index: after,
+                        total_items: after,
+                        has_more_before: after > 0,
+                        omitted_items: 0,
+                    });
+                }
+            }
+        }
+    }
+
     let StateAndTranscript { state, sig, transcript, .. } = StateAndTranscript::read(drive, source, id).await?;
     let items = &transcript.items;
     // A changed signature may have rewritten an existing normalized item, so
@@ -982,11 +1034,10 @@ pub async fn attach_session_feed_with(
         owed: None,
     };
 
-    // State was read before the transcript was parsed, so a transition that
-    // completed during a slow attach would otherwise be missed. Replaying the
-    // current state closes that window.
-    let replay = load_session_state(drive, source, id).await;
-    let replay = replay.as_ref().map(|state| state_frame(state).to_string());
+    // Reuse `state` from `StateAndTranscript::read` rather than calling
+    // `load_session_state` a second time; any state change right after lands
+    // via `watch_session`'s broadcast/poke.
+    let replay = Some(state_frame_string(&state));
     // Read after subscribing, for the same reason: a draft that changes from
     // here on is on the broadcast, and one that changed before is in this.
     // Sent only when there is something in it — a client starts with none.
@@ -1108,90 +1159,130 @@ fn resume_frame(sig: &str, transcript: &Transcript, resume: &ResumeFrom) -> Opti
 fn delta_frame(sig: &str, previous_sig: Option<&str>, transcript: &Transcript, from: usize) -> String {
     let len = transcript.len();
     let from = from.min(len);
-    let mut object = serde_json::Map::new();
-    object.insert("type".into(), Value::String("delta".into()));
-    object.insert("sig".into(), Value::String(sig.into()));
-    if let Some(previous_sig) = previous_sig {
-        object.insert("previousSig".into(), Value::String(previous_sig.into()));
+    #[derive(Serialize)]
+    #[serde(rename_all = "camelCase")]
+    struct DeltaFrame<'a> {
+        r#type: &'static str,
+        sig: &'a str,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        previous_sig: Option<&'a str>,
+        from_index: usize,
+        items: &'a [Arc<TranscriptItem>],
+        end_index: usize,
+        total_items: usize,
+        prefix_fp: String,
     }
-    object.insert("fromIndex".into(), Value::from(from));
-    object.insert(
-        "items".into(),
-        serde_json::to_value(&transcript.items[from..]).unwrap_or(Value::Array(vec![])),
-    );
-    object.insert("endIndex".into(), Value::from(len));
-    object.insert("totalItems".into(), Value::from(len));
-    object.insert("prefixFp".into(), Value::String(transcript.prefix_fp()));
-    Value::Object(object).to_string()
+    serde_json::to_string(&DeltaFrame {
+        r#type: "delta",
+        sig,
+        previous_sig,
+        from_index: from,
+        items: &transcript.items[from..],
+        end_index: len,
+        total_items: len,
+        prefix_fp: transcript.prefix_fp(),
+    })
+    .unwrap_or_default()
 }
 
-/// The last page of `transcript`, as the fields a `snapshot` or `reset` frame
-/// carries: the page itself, `omittedItems`, and the two fingerprints.
-fn page_fields(object: &mut serde_json::Map<String, Value>, transcript: &Transcript) {
-    page_fields_sized(object, transcript, SESSION_PAGE_SIZE);
+/// Borrowed page window serialized directly into `snapshot` and `reset` frames
+/// without cloning items or building an intermediate `serde_json::Value` tree.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PageFields<'a> {
+    items: &'a [Arc<TranscriptItem>],
+    start_index: usize,
+    end_index: usize,
+    total_items: usize,
+    has_more_before: bool,
+    omitted_items: usize,
+    prefix_fp: String,
+    start_fp: String,
 }
 
-/// [`page_fields`] for a page of `size` items rather than a full one.
-fn page_fields_sized(object: &mut serde_json::Map<String, Value>, transcript: &Transcript, size: usize) {
-    let mut page = transcript_page(&transcript.items, transcript.len());
-    if page.items.len() > size {
-        let cut = page.items.len() - size;
-        page.items.drain(..cut);
-        page.start_index += cut;
-        page.has_more_before = page.start_index > 0;
+fn borrowed_page_fields(transcript: &Transcript, size: usize) -> PageFields<'_> {
+    let end_index = transcript.len();
+    let start_index = end_index.saturating_sub(size.min(SESSION_PAGE_SIZE));
+    let start_fp = transcript.fp_at(start_index).unwrap_or_default();
+    PageFields {
+        items: &transcript.items[start_index..end_index],
+        start_index,
+        end_index,
+        total_items: end_index,
+        has_more_before: start_index > 0,
+        omitted_items: start_index,
+        prefix_fp: transcript.prefix_fp(),
+        start_fp,
     }
-    let start_fp = transcript.fp_at(page.start_index).unwrap_or_default();
-    if let Ok(Value::Object(page)) = serde_json::to_value(&page) {
-        let start_index = page.get("startIndex").cloned().unwrap_or(Value::from(0));
-        object.extend(page);
-        object.insert("omittedItems".into(), start_index);
-    }
-    object.insert("prefixFp".into(), Value::String(transcript.prefix_fp()));
-    object.insert("startFp".into(), Value::String(start_fp));
 }
 
 /// `{"type":"snapshot", sig, ...state, ...page, omittedItems, prefixFp, startFp}`
 /// — the flattened shape `useSessionFeed` in
 /// `web/src/features/sessions/session-detail.tsx` reads.
 fn snapshot_frame(sig: &str, state: &SessionState, transcript: &Transcript, page_size: usize) -> String {
-    let mut object = serde_json::Map::new();
-    object.insert("type".into(), Value::String("snapshot".into()));
-    object.insert("sig".into(), Value::String(sig.into()));
-    if let Ok(Value::Object(state)) = serde_json::to_value(state) {
-        object.extend(state);
+    #[derive(Serialize)]
+    #[serde(rename_all = "camelCase")]
+    struct SnapshotFrame<'a> {
+        r#type: &'static str,
+        sig: &'a str,
+        #[serde(flatten)]
+        state: &'a SessionState,
+        #[serde(flatten)]
+        page: PageFields<'a>,
     }
-    page_fields_sized(&mut object, transcript, page_size);
-    Value::Object(object).to_string()
+    serde_json::to_string(&SnapshotFrame {
+        r#type: "snapshot",
+        sig,
+        state,
+        page: borrowed_page_fields(transcript, page_size),
+    })
+    .unwrap_or_default()
 }
 
 /// `{"type":"reset", sig, ...page, omittedItems, prefixFp, startFp}`: the
 /// client's window is replaced, whatever it held.
 fn reset_frame(sig: &str, transcript: &Transcript) -> String {
-    let mut object = serde_json::Map::new();
-    object.insert("type".into(), Value::String("reset".into()));
-    object.insert("sig".into(), Value::String(sig.into()));
-    page_fields(&mut object, transcript);
-    Value::Object(object).to_string()
+    #[derive(Serialize)]
+    #[serde(rename_all = "camelCase")]
+    struct ResetFrame<'a> {
+        r#type: &'static str,
+        sig: &'a str,
+        #[serde(flatten)]
+        page: PageFields<'a>,
+    }
+    serde_json::to_string(&ResetFrame {
+        r#type: "reset",
+        sig,
+        page: borrowed_page_fields(transcript, SESSION_PAGE_SIZE),
+    })
+    .unwrap_or_default()
+}
+
+#[derive(Serialize)]
+struct StateFrame<'a> {
+    r#type: &'static str,
+    #[serde(flatten)]
+    state: &'a SessionState,
 }
 
 fn state_frame(state: &SessionState) -> Value {
-    let mut object = serde_json::Map::new();
-    object.insert("type".into(), Value::String("state".into()));
-    if let Ok(Value::Object(state)) = serde_json::to_value(state) {
-        object.extend(state);
-    }
-    Value::Object(object)
+    serde_json::to_value(StateFrame { r#type: "state", state }).unwrap_or(Value::Null)
+}
+
+fn state_frame_string(state: &SessionState) -> String {
+    serde_json::to_string(&StateFrame { r#type: "state", state }).unwrap_or_default()
 }
 
 /// `{"type":"draft", turn, v, blocks}`. An empty `blocks` is a draft with no
 /// think in flight, which is how a page is told the count is over.
 fn draft_frame(draft: &Draft) -> String {
-    let mut object = serde_json::Map::new();
-    object.insert("type".into(), Value::String("draft".into()));
-    if let Ok(Value::Object(draft)) = serde_json::to_value(draft) {
-        object.extend(draft);
+    #[derive(Serialize)]
+    struct DraftFrame<'a> {
+        r#type: &'static str,
+        #[serde(flatten)]
+        draft: &'a Draft,
     }
-    Value::Object(object).to_string()
+    serde_json::to_string(&DraftFrame { r#type: "draft", draft }).unwrap_or_default()
 }
 
 /// Everything the watcher task needs to identify and serve one session.

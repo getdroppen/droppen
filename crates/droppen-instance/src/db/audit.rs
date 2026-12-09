@@ -115,7 +115,7 @@ impl Db {
         let cap = limit.clamp(1, 1_000) as i64;
         self.read(|conn| match target_ref {
             Some(target) => {
-                let mut stmt = conn.prepare(
+                let mut stmt = conn.prepare_cached(
                     "SELECT id, created_ms, caller_ref, action, target_ref, request_id, summary, reason, content_sha256
                        FROM agent_audit_log
                       WHERE target_ref = ?1
@@ -126,7 +126,7 @@ impl Db {
                 rows.collect::<rusqlite::Result<Vec<_>>>()
             }
             None => {
-                let mut stmt = conn.prepare(
+                let mut stmt = conn.prepare_cached(
                     "SELECT id, created_ms, caller_ref, action, target_ref, request_id, summary, reason, content_sha256
                        FROM agent_audit_log
                       ORDER BY created_ms DESC, id DESC

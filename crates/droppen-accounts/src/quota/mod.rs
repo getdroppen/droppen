@@ -485,8 +485,8 @@ impl QuotaCache {
         let Some(path) = login.reading_file(&self.paths) else {
             return readings::SharedReading::default();
         };
-        let throttles = self.throttles.lock().expect("quota throttles poisoned");
         let mut shared = readings::load(&path);
+        let throttles = self.throttles.lock().expect("quota throttles poisoned");
         if let Some(throttle) = throttles.get(login) {
             let pending = throttle.pending();
             shared.merge_session_stored(pending);
@@ -537,13 +537,13 @@ impl QuotaCache {
             .into_iter()
             .map(|w| readings::StoredWindow::new(w, at_ms, QuotaReadingSource::Session))
             .collect();
-        let mut throttles = self.throttles.lock().expect("quota throttles poisoned");
-        match throttles.entry(login.clone()).or_default().offer(now, stored) {
+        let offer = {
+            let mut throttles = self.throttles.lock().expect("quota throttles poisoned");
+            throttles.entry(login.clone()).or_default().offer(now, stored)
+        };
+        match offer {
             readings::Offer::Write(windows) => Self::write_session(&path, &login, &windows),
-            readings::Offer::Hold(Some(after)) => {
-                drop(throttles);
-                self.schedule_flush(login, after);
-            }
+            readings::Offer::Hold(Some(after)) => self.schedule_flush(login, after),
             readings::Offer::Hold(None) => {}
         }
     }
@@ -570,7 +570,7 @@ impl QuotaCache {
         let cache = self.clone();
         runtime.spawn(async move {
             tokio::time::sleep(after).await;
-            cache.flush(&login, true);
+            let _ = tokio::task::spawn_blocking(move || cache.flush(&login, true)).await;
         });
     }
 
@@ -578,10 +578,12 @@ impl QuotaCache {
     /// once its interval is up.
     fn flush(&self, login: &UsageLogin, force: bool) {
         let Some(path) = login.reading_file(&self.paths) else { return };
-        let mut throttles = self.throttles.lock().expect("quota throttles poisoned");
-        let Some(throttle) = throttles.get_mut(login) else { return };
-        let now = Instant::now();
-        let held = if force { throttle.take(now) } else { throttle.due(now) };
+        let held = {
+            let mut throttles = self.throttles.lock().expect("quota throttles poisoned");
+            let Some(throttle) = throttles.get_mut(login) else { return };
+            let now = Instant::now();
+            if force { throttle.take(now) } else { throttle.due(now) }
+        };
         if let Some(windows) = held {
             Self::write_session(&path, login, &windows);
         }
@@ -673,16 +675,18 @@ impl QuotaCache {
     async fn probe(&self, login: &UsageLogin, target: &readings::ProbeTarget) {
         // Held for the whole probe: this is what stops two processes refreshing
         // one usage login's token.
-        let _lock = match readings::ProbeLock::try_acquire(&target.lock) {
-            Ok(Some(lock)) => lock,
-            Ok(None) => {
+        let lock_path = target.lock.clone();
+        let _lock = match tokio::task::spawn_blocking(move || readings::ProbeLock::try_acquire(&lock_path)).await {
+            Ok(Ok(Some(lock))) => lock,
+            Ok(Ok(None)) => {
                 tracing::debug!(login = ?login, "quota: another process is probing this login; its reading lands in the shared file");
                 return;
             }
-            Err(error) => {
+            Ok(Err(error)) => {
                 tracing::warn!(login = ?login, lock = %target.lock.display(), %error, "quota: cannot take the probe lock; not probing");
                 return;
             }
+            Err(_) => return,
         };
         // Asked again under the lock: another instance may have finished a probe
         // between this one being decided and the lock being free.
@@ -707,15 +711,21 @@ impl QuotaCache {
                 "a /usage probe came back rate-limited; backing this login off"
             );
         }
-        if let Err(error) = readings::update(&target.reading_file, |shared| shared.record_probe(probe, started_at)) {
-            tracing::warn!(login = ?login, %error, "quota: cannot record a probe");
-        }
+        let reading_file = target.reading_file.clone();
+        let login_copy = login.clone();
+        let _ = tokio::task::spawn_blocking(move || {
+            if let Err(error) = readings::update(&reading_file, |shared| shared.record_probe(probe, started_at)) {
+                tracing::warn!(login = ?login_copy, %error, "quota: cannot record a probe");
+            }
+        })
+        .await;
     }
 
     /// Give every login the fallback probe is due for its probe, without
     /// waiting for any of them.
     pub async fn sweep(self: &Arc<Self>, store: &crate::store::AccountsStore) {
-        self.flush_due();
+        let cache = self.clone();
+        let _ = tokio::task::spawn_blocking(move || cache.flush_due()).await;
         for (login, provider) in probe_logins(&store.list().await) {
             let _ = self.fallback_for(&login, provider);
         }
@@ -764,25 +774,6 @@ impl QuotaCache {
     }
 
     /// Reads only; call after the probes have had their budget.
-    async fn claude_quota(&self) -> Option<ClaudeQuota> {
-        let LocalPlan { plan, tier } = match self.logins.claude.local_plan(&self.paths) {
-            Some(read) => read.await,
-            None => LocalPlan::default(),
-        };
-        let reading = self.cached(&UsageLogin::Local);
-        if plan.is_none() && reading.windows.is_empty() {
-            return None;
-        }
-        Some(ClaudeQuota {
-            plan: Nullable(plan),
-            tier: Nullable(tier),
-            updated_at: Nullable(reading.updated_at),
-            source: Optional(reading.source),
-            windows: reading.windows,
-        })
-    }
-
-    /// Reads only; call after the probes have had their budget.
     fn agy_quota(&self) -> Option<AgyQuota> {
         let reading = self.cached(&UsageLogin::AgyLocal);
         if reading.windows.is_empty() {
@@ -805,11 +796,36 @@ impl QuotaCache {
         pending.extend(self.codex.refresh());
         Self::within_budget(pending).await;
 
+        let local_plan = match self.logins.claude.local_plan(&self.paths) {
+            Some(read) => read.await,
+            None => LocalPlan::default(),
+        };
+        let cache = self.clone();
+        let (claude, agy, account_quotas) = tokio::task::spawn_blocking(move || {
+            let reading = cache.cached(&UsageLogin::Local);
+            let claude = if local_plan.plan.is_none() && reading.windows.is_empty() {
+                None
+            } else {
+                Some(ClaudeQuota {
+                    plan: Nullable(local_plan.plan),
+                    tier: Nullable(local_plan.tier),
+                    updated_at: Nullable(reading.updated_at),
+                    source: Optional(reading.source),
+                    windows: reading.windows,
+                })
+            };
+            let agy = cache.agy_quota();
+            let account_quotas = cache.account_quotas(&accounts);
+            (claude, agy, account_quotas)
+        })
+        .await
+        .unwrap_or_default();
+
         Quota {
-            claude: Nullable(self.claude_quota().await),
+            claude: Nullable(claude),
             codex: Nullable(self.codex.cached()),
-            agy: Nullable(self.agy_quota()),
-            accounts: self.account_quotas(&accounts),
+            agy: Nullable(agy),
+            accounts: account_quotas,
         }
     }
 }

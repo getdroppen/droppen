@@ -1082,7 +1082,7 @@ impl RotationLog {
     /// A session's newest `limit` decisions, newest first.
     pub fn history(&self, session_id: &str, limit: usize) -> Vec<SessionRotation> {
         let read = self.db.read(|conn| {
-            let mut stmt = conn.prepare(
+            let mut stmt = conn.prepare_cached(
                 "SELECT at_ms, from_account, from_label, to_account, to_label, class, scope, until_ms, interrupted_tasks, outcome,
                         trigger_kind, used_percent
                    FROM session_rotations

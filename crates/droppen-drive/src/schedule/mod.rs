@@ -375,7 +375,7 @@ fn store(paths: &Paths) -> Arc<Db> {
 pub async fn read_tasks(paths: &Paths) -> Vec<ScheduledTask> {
     let db = store(paths);
     db.read(|conn| {
-        let mut statement = conn.prepare("SELECT payload FROM scheduled_tasks ORDER BY rowid")?;
+        let mut statement = conn.prepare_cached("SELECT payload FROM scheduled_tasks ORDER BY rowid")?;
         let rows = statement.query_map([], |row| row.get::<_, String>(0))?;
         Ok(rows
             .filter_map(Result::ok)

@@ -289,7 +289,7 @@ impl LimitLog {
             // duplicate is the same hit as the event it duplicates, not a
             // repeat of it.
             let streak = if verdict.class == LimitClass::Other {
-                let mut stmt = tx.prepare("SELECT class, observed_ms FROM account_limit_events WHERE account_id = ?1 ORDER BY id DESC LIMIT 32")?;
+                let mut stmt = tx.prepare_cached("SELECT class, observed_ms FROM account_limit_events WHERE account_id = ?1 ORDER BY id DESC LIMIT 32")?;
                 let rows = stmt.query_map((&observation.account_id,), |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?)))?;
                 let mut streak = 0u32;
                 for row in rows {
@@ -410,7 +410,7 @@ impl LimitLog {
     pub fn active_rests(&self, now: i64) -> BTreeMap<String, Vec<AccountRest>> {
         let mut by_account: BTreeMap<String, Vec<AccountRest>> = BTreeMap::new();
         let rows = self.db.read(|conn| {
-            let mut stmt = conn.prepare(
+            let mut stmt = conn.prepare_cached(
                 "SELECT account_id, scope, class, until_ms, reason, session_id, source, observed_ms
                    FROM account_rest
                   WHERE until_ms IS NULL OR until_ms > ?1
@@ -504,7 +504,7 @@ impl LimitLog {
     pub fn events(&self, account_id: Option<&str>, limit: usize) -> Vec<AccountLimitEvent> {
         let limit = limit.clamp(1, EVENTS_CAP as usize) as i64;
         let read = self.db.read(|conn| {
-            let mut stmt = conn.prepare(
+            let mut stmt = conn.prepare_cached(
                 "SELECT id, observed_ms, account_id, session_id, source, model, class, scope, until_ms, raw
                    FROM account_limit_events
                   WHERE ?1 IS NULL OR account_id = ?1

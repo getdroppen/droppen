@@ -480,11 +480,16 @@ type Watching = BTreeMap<String, Vec<Watcher>>;
 
 fn watching(paths: &Paths) -> Watching {
     let muted: HashSet<String> = store::db(paths).kv_scope(AGENT_STATUS_MUTED).into_keys().collect();
-    all_rows(paths)
-        .into_iter()
+    let rows = all_rows(paths);
+    let metas = rows
+        .values()
+        .any(|row| row.report_to_receipts)
+        .then(|| store::all_meta(paths))
+        .unwrap_or_default();
+    rows.into_iter()
         .filter_map(|(subject, row)| {
-            let meta = row.report_to_receipts.then(|| meta_of(paths, &subject)).flatten();
-            let found = watchers(&subject, meta.as_ref(), &row, &|r| muted.contains(r));
+            let meta = row.report_to_receipts.then(|| metas.get(&subject)).flatten();
+            let found = watchers(&subject, meta, &row, &|r| muted.contains(r));
             (!found.is_empty()).then_some((subject, found))
         })
         .collect()

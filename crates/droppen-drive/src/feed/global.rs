@@ -32,7 +32,7 @@ use tokio::sync::{broadcast, mpsc};
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
-use super::mux::{encode, hello_frame, parse_client_message, MuxOptions, Subscriptions};
+use super::mux::{encode_async, hello_frame, parse_client_message, MuxOptions, Subscriptions};
 use droppen_base::watch;
 use crate::Drive;
 use droppen_http::extract::ApiQuery;
@@ -77,6 +77,9 @@ struct Live {
 #[derive(Default)]
 pub struct GlobalFeed {
     live: Mutex<Option<Live>>,
+    /// Serializes cold initial scans so concurrent attaching clients share one
+    /// `collect_sessions` pass rather than stampeding.
+    init_lock: tokio::sync::Mutex<()>,
 }
 
 impl GlobalFeed {
@@ -282,8 +285,9 @@ pub async fn attach(
     // down the watcher instead of leaking it permanently.
     let attachment = GlobalAttachment { feed: feed.clone(), rx };
 
-    // First subscriber since the feed started: build the initial list. A second
-    // client attaching meanwhile reuses it rather than scanning again.
+    // First subscriber since the feed started: build the initial list.
+    // Concurrent cold attachers coalesce on `init_lock` so only one full scan
+    // runs.
     let needs_initial = feed
         .live
         .lock()
@@ -291,13 +295,22 @@ pub async fn attach(
         .as_ref()
         .is_some_and(|live| !live.initialized);
     if needs_initial {
-        let sessions = collect_sessions(drive).await;
-        let mut guard = feed.live.lock().expect("global feed poisoned");
-        if let Some(live) = guard.as_mut() {
-            if !live.initialized {
-                live.seen = index(&sessions);
-                live.list = sessions;
-                live.initialized = true;
+        let _init = feed.init_lock.lock().await;
+        let still_needed = feed
+            .live
+            .lock()
+            .expect("global feed poisoned")
+            .as_ref()
+            .is_some_and(|live| !live.initialized);
+        if still_needed {
+            let sessions = collect_sessions(drive).await;
+            let mut guard = feed.live.lock().expect("global feed poisoned");
+            if let Some(live) = guard.as_mut() {
+                if !live.initialized {
+                    live.seen = index(&sessions);
+                    live.list = sessions;
+                    live.initialized = true;
+                }
             }
         }
     }
@@ -542,7 +555,7 @@ struct SettingsFrame<'a> {
 /// - `plugin-doc` frames pass through only while that plugin is enabled and
 ///   switched on for droppen.app.
 async fn filter_cloud_plugin_frame(frame: String, plugins: &dyn PluginStatuses) -> Option<String> {
-    if !frame.contains("\"plugin") {
+    if !frame.contains("\"type\":\"plugins\"") && !frame.contains("\"type\":\"plugin-doc\"") {
         return Some(frame);
     }
     let Ok(mut value) = serde_json::from_str::<serde_json::Value>(&frame) else {
@@ -724,7 +737,7 @@ where
     .await;
     let mut attachment = attached.attachment;
     for frame in attached.opening {
-        if !send_within(&mut sender, encode(frame, compress), limit, shutdown).await {
+        if !send_within(&mut sender, encode_async(frame, compress).await, limit, shutdown).await {
             return;
         }
     }
@@ -756,7 +769,7 @@ where
                     } else {
                         frame
                     };
-                    if !send_within(&mut sender, encode(frame, compress), limit, shutdown).await {
+                    if !send_within(&mut sender, encode_async(frame, compress).await, limit, shutdown).await {
                         break;
                     }
                 }
@@ -765,7 +778,7 @@ where
             // The subscriptions' frames, already tagged. The queue never
             // closes while `subscriptions` holds its sender.
             Some(frame) = session_frames.recv() => {
-                if !send_within(&mut sender, encode(frame, compress), limit, shutdown).await {
+                if !send_within(&mut sender, encode_async(frame, compress).await, limit, shutdown).await {
                     break;
                 }
             }

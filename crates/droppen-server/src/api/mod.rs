@@ -252,22 +252,24 @@ pub async fn session_detail(
     ApiPath((source, id)): ApiPath<(Source, String)>,
     ApiQuery(query): ApiQuery<SessionDetailQuery>,
 ) -> Result<Json<SessionDetail>, ApiError> {
-    let mut detail = feed::load_session_detail(&state.drive, source, &id)
+    let mut detail = feed::load_session_detail_if_changed(&state.drive, source, &id, query.after, query.sig.as_deref())
         .await
         .ok_or_else(|| ApiError::not_found("session not found"))?;
 
-    // Cheap path: nothing appended since the client's last poll.
-    if let (Some(after), Some(sig)) = (query.after, query.sig.as_deref()) {
-        if sig == detail.sig {
-            let after = after as usize;
-            detail.items_changed = false;
-            detail.reset = false;
-            detail.items = vec![];
-            detail.start_index = after;
-            detail.end_index = after;
-            detail.total_items = after;
-            detail.has_more_before = after > 0;
-            detail.omitted_items = 0;
+    // Cheap path fallback when `sig` settled to match the client's after a race.
+    if detail.items_changed {
+        if let (Some(after), Some(sig)) = (query.after, query.sig.as_deref()) {
+            if sig == detail.sig {
+                let after = after as usize;
+                detail.items_changed = false;
+                detail.reset = false;
+                detail.items = vec![];
+                detail.start_index = after;
+                detail.end_index = after;
+                detail.total_items = after;
+                detail.has_more_before = after > 0;
+                detail.omitted_items = 0;
+            }
         }
     }
     Ok(Json(detail))
@@ -282,8 +284,10 @@ pub async fn session_detail(
 #[api(id = "settings", group = "meta", summary = "Server settings", responses(200 = "Server and data-source information"))]
 pub async fn settings(State(state): State<AppState>, #[api(skip)] who: droppen_auth::MaybeIdentity) -> Json<Settings> {
     let paths = state.paths.as_ref();
-    let bindings = state.drive.accounts.session_account_map().await;
-    let (claude_sessions, codex_sessions) = tokio::join!(claude::list_claude_sessions(paths, &bindings), codex::list_codex_sessions(paths));
+    let (claude_session_count, codex_session_count) = tokio::join!(
+        claude::count_claude_sessions(paths),
+        codex::count_codex_sessions(paths),
+    );
     // The agent's own status mirror reads this route as `cloud:agent-sync`, so
     // the hub's offline copy keeps an empty plugin list (`docs/plugins/
     // cloud.md` §6). A real bridged device sees only cloud-enabled plugins
@@ -308,8 +312,8 @@ pub async fn settings(State(state): State<AppState>, #[api(skip)] who: droppen_a
         claude_dir: droppen_provider_claude_code::claude_roots::ClaudeRoots::of(&paths).local_projects().to_string_lossy().into_owned(),
         claude_managed_dir: droppen_provider_claude_code::claude_roots::ClaudeRoots::of(&paths).managed_projects().to_string_lossy().into_owned(),
         codex_dir: paths.codex_sessions().to_string_lossy().into_owned(),
-        claude_session_count: claude_sessions.len(),
-        codex_session_count: codex_sessions.len(),
+        claude_session_count,
+        codex_session_count,
         server_started_at: state.started_at.to_string(),
         plugins,
     })

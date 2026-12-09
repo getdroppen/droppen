@@ -7,7 +7,7 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{LazyLock, Mutex};
+use std::sync::LazyLock;
 use std::time::SystemTime;
 
 use futures_util::StreamExt;
@@ -18,7 +18,7 @@ use serde_json::Value;
 use droppen_http::openapi_ext::Nullable;
 use droppen_instance::paths::Paths;
 use crate::sources::{TokenUsage, UsageFile};
-use crate::util::{try_parse, LossyLines};
+use crate::util::{try_parse, BoundedMap, LossyLines};
 use crate::{Source, TranscriptSources, Transcripts};
 use droppen_base::time::iso8601;
 
@@ -465,23 +465,32 @@ fn cost_of(bucket: Bucket, price: ModelPrice) -> f64 {
 
 // --- file scanning -----------------------------------------------------------
 
-/// One file's folded rows, keyed by the mtime they were folded from.
-type CachedRows = HashMap<PathBuf, (f64, Vec<UsageRow>)>;
+/// Maximum number of folded session files cached in memory.
+const FILE_CACHE_MAX: usize = 2048;
+
+/// How many lines `parse_file` folds before cooperatively yielding so a large
+/// usage scan never starves Tokio worker threads.
+const YIELD_EVERY_LINES: u16 = 256;
 
 /// Parsed rows per file+mtime, so a refresh only re-reads sessions that changed.
-static FILE_CACHE: LazyLock<Mutex<CachedRows>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+static FILE_CACHE: LazyLock<BoundedMap<PathBuf, (f64, Vec<UsageRow>)>> = LazyLock::new(|| BoundedMap::new(FILE_CACHE_MAX));
 
 /// Stream a single session file, holding at most one line in memory at a time.
 async fn parse_file(path: &Path, reader: &dyn Transcripts) -> std::io::Result<Vec<UsageRow>> {
     let mut lines = LossyLines::open(path).await?;
     let mut rows = RowMap::default();
     let mut fold = reader.usage_fold();
+    let mut seen: u16 = 0;
     // A read error stops the walk rather than discarding the rows already
     // folded: a half-written tail line is normal while a CLI is mid-write.
     // Malformed *bytes* are not a read error — `LossyLines` substitutes the
     // replacement character and carries on — so one corrupt line can no longer
     // silently truncate a month of totals.
     while let Ok(Some(line)) = lines.next_line().await {
+        seen = seen.wrapping_add(1);
+        if seen.is_multiple_of(YIELD_EVERY_LINES) {
+            tokio::task::yield_now().await;
+        }
         if line.trim().is_empty() {
             continue;
         }
@@ -494,9 +503,9 @@ async fn parse_file(path: &Path, reader: &dyn Transcripts) -> std::io::Result<Ve
 }
 
 async fn file_rows(file: UsageFile, reader: &dyn Transcripts) -> Vec<UsageRow> {
-    if let Some((mtime, rows)) = FILE_CACHE.lock().expect("usage cache poisoned").get(&file.path) {
-        if *mtime == file.mtime {
-            return rows.clone();
+    if let Some((mtime, rows)) = FILE_CACHE.get(&file.path) {
+        if mtime == file.mtime {
+            return rows;
         }
     }
     // An unreadable file contributes nothing and is not cached, so a transient
@@ -504,10 +513,7 @@ async fn file_rows(file: UsageFile, reader: &dyn Transcripts) -> Vec<UsageRow> {
     let Ok(rows) = parse_file(&file.path, reader).await else {
         return Vec::new();
     };
-    FILE_CACHE
-        .lock()
-        .expect("usage cache poisoned")
-        .insert(file.path.clone(), (file.mtime, rows.clone()));
+    FILE_CACHE.insert(file.path.clone(), (file.mtime, rows.clone()));
     rows
 }
 

@@ -47,11 +47,17 @@ use droppen_sessions::mentions::{FileCitation, Mentions};
 use droppen_sessions::resume::{Resumable, ResumableLines, Resumed};
 use droppen_sessions::sources::{TokenUsage, UsageFile, UsageFold};
 use droppen_sessions::util::{
-    date_of, is_jsonl, make_item, num, read_head_lines, read_tail_lines, title_line, try_parse, FileCache, ItemKind, Role,
+    date_of, is_jsonl, make_item, num, read_head_lines, read_tail_lines, title_line, try_parse, BoundedMap, FileCache, ItemKind, Role,
     TranscriptItem,
 };
 use droppen_sessions::{owned_sessions, CliChoice, SessionActivity, SessionScope, SessionStatus, SessionSummary, Source};
 use droppen_http::openapi_ext::Nullable;
+
+/// Cache of `(codex_dir_mtime_ms -> latest_state_db result)` so repeated state
+/// DB queries do not rescan `~/.codex` on every call when the directory has not
+/// changed.
+static STATE_DB_CACHE: LazyLock<BoundedMap<PathBuf, (f64, Result<Option<PathBuf>, String>)>> =
+    LazyLock::new(|| BoundedMap::new(64));
 
 /// The files in `~/.codex` that only the session list and the model list read:
 /// Codex's thread index, its per-thread name index and its model cache.
@@ -82,6 +88,18 @@ impl CodexHome {
     /// * `Err(reason)` if `~/.codex` cannot be read or contains an unrecognized
     ///   `state_*` database file whose schema/name cannot be safely assumed empty.
     pub(crate) fn latest_state_db(&self) -> Result<Option<PathBuf>, String> {
+        let dir_mtime = match std::fs::metadata(&self.0) {
+            Ok(meta) => Some(mtime_ms(&meta)),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(_) => None,
+        };
+        if let Some(mtime) = dir_mtime {
+            if let Some((cached_mtime, cached)) = STATE_DB_CACHE.get(&self.0) {
+                if cached_mtime == mtime {
+                    return cached;
+                }
+            }
+        }
         let entries = match std::fs::read_dir(&self.0) {
             Ok(entries) => entries,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -118,13 +136,17 @@ impl CodexHome {
                 unrecognized_state_file = Some(name_str.to_string());
             }
         }
-        if let Some((_, path)) = best {
-            return Ok(Some(path));
+        let result = if let Some((_, path)) = best {
+            Ok(Some(path))
+        } else if let Some(other) = unrecognized_state_file {
+            Err(format!("unrecognized codex state database file: {other}"))
+        } else {
+            Ok(None)
+        };
+        if let Some(mtime) = dir_mtime {
+            STATE_DB_CACHE.insert(self.0.clone(), (mtime, result.clone()));
         }
-        if let Some(other) = unrecognized_state_file {
-            return Err(format!("unrecognized codex state database file: {other}"));
-        }
-        Ok(None)
+        result
     }
 
     /// Codex's optional per-thread name index.
@@ -907,11 +929,16 @@ fn query_spawned_thread_row(db: &Path, id: &str) -> Option<(ThreadRow, String)> 
 impl CodexHome {
     /// Run a state-database query off the async runtime's worker threads.
     ///
-    /// SQLite is a blocking API, and a cold page cache on a large index is long
-    /// enough to matter to every other request in flight.
+    /// SQLite is a blocking API, and discovering `state_<N>.sqlite` touches the
+    /// filesystem, so both run inside `spawn_blocking`.
     async fn on_state_db<T: Send + 'static>(&self, query: impl FnOnce(&Path) -> T + Send + 'static) -> Option<T> {
-        let db = self.state_db();
-        tokio::task::spawn_blocking(move || query(&db)).await.ok()
+        let home = self.clone();
+        tokio::task::spawn_blocking(move || {
+            let db = home.state_db();
+            query(&db)
+        })
+        .await
+        .ok()
     }
 }
 
@@ -1019,6 +1046,40 @@ fn meta_to_summary(meta: &FileMeta, names: &HashMap<String, String>) -> SessionS
 async fn rollout_len(row: &ThreadRow) -> Option<u64> {
     let (file, metadata) = compressed::locate(Path::new(&row.rollout_path)).await.ok()?;
     Some(compressed::content_len(&file, &metadata).await)
+}
+
+/// Lightweight count of visible non-archived Codex sessions, skipping tail
+/// status scans, content-length decompression, and custom-title overlays.
+pub async fn count_codex_sessions(paths: &Paths) -> usize {
+    let rows = CodexHome::of(paths).on_state_db(list_from_state_db).await.flatten();
+    let claims = Claims::all(paths).await;
+    let owned = owned_sessions::read(paths).await;
+    let me = paths.instance();
+    match rows {
+        Some(rows) => {
+            let mut count = 0usize;
+            for row in rows {
+                if matches!(claims.verdict(me, &row.id, owned.contains(Source::Codex, &row.id)), Verdict::Hidden) {
+                    continue;
+                }
+                if compressed::locate(Path::new(&row.rollout_path)).await.is_ok() {
+                    count += 1;
+                }
+            }
+            count
+        }
+        None => {
+            let files = collect_session_files(&paths.codex_sessions()).await;
+            let mut count = 0usize;
+            for (name, _) in files {
+                let Some(id) = id_from_file_name(&name) else { continue };
+                if !matches!(claims.verdict(me, &id, owned.contains(Source::Codex, &id)), Verdict::Hidden) {
+                    count += 1;
+                }
+            }
+            count
+        }
+    }
 }
 
 /// Every visible Codex session, preferring the state database.

@@ -420,70 +420,84 @@ impl FileRoots {
         Ok(Through::Open)
     }
     async fn list_dir(&self, reach: Reach, requested: Option<&str>) -> Result<FsList, FsError> {
-        let path = resolve_safe(&self.0, requested)?;
-        let through = self.judge(reach, Access::Read, &path)?;
+        let roots = Self(self.0.clone());
+        let requested = requested.map(str::to_owned);
+        tokio::task::spawn_blocking(move || {
+            let path = resolve_safe(&roots.0, requested.as_deref())?;
+            let through = roots.judge(reach, Access::Read, &path)?;
 
-        let mut reader = tokio::fs::read_dir(&path).await.map_err(|_| FsError::Other)?;
-        let mut entries: Vec<FsEntry> = Vec::new();
-        while let Some(dirent) = reader.next_entry().await.map_err(|_| FsError::Other)? {
-            let name = dirent.file_name().to_string_lossy().into_owned();
-            // `file_type` comes from the directory entry, so a symlink reports as a
-            // symlink instead of as whatever it points at.
-            let kind = match dirent.file_type().await {
-                Ok(file_type) if file_type.is_dir() => FsKind::Dir,
-                Ok(file_type) if file_type.is_file() => FsKind::File,
-                Ok(file_type) if file_type.is_symlink() => FsKind::Symlink,
-                _ => FsKind::Other,
-            };
+            let reader = std::fs::read_dir(&path).map_err(|_| FsError::Other)?;
+            let mut entries: Vec<FsEntry> = Vec::new();
+            for dirent in reader {
+                let dirent = dirent.map_err(|_| FsError::Other)?;
+                let name = dirent.file_name().to_string_lossy().into_owned();
+                // `file_type` comes from the directory entry, so a symlink reports as a
+                // symlink instead of as whatever it points at.
+                let kind = match dirent.file_type() {
+                    Ok(file_type) if file_type.is_dir() => FsKind::Dir,
+                    Ok(file_type) if file_type.is_file() => FsKind::File,
+                    Ok(file_type) if file_type.is_symlink() => FsKind::Symlink,
+                    _ => FsKind::Other,
+                };
 
-            let mut size_bytes = None;
-            let mut mtime = None;
-            // Only regular files are stat'ed: a directory's size means nothing here,
-            // and stat'ing a symlink would follow it off the listing's own tree.
-            if kind == FsKind::File {
-                if let Ok(metadata) = tokio::fs::metadata(path.join(&name)).await {
-                    // A hard link in a reopened directory, which a device may not
-                    // read, is not listed to it either — nor its size and mtime,
-                    // which are the fenced file's ([`FileRoots::fence`]).
-                    if through == Through::Reopened && metadata.hard_linked() {
-                        continue;
+                let mut size_bytes = None;
+                let mut mtime = None;
+                // Only regular files are stat'ed: a directory's size means nothing here,
+                // and stat'ing a symlink would follow it off the listing's own tree.
+                if kind == FsKind::File {
+                    if let Ok(metadata) = std::fs::metadata(path.join(&name)) {
+                        // A hard link in a reopened directory, which a device may not
+                        // read, is not listed to it either — nor its size and mtime,
+                        // which are the fenced file's ([`FileRoots::fence`]).
+                        if through == Through::Reopened && metadata.hard_linked() {
+                            continue;
+                        }
+                        size_bytes = Some(metadata.len() as i64);
+                        mtime = metadata.modified().ok().map(iso8601);
                     }
-                    size_bytes = Some(metadata.len() as i64);
-                    mtime = metadata.modified().ok().map(iso8601);
                 }
+
+                entries.push(FsEntry {
+                    name,
+                    kind,
+                    size_bytes: size_bytes.into(),
+                    mtime: mtime.into(),
+                });
             }
 
-            entries.push(FsEntry {
-                name,
-                kind,
-                size_bytes: size_bytes.into(),
-                mtime: mtime.into(),
+            // Directories first, then names in code-point order (`Ord` on `String`).
+            entries.sort_by(|a, b| match ((a.kind == FsKind::Dir), (b.kind == FsKind::Dir)) {
+                (true, false) => std::cmp::Ordering::Less,
+                (false, true) => std::cmp::Ordering::Greater,
+                _ => a.name.cmp(&b.name),
             });
-        }
 
-        // Directories first, then names in code-point order (`Ord` on `String`).
-        entries.sort_by(|a, b| match ((a.kind == FsKind::Dir), (b.kind == FsKind::Dir)) {
-            (true, false) => std::cmp::Ordering::Less,
-            (false, true) => std::cmp::Ordering::Greater,
-            _ => a.name.cmp(&b.name),
-        });
+            // The home directory is the browser's ceiling, so it reports no parent.
+            let parent = if path == roots.0.home {
+                None
+            } else {
+                Some(path.parent().unwrap_or(path.as_path()).to_string_lossy().into_owned())
+            };
 
-        // The home directory is the browser's ceiling, so it reports no parent.
-        let parent = if path == self.0.home {
-            None
-        } else {
-            Some(path.parent().unwrap_or(path.as_path()).to_string_lossy().into_owned())
-        };
-
-        Ok(FsList {
-            path: path.to_string_lossy().into_owned(),
-            parent: parent.into(),
-            entries,
+            Ok(FsList {
+                path: path.to_string_lossy().into_owned(),
+                parent: parent.into(),
+                entries,
+            })
         })
+        .await
+        .map_err(|_| FsError::Other)?
     }
     async fn read_file_safe(&self, reach: Reach, requested: &str) -> Result<FsRead, FsError> {
-        let path = resolve_safe(&self.0, Some(requested))?;
-        self.fence(reach, Access::Read, &path)?;
+        let roots = Self(self.0.clone());
+        let requested = requested.to_owned();
+        let path = tokio::task::spawn_blocking(move || {
+            let path = resolve_safe(&roots.0, Some(&requested))?;
+            roots.fence(reach, Access::Read, &path)?;
+            Ok::<PathBuf, FsError>(path)
+        })
+        .await
+        .map_err(|_| FsError::Other)??;
         let metadata = tokio::fs::metadata(&path).await.map_err(|_| FsError::Other)?;
         if !metadata.is_file() {
             return Err(FsError::Access("not a regular file"));

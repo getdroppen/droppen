@@ -192,7 +192,19 @@ impl Items for LoadedTranscript {
         serde_json::to_value(&self.0.items[i]).unwrap_or(Value::Null)
     }
     fn size(&self, i: usize) -> usize {
-        serde_json::to_vec(&self.0.items[i]).map_or(0, |b| b.len())
+        struct Count(usize);
+        impl std::io::Write for Count {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                self.0 += buf.len();
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let mut count = Count(0);
+        let _ = serde_json::to_writer(&mut count, &self.0.items[i]);
+        count.0
     }
     fn timestamp(&self, i: usize) -> Option<&str> {
         self.0.items[i].timestamp.0.as_deref()

@@ -196,7 +196,7 @@ impl ChatDeliveries {
             let rows = self
                 .db
                 .read(|conn| {
-                    let mut statement = conn.prepare(
+                    let mut statement = conn.prepare_cached(
                         "SELECT delivery_id, images, files FROM chat_deliveries
                          WHERE source = ?1 AND session_id = ?2 AND text_hash = ?3 AND at_ms <= ?4
                          ORDER BY at_ms DESC, delivery_id DESC",
