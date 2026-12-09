@@ -31,6 +31,7 @@
  *   {@link HEARTBEAT_MS} answered by anything at all is what tells the two
  *   apart; silence for {@link SILENCE_MS} closes it and reconnects.
  */
+import { jitteredBackoff } from "@/lib/backoff";
 import { isCloud } from "@/lib/hub/config";
 import type { Transport } from "@/lib/transport/types";
 
@@ -111,10 +112,7 @@ const CLOSED = 3;
 
 /** The reconnect delay after `retry` failures in a row: 0.5 s doubling to 8 s, with jitter. */
 export function hubBackoff(retry: number, random: () => number = Math.random): number {
-  const ceiling = Math.min(500 * 2 ** Math.max(0, retry - 1), 8000);
-  // Half fixed, half random: a server that restarts under a hundred tabs is
-  // not then reconnected to by all of them in the same millisecond.
-  return Math.round(ceiling / 2 + (random() * ceiling) / 2);
+  return jitteredBackoff(retry - 1, 500, 8000, random);
 }
 
 /**

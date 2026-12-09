@@ -271,10 +271,6 @@ export const cloudDevicesJa: Record<string, string> = {
   "Its keys and its offline copies are gone from this browser. To use it again, sign in and add it as a new device from one that is still in the account.":
     "鍵とオフラインコピーはこのブラウザから消去されました。再び使うには、サインインして、アカウントに残っているデバイスから新しいデバイスとして追加してください。",
   "sign in again": "もう一度サインイン",
-  "Twelve recovery words let you get back in if you lose every device. They are shown once, and nobody — not the hub, not us — can recover them for you.":
-    "12 語のリカバリーワードがあれば、すべてのデバイスを失っても戻れます。表示は一度だけで、ハブも私たちも誰も代わりに復元できません。",
-  "create keys with recovery words": "リカバリーワード付きで鍵を作成",
-  "skip the recovery words": "リカバリーワードを省略",
   "New accounts cannot be set up right now: the hub does not take chain v3 changes yet — that is on Droppen's side. Try again later.": "今は新しいアカウントを作成できません：hub がチェーン v3 の変更をまだ受け付けていません。原因は Droppen 側にあります。しばらくしてからもう一度お試しください。",
   "Its key was handed over end to end.": "鍵はエンドツーエンドで渡されました。",
   "Its key waits for it, sealed, in its mailbox.": "鍵は封印されてメールボックスで待機しています。",
@@ -489,7 +485,6 @@ export const cloudDevicesJa: Record<string, string> = {
   "re-enroll it: rotating its keys does not cut off a device that copied its identity": "登録し直してください：鍵をローテーションしても、ID を写し取ったデバイスは締め出せません",
   "A device that could control it no longer can, and may have copied its identity key. With it, that device can still sign in as this one, and each new content key goes to that identity too. Only a new identity fixes this:": "操作できたデバイスはもう操作できませんが、ID 鍵を写し取っている可能性があります。その鍵があれば今もこのデバイスとしてサインインでき、新しいコンテンツ鍵もその ID に渡ります。解決できるのは新しい ID だけです：",
   "remove it, then add it again": "削除してから、もう一度追加",
-  "this device could not save who connects to it": "このデバイスは接続の記録を保存できませんでした",
   "The device could not save its record of who connects to it, so it turned this browser away. Check that its disk is not full and that Droppen can write its data there; this browser connects by itself afterwards.": "このデバイスは「誰が接続したか」の記録を保存できなかったため、このブラウザーの接続を断りました。ディスクがいっぱいでないか、Droppen がデータを書き込めるかを確認してください。その後、このブラウザーは自動で接続します。",
   "{{device}} connected to it (first seen {{time}}) — re-enrolling is strongly recommended": "{{device}} はこのデバイスに接続したことがあります（初回 {{time}}）。登録し直すことを強くおすすめします",
   "no record of {{device}} connecting since {{time}} — though a device that did connect could have erased itself from that record": "{{time}} 以降、{{device}} が接続した記録はありません。ただし実際に接続したデバイスなら、記録から自分を消せた可能性があります",
@@ -757,7 +752,6 @@ export const cloudDevicesJa: Record<string, string> = {
   "{{n}} devices": "{{n}} 台のデバイス",
   "{{n}} offline": "オフライン {{n}} 台",
   "plan and usage": "プランと使用量",
-  "{{plan}} · {{devices}} of {{deviceMax}} devices · {{hosts}} of {{hostMax}} can run AI": "{{plan}} · デバイス {{devices}} / {{deviceMax}} · AI を実行できるデバイス {{hosts}} / {{hostMax}}",
   "no devices yet": "デバイスはまだありません",
   // The connection log (`connection-log.tsx`, the bar's path card, 「这台设备」).
   "Connection log": "接続ログ",

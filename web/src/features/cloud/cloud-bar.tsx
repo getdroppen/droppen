@@ -49,7 +49,6 @@ import { hubShell, useFocusedMachine, useShellMachines } from "@/features/machin
 import { openAddDevice } from "./onboarding";
 import { AddDeviceHint, useAddDeviceHint } from "./onboarding-hints";
 import { useRouteMachine } from "@/app/machine-route";
-import { PushMovedNotice } from "@/features/move/push-moved-notice";
 import { useHomeMachine } from "@/lib/machines/context";
 
 /**
@@ -176,7 +175,6 @@ function Bar({ shell, machine }: { shell: HubShell; machine: HubMachine }) {
       </div>
       {catchUp && !state.notice && <BarCatchUpLine source={machine.source} />}
       <AccountAlerts account={shell.account} link={shell.link} where="bar" onRemovePasskey={removePasskeyThere} onReview={() => openAccount()} />
-      <PushMovedNotice />
       {keyState === "behind" && <OldKeyNotice onRetry={() => machine.recheckKey(true)} />}
       {channel === "error" && machine.channel.blocked && <BlockedNotice kind={machine.channel.blocked} />}
       {refusalShown && refusal && (

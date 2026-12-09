@@ -762,10 +762,3 @@ export type SessionFeedServerFrame =
 
 /** A session feed frame multiplexed onto `/api/events?v=2` with its subscription id. */
 export type MuxedSessionFeedFrame = SessionFeedServerFrame & { sub: number };
-
-/** Client-to-server control frame on a session feed channel. */
-export interface SessionFeedClientFrame {
-  type: "resync";
-  since?: number;
-  fp?: string;
-}

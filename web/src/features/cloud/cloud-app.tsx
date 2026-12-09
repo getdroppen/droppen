@@ -29,8 +29,6 @@ import { Centered, danger, ErrorLine, errorText, Note, Panel, primary, quiet } f
 import { VerifyEmailPage } from "./email-verify";
 import { UnsupportedBrowserScreen } from "./browser-support";
 import { APP_PATH, bootRoute, frontPage, goPublic, isAuthPath, isFrontPath, publicPage, SIGN_IN_PATH, usePathname } from "@/features/landing/route";
-import { BringItOver, reloadOnArrival } from "@/features/move/bring-it-over";
-import { hostMode, moveOrigins } from "@/lib/hub/hosts";
 import { isLinkPath, LinkFlow, NoOpenerScreen, startHandshake, useNoOpener } from "@/features/link/link-popup";
 import { FrontPageView } from "@/features/landing/front-pages";
 import { provideCloudParts } from "@/app/cloud-parts";
@@ -121,11 +119,6 @@ function startLink(account: CloudAccount, origin: string): HubLink {
  * `store` and `keyReadRetryMs` stand in for this browser's IndexedDB and the
  * waits between reads of it (tests); the page uses its own.
  */
-/** On the app host, the hub's origin a browser's device can be brought over from (the key move); else `null`. */
-function movedFrom(): string | null {
-  return hostMode() === "app" ? (moveOrigins()?.legacy ?? null) : null;
-}
-
 export function CloudApp({ children, store: givenStore, keyReadRetryMs }: { children: ReactNode; store?: KeyStore; keyReadRetryMs?: readonly number[] }) {
   const origin = hubOrigin()!;
   const api = useMemo(() => new HubApi(), []);
@@ -357,10 +350,6 @@ export function CloudApp({ children, store: givenStore, keyReadRetryMs }: { chil
     }
   }, [proceed]);
 
-  // Another tab of this origin took this browser's device over from the hub's origin (the key move,
-  // `features/move`): a tab with no account open reloads, and opens it.
-  useEffect(() => reloadOnArrival({ isOpen: () => opened.current !== null }), []);
-
   // "Open app" on the landing page (or the download page): on into the app.
   useEffect(() => {
     if (phase.kind !== "front" || isFrontPath(pathname)) return;
@@ -433,7 +422,6 @@ export function CloudApp({ children, store: givenStore, keyReadRetryMs }: { chil
         <AuthScreen
           api={api}
           initialMode={page === "signup" ? "signup" : "signin"}
-          above={movedFrom() ? <BringItOver legacy={movedFrom()!} /> : null}
           onSignedIn={(session) => {
             // The app's router knows no `/signin`: it starts at its start (a deep link keeps its path).
             if (isAuthPath(location.pathname)) goPublic(APP_PATH, { replace: true });

@@ -271,10 +271,6 @@ export const cloudDevicesZhTW: Record<string, string> = {
   "Its keys and its offline copies are gone from this browser. To use it again, sign in and add it as a new device from one that is still in the account.":
     "它的金鑰和離線副本已從這個瀏覽器清除。如需再次使用，請登入，並從仍在帳號中的裝置把它新增為新裝置。",
   "sign in again": "重新登入",
-  "Twelve recovery words let you get back in if you lose every device. They are shown once, and nobody — not the hub, not us — can recover them for you.":
-    "12 個復原詞能在你遺失所有裝置時找回帳號。它們只顯示一次，任何人（包括雲端和我們）都無法替你找回。",
-  "create keys with recovery words": "建立金鑰並產生復原詞",
-  "skip the recovery words": "略過復原詞",
   "New accounts cannot be set up right now: the hub does not take chain v3 changes yet — that is on Droppen's side. Try again later.": "暫時無法建立新帳號：hub 還不接受鏈 v3 變更——這是 Droppen 這邊的原因。請稍後再試。",
   "Its key was handed over end to end.": "它的金鑰已端對端交付。",
   "Its key waits for it, sealed, in its mailbox.": "它的金鑰已加密放入它的信箱，等它取用。",
@@ -489,7 +485,6 @@ export const cloudDevicesZhTW: Record<string, string> = {
   "re-enroll it: rotating its keys does not cut off a device that copied its identity": "請重新登記它：輪換金鑰擋不住複製了它身分的裝置",
   "A device that could control it no longer can, and may have copied its identity key. With it, that device can still sign in as this one, and each new content key goes to that identity too. Only a new identity fixes this:": "曾能控制它的裝置已不能再控制，但可能複製了它的身分金鑰。憑這把金鑰，那台裝置仍能以它的身分登入，每把新的內容金鑰也會交給這個身分。只有換一個新身分才能解決：",
   "remove it, then add it again": "先移除，再重新新增",
-  "this device could not save who connects to it": "這台裝置存不下誰連線過它",
   "The device could not save its record of who connects to it, so it turned this browser away. Check that its disk is not full and that Droppen can write its data there; this browser connects by itself afterwards.": "這台裝置存不下「誰連線過它」的紀錄，所以沒讓這個瀏覽器連上。請檢查它的磁碟是否已滿、Droppen 能否寫入它的資料目錄；之後這個瀏覽器會自動連上。",
   "{{device}} connected to it (first seen {{time}}) — re-enrolling is strongly recommended": "{{device}} 連線過它（首次見於 {{time}}）——強烈建議重新登記",
   "no record of {{device}} connecting since {{time}} — though a device that did connect could have erased itself from that record": "自 {{time}} 起沒有 {{device}} 連線過的紀錄——不過真的連線過的裝置可能已把自己從紀錄中抹掉",
@@ -757,7 +752,6 @@ export const cloudDevicesZhTW: Record<string, string> = {
   "{{n}} devices": "{{n}} 台裝置",
   "{{n}} offline": "{{n}} 台離線",
   "plan and usage": "方案與用量",
-  "{{plan}} · {{devices}} of {{deviceMax}} devices · {{hosts}} of {{hostMax}} can run AI": "{{plan}} · {{devices}} / {{deviceMax}} 台裝置 · {{hosts}} / {{hostMax}} 台可執行 AI",
   "no devices yet": "還沒有裝置",
   // The connection log (`connection-log.tsx`, the bar's path card, 「这台设备」).
   "Connection log": "連線日誌",

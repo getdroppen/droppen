@@ -3,7 +3,6 @@
 
 export const updatesJa: Record<string, string> = {
   Updates: "アップデート",
-  "Updates · Droppen {{version}}": "アップデート · Droppen {{version}}",
   "Droppen {{version}} is ready · see what's new": "Droppen {{version}} の準備ができました · 新機能を見る",
   "Downloading Droppen {{version}}…": "Droppen {{version}} をダウンロード中…",
   "Updates need attention": "アップデートの確認が必要です · 開いて見る",
@@ -43,7 +42,6 @@ export const updatesJa: Record<string, string> = {
   "Updates are handled by the Droppen app.": "アップデートは Droppen App が行います。",
   "Installing…": "インストール中…",
   "Restarting…": "再起動中…",
-  "This version's release notes are on GitHub.": "このバージョンの更新内容は GitHub にあります。",
   "up to date": "最新です",
   "is ready": "準備完了",
   "Downloading…": "ダウンロード中…",

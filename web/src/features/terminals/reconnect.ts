@@ -9,6 +9,7 @@
  * (`crates/droppen-server/src/terminals/routes.rs`).
  */
 import type { Terminal } from "@xterm/xterm";
+import { jitteredBackoff } from "@/lib/backoff";
 
 /** First retry lands inside a second; a server restart is usually done by then. */
 export const RECONNECT_BASE_MS = 1_000;
@@ -29,8 +30,7 @@ export const RECONNECT_STABLE_MS = 3_000;
  * stops re-attaching in lockstep.
  */
 export function reconnectDelay(attempt: number, random: () => number = Math.random): number {
-  const capped = Math.min(RECONNECT_BASE_MS * 2 ** Math.max(0, attempt), RECONNECT_MAX_MS);
-  return Math.round(capped * (0.5 + random() * 0.5));
+  return jitteredBackoff(attempt, RECONNECT_BASE_MS, RECONNECT_MAX_MS, random);
 }
 
 const TERMINAL_GONE_NOTE = "[terminal not found]";

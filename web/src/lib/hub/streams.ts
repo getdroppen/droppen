@@ -43,6 +43,7 @@
  * from) checks under any key the machine held.
  */
 import type { components } from "@/api/schema";
+import { expBackoff } from "@/lib/backoff";
 import {
   type Bytes,
   copy,
@@ -539,7 +540,7 @@ export interface StreamClientOptions {
 
 /** 0, then 1 s doubling to a minute: a stream that keeps breaking is not hammered. */
 export function streamRetryDelay(attempt: number): number {
-  return attempt <= 0 ? 0 : Math.min(1000 * 2 ** (attempt - 1), 60_000);
+  return attempt <= 0 ? 0 : expBackoff(attempt - 1, 1000, 60_000);
 }
 
 /** What a subscription says about itself. */

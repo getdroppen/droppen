@@ -2,18 +2,12 @@
 // comes off it (`lib/local-open.ts`), and so do the browser hand-off's
 // fragments — before the router or the service worker reads it.
 import "./lib/local-open-boot";
-// The address as it loaded (the hand-off's fragment still on it), for the
-// move notice on the hub's origin to pass on whole (`lib/hub/boot-url.ts`).
-// Taken here and handed to the notice: read only by the notice's own chunk,
-// it would be read when that chunk runs, with the fragments gone.
-import { BOOT_URL } from "./lib/hub/boot-url";
 import { browserEnv, restoreReturn, takeReturn } from "./features/link/fragment-boot";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { RouterProvider } from "@tanstack/react-router";
 import { isReturnPath } from "./features/link/handoff";
 import { isCloud } from "./lib/hub/config";
-import { appUrl, moveOrigins, notInstallable, resolveHostMode, siteOrigin } from "./lib/hub/hosts";
-import { MOVE_PATH } from "./lib/move/types";
+import { appUrl, notInstallable, resolveHostMode, siteOrigin } from "./lib/hub/hosts";
 import { frontPage } from "./features/landing/route";
 import { StrictMode } from "react";
 import { IconContext } from "@phosphor-icons/react";
@@ -138,22 +132,7 @@ if (returning) {
         ),
       );
     }
-    // The browser key move's popup (`features/move`): the pull's sending side on the hub's origin, the push's
-    // receiving side on the app host. Nothing else of either starts in it: no notice, no app, no worker.
-    // The hub's origin serves it for a pull in any of its modes (`moveOrigins`: the pinned pair, on either of them).
-    const move = location.pathname === MOVE_PATH ? moveOrigins() : null;
-    if (move) {
-      return loadPage(root, hubPages, ({ MovePage }) =>
-        root.render(
-          <StrictMode>
-            <AppErrorBoundary>
-              <MovePage origins={move} />
-            </AppErrorBoundary>
-          </StrictMode>,
-        ),
-      );
-    }
-    if (mode === "legacy") return loadPage(root, hubPages, ({ startLegacy }) => void startLegacy(root, BOOT_URL));
+    if (mode === "legacy") return location.replace(appUrl(here));
     // The app host: the public pages are the site host's.
     const site = siteOrigin();
     if (site && frontPage(location.pathname)) return location.replace(`${site}${here}`);

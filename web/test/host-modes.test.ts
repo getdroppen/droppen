@@ -14,8 +14,7 @@
 // page; the address the page loaded with is kept whole for the move notice.
 import assert from "node:assert/strict";
 import test from "node:test";
-import { bootPath } from "../src/lib/hub/boot-url.js";
-import { agentHub, appHost, appUrl, fetchHubHosts, hostMode, hostModeFor, HUB_HOSTS_PATH, moveOrigins, parseHubHosts, resolveHostMode, setHostMode, siteOrigin } from "../src/lib/hub/hosts.js";
+import { agentHub, appHost, appUrl, fetchHubHosts, hostMode, hostModeFor, HUB_HOSTS_PATH, parseHubHosts, resolveHostMode, setHostMode, siteOrigin } from "../src/lib/hub/hosts.js";
 import { codeInstallCommand, otherHub } from "../src/features/landing/get-droppen.js";
 import { bootRoute, isFrontPath, onPublicLink, publicHref, publicLink, publicPage } from "../src/features/landing/route.js";
 import { callbackTier } from "../src/features/link/handoff.js";
@@ -271,43 +270,5 @@ test("`/link` refuses every name of the hub as a device's page: its origin, the 
   const local = parseHubHosts({ origin: "ws://127.0.0.1:8787", app: "http://127.0.0.1:8788" }, "http://127.0.0.1:8788")!;
   assert.equal(callbackTier("http://127.0.0.1:8700", "http://127.0.0.1:8788", local), "local");
   assert.equal(callbackTier("http://127.0.0.1:8788", "http://127.0.0.1:8788", local), "refuse");
-});
-
-test("the move's two ends exist whenever the hub names an app host of its own, whatever the origin does with the app's pages", () => {
-  for (const apexMode of ["app", "move", "redirect"] as const) {
-    setHostMode({ ...hosts, apexMode }, "single");
-    assert.deepEqual(moveOrigins("https://droppen.app"), { legacy: "https://droppen.app", app: MY }, apexMode);
-    assert.deepEqual(moveOrigins(MY), { legacy: "https://droppen.app", app: MY }, apexMode);
-    assert.equal(moveOrigins("https://www.droppen.app"), null, `${apexMode}: not on the site host`);
-  }
-  setHostMode({ ...hosts, app: null }, "single");
-  assert.equal(moveOrigins("https://droppen.app"), null, "no app host");
-  setHostMode({ ...hosts, app: "https://droppen.app" }, "single");
-  assert.equal(moveOrigins("https://droppen.app"), null, "the app on the hub's own host");
-  setHostMode(null);
-  assert.equal(moveOrigins("https://droppen.app"), null, "no answer");
-});
-
-test("the move's legacy side is the hub's name root, not its machine origin", () => {
-  // The document served on the API host names it as `origin`; a browser's
-  // device from before the move waits at the apex, and the API host holds
-  // none. `moveOrigins` is what "Bring it over" and `/move` both pin.
-  const api = parseHubHosts(CANONICAL, MY)!;
-  setHostMode(api, "single");
-  assert.deepEqual(moveOrigins(MY), { legacy: "https://droppen.app", app: MY });
-  assert.deepEqual(moveOrigins("https://droppen.app"), { legacy: "https://droppen.app", app: MY });
-  assert.equal(moveOrigins("https://api.droppen.app"), null, "the API host holds no device to move");
-  assert.equal(moveOrigins("https://www.droppen.app"), null);
-  // The apex's own document leaves the pair where it was.
-  setHostMode(hosts, "single");
-  assert.deepEqual(moveOrigins(MY), { legacy: "https://droppen.app", app: MY });
-  assert.deepEqual(moveOrigins("https://droppen.app"), { legacy: "https://droppen.app", app: MY });
-  setHostMode(null);
-});
-
-test("the address the page loaded with is passed on whole: path, query and fragment", () => {
-  assert.equal(bootPath({ pathname: "/link", search: "", hash: "#droppen-link=eyJ9" }), "/link#droppen-link=eyJ9");
-  assert.equal(bootPath({ pathname: "/verify", search: "?x=1", hash: "#t=abc" }), "/verify?x=1#t=abc");
-  assert.equal(bootPath(null), "/");
 });
 
