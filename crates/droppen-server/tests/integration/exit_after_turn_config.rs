@@ -1,7 +1,6 @@
 //! End-to-end tests for unified exit-after-turn configuration, pinned-session
-//! exemption, Codex & ACP idle exit + cold resume, ACP Turbo cold-resume
-//! consistency, and #770 N7 skipped-pick notices against a real standalone
-//! `droppen-server` binary.
+//! exemption, Codex & ACP idle exit + cold resume, and #770 N7 skipped-pick
+//! notices against a real standalone `droppen-server` binary.
 
 use crate::support;
 
@@ -252,40 +251,7 @@ for raw in sys.stdin:
         emit({"method": "turn/completed", "params": {"threadId": tid, "turn": {"id": turn_id, "status": "completed"}}})
 "#;
 
-struct CleanupGuard {
-    paths: droppen_instance::paths::Paths,
-}
-
-impl CleanupGuard {
-    fn new(home: &Path) -> Self {
-        Self {
-            paths: droppen_instance::paths::Paths::for_instance(home.to_path_buf(), DEFAULT_INSTANCE),
-        }
-    }
-}
-
-impl Drop for CleanupGuard {
-    fn drop(&mut self) {
-        let runs_path = self.paths.instance_dir().join("runs.json");
-        if let Ok(raw) = std::fs::read_to_string(&runs_path) {
-            if let Ok(Value::Array(records)) = serde_json::from_str::<Value>(&raw) {
-                for rec in records {
-                    let cli_pid = rec.get("cliPid").and_then(Value::as_u64).unwrap_or(0) as u32;
-                    let shim_pid = rec.get("pid").and_then(Value::as_u64).unwrap_or(0) as u32;
-                    unsafe {
-                        if cli_pid > 1 {
-                            libc::kill(-(cli_pid as libc::pid_t), libc::SIGKILL);
-                            libc::kill(cli_pid as libc::pid_t, libc::SIGKILL);
-                        }
-                        if shim_pid > 1 {
-                            libc::kill(shim_pid as libc::pid_t, libc::SIGKILL);
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
+use common::{http_json, RunsCleanupGuard as CleanupGuard};
 
 fn install_fake_bins(home: &Path) -> (String, PathBuf) {
     let bin = home.join("fake-bin");
@@ -304,55 +270,6 @@ fn install_fake_bins(home: &Path) -> (String, PathBuf) {
 
     let current = std::env::var("PATH").unwrap_or_default();
     (format!("{}:{current}", bin.display()), fake_acp)
-}
-
-async fn http_request(
-    addr: std::net::SocketAddr,
-    method: &str,
-    path: &str,
-    token: Option<&str>,
-    body: Option<&str>,
-) -> (u16, String) {
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    let mut stream = tokio::net::TcpStream::connect(addr).await.expect("connect server");
-    let auth = match token {
-        Some(t) => format!("Authorization: Bearer {t}\r\n"),
-        None => String::new(),
-    };
-    let payload = body.unwrap_or("");
-    let content_headers = if body.is_some() {
-        format!("Content-Type: application/json\r\nContent-Length: {}\r\n", payload.len())
-    } else {
-        "Content-Length: 0\r\n".to_string()
-    };
-    let req = format!(
-        "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1\r\n{auth}{content_headers}Connection: close\r\n\r\n{payload}"
-    );
-    stream.write_all(req.as_bytes()).await.expect("write request");
-    let mut buf = Vec::new();
-    stream.read_to_end(&mut buf).await.expect("read response");
-    let raw = String::from_utf8_lossy(&buf);
-    let (head, resp_body) = raw.split_once("\r\n\r\n").expect("http split");
-    let status = head
-        .lines()
-        .next()
-        .and_then(|l| l.split_whitespace().nth(1))
-        .and_then(|code| code.parse::<u16>().ok())
-        .expect("http status");
-    (status, resp_body.to_string())
-}
-
-async fn http_json(
-    addr: std::net::SocketAddr,
-    method: &str,
-    path: &str,
-    token: Option<&str>,
-    body: Option<&Value>,
-) -> (u16, Value) {
-    let encoded = body.map(Value::to_string);
-    let (status, raw) = http_request(addr, method, path, token, encoded.as_deref()).await;
-    let json = serde_json::from_str(&raw).unwrap_or_else(|e| panic!("bad json ({status} {method} {path}): {e}: {raw}"));
-    (status, json)
 }
 
 fn read_u32(path: &Path) -> u32 {

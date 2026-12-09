@@ -3,7 +3,7 @@
 //!
 //! Ports of the matching handlers in the former TypeScript server's `app.ts`.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -46,7 +46,9 @@ pub use accounts::*;
 pub use interactive::*;
 pub use transcript::*;
 pub use types::*;
-pub(crate) use interactive::{already_settled, permission_already_settled};
+pub(crate) use interactive::{
+    already_settled, build_answer, map_live_question_outcome, map_permission_outcome, permission_already_settled,
+};
 #[cfg(test)]
 use interactive::{expired_answer_options, settle_question};
 #[cfg(test)]

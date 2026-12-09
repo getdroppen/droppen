@@ -21,12 +21,10 @@ use droppen_http::error::ApiError;
 use droppen_http::extract::{ApiJson, ApiPath, ApiQuery};
 use droppen_http::openapi_ext::double_option;
 use droppen_instance::paths::Paths;
-use droppen_provider::permissions::{self, Stored as StoredPermission};
-use droppen_provider::questions::{self, Answer, Stored as StoredQuestion};
+use droppen_provider::permissions::Stored as StoredPermission;
+use droppen_provider::questions::{self, Stored as StoredQuestion};
 use droppen_provider::receipts::Kind;
-use droppen_provider::{
-    AccountChoice, AnswerOutcome, PermissionOutcome, PermissionReply, QueueAt, QueueOutcome, Reply, SendOptions,
-};
+use droppen_provider::{AccountChoice, PermissionReply, QueueAt, QueueOutcome, Reply, SendOptions};
 use droppen_sessions::attention::seen::key_of;
 use droppen_sessions::delivery::{
     PermissionOption, PermissionOptionKind, PermissionState, QuestionState, SessionPermission, SessionQuestion,
@@ -3231,39 +3229,15 @@ pub async fn answer_agent_permission(
         .respond_permission(target_source, &target_id, request_id, reply, Some(by.clone()))
         .await;
 
-    let permission = match outcome {
-        PermissionOutcome::Delivered(permission) => {
+    let permission = match crate::routes::map_permission_outcome(outcome, &perm_store, request_id) {
+        Ok(permission) => {
             reservation.commit();
             super::status::note_bus_input(drive, target_source, &target_id, None, &caller_ref);
             permission
         }
-        PermissionOutcome::Resolved(permission) => {
+        Err(error) => {
             reservation.rollback();
-            return Err(permission_already_settled(permission));
-        }
-        PermissionOutcome::Invalid(why) => {
-            reservation.rollback();
-            return Err(ApiError::bad_request(why));
-        }
-        PermissionOutcome::NotReady => {
-            reservation.rollback();
-            return Err(ApiError::conflict(
-                "the session is still reconnecting after a server restart; try again in a moment",
-            ));
-        }
-        PermissionOutcome::Unreachable => {
-            reservation.rollback();
-            return Err(ApiError::conflict(
-                "the permission response could not be written to the agent; the prompt is still open",
-            ));
-        }
-        PermissionOutcome::Unknown | PermissionOutcome::NoResident => {
-            reservation.rollback();
-            perm_store.close(request_id, PermissionState::Cancelled, permissions::now_ms());
-            return match perm_store.get(request_id) {
-                Some(current) => Err(permission_already_settled(current.wire())),
-                None => Err(ApiError::not_found("no such permission prompt")),
-            };
+            return Err(error);
         }
     };
 
@@ -3313,26 +3287,11 @@ pub async fn answer_agent_question(
         return Err(ApiError::bad_request("requestId is required"));
     }
 
-    let raw_answer = Answer {
-        answers: body
-            .answers
-            .unwrap_or_default()
-            .into_iter()
-            .map(|(question, value)| (question, value.joined()))
-            .filter(|(_, value)| !value.is_empty())
-            .collect(),
-        notes: body
-            .notes
-            .unwrap_or_default()
-            .into_iter()
-            .map(|(question, note)| (question, note.trim().to_string()))
-            .filter(|(_, note)| !note.is_empty())
-            .collect::<BTreeMap<_, _>>(),
-        response: body
-            .response
-            .map(|r| r.trim().to_string())
-            .filter(|r| !r.is_empty()),
-    };
+    let raw_answer = crate::routes::build_answer(
+        body.answers.unwrap_or_default(),
+        body.notes.unwrap_or_default(),
+        body.response,
+    );
     questions::check_answer_size(&raw_answer).map_err(ApiError::bad_request)?;
 
     let eligible: Vec<&SessionSummary> = owned_sessions
@@ -3399,39 +3358,22 @@ pub async fn answer_agent_question(
         )
         .await;
 
-    let question = match outcome {
-        AnswerOutcome::Delivered(question) => {
+    let question = match crate::routes::map_live_question_outcome(outcome, &q_store, request_id) {
+        Ok(Some(question)) => {
             reservation.commit();
             super::status::note_bus_input(drive, target_source, &target_id, None, &caller_ref);
             question
         }
-        AnswerOutcome::Resolved(question) => {
+        Ok(None) => {
             reservation.rollback();
-            return Err(already_settled(question));
-        }
-        AnswerOutcome::Invalid(why) => {
-            reservation.rollback();
-            return Err(ApiError::bad_request(why));
-        }
-        AnswerOutcome::NotReady => {
-            reservation.rollback();
-            return Err(ApiError::conflict(
-                "the session is still reconnecting after a server restart; try again in a moment",
-            ));
-        }
-        AnswerOutcome::Unreachable => {
-            reservation.rollback();
-            return Err(ApiError::conflict(
-                "the answer could not be written to the CLI; the question is still open",
-            ));
-        }
-        AnswerOutcome::Unknown | AnswerOutcome::NoResident => {
-            reservation.rollback();
-            q_store.close(request_id, QuestionState::Expired, questions::now_ms());
             return match q_store.get(request_id) {
                 Some(current) => Err(already_settled(current.wire())),
                 None => Err(ApiError::not_found("no such question")),
             };
+        }
+        Err(error) => {
+            reservation.rollback();
+            return Err(error);
         }
     };
 

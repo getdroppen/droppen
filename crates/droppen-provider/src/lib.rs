@@ -28,6 +28,7 @@ pub mod gate;
 pub mod idle_exit;
 pub mod models;
 pub mod permissions;
+mod prompt_store;
 pub mod questions;
 pub mod receipts;
 mod registry;

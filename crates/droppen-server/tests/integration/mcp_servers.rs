@@ -13,9 +13,7 @@ use gotcha::axum::routing::post;
 use gotcha::axum::{Json, Router};
 use serde_json::{json, Value};
 
-use droppen_auth::users::UsersStore;
 use droppen_instance::instance::DEFAULT_INSTANCE;
-use droppen_instance::paths::Paths;
 use droppen_sessions::Source;
 
 use crate::common;
@@ -23,17 +21,11 @@ use crate::common;
 const PASSWORD: &str = "correct horse battery";
 
 async fn seed_user(home: &std::path::Path, username: &str) {
-    let paths = Paths::for_instance(home.to_path_buf(), DEFAULT_INSTANCE);
-    UsersStore::new(&paths).add(username, PASSWORD).await.expect("seed user");
+    common::seed_user(home, username, PASSWORD).await;
 }
 
 async fn login(server: &common::TestServer, username: &str) -> String {
-    let (status, body) = server
-        .json("POST", "/api/auth/login", &json!({ "username": username, "password": PASSWORD }))
-        .await;
-    assert_eq!(status, 200, "login failed: {status} {body}");
-    let parsed: Value = serde_json::from_str(&body).expect("json");
-    parsed["token"].as_str().expect("token").to_string()
+    common::login_token(server, username, PASSWORD).await
 }
 
 async fn req_with_token(

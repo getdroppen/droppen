@@ -329,6 +329,114 @@ pub fn header(head: &str, name: &str) -> Option<String> {
         .map(|(_, value)| value.trim().to_string())
 }
 
+/// Convenience wrapper around [`http`] returning `(status, body_utf8)` with optional bearer auth and JSON content type.
+pub async fn http_text(
+    addr: SocketAddr,
+    method: &str,
+    path: &str,
+    token: Option<&str>,
+    body: Option<&str>,
+) -> (u16, String) {
+    let auth_value = token.map(|t| format!("Bearer {t}"));
+    let mut headers: Vec<(&str, &str)> = Vec::new();
+    if let Some(auth) = auth_value.as_deref() {
+        headers.push(("Authorization", auth));
+    }
+    if body.is_some() {
+        headers.push(("Content-Type", "application/json"));
+    }
+    let (status, _head, raw) = http(addr, method, path, &headers, body.unwrap_or("").as_bytes()).await;
+    (status, String::from_utf8_lossy(&raw).into_owned())
+}
+
+/// Convenience wrapper around [`http_text`] that encodes an optional JSON request body and parses the JSON response.
+pub async fn http_json(
+    addr: SocketAddr,
+    method: &str,
+    path: &str,
+    token: Option<&str>,
+    body: Option<&Value>,
+) -> (u16, Value) {
+    let encoded = body.map(Value::to_string);
+    let (status, raw) = http_text(addr, method, path, token, encoded.as_deref()).await;
+    let json = serde_json::from_str(&raw).unwrap_or_else(|e| panic!("bad json ({status} {method} {path}): {e}: {raw}"));
+    (status, json)
+}
+
+/// Seed a local user in the default instance under `home`.
+pub async fn seed_user(home: &Path, username: &str, password: &str) {
+    let paths = droppen_instance::paths::Paths::for_instance(home.to_path_buf(), droppen_instance::instance::DEFAULT_INSTANCE);
+    droppen_auth::users::UsersStore::new(&paths)
+        .add(username, password)
+        .await
+        .expect("seed user");
+}
+
+/// Log in against `server` and return the session bearer token.
+pub async fn login_token(server: &TestServer, username: &str, password: &str) -> String {
+    let (status, body) = server
+        .json("POST", "/api/auth/login", &serde_json::json!({ "username": username, "password": password }))
+        .await;
+    assert_eq!(status, 200, "login failed: {status} {body}");
+    let parsed: Value = serde_json::from_str(&body).expect("json");
+    parsed["token"].as_str().expect("token").to_string()
+}
+
+/// Seed a minimal Codex rollout JSONL file in `home/.codex/sessions/2026/05/09`.
+pub fn seed_codex_rollout(home: &Path, id: &str, cwd: &Path) {
+    let dir = home.join(".codex/sessions/2026/05/09");
+    std::fs::create_dir_all(&dir).expect("rollout dir");
+    let body = [
+        serde_json::json!({"type": "session_meta", "timestamp": "2026-05-09T16:39:49.000Z", "payload": {"id": id, "cwd": cwd.to_string_lossy()}}),
+        serde_json::json!({
+            "type": "response_item",
+            "timestamp": "2026-05-09T16:39:52.000Z",
+            "payload": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "hello"}]},
+        }),
+    ]
+    .iter()
+    .map(|line| format!("{line}\n"))
+    .collect::<String>();
+    std::fs::write(dir.join(format!("rollout-2026-05-09T16-39-49-{id}.jsonl")), body).expect("seed rollout");
+}
+
+/// RAII cleanup guard that kills any leftover fake CLI / shim process groups
+/// recorded in the default instance's `runs.json` when a test finishes or panics.
+pub struct RunsCleanupGuard {
+    paths: droppen_instance::paths::Paths,
+}
+
+impl RunsCleanupGuard {
+    pub fn new(home: &Path) -> Self {
+        Self {
+            paths: droppen_instance::paths::Paths::for_instance(home.to_path_buf(), droppen_instance::instance::DEFAULT_INSTANCE),
+        }
+    }
+}
+
+impl Drop for RunsCleanupGuard {
+    fn drop(&mut self) {
+        let runs_path = self.paths.instance_dir().join("runs.json");
+        if let Ok(raw) = std::fs::read_to_string(&runs_path) {
+            if let Ok(Value::Array(records)) = serde_json::from_str::<Value>(&raw) {
+                for rec in records {
+                    let cli_pid = rec.get("cliPid").and_then(Value::as_u64).unwrap_or(0) as u32;
+                    let shim_pid = rec.get("pid").and_then(Value::as_u64).unwrap_or(0) as u32;
+                    unsafe {
+                        if cli_pid > 1 {
+                            libc::kill(-(cli_pid as libc::pid_t), libc::SIGKILL);
+                            libc::kill(cli_pid as libc::pid_t, libc::SIGKILL);
+                        }
+                        if shim_pid > 1 {
+                            libc::kill(shim_pid as libc::pid_t, libc::SIGKILL);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 /* ── waiting for a condition ─────────────────────────────────────────── */
 
 /// Poll `condition` every 20 ms until it holds, or fail with `what`.

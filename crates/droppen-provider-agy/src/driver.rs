@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
 use droppen_accounts::rest::{self, Observation};
-use droppen_accounts::rotation::{self, Decision, Near};
+use droppen_accounts::rotation::{self, Near};
 use droppen_accounts::store::AccountProvider;
 use droppen_acp::client::{Client, IncomingPermission};
 use droppen_acp::conn::{Conn, Event};
@@ -21,7 +21,8 @@ use droppen_base::time::iso8601;
 use droppen_http::openapi_ext::Nullable;
 use droppen_provider::models::TURBO_PERMISSION;
 use droppen_provider::rotation::{
-    evaluate_hold, plan_after_limit, plan_ahead_switch, record_decision_and_alert, Choice, Hold, HoldCheck, LimitHit,
+    build_hold_decision, build_switch_decision, evaluate_hold, plan_after_limit, plan_ahead_switch,
+    record_decision_and_alert, Choice, Hold, HoldCheck, LimitHit,
 };
 use droppen_provider::{
     InjectError, PermissionOutcome, PermissionReply, Phase, Placement, QueueOutcome, ResidentState, RunHost, Sent,
@@ -103,14 +104,7 @@ impl State {
         if self.turbo {
             return Some(TURBO_PERMISSION.to_string());
         }
-        option_for(&self.options, category::MODE)
-            .and_then(|opt| opt.current_value.clone())
-            .or_else(|| {
-                self.modes
-                    .as_ref()
-                    .map(|m| m.current_mode_id.clone())
-                    .filter(|s| !s.is_empty())
-            })
+        droppen_acp::options::current_mode(&self.options, self.modes.as_ref())
     }
 }
 
@@ -613,52 +607,39 @@ impl Driver {
         self.in_flight = Some(next);
     }
 
+    async fn set_category_option(&mut self, cat: &str, label: &str, wanted: &str) -> Result<bool, InjectError> {
+        let (cfg_id, current) = {
+            let guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            option_for(&guard.options, cat)
+                .map(|o| (o.id.clone(), o.current_value.clone()))
+                .unwrap_or_default()
+        };
+        if cfg_id.is_empty() || current.as_deref() == Some(wanted) {
+            return Ok(false);
+        }
+        let updated = tokio::time::timeout(CONFIG_TIMEOUT, self.conn.set_config_option(&self.agent_session_id, &cfg_id, wanted))
+            .await
+            .map_err(|_| InjectError::message(format!("timed out switching Antigravity {label}")))??;
+        let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let State { options, modes, .. } = &mut *guard;
+        *options = updated;
+        droppen_acp::options::sync_modes_from_options(options, modes);
+        Ok(true)
+    }
+
     async fn configure_turn(&mut self, msg: &Message) -> Result<(), InjectError> {
         let mut changed = false;
         if let Some(model) = msg.model.as_deref() {
-            let (cfg_id, current) = {
-                let guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
-                option_for(&guard.options, category::MODEL)
-                    .map(|o| (o.id.clone(), o.current_value.clone()))
-                    .unwrap_or_default()
-            };
-            if !cfg_id.is_empty() && current.as_deref() != Some(model) {
-                let updated = tokio::time::timeout(CONFIG_TIMEOUT, self.conn.set_config_option(&self.agent_session_id, &cfg_id, model))
-                    .await
-                    .map_err(|_| InjectError::message("timed out switching Antigravity model"))??;
-                self.state.lock().unwrap_or_else(|e| e.into_inner()).options = updated;
-                changed = true;
-            }
+            changed |= self.set_category_option(category::MODEL, "model", model).await?;
         }
         if let Some(effort) = msg.effort.as_deref() {
-            let (cfg_id, current) = {
-                let guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
-                option_for(&guard.options, category::THOUGHT_LEVEL)
-                    .map(|o| (o.id.clone(), o.current_value.clone()))
-                    .unwrap_or_default()
-            };
-            if !cfg_id.is_empty() && current.as_deref() != Some(effort) {
-                let updated = tokio::time::timeout(CONFIG_TIMEOUT, self.conn.set_config_option(&self.agent_session_id, &cfg_id, effort))
-                    .await
-                    .map_err(|_| InjectError::message("timed out switching Antigravity effort"))??;
-                self.state.lock().unwrap_or_else(|e| e.into_inner()).options = updated;
-                changed = true;
-            }
+            changed |= self.set_category_option(category::THOUGHT_LEVEL, "effort", effort).await?;
         }
         if let Some(permission) = msg.permission.as_deref().filter(|p| *p != TURBO_PERMISSION) {
-            let (cfg_id, current) = {
-                let guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
-                option_for(&guard.options, category::MODE)
-                    .map(|o| (o.id.clone(), o.current_value.clone()))
-                    .unwrap_or_default()
-            };
-            if !cfg_id.is_empty() && current.as_deref() != Some(permission) {
-                let updated = tokio::time::timeout(CONFIG_TIMEOUT, self.conn.set_config_option(&self.agent_session_id, &cfg_id, permission))
-                    .await
-                    .map_err(|_| InjectError::message("timed out switching Antigravity permission mode"))??;
-                self.state.lock().unwrap_or_else(|e| e.into_inner()).options = updated;
-                changed = true;
-            } else if cfg_id.is_empty() {
+            let has_mode_option = option_for(&self.state.lock().unwrap_or_else(|e| e.into_inner()).options, category::MODE).is_some();
+            if has_mode_option {
+                changed |= self.set_category_option(category::MODE, "permission mode", permission).await?;
+            } else {
                 let _ = tokio::time::timeout(CONFIG_TIMEOUT, self.conn.set_mode(&self.agent_session_id, permission)).await;
                 changed = true;
             }
@@ -866,29 +847,7 @@ impl Driver {
             return false;
         }
 
-        let decision = Decision {
-            session_id: self.session_id.clone(),
-            at_ms: rest::now_ms(),
-            from: from.clone(),
-            to: to.clone(),
-            class: hit.class,
-            scope: hit.scope.clone(),
-            until_ms: hit.until_ms,
-            interrupted_tasks: 0,
-            outcome: RotationOutcome::Switched,
-            trigger,
-            used_percent: ahead.map(|near| near.used_percent),
-        };
-        let notice_text = match ahead {
-            Some(near) => rotation::ahead_notice(&from.label, &to.label, near, hit.until.as_deref()),
-            None => rotation::notice(
-                RotationOutcome::Switched,
-                &from.label,
-                &to.label,
-                &hit.reason,
-                hit.until.as_deref(),
-            ),
-        };
+        let (decision, notice_text) = build_switch_decision(&self.session_id, from, to, hit, 0, trigger, ahead);
         self.append_records(&[Record::Notice { message: &notice_text }.stamped()]).await;
         record_decision_and_alert(&self.host, Source::Agy, &decision, &notice_text);
 
@@ -940,35 +899,14 @@ impl Driver {
         switches: u8,
         outcome: RotationOutcome,
     ) {
-        self.hold = Some(Hold {
-            account: from.id.clone(),
-            label: from.label.clone(),
-            class: hit.class,
-            scope: hit.scope.clone(),
-            until_ms: hit.until_ms,
-            switches,
-            continue_failed: true,
-        });
+        self.hold = Some(Hold::from_limit(&from, hit, switches));
         {
             let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
             guard.active = false;
             guard.preparing = false;
             guard.holding = true;
         }
-        let decision = Decision {
-            session_id: self.session_id.clone(),
-            at_ms: rest::now_ms(),
-            from: from.clone(),
-            to: from.clone(),
-            class: hit.class,
-            scope: hit.scope.clone(),
-            until_ms: hit.until_ms,
-            interrupted_tasks: 0,
-            outcome,
-            trigger: RotationTrigger::Limit,
-            used_percent: None,
-        };
-        let notice = rotation::notice(outcome, &from.label, &from.label, &hit.reason, hit.until.as_deref());
+        let (decision, notice) = build_hold_decision(&self.session_id, &from, hit, outcome);
         self.append_records(&[Record::Notice { message: &notice }.stamped()]).await;
         record_decision_and_alert(&self.host, Source::Agy, &decision, &notice);
     }
@@ -1112,24 +1050,8 @@ impl Driver {
 
     fn apply_config_update(&mut self, update: &droppen_acp::protocol::SessionUpdate) {
         let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        match update {
-            droppen_acp::protocol::SessionUpdate::ConfigOptionUpdate(cfg) => {
-                let parsed: Vec<ConfigOption> = cfg
-                    .config_options
-                    .iter()
-                    .filter_map(|v| serde_json::from_value(v.clone()).ok())
-                    .collect();
-                if !parsed.is_empty() {
-                    guard.options = parsed;
-                }
-            }
-            droppen_acp::protocol::SessionUpdate::CurrentModeUpdate(mode) => {
-                if let Some(modes) = guard.modes.as_mut() {
-                    modes.current_mode_id = mode.current_mode_id.clone();
-                }
-            }
-            _ => {}
-        }
+        let State { options, modes, .. } = &mut *guard;
+        droppen_acp::options::apply_config_session_update(options, modes, update);
     }
 
     async fn handle_incoming_permission(&mut self, incoming: IncomingPermission) {

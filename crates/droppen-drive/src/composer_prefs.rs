@@ -318,51 +318,7 @@ impl ComposerPrefsStore {
         effort: Option<&str>,
         permission: Option<&str>,
     ) -> Result<(), ComposerPrefsError> {
-        let raw_patch = ComposerChoice {
-            model: Optional(model.map(str::to_owned)),
-            effort: Optional(effort.map(str::to_owned)),
-            permission: Optional(permission.map(str::to_owned)),
-            ..Default::default()
-        };
-        if raw_patch.model.0.is_none() && raw_patch.effort.0.is_none() && raw_patch.permission.0.is_none() {
-            return Ok(());
-        }
-        validate(rule, &raw_patch)?;
-        // A dangerous mode this session did not pick may be the very escalation
-        // #563 caused; it never becomes the session's choice via a send.
-        let safe_permission = raw_patch.permission.0.filter(|p| !is_dangerous(p));
-        let _guard = self.write_lock.lock().unwrap_or_else(|e| e.into_inner());
-        let existing = self.session(source, session_id);
-        let next_permission = existing
-            .as_ref()
-            .and_then(|c| c.permission.0.clone())
-            .or(safe_permission);
-        let next_model = raw_patch
-            .model
-            .0
-            .or_else(|| existing.as_ref().and_then(|c| c.model.0.clone()));
-        let next_effort = raw_patch
-            .effort
-            .0
-            .or_else(|| existing.as_ref().and_then(|c| c.effort.0.clone()));
-        if next_model.is_none() && next_effort.is_none() && next_permission.is_none() {
-            return Ok(());
-        }
-        let stamp = existing
-            .as_ref()
-            .and_then(|c| c.updated_at.0.clone())
-            .unwrap_or_else(|| iso8601(std::time::SystemTime::now()));
-        let merged = ComposerChoice {
-            model: Optional(next_model),
-            effort: Optional(next_effort),
-            permission: Optional(next_permission),
-            updated_at: Optional(Some(stamp)),
-        };
-        if existing.as_ref() == Some(&merged) {
-            return Ok(());
-        }
-        write_row(&self.db(), &local_key(source, session_id), &merged);
-        Ok(())
+        self.merge_session_choice(source, rule, session_id, model, effort, permission, true, false)
     }
 
     /// Record the permission a new session was explicitly started with.
@@ -387,6 +343,21 @@ impl ComposerPrefsStore {
         effort: Option<&str>,
         permission: Option<&str>,
     ) -> Result<(), ComposerPrefsError> {
+        self.merge_session_choice(source, rule, session_id, model, effort, permission, false, true)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn merge_session_choice(
+        &self,
+        source: Source,
+        rule: ModelRule,
+        session_id: &str,
+        model: Option<&str>,
+        effort: Option<&str>,
+        permission: Option<&str>,
+        overwrite_model_effort: bool,
+        allow_dangerous: bool,
+    ) -> Result<(), ComposerPrefsError> {
         let patch = ComposerChoice {
             model: Optional(model.map(str::to_owned)),
             effort: Optional(effort.map(str::to_owned)),
@@ -397,20 +368,27 @@ impl ComposerPrefsStore {
             return Ok(());
         }
         validate(rule, &patch)?;
+        let safe_permission = if allow_dangerous {
+            patch.permission.0
+        } else {
+            // A dangerous mode this session did not pick may be the very escalation
+            // #563 caused; it never becomes the session's choice via a send.
+            patch.permission.0.filter(|p| !is_dangerous(p))
+        };
         let _guard = self.write_lock.lock().unwrap_or_else(|e| e.into_inner());
         let existing = self.session(source, session_id);
-        let next_model = existing
-            .as_ref()
-            .and_then(|c| c.model.0.clone())
-            .or(patch.model.0);
-        let next_effort = existing
-            .as_ref()
-            .and_then(|c| c.effort.0.clone())
-            .or(patch.effort.0);
+        let merge_field = |cur: Option<String>, incoming: Option<String>, prefer_incoming: bool| {
+            if prefer_incoming { incoming.or(cur) } else { cur.or(incoming) }
+        };
+        let next_model = merge_field(existing.as_ref().and_then(|c| c.model.0.clone()), patch.model.0, overwrite_model_effort);
+        let next_effort = merge_field(existing.as_ref().and_then(|c| c.effort.0.clone()), patch.effort.0, overwrite_model_effort);
         let next_permission = existing
             .as_ref()
             .and_then(|c| c.permission.0.clone())
-            .or(patch.permission.0);
+            .or(safe_permission);
+        if next_model.is_none() && next_effort.is_none() && next_permission.is_none() {
+            return Ok(());
+        }
         let stamp = existing
             .as_ref()
             .and_then(|c| c.updated_at.0.clone())

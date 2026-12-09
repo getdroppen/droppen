@@ -73,30 +73,12 @@ impl State {
         self
     }
 
-    /// Apply a `current_mode_update` notification: keep both legacy `modes` and
-    /// any `category::MODE` select in `options` in step so dual-protocol agents
-    /// never desync.
     fn current_mode_changed(&mut self, mode_id: &str) {
-        if let Some(modes) = self.modes.as_mut() {
-            modes.current_mode_id = mode_id.to_string();
-        }
-        if let Some(option) = self
-            .options
-            .iter_mut()
-            .find(|option| option.kind == "select" && option.is(category::MODE))
-        {
-            option.current_value = Some(mode_id.to_string());
-        }
+        droppen_acp::options::apply_current_mode_change(&mut self.options, &mut self.modes, mode_id);
     }
 
-    /// Keep legacy `modes.current_mode_id` aligned with `options`'s
-    /// `category::MODE` select whenever `options` is updated.
     fn sync_modes_from_options(&mut self) {
-        if let Some(current) = option_for(&self.options, category::MODE).and_then(|option| option.current_value.as_deref()) {
-            if let Some(modes) = self.modes.as_mut() {
-                modes.current_mode_id = current.to_string();
-            }
-        }
+        droppen_acp::options::sync_modes_from_options(&self.options, &mut self.modes);
     }
 }
 
@@ -1261,13 +1243,7 @@ impl Driver {
     }
 }
 
-/// The agent's own permission mode as `options` and `modes` say it now.
-pub(super) fn current_mode(options: &[ConfigOption], modes: Option<&SessionModes>) -> Option<String> {
-    option_for(options, category::MODE)
-        .and_then(|option| option.current_value.clone())
-        .or_else(|| modes.map(|modes| modes.current_mode_id.clone()))
-        .filter(|mode| !mode.is_empty())
-}
+pub(super) use droppen_acp::options::current_mode;
 
 #[cfg(test)]
 mod tests {
