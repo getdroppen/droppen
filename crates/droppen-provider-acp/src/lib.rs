@@ -1613,10 +1613,9 @@ impl AcpRuns {
         let started = spawn::start(agent, workdir, &self.host.paths, permit).await?;
         #[cfg(test)]
         self.host.step("agent started", Source::Acp, Some(id));
-        let mcp_servers = self.decoration.mcp_servers(Source::Acp, id).await;
-        let extra = self.extra_mcp_servers(id, agent).await;
+        let request = self.open_request(id, agent, workdir, reopen).await;
         let restart = || spawn::start(agent, workdir, &self.host.paths, permit);
-        self.open_in(started, agent, workdir, reopen, mcp_servers, extra, restart).await
+        self.open_in(started, request, restart).await
     }
 
     /// Give the session `id`'s started agent its driver, on the handle

@@ -27,6 +27,17 @@ fn open_timeout<T>(extra: &[T]) -> Duration {
     }
 }
 
+/// A session to open ([`AcpRuns::open_in`]): the agent's session `reopen`,
+/// or a new one in `workdir`, with the host's `mcp_servers` and the `extra`
+/// ones. Made by [`AcpRuns::open_request`].
+pub(crate) struct OpenRequest<'a> {
+    agent: &'a AcpAgent,
+    workdir: &'a Path,
+    reopen: Option<&'a str>,
+    mcp_servers: Vec<droppen_provider::StdioMcpServer>,
+    extra: droppen_provider::ExtraMcp,
+}
+
 impl AcpRuns {
     /// How long one try at opening a session with its extra MCP servers may
     /// take ([`conn::Conn::open`]).
@@ -41,26 +52,30 @@ impl AcpRuns {
         START_TIMEOUT
     }
 
-    /// Open the session in `started` (`reopen`, or a new one in `workdir`),
-    /// given the host's `mcp_servers` and the `extra` ones. A try with the
-    /// extra ones that ran out of time ends `started`, which may still be on
+    /// What opening session `id` of `agent` takes: `reopen`, or a new one in
+    /// `workdir`, with the host's MCP servers and the extra ones as they are
+    /// now.
+    pub(crate) async fn open_request<'a>(&self, id: &str, agent: &'a AcpAgent, workdir: &'a Path, reopen: Option<&'a str>) -> OpenRequest<'a> {
+        let mcp_servers = self.decoration.mcp_servers(Source::Acp, id).await;
+        let extra = self.extra_mcp_servers(id, agent).await;
+        OpenRequest { agent, workdir, reopen, mcp_servers, extra }
+    }
+
+    /// Open the session `request` names in `started`. A try with the extra
+    /// MCP servers that ran out of time ends `started`, which may still be on
     /// it, and the session is opened without them in the process `restart`
     /// starts, the servers said to be left out.
-    #[allow(clippy::too_many_arguments)]
     pub(crate) async fn open_in<F, Fut>(
         &self,
         mut started: StartedAcp,
-        agent: &AcpAgent,
-        workdir: &Path,
-        reopen: Option<&str>,
-        mcp_servers: Vec<droppen_provider::StdioMcpServer>,
-        extra: droppen_provider::ExtraMcp,
+        request: OpenRequest<'_>,
         restart: F,
     ) -> Result<(StartedAcp, conn::Opened), InjectError>
     where
         F: FnOnce() -> Fut,
         Fut: std::future::Future<Output = Result<StartedAcp, InjectError>>,
     {
+        let OpenRequest { agent, workdir, reopen, mcp_servers, extra } = request;
         let late = || {
             let doing = if reopen.is_some() { "reopen" } else { "open" };
             format!("{} did not {doing} the session in time", agent.name)
@@ -105,7 +120,7 @@ impl AcpRuns {
     /// The instance's extra MCP servers session `id` of `agent` is given, as
     /// bridges ([`droppen_provider::SpawnDecoration::extra_mcp_servers`]). How
     /// many and which goes to the log; nothing of what they reach does.
-    pub(crate) async fn extra_mcp_servers(&self, id: &str, agent: &AcpAgent) -> droppen_provider::ExtraMcp {
+    async fn extra_mcp_servers(&self, id: &str, agent: &AcpAgent) -> droppen_provider::ExtraMcp {
         let extra = self.decoration.extra_mcp_servers(Source::Acp, id, &agent.id).await;
         if !extra.servers.is_empty() {
             let names: Vec<&str> = extra.servers.iter().map(|server| server.name.as_str()).collect();
@@ -120,7 +135,7 @@ impl AcpRuns {
     /// for as long as its servers stay the same, so a session reopened as it
     /// was is not told again; the `stdio` ones also go to the log, by name.
     pub(crate) fn mcp_notices(&self, id: &str, dropped: &[String], unsupported: &[String]) -> Vec<McpNotice> {
-        let mut noticed = self.mcp_noticed.lock().unwrap();
+        let mut noticed = self.mcp_noticed.lock().unwrap_or_else(|e| e.into_inner());
         let mut notices = Vec::new();
         for (reason, servers) in [(McpNoticeReason::AgentRefused, dropped), (McpNoticeReason::StdioUnsupported, unsupported)] {
             let said = noticed.entry((id.to_string(), reason)).or_default();
@@ -144,7 +159,7 @@ impl AcpRuns {
     /// running, ends now; any other is started anew before its next turn.
     /// Under the spawn gate, so a process starting meanwhile is among them.
     pub(crate) fn refresh_mcp_of(&self, which: impl Fn(&Handle) -> bool) {
-        for handle in self.acp_servers.lock().unwrap().values() {
+        for handle in self.acp_servers.lock().unwrap_or_else(|e| e.into_inner()).values() {
             if which(handle) && handle.alive() {
                 handle.refresh_mcp();
             }

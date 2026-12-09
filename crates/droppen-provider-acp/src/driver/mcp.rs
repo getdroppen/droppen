@@ -166,10 +166,7 @@ impl Driver {
             }
         };
         let started = launch().await?;
-        let mcp_servers = self.runs.decoration.mcp_servers(Source::Acp, &self.id).await;
-        let extra = self.runs.extra_mcp_servers(&self.id, &self.agent).await;
-        self.runs
-            .open_in(started, &self.agent, &self.workdir, Some(&self.agent_session), mcp_servers, extra, launch)
-            .await
+        let request = self.runs.open_request(&self.id, &self.agent, &self.workdir, Some(&self.agent_session)).await;
+        self.runs.open_in(started, request, launch).await
     }
 }
