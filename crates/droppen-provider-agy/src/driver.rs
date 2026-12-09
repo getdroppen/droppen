@@ -19,6 +19,7 @@ use droppen_acp::runtime::{build_prompt_blocks, Process, StderrTail, Transcript}
 use droppen_acp::transcript::{recent_handoff_context, Record, Translator};
 use droppen_base::time::iso8601;
 use droppen_http::openapi_ext::Nullable;
+use droppen_provider::idle_exit::IdleChildGuard;
 use droppen_provider::models::TURBO_PERMISSION;
 use droppen_provider::rotation::{
     build_hold_decision, build_switch_decision, evaluate_hold, plan_after_limit, plan_ahead_switch,
@@ -290,6 +291,7 @@ pub(crate) struct Driver {
     hold: Option<Hold>,
     ahead_noted: Option<String>,
     idle_since: Instant,
+    idle_guard: IdleChildGuard,
 }
 
 impl Driver {
@@ -335,23 +337,105 @@ impl Driver {
             hold: None,
             ahead_noted: None,
             idle_since: Instant::now(),
+            idle_guard: IdleChildGuard::new(false),
         }
     }
 
+    fn is_idle_for_retirement(&self) -> bool {
+        self.in_flight.is_none()
+            && self.queue_is_empty()
+            && self.hold.is_none()
+            && self.pending_permissions.is_empty()
+    }
+
+    async fn try_idle_retire(&mut self) -> bool {
+        if !self.is_idle_for_retirement() {
+            self.idle_guard.on_busy();
+            return false;
+        }
+        let grace = self
+            .runs
+            .upgrade()
+            .and_then(|r| r.effective_idle_grace(&self.session_id))
+            .or_else(|| {
+                droppen_provider::idle_exit::effective_grace(
+                    &self.host.paths,
+                    droppen_provider::idle_exit::env_override(),
+                    Source::Agy,
+                    &self.session_id,
+                )
+            });
+        let Some(after) = grace else {
+            self.idle_guard.clear_child_block();
+            return false;
+        };
+        if self.idle_since.elapsed() < after {
+            return false;
+        }
+        self.idle_guard.clear_backoff();
+        let Some(_permit) = self.idle_guard.try_acquire_retire_permit(&self.host, &self.session_id) else {
+            return false;
+        };
+        if self.client.has_running_terminals() {
+            self.idle_guard.note_async_guard_blocked();
+            self.idle_since = Instant::now();
+            return false;
+        }
+        let Some(pid) = self.process.pid() else {
+            return true;
+        };
+        let Some(runs) = self.runs.upgrade() else {
+            return true;
+        };
+        let json_files = vec![self.workdir.join(".mcp.json")];
+        let descendants = droppen_provider::children::list_non_mcp_descendants_since(
+            &runs.process_cache,
+            pid,
+            json_files,
+            &[],
+            self.idle_since,
+        )
+        .await;
+        let mut ceiling_notice = None;
+        if !self.idle_guard.check_children(
+            descendants,
+            droppen_provider::idle_exit::child_block_max_hold(),
+            "Antigravity agent",
+            &self.session_id,
+            |notice| ceiling_notice = Some(notice),
+        ) {
+            self.idle_since = Instant::now();
+            return false;
+        }
+        if let Some(notice) = ceiling_notice {
+            self.transcript.append(&[Record::Notice { message: &notice }.stamped()]).await;
+            self.host.record_notice(Source::Agy, &self.session_id, notice);
+        }
+        self.is_idle_for_retirement() && self.cmds.is_empty()
+    }
+
     pub(crate) async fn run(mut self) {
-        let env_override = droppen_provider::idle_exit::env_override();
         let mut policy_rx = droppen_provider::idle_exit::subscribe();
         let mut hold_tick = tokio::time::interval(Duration::from_secs(5));
         hold_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
-        let mut idle_grace = droppen_provider::idle_exit::effective_grace(
-            &self.host.paths,
-            env_override,
-            Source::Agy,
-            &self.session_id,
-        );
-
         loop {
+            let idle_deadline = if self.is_idle_for_retirement() {
+                let (grace, env_override) = match self.runs.upgrade() {
+                    Some(runs) => (runs.effective_idle_grace(&self.session_id), runs.idle_env_override()),
+                    None => {
+                        let ov = droppen_provider::idle_exit::env_override();
+                        (
+                            droppen_provider::idle_exit::effective_grace(&self.host.paths, ov, Source::Agy, &self.session_id),
+                            ov,
+                        )
+                    }
+                };
+                self.idle_guard.next_deadline(self.idle_since, grace, env_override)
+            } else {
+                None
+            };
+
             tokio::select! {
                 cmd = self.cmds.recv() => {
                     match cmd {
@@ -394,29 +478,19 @@ impl Driver {
                         }
                     }
                 }
-                Ok(()) = policy_rx.changed() => {
-                    idle_grace = droppen_provider::idle_exit::effective_grace(
-                        &self.host.paths,
-                        env_override,
-                        Source::Agy,
-                        &self.session_id,
-                    );
+                Ok(()) = policy_rx.changed() => {}
+                _ = async {
+                    match idle_deadline {
+                        Some(at) => tokio::time::sleep_until(at).await,
+                        None => std::future::pending().await,
+                    }
+                } => {
+                    if self.try_idle_retire().await {
+                        break;
+                    }
                 }
-                _ = hold_tick.tick() => {
-                    if self.hold.is_some() {
-                        self.try_release_hold().await;
-                    }
-                    if let Some(grace) = idle_grace {
-                        if self.in_flight.is_none()
-                            && self.queue_is_empty()
-                            && self.hold.is_none()
-                            && self.pending_permissions.is_empty()
-                            && !self.client.has_running_terminals()
-                            && self.idle_since.elapsed() >= grace
-                        {
-                            break;
-                        }
-                    }
+                _ = hold_tick.tick(), if self.hold.is_some() => {
+                    self.try_release_hold().await;
                 }
             }
         }
@@ -567,6 +641,17 @@ impl Driver {
                 return;
             }
         }
+
+        if self.idle_guard.needs_startup_capture() {
+            let captured = match (self.process.pid(), self.runs.upgrade()) {
+                (Some(pid), Some(runs)) => {
+                    droppen_provider::children::capture_startup_children(&runs.process_cache, pid).await
+                }
+                _ => None,
+            };
+            self.idle_guard.record_startup_children(captured);
+        }
+        self.idle_guard.on_busy();
 
         // Apply model, effort, and permission mode if requested.
         if let Err(error) = self.configure_turn(&next).await {
@@ -1011,6 +1096,7 @@ impl Driver {
         self.agent_session_id = opened.id.clone();
         self.account_id = next_account.clone();
         self.turbo = next_turbo;
+        self.idle_guard.reset_for_respawn();
 
         {
             let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
@@ -1062,36 +1148,38 @@ impl Driver {
 
     async fn handle_incoming_permission(&mut self, incoming: IncomingPermission) {
         let host = self.host.clone();
-        if self
-            .pending_permissions
-            .open(&self.host, Source::Agy, &self.session_id, incoming, move |s| host.redact(s))
-        {
-            self.sync_permission_state();
-            self.host.announce(Source::Agy, &self.session_id);
-        }
+        let state = &self.state;
+        self.pending_permissions.open_and_announce(
+            &self.host,
+            Source::Agy,
+            &self.session_id,
+            incoming,
+            move |s| host.redact(s),
+            |next| state.lock().unwrap_or_else(|e| e.into_inner()).permission = next,
+        );
     }
 
     async fn resolve_permission(&mut self, request_id: &str, reply_action: PermissionReply, by: Option<String>) -> PermissionOutcome {
-        let (outcome, changed) = self
-            .pending_permissions
-            .resolve(&self.host, request_id, reply_action, by);
-        if changed {
-            self.sync_permission_state();
-            self.host.announce(Source::Agy, &self.session_id);
-        }
-        outcome
+        let state = &self.state;
+        self.pending_permissions.resolve_and_announce(
+            &self.host,
+            Source::Agy,
+            &self.session_id,
+            request_id,
+            reply_action,
+            by,
+            |next| state.lock().unwrap_or_else(|e| e.into_inner()).permission = next,
+        )
     }
 
     async fn cancel_all_permissions(&mut self) {
-        if self.pending_permissions.cancel_all(&self.host) {
-            self.sync_permission_state();
-            self.host.announce(Source::Agy, &self.session_id);
-        }
-    }
-
-    fn sync_permission_state(&self) {
-        let next = self.pending_permissions.front_id();
-        self.state.lock().unwrap_or_else(|e| e.into_inner()).permission = next;
+        let state = &self.state;
+        self.pending_permissions.cancel_all_and_announce(
+            &self.host,
+            Source::Agy,
+            &self.session_id,
+            |next| state.lock().unwrap_or_else(|e| e.into_inner()).permission = next,
+        );
     }
 
     async fn append_records(&mut self, records: &[Value]) {

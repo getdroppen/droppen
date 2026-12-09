@@ -15,6 +15,7 @@
 pub mod limits;
 pub mod local_login;
 pub mod login;
+pub mod login_terminal;
 pub mod quota;
 pub mod rest;
 pub mod rotation;

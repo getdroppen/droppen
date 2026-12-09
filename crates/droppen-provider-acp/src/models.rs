@@ -68,7 +68,7 @@ impl AcpModels {
 impl Models for AcpModels {
     // The agent id is checked before it is used: it is the key the agent's
     // configuration is looked up by, and later a path segment (the agent's
-    // transcript directory, `AcpTranscripts::agent_dir`).
+    // transcript directory, `sessions::store(paths).agent_dir`).
     fn list<'a>(&'a self, query: &'a ModelsQuery) -> BoxFuture<'a, Result<ModelList, String>> {
         Box::pin(async move {
             // Every agent has its own list: one served for another is a picker

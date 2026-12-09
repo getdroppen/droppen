@@ -69,14 +69,14 @@ use droppen_provider::{AccountChoice, Capabilities, DriverStatesBuilder, InjectE
 use futures_util::future::BoxFuture;
 use crate::protocol::{category, option_for, ConfigOption, InitializeResponse, SessionModes};
 use crate::agents::{AcpAgent, AcpAgentRegistry, AcpCheck, AcpCheckState};
-use crate::sessions::{has_conversation, read_header, AcpTranscripts, Record, Translator};
+use crate::sessions::{read_header, store as acp_store, Record};
 use droppen_sessions::{Injection, SessionSummary, Source};
 use droppen_http::error::ApiError;
 use droppen_base::process_env::clean_env_bare;
 use droppen_acp::runtime::Transcript;
 pub(crate) use driver::Handle;
 use driver::{Cmd, Delivery, Driver, Message, State};
-use serde_json::Value;
+use crate::sessions::Translator;
 use tokio::sync::mpsc;
 
 /// How long an agent may take to start and open a session.
@@ -118,18 +118,6 @@ struct Recorded {
     agent_session: String,
     /// Where it ran.
     cwd: Option<String>,
-}
-
-/// The fallback prompt text formatting for attachments when an agent lacks
-/// native multimodal / embedded-resource prompt capabilities.
-#[cfg(test)]
-fn prompt_text(text: &str, images: &[String], files: &[String]) -> String {
-    let attached: Vec<&String> = images.iter().chain(files).collect();
-    if attached.is_empty() {
-        return text.to_string();
-    }
-    let list = attached.iter().map(|path| format!("- {path}")).collect::<Vec<_>>().join("\n");
-    format!("{text}\n\n[{} attached file(s):]\n{list}", attached.len())
 }
 
 fn message(text: &str, options: &SendOptions) -> Message {
@@ -593,7 +581,7 @@ pub(crate) struct AcpRuns {
     acp_options: OptionCache,
     /// Explicit override for post-turn idle grace (`None` reads live
     /// `scope::PREFS`; `Some(None)` disables; `Some(Some(d))` overrides base grace).
-    idle_exit_override: Mutex<Option<Option<Duration>>>,
+    idle_exit_override: droppen_provider::idle_exit::IdlePolicyOverride,
     /// Shared process snapshot + MCP config cache for fail-closed non-MCP
     /// descendant detection.
     process_cache: droppen_provider::children::ProcessTableCache,
@@ -610,9 +598,7 @@ impl AcpRuns {
             decoration,
             acp_servers: Mutex::new(HashMap::new()),
             acp_options: OptionCache::with_empty_ttl(EMPTY_OFFER_TTL),
-            idle_exit_override: Mutex::new(droppen_provider::idle_exit::parse_env_idle_ms(
-                droppen_base::env::var(droppen_provider::idle_exit::ENV_VAR).as_deref(),
-            )),
+            idle_exit_override: droppen_provider::idle_exit::IdlePolicyOverride::from_env(),
             process_cache: droppen_provider::children::ProcessTableCache::default(),
             #[cfg(test)]
             child_block_cap_override: Mutex::new(None),
@@ -621,13 +607,12 @@ impl AcpRuns {
 
     /// Current effective post-turn idle grace for ACP session `id`.
     pub(crate) fn effective_idle_grace(&self, id: &str) -> Option<Duration> {
-        let env_override = *self.idle_exit_override.lock().expect("idle_exit_override poisoned");
-        droppen_provider::idle_exit::effective_grace(&self.host.paths, env_override, Source::Acp, id)
+        self.idle_exit_override.effective_grace(&self.host.paths, Source::Acp, id)
     }
 
     /// Process-level `DROPPEN_RESIDENT_IDLE_MS` override, if any.
     pub(crate) fn idle_env_override(&self) -> Option<Option<Duration>> {
-        *self.idle_exit_override.lock().expect("idle_exit_override poisoned")
+        self.idle_exit_override.get()
     }
 
     /// Effective startup child-block fallback ceiling (N3).
@@ -644,8 +629,7 @@ impl AcpRuns {
 
     #[cfg(test)]
     pub(crate) fn set_idle_override(&self, value: Option<Option<Duration>>) {
-        *self.idle_exit_override.lock().expect("idle_exit_override poisoned") = value;
-        droppen_provider::idle_exit::notify_changed();
+        self.idle_exit_override.set(value);
     }
 
     #[cfg(test)]
@@ -766,7 +750,7 @@ impl Run for Acp {
     }
 
     // The agent id becomes a path segment, the agent's transcript directory
-    // (`AcpTranscripts::agent_dir`), so it is held to `valid_agent_id` before
+    // (`sessions::store(paths).agent_dir`), so it is held to `valid_agent_id` before
     // it is looked up; then it has to name a configured agent.
     fn check_start(&self, acp_agent: Option<&str>) -> Result<(), ApiError> {
         match acp_agent {
@@ -873,32 +857,18 @@ impl AcpRuns {
     }
 
     async fn probe(&self, agent: &AcpAgent, scratch: &ScratchDir) -> Result<Offered, InjectError> {
-        let mut started = start_scratch(agent, scratch, &self.host.paths.home).await?;
+        let started = start_scratch(agent, scratch, &self.host.paths.home).await?;
         #[cfg(test)]
         self.host.step("agent probed", Source::Acp, None);
-        // Only answers are read: what else the agent says is dropped as it
-        // arrives rather than kept.
-        started.conn.events.close();
-        let opened = tokio::time::timeout(START_TIMEOUT, started.conn.open(None, scratch.path(), Vec::new())).await;
-        let opened = match opened {
-            Ok(Ok(opened)) => opened,
-            failed => {
-                let reason = match failed {
-                    Ok(Err(error)) => error.to_string(),
-                    _ => format!("{} did not open a session in time", agent.name),
-                };
-                return Err(started.fail(&agent.name, reason, |s| self.redact_acp(agent, s)).await);
-            }
-        };
-        // Within a bound: an agent that never answers it is closed regardless.
-        let _ = tokio::time::timeout(Duration::from_secs(10), started.conn.close_session(&opened.id)).await;
-        started.shutdown(Duration::from_secs(10)).await;
-        Ok(Offered {
-            options: opened.options,
-            available_models: opened.available_models,
-            modes: opened.modes,
-            found_nothing: None,
-        })
+        started
+            .probe_options(
+                scratch.path(),
+                START_TIMEOUT,
+                Duration::from_secs(10),
+                &agent.name,
+                |s| self.redact_acp(agent, s),
+            )
+            .await
     }
 
     /// What the agent `agent` offers, as a fresh session reports it.
@@ -1265,7 +1235,7 @@ impl AcpRuns {
     /// the one its transcript is kept under, whatever else is configured now.
     /// Under the gate as [`AcpRuns::acp_start`] is.
     pub(crate) async fn acp_send(self: &Arc<Self>, gate: &SpawnGate, id: &str, text: &str, options: &SendOptions) -> Result<Sent, InjectError> {
-        let (agent_id, file) = AcpTranscripts::of(&self.host.paths).locate(id)
+        let (agent_id, file) = acp_store(&self.host.paths).locate_agent(id)
             .await
             .ok_or_else(|| InjectError::message("ACP session not found"))?;
         let base_message = message(text, options);
@@ -1439,16 +1409,15 @@ impl AcpRuns {
     ///
     /// Refused while a turn is running or a message is waiting, as the other
     /// archives are: the user is told rather than the work being dropped.
-    pub(crate) async fn archive_acp(&self, gate: &SpawnGate, id: &str) -> Result<(), droppen_sessions::archive::ArchiveError> {
-        use droppen_sessions::archive::ArchiveError;
-        let (agent_id, from) = AcpTranscripts::of(&self.host.paths).locate(id)
+    pub(crate) async fn archive_acp(&self, gate: &SpawnGate, id: &str) -> Result<(), String> {
+        let (agent_id, from) = acp_store(&self.host.paths).locate_agent(id)
             .await
-            .ok_or_else(|| ArchiveError("cannot archive the ACP session: it is gone".to_string()))?;
+            .ok_or_else(|| "cannot archive the ACP session: it is gone".to_string())?;
         let name = AcpAgentRegistry::of(&self.host.paths).get(&agent_id).map_or(agent_id.clone(), |agent| agent.name);
         let busy = || {
-            ArchiveError(format!(
+            format!(
                 "{name} is running or has queued messages; stop it and clear the queue before archiving"
-            ))
+            )
         };
         // The stop is asked for under the gate and waited for outside it, as a
         // send is; the move is made under it again, with nothing running.
@@ -1483,27 +1452,26 @@ impl AcpRuns {
         let moved = from.with_file_name("archived").join(format!("{id}.jsonl"));
         archive_file(&from, &moved)
             .await
-            .map_err(|error| ArchiveError(format!("cannot archive the ACP session: {error}")))?;
+            .map_err(|error| format!("cannot archive the ACP session: {error}"))?;
         Ok(())
     }
 
     /// Restore an archived ACP transcript back into its agent directory so it
     /// returns to the active session list.
-    pub(crate) async fn unarchive_acp(&self, gate: &SpawnGate, id: &str) -> Result<(), droppen_sessions::archive::ArchiveError> {
-        use droppen_sessions::archive::ArchiveError;
+    pub(crate) async fn unarchive_acp(&self, gate: &SpawnGate, id: &str) -> Result<(), String> {
         let _permit = gate.permit().await;
-        let transcripts = AcpTranscripts::of(&self.host.paths);
+        let transcripts = acp_store(&self.host.paths);
         let (agent_id, archived_file) = transcripts
-            .locate_archived(id)
+            .locate_agent_archived(id)
             .await
-            .ok_or_else(|| ArchiveError("ACP session is not archived".to_string()))?;
+            .ok_or_else(|| "ACP session is not archived".to_string())?;
         let dest = transcripts.dir().join(&agent_id).join(format!("{id}.jsonl"));
         if tokio::fs::try_exists(&dest).await.unwrap_or(false) {
-            return Err(ArchiveError("ACP session is already active".to_string()));
+            return Err("ACP session is already active".to_string());
         }
         unarchive_file(&archived_file, &dest)
             .await
-            .map_err(|error| ArchiveError(format!("cannot unarchive the ACP session: {error}")))?;
+            .map_err(|error| format!("cannot unarchive the ACP session: {error}"))?;
         Ok(())
     }
 
@@ -1531,7 +1499,7 @@ impl AcpRuns {
         if self.acp_handle(id).is_some_and(|handle| handle.alive()) {
             return;
         }
-        let Some((_, file)) = AcpTranscripts::of(&self.host.paths).locate(id).await else {
+        let Some((_, file)) = acp_store(&self.host.paths).locate_agent(id).await else {
             return;
         };
         if self.record_offline_permission_change_at(&file, next_permission).await {
@@ -1585,7 +1553,7 @@ impl AcpRuns {
                 // defaults the composer offers. A reopened one's say what *it*
                 // was switched to, which is nobody else's default.
                 self.remember_acp_options(&agent.id, &opened.options, &opened.available_models, opened.modes.as_ref());
-                let dir = AcpTranscripts::of(&self.host.paths).agent_dir(&agent.id).ok_or_else(|| InjectError::Internal(format!("unusable agent id {}", agent.id)))?;
+                let dir = acp_store(&self.host.paths).agent_dir(&agent.id).ok_or_else(|| InjectError::Internal(format!("unusable agent id {}", agent.id)))?;
                 tokio::fs::create_dir_all(&dir)
                     .await
                     .map_err(|error| InjectError::Internal(error.to_string()))?;
@@ -1611,12 +1579,7 @@ impl AcpRuns {
         // The agent's own history, for a transcript this server does not have:
         // the session is one the agent kept and this server lost, or never
         // wrote down.
-        if !has_conversation(&file).await {
-            let mut translator = Translator::default();
-            let mut records: Vec<Value> = opened.replay.iter().flat_map(|update| translator.replayed(update)).collect();
-            records.extend(translator.flush());
-            transcript.append(&records).await;
-        }
+        transcript.append_replay_if_empty(&opened.replay).await;
         let mut said = Vec::new();
         for notice in notices {
             let clean = self.redact_acp(agent, notice);
@@ -1715,13 +1678,6 @@ mod tests {
     use crate::sessions::tests::unstamped;
     use droppen_instance::paths::Paths;
     use serde_json::json;
-
-    #[test]
-    fn attachments_reach_the_agent_as_paths() {
-        assert_eq!(prompt_text("hi", &[], &[]), "hi");
-        let prompt = prompt_text("look", &["/u/a.png".into()], &["/u/b.txt".into()]);
-        assert_eq!(prompt, "look\n\n[2 attached file(s):]\n- /u/a.png\n- /u/b.txt");
-    }
 
     /// The ACP provider and no other, on the base's own injection registry
     /// at a home ([`droppen_provider::testing::injection_registry`]: stand-in
@@ -2236,13 +2192,23 @@ mod tests {
         assert!(!handle.busy(), "taken, or dropped with the driver");
     }
 
+    /// Write `fake_acp_agent.py` into `dir/fake-agent` (executable) and return its path.
+    fn write_fake_agent(dir: &Path) -> PathBuf {
+        std::fs::create_dir_all(dir).expect("bin dir");
+        let program = dir.join("fake-agent");
+        std::fs::write(&program, include_str!("../../droppen-server/tests/support/fake_acp_agent.py")).expect("agent");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        }
+        program
+    }
+
     /// Configure the stand-in ACP agent the integration tests run as `id`,
     /// with the variables `env`.
     fn configure_fake(paths: &Paths, home: &Path, id: &str, env: &str) {
-        use std::os::unix::fs::PermissionsExt;
-        let program = home.join("fake-agent");
-        std::fs::write(&program, include_str!("../../droppen-server/tests/support/fake_acp_agent.py")).expect("agent");
-        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        let program = write_fake_agent(home);
         let patch = crate::agents::AcpAgentUpdate {
             name: None.into(),
             command: Some(program.to_string_lossy().into_owned()).into(),
@@ -2250,6 +2216,37 @@ mod tests {
             env: Some(env.to_string()).into(),
         };
         AcpAgentRegistry::of(paths).update(id, &patch).expect("configured");
+    }
+
+    /// Minimal `Alerts` implementation whose `retired` hook runs a caller-supplied closure.
+    struct RetiredHookAlerts<F: Fn(Source, &str) + Send + Sync>(F);
+
+    impl<F: Fn(Source, &str) + Send + Sync> droppen_provider::Alerts for RetiredHookAlerts<F> {
+        fn turn(
+            &self,
+            _: Arc<Paths>,
+            _: Source,
+            _: String,
+            _: droppen_sessions::InjectionRunState,
+            _: Option<String>,
+            _: bool,
+            _: droppen_sessions::DriverStates,
+        ) {
+        }
+        fn question(&self, _: Arc<Paths>, _: Source, _: String, _: String) {}
+        fn rotation(
+            &self,
+            _: Arc<Paths>,
+            _: Source,
+            _: String,
+            _: droppen_sessions::account::RotationOutcome,
+            _: droppen_sessions::account::RotationTrigger,
+            _: String,
+        ) {
+        }
+        fn retired(&self, source: Source, id: &str) {
+            (self.0)(source, id);
+        }
     }
 
     /// Whether the stand-in in `workdir` was sent `method`.
@@ -2324,7 +2321,7 @@ mod tests {
         let behind = tokio::time::timeout(Duration::from_secs(20), behind).await.expect("answered").expect("joined");
         assert!(behind.is_err(), "the process went before it took the message");
         until("the process to go", || injections.acp_handle(&id).is_some_and(|handle| !handle.alive())).await;
-        let (_, file) = AcpTranscripts::of(&state.paths).locate(&id).await.expect("its transcript");
+        let (_, file) = acp_store(&state.paths).locate_agent(&id).await.expect("its transcript");
         let transcript = std::fs::read_to_string(file).expect("transcript");
         assert_eq!(transcript.matches("did not answer a switch of its model").count(), 1, "{transcript}");
         let said = transcript.lines().find(|line| line.contains("did not answer a switch")).expect("the error");
@@ -2475,7 +2472,7 @@ mod tests {
     /// Every line of the session `id`'s transcript, unstamped: the bytes this
     /// and other versions read back.
     async fn transcript_lines(paths: &Paths, id: &str) -> Vec<String> {
-        let (_, file) = AcpTranscripts::of(paths).locate(id).await.expect("its transcript");
+        let (_, file) = acp_store(paths).locate_agent(id).await.expect("its transcript");
         let text = std::fs::read_to_string(file).expect("transcript");
         assert!(text.ends_with('\n'), "every line is ended: {text}");
         text.lines().map(unstamped).collect()
@@ -3516,11 +3513,8 @@ mod tests {
         let gate = state.providers.gate();
 
         let bin_dir = home.path().join("bin");
-        std::fs::create_dir_all(&bin_dir).expect("bin dir");
         let fail_once = home.path().join("fail-next-probe");
-        let fake_agent = bin_dir.join("fake-agent");
-        std::fs::write(&fake_agent, include_str!("../../droppen-server/tests/support/fake_acp_agent.py"))
-            .expect("fake agent");
+        let fake_agent = write_fake_agent(&bin_dir);
         let wrapper_bin = bin_dir.join("flaky-acp");
         let wrapper = format!(
             "#!/bin/sh\nif [ -f \"{}\" ]; then rm -f \"{}\"; echo 'probe failed intentionally' >&2; exit 1; fi\nexec \"{}\" \"$@\"\n",
@@ -3532,7 +3526,6 @@ mod tests {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&fake_agent, std::fs::Permissions::from_mode(0o755)).expect("chmod fake");
             std::fs::set_permissions(&wrapper_bin, std::fs::Permissions::from_mode(0o755)).expect("chmod wrapper");
         }
         let patch = crate::agents::AcpAgentUpdate {
@@ -3613,24 +3606,7 @@ mod tests {
         let runs = acp_of(&state);
         let gate = state.providers.gate();
         let dir = workdirs(home.path(), &["work"]).remove(0);
-
-        let bin_dir = home.path().join("bin");
-        std::fs::create_dir_all(&bin_dir).expect("bin dir");
-        let fake_agent = bin_dir.join("fake-agent");
-        std::fs::write(&fake_agent, include_str!("../../droppen-server/tests/support/fake_acp_agent.py"))
-            .expect("fake agent");
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&fake_agent, std::fs::Permissions::from_mode(0o755)).expect("chmod fake");
-        }
-        let patch = crate::agents::AcpAgentUpdate {
-            name: None.into(),
-            command: Some(fake_agent.to_string_lossy().into_owned()).into(),
-            args: Some(vec!["--acp".into(), "--stdio".into()]).into(),
-            env: Some(String::new()).into(),
-        };
-        AcpAgentRegistry::of(&state.paths).update("fake", &patch).expect("configure fake");
+        configure_fake(&state.paths, home.path(), "fake", "");
 
         // 1. Short grace (200ms) + keepPinnedAlive = on.
         runs.set_idle_override(Some(Some(Duration::from_millis(200))));
@@ -3668,7 +3644,7 @@ mod tests {
         until("idle ACP retired", || runs.acp_handle(&id).is_none()).await;
 
         // 2. While idle-exited, transcript preserves `cli_choice.permission`.
-        let (_, transcript_file) = AcpTranscripts::of(&state.paths).locate(&id).await.expect("transcript");
+        let (_, transcript_file) = acp_store(&state.paths).locate_agent(&id).await.expect("transcript");
         let offline_choice = crate::sessions::read_cli_choice(&transcript_file).await.expect("choice");
         assert_eq!(offline_choice.permission.0.as_deref(), Some("auto"));
 
@@ -3787,24 +3763,7 @@ mod tests {
         let spy = Arc::new(SpyPicks(std::sync::Mutex::new(Vec::new())));
         runs.host.attach_picks(spy.clone());
         runs.set_idle_override(Some(Some(Duration::from_millis(200))));
-
-        let bin_dir = home.path().join("bin");
-        std::fs::create_dir_all(&bin_dir).expect("bin dir");
-        let fake_agent = bin_dir.join("fake-agent");
-        std::fs::write(&fake_agent, include_str!("../../droppen-server/tests/support/fake_acp_agent.py"))
-            .expect("fake agent");
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&fake_agent, std::fs::Permissions::from_mode(0o755)).expect("chmod fake");
-        }
-        let patch = crate::agents::AcpAgentUpdate {
-            name: None.into(),
-            command: Some(fake_agent.to_string_lossy().into_owned()).into(),
-            args: Some(vec!["--acp".into(), "--stdio".into()]).into(),
-            env: Some("FAKE_AGENT_EXTRA_MODES=yolo".into()).into(),
-        };
-        AcpAgentRegistry::of(&state.paths).update("agy", &patch).expect("configure agy");
+        configure_fake(&state.paths, home.path(), "agy", "FAKE_AGENT_EXTRA_MODES=yolo");
 
         let start_opts = SendOptions {
             permission: Some("yolo".into()),
@@ -3816,7 +3775,7 @@ mod tests {
             .expect("start yolo");
         until("yolo turn retired idle", || runs.acp_handle(&id).is_none()).await;
 
-        let (_, transcript_file) = AcpTranscripts::of(&state.paths).locate(&id).await.expect("transcript");
+        let (_, transcript_file) = acp_store(&state.paths).locate_agent(&id).await.expect("transcript");
         let offline = crate::sessions::read_cli_choice(&transcript_file).await.expect("choice");
         assert_eq!(offline.permission.0.as_deref(), Some("yolo"), "offline UI shows yolo");
 
@@ -3835,7 +3794,7 @@ mod tests {
         until("yolo second turn retired idle", || runs.acp_handle(&id).is_none()).await;
         runs.archive_acp(gate, &id).await.expect("archive");
         assert_eq!(spy.0.lock().unwrap().as_slice(), &[(Source::Acp, id.clone())]);
-        let (_, archived_file) = AcpTranscripts::of(&state.paths).locate_archived(&id).await.expect("archived");
+        let (_, archived_file) = acp_store(&state.paths).locate_agent_archived(&id).await.expect("archived");
         let archived_choice = crate::sessions::read_cli_choice(&archived_file).await.expect("archived choice");
         assert_eq!(archived_choice.permission.0, None, "archiving must clear yolo in transcript");
     }
@@ -3850,24 +3809,7 @@ mod tests {
         let runs = acp_of(&state).clone();
         let gate = state.providers.gate();
         let workdir = workdirs(home.path(), &["work"]).remove(0);
-
-        let bin_dir = home.path().join("bin");
-        std::fs::create_dir_all(&bin_dir).expect("bin dir");
-        let fake_agent = bin_dir.join("fake-agent");
-        std::fs::write(&fake_agent, include_str!("../../droppen-server/tests/support/fake_acp_agent.py"))
-            .expect("fake agent");
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&fake_agent, std::fs::Permissions::from_mode(0o755)).expect("chmod fake");
-        }
-        let patch = crate::agents::AcpAgentUpdate {
-            name: None.into(),
-            command: Some(fake_agent.to_string_lossy().into_owned()).into(),
-            args: Some(vec!["--acp".into(), "--stdio".into()]).into(),
-            env: Some(String::new()).into(),
-        };
-        AcpAgentRegistry::of(&state.paths).update("agy", &patch).expect("configure agy");
+        configure_fake(&state.paths, home.path(), "agy", "");
 
         // Trigger retirement directly at the exit-window boundary and fire two
         // concurrent `acp_send` calls simultaneously so they race against the
@@ -3925,24 +3867,7 @@ mod tests {
         let [w_term, w_child, w_perm, w_queue]: [PathBuf; 4] = workdirs(home.path(), &["term", "child", "perm", "queue"])
             .try_into()
             .unwrap();
-
-        let bin_dir = home.path().join("bin");
-        std::fs::create_dir_all(&bin_dir).expect("bin dir");
-        let fake_agent = bin_dir.join("fake-agent");
-        std::fs::write(&fake_agent, include_str!("../../droppen-server/tests/support/fake_acp_agent.py"))
-            .expect("fake agent");
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&fake_agent, std::fs::Permissions::from_mode(0o755)).expect("chmod fake");
-        }
-        let patch = crate::agents::AcpAgentUpdate {
-            name: None.into(),
-            command: Some(fake_agent.to_string_lossy().into_owned()).into(),
-            args: Some(vec!["--acp".into(), "--stdio".into()]).into(),
-            env: Some(String::new()).into(),
-        };
-        AcpAgentRegistry::of(&state.paths).update("agy", &patch).expect("configure agy");
+        configure_fake(&state.paths, home.path(), "agy", "");
         runs.set_idle_override(Some(Some(Duration::from_millis(180))));
 
         // 1. Running client terminal blocks idle exit.
@@ -4042,80 +3967,31 @@ mod tests {
     async fn acp_n1_lock_free_retired_alert_and_n3_startup_only_child_ceiling() {
         use std::sync::atomic::{AtomicUsize, Ordering};
 
-        struct ReentrantRetiredAlerts {
-            runs: Arc<AcpRuns>,
-            retired_calls: AtomicUsize,
-        }
-        impl droppen_provider::Alerts for ReentrantRetiredAlerts {
-            fn turn(
-                &self,
-                _: Arc<Paths>,
-                _: Source,
-                _: String,
-                _: droppen_sessions::InjectionRunState,
-                _: Option<String>,
-                _: bool,
-                _: droppen_sessions::DriverStates,
-            ) {
-            }
-            fn question(&self, _: Arc<Paths>, _: Source, _: String, _: String) {}
-            fn rotation(
-                &self,
-                _: Arc<Paths>,
-                _: Source,
-                _: String,
-                _: droppen_sessions::account::RotationOutcome,
-                _: droppen_sessions::account::RotationTrigger,
-                _: String,
-            ) {
-            }
-            fn retired(&self, source: Source, id: &str) {
-                assert_eq!(source, Source::Acp);
-                // Re-acquiring `acp_servers` here would instantly deadlock if
-                // `leave_if_idle` held the lock across `alerts.retired` (N1).
-                let handle = self
-                    .runs
-                    .acp_handle(id)
-                    .expect("N1 + L5: retiring handle must remain visible during Alerts::retired");
-                assert!(handle.visible(), "N1 + L5: handle.visible() must stay true during Alerts::retired");
-                self.retired_calls.fetch_add(1, Ordering::SeqCst);
-            }
-        }
-
         let home = tempfile::tempdir().expect("tempdir");
         let state = acp_alone(home.path());
         let runs = acp_of(&state).clone();
         let gate = state.providers.gate();
-        let alerts = Arc::new(ReentrantRetiredAlerts {
-            runs: runs.clone(),
-            retired_calls: AtomicUsize::new(0),
-        });
-        runs.host.attach_alerts(alerts.clone());
+        let retired_calls = Arc::new(AtomicUsize::new(0));
+        let runs_cb = runs.clone();
+        let retired_cb = retired_calls.clone();
+        runs.host.attach_alerts(Arc::new(RetiredHookAlerts(move |source, id| {
+            assert_eq!(source, Source::Acp);
+            // Re-acquiring `acp_servers` here would instantly deadlock if
+            // `leave_if_idle` held the lock across `alerts.retired` (N1).
+            let handle = runs_cb
+                .acp_handle(id)
+                .expect("N1 + L5: retiring handle must remain visible during Alerts::retired");
+            assert!(handle.visible(), "N1 + L5: handle.visible() must stay true during Alerts::retired");
+            retired_cb.fetch_add(1, Ordering::SeqCst);
+        })));
 
         let [w_turn_child, w_startup_child]: [PathBuf; 2] =
             workdirs(home.path(), &["n3-turn-child", "n3-startup-child"]).try_into().unwrap();
-        let bin_dir = home.path().join("bin");
-        std::fs::create_dir_all(&bin_dir).expect("bin dir");
-        let fake_agent = bin_dir.join("fake-agent");
-        std::fs::write(&fake_agent, include_str!("../../droppen-server/tests/support/fake_acp_agent.py"))
-            .expect("fake agent");
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&fake_agent, std::fs::Permissions::from_mode(0o755)).expect("chmod fake");
-        }
-
         runs.set_idle_override(Some(Some(Duration::from_millis(120))));
         runs.set_child_block_cap_override(Some(Some(Duration::from_millis(350))));
 
         // 1. Turn-spawned background child MUST NEVER be retired by the 350ms ceiling.
-        let plain_patch = crate::agents::AcpAgentUpdate {
-            name: None.into(),
-            command: Some(fake_agent.to_string_lossy().into_owned()).into(),
-            args: Some(vec!["--acp".into(), "--stdio".into()]).into(),
-            env: Some(String::new()).into(),
-        };
-        AcpAgentRegistry::of(&state.paths).update("agy", &plain_patch).expect("configure agy");
+        configure_fake(&state.paths, home.path(), "agy", "");
         let turn_id = runs
             .acp_start(gate, "agy", w_turn_child.to_str().unwrap(), "spawn background child", &SendOptions::default())
             .await
@@ -4138,30 +4014,24 @@ mod tests {
         );
         unsafe { libc::kill(turn_child_pid as libc::pid_t, libc::SIGKILL) };
         until("turn-child session retires once child exits", || runs.acp_handle(&turn_id).is_none()).await;
-        assert_eq!(alerts.retired_calls.load(Ordering::SeqCst), 1, "N1: Alerts::retired must fire once");
+        assert_eq!(retired_calls.load(Ordering::SeqCst), 1, "N1: Alerts::retired must fire once");
 
         // 2. Startup-era child (already alive before turn 1) DOES trigger the
         //    350ms ceiling, retires cleanly, and records a visible notice.
-        let startup_patch = crate::agents::AcpAgentUpdate {
-            name: None.into(),
-            command: Some(fake_agent.to_string_lossy().into_owned()).into(),
-            args: Some(vec!["--acp".into(), "--stdio".into()]).into(),
-            env: Some("FAKE_AGENT_SPAWN_STARTUP_CHILD=1".into()).into(),
-        };
-        AcpAgentRegistry::of(&state.paths).update("agy", &startup_patch).expect("configure startup child");
+        configure_fake(&state.paths, home.path(), "agy", "FAKE_AGENT_SPAWN_STARTUP_CHILD=1");
         let startup_id = runs
             .acp_start(gate, "agy", w_startup_child.to_str().unwrap(), "hello", &SendOptions::default())
             .await
             .expect("start startup-child");
         until("startup child pid written", || w_startup_child.join("acp-startup-child-pid.txt").exists()).await;
         until("startup-child session retires after ceiling", || runs.acp_handle(&startup_id).is_none()).await;
-        assert_eq!(alerts.retired_calls.load(Ordering::SeqCst), 2, "N1: Alerts::retired must fire for ceiling exit");
+        assert_eq!(retired_calls.load(Ordering::SeqCst), 2, "N1: Alerts::retired must fire for ceiling exit");
         let notices = runs.host.session_notices(Source::Acp, &startup_id);
         assert!(
             notices.iter().any(|n| n.contains("Stopped idle agent after waiting")),
             "N3: startup child ceiling must record a visible host notice: {notices:?}"
         );
-        let (_, tfile) = AcpTranscripts::of(&state.paths).locate(&startup_id).await.expect("transcript");
+        let (_, tfile) = acp_store(&state.paths).locate_agent(&startup_id).await.expect("transcript");
         let items = crate::sessions::parse_transcript(&tfile).await.expect("items");
         assert!(
             items.iter().any(|i| i.role == droppen_sessions::util::Role::System && i.text.contains("Stopped idle agent after waiting")),
@@ -4180,24 +4050,7 @@ mod tests {
         let runs = acp_of(&state).clone();
         let gate = state.providers.gate();
         let w_safe = workdirs(home.path(), &["m5-safe"]).remove(0);
-
-        let bin_dir = home.path().join("bin");
-        std::fs::create_dir_all(&bin_dir).expect("bin dir");
-        let fake_agent = bin_dir.join("fake-agent");
-        std::fs::write(&fake_agent, include_str!("../../droppen-server/tests/support/fake_acp_agent.py"))
-            .expect("fake agent");
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&fake_agent, std::fs::Permissions::from_mode(0o755)).unwrap();
-        }
-        let plain_patch = crate::agents::AcpAgentUpdate {
-            name: None.into(),
-            command: Some(fake_agent.to_string_lossy().into_owned()).into(),
-            args: Some(vec!["--acp".into(), "--stdio".into()]).into(),
-            env: Some(String::new()).into(),
-        };
-        AcpAgentRegistry::of(&state.paths).update("fake", &plain_patch).expect("configure fake");
+        configure_fake(&state.paths, home.path(), "fake", "");
         runs.set_idle_override(Some(Some(Duration::from_millis(180))));
 
         let safe_id = runs
@@ -4215,7 +4068,7 @@ mod tests {
             .expect("start safe");
         until("safe retired", || runs.acp_handle(&safe_id).is_none()).await;
         runs.archive_acp(gate, &safe_id).await.expect("archive safe");
-        let (_, archived_safe) = AcpTranscripts::of(&state.paths).locate_archived(&safe_id).await.expect("archived safe");
+        let (_, archived_safe) = acp_store(&state.paths).locate_agent_archived(&safe_id).await.expect("archived safe");
         let safe_choice = crate::sessions::read_cli_choice(&archived_safe).await.expect("safe choice");
         assert_eq!(
             safe_choice.permission.0.as_deref(),
@@ -4234,71 +4087,24 @@ mod tests {
     async fn acp_r3b_send_retries_during_leave_if_idle_window() {
         use std::sync::atomic::{AtomicBool, Ordering};
 
-        struct SlowRetiredAlerts {
-            entered: Arc<tokio::sync::Notify>,
-            release: Arc<AtomicBool>,
-        }
-        impl droppen_provider::Alerts for SlowRetiredAlerts {
-            fn turn(
-                &self,
-                _: Arc<Paths>,
-                _: Source,
-                _: String,
-                _: droppen_sessions::InjectionRunState,
-                _: Option<String>,
-                _: bool,
-                _: droppen_sessions::DriverStates,
-            ) {
-            }
-            fn question(&self, _: Arc<Paths>, _: Source, _: String, _: String) {}
-            fn rotation(
-                &self,
-                _: Arc<Paths>,
-                _: Source,
-                _: String,
-                _: droppen_sessions::account::RotationOutcome,
-                _: droppen_sessions::account::RotationTrigger,
-                _: String,
-            ) {
-            }
-            fn retired(&self, _source: Source, _id: &str) {
-                self.entered.notify_waiters();
-                let deadline = std::time::Instant::now() + Duration::from_secs(2);
-                while !self.release.load(Ordering::Acquire) && std::time::Instant::now() < deadline {
-                    std::thread::sleep(Duration::from_millis(5));
-                }
-            }
-        }
-
         let home = tempfile::tempdir().expect("tempdir");
         let state = acp_alone(home.path());
         let runs = acp_of(&state).clone();
         let gate = state.providers.gate();
         let [work]: [PathBuf; 1] = workdirs(home.path(), &["r3b-window"]).try_into().unwrap();
-        let bin_dir = home.path().join("bin");
-        std::fs::create_dir_all(&bin_dir).expect("bin dir");
-        let fake_agent = bin_dir.join("fake-agent");
-        std::fs::write(&fake_agent, include_str!("../../droppen-server/tests/support/fake_acp_agent.py"))
-            .expect("fake agent");
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&fake_agent, std::fs::Permissions::from_mode(0o755)).unwrap();
-        }
-        let patch = crate::agents::AcpAgentUpdate {
-            name: None.into(),
-            command: Some(fake_agent.to_string_lossy().into_owned()).into(),
-            args: Some(vec!["--acp".into(), "--stdio".into()]).into(),
-            env: Some(String::new()).into(),
-        };
-        AcpAgentRegistry::of(&state.paths).update("agy", &patch).expect("configure agy");
+        configure_fake(&state.paths, home.path(), "agy", "");
 
         let entered = Arc::new(tokio::sync::Notify::new());
         let release = Arc::new(AtomicBool::new(false));
-        runs.host.attach_alerts(Arc::new(SlowRetiredAlerts {
-            entered: entered.clone(),
-            release: release.clone(),
-        }));
+        let entered_cb = entered.clone();
+        let release_cb = release.clone();
+        runs.host.attach_alerts(Arc::new(RetiredHookAlerts(move |_source, _id| {
+            entered_cb.notify_waiters();
+            let deadline = std::time::Instant::now() + Duration::from_secs(2);
+            while !release_cb.load(Ordering::Acquire) && std::time::Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        })));
         runs.set_idle_override(Some(Some(Duration::from_millis(120))));
 
         let id = runs
@@ -4344,7 +4150,7 @@ mod tests {
             runs.acp_handle(&id).is_some_and(|h| h.alive() && !h.busy())
         })
         .await;
-        let (_, tfile) = AcpTranscripts::of(&state.paths).locate(&id).await.expect("transcript");
+        let (_, tfile) = acp_store(&state.paths).locate_agent(&id).await.expect("transcript");
         let items = crate::sessions::parse_transcript(&tfile).await.expect("items");
         assert!(
             items.iter().any(|i| i.text.contains("r3b-after-leaving")),

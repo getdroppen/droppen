@@ -468,27 +468,14 @@ pub(crate) fn open_state_db(db: &Path) -> Option<rusqlite::Connection> {
     open_state_db_strict(db).ok()
 }
 
-/// Every visible thread, newest first, or `None` when the database is missing or
-/// incompatible — which is the signal for the caller to fall back to scanning.
-///
-/// A row that will not convert is dropped rather than failing the whole query:
-/// one odd row should cost one session, not the entire preferred discovery path.
-fn list_from_state_db(db: &Path) -> Option<Vec<ThreadRow>> {
+/// Every visible (`archived = false`) or archived (`archived = true`) thread,
+/// newest first, or `None` when the database is missing or incompatible.
+fn list_from_state_db(db: &Path, archived: bool) -> Option<Vec<ThreadRow>> {
     let connection = open_state_db(db)?;
+    let cmp = if archived { "!=" } else { "=" };
     let mut statement = connection
         .prepare(&format!(
-            "{THREAD_COLUMNS} WHERE archived = 0 AND source NOT LIKE '{{%' ORDER BY updated_at DESC"
-        ))
-        .ok()?;
-    let rows = statement.query_map([], read_thread_row).ok()?;
-    Some(rows.filter_map(Result::ok).collect())
-}
-
-fn list_archived_from_state_db(db: &Path) -> Option<Vec<ThreadRow>> {
-    let connection = open_state_db(db)?;
-    let mut statement = connection
-        .prepare(&format!(
-            "{THREAD_COLUMNS} WHERE archived != 0 AND source NOT LIKE '{{%' ORDER BY updated_at DESC"
+            "{THREAD_COLUMNS} WHERE archived {cmp} 0 AND source NOT LIKE '{{%' ORDER BY updated_at DESC"
         ))
         .ok()?;
     let rows = statement.query_map([], read_thread_row).ok()?;
@@ -1051,7 +1038,7 @@ async fn rollout_len(row: &ThreadRow) -> Option<u64> {
 /// Lightweight count of visible non-archived Codex sessions, skipping tail
 /// status scans, content-length decompression, and custom-title overlays.
 pub async fn count_codex_sessions(paths: &Paths) -> usize {
-    let rows = CodexHome::of(paths).on_state_db(list_from_state_db).await.flatten();
+    let rows = CodexHome::of(paths).on_state_db(|db| list_from_state_db(db, false)).await.flatten();
     let claims = Claims::all(paths).await;
     let owned = owned_sessions::read(paths).await;
     let me = paths.instance();
@@ -1082,12 +1069,16 @@ pub async fn count_codex_sessions(paths: &Paths) -> usize {
     }
 }
 
-/// Every visible Codex session, preferring the state database.
-pub async fn list_codex_sessions(paths: &Paths) -> Vec<SessionSummary> {
+/// Every visible (`archived = false`) or archived (`archived = true`) Codex
+/// session still present on disk, preferring the state database.
+async fn list_codex_sessions_by_archive(paths: &Paths, archived: bool) -> Vec<SessionSummary> {
     // Names the index that [`file_meta`] writes into; see
     // [`droppen_sessions::index::current`] for why it is not an argument.
     droppen_sessions::index::install(paths);
-    let rows = CodexHome::of(paths).on_state_db(list_from_state_db).await.flatten();
+    let rows = CodexHome::of(paths)
+        .on_state_db(move |db| list_from_state_db(db, archived))
+        .await
+        .flatten();
     let mut summaries = match rows {
         Some(rows) => {
             let mut out = Vec::with_capacity(rows.len());
@@ -1102,34 +1093,28 @@ pub async fn list_codex_sessions(paths: &Paths) -> Vec<SessionSummary> {
             }
             out
         }
-        None => list_by_scanning(paths).await,
+        None => {
+            let dir = if archived {
+                paths.codex_dir().join("archived_sessions")
+            } else {
+                paths.codex_sessions()
+            };
+            list_by_scanning_dir(paths, &dir).await
+        }
     };
 
     summaries.finish(paths, Claims::all(paths).await).await;
     summaries
 }
 
+/// Every visible Codex session, preferring the state database.
+pub async fn list_codex_sessions(paths: &Paths) -> Vec<SessionSummary> {
+    list_codex_sessions_by_archive(paths, false).await
+}
+
 /// Every archived Codex session still present on disk, preferring the state database.
 pub async fn list_archived_codex_sessions(paths: &Paths) -> Vec<SessionSummary> {
-    droppen_sessions::index::install(paths);
-    let rows = CodexHome::of(paths).on_state_db(list_archived_from_state_db).await.flatten();
-    let mut summaries = match rows {
-        Some(rows) => {
-            let mut out = Vec::with_capacity(rows.len());
-            for row in rows {
-                let Some(size) = rollout_len(&row).await else {
-                    continue;
-                };
-                let (summary, updated_ms) = row_to_summary(&row, size);
-                out.push(with_codex_status(summary, updated_ms).await);
-            }
-            out
-        }
-        None => list_archived_by_scanning(paths).await,
-    };
-
-    summaries.finish(paths, Claims::all(paths).await).await;
-    summaries
+    list_codex_sessions_by_archive(paths, true).await
 }
 
 /// Every thread id with a rollout file, or `None` when there is no corpus.
@@ -1225,15 +1210,6 @@ async fn apply_ownership(paths: &Paths, summaries: &mut Vec<SessionSummary>, cla
             Verdict::Hidden => false,
         }
     });
-}
-
-/// The fallback path: every rollout file under `~/.codex/sessions`.
-async fn list_by_scanning(paths: &Paths) -> Vec<SessionSummary> {
-    list_by_scanning_dir(paths, &paths.codex_sessions()).await
-}
-
-async fn list_archived_by_scanning(paths: &Paths) -> Vec<SessionSummary> {
-    list_by_scanning_dir(paths, &paths.codex_dir().join("archived_sessions")).await
 }
 
 async fn list_by_scanning_dir(paths: &Paths, dir: &Path) -> Vec<SessionSummary> {

@@ -190,6 +190,34 @@ pub fn keep_pinned_alive(paths: &Paths) -> bool {
     cached_policy(paths).keep_pinned_alive
 }
 
+/// Shared process-level post-turn idle-grace override (`DROPPEN_RESIDENT_IDLE_MS`)
+/// with a test-only setter that notifies subscribers on change.
+#[derive(Debug)]
+pub struct IdlePolicyOverride(Mutex<Option<Option<Duration>>>);
+
+impl IdlePolicyOverride {
+    /// Initialize from `DROPPEN_RESIDENT_IDLE_MS` in the current process environment.
+    pub fn from_env() -> Self {
+        Self(Mutex::new(parse_env_idle_ms(droppen_base::env::var(ENV_VAR).as_deref())))
+    }
+
+    /// Current explicit override (`None` = use live `scope::PREFS`).
+    pub fn get(&self) -> Option<Option<Duration>> {
+        *self.0.lock().expect("idle_exit_override poisoned")
+    }
+
+    /// Replace the override and notify idle-exit subscribers.
+    pub fn set(&self, value: Option<Option<Duration>>) {
+        *self.0.lock().expect("idle_exit_override poisoned") = value;
+        notify_changed();
+    }
+
+    /// Effective post-turn idle grace for `(source, id)` under `paths`.
+    pub fn effective_grace(&self, paths: &Paths, source: Source, id: &str) -> Option<Duration> {
+        effective_grace(paths, self.get(), source, id)
+    }
+}
+
 /// Effective post-turn idle grace for session `(source, id)` right now.
 ///
 /// Precedence:
@@ -364,6 +392,50 @@ impl IdleChildGuard {
             Err(_) => {
                 self.idle_retire_backoff = Some(tokio::time::Instant::now() + retire_backoff(session_id));
                 None
+            }
+        }
+    }
+
+    /// Evaluate `descendants` and handle logging/ceiling notices uniformly.
+    ///
+    /// Returns `true` when the driver may proceed with graceful retirement
+    /// (`Clear` or `CeilingReached`), or `false` when it should keep running
+    /// and reset its idle timer (`ResetGrace` or `Blocked`).
+    pub fn check_children(
+        &mut self,
+        descendants: Result<Vec<crate::children::ChildProcess>, ()>,
+        max_hold: Option<Duration>,
+        kind: &str,
+        session_id: &str,
+        on_ceiling: impl FnOnce(String),
+    ) -> bool {
+        match self.evaluate_children(descendants, max_hold) {
+            ChildGuardOutcome::Clear => true,
+            ChildGuardOutcome::ResetGrace => false,
+            ChildGuardOutcome::Blocked { newly_logged_summary } => {
+                if let Some(summary) = newly_logged_summary {
+                    tracing::info!(
+                        session = %session_id,
+                        children = %summary,
+                        "keeping idle {kind} alive because non-MCP child processes are running"
+                    );
+                }
+                false
+            }
+            ChildGuardOutcome::CeilingReached {
+                blocked_for,
+                summary,
+                notice,
+                ..
+            } => {
+                tracing::warn!(
+                    session = %session_id,
+                    ?blocked_for,
+                    children = %summary,
+                    "idle startup child-block ceiling reached; retiring idle {kind}"
+                );
+                on_ceiling(notice);
+                true
             }
         }
     }

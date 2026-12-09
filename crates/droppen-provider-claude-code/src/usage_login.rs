@@ -11,16 +11,13 @@
 //! quota probe later reuses. Refreshing that login is the CLI's own business —
 //! every `claude -p /usage` spawn renews the token it finds there.
 
-use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 
 use gotcha::axum::extract::FromRef;
 use gotcha::axum::http::StatusCode;
 use gotcha::{api, GotchaRouter, Json, Schematic, State, WithStatus};
 use serde::{Deserialize, Serialize};
-use tokio::task::AbortHandle;
 
 use droppen_http::error::ApiError;
 use droppen_http::extract::ApiPath;
@@ -28,10 +25,13 @@ use droppen_http::openapi_ext::Optional;
 use droppen_base::process_env::{apply_env, claude_env, clean_env_bare, resolve_on_path};
 use droppen_workbench::terminals::{CreateSpec, Registry};
 
+use droppen_accounts::login_terminal::{SpawnLoginError, LOGIN_LOCK_WAIT};
 use droppen_accounts::quota::readings::{probe_lock_path, UsageLogin};
 use droppen_accounts::quota::QuotaCache;
 use droppen_accounts::store::{Account, AccountKind, AccountPatch, AccountProvider, AccountsStore};
 use droppen_accounts::{account_not_found, parse_auth_status, AccountInputExt};
+
+pub use droppen_accounts::login_terminal::UsageLogins;
 
 /// `POST /api/accounts/{id}/usage-login` response.
 #[derive(Debug, Clone, Serialize, Deserialize, Schematic)]
@@ -118,128 +118,11 @@ fn busy_conflict(code: &'static str, error: &'static str) -> ApiError {
     ApiError::refusal(StatusCode::CONFLICT, UsageLoginBusy { error, code })
 }
 
-/// How long `start` waits for an in-flight probe to finish before reporting busy.
-const LOGIN_LOCK_WAIT: Duration = Duration::from_secs(10);
 /// How long `verify_usage_login` waits for an in-flight `/usage` or model probe
 /// to release the probe lock before reporting `probe_holding_lock`.
 const VERIFY_LOCK_WAIT: Duration = Duration::from_secs(10);
-/// Maximum lifetime of a dangling `claude auth login` terminal before the
-/// server reaps it and releases its [`droppen_accounts::quota::readings::ProbeLock`].
-const LOGIN_TERMINAL_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 /// Upper bound on `claude auth status --json` output.
 const MAX_STATUS_OUTPUT: usize = 256 * 1024;
-
-/// A live `claude auth login` terminal owned by this server for one account.
-struct ActiveLogin {
-    generation: u64,
-    terminal_id: String,
-    timeout: AbortHandle,
-}
-
-/// Tracks each account's active `claude auth login` terminal so reopening the
-/// dialog kills and replaces any abandoned login terminal instead of dead-ending
-/// on 409, and dangling login terminals are reaped after `login_timeout`.
-pub struct UsageLogins {
-    login_timeout: Duration,
-    next_gen: AtomicU64,
-    active: Mutex<HashMap<String, ActiveLogin>>,
-    /// Per-account start lock so two overlapping `start` calls serialize rather
-    /// than racing each other for the probe lock.
-    starting: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
-}
-
-impl Default for UsageLogins {
-    fn default() -> Self {
-        Self {
-            login_timeout: LOGIN_TERMINAL_TIMEOUT,
-            next_gen: AtomicU64::new(0),
-            active: Mutex::new(HashMap::new()),
-            starting: Mutex::new(HashMap::new()),
-        }
-    }
-}
-
-impl UsageLogins {
-    /// Empty tracker for one server instance with [`LOGIN_TERMINAL_TIMEOUT`].
-    pub fn new() -> Arc<Self> {
-        Arc::new(Self::default())
-    }
-
-    /// Empty tracker with an explicit dangling-login timeout (for tests).
-    pub fn with_timeout(login_timeout: Duration) -> Arc<Self> {
-        Arc::new(Self {
-            login_timeout,
-            next_gen: AtomicU64::new(0),
-            active: Mutex::new(HashMap::new()),
-            starting: Mutex::new(HashMap::new()),
-        })
-    }
-
-    fn next_generation(&self) -> u64 {
-        self.next_gen.fetch_add(1, Ordering::Relaxed) + 1
-    }
-
-    fn start_mutex(&self, account_id: &str) -> Arc<tokio::sync::Mutex<()>> {
-        self.starting
-            .lock()
-            .expect("usage logins starting map poisoned")
-            .entry(account_id.to_string())
-            .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
-            .clone()
-    }
-
-    /// Take and disarm any tracked login terminal for `account_id`.
-    fn take_active(&self, account_id: &str) -> Option<String> {
-        let prev = self.active.lock().expect("usage logins map poisoned").remove(account_id)?;
-        prev.timeout.abort();
-        Some(prev.terminal_id)
-    }
-
-    /// Record a freshly spawned login terminal unless it already exited.
-    fn record(&self, account_id: String, generation: u64, terminal_id: String, timeout: AbortHandle, exited: &AtomicBool) {
-        let mut active = self.active.lock().expect("usage logins map poisoned");
-        if exited.load(Ordering::SeqCst) {
-            timeout.abort();
-            return;
-        }
-        if let Some(prev) = active.insert(
-            account_id,
-            ActiveLogin {
-                generation,
-                terminal_id,
-                timeout,
-            },
-        ) {
-            prev.timeout.abort();
-        }
-    }
-
-    /// Remove the tracked entry when its terminal exits, cancelling its timeout.
-    fn clear_if_generation(&self, account_id: &str, generation: u64) {
-        let mut active = self.active.lock().expect("usage logins map poisoned");
-        if active.get(account_id).is_some_and(|entry| entry.generation == generation) {
-            if let Some(removed) = active.remove(account_id) {
-                removed.timeout.abort();
-            }
-        }
-    }
-
-    /// Whether this server currently tracks a live `claude auth login` terminal
-    /// for `account_id`.
-    pub fn has_active(&self, account_id: &str) -> bool {
-        self.active.lock().expect("usage logins map poisoned").contains_key(account_id)
-    }
-}
-
-impl Drop for UsageLogins {
-    fn drop(&mut self) {
-        if let Ok(mut active) = self.active.lock() {
-            for (_, entry) in active.drain() {
-                entry.timeout.abort();
-            }
-        }
-    }
-}
 
 /// Put `claude auth login` on screen against this account's probe directory.
 ///
@@ -249,7 +132,7 @@ impl Drop for UsageLogins {
 /// account's [`droppen_accounts::quota::readings::ProbeLock`] until the login
 /// terminal exits so no background `/usage` or model probe can race
 /// `claude auth login` against the same `CLAUDE_CONFIG_DIR`, and reaps an
-/// abandoned login terminal after [`LOGIN_TERMINAL_TIMEOUT`].
+/// abandoned login terminal after [`droppen_accounts::login_terminal::LOGIN_TERMINAL_TIMEOUT`].
 pub async fn start(
     accounts: &AccountsStore,
     terminals: &Arc<Registry>,
@@ -262,7 +145,7 @@ pub async fn start(
     if resolve_on_path("claude", &clean_env_bare()).is_none() {
         return Err(UsageLoginError::NoCli);
     }
-    start_with_options(accounts, terminals, logins, account, "claude", LOGIN_LOCK_WAIT, logins.login_timeout).await
+    start_with_options(accounts, terminals, logins, account, "claude", LOGIN_LOCK_WAIT, logins.login_timeout()).await
 }
 
 /// Inner implementation of [`start`] with configurable binary and timeouts for tests.
@@ -279,8 +162,6 @@ async fn start_with_options(
         return Err(UsageLoginError::NotSupported(refusal));
     }
 
-    let _serial = logins.start_mutex(&account.id).lock_owned().await;
-
     let probe = |dir: Result<std::path::PathBuf, droppen_accounts::store::AccountError>| dir.map_err(|error| UsageLoginError::Probe(error.to_string()));
     let config_dir = probe(accounts.usage_config_dir(&account.id))?;
     // An empty working directory, so the CLI adopts no project of the user's.
@@ -291,25 +172,6 @@ async fn start_with_options(
             .map_err(|error| UsageLoginError::Probe(error.to_string()))?;
     }
 
-    // Reopening the dialog after closing it (or starting fresh while an earlier
-    // login terminal is still waiting for a code) replaces our own previous
-    // login terminal instead of dead-ending on 409. `kill_terminal` fires
-    // `on_exit` synchronously, releasing the previous `ProbeLock` immediately.
-    if let Some(previous_terminal_id) = logins.take_active(&account.id) {
-        let _ = terminals.kill_terminal(&previous_terminal_id);
-    }
-
-    let lock = crate::probe_proc::acquire_probe_lock_within(&probe_lock_path(&config_dir), lock_wait)
-        .await
-        .map_err(|error| UsageLoginError::Probe(error.to_string()))?
-        .ok_or(UsageLoginError::Busy)?;
-
-    let generation = logins.next_generation();
-    let exited = Arc::new(AtomicBool::new(false));
-    let exited_on_exit = exited.clone();
-    let logins_on_exit = logins.clone();
-    let account_id_on_exit = account.id.clone();
-
     let mut spec = CreateSpec::new(program, vec!["auth".to_string(), "login".to_string()]);
     spec.env = Some(claude_env([
         ("CLAUDE_CONFIG_DIR".to_string(), config_dir.to_string_lossy().into_owned()),
@@ -317,41 +179,26 @@ async fn start_with_options(
     ]));
     spec.cwd = Some(cwd.to_string_lossy().into_owned());
     spec.title = Some(format!("claude auth login — {}", account.label));
-    // Hold the probe lock until `claude auth login` finishes (or the terminal
-    // is killed / times out / fails to spawn), preventing concurrent refreshes.
-    spec.on_exit = Some(Box::new(move |_code| {
-        exited_on_exit.store(true, Ordering::SeqCst);
-        logins_on_exit.clear_if_generation(&account_id_on_exit, generation);
-        drop(lock);
-    }));
 
-    let info = terminals.create_terminal_with(spec).await.map_err(|error| {
-        tracing::error!(%error, "the usage-login wizard could not open a terminal");
-        UsageLoginError::Terminal
-    })?;
-
-    // Guard against a browser tab closed or network dropped while `claude auth
-    // login` waits forever for an OAuth code: reap the dangling terminal once
-    // `login_timeout` elapses so `ProbeLock` is never held indefinitely.
-    let weak_terminals = Arc::downgrade(terminals);
-    let timeout_tid = info.id.clone();
-    let timeout_account = account.id.clone();
-    let timeout = tokio::spawn(async move {
-        tokio::time::sleep(login_timeout).await;
-        if let Some(registry) = weak_terminals.upgrade() {
-            if registry.kill_terminal(&timeout_tid) {
-                tracing::info!(
-                    account = %timeout_account,
-                    terminal = %timeout_tid,
-                    "reaped dangling usage-login terminal after timeout"
-                );
+    let terminal_id = logins
+        .spawn_locked(
+            terminals,
+            &account.id,
+            &probe_lock_path(&config_dir),
+            lock_wait,
+            login_timeout,
+            spec,
+        )
+        .await
+        .map_err(|err| match err {
+            SpawnLoginError::Busy => UsageLoginError::Busy,
+            SpawnLoginError::LockIo(error) => UsageLoginError::Probe(error.to_string()),
+            SpawnLoginError::Terminal(error) => {
+                tracing::error!(%error, "the usage-login wizard could not open a terminal");
+                UsageLoginError::Terminal
             }
-        }
-    })
-    .abort_handle();
-
-    logins.record(account.id.clone(), generation, info.id.clone(), timeout, &exited);
-    Ok(UsageLoginStarted { terminal_id: info.id })
+        })?;
+    Ok(UsageLoginStarted { terminal_id })
 }
 
 /// What the usage-login route uses of the server's state.
@@ -590,32 +437,15 @@ mod tests {
         assert!(codex.contains("codex"), "the refusal says which CLI it is about: {codex}");
     }
 
-    /// `UsageLogins` tracks active terminals by generation, aborts superseded
-    /// timeout tasks on replacement/exit, and `start_with_options` reports an
-    /// actionable `Busy` error when an external probe holds `ProbeLock`.
+    /// `start_with_options` reports an actionable `Busy` error when an external
+    /// probe holds `ProbeLock`.
     #[tokio::test]
-    async fn usage_logins_tracks_replaces_and_reports_actionable_busy_on_probe_lock() {
+    async fn start_with_options_reports_actionable_busy_on_probe_lock() {
         use droppen_accounts::quota::readings::ProbeLock;
         use droppen_instance::instance::InstanceDirs;
         use droppen_instance::paths::Paths;
 
         let logins = UsageLogins::with_timeout(Duration::from_secs(60));
-        let exited = AtomicBool::new(false);
-        let g1 = logins.next_generation();
-        let h1 = tokio::spawn(std::future::pending::<()>());
-        logins.record("acc-1".into(), g1, "term-1".into(), h1.abort_handle(), &exited);
-        assert!(logins.has_active("acc-1"));
-
-        // Stale generation clear does not disturb a newer active entry.
-        let g2 = logins.next_generation();
-        let h2 = tokio::spawn(std::future::pending::<()>());
-        logins.record("acc-1".into(), g2, "term-2".into(), h2.abort_handle(), &exited);
-        assert!(h1.await.expect_err("cancelled").is_cancelled(), "replacing an active login aborts the prior timeout");
-        logins.clear_if_generation("acc-1", g1);
-        assert!(logins.has_active("acc-1"));
-        assert_eq!(logins.take_active("acc-1").as_deref(), Some("term-2"));
-        assert!(!logins.has_active("acc-1"));
-        assert!(h2.await.expect_err("cancelled").is_cancelled(), "taking an active login aborts its timeout");
 
         // External probe holding ProbeLock yields an actionable Busy error.
         let home = tempfile::tempdir().expect("tempdir");

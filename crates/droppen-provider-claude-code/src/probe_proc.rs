@@ -12,14 +12,12 @@
 //! finish, and escalates to `SIGKILL` only as a last resort.
 
 use std::io;
-use std::path::Path;
 use std::process::{ExitStatus, Stdio};
 use std::time::Duration;
 
 use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::process::{Child, Command};
 use tokio::task::{AbortHandle, JoinHandle};
-use tokio::time::Instant;
 
 use droppen_accounts::quota::readings::ProbeLock;
 
@@ -27,8 +25,6 @@ use droppen_accounts::quota::readings::ProbeLock;
 pub(crate) const EOF_GRACE: Duration = Duration::from_secs(2);
 /// How long a child gets to finish shutting down after `SIGTERM` before `SIGKILL`.
 pub(crate) const TERM_GRACE: Duration = Duration::from_secs(3);
-/// Poll interval while waiting briefly for an interactive probe lock.
-const LOCK_POLL_EVERY: Duration = Duration::from_millis(50);
 /// Upper bound to wait for stdout/stderr drain tasks after the child has
 /// already exited (guards against a grandchild inheriting a pipe fd).
 const PIPE_COLLECT_GRACE: Duration = Duration::from_secs(1);
@@ -290,23 +286,12 @@ pub(crate) async fn run_output_graceful(command: &mut Command, timeout: Duration
 
 /// Try to take a login's [`ProbeLock`], retrying briefly while an in-flight
 /// probe finishes instead of immediately failing a user-initiated action.
-pub(crate) async fn acquire_probe_lock_within(path: &Path, wait: Duration) -> io::Result<Option<ProbeLock>> {
-    let deadline = Instant::now() + wait;
-    loop {
-        if let Some(lock) = ProbeLock::try_acquire(path)? {
-            return Ok(Some(lock));
-        }
-        let now = Instant::now();
-        if now >= deadline {
-            return Ok(None);
-        }
-        tokio::time::sleep(LOCK_POLL_EVERY.min(deadline - now)).await;
-    }
-}
+pub(crate) use droppen_accounts::login_terminal::acquire_probe_lock_within;
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tokio::time::Instant;
 
     /// A child that exits on stdin EOF finishes cleanly during the EOF grace
     /// window without ever receiving SIGTERM or SIGKILL.

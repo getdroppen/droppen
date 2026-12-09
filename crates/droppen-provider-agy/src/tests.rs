@@ -16,7 +16,7 @@ use droppen_provider::{AccountChoice, InjectionRegistry, Provider, ProviderRegis
 use droppen_sessions::{InjectionRunState, Source};
 
 use crate::login::AgyLogin;
-use crate::sessions::AgyTranscripts;
+use crate::sessions::store as agy_store;
 use crate::Agy;
 
 /// Write a fake `agy` executable into `bin_dir` that handles both:
@@ -298,7 +298,7 @@ async fn agy_starts_with_gemini_dir_without_overriding_home_and_rotates_on_rate_
     assert!(!rests_a.is_empty(), "Account A should be resting after hitting its limit");
 
     // Verify transcript recorded a SessionSwitch and both processes kept real $HOME.
-    let transcript_path = AgyTranscripts::of(&paths).locate(&session_id).await.expect("transcript exists");
+    let transcript_path = agy_store(&paths).locate_flat(&session_id).await.expect("transcript exists");
     let raw = std::fs::read_to_string(&transcript_path).expect("read transcript");
     let switch_row = raw
         .lines()

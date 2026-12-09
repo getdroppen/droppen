@@ -1115,6 +1115,7 @@ dependencies = [
  "droppen-http",
  "droppen-instance",
  "droppen-sessions",
+ "droppen-workbench",
  "futures-util",
  "gotcha",
  "libc",

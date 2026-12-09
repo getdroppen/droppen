@@ -70,7 +70,7 @@ const DEFAULT_AGY_KEY: &str = "default-agy-account-id";
 /// Not the absence of a row: no row is "nobody chose", and a start that nobody
 /// pointed anywhere may take a stand-in when the local login is signed out
 /// ([`super::rotation::start_choice`]). A chosen local login is never replaced.
-/// Never a uuid, so it cannot be mistaken for an account; [`load_file`] drops it
+/// Never a uuid, so it cannot be mistaken for an account; [`load_snapshot`] drops it
 /// from `default_account_id` like any value naming no account.
 const LOCAL_DEFAULT: &str = "local";
 
@@ -500,36 +500,13 @@ impl StoredAccount {
     }
 }
 
-/// The shape the three tables are assembled back into, which is the shape
-/// `accounts.json` had.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct AccountsFile {
-    version: u8,
+/// The current accounts and per-provider defaults, read out of the store's tables.
+#[derive(Debug, Clone, Default)]
+struct AccountsSnapshot {
     default_account_id: Option<String>,
     accounts: Vec<StoredAccount>,
-    /// Session id -> account id, for either CLI.
-    session_accounts: BTreeMap<String, String>,
-    /// The other CLI's default. Never in the old file — it is younger than that
-    /// shape — but this shape is what the three tables are assembled into.
-    #[serde(default)]
     default_codex_account_id: Option<String>,
-    /// Antigravity's default account.
-    #[serde(default)]
     default_agy_account_id: Option<String>,
-}
-
-impl Default for AccountsFile {
-    fn default() -> Self {
-        Self {
-            version: 1,
-            default_account_id: None,
-            accounts: Vec::new(),
-            session_accounts: BTreeMap::new(),
-            default_codex_account_id: None,
-            default_agy_account_id: None,
-        }
-    }
 }
 
 /// The store, owning its database handle.
@@ -766,16 +743,12 @@ impl AccountsStore {
         Ok(self.account_dir(id)?.join("cwd"))
     }
 
-    /// The whole store, assembled from its three tables.
-    ///
-    /// Assembling it is three indexed reads of a few kilobytes; the store it
-    /// replaces did a `stat`, a `read` and a parse of the same data and then
-    /// filtered it in Rust.
-    fn snapshot(&self) -> AccountsFile {
+    /// The accounts and per-provider defaults, read from `accounts` and `kv`.
+    fn snapshot(&self) -> AccountsSnapshot {
         let now = now_iso();
-        self.db.read(|conn| load_file(conn, &now)).unwrap_or_else(|error| {
+        self.db.read(|conn| load_snapshot(conn, &now)).unwrap_or_else(|error| {
             tracing::error!(database = %self.db.path().display(), %error, "cannot read the accounts out of the state database");
-            AccountsFile::default()
+            AccountsSnapshot::default()
         })
     }
 
@@ -899,6 +872,30 @@ impl AccountsStore {
         self.create_with(label, provider, credential, None).await
     }
 
+    /// Normalize, verify spawnability, and hash an incoming credential.
+    fn prepare_credential(
+        &self,
+        id: &str,
+        provider: AccountProvider,
+        credential: Credential,
+    ) -> Result<(String, Vec<EnvVar>, String), AccountError> {
+        let kind = credential.kind();
+        let (secret, env) = match credential {
+            Credential::Oauth(secret) => (normalize_secret(&secret)?, Vec::new()),
+            Credential::Env(env) => (String::new(), env),
+            Credential::NativeLogin => (String::new(), Vec::new()),
+        };
+        // Proved to be spawnable before it is stored: a codex block with no key
+        // variable in it is a row nothing could ever start.
+        self.logins.of(provider).spawn_launch(&self.paths, id, kind, &secret, &env)?;
+        let hash = match kind {
+            AccountKind::OauthToken => sha256_hex(&secret),
+            AccountKind::Env => block_sha256(&env),
+            AccountKind::NativeLogin => sha256_hex(&format!("native_login:{id}")),
+        };
+        Ok((secret, env, hash))
+    }
+
     /// [`AccountsStore::create`], putting the account in or out of the rotation
     /// pool when `rotation` says; `None` leaves it at [`default_rotation`].
     pub async fn create_with(
@@ -911,23 +908,14 @@ impl AccountsStore {
         let kind = credential.kind();
         validate_pairing(provider, kind)?;
         let label = normalize_label(label)?;
-        let (secret, env) = match credential {
-            Credential::Oauth(secret) => (normalize_secret(&secret)?, Vec::new()),
-            Credential::Env(env) => (String::new(), env),
-            Credential::NativeLogin => (String::new(), Vec::new()),
-        };
         let id = new_uuid();
-        // Proved to be spawnable before it is stored: a codex block with no key
-        // variable in it is a row nothing could ever start.
-        self.logins.of(provider).spawn_launch(&self.paths, &id, kind, &secret, &env)?;
-        let hash = match kind {
-            AccountKind::OauthToken => sha256_hex(&secret),
-            AccountKind::Env => block_sha256(&env),
-            AccountKind::NativeLogin => sha256_hex(&format!("native_login:{id}")),
-        };
+        let (secret, env, hash) = self.prepare_credential(&id, provider, credential)?;
         if kind == AccountKind::NativeLogin && provider == AccountProvider::Agy {
             if let Ok(gemini_dir) = agy_gemini_dir_in(&self.paths, &id) {
-                if let Err(error) = ensure_private_dir(&gemini_dir) {
+                if let Some(parent) = gemini_dir.parent() {
+                    let _ = droppen_base::fsutil::ensure_private_dir(parent);
+                }
+                if let Err(error) = droppen_base::fsutil::ensure_private_dir(&gemini_dir) {
                     return Err(AccountError::Io(format!("cannot prepare account login directory: {error}")));
                 }
             }
@@ -1008,21 +996,9 @@ impl AccountsStore {
                             AccountKind::NativeLogin => "this is a native-login account: sign in through its login wizard instead of pasting a credential".to_string(),
                         })));
                     }
-                    let (secret, env) = match credential {
-                        Credential::Oauth(secret) => match normalize_secret(&secret) {
-                            Ok(secret) => (secret, Vec::new()),
-                            Err(error) => return Ok(Err(error)),
-                        },
-                        Credential::Env(env) => (String::new(), env),
-                        Credential::NativeLogin => (String::new(), Vec::new()),
-                    };
-                    if let Err(error) = self.logins.of(account.provider).spawn_launch(&self.paths, id, account.kind, &secret, &env) {
-                        return Ok(Err(error));
-                    }
-                    let hash = match account.kind {
-                        AccountKind::OauthToken => sha256_hex(&secret),
-                        AccountKind::Env => block_sha256(&env),
-                        AccountKind::NativeLogin => sha256_hex(&format!("native_login:{id}")),
+                    let (secret, env, hash) = match self.prepare_credential(id, account.provider, credential) {
+                        Ok(prepared) => prepared,
+                        Err(error) => return Ok(Err(error)),
                     };
                     if let Some(clash) = accounts
                         .iter()
@@ -1383,12 +1359,12 @@ impl AccountsStore {
     }
 }
 
-/// The whole store, as its three tables have it.
-fn load_file(conn: &Connection, now: &str) -> rusqlite::Result<AccountsFile> {
+/// The current accounts and per-provider defaults, read from `accounts` and `kv`.
+fn load_snapshot(conn: &Connection, now: &str) -> rusqlite::Result<AccountsSnapshot> {
     let accounts = load_accounts(conn, now)?;
     let ids: HashSet<&str> = accounts.iter().map(|account| account.id.as_str()).collect();
-    // A default naming nothing is not a default, and a binding to nothing is
-    // dropped: a row that disagrees with the accounts table is not a truth.
+    // A default naming nothing is not a default: a row that disagrees with the
+    // accounts table is not a truth.
     let default_of = |key: &str| -> rusqlite::Result<Option<String>> {
         Ok(conn
             .query_row("SELECT value FROM kv WHERE scope = ?1 AND key = ?2", (SETTINGS_SCOPE, key), |row| {
@@ -1400,17 +1376,9 @@ fn load_file(conn: &Connection, now: &str) -> rusqlite::Result<AccountsFile> {
     let default_account_id = default_of(DEFAULT_KEY)?;
     let default_codex_account_id = default_of(DEFAULT_CODEX_KEY)?;
     let default_agy_account_id = default_of(DEFAULT_AGY_KEY)?;
-    let mut statement = conn.prepare_cached("SELECT session_id, account_id FROM session_accounts")?;
-    let rows = statement.query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))?;
-    let session_accounts = rows
-        .filter_map(Result::ok)
-        .filter(|(_, account_id)| ids.contains(account_id.as_str()))
-        .collect();
-    Ok(AccountsFile {
-        version: 1,
+    Ok(AccountsSnapshot {
         default_account_id,
         accounts,
-        session_accounts,
         default_codex_account_id,
         default_agy_account_id,
     })
@@ -1495,23 +1463,6 @@ impl Credential {
             Credential::Env(env) => env.iter().map(|var| var.value.as_str()).collect(),
             Credential::NativeLogin => Vec::new(),
         }
-    }
-}
-
-fn ensure_private_dir(path: &std::path::Path) -> std::io::Result<()> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::create_dir_all(path)?;
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700))?;
-        if let Some(parent) = path.parent() {
-            let _ = std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700));
-        }
-        Ok(())
-    }
-    #[cfg(not(unix))]
-    {
-        std::fs::create_dir_all(path)
     }
 }
 

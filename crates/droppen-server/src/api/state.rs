@@ -195,6 +195,7 @@ impl FromRef<AppState> for droppen_provider_agy::auth_login::AgyLoginState {
             quota: state.drive.quota.clone(),
             terminals: state.terminals.clone(),
             paths: state.paths.clone(),
+            logins: state.usage_logins.clone(),
             recheck_holds: Arc::new(move || providers.recheck_holds()),
         }
     }

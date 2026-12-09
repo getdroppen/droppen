@@ -27,9 +27,11 @@ use droppen_acp::option_cache::{Offered, OptionCache};
 use droppen_acp::protocol::{ConfigOption, SessionModes};
 use droppen_acp::runtime::Transcript;
 use droppen_acp::store::{archive_file, unarchive_file};
-use droppen_acp::transcript::{has_conversation, read_latest_header, Record, Translator};
+use droppen_acp::transcript::{read_latest_header, Record};
 use droppen_base::process_env::{clean_env_bare, Env};
+use droppen_provider::children::ProcessTableCache;
 use droppen_provider::common::{new_uuid, session_workdir, QueueOutcome, ResidentState};
+use droppen_provider::idle_exit::IdlePolicyOverride;
 use droppen_provider::models::{StartedOn, TURBO_PERMISSION};
 use droppen_provider::{
     require_provider, AccountChoice, ArchiveCleanup, Capabilities, DriverStatesBuilder, InjectError,
@@ -42,7 +44,6 @@ use tokio::sync::mpsc;
 
 use crate::driver::{Driver, Handle, Message, State};
 use crate::models::AgyModels;
-use crate::sessions::AgyTranscripts;
 
 const START_TIMEOUT: Duration = Duration::from_secs(120);
 
@@ -98,6 +99,8 @@ pub struct AgyRuns {
     pub host: Arc<RunHost>,
     handles: Mutex<HashMap<String, Handle>>,
     options_cache: OptionCache,
+    idle_exit_override: IdlePolicyOverride,
+    pub(crate) process_cache: ProcessTableCache,
 }
 
 impl AgyRuns {
@@ -107,7 +110,17 @@ impl AgyRuns {
             host,
             handles: Mutex::new(HashMap::new()),
             options_cache: OptionCache::new(),
+            idle_exit_override: IdlePolicyOverride::from_env(),
+            process_cache: ProcessTableCache::default(),
         })
+    }
+
+    pub(crate) fn effective_idle_grace(&self, id: &str) -> Option<Duration> {
+        self.idle_exit_override.effective_grace(&self.host.paths, Source::Agy, id)
+    }
+
+    pub(crate) fn idle_env_override(&self) -> Option<Option<Duration>> {
+        self.idle_exit_override.get()
     }
 
     fn cache_key(account_id: Option<&str>) -> &str {
@@ -124,18 +137,16 @@ impl AgyRuns {
                     .tempdir()
                     .map_err(|e| InjectError::Internal(e.to_string()))?;
                 let spec = AgyLaunchSpec::resolve(&self.host, account_id, false).await?;
-                let mut started = launch_agy(&spec, scratch.path(), &self.host.paths.home).await?;
-                let opened = tokio::time::timeout(START_TIMEOUT, started.conn.open(None, scratch.path(), Vec::new()))
+                let started = launch_agy(&spec, scratch.path(), &self.host.paths.home).await?;
+                started
+                    .probe_options(
+                        scratch.path(),
+                        START_TIMEOUT,
+                        Duration::from_secs(5),
+                        "Antigravity",
+                        |s| self.host.redact(s),
+                    )
                     .await
-                    .map_err(|_| InjectError::message("timed out probing Antigravity options"))??;
-                let _ = started.conn.close_session(&opened.id).await;
-                started.shutdown(Duration::from_secs(5)).await;
-                Ok(Offered {
-                    options: opened.options,
-                    available_models: opened.available_models,
-                    modes: opened.modes,
-                    found_nothing: None,
-                })
             })
             .await
     }
@@ -183,17 +194,23 @@ impl AgyRuns {
         let (perms_tx, perms_rx) = mpsc::unbounded_channel();
         started.client.attach_permissions(perms_tx);
 
-        let opened = tokio::time::timeout(START_TIMEOUT, started.conn.open(None, &workdir, Vec::new()))
-            .await
-            .map_err(|_| InjectError::message("timed out starting Antigravity session"))??;
+        let opened = match tokio::time::timeout(START_TIMEOUT, started.conn.open(None, &workdir, Vec::new())).await {
+            Ok(Ok(opened)) => opened,
+            Ok(Err(error)) => return Err(started.fail("Antigravity", error.to_string(), |s| self.host.redact(s)).await),
+            Err(_) => {
+                return Err(started
+                    .fail("Antigravity", "timed out starting Antigravity session".into(), |s| self.host.redact(s))
+                    .await);
+            }
+        };
 
         let session_id = new_uuid();
-        let transcripts = AgyTranscripts::of(&self.host.paths);
+        let transcripts = crate::sessions::store(&self.host.paths);
         tokio::fs::create_dir_all(transcripts.dir())
             .await
             .map_err(|e| InjectError::Internal(format!("cannot create agy-sessions directory: {e}")))?;
         let transcript_path = transcripts
-            .file(&session_id)
+            .flat_file(&session_id)
             .ok_or_else(|| InjectError::Internal("generated invalid session id".into()))?;
 
         // Write initial session header record.
@@ -275,8 +292,8 @@ impl AgyRuns {
             return handle.send(msg, options.placement()).await;
         }
 
-        let transcript_path = AgyTranscripts::of(&self.host.paths)
-            .locate(id)
+        let transcript_path = crate::sessions::store(&self.host.paths)
+            .locate_flat(id)
             .await
             .ok_or_else(|| InjectError::message("Antigravity session not found"))?;
         let header = read_latest_header(&transcript_path)
@@ -313,9 +330,17 @@ impl AgyRuns {
         {
             Ok(Ok(opened)) => opened,
             _ => {
-                let opened = tokio::time::timeout(START_TIMEOUT, started.conn.open(None, &workdir, Vec::new()))
-                    .await
-                    .map_err(|_| InjectError::message("timed out reopening Antigravity session"))??;
+                let opened = match tokio::time::timeout(START_TIMEOUT, started.conn.open(None, &workdir, Vec::new())).await {
+                    Ok(Ok(opened)) => opened,
+                    Ok(Err(error)) => {
+                        return Err(started.fail("Antigravity", error.to_string(), |s| self.host.redact(s)).await);
+                    }
+                    Err(_) => {
+                        return Err(started
+                            .fail("Antigravity", "timed out reopening Antigravity session".into(), |s| self.host.redact(s))
+                            .await);
+                    }
+                };
                 let switch = Record::SessionSwitch {
                     agent_session_id: &opened.id,
                     account_id: account_id.as_deref(),
@@ -326,15 +351,7 @@ impl AgyRuns {
             }
         };
 
-        if !opened.replay.is_empty() && !has_conversation(&transcript_path).await {
-            let mut translator = Translator::default();
-            let mut records = Vec::new();
-            for update in &opened.replay {
-                records.extend(translator.replayed(update));
-            }
-            records.extend(translator.flush());
-            transcript.append(&records).await;
-        }
+        transcript.append_replay_if_empty(&opened.replay).await;
 
         let handle = self.spawn_driver(
             id.to_owned(),
@@ -616,12 +633,12 @@ impl Run for Agy {
                 }
                 handle.shutdown().await;
             }
-            let transcripts = AgyTranscripts::of(&self.runs.host.paths);
-            let Some(src) = transcripts.locate(id).await else {
+            let transcripts = crate::sessions::store(&self.runs.host.paths);
+            let Some(src) = transcripts.locate_flat(id).await else {
                 return Err("session not found".to_string());
             };
             let dst = transcripts
-                .archived_file(id)
+                .flat_archived_file(id)
                 .ok_or_else(|| "invalid session id".to_string())?;
             archive_file(&src, &dst)
                 .await
@@ -633,12 +650,12 @@ impl Run for Agy {
     fn unarchive<'a>(&'a self, gate: &'a SpawnGate, id: &'a str) -> BoxFuture<'a, Result<(), String>> {
         Box::pin(async move {
             let _permit = gate.permit().await;
-            let transcripts = AgyTranscripts::of(&self.runs.host.paths);
-            let Some(src) = transcripts.locate_archived(id).await else {
+            let transcripts = crate::sessions::store(&self.runs.host.paths);
+            let Some(src) = transcripts.locate_flat_archived(id).await else {
                 return Err("archived session not found".to_string());
             };
             let dst = transcripts
-                .file(id)
+                .flat_file(id)
                 .ok_or_else(|| "invalid session id".to_string())?;
             unarchive_file(&src, &dst)
                 .await

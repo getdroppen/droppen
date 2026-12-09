@@ -258,11 +258,12 @@ pub fn apply_current_mode_change(options: &mut [ConfigOption], modes: &mut Optio
 }
 
 /// Apply a `ConfigOptionUpdate` or `CurrentModeUpdate` session notification to `(options, modes)`.
+/// Returns `true` when `options` or `modes` changed.
 pub fn apply_config_session_update(
     options: &mut Vec<ConfigOption>,
     modes: &mut Option<SessionModes>,
     update: &crate::protocol::SessionUpdate,
-) {
+) -> bool {
     match update {
         crate::protocol::SessionUpdate::ConfigOptionUpdate(cfg) => {
             let parsed: Vec<ConfigOption> = cfg
@@ -273,11 +274,14 @@ pub fn apply_config_session_update(
             if !parsed.is_empty() {
                 *options = parsed;
                 sync_modes_from_options(options, modes);
+                return true;
             }
+            false
         }
         crate::protocol::SessionUpdate::CurrentModeUpdate(mode) => {
             apply_current_mode_change(options, modes, &mode.current_mode_id);
+            true
         }
-        _ => {}
+        _ => false,
     }
 }

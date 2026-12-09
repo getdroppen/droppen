@@ -323,7 +323,7 @@ async fn each_provider_archives_its_own_sessions() {
     assert!(droppen_provider_claude_code::sessions::claude::archive::archived_ids(&paths).contains("c1"));
     assert_eq!(
         providers.archive(Source::Acp, "a1").await,
-        Err(droppen_sessions::archive::ArchiveError("cannot archive the ACP session: it is gone".to_string()).to_string())
+        Err("cannot archive the ACP session: it is gone".to_string())
     );
 
     let other = tempfile::tempdir().expect("tempdir");

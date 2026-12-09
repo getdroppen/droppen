@@ -73,7 +73,7 @@ pub async fn purge_archived(paths: &Paths, cutoff_ms: i64, skip: &(dyn Fn(&str) 
         // `codex delete --force` only takes a UUID. A thread named otherwise
         // cannot be deleted through it; leaving the row means a warning each
         // pass rather than a silent no-op every time.
-        if !is_uuid(&thread.id) {
+        if !droppen_accounts::store::is_uuid(&thread.id) {
             tracing::warn!(session = %thread.id, "an archived codex thread has no UUID; leaving it for a retry");
             purged.failed += 1;
             continue;
@@ -112,16 +112,6 @@ pub async fn purge_archived(paths: &Paths, cutoff_ms: i64, skip: &(dyn Fn(&str) 
     purged
 }
 
-/// Whether `id` is a UUID: the only form `codex delete --force` accepts.
-fn is_uuid(id: &str) -> bool {
-    let bytes = id.as_bytes();
-    bytes.len() == 36
-        && bytes.iter().enumerate().all(|(index, byte)| match index {
-            8 | 13 | 18 | 23 => *byte == b'-',
-            _ => byte.is_ascii_hexdigit(),
-        })
-}
-
 /// Whether `id` is still an archived thread; `None` when the database cannot be
 /// read, in which case a failed delete is left to the next pass.
 fn still_archived(db: &Path, id: &str) -> Option<bool> {
@@ -134,14 +124,19 @@ fn still_archived(db: &Path, id: &str) -> Option<bool> {
     }
 }
 
-/// Run `codex delete --force <id>` in the user's home with the clean child
-/// environment the other CLI calls use.
-async fn delete(paths: &Paths, id: &str) -> Result<(), String> {
+/// Run `codex <args>` in `paths.home` with the clean child environment and a
+/// bounded timeout, returning the last `tail_lines` of stderr on failure.
+pub(crate) async fn run_codex_cli(
+    paths: &Paths,
+    args: &[&str],
+    timeout: Duration,
+    tail_lines: usize,
+) -> Result<(), String> {
     let mut command = tokio::process::Command::new("codex");
-    command.args(["delete", "--force", id]).current_dir(&paths.home).kill_on_drop(true);
+    command.args(args).current_dir(&paths.home).kill_on_drop(true);
     apply_env(&mut command, &clean_env_bare());
 
-    let output = tokio::time::timeout(DELETE_TIMEOUT, command.output()).await;
+    let output = tokio::time::timeout(timeout, command.output()).await;
     match output {
         Ok(Ok(output)) if output.status.success() => Ok(()),
         Ok(Ok(output)) => {
@@ -150,7 +145,8 @@ async fn delete(paths: &Paths, id: &str) -> Result<(), String> {
             Err(if trimmed.is_empty() {
                 format!("codex exited with {}", output.status)
             } else {
-                trimmed.lines().last().unwrap_or(trimmed).to_string()
+                let lines: Vec<&str> = trimmed.lines().collect();
+                lines[lines.len().saturating_sub(tail_lines.max(1))..].join(" ")
             })
         }
         Ok(Err(error)) => Err(error.to_string()),
@@ -158,9 +154,16 @@ async fn delete(paths: &Paths, id: &str) -> Result<(), String> {
     }
 }
 
+/// Run `codex delete --force <id>` in the user's home with the clean child
+/// environment the other CLI calls use.
+async fn delete(paths: &Paths, id: &str) -> Result<(), String> {
+    run_codex_cli(paths, &["delete", "--force", id], DELETE_TIMEOUT, 1).await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use droppen_accounts::store::is_uuid;
     use droppen_base::time::now_ms;
 
     const OLD: &str = "0199c1a1-2b3c-4d5e-8f60-000000000001";

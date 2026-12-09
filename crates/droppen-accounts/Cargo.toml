@@ -16,6 +16,7 @@ droppen-base = { path = "../droppen-base" }
 droppen-http = { path = "../droppen-http" }
 droppen-instance = { path = "../droppen-instance" }
 droppen-sessions = { path = "../droppen-sessions" }
+droppen-workbench = { path = "../droppen-workbench" }
 futures-util = "0.3"
 gotcha = { workspace = true }
 libc = "0.2"

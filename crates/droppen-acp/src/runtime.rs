@@ -334,6 +334,19 @@ impl Transcript {
             tracing::warn!(%error, "cannot write an ACP transcript");
         }
     }
+
+    /// Translate and append `replay` updates only when the transcript on disk
+    /// does not yet hold any conversation records (e.g., reopening a session
+    /// whose local JSONL file was empty or lost).
+    pub async fn append_replay_if_empty(&mut self, replay: &[crate::protocol::SessionUpdate]) {
+        if replay.is_empty() || crate::transcript::has_conversation(&self.path).await {
+            return;
+        }
+        let mut translator = crate::transcript::Translator::default();
+        let mut records: Vec<Value> = replay.iter().flat_map(|update| translator.replayed(update)).collect();
+        records.extend(translator.flush());
+        self.append(&records).await;
+    }
 }
 
 #[cfg(test)]

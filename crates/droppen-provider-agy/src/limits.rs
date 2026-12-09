@@ -6,6 +6,19 @@ use droppen_sessions::account::LimitClass;
 
 use crate::login::agy_model_family;
 
+/// Case-insensitive substrings indicating an Antigravity authentication refusal
+/// or signed-out state (shared with [`crate::quota::is_not_logged_in`]).
+pub(crate) const AUTH_MARKERS: [&str; 8] = [
+    "please sign in",
+    "not logged in",
+    "not signed in",
+    "unauthenticated",
+    "invalid_grant",
+    "token expired",
+    "authentication failed",
+    "login required",
+];
+
 /// Classify an error string returned by `agy acp` (from `session/prompt`,
 /// `session/new`, `session/load`, or stderr) into a [`Verdict`], or `None`
 /// when the error is not an account limit or authentication refusal.
@@ -31,16 +44,6 @@ pub fn classify_agy_error(text: &str, current_model: Option<&str>) -> Option<Ver
     }
 
     // 1. Auth failures rest indefinitely until re-authenticated.
-    const AUTH_MARKERS: [&str; 8] = [
-        "please sign in",
-        "not logged in",
-        "not signed in",
-        "unauthenticated",
-        "invalid_grant",
-        "token expired",
-        "authentication failed",
-        "login required",
-    ];
     if AUTH_MARKERS.iter().any(|needle| lower.contains(needle)) {
         return Some(Verdict {
             class: LimitClass::Auth,
