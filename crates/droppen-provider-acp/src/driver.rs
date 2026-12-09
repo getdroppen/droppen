@@ -16,8 +16,8 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::process::Child;
 use tokio::sync::{mpsc, oneshot};
 
-use super::client::{Client, IncomingPermission};
-use super::conn::{Conn, Event};
+use droppen_acp::client::{Client, IncomingPermission};
+use droppen_acp::conn::{Conn, Event};
 use crate::protocol::{category, option_for, ConfigOption, PermissionOptionKindWire, PromptCapabilities, SessionModes, SessionUpdate, ToolKind};
 use crate::agents::AcpAgent;
 use droppen_provider::permissions::{self, PermissionSpec};

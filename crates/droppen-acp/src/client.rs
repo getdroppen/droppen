@@ -57,9 +57,11 @@ const RESOURCE_NOT_FOUND: i32 = -32002;
 
 /// A refusal, as a JSON-RPC error carries it.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct Error {
-    pub(super) code: i32,
-    pub(super) message: String,
+pub struct Error {
+    /// JSON-RPC error code.
+    pub code: i32,
+    /// Human-readable error message.
+    pub message: String,
 }
 
 impl Error {
@@ -161,13 +163,15 @@ impl Terminal {
 
 /// A `session/request_permission` handed off to the session driver so a user
 /// can approve or reject it on any connected device.
-pub(super) struct IncomingPermission {
-    pub(super) params: RequestPermissionParams,
-    pub(super) reply: oneshot::Sender<RequestPermissionOutcome>,
+pub struct IncomingPermission {
+    /// The permission request payload from the agent.
+    pub params: RequestPermissionParams,
+    /// Channel to send the user's decision back to the agent.
+    pub reply: oneshot::Sender<RequestPermissionOutcome>,
 }
 
 /// What one agent process may ask of this server.
-pub(super) struct Client {
+pub struct Client {
     /// Where a terminal runs when the agent names no directory.
     workdir: PathBuf,
     /// The environment the agent itself was started with, which its commands
@@ -182,7 +186,8 @@ pub(super) struct Client {
 }
 
 impl Client {
-    pub(super) fn new(workdir: PathBuf, env: Env) -> Arc<Self> {
+    /// Create a new ACP client rooted at `workdir` with inherited `env`.
+    pub fn new(workdir: PathBuf, env: Env) -> Arc<Self> {
         Arc::new(Self {
             workdir,
             env,
@@ -193,13 +198,13 @@ impl Client {
     }
 
     /// Route incoming `session/request_permission` calls to `tx`.
-    pub(super) fn attach_permissions(&self, tx: mpsc::UnboundedSender<IncomingPermission>) {
+    pub fn attach_permissions(&self, tx: mpsc::UnboundedSender<IncomingPermission>) {
         *self.permissions.lock().unwrap() = Some(tx);
     }
 
     /// Whether any client-managed terminal spawned by the agent is still
     /// running (has not yet recorded an exit status).
-    pub(super) fn has_running_terminals(&self) -> bool {
+    pub fn has_running_terminals(&self) -> bool {
         self.terminals
             .lock()
             .unwrap()
@@ -211,14 +216,14 @@ impl Client {
     /// nothing is left to read them or to stop them later. Each is signalled
     /// here; the signals after the first, for a child it missed, go on a task
     /// of their own.
-    pub(super) fn kill_all(&self) {
+    pub fn kill_all(&self) {
         for terminal in self.terminals.lock().unwrap().drain().map(|(_, terminal)| terminal) {
             tokio::spawn(terminal.kill());
         }
     }
 
     /// Answer one request the agent made.
-    pub(super) async fn handle(&self, method: &str, request: Value) -> Result<Value, Error> {
+    pub async fn handle(&self, method: &str, request: Value) -> Result<Value, Error> {
         match method {
             "fs/read_text_file" => self.read_text_file(params(request)?).await,
             "fs/write_text_file" => self.write_text_file(params(request)?).await,
