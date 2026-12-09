@@ -84,6 +84,23 @@ async function maybeShot(page: Page, name: string): Promise<void> {
   await page.screenshot({ path: `${SHOT_DIR}/${name}.png` });
 }
 
+/** Yield two animation frames so scroll/layout effects settle without arbitrary sleeps. */
+async function waitFrames(page: Page, count = 2): Promise<void> {
+  await page.evaluate(
+    (n) =>
+      new Promise<void>((resolve) => {
+        let left = n;
+        const step = () => {
+          left -= 1;
+          if (left <= 0) resolve();
+          else requestAnimationFrame(step);
+        };
+        requestAnimationFrame(step);
+      }),
+    count,
+  );
+}
+
 test.describe("cached-copy open & live sync scroll discipline", () => {
   test("cached copy (1287) -> delayed live delta (1350) stays pinned, defers seen until live, and anchors manual loadEarlier", async ({
     page,
@@ -130,12 +147,15 @@ test.describe("cached-copy open & live sync scroll discipline", () => {
         el.scrollTop = Math.max(0, el.scrollTop - 12);
       }
     });
-    await page.waitForTimeout(100);
+    await waitFrames(page);
 
-    // Wait for live delta (1287 -> 1350) to arrive after the 2.5s delay.
+    // Wait for live delta (1287 -> 1350) to arrive after the 2.5s delay and settle.
     await expect(page.getByText("正在显示这台设备上保存的副本")).toBeHidden({ timeout: 8_000 });
     await expect(page.locator('[data-ti="1349"]')).toBeAttached({ timeout: 5_000 });
-    await page.waitForTimeout(500);
+    await expect
+      .poll(async () => (await readMetrics(page)).seenCalls.filter((c) => c.phase === "live").length, { timeout: 5_000 })
+      .toBeGreaterThanOrEqual(1);
+    await waitFrames(page);
 
     const liveStats = await readScrollStats(page);
     const liveMetrics = await readMetrics(page);
@@ -158,7 +178,7 @@ test.describe("cached-copy open & live sync scroll discipline", () => {
       // Scroll into the top half first (away from <120), settle, then trigger <120.
       el.scrollTop = Math.min(300, Math.max(160, Math.floor(el.scrollHeight * 0.25)));
     });
-    await page.waitForTimeout(200);
+    await waitFrames(page, 3);
 
     // Now scroll to top (<120px) to trigger loadEarlier and immediately capture the visible anchor.
     await page.evaluate(() => {
@@ -180,7 +200,7 @@ test.describe("cached-copy open & live sync scroll discipline", () => {
 
     // Wait for earlier history page (100 more items) to prepend into the window.
     await expect(page.locator('[data-window-boundary="top"]')).toContainText(/263\/1350|200\/1350/, { timeout: 6_000 });
-    await page.waitForTimeout(150);
+    await waitFrames(page, 3);
 
     const anchorAfter = await page.evaluate((idx) => {
       const el = document.querySelector<HTMLElement>(".transcript-scroll")!;
@@ -208,7 +228,7 @@ test.describe("cached-copy open & live sync scroll discipline", () => {
     await page.getByText("Rewrite syntax error formatter").first().click();
     await expect(page.locator(".transcript-scroll")).toBeVisible();
     await expect(page.locator('[data-window-boundary="top"]')).toContainText("100/1287");
-    await page.waitForTimeout(300);
+    await waitFrames(page, 3);
 
     // Even if the user scrolled far up during the cached wait (e.g. to index ~1190,
     // which will NOT exist inside the live snapshot [1250..1350)), snapshot replacement
@@ -217,11 +237,14 @@ test.describe("cached-copy open & live sync scroll discipline", () => {
       const el = document.querySelector<HTMLElement>(".transcript-scroll")!;
       el.scrollTop = 10;
     });
-    await page.waitForTimeout(200);
+    await waitFrames(page, 3);
 
     await expect(page.getByText("正在显示这台设备上保存的副本")).toBeHidden({ timeout: 8_000 });
     await expect(page.locator('[data-ti="1349"]')).toBeAttached({ timeout: 5_000 });
-    await page.waitForTimeout(300);
+    await expect
+      .poll(async () => (await readScrollStats(page)).bottomGap, { timeout: 5_000 })
+      .toBeLessThan(80);
+    await waitFrames(page);
 
     const stats = await readScrollStats(page);
     await maybeShot(page, `${testInfo.project.name}-snapshot-live`);
@@ -243,49 +266,55 @@ test.describe("cached-copy open & live sync scroll discipline", () => {
     await page.getByText("Refactor the parser module").first().click();
     await expect(page.locator('[data-ti="1349"]')).toBeAttached({ timeout: 6_000 });
     await expect(page.getByText("正在显示这台设备上保存的副本")).toBeHidden({ timeout: 6_000 });
-    await page.waitForTimeout(250);
+    await waitFrames(page, 3);
 
     // Scroll far up into history (unpinned) and let the 150ms anchor timer settle.
     await page.evaluate(() => {
       const el = document.querySelector<HTMLElement>(".transcript-scroll")!;
       el.scrollTop = Math.max(200, Math.floor(el.scrollHeight * 0.25));
     });
-    await page.waitForTimeout(300);
-    const scrolledUp = await readScrollStats(page);
-    expect(scrolledUp.bottomGap).toBeGreaterThan(200);
+    await expect
+      .poll(async () => (await readScrollStats(page)).bottomGap, { timeout: 4_000 })
+      .toBeGreaterThan(200);
+    await page.waitForTimeout(200);
 
     // Leave the session (saves SavedScroll with stickToBottom=false, endIndex=1350).
     if (isMobile) {
       await page.locator('a[title="返回"], a[title="back"]').first().click();
+      await expect(page.getByText("Refactor the parser module").first()).toBeVisible({ timeout: 5_000 });
     } else {
       await page.getByText("Release checklist triage").first().click();
+      await waitFrames(page, 3);
     }
-    await page.waitForTimeout(200);
 
     // Part A: Re-enter with NO new messages -> SavedScroll MUST restore the unpinned reading spot.
     await page.getByText("Refactor the parser module").first().click();
     await expect(page.locator(".transcript-scroll")).toBeVisible();
-    await page.waitForTimeout(250);
-    const restoredSame = await readScrollStats(page);
-    expect(restoredSame.bottomGap, "unchanged session should restore SavedScroll position").toBeGreaterThan(200);
+    await expect
+      .poll(async () => (await readScrollStats(page)).bottomGap, { timeout: 5_000 })
+      .toBeGreaterThan(200);
 
     // Leave again.
     if (isMobile) {
       await page.locator('a[title="返回"], a[title="back"]').first().click();
+      await expect(page.getByText("Refactor the parser module").first()).toBeVisible({ timeout: 5_000 });
     } else {
       await page.getByText("Release checklist triage").first().click();
+      await waitFrames(page, 3);
     }
-    await page.waitForTimeout(200);
 
     // Push 12 new messages while away (totalItems 1350 -> 1362).
     const newTotal = await page.evaluate(() => window.__pushLiveMessages!(12));
     expect(newTotal).toBe(1362);
-    await page.waitForTimeout(150);
+    await waitFrames(page);
 
     // Part B: Re-enter AFTER new messages arrived -> old SavedScroll must NOT pin user to stale spot.
     await page.getByText("Refactor the parser module").first().click();
     await expect(page.locator('[data-ti="1361"]')).toBeAttached({ timeout: 5_000 });
-    await page.waitForTimeout(250);
+    await expect
+      .poll(async () => (await readScrollStats(page)).bottomGap, { timeout: 5_000 })
+      .toBeLessThan(80);
+    await waitFrames(page);
     const reopenedFresh = await readScrollStats(page);
     await maybeShot(page, `${testInfo.project.name}-reopen-after-new-messages`);
 

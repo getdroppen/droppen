@@ -285,3 +285,139 @@ pub fn apply_config_session_update(
         _ => false,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::option_cache::Offered;
+    use crate::protocol::{ConfigOptionUpdate, CurrentModeUpdate, SessionUpdate};
+    use serde_json::json;
+
+    fn cfg(v: serde_json::Value) -> ConfigOption {
+        serde_json::from_value(v).expect("config option")
+    }
+
+    fn legacy_modes(current: &str, ids: &[(&str, &str)]) -> SessionModes {
+        crate::protocol::session_modes(&json!({
+            "modes": {
+                "currentModeId": current,
+                "availableModes": ids.iter().map(|(id, name)| json!({ "id": id, "name": name })).collect::<Vec<_>>()
+            }
+        }))
+        .expect("session modes")
+    }
+
+    #[test]
+    fn build_models_uses_per_model_ladders_and_counts_hidden() {
+        let options = vec![
+            cfg(json!({
+                "id": "model",
+                "category": "model",
+                "type": "select",
+                "currentValue": "gemini-2.5-pro",
+                "options": [
+                    { "value": "gemini-2.5-pro", "name": "Gemini 2.5 Pro" },
+                    { "value": "claude-sonnet", "name": "claude-sonnet" },
+                    { "value": "bad model", "name": "Bad" }
+                ]
+            })),
+            cfg(json!({
+                "id": "effort",
+                "category": "thought_level",
+                "type": "select",
+                "currentValue": "medium",
+                "options": [
+                    { "value": "low", "name": "Low" },
+                    { "value": "medium", "name": "Medium" },
+                    { "value": "high", "name": "High" }
+                ]
+            })),
+        ];
+        let available = vec![
+            "gemini-2.5-pro-high".into(),
+            "gemini-2.5-pro-low".into(),
+            "claude-sonnet".into(),
+        ];
+        let (models, hidden) = build_models(&options, &available, |s| s.to_string(), |id| !id.contains(' '));
+        assert_eq!(hidden, 1);
+        assert_eq!(models.len(), 2);
+        assert_eq!(models[0].id, "gemini-2.5-pro");
+        assert_eq!(models[0].label.0.as_deref(), Some("Gemini 2.5 Pro"));
+        // Sorted in thought_level base order (`low` before `high`), and `medium` is not on its ladder so default is None.
+        assert_eq!(models[0].efforts.0.as_deref(), Some(&["low".to_string(), "high".to_string()][..]));
+        assert_eq!(models[0].default_effort.0, None);
+        // Bare model listed without variants gets an empty own ladder.
+        assert_eq!(models[1].id, "claude-sonnet");
+        assert_eq!(models[1].label.0, None);
+        assert_eq!(models[1].efforts.0.as_deref(), Some(&[][..]));
+    }
+
+    #[test]
+    fn build_permissions_supports_mode_option_legacy_fallback_and_turbo() {
+        let legacy = legacy_modes("plan", &[("auto", "Auto"), ("plan", "Plan"), ("auto", "Dup")]);
+        let (perms, default) = build_permissions(&[], Some(&legacy), true, |s| s.to_string(), |_| true);
+        assert_eq!(default.as_deref(), Some("plan"));
+        let ids: Vec<&str> = perms.iter().map(|p| p.id.as_str()).collect();
+        assert_eq!(ids, vec!["auto", "plan", TURBO_PERMISSION]);
+        assert_eq!(perms.last().unwrap().dangerous.0, Some(true));
+
+        let (no_turbo, _) = build_permissions(&[], Some(&legacy), false, |s| s.to_string(), |_| true);
+        assert_eq!(no_turbo.len(), 2);
+
+        let (empty, default_empty) = build_permissions(&[], None, true, |s| s.to_string(), |_| true);
+        assert!(empty.is_empty());
+        assert!(default_empty.is_none());
+    }
+
+    #[test]
+    fn config_and_mode_session_updates_stay_in_sync() {
+        let mut options = vec![cfg(json!({
+            "id": "mode",
+            "category": "mode",
+            "type": "select",
+            "currentValue": "auto",
+            "options": [
+                { "value": "auto", "name": "Auto" },
+                { "value": "plan", "name": "Plan" }
+            ]
+        }))];
+        let mut modes = Some(legacy_modes("auto", &[("auto", "Auto"), ("plan", "Plan")]));
+        assert_eq!(current_mode(&options, modes.as_ref()).as_deref(), Some("auto"));
+
+        let changed = apply_config_session_update(
+            &mut options,
+            &mut modes,
+            &SessionUpdate::CurrentModeUpdate(CurrentModeUpdate {
+                current_mode_id: "plan".into(),
+            }),
+        );
+        assert!(changed);
+        assert_eq!(current_mode(&options, modes.as_ref()).as_deref(), Some("plan"));
+        assert_eq!(modes.as_ref().unwrap().current_mode_id, "plan");
+
+        let changed_cfg = apply_config_session_update(
+            &mut options,
+            &mut modes,
+            &SessionUpdate::ConfigOptionUpdate(ConfigOptionUpdate {
+                config_options: vec![json!({
+                    "id": "mode",
+                    "category": "mode",
+                    "type": "select",
+                    "currentValue": "auto",
+                    "options": [{ "value": "auto", "name": "Auto" }]
+                })],
+            }),
+        );
+        assert!(changed_cfg);
+        assert_eq!(modes.as_ref().unwrap().current_mode_id, "auto");
+
+        let offered = Offered {
+            options,
+            available_models: vec![],
+            modes,
+            found_nothing: None,
+        };
+        let list = build_model_list(&offered, false, |s| s.to_string(), |_| true);
+        assert_eq!(list.default_permission.0.as_deref(), Some("auto"));
+    }
+}

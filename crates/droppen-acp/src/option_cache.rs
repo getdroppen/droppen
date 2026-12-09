@@ -128,3 +128,118 @@ impl OptionCache {
         Ok(offered)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    fn sample_option(id: &str) -> ConfigOption {
+        serde_json::from_value(json!({
+            "id": id,
+            "name": "Model",
+            "category": "model",
+            "type": "select",
+            "currentValue": "m1",
+            "options": [{ "value": "m1", "name": "Model 1" }]
+        }))
+        .expect("config option")
+    }
+
+    #[test]
+    fn remember_ignores_empty_and_forget_clears() {
+        let cache = OptionCache::new();
+        cache.remember("k", &[], &[], None);
+        assert!(cache.get("k").is_none());
+
+        let opt = sample_option("model");
+        cache.remember("k", std::slice::from_ref(&opt), &["m1".into()], None);
+        let got = cache.get("k").expect("cached");
+        assert_eq!(got.options.len(), 1);
+        assert_eq!(got.available_models, vec!["m1"]);
+        assert!(got.found_nothing.is_none());
+
+        cache.forget("k");
+        assert!(cache.get("k").is_none());
+    }
+
+    #[tokio::test]
+    async fn empty_probe_expires_after_ttl_and_errors_are_not_cached() {
+        let cache = OptionCache::with_empty_ttl(Duration::from_millis(30));
+        let calls = AtomicUsize::new(0);
+
+        let err: Result<Offered, &str> = cache
+            .get_or_probe("err", || async {
+                calls.fetch_add(1, Ordering::SeqCst);
+                Err("boom")
+            })
+            .await;
+        assert!(matches!(err, Err("boom")));
+        assert!(cache.get("err").is_none());
+
+        let first: Offered = cache
+            .get_or_probe("empty", || async {
+                calls.fetch_add(1, Ordering::SeqCst);
+                Ok::<_, ()>(Offered::default())
+            })
+            .await
+            .unwrap();
+        assert!(first.is_empty());
+        assert!(first.found_nothing.is_some());
+
+        // Within TTL, second call hits cache without probing.
+        let _ = cache
+            .get_or_probe("empty", || async {
+                calls.fetch_add(1, Ordering::SeqCst);
+                Ok::<_, ()>(Offered::default())
+            })
+            .await
+            .unwrap();
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+
+        tokio::time::sleep(Duration::from_millis(60)).await;
+        assert!(cache.get("empty").is_none());
+        let _ = cache
+            .get_or_probe("empty", || async {
+                calls.fetch_add(1, Ordering::SeqCst);
+                Ok::<_, ()>(Offered::default())
+            })
+            .await
+            .unwrap();
+        assert_eq!(calls.load(Ordering::SeqCst), 3);
+    }
+
+    #[tokio::test]
+    async fn single_flight_deduplicates_concurrent_probes() {
+        let cache = Arc::new(OptionCache::new());
+        let probes = Arc::new(AtomicUsize::new(0));
+        let opt = sample_option("model");
+
+        let mut tasks = Vec::new();
+        for _ in 0..5 {
+            let c = cache.clone();
+            let p = probes.clone();
+            let o = opt.clone();
+            tasks.push(tokio::spawn(async move {
+                c.get_or_probe("shared", || async move {
+                    p.fetch_add(1, Ordering::SeqCst);
+                    tokio::time::sleep(Duration::from_millis(25)).await;
+                    Ok::<_, ()>(Offered {
+                        options: vec![o],
+                        available_models: vec!["m1".into()],
+                        modes: None,
+                        found_nothing: None,
+                    })
+                })
+                .await
+                .unwrap()
+            }));
+        }
+        for t in tasks {
+            let offered = t.await.unwrap();
+            assert_eq!(offered.options.len(), 1);
+        }
+        assert_eq!(probes.load(Ordering::SeqCst), 1);
+    }
+}
