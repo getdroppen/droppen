@@ -205,7 +205,6 @@ export function useAccountDeviceNames(account: CloudAccount | null | undefined, 
       { allowed: (id) => mayNameDevice(chain, id) },
     );
     // `machinesKey` captures every `(key, name)` change without re-running on identical snapshots.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [account?.account, chain, machinesKey]);
 
   return useMemo(

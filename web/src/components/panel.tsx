@@ -2,6 +2,7 @@ import { CaretDoubleLeftIcon, CaretDoubleRightIcon } from "@phosphor-icons/react
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { cn } from "@/lib/cn";
+import { safeLocalStorage } from "@/lib/storage";
 import { RegMark } from "@/components/reg-mark";
 
 const PanelCollapseContext = createContext<{ toggle: () => void } | null>(null);
@@ -12,8 +13,12 @@ const WIDTH_DEFAULT = 304; // matches the old fixed w-76
 
 function loadWidth(key: string | undefined): number {
   if (!key) return WIDTH_DEFAULT;
-  const raw = Number(localStorage.getItem(`rh.panel.width.${key}`));
-  return Number.isFinite(raw) && raw >= WIDTH_MIN && raw <= WIDTH_MAX ? raw : WIDTH_DEFAULT;
+  try {
+    const raw = Number(safeLocalStorage()?.getItem(`rh.panel.width.${key}`));
+    return Number.isFinite(raw) && raw >= WIDTH_MIN && raw <= WIDTH_MAX ? raw : WIDTH_DEFAULT;
+  } catch {
+    return WIDTH_DEFAULT;
+  }
 }
 
 export function Panel({
@@ -26,9 +31,14 @@ export function Panel({
   collapseKey?: string;
 }) {
   const { t } = useTranslation();
-  const [collapsed, setCollapsed] = useState(
-    () => !!collapseKey && localStorage.getItem(`rh.panel.${collapseKey}`) === "1",
-  );
+  const [collapsed, setCollapsed] = useState(() => {
+    if (!collapseKey) return false;
+    try {
+      return safeLocalStorage()?.getItem(`rh.panel.${collapseKey}`) === "1";
+    } catch {
+      return false;
+    }
+  });
   const [width, setWidth] = useState(() => loadWidth(collapseKey));
   const resizeRafRef = useRef<number | null>(null);
   useEffect(
@@ -41,7 +51,7 @@ export function Panel({
     setCollapsed((prev) => {
       const next = !prev;
       try {
-        localStorage.setItem(`rh.panel.${collapseKey}`, next ? "1" : "0");
+        safeLocalStorage()?.setItem(`rh.panel.${collapseKey}`, next ? "1" : "0");
       } catch {
         // storage unavailable
       }
@@ -79,7 +89,7 @@ export function Panel({
       }
       setWidth(latest);
       try {
-        if (collapseKey) localStorage.setItem(`rh.panel.width.${collapseKey}`, String(latest));
+        if (collapseKey) safeLocalStorage()?.setItem(`rh.panel.width.${collapseKey}`, String(latest));
       } catch {
         // storage unavailable: width still applies for this page
       }

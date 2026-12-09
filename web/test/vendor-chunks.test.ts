@@ -4,7 +4,7 @@
 // is left to the lazy chunks.
 // Small fixture apps built against the web app's own node_modules.
 import assert from "node:assert/strict";
-import { mkdtempSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdtempSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
@@ -17,7 +17,7 @@ async function bundle(
   files: Record<string, string>,
   opts: { onDemand?: string[]; manualChunks?: Rollup.GetManualChunk } = {},
 ): Promise<Rollup.OutputChunk[]> {
-  const root = mkdtempSync(join(tmpdir(), "droppen-vendor-"));
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "droppen-vendor-")));
   symlinkSync(join(webRoot, "node_modules"), join(root, "node_modules"));
   for (const [name, text] of Object.entries(files)) writeFileSync(join(root, name), text);
   const result = await build({

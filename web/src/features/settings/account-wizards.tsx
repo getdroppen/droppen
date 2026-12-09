@@ -13,7 +13,6 @@ import {
   accountsKey,
   accountProvider,
   quotaKey,
-  useAccounts,
   type Account,
 } from "@/features/accounts/use-accounts";
 import { XtermPane } from "@/features/terminals/lazy-xterm-pane";
@@ -571,7 +570,7 @@ export function UsageLoginDialog({
     start.reset();
     verify.reset();
     if (nextId !== null) start.mutate(nextId);
-  }, [account]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [account]);
 
   // Also kill an unverified login terminal if the parent unmounts while open.
   useEffect(() => {

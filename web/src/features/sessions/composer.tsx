@@ -4,9 +4,10 @@
  */
 import { useMutation } from "@tanstack/react-query";
 import { useAcpAgentLook } from "@/features/sessions/acp-agent-icons";
-import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { ApiError, errorText, EXTERNAL_SESSION } from "@/api/errors";
+import { safeLocalStorage } from "@/lib/storage";
 import { useMachineStateIn, useShowingCopy } from "@/features/machines/copy-mode";
 import { ChecklistChip, ComposerChoiceChips, ComposerQuota, ContextRing, useComposerChoice } from "@/features/sessions/composer-controls";
 import {
@@ -123,7 +124,7 @@ function usePersistedQueue(
       // Every older shape is read, every entry gets a message id, and one that
       // was in flight when the page went away comes back `unknown`.
       // An outbox an older tab wrote under the old key since is merged in.
-      return readOutbox(JSON.parse(readMachineItem(localStorage, session.machine, name) ?? "[]"));
+      return readOutbox(JSON.parse(readMachineItem(safeLocalStorage(), session.machine, name) ?? "[]"));
     } catch {
       return [];
     }
@@ -132,14 +133,16 @@ function usePersistedQueue(
   const ref = useRef(state.value);
   if (state.key !== key) {
     const value = read();
-    ref.current = value;
     setState({ key, value });
   }
+  useLayoutEffect(() => {
+    ref.current = state.value;
+  }, [state.value]);
   const update = (q: OutgoingMessage[]) => {
     ref.current = q;
     setState({ key, value: q });
     try {
-      localStorage.setItem(key, JSON.stringify(q));
+      safeLocalStorage()?.setItem(key, JSON.stringify(q));
     } catch {
       // storage unavailable: the queue still works for this page
     }
@@ -197,7 +200,7 @@ function ComposerDraftBox({
       flushSessionDraft(prev);
       prevDraftKeyRef.current = draftKey;
       try {
-        const next = readSessionDraftSnapshot(localStorage, draftKey);
+        const next = readSessionDraftSnapshot(safeLocalStorage(), draftKey);
         textRef.current = next.text;
         setTextState(next.text);
       } catch {
@@ -219,30 +222,27 @@ function ComposerDraftBox({
     };
   }, [draftKey, draftSenderRef, textRef]);
 
-  draftApiRef.current = {
-    commitText: (value: string) => {
-      textRef.current = value;
-      setTextState(value);
-      try {
-        writeSessionDraft(localStorage, draftKey, value, readyAttachmentsRef.current, {
+  useLayoutEffect(() => {
+    draftApiRef.current = {
+      commitText: (value: string) => {
+        textRef.current = value;
+        setTextState(value);
+        writeSessionDraft(safeLocalStorage(), draftKey, value, readyAttachmentsRef.current, {
           sender: draftSenderRef.current,
         });
-      } catch {
-        // Accessing localStorage itself can be blocked; the in-memory draft still works.
-      }
-    },
-  };
+      },
+    };
+    return () => {
+      draftApiRef.current = null;
+    };
+  }, [draftApiRef, draftKey, draftSenderRef, readyAttachmentsRef, textRef]);
 
   const handleTextChange = (value: string) => {
     textRef.current = value;
     setTextState(value);
-    try {
-      scheduleSessionDraftWrite(localStorage, draftKey, value, readyAttachmentsRef.current, {
-        sender: draftSenderRef.current,
-      });
-    } catch {
-      // Accessing localStorage itself can be blocked; the in-memory draft still works.
-    }
+    scheduleSessionDraftWrite(safeLocalStorage(), draftKey, value, readyAttachmentsRef.current, {
+      sender: draftSenderRef.current,
+    });
   };
 
   const handleTextLive = (value: string) => {
@@ -298,12 +298,9 @@ export const Composer = memo(function Composer({
   const session = useSessionRef(source, id);
   const draftKey = sessionDraftKey(session);
   const [initialDraft] = useState(() => {
-    try {
-      claimSessionDraft(localStorage, session);
-      return readSessionDraftSnapshot(localStorage, draftKey);
-    } catch {
-      return { text: "" };
-    }
+    const storage = safeLocalStorage();
+    claimSessionDraft(storage, session);
+    return readSessionDraftSnapshot(storage, draftKey);
   });
   const textRef = useRef(initialDraft.text);
   const draftSenderRef = useRef<object>({});

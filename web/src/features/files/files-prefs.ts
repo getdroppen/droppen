@@ -92,7 +92,8 @@ export function isRestorableDir(value: string): boolean {
   return value.startsWith("/") || value === "~" || value.startsWith("~/");
 }
 
-export function readLastFilesDir(storage: PrefStorage, machine: MachineKey): string | null {
+export function readLastFilesDir(storage: PrefStorage | null, machine: MachineKey): string | null {
+  if (!storage) return null;
   try {
     const raw = storage.getItem(machineStorageKey(machine, LAST_DIR_NAME));
     return raw !== null && isRestorableDir(raw) ? raw : null;
@@ -101,8 +102,8 @@ export function readLastFilesDir(storage: PrefStorage, machine: MachineKey): str
   }
 }
 
-export function writeLastFilesDir(storage: PrefStorage, machine: MachineKey, path: string): void {
-  if (!isRestorableDir(path)) return;
+export function writeLastFilesDir(storage: PrefStorage | null, machine: MachineKey, path: string): void {
+  if (!storage || !isRestorableDir(path)) return;
   try {
     storage.setItem(machineStorageKey(machine, LAST_DIR_NAME), path);
   } catch {
@@ -110,7 +111,8 @@ export function writeLastFilesDir(storage: PrefStorage, machine: MachineKey, pat
   }
 }
 
-export function clearLastFilesDir(storage: PrefStorage, machine: MachineKey): void {
+export function clearLastFilesDir(storage: PrefStorage | null, machine: MachineKey): void {
+  if (!storage) return;
   try {
     storage.removeItem(machineStorageKey(machine, LAST_DIR_NAME));
   } catch {

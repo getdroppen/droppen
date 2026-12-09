@@ -48,7 +48,6 @@ import {
   type Bytes,
   copy,
   decodeManifest,
-  decodePage,
   decodeSignedHead,
   equal,
   type Frame,

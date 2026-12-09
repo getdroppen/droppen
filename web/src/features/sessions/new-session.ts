@@ -177,7 +177,8 @@ function readAttachments(value: unknown): StoredAttachment[] {
 }
 
 /** A device's draft, or the empty one; anything unreadable in it is dropped, not trusted. */
-export function readNewSessionDraft(storage: KeyValueStorage, machine: MachineKey): NewSessionDraft {
+export function readNewSessionDraft(storage: KeyValueStorage | null, machine: MachineKey): NewSessionDraft {
+  if (!storage) return EMPTY_NEW_SESSION_DRAFT;
   let raw: string | null;
   try {
     raw = readMachineItem(storage, machine, DRAFT);
@@ -210,7 +211,8 @@ export function isEmptyNewSessionDraft(draft: NewSessionDraft): boolean {
 }
 
 /** Keep `draft` as the device's; an empty one removes the key rather than storing defaults. */
-export function writeNewSessionDraft(storage: KeyValueStorage, machine: MachineKey, draft: NewSessionDraft): void {
+export function writeNewSessionDraft(storage: KeyValueStorage | null, machine: MachineKey, draft: NewSessionDraft): void {
+  if (!storage) return;
   try {
     if (isEmptyNewSessionDraft(draft)) removeMachineItem(storage, machine, DRAFT);
     else writeMachineItem(storage, machine, DRAFT, JSON.stringify(draft));
@@ -223,7 +225,8 @@ export function writeNewSessionDraft(storage: KeyValueStorage, machine: MachineK
  * After a start went through: the message and the attempt are spent; the
  * choices around them (agent, directory, account) stay for the next one.
  */
-export function clearNewSessionDraft(storage: KeyValueStorage, machine: MachineKey): void {
+export function clearNewSessionDraft(storage: KeyValueStorage | null, machine: MachineKey): void {
+  if (!storage) return;
   const draft = readNewSessionDraft(storage, machine);
   writeNewSessionDraft(storage, machine, { ...draft, text: "", attachments: [], attempt: null });
 }
@@ -286,7 +289,8 @@ export function prefillFromSearch(search: { cwd?: string; draft?: string; agent?
 /** The device the last session was started on from this browser (droppen.app, several devices). */
 const LAST_DEVICE = "rh.hub.new-session-device";
 
-export function lastDevice(storage: KeyValueStorage): MachineKey | null {
+export function lastDevice(storage: KeyValueStorage | null): MachineKey | null {
+  if (!storage) return null;
   try {
     return storage.getItem(LAST_DEVICE);
   } catch {
@@ -294,7 +298,8 @@ export function lastDevice(storage: KeyValueStorage): MachineKey | null {
   }
 }
 
-export function rememberDevice(storage: KeyValueStorage, machine: MachineKey): void {
+export function rememberDevice(storage: KeyValueStorage | null, machine: MachineKey): void {
+  if (!storage) return;
   try {
     storage.setItem(LAST_DEVICE, machine);
   } catch {

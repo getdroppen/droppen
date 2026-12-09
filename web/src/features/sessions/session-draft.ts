@@ -158,30 +158,15 @@ export function sessionDraftKey(session: SessionRef): string {
   return machineStorageKey(session.machine, draftName(session));
 }
 
-/**
- * When a stored draft was written, from its revision ({@link nextRevision}:
- * `<Date.now() base36>-<seq base36>`). The time is parsed rather than the
- * strings compared, since base36 strings of different lengths do not sort.
- * A draft with no revision — plain text, from before the versioned format —
- * is older than any with one, and one whose revision does not parse is older
- * than any whose does.
- */
-function draftWrittenAt(raw: string): number {
-  const { revision } = decodeSessionDraft(raw);
-  if (revision === null) return -Infinity;
-  const time = /^([0-9a-z]+)-[0-9a-z]+$/.exec(revision);
-  return time ? parseInt(time[1]!, 36) : 0;
-}
-
 /** Flush any pending debounced write and return {@link sessionDraftKey}. */
-export function claimSessionDraft(_storage: DraftStorage, session: SessionRef): string {
+export function claimSessionDraft(_storage: DraftStorage | null, session: SessionRef): string {
   const key = sessionDraftKey(session);
   flushSessionDraft(key);
   return key;
 }
 
 export function readSessionDraftSnapshot(
-  storage: DraftStorage,
+  storage: DraftStorage | null,
   key: string,
 ): SessionDraftSnapshot {
   const pending = pendingWrites.get(key);
@@ -190,6 +175,7 @@ export function readSessionDraftSnapshot(
       ? { text: pending.value, attachments: pending.attachments }
       : { text: pending.value };
   }
+  if (!storage) return { text: "" };
   try {
     const decoded = decodeSessionDraft(storage.getItem(key));
     return decoded.attachments ? { text: decoded.text, attachments: decoded.attachments } : { text: decoded.text };
@@ -199,7 +185,7 @@ export function readSessionDraftSnapshot(
 }
 
 export function writeSessionDraft(
-  storage: DraftStorage,
+  storage: DraftStorage | null,
   key: string,
   value: string,
   attachments?: readonly StoredAttachment[],
@@ -207,7 +193,7 @@ export function writeSessionDraft(
 ): void {
   cancelPendingWrite(key);
   const ready = attachments && attachments.length > 0 ? [...attachments] : undefined;
-  commitSessionDraft(storage, key, value, ready);
+  if (storage) commitSessionDraft(storage, key, value, ready);
   notifySessionDraft(key, ready ? { text: value, attachments: ready } : { text: value }, options?.sender);
 }
 
@@ -220,13 +206,17 @@ export function writeSessionDraft(
  * {@link flushSessionDraft} / {@link writeSessionDraft}.
  */
 export function scheduleSessionDraftWrite(
-  storage: DraftStorage,
+  storage: DraftStorage | null,
   key: string,
   value: string,
   attachments?: readonly StoredAttachment[],
   options?: { delayMs?: number; sender?: object },
 ): void {
   const ready = attachments && attachments.length > 0 ? [...attachments] : undefined;
+  if (!storage) {
+    notifySessionDraft(key, ready ? { text: value, attachments: ready } : { text: value }, options?.sender);
+    return;
+  }
   const delayMs = options?.delayMs ?? DRAFT_WRITE_DEBOUNCE_MS;
   const existing = pendingWrites.get(key);
   if (existing) clearTimeout(existing.timer);

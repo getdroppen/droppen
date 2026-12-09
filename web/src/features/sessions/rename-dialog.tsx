@@ -47,7 +47,7 @@ export function RenameSessionDialog({
       inputRef.current?.select();
     });
     return () => cancelAnimationFrame(raf);
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- reset on each open only
+    // Reset on each open only.
   }, [target]);
 
   if (!target) return null;

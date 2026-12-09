@@ -161,6 +161,8 @@ fn bsd_info(pid: u32) -> Option<libc::proc_bsdinfo> {
     if pid == 0 {
         return None;
     }
+    // SAFETY: `libc::proc_bsdinfo` is a plain-old-data C struct of integers and
+    // fixed byte arrays for which an all-zero bit pattern is valid.
     let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
     let size = std::mem::size_of::<libc::proc_bsdinfo>() as libc::c_int;
     // SAFETY: `info` is a live, correctly sized `proc_bsdinfo` this call fills

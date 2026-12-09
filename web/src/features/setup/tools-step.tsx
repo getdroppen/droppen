@@ -204,7 +204,6 @@ export function ToolsStep({ tools, online, toolsUi = IDLE_TOOLS_UI, onToolsUi }:
       clearInterval(timer);
     };
     // `patch` reads the latest UI through its ref.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [signingKey, actions]);
 
   useF6((report?.tools ?? []).some((tool) => liveTask(tool, ui[tool.id])?.running && liveTask(tool, ui[tool.id])?.terminalId));

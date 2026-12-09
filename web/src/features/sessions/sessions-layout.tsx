@@ -1,11 +1,12 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQueryClient } from "@tanstack/react-query";
 import { SourceIcon } from "@/components/source-icon";
 import { Outlet, useParams } from "@tanstack/react-router";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { RobotIcon, CaretRightIcon, FolderIcon, PushPinIcon, PlusIcon } from "@phosphor-icons/react";
 import { memo, useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { ApiError, errorText } from "@/api/errors";
+import { errorText } from "@/api/errors";
+import { safeLocalStorage } from "@/lib/storage";
 import type { components } from "@/api/schema";
 import { CapsLabel } from "@/components/ui/caps-label";
 import {
@@ -435,7 +436,7 @@ const remoteExpanded = new Set<string>();
 function loadExpanded(machine: MachineKey): Set<string> {
   const out = new Set(remoteExpanded);
   try {
-    const raw = readMachineItem(localStorage, machine, EXPANDED_AGENTS);
+    const raw = readMachineItem(safeLocalStorage(), machine, EXPANDED_AGENTS);
     if (raw) for (const key of JSON.parse(raw) as string[]) out.add(key);
   } catch {
     // corrupted storage: start folded
@@ -455,7 +456,7 @@ const remoteCollapsed = new Set<string>();
 function loadCollapsedDirs(machine: MachineKey): Set<string> {
   const out = new Set(remoteCollapsed);
   try {
-    const raw = readMachineItem(localStorage, machine, COLLAPSED_DIRS);
+    const raw = readMachineItem(safeLocalStorage(), machine, COLLAPSED_DIRS);
     if (raw) for (const key of JSON.parse(raw) as string[]) out.add(key);
   } catch {
     // corrupted storage: start expanded
@@ -1087,7 +1088,7 @@ function SessionsPanel({ detailOpen, unified, devices }: { detailOpen: boolean; 
         return next;
       }
       try {
-        writeMachineItem(localStorage, machine, COLLAPSED_DIRS, JSON.stringify([...next].filter((k) => !remoteCollapsed.has(k))));
+        writeMachineItem(safeLocalStorage(), machine, COLLAPSED_DIRS, JSON.stringify([...next].filter((k) => !remoteCollapsed.has(k))));
       } catch {
         // storage full/blocked: state still works for this session
       }
@@ -1108,7 +1109,7 @@ function SessionsPanel({ detailOpen, unified, devices }: { detailOpen: boolean; 
       }
       try {
         const own = [...next].filter((k) => !remoteExpanded.has(k)).slice(-EXPANDED_LIMIT);
-        writeMachineItem(localStorage, machine, EXPANDED_AGENTS, JSON.stringify(own));
+        writeMachineItem(safeLocalStorage(), machine, EXPANDED_AGENTS, JSON.stringify(own));
       } catch {
         // storage full/blocked: state still works for this session
       }

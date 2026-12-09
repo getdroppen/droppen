@@ -15,7 +15,6 @@
  *   re-alignment cancelled on any user-initiated scroll.
  */
 import { PlusIcon, RobotIcon } from "@phosphor-icons/react";
-import { useQuery } from "@tanstack/react-query";
 import { useSearch } from "@tanstack/react-router";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
@@ -32,9 +31,7 @@ import { AccountsSection } from "@/features/settings/accounts-section";
 import { ChatProviderSection } from "@/features/settings/chat-provider-section";
 import { LimitEventsPanel } from "@/features/settings/limit-events-panel";
 import { cn } from "@/lib/cn";
-import { useApi, useMachine } from "@/lib/machines/context";
 import { useMachineSettings } from "@/lib/machines/queries";
-import { mq } from "@/lib/machines/query";
 import { AcpTab } from "./acp-tab";
 import {
   accountsSignal,
@@ -213,8 +210,6 @@ const SCROLL_KEYS = new Set(["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home
 
 export function AgentsSection() {
   const { t } = useTranslation();
-  const api = useApi();
-  const machine = useMachine();
   const search = useSearch({ strict: false }) as { provider?: string; tab?: string; agent?: string };
   const navigate = useMachineNavigate();
   const target = targetProvider(search);

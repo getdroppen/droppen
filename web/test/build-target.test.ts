@@ -3,7 +3,7 @@
 // terminal stopped painting as soon as vim started.
 // A fixture app built against the web app's own node_modules, then run.
 import assert from "node:assert/strict";
-import { mkdtempSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdtempSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
@@ -15,7 +15,7 @@ import { BUILD_TARGET } from "../build/target.js";
 const webRoot = resolve(import.meta.dirname, "..");
 
 test("the built terminal answers what vim asks at startup", async () => {
-  const root = mkdtempSync(join(tmpdir(), "droppen-target-"));
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "droppen-target-")));
   symlinkSync(join(webRoot, "node_modules"), join(root, "node_modules"));
   writeFileSync(join(root, "entry.js"), 'import { Terminal } from "@xterm/xterm";\nglobalThis.builtTerminal = Terminal;\n');
   await build({

@@ -297,17 +297,19 @@ fn embedded_response(
     let etag = (!immutable).then_some(if compressible { asset.weak_etag } else { asset.etag });
 
     let cache = if immutable { "public, max-age=31536000, immutable" } else { "no-cache" };
-    if matches!((etag, if_none_match), (Some(etag), Some(sent)) if matches_etag(sent, etag)) {
-        let mut response = Response::new(Body::empty());
-        *response.status_mut() = StatusCode::NOT_MODIFIED;
-        response.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static(cache));
-        if compressible {
-            response.headers_mut().insert(header::VARY, HeaderValue::from_static("accept-encoding"));
+    if let (Some(etag), Some(sent)) = (etag, if_none_match) {
+        if matches_etag(sent, etag) {
+            let mut response = Response::new(Body::empty());
+            *response.status_mut() = StatusCode::NOT_MODIFIED;
+            response.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static(cache));
+            if compressible {
+                response.headers_mut().insert(header::VARY, HeaderValue::from_static("accept-encoding"));
+            }
+            if let Ok(value) = HeaderValue::from_str(etag) {
+                response.headers_mut().insert(header::ETAG, value);
+            }
+            return response;
         }
-        if let Ok(value) = HeaderValue::from_str(etag.unwrap()) {
-            response.headers_mut().insert(header::ETAG, value);
-        }
-        return response;
     }
 
     let (body, already_brotli) = if asset.brotli && accept_br {

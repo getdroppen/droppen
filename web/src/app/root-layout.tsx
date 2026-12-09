@@ -268,8 +268,6 @@ function SideBySideTipBar() {
 
 /** Follows server-side UI prefs (font size, language); boot caches cover first paint. */
 function PrefsSync() {
-  const api = useApi();
-  const machine = useMachine();
   const prevServerLang = useRef<string | null>(null);
   const { data: prefs } = usePrefs();
   useEffect(() => {

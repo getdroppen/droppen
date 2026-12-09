@@ -1,4 +1,4 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation } from "@tanstack/react-query";
 import { AcpAgentChip, SourceIcon } from "@/components/source-icon";
 import { useParams } from "@tanstack/react-router";
 import {
@@ -100,7 +100,6 @@ import { useApi, useEnsureLive, useInfoOf, useMachine, useSessionRef, useViewSes
 import { DeviceChip } from "@/features/machines/device-picker";
 import { sessionKey } from "@/lib/machines/key";
 import { useArchiveSession, usePrefs } from "@/lib/machines/queries";
-import { mq } from "@/lib/machines/query";
 import { Composer } from "@/features/sessions/composer";
 import { AgentNameChip, SessionMetaChip, sessionMetaFacts } from "@/features/sessions/session-meta";
 import { SessionOpening } from "@/features/sessions/session-opening";

@@ -56,16 +56,16 @@ export function machineStorageKey(machine: MachineKey, name: string): string {
 }
 
 /** Read `name` on `machine`. */
-export function readMachineItem(storage: KeyValueStorage, machine: MachineKey, name: string): string | null {
-  return storage.getItem(machineStorageKey(machine, name));
+export function readMachineItem(storage: KeyValueStorage | null, machine: MachineKey, name: string): string | null {
+  return storage ? storage.getItem(machineStorageKey(machine, name)) : null;
 }
 
-export function writeMachineItem(storage: KeyValueStorage, machine: MachineKey, name: string, value: string): void {
-  storage.setItem(machineStorageKey(machine, name), value);
+export function writeMachineItem(storage: KeyValueStorage | null, machine: MachineKey, name: string, value: string): void {
+  storage?.setItem(machineStorageKey(machine, name), value);
 }
 
-export function removeMachineItem(storage: KeyValueStorage, machine: MachineKey, name: string): void {
-  storage.removeItem(machineStorageKey(machine, name));
+export function removeMachineItem(storage: KeyValueStorage | null, machine: MachineKey, name: string): void {
+  storage?.removeItem(machineStorageKey(machine, name));
 }
 
 /** The device copy's IndexedDB key of `name` on `machine`: `name` itself locally, `m/<machine>/<name>` otherwise. */
