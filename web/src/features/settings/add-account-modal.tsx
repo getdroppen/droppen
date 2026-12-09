@@ -39,9 +39,9 @@ import { useApi, useMachine } from "@/lib/machines/context";
 type AccountConflict = components["schemas"]["AccountConflict"];
 type SetupTokenStarted = components["schemas"]["SetupTokenStarted"];
 
-export type AddEntryType = "claude-oauth" | "claude-env" | "codex-env" | "acp";
+export type AddEntryType = "claude-oauth" | "claude-env" | "codex-env" | "agy-native" | "acp";
 
-type Step = "pick" | "claude-oauth" | "claude-env" | "codex-env";
+type Step = "pick" | "claude-oauth" | "claude-env" | "codex-env" | "agy-native";
 /**
  * How a Claude OAuth credential gets here. The wizard is not a separate server
  * kind — it is the OAuth mode driven from this app instead of from a token the
@@ -65,6 +65,7 @@ export function AddAccountModal({
   onOpenChange,
   onSelectAcp,
   onAdded,
+  onStartAgyLogin,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -72,6 +73,8 @@ export function AddAccountModal({
   onSelectAcp?: () => void;
   /** Called with the newly added account id (when known) so the list can highlight it. */
   onAdded?: (accountId: string | null) => void;
+  /** Hand off directly to the Antigravity PTY login dialog once the native-login account is created. */
+  onStartAgyLogin?: (account: components["schemas"]["Account"]) => void;
 }) {
   const { t } = useTranslation();
   const api = useApi();
@@ -103,8 +106,8 @@ export function AddAccountModal({
     onSuccess: (data) => setCapture(data),
   });
 
-  const provider: AccountProvider = step === "codex-env" ? "codex" : "claude";
-  const kind: AccountKind = step === "claude-oauth" ? "oauth_token" : "env";
+  const provider: AccountProvider = step === "codex-env" ? "codex" : step === "agy-native" ? "agy" : "claude";
+  const kind: AccountKind = step === "claude-oauth" ? "oauth_token" : step === "agy-native" ? "native_login" : "env";
   // Parsed on every keystroke: the server applies the same rules, and a line
   // number is only useful while the line is still on screen.
   const block = parseEnvBlock(env, provider);
@@ -117,8 +120,9 @@ export function AddAccountModal({
           provider,
           kind,
           // One or the other, never both: the block is the credential for an
-          // env account, the token is for an OAuth one.
-          ...(kind === "env" ? { env } : { secret: secret.trim() }),
+          // env account, the token is for an OAuth one, and native_login signs
+          // in interactively in its own directory next.
+          ...(kind === "env" ? { env } : kind === "oauth_token" ? { secret: secret.trim() } : {}),
         },
       });
       if (res.error) {
@@ -137,6 +141,12 @@ export function AddAccountModal({
       void queryClient.invalidateQueries({ queryKey: accountsKey(machine) });
       void queryClient.invalidateQueries({ queryKey: quotaKey(machine) });
       onAdded?.(data?.id ?? null);
+      if (kind === "native_login" && data) {
+        handingOffRef.current = true;
+        onOpenChange(false);
+        onStartAgyLogin?.(data);
+        return;
+      }
       // The account is in the list above either way; the dialog stays open only
       // to say that nothing proved the credential works.
       if (data?.unverified) {
@@ -200,9 +210,11 @@ export function AddAccountModal({
         ? t("add Claude Code · OAuth")
         : step === "claude-env"
           ? t("add Claude Code · env")
-          : t("add Codex · env");
+          : step === "agy-native"
+            ? t("add Antigravity · login")
+            : t("add Codex · env");
 
-  const credentialReady = kind === "env" ? block.issue === null : secret.trim() !== "";
+  const credentialReady = kind === "native_login" ? true : kind === "env" ? block.issue === null : secret.trim() !== "";
   const formReady = label.trim() !== "" && credentialReady && !addAccount.isPending;
 
   const choices: Array<{
@@ -210,7 +222,7 @@ export function AddAccountModal({
     title: string;
     badge?: string;
     description: string;
-    icon: "claude" | "codex" | "acp";
+    icon: "claude" | "codex" | "agy" | "acp";
   }> = [
     {
       id: "claude-oauth",
@@ -230,6 +242,12 @@ export function AddAccountModal({
       title: "Codex · env",
       description: t("provide OPENAI_API_KEY / CODEX_API_KEY and optional endpoint variables"),
       icon: "codex",
+    },
+    {
+      id: "agy-native",
+      title: "Antigravity · login",
+      description: t("sign in via agy in an isolated account directory; supports quota monitoring and auto-rotation"),
+      icon: "agy",
     },
     ...(onSelectAcp
       ? [
@@ -377,7 +395,13 @@ export function AddAccountModal({
                     placeholder={t("work account")}
                   />
                 </SettingField>
-                {kind === "env" ? (
+                {kind === "native_login" ? (
+                  <SettingsHint>
+                    {t(
+                      "Creates an isolated Antigravity account directory and opens `agy acp --login` here so you can sign in with Google. Supports quota monitoring and auto-rotation.",
+                    )}
+                  </SettingsHint>
+                ) : kind === "env" ? (
                   <EnvBlockField
                     provider={provider}
                     value={env}
@@ -412,7 +436,7 @@ export function AddAccountModal({
                 <div className="flex items-center gap-1.5 pt-1">
                   <Button variant="primary" disabled={!formReady} onClick={() => addAccount.mutate()}>
                     {addAccount.isPending && <CircleNotchIcon className="size-3 animate-spin" />}
-                    {t("add account")}
+                    {kind === "native_login" ? t("add & sign in") : t("add account")}
                   </Button>
                   <Button onClick={() => onOpenChange(false)}>{t("cancel")}</Button>
                 </div>

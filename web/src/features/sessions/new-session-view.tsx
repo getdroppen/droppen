@@ -94,7 +94,7 @@ import { cliGlyph } from "@/components/source-icon";
 import { agentsSearch, agoKey, checkFailed, TAB_NAME } from "@/features/settings/agents/agents-tabs";
 
 /** The CLIs that are always offered, by their marks and names; then one entry per configured ACP agent. */
-const CLI_CHOICES: AgentChoice[] = (["claude", "codex"] as const).map((source) => ({
+const CLI_CHOICES: AgentChoice[] = (["claude", "codex", "agy"] as const).map((source) => ({
   key: source,
   label: TAB_NAME[source],
   glyph: cliGlyph(source),
@@ -225,13 +225,16 @@ export function NewSessionView({
   const acpGlyphs = useAcpAgentGlyphs([...acpAgents.map((agent) => agent.id), acpAgent]);
   const choices: AgentChoice[] = [
     ...CLI_CHOICES,
-    ...acpAgents.map((agent): AgentChoice => ({
-      key: agentKey({ source: "acp", acpAgent: agent.id }),
-      label: agent.name,
-      glyph: acpAgentGlyph(agent.id, acpGlyphs),
-      group: "acp",
-      failing: failingWord(agent),
-    })),
+    // Antigravity is a first-class CLI above; hide the legacy ACP entry so it does not appear twice.
+    ...acpAgents
+      .filter((agent) => agent.id !== "agy")
+      .map((agent): AgentChoice => ({
+        key: agentKey({ source: "acp", acpAgent: agent.id }),
+        label: agent.name,
+        glyph: acpAgentGlyph(agent.id, acpGlyphs),
+        group: "acp",
+        failing: failingWord(agent),
+      })),
     // The pick while the list is on its way, so the picker never shows a blank.
     ...(acp && acpAgent && !acpAgents.some((agent) => agent.id === acpAgent)
       ? [{ key: agentKey({ source, acpAgent }), label: acpAgent, glyph: acpAgentGlyph(acpAgent, acpGlyphs), group: "acp" as const }]
@@ -575,7 +578,7 @@ export function NewSessionView({
                 <>
                   {t("or add an account")}
                   {" · "}
-                  <MachineLink to="/settings" search={agentsSearch(source === "codex" ? "codex" : "claude")} className="underline hover:text-fg">
+                  <MachineLink to="/settings" search={agentsSearch(source)} className="underline hover:text-fg">
                     {t("Settings")}
                   </MachineLink>
                 </>

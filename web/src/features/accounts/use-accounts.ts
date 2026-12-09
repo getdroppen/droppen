@@ -19,6 +19,7 @@ export type ClaudeQuota = NonNullable<Quota["claude"]>;
 export type AccountQuota = components["schemas"]["AccountQuota"];
 export type QuotaWindow = components["schemas"]["QuotaWindow"];
 export type CodexQuota = NonNullable<Quota["codex"]>;
+export type AgyQuota = NonNullable<Quota["agy"]>;
 /** Whether a Codex reading is the app server's live answer or a log scrape. */
 export type CodexQuotaSource = CodexQuota["source"];
 /** Why an account has no live windows, as the quota probe reports it. */
@@ -90,7 +91,7 @@ export function useStartAccount(
   const machine = useMachine();
   const api = useApi();
   const { data: list } = useAccounts();
-  const family = chooseModel || provider !== "claude" ? null : modelFamily(model);
+  const family = chooseModel || (provider !== "claude" && provider !== "agy") ? null : modelFamily(model, provider);
   const query = useQuery({
     enabled,
     queryKey: mq(machine, "accounts", "start", provider, chooseModel ? "choose" : family, startInputs(list, provider)),
@@ -257,7 +258,12 @@ export function defaultAccountIdFor(
   provider: AccountProvider,
 ): string | null {
   if (!list) return null;
-  const id = (provider === "codex" ? list.defaultCodexAccountId : list.defaultAccountId) ?? null;
+  const id =
+    (provider === "codex"
+      ? list.defaultCodexAccountId
+      : provider === "agy"
+        ? list.defaultAgyAccountId
+        : list.defaultAccountId) ?? null;
   if (!id) return null;
   return list.accounts.some((account) => account.id === id && accountProvider(account) === provider)
     ? id
@@ -274,7 +280,7 @@ export function defaultAccountIdFor(
 export function localLoginOf(list: AccountList | undefined, provider: AccountProvider): LocalLogin | null {
   const local = list?.local;
   if (!local) return null;
-  return (provider === "codex" ? local.codex : local.claude) ?? null;
+  return (provider === "codex" ? local.codex : provider === "agy" ? local.agy : local.claude) ?? null;
 }
 
 /**
@@ -295,10 +301,28 @@ export function localLoginLabel(login: LocalLogin | null | undefined, t: (key: s
 /** The model families a claude rest can be scoped to, as the server names them. */
 const FAMILIES = ["fable", "opus", "sonnet", "haiku"] as const;
 
-/** The family a claude model id or alias belongs to (`claude-opus-4-1`, `opus[1m]`), or `null`. */
-export function modelFamily(model: string | null | undefined): string | null {
+/** The family a model id or alias belongs to (`claude-opus-4-1`, `gemini-2.5-pro`), or `null`. */
+export function modelFamily(model: string | null | undefined, provider?: AccountProvider): string | null {
   const lower = model?.toLowerCase();
-  return (lower && FAMILIES.find((family) => lower.includes(family))) || null;
+  if (!lower) return null;
+  if (provider === "agy") {
+    if (lower.includes("gemini")) return "gemini";
+    if (
+      lower.includes("claude") ||
+      lower.includes("opus") ||
+      lower.includes("sonnet") ||
+      lower.includes("haiku") ||
+      lower.includes("gpt") ||
+      lower.includes("3p") ||
+      lower.startsWith("o1") ||
+      lower.startsWith("o3") ||
+      lower.startsWith("o4")
+    ) {
+      return "3p";
+    }
+    return null;
+  }
+  return FAMILIES.find((family) => lower.includes(family)) ?? null;
 }
 
 /**
@@ -350,7 +374,7 @@ export function startAccountFor(
   if (!local || !knowsStartRule(list, provider)) return on(null, "local");
   if (local.isDefault) return on(null, "local_chosen");
   if (!localLoginSignedOut(local)) return on(null, "local");
-  const family = provider === "claude" ? modelFamily(model) : null;
+  const family = provider === "claude" || provider === "agy" ? modelFamily(model, provider) : null;
   const standIn = accountsForProvider(list.accounts, provider).find(
     (account) => account.rotation && !restingFor(account, family, now),
   );
@@ -386,7 +410,9 @@ export async function continueOnAccount(
 
 /** Short chip text for an account's credential kind. */
 export function accountKindLabel(kind: AccountKind): string {
-  return kind === "env" ? "env" : "OAuth";
+  if (kind === "env") return "env";
+  if (kind === "native_login") return "login";
+  return "OAuth";
 }
 
 /** The variable names an env account sets, for a row that lists them. */

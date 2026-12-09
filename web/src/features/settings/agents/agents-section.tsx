@@ -221,7 +221,7 @@ export function AgentsSection() {
   const [addModalOpen, setAddModalOpen] = useState(false);
   const [acpAddRequest, setAcpAddRequest] = useState(0);
   const [highlightedProvider, setHighlightedProvider] = useState<AccountProvider | null>(
-    target === "claude" || target === "codex" ? target : null,
+    target === "claude" || target === "codex" || target === "agy" ? target : null,
   );
 
   const containerRef = useRef<HTMLDivElement>(null);
@@ -246,8 +246,9 @@ export function AgentsSection() {
 
   const claudeSignal = accountsSignal(accounts, quota, "claude");
   const codexSignal = accountsSignal(accounts, quota, "codex");
+  const agySignal = accountsSignal(accounts, quota, "agy");
   const acpSig = acpSignal(acp?.agents);
-  const totalSignal = combineSignals(claudeSignal, codexSignal, acpSig);
+  const totalSignal = combineSignals(claudeSignal, codexSignal, agySignal, acpSig);
 
   const accountsReady = Boolean(accounts);
   const settingsReady = Boolean(settingsQuery.data);
@@ -270,7 +271,7 @@ export function AgentsSection() {
   }, []);
 
   const focusAndScrollTarget = useCallback((provider: AgentsProvider, { focusTarget }: { focusTarget: boolean }) => {
-    if (provider === "claude" || provider === "codex") {
+    if (provider === "claude" || provider === "codex" || provider === "agy") {
       const row = document.getElementById(`default-row-${provider}`);
       const firstAccount = document.querySelector<HTMLElement>(`[data-account-row][data-provider="${provider}"]`);
       const anchor = row ?? firstAccount ?? document.getElementById("provider-accounts");
@@ -302,7 +303,7 @@ export function AgentsSection() {
     if (handledTargetRef.current === key) return;
     handledTargetRef.current = key;
     userScrolledRef.current = false;
-    setHighlightedProvider(target === "claude" || target === "codex" ? target : null);
+    setHighlightedProvider(target === "claude" || target === "codex" || target === "agy" ? target : null);
     focusAndScrollTarget(target, { focusTarget: !(target === "acp" && openAgent) });
 
     // On a cold start, queries above the target may still be in flight and
@@ -489,7 +490,7 @@ export function AgentsSection() {
         {accounts && (
           <LimitEventsPanel
             accounts={accounts.accounts}
-            scope={t("Claude Code & Codex")}
+            scope={t("Claude Code, Codex & Antigravity")}
             className="mt-0 border-t-0 border-b border-border px-3 py-3"
           />
         )}

@@ -196,7 +196,9 @@ function TaskForm({ initial, onDone }: { initial?: ScheduledTask; onDone: () => 
   const settings = useFeedSettings();
   const homeDir = settings?.homeDir ?? "";
 
-  const [source, setSource] = useState<Source>(initial?.source === "codex" ? "codex" : "claude");
+  const [source, setSource] = useState<Source>(
+    initial?.source === "codex" ? "codex" : initial?.source === "agy" ? "agy" : "claude",
+  );
   const [name, setName] = useState(initial?.name ?? "");
   const [cwd, setCwd] = useState(initial?.cwd ?? "");
   const [browsing, setBrowsing] = useState(false);
@@ -229,7 +231,7 @@ function TaskForm({ initial, onDone }: { initial?: ScheduledTask; onDone: () => 
   // The task sends its model, or none (the CLI's default): placed as it is.
   const { start } = useStartAccount(source, model || null);
   const startAccountId = start?.accountId ?? null;
-  const modelAccount = source === "claude" ? startAccountId : null;
+  const modelAccount = source === "claude" || source === "agy" ? startAccountId : null;
   // The cases where the login a task runs on is not simply the one the user
   // set: the local login signed out, with or without a stand-in. The task still
   // runs, so the form says on what, rather than letting three in the morning
@@ -253,7 +255,7 @@ function TaskForm({ initial, onDone }: { initial?: ScheduledTask; onDone: () => 
   // Deliberately not `useComposerChoice`: that hook writes every pick back to
   // /api/composer-prefs, and a schedule is not the composer — choosing opus for
   // a nightly task must not change what the next chat window opens with.
-  const models = modelData?.models.length ? modelData.models : MODEL_FALLBACK[source];
+  const models = modelData?.models.length ? modelData.models : source === "agy" ? [] : MODEL_FALLBACK[source];
   // A saved task may name a model this list has never carried — one typed into
   // the box here, or one the account's env block named before it changed. It is
   // still what the task runs with, so it stays selected, marked as typed-in.
@@ -350,6 +352,7 @@ function TaskForm({ initial, onDone }: { initial?: ScheduledTask; onDone: () => 
         <TabsList className="w-full">
           <TabsTab value="claude">claude</TabsTab>
           <TabsTab value="codex">codex</TabsTab>
+          <TabsTab value="agy">Antigravity</TabsTab>
         </TabsList>
       </Tabs>
       {(standInLabel || runsSignedOut) && (
@@ -584,7 +587,12 @@ function TaskForm({ initial, onDone }: { initial?: ScheduledTask; onDone: () => 
           <SelectField
             value={permission}
             onValueChange={setPermission}
-            options={[{ value: "", label: t("CLI default") }, ...PERMISSION_OPTIONS[source].map((p) => ({ value: p, label: p }))]}
+            options={[
+              { value: "", label: t("CLI default") },
+              ...(source === "agy"
+                ? (modelData?.permissions ?? []).map((p) => ({ value: p.id, label: p.label || p.id }))
+                : PERMISSION_OPTIONS[source].map((p) => ({ value: p, label: p }))),
+            ]}
           />
         </SettingField>
       </div>

@@ -122,12 +122,46 @@ export function createFullAccounts(clock: Clock = createClock()): AccountList {
         createdAt: clock.daysAgo(20),
         updatedAt: clock.daysAgo(2),
       },
+      {
+        id: "acct-agy-work",
+        label: "Antigravity Work",
+        provider: "agy",
+        kind: "native_login",
+        rotation: true,
+        usageEnabled: true,
+        rest: [],
+        createdAt: clock.daysAgo(14),
+        updatedAt: clock.hoursAgo(1),
+      },
+      {
+        id: "acct-agy-backup",
+        label: "Antigravity Spare",
+        provider: "agy",
+        kind: "native_login",
+        rotation: true,
+        usageEnabled: true,
+        rest: [
+          {
+            class: "session",
+            scope: "gemini",
+            untilAt: clock.hoursFromNow(2),
+            reason: "5h Gemini quota exhausted (auto-rotated to Antigravity Work)",
+            sessionId: "sess-agy-refactor",
+            source: "agy",
+            observedAt: clock.minutesAgo(25),
+          },
+        ],
+        createdAt: clock.daysAgo(9),
+        updatedAt: clock.minutesAgo(25),
+      },
     ],
     defaultAccountId: "acct-claude-work",
     defaultCodexAccountId: "acct-codex-main",
+    defaultAgyAccountId: "acct-agy-work",
     local: {
       claude: { state: "signed_in", rest: [], isDefault: false },
       codex: { state: "signed_in", rest: [], isDefault: false },
+      agy: { state: "signed_in", rest: [], isDefault: false },
     },
   };
 }
@@ -179,10 +213,21 @@ export function createFullQuota(clock: Clock = createClock()): Quota {
         { label: "Weekly", usedPercent: 22, remainingPercent: 78, resetsAt: clock.hoursFromNow(96), windowMinutes: 10_080 },
       ],
     },
+    agy: {
+      source: "probe",
+      updatedAt: clock.minutesAgo(4),
+      windows: [
+        { label: "5h (Gemini)", usedPercent: 22, remainingPercent: 78, resetsAt: clock.hoursFromNow(4), windowMinutes: 300 },
+        { label: "weekly (Gemini)", usedPercent: 36, remainingPercent: 64, resetsAt: clock.hoursFromNow(96), windowMinutes: 10_080 },
+        { label: "5h (Claude & GPT)", usedPercent: 14, remainingPercent: 86, resetsAt: clock.hoursFromNow(4), windowMinutes: 300 },
+        { label: "weekly (Claude & GPT)", usedPercent: 20, remainingPercent: 80, resetsAt: clock.hoursFromNow(96), windowMinutes: 10_080 },
+      ],
+    },
     accounts: [
       {
         id: "acct-claude-work",
         label: "Work Pro",
+        provider: "claude",
         kind: "oauth_token",
         email: SYNTHETIC_USER.primaryEmail,
         usageEnabled: true,
@@ -196,6 +241,7 @@ export function createFullQuota(clock: Clock = createClock()): Quota {
       {
         id: "acct-claude-default",
         label: "Personal Pro",
+        provider: "claude",
         kind: "oauth_token",
         email: SYNTHETIC_USER.backupEmail,
         usageEnabled: true,
@@ -209,6 +255,7 @@ export function createFullQuota(clock: Clock = createClock()): Quota {
       {
         id: "acct-claude-capped",
         label: "Capped Gateway",
+        provider: "claude",
         kind: "env",
         usageEnabled: false,
         updatedAt: null,
@@ -217,6 +264,7 @@ export function createFullQuota(clock: Clock = createClock()): Quota {
       {
         id: "acct-claude-env-override",
         label: "Env Compact",
+        provider: "claude",
         kind: "env",
         usageEnabled: false,
         updatedAt: null,
@@ -225,10 +273,41 @@ export function createFullQuota(clock: Clock = createClock()): Quota {
       {
         id: "acct-claude-stale-saved",
         label: "Stale Compact",
+        provider: "claude",
         kind: "env",
         usageEnabled: false,
         updatedAt: null,
         windows: [],
+      },
+      {
+        id: "acct-agy-work",
+        label: "Antigravity Work",
+        provider: "agy",
+        kind: "native_login",
+        usageEnabled: true,
+        source: "probe",
+        updatedAt: clock.minutesAgo(3),
+        windows: [
+          { label: "5h (Gemini)", usedPercent: 25, remainingPercent: 75, resetsAt: clock.hoursFromNow(4), windowMinutes: 300 },
+          { label: "weekly (Gemini)", usedPercent: 38, remainingPercent: 62, resetsAt: clock.hoursFromNow(104), windowMinutes: 10_080 },
+          { label: "5h (Claude & GPT)", usedPercent: 42, remainingPercent: 58, resetsAt: clock.hoursFromNow(3), windowMinutes: 300 },
+          { label: "weekly (Claude & GPT)", usedPercent: 31, remainingPercent: 69, resetsAt: clock.hoursFromNow(104), windowMinutes: 10_080 },
+        ],
+      },
+      {
+        id: "acct-agy-backup",
+        label: "Antigravity Spare",
+        provider: "agy",
+        kind: "native_login",
+        usageEnabled: true,
+        source: "probe",
+        updatedAt: clock.minutesAgo(25),
+        windows: [
+          { label: "5h (Gemini)", usedPercent: 100, remainingPercent: 0, resetsAt: clock.hoursFromNow(2), windowMinutes: 300 },
+          { label: "weekly (Gemini)", usedPercent: 52, remainingPercent: 48, resetsAt: clock.hoursFromNow(90), windowMinutes: 10_080 },
+          { label: "5h (Claude & GPT)", usedPercent: 18, remainingPercent: 82, resetsAt: clock.hoursFromNow(4), windowMinutes: 300 },
+          { label: "weekly (Claude & GPT)", usedPercent: 22, remainingPercent: 78, resetsAt: clock.hoursFromNow(90), windowMinutes: 10_080 },
+        ],
       },
     ],
   };
@@ -237,6 +316,18 @@ export function createFullQuota(clock: Clock = createClock()): Quota {
 export function createFullAccountLimitEvents(clock: Clock = createClock()): AccountLimitEventList {
   return {
     events: [
+      {
+        id: 104,
+        accountId: "acct-agy-backup",
+        source: "agy",
+        model: "gemini-2.5-pro",
+        class: "session",
+        scope: "gemini",
+        sessionId: "sess-agy-refactor",
+        observedAt: clock.minutesAgo(25),
+        untilAt: clock.hoursFromNow(2),
+        raw: "5-hour Gemini quota exhausted · rotated to Antigravity Work",
+      },
       {
         id: 103,
         accountId: "acct-claude-work",
@@ -473,12 +564,46 @@ export function createQuotaAlertsData(clock: Clock = createClock()): {
         createdAt: clock.daysAgo(20),
         updatedAt: clock.daysAgo(1),
       },
+      {
+        id: "acct-agy-pool",
+        label: "Antigravity Pool A",
+        provider: "agy",
+        kind: "native_login",
+        rotation: true,
+        usageEnabled: true,
+        rest: [],
+        createdAt: clock.daysAgo(14),
+        updatedAt: clock.minutesAgo(4),
+      },
+      {
+        id: "acct-agy-resting",
+        label: "Antigravity Pool B (Resting)",
+        provider: "agy",
+        kind: "native_login",
+        rotation: true,
+        usageEnabled: true,
+        rest: [
+          {
+            class: "session",
+            scope: "gemini",
+            untilAt: clock.hoursFromNow(2),
+            reason: "5h Gemini quota exhausted (rotated to Antigravity Pool A)",
+            sessionId: "sess-agy-refactor",
+            source: "agy",
+            observedAt: clock.minutesAgo(25),
+          },
+        ],
+        createdAt: clock.daysAgo(10),
+        updatedAt: clock.minutesAgo(25),
+      },
     ],
     defaultAccountId: null,
     defaultCodexAccountId: "acct-codex-main",
+    defaultAgyAccountId: "acct-agy-pool",
     local: {
       claude: { state: "signed_out", rest: [], isDefault: true },
       codex: { state: "signed_in", rest: [], isDefault: false },
+      agy: { state: "signed_in", rest: [], isDefault: false },
     },
   };
 
@@ -540,6 +665,7 @@ export function createQuotaAlertsData(clock: Clock = createClock()): {
       {
         id: "acct-q-stale-expired",
         label: "Stale Probe + Expired /usage",
+        provider: "claude",
         kind: "oauth_token",
         email: SYNTHETIC_USER.backupEmail,
         usageEnabled: true,
@@ -548,6 +674,33 @@ export function createQuotaAlertsData(clock: Clock = createClock()): {
         updatedAt: clock.daysAgo(3),
         windows: [
           { label: "Weekly", usedPercent: 72, remainingPercent: 28, resetsAt: clock.hoursFromNow(30), windowMinutes: 10_080 },
+        ],
+      },
+      {
+        id: "acct-agy-pool",
+        label: "Antigravity Pool A",
+        provider: "agy",
+        kind: "native_login",
+        usageEnabled: true,
+        source: "probe",
+        updatedAt: clock.minutesAgo(4),
+        windows: [
+          { label: "5h (Gemini)", usedPercent: 30, remainingPercent: 70, resetsAt: clock.hoursFromNow(3), windowMinutes: 300 },
+          { label: "weekly (Gemini)", usedPercent: 45, remainingPercent: 55, resetsAt: clock.hoursFromNow(80), windowMinutes: 10_080 },
+          { label: "5h (Claude & GPT)", usedPercent: 20, remainingPercent: 80, resetsAt: clock.hoursFromNow(3), windowMinutes: 300 },
+        ],
+      },
+      {
+        id: "acct-agy-resting",
+        label: "Antigravity Pool B (Resting)",
+        provider: "agy",
+        kind: "native_login",
+        usageEnabled: true,
+        source: "probe",
+        updatedAt: clock.minutesAgo(25),
+        windows: [
+          { label: "5h (Gemini)", usedPercent: 100, remainingPercent: 0, resetsAt: clock.hoursFromNow(2), windowMinutes: 300 },
+          { label: "5h (Claude & GPT)", usedPercent: 35, remainingPercent: 65, resetsAt: clock.hoursFromNow(3), windowMinutes: 300 },
         ],
       },
     ],

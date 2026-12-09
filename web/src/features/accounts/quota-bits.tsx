@@ -9,6 +9,7 @@ import {
   usageNotice,
   type AccountQuota,
   type AccountUsageState,
+  type AgyQuota,
   type ClaudeQuota,
   type CodexQuotaSource,
   type QuotaReadingSource,
@@ -301,7 +302,7 @@ export function ClaudeQuotaOverview({
   accountId,
   activeNotice,
 }: {
-  local: ClaudeQuota | null;
+  local: ClaudeQuota | AgyQuota | null;
   accounts: AccountQuota[];
   /** Bound account for the current session; null/undefined means local login. */
   accountId?: string | null;
@@ -312,10 +313,11 @@ export function ClaudeQuotaOverview({
   const active = accountId ? (accounts.find((a) => a.id === accountId) ?? null) : null;
   const others = active ? accounts.filter((a) => a.id !== active.id) : accounts;
   const showLocal = !active || local !== null;
+  const localPlan = local && "plan" in local ? local.plan : null;
   const localBlock = showLocal ? (
     <QuotaBlock
       key="local"
-      title={local?.plan ? `${t("local login")} · ${local.plan}` : t("local login")}
+      title={localPlan ? `${t("local login")} · ${localPlan}` : t("local login")}
       windows={local?.windows ?? []}
       current={!accountId}
       updatedAt={local?.updatedAt ?? null}

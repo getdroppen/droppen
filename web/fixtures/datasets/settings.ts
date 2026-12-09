@@ -149,6 +149,20 @@ export function createModelsBySource(): Record<string, ModelList> {
         { id: "plan", label: "Plan", description: "No file writes" },
       ],
     },
+    agy: {
+      source: "cache",
+      defaultPermission: "auto",
+      models: [
+        { id: "gemini-2.5-pro", label: "Gemini 2.5 Pro", efforts: ["low", "medium", "high"], defaultEffort: "medium" },
+        { id: "claude-sonnet-4-6", label: "Claude Sonnet 4.6", efforts: ["low", "medium", "high"], defaultEffort: "medium" },
+        { id: "gpt-5.2", label: "GPT-5.2", efforts: ["low", "medium", "high"], defaultEffort: "medium" },
+      ],
+      permissions: [
+        { id: "auto", label: "Auto", description: "Ask before destructive actions" },
+        { id: "plan", label: "Plan", description: "Read-only planning mode" },
+        { id: "turbo", label: "Turbo", description: "Skip all tool permission prompts", dangerous: true },
+      ],
+    },
   };
 }
 
@@ -222,12 +236,25 @@ export function createAccounts(clock: Clock = createClock()): AccountList {
         createdAt: clock.daysAgo(20),
         updatedAt: clock.daysAgo(2),
       },
+      {
+        id: "acct-agy-work",
+        label: "Antigravity Work",
+        provider: "agy",
+        kind: "native_login",
+        rotation: true,
+        usageEnabled: true,
+        rest: [],
+        createdAt: clock.daysAgo(10),
+        updatedAt: clock.hoursAgo(1),
+      },
     ],
     defaultAccountId: "acct-claude-work",
     defaultCodexAccountId: "acct-codex-main",
+    defaultAgyAccountId: "acct-agy-work",
     local: {
       claude: { state: "signed_in", rest: [], isDefault: false },
       codex: { state: "signed_in", rest: [], isDefault: false },
+      agy: { state: "signed_in", rest: [], isDefault: false },
     },
   };
 }
@@ -254,10 +281,21 @@ export function createQuota(clock: Clock = createClock()): Quota {
         { label: "Weekly", usedPercent: 22, remainingPercent: 78, resetsAt: clock.hoursFromNow(96), windowMinutes: 10_080 },
       ],
     },
+    agy: {
+      source: "probe",
+      updatedAt: clock.minutesAgo(5),
+      windows: [
+        { label: "5h (Gemini)", usedPercent: 20, remainingPercent: 80, resetsAt: clock.hoursFromNow(4), windowMinutes: 300 },
+        { label: "weekly (Gemini)", usedPercent: 32, remainingPercent: 68, resetsAt: clock.hoursFromNow(110), windowMinutes: 10_080 },
+        { label: "5h (Claude & GPT)", usedPercent: 15, remainingPercent: 85, resetsAt: clock.hoursFromNow(4), windowMinutes: 300 },
+        { label: "weekly (Claude & GPT)", usedPercent: 24, remainingPercent: 76, resetsAt: clock.hoursFromNow(110), windowMinutes: 10_080 },
+      ],
+    },
     accounts: [
       {
         id: "acct-claude-work",
         label: "Work Pro",
+        provider: "claude",
         kind: "oauth_token",
         email: SYNTHETIC_USER.primaryEmail,
         usageEnabled: true,
@@ -271,10 +309,26 @@ export function createQuota(clock: Clock = createClock()): Quota {
       {
         id: "acct-claude-team",
         label: "Team Gateway",
+        provider: "claude",
         kind: "env",
         usageEnabled: false,
         updatedAt: null,
         windows: [],
+      },
+      {
+        id: "acct-agy-work",
+        label: "Antigravity Work",
+        provider: "agy",
+        kind: "native_login",
+        usageEnabled: true,
+        source: "probe",
+        updatedAt: clock.minutesAgo(3),
+        windows: [
+          { label: "5h (Gemini)", usedPercent: 24, remainingPercent: 76, resetsAt: clock.hoursFromNow(3), windowMinutes: 300 },
+          { label: "weekly (Gemini)", usedPercent: 35, remainingPercent: 65, resetsAt: clock.hoursFromNow(100), windowMinutes: 10_080 },
+          { label: "5h (Claude & GPT)", usedPercent: 40, remainingPercent: 60, resetsAt: clock.hoursFromNow(3), windowMinutes: 300 },
+          { label: "weekly (Claude & GPT)", usedPercent: 28, remainingPercent: 72, resetsAt: clock.hoursFromNow(100), windowMinutes: 10_080 },
+        ],
       },
     ],
   };

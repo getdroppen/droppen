@@ -204,9 +204,13 @@ export type AccountRowsProps = {
 
 /** How to sign the local login back in, said where the login is offered. */
 export function localLoginHint(provider: AccountProvider, t: (key: string) => string): string {
-  return provider === "codex"
-    ? t("your own codex login on this device is signed out: run `codex login` in a terminal on this device")
-    : t("your own claude login on this device is signed out: run `claude` in a terminal on this device, then `/login`");
+  if (provider === "codex") {
+    return t("your own codex login on this device is signed out: run `codex login` in a terminal on this device");
+  }
+  if (provider === "agy") {
+    return t("your own Antigravity login on this device is signed out: run `agy acp --login` in a terminal on this device");
+  }
+  return t("your own claude login on this device is signed out: run `claude` in a terminal on this device, then `/login`");
 }
 
 /** The local login's own reading, for whichever CLI the picker is about. */
@@ -214,7 +218,9 @@ function localQuota(
   quota: Quota | undefined,
   provider: AccountProvider,
 ): { plan?: string | null; windows: QuotaWindow[]; updatedAt: string | null } | null {
-  return (provider === "codex" ? quota?.codex : quota?.claude) ?? null;
+  if (provider === "codex") return quota?.codex ?? null;
+  if (provider === "agy") return quota?.agy ?? null;
+  return quota?.claude ?? null;
 }
 
 /**

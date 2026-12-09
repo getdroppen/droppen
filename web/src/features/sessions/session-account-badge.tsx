@@ -96,23 +96,22 @@ export function SessionAccountBadge({
     onSuccess: settle,
   });
 
-  const codex = source === "codex";
-  // `claudeRoot` is a Claude notion; a Codex session runs on the user's own
-  // `~/.codex` until an account is bound, and binding is what moves it off.
-  const local = codex ? !account : claudeRoot === "local";
+  const inPlace = source === "codex" || source === "agy";
+  // `claudeRoot` is a Claude notion; Codex and Antigravity sessions run on the
+  // user's own local login until an account is bound, and binding switches in place.
+  const local = inPlace ? !account : claudeRoot === "local";
   // A Claude session on the user's own login stays on it, owned or not.
-  const bindable = codex ? scope === "owned" : claudeRoot === "managed";
+  const bindable = inPlace ? scope === "owned" : claudeRoot === "managed";
 
   // Each CLI runs under its own accounts; a Claude login is not on offer here
-  // for a Codex session.
+  // for a Codex or Antigravity session.
   const accounts = accountsForProvider(accountList?.accounts ?? [], source);
-  // A Codex header said nothing about accounts before there were any, and still
-  // says nothing: with none stored and none bound there is no choice to offer.
-  if (codex && accounts.length === 0 && !account) return null;
+  // With none stored and none bound there is no choice to offer for an in-place CLI.
+  if (inPlace && accounts.length === 0 && !account) return null;
 
   if (!bindable) {
-    // For Codex the header's own `codex` chip already says that much.
-    if (codex || !local) return null;
+    // For Codex / Antigravity the header's own source mark already says that much.
+    if (inPlace || !local) return null;
     return (
       <LocalLoginBadge
         id={id}
@@ -155,7 +154,9 @@ export function SessionAccountBadge({
             unbound
               ? t("no account bound — messages will be refused")
               : local
-                ? t("runs on your own codex login")
+                ? source === "agy"
+                  ? t("runs on your own Antigravity login")
+                  : t("runs on your own codex login")
                 : t("switch account")
           }
         >

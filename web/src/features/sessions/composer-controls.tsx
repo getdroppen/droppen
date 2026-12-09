@@ -32,11 +32,12 @@ type TurboLive = components["schemas"]["TurboLive"];
 type Source = components["schemas"]["Source"];
 
 /**
- * The built-in CLIs with static model/effort/permission fallbacks and managed
- * accounts. An ACP agent has no accounts and publishes whatever models,
- * efforts and permission modes it supports through `/api/models`.
+ * The built-in CLIs with managed accounts. Claude and Codex keep static
+ * fallbacks; Antigravity (`agy`) discovers its live models, efforts, and
+ * permission modes via ACP just like external ACP agents do.
  */
-export type CliSource = "claude" | "codex";
+export type CliSource = "claude" | "codex" | "agy";
+type StaticCliSource = "claude" | "codex";
 
 /** What the composer holds while an agent's model list is unknown: nothing to send. */
 const NO_MODEL: ModelInfo = { id: "", label: null, efforts: [], defaultEffort: null };
@@ -148,7 +149,7 @@ export function resolvePermission(input: {
   observed?: string | null;
   sourceDefault?: string | null;
   legacy?: string;
-  cli: CliSource;
+  cli: StaticCliSource;
 }): string {
   const chosen = pickPermissionCandidate(input);
   return chosen && PERMISSION_OPTIONS[input.cli].includes(chosen) ? chosen : PERMISSION_DEFAULT[input.cli];
@@ -334,7 +335,7 @@ export function modelOptions(
  * accepts none, which is exactly what the server-side ladder exists to prevent.
  */
 export function effortsOf(model: ModelInfo | undefined, source: Source): string[] {
-  if (source === "acp") return model?.efforts ?? [];
+  if (source === "acp" || source === "agy") return model?.efforts ?? [];
   return model?.efforts ?? EFFORT_FALLBACK[source];
 }
 
@@ -433,7 +434,7 @@ export function judgeableRequest(
  * this device's older pick, else none — what [`useComposerChoice`] starts
  * from before any login's list is in.
  */
-export function useComposerDefaultModel(source: "claude" | "codex"): string | null {
+export function useComposerDefaultModel(source: CliSource): string | null {
   const api = useApi();
   const machine = useMachine();
   const { data: prefs } = useQuery({
@@ -503,7 +504,8 @@ export function useComposerChoice(
   // Hooks below that only apply to built-in CLIs still run, as hooks must,
   // against a stand-in `CliSource` that ACP branches ignore.
   const acp = source === "acp";
-  const cli: CliSource = acp ? "codex" : source;
+  const dynamic = source === "acp" || source === "agy";
+  const cli: StaticCliSource = dynamic ? "codex" : source;
 
   const { data: prefs, refetch: refetchPrefs } = useQuery({
     queryKey: mq(machine, "composer-prefs"),
@@ -630,7 +632,7 @@ export function useComposerChoice(
 
   // Codex has one config root and no account to pick, so its key stays
   // account-free: sending a meaningless id would split one cache entry in two.
-  const modelAccount = source === "claude" ? (accountId ?? null) : null;
+  const modelAccount = source === "claude" || source === "agy" ? (accountId ?? null) : null;
   // Every ACP agent publishes its own list; with no agent named there is none.
   const modelAgent = acp ? (acpAgent ?? null) : null;
   const { data: modelData, isError: modelsFailed } = useQuery({
@@ -651,9 +653,9 @@ export function useComposerChoice(
     staleTime: 5 * 60_000,
     enabled: !acp || modelAgent !== null,
   });
-  // An ACP agent's list is the agent's own (its `model` option); there is no
-  // static guess to fall back on.
-  const catalog = modelData?.models.length ? modelData.models : acp ? [] : MODEL_FALLBACK[cli];
+  // An ACP/Antigravity agent's list is the agent's own (its `model` option);
+  // there is no static guess to fall back on.
+  const catalog = modelData?.models.length ? modelData.models : dynamic ? [] : MODEL_FALLBACK[cli];
   // Whether the list on offer describes this machine's CLI or is a static guess.
   // A pending query answers "no": a warning that flashes on every mount is noise
   // about a condition that has not been established yet.
@@ -661,12 +663,12 @@ export function useComposerChoice(
   // account's own env block names — so only the static guess is flagged.
   const modelsAreFallback = modelData ? modelData.source === "fallback" : modelsFailed;
   const resolved = catalog.length
-    ? resolveModel(catalog, acp ? pick("model") : startingModel(pick("model"), startModel), cli)
+    ? resolveModel(catalog, dynamic ? pick("model") : startingModel(pick("model"), startModel), cli)
     : { options: [], active: NO_MODEL, custom: false };
-  // An ACP agent takes only what it published: a stored pick it no longer
-  // offers falls back to its first model rather than becoming a typed-in one.
+  // An ACP/Antigravity agent takes only what it published: a stored pick it no
+  // longer offers falls back to its first model rather than becoming a typed-in one.
   const { options: models, active: activeModel, custom: modelIsCustom } =
-    acp && resolved.custom ? { options: catalog, active: catalog[0]!, custom: false } : resolved;
+    dynamic && resolved.custom ? { options: catalog, active: catalog[0]!, custom: false } : resolved;
   const effortOptions = effortsOf(activeModel, source);
   const storedEffort = pick("effort") ?? "";
   // Null for a model with no ladder, and for a stored rung the current model
@@ -703,7 +705,7 @@ export function useComposerChoice(
     save.mutate(patch);
   };
 
-  if (acp) {
+  if (dynamic) {
     const acpPermissionOptions = (modelData?.permissions ?? []).map((p) => ({
       value: p.id,
       label: p.label || p.id,
@@ -1179,9 +1181,10 @@ export function ComposerQuota({
     );
   }
 
-  const accounts: AccountQuota[] = data?.accounts ?? [];
+  const provider = source === "agy" ? "agy" : "claude";
+  const accounts: AccountQuota[] = (data?.accounts ?? []).filter((a) => (a.provider ?? "claude") === provider);
   const active = accountId ? (accounts.find((a) => a.id === accountId) ?? null) : null;
-  const local = data?.claude ?? null;
+  const local = source === "agy" ? (data?.agy ?? null) : (data?.claude ?? null);
   const gaugeWindows = activeWindows(active ? active.windows : local?.windows);
   // The server keeps an account's last good windows when its probe fails or its
   // /usage login expires, so gauges can be drawing old numbers. Mark them the

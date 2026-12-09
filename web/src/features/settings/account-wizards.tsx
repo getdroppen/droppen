@@ -575,9 +575,13 @@ export function UsageLoginDialog({
     }
   };
 
+  const isAgy = account?.provider === "agy";
+
   const start = useMutation({
     mutationFn: async (id: string) => {
-      const res = await api.POST("/api/accounts/{id}/usage-login", { params: { path: { id } } });
+      const res = isAgy
+        ? await api.POST("/api/accounts/{id}/agy-login", { params: { path: { id } } })
+        : await api.POST("/api/accounts/{id}/usage-login", { params: { path: { id } } });
       if (res.error) throw new UsageLoginRequestError(res.error as UsageLoginErrorBody, res.response.status);
       return { id, terminalId: res.data.terminalId };
     },
@@ -596,7 +600,9 @@ export function UsageLoginDialog({
 
   const verify = useMutation({
     mutationFn: async (id: string) => {
-      const res = await api.POST("/api/accounts/{id}/usage-verify", { params: { path: { id } } });
+      const res = isAgy
+        ? await api.POST("/api/accounts/{id}/agy-verify", { params: { path: { id } } })
+        : await api.POST("/api/accounts/{id}/usage-verify", { params: { path: { id } } });
       if (res.error) throw new UsageLoginRequestError(res.error as UsageLoginErrorBody, res.response.status);
       return res.data;
     },
@@ -684,12 +690,16 @@ export function UsageLoginDialog({
 
   return (
     <Dialog open={account !== null} onOpenChange={onOpenChange}>
-      <DialogContent title={t("enable usage")} className={terminalId ? WIDE : undefined}>
+      <DialogContent title={isAgy ? t("sign in to Antigravity") : t("enable usage")} className={terminalId ? WIDE : undefined}>
         <div className="flex flex-col gap-2">
           <p className="text-2xs text-faint">
-            {t(
-              "Optional: runs `claude auth login` in this account's own config dir so Droppen can refresh its quota while idle. Active sessions report usage on their own. Press verify once the CLI reports you are logged in.",
-            )}
+            {isAgy
+              ? t(
+                  "Runs `agy acp --login` in this account's isolated directory so Droppen can run Antigravity sessions, read quota, and rotate accounts automatically. Press verify once sign-in finishes.",
+                )
+              : t(
+                  "Optional: runs `claude auth login` in this account's own config dir so Droppen can refresh its quota while idle. Active sessions report usage on their own. Press verify once the CLI reports you are logged in.",
+                )}
           </p>
           {start.isError && (
             <div className="flex flex-col gap-2">

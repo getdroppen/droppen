@@ -167,12 +167,14 @@ const BUILDERS: Record<PreviewScenarioId, (clock: Clock) => MockServerState> = {
       accounts: [],
       defaultAccountId: null,
       defaultCodexAccountId: null,
+      defaultAgyAccountId: null,
       local: {
         claude: { state: "signed_in", rest: [], isDefault: true },
         codex: { state: "signed_in", rest: [], isDefault: true },
+        agy: { state: "signed_in", rest: [], isDefault: true },
       },
     };
-    state.quota = { claude: null, codex: null, accounts: [] };
+    state.quota = { claude: null, codex: null, agy: null, accounts: [] };
     state.accountLimitEvents = { events: [] };
     state.acpAgents = { agents: [], presets: [] };
     return state;

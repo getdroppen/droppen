@@ -195,6 +195,47 @@ export interface paths {
         patch: operations["update_account"];
         trace?: never;
     };
+    "/api/accounts/{id}/agy-login": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Start Antigravity interactive login for an account
+         * @description Start an interactive terminal running `agy acp --gemini-dir <account>/.gemini --login`.
+         */
+        post: operations["start_agy_login"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/accounts/{id}/agy-verify": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Verify Antigravity login for an account
+         * @description Verify an Antigravity native-login account by running `agy usage --json`
+         *     against its isolated directory, populating its quota windows immediately.
+         */
+        post: operations["verify_agy_login"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/accounts/{id}/env": {
         parameters: {
             query?: never;
@@ -2983,7 +3024,7 @@ export interface components {
          * @description How an account authenticates.
          * @enum {string}
          */
-        AccountKind: "oauth_token" | "env";
+        AccountKind: "oauth_token" | "env" | "native_login";
         /** @description One entry in the limit log. */
         AccountLimitEvent: {
             /** @description The account it happened under; `null` for the machine's own login. */
@@ -3026,6 +3067,8 @@ export interface components {
              *     account in the pool standing in for it (`GET /api/accounts/start`).
              */
             defaultAccountId: string | null;
+            /** @description Account new Antigravity (`agy`) sessions follow; `null` is none, as for claude. */
+            defaultAgyAccountId?: string | null;
             /** @description Account new codex sessions follow; `null` is none, as for claude. */
             defaultCodexAccountId: string | null;
             /**
@@ -3039,7 +3082,7 @@ export interface components {
          * @description Which CLI an account's credential is for.
          * @enum {string}
          */
-        AccountProvider: "claude" | "codex";
+        AccountProvider: "claude" | "codex" | "agy";
         /** @description One stored account's live window usage, read off its sessions or probed with its own usage login. */
         AccountQuota: {
             /** @description Address of the login, when one is known. */
@@ -3052,6 +3095,8 @@ export interface components {
             kind: components["schemas"]["AccountKind"];
             /** @description Its display name. */
             label: string;
+            /** @description Which CLI this account authenticates. */
+            provider?: components["schemas"]["AccountProvider"];
             /** @description Where the newest window was read; absent when there are no windows. */
             source?: components["schemas"]["QuotaReadingSource"];
             /** @description ISO-8601 of the last reading that produced windows. */
@@ -3346,6 +3391,27 @@ export interface components {
              *     computer controls with the identity it already has).
              */
             enabled: boolean;
+        };
+        /** @description `POST /api/accounts/{id}/agy-login` response. */
+        AgyLoginStarted: {
+            /** @description Attach this terminal to drive the interactive `agy acp --login` flow. */
+            terminalId: string;
+        };
+        /** @description The user's own Antigravity (`agy`) login quota windows. */
+        AgyQuota: {
+            /** @description Where the newest window was read; absent when there are no windows. */
+            source?: components["schemas"]["QuotaReadingSource"];
+            /** @description ISO-8601 of the reading. */
+            updatedAt: string | null;
+            /** @description The rolling windows. */
+            windows: components["schemas"]["QuotaWindow"][];
+        } | null;
+        /** @description `POST /api/accounts/{id}/agy-verify` response. */
+        AgyVerifyResult: {
+            /** @description Whether the account's isolated Antigravity directory holds a live login. */
+            loggedIn: boolean;
+            /** @description Optional human-readable diagnostic when verification failed. */
+            message?: string;
         };
         /** @description `POST /api/sessions/{source}/{id}/questions/{requestId}/answer` body. */
         AnswerQuestion: {
@@ -4450,8 +4516,10 @@ export interface components {
          * @enum {string}
          */
         LocalLoginState: "signed_in" | "signed_out" | "unknown";
-        /** @description Both CLIs' local logins, as `AccountList.local` reports them. */
+        /** @description Every first-class CLI's local login, as `AccountList.local` reports them. */
         LocalLogins: {
+            /** @description The user's own `~/.gemini` (Antigravity). */
+            agy?: components["schemas"]["LocalLogin"];
             /** @description The user's own `~/.claude`. */
             claude: components["schemas"]["LocalLogin"];
             /** @description The user's own `~/.codex`. */
@@ -5252,6 +5320,8 @@ export interface components {
         Quota: {
             /** @description One entry per stored account. */
             accounts: components["schemas"]["AccountQuota"][];
+            /** @description Antigravity local login, or `null`. */
+            agy?: components["schemas"]["AgyQuota"];
             /** @description The user's own login, or `null` when there is nothing to report. */
             claude: components["schemas"]["ClaudeQuota"];
             /** @description Codex, or `null`. */
@@ -6680,7 +6750,7 @@ export interface components {
          * @description Which CLI a session belongs to.
          * @enum {string}
          */
-        Source: "claude" | "codex" | "acp";
+        Source: "claude" | "codex" | "agy" | "acp";
         /** @description One CLI's share of the window. */
         SourceUsage: {
             /** @description Estimated USD; an unpriced model contributes nothing. */
@@ -7552,6 +7622,95 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["AccountConflict"];
+                };
+            };
+        };
+    };
+    start_agy_login: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Terminal started for interactive Antigravity sign-in */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgyLoginStarted"];
+                };
+            };
+            /** @description Account not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Account is not an Antigravity native-login account */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Could not start the login terminal */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    verify_agy_login: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Verification result */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgyVerifyResult"];
+                };
+            };
+            /** @description Account not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Account is not an Antigravity native-login account */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
                 };
             };
         };

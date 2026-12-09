@@ -20,8 +20,8 @@ import type { AcpAgentInfo } from "@/features/sessions/acp-agent";
 
 export type AcpCheck = components["schemas"]["AcpCheck"];
 
-/** The page's provider sections, in order: the two CLIs, ACP agents, and instant-chat API. */
-export const AGENTS_PROVIDERS = ["claude", "codex", "acp", "chat"] as const;
+/** The page's provider sections, in order: the three CLIs, ACP agents, and instant-chat API. */
+export const AGENTS_PROVIDERS = ["claude", "codex", "agy", "acp", "chat"] as const;
 export type AgentsProvider = (typeof AGENTS_PROVIDERS)[number];
 
 export function isAgentsProvider(value: unknown): value is AgentsProvider {
@@ -32,6 +32,7 @@ export function isAgentsProvider(value: unknown): value is AgentsProvider {
 export const TAB_NAME: Record<Exclude<AgentsProvider, "chat">, string> = {
   claude: "Claude Code",
   codex: "Codex",
+  agy: "Antigravity",
   acp: "ACP",
 };
 
@@ -44,7 +45,7 @@ export const TAB_NAME: Record<Exclude<AgentsProvider, "chat">, string> = {
  */
 export function targetProvider(search: { provider?: unknown; tab?: unknown; agent?: unknown }): AgentsProvider | null {
   if (isAgentsProvider(search.provider)) return search.provider;
-  if (search.tab === "claude" || search.tab === "codex" || search.tab === "acp") return search.tab;
+  if (search.tab === "claude" || search.tab === "codex" || search.tab === "agy" || search.tab === "acp") return search.tab;
   if (typeof search.agent === "string" && search.agent.length > 0) return "acp";
   return null;
 }

@@ -71,7 +71,7 @@ import { PROVIDER_NAME } from "@/lib/provider-name";
 
 const DEFAULT_AUTOMATIC = "__automatic__";
 const DEFAULT_LOCAL = "__local__";
-const CLI_PROVIDERS: readonly AccountProvider[] = ["claude", "codex"];
+const CLI_PROVIDERS: readonly AccountProvider[] = ["claude", "codex", "agy"];
 
 function AccountLabel({ account }: { account: Account }) {
   const machine = useMachine();
@@ -732,7 +732,7 @@ export function AccountRow({
               {usage === "ready" && (
                 <span data-signal="ok" className="inline-flex items-center gap-1 text-xs leading-5 text-ok">
                   <CheckIcon className="size-3 shrink-0" />
-                  {t("usage enabled")}
+                  {provider === "agy" ? t("signed in · quota active") : t("usage enabled")}
                 </span>
               )}
               {usage === "unavailable" && (
@@ -748,17 +748,27 @@ export function AccountRow({
                 ) : (
                   <span data-signal="warn" className="inline-flex items-center gap-1 text-xs leading-5 text-warn-fg">
                     <WarningIcon className="size-3 shrink-0" />
-                    {t("usage login expired")}
+                    {provider === "agy" ? t("sign-in expired") : t("usage login expired")}
                   </span>
                 ))}
               {(usage === "login_needed" || usage === "login_expired") && (
                 <button
                   type="button"
                   onClick={onEnableUsage}
-                  title={t("Optional: log this account in to /usage so Droppen can still refresh its quota while idle")}
+                  title={
+                    provider === "agy"
+                      ? t("Sign in to this Antigravity account via `agy acp --login` to run sessions and read quota")
+                      : t("Optional: log this account in to /usage so Droppen can still refresh its quota while idle")
+                  }
                   className="inline-flex items-center text-xs font-medium leading-5 text-fg underline decoration-border-strong underline-offset-2 hover:decoration-fg pointer-coarse:min-h-9 pointer-coarse:py-1.5"
                 >
-                  {usage === "login_expired" ? t("log in to usage again") : t("enable usage")}
+                  {provider === "agy"
+                    ? usage === "login_expired"
+                      ? t("sign in to Antigravity again")
+                      : t("sign in")
+                    : usage === "login_expired"
+                      ? t("log in to usage again")
+                      : t("enable usage")}
                 </button>
               )}
               {hasCompact && (
@@ -851,16 +861,24 @@ export function AccountRow({
         >
           <Button
             variant="ghost"
-            onClick={onReauth}
+            onClick={account.kind === "native_login" ? onEnableUsage : onReauth}
             title={
               account.kind === "env"
                 ? t("edit this account's environment variables")
-                : t("replace this account's credential, keeping its sessions")
+                : account.kind === "native_login"
+                  ? t("sign in to this Antigravity account in its isolated directory")
+                  : t("replace this account's credential, keeping its sessions")
             }
             className="px-2"
           >
             {account.kind === "env" ? <PencilSimpleIcon className="size-3.5" /> : <ArrowsClockwiseIcon className="size-3.5" />}
-            {account.kind === "env" ? t("edit") : t("re-auth")}
+            {account.kind === "env"
+              ? t("edit")
+              : account.kind === "native_login"
+                ? account.usageEnabled
+                  ? t("re-auth")
+                  : t("sign in")
+                : t("re-auth")}
           </Button>
           <RowMenu id={`account-${account.id}`} items={menuItems} />
         </div>
@@ -1147,12 +1165,17 @@ export function AccountsSection({
   const localDir: Record<AccountProvider, string | undefined> = {
     claude: settings?.claudeDir,
     codex: settings?.codexDir,
+    agy: "~/.gemini/antigravity-cli",
   };
 
   // `?? null` for the refresh where a new web build is talking to a server
-  // that has no Codex default yet.
+  // that has no Codex or Antigravity default yet.
   const defaultIdFor = (provider: AccountProvider): string | null =>
-    provider === "codex" ? (data?.defaultCodexAccountId ?? null) : (data?.defaultAccountId ?? null);
+    provider === "codex"
+      ? (data?.defaultCodexAccountId ?? null)
+      : provider === "agy"
+        ? (data?.defaultAgyAccountId ?? null)
+        : (data?.defaultAccountId ?? null);
 
   const usageForAccount = (account: Account): { usage: AccountUsageState; notice: UsageNotice } => {
     const q = quota?.accounts.find((a) => a.id === account.id);
@@ -1313,6 +1336,7 @@ export function AccountsSection({
         onAdded={(id) => {
           if (id) setRecentAddedId(id);
         }}
+        onStartAgyLogin={(account) => setUsageFor(account)}
       />
       <UsageLoginDialog account={usageFor} onOpenChange={(open) => !open && setUsageFor(null)} />
       <ReauthDialog account={reauthFor} onOpenChange={(open) => !open && setReauthFor(null)} />
