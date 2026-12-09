@@ -9,8 +9,6 @@
 /** Where this browser notes an account's device id. */
 export const DEVICE_NOTE_PREFIX = "rh.hub.device.";
 export const deviceKey = (account: string) => `${DEVICE_NOTE_PREFIX}${account}`;
-/** The Web Lock moving the raw machine keys from before the keyring is done under (`CloudAccount.migrate`): the key store's, not one account's. */
-export const LEGACY_MIGRATION_LOCK = "rh-legacy-machine-keys";
 /** The signing key (hex) this browser's device id was registered with: what tells keys that changed under it. */
 export const DEVICE_KEY_NOTE_PREFIX = "rh.hub.devicekey.";
 export const deviceSignKey = (account: string) => `${DEVICE_KEY_NOTE_PREFIX}${account}`;

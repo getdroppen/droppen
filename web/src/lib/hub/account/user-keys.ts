@@ -4,25 +4,21 @@
  * pairing (`CloudAccount` documents the methods it hands to these).
  */
 import { type Action, type Bytes, type ChainState, type Entry, hex, type KeyStore, type MachineKey, userKeyCommit } from "@/lib/e2e";
-import { type AccountLocks, LEGACY_MIGRATION_LOCK } from "../account-storage";
 import { type HubApi, MAIL_KEY_REQUEST } from "../api";
 import type { PendingReencrypt } from "../deliver";
 import {
   type HostKeyVault,
   type Keyring,
   machineKeyBytes,
-  migrateLegacyMachineKeys,
-  moveLegacyMachineKeysToVault,
   openMachineKeys,
   type UserKeyVault,
 } from "../keyring";
-import type { AccountBasics, AccountNote } from "./basics";
+import { type AccountBasics, type AccountNote, random32 } from "./basics";
 import type { ChainTrust } from "./chain-trust";
 import type { Standing } from "./devices";
 import { AccountError } from "./errors";
 import { KEY_REQUEST_EVERY_MS } from "./limits";
 
-const random32 = () => crypto.getRandomValues(new Uint8Array(32));
 
 /** What user-key and keyring operations read of the account beyond its basics. */
 export interface UserKeysDeps {
@@ -32,7 +28,6 @@ export interface UserKeysDeps {
   vault: UserKeyVault;
   hostKeys: HostKeyVault;
   keyring: Keyring;
-  locks(): AccountLocks | null;
   trust: Pick<ChainTrust, "pinned" | "readHeld" | "pinnedGenesis" | "pin" | "assertNotForked">;
   isAdmin(): boolean;
   standing(): Standing;
@@ -169,20 +164,6 @@ export class AccountUserKeys {
       await this.deps.mailUserKeys(id, record.info.dhKey, keys);
       return keys.map((k) => k.epoch);
     });
-  }
-
-  async migrate(): Promise<number> {
-    const chain = this.basics.state;
-    if (!chain) return 0;
-    const machines = chain.hosts().map((m) => m.info.id);
-    const run = () =>
-      this.deps.isAdmin()
-        ? migrateLegacyMachineKeys(this.deps.store, this.deps.vault, this.deps.keyring, this.basics.account, machines, () => this.ensureUserKey())
-        : moveLegacyMachineKeysToVault(this.deps.store, this.deps.hostKeys, machines, (machine, epoch, key) => chain.checkMachineKey(machine, epoch, key));
-    const locks = this.deps.locks();
-    const moved = locks ? await locks.request(LEGACY_MIGRATION_LOCK, { mode: "exclusive", ifAvailable: true }, (lock) => (lock === null ? 0 : run())) : await run();
-    if (moved) this.basics.emit();
-    return moved;
   }
 
   /** The chain's check of machine `machine`'s key epochs. */

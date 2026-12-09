@@ -29,7 +29,7 @@ import {
 } from "../src/lib/e2e/index.js";
 import { recoverySecret } from "../src/lib/hub/recovery-words.js";
 import { ChannelUnavailable, deliverMachineKey, flushPendingReencrypts, mailMachineKey, pendingReencrypts } from "../src/lib/hub/deliver.js";
-import { keyName, legacyMachineKeyName, parseKeyName, UserKeyVault, validKeyName } from "../src/lib/hub/keyring.js";
+import { keyName, parseKeyName, UserKeyVault, validKeyName } from "../src/lib/hub/keyring.js";
 import { CloudAccount } from "../src/lib/hub/account.js";
 import { browserStorage, containsBytes, createV2Genesis, FakeCourier, FakeKeysHub, RecordingKeyStore } from "./fake-keys-hub.js";
 
@@ -132,73 +132,6 @@ test("a UK epoch at rest opens only for its own account and epoch", async () => 
   await vault.wipe();
   assert.deepEqual(await vault.epochs(), []);
   assert.equal(await store.get("uk/a-1/0"), undefined);
-});
-
-test("M1's raw machine keys are deleted only once the hub holds a blob that unwraps to them", async () => {
-  const hub = new FakeKeysHub();
-  const store = new RecordingKeyStore();
-  const a = await hub.device("tok", store);
-  await createV2Genesis(a, false);
-  await hub.enroll(a);
-  await a.rotate(new FakeCourier()); // UK epoch 1 is the newest: legacy keys go under it
-  const committed0 = await a.machineKeyBytes("m-1", 0);
-  // As M1 left it: an MK as hex in the key store.
-  const mk = crypto.getRandomValues(new Uint8Array(32));
-  await store.put(legacyMachineKeyName("m-1", 0), hex(mk));
-  const before = store.puts.length;
-  // The hub holds garbage under this device's own name already (tampering:
-  // only this device writes names ending with it). The blob goes under a
-  // new name of its own (M2 re-review: a taken name used to mean "skip"),
-  // and the raw copy goes only once a blob the hub holds unwraps to it.
-  hub.keys.set(`mk/m-1/0/1/${a.deviceId}`, { blob: hex(new Uint8Array(60).fill(7)), updated_ms: 0, writer: a.deviceId });
-  const again = await hub.reload(a);
-  assert.equal(again.deviceId, a.deviceId);
-  assert.equal(await store.get("mk/m-1/0"), undefined, "the raw entry is gone");
-  assert.equal(hub.keysAt("mk/m-1/0/1").length, 2, "the garbage, and the blob under a new name");
-  assert.match(hub.keysAt("mk/m-1/0/1")[1]!, new RegExp(`^mk/m-1/0/1/${a.deviceId}\\.[0-9a-f]{8}$`));
-  for (const { value } of store.puts.slice(before)) assert.ok(!containsBytes(value, mk));
-  // But the streams are read only with the key the chain committed for epoch 0
-  // (the blob under UK 1 holds another one: tried, and passed over).
-  const keys = await again.machineKeys("m-1", store);
-  assert.deepEqual([...keys.keys()].sort(), [0, 1]);
-  assert.equal(hex(await indexStream(keys.get(0)!)), hex(await indexStream(await importMachineKey(committed0!))));
-});
-
-test("a full device moves raw machine keys from before the keyring past an epoch already gone", async () => {
-  const hub = new FakeKeysHub();
-  const store = new RecordingKeyStore();
-  const a = await hub.device("tok", store);
-  await createV2Genesis(a, false);
-  await hub.enroll(a);
-  await a.rotate(new FakeCourier());
-  const mk1 = (await a.machineKeyBytes("m-1", 1))!;
-  // Epoch 0 went in a run cut short: only epoch 1 is left raw.
-  await store.put(legacyMachineKeyName("m-1", 1), hex(mk1));
-  const before = store.puts.length;
-  await hub.reload(a);
-  assert.equal(await store.get(legacyMachineKeyName("m-1", 1)), undefined, "moved, and the raw copy gone");
-  for (const { value } of store.puts.slice(before)) assert.ok(!containsBytes(value, mk1));
-});
-
-test("a wipe forgets every raw machine key from before the keyring — with no chain to name their hosts, and past a gap in their epochs", async () => {
-  const raw = () => hex(crypto.getRandomValues(new Uint8Array(32)));
-  // A page that could not open the account: no chain, only the store.
-  const store = new MemoryKeyStore();
-  for (const name of [legacyMachineKeyName("m-1", 0), legacyMachineKeyName("m-1", 1), legacyMachineKeyName("m-gone", 0), legacyMachineKeyName("m-2", 3)]) await store.put(name, raw());
-  await store.put("unrelated/1", "kept");
-  await CloudAccount.wipeLocal(store, "a-test", { storage: browserStorage(store) });
-  assert.deepEqual(await store.list("mk/"), [], "no raw machine key is left");
-  assert.equal(await store.get("unrelated/1"), "kept", "nothing else is touched");
-
-  // An open account's wipe: also those of a host its chain does not name, and those after a missing epoch.
-  const hub = new FakeKeysHub();
-  const a = await hub.device("tok", new MemoryKeyStore());
-  await createV2Genesis(a, false);
-  await hub.enroll(a);
-  const kept = a.store as MemoryKeyStore;
-  for (const name of [legacyMachineKeyName("m-1", 1), legacyMachineKeyName("m-1", 2), legacyMachineKeyName("m-old", 0)]) await kept.put(name, raw());
-  await a.wipe();
-  assert.deepEqual(await kept.list("mk/"), []);
 });
 
 test("an MK goes in the channel when the machine is online, else by sealed mailbox", async () => {

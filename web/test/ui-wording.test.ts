@@ -27,7 +27,6 @@ import { zhTW } from "../src/i18n/zh-TW.js";
 import { landingBundles } from "../src/features/landing/copy.js";
 import { downloadJa, downloadZhCN, downloadZhTW } from "../src/features/landing/download-copy.js";
 import { pricingJa, pricingZhCN, pricingZhTW } from "../src/features/landing/pricing-copy.js";
-import { TERMS as FORMULA_TERMS } from "../src/features/landing/security/formula-data.js";
 import { securityJa, securityZhCN, securityZhTW } from "../src/features/landing/security/security-copy.js";
 import { termsJa, termsZhCN, termsZhTW } from "../src/features/landing/terms/terms-copy.js";
 import { sourceFiles, sourceTexts } from "./screen-text.js";
@@ -211,8 +210,7 @@ test("zh-CN app tables keep consistent terminology (no 本设备, 其它, 账户
 // The account is 帳號 in zh-TW (#721, #748), as 账号 is in zh-CN: 帳戶 is the other word, in the app and the public pages alike.
 test("zh-TW tables and public pages say 帳號 for the account, never 帳戶", () => {
   const drift = /帳戶/;
-  const formulas = Object.fromEntries(Object.entries(FORMULA_TERMS).map(([id, term]) => [id, term.says[2]]));
-  const tables = [...[TABLES, DOWNLOAD, PRICING, SECURITY, TERMS].map((t) => t["zh-TW"].table), landingBundles["zh-TW"], formulas];
+  const tables = [...[TABLES, DOWNLOAD, PRICING, SECURITY, TERMS].map((t) => t["zh-TW"].table), landingBundles["zh-TW"]];
   const said = tables.flatMap((table) => Object.entries(table).filter(([, value]) => drift.test(words(value))));
   assert.deepEqual(said, [], "zh-TW terminology drift");
 });

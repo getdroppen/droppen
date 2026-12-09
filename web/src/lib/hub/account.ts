@@ -385,7 +385,6 @@ export class CloudAccount {
       vault: this.vault,
       hostKeys: this.hostKeys,
       keyring: this.keyring,
-      locks: () => this.locks,
       trust: this.trust,
       isAdmin: () => this.isAdmin,
       standing: () => this.standing,
@@ -785,13 +784,11 @@ export class CloudAccount {
           ["keyring", () => this.keyring.refresh()],
           ["mail", () => this.receiveMail()],
           ["newest user key", () => this.checkUserKey()],
-          ["migrate", () => this.migrate()],
           ["recovery packages", () => this.ensureRecoveryPackages("any")],
         ]
       : [
           ["keyring", () => this.keyring.refresh()],
           ["mail", () => this.receiveMail()],
-          ["migrate", () => this.migrate()],
           ["host keys", () => this.checkHostKeys()],
         ];
     for (const [what, step] of steps) {
@@ -849,11 +846,6 @@ export class CloudAccount {
   /** Mail every `UK` epoch held to active admin `id` sealed to its chain key (purpose 1). */
   resendUserKeys(id: string): Promise<number[]> {
     return this.userKeysFlow.resendUserKeys(id);
-  }
-
-  /** Move legacy raw machine keys out of the key store into the keyring (admin) or host-key vault. */
-  migrate(): Promise<number> {
-    return this.userKeysFlow.migrate();
   }
 
   /** The account key's fingerprint: what an enrolling machine pins. */
@@ -1405,14 +1397,12 @@ export class CloudAccount {
   async wipe(): Promise<void> {
     this.stopSession();
     this.unkeptAck = null;
-    const hosts = (this.state?.hosts() ?? []).map((m) => m.info.id);
     await forgetBrowser({
       store: this.store,
       storage: this.storage,
       account: this.account,
       deviceId: this.deviceId,
       vaults: [this.vault, this.hostKeys, this.renewalStash, this.keyring],
-      legacyHosts: hosts,
       forgetSeen: () => this.trust.forgetSeen(),
     });
   }
@@ -1429,7 +1419,6 @@ export class CloudAccount {
       account,
       deviceId,
       vaults: [new UserKeyVault(store, account), new HostKeyVault(store, account), new RenewalStash(store, account), keyring],
-      legacyHosts: [],
       forgetSeen: async () => {
         await seen.update(account, (raw) => {
           const stored = parseStored(raw);

@@ -6,7 +6,10 @@
  * hub session among them) stay with the account. A collaborator that keeps a
  * note gets it bound to that note's key, in its own dependencies.
  */
-import type { ChainClock, ChainState } from "@/lib/e2e";
+import type { Bytes, ChainClock, ChainState } from "@/lib/e2e";
+
+/** 32 cryptographically random bytes. */
+export const random32 = (): Bytes => crypto.getRandomValues(new Uint8Array(32));
 
 export interface AccountBasics {
   readonly account: string;

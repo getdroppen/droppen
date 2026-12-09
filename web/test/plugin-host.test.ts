@@ -204,11 +204,15 @@ test("plugin pages route by the longest matching prefix", async () => {
   assert.equal(matchRoute([{ path: "a" }], "b"), undefined);
 });
 
-test("old task panes read as the tasks plugin's checklist and are saved the old way", async () => {
+test("old task panes read as the tasks plugin's checklist and are saved as plugin panes", async () => {
   const { readPaneContent, storePaneContent, validPaneState } = await import("../src/plugins/pane-content.js");
   assert.deepEqual(readPaneContent({ kind: "tasks" }), { kind: "plugin", plugin: "tasks", pane: "checklist" });
   assert.deepEqual(readPaneContent({ kind: "files", path: "/" }), { kind: "files", path: "/" });
-  assert.deepEqual(storePaneContent({ kind: "plugin", plugin: "tasks", pane: "checklist" }), { kind: "tasks" });
+  assert.deepEqual(storePaneContent({ kind: "plugin", plugin: "tasks", pane: "checklist" }), {
+    kind: "plugin",
+    plugin: "tasks",
+    pane: "checklist",
+  });
   assert.deepEqual(storePaneContent({ kind: "plugin", plugin: "tasks", pane: "checklist", state: { tab: "x" } }), {
     kind: "plugin",
     plugin: "tasks",

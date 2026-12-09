@@ -1,13 +1,12 @@
 import { Fragment, type ComponentProps, type ReactNode, type RefObject, useCallback, useEffect, useRef, useState } from "react";
 import { type TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
+import { Dialog } from "@base-ui/react/dialog";
 import { CaretDownIcon, InfoIcon, XIcon } from "@phosphor-icons/react";
 import { useEventListener } from "usehooks-ts";
 import { CapsLabel } from "@/components/ui/caps-label";
-import { Sheet, SheetClose, SheetContent, SheetTitle, SheetTrigger } from "@/components/ui/sheet";
 import { cn } from "@/lib/cn";
 import { cjkTracking, DocumentHead, MailLink, PASSIVE, PublicLayout, Section, SectionHead, SECURITY_EMAIL, SUBHEAD, TextLink, usePageMeta } from "../page-kit";
-import { Formula, FormulaProvider, MentionScope, withConcepts } from "./formula";
 import { RepoLink } from "./repo-link";
 import "../copy";
 import "./security-copy";
@@ -43,6 +42,65 @@ export { SECURITY_EMAIL };
 
 export const SECURITY_SECTIONS = ["overview", "chain", "keys", "channels", "offline", "renewal", "threats", "verify"] as const;
 export const RENEWAL_PARTS = ["renewal-why", "renewal-entry", "renewal-staging", "renewal-policy", "renewal-disputes", "renewal-groups", "renewal-hub"] as const;
+
+const FORMULA_BLOCKS = {
+  chain: [
+    "entry = version | account | seq | prev | time | signer | kind | action | signature",
+    'signature = Ed25519(signer, "rh/v1 chain-entry\\0" ‖ version | account | seq | prev | time | signer | kind | action)',
+    'next.prev = SHA-256("rh/v1 chain-hash\\0" ‖ entry)',
+  ],
+  attest: [
+    'attest = Ed25519(admin, "rh/v1 chain-attest\\0" ‖ account | device | seq | head | time)',
+    "CONTROL_FRESHNESS_MS = 7 d · MANAGE_FRESHNESS_MS = 12 h · ATTEST_EVERY_MS = 3 h",
+  ],
+  seal: [
+    'kek = HKDF-SHA256(salt = "rh/v1 seal-auth", X25519(e, R) ‖ X25519(S, R), info = e ‖ S ‖ R ‖ ctx)',
+    'ctx = "rh/v1 seal\\0" ‖ purpose | account | sender | recipient | epoch [| host];  AES-256-GCM(kek, AAD = ctx)',
+    'commit = SHA-256("rh/v1 key-commit\\0" ‖ kind | account | id | epoch | key)',
+  ],
+  noise: ["Noise_IK_25519_AESGCM_SHA256", 'prologue = "rh/v1\\0" ‖ account | device | host'],
+  direct: ['prologue = "rh/v1 direct\\0" ‖ account | device | host | channel_hash | nonce | device_fp | host_fp'],
+  stream: [
+    'SK = HKDF-SHA256(salt = "rh/v1 stream-key", MK_e, info = stream_id)',
+    'AAD = "rh/v1 record\\0" ‖ stream ‖ seq ‖ epoch',
+    'link_n = SHA-256("rh/v1 record-link\\0" ‖ stream ‖ link_n−1 ‖ record_n)',
+    "BUCKETS = [256, 512, 1024, 2048, 4096, 8192, 16384, 32768, 61440]",
+  ],
+  head: ['head = Ed25519(host, "rh/v1 stream-head\\0" ‖ stream | next_seq | epoch | link | time)'],
+  pages: [
+    'page = AES-256-GCM(SK, AAD = "rh/v1 page\\0" ‖ stream ‖ epoch);  name = SHA-256(page)',
+    'manifest = Ed25519(host, "rh/v1 stream-manifest\\0" ‖ head | count | pages[])',
+  ],
+  rotate: [
+    "proof = account | host | staged_seq | staged_head | old_sign | old_dh | new_sign | new_dh | nonce | assurance",
+    'old_sig = Ed25519(old, "rh/v1 host-rotate\\0" ‖ proof)',
+    'new_sig = Ed25519(new, "rh/v1 host-rotate\\0" ‖ proof)',
+    '[RotateHostKey{host, new_sign, new_dh, …, old_sig, new_sig}, KeyEpochs{host: next}] ← admin, "rh/v1 chain-entry\\0"',
+  ],
+  confirm: [
+    'mac = HMAC-SHA256(X25519(new_dh, eph), "rh/v1 rotate-confirm\\0" ‖ proof)',
+    'ack = Ed25519(new, "rh/v1 rotate-ack\\0" ‖ account | host | SHA-256(proof) | login_nonce)',
+    'code = base32(SHA-256("rh/v1 rotate-sas\\0" ‖ proof)[0..5])  →  XXXX-XXXX',
+  ],
+  dispute: ['dispute = Ed25519(retired, "rh/v1 rotate-dispute\\0" ‖ account | host | seq | entry_hash | new_sign)'],
+  labels: [
+    "rh/v1 chain-entry · rh/v1 chain-attest · rh/v1 stream-head · rh/v1 stream-manifest · rh/v1 stream-draft",
+    "rh/v1 hub-login · rh/v1 push · rh/v1 recovery-proof · rh/v1 passkey-proof",
+    "rh/v1 relay-ticket · rh/v1 relay-origin · rh/v1 host-rotate · rh/v1 rotate-ack",
+  ],
+} as const;
+
+function Formula({ block }: { block: keyof typeof FORMULA_BLOCKS }) {
+  return (
+    <div data-formula={block} className="flex flex-col gap-1.5 border-l border-border-strong py-0.5 pl-3">
+      {FORMULA_BLOCKS[block].map((line) => (
+        <div key={line} className="overflow-x-auto">
+          <code className="block w-max font-mono text-xs leading-6 text-fg">{line}</code>
+        </div>
+      ))}
+    </div>
+  );
+}
 
 /** Below xl the 44px contents bar sits under the 56px header; an anchor stops below both. */
 const sectionScroll = "max-xl:scroll-mt-[6.5rem]";
@@ -96,12 +154,12 @@ function hasLines(node: ReactNode): node is string {
 const MARKUP = /\*\*(.+?)\*\*|\[\[([^\]|]+)(?:\|([^\]|]+))?\]\]/g;
 
 function inline(line: string): ReactNode {
-  if (!line.includes("**") && !line.includes("[[")) return withConcepts(line);
+  if (!line.includes("**") && !line.includes("[[")) return line;
   const out: ReactNode[] = [];
   const marks = new RegExp(MARKUP);
   let at = 0;
   for (let m = marks.exec(line); m; m = marks.exec(line)) {
-    if (m.index > at) out.push(<Fragment key={`t${at}`}>{withConcepts(line.slice(at, m.index))}</Fragment>);
+    if (m.index > at) out.push(<Fragment key={`t${at}`}>{line.slice(at, m.index)}</Fragment>);
     if (m[1] !== undefined) {
       out.push(
         <strong key={m.index} className="font-semibold text-fg">
@@ -133,7 +191,7 @@ function inline(line: string): ReactNode {
     }
     at = marks.lastIndex;
   }
-  if (at < line.length) out.push(<Fragment key={`t${at}`}>{withConcepts(line.slice(at))}</Fragment>);
+  if (at < line.length) out.push(<Fragment key={`t${at}`}>{line.slice(at)}</Fragment>);
   return out;
 }
 
@@ -203,7 +261,7 @@ function Topic({ id, n, title, children, wide = false }: { id?: string; n: strin
       <div id={anchor} className={cn("scroll-mt-14 border-t border-border", sectionScroll)}>
         <div className="flex gap-3 px-6 pt-6 pb-4 max-md:px-4 max-md:pt-5">
           <span className="w-7 shrink-0 text-xs font-semibold leading-5 text-faint tabular-nums">{n}</span>
-          <h3 className="text-base leading-6 font-semibold text-balance text-fg">{withConcepts(title)}</h3>
+          <h3 className="text-base leading-6 font-semibold text-balance text-fg">{title}</h3>
         </div>
         <div className="flex min-w-0 flex-col gap-4 px-6 pb-6 max-md:px-4 max-md:pb-5">{children}</div>
       </div>
@@ -213,7 +271,7 @@ function Topic({ id, n, title, children, wide = false }: { id?: string; n: strin
     <div id={anchor} className={cn("grid scroll-mt-14 border-t border-border lg:grid-cols-[minmax(0,1fr)_minmax(0,2.4fr)]", sectionScroll)}>
       <div className="flex gap-3 px-6 pt-6 max-md:px-4 max-md:pt-5 lg:pb-6">
         <span className="w-7 shrink-0 text-xs font-semibold leading-5 text-faint tabular-nums">{n}</span>
-        <h3 className="text-base leading-6 font-semibold text-balance text-fg">{withConcepts(title)}</h3>
+        <h3 className="text-base leading-6 font-semibold text-balance text-fg">{title}</h3>
       </div>
       <div className="flex min-w-0 flex-col gap-4 px-6 pt-3 pb-6 max-md:px-4 max-md:pb-5 lg:border-l lg:border-border lg:pt-6">{children}</div>
     </div>
@@ -225,7 +283,7 @@ function Pair({ left, right }: { left: { title: string; items: string[] }; right
     <div className="grid gap-6 md:grid-cols-2">
       {[left, right].map((side) => (
         <div key={side.title} className="flex min-w-0 flex-col gap-3">
-          <span className={SUBHEAD}>{withConcepts(side.title)}</span>
+          <span className={SUBHEAD}>{side.title}</span>
           <List items={side.items} />
         </div>
       ))}
@@ -240,7 +298,7 @@ function Comparison({ left, right }: { left: { title: string; items: string[] };
       {[left, right].map((side) => (
         <Fragment key={side.title}>
           <div className="border-b border-border px-6 py-3.5 md:col-span-2 max-md:px-4">
-            <span className={SUBHEAD}>{withConcepts(side.title)}</span>
+            <span className={SUBHEAD}>{side.title}</span>
           </div>
           {side.items.map((item, i) => {
             const alone = side.items.length % 2 === 1 && i === side.items.length - 1;
@@ -388,7 +446,6 @@ function Definitions() {
       {cards.map((card, i) => (
         <div
           key={card.id}
-          data-concept-def={card.id}
           className={cn(
             "flex min-w-0 flex-col gap-2.5 border-border px-6 py-5 max-md:px-4 lg:contents",
             i > 0 && "max-lg:border-t",
@@ -415,7 +472,7 @@ function Definitions() {
                     i === 0 && "lg:border-r",
                   )}
                 >
-                  {withConcepts(text!)}
+                  {text!}
                 </dd>
               </div>
             ))}
@@ -555,59 +612,62 @@ function TocSheet({ active, open, onClose }: { active: (typeof SECURITY_SECTIONS
     return () => cancelAnimationFrame(frame);
   }, [open]);
   return (
-    <SheetContent
-      showCloseButton={false}
-      className="fixed inset-x-0 bottom-0 z-50 max-h-[80dvh] gap-0 overflow-y-auto border-t border-border-strong bg-bg outline-none md:mx-auto md:w-[min(32rem,calc(100vw-2rem))] md:border-x"
-      finalFocus={() => {
-        const id = destinationRef.current;
-        destinationRef.current = null;
-        if (!id) return true;
-        const destination = document.getElementById(id);
-        if (!destination) return true;
-        // A chosen chapter is the reader's destination; do not undo its anchor
-        // scroll by returning focus to the trigger at the top of the page.
-        destination.tabIndex = -1;
-        destination.focus({ preventScroll: true });
-        return false;
-      }}
-    >
-      <div className="sticky top-0 z-10 flex h-9 items-center justify-between gap-2 border-b border-border bg-bg px-4">
-        <SheetTitle className="min-w-0 py-1.5 text-sm leading-5 font-semibold text-fg">{t("On this page")}</SheetTitle>
-        <SheetClose aria-label={t("close")} className="flex size-5 shrink-0 items-center justify-center text-muted hover:bg-hover hover:text-fg pointer-coarse:size-9">
-          <XIcon className="size-3.5" />
-        </SheetClose>
-      </div>
-      <nav aria-label={t("On this page")} data-testid="security-contents-sheet">
-        <ol className="divide-y divide-border">
-          {entries.map((e, i) => (
-            <li key={e.id}>
-              <a
-                href={`#${e.id}`}
-                onClick={() => {
-                  destinationRef.current = e.id;
-                  onClose();
-                }}
-                ref={active === e.id ? activeRef : undefined}
-                aria-current={active === e.id ? "location" : undefined}
-                className={cn(
-                  "flex gap-3 border-l-2 py-3 pr-4 pl-3 transition-colors",
-                  active === e.id ? "border-fg bg-raised" : "border-transparent hover:bg-hover",
-                )}
-              >
-                <span className="w-5 shrink-0 text-base leading-6 font-semibold tabular-nums text-faint">{String(i + 1).padStart(2, "0")}</span>
-                <span className="min-w-0 flex-1">
-                  <span className="flex flex-nowrap items-center gap-2 text-base leading-6 font-medium text-fg">
-                    <span className="min-w-0">{e.title}</span>
-                    {e.chip && <Chip>{e.chip}</Chip>}
+    <Dialog.Portal>
+      <Dialog.Backdrop className="fixed inset-0 z-40 bg-black/20 transition-opacity duration-150 data-ending-style:opacity-0 data-starting-style:opacity-0 dark:bg-black/60" />
+      <Dialog.Popup
+        data-slot="sheet-content"
+        className="fixed inset-x-0 bottom-0 z-50 flex max-h-[80dvh] flex-col gap-0 overflow-y-auto border-t border-border-strong bg-bg text-fg outline-none transition duration-150 ease-out data-ending-style:translate-y-2 data-ending-style:opacity-0 data-starting-style:translate-y-2 data-starting-style:opacity-0 md:mx-auto md:w-[min(32rem,calc(100vw-2rem))] md:border-x"
+        finalFocus={() => {
+          const id = destinationRef.current;
+          destinationRef.current = null;
+          if (!id) return true;
+          const destination = document.getElementById(id);
+          if (!destination) return true;
+          // A chosen chapter is the reader's destination; do not undo its anchor
+          // scroll by returning focus to the trigger at the top of the page.
+          destination.tabIndex = -1;
+          destination.focus({ preventScroll: true });
+          return false;
+        }}
+      >
+        <div className="sticky top-0 z-10 flex h-9 items-center justify-between gap-2 border-b border-border bg-bg px-4">
+          <Dialog.Title className="min-w-0 py-1.5 text-sm leading-5 font-semibold text-fg">{t("On this page")}</Dialog.Title>
+          <Dialog.Close aria-label={t("close")} className="flex size-5 shrink-0 items-center justify-center text-muted hover:bg-hover hover:text-fg pointer-coarse:size-9">
+            <XIcon className="size-3.5" />
+          </Dialog.Close>
+        </div>
+        <nav aria-label={t("On this page")} data-testid="security-contents-sheet">
+          <ol className="divide-y divide-border">
+            {entries.map((e, i) => (
+              <li key={e.id}>
+                <a
+                  href={`#${e.id}`}
+                  onClick={() => {
+                    destinationRef.current = e.id;
+                    onClose();
+                  }}
+                  ref={active === e.id ? activeRef : undefined}
+                  aria-current={active === e.id ? "location" : undefined}
+                  className={cn(
+                    "flex gap-3 border-l-2 py-3 pr-4 pl-3 transition-colors",
+                    active === e.id ? "border-fg bg-raised" : "border-transparent hover:bg-hover",
+                  )}
+                >
+                  <span className="w-5 shrink-0 text-base leading-6 font-semibold tabular-nums text-faint">{String(i + 1).padStart(2, "0")}</span>
+                  <span className="min-w-0 flex-1">
+                    <span className="flex flex-nowrap items-center gap-2 text-base leading-6 font-medium text-fg">
+                      <span className="min-w-0">{e.title}</span>
+                      {e.chip && <Chip>{e.chip}</Chip>}
+                    </span>
+                    <span className="mt-0.5 block text-xs leading-5 text-muted">{e.line}</span>
                   </span>
-                  <span className="mt-0.5 block text-xs leading-5 text-muted">{e.line}</span>
-                </span>
-              </a>
-            </li>
-          ))}
-        </ol>
-      </nav>
-    </SheetContent>
+                </a>
+              </li>
+            ))}
+          </ol>
+        </nav>
+      </Dialog.Popup>
+    </Dialog.Portal>
   );
 }
 
@@ -619,8 +679,8 @@ function TocBar({ active }: { active: TocId }) {
   const index = entries.findIndex((e) => e.id === current.id);
   return (
     <div data-security-toc-bar className="sticky top-14 z-40 border-b border-border bg-bg xl:hidden">
-      <Sheet open={open} onOpenChange={setOpen}>
-        <SheetTrigger
+      <Dialog.Root open={open} onOpenChange={setOpen}>
+        <Dialog.Trigger
           data-testid="security-toc-trigger"
           className="flex h-11 w-full items-center gap-3 bg-bg px-4 text-left transition-colors hover:bg-hover data-[popup-open]:bg-hover md:px-6"
         >
@@ -632,9 +692,9 @@ function TocBar({ active }: { active: TocId }) {
             <span className="truncate">{current.title}</span>
           </span>
           <CaretDownIcon className="size-4 shrink-0 text-muted" />
-        </SheetTrigger>
+        </Dialog.Trigger>
         <TocSheet active={active} open={open} onClose={() => setOpen(false)} />
-      </Sheet>
+      </Dialog.Root>
     </div>
   );
 }
@@ -701,7 +761,7 @@ function Overview() {
         ].map(({ c, next }, i) => (
           <li key={c.title} className="flex flex-col">
             <div className="flex flex-col gap-1 border border-border-strong px-3 py-2.5">
-              <span className="text-sm leading-5 font-semibold text-fg">{withConcepts(c.title)}</span>
+              <span className="text-sm leading-5 font-semibold text-fg">{c.title}</span>
               {c.lines.map((line) => (
                 <span key={line} className="text-sm leading-5 text-muted">
                   {line}
@@ -711,7 +771,7 @@ function Overview() {
             <span className="py-1.5 pl-3 text-sm leading-4 text-muted">
               {i < 3 ? "↓ " : "↑ "}
               {next}
-              {i === 3 && <> → {withConcepts(devices.title)}</>}
+              {i === 3 && <> → {devices.title}</>}
             </span>
           </li>
         ))}
@@ -724,11 +784,10 @@ function OverviewSection() {
   const { t } = useTranslation();
   return (
     <Section id="overview" seam={false} rule={false} className={sectionScroll}>
-      <MentionScope>
         <Head
           label={sectionLabel(t, "overview")}
-          title={withConcepts(t("Your devices hold the keys. Our servers carry ciphertext."))}
-          lead={withConcepts(t("Droppen runs Claude Code and Codex on your devices that run AI (in the protocol, hosts), and your browsers and phones control them over channels encrypted end to end. Droppen Hub, at droppen.app, keeps your account, the device chain and the encrypted copies; whoever runs it also deploys the web app at my.droppen.app. Droppen relays pass a channel's ciphertext on; Droppen Hub carries no channel (Hub). Neither holds a key that can decrypt anything. Droppen Hub is not open source: lines that rest on its own behaviour or policy are marked (Hub)."))}
+          title={t("Your devices hold the keys. Our servers carry ciphertext.")}
+          lead={t("Droppen runs Claude Code and Codex on your devices that run AI (in the protocol, hosts), and your browsers and phones control them over channels encrypted end to end. Droppen Hub, at droppen.app, keeps your account, the device chain and the encrypted copies; whoever runs it also deploys the web app at my.droppen.app. Droppen relays pass a channel's ciphertext on; Droppen Hub carries no channel (Hub). Neither holds a key that can decrypt anything. Droppen Hub is not open source: lines that rest on its own behaviour or policy are marked (Hub).")}
         />
         <Overview />
         <Topic n="1.1" wide title={t("What Droppen Hub sees, and what it never sees")}>
@@ -763,7 +822,6 @@ function OverviewSection() {
           <P>{t("On one device with no account, the local program **talks to no Droppen service at all**: it serves the app itself, and nothing goes through our servers. Everything below is about using Droppen with an account, across devices.")}</P>
         </Topic>
         <Note>{t("Droppen is in beta. Its encryption design has had internal security reviews, not an external audit. In a browser you trust the page code as it was loaded that time: that code can use your private keys, and could copy them out.")}</Note>
-      </MentionScope>
     </Section>
   );
 }
@@ -794,7 +852,7 @@ function ChainFigure() {
         >
           <span className="text-xs font-semibold leading-4 text-faint tabular-nums">#{i}</span>
           <span className="text-xs leading-4 font-semibold text-fg [overflow-wrap:anywhere]">{e.kind}</span>
-          <span className="text-xs font-semibold leading-4 text-muted">{withConcepts(e.what)}</span>
+          <span className="text-xs font-semibold leading-4 text-muted">{e.what}</span>
           <span className="text-xs font-semibold leading-4 text-muted">{e.by}</span>
           <span className="mt-auto pt-1 text-sm leading-4 text-faint">{i === 0 ? t("prev: none") : `prev: H(#${i - 1})`}</span>
         </li>
@@ -807,11 +865,10 @@ function ChainSection() {
   const { t } = useTranslation();
   return (
     <Section id="chain" seam="right" className={sectionScroll}>
-      <MentionScope>
         <Head
           label={sectionLabel(t, "chain")}
-          title={withConcepts(t("One signed list decides who is in your account."))}
-          lead={withConcepts(t("The device chain is an append-only, hash-linked log of the account's devices and their public keys. Each entry is signed; every device, and every device that runs AI, checks the whole chain for itself, with the same rules implemented twice, in Rust and in TypeScript. Droppen Hub stores the chain and passes it on, but cannot add to it."))}
+          title={t("One signed list decides who is in your account.")}
+          lead={t("The device chain is an append-only, hash-linked log of the account's devices and their public keys. Each entry is signed; every device, and every device that runs AI, checks the whole chain for itself, with the same rules implemented twice, in Rust and in TypeScript. Droppen Hub stores the chain and passes it on, but cannot add to it.")}
         />
         <ChainFigure />
         <Topic n="2.1" title={t("Entries")}>
@@ -849,7 +906,6 @@ function ChainSection() {
             ]}
           />
         </Topic>
-      </MentionScope>
     </Section>
   );
 }
@@ -869,11 +925,10 @@ function KeysSection() {
   ];
   return (
     <Section id="keys" seam="right" className={sectionScroll}>
-      <MentionScope>
         <Head
           label={sectionLabel(t, "keys")}
-          title={withConcepts(t("Every key, where it lives, and what it opens."))}
-          lead={withConcepts(t("No server holds a key that can decrypt anything, and nothing is held in escrow: if you lose every browser and phone and have no recovery words, the copies on Droppen Hub can never be read again, not even by us; only what is still on your devices that run AI remains."))}
+          title={t("Every key, where it lives, and what it opens.")}
+          lead={t("No server holds a key that can decrypt anything, and nothing is held in escrow: if you lose every browser and phone and have no recovery words, the copies on Droppen Hub can never be read again, not even by us; only what is still on your devices that run AI remains.")}
         />
         <Table label={t("The keys")} heads={heads} rows={rows} />
         <Topic n="3.1" title={t("Delivering a key")}>
@@ -911,7 +966,6 @@ function KeysSection() {
           <P>{t("A passkey can also let a new browser **ask to join**: when you add one on a full device it does, unless you untick that (it needs a passkey that supports PRF); the passkey you signed up with does only once you switch it on. That puts a **passkey slot** on the chain: a key derived from the passkey's PRF output, which only that passkey can produce. A new browser that signs in with the passkey derives the same key, checks the slot on the chain, and adds itself as a pending, limited device, which every device announces. It gets no key until a full device pairs with it, by its 8-digit code or QR code, and approves exactly the keys on its screen; then it becomes a full device and receives the user key through the pairing. Any full device can remove it instead. A passkey **holds no encryption key and unlocks none**: a slot only lets a device ask.")}</P>
         </Topic>
         <Note>{t("**Not live**: a **passkey letting a new device in** without a full device's approval.\n**In testing**: **renewing the identity key of a device that runs AI in place** ([[section 06|renewal]]).")}</Note>
-      </MentionScope>
     </Section>
   );
 }
@@ -920,11 +974,10 @@ function ChannelsSection() {
   const { t } = useTranslation();
   return (
     <Section id="channels" seam="right" className={sectionScroll}>
-      <MentionScope>
         <Head
           label={sectionLabel(t, "channels")}
-          title={withConcepts(t("Every channel is end to end, whichever path it takes."))}
-          lead={withConcepts(t("Your device and a device that runs AI talk over one Noise channel. A Droppen relay only forwards its frames, and Droppen Hub carries no channel (Hub); when the two ends can reach each other, the same channel can also take a direct path."))}
+          title={t("Every channel is end to end, whichever path it takes.")}
+          lead={t("Your device and a device that runs AI talk over one Noise channel. A Droppen relay only forwards its frames, and Droppen Hub carries no channel (Hub); when the two ends can reach each other, the same channel can also take a direct path.")}
         />
         <Topic n="4.1" title={t("The handshake")}>
           <P>{t("Noise IK with X25519, AES-256-GCM and SHA-256: WebCrypto in the browser, the snow library in Rust. The browser starts it with the other side's static public key, taken from the chain, and the other side admits the browser by its own copy of the chain. The prologue **binds the account and both ids**, so neither a relay nor Droppen Hub can **splice two sessions together**. Keys are renewed every hour or every 2^20 messages, whichever comes first.")}</P>
@@ -944,7 +997,6 @@ function ChannelsSection() {
           <P>{t("When both ends can reach each other, the channel adds a WebRTC DataChannel. Its signalling (offers, candidates, DTLS fingerprints) travels **inside the Noise channel**, and a fresh Noise IK handshake runs over the DataChannel, its prologue bound to both DTLS fingerprints and to the relayed channel's handshake, with the same admission rules. The direct path closes when its channel does. STUN servers (Cloudflare, Google) **see each end's public address**; there is no TURN. Turn off “Allow direct connections” on a device, and it and your devices that run AI never learn each other's IP address.")}</P>
           <Formula block="direct" />
         </Topic>
-      </MentionScope>
     </Section>
   );
 }
@@ -953,11 +1005,10 @@ function OfflineSection() {
   const { t } = useTranslation();
   return (
     <Section id="offline" seam="right" className={sectionScroll}>
-      <MentionScope>
         <Head
           label={sectionLabel(t, "offline")}
-          title={withConcepts(t("History that you, and only you, can read while the device that runs AI is offline."))}
-          lead={withConcepts(t("A device that runs AI writes its session list, its status and its sessions as encrypted, append-only streams that Droppen Hub stores and cannot read. Your devices read them back and accept a record only once a head signed by the device that runs AI covers it: each record is authenticated under the stream key and linked to the one before, and the signed head gives the newest link value."))}
+          title={t("History that you, and only you, can read while the device that runs AI is offline.")}
+          lead={t("A device that runs AI writes its session list, its status and its sessions as encrypted, append-only streams that Droppen Hub stores and cannot read. Your devices read them back and accept a record only once a head signed by the device that runs AI covers it: each record is authenticated under the stream key and linked to the one before, and the signed head gives the newest link value.")}
         />
         <Topic n="5.1" title={t("Records")}>
           <P>{t("Each record is sealed with AES-256-GCM under a stream key derived from the content key. The AAD binds the stream, the sequence number and the epoch, so Droppen Hub **cannot move or reorder records**, and each record's plaintext carries a hash link to the one before. Records are padded to fixed sizes. A stream's name is an HMAC under a key derived from the content key, so it **cannot be matched to a session**.")}</P>
@@ -974,7 +1025,6 @@ function OfflineSection() {
         <Topic n="5.4" title={t("When keys change")}>
           <P>{t("Each content key epoch has its **own stream names** once one of your devices has told the device that runs AI that it reads them (every current app does). After a rotation the device that runs AI moves its index and status to the new names at once, and its sessions within six hours, in random order, or at once when the rotation re-encrypts. With re-encryption it rebuilds its streams from its own transcripts under the new key, and Droppen Hub is asked to delete the old ciphertext. Drafts still being written are **never stored**: they are sent only to live readers, signed by the device that runs AI and accepted only under the current epoch.")}</P>
         </Topic>
-      </MentionScope>
     </Section>
   );
 }
@@ -983,14 +1033,13 @@ function RenewalSection() {
   const { t } = useTranslation();
   return (
     <Section id="renewal" seam="right" className={sectionScroll}>
-      <MentionScope>
         <Head
           label={sectionLabel(t, "renewal")}
-          title={withConcepts(t("Renewing the identity key of a device that runs AI."))}
+          title={t("Renewing the identity key of a device that runs AI.")}
           lead={
             <span className="flex flex-col items-start gap-3">
               <Chip>{t("In testing")}</Chip>
-              <span>{withConcepts(t("Switched on at droppen.app since 2026-10-23 (Hub), in early testing; parts of it may still change. Droppen 0.2.127 includes both the web app's side and the side of the device that runs AI. A device that runs AI whose identity key may have been copied can also still be removed and added again."))}</span>
+              <span>{t("Switched on at droppen.app since 2026-10-23 (Hub), in early testing; parts of it may still change. Droppen 0.2.127 includes both the web app's side and the side of the device that runs AI. A device that runs AI whose identity key may have been copied can also still be removed and added again.")}</span>
             </span>
           }
         />
@@ -1070,7 +1119,6 @@ function RenewalSection() {
           />
           <P>{t("Renewal protects what comes after it. It **cannot take back** what a copy already had:\n- that device's transcripts and files\n- credentials stored on it such as AI and SSH logins\n- earlier content keys and the ciphertext under them\nNor can it **remove a backdoor** left on the device, which needs checking or reinstalling. Droppen Hub sees which device renewed and when.")}</P>
         </Topic>
-      </MentionScope>
     </Section>
   );
 }
@@ -1106,11 +1154,10 @@ function ThreatsSection() {
   ];
   return (
     <Section id="threats" seam="right" className={sectionScroll}>
-      <MentionScope>
         <Head
           label={sectionLabel(t, "threats")}
-          title={withConcepts(t("Who could attack, and what each of them can do."))}
-          lead={withConcepts(t("The design assumes Droppen Hub may be malicious, or compelled. Here is what each position can and cannot do, as the protocol stands today."))}
+          title={t("Who could attack, and what each of them can do.")}
+          lead={t("The design assumes Droppen Hub may be malicious, or compelled. Here is what each position can and cannot do, as the protocol stands today.")}
         />
         <Table label={t("Threat model")} heads={heads} rows={rows} />
         <Topic n="7.1" title={t("The web-delivery gap")}>
@@ -1136,7 +1183,6 @@ function ThreatsSection() {
             ]}
           />
         </Topic>
-      </MentionScope>
     </Section>
   );
 }
@@ -1157,11 +1203,10 @@ function VerifySection() {
   ];
   return (
     <Section id="verify" seam="right" className={sectionScroll}>
-      <MentionScope>
         <Head
           label={sectionLabel(t, "verify")}
-          title={withConcepts(t("Don't take our word for it."))}
-          lead={withConcepts(t("Statements about the protocol, the apps and the local program come from this repository's code and design notes; Droppen Hub is not open source, and lines that rest on its own behaviour or policy, or on test results on droppen.app, are marked (Hub). Here is where to look."))}
+          title={t("Don't take our word for it.")}
+          lead={t("Statements about the protocol, the apps and the local program come from this repository's code and design notes; Droppen Hub is not open source, and lines that rest on its own behaviour or policy, or on test results on droppen.app, are marked (Hub). Here is where to look.")}
         />
         <Topic n="8.1" title={t("Algorithms")}>
           <dl className="grid grid-cols-[minmax(0,auto)_minmax(0,1fr)] gap-x-6 gap-y-2">
@@ -1201,7 +1246,6 @@ function VerifySection() {
           </P>
           <P>{t("The design assumes a malicious Hub: a way for Droppen Hub, a relay or the network to read or change what should be end-to-end encrypted, or for a device not on your account to act on your account or your devices, **is a vulnerability**. When testing droppen.app, **use only accounts you own, and do not run load tests**.")}</P>
         </Topic>
-      </MentionScope>
     </Section>
   );
 }
@@ -1217,23 +1261,21 @@ export default function SecurityPage({ signedIn = false }: { signedIn?: boolean 
   return (
     <PublicLayout testId="security" signedIn={signedIn} scrollerRef={scrollRef}>
       <TocBar active={active} />
-      <FormulaProvider>
-        <Hero />
-        <Definitions />
-        <Section className="xl:grid xl:grid-cols-[20rem_minmax(0,1fr)]">
-          <TocSidebar active={active} progress={progress} />
-          <div className="min-w-0">
-            <OverviewSection />
-            <ChainSection />
-            <KeysSection />
-            <ChannelsSection />
-            <OfflineSection />
-            <RenewalSection />
-            <ThreatsSection />
-            <VerifySection />
-          </div>
-        </Section>
-      </FormulaProvider>
+      <Hero />
+      <Definitions />
+      <Section className="xl:grid xl:grid-cols-[20rem_minmax(0,1fr)]">
+        <TocSidebar active={active} progress={progress} />
+        <div className="min-w-0">
+          <OverviewSection />
+          <ChainSection />
+          <KeysSection />
+          <ChannelsSection />
+          <OfflineSection />
+          <RenewalSection />
+          <ThreatsSection />
+          <VerifySection />
+        </div>
+      </Section>
     </PublicLayout>
   );
 }

@@ -1,6 +1,6 @@
 import type { StoredAttachment } from "@/features/sessions/composer-box";
 import type { SessionRef } from "@/lib/machines/key";
-import { claimMachineItem, machineStorageKey } from "@/lib/machines/storage";
+import { machineStorageKey } from "@/lib/machines/storage";
 
 export interface DraftStorage {
   getItem: (key: string) => string | null;
@@ -173,30 +173,11 @@ function draftWrittenAt(raw: string): number {
   return time ? parseInt(time[1]!, 36) : 0;
 }
 
-/**
- * The newer of the machine's draft (`mine`) and one under the key from before
- * machines had keys (`old`), when a claim finds both (`lib/machines/storage.ts`).
- *
- * Either can be the newer: this build writes straight to the key
- * {@link claimSessionDraft} returned, without claiming again, and a tab still on
- * an older build writes the old key. Both tabs are in one browser, so their
- * clocks agree. A tie stays the machine's. Writing an empty draft removes its
- * key ({@link writeSessionDraft}) rather than storing an empty one, so a draft
- * cleared after the move is not here to compare: an old key found then is text
- * an older tab wrote since, and it is kept.
- */
-export function newerSessionDraft(mine: string, old: string): string {
-  return draftWrittenAt(old) > draftWrittenAt(mine) ? old : mine;
-}
-
-/**
- * {@link sessionDraftKey}, after taking over a draft kept from before
- * machines had keys where that is this machine's to take (droppen.app),
- * keeping the newer of the two when the machine has one too.
- */
-export function claimSessionDraft(storage: DraftStorage, session: SessionRef): string {
-  flushSessionDraft(sessionDraftKey(session));
-  return claimMachineItem(storage, session.machine, draftName(session), newerSessionDraft);
+/** Flush any pending debounced write and return {@link sessionDraftKey}. */
+export function claimSessionDraft(_storage: DraftStorage, session: SessionRef): string {
+  const key = sessionDraftKey(session);
+  flushSessionDraft(key);
+  return key;
 }
 
 export function readSessionDraftSnapshot(

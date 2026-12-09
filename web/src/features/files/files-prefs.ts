@@ -9,7 +9,7 @@
  * storage handle, so it can be tested without a DOM.
  */
 import type { MachineKey } from "@/lib/machines/key";
-import { claimMachineItem } from "@/lib/machines/storage";
+import { machineStorageKey } from "@/lib/machines/storage";
 
 export interface PrefStorage {
   getItem: (key: string) => string | null;
@@ -94,7 +94,7 @@ export function isRestorableDir(value: string): boolean {
 
 export function readLastFilesDir(storage: PrefStorage, machine: MachineKey): string | null {
   try {
-    const raw = storage.getItem(claimMachineItem(storage, machine, LAST_DIR_NAME));
+    const raw = storage.getItem(machineStorageKey(machine, LAST_DIR_NAME));
     return raw !== null && isRestorableDir(raw) ? raw : null;
   } catch {
     return null;
@@ -104,7 +104,7 @@ export function readLastFilesDir(storage: PrefStorage, machine: MachineKey): str
 export function writeLastFilesDir(storage: PrefStorage, machine: MachineKey, path: string): void {
   if (!isRestorableDir(path)) return;
   try {
-    storage.setItem(claimMachineItem(storage, machine, LAST_DIR_NAME), path);
+    storage.setItem(machineStorageKey(machine, LAST_DIR_NAME), path);
   } catch {
     // storage unavailable: this session simply will not be remembered
   }
@@ -112,7 +112,7 @@ export function writeLastFilesDir(storage: PrefStorage, machine: MachineKey, pat
 
 export function clearLastFilesDir(storage: PrefStorage, machine: MachineKey): void {
   try {
-    storage.removeItem(claimMachineItem(storage, machine, LAST_DIR_NAME));
+    storage.removeItem(machineStorageKey(machine, LAST_DIR_NAME));
   } catch {
     // storage unavailable: there is nothing stored to forget either
   }

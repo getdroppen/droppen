@@ -25,14 +25,13 @@ import { type AcceptChange, acceptChange, admits, compareBytes, NO_COURIER, noDe
 import type { DeliveryResult, MachineKeyCourier } from "../deliver";
 import { keyName, type Keyring, rewrapMachineKeys, type UserKeyVault, wrapMachineKey } from "../keyring";
 import { type Candidate, completePairing } from "../pairing";
-import type { AccountBasics } from "./basics";
+import { type AccountBasics, random32 } from "./basics";
 import { hasRunAi, type SelfRemoval, type Standing } from "./devices";
 import { AccountError, heldWho, hostAdminRefused, ranAiAdminRefused } from "./errors";
 import type { ActivationHold } from "./held-back";
 import type { RenewalNotes } from "./renewal-notes";
 import type { FreshUserKey, HeldBack, RotationReport, VetoPlan } from "./views";
 
-const random32 = () => crypto.getRandomValues(new Uint8Array(32));
 
 /** What membership changes and key rotations read of the account beyond its basics. */
 export interface AccountMembershipDeps {
