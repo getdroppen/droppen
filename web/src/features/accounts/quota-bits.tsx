@@ -129,9 +129,9 @@ export function QuotaGauges({ windows }: { windows: QuotaWindow[] }) {
 }
 
 /**
- * Inline quota progress bars for Settings › Agents & accounts rows: shows each
- * active window's remaining percentage, reset countdown, and 4px fuel bar in a
- * 2-column grid instead of a generic "enabled" checkmark.
+ * Compact inline quota meters for Settings › Agents & accounts rows: each
+ * active window renders on a single tight line (`label  [40px×3px bar]  XX%`)
+ * with reset timestamps in the hover tooltip.
  */
 export function AccountQuotaBars({
   windows,
@@ -153,13 +153,16 @@ export function AccountQuotaBars({
     stale && updatedAt
       ? `${t("stale")} · ${t("read {{ago}} ago", { ago: formatRelative(updatedAt) })}`
       : undefined;
+  const multiRow = live.length > 2;
 
   return (
     <div
       data-account-quota=""
       title={staleTitle}
       className={cn(
-        "grid grid-cols-1 gap-x-4 gap-y-2 sm:grid-cols-2",
+        multiRow
+          ? "grid w-fit max-w-full grid-cols-1 gap-x-5 gap-y-1 sm:grid-cols-2"
+          : "flex flex-wrap items-center gap-x-4 gap-y-1",
         (dimmed || stale) && "opacity-60",
         className,
       )}
@@ -172,26 +175,29 @@ export function AccountQuotaBars({
         const signal = remaining <= 10 ? "failed" : remaining <= 30 ? "warn" : undefined;
         const pctColor = remaining <= 10 ? "text-danger" : remaining <= 30 ? "text-warn-fg" : "text-fg";
         const rowTitle = w.resetsAt
-          ? `${w.label}: ${rounded}% ${t("left")} · ${resetAbs ? `${resetAbs} (${new Date(w.resetsAt).toLocaleString()})` : new Date(w.resetsAt).toLocaleString()}`
+          ? `${w.label}: ${rounded}% ${t("left")} · ${resetRel}${resetAbs ? ` (${resetAbs})` : ""}`
           : `${w.label}: ${rounded}% ${t("left")}`;
 
         return (
-          <div key={`${w.label} ${w.windowMinutes}`} data-quota-window={w.label} title={rowTitle} className="min-w-0">
-            <div className="flex items-baseline justify-between gap-2 font-mono text-2xs leading-4">
-              <span className="min-w-0 truncate text-muted">{w.label}</span>
-              <span className="flex shrink-0 items-baseline gap-1 tabular-nums">
-                <span data-signal={signal} className={pctColor}>
-                  {rounded}%
-                </span>
-                {resetRel && <span className="text-faint">· {resetRel}</span>}
-              </span>
-            </div>
-            <div data-signal="quota" className="mt-1 h-1 w-full overflow-hidden bg-border">
-              <div
-                className={cn("h-full", remainingTone(remaining))}
+          <div
+            key={`${w.label} ${w.windowMinutes}`}
+            data-quota-window={w.label}
+            title={rowTitle}
+            className={cn(
+              "min-w-0 items-center gap-x-2 font-mono text-2xs leading-4",
+              multiRow ? "grid grid-cols-[minmax(0,1fr)_2.5rem_2.1rem]" : "inline-flex",
+            )}
+          >
+            <span className="min-w-0 truncate text-faint">{w.label}</span>
+            <span data-signal="quota" className="block h-[3px] w-10 shrink-0 overflow-hidden bg-border">
+              <span
+                className={cn("block h-full", remainingTone(remaining))}
                 style={{ width: remaining > 0 ? `max(2px, ${remaining}%)` : "0%" }}
               />
-            </div>
+            </span>
+            <span data-signal={signal} className={cn("shrink-0 text-right tabular-nums", pctColor)}>
+              {rounded}%
+            </span>
           </div>
         );
       })}

@@ -459,7 +459,7 @@ export function AccountRow({
               windows={accountQuota?.windows}
               updatedAt={accountQuota?.updatedAt}
               dimmed={usage === "login_expired" && notice !== "login_expired_idle"}
-              className="mt-2"
+              className="mt-1.5"
             />
           )}
           {hasMetaStrip && (
