@@ -1011,22 +1011,14 @@ pub(super) async fn bus_send_options(
 fn observe_owned_names(
     drive: &crate::Drive,
     sessions: &[&SessionSummary],
-    all_meta: &HashMap<String, AgentSessionMeta>,
+    _all_meta: &HashMap<String, AgentSessionMeta>,
 ) {
     for summary in sessions {
         if summary.scope == SessionScope::Owned
             && drive.providers.has_resident(summary.source, &summary.id)
         {
             if let Some(name) = summary.agent_name.as_deref() {
-                let k = key_of(summary.source, &summary.id);
-                let seed = all_meta.get(&k).and_then(|m| m.agent_name.as_deref());
-                droppen_sessions::agent_names::observe_with_seed(
-                    &drive.paths,
-                    summary.source,
-                    &summary.id,
-                    name,
-                    seed,
-                );
+                droppen_sessions::agent_names::observe(&drive.paths, summary.source, &summary.id, name);
             }
         }
     }

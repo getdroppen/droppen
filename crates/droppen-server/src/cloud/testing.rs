@@ -20,13 +20,13 @@ use droppen_agent::rotation::Restart;
 use droppen_http::error::ApiError;
 use droppen_instance::paths::Paths;
 
-use crate::file::CloudFile;
-use crate::link::Attempt;
-use crate::link_handoff::Handoff;
-use crate::{Cloud, CloudState, CloudStatus, LinkFile};
+use crate::cloud::file::CloudFile;
+use crate::cloud::link::Attempt;
+use crate::cloud::link_handoff::Handoff;
+use crate::cloud::{Cloud, CloudState, CloudStatus};
 
-pub use crate::hub_web::{hub_answering, port};
-pub use crate::link_handoff::answer;
+pub use crate::cloud::hub_web::{hub_answering, port};
+pub use crate::cloud::link_handoff::answer;
 
 /// The link control, as the server's tests read and nudge it.
 pub trait ControlTesting {
@@ -36,19 +36,6 @@ pub trait ControlTesting {
     fn link_restart_hook(&self) -> Restart;
     /// Let enrollment `generation`'s code run out now, as its expiry does.
     fn expire_enrollment_now(&self, generation: u64) -> impl Future<Output = ()>;
-}
-
-/// `cloud.json`'s switch, as the server's tests read it.
-pub trait LinkFileTesting {
-    /// Whether the owner wants this computer to control the account's other
-    /// devices.
-    fn wants_aggregator(&self) -> bool;
-}
-
-impl LinkFileTesting for LinkFile {
-    fn wants_aggregator(&self) -> bool {
-        LinkFile::wants_aggregator(self)
-    }
 }
 
 /// Cloud, as the server's tests read and set it.
@@ -100,13 +87,13 @@ pub trait CloudStateTesting {
 
 impl CloudStateTesting for CloudState {
     async fn status_for(&self, user: Option<&str>) -> CloudStatus {
-        crate::status_for(self, user).await
+        crate::cloud::status_for(self, user).await
     }
     async fn may_manage(&self, file: &TestCloudFile, user: &str) -> bool {
-        crate::access::may_manage(self, &file.clone().into(), user).await
+        crate::cloud::access::may_manage(self, &file.clone().into(), user).await
     }
     async fn accounts(&self) -> BTreeMap<String, String> {
-        crate::access::accounts(self).await
+        crate::cloud::access::accounts(self).await
     }
 }
 
@@ -261,7 +248,7 @@ mod tests {
     /// from its default, so a field the copy dropped or swapped shows.
     #[test]
     fn a_copy_of_the_attempt_reads_as_the_attempt() {
-        let machine = crate::link_handoff::HandoffMachine {
+        let machine = crate::cloud::link_handoff::HandoffMachine {
             hostname: "laptop".into(),
             sign_key: [1; 32],
             dh_key: [2; 32],

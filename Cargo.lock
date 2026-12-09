@@ -1401,32 +1401,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "droppen-cloud"
-version = "0.1.0"
-dependencies = [
- "base64 0.22.1",
- "droppen-agent",
- "droppen-auth",
- "droppen-base",
- "droppen-client",
- "droppen-http",
- "droppen-instance",
- "droppen-proto",
- "futures-util",
- "gotcha",
- "rand 0.8.7",
- "reqwest",
- "serde",
- "serde_json",
- "subtle",
- "tempfile",
- "tokio",
- "tokio-util",
- "tracing",
- "zeroize",
-]
-
-[[package]]
 name = "droppen-devkit"
 version = "0.1.0"
 dependencies = [
@@ -1439,10 +1413,8 @@ dependencies = [
  "rand 0.8.7",
  "reqwest",
  "ring",
- "serde",
  "serde_json",
  "sha2 0.10.9",
- "str0m",
  "tokio",
  "tokio-tungstenite",
  "zeroize",
@@ -1794,13 +1766,13 @@ name = "droppen-server"
 version = "0.2.154"
 dependencies = [
  "axum",
+ "base64 0.22.1",
  "clap",
  "droppen-accounts",
  "droppen-agent",
  "droppen-auth",
  "droppen-base",
  "droppen-client",
- "droppen-cloud",
  "droppen-drive",
  "droppen-http",
  "droppen-instance",
@@ -1833,6 +1805,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "subtle",
  "syn 2.0.119",
  "tempfile",
  "tokio",
@@ -1843,6 +1816,7 @@ dependencies = [
  "tower-service",
  "tracing",
  "uuid",
+ "zeroize",
 ]
 
 [[package]]

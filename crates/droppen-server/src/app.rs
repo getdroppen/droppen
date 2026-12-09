@@ -169,7 +169,7 @@ impl RemoteHandApp {
             .ok_or_else(|| GotchaError::message("no ACP provider is registered"))?;
         Ok(AppState {
             acp_agents,
-            cloud: droppen_cloud::Cloud::new(paths.as_ref().clone()),
+            cloud: crate::cloud::Cloud::new(paths.as_ref().clone()),
             // Touches nothing yet: the installed packages are read by the
             // first status, the instance database by the first switch or
             // store, and `boot` below.
@@ -305,9 +305,6 @@ impl RemoteHandApp {
     /// the server actually got — which `serve_until_signalled` keeps to itself.
     pub async fn prepare(self) -> GotchaResult<Prepared> {
         gotcha::default_logger()?;
-        for line in droppen_base::env::unread_dirs() {
-            tracing::warn!("{line}");
-        }
         let config = self.config().await?;
 
         // Ownership first, before anything reads — let alone adopts — a shim

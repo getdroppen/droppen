@@ -17,7 +17,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use droppen_devkit::{hex, unhex, Device, HubUrl};
-use droppen_proto::chain::{Accept, Action, ChainClock, ChainState, Entry, VERSION, VERSION_3};
+use droppen_proto::chain::{Accept, Action, ChainClock, ChainState, Entry, VERSION_3};
 use droppen_proto::identity::{EnrollCode, MachineIdentity};
 use droppen_proto::keys::DhKeypair;
 use droppen_proto::wrap::{self, Purpose, SealContext, SealedKey};
@@ -486,35 +486,9 @@ async fn a_v3_account_pairs_enrolls_and_removes_as_the_web_does() {
     assert_eq!(kinds(&chain).last(), Some(&(VERSION_3, "RecoveryJoin3")));
 
     // A v2 entry is refused on a v3 chain before anything reaches the hub.
-    #[allow(deprecated)]
-    let refused = a.remove_and_rotate(&c.id).await;
+    let refused = a.append(droppen_proto::chain::Action::RemoveDevice(c.id.clone())).await;
     assert!(refused.is_err());
     assert_eq!(verify_from_genesis(&hub).seq(), chain.seq());
-}
-
-#[tokio::test]
-#[allow(deprecated)]
-async fn an_account_made_before_chain_v3_still_writes_v2() {
-    let (url, hub) = start_hub("a-v2").await;
-    let mut a = Device::sign_up(&url, "invite", EMAIL, PASSWORD).await.unwrap();
-    a.create_genesis().await.unwrap();
-    a.new_user_key().await.unwrap();
-    let mut d = Device::log_in(&url, EMAIL, PASSWORD).await.unwrap();
-    let d_id = d.id.clone();
-    let (paired, entered) = tokio::join!(d.pair_by_code("87654321", SECS), a.pair_with_code(&d_id, "87654321", SECS));
-    entered.unwrap();
-    assert_eq!(paired.unwrap(), 1);
-    // The v3 flows refuse a v2 chain.
-    let b = Device::log_in(&url, EMAIL, PASSWORD).await.unwrap();
-    let offer = b.offer();
-    assert!(a
-        .add_and_deliver3(&offer.device, offer.sign_key, offer.dh_key, &offer.secret, true)
-        .await
-        .is_err());
-    assert!(a.remove_and_rotate3(&d_id).await.is_err());
-    let chain = verify_from_genesis(&hub);
-    assert!(!chain.is_v3());
-    assert_eq!(kinds(&chain), vec![(VERSION, "Genesis"), (VERSION, "KeyEpochs"), (VERSION, "AddDevice")]);
 }
 
 /// The host key mails (purpose 5) `to` holds, as `(host, epoch)`.

@@ -46,7 +46,7 @@ const ROOTS = [
   "web/src/lib/e2e",
   "web/src/features/cloud",
   "crates/droppen-agent/src",
-  "crates/droppen-cloud/src",
+  "crates/droppen-server/src/cloud",
   "crates/droppen-relay-core/src",
   "crates/droppen-client/src",
   "crates/droppen-devkit/src",
@@ -71,7 +71,7 @@ const SPEAKS = [
   ["crates/droppen-agent/src/aggregator/live/tests.rs", [["/api/agg/ws", "server"]]],
   ["crates/droppen-agent/src/aggregator/", [["/v1/client", "client"]]],
   ["crates/droppen-agent/src/", [["/v1/agent", "client"]]],
-  ["crates/droppen-cloud/src/gateway.rs", [["/api/agg/ws", "server"]]],
+  ["crates/droppen-server/src/cloud/gateway.rs", [["/api/agg/ws", "server"]]],
   ["crates/droppen-relay-core/src/uplink.rs", [["/v1/relay", "client"]]],
   ["crates/droppen-relay-core/src/meter.rs", [["/v1/relay", "client"]]],
   ["crates/droppen-relay-core/src/traffic.rs", [["/v1/relay", "client"]]],
@@ -106,11 +106,6 @@ const LOCAL = new Set(["/api/agg/ws"]);
  * checked); `t: [..]`: only these.
  */
 const IGNORE = [
-  // The direct-path probe's own messages (probe <-> page): over a probe room
-  // the hub relays without reading them (off unless DROPPEN_HUB_P2P_PROBE=1), and
-  // over the DataChannel itself. The room's route is documented; its
-  // messages are the probe's, not the hub's.
-  { file: "crates/droppen-devkit/src/bin/droppen-p2p-probe.rs", t: true },
   // A unit test's placeholder message for the relay's connection writer.
   { file: "crates/droppen-relay-core/src/conn.rs", t: ["x"] },
 ];

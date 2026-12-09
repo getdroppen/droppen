@@ -55,6 +55,7 @@ pub mod api;
 pub mod app;
 pub mod archived_retention;
 pub mod cli;
+pub mod cloud;
 pub mod desktop_app;
 pub mod export;
 #[cfg(test)]

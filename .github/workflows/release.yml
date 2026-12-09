@@ -867,10 +867,9 @@ jobs:
           retention-days: 3
           compression-level: 0
 
-  # Both Linux tarballs of each architecture, unpacked, on Debian 10 (glibc
-  # 2.28) on that architecture: `droppen` from the new one and
-  # `remote-hand-server` from the old one (scripts/release-public.sh smoke-tests
-  # these with Docker on the release Mac).
+  # The Linux tarball of each architecture, unpacked, on Debian 10 (glibc
+  # 2.28) on that architecture (`scripts/release-public.sh` smoke-tests these
+  # with Docker on the release Mac).
   smoke-linux:
     needs: [meta, stage]
     runs-on: ${{ matrix.runner }}
@@ -901,12 +900,9 @@ jobs:
         run: |
           set -euo pipefail
           .github/scripts/unpack-artifact.sh "$RUNNER_TEMP/dl/staged/staged.tar" "$STAGED_SHA" "$RUNNER_TEMP/a/staged" "$ALLOW_STAGED"
-          for family in droppen remote-hand; do
-            mkdir -p "$RUNNER_TEMP/unpacked/$family"
-            tar -xzf "$RUNNER_TEMP/a/staged/release/$family-$VERSION-linux-$ARCH.tar.gz" -C "$RUNNER_TEMP/unpacked/$family"
-          done
+          mkdir -p "$RUNNER_TEMP/unpacked/droppen"
+          tar -xzf "$RUNNER_TEMP/a/staged/release/droppen-$VERSION-linux-$ARCH.tar.gz" -C "$RUNNER_TEMP/unpacked/droppen"
           EXPECT_VERSION="+g$REV" bash .github/scripts/smoke-linux.sh "$RUNNER_TEMP/unpacked/droppen/droppen" "$ARCH"
-          EXPECT_VERSION="+g$REV" bash .github/scripts/smoke-linux.sh "$RUNNER_TEMP/unpacked/remote-hand/remote-hand-server" "$ARCH"
 
   # The desktop app for each architecture, beside stage: desktop/build.sh
   # --arch with that architecture's server (server-macos, the very binary the

@@ -47,9 +47,9 @@ mod bridge_routes;
 /// The chat kinds (`droppen_drive::chats`) against the providers the server registers.
 #[cfg(test)]
 mod chat_kinds;
-/// Cloud's routes and the remote-view gate (`droppen_cloud`) on the state the
-/// server builds, its link control (`droppen_cloud::control`) with the link
-/// `app` attaches, and the aggregator gateway (`droppen_cloud::gateway`) as
+/// Cloud's routes and the remote-view gate (`crate::cloud`) on the state the
+/// server builds, its link control (`crate::cloud::control`) with the link
+/// `app` attaches, and the aggregator gateway (`crate::cloud::gateway`) as
 /// the server serves it.
 #[cfg(test)]
 mod cloud_control;
@@ -147,9 +147,9 @@ pub struct AppState {
     pub lock: Arc<std::sync::OnceLock<std::sync::Weak<droppen_instance::instance::InstanceLock>>>,
     /// The hub link: started at boot for an enrolled instance, and at any
     /// time after by an enrollment from the local settings
-    /// ([`droppen_cloud::control`]). Inert in a server that does not own its
+    /// ([`crate::cloud::control`]). Inert in a server that does not own its
     /// instance.
-    pub cloud: Arc<droppen_cloud::Cloud>,
+    pub cloud: Arc<crate::cloud::Cloud>,
     /// Whether the Droppen desktop app runs this server (`DROPPEN_DESKTOP_APP`,
     /// see [`crate::desktop_app`]): no self-upgrade, and the app owns the login.
     pub desktop_app: bool,
@@ -450,8 +450,8 @@ pub fn routes(router: ApiRouter) -> ApiRouter {
     let router = droppen_sessions::attention::routes::AttentionState::routes(router);
     let router = droppen_auth::AuthState::routes(router);
     let router = droppen_drive::chats::ChatsState::routes(router);
-    let router = droppen_cloud::CloudState::routes(router);
-    let router = droppen_cloud::gateway::routes(router);
+    let router = crate::cloud::CloudState::routes(router);
+    let router = crate::cloud::gateway::routes(router);
     let router = droppen_drive::DriveState::routes(router);
     let router = droppen_provider_agy::auth_login::AgyLoginState::routes(router);
     let router = droppen_drive::feed::global::EventsState::routes(router);

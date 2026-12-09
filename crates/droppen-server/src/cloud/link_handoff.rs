@@ -218,7 +218,7 @@ pub fn sealed_bytes(text: &str) -> Option<Vec<u8>> {
 }
 
 /// What droppen.app does with a hand-off URL: read the payload and seal `reply` to it.
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(test)]
 pub fn answer(url: &str, reply: &serde_json::Value, state_override: Option<[u8; STATE_LEN]>) -> (String, String) {
     let fragment = url.split_once('#').expect("a fragment").1;
     let encoded = fragment.strip_prefix(&format!("{LINK_FRAGMENT}=")).expect("the payload");

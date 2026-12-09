@@ -8,12 +8,6 @@
 //! key, vouch for its chain head, and open end-to-end channels to the machine
 //! over the hub's `/v1/client` socket — rpc, mux and term streams through the
 //! agent's loopback bridge ([`droppen_proto::bridge`]).
-//!
-//! The chain v2 flows ([`Device::create_genesis`], [`Device::complete_enrollment`],
-//! [`Device::add_and_deliver`], [`Device::remove_and_rotate`] and
-//! [`Device::create_genesis_with_recovery`]) are deprecated: they stand for
-//! an account made before chain v3, in tests about such accounts. Every new
-//! account is v3 from its genesis (`docs/local-aggregator.md` §3.5).
 
 use std::time::Duration;
 
@@ -21,7 +15,7 @@ use ed25519_dalek::SigningKey;
 use rand::rngs::OsRng;
 use rand::RngCore;
 use droppen_proto::bridge::{self, Kind, MessageReader, RequestHead, ResponseHead};
-use droppen_proto::chain::{genesis_draft, Action, Attestation, ChainClock, ChainState, DeviceInfo, Entry, MachineInfo, Signer};
+use droppen_proto::chain::{Action, Attestation, ChainClock, ChainState, DeviceInfo, Entry, MachineInfo, Signer};
 use droppen_proto::channel::Session;
 use droppen_proto::driver::{Channel, Stream, StreamEvent};
 use droppen_proto::frame::Frame;
@@ -193,21 +187,6 @@ impl Device {
         }
     }
 
-    /// Create the account's chain as accounts were made before chain v3: a
-    /// fresh `AK` signs a v2 genesis naming this device, and is dropped.
-    /// Returns the account-key fingerprint machines pin. (The web app makes
-    /// every new account on v3: [`Device::create_genesis3`].)
-    #[deprecated(note = "chain v2: every new account is v3 from its genesis — use Device::create_genesis3(false); this stands only for an account made before chain v3")]
-    pub async fn create_genesis(&mut self) -> Result<[u8; 16]> {
-        let ak = SigningKey::generate(&mut OsRng);
-        let entry = genesis_draft(&self.account, ak.verifying_key().to_bytes(), self.info(), None, now_ms()).sign(&ak);
-        drop(ak);
-        self.push(std::slice::from_ref(&entry)).await?;
-        self.clock.set_now(now_ms());
-        self.chain = Some(ChainState::verify(&[entry], None, &mut self.clock).map_err(err("genesis"))?);
-        Ok(self.fingerprint().expect("just created"))
-    }
-
     pub fn fingerprint(&self) -> Option<[u8; 16]> {
         self.chain.as_ref().map(|c| fingerprint(&c.account_key()))
     }
@@ -279,17 +258,6 @@ impl Device {
         Ok(code)
     }
 
-    /// Wait for the agent's proof, check it, and add the machine to the chain
-    /// with exactly the keys the proof covers — as chain v2's `AddMachine`,
-    /// which a v3 chain refuses ([`Device::complete_enrollment_v3`] is what
-    /// the web writes there).
-    #[deprecated(note = "chain v2's AddMachine: on a chain v3 account use Device::complete_enrollment_v3 (the host joins with its first machine key epoch in the same batch); this stands only for an account made before chain v3")]
-    pub async fn complete_enrollment(&mut self, code: &EnrollCode, timeout: Duration) -> Result<MachineInfo> {
-        let machine = self.await_proof(code, timeout).await?;
-        self.append(Action::AddMachine(machine.clone())).await?;
-        Ok(machine)
-    }
-
     /// Wait for the agent's proof of `code` and check it: the machine with
     /// exactly the keys the proof covers.
     async fn await_proof(&self, code: &EnrollCode, timeout: Duration) -> Result<MachineInfo> {
@@ -317,7 +285,7 @@ impl Device {
         Ok(machine)
     }
 
-    /// [`Device::complete_enrollment`] for chain v3: add the host as a device
+    /// Complete host enrollment on chain v3: add the host as a device
     /// that runs AI (and manages the account if `admin`), with its first
     /// machine key epoch in the same batch — the bare batch, nothing checked
     /// or done around it ([`Device::enroll_host3`] is what the web does).

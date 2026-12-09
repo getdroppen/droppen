@@ -98,13 +98,13 @@ impl Default for HubWebs {
     fn default() -> Self {
         Self {
             inner: Arc::default(),
-            discover: AtomicBool::new(!cfg!(any(test, feature = "test-support"))),
+            discover: AtomicBool::new(!cfg!(test)),
         }
     }
 }
 
-#[cfg(any(test, feature = "test-support"))]
-impl crate::testing::HubWebsTesting for HubWebs {
+#[cfg(test)]
+impl crate::cloud::testing::HubWebsTesting for HubWebs {
     fn set_discover(&self, on: bool) {
         self.discover.store(on, Ordering::SeqCst);
     }
@@ -331,7 +331,7 @@ fn parent_domain(hub_host: &str) -> Option<&str> {
 /// what `/.well-known/droppen-hub` gets (status, location, JSON), and
 /// every other path the app's shell, as a hub from before the document
 /// answers. How often the document was asked for.
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(test)]
 pub async fn hub_answering(answer: impl Fn(&str) -> (u16, Option<&'static str>, String)) -> (String, Arc<std::sync::atomic::AtomicUsize>) {
     use gotcha::axum::http::{StatusCode, Uri};
     use gotcha::axum::response::IntoResponse;
@@ -360,7 +360,7 @@ pub async fn hub_answering(answer: impl Fn(&str) -> (u16, Option<&'static str>, 
 }
 
 /// The port of a hub [`hub_answering`] made.
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(test)]
 pub fn port(hub: &str) -> &str {
     hub.rsplit_once(':').unwrap().1
 }
@@ -368,7 +368,7 @@ pub fn port(hub: &str) -> &str {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testing::HubWebsTesting;
+    use crate::cloud::testing::HubWebsTesting;
     use serde_json::json;
 
     #[test]

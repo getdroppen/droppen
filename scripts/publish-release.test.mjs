@@ -217,7 +217,7 @@ function serverDir(tag) {
   const dir = join(root, `server-${tag}`);
   mkdirSync(dir);
   const sums = [];
-  for (const name of [`droppen-${tag}-macos-universal.tar.gz`, `remote-hand-${tag}-macos-universal.tar.gz`]) {
+  for (const name of [`droppen-${tag}-macos-universal.tar.gz`]) {
     const content = `tarball ${name}`;
     writeFileSync(join(dir, name), content);
     sums.push(`${sha256(content)}  ./${name}`);
@@ -757,7 +757,6 @@ describe("what release.yml attests", () => {
     const listed = readFileSync(sums, "utf8").trim().split("\n").map((line) => line.split("  ./")[1]);
     assert.deepEqual(listed, [
       "droppen-v0.2.125-macos-universal.tar.gz",
-      "remote-hand-v0.2.125-macos-universal.tar.gz",
       "Droppen-0.2.125.dmg",
       "Droppen.app.tar.gz",
       "Droppen.app.tar.gz.sig",
@@ -934,7 +933,6 @@ describe("the Linux app", () => {
     assert.match(dry.stdout, /ok: Droppen-0\.2\.126-aarch64\.AppImage Droppen-0\.2\.126-aarch64\.AppImage\.sig .* Droppen-0\.2\.126-linux-sources\.tar/);
     const all = [
       "droppen-v0.2.126-macos-universal.tar.gz",
-      "remote-hand-v0.2.126-macos-universal.tar.gz",
       "Droppen-0.2.126.dmg",
       "Droppen.app.tar.gz",
       "Droppen.app.tar.gz.sig",
@@ -1024,7 +1022,7 @@ describe("the Linux app", () => {
     assert.equal((await run(["v0.2.128", "--server", server, "--sums-only", only])).code, 0);
     assert.deepEqual(toolChecks(), []);
     assert.equal(readFileSync(only, "utf8"), readFileSync(checked, "utf8"));
-    assert.deepEqual(listed(only).slice(2), ["Droppen-0.2.126.dmg", ...linuxNames("0.2.126"), "latest.json"]);
+    assert.deepEqual(listed(only).slice(1), ["Droppen-0.2.126.dmg", ...linuxNames("0.2.126"), "latest.json"]);
   });
 
   test("an AppImage is never carried forward without the sources tar of its version", async () => {

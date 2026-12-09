@@ -101,7 +101,6 @@ impl FinishExt for [SessionSummary] {
         let titles = droppen_sessions::custom_titles(paths, Source::Claude).await;
         mark_owned(paths, self).await;
         let verified_runs = verified_claude_runs(paths);
-        let db = droppen_instance::db::at(paths.instance_db());
         for summary in self.iter_mut() {
             let cli = live.get(&summary.id);
             if cli.is_some() {
@@ -122,14 +121,7 @@ impl FinishExt for [SessionSummary] {
             summary.agent_name = trusted_name.clone();
             if summary.scope == SessionScope::Owned {
                 if let Some(name) = trusted_name.as_deref() {
-                    let seed = legacy_agent_meta_name(&db, &summary.id);
-                    droppen_sessions::agent_names::observe_with_seed(
-                        paths,
-                        Source::Claude,
-                        &summary.id,
-                        name,
-                        seed.as_deref(),
-                    );
+                    droppen_sessions::agent_names::observe(paths, Source::Claude, &summary.id, name);
                 }
             }
             if let Some(custom) = titles.get(&summary.id) {
@@ -189,19 +181,6 @@ fn is_verified_resident(cli: &LiveClaude, run: Option<&(u32, Option<String>)>) -
         // Missing token on a platform that supports start tokens cannot verify identity.
         _ => false,
     }
-}
-
-/// Pre-upgrade `agent-meta.agent_name` seed for an owned Claude session, if any.
-fn legacy_agent_meta_name(db: &droppen_instance::db::Db, id: &str) -> Option<String> {
-    let key = droppen_sessions::reference::local_key(Source::Claude, id);
-    let raw = db.kv_get(droppen_instance::db::scope::AGENT_META, &key)?;
-    let value = serde_json::from_str::<Value>(&raw).ok()?;
-    value
-        .get("agentName")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|name| droppen_sessions::agent_names::is_valid_agent_name(name))
-        .map(str::to_owned)
 }
 
 /// How many transcripts the in-memory tier holds before it is emptied.

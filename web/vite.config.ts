@@ -4,7 +4,6 @@ import { readdirSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { defineConfig, type Plugin, type Rollup } from "vite";
 import { cloudBuild, cloudConfig } from "./build/cloud-mode";
-import { devTools } from "./build/dev-tools";
 import { katexWoff2Only } from "./build/katex-woff2";
 import { hubPagesSet, localBoot } from "./build/local-boot";
 import { phosphorTrim } from "./build/phosphor-trim";
@@ -27,12 +26,6 @@ import { viewPrefetch } from "./build/view-prefetch";
  * tried against real transcripts without going near a live instance.
  */
 const proxyTarget = process.env.DROPPEN_DEV_PROXY ?? "http://127.0.0.1:8700";
-
-/**
- * The hub the dev server's probe page (`build/dev-tools.ts`) signals through:
- * its `/v1/probe/rooms/…` is proxied there. Unset, the page has no room.
- */
-const probeHub = process.env.DROPPEN_DEV_HUB;
 
 /**
  * `DROPPEN_WEB_MODE=cloud`: also write the static-hosting output (the shell's
@@ -283,8 +276,6 @@ export default defineConfig({
     cloudBuild(cloud),
     // `THIRD_PARTY_NOTICES.txt`: the licences of the npm packages in this build.
     thirdPartyNotices(),
-    // Developer pages for `vite dev` only (the direct-path probe): never in a build.
-    devTools(fileURLToPath(new URL("./dev", import.meta.url))),
   ],
   resolve: {
     alias: [{ find: "@", replacement: fileURLToPath(new URL("./src", import.meta.url)) }],
@@ -299,7 +290,6 @@ export default defineConfig({
       // `vite dev` page resolves a plugin's bare imports the way the browser
       // does, so plugins are exercised on a built page.
       "/plugins": { target: proxyTarget },
-      ...(probeHub ? { "/v1/probe": { target: probeHub, ws: true, changeOrigin: true } } : {}),
     },
   },
 });

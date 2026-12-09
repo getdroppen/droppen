@@ -260,34 +260,11 @@ impl Device {
         Ok(true)
     }
 
-    /// Create the account with a recovery key, as accounts were made before
-    /// chain v3: a v2 genesis naming its RSK, user key 0 and its recovery
-    /// package. Returns `RK` (what the words encode).
-    #[deprecated(note = "chain v2: every new account is v3 from its genesis — use Device::create_genesis3(true); this stands only for an account made before chain v3")]
-    pub async fn create_genesis_with_recovery(&mut self) -> Result<[u8; 16]> {
-        let mut rk = [0u8; 16];
-        OsRng.fill_bytes(&mut rk);
-        let keys = recovery_keys(&rk);
-        let ak = SigningKey::generate(&mut OsRng);
-        let ak_pub = ak.verifying_key().to_bytes();
-        let recovery = droppen_proto::chain::RecoveryKey::new(&keys.signing, &self.account, &ak_pub);
-        let entry = droppen_proto::chain::genesis_draft(&self.account, ak_pub, self.info(), Some(recovery), now_ms()).sign(&ak);
-        drop(ak);
-        self.push_entries(std::slice::from_ref(&entry)).await?;
-        self.clock.set_now(now_ms());
-        self.chain = Some(ChainState::verify(&[entry], None, &mut self.clock).map_err(err("genesis"))?);
-        let epoch = self.new_user_key().await?;
-        self.seal_recovery_package(epoch).await?;
-        Ok(rk)
-    }
-
     /// Create the account as the web app does (`createGenesis`): on chain v3
     /// from its genesis — `Genesis3` naming this device the first admin (a
     /// device that runs no AI) and user key epoch 0 as a v3 `KeyEpochs`, in
     /// one batch — with a recovery key (and its package) when
     /// `with_recovery`. Returns `RK` (what the words encode), if any.
-    /// [`Device::create_genesis`] and [`Device::create_genesis_with_recovery`]
-    /// stand for an account made before chain v3.
     pub async fn create_genesis3(&mut self, with_recovery: bool) -> Result<Option<[u8; 16]>> {
         use droppen_proto::chain::{genesis3_draft, user_key_commit, KeyCommit, KeyCommits, RecoveryKey};
         let rk = with_recovery.then(|| {
@@ -389,36 +366,6 @@ impl Device {
             dh_key: self.dh.public(),
             secret,
         }
-    }
-
-    /// An existing full device adds the device behind `offer` and mails it
-    /// every user key epoch, MAC'd with `secret` — as chain v2's `AddDevice`,
-    /// which a v3 chain refuses ([`Device::add_and_deliver3`]).
-    #[deprecated(note = "chain v2's AddDevice: on a chain v3 account use Device::add_and_deliver3; this stands only for an account made before chain v3")]
-    pub async fn add_and_deliver(&mut self, device: &str, sign_key: [u8; 32], dh_key: [u8; 32], secret: &[u8; 32]) -> Result<()> {
-        self.sync_chain().await?;
-        self.append(Action::AddDevice(droppen_proto::chain::DeviceInfo {
-            id: device.into(),
-            sign_key,
-            dh_key,
-            full: true,
-        }))
-        .await?;
-        let chain = self.chain.as_ref().ok_or("no chain")?;
-        let uks: Vec<(u32, &[u8])> = self.user_keys.iter().map(|(e, k)| (*e, &k[..])).collect();
-        let delivery = Delivery::create(
-            chain,
-            &self.id,
-            self.sign.verifying_key().to_bytes(),
-            &self.dh,
-            device,
-            &dh_key,
-            &uks,
-            secret,
-            &mut OsRng,
-        )
-        .map_err(err("delivery"))?;
-        self.mail(device, MAIL_PAIRING, 0, &delivery.encode()).await
     }
 
     /// Chain v3 (as the web's `pairDevice`): an admin adds the device behind
@@ -589,15 +536,8 @@ impl Device {
             return Err("the answer names another device".into());
         }
         let secret = *keys.pair_secret;
-        // The chain's own version: a v3 admin on a v3 chain, v2's full device
-        // on an account made before chain v3.
         self.sync_chain().await?;
-        if self.chain.as_ref().ok_or("no chain")?.is_v3() {
-            self.add_and_deliver3(new_device, answer.sign_key, answer.dh_key, &secret, true).await
-        } else {
-            #[allow(deprecated)]
-            self.add_and_deliver(new_device, answer.sign_key, answer.dh_key, &secret).await
-        }
+        self.add_and_deliver3(new_device, answer.sign_key, answer.dh_key, &secret, true).await
     }
 
     // ------------------------------------------------------------ recovery
@@ -635,20 +575,6 @@ impl Device {
     }
 
     // ------------------------------------------------------------ revocation
-
-    /// Remove `device` and rotate: a new user key epoch sealed to every
-    /// remaining full device (mail) and to the recovery key, and a new machine
-    /// key for every active machine, wrapped into the keyring. Returns the
-    /// new `(uk_epoch, [(machine, mk_epoch, mk)])` for the caller to deliver
-    /// to the agents (in a channel, or [`Device::mail_machine_key`]). Chain
-    /// v2's `RemoveDevice`, which a v3 chain refuses
-    /// ([`Device::remove_and_rotate3`]).
-    #[deprecated(note = "chain v2's RemoveDevice: on a chain v3 account use Device::remove_and_rotate3 (or remove3_and_rotate_hosts); this stands only for an account made before chain v3")]
-    pub async fn remove_and_rotate(&mut self, device: &str) -> Result<(u32, Vec<(String, u32, [u8; 32])>)> {
-        self.sync_chain().await?;
-        self.append(Action::RemoveDevice(device.into())).await?;
-        self.rotate().await
-    }
 
     /// Rotate: a new user key and a new key for every machine, committed in
     /// one `KeyEpochs` entry, then (in this order, so a device that refreshes

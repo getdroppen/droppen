@@ -103,7 +103,6 @@ export const OUTBOUND = [
     why: "the extra MCP servers the user configured away from this computer, at their URLs: the connectivity checks, and the loopback proxy's requests to them (one on this computer takes no proxy)",
   },
   { file: "crates/droppen-plugins/src/routes.rs", clients: 1, why: "a plugin's fetch, to the address it names" },
-  { file: "crates/droppen-devkit/examples/rottest.rs", clients: 1, why: "an opt-in, by-hand run against a real hub, never run by CI" },
   // The update manifest, archive and release notes, and the test that the
   // same configuration refuses plain http before connecting.
   { file: "desktop/src-tauri/src/updater.rs", clients: 2, why: "the update server, and the test of that client's https-only rule" },

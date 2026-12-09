@@ -4191,45 +4191,6 @@ async fn start_session_persists_all_choices_and_agent_name_survives_exit_and_col
     .await
     .expect_err("two offline sessions with identical legacy meta name must 409");
     assert_eq!(conflict.status(), StatusCode::CONFLICT);
-
-    // 6. L4: Legacy session with `meta.agent_name` resuming under a fresh live
-    //    name keeps its legacy meta name as its canonical primary (no jump).
-    add_session_full(
-        dir.path(),
-        &cfg,
-        Source::Claude,
-        "legacy-keep",
-        SessionScope::Owned,
-        &repo_dir.to_string_lossy(),
-        Some("droppen-99"),
-        SessionStatus::Idle,
-        "2026-10-10T00:00:04.000Z",
-    );
-    store::save_meta(
-        &state.drive.paths,
-        Source::Claude,
-        "legacy-keep",
-        &AgentSessionMeta {
-            created_by: "claude/boss".to_string(),
-            report_to: "claude/boss".to_string(),
-            created_at: "2026-10-10T00:00:04.000Z".to_string(),
-            agent_name: Some("droppen-e7".to_string()),
-            cwd: Some(repo_dir.to_string_lossy().into_owned()),
-            account: None,
-            permission: None,
-            permission_source: None,
-        },
-    );
-    cfg.lock().unwrap().residents.insert((Source::Claude, "legacy-keep".to_string()));
-    let listed_legacy = list_agents(State(state.clone()), caller_of("boss"), ApiQuery(ListAgentsQuery::default()))
-        .await
-        .expect("list legacy")
-        .0;
-    assert_eq!(
-        listed_legacy.agents.iter().find(|a| a.id == "legacy-keep").and_then(|a| a.agent_name.as_deref()),
-        Some("droppen-e7"),
-        "legacy meta.agent_name seeds primary so display name never jumps on upgrade"
-    );
 }
 
 /// N1 regression: `StatusAlerts::turn` (which queries `providers.has_resident`

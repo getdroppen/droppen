@@ -93,15 +93,6 @@ fn is_server_only_variable(key: &str) -> bool {
         || key == MCP_TOKEN_ENV
 }
 
-/// Variables an older Droppen set for whoever started this server, under their
-/// names from before the rename ([`crate::env::OLDER_HANDOFFS`]): a session's
-/// notify channel and token, the desktop app's and `up`'s word to their
-/// server. None is a child's: the token is another session's capability, and
-/// an older `droppen-notify` or server a child runs would take them as its own.
-fn is_older_handoff(key: &str) -> bool {
-    crate::env::OLDER_HANDOFFS.contains(&key)
-}
-
 /// The `PATH` every child gets instead of the inherited one, once something has
 /// set it.
 ///
@@ -221,7 +212,7 @@ where
 {
     let mut env: Env = inherited
         .into_iter()
-        .filter(|(key, _)| !is_harness_variable(key) && !is_server_only_variable(key) && !is_older_handoff(key))
+        .filter(|(key, _)| !is_harness_variable(key) && !is_server_only_variable(key))
         .collect();
     if let Some(path) = child_path_override() {
         env.insert("PATH".to_string(), path);
@@ -539,26 +530,6 @@ mod tests {
         assert_eq!(env.get(AGENTS_URL_ENV).map(String::as_str), Some("http://127.0.0.1:4321"));
         assert_eq!(env.get(AGENTS_TOKEN_ENV).map(String::as_str), Some("rha1.own"));
         assert_eq!(env.get(AGENTS_CONFIG_ENV).map(String::as_str), Some("/tmp/own-mcp.json"));
-    }
-
-    /// What an older Droppen hands its children never reaches one of ours: a
-    /// server started inside an older server's session keeps that session's
-    /// token, and its own children's environment, to itself.
-    #[test]
-    fn an_older_droppens_handoffs_stay_with_the_server() {
-        for name in crate::env::OLDER_HANDOFFS {
-            assert!(is_older_handoff(name), "{name}");
-        }
-        assert!(!is_older_handoff("DROPPEN_NOTIFY_TOKEN"), "not an older name");
-        let inherited = crate::env::OLDER_HANDOFFS
-            .iter()
-            .map(|name| (name.to_string(), "outer".to_string()))
-            .chain([("HOME".to_string(), "/home/ada".to_string())]);
-        let env = clean_env_from(inherited, std::iter::empty::<(String, String)>());
-        assert_eq!(env.get("HOME").map(String::as_str), Some("/home/ada"));
-        for name in crate::env::OLDER_HANDOFFS {
-            assert!(!env.contains_key(name), "{name} leaked through");
-        }
     }
 
     /// The root branch, proved without being root.

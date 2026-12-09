@@ -75,9 +75,11 @@ droppen-drive = { path = "../droppen-drive" }
 droppen-agent = { path = "../droppen-agent" }
 # The alert channels: Bark, Web Push and the alert fan-out.
 droppen-notify = { path = "../droppen-notify" }
-# The link to Droppen: the link routes, the remote-view gate, link control and
-# the aggregator gateway.
-droppen-cloud = { path = "../droppen-cloud" }
+base64 = "0.22"
+rand = "0.8"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "stream", "http2", "charset", "json"] }
+subtle = "2"
+zeroize = "1"
 gotcha = { workspace = true }
 # Named by no code here (the routes reach axum through gotcha), but the one
 # dependency that keeps axum's default features in the binary: gotcha takes
@@ -120,16 +122,9 @@ mime_guess = { version = "2", optional = true }
 # device's copy of a machine's index in the gateway's tests (`droppen-client`).
 rusqlite = { version = "0.41", features = ["bundled"] }
 p256 = { version = "0.13", features = ["ecdh"] }
-rand = "0.8"
 droppen-client = { path = "../droppen-client" }
 # Reading a compressed answer back (`static_files`' tests).
 flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
-# The tests' outbound HTTP clients; the server's own code makes no request now
-# that `export-openapi` builds the document without one. The BYO-API chat's
-# client is in droppen-drive (`chats`), with the chat it serves.
-# `default-features = false` drops `default-tls` (native-tls/OpenSSL) so the
-# graph keeps linking nothing but rustls; the features match droppen-drive's.
-reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "stream", "http2", "charset", "json"] }
 # The source scans of the spawn gate and the runs (`provider_tests::gate`):
 # each file parsed, what it builds for tests alone dropped, and the rest read
 # token by token; `toml` reads a crate's manifest for whether it depends on the
@@ -190,6 +185,3 @@ droppen-provider-codex = { path = "../droppen-provider-codex", features = ["test
 # The options a parsed `notify` command line asks for, for its tests through
 # this binary's command tree (`cli::tests::notify`, `droppen_notify::testing`).
 droppen-notify = { path = "../droppen-notify", features = ["test-support"] }
-# What the tests of the cloud routes, the remote-view gate and link control
-# (`api::cloud_routes`, `api::cloud_control`) reach of cloud (`droppen_cloud::testing`).
-droppen-cloud = { path = "../droppen-cloud", features = ["test-support"] }
