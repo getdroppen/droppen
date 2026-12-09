@@ -23,7 +23,7 @@ use tokio::time::Instant;
 use gotcha::axum::http::StatusCode;
 use serde_json::Value;
 
-use droppen_http::error::{ApiError, Hinted};
+use droppen_http::error::ApiError;
 use droppen_http::openapi_ext::Optional;
 use super::routes::{NewSessionResult, SendMessageResult};
 use droppen_provider::receipts::{self, Claim, InFlight, Kind, Receipts};
@@ -95,12 +95,10 @@ pub(crate) async fn begin(receipts: &Receipts, key: Key<'_>, holds_queued: impl 
                     .map_err(|error| ApiError::internal(format!("cannot read the recorded answer: {error}")));
             }
             Claim::Mismatch => {
-                return Err(ApiError::refusal(
+                return Err(ApiError::hinted(
                     StatusCode::CONFLICT,
-                    Hinted {
-                        error: REUSED,
-                        hint: "this clientMessageId was already used for a different session or route; mint a new one",
-                    },
+                    REUSED,
+                    "this clientMessageId was already used for a different session or route; mint a new one",
                 ));
             }
             Claim::InFlight(flight) if flight.stale => {
@@ -130,12 +128,10 @@ pub(crate) async fn begin(receipts: &Receipts, key: Key<'_>, holds_queued: impl 
 
 /// The `409` a retry gets while the first attempt is still running.
 pub(crate) fn in_progress() -> ApiError {
-    ApiError::refusal(
+    ApiError::hinted(
         StatusCode::CONFLICT,
-        Hinted {
-            error: IN_PROGRESS,
-            hint: "an earlier attempt with this clientMessageId is still being accepted; ask again shortly",
-        },
+        IN_PROGRESS,
+        "an earlier attempt with this clientMessageId is still being accepted; ask again shortly",
     )
 }
 

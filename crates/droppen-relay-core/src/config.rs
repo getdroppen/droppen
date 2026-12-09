@@ -114,13 +114,7 @@ pub fn env(name: &str) -> Option<String> {
 }
 
 pub fn unhex(text: &str) -> Option<Vec<u8>> {
-    if !text.len().is_multiple_of(2) {
-        return None;
-    }
-    (0..text.len())
-        .step_by(2)
-        .map(|i| u8::from_str_radix(text.get(i..i + 2)?, 16).ok())
-        .collect()
+    ::hex::decode(text).ok()
 }
 
 pub fn hex(data: &[u8]) -> String {
@@ -130,34 +124,12 @@ pub fn hex(data: &[u8]) -> String {
 /// `wss://Host:443/x` → `wss://host`; `https` becomes `wss`. Plain `ws://` is
 /// accepted only for loopback hosts.
 pub fn origin(url: &str) -> Option<String> {
-    let (scheme, rest) = url.trim().split_once("://")?;
-    let secure = match scheme.to_ascii_lowercase().as_str() {
-        "wss" | "https" => true,
-        "ws" | "http" => false,
-        _ => return None,
-    };
-    let authority = rest.split(['/', '?', '#']).next()?.to_ascii_lowercase();
-    if authority.is_empty() || authority.contains('@') {
-        return None;
-    }
-    let host = authority.rsplit_once(':').map_or(authority.as_str(), |(h, _)| h);
-    if !secure && !matches!(host, "127.0.0.1" | "localhost" | "[::1]") {
-        return None;
-    }
-    let authority = match (secure, authority.rsplit_once(':')) {
-        (true, Some((h, "443"))) | (false, Some((h, "80"))) => h.to_string(),
-        _ => authority,
-    };
-    Some(format!("{}://{authority}", if secure { "wss" } else { "ws" }))
+    droppen_proto::netpolicy::ws_origin(url).ok()
 }
 
 /// `wss://x` → `https://x` (`ws://` → `http://`).
 pub fn http_of(origin: &str) -> String {
-    match origin.split_once("://") {
-        Some(("ws", rest)) => format!("http://{rest}"),
-        Some((_, rest)) => format!("https://{rest}"),
-        None => origin.to_string(),
-    }
+    droppen_proto::netpolicy::ws_to_http(origin)
 }
 
 /// `kid:hex,kid:hex`.

@@ -63,7 +63,7 @@ use gotcha::State;
 use tokio::sync::{mpsc, OwnedSemaphorePermit};
 
 use droppen_base::text::clip;
-use droppen_http::error::{ApiError, Hinted};
+use droppen_http::error::ApiError;
 use droppen_http::extract::ApiPath;
 
 use crate::mcp_io::is_event_stream;
@@ -194,12 +194,10 @@ fn upstream<'a>(state: &'a McpState, server: &'a McpServer, permit: OwnedSemapho
 fn admit(state: &McpState, caller: &McpProxyCaller, id: &str) -> Result<(McpServer, OwnedSemaphorePermit), ApiError> {
     let server = authorize_and_load(state, caller, id)?;
     let permit = state.drive.mcp.proxy_permit(&server.id).ok_or_else(|| {
-        ApiError::refusal(
+        ApiError::hinted(
             StatusCode::TOO_MANY_REQUESTS,
-            Hinted {
-                error: "mcp_proxy_busy",
-                hint: "this MCP server already has the most requests in flight it takes; retry shortly",
-            },
+            "mcp_proxy_busy",
+            "this MCP server already has the most requests in flight it takes; retry shortly",
         )
     })?;
     Ok((server, permit))
@@ -212,66 +210,52 @@ fn authorize_and_load(state: &McpState, caller: &McpProxyCaller, id: &str) -> Re
         return Err(ApiError::new(StatusCode::BAD_REQUEST, reason));
     }
     if caller.server_id() != id {
-        return Err(ApiError::refusal(
+        return Err(ApiError::hinted(
             StatusCode::FORBIDDEN,
-            Hinted {
-                error: "mcp_proxy_server_mismatch",
-                hint: "MCP proxy token is not scoped to this server",
-            },
+            "mcp_proxy_server_mismatch",
+            "MCP proxy token is not scoped to this server",
         ));
     }
     if state.drive.mcp.is_revoked(caller) {
-        return Err(ApiError::refusal(
+        return Err(ApiError::hinted(
             StatusCode::UNAUTHORIZED,
-            Hinted {
-                error: "mcp_proxy_token_revoked",
-                hint: "this session's MCP proxy tokens have been revoked",
-            },
+            "mcp_proxy_token_revoked",
+            "this session's MCP proxy tokens have been revoked",
         ));
     }
     let Some(server) = state.drive.mcp.store().get(id) else {
-        return Err(ApiError::refusal(
+        return Err(ApiError::hinted(
             StatusCode::NOT_FOUND,
-            Hinted {
-                error: "mcp_server_not_found",
-                hint: "MCP server is not configured on this instance",
-            },
+            "mcp_server_not_found",
+            "MCP server is not configured on this instance",
         ));
     };
     if server.generation != caller.generation() {
-        return Err(ApiError::refusal(
+        return Err(ApiError::hinted(
             StatusCode::UNAUTHORIZED,
-            Hinted {
-                error: "mcp_proxy_token_revoked",
-                hint: "the MCP server was removed and added again since this token was issued",
-            },
+            "mcp_proxy_token_revoked",
+            "the MCP server was removed and added again since this token was issued",
         ));
     }
     if !server.enabled {
-        return Err(ApiError::refusal(
+        return Err(ApiError::hinted(
             StatusCode::FORBIDDEN,
-            Hinted {
-                error: "mcp_server_disabled",
-                hint: "MCP server is currently disabled",
-            },
+            "mcp_server_disabled",
+            "MCP server is currently disabled",
         ));
     }
     if server.transport != McpTransport::Http {
-        return Err(ApiError::refusal(
+        return Err(ApiError::hinted(
             StatusCode::BAD_REQUEST,
-            Hinted {
-                error: "mcp_server_not_http",
-                hint: "loopback MCP proxy only serves HTTP transport MCP servers",
-            },
+            "mcp_server_not_http",
+            "loopback MCP proxy only serves HTTP transport MCP servers",
         ));
     }
     if !server.agents.is_empty() && !server.agents.iter().any(|agent| agent == caller.agent_id()) {
-        return Err(ApiError::refusal(
+        return Err(ApiError::hinted(
             StatusCode::FORBIDDEN,
-            Hinted {
-                error: "mcp_proxy_agent_not_allowed",
-                hint: "this MCP server is not enabled for the session's agent",
-            },
+            "mcp_proxy_agent_not_allowed",
+            "this MCP server is not enabled for the session's agent",
         ));
     }
     Ok(server)
@@ -514,65 +498,47 @@ fn build_response(status: StatusCode, headers: HeaderMap, body: Body) -> Result<
 /// Read an upstream body up to `max_bytes` within `timeout`. Returns `502` if
 /// the response exceeds `max_bytes` or errors mid-transfer, and `504` on timeout.
 async fn read_bounded_body(
-    mut response: reqwest::Response,
+    response: reqwest::Response,
     timeout: Duration,
     max_bytes: usize,
     server_id: &str,
 ) -> Result<Vec<u8>, ApiError> {
-    let deadline = tokio::time::Instant::now() + timeout;
-    let mut buf = Vec::new();
-    loop {
-        let Some(remaining) = deadline.checked_duration_since(tokio::time::Instant::now()) else {
-            return Err(ApiError::new(
+    use crate::mcp_io::{BodyLimit, BoundedBodyError};
+    crate::mcp_io::read_bounded_body(response, tokio::time::Instant::now() + timeout, max_bytes, BodyLimit::Reject)
+        .await
+        .map(|(buf, _)| buf)
+        .map_err(|err| match err {
+            BoundedBodyError::Timeout { .. } => ApiError::new(
                 StatusCode::GATEWAY_TIMEOUT,
                 format!("upstream MCP server \"{server_id}\" timed out reading response"),
-            ));
-        };
-        let chunk = match tokio::time::timeout(remaining, response.chunk()).await {
-            Ok(Ok(Some(chunk))) => chunk,
-            Ok(Ok(None)) => return Ok(buf),
-            Ok(Err(_)) => {
-                return Err(ApiError::new(
-                    StatusCode::BAD_GATEWAY,
-                    format!("upstream MCP server \"{server_id}\" closed connection mid-response"),
-                ));
-            }
-            Err(_) => {
-                return Err(ApiError::new(
-                    StatusCode::GATEWAY_TIMEOUT,
-                    format!("upstream MCP server \"{server_id}\" timed out reading response"),
-                ));
-            }
-        };
-        if buf.len().saturating_add(chunk.len()) > max_bytes {
-            return Err(ApiError::new(
+            ),
+            BoundedBodyError::Transport { .. } => ApiError::new(
+                StatusCode::BAD_GATEWAY,
+                format!("upstream MCP server \"{server_id}\" closed connection mid-response"),
+            ),
+            BoundedBodyError::TooLarge => ApiError::new(
                 StatusCode::BAD_GATEWAY,
                 format!("upstream MCP server \"{server_id}\" response exceeded {max_bytes} byte limit"),
-            ));
-        }
-        buf.extend_from_slice(&chunk);
-    }
+            ),
+        })
 }
 
 /// Best-effort bounded read of an upstream error body: read past the shown
 /// bound, redacted against `redactor`, then clipped to [`MAX_PROXY_ERROR_BYTES`].
-async fn read_error_snippet(mut response: reqwest::Response, timeout: Duration, redactor: &Redactor) -> String {
-    let deadline = tokio::time::Instant::now() + timeout;
-    let mut buf = Vec::new();
-    let mut truncated = false;
-    while !truncated {
-        let Some(remaining) = deadline.checked_duration_since(tokio::time::Instant::now()) else {
-            break;
-        };
-        match tokio::time::timeout(remaining, response.chunk()).await {
-            Ok(Ok(Some(chunk))) => {
-                let space = ERROR_SNIPPET_READ_BYTES - buf.len();
-                truncated = chunk.len() > space;
-                buf.extend_from_slice(&chunk[..chunk.len().min(space)]);
-            }
-            _ => break,
-        }
-    }
+async fn read_error_snippet(response: reqwest::Response, timeout: Duration, redactor: &Redactor) -> String {
+    use crate::mcp_io::{BodyLimit, BoundedBodyError};
+    let (buf, truncated) = match crate::mcp_io::read_bounded_body(
+        response,
+        tokio::time::Instant::now() + timeout,
+        ERROR_SNIPPET_READ_BYTES,
+        BodyLimit::Truncate,
+    )
+    .await
+    {
+        Ok(res) => res,
+        Err(BoundedBodyError::Timeout { partial } | BoundedBodyError::Transport { partial, .. }) => (partial, false),
+        Err(BoundedBodyError::TooLarge) => (Vec::new(), true),
+    };
     clip(&redact_bounded(&buf, truncated, |text| redactor.redact_json(text)), MAX_PROXY_ERROR_BYTES)
 }
 

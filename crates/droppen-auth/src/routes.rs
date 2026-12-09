@@ -20,7 +20,7 @@ use gotcha::axum::http::{header, StatusCode};
 use gotcha::{api, GotchaRouter, Json, Schematic, State};
 use serde::{Deserialize, Serialize};
 
-use droppen_http::error::{ApiError, Hinted};
+use droppen_http::error::ApiError;
 use droppen_http::extract::{ApiJson, ApiPath};
 use droppen_http::SendResult;
 use droppen_http::openapi_ext::{Nullable, Optional};
@@ -284,10 +284,10 @@ impl<S: Send + Sync> FromRequestParts<S> for Peer {
 
 /// A refusal with a machine-readable `error` and a sentence for the person.
 fn refused(status: StatusCode, code: &str, hint: &str) -> ApiError {
-    ApiError::refusal(status, Hinted { error: code, hint })
+    ApiError::hinted(status, code, hint)
 }
 
-/// The setup-code throttle's refusal: [`Hinted`], and when to try again.
+/// The setup-code throttle's refusal: [`droppen_http::error::Hinted`], and when to try again.
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Throttled<'a> {

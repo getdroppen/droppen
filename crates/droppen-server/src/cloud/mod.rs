@@ -55,7 +55,7 @@ use droppen_agent::fingerprint::machine_fingerprint;
 use droppen_agent::status::{AgentStatus, Standing};
 use droppen_agent::aggregator::controller::AggregatorHost;
 use droppen_auth::{MaybeIdentity, RETURN_ROUTE};
-use droppen_http::error::{ApiError, Coded};
+use droppen_http::error::ApiError;
 use droppen_http::extract::ApiJson;
 use droppen_instance::paths::Paths;
 
@@ -66,8 +66,6 @@ pub mod gateway;
 pub mod hub_web;
 mod link;
 pub mod link_handoff;
-#[cfg(test)]
-pub(crate) mod testing;
 
 pub use access::remote_viewer;
 pub use file::LinkFile;
@@ -123,6 +121,10 @@ impl Cloud {
         Arc::new(LinkFile::of(&self.paths))
     }
 
+    #[cfg(test)]
+    pub(crate) fn paths(&self) -> &Paths {
+        &self.paths
+    }
 }
 
 impl Cloud {
@@ -138,7 +140,7 @@ impl Cloud {
 
 /// `{error: code, message}` at `status`.
 fn refusal(status: StatusCode, code: &str, message: &str) -> ApiError {
-    ApiError::refusal(status, Coded { error: code, message })
+    ApiError::coded(status, code, message)
 }
 
 // ---------------------------------------------------------------- bodies
@@ -933,6 +935,20 @@ impl CloudState {
             .post("/api/cloud/re-enroll-fresh", post_re_enroll_fresh)
             .put("/api/cloud/access", put_access)
             .post("/api/cloud/claim", post_claim)
+    }
+    #[cfg(test)]
+    pub(crate) async fn status_for(&self, user: Option<&str>) -> CloudStatus {
+        status_for(self, user).await
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn may_manage(&self, file: &file::CloudFile, user: &str) -> bool {
+        access::may_manage(self, file, user).await
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn accounts(&self) -> std::collections::BTreeMap<String, String> {
+        access::accounts(self).await
     }
 }
 

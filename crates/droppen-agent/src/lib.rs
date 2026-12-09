@@ -82,6 +82,8 @@ pub mod relays;
 pub mod rotation;
 #[cfg(test)]
 mod rotation_tests;
+#[cfg(test)]
+pub(crate) mod test_hub;
 pub mod state;
 pub mod status;
 pub mod streams;

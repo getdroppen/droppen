@@ -17,11 +17,11 @@ pub const DEFAULT_HUB: &str = "https://api.droppen.app";
 
 /// A sign-in in flight.
 #[derive(Debug, Clone)]
-pub(super) struct Attempt {
-    pub(super) id: String,
+pub(crate) struct Attempt {
+    pub(crate) id: String,
     pub(super) nonce: String,
     /// The local user who opened it.
-    pub(super) owner: String,
+    pub(crate) owner: String,
     /// The hub, as the agent signs in to it (`wss://…`), and where a browser
     /// signs in to it ([`crate::cloud::hub_web`]: its app origin, or its own as `https://`).
     pub(super) hub: String,
@@ -32,7 +32,7 @@ pub(super) struct Attempt {
     /// opened the attempt (it said its origin), so droppen.app can answer
     /// through the browser as well as through the popup. Either answer uses
     /// the attempt up.
-    pub(super) handoff: Option<Handoff>,
+    pub(crate) handoff: Option<Handoff>,
 }
 
 /// How a browser hand-off ended (`return`): the page that opened the attempt
@@ -65,7 +65,7 @@ pub(super) fn random_hex(n: usize) -> String {
 
 impl Cloud {
     /// The attempt still in flight, if any (an expired one is dropped).
-    pub(super) fn live_attempt(&self) -> Option<Attempt> {
+    pub(crate) fn live_attempt(&self) -> Option<Attempt> {
         let mut slot = self.attempt.lock().expect("attempt");
         if slot.as_ref().is_some_and(|a| a.expires_ms <= droppen_base::time::now_ms_u64()) {
             *slot = None;

@@ -1,7 +1,6 @@
 //! Cloud's routes and the remote-view gate (`crate::cloud`) on the state the
 //! server builds (`crate::api::test_support`); some serve it and attach the
-//! link the way `app` does. They reach cloud's insides through
-//! `crate::cloud::testing`.
+//! link the way `app` does.
 
 use std::sync::Arc;
 
@@ -16,21 +15,7 @@ use droppen_http::extract::ApiJson;
 
 use crate::api::AppState;
 use crate::cloud::link_handoff::{self, PageOrigin};
-use crate::cloud::testing::{CloudStateTesting, CloudTesting, HubWebsTesting, TestAttempt};
 use crate::cloud::*;
-
-fn attempt(owner: &str, expires_ms: u64) -> Option<TestAttempt> {
-    Some(TestAttempt {
-        id: "a1".into(),
-        nonce: "n1".into(),
-        owner: owner.into(),
-        hub: "wss://api.droppen.app".into(),
-        hub_web: DEFAULT_HUB.into(),
-        aggregate: true,
-        expires_ms,
-        handoff: None,
-    })
-}
 
 fn code_of(e: ApiError) -> (u16, String) {
     (e.status().as_u16(), e.body()["error"].as_str().unwrap_or_default().to_string())
@@ -402,8 +387,7 @@ async fn droppen_app_s_answer_comes_back_through_the_browser_bound_to_its_attemp
         aggregator_switch: state.cloud.aggregator_switch(),
     });
     let base = format!("http://{addr}");
-    droppen_base::outbound::ensure_tls_provider();
-    let client = reqwest::Client::builder().no_proxy().build().expect("a client");
+    let client = droppen_base::outbound::plain_client(None).expect("a client");
     let hub = dead_hub();
     let link = |token: Option<String>, origin: Option<String>| {
         let mut request = client
@@ -461,11 +445,11 @@ async fn droppen_app_s_answer_comes_back_through_the_browser_bound_to_its_attemp
 
     let reply = serde_json::json!({"code": valid_code(), "email": "me@example.com"});
     // The first attempt is gone: its answer finds nothing.
-    let (_, sealed) = crate::cloud::testing::answer(&url, &reply, None);
+    let (_, sealed) = link_handoff::answer(&url, &reply, None);
     let res = give_back(first, sealed.clone()).await.unwrap();
     assert_eq!(res.status(), 404);
     // A page that never saw the address cannot answer for it (login CSRF), and uses nothing up.
-    let (_, forged) = crate::cloud::testing::answer(&url, &reply, Some([0; 16]));
+    let (_, forged) = link_handoff::answer(&url, &reply, Some([0; 16]));
     let res = give_back(attempt.clone(), forged).await.unwrap();
     assert_eq!(res.status(), 403);
     assert_eq!(error_of(res.json().await.unwrap()), "bad_reply");
@@ -578,7 +562,7 @@ fn linked(state: &AppState) {
 /// from — while the agent keeps signing in to the hub itself.
 #[tokio::test]
 async fn the_sign_in_opens_the_app_origin_the_hub_names() {
-    use crate::cloud::testing::{hub_answering, port};
+    use crate::cloud::hub_web::{hub_answering, port};
     let (hub, asked) = hub_answering(|hub| {
         let doc = serde_json::json!({"origin": hub, "app": format!("http://my.localhost:{}", port(hub))});
         (200, None, doc.to_string())
@@ -596,7 +580,7 @@ async fn the_sign_in_opens_the_app_origin_the_hub_names() {
     // The answer through the browser is bound to the page's origin, not
     // to the host droppen.app's page was on: it opens as before.
     let reply = serde_json::json!({"code": valid_code()});
-    let (attempt, sealed) = crate::cloud::testing::answer(&url, &reply, None);
+    let (attempt, sealed) = link_handoff::answer(&url, &reply, None);
     let held = state.cloud.live_attempt().expect("the attempt");
     assert_eq!(attempt, held.id);
     assert!(held.handoff.as_ref().unwrap().open(&attempt, &link_handoff::sealed_bytes(&sealed).unwrap()).is_ok());
@@ -617,7 +601,7 @@ async fn while_it_enrolls_the_page_that_waits_sees_the_answer_was_taken() {
     let (state, opened) = opened_from_a_page(home.path(), Some(hub), false).await;
     let url = opened.handoff_url.clone().expect("opened from a page");
     let reply = serde_json::json!({"code": valid_code()});
-    let (_, sealed) = crate::cloud::testing::answer(&url, &reply, None);
+    let (_, sealed) = link_handoff::answer(&url, &reply, None);
     let before = CloudState::from_ref(&state).status_for(Some("alice")).await;
     assert!(before.attempt.is_some() && before.handoff.is_none());
 
@@ -673,11 +657,11 @@ async fn only_a_reply_that_opens_learns_the_device_is_in_an_account() {
         )
     };
 
-    let (_, forged) = crate::cloud::testing::answer(&url, &reply, Some([0; 16]));
+    let (_, forged) = link_handoff::answer(&url, &reply, Some([0; 16]));
     assert_eq!(code_of(give_back(forged).await.unwrap_err()), (403, "bad_reply".into()));
     assert!(state.cloud.live_attempt().is_some(), "a refusal leaves the attempt be");
 
-    let (_, sealed) = crate::cloud::testing::answer(&url, &reply, None);
+    let (_, sealed) = link_handoff::answer(&url, &reply, None);
     assert_eq!(code_of(give_back(sealed).await.unwrap_err()), (409, "already_enrolled".into()));
     assert!(state.cloud.live_attempt().is_none(), "used up");
     let seen = CloudState::from_ref(&state).status_for(Some("alice")).await.handoff.expect("an outcome");
@@ -799,6 +783,5 @@ async fn the_local_owner_manages_nothing_once_the_device_has_an_account() {
     assert!(!CloudState::from_ref(&state).may_manage(&file, owner).await, "not the owner any more");
     assert!(CloudState::from_ref(&state).may_manage(&file, "ada").await, "an account manages an ownerless link");
     // What `post_return` asks of the attempt's opener.
-    let attempt = attempt(owner, droppen_base::time::now_ms_u64() + 60_000).unwrap();
-    assert!(!CloudState::from_ref(&state).may_manage(&file, &attempt.owner).await);
+    assert!(!CloudState::from_ref(&state).may_manage(&file, owner).await);
 }

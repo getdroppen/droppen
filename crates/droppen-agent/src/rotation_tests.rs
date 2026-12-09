@@ -6,7 +6,7 @@
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
 use rand::RngCore;
@@ -587,14 +587,7 @@ async fn serve_dispute(mut tcp: tokio::net::TcpStream, script: Arc<Mutex<Script>
     let _ = tcp.shutdown().await;
 }
 
-/// Wait until `f` holds (15 s at most).
-async fn until(what: &str, mut f: impl FnMut() -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(15);
-    while !f() {
-        assert!(Instant::now() < deadline, "timed out waiting for {what}");
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-}
+use crate::test_hub::until;
 
 /// Run `shared`'s link and wait until it is signed in with the key in use.
 async fn signed_in(shared: &Arc<Shared>) -> tokio::task::JoinHandle<()> {

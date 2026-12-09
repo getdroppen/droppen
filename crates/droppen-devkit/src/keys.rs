@@ -11,7 +11,6 @@ use rand::rngs::OsRng;
 use rand::RngCore;
 use droppen_proto::chain::{recovery_keys, Action, ChainClock, ChainState, Entry, Signer};
 use droppen_proto::identity::fingerprint;
-use droppen_proto::keys::DhKeypair;
 use droppen_proto::pairing::{channel_id, Answer, Delivery, Hello, Offer};
 use droppen_proto::pake::{Cpace, Role};
 use droppen_proto::wrap::{self, context, Purpose, SealContext, SealedKey, WrappedKey};
@@ -21,16 +20,13 @@ use zeroize::Zeroizing;
 use crate::{err, get, hex, now_ms, post, unhex, Device, HubUrl, Result};
 
 /// Mailbox purposes.
-pub const MAIL_USER_KEY: u8 = 1;
-pub const MAIL_MACHINE_KEY: u8 = 2;
-pub const MAIL_PAIRING: u8 = 3;
+pub use droppen_proto::wrap::{MAIL_MACHINE_KEY, MAIL_PAIRING, MAIL_USER_KEY};
 
 impl Device {
     /// Sign in to an existing account as a new device (registered at the hub,
     /// not in the chain yet).
     pub async fn log_in(hub: &HubUrl, email: &str, password: &str) -> Result<Device> {
-        droppen_client::ensure_tls_provider();
-        let http = reqwest::Client::builder().no_proxy().build().map_err(err("http client"))?;
+        let http = droppen_client::http::plain_client(None).map_err(err("http client"))?;
         let v: Value = post(
             &http,
             &format!("{}/v1/login", hub.http),
@@ -40,21 +36,7 @@ impl Device {
         .await?;
         let account = v["account"].as_str().ok_or("no account")?.to_string();
         let login = v["token"].as_str().ok_or("no token")?.to_string();
-        let sign = SigningKey::generate(&mut OsRng);
-        let dh = DhKeypair::generate(&mut OsRng);
-        let (id, token) = crate::register_device(&http, hub, &account, &login, &sign, &dh).await?;
-        Ok(Device {
-            hub: hub.clone(),
-            http,
-            account,
-            token,
-            id,
-            sign,
-            dh,
-            chain: None,
-            clock: ChainClock::live(now_ms(), 0),
-            user_keys: BTreeMap::new(),
-        })
+        Self::register_with_login(hub, http, account, &login).await
     }
 
     /// Fetch the chain from the hub and verify it (from genesis the first
@@ -181,18 +163,14 @@ impl Device {
     /// the name already holds something (the same or another blob).
     pub async fn put_key(&self, name: &str, blob: &[u8]) -> Result<bool> {
         let (url, body) = (format!("{}/v1/keys/{name}", self.hub.http), json!({"blob": hex(blob)}));
-        crate::traffic::http_out("PUT", &url, &body);
-        let res = self
-            .http
-            .put(&url)
-            .bearer_auth(&self.token)
-            .json(&body)
-            .send()
-            .await
-            .map_err(err("request"))?;
-        let status = res.status();
-        let v: Value = res.json().await.unwrap_or(Value::Null);
-        crate::traffic::http_in("PUT", &url, status.as_u16(), &v);
+        let (status, v) = droppen_client::http::request(
+            &self.http,
+            reqwest::Method::PUT,
+            &url,
+            Some(&self.token),
+            Some(&body),
+        )
+        .await?;
         if status == reqwest::StatusCode::CONFLICT {
             return Ok(false);
         }
@@ -330,18 +308,12 @@ impl Device {
         let mut after = 0i64;
         loop {
             let v: Value = get(&self.http, &format!("{}/v1/mailbox?after={after}", self.hub.http), &self.token).await?;
-            let page = v["mail"].as_array().ok_or("no mail")?;
-            for m in page {
-                after = after.max(m["id"].as_i64().unwrap_or_default());
-                out.push((
-                    m["id"].as_i64().unwrap_or_default(),
-                    m["sender"].as_str().unwrap_or_default().to_string(),
-                    m["purpose"].as_u64().unwrap_or_default() as u8,
-                    m["epoch"].as_u64().unwrap_or_default() as u32,
-                    unhex(m["sealed"].as_str().unwrap_or_default())?,
-                ));
+            let page_len = v["mail"].as_array().ok_or("no mail")?.len();
+            for m in droppen_client::http::parse_mailbox_page(&v) {
+                after = after.max(m.id);
+                out.push((m.id, m.sender, m.purpose, m.epoch, m.sealed));
             }
-            if page.len() < 64 {
+            if page_len < 64 {
                 return Ok(out);
             }
         }
@@ -349,8 +321,7 @@ impl Device {
 
     async fn ack(&self, id: i64) -> Result<()> {
         let url = format!("{}/v1/mailbox/{id}", self.hub.http);
-        let res = self.http.delete(&url).bearer_auth(&self.token).send().await.map_err(err("ack"))?;
-        crate::traffic::http_in("DELETE", &url, res.status().as_u16(), &Value::Null);
+        let _ = droppen_client::http::request(&self.http, reqwest::Method::DELETE, &url, Some(&self.token), None).await?;
         Ok(())
     }
 
@@ -695,6 +666,39 @@ impl Device {
     /// that are not admins and that its host accepts (purpose 5). Nothing
     /// after the commit undoes it:
     /// what did not go is logged and said in [`Rotation3::failed`].
+    /// Post-commit key distribution shared by [`Device::rotate3`] and
+    /// [`Device::enroll_host3`]: keep any new user key (recovery packages),
+    /// wrap each machine key into the keyring, share any new user key to
+    /// other admins, and mail each machine key to non-admin controllers.
+    async fn distribute_committed_keys(
+        &mut self,
+        fresh: Option<(u32, [u8; 32])>,
+        wrap_under: u32,
+        machines: &[(String, u32, [u8; 32])],
+        context_label: &str,
+    ) -> Result<Vec<String>> {
+        let mut failed = Vec::new();
+        if let Some((uk_epoch, uk)) = fresh {
+            self.keep_user_key(uk_epoch, uk, &mut failed).await;
+        }
+        for (host, epoch, mk) in machines {
+            if let Err(why) = self.wrap_machine_key_under(host, *epoch, wrap_under, mk).await {
+                failed.push(format!("keyring copy of {host}'s key epoch {epoch}: {why}"));
+            }
+        }
+        if let Some((uk_epoch, _)) = fresh {
+            self.share_user_key(uk_epoch, &mut failed).await;
+        }
+        for (host, epoch, mk) in machines {
+            let mail = self.mail_host_key(host, *epoch, mk).await?;
+            failed.extend(mail.failed.into_iter().map(|(to, why)| format!("{host}'s key epoch {epoch} to {to}: {why}")));
+        }
+        for why in &failed {
+            eprintln!("droppen-devkit: {context_label}: {why}");
+        }
+        Ok(failed)
+    }
+
     async fn rotate3(&mut self, prefix: Vec<Action>, user_key: bool) -> Result<Rotation3> {
         use droppen_proto::chain::{machine_key_commit, user_key_commit, KeyCommit};
         self.sync_chain().await?;
@@ -742,27 +746,10 @@ impl Device {
         let mut actions = prefix;
         actions.extend(key_epochs(user, commits));
         self.append_batch(actions).await?;
-        // Committed: now the keys may be used.
-        let mut failed = Vec::new();
-        if let Some(uk) = fresh {
-            self.keep_user_key(uk_epoch, uk, &mut failed).await;
-        }
         let wrap_under = if fresh.is_some() { uk_epoch } else { wrap_epoch.expect("checked") };
-        for (host, epoch, mk) in &machines {
-            if let Err(why) = self.wrap_machine_key_under(host, *epoch, wrap_under, mk).await {
-                failed.push(format!("keyring copy of {host}'s key epoch {epoch}: {why}"));
-            }
-        }
-        if fresh.is_some() {
-            self.share_user_key(uk_epoch, &mut failed).await;
-        }
-        for (host, epoch, mk) in &machines {
-            let mail = self.mail_host_key(host, *epoch, mk).await?;
-            failed.extend(mail.failed.into_iter().map(|(to, why)| format!("{host}'s key epoch {epoch} to {to}: {why}")));
-        }
-        for why in &failed {
-            eprintln!("droppen-devkit: after the rotation: {why}");
-        }
+        let failed = self
+            .distribute_committed_keys(fresh.map(|uk| (uk_epoch, uk)), wrap_under, &machines, "after the rotation")
+            .await?;
         Ok(Rotation3 {
             uk_epoch: fresh.map(|_| uk_epoch),
             machines,
@@ -829,22 +816,15 @@ impl Device {
         })];
         actions.extend(key_epochs(user, vec![(machine.id.clone(), commit)]));
         self.append_batch(actions).await?;
-        let mut failed = Vec::new();
-        if let Some(uk) = fresh {
-            self.keep_user_key(uk_epoch, uk, &mut failed).await;
-        }
         let wrap_under = if fresh.is_some() { uk_epoch } else { wrap_epoch.expect("checked") };
-        if let Err(why) = self.wrap_machine_key_under(&machine.id, mk_epoch, wrap_under, mk).await {
-            failed.push(format!("keyring copy of {}'s key epoch {mk_epoch}: {why}", machine.id));
-        }
-        if fresh.is_some() {
-            self.share_user_key(uk_epoch, &mut failed).await;
-        }
-        let mail = self.mail_host_key(&machine.id, mk_epoch, mk).await?;
-        failed.extend(mail.failed.into_iter().map(|(to, why)| format!("{}'s key epoch {mk_epoch} to {to}: {why}", machine.id)));
-        for why in &failed {
-            eprintln!("droppen-devkit: after adding {}: {why}", machine.id);
-        }
+        let failed = self
+            .distribute_committed_keys(
+                fresh.map(|uk| (uk_epoch, uk)),
+                wrap_under,
+                &[(machine.id.clone(), mk_epoch, *mk)],
+                &format!("after adding {}", machine.id),
+            )
+            .await?;
         Ok(Enrolled3 {
             machine,
             mk_epoch,

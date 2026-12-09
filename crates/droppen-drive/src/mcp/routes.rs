@@ -105,39 +105,26 @@ impl McpCaller {
     /// session/agent token, bridged plugin frame, or `cloud:agent-sync`).
     fn require_primary(&self, auth: &Auth) -> Result<(), ApiError> {
         if self.has_scoped_grant || self.has_scoped_bearer {
-            return Err(ApiError::refusal(
+            return Err(ApiError::hinted(
                 StatusCode::FORBIDDEN,
-                Hinted {
-                    error: "primary_credential_required",
-                    hint: "MCP server configuration requires a primary user credential, not a session or agent token",
-                },
+                "primary_credential_required",
+                "MCP server configuration requires a primary user credential, not a session or agent token",
             ));
         }
         if self.has_plugin_caller {
-            return Err(ApiError::refusal(
+            return Err(ApiError::hinted(
                 StatusCode::FORBIDDEN,
-                Hinted {
-                    error: "plugin_forbidden",
-                    hint: "plugins cannot manage MCP servers",
-                },
+                "plugin_forbidden",
+                "plugins cannot manage MCP servers",
             ));
         }
-        if self.identity.as_ref().is_some_and(|id| id.username == "cloud:agent-sync") {
-            return Err(ApiError::refusal(
+        if self.identity.as_ref().is_some_and(|id| id.username == "cloud:agent-sync")
+            || (!auth.is_off() && self.identity.is_none())
+        {
+            return Err(ApiError::hinted(
                 StatusCode::FORBIDDEN,
-                Hinted {
-                    error: "primary_credential_required",
-                    hint: "MCP server configuration requires a primary user credential",
-                },
-            ));
-        }
-        if !auth.is_off() && self.identity.is_none() {
-            return Err(ApiError::refusal(
-                StatusCode::FORBIDDEN,
-                Hinted {
-                    error: "primary_credential_required",
-                    hint: "MCP server configuration requires a primary user credential",
-                },
+                "primary_credential_required",
+                "MCP server configuration requires a primary user credential",
             ));
         }
         Ok(())

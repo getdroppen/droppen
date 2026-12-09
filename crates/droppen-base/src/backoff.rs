@@ -26,6 +26,11 @@ impl Backoff {
         }
     }
 
+    /// Reset the backoff ceiling back to `min`.
+    pub fn reset(&mut self) {
+        self.current = self.min;
+    }
+
     /// Return the jittered wait before the next attempt after a run that
     /// lasted `lasted`, advancing the ceiling for the subsequent attempt.
     pub fn after(&mut self, lasted: Duration) -> Duration {

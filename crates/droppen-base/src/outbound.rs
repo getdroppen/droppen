@@ -17,88 +17,10 @@
 //! notification endpoints. Each caller reads its own switch and passes the
 //! answer in.
 
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::net::IpAddr;
 use std::time::Duration;
 
-/// Whether `ip` is a loopback address (`127.0.0.0/8`, `::1`, or IPv4-mapped loopback).
-fn is_loopback(ip: IpAddr) -> bool {
-    match ip {
-        IpAddr::V4(v4) => v4.is_loopback(),
-        IpAddr::V6(v6) => v6.is_loopback() || v6.to_ipv4_mapped().is_some_and(|v4| v4.is_loopback()),
-    }
-}
-
-/// Whether `ip` is a globally routable IPv4 address (refusing loopback, private,
-/// link-local/metadata, CGNAT, unspecified, documentation, multicast and reserved).
-fn is_public_v4(ip: Ipv4Addr) -> bool {
-    let [a, b, c, _] = ip.octets();
-    !(a == 0
-        || a == 10
-        || a == 127
-        || (a == 100 && (64..128).contains(&b))
-        || (a == 169 && b == 254)
-        || (a == 172 && (16..32).contains(&b))
-        || (a == 192 && b == 0 && c == 0)
-        || (a == 192 && b == 0 && c == 2)
-        || (a == 192 && b == 88 && c == 99)
-        || (a == 192 && b == 168)
-        || (a == 198 && (18..20).contains(&b))
-        || (a == 198 && b == 51 && c == 100)
-        || (a == 203 && b == 0 && c == 113)
-        || a >= 224)
-}
-
-/// Whether `ip` is a globally routable IPv6 address (also unwrapping embedded IPv4).
-fn is_public_v6(ip: Ipv6Addr) -> bool {
-    let s = ip.segments();
-    if ip.is_unspecified() || ip.is_loopback() || ip.is_multicast() {
-        return false;
-    }
-    if let Some(v4) = ip.to_ipv4_mapped() {
-        return is_public_v4(v4);
-    }
-    if s[0..6] == [0, 0, 0, 0, 0, 0] {
-        return is_public_v4(Ipv4Addr::new((s[6] >> 8) as u8, s[6] as u8, (s[7] >> 8) as u8, s[7] as u8));
-    }
-    if s[0] == 0x64 && s[1] == 0xff9b {
-        return s[2] == 0 && is_public_v4(Ipv4Addr::new((s[6] >> 8) as u8, s[6] as u8, (s[7] >> 8) as u8, s[7] as u8));
-    }
-    if s[0] == 0x2002 {
-        return is_public_v4(Ipv4Addr::new((s[1] >> 8) as u8, s[1] as u8, (s[2] >> 8) as u8, s[2] as u8));
-    }
-    !((s[0] & 0xfe00) == 0xfc00
-        || (s[0] & 0xffc0) == 0xfe80
-        || (s[0] & 0xffc0) == 0xfec0
-        || (s[0] == 0x2001 && s[1] < 0x0200)
-        || (s[0] == 0x2001 && s[1] == 0x0db8)
-        || (s[0] == 0x0100 && s[1..4] == [0, 0, 0]))
-}
-
-/// Whether `host` is a non-public internal name (`localhost`, single label, or private suffix).
-fn is_internal_name(host: &str) -> bool {
-    let host = host.trim_end_matches('.').to_ascii_lowercase();
-    if host.is_empty() || !host.contains('.') {
-        return true;
-    }
-    const SUFFIXES: [&str; 6] = [".internal", ".local", ".localhost", ".localdomain", ".home.arpa", ".lan"];
-    SUFFIXES.iter().any(|s| host.ends_with(s))
-}
-
-/// Whether `host` may be targeted by an outbound webhook.
-fn host_is_acceptable(host: &str, allow_loopback: bool) -> bool {
-    let bare = host.strip_prefix('[').and_then(|h| h.strip_suffix(']')).unwrap_or(host);
-    if let Ok(ip) = bare.parse::<IpAddr>() {
-        let public = match ip {
-            IpAddr::V4(v4) => is_public_v4(v4),
-            IpAddr::V6(v6) => is_public_v6(v6),
-        };
-        return public || (allow_loopback && is_loopback(ip));
-    }
-    if allow_loopback && bare.eq_ignore_ascii_case("localhost") {
-        return true;
-    }
-    !is_internal_name(bare)
-}
+use droppen_proto::netpolicy;
 
 /// Whether an endpoint is somewhere this server is willing to send to.
 ///
@@ -113,10 +35,10 @@ pub fn endpoint_is_acceptable(endpoint: &str, insecure_endpoints_allowed: bool) 
         return false;
     };
     match url.scheme() {
-        "https" => host_is_acceptable(host, insecure_endpoints_allowed),
+        "https" => netpolicy::host_allowed(host, insecure_endpoints_allowed),
         "http" if insecure_endpoints_allowed => {
             let bare = host.strip_prefix('[').and_then(|h| h.strip_suffix(']')).unwrap_or(host);
-            bare.eq_ignore_ascii_case("localhost") || bare.parse::<IpAddr>().is_ok_and(is_loopback)
+            bare.eq_ignore_ascii_case("localhost") || bare.parse::<IpAddr>().is_ok_and(netpolicy::is_loopback)
         }
         _ => false,
     }
@@ -146,6 +68,16 @@ pub fn endpoint_origin(endpoint: &str) -> String {
 /// per process. Idempotent and lock-free after the first call.
 pub fn ensure_tls_provider() {
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+}
+
+/// Build a proxy-free `reqwest::Client` with the workspace's TLS provider installed.
+pub fn plain_client(timeout: Option<Duration>) -> Result<reqwest::Client, reqwest::Error> {
+    ensure_tls_provider();
+    let builder = reqwest::Client::builder().no_proxy();
+    match timeout {
+        Some(timeout) => builder.timeout(timeout).build(),
+        None => builder.build(),
+    }
 }
 
 /// A client for an outbound webhook that never follows a redirect.

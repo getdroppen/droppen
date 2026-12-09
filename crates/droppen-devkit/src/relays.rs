@@ -118,8 +118,7 @@ impl Toxiproxy {
     /// Proxy `listen_port` (inside the container, published on the same
     /// port) to `upstream_port` on this machine, adding `latency_ms` each way.
     pub async fn proxy(&self, name: &str, listen_port: u16, upstream_port: u16, latency_ms: u64) -> Result<()> {
-        droppen_client::ensure_tls_provider();
-        let http = reqwest::Client::builder().no_proxy().build().map_err(|e| e.to_string())?;
+        let http = droppen_client::http::plain_client(None).map_err(|e| e.to_string())?;
         let res = http
             .post(format!("{}/proxies", self.api))
             .json(&json!({"name": name, "listen": format!("0.0.0.0:{listen_port}"), "upstream": format!("host.docker.internal:{upstream_port}"), "enabled": true}))
@@ -144,20 +143,15 @@ impl Toxiproxy {
     }
 }
 
-/// `wss://x` → `https://x`.
+/// `wss://x` → `https://x` (`ws://` → `http://`).
 pub fn http_of(origin: &str) -> String {
-    match origin.split_once("://") {
-        Some(("ws", rest)) => format!("http://{rest}"),
-        Some((_, rest)) => format!("https://{rest}"),
-        None => origin.to_string(),
-    }
+    droppen_proto::netpolicy::ws_to_http(origin)
 }
 
 /// What a device does to choose (§2.6): four `GET /v1/ping`, the first
 /// dropped, the median of the rest, in ms.
 pub async fn ping(origin: &str) -> Option<f64> {
-    droppen_client::ensure_tls_provider();
-    let http = reqwest::Client::builder().no_proxy().timeout(Duration::from_secs(5)).build().ok()?;
+    let http = droppen_client::http::plain_client(Some(Duration::from_secs(5))).ok()?;
     let url = format!("{}/v1/ping", http_of(origin));
     let mut samples = Vec::new();
     for i in 0..4 {

@@ -42,23 +42,15 @@ fn seed(home: &Path) -> PathBuf {
     transcript
 }
 
-/// The read half of a connected feed socket.
-type FeedStream = futures_util::stream::SplitStream<tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>>;
-
 /// The next frame, parsed. Ten seconds is generous on purpose: where the
 /// platform's filesystem watcher is unavailable the 2 s poll backstop is what
 /// delivers, and a loaded machine can miss a tick.
-async fn next_frame(stream: &mut FeedStream) -> Value {
-    let message = tokio::time::timeout(Duration::from_secs(10), stream.next())
-        .await
-        .expect("timed out waiting for a frame")
-        .expect("stream ended")
-        .expect("websocket error");
-    serde_json::from_str::<Value>(&message.into_text().expect("text frame")).expect("json frame")
+async fn next_frame(stream: &mut common::FeedStream) -> Value {
+    common::next_feed_frame(stream, Duration::from_secs(10)).await
 }
 
 /// The next frame that is not a periodic `state` push.
-async fn next_transcript_frame(stream: &mut FeedStream) -> Value {
+async fn next_transcript_frame(stream: &mut common::FeedStream) -> Value {
     loop {
         let frame = next_frame(stream).await;
         if frame["type"] != "state" {

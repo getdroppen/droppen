@@ -16,9 +16,6 @@
 //! It sits with the device role, below the link, so that both the link's
 //! sockets and the device role's `droppen-client` calls can write to it.
 
-use std::io::Write;
-use std::sync::{Mutex, OnceLock};
-
 use serde_json::Value;
 
 /// The hub's agent socket.
@@ -26,53 +23,12 @@ pub const AGENT: &str = droppen_proto::frame::AGENT_PATH;
 /// A relay's socket.
 pub const CONNECT: &str = "/v1/connect";
 
-fn file() -> Option<&'static Mutex<std::fs::File>> {
-    static FILE: OnceLock<Option<Mutex<std::fs::File>>> = OnceLock::new();
-    FILE.get_or_init(|| {
-        let path = droppen_base::env::var("DROPPEN_HUB_API_TRAFFIC")?;
-        let mut options = std::fs::OpenOptions::new();
-        options.create(true).append(true);
-        #[cfg(unix)]
-        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-        match options.open(&path) {
-            Ok(file) => Some(Mutex::new(file)),
-            Err(error) => {
-                tracing::warn!(%error, "DROPPEN_HUB_API_TRAFFIC: cannot open the capture file");
-                None
-            }
-        }
-    })
-    .as_ref()
-}
-
-/// Append one capture record (`droppen_client::tap::line`'s) as a line, under the
-/// file's lock.
-fn write(record: Value) {
-    let Some(file) = file() else { return };
-    let mut line = record.to_string();
-    line.push('\n');
-    if let Ok(mut file) = file.lock() {
-        let _ = file.write_all(line.as_bytes());
-    }
-}
-
 fn record(socket: &str, dir: &str, body: &Value) {
-    write(droppen_client::tap::line(
-        "agent",
-        droppen_client::tap::Event::Ws {
-            socket,
-            dir,
-            body,
-        },
-    ));
+    droppen_proto::tap::record("agent", droppen_proto::tap::Event::Ws { socket, dir, body });
 }
 
 fn record_text(socket: &str, dir: &str, text: &str) {
-    if file().is_some() {
-        if let Ok(body) = serde_json::from_str::<Value>(text) {
-            record(socket, dir, &body);
-        }
-    }
+    droppen_proto::tap::record_ws_text("agent", socket, dir, text);
 }
 
 /// A control message to the hub, as sent.
@@ -89,7 +45,7 @@ pub fn agent_in(text: &str) -> &str {
 
 /// A control message to the hub, before it is sent.
 pub fn agent_value(value: &Value) {
-    if file().is_some() {
+    if droppen_proto::tap::is_active() {
         record(AGENT, "out", value);
     }
 }
@@ -108,23 +64,23 @@ pub fn relay_in(text: &str) -> &str {
 
 /// A control message to a relay, before it is sent.
 pub fn relay_value(value: Value) -> Value {
-    if file().is_some() {
+    if droppen_proto::tap::is_active() {
         record(CONNECT, "out", &value);
     }
     value
 }
 
 fn http(dir: &str, method: &str, url: &str, status: Option<u16>, body: &Value) {
-    write(droppen_client::tap::line(
+    droppen_proto::tap::record(
         "agent",
-        droppen_client::tap::Event::Http {
+        droppen_proto::tap::Event::Http {
             dir,
             method,
             url,
             status,
             body,
         },
-    ));
+    );
 }
 
 /// A copy of `value` with what is not the capture's to keep replaced,
@@ -166,7 +122,7 @@ struct DeviceRole;
 
 impl droppen_client::tap::Tap for DeviceRole {
     fn record(&self, event: droppen_client::tap::Event<'_>) {
-        if file().is_none() {
+        if !droppen_proto::tap::is_active() {
             return;
         }
         match event {

@@ -69,19 +69,7 @@ impl std::fmt::Display for HubError {
 }
 
 /// A mail for this device.
-#[derive(Debug, Clone)]
-pub struct Mail {
-    /// Its id in the mailbox.
-    pub id: i64,
-    /// The device that sent it.
-    pub sender: String,
-    /// What it is (`droppen_proto::wrap::MAIL_*`).
-    pub purpose: u8,
-    /// The key epoch it names.
-    pub epoch: u32,
-    /// What it carries.
-    pub sealed: Vec<u8>,
-}
+pub use droppen_client::http::Mail;
 
 /// A hub's websocket origin as the HTTP base the same hub answers on:
 /// `wss://host` → `https://host`, and `ws://host` → `http://host` (the
@@ -94,13 +82,7 @@ pub trait HubOriginExt {
 
 impl HubOriginExt for str {
     fn http_base(&self) -> String {
-        if let Some(rest) = self.strip_prefix("wss://") {
-            format!("https://{rest}")
-        } else if let Some(rest) = self.strip_prefix("ws://") {
-            format!("http://{rest}")
-        } else {
-            self.to_string()
-        }
+        droppen_proto::netpolicy::ws_to_http(self)
     }
 }
 
@@ -129,12 +111,7 @@ impl DeviceClient {
     /// A client for `device` of `account` at `origin` (no session yet).
     pub fn new(origin: &str, account: &str, device: &str) -> Result<Self, String> {
         // No proxy, as the agent's websocket to the same hub takes none.
-        droppen_base::outbound::ensure_tls_provider();
-        let http = reqwest::Client::builder()
-            .timeout(TIMEOUT)
-            .no_proxy()
-            .build()
-            .map_err(|e| e.to_string())?;
+        let http = droppen_base::outbound::plain_client(Some(TIMEOUT)).map_err(|e| e.to_string())?;
         super::traffic::install_client_tap();
         Ok(Self {
             http,
@@ -217,19 +194,7 @@ impl DeviceClient {
     /// This device's mail with an id past `after`, oldest first (one page).
     pub async fn mailbox(&mut self, after: i64) -> Result<Vec<Mail>, HubError> {
         let v = self.authed(reqwest::Method::GET, &format!("/v1/mailbox?after={after}"), None).await?;
-        let page = v["mail"].as_array().cloned().unwrap_or_default();
-        Ok(page
-            .iter()
-            .filter_map(|m| {
-                Some(Mail {
-                    id: m["id"].as_i64()?,
-                    sender: m["sender"].as_str()?.to_string(),
-                    purpose: u8::try_from(m["purpose"].as_u64()?).ok()?,
-                    epoch: u32::try_from(m["epoch"].as_u64()?).ok()?,
-                    sealed: droppen_client::unhex(m["sealed"].as_str()?).ok()?,
-                })
-            })
-            .collect())
+        Ok(droppen_client::http::parse_mailbox_page(&v))
     }
 
     /// Acknowledge (delete) one of this device's mails.

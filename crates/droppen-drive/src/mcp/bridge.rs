@@ -789,28 +789,19 @@ fn collect_answered_ids(value: &Value, out: &mut Vec<Value>) {
 }
 
 async fn read_bounded_response(
-    mut response: reqwest::Response,
+    response: reqwest::Response,
     timeout: Duration,
     max_bytes: usize,
 ) -> Result<Vec<u8>, String> {
-    let deadline = tokio::time::Instant::now() + timeout;
-    let mut buf = Vec::new();
-    loop {
-        let Some(remaining) = deadline.checked_duration_since(tokio::time::Instant::now()) else {
-            return Err("response timed out".to_string());
-        };
-        match tokio::time::timeout(remaining, response.chunk()).await {
-            Ok(Ok(Some(chunk))) => {
-                if buf.len().saturating_add(chunk.len()) > max_bytes {
-                    return Err(format!("response exceeded {max_bytes} byte limit"));
-                }
-                buf.extend_from_slice(&chunk);
-            }
-            Ok(Ok(None)) => return Ok(buf),
-            Ok(Err(error)) => return Err(format!("connection error: {}", error.without_url())),
-            Err(_) => return Err("response timed out".to_string()),
-        }
-    }
+    use crate::mcp_io::{BodyLimit, BoundedBodyError};
+    crate::mcp_io::read_bounded_body(response, tokio::time::Instant::now() + timeout, max_bytes, BodyLimit::Reject)
+        .await
+        .map(|(buf, _)| buf)
+        .map_err(|err| match err {
+            BoundedBodyError::TooLarge => format!("response exceeded {max_bytes} byte limit"),
+            BoundedBodyError::Timeout { .. } => "response timed out".to_string(),
+            BoundedBodyError::Transport { error, .. } => format!("connection error: {}", error.without_url()),
+        })
 }
 
 /// Run the stdio ↔ Streamable HTTP bridge using `DROPPEN_MCP_URL` and

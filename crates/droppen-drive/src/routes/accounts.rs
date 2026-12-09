@@ -88,14 +88,12 @@ pub async fn bind_session_account(
     // [`continue_session_on_account`] — that makes a *new* session and leaves
     // this one as it was.
     if account_id.is_some() && found == Some(ClaudeRoot::Local) {
-        return Err(ApiError::refusal(
+        return Err(ApiError::hinted(
             gotcha::axum::http::StatusCode::CONFLICT,
-            Hinted {
-                error: "local_session_cannot_use_account",
-                hint: "this session runs on the local login and its transcript is in ~/.claude, \
-                       so it cannot move onto an account. Continue it on the account instead, \
-                       which copies the conversation into a new session.",
-            },
+            "local_session_cannot_use_account",
+            "this session runs on the local login and its transcript is in ~/.claude, \
+             so it cannot move onto an account. Continue it on the account instead, \
+             which copies the conversation into a new session.",
         ));
     }
     write_binding(&state, source, &id, account_id).await
@@ -147,12 +145,10 @@ pub async fn continue_session_on_account(
     // were given: somebody else's session is not this server's to copy.
     let summary = crate::routes::writable_session(&state.drive, source, &id).await?;
     if summary.claude_root != Some(ClaudeRoot::Local) {
-        return Err(ApiError::refusal(
+        return Err(ApiError::hinted(
             StatusCode::CONFLICT,
-            Hinted {
-                error: "session_not_on_local_login",
-                hint: "this session already runs in this server's own root; switch its account instead",
-            },
+            "session_not_on_local_login",
+            "this session already runs in this server's own root; switch its account instead",
         ));
     }
 
@@ -206,13 +202,7 @@ fn continue_not_supported(source: Source) -> ApiError {
     } else {
         "this session runs on the agent's own configuration and does not use a Droppen account"
     };
-    ApiError::refusal(
-        StatusCode::BAD_REQUEST,
-        Hinted {
-            error: "continue_not_supported",
-            hint,
-        },
-    )
+    ApiError::hinted(StatusCode::BAD_REQUEST, "continue_not_supported", hint)
 }
 
 /// The codex half of the route above.

@@ -412,7 +412,7 @@ async fn post_http_jsonrpc(
         return Err(McpServerCheck::ended(McpServerCheckState::Failed, Some(detail)));
     }
 
-    let body = if content_type.starts_with("text/event-stream") {
+    let body = if crate::mcp_io::is_event_stream(&content_type) {
         read_sse_jsonrpc(response, expected_id, deadline).await?
     } else if content_type.starts_with("application/json") {
         let (bytes, truncated) = read_bounded_bytes(response, MAX_RESPONSE_BYTES, deadline).await?;
@@ -467,46 +467,23 @@ async fn read_error_snippet(
 /// Read up to `limit` bytes from `response`, returning `(bytes, truncated)`
 /// where `truncated` is `true` if the upstream sent at least `limit + 1` bytes.
 async fn read_bounded_bytes(
-    mut response: reqwest::Response,
+    response: reqwest::Response,
     limit: usize,
     deadline: tokio::time::Instant,
 ) -> Result<(Vec<u8>, bool), McpServerCheck> {
-    let mut buf = Vec::new();
-    let mut truncated = false;
-    loop {
-        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
-        if remaining.is_zero() {
-            return Err(McpServerCheck::ended(
+    use crate::mcp_io::{BodyLimit, BoundedBodyError};
+    crate::mcp_io::read_bounded_body(response, deadline, limit, BodyLimit::Truncate)
+        .await
+        .map_err(|err| match err {
+            BoundedBodyError::Timeout { .. } => McpServerCheck::ended(
                 McpServerCheckState::Unreachable,
                 Some("MCP server response timed out".into()),
-            ));
-        }
-        let next = tokio::time::timeout(remaining, response.chunk()).await.map_err(|_| {
-            McpServerCheck::ended(
+            ),
+            BoundedBodyError::Transport { .. } | BoundedBodyError::TooLarge => McpServerCheck::ended(
                 McpServerCheckState::Unreachable,
-                Some("MCP server response timed out".into()),
-            )
-        })?;
-        match next {
-            Ok(Some(chunk)) => {
-                let space = limit.saturating_sub(buf.len());
-                if chunk.len() > space {
-                    buf.extend_from_slice(&chunk[..space]);
-                    truncated = true;
-                    break;
-                }
-                buf.extend_from_slice(&chunk);
-            }
-            Ok(None) => break,
-            Err(_) => {
-                return Err(McpServerCheck::ended(
-                    McpServerCheckState::Unreachable,
-                    Some("connection interrupted while reading MCP server response".into()),
-                ));
-            }
-        }
-    }
-    Ok((buf, truncated))
+                Some("connection interrupted while reading MCP server response".into()),
+            ),
+        })
 }
 
 /// Incrementally read a `text/event-stream` response until a JSON-RPC message
@@ -940,8 +917,16 @@ mod tests {
 
     /// A client for the tests' own servers on this computer: no proxy.
     fn local_client() -> reqwest::Client {
+        droppen_base::outbound::plain_client(None).expect("client")
+    }
+
+    fn no_redirect_test_client() -> reqwest::Client {
         droppen_base::outbound::ensure_tls_provider();
-        reqwest::Client::builder().no_proxy().build().expect("client")
+        reqwest::Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .expect("client")
     }
 
     fn http_server(url: String, headers: Vec<(&str, &str)>) -> McpServer {
@@ -1036,12 +1021,7 @@ mod tests {
 
         let (url, task) = spawn_router(app).await;
         let server = http_server(url, vec![("Authorization", "Bearer example-chk-aaaaaaaa")]);
-        droppen_base::outbound::ensure_tls_provider();
-        let client = reqwest::Client::builder()
-            .no_proxy()
-            .redirect(reqwest::redirect::Policy::none())
-            .build()
-            .unwrap();
+        let client = no_redirect_test_client();
         let secrets = server.secret_values();
         let result = check_server(&client, &server, &std::env::temp_dir(), move |t| {
             redact_values_and_secrets(t, secrets.iter().map(String::as_str))
@@ -1079,12 +1059,7 @@ mod tests {
         let (url, task) = spawn_router(app).await;
         let secret = "example-ref-bbbbbbbb";
         let server = http_server(url, vec![("Authorization", &format!("Bearer {secret}"))]);
-        droppen_base::outbound::ensure_tls_provider();
-        let client = reqwest::Client::builder()
-            .no_proxy()
-            .redirect(reqwest::redirect::Policy::none())
-            .build()
-            .unwrap();
+        let client = no_redirect_test_client();
         let secrets = server.secret_values();
         let result = check_server(&client, &server, &std::env::temp_dir(), move |t| {
             redact_values_and_secrets(t, secrets.iter().map(String::as_str))
@@ -1231,12 +1206,7 @@ done
             let _ = gotcha::axum::serve(listener, app).await;
         });
 
-        droppen_base::outbound::ensure_tls_provider();
-        let client = reqwest::Client::builder()
-            .no_proxy()
-            .redirect(reqwest::redirect::Policy::none())
-            .build()
-            .expect("client");
+        let client = no_redirect_test_client();
 
         // 1. M1: secret spanning byte 512 + secret with consecutive spaces redacted BEFORE collapse & clip.
         let bearer_header = format!("Bearer {secret}");
@@ -1312,12 +1282,7 @@ done
             tokio::time::sleep(Duration::from_secs(30)).await;
         });
 
-        droppen_base::outbound::ensure_tls_provider();
-        let client = reqwest::Client::builder()
-            .no_proxy()
-            .redirect(reqwest::redirect::Policy::none())
-            .build()
-            .expect("client");
+        let client = no_redirect_test_client();
         let server = McpServer {
             timeout_secs: Some(20),
             ..http_server(format!("http://{addr}/mcp"), vec![])

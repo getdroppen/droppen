@@ -30,7 +30,7 @@ use gotcha::axum::http::StatusCode;
 use gotcha::{api, GotchaRouter, Json, Schematic, State, WithStatus};
 use serde::{Deserialize, Serialize};
 
-use droppen_http::error::{ApiError, Hinted};
+use droppen_http::error::ApiError;
 use droppen_http::extract::{ApiJson, ApiPath, ApiQuery};
 use droppen_http::SendResult;
 use droppen_http::openapi_ext::{double_option, required_nullable, Nullable, Optional};
@@ -187,12 +187,10 @@ pub fn account_not_found() -> ApiError {
 /// offers from the session's own CLI, so reaching this is a bug in the client
 /// rather than something a person typed, and it should be able to say so.
 pub fn provider_mismatch() -> ApiError {
-    ApiError::refusal(
+    ApiError::hinted(
         StatusCode::BAD_REQUEST,
-        Hinted {
-            error: "provider_mismatch",
-            hint: "this account authenticates the other CLI; a codex session needs a codex account and a claude session a claude one",
-        },
+        "provider_mismatch",
+        "this account authenticates the other CLI; a codex session needs a codex account and a claude session a claude one",
     )
 }
 

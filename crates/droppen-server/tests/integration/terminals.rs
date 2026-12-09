@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use futures_util::{SinkExt, StreamExt};
+use futures_util::SinkExt;
 use droppen_auth::users::UsersStore;
 use droppen_drive::feed::global::LOGIN_RECHECK;
 use droppen_base::procs::alive;
@@ -52,7 +52,7 @@ async fn json(probe: &Probe, method: &str, path: &str, body: Option<&str>) -> Va
 async fn attach(probe: &Probe, id: &str) -> Socket {
     let url = format!("ws://{}/api/terminals/{id}/ws", probe.addr);
     let (socket, _) = tokio_tungstenite::connect_async(&url).await.expect("websocket connect");
-    Socket(socket)
+    Socket::new(socket)
 }
 
 /// Connect as `token`'s login through a ws ticket, the way a browser must.
@@ -65,7 +65,7 @@ async fn attach_as(probe: &Probe, id: &str, token: &str) -> Socket {
         .to_string();
     let url = probe.ws_url(&format!("/api/terminals/{id}/ws?ticket={ticket}"));
     let (socket, _) = tokio_tungstenite::connect_async(&url).await.expect("the ticket opens the socket");
-    Socket(socket)
+    Socket::new(socket)
 }
 
 /// A request carrying a bearer token.
@@ -91,60 +91,32 @@ async fn login(probe: &Probe, name: &str, password: &str) -> String {
 }
 
 /// A connected attach socket, with the read/write helpers the assertions need.
-struct Socket(tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>);
+struct Socket(common::AttachSocket);
 
 impl Socket {
+    fn new(stream: tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>) -> Self {
+        Self(common::AttachSocket(stream))
+    }
+
     async fn send(&mut self, frame: &str) {
-        self.0.send(Message::Text(frame.into())).await.expect("send control frame");
+        self.0.send(frame).await;
     }
 
-    /// The next text frame, or `None` once the server closed the socket.
     async fn next_text(&mut self) -> Option<String> {
-        loop {
-            let message = tokio::time::timeout(Duration::from_secs(10), self.0.next())
-                .await
-                .expect("timed out waiting for a frame")?
-                .expect("websocket error");
-            match message {
-                Message::Text(text) => return Some(text.to_string()),
-                Message::Close(_) => return None,
-                _ => continue,
-            }
-        }
+        self.0.next_text().await
     }
 
-    /// The next frame whatever it is, for the tests that read a close code.
     async fn next_frame(&mut self) -> Option<Message> {
-        tokio::time::timeout(Duration::from_secs(10), self.0.next())
-            .await
-            .expect("timed out waiting for a frame")?
-            .ok()
+        self.0.next_frame().await
     }
 
-    /// Read frames until everything in `needles` has been seen, returning the
-    /// concatenation. The pty coalesces on a 16 ms timer, so which bytes land in
-    /// which frame is deliberately not asserted — only the stream they form.
     async fn read_until(&mut self, needles: &[&str]) -> String {
-        let mut seen = String::new();
-        while !needles.iter().all(|needle| seen.contains(needle)) {
-            match self.next_text().await {
-                Some(text) => seen.push_str(&text),
-                None => panic!("socket closed before {needles:?} arrived; saw: {seen:?}"),
-            }
-        }
-        seen
+        self.0.read_until(needles, Duration::from_secs(10), &format!("{needles:?}")).await
     }
 }
 
-/// Ask a shim who it is minding, without disturbing the server's own link.
-///
-/// `u64::MAX` as the cursor is the "peek" idiom: the ring clamps it to the head,
-/// so this connection is told the shell's pid and then handed no output at all.
 async fn read_shell_pid(shims: &std::path::Path, id: &str) -> u32 {
-    let link = droppen_pty::client::connect(&sidecars(shims, id).socket(), u64::MAX)
-        .await
-        .expect("connect to the shim");
-    link.shell_pid
+    common::peek_shell_pid(shims, id).await
 }
 
 fn sidecars(shims: &Path, id: &str) -> Sidecars {
@@ -668,7 +640,7 @@ async fn a_client_that_stops_reading_is_disconnected_rather_than_waited_for() {
         assert!(backlog < 32 * 1024 * 1024, "the slow client's queue is not bounded at all");
         // Unchecked: whether the server is still there to read it is the
         // question the read loop answers.
-        let _ = slow.0.send(Message::Text(r#"{"type":"still-here"}"#.into())).await;
+        let _ = slow.0 .0.send(Message::Text(r#"{"type":"still-here"}"#.into())).await;
         tokio::time::sleep(Duration::from_millis(2)).await;
     }
     eprintln!("{:?}: the slow client read {backlog} bytes and was closed", started.elapsed());
@@ -842,7 +814,7 @@ async fn signing_out_closes_the_terminal_sockets_of_that_login() {
     assert_eq!(closed, Some(4401), "a signed-out login's shell socket says why it closed");
 
     // The other login's socket, on the same terminal, is still served.
-    stays.0.send(Message::Ping(Default::default())).await.expect("ping");
+    stays.0 .0.send(Message::Ping(Default::default())).await.expect("ping");
     let alive = tokio::time::timeout(Duration::from_secs(5), async {
         loop {
             match stays.next_frame().await {
