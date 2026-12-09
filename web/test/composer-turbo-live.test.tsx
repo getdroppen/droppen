@@ -11,20 +11,11 @@
 import * as React from "react";
 import assert from "node:assert/strict";
 import test from "node:test";
-import { domTree, installLiveDom, until } from "./live-dom.js";
-import { MemoryStorage } from "./storage.js";
+import { until } from "./live-dom.js";
+import { bootLiveTest, noopSocket } from "./live-harness.js";
 
-const container = installLiveDom();
-Object.defineProperty(globalThis, "localStorage", { value: new MemoryStorage(), configurable: true });
-(globalThis as Record<symbol, unknown>)[Symbol.for("undici.globalOrigin.1")] = new URL("http://device.test");
-
-const { createRoot } = await import("react-dom/client");
-const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
-const { MachineProvider } = await import("../src/lib/machines/context.js");
-const { LOCAL } = await import("../src/lib/machines/key.js");
+const { first, LOCAL, openLocalMachine, mountTree } = await bootLiveTest({ localStorage: true, skipI18n: true });
 const { mq } = await import("../src/lib/machines/query.js");
-const registry = await import("../src/lib/machines/registry.js");
-const { constantStore } = await import("../src/lib/machines/store.js");
 const { useComposerChoice } = await import("../src/features/sessions/composer-controls.js");
 
 type Doc = { defaults: Record<string, Record<string, string>>; sessions: Record<string, Record<string, string>> };
@@ -69,7 +60,7 @@ function device(doc: Doc, writes: { path: string; body: Record<string, string> }
       return Response.json({ error: "not here" }, { status: 404 });
     },
     socketUrl: async (path) => path,
-    openSocket: () => ({ readyState: 0, binaryType: "blob", send() {}, close() {}, onopen: null, onmessage: null, onclose: null }),
+    openSocket: noopSocket,
   };
 }
 
@@ -92,24 +83,17 @@ function Probe({ scope, cliChoice, liveTurbo }: { scope?: string; cliChoice?: Cl
 async function draw(doc: Doc, scope?: string, cliChoice?: CliChoice | null, liveTurbo?: TurboLive | null) {
   const writes: { path: string; body: Record<string, string> }[] = [];
   const reads: string[] = [];
-  registry.setShell("local", LOCAL);
-  registry.openMachine(LOCAL, device(doc, writes, reads), {
-    info: constantStore({ key: LOCAL, name: "studio", state: "online" as const, since: 0, canManage: true, live: "live" as const }),
-    ensureLive: () => undefined,
-    hold: () => () => undefined,
-    dispose: () => undefined,
-  });
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false, retryOnMount: false, gcTime: Infinity } } });
-  client.setQueryData(mq(LOCAL, "composer-prefs"), structuredClone(doc));
-  const root = createRoot(container as never);
-  root.render(
-    <QueryClientProvider client={client}>
-      <MachineProvider machine={LOCAL}>
-        <Probe scope={scope} cliChoice={cliChoice} liveTurbo={liveTurbo} />
-      </MachineProvider>
-    </QueryClientProvider>,
+  openLocalMachine(device(doc, writes, reads));
+  const { root, queryClient: client } = await mountTree(
+    <Probe scope={scope} cliChoice={cliChoice} liveTurbo={liveTurbo} />,
+    {
+      withRouter: false,
+      flushMs: 0,
+      queryOptions: { retry: false, retryOnMount: false, gcTime: Infinity },
+      seed: (q) => q.setQueryData(mq(LOCAL, "composer-prefs"), structuredClone(doc)),
+    },
   );
-  const output = () => domTree(container).first((node) => node.hasAttribute("data-permission"));
+  const output = () => first((node) => node.hasAttribute("data-permission"));
   await until("the agent's modes", () => (output()?.getAttribute("data-permission") ?? "") !== "");
   return {
     shown: () => output()?.getAttribute("data-permission"),

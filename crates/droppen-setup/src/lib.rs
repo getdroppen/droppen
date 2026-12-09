@@ -1190,8 +1190,7 @@ pub mod testing {
             Ok(droppen_accounts::store::AccountLaunch {
                 provider: self.0,
                 env: env.iter().map(|var| (var.key.clone(), var.value.clone())).collect(),
-                codex_args: Vec::new(),
-                agy_args: Vec::new(),
+                extra_args: Vec::new(),
             })
         }
 
@@ -1202,60 +1201,6 @@ pub mod testing {
             _secrets: &'a [&'a str],
         ) -> futures_util::future::BoxFuture<'a, droppen_accounts::verify::Verdict> {
             unreachable!("the guide verifies no account")
-        }
-
-        fn local_state(
-            &self,
-            _refused_at: Option<i64>,
-            _local_reading: &droppen_accounts::quota::readings::SharedReading,
-        ) -> droppen_accounts::local_login::LocalLoginState {
-            droppen_accounts::local_login::LocalLoginState::Unknown
-        }
-
-        fn probe<'a>(
-            &'a self,
-            _roots: &'a droppen_accounts::quota::ProbeRoots,
-            _config_dir: Option<&'a std::path::Path>,
-        ) -> Option<futures_util::future::BoxFuture<'a, droppen_accounts::quota::UsageProbe>> {
-            None
-        }
-
-        fn local_plan<'a>(&'a self, _paths: &'a Paths) -> Option<futures_util::future::BoxFuture<'a, droppen_accounts::login::LocalPlan>> {
-            None
-        }
-
-        fn plan_label(&self, _subscription: Option<&str>, _tier: Option<&str>) -> Option<String> {
-            None
-        }
-
-        fn local_quota<'a>(
-            &'a self,
-            _roots: &'a droppen_accounts::quota::ProbeRoots,
-        ) -> Option<futures_util::future::BoxFuture<'a, Option<droppen_accounts::quota::CodexQuota>>> {
-            None
-        }
-
-        fn app_server_call<'a>(
-            &'a self,
-            _program: &'a std::path::Path,
-            _cwd: &'a std::path::Path,
-            _env: &'a Env,
-            _method: &'a str,
-            _timeout: Duration,
-        ) -> Option<futures_util::future::BoxFuture<'a, Option<serde_json::Value>>> {
-            None
-        }
-
-        fn rotates(&self) -> bool {
-            false
-        }
-
-        fn model_family(&self, _model: Option<&str>) -> Option<&'static str> {
-            None
-        }
-
-        fn reads_per_login(&self) -> bool {
-            false
         }
     }
 

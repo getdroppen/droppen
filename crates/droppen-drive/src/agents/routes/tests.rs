@@ -16,7 +16,7 @@ use droppen_instance::paths::ClaudeRoot;
 use droppen_provider::models::{ModelList, ModelListSource, ModelRule, Models, ModelsQuery, PermissionModeInfo};
 use droppen_provider::permissions::{PermissionSpec, CLAUDE_ALLOW, CLAUDE_ALLOW_ALWAYS, CLAUDE_DENY};
 use droppen_provider::{
-    AnswerOutcome, Capabilities, ContinueError, DriverStatesBuilder, InjectError, InjectionRegistry,
+    AnswerOutcome, Capabilities, DriverStatesBuilder, InjectError, InjectionRegistry,
     PermissionOutcome, PermissionReply, Phase, Provider, ProviderRegistry, ProviderRuns, QueueOutcome, Reply,
     ResidentState, Run, RunHost, SendTo, Sent, SpawnGate, StartAt,
 };
@@ -327,23 +327,6 @@ impl ProviderRuns for MockRuns {
     fn cli_name(&self) -> &'static str {
         "mock"
     }
-    fn readable(&self, _: &droppen_provider::runs::RunRecord) -> bool {
-        false
-    }
-    fn attach(
-        self: Arc<Self>,
-        _: droppen_provider::runs::RunRecord,
-        _: droppen_provider::shim::Sidecars,
-        _: droppen_provider::shim::Link,
-        _: droppen_provider::gate::SessionLease,
-    ) {
-    }
-    fn was_cut_short<'a>(&'a self, _: &'a droppen_provider::runs::RunRecord) -> BoxFuture<'a, bool> {
-        Box::pin(std::future::ready(false))
-    }
-    fn last_write<'a>(&'a self, _: &'a str) -> BoxFuture<'a, Option<Instant>> {
-        Box::pin(std::future::ready(None))
-    }
 }
 
 struct MockProvider {
@@ -375,9 +358,6 @@ impl Provider for MockProvider {
     }
     fn as_any(&self) -> &dyn std::any::Any {
         self
-    }
-    fn continue_on_account<'a>(&'a self, _: &'a str, _: &'a str) -> BoxFuture<'a, Result<PathBuf, ContinueError>> {
-        Box::pin(std::future::ready(Err(ContinueError::Unsupported)))
     }
 }
 

@@ -527,17 +527,7 @@ impl super::ClaudeCodeRuns {
         // below with a managed environment, which carries the marker too.
         let mut env = claude_env_bare();
         let id = new_uuid();
-        let chosen = match &options.account {
-            // The configured default (moved off a rest), or — with none, and
-            // the local login known to be signed out — an account in the pool:
-            // a chat or a scheduled task started there would fail its first turn.
-            AccountChoice::Unset if options.use_default_account => {
-                self.host.start_account(AccountProvider::Claude, options.model.as_deref()).await
-            }
-            AccountChoice::Unset | AccountChoice::Local => None,
-            AccountChoice::Account(id) => Some(id.clone()),
-            AccountChoice::Rule(named) => self.host.rule_account(AccountProvider::Claude, named, options.model.as_deref()).await,
-        };
+        let chosen = self.host.resolve_account(AccountProvider::Claude, options, None).await;
         match &chosen {
             Some(account_id) => {
                 env = self.owned_claude_env(Some(account_id)).await?;

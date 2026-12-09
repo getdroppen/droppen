@@ -36,22 +36,9 @@ pub(super) struct Driver {
     pub(super) retire_wait: Duration,
     /// When the Codex session became idle with no turn, queue, or pending RPC.
     pub(super) idle_since: Option<Instant>,
-    /// Whether an async idle guard (subagent thread or non-MCP child) recently
-    /// blocked retirement, so a full grace period runs once it clears.
-    pub(super) was_blocked_by_async_guard: bool,
-    /// Sorted PIDs of non-MCP children that last logged an idle-exit deferral.
-    pub(super) last_child_block_pids: Option<Vec<u32>>,
-    /// When this idle Codex resident was first continuously blocked solely by
-    /// startup-era non-MCP child processes (N3 hard fallback ceiling).
-    pub(super) child_block_since: Option<Instant>,
-    /// Descendants already alive before the first turn; only these are eligible
-    /// for the fallback ceiling (N3).
-    pub(super) startup_children: Option<droppen_provider::children::StartupChildren>,
-    /// Whether `startup_children` has been captured (or bypassed on adoption).
-    pub(super) startup_children_captured: bool,
-    /// Short retry deadline when all shared idle-retirement semaphore permits
-    /// are busy (L12).
-    pub(super) idle_retire_backoff: Option<tokio::time::Instant>,
+    /// Shared idle-retirement child-guard state (async guard re-arm, startup
+    /// children, ceiling timer, and semaphore retry backoff).
+    pub(super) idle_guard: droppen_provider::idle_exit::IdleChildGuard,
     /// Last timestamp a fail-closed subagent state-DB error warning was logged (60s rate limit).
     pub(super) last_subagent_warn: Option<Instant>,
 }
@@ -103,14 +90,14 @@ impl Driver {
     }
 
     pub(super) async fn submit(&mut self, index: usize, steer: bool) -> Result<(), InjectError> {
-        if !steer && !self.startup_children_captured {
-            self.startup_children_captured = true;
+        if !steer && self.idle_guard.needs_startup_capture() {
             let process_cache = self.runs.process_cache();
-            self.startup_children = droppen_provider::children::capture_startup_children(
+            let captured = droppen_provider::children::capture_startup_children(
                 &process_cache,
                 self.record.cli_pid,
             )
             .await;
+            self.idle_guard.record_startup_children(captured);
         }
         let id = format!("{}:{}", if steer { "steer" } else { "start" }, self.state.queue[index].id);
         if !steer {
@@ -280,8 +267,7 @@ impl Driver {
     fn refresh_idle_clock(&mut self) {
         if self.is_busy_for_idle() {
             self.idle_since = None;
-            self.child_block_since = None;
-            self.idle_retire_backoff = None;
+            self.idle_guard.on_busy();
         } else if self.idle_since.is_none() {
             self.idle_since = Some(Instant::now());
         }
@@ -297,34 +283,21 @@ impl Driver {
             return None;
         }
         let since = self.idle_since?;
-        if let Some(backoff) = self.idle_retire_backoff {
-            return Some(backoff);
-        }
-        match self.runs.effective_idle_grace(&self.record.session_id) {
-            Some(after) => {
-                let target = tokio::time::Instant::from_std(since + after);
-                let capped = if !self.runs.has_idle_env_override() {
-                    target.min(tokio::time::Instant::now() + droppen_provider::idle_exit::CROSS_PROCESS_CACHE_TTL)
-                } else {
-                    target
-                };
-                Some(capped)
-            }
-            None if !self.runs.is_idle_disabled_by_env() => {
-                Some(tokio::time::Instant::now() + droppen_provider::idle_exit::CROSS_PROCESS_CACHE_TTL)
-            }
-            None => None,
-        }
+        self.idle_guard.next_deadline(
+            since,
+            self.runs.effective_idle_grace(&self.record.session_id),
+            self.runs.idle_env_override(),
+        )
     }
 
     /// Gracefully retire an idle Codex app-server after its configured grace
     /// period, unless active subagent threads (fail-closed) or non-MCP
     /// descendant processes are still running.
     async fn idle_shutdown(&mut self) {
-        self.idle_retire_backoff = None;
+        self.idle_guard.clear_backoff();
         if self.is_busy_for_idle() {
             self.idle_since = None;
-            self.child_block_since = None;
+            self.idle_guard.clear_child_block();
             return;
         }
         let Some(after) = self.runs.effective_idle_grace(&self.record.session_id) else {
@@ -337,18 +310,12 @@ impl Driver {
         // L12 + R3-D: acquire the shared idle-retirement permit BEFORE running
         // async SQLite/TOML/ps probes so a large batch of idle sessions staggers
         // cleanly without a probe storm; dropped immediately if a guard blocks.
-        let retire_permit = match self.runs.host.retire_semaphore().clone().try_acquire_owned() {
-            Ok(permit) => permit,
-            Err(_) => {
-                self.idle_retire_backoff =
-                    Some(tokio::time::Instant::now() + droppen_provider::idle_exit::retire_backoff(&self.record.session_id));
-                return;
-            }
+        let Some(retire_permit) = self.idle_guard.try_acquire_retire_permit(&self.runs.host, &self.record.session_id) else {
+            return;
         };
         match crate::sessions::codex::has_active_subagent_threads(&self.runs.host.paths, &self.record.session_id).await {
             Ok(true) => {
-                self.child_block_since = None;
-                self.was_blocked_by_async_guard = true;
+                self.idle_guard.note_async_guard_blocked();
                 self.idle_since = Some(Instant::now());
                 return;
             }
@@ -365,8 +332,7 @@ impl Driver {
                         "codex subagent state check failed; failing closed and keeping idle app-server alive"
                     );
                 }
-                self.child_block_since = None;
-                self.was_blocked_by_async_guard = true;
+                self.idle_guard.note_async_guard_blocked();
                 self.idle_since = Some(Instant::now());
                 return;
             }
@@ -383,82 +349,48 @@ impl Driver {
             json_files.push(Path::new(cwd).join(".mcp.json"));
         }
         let process_cache = self.runs.process_cache();
-        match droppen_provider::children::list_non_mcp_descendants_since(
+        let descendants = droppen_provider::children::list_non_mcp_descendants_since(
             &process_cache,
             self.record.cli_pid,
             json_files,
             &extra_specs,
             since,
         )
-        .await
+        .await;
+        match self
+            .idle_guard
+            .evaluate_children(descendants, droppen_provider::idle_exit::child_block_max_hold())
         {
-            Ok(list) if list.is_empty() => {
-                self.last_child_block_pids = None;
-                self.child_block_since = None;
-            }
-            Ok(list) => {
-                // N3: only pre-first-turn startup children are eligible for the
-                // fallback ceiling; turn-spawned background commands are never
-                // terminated by idle exit.
-                let all_startup = self
-                    .startup_children
-                    .as_ref()
-                    .is_some_and(|startup| startup.all_are_startup(&list));
-                let ceiling_reached = if all_startup {
-                    let blocked_since = *self.child_block_since.get_or_insert_with(Instant::now);
-                    droppen_provider::idle_exit::child_block_max_hold()
-                        .and_then(|cap| (blocked_since.elapsed() >= cap).then_some((cap, blocked_since.elapsed())))
-                } else {
-                    self.child_block_since = None;
-                    None
-                };
-                let summary = list
-                    .iter()
-                    .map(|c| c.safe_label())
-                    .collect::<Vec<_>>()
-                    .join("; ");
-                if let Some((cap, blocked_for)) = ceiling_reached {
-                    tracing::warn!(
-                        session = %self.record.session_id,
-                        ?blocked_for,
-                        children = %summary,
-                        "idle startup child-block ceiling reached; retiring idle codex app-server"
-                    );
-                    self.runs.host.record_notice(
-                        Source::Codex,
-                        &self.record.session_id,
-                        droppen_provider::children::format_child_ceiling_notice(cap, &summary),
-                    );
-                    self.was_blocked_by_async_guard = false;
-                    self.last_child_block_pids = None;
-                    self.child_block_since = None;
-                } else {
-                    let pids: Vec<u32> = list.iter().map(|c| c.pid).collect();
-                    if self.last_child_block_pids.as_deref() != Some(pids.as_slice()) {
-                        self.last_child_block_pids = Some(pids);
-                        tracing::info!(
-                            session = %self.record.session_id,
-                            children = %summary,
-                            "keeping idle codex app-server alive because non-MCP child processes are running"
-                        );
-                    }
-                    self.was_blocked_by_async_guard = true;
-                    self.idle_since = Some(Instant::now());
-                    return;
-                }
-            }
-            Err(()) => {
-                // Fail closed when the process table cannot be read (never overridden by ceiling).
-                self.child_block_since = None;
-                self.was_blocked_by_async_guard = true;
+            droppen_provider::idle_exit::ChildGuardOutcome::Clear => {}
+            droppen_provider::idle_exit::ChildGuardOutcome::ResetGrace => {
                 self.idle_since = Some(Instant::now());
                 return;
             }
-        }
-        if self.was_blocked_by_async_guard {
-            self.was_blocked_by_async_guard = false;
-            self.idle_since = Some(Instant::now());
-            return;
+            droppen_provider::idle_exit::ChildGuardOutcome::Blocked { newly_logged_summary } => {
+                if let Some(summary) = newly_logged_summary {
+                    tracing::info!(
+                        session = %self.record.session_id,
+                        children = %summary,
+                        "keeping idle codex app-server alive because non-MCP child processes are running"
+                    );
+                }
+                self.idle_since = Some(Instant::now());
+                return;
+            }
+            droppen_provider::idle_exit::ChildGuardOutcome::CeilingReached {
+                blocked_for,
+                summary,
+                notice,
+                ..
+            } => {
+                tracing::warn!(
+                    session = %self.record.session_id,
+                    ?blocked_for,
+                    children = %summary,
+                    "idle startup child-block ceiling reached; retiring idle codex app-server"
+                );
+                self.runs.host.record_notice(Source::Codex, &self.record.session_id, notice);
+            }
         }
         // Atomically claim retirement BEFORE closing stdin (M1 + L10): if any
         // command arrived while awaiting probes, keep the warm process; else

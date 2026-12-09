@@ -3,11 +3,9 @@
 
 use futures_util::future::BoxFuture;
 
-use droppen_accounts::login::{LocalPlan, Login};
-use droppen_accounts::local_login::LocalLoginState;
+use droppen_accounts::login::Login;
 use crate::quota::{app_server_call, CodexReadingExt};
-use droppen_accounts::quota::readings::SharedReading;
-use droppen_accounts::quota::{CliTextExt, CodexQuota, ProbeRoots, UsageProbe};
+use droppen_accounts::quota::{CliTextExt, CodexQuota, ProbeRoots};
 use droppen_accounts::store::{AccountError, AccountKind, AccountLaunch, AccountProvider, CODEX_BASE_URL_VAR, CODEX_KEY_CANDIDATES};
 use droppen_base::env_block::EnvVar;
 use droppen_accounts::verify::{CliOutput, Scratch, Verdict, PROBE_PROMPT, PROBE_TIMEOUT};
@@ -102,7 +100,7 @@ impl CodexBaseUrl {
 
 /// What a codex probe runs. `--skip-git-repo-check` because the scratch
 /// directory is deliberately not a repository, and the account's own provider
-/// override is appended by [`AccountLaunch::codex_args`].
+/// override is appended by [`AccountLaunch::extra_args`].
 const CODEX_PROBE_ARGS: [&str; 2] = ["exec", "--skip-git-repo-check"];
 
 /// Whether codex is complaining about the *key* rather than about itself.
@@ -153,7 +151,7 @@ impl CodexLogin {
                 CODEX_PROBE_ARGS
                     .iter()
                     .map(|arg| arg.to_string())
-                    .chain(launch.codex_args.iter().cloned()),
+                    .chain(launch.extra_args.iter().cloned()),
             )
             .arg(PROBE_PROMPT)
             .current_dir(scratch.cwd())
@@ -228,45 +226,17 @@ impl Login for CodexLogin {
             Some(var) => CodexBaseUrl::parse(&var.value)?,
             None => CodexBaseUrl::vendor_default(),
         };
-        let codex_args = base_url.provider_args();
+        let extra_args = base_url.provider_args();
         Ok(AccountLaunch {
             provider: AccountProvider::Codex,
             env: vars,
-            codex_args,
-            agy_args: Vec::new(),
+            extra_args,
         })
     }
 
     /// One `codex exec ping` through the account's own model provider.
     fn verify<'a>(&'a self, paths: &'a Paths, launch: &'a AccountLaunch, secrets: &'a [&'a str]) -> BoxFuture<'a, Verdict> {
         Box::pin(self.check(paths, launch, secrets))
-    }
-
-    /// Codex has no reading of its login (its readings are another protocol's
-    /// and say nothing about who is signed in), so a refused credential is
-    /// the only evidence: signed out on one, unknown otherwise.
-    fn local_state(&self, refused_at: Option<i64>, _local_reading: &SharedReading) -> LocalLoginState {
-        if refused_at.is_some() {
-            LocalLoginState::SignedOut
-        } else {
-            LocalLoginState::Unknown
-        }
-    }
-
-    /// None: codex keeps no reading per login to refresh.
-    fn probe<'a>(&'a self, _roots: &'a ProbeRoots, _config_dir: Option<&'a Path>) -> Option<BoxFuture<'a, UsageProbe>> {
-        None
-    }
-
-    /// None: codex's plan arrives with its own login's quota reading.
-    fn local_plan<'a>(&'a self, _paths: &'a Paths) -> Option<BoxFuture<'a, LocalPlan>> {
-        None
-    }
-
-    /// None: codex names a login's plan itself (`planType`), so there is no
-    /// pair to make a label of.
-    fn plan_label(&self, _subscription: Option<&str>, _tier: Option<&str>) -> Option<String> {
-        None
     }
 
     /// The app server's `account/rateLimits/read` when it can be reached, the
@@ -285,21 +255,6 @@ impl Login for CodexLogin {
         timeout: Duration,
     ) -> Option<BoxFuture<'a, Option<Value>>> {
         Some(Box::pin(app_server_call(program, cwd, env, method, timeout)))
-    }
-
-    /// A codex session stays on the account it started on.
-    fn rotates(&self) -> bool {
-        false
-    }
-
-    /// Codex's models name no family the limits know.
-    fn model_family(&self, _model: Option<&str>) -> Option<&'static str> {
-        None
-    }
-
-    /// Codex keeps one reading, of the user's own login ([`Login::local_quota`]).
-    fn reads_per_login(&self) -> bool {
-        false
     }
 }
 
@@ -369,8 +324,7 @@ mod tests {
         let launch = AccountLaunch {
             provider: AccountProvider::Codex,
             env: vec![("OPENAI_API_KEY".to_string(), "not-a-real-key".to_string())],
-            codex_args: CodexBaseUrl::vendor_default().provider_args(),
-            agy_args: Vec::new(),
+            extra_args: CodexBaseUrl::vendor_default().provider_args(),
         };
         let verdict = CodexLogin.verify(&paths, &launch, &[]).await;
         assert_eq!(

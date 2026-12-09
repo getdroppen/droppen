@@ -11,32 +11,12 @@
 import * as React from "react";
 import assert from "node:assert/strict";
 import test from "node:test";
-import { domTree, installLiveDom, until } from "./live-dom.js";
+import { until } from "./live-dom.js";
+import { bootLiveTest, noopSocket } from "./live-harness.js";
 
-const container = installLiveDom({ act: true });
-// The typed client builds relative URLs (`/api/chats`): give Node's Request an
-// origin to resolve them against, as the setup tests do.
-(globalThis as Record<symbol, unknown>)[Symbol.for("undici.globalOrigin.1")] = new URL("http://device.test");
-const { all, first } = domTree(container);
-
-const i18next = (await import("i18next")).default;
-const { initReactI18next } = await import("react-i18next");
-await i18next.use(initReactI18next).init({
-  lng: "en",
-  resources: {},
-  keySeparator: false,
-  nsSeparator: false,
-  interpolation: { escapeValue: false },
-});
-
-const { createRoot } = await import("react-dom/client");
-const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
-const router = await import("@tanstack/react-router");
+const { container, all, first, createRoot, QueryClient, QueryClientProvider, router, MachineProvider, LOCAL, openLocalMachine } =
+  await bootLiveTest({ act: true });
 const { GlobalFeedProvider } = await import("../src/app/global-feed.js");
-const { MachineProvider } = await import("../src/lib/machines/context.js");
-const { LOCAL } = await import("../src/lib/machines/key.js");
-const registry = await import("../src/lib/machines/registry.js");
-const { constantStore } = await import("../src/lib/machines/store.js");
 const { ChatLayout } = await import("../src/features/chat/chat-layout.js");
 const { ChatHome } = await import("../src/features/chat/chat-home.js");
 const { router: appRouter } = await import("../src/app/router.js");
@@ -46,7 +26,7 @@ type Transport = import("../src/lib/transport/index.js").Transport;
 const silent: Transport = {
   fetch: () => new Promise(() => undefined),
   socketUrl: async (path) => path,
-  openSocket: () => ({ readyState: 0, binaryType: "blob", send() {}, close() {}, onopen: null, onmessage: null, onclose: null }),
+  openSocket: noopSocket,
 };
 
 /** A device answering the chat list with `chats`, and nothing else. */
@@ -58,18 +38,12 @@ function chatting(chats: unknown[]): Transport {
       return Response.json({ error: "not here" }, { status: 404 });
     },
     socketUrl: async (path) => path,
-    openSocket: () => ({ readyState: 0, binaryType: "blob", send() {}, close() {}, onopen: null, onmessage: null, onclose: null }),
+    openSocket: noopSocket,
   };
 }
 
 function reset(transport: Transport) {
-  registry.setShell("local", LOCAL);
-  registry.openMachine(LOCAL, transport, {
-    info: constantStore({ key: LOCAL, name: "studio", state: "online" as const, since: 0, canManage: true, live: "live" as const }),
-    ensureLive: () => undefined,
-    hold: () => () => undefined,
-    dispose: () => undefined,
-  });
+  openLocalMachine(transport);
   localStorage.clear();
 }
 

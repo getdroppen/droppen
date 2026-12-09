@@ -22,7 +22,7 @@ use droppen_instance::instance::InstanceDirs;
 use droppen_instance::paths::{ClaudeRoot, Paths};
 use droppen_provider::models::{ModelList, Models, ModelsQuery};
 use droppen_provider::{
-    Capabilities, ContinueError, DriverStatesBuilder, InjectError, InjectionRegistry, Provider, ProviderRegistry, ProviderRuns, QueueOutcome,
+    Capabilities, DriverStatesBuilder, InjectError, InjectionRegistry, Provider, ProviderRegistry, ProviderRuns, QueueOutcome,
     ResidentState, Run, RunHost, SendTo, Sent, SpawnGate, StartAt,
 };
 use droppen_sessions::context::ContextUsage;
@@ -409,10 +409,6 @@ impl Provider for FakeProvider {
     fn as_any(&self) -> &dyn std::any::Any {
         self
     }
-
-    fn continue_on_account<'a>(&'a self, _id: &'a str, _new_id: &'a str) -> BoxFuture<'a, Result<PathBuf, ContinueError>> {
-        Box::pin(std::future::ready(Err(ContinueError::Unsupported)))
-    }
 }
 
 impl Run for FakeProvider {
@@ -503,20 +499,5 @@ impl ProviderRuns for FakeRuns {
 
     fn cli_name(&self) -> &'static str {
         "the fake CLI"
-    }
-
-    fn readable(&self, _record: &droppen_provider::runs::RunRecord) -> bool {
-        false
-    }
-
-    // A fake run is never journalled, so none is ever adopted.
-    fn attach(self: Arc<Self>, _record: droppen_provider::runs::RunRecord, _sidecars: droppen_provider::shim::Sidecars, _link: droppen_provider::shim::Link, _lease: droppen_provider::gate::SessionLease) {}
-
-    fn was_cut_short<'a>(&'a self, _record: &'a droppen_provider::runs::RunRecord) -> BoxFuture<'a, bool> {
-        Box::pin(std::future::ready(false))
-    }
-
-    fn last_write<'a>(&'a self, _id: &'a str) -> BoxFuture<'a, Option<std::time::Instant>> {
-        Box::pin(std::future::ready(None))
     }
 }

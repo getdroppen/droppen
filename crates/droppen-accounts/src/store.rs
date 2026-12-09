@@ -327,10 +327,9 @@ pub struct AccountLaunch {
     pub provider: AccountProvider,
     /// Variables to add to the child's environment. Never logged.
     pub env: Vec<(String, String)>,
-    /// Extra argv for a `codex` spawn; always empty for other CLIs.
-    pub codex_args: Vec<String>,
-    /// Extra argv for an `agy` spawn (e.g. `--gemini-dir <dir>`); always empty for other CLIs.
-    pub agy_args: Vec<String>,
+    /// Extra argv to pass when launching this CLI (e.g. Codex `-c` model
+    /// provider overrides or Antigravity `--gemini-dir <dir>`).
+    pub extra_args: Vec<String>,
 }
 
 /// Everything that can go wrong in the store.

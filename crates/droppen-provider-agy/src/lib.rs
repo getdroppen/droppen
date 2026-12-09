@@ -25,13 +25,14 @@ use droppen_accounts::store::AccountProvider;
 use droppen_acp::client::Client;
 use droppen_acp::conn::Conn;
 use droppen_acp::protocol::{ConfigOption, SessionModes};
+use droppen_acp::runtime::{Process, StderrTail, Transcript};
 use droppen_acp::transcript::{has_conversation, read_latest_header, Record, Translator};
 use droppen_acp::acp_base_env;
 use droppen_base::process_env::{apply_env, clean_env_bare, resolve_on_path, Env};
 use droppen_provider::common::{new_uuid, session_workdir, QueueOutcome, ResidentState};
 use droppen_provider::models::{StartedOn, TURBO_PERMISSION};
 use droppen_provider::{
-    require_provider, AccountChoice, ArchiveCleanup, Capabilities, ContinueError, DriverStatesBuilder, InjectError,
+    require_provider, AccountChoice, ArchiveCleanup, Capabilities, DriverStatesBuilder, InjectError,
     InjectionRegistry, PermissionOutcome, PermissionReply, Provider, ProviderRuns, Run, RunHost, SendOptions, SendTo,
     Sent, SpawnGate, StartAt, WrittenAt,
 };
@@ -39,7 +40,7 @@ use droppen_sessions::{Injection, Source};
 use futures_util::future::BoxFuture;
 use tokio::sync::mpsc;
 
-use crate::driver::{Driver, Handle, Message, Process, State, StderrTail};
+use crate::driver::{Driver, Handle, Message, State};
 use crate::models::AgyModels;
 use crate::sessions::AgyTranscripts;
 
@@ -76,7 +77,7 @@ impl AgyLaunchSpec {
         if let Some(id) = account_id {
             let launch = host.accounts.account_env(id).await?;
             require_provider(&launch, AccountProvider::Agy)?;
-            args.extend(launch.agy_args);
+            args.extend(launch.extra_args);
             env.extend(launch.env);
         }
         if turbo {
@@ -212,7 +213,7 @@ impl AgyRuns {
         started.conn.close_session(&opened.id).await;
         started.client.kill_all();
         started.conn.close().await;
-        started.process.kill();
+        started.process.kill().await;
 
         let mut offered = AgyOffered {
             options: opened.options,
@@ -254,28 +255,6 @@ impl AgyRuns {
         self.handle(id)
     }
 
-    async fn resolve_start_account(&self, options: &SendOptions) -> Result<Option<String>, InjectError> {
-        match &options.account {
-            AccountChoice::Account(id) => {
-                // Validate account exists and belongs to Antigravity before starting.
-                let launch = self.host.accounts.account_env(id).await?;
-                require_provider(&launch, AccountProvider::Agy)?;
-                Ok(Some(id.clone()))
-            }
-            AccountChoice::Local => Ok(None),
-            AccountChoice::Rule(named) => {
-                Ok(self.host.rule_account(AccountProvider::Agy, named, options.model.as_deref()).await)
-            }
-            AccountChoice::Unset => {
-                if options.use_default_account {
-                    Ok(self.host.start_account(AccountProvider::Agy, options.model.as_deref()).await)
-                } else {
-                    Ok(None)
-                }
-            }
-        }
-    }
-
     /// Start a brand-new Antigravity session, resolving its account via the
     /// rotation pool when no explicit account was named.
     pub async fn start_session(
@@ -287,7 +266,7 @@ impl AgyRuns {
     ) -> Result<String, InjectError> {
         let _permit = gate.permit().await;
         let workdir = session_workdir(&self.host.paths, Some(cwd));
-        let account_id = self.resolve_start_account(options).await?;
+        let account_id = self.host.resolve_account(AccountProvider::Agy, options, None).await;
         let turbo = options.permission.as_deref() == Some(TURBO_PERMISSION);
 
         let spec = AgyLaunchSpec::resolve(&self.host, account_id.as_deref(), turbo).await?;
@@ -309,6 +288,9 @@ impl AgyRuns {
             .ok_or_else(|| InjectError::Internal("generated invalid session id".into()))?;
 
         // Write initial session header record.
+        let mut transcript = Transcript::open(&transcript_path)
+            .await
+            .map_err(|e| InjectError::Internal(format!("cannot open session transcript: {e}")))?;
         let header = Record::Session {
             id: &session_id,
             agent: "agy",
@@ -316,9 +298,7 @@ impl AgyRuns {
             cwd: &workdir.to_string_lossy(),
         }
         .stamped();
-        tokio::fs::write(&transcript_path, format!("{header}\n"))
-            .await
-            .map_err(|e| InjectError::Internal(format!("cannot write session transcript: {e}")))?;
+        transcript.append(&[header]).await;
 
         if let Some(acc) = account_id.as_deref() {
             self.host
@@ -331,7 +311,7 @@ impl AgyRuns {
             session_id.clone(),
             opened.id,
             workdir,
-            transcript_path,
+            transcript,
             started,
             perms_rx,
             opened.options,
@@ -410,6 +390,9 @@ impl AgyRuns {
         let (perms_tx, perms_rx) = mpsc::unbounded_channel();
         started.client.attach_permissions(perms_tx);
 
+        let mut transcript = Transcript::open(&transcript_path)
+            .await
+            .map_err(|e| InjectError::Internal(format!("cannot open session transcript: {e}")))?;
         // Try reopening the native session; if the account changed while idle
         // and no longer holds that native session id, fall back to a fresh
         // native session with transcript handoff context.
@@ -429,44 +412,26 @@ impl AgyRuns {
                     account_id: account_id.as_deref(),
                 }
                 .stamped();
-                if let Ok(mut file) = tokio::fs::OpenOptions::new().append(true).open(&transcript_path).await {
-                    use tokio::io::AsyncWriteExt;
-                    let _ = file.write_all(format!("{switch}\n").as_bytes()).await;
-                }
+                transcript.append(&[switch]).await;
                 opened
             }
         };
 
         if !opened.replay.is_empty() && !has_conversation(&transcript_path).await {
             let mut translator = Translator::default();
-            let mut lines = String::new();
+            let mut records = Vec::new();
             for update in &opened.replay {
-                for rec in translator.replayed(update) {
-                    if let Ok(s) = serde_json::to_string(&rec) {
-                        lines.push_str(&s);
-                        lines.push('\n');
-                    }
-                }
+                records.extend(translator.replayed(update));
             }
-            for rec in translator.flush() {
-                if let Ok(s) = serde_json::to_string(&rec) {
-                    lines.push_str(&s);
-                    lines.push('\n');
-                }
-            }
-            if !lines.is_empty() {
-                if let Ok(mut file) = tokio::fs::OpenOptions::new().append(true).open(&transcript_path).await {
-                    use tokio::io::AsyncWriteExt;
-                    let _ = file.write_all(lines.as_bytes()).await;
-                }
-            }
+            records.extend(translator.flush());
+            transcript.append(&records).await;
         }
 
         let handle = self.spawn_driver(
             id.to_owned(),
             opened.id,
             workdir,
-            transcript_path,
+            transcript,
             started,
             perms_rx,
             opened.options,
@@ -485,7 +450,7 @@ impl AgyRuns {
         session_id: String,
         agent_session_id: String,
         workdir: PathBuf,
-        transcript: PathBuf,
+        transcript: Transcript,
         started: StartedAgy,
         perms_rx: mpsc::UnboundedReceiver<droppen_acp::client::IncomingPermission>,
         options: Vec<ConfigOption>,
@@ -580,24 +545,6 @@ impl ProviderRuns for AgyRuns {
         "agy"
     }
 
-    fn readable(&self, _record: &droppen_provider::runs::RunRecord) -> bool {
-        false
-    }
-
-    fn attach(
-        self: Arc<Self>,
-        record: droppen_provider::runs::RunRecord,
-        _sidecars: droppen_provider::shim::Sidecars,
-        _link: droppen_provider::shim::Link,
-        _lease: droppen_provider::gate::SessionLease,
-    ) {
-        tracing::warn!(session = %record.session_id, "an AGY run names a shim; it is let go");
-    }
-
-    fn was_cut_short<'a>(&'a self, _record: &'a droppen_provider::runs::RunRecord) -> BoxFuture<'a, bool> {
-        Box::pin(std::future::ready(false))
-    }
-
     fn last_write<'a>(&'a self, id: &'a str) -> BoxFuture<'a, Option<Instant>> {
         Box::pin(async move { AgyTranscripts::of(&self.host.paths).locate(id).await?.written_at().await })
     }
@@ -665,10 +612,6 @@ impl Provider for Agy {
 
     fn as_any(&self) -> &dyn std::any::Any {
         self
-    }
-
-    fn continue_on_account<'a>(&'a self, _id: &'a str, _new_id: &'a str) -> BoxFuture<'a, Result<PathBuf, ContinueError>> {
-        Box::pin(std::future::ready(Err(ContinueError::Unsupported)))
     }
 
     fn purge_archived<'a>(&'a self, paths: &'a droppen_instance::paths::Paths, cutoff_ms: i64) -> BoxFuture<'a, droppen_sessions::Purged> {

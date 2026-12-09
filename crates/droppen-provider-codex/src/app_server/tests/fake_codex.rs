@@ -87,8 +87,7 @@ async fn codex_reserves_under_the_gate_and_starts_and_retires_outside_it() {
         launch: droppen_accounts::store::AccountLaunch {
             provider: AccountProvider::Codex,
             env: vec![],
-            codex_args: vec![],
-            agy_args: vec![],
+            extra_args: vec![],
         },
     };
     codex(&providers).codex_deliver(gate, Some(&id), Some(&work), "again", &plain, Some(other))
@@ -363,8 +362,7 @@ async fn a_send_during_an_account_switch_waits_for_the_new_app_server() {
         launch: droppen_accounts::store::AccountLaunch {
             provider: AccountProvider::Codex,
             env: vec![],
-            codex_args: vec![],
-            agy_args: vec![],
+            extra_args: vec![],
         },
     };
     std::fs::write(work.join("init-hold"), "").expect("hold");
@@ -414,8 +412,7 @@ async fn the_last_turn_stays_on_view_while_a_codex_app_server_restarts_for_a_mes
         launch: droppen_accounts::store::AccountLaunch {
             provider: AccountProvider::Codex,
             env: vec![],
-            codex_args: vec![],
-            agy_args: vec![],
+            extra_args: vec![],
         },
     };
     let switched = {
@@ -490,8 +487,7 @@ async fn a_send_for_another_account_during_a_start_is_refused() {
         launch: droppen_accounts::store::AccountLaunch {
             provider: AccountProvider::Codex,
             env: vec![],
-            codex_args: vec![],
-            agy_args: vec![],
+            extra_args: vec![],
         },
     };
     let refused = tokio::time::timeout(
@@ -606,8 +602,7 @@ async fn a_resumed_chat_under_an_account_names_its_thread_provider_and_persona_i
         launch: droppen_accounts::store::AccountLaunch {
             provider: AccountProvider::Codex,
             env: vec![],
-            codex_args: crate::login::CodexBaseUrl::parse("https://api.example.test/v1").expect("a base URL").provider_args(),
-            agy_args: vec![],
+            extra_args: crate::login::CodexBaseUrl::parse("https://api.example.test/v1").expect("a base URL").provider_args(),
         },
     };
     let chat = SendOptions {
@@ -894,7 +889,7 @@ async fn a_thread_started_under_an_account_is_bound_to_it() {
     let work = home.path().join("work");
     std::fs::create_dir_all(&work).expect("work");
     let options = SendOptions {
-        account: AccountChoice::Account(account.id.clone()),
+        account: droppen_provider::AccountChoice::Account(account.id.clone()),
         ..SendOptions::default()
     };
     let codex = providers.provider::<Codex>().expect("Codex");

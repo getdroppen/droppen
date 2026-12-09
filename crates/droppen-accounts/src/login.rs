@@ -18,7 +18,7 @@ use serde_json::Value;
 
 use super::local_login::LocalLoginState;
 use super::quota::readings::SharedReading;
-use super::quota::{CodexQuota, ProbeRoots, UsageProbe};
+use super::quota::{CodexQuota, ProbeRoots, QuotaProbeError, UsageProbe};
 use super::store::{AccountError, AccountKind, AccountLaunch, AccountProvider};
 use droppen_base::env_block::EnvVar;
 use super::verify::Verdict;
@@ -68,29 +68,43 @@ pub trait Login: Send + Sync {
     /// the evidence this server has of it.
     ///
     /// `refused_at` is when an active `auth` rest on that login was seen.
-    /// `local_reading` is Claude Code's reading of its local login
-    /// (`<data>/local-usage.json`), whichever CLI is asked: no other CLI keeps
-    /// one, so every other login ignores it and weighs the refusal alone.
-    fn local_state(&self, refused_at: Option<i64>, local_reading: &SharedReading) -> LocalLoginState;
+    /// `local_reading` is the shared reading of the local login, when the CLI
+    /// keeps one; the default weighs `refused_at` alone (`SignedOut` if refused,
+    /// `Unknown` otherwise).
+    fn local_state(&self, refused_at: Option<i64>, _local_reading: &SharedReading) -> LocalLoginState {
+        if refused_at.is_some() {
+            LocalLoginState::SignedOut
+        } else {
+            LocalLoginState::Unknown
+        }
+    }
 
     /// Run this CLI's usage probe against one of its logins: `config_dir` is an
     /// account's usage login, `None` the user's own. `None` back is a CLI with
-    /// no such probe: only claude's logins keep readings for it to refresh.
-    fn probe<'a>(&'a self, roots: &'a ProbeRoots, config_dir: Option<&'a Path>) -> Option<BoxFuture<'a, UsageProbe>>;
+    /// no such probe.
+    fn probe<'a>(&'a self, _roots: &'a ProbeRoots, _config_dir: Option<&'a Path>) -> Option<BoxFuture<'a, UsageProbe>> {
+        None
+    }
 
     /// The plan the user's own login of this CLI is on. `None` back is a CLI
     /// whose plan arrives with its quota reading instead.
-    fn local_plan<'a>(&'a self, paths: &'a Paths) -> Option<BoxFuture<'a, LocalPlan>>;
+    fn local_plan<'a>(&'a self, _paths: &'a Paths) -> Option<BoxFuture<'a, LocalPlan>> {
+        None
+    }
 
     /// A login's plan as the quota panel and the first-run guide name it
     /// (`Max 20x`), from the subscription and the rate-limit tier this CLI
     /// reports for it. `None` back is a CLI that reports no such pair.
-    fn plan_label(&self, subscription: Option<&str>, tier: Option<&str>) -> Option<String>;
+    fn plan_label(&self, _subscription: Option<&str>, _tier: Option<&str>) -> Option<String> {
+        None
+    }
 
     /// The quota of the user's own login of this CLI, read whole: its plan
     /// and windows, live or out of the CLI's own logs. `None` back is a CLI
     /// whose quota is read per login instead ([`Login::probe`]).
-    fn local_quota<'a>(&'a self, roots: &'a ProbeRoots) -> Option<BoxFuture<'a, Option<CodexQuota>>>;
+    fn local_quota<'a>(&'a self, _roots: &'a ProbeRoots) -> Option<BoxFuture<'a, Option<CodexQuota>>> {
+        None
+    }
 
     /// Ask this CLI's app server one JSON-RPC question about its login:
     /// `program` is the binary, run in `cwd` with `env`, and the answer is the
@@ -98,27 +112,52 @@ pub trait Login: Send + Sync {
     /// server to ask.
     fn app_server_call<'a>(
         &'a self,
-        program: &'a Path,
-        cwd: &'a Path,
-        env: &'a Env,
-        method: &'a str,
-        timeout: Duration,
-    ) -> Option<BoxFuture<'a, Option<Value>>>;
+        _program: &'a Path,
+        _cwd: &'a Path,
+        _env: &'a Env,
+        _method: &'a str,
+        _timeout: Duration,
+    ) -> Option<BoxFuture<'a, Option<Value>>> {
+        None
+    }
 
     /// Whether this CLI's sessions move between accounts: off the account a
     /// limit ended a turn on, and off a configured default that is resting or
     /// about to run out ([`super::rotation`]). A CLI whose sessions stay on
     /// the account they started on answers `false`.
-    fn rotates(&self) -> bool;
+    fn rotates(&self) -> bool {
+        false
+    }
 
     /// The family `model` belongs to, as the limits scope rests to families
     /// ([`super::rotation::FAMILIES`]), or `None` for a model that names none:
     /// a family's rest stands in the way of that family's sessions only.
-    fn model_family(&self, model: Option<&str>) -> Option<&'static str>;
+    fn model_family(&self, _model: Option<&str>) -> Option<&'static str> {
+        None
+    }
 
     /// Whether each of this CLI's accounts keeps a usage reading of its own
     /// ([`super::quota::QuotaCache::cached`]), which rotation ranks the pool by.
-    fn reads_per_login(&self) -> bool;
+    fn reads_per_login(&self) -> bool {
+        false
+    }
+}
+
+/// Derive a CLI's [`LocalLoginState`] from a refused-auth timestamp and its
+/// shared quota reading (shared by CLIs with per-login usage probes such as
+/// Claude Code and Antigravity). Ties go to the refusal.
+pub fn local_state_from_reading(refused_at: Option<i64>, local_reading: &SharedReading) -> LocalLoginState {
+    let refused_by_probe = (local_reading.probe_error == Some(QuotaProbeError::NotLoggedIn))
+        .then_some(local_reading.probe_error_at_ms.or(local_reading.probed_at_ms))
+        .flatten();
+    let refused = refused_at.max(refused_by_probe);
+    let worked = local_reading.newest().map(|window| window.read_at_ms);
+    match (refused, worked) {
+        (Some(refused), Some(worked)) if worked > refused => LocalLoginState::SignedIn,
+        (Some(_), _) => LocalLoginState::SignedOut,
+        (None, Some(_)) => LocalLoginState::SignedIn,
+        (None, None) => LocalLoginState::Unknown,
+    }
 }
 
 /// The plan the user's own login of a CLI is on ([`Login::local_plan`]).
@@ -182,8 +221,7 @@ impl Login for StandIn {
         Ok(AccountLaunch {
             provider: self.0,
             env: kind.vars(secret, env),
-            codex_args: Vec::new(),
-            agy_args: Vec::new(),
+            extra_args: Vec::new(),
         })
     }
 
@@ -199,40 +237,5 @@ impl Login for StandIn {
     /// ran is recorded in the login's reading.
     fn probe<'a>(&'a self, _roots: &'a ProbeRoots, _config_dir: Option<&'a Path>) -> Option<BoxFuture<'a, UsageProbe>> {
         Some(Box::pin(async { UsageProbe::default() }))
-    }
-
-    fn local_plan<'a>(&'a self, _paths: &'a Paths) -> Option<BoxFuture<'a, LocalPlan>> {
-        None
-    }
-
-    fn plan_label(&self, _subscription: Option<&str>, _tier: Option<&str>) -> Option<String> {
-        None
-    }
-
-    fn local_quota<'a>(&'a self, _roots: &'a ProbeRoots) -> Option<BoxFuture<'a, Option<CodexQuota>>> {
-        None
-    }
-
-    fn app_server_call<'a>(
-        &'a self,
-        _program: &'a Path,
-        _cwd: &'a Path,
-        _env: &'a Env,
-        _method: &'a str,
-        _timeout: Duration,
-    ) -> Option<BoxFuture<'a, Option<Value>>> {
-        None
-    }
-
-    fn rotates(&self) -> bool {
-        false
-    }
-
-    fn model_family(&self, _model: Option<&str>) -> Option<&'static str> {
-        None
-    }
-
-    fn reads_per_login(&self) -> bool {
-        false
     }
 }

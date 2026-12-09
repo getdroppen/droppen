@@ -467,13 +467,13 @@ impl Driver {
             self.note_progress(Some(at));
         }
         if !self.ready {
-            if !self.startup_children_captured && !self.replaying {
-                self.startup_children_captured = true;
-                self.startup_children = children::capture_startup_children(
+            if self.idle_guard.needs_startup_capture() && !self.replaying {
+                let captured = children::capture_startup_children(
                     &self.runs.process_cache,
                     self.link.claude_pid(),
                 )
                 .await;
+                self.idle_guard.record_startup_children(captured);
             }
             self.ready = true;
             // A process that got this far started successfully, whatever it took
@@ -661,8 +661,7 @@ impl Driver {
     pub(super) fn refresh_idle_clock(&mut self) {
         if self.retiring || self.is_busy_for_idle() || self.scheduled.has_active(Instant::now()) {
             self.idle_since = None;
-            self.child_block_since = None;
-            self.idle_retire_backoff = None;
+            self.idle_guard.on_busy();
         } else if self.idle_since.is_none() && self.runs.resident_idle_override != Some(None) {
             self.idle_since = Some(Instant::now());
         }
@@ -708,30 +707,9 @@ impl Driver {
                 .map(|at| (tokio::time::Instant::from_std(at), DeadlineKind::ScheduledExpiry));
         }
         let since = self.idle_since?;
-        if let Some(backoff) = self.idle_retire_backoff {
-            return Some((backoff, DeadlineKind::IdleCheck));
-        }
-        match self.effective_idle_grace() {
-            Some(after) => {
-                let target = tokio::time::Instant::from_std(since + after);
-                // N5 + R3-E: when no env override is active, cap sleep at 30s so
-                // cross-process `config.db` edits take effect in ~30–60s without
-                // per-session SQLite polling.
-                let capped = if self.runs.resident_idle_override.is_none() {
-                    target.min(tokio::time::Instant::now() + droppen_provider::idle_exit::CROSS_PROCESS_CACHE_TTL)
-                } else {
-                    target
-                };
-                Some((capped, DeadlineKind::IdleCheck))
-            }
-            // N5: when disabled or pinned-exempt (without an env override),
-            // still wake every 30s so cross-process `config.db` edits take effect.
-            None if self.runs.resident_idle_override != Some(None) => Some((
-                tokio::time::Instant::now() + droppen_provider::idle_exit::CROSS_PROCESS_CACHE_TTL,
-                DeadlineKind::IdleCheck,
-            )),
-            None => None,
-        }
+        self.idle_guard
+            .next_deadline(since, self.effective_idle_grace(), self.runs.resident_idle_override)
+            .map(|at| (at, DeadlineKind::IdleCheck))
     }
 
     /// List live non-MCP descendant processes under Claude's PID, or `Err(())`
@@ -782,13 +760,13 @@ impl Driver {
     /// runs before graceful retirement (`close_stdin` -> `SIGTERM`, never
     /// `SIGKILL`).
     pub(super) async fn idle_shutdown(&mut self) {
-        self.idle_retire_backoff = None;
+        self.idle_guard.clear_backoff();
         let Some(after) = self.effective_idle_grace() else { return };
         let now = Instant::now();
         self.scheduled.prune_expired(now);
         if self.retiring || self.is_busy_for_idle() || self.scheduled.has_active(now) {
             self.idle_since = None;
-            self.child_block_since = None;
+            self.idle_guard.clear_child_block();
             return;
         }
         let since = *self.idle_since.get_or_insert_with(Instant::now);
@@ -798,89 +776,50 @@ impl Driver {
         // L12 + R3-D: acquire the shared idle-retirement permit BEFORE running
         // async background/ps probes so a large batch of idle sessions staggers
         // cleanly without a probe storm; dropped immediately if a guard blocks.
-        let permit = match self.runs.host.retire_semaphore().clone().try_acquire_owned() {
-            Ok(permit) => permit,
-            Err(_) => {
-                self.idle_retire_backoff =
-                    Some(tokio::time::Instant::now() + droppen_provider::idle_exit::retire_backoff(&self.id));
-                return;
-            }
+        let Some(permit) = self.idle_guard.try_acquire_retire_permit(&self.runs.host, &self.id) else {
+            return;
         };
         let minding_bg = self.minding_background().await;
         if minding_bg {
-            self.child_block_since = None;
-            self.was_blocked_by_async_guard = true;
+            self.idle_guard.note_async_guard_blocked();
             self.idle_since = Some(Instant::now());
             return;
         }
-        match self.non_mcp_children_since(since).await {
-            Ok(list) if list.is_empty() => {
-                self.last_child_block_pids = None;
-                self.child_block_since = None;
-            }
-            Ok(list) => {
-                // N3: only pre-first-turn startup children are eligible for the
-                // fallback ceiling; turn-spawned background commands are never
-                // terminated by idle exit.
-                let all_startup = self
-                    .startup_children
-                    .as_ref()
-                    .is_some_and(|startup| startup.all_are_startup(&list));
-                let ceiling_reached = if all_startup {
-                    let blocked_since = *self.child_block_since.get_or_insert_with(Instant::now);
-                    droppen_provider::idle_exit::child_block_max_hold()
-                        .and_then(|cap| (blocked_since.elapsed() >= cap).then_some((cap, blocked_since.elapsed())))
-                } else {
-                    self.child_block_since = None;
-                    None
-                };
-                let labels: Vec<String> = list.iter().map(|c| c.safe_label()).collect();
-                let summary = labels.join("; ");
-                if let Some((cap, blocked_for)) = ceiling_reached {
-                    tracing::warn!(
-                        session = %self.id,
-                        ?blocked_for,
-                        children = %summary,
-                        "idle startup child-block ceiling reached; retiring idle resident claude"
-                    );
-                    self.runs.host.record_notice(
-                        Source::Claude,
-                        &self.id,
-                        children::format_child_ceiling_notice(cap, &summary),
-                    );
-                    self.was_blocked_by_async_guard = false;
-                    self.last_child_block_pids = None;
-                    self.child_block_since = None;
-                } else {
-                    let pids: Vec<u32> = list.iter().map(|c| c.pid).collect();
-                    if self.last_child_block_pids.as_deref() != Some(pids.as_slice()) {
-                        self.last_child_block_pids = Some(pids);
-                        tracing::info!(
-                            session = %self.id,
-                            children = %summary,
-                            "keeping idle resident claude alive because non-MCP child processes are running"
-                        );
-                    }
-                    self.was_blocked_by_async_guard = true;
-                    self.idle_since = Some(Instant::now());
-                    return;
-                }
-            }
-            Err(()) => {
-                // Fail closed when the process table cannot be read (never overridden by ceiling).
-                self.child_block_since = None;
-                self.was_blocked_by_async_guard = true;
+        let descendants = self.non_mcp_children_since(since).await;
+        match self
+            .idle_guard
+            .evaluate_children(descendants, droppen_provider::idle_exit::child_block_max_hold())
+        {
+            droppen_provider::idle_exit::ChildGuardOutcome::Clear => {}
+            droppen_provider::idle_exit::ChildGuardOutcome::ResetGrace => {
                 self.idle_since = Some(Instant::now());
                 return;
             }
-        }
-        if self.was_blocked_by_async_guard {
-            // The async guard (non-MCP child or subagent activity) just
-            // cleared between the last probe and now; wait one full grace
-            // period from now before retiring.
-            self.was_blocked_by_async_guard = false;
-            self.idle_since = Some(Instant::now());
-            return;
+            droppen_provider::idle_exit::ChildGuardOutcome::Blocked { newly_logged_summary } => {
+                if let Some(summary) = newly_logged_summary {
+                    tracing::info!(
+                        session = %self.id,
+                        children = %summary,
+                        "keeping idle resident claude alive because non-MCP child processes are running"
+                    );
+                }
+                self.idle_since = Some(Instant::now());
+                return;
+            }
+            droppen_provider::idle_exit::ChildGuardOutcome::CeilingReached {
+                blocked_for,
+                summary,
+                notice,
+                ..
+            } => {
+                tracing::warn!(
+                    session = %self.id,
+                    ?blocked_for,
+                    children = %summary,
+                    "idle startup child-block ceiling reached; retiring idle resident claude"
+                );
+                self.runs.host.record_notice(Source::Claude, &self.id, notice);
+            }
         }
         // If a command arrived while awaiting the filesystem/process probes,
         // let the hot resident handle it instead of forcing a cold resume.

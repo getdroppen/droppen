@@ -11,8 +11,8 @@ use std::sync::Arc;
 use droppen_instance::paths::{ClaudeRoot, Paths};
 
 pub(super) use droppen_provider::children::{
-    capture_startup_children, format_child_ceiling_notice, terminate_verified_children, ChildProcess,
-    ProcessTableCache, StartupChildren, CHILD_TERM_GRACE,
+    capture_startup_children, terminate_verified_children, ChildProcess,
+    ProcessTableCache, CHILD_TERM_GRACE,
 };
 
 fn claude_mcp_config_files(mcp_config_path: Option<&Path>, paths: &Paths, cwd: Option<&Path>) -> Vec<PathBuf> {

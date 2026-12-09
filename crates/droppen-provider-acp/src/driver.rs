@@ -2,23 +2,18 @@
 //! agent process behind them.
 
 use std::collections::VecDeque;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
-use agent_client_protocol_schema::v1::{
-    ContentBlock as WireContentBlock, EmbeddedResource, EmbeddedResourceResource, ImageContent, RequestPermissionOutcome,
-    ResourceLink, SelectedPermissionOutcome, TextContent, TextResourceContents,
-};
-use serde_json::Value;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::process::Child;
+use agent_client_protocol_schema::v1::{RequestPermissionOutcome, SelectedPermissionOutcome};
 use tokio::sync::{mpsc, oneshot};
 
 use droppen_acp::client::{Client, IncomingPermission};
 use droppen_acp::conn::{Conn, Event};
-use crate::protocol::{category, option_for, ConfigOption, PromptCapabilities, SessionModes, SessionUpdate, ToolKind};
+use droppen_acp::runtime::{build_prompt_blocks, Process, StderrTail, Transcript};
+use crate::protocol::{category, option_for, ConfigOption, SessionModes, SessionUpdate, ToolKind};
 use crate::agents::AcpAgent;
 use droppen_provider::permissions::{self, PermissionSpec};
 use droppen_provider::{InjectError, PermissionOutcome, PermissionReply, Phase, Placement, QueueOutcome, ResidentState, Sent};
@@ -27,9 +22,6 @@ use droppen_sessions::delivery::{PermissionOption, PermissionOptionKind, Permiss
 use droppen_sessions::{Injection, InjectionRunState, Source};
 use droppen_base::time::iso8601;
 
-/// How much of the agent's stderr is kept for the message a failure is
-/// reported with.
-const STDERR_TAIL: usize = 4 * 1024;
 /// How long a model or effort switch may take before the agent is taken for
 /// dead: nothing else reaches it until that answer comes.
 const CONFIG_TIMEOUT: Duration = if cfg!(test) { Duration::from_secs(5) } else { Duration::from_secs(60) };
@@ -526,301 +518,6 @@ pub(super) struct OpenPermission {
     reply: oneshot::Sender<RequestPermissionOutcome>,
 }
 
-/// The agent process, leading a process group of its own: what it starts — a
-/// helper, a language server, a shell it forked — is stopped with it.
-pub(super) struct Process(Child);
-
-impl Process {
-    pub(super) fn new(child: Child) -> Self {
-        Self(child)
-    }
-
-    /// The OS process id of the agent process while it is alive.
-    pub(super) fn pid(&self) -> Option<u32> {
-        self.0.id()
-    }
-
-    /// Wait up to `grace` for it to exit on its own, then [`Process::kill`] it
-    /// — exited or not, while it is unreaped, so what it left running in its
-    /// group goes too.
-    pub(super) async fn end(&mut self, grace: Duration) {
-        let deadline = Instant::now() + grace;
-        while !self.exited() && Instant::now() < deadline {
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-        self.kill().await;
-    }
-
-    /// Whether it has exited, seen without reaping it: `waitid` with
-    /// `WNOWAIT` leaves it a zombie, so its pid still names its group.
-    fn exited(&self) -> bool {
-        let Some(pid) = self.0.id() else { return true };
-        // SAFETY: a zeroed `siginfo_t` is a valid out-parameter, and `waitid`
-        // with `WNOHANG | WNOWAIT` on a child of this process only reads its
-        // state.
-        unsafe {
-            let mut info: libc::siginfo_t = std::mem::zeroed();
-            let found = libc::waitid(libc::P_PID, pid as libc::id_t, &mut info, libc::WEXITED | libc::WNOHANG | libc::WNOWAIT);
-            // macOS reports a stopped child here too: only an exit counts.
-            found == 0 && info.si_pid() != 0 && matches!(info.si_code, libc::CLD_EXITED | libc::CLD_KILLED | libc::CLD_DUMPED)
-        }
-    }
-
-    /// Kill it and everything in its group, and reap it.
-    pub(super) async fn kill(&mut self) {
-        self.kill_group();
-        let _ = tokio::time::timeout(KILL_WAIT, self.0.wait()).await;
-    }
-
-    /// `SIGKILL` its group. Only while it is unreaped: until then its pid, and
-    /// so the group's id, cannot be anybody else's.
-    fn kill_group(&self) {
-        if let Some(pid) = self.0.id() {
-            droppen_base::procs::signal_group(pid, libc::SIGKILL);
-        }
-    }
-}
-
-impl Drop for Process {
-    /// A process dropped before it was reaped — by a check whose request was
-    /// cancelled, or a session the server stopped with — takes its group with
-    /// it.
-    fn drop(&mut self) {
-        self.kill_group();
-    }
-}
-
-/// How long a killed agent is waited for.
-const KILL_WAIT: Duration = Duration::from_secs(5);
-/// How long the end of the agent's stderr is waited for once it is gone: a
-/// failure is reported with what it said last, which can still be in the pipe.
-const STDERR_SETTLE: Duration = Duration::from_secs(2);
-
-/// The last [`STDERR_TAIL`] bytes the agent wrote to stderr.
-#[derive(Clone)]
-pub(super) struct StderrTail {
-    kept: Arc<Mutex<Ring>>,
-    /// `true` once stderr is closed.
-    ended: tokio::sync::watch::Receiver<bool>,
-}
-
-/// The bytes [`StderrTail`] keeps.
-#[derive(Debug, Default)]
-struct Ring {
-    bytes: VecDeque<u8>,
-    /// Bytes were dropped off the front: the first line is the end of one.
-    wrapped: bool,
-}
-
-impl Ring {
-    fn push(&mut self, read: &[u8]) {
-        self.bytes.extend(read);
-        let excess = self.bytes.len().saturating_sub(STDERR_TAIL);
-        if excess > 0 {
-            self.bytes.drain(..excess);
-            self.wrapped = true;
-        }
-    }
-
-    /// The last few non-empty lines. A line the ring cut is left out: the
-    /// start of a value it held is gone, so the rest of it could not be
-    /// recognised to be redacted.
-    fn text(&self) -> String {
-        let bytes: Vec<u8> = self.bytes.iter().copied().collect();
-        let text = String::from_utf8_lossy(&bytes);
-        let whole = if self.wrapped {
-            text.split_once('\n').map_or("", |(_, rest)| rest)
-        } else {
-            &text
-        };
-        let lines: Vec<&str> = whole.lines().filter(|line| !line.trim().is_empty()).collect();
-        lines[lines.len().saturating_sub(8)..].join("\n")
-    }
-}
-
-impl StderrTail {
-    pub(super) fn follow(mut stderr: tokio::process::ChildStderr) -> Self {
-        let (ended_tx, ended) = tokio::sync::watch::channel(false);
-        let tail = Self {
-            kept: Arc::default(),
-            ended,
-        };
-        let kept = tail.kept.clone();
-        tokio::spawn(async move {
-            let mut buffer = [0u8; 4096];
-            while let Ok(read) = stderr.read(&mut buffer).await {
-                if read == 0 {
-                    break;
-                }
-                kept.lock().unwrap().push(&buffer[..read]);
-            }
-            let _ = ended_tx.send(true);
-        });
-        tail
-    }
-
-    /// The last few non-empty lines.
-    pub(super) fn text(&self) -> String {
-        self.kept.lock().unwrap().text()
-    }
-
-    /// [`StderrTail::text`] once stderr is closed, or [`STDERR_SETTLE`] has
-    /// passed: for a process that is gone, what it wrote last.
-    pub(super) async fn settled(&self) -> String {
-        let mut ended = self.ended.clone();
-        let _ = tokio::time::timeout(STDERR_SETTLE, ended.wait_for(|ended| *ended)).await;
-        self.text()
-    }
-}
-
-/// Build an RFC 8089 `file://` URI for an absolute local path, percent-encoding
-/// characters outside the unreserved/path-safe set.
-pub(super) fn file_uri(path: &str) -> String {
-    let mut encoded = String::with_capacity("file://".len() + path.len());
-    encoded.push_str("file://");
-    for &byte in path.as_bytes() {
-        if byte.is_ascii_alphanumeric() || matches!(byte, b'/' | b'-' | b'_' | b'.' | b'~' | b':') {
-            encoded.push(byte as char);
-        } else {
-            use std::fmt::Write as _;
-            let _ = write!(&mut encoded, "%{byte:02X}");
-        }
-    }
-    encoded
-}
-
-fn file_display_name(path: &str) -> String {
-    Path::new(path)
-        .file_name()
-        .map(|name| name.to_string_lossy().into_owned())
-        .filter(|name| !name.is_empty())
-        .unwrap_or_else(|| path.to_string())
-}
-
-/// Build ACP `session/prompt` content blocks matching what the agent declared
-/// in `initialize.agentCapabilities.promptCapabilities`:
-///
-/// * Images -> `ContentBlock::Image` (base64 + mimeType + `file://` URI) when
-///   `caps.image` is true and the image is valid PNG/JPEG/GIF/WebP within caps;
-///   otherwise `ContentBlock::ResourceLink` plus a concise path fallback.
-/// * Files -> `ContentBlock::Resource(TextResourceContents)` when
-///   `caps.embedded_context` is true and the file is UTF-8 within caps;
-///   otherwise `ContentBlock::ResourceLink` plus a concise path fallback.
-/// * Escaped or hard-linked uploads fail loudly.
-pub(super) async fn build_prompt_blocks(
-    paths: &droppen_instance::paths::Paths,
-    message: &Message,
-    caps: &PromptCapabilities,
-) -> Result<Vec<WireContentBlock>, String> {
-    use droppen_provider::chat_attachments::{
-        read_chat_image, read_chat_text_file, ChatAttachmentError, MAX_IMAGE_TOTAL_BYTES,
-    };
-
-    if message.images.is_empty() && message.files.is_empty() {
-        return Ok(vec![WireContentBlock::Text(TextContent::new(message.text.clone()))]);
-    }
-
-    let mut extra_blocks = Vec::new();
-    let mut fallback_paths = Vec::new();
-    let mut image_total = 0u64;
-    let mut text_total = 0u64;
-
-    for path in &message.images {
-        let uri = file_uri(path);
-        if caps.image {
-            match read_chat_image(paths, path).await {
-                Ok(img) if image_total.saturating_add(img.raw_len) <= MAX_IMAGE_TOTAL_BYTES => {
-                    image_total = image_total.saturating_add(img.raw_len);
-                    extra_blocks.push(WireContentBlock::Image(
-                        ImageContent::new(img.data, img.media_type).uri(uri),
-                    ));
-                    continue;
-                }
-                Err(error @ (ChatAttachmentError::OutsideUploads | ChatAttachmentError::HardLinked { .. })) => {
-                    return Err(error.to_string());
-                }
-                Ok(_) | Err(_) => {}
-            }
-        }
-        extra_blocks.push(WireContentBlock::ResourceLink(ResourceLink::new(file_display_name(path), uri)));
-        fallback_paths.push(path.clone());
-    }
-
-    for path in &message.files {
-        let uri = file_uri(path);
-        if caps.embedded_context {
-            match read_chat_text_file(paths, path, &mut text_total).await {
-                Ok(content) => {
-                    extra_blocks.push(WireContentBlock::Resource(EmbeddedResource::new(
-                        EmbeddedResourceResource::TextResourceContents(TextResourceContents::new(content, uri)),
-                    )));
-                    continue;
-                }
-                Err(error @ (ChatAttachmentError::OutsideUploads | ChatAttachmentError::HardLinked { .. })) => {
-                    return Err(error.to_string());
-                }
-                Err(_) => {}
-            }
-        }
-        extra_blocks.push(WireContentBlock::ResourceLink(ResourceLink::new(file_display_name(path), uri)));
-        fallback_paths.push(path.clone());
-    }
-
-    let text = if fallback_paths.is_empty() {
-        message.text.clone()
-    } else {
-        let list = fallback_paths
-            .iter()
-            .map(|path| format!("- {path}"))
-            .collect::<Vec<_>>()
-            .join("\n");
-        format!("{}\n\n[{} attached file(s):]\n{list}", message.text, fallback_paths.len())
-    };
-    let mut blocks = Vec::with_capacity(1 + extra_blocks.len());
-    if !text.is_empty() || extra_blocks.is_empty() {
-        blocks.push(WireContentBlock::Text(TextContent::new(text)));
-    }
-    blocks.extend(extra_blocks);
-    Ok(blocks)
-}
-
-/// The transcript file, opened for appending.
-pub(super) struct Transcript {
-    file: tokio::fs::File,
-}
-
-impl Transcript {
-    pub(super) async fn open(path: &Path) -> std::io::Result<Self> {
-        let file = tokio::fs::OpenOptions::new().create(true).append(true).open(path).await?;
-        Ok(Self { file })
-    }
-
-    /// Append records. They are in the file when this returns: the feed is
-    /// poked, or the session seen gone, right after, and whoever reads the
-    /// transcript then must find them. A failed write is logged and the turn
-    /// goes on: losing a line of the view is better than stopping the work it
-    /// describes.
-    pub(super) async fn append(&mut self, records: &[Value]) {
-        if records.is_empty() {
-            return;
-        }
-        let mut text = String::new();
-        for record in records {
-            text.push_str(&record.to_string());
-            text.push('\n');
-        }
-        // A tokio file's write only hands the bytes to a blocking task; the
-        // flush waits for that write to finish.
-        let written = async {
-            self.file.write_all(text.as_bytes()).await?;
-            self.file.flush().await
-        };
-        if let Err(error) = written.await {
-            tracing::warn!(%error, "cannot write an ACP transcript");
-        }
-    }
-}
-
 /// Why a message's model or effort was not set.
 enum Unset {
     /// The agent has no such value, or refused it: the message fails, and the
@@ -871,22 +568,9 @@ pub(super) struct Driver {
     pub(super) workdir: PathBuf,
     /// What the session's picks say of Turbo; its handle's, shared.
     pub(super) word: Arc<Mutex<TurboWord>>,
-    /// Whether an async idle guard (running terminal or non-MCP child) recently
-    /// blocked retirement, so a full grace period runs once it clears.
-    pub(super) was_blocked_by_async_guard: bool,
-    /// Sorted PIDs of non-MCP children that last logged an idle-exit deferral.
-    pub(super) last_child_block_pids: Option<Vec<u32>>,
-    /// When this idle ACP agent was first continuously blocked solely by
-    /// startup-era non-MCP child processes (N3 hard fallback ceiling).
-    pub(super) child_block_since: Option<Instant>,
-    /// Descendants already alive before the first turn; only these are eligible
-    /// for the fallback ceiling (N3).
-    pub(super) startup_children: Option<droppen_provider::children::StartupChildren>,
-    /// Whether `startup_children` has been captured for the current process.
-    pub(super) startup_children_captured: bool,
-    /// Short retry deadline when all shared idle-retirement semaphore permits
-    /// are busy (L12).
-    pub(super) idle_retire_backoff: Option<tokio::time::Instant>,
+    /// Shared idle-retirement child-guard state (async guard re-arm, startup
+    /// children, ceiling timer, and semaphore retry backoff).
+    pub(super) idle_guard: droppen_provider::idle_exit::IdleChildGuard,
 }
 
 impl Driver {
@@ -957,33 +641,20 @@ impl Driver {
         if !self.idle() || self.state.preparing || self.wants_turbo() != self.state.turbo {
             return None;
         }
-        if let Some(backoff) = self.idle_retire_backoff {
-            return Some(backoff);
-        }
-        match self.runs.effective_idle_grace(&self.id) {
-            Some(after) => {
-                let target = tokio::time::Instant::from_std(idle_since + after);
-                let capped = if !self.runs.has_idle_env_override() {
-                    target.min(tokio::time::Instant::now() + droppen_provider::idle_exit::CROSS_PROCESS_CACHE_TTL)
-                } else {
-                    target
-                };
-                Some(capped)
-            }
-            None if !self.runs.is_idle_disabled_by_env() => {
-                Some(tokio::time::Instant::now() + droppen_provider::idle_exit::CROSS_PROCESS_CACHE_TTL)
-            }
-            None => None,
-        }
+        self.idle_guard.next_deadline(
+            idle_since,
+            self.runs.effective_idle_grace(&self.id),
+            self.runs.idle_env_override(),
+        )
     }
 
     /// Check whether this idle ACP agent may retire now; if so, remove its
     /// handle atomically, notify status tracking (`Alerts::retired`), shut
     /// down gracefully without clearing Turbo, and return `true`.
     async fn try_idle_exit(&mut self, idle_since: &mut Instant) -> bool {
-        self.idle_retire_backoff = None;
+        self.idle_guard.clear_backoff();
         if !self.idle() || self.state.preparing || self.wants_turbo() != self.state.turbo {
-            self.child_block_since = None;
+            self.idle_guard.clear_child_block();
             return false;
         }
         let Some(after) = self.runs.effective_idle_grace(&self.id) else {
@@ -993,21 +664,15 @@ impl Driver {
             return false;
         }
         if self.client.has_running_terminals() {
-            self.child_block_since = None;
-            self.was_blocked_by_async_guard = true;
+            self.idle_guard.note_async_guard_blocked();
             *idle_since = Instant::now();
             return false;
         }
         // L12 + R3-D: acquire the shared idle-retirement permit BEFORE running
         // async MCP/TOML/ps probes so a large batch of idle sessions staggers
         // cleanly without a probe storm; dropped immediately if a guard blocks.
-        let _retire_permit = match self.runs.host.retire_semaphore().clone().try_acquire_owned() {
-            Ok(permit) => permit,
-            Err(_) => {
-                self.idle_retire_backoff =
-                    Some(tokio::time::Instant::now() + droppen_provider::idle_exit::retire_backoff(&self.id));
-                return false;
-            }
+        let Some(_retire_permit) = self.idle_guard.try_acquire_retire_permit(&self.runs.host, &self.id) else {
+            return false;
         };
         let pid = self.process.pid().unwrap_or(0);
         // M3 + L11: include workspace `.mcp.json`, known user-level MCP configs
@@ -1038,83 +703,48 @@ impl Driver {
             .unwrap_or_default();
             extra_specs.extend(codex_specs);
         }
-        match droppen_provider::children::list_non_mcp_descendants_since(
+        let descendants = droppen_provider::children::list_non_mcp_descendants_since(
             &self.runs.process_cache,
             pid,
             json_files,
             &extra_specs,
             *idle_since,
         )
-        .await
-        {
-            Ok(list) if list.is_empty() => {
-                self.last_child_block_pids = None;
-                self.child_block_since = None;
-            }
-            Ok(list) => {
-                // N3: only pre-first-turn startup children are eligible for the
-                // fallback ceiling; turn-spawned background commands are never
-                // terminated by idle exit.
-                let all_startup = self
-                    .startup_children
-                    .as_ref()
-                    .is_some_and(|startup| startup.all_are_startup(&list));
-                let ceiling_reached = if all_startup {
-                    let blocked_since = *self.child_block_since.get_or_insert_with(Instant::now);
-                    self.runs
-                        .child_block_max_hold()
-                        .and_then(|cap| (blocked_since.elapsed() >= cap).then_some((cap, blocked_since.elapsed())))
-                } else {
-                    self.child_block_since = None;
-                    None
-                };
-                let summary = list
-                    .iter()
-                    .map(|c| c.safe_label())
-                    .collect::<Vec<_>>()
-                    .join("; ");
-                if let Some((cap, blocked_for)) = ceiling_reached {
-                    tracing::warn!(
-                        session = %self.id,
-                        agent = %self.agent.id,
-                        ?blocked_for,
-                        children = %summary,
-                        "idle startup child-block ceiling reached; retiring idle ACP agent"
-                    );
-                    let notice = droppen_provider::children::format_child_ceiling_notice(cap, &summary);
-                    self.transcript.append(&[Record::Notice { message: &notice }.stamped()]).await;
-                    self.runs.host.record_notice(Source::Acp, &self.id, notice);
-                    self.was_blocked_by_async_guard = false;
-                    self.last_child_block_pids = None;
-                    self.child_block_since = None;
-                } else {
-                    let pids: Vec<u32> = list.iter().map(|c| c.pid).collect();
-                    if self.last_child_block_pids.as_deref() != Some(pids.as_slice()) {
-                        self.last_child_block_pids = Some(pids);
-                        tracing::info!(
-                            session = %self.id,
-                            agent = %self.agent.id,
-                            children = %summary,
-                            "keeping idle ACP agent alive because non-MCP child processes are running"
-                        );
-                    }
-                    self.was_blocked_by_async_guard = true;
-                    *idle_since = Instant::now();
-                    return false;
-                }
-            }
-            Err(()) => {
-                // Fail closed when the process table cannot be read (never overridden by ceiling).
-                self.child_block_since = None;
-                self.was_blocked_by_async_guard = true;
+        .await;
+        match self.idle_guard.evaluate_children(descendants, self.runs.child_block_max_hold()) {
+            droppen_provider::idle_exit::ChildGuardOutcome::Clear => {}
+            droppen_provider::idle_exit::ChildGuardOutcome::ResetGrace => {
                 *idle_since = Instant::now();
                 return false;
             }
-        }
-        if self.was_blocked_by_async_guard {
-            self.was_blocked_by_async_guard = false;
-            *idle_since = Instant::now();
-            return false;
+            droppen_provider::idle_exit::ChildGuardOutcome::Blocked { newly_logged_summary } => {
+                if let Some(summary) = newly_logged_summary {
+                    tracing::info!(
+                        session = %self.id,
+                        agent = %self.agent.id,
+                        children = %summary,
+                        "keeping idle ACP agent alive because non-MCP child processes are running"
+                    );
+                }
+                *idle_since = Instant::now();
+                return false;
+            }
+            droppen_provider::idle_exit::ChildGuardOutcome::CeilingReached {
+                blocked_for,
+                summary,
+                notice,
+                ..
+            } => {
+                tracing::warn!(
+                    session = %self.id,
+                    agent = %self.agent.id,
+                    ?blocked_for,
+                    children = %summary,
+                    "idle startup child-block ceiling reached; retiring idle ACP agent"
+                );
+                self.transcript.append(&[Record::Notice { message: &notice }.stamped()]).await;
+                self.runs.host.record_notice(Source::Acp, &self.id, notice);
+            }
         }
         if !self.leave_if_idle() {
             return false;
@@ -1166,8 +796,7 @@ impl Driver {
                     // so the session is not idle while the message's model or
                     // effort is set, and a Stop is for the turn it starts.
                     self.state.preparing = true;
-                    self.child_block_since = None;
-                    self.idle_retire_backoff = None;
+                    self.idle_guard.on_busy();
                     self.publish();
                     if let Err(error) = self.submit(message).await {
                         self.died(&error.to_string()).await;
@@ -1341,15 +970,12 @@ impl Driver {
     }
 
     async fn submit(&mut self, message: Message) -> Result<(), InjectError> {
-        if !self.startup_children_captured {
-            self.startup_children_captured = true;
-            if let Some(pid) = self.process.pid() {
-                self.startup_children = droppen_provider::children::capture_startup_children(
-                    &self.runs.process_cache,
-                    pid,
-                )
-                .await;
-            }
+        if self.idle_guard.needs_startup_capture() {
+            let captured = match self.process.pid() {
+                Some(pid) => droppen_provider::children::capture_startup_children(&self.runs.process_cache, pid).await,
+                None => None,
+            };
+            self.idle_guard.record_startup_children(captured);
         }
         self.transcript
             .append(&[Record::User {
@@ -1382,7 +1008,15 @@ impl Driver {
         }
         self.record_choice().await;
         let caps = self.conn.prompt_capabilities();
-        let content = match build_prompt_blocks(&self.runs.host.paths, &message, &caps).await {
+        let content = match build_prompt_blocks(
+            &self.runs.host.paths,
+            &message.text,
+            &message.images,
+            &message.files,
+            &caps,
+        )
+        .await
+        {
             Ok(content) => content,
             Err(reason) => {
                 self.runs
@@ -1850,8 +1484,7 @@ impl Driver {
         let (perm_tx, perm_rx) = mpsc::unbounded_channel();
         client.attach_permissions(perm_tx);
         self.process = process;
-        self.startup_children = None;
-        self.startup_children_captured = false;
+        self.idle_guard.reset_for_respawn();
         self.stderr = stderr;
         self.client = client;
         self.conn = conn;
@@ -2122,88 +1755,6 @@ pub(super) fn turbo_failed(error: &str, flag: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_line_the_stderr_ring_cut_is_left_out() {
-        let mut ring = Ring::default();
-        ring.push(b"first\n\nsecond\n");
-        assert_eq!(ring.text(), "first\nsecond", "nothing cut: every line");
-
-        // 28 bytes, then enough to push all but the last 10 of them out.
-        let mut ring = Ring::default();
-        ring.push(b"token tok-very-secret-value\n");
-        let mut rest = vec![b'x'; STDERR_TAIL - 21];
-        rest.extend_from_slice(b"\nlast line\n");
-        ring.push(&rest);
-        let text = ring.text();
-        assert!(!text.contains("value"), "the cut line's end is not shown: {text}");
-        assert!(text.ends_with("xx\nlast line"), "{text}");
-    }
-
-    #[test]
-    fn file_uri_encodes_spaces_and_unicode() {
-        assert_eq!(file_uri("/tmp/a b/图片.png"), "file:///tmp/a%20b/%E5%9B%BE%E7%89%87.png");
-    }
-
-    #[tokio::test]
-    async fn build_prompt_blocks_uses_native_blocks_when_supported_and_falls_back_cleanly() {
-        let home = tempfile::tempdir().expect("tempdir");
-        let paths = droppen_instance::paths::Paths::new(home.path().to_path_buf());
-        let dir = paths.uploads_dir().join("u1");
-        std::fs::create_dir_all(&dir).expect("uploads dir");
-        let png_path = dir.join("shot.png");
-        let txt_path = dir.join("notes.txt");
-        let bin_path = dir.join("blob.bin");
-        std::fs::write(&png_path, &[0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 1, 2]).expect("png");
-        std::fs::write(&txt_path, b"hello world").expect("txt");
-        std::fs::write(&bin_path, &[0xff, 0xfe, 0x00]).expect("bin");
-
-        let msg = Message {
-            id: "m-1".into(),
-            text: "inspect".into(),
-            images: vec![png_path.to_string_lossy().into_owned()],
-            files: vec![
-                txt_path.to_string_lossy().into_owned(),
-                bin_path.to_string_lossy().into_owned(),
-            ],
-            model: None,
-            effort: None,
-            permission: None,
-        };
-
-        // Agent with both image and embedded_context capabilities:
-        // PNG -> ImageContent, UTF-8 txt -> EmbeddedResource, binary -> ResourceLink + fallback path.
-        let capable = PromptCapabilities {
-            image: true,
-            audio: false,
-            embedded_context: true,
-        };
-        let blocks = build_prompt_blocks(&paths, &msg, &capable).await.expect("capable blocks");
-        let encoded: Vec<Value> = blocks.iter().map(|b| serde_json::to_value(b).unwrap()).collect();
-        assert_eq!(encoded.len(), 4);
-        assert_eq!(encoded[0]["type"], "text");
-        assert!(encoded[0]["text"].as_str().unwrap().contains("blob.bin"));
-        assert!(!encoded[0]["text"].as_str().unwrap().contains("shot.png"));
-        assert!(!encoded[0]["text"].as_str().unwrap().contains("notes.txt"));
-        assert_eq!(encoded[1]["type"], "image");
-        assert_eq!(encoded[1]["mimeType"], "image/png");
-        assert!(encoded[1]["uri"].as_str().unwrap().starts_with("file://"));
-        assert_eq!(encoded[2]["type"], "resource");
-        assert_eq!(encoded[2]["resource"]["text"], "hello world");
-        assert_eq!(encoded[3]["type"], "resource_link");
-
-        // Agent with no multimodal capabilities: everything becomes ResourceLink + fallback suffix.
-        let basic = PromptCapabilities::default();
-        let blocks = build_prompt_blocks(&paths, &msg, &basic).await.expect("basic blocks");
-        let encoded: Vec<Value> = blocks.iter().map(|b| serde_json::to_value(b).unwrap()).collect();
-        assert_eq!(encoded.len(), 4);
-        assert_eq!(encoded[0]["type"], "text");
-        assert!(encoded[0]["text"].as_str().unwrap().contains("shot.png"));
-        assert!(encoded[0]["text"].as_str().unwrap().contains("notes.txt"));
-        assert_eq!(encoded[1]["type"], "resource_link");
-        assert_eq!(encoded[2]["type"], "resource_link");
-        assert_eq!(encoded[3]["type"], "resource_link");
-    }
 
     #[test]
     fn current_mode_updates_and_config_options_stay_in_sync() {
