@@ -23,6 +23,7 @@ import { countSteps, foldClassOf, modelOf, pairToolResults, sameExternalResults 
 import { cn } from "@/lib/cn";
 import { useApi, useMachine } from "@/lib/machines/context";
 import { mq } from "@/lib/machines/query";
+import { usePaneVisible } from "@/lib/pane-visibility";
 import { MessageHead, ROLE_STYLE } from "@/features/sessions/bubble-run";
 import { dispatchFoldEvent, useLazyFold } from "@/features/sessions/lazy-fold";
 import { SystemLine } from "@/features/sessions/system-line";
@@ -105,58 +106,60 @@ export const StepGroup = memo(function StepGroup({
     };
   }, [open]);
   const groupPairing = useMemo(() => pairToolResults(items), [items]);
-  const counts = new Map<string, number>();
-  // The same rule the fold threshold used, so a group can no longer collapse on
-  // one count and then announce another.
-  const steps = countSteps(items);
-  let failedCount = 0;
-  let rejectedCount = 0;
-  let minMs = Number.POSITIVE_INFINITY;
-  let maxMs = Number.NEGATIVE_INFINITY;
-  const recordTs = (ts: string | null | undefined) => {
-    if (!ts) return;
-    const ms = Date.parse(ts);
-    if (Number.isNaN(ms)) return;
-    if (ms < minMs) minMs = ms;
-    if (ms > maxMs) maxMs = ms;
-  };
-  for (const item of items) {
-    recordTs(item.timestamp);
-    if (item.kind === "tool_use") {
-      const result = item.toolUseId
-        ? (groupPairing.resultFor.get(item.toolUseId) ?? externalResults?.get(item.toolUseId))
-        : undefined;
-      recordTs(result?.timestamp);
-      const status = classifyToolStatus(item, result, false);
-      if (status.kind === "failed") failedCount++;
-      else if (status.kind === "rejected") rejectedCount++;
-    } else if (item.kind === "tool_result" && !groupPairing.consumed.has(item)) {
-      const status = classifyToolStatus(item, undefined, false);
-      if (status.kind === "failed") failedCount++;
-      else if (status.kind === "rejected") rejectedCount++;
+  const { steps, failedCount, rejectedCount, fullSummary, summary, groupDuration, summarySignal, stepNumbers, hasStatusEdge } = useMemo(() => {
+    const counts = new Map<string, number>();
+    // The same rule the fold threshold used, so a group can no longer collapse on
+    // one count and then announce another.
+    const steps = countSteps(items);
+    let failedCount = 0;
+    let rejectedCount = 0;
+    let minMs = Number.POSITIVE_INFINITY;
+    let maxMs = Number.NEGATIVE_INFINITY;
+    const recordTs = (ts: string | null | undefined) => {
+      if (!ts) return;
+      const ms = Date.parse(ts);
+      if (Number.isNaN(ms)) return;
+      if (ms < minMs) minMs = ms;
+      if (ms > maxMs) maxMs = ms;
+    };
+    for (const item of items) {
+      recordTs(item.timestamp);
+      if (item.kind === "tool_use") {
+        const result = item.toolUseId
+          ? (groupPairing.resultFor.get(item.toolUseId) ?? externalResults?.get(item.toolUseId))
+          : undefined;
+        recordTs(result?.timestamp);
+        const status = classifyToolStatus(item, result, false);
+        if (status.kind === "failed") failedCount++;
+        else if (status.kind === "rejected") rejectedCount++;
+      } else if (item.kind === "tool_result" && !groupPairing.consumed.has(item)) {
+        const status = classifyToolStatus(item, undefined, false);
+        if (status.kind === "failed") failedCount++;
+        else if (status.kind === "rejected") rejectedCount++;
+      }
+      if (foldClassOf(item) !== "step") continue;
+      const key = item.kind === "thinking" ? t("thinking") : (item.toolName ?? t("tool"));
+      counts.set(key, (counts.get(key) ?? 0) + 1);
     }
-    if (foldClassOf(item) !== "step") continue;
-    const key = item.kind === "thinking" ? t("thinking") : (item.toolName ?? t("tool"));
-    counts.set(key, (counts.get(key) ?? 0) + 1);
-  }
-  const sortedTools = [...counts.entries()].sort((a, b) => b[1] - a[1]);
-  const fullSummary = sortedTools.map(([name, n]) => `${name} ×${n}`).join(" · ");
-  const topSummary = sortedTools
-    .slice(0, 3)
-    .map(([name, n]) => `${name} ×${n}`)
-    .join(" · ");
-  const extraTools = Math.max(0, sortedTools.length - 3);
-  const summary = extraTools > 0 ? `${topSummary} · +${extraTools}` : topSummary;
-  const groupDuration = formatToolDuration(
-    Number.isFinite(minMs) && Number.isFinite(maxMs) && maxMs >= minMs ? maxMs - minMs : null,
-  );
-  const summarySignal = failedCount > 0 ? "failed" : rejectedCount > 0 ? "rejected" : undefined;
-  // 01, 02, … for the rows a reader sees: calls and thinking, not the results
-  // that fold into their call.
-  let counter = 0;
-  const stepNumbers = items.map((item) => (item.kind === "tool_use" || item.kind === "thinking" ? ++counter : null));
-
-  const hasStatusEdge = failedCount > 0 || rejectedCount > 0;
+    const sortedTools = [...counts.entries()].sort((a, b) => b[1] - a[1]);
+    const fullSummary = sortedTools.map(([name, n]) => `${name} ×${n}`).join(" · ");
+    const topSummary = sortedTools
+      .slice(0, 3)
+      .map(([name, n]) => `${name} ×${n}`)
+      .join(" · ");
+    const extraTools = Math.max(0, sortedTools.length - 3);
+    const summary = extraTools > 0 ? `${topSummary} · +${extraTools}` : topSummary;
+    const groupDuration = formatToolDuration(
+      Number.isFinite(minMs) && Number.isFinite(maxMs) && maxMs >= minMs ? maxMs - minMs : null,
+    );
+    const summarySignal = failedCount > 0 ? "failed" : rejectedCount > 0 ? "rejected" : undefined;
+    // 01, 02, … for the rows a reader sees: calls and thinking, not the results
+    // that fold into their call.
+    let counter = 0;
+    const stepNumbers = items.map((item) => (item.kind === "tool_use" || item.kind === "thinking" ? ++counter : null));
+    const hasStatusEdge = failedCount > 0 || rejectedCount > 0;
+    return { steps, failedCount, rejectedCount, fullSummary, summary, groupDuration, summarySignal, stepNumbers, hasStatusEdge };
+  }, [items, groupPairing, externalResults, t]);
   return (
     <details
       ref={detailsRef}
@@ -256,6 +259,7 @@ export const StepGroup = memo(function StepGroup({
 export function useAgentTranscript(session: SubagentCtx, agentId: string | null, open: boolean, active = true) {
   const api = useApi();
   const machine = useMachine();
+  const visible = usePaneVisible();
   return useQuery({
     enabled: open && !!agentId,
     queryKey: mq(machine, "subagent", session.source, session.id, agentId),
@@ -266,8 +270,8 @@ export function useAgentTranscript(session: SubagentCtx, agentId: string | null,
       if (res.error) throw new ApiError(res.error);
       return res.data;
     },
-    // A running subagent keeps appending; once settled, stop polling.
-    refetchInterval: open && active ? 4000 : false,
+    // A running subagent keeps appending; once settled or hidden, stop polling.
+    refetchInterval: visible && open && active ? 4000 : false,
   });
 }
 
@@ -512,6 +516,8 @@ interface ItemBlockProps {
   item: TranscriptItem;
   /** Present when subagent drill-down applies (claude sessions). */
   subagentSession?: SubagentCtx;
+  /** True only for the actively streaming trailing assistant text row. */
+  streaming?: boolean;
 }
 
 /**
@@ -607,6 +613,7 @@ const ItemRow = memo(function ItemRow({
   question,
   questionSession,
   subagentSession,
+  streaming = false,
 }: ItemBlockProps & {
   result?: TranscriptItem;
   taskStatus?: string;
@@ -726,6 +733,7 @@ const ItemRow = memo(function ItemRow({
         // to use the pane, and pan inside themselves when even that is not enough.
         className={inBubble ? undefined : "max-w-none [&>*:not(div):not(pre)]:max-w-[48em]"}
         lineBreaks={item.role === "user"}
+        streaming={streaming}
       />
       {item.images && item.images.length > 0 && (
         <div className="mt-1.5 flex flex-wrap gap-1.5">

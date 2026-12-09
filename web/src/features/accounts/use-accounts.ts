@@ -7,6 +7,7 @@ import { useApi, useMachine } from "@/lib/machines/context";
 import type { MachineKey, SessionRef } from "@/lib/machines/key";
 import { apiFor } from "@/lib/machines/registry";
 import { mq } from "@/lib/machines/query";
+import { usePaneVisible } from "@/lib/pane-visibility";
 
 export type Account = components["schemas"]["Account"];
 export type AccountKind = components["schemas"]["AccountKind"];
@@ -684,10 +685,11 @@ function quotaIsWarmingUp(data: Quota | undefined): boolean {
 export function useQuota() {
   const machine = useMachine();
   const api = useApi();
+  const visible = usePaneVisible();
   return useQuery({
     queryKey: quotaKey(machine),
     queryFn: async () => (await api.GET("/api/stats/quota")).data,
     staleTime: 60_000,
-    refetchInterval: (query) => (quotaIsWarmingUp(query.state.data) ? 5_000 : 120_000),
+    refetchInterval: visible ? (query) => (quotaIsWarmingUp(query.state.data) ? 5_000 : 120_000) : false,
   });
 }

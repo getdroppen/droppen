@@ -252,6 +252,23 @@ function sameExternalByIndex(
   return true;
 }
 
+function samePairing(a: ReturnType<typeof pairToolResults>, b: ReturnType<typeof pairToolResults>): boolean {
+  if (a === b) return true;
+  if (
+    a.resultFor.size !== b.resultFor.size ||
+    a.consumed.size !== b.consumed.size ||
+    a.taskStatusFor.size !== b.taskStatusFor.size ||
+    a.noticeJoined.size !== b.noticeJoined.size
+  ) {
+    return false;
+  }
+  for (const [k, v] of a.resultFor) if (b.resultFor.get(k) !== v) return false;
+  for (const item of a.consumed) if (!b.consumed.has(item)) return false;
+  for (const [k, v] of a.taskStatusFor) if (b.taskStatusFor.get(k) !== v) return false;
+  for (const item of a.noticeJoined) if (!b.noticeJoined.has(item)) return false;
+  return true;
+}
+
 /**
  * Single row/group renderer shared by flat and bubble layouts so `data-ti`,
  * `<StepGroup>`, and `<ItemBlock>` stay identical across both views.
@@ -261,11 +278,13 @@ function renderTranscriptChunk(
   {
     startIndex,
     live,
+    streaming,
     externalResults,
     subagentSession,
   }: {
     startIndex: number;
     live: boolean;
+    streaming: boolean;
     externalResults: ReadonlyMap<string, TranscriptItem> | undefined;
     subagentSession: SubagentCtx | undefined;
   },
@@ -280,7 +299,7 @@ function renderTranscriptChunk(
     />
   ) : (
     <div key={`item:${startIndex + chunk.index}`} data-ti={startIndex + chunk.index}>
-      <ItemBlock item={chunk.item} subagentSession={subagentSession} />
+      <ItemBlock item={chunk.item} subagentSession={subagentSession} streaming={streaming} />
     </div>
   );
 }
@@ -298,6 +317,7 @@ const TranscriptBubble = memo(function TranscriptBubble({
   chunks,
   startIndex,
   runningAbsIndex,
+  streamingAbsIndex,
   subagentSession,
   externalByAbsIndex,
 }: {
@@ -306,6 +326,7 @@ const TranscriptBubble = memo(function TranscriptBubble({
   chunks: Chunk[];
   startIndex: number;
   runningAbsIndex: number;
+  streamingAbsIndex: number;
   subagentSession: SubagentCtx | undefined;
   externalByAbsIndex: ReadonlyMap<number, ReadonlyMap<string, TranscriptItem>> | undefined;
 }) {
@@ -314,6 +335,7 @@ const TranscriptBubble = memo(function TranscriptBubble({
     return renderTranscriptChunk(chunk, {
       startIndex,
       live: absIndex === runningAbsIndex,
+      streaming: absIndex === streamingAbsIndex,
       externalResults: chunk.kind === "group" ? externalByAbsIndex?.get(absIndex) : undefined,
       subagentSession,
     });
@@ -328,6 +350,7 @@ const TranscriptBubble = memo(function TranscriptBubble({
   prev.role === next.role &&
   prev.model === next.model &&
   prev.runningAbsIndex === next.runningAbsIndex &&
+  prev.streamingAbsIndex === next.streamingAbsIndex &&
   prev.subagentSession === next.subagentSession &&
   sameChunks(prev.chunks, prev.startIndex, next.chunks, next.startIndex) &&
   sameExternalByIndex(prev.externalByAbsIndex, next.externalByAbsIndex),
@@ -621,9 +644,18 @@ export function SessionDetailInner({
   const renderMath = prefs?.math !== "source";
   // Drawn unless asked not to, and only once the prefs are in (`drawsDiagrams`).
   const renderDiagrams = drawsDiagrams(prefs);
-  // Recomputed only when the window itself changes; item identity is what the
-  // renderer consults, so it must come from this exact array.
-  const pairing = useMemo(() => pairToolResults(data?.items ?? []), [data?.items]);
+  // Preserve pairing object identity across pure text streaming deltas that
+  // add/modify no tool calls or tool results, preventing `PairingContext` from
+  // waking every mounted `<ItemBlock>` on every streamed token.
+  const pairingRef = useRef<ReturnType<typeof pairToolResults> | null>(null);
+  const pairing = useMemo(() => {
+    const next = pairToolResults(data?.items ?? []);
+    if (pairingRef.current && samePairing(pairingRef.current, next)) {
+      return pairingRef.current;
+    }
+    pairingRef.current = next;
+    return next;
+  }, [data?.items]);
   // One scan for the floating panel and the composer strip both, so the two
   // cannot end up with different opinions about which children are still out.
   const scanned = useMemo(() => liveSubtasks(data?.items ?? []), [data?.items]);
@@ -731,10 +763,19 @@ export function SessionDetailInner({
     // in-session search needs to find the row a match is drawn in. A wrapper
     // rather than a prop, because a row is a dozen different components.
     const runningAbsIndex = running ? startIndex + running.index : -1;
+    // Enable block-memoized streaming Markdown on the actively streaming tail
+    // assistant text item so long replies do not re-parse from character 0 on
+    // every delta.
+    const lastChunk = live && chunks.length > 0 ? chunks[chunks.length - 1] : undefined;
+    const streamingAbsIndex =
+      lastChunk?.kind === "item" && lastChunk.item.role === "assistant" && lastChunk.item.kind === "text"
+        ? startIndex + lastChunk.index
+        : -1;
     const renderChunk = (chunk: Chunk) =>
       renderTranscriptChunk(chunk, {
         startIndex,
         live: chunk === running,
+        streaming: startIndex + chunk.index === streamingAbsIndex,
         externalResults: chunk.kind === "group" ? externalResultsForGroup(chunk.items, pairing) : undefined,
         subagentSession,
       });
@@ -745,9 +786,11 @@ export function SessionDetailInner({
       if (run.role === "system") return run.chunks.map(renderChunk);
       let externalByAbsIndex: Map<number, ReadonlyMap<string, TranscriptItem>> | undefined;
       let runRunningAbsIndex = -1;
+      let runStreamingAbsIndex = -1;
       for (const chunk of run.chunks) {
-        if (chunk.kind !== "group") continue;
         const absIndex = startIndex + chunk.index;
+        if (absIndex === streamingAbsIndex) runStreamingAbsIndex = absIndex;
+        if (chunk.kind !== "group") continue;
         if (absIndex === runningAbsIndex) runRunningAbsIndex = absIndex;
         const ext = externalResultsForGroup(chunk.items, pairing);
         if (ext) (externalByAbsIndex ??= new Map()).set(absIndex, ext);
@@ -760,12 +803,23 @@ export function SessionDetailInner({
           chunks={run.chunks}
           startIndex={startIndex}
           runningAbsIndex={runRunningAbsIndex}
+          streamingAbsIndex={runStreamingAbsIndex}
           subagentSession={subagentSession}
           externalByAbsIndex={externalByAbsIndex}
         />
       );
     });
   }, transcriptRowDeps(chunks, transcriptStyle, data, subagentSession, live));
+
+  // Cache `lastContentBottom` across 60–120 Hz unpinned scroll frames until
+  // either the transcript items or the scroller's `scrollHeight` changes.
+  const latestItemsRef = useRef<TranscriptItem[] | undefined>(data?.items);
+  latestItemsRef.current = data?.items;
+  const contentBottomCacheRef = useRef<{
+    items: TranscriptItem[] | undefined;
+    scrollHeight: number;
+    value: number | null;
+  } | null>(null);
 
   /** Publish the pin and what arrived while it was off, without idle renders. */
   const publishPin = useCallback((pinned: boolean, box: ScrollBox) => {
@@ -779,10 +833,21 @@ export function SessionDetailInner({
       setAtBottom(effectivePinned);
     }
     const el = scrollRef.current;
+    let contentBottom: number | null = null;
+    if (!effectivePinned && !moreAfter && el) {
+      const items = latestItemsRef.current;
+      const cached = contentBottomCacheRef.current;
+      if (cached && cached.items === items && cached.scrollHeight === box.scrollHeight) {
+        contentBottom = cached.value;
+      } else {
+        contentBottom = lastContentBottom(el, el.scrollTop);
+        contentBottomCacheRef.current = { items, scrollHeight: box.scrollHeight, value: contentBottom };
+      }
+    }
     const next = showJumpToBottom(
       effectivePinned,
       box,
-      !effectivePinned && !moreAfter && el ? lastContentBottom(el, el.scrollTop) : null,
+      contentBottom,
       moreAfter,
     );
     if (next !== jumpShownRef.current) {

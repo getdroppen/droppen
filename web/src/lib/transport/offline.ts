@@ -435,6 +435,8 @@ export class OfflineMuxSocket implements SocketLike {
   private highestSub = 0;
   /** `source/id` → the row's JSON as last sent, for `sessions:delta`. */
   private readonly seen = new Map<string, string>();
+  /** `source/id` → last sent row object reference, avoiding `JSON.stringify` when unchanged. */
+  private readonly seenRow = new Map<string, SessionSummary>();
   private settingsJson: string | null = null;
   private off: (() => void) | null = null;
 
@@ -460,7 +462,11 @@ export class OfflineMuxSocket implements SocketLike {
     if (this.readyState !== OPEN) return;
     this.sendSettings();
     const rows = rowsOf(this.source, this.opts);
-    for (const row of rows) this.seen.set(`${row.source}/${row.id}`, JSON.stringify(row));
+    for (const row of rows) {
+      const key = `${row.source}/${row.id}`;
+      this.seen.set(key, JSON.stringify(row));
+      this.seenRow.set(key, row);
+    }
     this.emit({ type: "sessions:snapshot", sessions: rows });
     this.off = this.source.onChange((change) => this.changed(change));
   }
@@ -642,14 +648,21 @@ export class OfflineMuxSocket implements SocketLike {
       for (const row of rows) {
         const key = `${row.source}/${row.id}`;
         now.add(key);
+        if (this.seenRow.get(key) === row) continue;
         const text = JSON.stringify(row);
         if (this.seen.get(key) !== text) {
           this.seen.set(key, text);
+          this.seenRow.set(key, row);
           upserts.push(row);
+        } else {
+          this.seenRow.set(key, row);
         }
       }
       const removed = [...this.seen.keys()].filter((key) => !now.has(key));
-      for (const key of removed) this.seen.delete(key);
+      for (const key of removed) {
+        this.seen.delete(key);
+        this.seenRow.delete(key);
+      }
       if (upserts.length || removed.length) this.emit({ type: "sessions:delta", upserts, removed });
       for (const channel of this.channels.values()) {
         if (!channel.open) continue;

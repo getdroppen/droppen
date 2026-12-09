@@ -137,13 +137,18 @@ export function devicePersistFor(machine: MachineKey): FeedPersist {
         store.put(record, machineCacheKey(machine, feedCopyKey(key)));
         const read = store.get(index);
         read.onsuccess = () => {
-          const { kept } = nextFeedIndex(read.result, key);
+          const prev = Array.isArray(read.result) ? read.result : [];
+          const { kept, evicted } = nextFeedIndex(read.result, key);
           knownIndexes.set(index, new Set(kept));
           store.put(kept, index);
-          const keys = store.getAllKeys();
-          keys.onsuccess = () => {
-            for (const orphan of orphanFeedKeys(keys.result, kept, machine)) store.delete(orphan);
-          };
+          // Only scan all IDB keys to sweep orphans when membership actually
+          // evicted a key or a brand-new key entered the kept set.
+          if (evicted.length > 0 || !prev.includes(key)) {
+            const keys = store.getAllKeys();
+            keys.onsuccess = () => {
+              for (const orphan of orphanFeedKeys(keys.result, kept, machine)) store.delete(orphan);
+            };
+          }
         };
       });
     },

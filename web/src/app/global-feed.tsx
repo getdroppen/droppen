@@ -78,6 +78,8 @@ export interface GlobalFeedState {
   settings: ServerInfo | null;
   /** All sessions, newest first; null until the first snapshot arrives. */
   sessions: SessionSummary[] | null;
+  /** O(1) lookup index for {@link feedRow}, keyed by `${source}/${id}`. */
+  sessionsByKey?: ReadonlyMap<string, SessionSummary> | null;
 }
 
 /**
@@ -149,12 +151,21 @@ type FeedContent = Omit<GlobalFeedState, "machine">;
 
 const EMPTY: FeedContent = { connected: false, settings: null, sessions: null };
 
+function indexRows(rows: SessionSummary[] | null): ReadonlyMap<string, SessionSummary> | null {
+  if (rows === null) return null;
+  const map = new Map<string, SessionSummary>();
+  for (const row of rows) map.set(`${row.source}/${row.id}`, row);
+  return map;
+}
+
 /** `machine`'s feed, starting from `initial` (empty by default). */
 export function createGlobalFeedStore(machine: MachineKey, initial: FeedContent = EMPTY): GlobalFeedStore {
-  let snapshot: GlobalFeedState = { ...initial, machine };
+  const initialIndex = indexRows(initial.sessions);
+  let snapshot: GlobalFeedState = { ...initial, machine, sessionsByKey: initialIndex };
   // The rows as the server sent them; `snapshot.sessions` is these as read
   // locally (`readLocally`), which is what every consumer sees.
   let raw = initial.sessions;
+  let rawByKey = initialIndex;
   const reading = new Map<string, number>();
   const listeners = new Set<() => void>();
   const screenListeners = new Set<(event: ScreensFeedEvent) => void>();
@@ -162,16 +173,28 @@ export function createGlobalFeedStore(machine: MachineKey, initial: FeedContent 
   // neither (a reconnect) hands back the very same array and wakes nobody.
   let readingVersion = 0;
   let releaseFlushPending = false;
-  let made: { from: SessionSummary[] | null; version: number; rows: SessionSummary[] | null } = {
+  let made: {
+    from: SessionSummary[] | null;
+    version: number;
+    rows: SessionSummary[] | null;
+    byKey: ReadonlyMap<string, SessionSummary> | null;
+  } = {
     from: raw,
     version: 0,
     rows: raw,
+    byKey: initialIndex,
   };
   const visible = () => {
     if (made.from !== raw || made.version !== readingVersion) {
-      made = { from: raw, version: readingVersion, rows: raw === null ? null : readLocally(raw, new Set(reading.keys()), machine) };
+      const rows = raw === null ? null : readLocally(raw, new Set(reading.keys()), machine);
+      made = {
+        from: raw,
+        version: readingVersion,
+        rows,
+        byKey: rows === raw ? rawByKey : indexRows(rows),
+      };
     }
-    return made.rows;
+    return made;
   };
   const commit = (next: GlobalFeedState) => {
     releaseFlushPending = false;
@@ -196,15 +219,22 @@ export function createGlobalFeedStore(machine: MachineKey, initial: FeedContent 
     },
     getSnapshot: () => snapshot,
     publish(patch) {
-      if ("sessions" in patch) raw = patch.sessions ?? null;
-      commit({ ...snapshot, ...patch, machine, sessions: visible() });
+      if ("sessions" in patch) {
+        raw = patch.sessions ?? null;
+        rawByKey = indexRows(raw);
+      }
+      const view = visible();
+      commit({ ...snapshot, ...patch, machine, sessions: view.rows, sessionsByKey: view.byKey });
     },
     markReading(session, options) {
       if (session.machine !== machine) return () => undefined;
       const key = sessionKey(session);
       reading.set(key, (reading.get(key) ?? 0) + 1);
       readingVersion += 1;
-      commit({ ...snapshot, sessions: visible() });
+      {
+        const view = visible();
+        commit({ ...snapshot, sessions: view.rows, sessionsByKey: view.byKey });
+      }
       let done = false;
       return () => {
         if (done) return;
@@ -218,17 +248,19 @@ export function createGlobalFeedStore(machine: MachineKey, initial: FeedContent 
             releaseFlushPending = true;
             queueMicrotask(() => {
               if (!releaseFlushPending) return;
-              commit({ ...snapshot, sessions: visible() });
+              const view = visible();
+              commit({ ...snapshot, sessions: view.rows, sessionsByKey: view.byKey });
             });
           }
           return;
         }
-        commit({ ...snapshot, sessions: visible() });
+        const view = visible();
+        commit({ ...snapshot, sessions: view.rows, sessionsByKey: view.byKey });
       };
     },
     rawSessionRow(session) {
       if (session.machine !== machine) return undefined;
-      return raw?.find((s) => s.source === session.source && s.id === session.id);
+      return rawByKey?.get(`${session.source}/${session.id}`);
     },
     onScreens(listener) {
       screenListeners.add(listener);
@@ -300,6 +332,7 @@ export function useFeedSessions(): SessionSummary[] | null {
 /** One session's row, or undefined while the feed has not carried it (or it is another machine's). */
 export function feedRow(state: GlobalFeedState, session: SessionRef): SessionSummary | undefined {
   if (session.machine !== state.machine) return undefined;
+  if (state.sessionsByKey) return state.sessionsByKey.get(`${session.source}/${session.id}`);
   return state.sessions?.find((s) => s.source === session.source && s.id === session.id);
 }
 

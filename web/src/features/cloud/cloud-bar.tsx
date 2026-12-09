@@ -37,7 +37,7 @@ import { useCloudMode } from "@/features/machines/copy-mode";
 import { DeviceDot } from "@/features/machines/device-picker";
 import { AccountAlerts } from "./account-alerts";
 import { ConnectionLogButton, openConnectionLog, useBarLog } from "./connection-log";
-import { AccountButton, DevicesButton, openAccount, openMyDevices, removePasskeyThere } from "./my-devices";
+import { AccountButton, DevicesButton, openAccount, openMyDevices, removePasskeyThere } from "./devices-nav";
 import { cityName, noticeText } from "./relays";
 import { BarMachineName } from "./machine-name";
 import { storageFullText, useMe } from "./plan";
