@@ -5,21 +5,10 @@
 import * as React from "react";
 import assert from "node:assert/strict";
 import test from "node:test";
-import { installLiveDom, until } from "./live-dom.js";
+import { until } from "./live-dom.js";
+import { bootLiveTest } from "./live-harness.js";
 
-const container = installLiveDom({ act: true });
-
-const i18next = (await import("i18next")).default;
-const { initReactI18next } = await import("react-i18next");
-await i18next.use(initReactI18next).init({
-  lng: "en",
-  resources: {},
-  keySeparator: false,
-  nsSeparator: false,
-  interpolation: { escapeValue: false },
-});
-
-const { createRoot } = await import("react-dom/client");
+const { container, createRoot } = await bootLiveTest({ act: true });
 const { activateCloudPluginSafe } = await import("../src/plugins/registry.js");
 const { LazyCloudPluginFrame } = await import("../src/plugins/lazy-cloud-frame.js");
 type PluginStatus = import("../src/plugins/types.js").PluginStatus;

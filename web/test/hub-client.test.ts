@@ -15,6 +15,7 @@
 // sequenced frames and a measured hub path, and a direct path is asked of it
 // only when the device allows one.
 import assert from "node:assert/strict";
+import { until } from "./stream-fixtures.js";
 import test from "node:test";
 import {
   bridgeMessage,
@@ -73,15 +74,6 @@ const R2: RelayEntry = { id: "r-2", city: "singapore", region: "sin", origin: RE
 /** The hub's close for an `OPEN` while it carries no channels (`RH_HUB_CHANNEL_RELAY=off`). */
 const HUB_NO_CHANNELS = 4426;
 const flush = (ms = 0) => new Promise((resolve) => setTimeout(resolve, ms));
-
-/** Wait for `cond`; `ms` only keeps a broken test from hanging (it is no claim about how fast). */
-async function until(cond: () => boolean, ms = 10_000): Promise<void> {
-  const deadline = Date.now() + ms;
-  while (!cond()) {
-    if (Date.now() > deadline) throw new Error("timed out waiting");
-    await flush(2);
-  }
-}
 
 /** `promise`, or a failure naming `what` once `ms` have gone by (a guard against hanging, not a claim about how fast). */
 async function within<T>(promise: Promise<T>, what: string, ms = 10_000): Promise<T> {

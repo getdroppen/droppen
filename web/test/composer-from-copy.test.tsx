@@ -25,29 +25,12 @@
 import * as React from "react";
 import assert from "node:assert/strict";
 import test from "node:test";
-import { domTree, installLiveDom, propsOf, until } from "./live-dom.js";
+import { propsOf, until } from "./live-dom.js";
+import { bootLiveTest } from "./live-harness.js";
 
-const container = installLiveDom({ act: true });
-// Relative requests (`/api/…`) resolve as on a page.
-(globalThis as Record<symbol, unknown>)[Symbol.for("undici.globalOrigin.1")] = new URL("http://device.test");
-const { first } = domTree(container);
-
-const i18next = (await import("i18next")).default;
-const { initReactI18next } = await import("react-i18next");
-await i18next.use(initReactI18next).init({
-  lng: "en",
-  resources: {},
-  keySeparator: false,
-  nsSeparator: false,
-  interpolation: { escapeValue: false },
+const { container, first, createRoot, QueryClient, QueryClientProvider, router, MachineProvider, LOCAL, registry } = await bootLiveTest({
+  act: true,
 });
-
-const { createRoot } = await import("react-dom/client");
-const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
-const router = await import("@tanstack/react-router");
-const { MachineProvider } = await import("../src/lib/machines/context.js");
-const { LOCAL } = await import("../src/lib/machines/key.js");
-const registry = await import("../src/lib/machines/registry.js");
 const { machineStorageKey } = await import("../src/lib/machines/storage.js");
 const { constantStore } = await import("../src/lib/machines/store.js");
 const { Composer } = await import("../src/features/sessions/composer.js");

@@ -12,6 +12,7 @@
 import * as React from "react";
 import assert from "node:assert/strict";
 import test from "node:test";
+import { JsonFakeSocket as FakeSocket } from "./fake-socket.js";
 import { installLiveDom } from "./live-dom.js";
 
 const container = installLiveDom({ act: true });
@@ -138,30 +139,6 @@ function makeSession(over: Partial<SessionSummary> & Pick<SessionSummary, "id">)
     children: [],
     ...over,
   } as SessionSummary;
-}
-
-class FakeSocket {
-  readyState = 0;
-  binaryType = "blob";
-  sent: Record<string, unknown>[] = [];
-  onopen: ((e: unknown) => void) | null = null;
-  onmessage: ((e: { data: unknown }) => void) | null = null;
-  onclose: ((e: unknown) => void) | null = null;
-  constructor(readonly url: string) {}
-  send(data: string) {
-    this.sent.push(JSON.parse(data) as Record<string, unknown>);
-  }
-  close() {
-    this.readyState = 3;
-    this.onclose?.({});
-  }
-  open() {
-    this.readyState = 1;
-    this.onopen?.({});
-  }
-  frame(v: unknown) {
-    this.onmessage?.({ data: JSON.stringify(v) });
-  }
 }
 
 const sockets: FakeSocket[] = [];

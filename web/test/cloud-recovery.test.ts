@@ -13,6 +13,7 @@
 // one only the hub calls removed keeps them; the follower subscribes, merges,
 // attests, takes mail, and reports a removal.
 import assert from "node:assert/strict";
+import { until } from "./stream-fixtures.js";
 import test from "node:test";
 import { encodeEntry, entryHash, fromHex, genesisDraft, hex, indexStream, MemoryKeyStore, MnemonicError, sealTo, signDraft, utf8 } from "../src/lib/e2e/index.js";
 import { AccountError, type CloudAccount } from "../src/lib/hub/account.js";
@@ -346,14 +347,6 @@ class FakeLink implements FollowLink {
 }
 
 /** Wait until `done` holds (the follower works asynchronously), or fail after `ms`. */
-async function until(done: () => boolean | Promise<boolean>, ms = 5000): Promise<void> {
-  const end = Date.now() + ms;
-  while (!(await done())) {
-    if (Date.now() > end) throw new Error("timed out waiting");
-    await new Promise((resolve) => setTimeout(resolve, 5));
-  }
-}
-
 function startFollower(t: { after: (fn: () => void) => void }, link: FakeLink, account: CloudAccount, removed: string[]): ChainFollower {
   const follower = new ChainFollower({ link: link as unknown as FollowLink, account, onRemoved: () => removed.push(account.deviceId) });
   t.after(() => follower.stop());

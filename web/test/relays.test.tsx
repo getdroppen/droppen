@@ -14,6 +14,7 @@
 // and the picker greys a third relay on a full free account.
 import * as React from "react";
 import assert from "node:assert/strict";
+import { until } from "./stream-fixtures.js";
 import test from "node:test";
 import { renderToStaticMarkup } from "react-dom/server";
 import { I18nextProvider } from "react-i18next";
@@ -27,14 +28,6 @@ const NOW = 1_760_000_000_000;
 const DAY = 24 * 60 * 60 * 1000;
 
 /** Wait for `cond`; `ms` only keeps a broken test from hanging (it is no claim about how fast). */
-async function until(cond: () => boolean, what: string, ms = 10_000): Promise<void> {
-  const deadline = Date.now() + ms;
-  while (!cond()) {
-    if (Date.now() > deadline) throw new Error(`timed out: ${what}`);
-    await new Promise((resolve) => setTimeout(resolve, 2));
-  }
-}
-
 function dir(over: Partial<RelayDirectory> = {}): RelayDirectory {
   return {
     relays: [

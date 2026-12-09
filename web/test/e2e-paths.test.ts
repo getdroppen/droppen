@@ -18,6 +18,7 @@
 // flight when the direct path dies (closed, or dark either way) is answered over
 // the hub within a bound, and one behind a slow backlog is answered there.
 import assert from "node:assert/strict";
+import { until } from "./stream-fixtures.js";
 import test, { type TestContext } from "node:test";
 import {
   ACK_DELAY_MS,
@@ -823,14 +824,6 @@ function fakeDc(device: ChannelDriver, agent: ChannelDriver, opts: { spacingMs?:
 }
 
 /** Wait for `cond`; `timeoutMs` only keeps a broken test from hanging (it is no claim about how fast). */
-async function until(cond: () => boolean, what: string, timeoutMs = 10_000): Promise<void> {
-  const deadline = Date.now() + timeoutMs;
-  while (!cond()) {
-    if (Date.now() > deadline) throw new Error(`timed out: ${what}`);
-    await sleep(5);
-  }
-}
-
 async function waitFor(driver: ChannelDriver, what: (s: PathStats) => boolean, timeoutMs = 10_000): Promise<PathStats> {
   const until = Date.now() + timeoutMs;
   for (;;) {

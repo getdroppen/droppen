@@ -9,29 +9,13 @@
 import * as React from "react";
 import assert from "node:assert/strict";
 import test from "node:test";
-import { installLiveDom } from "./live-dom.js";
+import { bootLiveTest } from "./live-harness.js";
 import { MemoryStorage } from "./storage.js";
 
-const container = installLiveDom({ act: true });
-(globalThis as Record<symbol, unknown>)[Symbol.for("undici.globalOrigin.1")] = new URL("http://device.test");
-
-const i18next = (await import("i18next")).default;
-const { initReactI18next } = await import("react-i18next");
-await i18next.use(initReactI18next).init({
-  lng: "en",
-  resources: {},
-  keySeparator: false,
-  nsSeparator: false,
-  interpolation: { escapeValue: false },
+const { container, createRoot, QueryClient, QueryClientProvider, router, MachineProvider, LOCAL, registry } = await bootLiveTest({
+  act: true,
 });
-
 const { act, Profiler } = await import("react");
-const { createRoot } = await import("react-dom/client");
-const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
-const router = await import("@tanstack/react-router");
-const { MachineProvider } = await import("../src/lib/machines/context.js");
-const { LOCAL } = await import("../src/lib/machines/key.js");
-const registry = await import("../src/lib/machines/registry.js");
 const { constantStore } = await import("../src/lib/machines/store.js");
 const {
   flushSessionDraft,

@@ -17,6 +17,10 @@ export interface LiveHarnessOptions {
   origin?: string;
   /** Install an in-memory `localStorage` shim. */
   localStorage?: boolean;
+  /** Mark `document.visibilityState = "visible"` and `document.hasFocus = () => true`. */
+  visible?: boolean;
+  /** Install a no-op `ResizeObserver` stub if not already defined. */
+  resizeObserver?: boolean;
   /** Query `document.body` instead of just `container` (needed when testing portaled dialogs). */
   queryBody?: boolean;
   /** i18next translation resources (default `{}` so keys render verbatim in English). */
@@ -67,6 +71,17 @@ export async function bootLiveTest(options: LiveHarnessOptions = {}) {
   if (options.localStorage) {
     Object.defineProperty(globalThis, "localStorage", { value: new MemoryStorage(), configurable: true });
   }
+  if (options.visible) {
+    Object.defineProperty(document, "visibilityState", { configurable: true, value: "visible" });
+    document.hasFocus = () => true;
+  }
+  if (options.resizeObserver) {
+    (globalThis as Record<string, unknown>).ResizeObserver ??= class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    };
+  }
   (globalThis as Record<symbol, unknown>)[Symbol.for("undici.globalOrigin.1")] = new URL(
     options.origin ?? "http://device.test",
   );
@@ -111,18 +126,25 @@ export async function bootLiveTest(options: LiveHarnessOptions = {}) {
     });
   }
 
+  function makeTestQueryClient(
+    queryOptions: Record<string, unknown> = {},
+    mutationOptions: Record<string, unknown> = {},
+  ) {
+    return new QueryClient({
+      defaultOptions: {
+        queries: { retry: false, ...queryOptions },
+        mutations: mutationOptions,
+      },
+    });
+  }
+
   async function mountTree(node: React.ReactNode, mountOpts: MountTreeOptions = {}) {
     const errors: unknown[] = [];
     const root = createRoot(container as never, {
       onUncaughtError: (error) => void errors.push(error),
       onCaughtError: (error) => void errors.push(error),
     });
-    const queryClient = new QueryClient({
-      defaultOptions: {
-        queries: { retry: false, ...(mountOpts.queryOptions ?? {}) },
-        mutations: mountOpts.mutationOptions ?? {},
-      },
-    });
+    const queryClient = makeTestQueryClient(mountOpts.queryOptions, mountOpts.mutationOptions);
     mountOpts.seed?.(queryClient);
 
     const withRouter = mountOpts.withRouter ?? true;
@@ -180,6 +202,7 @@ export async function bootLiveTest(options: LiveHarnessOptions = {}) {
     MachineProvider,
     noopSocket,
     openLocalMachine,
+    makeTestQueryClient,
     mountTree,
   };
 }

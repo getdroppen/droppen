@@ -9,19 +9,12 @@
 // on the old one, and starts the backoff over; and only one check is ever
 // waiting at a time.
 import assert from "node:assert/strict";
+import { until } from "./stream-fixtures.js";
 import test from "node:test";
 import { ReceiptChecker } from "../src/features/sessions/receipt-check.js";
 import type { ReceiptLookup } from "../src/features/sessions/send-receipts.js";
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
-
-async function until(what: () => boolean, label: string, timeoutMs = 5_000): Promise<void> {
-  const deadline = Date.now() + timeoutMs;
-  while (!what()) {
-    if (Date.now() > deadline) throw new Error(`timed out waiting for ${label}`);
-    await sleep(2);
-  }
-}
 
 const never = () => new Promise<ReceiptLookup | null>(() => undefined);
 const adopted = (id: string): ReceiptLookup => ({ receipts: [{ clientMessageId: id, status: "queued" }], unknown: [] }) as unknown as ReceiptLookup;

@@ -15,16 +15,9 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import type { AdoptedMessage, OutgoingMessage } from "../src/features/sessions/send-receipts.js";
 import type { Transport } from "../src/lib/transport/index.js";
+import { until } from "./stream-fixtures.js";
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
-
-async function until(what: () => boolean, label: string, timeoutMs = 5_000): Promise<void> {
-  const deadline = Date.now() + timeoutMs;
-  while (!what()) {
-    if (Date.now() > deadline) throw new Error(`timed out waiting for ${label}`);
-    await sleep(2);
-  }
-}
 
 /**
  * Stand `value` in for the global `name`. Left in place: this file runs in a

@@ -9,54 +9,18 @@
 // socket that only looks open.
 import assert from "node:assert/strict";
 import test, { type TestContext } from "node:test";
-import { deflateRawSync, inflateRawSync } from "node:zlib";
-import { compressionAllowed, FeedHub, HEARTBEAT_MS, hubBackoff, SILENCE_MS, type FeedHubDeps, type HubSocket } from "../src/app/feed-hub.js";
+import { inflateRawSync } from "node:zlib";
+import { compressionAllowed, FeedHub, HEARTBEAT_MS, hubBackoff, SILENCE_MS, type FeedHubDeps } from "../src/app/feed-hub.js";
 import { homeMachine, openMachine, transportFor } from "../src/lib/machines/registry.js";
 import { createSessionFeedPool } from "../src/features/sessions/session-feed-pool.js";
-
-class FakeSocket implements HubSocket {
-  readyState = 0;
-  binaryType = "blob";
-  sent: Record<string, unknown>[] = [];
-  onopen: ((event: unknown) => void) | null = null;
-  onmessage: ((event: { data: unknown }) => void) | null = null;
-  onclose: ((event: unknown) => void) | null = null;
-  constructor(readonly url: string) {}
-  send(data: string) {
-    this.sent.push(JSON.parse(data));
-  }
-  close() {
-    if (this.readyState === 3) return;
-    this.readyState = 3;
-    this.onclose?.({});
-  }
-  open() {
-    this.readyState = 1;
-    this.onopen?.({});
-  }
-  frame(value: unknown) {
-    this.onmessage?.({ data: JSON.stringify(value) });
-  }
-  binary(value: unknown) {
-    const bytes = deflateRawSync(Buffer.from(JSON.stringify(value)));
-    this.onmessage?.({ data: bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) });
-  }
-}
+import { JsonFakeSocket as FakeSocket } from "./fake-socket.js";
+import { until } from "./stream-fixtures.js";
 
 const flush = () => new Promise<void>((resolve) => setImmediate(resolve));
 
 async function advance(t: TestContext, ms: number) {
   t.mock.timers.tick(ms);
   await flush();
-}
-
-/** Wait for `cond`; `ms` only keeps a broken test from hanging (it is no claim about how fast). */
-async function until(cond: () => boolean, what: string, ms = 10_000): Promise<void> {
-  const deadline = Date.now() + ms;
-  while (!cond()) {
-    if (Date.now() > deadline) throw new Error(`timed out: ${what}`);
-    await new Promise((resolve) => setTimeout(resolve, 2));
-  }
 }
 
 function harness(overrides: Partial<FeedHubDeps> = {}) {

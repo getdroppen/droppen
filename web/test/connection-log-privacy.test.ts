@@ -17,6 +17,7 @@
 // they turn up and in any case (`hide`); and a device's mask is salted per
 // browser and blind to case.
 import assert from "node:assert/strict";
+import { until } from "./stream-fixtures.js";
 import test from "node:test";
 import { CODE_FIELDS, CONN_EVENTS, type ConnEventName, ConnectionLog, connLog, FREE_TEXT, maskId, routeTemplate, setMaskSalt } from "../src/lib/connection-log.js";
 import { logText } from "../src/features/cloud/connection-log-format.js";
@@ -93,14 +94,6 @@ function assertClean(log: ConnectionLog, since: number, where: string): string {
 }
 
 const lastSeq = (log: ConnectionLog) => log.events().at(-1)?.seq ?? 0;
-
-async function until(what: () => boolean, label: string, ms = 5_000): Promise<void> {
-  const deadline = Date.now() + ms;
-  while (!what()) {
-    if (Date.now() > deadline) throw new Error(`timed out waiting for ${label}`);
-    await new Promise((resolve) => setTimeout(resolve, 2));
-  }
-}
 
 test("free text in any event is withheld unless it is Droppen's own words; every other field is scrubbed of all of it", () => {
   const log = new ConnectionLog();

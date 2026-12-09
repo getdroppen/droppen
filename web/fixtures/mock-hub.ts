@@ -12,7 +12,8 @@ import { decodeEntry, decodeFrame, encodeFrame, fromHex, hex } from "@/lib/e2e";
 import { HUB_NO_CHANNELS } from "@/lib/hub/link";
 import type { SocketLike } from "@/lib/hub/socket-link";
 import { createTypedRouter, type TypedRouter } from "./typed-router";
-import type { MockDiagnostic } from "./mock-transport";
+import { createDiagnosticLog } from "./diagnostics";
+import type { MockDiagnostic, MockDiagnosticKind } from "./mock-transport";
 
 export const PREVIEW_HUB_ORIGIN = "wss://hub.example.test";
 export const PREVIEW_HUB_HTTP_ORIGIN = "https://hub.example.test";
@@ -485,30 +486,9 @@ class MockHubLinkSocket implements SocketLike {
 }
 
 export function createMockHub(state: MockHubState): MockHubHandle {
-  const diagnosticItems: MockDiagnostic[] = [];
-  const diagnosticListeners = new Set<(items: readonly MockDiagnostic[]) => void>();
-  let nextDiagnosticId = 20_000;
-  const MAX_DIAGNOSTICS = 12;
-
-  const emitDiagnostics = () => {
-    const snapshot = [...diagnosticItems];
-    for (const fn of [...diagnosticListeners]) fn(snapshot);
-  };
-
-  const recordDiagnostic = (kind: MockDiagnostic["kind"], detail: string, message: string) => {
-    console.error(`[droppen-preview][diagnostic:${kind}] ${message}`);
-    diagnosticItems.push({
-      id: nextDiagnosticId++,
-      kind,
-      detail,
-      message,
-      at: new Date().toISOString(),
-    });
-    if (diagnosticItems.length > MAX_DIAGNOSTICS) {
-      diagnosticItems.splice(0, diagnosticItems.length - MAX_DIAGNOSTICS);
-    }
-    emitDiagnostics();
-  };
+  const diag = createDiagnosticLog(20_000);
+  const recordDiagnostic = (kind: MockDiagnosticKind, detail: string, message: string) =>
+    diag.record(kind, detail, message);
 
   const router = createTypedRouter<hubPaths>({
     onNotFound: ({ method, pathname }) => {
@@ -930,20 +910,13 @@ export function createMockHub(state: MockHubState): MockHubHandle {
     pushControl(message) {
       broadcastText(JSON.stringify(message));
     },
-    diagnostics: () => [...diagnosticItems],
-    onDiagnostics(listener) {
-      diagnosticListeners.add(listener);
-      return () => diagnosticListeners.delete(listener);
-    },
-    clearDiagnostics() {
-      if (diagnosticItems.length === 0) return;
-      diagnosticItems.length = 0;
-      emitDiagnostics();
-    },
+    diagnostics: diag.list,
+    onDiagnostics: diag.subscribe,
+    clearDiagnostics: diag.clear,
     dispose() {
       if (disposed) return;
       disposed = true;
-      diagnosticListeners.clear();
+      diag.dispose();
       for (const sock of [...sockets]) sock.close(1000, "disposed");
       sockets.clear();
     },

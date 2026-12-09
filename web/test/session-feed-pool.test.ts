@@ -10,40 +10,10 @@ import test, { type TestContext } from "node:test";
 import {
   createSessionFeedPool,
   type FeedPoolDeps,
-  type FeedSocket,
 } from "../src/features/sessions/session-feed-pool.js";
 import { pageInBudget, planPageIn } from "../src/features/sessions/session-search.js";
+import { FakeSocket } from "./fake-socket.js";
 import { transcriptItem } from "./session-fixtures.js";
-
-class FakeSocket implements FeedSocket {
-  readyState = 0;
-  closed = false;
-  sent: string[] = [];
-  onopen: ((event: unknown) => void) | null = null;
-  onmessage: ((event: { data: unknown }) => void) | null = null;
-  onclose: ((event: unknown) => void) | null = null;
-  constructor(readonly url: string) {}
-  send(data: string) {
-    this.sent.push(data);
-  }
-  close() {
-    if (this.closed) return;
-    this.closed = true;
-    this.readyState = 3;
-    this.onclose?.({});
-  }
-  open() {
-    this.readyState = 1;
-    this.onopen?.({});
-  }
-  frame(value: unknown) {
-    this.onmessage?.({ data: JSON.stringify(value) });
-  }
-  /** The server going away under the socket. */
-  drop() {
-    this.close();
-  }
-}
 
 function harness() {
   const sockets: FakeSocket[] = [];

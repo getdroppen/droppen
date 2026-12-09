@@ -18,36 +18,15 @@
 import * as React from "react";
 import assert from "node:assert/strict";
 import test from "node:test";
-import { domTree, installLiveDom, until } from "./live-dom.js";
+import { JsonFakeSocket as FakeSocket } from "./fake-socket.js";
+import { until } from "./live-dom.js";
+import { bootLiveTest } from "./live-harness.js";
 
-const container = installLiveDom({ act: true });
-// Relative requests (`/api/…`) resolve as on a page.
-(globalThis as Record<symbol, unknown>)[Symbol.for("undici.globalOrigin.1")] = new URL("http://device.test");
-// jsdom lays nothing out, so the view's observers have nothing to report.
-(globalThis as Record<string, unknown>).ResizeObserver ??= class {
-  observe() {}
-  unobserve() {}
-  disconnect() {}
-};
-const { first } = domTree(container);
-
-const i18next = (await import("i18next")).default;
-const { initReactI18next } = await import("react-i18next");
-await i18next.use(initReactI18next).init({
-  lng: "en",
-  resources: {},
-  keySeparator: false,
-  nsSeparator: false,
-  interpolation: { escapeValue: false },
+const { container, first, createRoot, QueryClient, QueryClientProvider, router, MachineProvider, LOCAL, registry } = await bootLiveTest({
+  act: true,
+  resizeObserver: true,
 });
-
-const { createRoot } = await import("react-dom/client");
-const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
-const router = await import("@tanstack/react-router");
 const { GlobalFeedProvider } = await import("../src/app/global-feed.js");
-const { MachineProvider } = await import("../src/lib/machines/context.js");
-const { LOCAL } = await import("../src/lib/machines/key.js");
-const registry = await import("../src/lib/machines/registry.js");
 const { constantStore } = await import("../src/lib/machines/store.js");
 const { SessionDetail } = await import("../src/features/sessions/session-detail.js");
 const { feedHubFor } = await import("../src/app/global-feed.js");
@@ -83,31 +62,6 @@ const stateFrame = {
   cliChoice: { model: "claude-sonnet-5", effort: "low", permission: "plan", at: "2026-11-08T09:00:00Z" },
   injection: null, contextTokens: 84_000, contextWindow: 200_000, claudeRoot: "managed", account: ACCOUNT, rotation: null, receipts: [], questions: [],
 };
-
-/** A socket the test answers by hand. */
-class FakeSocket {
-  readyState = 0;
-  binaryType = "blob";
-  sent: Record<string, unknown>[] = [];
-  onopen: ((event: unknown) => void) | null = null;
-  onmessage: ((event: { data: unknown }) => void) | null = null;
-  onclose: ((event: unknown) => void) | null = null;
-  constructor(readonly url: string) {}
-  send(data: string) {
-    this.sent.push(JSON.parse(data) as Record<string, unknown>);
-  }
-  close() {
-    this.readyState = 3;
-    this.onclose?.({});
-  }
-  open() {
-    this.readyState = 1;
-    this.onopen?.({});
-  }
-  frame(value: unknown) {
-    this.onmessage?.({ data: JSON.stringify(value) });
-  }
-}
 
 /** The machine behind the view: its reads answered, its sockets kept for the test to open. */
 function device(sockets: FakeSocket[]): Transport {

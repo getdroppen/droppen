@@ -8,7 +8,9 @@ import * as React from "react";
 import assert from "node:assert/strict";
 import { register } from "node:module";
 import test, { type TestContext } from "node:test";
-import { installLiveDom, until } from "./live-dom.js";
+import { FakeSocket } from "./fake-socket.js";
+import { until } from "./live-dom.js";
+import { bootLiveTest } from "./live-harness.js";
 
 // Stand-in for `xterm-pane.tsx` (which imports xterm CSS/canvas) that mirrors
 // its `visible` prop onto a real DOM element so component-level wiring tests
@@ -34,33 +36,15 @@ register(
   )}`,
 );
 
-const container = installLiveDom({ act: true });
-(globalThis as Record<symbol, unknown>)[Symbol.for("undici.globalOrigin.1")] = new URL("http://device.test");
-(globalThis as Record<string, unknown>).ResizeObserver ??= class {
-  observe() {}
-  unobserve() {}
-  disconnect() {}
-};
-
-const i18next = (await import("i18next")).default;
-const { initReactI18next } = await import("react-i18next");
-await i18next.use(initReactI18next).init({
-  lng: "en",
-  resources: {},
-  keySeparator: false,
-  nsSeparator: false,
-  interpolation: { escapeValue: false },
+const { container, createRoot, QueryClient, QueryClientProvider, router, MachineProvider, LOCAL, registry } = await bootLiveTest({
+  act: true,
+  resizeObserver: true,
 });
-
-const { createRoot } = await import("react-dom/client");
-const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
-const router = await import("@tanstack/react-router");
 const {
   createSessionFeedPool,
   HYDRATE_WAIT_MS,
 } = await import("../src/features/sessions/session-feed-pool.js");
 type FeedPoolDeps = import("../src/features/sessions/session-feed-pool.js").FeedPoolDeps;
-type FeedSocket = import("../src/features/sessions/session-feed-pool.js").FeedSocket;
 type FeedState = import("../src/features/sessions/session-feed-pool.js").FeedState;
 const { createGlobalFeedStore, GlobalFeedContext, GlobalFeedProvider, feedHubFor, machineFeedFor } = await import("../src/app/global-feed.js");
 const { PaneVisibilityProvider, usePaneTreeVisible, usePaneVisible } = await import("../src/lib/pane-visibility.js");
@@ -78,41 +62,12 @@ const { useFirstUnread } = await import("../src/features/sessions/first-unread-v
 const { SessionDetailInner } = await import("../src/features/sessions/session-detail.js");
 const { useCloudMode } = await import("../src/features/machines/copy-mode.js");
 const { useCopyView } = await import("../src/features/cloud/context.js");
-const { MachineProvider } = await import("../src/lib/machines/context.js");
-const { LOCAL } = await import("../src/lib/machines/key.js");
-const registry = await import("../src/lib/machines/registry.js");
 const { constantStore } = await import("../src/lib/machines/store.js");
 const { sessionDraftKey, writeSessionDraft, readSessionDraftSnapshot } = await import("../src/features/sessions/session-draft.js");
 const { useTicker } = await import("../src/lib/ticker.js");
 type Transport = import("../src/lib/transport/types.js").Transport;
 type MachineInfo = import("../src/lib/machines/runtime.js").MachineInfo;
 type SessionSummary = import("../src/api/schema.js").components["schemas"]["SessionSummary"];
-
-class FakeSocket implements FeedSocket {
-  readyState = 0;
-  closed = false;
-  sent: string[] = [];
-  onopen: ((event: unknown) => void) | null = null;
-  onmessage: ((event: { data: unknown }) => void) | null = null;
-  onclose: ((event: unknown) => void) | null = null;
-  constructor(readonly url: string) {}
-  send(data: string) {
-    this.sent.push(data);
-  }
-  close() {
-    if (this.closed) return;
-    this.closed = true;
-    this.readyState = 3;
-    this.onclose?.({});
-  }
-  open() {
-    this.readyState = 1;
-    this.onopen?.({});
-  }
-  frame(value: unknown) {
-    this.onmessage?.({ data: JSON.stringify(value) });
-  }
-}
 
 const flush = () => new Promise<void>((resolve) => setImmediate(resolve));
 

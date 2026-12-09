@@ -12,24 +12,12 @@ import { invalidateMachine, machineQueries, mq } from "../src/lib/machines/query
 import { apiFor, closeMachine, homeMachine, homeMachineStore, isOpen, openMachine, openMachines, perMachine, runtimeFor, setHome, setShell, shellKind, transportFor } from "../src/lib/machines/registry.js";
 import { constantStore } from "../src/lib/machines/store.js";
 import { openHubMachine } from "../src/lib/machines/shells/hub.js";
-import { directTransport, type SocketLike, type Transport } from "../src/lib/transport/index.js";
+import { directTransport, type Transport } from "../src/lib/transport/index.js";
+import { FakeSocket } from "./fake-socket.js";
 
 const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
 // An absolute base: a Request outside a page has no origin to resolve "/" against.
 const BASE = "http://machine.test";
-
-class FakeSocket implements SocketLike {
-  readyState = 0;
-  binaryType = "blob";
-  onopen: ((event: unknown) => void) | null = null;
-  onmessage: ((event: { data: unknown }) => void) | null = null;
-  onclose: ((event: unknown) => void) | null = null;
-  constructor(readonly url: string) {}
-  send() {}
-  close() {
-    this.readyState = 3;
-  }
-}
 
 /** A transport that records what went through it, under `name`. */
 function recording(name: string, log: string[]): Transport {

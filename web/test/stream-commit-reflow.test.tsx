@@ -11,6 +11,7 @@
 import * as React from "react";
 import assert from "node:assert/strict";
 import test from "node:test";
+import { JsonFakeSocket as FakeSocket } from "./fake-socket.js";
 import { installLiveDom, propsOf } from "./live-dom.js";
 import { transcriptItem as item } from "./session-fixtures.js";
 
@@ -68,30 +69,6 @@ const { OPEN_FOLD_EVENT } = await import("../src/features/sessions/session-searc
 const { PairingContext } = await import("../src/features/sessions/transcript-context.js");
 const { externalResultsForGroup, pairToolResults } = await import("../src/features/sessions/transcript-groups.js");
 const { StepGroup } = await import("../src/features/sessions/transcript-rows.js");
-
-class FakeSocket {
-  readyState = 0;
-  binaryType = "blob";
-  sent: Record<string, unknown>[] = [];
-  onopen: ((e: unknown) => void) | null = null;
-  onmessage: ((e: { data: unknown }) => void) | null = null;
-  onclose: ((e: unknown) => void) | null = null;
-  constructor(readonly url: string) {}
-  send(data: string) {
-    this.sent.push(JSON.parse(data) as Record<string, unknown>);
-  }
-  close() {
-    this.readyState = 3;
-    this.onclose?.({});
-  }
-  open() {
-    this.readyState = 1;
-    this.onopen?.({});
-  }
-  frame(v: unknown) {
-    this.onmessage?.({ data: JSON.stringify(v) });
-  }
-}
 
 const sockets: FakeSocket[] = [];
 let transcriptStyle: "flat" | "bubble" = "flat";

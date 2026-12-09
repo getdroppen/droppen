@@ -18,6 +18,7 @@
 // the agent's key epoch checked after a channel opens; device sessions minted
 // by the device key and renewed once; the mailbox and keyring caps surfaced.
 import assert from "node:assert/strict";
+import { until } from "./stream-fixtures.js";
 import test from "node:test";
 import {
   ChainClock,
@@ -1021,11 +1022,6 @@ function pageSeen(seen: MemorySeenStore) {
 }
 
 /** Wait (a few ms at a time) until `done`, or fail. */
-async function until(done: () => boolean, what: string): Promise<void> {
-  for (let i = 0; i < 200 && !done(); i++) await new Promise((r) => setTimeout(r, 5));
-  assert.ok(done(), what);
-}
-
 test("two pages writing the seen record at once never leave it lower, whichever goes first", async () => {
   for (const higherFirst of [true, false]) {
     const { hub, a, b } = await setup();

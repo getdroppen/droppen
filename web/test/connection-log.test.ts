@@ -17,6 +17,7 @@
 // (the release, the browser, the network, the connection) and one compact
 // line per event.
 import assert from "node:assert/strict";
+import { until } from "./stream-fixtures.js";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import { CONN_EVENTS, ConnectionLog, maskId, routeTemplate, safeText } from "../src/lib/connection-log.js";
@@ -273,14 +274,6 @@ class HubSocket {
   /** The network drops it: an abnormal close. */
   drop(): void {
     this.onclose?.({ code: 1006, reason: "", wasClean: false });
-  }
-}
-
-async function until(what: () => boolean, label: string, ms = 5_000): Promise<void> {
-  const deadline = Date.now() + ms;
-  while (!what()) {
-    if (Date.now() > deadline) throw new Error(`timed out waiting for ${label}`);
-    await new Promise((resolve) => setTimeout(resolve, 2));
   }
 }
 
