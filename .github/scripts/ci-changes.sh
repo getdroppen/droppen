@@ -31,8 +31,9 @@
 #    install-key.sh, LICENSE, scripts/notices/attributions.txt and
 #    web/owner-placeholders.txt;
 #  - the macOS file guard job builds droppen-acp and runs only the ACP file
-#    guard's tests, which live in its src/client.rs and read the
-#    instance's paths (crates/droppen-instance/src/paths.rs);
+#    guard's tests, which live in its src/client.rs (or a client/ module
+#    split from it) and read the instance's paths
+#    (crates/droppen-instance/src/paths.rs);
 #  - the desktop core tests read desktop/build.sh, desktop/e2e-identity.sh,
 #    scripts/install.sh, the root Cargo.toml and
 #    crates/droppen-search-path (the path dependency it compiles,
@@ -158,7 +159,7 @@ while IFS= read -r path; do
   esac
 
   case "$path" in
-    crates/droppen-acp/src/client.rs|crates/droppen-acp/Cargo.toml|crates/droppen-instance/src/paths.rs|Cargo.toml|Cargo.lock)
+    crates/droppen-acp/src/client.rs|crates/droppen-acp/src/client/*|crates/droppen-acp/Cargo.toml|crates/droppen-instance/src/paths.rs|Cargo.toml|Cargo.lock)
       fs_guard_macos=1; matched=1 ;;
   esac
 

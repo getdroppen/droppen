@@ -1078,7 +1078,7 @@ impl Driver {
         let reopen_id = (!new_native_session).then_some(self.agent_session_id.as_str());
         let opened = tokio::time::timeout(
             Duration::from_secs(120),
-            started.conn.open(reopen_id, &self.workdir, Vec::new(), Vec::new()),
+            started.conn.open(reopen_id, &self.workdir, Vec::new(), Vec::new(), Duration::from_secs(120)),
         )
         .await
         .map_err(|_| InjectError::message("timed out reopening Antigravity session"))??;

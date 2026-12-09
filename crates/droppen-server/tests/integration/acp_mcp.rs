@@ -353,6 +353,36 @@ async fn changing_the_servers_renews_idle_sessions_and_lets_busy_ones_finish() {
     server.stop().await;
 }
 
+/// r2 N3: a change of the extra MCP servers does not end an idle session
+/// whose agent left a terminal running (a dev server, a watcher): its
+/// process goes on, and is started anew only before its next turn.
+#[tokio::test]
+async fn a_change_leaves_a_running_terminal_alone_until_the_next_turn() {
+    let seen: Arc<Mutex<Vec<String>>> = Arc::default();
+    let upstream = upstream(seen).await;
+    let home = tempfile::tempdir().expect("tempdir");
+    let program = install_fake(home.path());
+    let work = workdir(home.path(), "work");
+    let server = TestServer::start_at(home.path(), None).await;
+    configure(&server, "fake", &program, "").await;
+    add_server(&server, "example-memory", upstream, "/mcp").await;
+    let id = start(&server, "fake", &work, "leave terminal running").await;
+    wait_for(&server, &id, "the turn", finished).await;
+    assert_eq!(opened_with(&work).len(), 1);
+
+    add_server(&server, "example-other", upstream, "/mcp").await;
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    let detail = server.get_json(&format!("/api/sessions/acp/{id}")).await;
+    assert!(!detail["summary"]["resident"].is_null(), "the process with the terminal goes on: {detail:#}");
+    assert_eq!(opened_with(&work).len(), 1);
+
+    send(&server, &id, "hello").await;
+    wait_for(&server, &id, "the next turn", |detail| finished(detail) && texts(detail).iter().any(|(_, text)| text == "Hello from the agent")).await;
+    let all = vec!["droppen-agents".to_string(), "example-memory".to_string(), "example-other".to_string()];
+    assert_eq!(opened_with(&work), [("session/new".to_string(), all[..2].to_vec()), ("session/load".to_string(), all)], "started anew before it");
+    server.stop().await;
+}
+
 /// Archiving a session ends its proxy tokens twice over: its process ends,
 /// and with it the nonce its tokens carry (r1 M3); and the session is
 /// revoked, which refuses even a token whose process is still held, here by
@@ -470,8 +500,12 @@ async fn a_server_the_agent_will_not_start_with_is_left_out_with_a_notice() {
     let detail = wait_for(&server, &id, "the turn", finished).await;
     assert_eq!(
         opened_with(&work),
-        [("session/new".to_string(), all()), ("session/new".to_string(), vec!["droppen-agents".to_string()])],
-        "asked again without any of them"
+        [
+            ("session/new".to_string(), all()),
+            ("session/new".to_string(), all()),
+            ("session/new".to_string(), vec!["droppen-agents".to_string()])
+        ],
+        "naming none of them: asked again as it was, then without any"
     );
     let notice = mcp_notice(&detail);
     assert!(notice.contains("example-broken") && notice.contains("example-memory"), "{notice}");

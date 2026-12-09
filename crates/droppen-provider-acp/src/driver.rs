@@ -226,12 +226,16 @@ impl Handle {
         Some(answer)
     }
 
-    /// Start the process anew between turns, its session reloaded in it
-    /// (`session/load`): the turn running and the messages queued go on, and
-    /// new ones are taken meanwhile. For a change of the extra MCP servers it
-    /// is given, which nothing else of it needs.
+    /// Give the process its extra MCP servers anew, a change of them being
+    /// all it needs: with nothing to do and no terminal of its running, it
+    /// ends now, and the next message starts one; otherwise it is started anew
+    /// before its next turn, its session reloaded (`session/load`). The turn
+    /// running and the messages queued go on, and new ones are taken
+    /// meanwhile. It needs the agent to reload a session: one that cannot, or
+    /// fails to, ends the process with an error, as a changed agent does.
     pub(super) fn refresh_mcp(&self) {
         self.mcp_refresh.store(true, Ordering::Release);
+        let _ = self.tx.send(Cmd::Woken);
     }
 
     /// The flag [`Handle::refresh_mcp`] sets, for the driver.
@@ -421,6 +425,9 @@ pub(crate) enum Cmd {
     /// End the process if nothing is in flight — no turn, no queue, no message
     /// on its way; `false` when something is.
     Stop(oneshot::Sender<bool>),
+    /// The session's extra MCP servers changed ([`Handle::refresh_mcp`]):
+    /// look at them.
+    Woken,
 }
 
 /// One `session/request_permission` currently awaiting the user's choice.
@@ -653,11 +660,19 @@ impl Driver {
                 self.exit().await;
                 return;
             }
+            // Its extra MCP servers are to be given anew and it has nothing to
+            // do: it ends, and the next message starts one with them. Not while
+            // a terminal it started runs (a dev server, a watcher): then the
+            // next turn starts it anew first ([`Driver::respawn`]).
+            if self.idle() && self.mcp_due() && !self.client.has_running_terminals() {
+                self.exit().await;
+                return;
+            }
             // Between turns, before the next one: new tokens for the extra
             // MCP servers (their set changed, or the bridges' tokens expired).
             // Never a turn cut short for it. A process that is retiring is not
             // restarted: its replacement is given them.
-            while !self.state.active && self.mcp_due() {
+            while !self.state.active && self.mcp_due() && !self.state.queue.is_empty() {
                 if self.retire.load(Ordering::Acquire) {
                     break;
                 }
@@ -822,6 +837,8 @@ impl Driver {
                     .host.note_receipt(Source::Acp, &self.id, &dropped.id, droppen_sessions::delivery::ReceiptStatus::Failed);
                 let _ = reply.send(QueueOutcome::Done);
             }
+            // Acted on at the top of the loop.
+            Cmd::Woken => {}
             Cmd::Stop(_) => unreachable!("handled by the loop"),
         }
         Ok(())
@@ -1303,27 +1320,18 @@ impl Driver {
     /// The session's agent, started anew, and the session reopened in it.
     async fn reopen(&self, permit: Option<&droppen_provider::SpawnPermit<'_>>) -> Result<(StartedAcp, droppen_acp::conn::Opened), InjectError> {
         let paths = &self.runs.host.paths;
-        let mut started = match permit {
-            Some(permit) => super::start(&self.agent, &self.workdir, paths, permit).await?,
-            None => super::launch(&self.agent, &self.workdir, paths).await?,
+        let launch = || async move {
+            match permit {
+                Some(permit) => super::start(&self.agent, &self.workdir, paths, permit).await,
+                None => super::launch(&self.agent, &self.workdir, paths).await,
+            }
         };
+        let started = launch().await?;
         let mcp_servers = self.runs.decoration.mcp_servers(Source::Acp, &self.id).await;
         let extra = self.runs.extra_mcp_servers(&self.id, &self.agent).await;
-        let opened = tokio::time::timeout(super::open_timeout(&extra.servers), started.conn.open(Some(&self.agent_session), &self.workdir, mcp_servers, extra.servers)).await;
-        match opened {
-            Ok(Ok(mut opened)) => {
-                opened.unsupported = extra.unsupported;
-                opened.lease = extra.lease;
-                Ok((started, opened))
-            }
-            failed => {
-                let reason = match failed {
-                    Ok(Err(error)) => error.to_string(),
-                    _ => format!("{} did not reopen the session in time", self.agent.name),
-                };
-                Err(started.fail(&self.agent.name, reason, |s| self.redact(s)).await)
-            }
-        }
+        self.runs
+            .open_in(started, &self.agent, &self.workdir, Some(&self.agent_session), mcp_servers, extra, launch)
+            .await
     }
 
     fn open_permission(&mut self, incoming: IncomingPermission) {

@@ -25,6 +25,12 @@ pub struct StartedAcp {
 }
 
 impl StartedAcp {
+    /// Stop a child process that did not get as far as a driver, quietly.
+    pub async fn end(mut self) {
+        self.client.kill_all();
+        self.process.kill().await;
+    }
+
     /// Stop a child process that failed before a driver adopted it, appending
     /// its settled stderr tail and running `redact` on the final message.
     pub async fn fail(mut self, label: &str, reason: String, redact: impl Fn(&str) -> String) -> InjectError {
@@ -56,7 +62,7 @@ impl StartedAcp {
     ) -> Result<crate::option_cache::Offered, InjectError> {
         // Only answers are read: discard unsolicited session updates.
         self.conn.events.close();
-        let opened = match tokio::time::timeout(open_timeout, self.conn.open(None, workdir, Vec::new(), Vec::new())).await {
+        let opened = match tokio::time::timeout(open_timeout, self.conn.open(None, workdir, Vec::new(), Vec::new(), open_timeout)).await {
             Ok(Ok(opened)) => opened,
             Ok(Err(error)) => return Err(self.fail(label, error.to_string(), redact).await),
             Err(_) => return Err(self.fail(label, format!("{label} did not open a session in time"), redact).await),

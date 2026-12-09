@@ -199,7 +199,7 @@ impl AgyRuns {
         let (perms_tx, perms_rx) = mpsc::unbounded_channel();
         started.client.attach_permissions(perms_tx);
 
-        let opened = match tokio::time::timeout(START_TIMEOUT, started.conn.open(None, &workdir, Vec::new(), Vec::new())).await {
+        let opened = match tokio::time::timeout(START_TIMEOUT, started.conn.open(None, &workdir, Vec::new(), Vec::new(), START_TIMEOUT)).await {
             Ok(Ok(opened)) => opened,
             Ok(Err(error)) => return Err(started.fail("Antigravity", error.to_string(), |s| self.host.redact(s)).await),
             Err(_) => {
@@ -329,13 +329,13 @@ impl AgyRuns {
         // native session with transcript handoff context.
         let opened = match tokio::time::timeout(
             START_TIMEOUT,
-            started.conn.open(header.agent_session_id.as_deref(), &workdir, Vec::new(), Vec::new()),
+            started.conn.open(header.agent_session_id.as_deref(), &workdir, Vec::new(), Vec::new(), START_TIMEOUT),
         )
         .await
         {
             Ok(Ok(opened)) => opened,
             _ => {
-                let opened = match tokio::time::timeout(START_TIMEOUT, started.conn.open(None, &workdir, Vec::new(), Vec::new())).await {
+                let opened = match tokio::time::timeout(START_TIMEOUT, started.conn.open(None, &workdir, Vec::new(), Vec::new(), START_TIMEOUT)).await {
                     Ok(Ok(opened)) => opened,
                     Ok(Err(error)) => {
                         return Err(started.fail("Antigravity", error.to_string(), |s| self.host.redact(s)).await);

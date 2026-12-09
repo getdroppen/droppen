@@ -20,7 +20,6 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
 use agent_client_protocol_schema::v1::{
     CancelNotification, ClientCapabilities, CloseSessionRequest, ContentBlock, EnvVariable, Error as RpcError, FileSystemCapabilities,
@@ -144,10 +143,6 @@ pub struct Opened {
     pub lease: Option<std::sync::Arc<dyn droppen_provider::McpLease>>,
 }
 
-/// How long one try of [`Conn::open`] with extra MCP servers may take: what
-/// a provider gives a whole start.
-pub const OPEN_TRY_TIMEOUT: Duration = Duration::from_secs(120);
-
 /// One agent's connection.
 pub struct Conn {
     writer: Writer,
@@ -261,16 +256,19 @@ impl Conn {
     /// servers and `extra`, the instance's own. An agent that will not open the
     /// session with `extra` is asked again, at most twice, so a failing extra
     /// server never costs the session; [`Opened::dropped`] says which it runs
-    /// without. A refusal about MCP that names some of them leaves those out,
-    /// then all; one about MCP that names none, or a try that takes too long,
-    /// leaves all out; any other is tried again as it was once, then without
-    /// any. Each try has [`OPEN_TRY_TIMEOUT`] of its own.
+    /// without. A refusal that names some of them (quoted, or as "MCP server
+    /// <id>") leaves those out, then all; any other is tried again as it was
+    /// once, then without any. A try with `extra` has `try_timeout`; one that
+    /// runs out of it is [`OPEN_TIMED_OUT`], and no other is made on this
+    /// connection: the agent may still be on it, and its process is the
+    /// caller's to replace.
     pub async fn open(
         &mut self,
         id: Option<&str>,
         workdir: &Path,
         mcp_servers: Vec<droppen_provider::StdioMcpServer>,
         extra: Vec<droppen_provider::StdioMcpServer>,
+        try_timeout: std::time::Duration,
     ) -> Result<Opened, InjectError> {
         let init = self.initialize().await?;
         let mut attempt = extra;
@@ -281,48 +279,42 @@ impl Conn {
             let mut all = mcp_servers.clone();
             all.extend(attempt.iter().cloned());
             let opening = self.open_with(&init, id, workdir, all);
-            let outcome = if attempt.is_empty() {
-                Some(opening.await)
-            } else {
-                tokio::time::timeout(OPEN_TRY_TIMEOUT, opening).await.ok()
-            };
-            let error = match outcome {
-                Some(Ok(mut opened)) => {
-                    opened.dropped = dropped;
-                    return Ok(opened);
+            let error = if attempt.is_empty() {
+                match opening.await {
+                    Ok(mut opened) => {
+                        opened.dropped = dropped;
+                        return Ok(opened);
+                    }
+                    Err(error) => return Err(error),
                 }
-                Some(Err(error)) if attempt.is_empty() => return Err(error),
-                Some(Err(error)) => Some(error),
-                // Too long: one of them is likely hanging as it starts.
-                None => None,
+            } else {
+                match tokio::time::timeout(try_timeout, opening).await {
+                    Ok(Ok(mut opened)) => {
+                        opened.dropped = dropped;
+                        return Ok(opened);
+                    }
+                    Ok(Err(error)) => error,
+                    Err(_) => return Err(InjectError::message(OPEN_TIMED_OUT)),
+                }
             };
             // What a failed reload replayed is not this session's history
             // twice. Nothing but updates comes before a session is open, and
             // the end of the agent, which ends this too.
             while let Ok(event) = self.events.try_recv() {
                 if matches!(event, Event::Closed) {
-                    return Err(error.unwrap_or_else(|| InjectError::message("the agent exited")));
+                    return Err(error);
                 }
             }
-            let keep: Vec<droppen_provider::StdioMcpServer> = match &error {
-                Some(_) if tries >= 3 => Vec::new(),
-                Some(error) => {
-                    let said = agent_said(&error.to_string());
-                    let named = |server: &droppen_provider::StdioMcpServer| names(&said, &server.name);
-                    if !about_mcp(&said, &attempt) {
-                        // Not about the servers: once more as it was, then without.
-                        if tries == 1 {
-                            tracing::warn!("acp: the agent would not open the session; trying once more");
-                            continue;
-                        }
-                        Vec::new()
-                    } else if tries == 1 && attempt.iter().any(named) {
-                        attempt.iter().filter(|server| !named(server)).cloned().collect()
-                    } else {
-                        Vec::new()
-                    }
-                }
-                None => Vec::new(),
+            let said = agent_said(&error.to_string());
+            let named = |server: &droppen_provider::StdioMcpServer| names_server(&said, &server.name);
+            let keep: Vec<droppen_provider::StdioMcpServer> = if tries == 1 && attempt.iter().any(named) {
+                attempt.iter().filter(|server| !named(server)).cloned().collect()
+            } else if tries == 1 {
+                // Not about the servers: once more as it was, then without.
+                tracing::warn!("acp: the agent would not open the session; trying once more");
+                continue;
+            } else {
+                Vec::new()
             };
             let left_out: Vec<String> = attempt
                 .iter()
@@ -627,26 +619,43 @@ async fn read(stdout: ChildStdout, writer: Writer, pending: Arc<Mutex<Pending>>,
 }
 
 
+/// What [`Conn::open`] says of a try with the extra MCP servers that ran out
+/// of time.
+pub const OPEN_TIMED_OUT: &str = "the agent did not open the session in time with its extra MCP servers";
+
+/// Whether `error` is [`OPEN_TIMED_OUT`].
+pub fn timed_out(error: &InjectError) -> bool {
+    error.to_string() == OPEN_TIMED_OUT
+}
+
 /// What the agent itself said in a refusal: the message, without the
-/// `"{method} failed: "` this client puts in front of it.
+/// `"session/new failed: "` or `"session/load failed: "` this client put in
+/// front of it, and nothing else taken off.
 fn agent_said(error: &str) -> String {
-    error.split_once(" failed: ").map_or(error, |(_, said)| said).to_string()
+    [AGENT_METHOD_NAMES.session_new, AGENT_METHOD_NAMES.session_load]
+        .iter()
+        .find_map(|method| error.strip_prefix(&format!("{method} failed: ")))
+        .unwrap_or(error)
+        .to_string()
 }
 
-/// Whether what the agent said is about the MCP servers it was given: it says
-/// MCP, or names one of `servers` in quotes.
-fn about_mcp(said: &str, servers: &[droppen_provider::StdioMcpServer]) -> bool {
-    said.to_ascii_lowercase().contains("mcp")
-        || servers.iter().any(|server| ["\"", "'", "`"].iter().any(|quote| said.contains(&format!("{quote}{}{quote}", server.name))))
+/// Whether what the agent said names the server `name` as one: in quotes
+/// (`"name"`, `'name'`, `` `name` ``), or as "server name" ("MCP server
+/// name"), a word of its own either way. A word that only happens to be the
+/// same, or a mention of MCP in passing, does not.
+fn names_server(said: &str, name: &str) -> bool {
+    let quoted = ['"', '\'', '`'].iter().any(|quote| said.contains(&format!("{quote}{name}{quote}")));
+    let lower = said.to_ascii_lowercase();
+    let marked = lower.match_indices("server ").any(|(at, mark)| {
+        let rest = &said[at + mark.len()..];
+        rest.starts_with(name) && !rest[name.len()..].chars().next().is_some_and(part_of_id)
+    });
+    quoted || marked
 }
 
-/// Whether `text` names the server `name`: as a word of its own, not as part
-/// of a longer id.
-fn names(text: &str, name: &str) -> bool {
-    let part_of_id = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_';
-    text.match_indices(name).any(|(at, _)| {
-        !text[..at].chars().next_back().is_some_and(part_of_id) && !text[at + name.len()..].chars().next().is_some_and(part_of_id)
-    })
+/// Whether `c` can be part of a server id.
+fn part_of_id(c: char) -> bool {
+    c.is_ascii_alphanumeric() || c == '-' || c == '_'
 }
 
 #[cfg(test)]
@@ -752,12 +761,20 @@ mod tests {
     }
 
     #[test]
-    fn a_refusal_names_a_server_only_as_a_word_of_its_own() {
-        let said = "session/new failed: MCP server example-broken failed to start (example-memory-two is fine)";
-        assert!(names(said, "example-broken"));
-        assert!(!names(said, "example-memory"), "part of a longer id");
-        assert!(names(said, "example-memory-two"));
-        assert!(!names(said, "broken"));
-        assert!(names("\"example-broken\": initialize failed", "example-broken"));
+    fn a_refusal_names_a_server_only_quoted_or_marked_and_as_a_word_of_its_own() {
+        let said = agent_said("session/new failed: MCP server example-broken failed to start (example-memory-two is fine)");
+        assert!(names_server(&said, "example-broken"), "marked");
+        assert!(!names_server(&said, "example-memory"), "part of a longer id");
+        assert!(!names_server(&said, "example-memory-two"), "mentioned, not marked");
+        assert!(!names_server(&said, "broken"));
+        assert!(names_server("\"example-broken\": initialize failed", "example-broken"), "quoted");
+        assert!(names_server("cannot start `example-git`", "example-git"));
+        // r2 N5: MCP mentioned in passing, and this client's own prefix
+        // inside what the agent said, name nothing.
+        let said = agent_said("session/new failed: rate limited (see https://example.test/docs/mcp-limits)");
+        assert!(!names_server(&said, "mcp-limits") && !names_server(&said, "example-memory"));
+        let said = agent_said("session/load failed: session/load failed: mcp init");
+        assert_eq!(said, "session/load failed: mcp init", "only the prefix this client added");
+        assert!(!names_server(&said, "session") && !names_server(&said, "load"));
     }
 }
